@@ -2706,7 +2706,7 @@ int infer_container_flow(Compiler *c) {
       const char *nm = nt_str(nt, id, "name");
       LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
       if (!lv || lv->poly_ctr) continue;
-      if (flows_container(c, nt_ref(nt, id, "value"), 1)) { lv->poly_ctr = 1; changed = 1; }
+      if (flows_container(c, nt_ref(nt, id, "value"), 1)) { lv->poly_ctr = 1; comp_touch_scope(lv->owner); changed = 1; }
     }
   }
   /* explicit returns, in ONE node pass: the per-scope rescan this replaces is
@@ -2716,12 +2716,12 @@ int infer_container_flow(Compiler *c) {
     if (k != NK_ReturnNode) continue;
     int s = c->nscope[id];
     if (s < 0 || s >= c->nscopes || c->scopes[s].ret_poly_ctr) continue;
-    if (flows_container(c, id, 1)) { c->scopes[s].ret_poly_ctr = 1; changed = 1; }
+    if (flows_container(c, id, 1)) { c->scopes[s].ret_poly_ctr = 1; comp_touch_scope(s); changed = 1; }
   }
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (sc->ret_poly_ctr) continue;
-    if (flows_container(c, stmts_tail(nt, sc->body), 1)) { sc->ret_poly_ctr = 1; changed = 1; }
+    if (flows_container(c, stmts_tail(nt, sc->body), 1)) { sc->ret_poly_ctr = 1; comp_touch_scope(s); changed = 1; }
   }
   return changed;
 }
@@ -9143,9 +9143,26 @@ static int proc_ret_write_cmp(const void *a, const void *b) {
    a + b + c }` as changes every round, and the fixpoint ran to its cap (#4962). */
 int join_local_proc_rets(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes, nproc = 0, any_cross = 0;
+  unsigned char has_s[256], *has = ns <= 256 ? has_s : (unsigned char *)sp_xcalloc((size_t)ns, 1);
+  if (ns <= 256) memset(has, 0, (size_t)ns);
+  for (int s = 0; s < ns; s++) {
+    Scope *sc = &c->scopes[s];
+    for (int i = 0; i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      if (lv->type != TY_PROC) continue;
+      has[s] = 1; nproc++;
+      if (lv->is_cell || sc->has_env_child || sc->env_host > 0) any_cross = 1;
+    }
+  }
+  if (!nproc) { if (has != has_s) free(has); return 0; }
   int n = 0, cap = 0, changed = 0;
   ProcRetWrite *ws = NULL;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+    if (!any_cross) {
+      int si = (id < c->node_cap && c->nscope && c->nscope[id] >= 0 && c->nscope[id] < ns) ? c->nscope[id] : 0;
+      if (!has[si]) continue;
+    }
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
@@ -9156,6 +9173,7 @@ int join_local_proc_rets(Compiler *c) {
     SP_VEC_ENSURE(ws, cap, n + 1, 16);
     ws[n].lv = lv; ws[n].pr = (int)pr; ws[n].seq = n; n++;
   }
+  if (has != has_s) free(has);
   if (n > 1) qsort(ws, (size_t)n, sizeof(ProcRetWrite), proc_ret_write_cmp);
   for (int i = 0; i < n; ) {
     int j = i, joined = ws[i].pr;
@@ -9633,14 +9651,6 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
   return changed;
 }
 
-/* A write the pass below may type again: `dst = src` or `dst = src.m(...)`. */
-typedef struct {
-  int val;        /* the write's value node */
-  LocalVar *dst;  /* the local it writes */
-  int dst_ix;     /* dst's index among every scope's locals */
-  int next;       /* the next such write reading the same local, or -1 */
-} ReadWrite;
-
 /* Every scope's locals in one index: scope s's local i is base[s] + i, and
    base[c->nscopes] is the count. */
 static int *all_locals_base(Compiler *c) {
@@ -9779,50 +9789,6 @@ static void pin_shadow_lift(PinShadow *ps) {
    at once if it already has). A slot widens once (a boxed one is not
    typed again), so a list is drained once and each write is typed at most
    once: the work stays linear in the writes, whatever their order. */
-static void infer_write_reads_widened(Compiler *c, const NodeTable *nt, PinShadow *pins, const unsigned char *seed) {
-  int nw = 0;
-  const int *ws = nt_nodes_of_kind(nt, NK_LocalVariableWriteNode, &nw);
-  if (nw == 0) return;
-  int *base = all_locals_base(c);
-  int nl = base[c->nscopes];
-  int *head = sp_xmalloc(sizeof(int) * (size_t)(nl > 0 ? nl : 1));
-  int *queue = sp_xmalloc(sizeof(int) * (size_t)nw);
-  ReadWrite *rw = sp_xmalloc(sizeof *rw * (size_t)nw);
-  for (int i = 0; i < nl; i++) head[i] = -1;
-  int nrw = 0, nq = 0;
-  for (int j = 0; j < nw; j++) {
-    int id = ws[j];
-    int v = nt_ref(nt, id, "value");
-    Scope *rs = NULL;
-    LocalVar *rl = value_read_root(c, nt, v, &rs);
-    const char *wn = nt_str(nt, id, "name");
-    Scope *wsc = comp_scope_of(c, id);
-    LocalVar *lv = rl && wn ? scope_local(wsc, wn) : NULL;
-    if (!lv || lv == rl || lv->is_param || lv->is_block_param || lv->rbs_seeded || ty_degraded(lv->type))
-      continue;
-    if (lv->owner != wsc->idx) wsc = &c->scopes[lv->owner];
-    if (rl->owner != rs->idx) rs = &c->scopes[rl->owner];
-    ReadWrite *w = &rw[nrw];
-    w->val = v; w->dst = lv; w->dst_ix = base[wsc - c->scopes] + (int)(lv - wsc->locals);
-    w->next = -1;
-    int ri = base[rs - c->scopes] + (int)(rl - rs->locals);
-    if (seed ? seed[ri] : ty_degraded(rl->type)) queue[nq++] = nrw;
-    else { w->next = head[ri]; head[ri] = nrw; }
-    nrw++;
-  }
-  for (int q = 0; q < nq; q++) {
-    ReadWrite *w = &rw[queue[q]];
-    if (ty_degraded(w->dst->type)) continue;
-    TyKind t = infer_type(c, w->val);
-    if (!ty_degraded(t)) continue;
-    pin_shadow_take(c, pins, w->dst, t, w->val);
-    if (!ty_degraded(w->dst->type)) continue;
-    for (int k = head[w->dst_ix]; k >= 0; k = rw[k].next) queue[nq++] = k;
-    head[w->dst_ix] = -1;
-  }
-  free(base); free(head); free(queue); free(rw);
-}
-
 /* The type a slot is read at before a join: inside infer_write_types'
    recompute frame, the type the round's reset stashed in gc_root; for a late
    re-join of settled slots, the slot's own type. */
@@ -9861,7 +9827,7 @@ static int local_read_empty_container_kind(Compiler *c, int v, int depth) {
   return kind;
 }
 
-static TyKind local_write_ty(Compiler *c, int id, int stashed) {
+static TyKind local_write_ty(Compiler *c, int id, int stashed, LocalVar *lv_hint) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   const char *nm = NULL;
@@ -9870,7 +9836,8 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
     nm = nt_str(nt, id, "name");
     int val_id = nt_ref(nt, id, "value");
     LocalVar *self_prev = c->an.infer_self_write;
-    c->an.infer_self_write = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+    LocalVar *wlv = lv_hint ? lv_hint : (nm ? scope_local(comp_scope_of(c, id), nm) : NULL);
+    c->an.infer_self_write = wlv;
     newt = infer_type(c, val_id);
     c->an.infer_self_write = self_prev;
     /* a `x = nil` write doesn't pin the type: flow it as TY_NIL so ty_unify
@@ -9897,8 +9864,8 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
                          (vty2_k == NK_HashNode &&
                           ({ int _n2 = 0; nt_arr(nt, val_id, "elements", &_n2); _n2; }) == 0);
       if (is_empty_col) {
-        Scope *s2 = comp_scope_of(c, id);
-        LocalVar *lv2 = scope_local(s2, nm);
+        LocalVar *lv2 = wlv;
+        if (lv2) IMEMO_DEP_SCOPE(lv2->owner);
         if (lv2 && lv_prior(lv2, stashed) != TY_UNKNOWN) newt = lv_prior(lv2, stashed);
         /* ...unless that type is not a container of the literal's kind:
            `x = 1; x = {}` holds an Integer and a Hash, so it boxes. Kept,
@@ -9907,7 +9874,8 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
           newt = TY_POLY;
       }
       else if (an_empty_container_kind(c, val_id)) {
-        LocalVar *lv2 = scope_local(comp_scope_of(c, id), nm);
+        LocalVar *lv2 = wlv;
+        if (lv2) IMEMO_DEP_SCOPE(lv2->owner);
         TyKind gr = lv2 ? lv_prior(lv2, stashed) : TY_UNKNOWN;
         if (gr == TY_POLY || an_empty_container_disagrees(an_empty_container_kind(c, val_id), gr))
           newt = TY_POLY;
@@ -9916,7 +9884,8 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
          into a local that holds another kind: the slot of the other kind was given the hash) */
       else {
         int ek = local_read_empty_container_kind(c, val_id, 0);
-        LocalVar *lv2 = ek ? scope_local(comp_scope_of(c, id), nm) : NULL;
+        LocalVar *lv2 = ek ? wlv : NULL;
+        if (lv2) IMEMO_DEP_SCOPE(lv2->owner);
         TyKind gr = lv2 ? lv_prior(lv2, stashed) : TY_UNKNOWN;
         if (ek && (gr == TY_POLY || an_empty_container_disagrees(ek, gr))) newt = TY_POLY;
       }
@@ -9941,8 +9910,8 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
   }
   else if (k == NK_LocalVariableOperatorWriteNode) {
     nm = nt_str(nt, id, "name");
-    Scope *s = comp_scope_of(c, id);
-    LocalVar *cur = nm ? scope_local(s, nm) : NULL;
+    LocalVar *cur = lv_hint ? lv_hint : (nm ? scope_local(comp_scope_of(c, id), nm) : NULL);
+    if (cur) IMEMO_DEP_SCOPE(cur->owner);
     TyKind vt = infer_type(c, nt_ref(nt, id, "value"));
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN; /* old type */
     if (ct == TY_STRING) newt = TY_STRING;
@@ -9967,8 +9936,8 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
   else if (k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) {
     /* a ||= v / a &&= v : the variable can hold its prior value or v */
     nm = nt_str(nt, id, "name");
-    Scope *s = comp_scope_of(c, id);
-    LocalVar *cur = nm ? scope_local(s, nm) : NULL;
+    LocalVar *cur = lv_hint ? lv_hint : (nm ? scope_local(comp_scope_of(c, id), nm) : NULL);
+    if (cur) IMEMO_DEP_SCOPE(cur->owner);
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN;
     newt = an_unify_value(c, ct, nt_ref(nt, id, "value"));
   }
@@ -10154,161 +10123,366 @@ static void iwt_order_inner_first(const NodeTable *nt, int *ids, int n) {
   }
   free(in);
 }
-int infer_write_types(Compiler *c) {
+static int bi_memo_mark_scopes(const Compiler *c, unsigned char *isol, int ns);
+
+typedef struct {
+  int val;
+  int dst_sc, dst_li;
+  int src_sc, src_li;
+} IwtRwEdge;
+
+typedef struct {
+  int id;
+  int lv_idx;
+  unsigned char is_last;
+} IwtScWrite;
+
+typedef struct {
+  int id;
+  int own_sc;
+  int lv_idx;
+} IwtCoupWrite;
+
+typedef struct {
+  int recv;
+  int sc_idx;
+  int lv_idx;
+} IwtHashRead;
+
+static struct {
+  const NodeTable *nt;
+  NtStamp st;
+  int count;
+  int *ids;
+  int n, cap;
+} g_iwt_cache;
+
+static struct {
+  const NodeTable *nt;
+  NtStamp st;
+  int count, has_tramp;
+  unsigned long edits;
+  int *ids;
+  int n, cap;
+} g_iwt2_cache;
+
+static struct {
+  const NodeTable *nt;
+  NtStamp st;
+  int count;
+  unsigned long edits;
+  int *ids;
+  int n, cap;
+} g_iwt_lcase;
+
+static struct {
+  const NodeTable *nt;
+  NtStamp st;
+  unsigned long net_edits;
+  int count;
+  int *blocks;
+  int n;
+} g_iwt_fb;
+
+static IvarWriteIndex g_iwt_ivw;
+static const NodeTable *g_iwt_ivw_nt = NULL;
+static int g_iwt_ivw_cnt = -1;
+static unsigned g_iwt_ivw_ver = 0;
+
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  NtStamp st;
+  unsigned long net_edits;
+  uint64_t sc_flags_sig;
+  int count, nscopes, nlocals, has_tramp, bi_ready;
+  unsigned scope_edit_gen, scope_idx_gen, nscope_rewrites, locals_gen;
+  unsigned char *isol;
+  unsigned char *acyclic;
+  unsigned char *lv_written;
+  int lv_written_cap;
+  int *sc_w_off;
+  IwtScWrite *sc_w;
+  int sc_w_cap;
+  int *sc_w_rd_off;
+  int *sc_w_rd;
+  int sc_w_rd_n, sc_w_rd_cap;
+  IwtCoupWrite *coup_w;
+  int coup_w_n, coup_w_cap;
+  int *sc_iwt2_off;
+  int *sc_iwt2;
+  int sc_iwt2_cap;
+  int *coup_iwt2;
+  int coup_iwt2_n, coup_iwt2_cap;
+  IwtRwEdge *rw;
+  int rw_n, rw_cap;
+  int *sc_rw_off;
+  IwtRwEdge *sc_rw;
+  int sc_rw_cap;
+  IwtRwEdge *coup_rw;
+  int coup_rw_n, coup_rw_cap;
+  IwtHashRead *hread;
+  int hread_n, hread_cap;
+  int *du_off;
+  IwtScWrite *du_reads;
+  int du_cap;
+  int sc_cap;
+} g_iwt_idx;
+
+typedef struct {
+  unsigned long at;
+  uint64_t key, self;
+  uint64_t dry_key, dry_self;
+  char valid; /* 0 = invalid, 1 = committed, 2 = pending commit */
+  char skip_dry;
+  int n;
+  int *dep;
+} IwtStamp;
+
+static IwtStamp *g_iwt_st;
+static int g_iwt_st_cap;
+static const Compiler *g_iwt_st_c;
+static unsigned long g_iwt_st_edits;
+static unsigned long g_iwt_rejoin_gen;
+
+static uint64_t iwt_mix(uint64_t h, uint64_t v) {
+  h = (h ^ v) * UINT64_C(1099511628211);
+  return h ^ (h >> 33);
+}
+
+static uint64_t iwt_skip_key(Compiler *c, int has_any_tramp) {
   const NodeTable *nt = c->nt;
-  int changed = 0;
-  g_infer_write_round = 1;
-  changed |= class_value_fill_evidence(c);
-  int nfb = 0, *fb = fiber_new_blocks(c, &nfb);
-  /* The reset below moves every scope it resets a local of, and most of them
-     derive the same types again: their versions would say they changed, and
-     every kept answer that read them would be derived again, round after
-     round. Each scope's version and its locals' types are noted here, and a
-     scope whose only writes were its locals' types, all back where they
-     were, gets its version back at the end (#10325) */
-  unsigned long iwt_p0 = comp_ty_edits;
-  int iwt_ns = c->nscopes, iwt_nl = 0;
-  for (int s = 0; s < iwt_ns; s++) iwt_nl += c->scopes[s].nlocals;
-  unsigned long *iwt_v0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
-  int *iwt_tc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
-  int *iwt_ty = sp_xmalloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
-  for (int s = 0, k = 0; s < iwt_ns; s++) {
-    iwt_v0[s] = s < comp_scope_ver_cap ? comp_scope_ver[s] : 0;
-    for (int i = 0; i < c->scopes[s].nlocals; i++, k += 2) {
-      iwt_ty[k] = (int)c->scopes[s].locals[i].type; iwt_ty[k + 1] = c->scopes[s].locals[i].proc_ret;
-    }
+  uint64_t h = UINT64_C(1469598103934665603);
+  h = iwt_mix(h, (uint64_t)(uintptr_t)nt);
+  h = iwt_mix(h, (uint64_t)nt->count);
+  h = iwt_mix(h, (uint64_t)nt->version);
+  h = iwt_mix(h, (uint64_t)an_nt_net_edits(nt));
+  h = iwt_mix(h, (uint64_t)c->node_cap);
+  h = iwt_mix(h, (uint64_t)c->nscopes);
+  h = iwt_mix(h, (uint64_t)c->nclasses);
+  h = iwt_mix(h, (uint64_t)c->scope_edit_gen);
+  h = iwt_mix(h, (uint64_t)c->nscope_rewrites);
+  h = iwt_mix(h, (uint64_t)comp_locals_gen());
+  h = iwt_mix(h, (uint64_t)comp_scope_index_gen());
+  h = iwt_mix(h, (uint64_t)comp_class_shape_gen());
+  h = iwt_mix(h, (uint64_t)c->mixin_gen);
+  h = iwt_mix(h, (uint64_t)comp_table_gen);
+  h = iwt_mix(h, (uint64_t)comp_vis_gen);
+  h = iwt_mix(h, (uint64_t)comp_instantiated_gen);
+  h = iwt_mix(h, (uint64_t)g_infer_optimistic);
+  h = iwt_mix(h, (uint64_t)c->an.ret_no_new_poly);
+  h = iwt_mix(h, (uint64_t)c->an.infer_ignore_brk);
+  h = iwt_mix(h, (uint64_t)c->an.final_bind_pass);
+  h = iwt_mix(h, (uint64_t)c->an.seed_box_settled);
+  h = iwt_mix(h, (uint64_t)g_enum_late);
+  h = iwt_mix(h, (uint64_t)(an_ie_class_id + 1));
+  h = iwt_mix(h, (uint64_t)c->ie_map.rb_ver);
+  h = iwt_mix(h, (uint64_t)g_scopes_settled);
+  h = iwt_mix(h, (uint64_t)c->range_unheld);
+  h = iwt_mix(h, (uint64_t)g_wrap_mode);
+  h = iwt_mix(h, (uint64_t)g_no_bigint);
+  h = iwt_mix(h, (uint64_t)g_promote_mode);
+  h = iwt_mix(h, (uint64_t)has_any_tramp);
+  h = iwt_mix(h, (uint64_t)g_iwt_rejoin_gen);
+  return h;
+}
+
+static uint64_t iwt_scope_locals_sig(const Scope *sc) {
+  uint64_t h = UINT64_C(1469598103934665603);
+  h = iwt_mix(h, (uint64_t)sc->nlocals);
+  h = iwt_mix(h, (uint64_t)(sc->class_id + 1));
+  uint64_t sf = ((uint64_t)(!!sc->is_cmethod)) | ((uint64_t)(!!sc->has_env_child) << 1) |
+                ((uint64_t)(sc->env_host > 0) << 2) | ((uint64_t)(!!sc->ret_rbs_seeded) << 3) |
+                ((uint64_t)(!!sc->yields) << 4) | ((uint64_t)(sc->blk_param != NULL) << 5) |
+                ((uint64_t)(!!sc->ret_range) << 6) | ((uint64_t)(!!sc->ret_poly_ctr) << 7) |
+                ((uint64_t)(!!sc->is_lowered_yield) << 8) | ((uint64_t)(!!sc->is_proc_form) << 9);
+  h = iwt_mix(h, sf | ((uint64_t)(uint32_t)sc->ret << 32));
+  for (int i = 0; i < sc->nlocals; i++) {
+    const LocalVar *lv = &sc->locals[i];
+    uint64_t f = ((uint64_t)(!!lv->is_param)) | ((uint64_t)(!!lv->is_block_param) << 1) |
+                 ((uint64_t)(!!lv->rbs_seeded) << 2) | ((uint64_t)(!!lv->is_cell) << 3) |
+                 ((uint64_t)(!!lv->poly_hash_pin) << 4) | ((uint64_t)(!!lv->poly_array_pin) << 5) |
+                 ((uint64_t)(!!lv->range_float_end) << 6) | ((uint64_t)(!!lv->range_held) << 7) |
+                 ((uint64_t)(!!lv->nullable_int) << 8) | ((uint64_t)(!!lv->nil_only) << 9) |
+                 ((uint64_t)(!!lv->nil_default_boxed) << 10) | ((uint64_t)(lv->why.reason != NULL) << 11) |
+                 ((uint64_t)(!!lv->poly_ctr) << 12);
+    h = iwt_mix(h, ((uint64_t)(uint32_t)lv->type) | ((uint64_t)(uint32_t)lv->proc_ret << 32));
+    h = iwt_mix(h, ((uint64_t)(uint32_t)lv->body_write) | ((uint64_t)(uint32_t)lv->oa_pin << 32));
+    h = iwt_mix(h, ((uint64_t)(uint32_t)lv->rbs_type) | ((uint64_t)(uint32_t)(lv->owner + 1) << 32));
+    h = iwt_mix(h, f);
   }
-  comp_touch_count = iwt_tc; comp_lv_touch_count = iwt_lc;
+  return h;
+}
 
-  /* Recompute non-param local types FRESH each iteration: reset to UNKNOWN
-     (saving the old value), then unify all write-site RHS types. This lets
-     a local NARROW as block-param/return inference improves, instead of
-     monotonically widening to POLY from a stale early estimate. */
-  for (int s = 0; s < c->nscopes; s++)
-    for (int i = 0; i < c->scopes[s].nlocals; i++) {
-      LocalVar *lv = &c->scopes[s].locals[i];
-      /* stash old type in gc_root (unused by codegen) so we can detect
-         change; block params are typed elsewhere, so leave them alone */
-      /* rbs_seeded: pinned externally (an RBS signature, a desugar-synthesized
-         temp whose type IS its receiver's); the per-iteration reset must not
-         wipe it -- users of such a temp can precede its own (late, synthesized)
-         write in node order and would re-derive from UNKNOWN forever (#2723) */
-      if (!lv->is_param && !lv->is_block_param && !lv->rbs_seeded) {
-        lv->gc_root = (int)lv->type;
-        lv_set_type(lv, TY_UNKNOWN);
-      }
-      /* a parameter keeps its type, but what its body assigns it is
-         gathered afresh (infer_param_hash_value reads it) */
-      if (lv->is_param) lv->body_write = TY_UNKNOWN;
+static void iwt_reads_widened_scope(Compiler *c, int s, PinShadow *pins) {
+  int a = g_iwt_idx.sc_rw_off[s], b = g_iwt_idx.sc_rw_off[s + 1];
+  if (a == b) return;
+  Scope *sc = &c->scopes[s];
+  int nl = sc->nlocals, nrw_max = b - a;
+  /* Quick check: if no source local in this scope's edges is degraded, zero work. */
+  int any_deg = 0;
+  for (int k = a; k < b; k++) {
+    const IwtRwEdge *e = &g_iwt_idx.sc_rw[k];
+    LocalVar *dst = &sc->locals[e->dst_li];
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) continue;
+    if (ty_degraded(sc->locals[e->src_li].type)) { any_deg = 1; break; }
+  }
+  if (!any_deg) return;
+  int head_s[64], queue_s[64], next_s[64];
+  int *head = nl <= 64 ? head_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nl);
+  int *queue = nrw_max <= 64 ? queue_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nrw_max);
+  int *next = nrw_max <= 64 ? next_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nrw_max);
+  for (int i = 0; i < nl; i++) head[i] = -1;
+  int nq = 0;
+  for (int j = 0; j < nrw_max; j++) {
+    const IwtRwEdge *e = &g_iwt_idx.sc_rw[a + j];
+    LocalVar *dst = &sc->locals[e->dst_li];
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) {
+      next[j] = -1;
+      continue;
     }
-  /* Because of that reset, a site below that types a non-param local must NOT
-     report `changed` itself: it is comparing against UNKNOWN, so it answers
-     "changed" every round even when it re-derives exactly last round's type,
-     and the fixpoint never converges. The sweep at the end of this function
-     is the one that reports, by comparing against the type stashed above.
-     Eight sites did report, and between them they were why 70 of the repo's
-     own test programs ran the fixpoint to its 128-round cap (#4116). Ivars,
-     class variables, constants and parameters are NOT reset, so those sites
-     report normally. */
-  /* Re-seed loop-growth bigint locals inside the recompute frame (the
-     reset above would otherwise wipe the promotion each iteration). */
-  infer_bigint_loop_locals(c);
-  /* Seed pattern-bound case/in locals before the write-type loop reads
-     them: `r = case x; in n then n; end` needs `n` typed before the
-     result local unifies its arms, else it locks onto a stale estimate. */
-  changed |= infer_case_pattern_locals(c);
+    if (ty_degraded(sc->locals[e->src_li].type)) { next[j] = -1; queue[nq++] = j; }
+    else { next[j] = head[e->src_li]; head[e->src_li] = j; }
+  }
+  for (int q = 0; q < nq; q++) {
+    const IwtRwEdge *e = &g_iwt_idx.sc_rw[a + queue[q]];
+    LocalVar *dst = &sc->locals[e->dst_li];
+    if (ty_degraded(dst->type)) continue;
+    TyKind t = infer_type(c, e->val);
+    if (!ty_degraded(t)) continue;
+    pin_shadow_take(c, pins, dst, t, e->val);
+    if (!ty_degraded(dst->type)) continue;
+    for (int k = head[e->dst_li]; k >= 0; k = next[k]) queue[nq++] = k;
+    head[e->dst_li] = -1;
+  }
+  if (head != head_s) free(head);
+  if (queue != queue_s) free(queue);
+  if (next != next_s) free(next);
+}
 
-  /* Index ivar-write nodes by name for the empty-hash / typed-write promotion
-     guards on the InstanceVariableReadNode branches below. */
-  IvarWriteIndex ivw_ix;
-  ivw_index_build(c, &ivw_ix);
-  PinShadow pins = {0};
+static void infer_write_reads_widened_cached(Compiler *c, PinShadow *pins, const unsigned char *seed, int coupled_only) {
+  const IwtRwEdge *edges = coupled_only ? g_iwt_idx.coup_rw : g_iwt_idx.rw;
+  int ne = coupled_only ? g_iwt_idx.coup_rw_n : g_iwt_idx.rw_n;
+  if (ne == 0) return;
+  int *base = all_locals_base(c);
+  int nl = base[c->nscopes];
+  /* Fast check: if nothing can enter the initial queue, skip all work and allocations. */
+  int any_q = 0;
+  for (int j = 0; j < ne; j++) {
+    const IwtRwEdge *e = &edges[j];
+    LocalVar *dst = &c->scopes[e->dst_sc].locals[e->dst_li];
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) continue;
+    int ri = base[e->src_sc] + e->src_li;
+    if (seed ? seed[ri] : ty_degraded(c->scopes[e->src_sc].locals[e->src_li].type)) { any_q = 1; break; }
+  }
+  if (!any_q) { free(base); return; }
+  int *head = sp_xmalloc(sizeof(int) * (size_t)(nl > 0 ? nl : 1));
+  int *queue = sp_xmalloc(sizeof(int) * (size_t)ne);
+  int *next = sp_xmalloc(sizeof(int) * (size_t)ne);
+  for (int i = 0; i < nl; i++) head[i] = -1;
+  int nq = 0;
+  for (int j = 0; j < ne; j++) {
+    const IwtRwEdge *e = &edges[j];
+    LocalVar *dst = &c->scopes[e->dst_sc].locals[e->dst_li];
+    if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) {
+      next[j] = -1;
+      continue;
+    }
+    int ri = base[e->src_sc] + e->src_li;
+    if (seed ? seed[ri] : ty_degraded(c->scopes[e->src_sc].locals[e->src_li].type)) { next[j] = -1; queue[nq++] = j; }
+    else { next[j] = head[ri]; head[ri] = j; }
+  }
+  for (int q = 0; q < nq; q++) {
+    const IwtRwEdge *e = &edges[queue[q]];
+    LocalVar *dst = &c->scopes[e->dst_sc].locals[e->dst_li];
+    if (ty_degraded(dst->type)) continue;
+    TyKind t = infer_type(c, e->val);
+    if (!ty_degraded(t)) continue;
+    pin_shadow_take(c, pins, dst, t, e->val);
+    if (!ty_degraded(dst->type)) continue;
+    int di = base[e->dst_sc] + e->dst_li;
+    for (int k = head[di]; k >= 0; k = next[k]) queue[nq++] = k;
+    head[di] = -1;
+  }
+  free(base); free(head); free(queue); free(next);
+}
 
-  static struct {
-    const NodeTable *nt;
-    NtStamp st;
-    int count;
-    int *ids;
-    int n, cap;
-  } iwt_cache;
-  if (iwt_cache.nt != nt || !nt_stamp_holds(nt, iwt_cache.st, 1) || nt->count < iwt_cache.count) {
-    iwt_cache.n = 0;
+/* Walk a write's RHS expression for dry-run safety: rejects any nested local
+   write node (which reads lv->type directly without gc_root carry) and records
+   every same-scope local read whose last write is not strictly before cur_pos.
+   Does NOT filter on mutable is_param/is_block_param/rbs_seeded flags at build
+   time; runtime dry-run re-checks those flags per round. */
+static int iwt_collect_non_prior_reads(Compiler *c, const NodeTable *nt, int node,
+                                       int sc_idx, const Scope *sc, const int *last_w, int cur_pos,
+                                       int **out, int *n, int *cap, int base_n) {
+  if (node < 0) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_var_write_kind(k) || k == NK_MatchWriteNode || k == NK_MultiWriteNode) return 0;
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, node, "name");
+    Scope *rs = nm ? comp_scope_of(c, node) : NULL;
+    LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
+    if (lv && lv->owner == sc_idx) {
+      int li = (int)(lv - sc->locals);
+      if (li >= 0 && li < sc->nlocals && (last_w[li] < 0 || last_w[li] >= cur_pos)) {
+        for (int j = base_n; j < *n; j++) if ((*out)[j] == li) return 1;
+        SP_VEC_ENSURE(*out, *cap, *n + 1, 256);
+        (*out)[(*n)++] = li;
+      }
+    }
+    return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!iwt_collect_non_prior_reads(c, nt, ch, sc_idx, sc, last_w, cur_pos, out, n, cap, base_n))
+      return 0;
+  return 1;
+}
+
+static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_sig, int *out_has_tramp) {
+  const NodeTable *nt = c->nt;
+  unsigned long net_edits = an_nt_net_edits(nt);
+  if (g_iwt_fb.nt != nt || !nt_stamp_holds(nt, g_iwt_fb.st, 0) ||
+      g_iwt_fb.count != nt->count || g_iwt_fb.net_edits != net_edits) {
+    free(g_iwt_fb.blocks);
+    g_iwt_fb.blocks = fiber_new_blocks(c, &g_iwt_fb.n);
+    g_iwt_fb.nt = nt;
+    g_iwt_fb.st = nt_stamp(nt);
+    g_iwt_fb.net_edits = net_edits;
+    g_iwt_fb.count = nt->count;
+  }
+  if (g_iwt_ivw_nt != nt || g_iwt_ivw_cnt != nt->count || g_iwt_ivw_ver != nt->version) {
+    if (g_iwt_ivw_nt) ivw_index_free(&g_iwt_ivw);
+    ivw_index_build(c, &g_iwt_ivw);
+    g_iwt_ivw_nt = nt; g_iwt_ivw_cnt = nt->count; g_iwt_ivw_ver = nt->version;
+  }
+  if (g_iwt_cache.nt != nt || !nt_stamp_holds(nt, g_iwt_cache.st, 1) || nt->count < g_iwt_cache.count) {
+    g_iwt_cache.n = 0;
     for (int id = 0; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
       if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
           k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
           k != NK_LocalVariableAndWriteNode) continue;
-      SP_VEC_ENSURE(iwt_cache.ids, iwt_cache.cap, iwt_cache.n + 1, 256);
-      iwt_cache.ids[iwt_cache.n++] = id;
+      SP_VEC_ENSURE(g_iwt_cache.ids, g_iwt_cache.cap, g_iwt_cache.n + 1, 256);
+      g_iwt_cache.ids[g_iwt_cache.n++] = id;
     }
-    iwt_order_inner_first(nt, iwt_cache.ids, iwt_cache.n);
-    iwt_cache.nt = nt;
-    iwt_cache.st = nt_stamp(nt);
-    iwt_cache.count = nt->count;
+    iwt_order_inner_first(nt, g_iwt_cache.ids, g_iwt_cache.n);
+    g_iwt_cache.nt = nt;
+    g_iwt_cache.st = nt_stamp(nt);
+    g_iwt_cache.count = nt->count;
   }
-  else if (nt->count > iwt_cache.count) {
-    for (int id = iwt_cache.count; id < nt->count; id++) {
+  else if (nt->count > g_iwt_cache.count) {
+    for (int id = g_iwt_cache.count; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
       if (k != NK_MatchWriteNode && k != NK_LocalVariableWriteNode &&
           k != NK_LocalVariableOperatorWriteNode && k != NK_LocalVariableOrWriteNode &&
           k != NK_LocalVariableAndWriteNode) continue;
-      SP_VEC_ENSURE(iwt_cache.ids, iwt_cache.cap, iwt_cache.n + 1, 256);
-      iwt_cache.ids[iwt_cache.n++] = id;
+      SP_VEC_ENSURE(g_iwt_cache.ids, g_iwt_cache.cap, g_iwt_cache.n + 1, 256);
+      g_iwt_cache.ids[g_iwt_cache.n++] = id;
     }
-    iwt_cache.st = nt_stamp(nt);
-    iwt_cache.count = nt->count;
+    g_iwt_cache.st = nt_stamp(nt);
+    g_iwt_cache.count = nt->count;
   }
-
-  for (int wi = 0; wi < iwt_cache.n; wi++) {
-    int id = iwt_cache.ids[wi];
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k == NK_NONE) continue;
-    if (ty_k == NK_MatchWriteNode) {
-      /* `/(?<n>..)/ =~ str` binds each named group to a local: a String when
-         the group participated, nil otherwise (NULL-encoded), so type each
-         target as a nilable String. */
-      int tn = 0; const int *tv = nt_arr(nt, id, "targets", &tn);
-      for (int ti = 0; ti < tn; ti++) {
-        const char *tnm = nt_str(nt, tv[ti], "name");
-        if (!tnm) continue;
-        changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, tv[ti]), tnm), TY_STRING, -1);
-      }
-      continue;
-    }
-    const char *nm = nt_str(nt, id, "name");
-    TyKind newt = local_write_ty(c, id, 1);
-    if (id < c->node_cap) c->lw_joined[id] = newt;
-    if (!nm) continue;
-    changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, id), nm), newt, nt_ref(nt, id, "value"));
-  }
-  /* A `Hash.new(default)` written beside a typed Hash (`e = Hash.new("d")`
-     with `e = { "k" => 1 }` on another path): the default is a value the
-     hash answers, so it is part of the value type, as a global's or a
-     constant's slot takes it (slot_hash_variant_from_writes). Without it the
-     default was cast into the Integer slot's constructor. (After the writes:
-     the slot is derived again each round, the typed write maybe last.) */
-  for (int wi = 0; wi < iwt_cache.n; wi++) {
-    int id = iwt_cache.ids[wi];
-    if (nt_kind(nt, id) != NK_LocalVariableWriteNode || id >= c->node_cap || c->lw_joined[id] != TY_UNKNOWN) continue;
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *wlv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
-    if (wlv && !wlv->is_param && ty_is_hash(wlv->type) && wlv->type != TY_POLY_POLY_HASH) {
-      int dn = hash_new_default_arg(c, nt_ref(nt, id, "value"));
-      TyKind dt = dn >= 0 ? hash_default_value_ty(c, dn) : TY_UNKNOWN;
-      if (dt != TY_UNKNOWN) {
-        TyKind kt = ty_hash_key(wlv->type), vt = ty_unify(ty_hash_val(wlv->type), dt);
-        TyKind want = ty_hash_of(kt, vt);
-        if (!ty_is_hash(want)) want = (kt == TY_STRING) ? TY_STR_POLY_HASH : (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH : TY_POLY_POLY_HASH;
-        if (want != wlv->type) changed |= iwt_local_take(c, &pins, wlv, want, nt_ref(nt, id, "value"));
-      }
-    }
-  }
-
-  /* Second targeted pass for `x = recv.instance_eval/exec { ... }` (and
-     trampoline calls): the call's value is the block's last expression, which
-     may read a block-body local defined at a higher node id than this write.
-     Those locals were just typed by the main loop above, so recompute here so
-     `x` is not stranded at UNKNOWN by within-pass node ordering. */
   int has_any_tramp = 0;
   if (an_calls_named_first(c, "instance_eval") >= 0 || an_calls_named_first(c, "instance_exec") >= 0) {
     for (int si = 0; si < c->nscopes; si++) {
@@ -10317,18 +10491,11 @@ int infer_write_types(Compiler *c) {
       }
     }
   }
-  static struct {
-    const NodeTable *nt;
-    NtStamp st;
-    int count, has_tramp;
-    unsigned long edits;
-    int *ids;
-    int n, cap;
-  } iwt2_cache;
-  if (iwt2_cache.nt != nt || iwt2_cache.has_tramp != has_any_tramp ||
-      !nt_stamp_holds(nt, iwt2_cache.st, 0) || nt->count < iwt2_cache.count ||
-      (nt->edits - iwt2_cache.edits) != 2u * (unsigned)(nt->count - iwt2_cache.count)) {
-    iwt2_cache.n = 0;
+  *out_has_tramp = has_any_tramp;
+  if (g_iwt2_cache.nt != nt || g_iwt2_cache.has_tramp != has_any_tramp ||
+      !nt_stamp_holds(nt, g_iwt2_cache.st, 0) || nt->count < g_iwt2_cache.count ||
+      (nt->edits - g_iwt2_cache.edits) != 2u * (unsigned)(nt->count - g_iwt2_cache.count)) {
+    g_iwt2_cache.n = 0;
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
       int val_id = nt_ref(nt, id, "value");
       if (val_id < 0) continue;
@@ -10346,100 +10513,24 @@ int infer_write_types(Compiler *c) {
         }
       }
       if (!keep) continue;
-      SP_VEC_ENSURE(iwt2_cache.ids, iwt2_cache.cap, iwt2_cache.n + 1, 64);
-      iwt2_cache.ids[iwt2_cache.n++] = id;
+      SP_VEC_ENSURE(g_iwt2_cache.ids, g_iwt2_cache.cap, g_iwt2_cache.n + 1, 64);
+      g_iwt2_cache.ids[g_iwt2_cache.n++] = id;
     }
-    iwt2_cache.nt = nt;
-    iwt2_cache.st = nt_stamp(nt);
-    iwt2_cache.count = nt->count;
-    iwt2_cache.edits = nt->edits;
-    iwt2_cache.has_tramp = has_any_tramp;
+    g_iwt2_cache.nt = nt;
+    g_iwt2_cache.st = nt_stamp(nt);
+    g_iwt2_cache.count = nt->count;
+    g_iwt2_cache.edits = nt->edits;
+    g_iwt2_cache.has_tramp = has_any_tramp;
   }
-  else if (nt->count > iwt2_cache.count) {
-    iwt2_cache.st = nt_stamp(nt);
-    iwt2_cache.count = nt->count;
-    iwt2_cache.edits = nt->edits;
+  else if (nt->count > g_iwt2_cache.count) {
+    g_iwt2_cache.st = nt_stamp(nt);
+    g_iwt2_cache.count = nt->count;
+    g_iwt2_cache.edits = nt->edits;
   }
-  for (int i2 = 0; i2 < iwt2_cache.n; i2++) {
-    int id = iwt2_cache.ids[i2];
-    int val_id = nt_ref(nt, id, "value");
-    if (val_id < 0) continue;
-    /* A desugar that spells a node as a sequence of temp writes (an index
-       op-write on a user `[]`: `x = (__ixr = x; __ixr[k] || ...)`) appends
-       those writes at higher node ids too, so the main loop read its temps
-       still reset. Typed from the reset temp on one round and the settled
-       one on the next, `x` alternated and the fixpoint ran to its cap. */
-    if (nt_kind(nt, val_id) == NK_ParenthesesNode) {
-      const char *pnm = nt_str(nt, id, "name");
-      LocalVar *plv = pnm ? scope_local(comp_scope_of(c, id), pnm) : NULL;
-      if (plv && !plv->is_param && !plv->is_block_param) {
-        /* (inner temps first: typed outer first, a temp nested in a temp's value was read still reset, #14103) */
-        changed |= iwt_paren_temps(c, &pins, val_id, 0);
-        TyKind pt = infer_type(c, val_id);
-        changed |= pin_shadow_take(c, &pins, plv, pt == TY_NIL ? TY_POLY : pt, val_id);
-        /* and the temps, which read `x` before this widened it */
-        changed |= iwt_paren_temps(c, &pins, val_id, 0);
-      }
-      continue;
-    }
-    /* A sequence or a conditional that binds a local of its own and answers
-       it (`x = begin; c = args.shift; c; end`, a `case` arm doing the same)
-       has that write at a higher node id as well: the main loop read `c`
-       reset and left `x` UNKNOWN on every round, so a pass that decides on
-       the type of `x` as a receiver never saw it. */
-    NodeKind vk = nt_kind(nt, val_id);
-    if (vk == NK_BeginNode || vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode) {
-      const char *snm = nt_str(nt, id, "name");
-      LocalVar *slv = snm ? scope_local(comp_scope_of(c, id), snm) : NULL;
-      if (slv && !slv->is_param && !slv->is_block_param) {
-        TyKind st = infer_type(c, val_id);
-        changed |= pin_shadow_take(c, &pins, slv, st == TY_NIL ? TY_POLY : st, val_id);
-      }
-      continue;
-    }
-    if (vk != NK_CallNode) continue;
-    if (nt_ref(nt, val_id, "block") < 0) continue;
-    const char *vnm = nt_str(nt, val_id, "name");
-    int vrecv = nt_ref(nt, val_id, "receiver");
-    if (!vnm || vrecv < 0) continue;
-    int is_ie = is_instance_eval_family(vnm);
-    if (!is_ie && has_any_tramp) {
-      TyKind vrt = infer_type(c, vrecv);
-      int tramp = ty_is_object(vrt) &&
-                  comp_trampoline_kind(c, call_target(c, val_id, ty_object_class(vrt), vnm, 0, NULL));
-      if (!tramp && !subtree_writes_any_local(nt, nt_ref(nt, val_id, "block"))) continue;
-    }
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
-    if (!lv || lv->is_param || lv->is_block_param) continue;
-    TyKind newt = infer_type(c, val_id);
-    if (newt == TY_NIL) newt = TY_POLY;
-    /* see the note at the multi-write arm below: no type `changed` for a plain
-       local this pass reset, only a newly set monotonic range_float_end flag. */
-    changed |= pin_shadow_take(c, &pins, lv, newt, val_id);
-  }
-
-  changed |= infer_write_multi_assign_pinned(c, nt, NULL);
-  infer_write_reads_widened(c, nt, &pins, NULL);
-  pin_shadow_lift(&pins);
-
-  changed |= infer_case_pattern_locals(c);
-
-  /* case/when with a lambda predicate: Ruby dispatches `pattern === x` and
-     Proc#=== calls the lambda with the scrutinee, so the lambda's parameter
-     takes the predicate's type (#2439). */
-  static struct {
-    const NodeTable *nt;
-    NtStamp st;
-    int count;
-    unsigned long edits;
-    int *ids;
-    int n, cap;
-  } iwt_lcase;
-  if (iwt_lcase.nt != nt || !nt_stamp_holds(nt, iwt_lcase.st, 1) ||
-      nt->count < iwt_lcase.count ||
-      (nt->edits - iwt_lcase.edits) != 2u * (unsigned)(nt->count - iwt_lcase.count)) {
-    iwt_lcase.n = 0;
+  if (g_iwt_lcase.nt != nt || !nt_stamp_holds(nt, g_iwt_lcase.st, 1) ||
+      nt->count < g_iwt_lcase.count ||
+      (nt->edits - g_iwt_lcase.edits) != 2u * (unsigned)(nt->count - g_iwt_lcase.count)) {
+    g_iwt_lcase.n = 0;
     NT_FOREACH_KIND(nt, NK_CaseNode, id) {
       if (nt_ref(nt, id, "predicate") < 0) continue;
       int cnw = 0; const int *cwhens = nt_arr(nt, id, "conditions", &cnw);
@@ -10450,21 +10541,803 @@ int infer_write_types(Compiler *c) {
           if (nt_kind(nt, conds[j]) == NK_LambdaNode) { has_lam = 1; break; }
       }
       if (!has_lam) continue;
-      SP_VEC_ENSURE(iwt_lcase.ids, iwt_lcase.cap, iwt_lcase.n + 1, 16);
-      iwt_lcase.ids[iwt_lcase.n++] = id;
+      SP_VEC_ENSURE(g_iwt_lcase.ids, g_iwt_lcase.cap, g_iwt_lcase.n + 1, 16);
+      g_iwt_lcase.ids[g_iwt_lcase.n++] = id;
     }
-    iwt_lcase.nt = nt;
-    iwt_lcase.st = nt_stamp(nt);
-    iwt_lcase.count = nt->count;
-    iwt_lcase.edits = nt->edits;
+    g_iwt_lcase.nt = nt;
+    g_iwt_lcase.st = nt_stamp(nt);
+    g_iwt_lcase.count = nt->count;
+    g_iwt_lcase.edits = nt->edits;
   }
-  else if (nt->count > iwt_lcase.count) {
-    iwt_lcase.st = nt_stamp(nt);
-    iwt_lcase.count = nt->count;
-    iwt_lcase.edits = nt->edits;
+  else if (nt->count > g_iwt_lcase.count) {
+    g_iwt_lcase.st = nt_stamp(nt);
+    g_iwt_lcase.count = nt->count;
+    g_iwt_lcase.edits = nt->edits;
   }
-  for (int li = 0; li < iwt_lcase.n; li++) {
-    int id = iwt_lcase.ids[li];
+
+  int ns = c->nscopes;
+  unsigned sidx_gen = comp_scope_index_gen(), loc_gen = comp_locals_gen();
+  int bi_ready = bi_memo_mark_scopes(c, NULL, 0);
+  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st, 0) &&
+      g_iwt_idx.net_edits == net_edits && g_iwt_idx.sc_flags_sig == sc_flags_sig &&
+      g_iwt_idx.count == nt->count &&
+      g_iwt_idx.nscopes == ns && g_iwt_idx.nlocals == total_nlocals &&
+      g_iwt_idx.scope_edit_gen == c->scope_edit_gen && g_iwt_idx.scope_idx_gen == sidx_gen &&
+      g_iwt_idx.nscope_rewrites == c->nscope_rewrites && g_iwt_idx.locals_gen == loc_gen &&
+      g_iwt_idx.has_tramp == has_any_tramp && g_iwt_idx.bi_ready == bi_ready)
+    return;
+
+  if (ns + 1 > g_iwt_idx.sc_cap) {
+    int ncap = ns + 1;
+    g_iwt_idx.isol = sp_xrealloc(g_iwt_idx.isol, (size_t)ncap);
+    g_iwt_idx.acyclic = sp_xrealloc(g_iwt_idx.acyclic, (size_t)ncap);
+    g_iwt_idx.sc_w_off = sp_xrealloc(g_iwt_idx.sc_w_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.sc_iwt2_off = sp_xrealloc(g_iwt_idx.sc_iwt2_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.sc_rw_off = sp_xrealloc(g_iwt_idx.sc_rw_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.du_off = sp_xrealloc(g_iwt_idx.du_off, sizeof(int) * (size_t)ncap);
+    g_iwt_idx.sc_cap = ncap;
+  }
+  unsigned char *isol = g_iwt_idx.isol;
+  for (int s = 0; s < ns; s++) {
+    const Scope *sc = &c->scopes[s];
+    int ok = bi_ready && !sc->has_env_child && sc->env_host <= 0 &&
+             !sc->yields && !sc->blk_param && !sc->is_lowered_yield && !sc->is_proc_form;
+    for (int i = 0; ok && i < sc->nlocals; i++)
+      if (sc->locals[i].owner != s) ok = 0;
+    isol[s] = (unsigned char)ok;
+  }
+  if (bi_ready) bi_memo_mark_scopes(c, isol, ns);
+
+  /* Mark scopes touched by MultiWrite, CaseMatch, iwt_lcase, or LocalVariableTargetNode
+     as non-isolated; iwt2_cache writes stay per-scope inside Phase 1A. */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
+    Scope *ws = comp_scope_of(c, id);
+    if (ws) isol[ws - c->scopes] = 0;
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, id) {
+    Scope *ws = comp_scope_of(c, id);
+    if (!ws) continue;
+    isol[ws - c->scopes] = 0;
+    const char *nm = nt_str(nt, id, "name");
+    LocalVar *lv = nm ? scope_local(ws, nm) : NULL;
+    if (lv && lv->owner >= 0 && lv->owner < ns) isol[lv->owner] = 0;
+  }
+  NT_FOREACH_KIND(nt, NK_CaseMatchNode, id) {
+    Scope *ws = comp_scope_of(c, id);
+    if (ws) isol[ws - c->scopes] = 0;
+    int cn = 0; const int *conds = nt_arr(nt, id, "conditions", &cn);
+    for (int ci = 0; ci < cn; ci++) {
+      Scope *ms = comp_scope_of(c, conds[ci]);
+      if (ms) isol[ms - c->scopes] = 0;
+      if (nt_kind(nt, conds[ci]) != NK_InNode) continue;
+      int pat = nt_ref(nt, conds[ci], "pattern");
+      if (pat >= 0 && nt_is_cond_kind(nt_kind(nt, pat))) {
+        int stmts = nt_ref(nt, pat, "statements"), bn = 0;
+        const int *body = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
+        pat = bn > 0 ? body[0] : -1;
+      }
+      if (pat >= 0 && nt_kind(nt, pat) == NK_LambdaNode) {
+        Scope *ls = comp_scope_of(c, pat);
+        if (ls) isol[ls - c->scopes] = 0;
+      }
+    }
+  }
+  for (int li = 0; li < g_iwt_lcase.n; li++) {
+    int id = g_iwt_lcase.ids[li];
+    Scope *ws = comp_scope_of(c, id);
+    if (ws) isol[ws - c->scopes] = 0;
+    int cnw = 0; const int *cwhens = nt_arr(nt, id, "conditions", &cnw);
+    for (int w = 0; w < cnw; w++) {
+      int wc = 0; const int *conds = nt_arr(nt, cwhens[w], "conditions", &wc);
+      for (int j = 0; j < wc; j++)
+        if (nt_kind(nt, conds[j]) == NK_LambdaNode) {
+          Scope *ls = comp_scope_of(c, conds[j]);
+          if (ls) isol[ls - c->scopes] = 0;
+        }
+    }
+  }
+
+  /* Index all du_read_maybe_unset candidate reads by lv->owner (do not filter
+     on mutable is_param/is_block_param/rbs_seeded here; runtime checks them). */
+  static const NodeKind du_rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
+                                    NK_LocalVariableOperatorWriteNode };
+  int *du_cnt = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+  int du_tot = 0;
+  for (int q = 0; q < 3; q++)
+    for (int r = comp_kind_first(c, (int)du_rk[q]); r >= 0; r = comp_kind_next(c, r)) {
+      if (nt_kind(nt, r) != du_rk[q]) continue;
+      const char *nm = nt_str(nt, r, "name");
+      Scope *rs = nm ? comp_scope_of(c, r) : NULL;
+      LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
+      if (lv && lv->owner >= 0 && lv->owner < ns) {
+        du_cnt[lv->owner]++;
+        du_tot++;
+      }
+    }
+  g_iwt_idx.du_off[0] = 0;
+  for (int s = 0; s < ns; s++) g_iwt_idx.du_off[s + 1] = g_iwt_idx.du_off[s] + du_cnt[s];
+  if (du_tot > g_iwt_idx.du_cap) {
+    g_iwt_idx.du_reads = sp_xrealloc(g_iwt_idx.du_reads, sizeof(IwtScWrite) * (size_t)(du_tot > 0 ? du_tot : 1));
+    g_iwt_idx.du_cap = du_tot;
+  }
+  for (int s = 0; s < ns; s++) du_cnt[s] = g_iwt_idx.du_off[s];
+  for (int q = 0; q < 3; q++)
+    for (int r = comp_kind_first(c, (int)du_rk[q]); r >= 0; r = comp_kind_next(c, r)) {
+      if (nt_kind(nt, r) != du_rk[q]) continue;
+      const char *nm = nt_str(nt, r, "name");
+      Scope *rs = nm ? comp_scope_of(c, r) : NULL;
+      LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
+      if (!lv || lv->owner < 0 || lv->owner >= ns) continue;
+      Scope *osc = &c->scopes[lv->owner];
+      int pos = du_cnt[lv->owner]++;
+      g_iwt_idx.du_reads[pos].id = r;
+      g_iwt_idx.du_reads[pos].lv_idx = (int)(lv - osc->locals);
+    }
+  free(du_cnt);
+
+  /* Resolve g_iwt_cache writes once: check cross-scope writes & collect hread. */
+  int ncw = g_iwt_cache.n;
+  int *w_sc = sp_xmalloc(sizeof(int) * (size_t)(ncw > 0 ? ncw : 1));
+  int *w_own = sp_xmalloc(sizeof(int) * (size_t)(ncw > 0 ? ncw : 1));
+  int *w_li = sp_xmalloc(sizeof(int) * (size_t)(ncw > 0 ? ncw : 1));
+  g_iwt_idx.hread_n = 0;
+  for (int wi = 0; wi < ncw; wi++) {
+    int id = g_iwt_cache.ids[wi];
+    NodeKind k = nt_kind(nt, id);
+    w_sc[wi] = -1; w_own[wi] = -1; w_li[wi] = -1;
+    if (k == NK_NONE) continue;
+    if (k == NK_MatchWriteNode) {
+      Scope *ws = comp_scope_of(c, id);
+      if (ws) isol[ws - c->scopes] = 0;
+      int tn = 0; const int *tv = nt_arr(nt, id, "targets", &tn);
+      for (int ti = 0; ti < tn; ti++) {
+        Scope *ts = comp_scope_of(c, tv[ti]);
+        if (ts) isol[ts - c->scopes] = 0;
+        const char *tnm = nt_str(nt, tv[ti], "name");
+        LocalVar *tlv = (ts && tnm) ? scope_local(ts, tnm) : NULL;
+        if (tlv && tlv->owner >= 0 && tlv->owner < ns) isol[tlv->owner] = 0;
+      }
+      continue;
+    }
+    Scope *ws = comp_scope_of(c, id);
+    int wsi = ws ? (int)(ws - c->scopes) : -1;
+    const char *nm = nt_str(nt, id, "name");
+    LocalVar *lv = (ws && nm) ? scope_local(ws, nm) : NULL;
+    w_sc[wi] = wsi;
+    if (lv && lv->owner >= 0 && lv->owner < ns) {
+      Scope *osc = &c->scopes[lv->owner];
+      w_own[wi] = lv->owner;
+      w_li[wi] = (int)(lv - osc->locals);
+      if (lv->owner != wsi || nt_int(nt, id, "depth", 0) > 0) {
+        if (wsi >= 0 && wsi < ns) isol[wsi] = 0;
+        isol[lv->owner] = 0;
+      }
+    }
+    else if (wsi >= 0 && wsi < ns) {
+      isol[wsi] = 0;
+    }
+    if (k == NK_LocalVariableWriteNode && lv && lv->owner >= 0 && lv->owner < ns) {
+      int value = nt_ref(nt, id, "value");
+      if (value >= 0 && nt_kind(nt, value) == NK_CallNode) {
+        const char *cn = nt_str(nt, value, "name");
+        if (cn && sp_streq(cn, "[]") && nt_ref(nt, value, "block") < 0) {
+          int args = nt_ref(nt, value, "arguments"), argc = 0;
+          if (args >= 0) nt_arr(nt, args, "arguments", &argc);
+          if (argc == 1) {
+            SP_VEC_ENSURE(g_iwt_idx.hread, g_iwt_idx.hread_cap, g_iwt_idx.hread_n + 1, 64);
+            IwtHashRead *hr = &g_iwt_idx.hread[g_iwt_idx.hread_n++];
+            hr->recv = nt_ref(nt, value, "receiver");
+            hr->sc_idx = lv->owner; hr->lv_idx = w_li[wi];
+          }
+        }
+      }
+    }
+  }
+
+  /* Collect infer_write_reads_widened edges once (in exact NK_LocalVariableWriteNode order). */
+  g_iwt_idx.rw_n = 0;
+  int nlw = 0;
+  const int *lws = nt_nodes_of_kind(nt, NK_LocalVariableWriteNode, &nlw);
+  for (int j = 0; j < nlw; j++) {
+    int id = lws[j];
+    int v = nt_ref(nt, id, "value");
+    Scope *rs = NULL;
+    LocalVar *rl = value_read_root(c, nt, v, &rs);
+    if (!rl || !rs) continue;
+    const char *wn = nt_str(nt, id, "name");
+    Scope *wsc = comp_scope_of(c, id);
+    LocalVar *lv = wn && wsc ? scope_local(wsc, wn) : NULL;
+    if (!lv || lv == rl || lv->owner < 0 || lv->owner >= ns || rl->owner < 0 || rl->owner >= ns) continue;
+    int dst_sc = lv->owner, src_sc = rl->owner;
+    if (dst_sc != src_sc) isol[dst_sc] = 0;
+    SP_VEC_ENSURE(g_iwt_idx.rw, g_iwt_idx.rw_cap, g_iwt_idx.rw_n + 1, 128);
+    IwtRwEdge *e = &g_iwt_idx.rw[g_iwt_idx.rw_n++];
+    e->val = v;
+    e->dst_sc = dst_sc; e->dst_li = (int)(lv - c->scopes[dst_sc].locals);
+    e->src_sc = src_sc; e->src_li = (int)(rl - c->scopes[src_sc].locals);
+  }
+
+  /* Partition writes into isolated per-scope CSR and coupled flat array. */
+  int *sc_cnt = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+  int iso_w_tot = 0, coup_w_tot = 0;
+  for (int wi = 0; wi < ncw; wi++) {
+    int id = g_iwt_cache.ids[wi];
+    if (nt_kind(nt, id) == NK_NONE) continue;
+    int s = w_sc[wi];
+    if (s >= 0 && s < ns && isol[s] && w_li[wi] >= 0) { sc_cnt[s]++; iso_w_tot++; }
+    else coup_w_tot++;
+  }
+  g_iwt_idx.sc_w_off[0] = 0;
+  for (int s = 0; s < ns; s++) g_iwt_idx.sc_w_off[s + 1] = g_iwt_idx.sc_w_off[s] + sc_cnt[s];
+  if (iso_w_tot > g_iwt_idx.sc_w_cap) {
+    g_iwt_idx.sc_w = sp_xrealloc(g_iwt_idx.sc_w, sizeof(IwtScWrite) * (size_t)(iso_w_tot > 0 ? iso_w_tot : 1));
+    g_iwt_idx.sc_w_cap = iso_w_tot;
+  }
+  if (coup_w_tot > g_iwt_idx.coup_w_cap) {
+    g_iwt_idx.coup_w = sp_xrealloc(g_iwt_idx.coup_w, sizeof(IwtCoupWrite) * (size_t)(coup_w_tot > 0 ? coup_w_tot : 1));
+    g_iwt_idx.coup_w_cap = coup_w_tot;
+  }
+  g_iwt_idx.coup_w_n = 0;
+  for (int s = 0; s < ns; s++) sc_cnt[s] = g_iwt_idx.sc_w_off[s];
+  for (int wi = 0; wi < ncw; wi++) {
+    int id = g_iwt_cache.ids[wi];
+    if (nt_kind(nt, id) == NK_NONE) continue;
+    int s = w_sc[wi];
+    if (s >= 0 && s < ns && isol[s] && w_li[wi] >= 0) {
+      int pos = sc_cnt[s]++;
+      g_iwt_idx.sc_w[pos].id = id;
+      g_iwt_idx.sc_w[pos].lv_idx = w_li[wi];
+    }
+    else {
+      IwtCoupWrite *cw = &g_iwt_idx.coup_w[g_iwt_idx.coup_w_n++];
+      cw->id = id;
+      cw->own_sc = w_own[wi];
+      cw->lv_idx = w_li[wi];
+    }
+  }
+  free(w_sc); free(w_own); free(w_li);
+
+  /* Partition iwt2_cache into isolated per-scope CSR and coupled flat array. */
+  memset(sc_cnt, 0, sizeof(int) * (size_t)(ns > 0 ? ns : 1));
+  int iso_i2_tot = 0, coup_i2_tot = 0;
+  for (int i2 = 0; i2 < g_iwt2_cache.n; i2++) {
+    Scope *ws = comp_scope_of(c, g_iwt2_cache.ids[i2]);
+    int s = ws ? (int)(ws - c->scopes) : -1;
+    if (s >= 0 && s < ns && isol[s]) { sc_cnt[s]++; iso_i2_tot++; }
+    else coup_i2_tot++;
+  }
+  g_iwt_idx.sc_iwt2_off[0] = 0;
+  for (int s = 0; s < ns; s++) g_iwt_idx.sc_iwt2_off[s + 1] = g_iwt_idx.sc_iwt2_off[s] + sc_cnt[s];
+  if (iso_i2_tot > g_iwt_idx.sc_iwt2_cap) {
+    g_iwt_idx.sc_iwt2 = sp_xrealloc(g_iwt_idx.sc_iwt2, sizeof(int) * (size_t)(iso_i2_tot > 0 ? iso_i2_tot : 1));
+    g_iwt_idx.sc_iwt2_cap = iso_i2_tot;
+  }
+  if (coup_i2_tot > g_iwt_idx.coup_iwt2_cap) {
+    g_iwt_idx.coup_iwt2 = sp_xrealloc(g_iwt_idx.coup_iwt2, sizeof(int) * (size_t)(coup_i2_tot > 0 ? coup_i2_tot : 1));
+    g_iwt_idx.coup_iwt2_cap = coup_i2_tot;
+  }
+  g_iwt_idx.coup_iwt2_n = 0;
+  for (int s = 0; s < ns; s++) sc_cnt[s] = g_iwt_idx.sc_iwt2_off[s];
+  for (int i2 = 0; i2 < g_iwt2_cache.n; i2++) {
+    int id = g_iwt2_cache.ids[i2];
+    Scope *ws = comp_scope_of(c, id);
+    int s = ws ? (int)(ws - c->scopes) : -1;
+    if (s >= 0 && s < ns && isol[s]) g_iwt_idx.sc_iwt2[sc_cnt[s]++] = id;
+    else g_iwt_idx.coup_iwt2[g_iwt_idx.coup_iwt2_n++] = id;
+  }
+
+  /* Partition rw edges into isolated per-scope CSR and coupled flat array. */
+  memset(sc_cnt, 0, sizeof(int) * (size_t)(ns > 0 ? ns : 1));
+  int iso_rw_tot = 0, coup_rw_tot = 0;
+  for (int j = 0; j < g_iwt_idx.rw_n; j++) {
+    int ds = g_iwt_idx.rw[j].dst_sc;
+    if (isol[ds]) { sc_cnt[ds]++; iso_rw_tot++; }
+    else coup_rw_tot++;
+  }
+  g_iwt_idx.sc_rw_off[0] = 0;
+  for (int s = 0; s < ns; s++) g_iwt_idx.sc_rw_off[s + 1] = g_iwt_idx.sc_rw_off[s] + sc_cnt[s];
+  if (iso_rw_tot > g_iwt_idx.sc_rw_cap) {
+    g_iwt_idx.sc_rw = sp_xrealloc(g_iwt_idx.sc_rw, sizeof(IwtRwEdge) * (size_t)(iso_rw_tot > 0 ? iso_rw_tot : 1));
+    g_iwt_idx.sc_rw_cap = iso_rw_tot;
+  }
+  if (coup_rw_tot > g_iwt_idx.coup_rw_cap) {
+    g_iwt_idx.coup_rw = sp_xrealloc(g_iwt_idx.coup_rw, sizeof(IwtRwEdge) * (size_t)(coup_rw_tot > 0 ? coup_rw_tot : 1));
+    g_iwt_idx.coup_rw_cap = coup_rw_tot;
+  }
+  g_iwt_idx.coup_rw_n = 0;
+  for (int s = 0; s < ns; s++) sc_cnt[s] = g_iwt_idx.sc_rw_off[s];
+  for (int j = 0; j < g_iwt_idx.rw_n; j++) {
+    int ds = g_iwt_idx.rw[j].dst_sc;
+    if (isol[ds]) g_iwt_idx.sc_rw[sc_cnt[ds]++] = g_iwt_idx.rw[j];
+    else g_iwt_idx.coup_rw[g_iwt_idx.coup_rw_n++] = g_iwt_idx.rw[j];
+  }
+  free(sc_cnt);
+
+  /* Scopes with zero writes in iwt_cache stay on the coupled path (empty & fast). */
+  for (int s = 0; s < ns; s++)
+    if (isol[s] && g_iwt_idx.sc_w_off[s] == g_iwt_idx.sc_w_off[s + 1]) isol[s] = 0;
+
+  /* Compute dry-run eligibility, last-write marks, and non-prior local reads
+     for isolated scopes (including plain, op=, ||=, &&= writes and self/multi
+     writes; runtime checks confirm every non-prior read matches reset state). */
+  if (total_nlocals + 1 > g_iwt_idx.lv_written_cap) {
+    g_iwt_idx.lv_written = sp_xrealloc(g_iwt_idx.lv_written, (size_t)(total_nlocals + 1));
+    g_iwt_idx.lv_written_cap = total_nlocals + 1;
+  }
+  g_iwt_idx.sc_w_rd_off = sp_xrealloc(g_iwt_idx.sc_w_rd_off, sizeof(int) * (size_t)(iso_w_tot + 1));
+  g_iwt_idx.sc_w_rd_n = 0;
+  memset(g_iwt_idx.acyclic, 0, (size_t)(ns > 0 ? ns : 1));
+  if (total_nlocals > 0) memset(g_iwt_idx.lv_written, 0, (size_t)total_nlocals);
+  int *last_w_buf = NULL, last_w_cap = 0;
+  for (int s = 0, lv_base = 0; s < ns; lv_base += c->scopes[s].nlocals, s++) {
+    const Scope *sc = &c->scopes[s];
+    int wa = g_iwt_idx.sc_w_off[s], wb = g_iwt_idx.sc_w_off[s + 1];
+    if (!isol[s] || g_iwt_idx.sc_iwt2_off[s] != g_iwt_idx.sc_iwt2_off[s + 1]) {
+      for (int wi = wa; wi < wb; wi++) g_iwt_idx.sc_w_rd_off[wi] = g_iwt_idx.sc_w_rd_n;
+      continue;
+    }
+    int nl = sc->nlocals;
+    if (nl > last_w_cap) {
+      last_w_cap = nl > 64 ? nl : 64;
+      last_w_buf = sp_xrealloc(last_w_buf, sizeof(int) * (size_t)last_w_cap);
+    }
+    for (int i = 0; i < nl; i++) last_w_buf[i] = -1;
+    int ac = 1;
+    for (int wi = wa; wi < wb; wi++) {
+      int id = g_iwt_idx.sc_w[wi].id;
+      int li = g_iwt_idx.sc_w[wi].lv_idx;
+      g_iwt_idx.sc_w[wi].is_last = 0;
+      NodeKind wk = nt_kind(nt, id);
+      if ((wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode &&
+           wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) ||
+          li < 0 || li >= nl) { ac = 0; break; }
+      last_w_buf[li] = wi - wa;
+    }
+    if (!ac) {
+      for (int wi = wa; wi < wb; wi++) g_iwt_idx.sc_w_rd_off[wi] = g_iwt_idx.sc_w_rd_n;
+      continue;
+    }
+    int rd_start = g_iwt_idx.sc_w_rd_n;
+    for (int wi = wa; wi < wb; wi++) {
+      int li = g_iwt_idx.sc_w[wi].lv_idx;
+      if (wi - wa == last_w_buf[li]) g_iwt_idx.sc_w[wi].is_last = 1;
+      int base_n = g_iwt_idx.sc_w_rd_n;
+      g_iwt_idx.sc_w_rd_off[wi] = base_n;
+      int val = nt_ref(nt, g_iwt_idx.sc_w[wi].id, "value");
+      if (!iwt_collect_non_prior_reads(c, nt, val, s, sc, last_w_buf, wi - wa,
+                                       &g_iwt_idx.sc_w_rd, &g_iwt_idx.sc_w_rd_n, &g_iwt_idx.sc_w_rd_cap, base_n)) {
+        ac = 0;
+        break;
+      }
+    }
+    if (!ac) {
+      g_iwt_idx.sc_w_rd_n = rd_start;
+      for (int wi = wa; wi < wb; wi++) g_iwt_idx.sc_w_rd_off[wi] = rd_start;
+      continue;
+    }
+    g_iwt_idx.acyclic[s] = 1;
+    for (int i = 0; i < nl; i++)
+      if (last_w_buf[i] >= 0) g_iwt_idx.lv_written[lv_base + i] = 1;
+  }
+  g_iwt_idx.sc_w_rd_off[iso_w_tot] = g_iwt_idx.sc_w_rd_n;
+  free(last_w_buf);
+
+  g_iwt_idx.c = c;
+  g_iwt_idx.nt = nt;
+  g_iwt_idx.st = nt_stamp(nt);
+  g_iwt_idx.net_edits = net_edits;
+  g_iwt_idx.sc_flags_sig = sc_flags_sig;
+  g_iwt_idx.count = nt->count;
+  g_iwt_idx.nscopes = ns;
+  g_iwt_idx.nlocals = total_nlocals;
+  g_iwt_idx.scope_edit_gen = c->scope_edit_gen;
+  g_iwt_idx.scope_idx_gen = sidx_gen;
+  g_iwt_idx.nscope_rewrites = c->nscope_rewrites;
+  g_iwt_idx.locals_gen = loc_gen;
+  g_iwt_idx.has_tramp = has_any_tramp;
+  g_iwt_idx.bi_ready = bi_ready;
+}
+
+static int iwt_apply_hash_new_default(Compiler *c, PinShadow *pins, int id, LocalVar *wlv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_LocalVariableWriteNode || id >= c->node_cap || c->lw_joined[id] != TY_UNKNOWN) return 0;
+  if (!wlv || wlv->is_param || !ty_is_hash(wlv->type) || wlv->type == TY_POLY_POLY_HASH) return 0;
+  int dn = hash_new_default_arg(c, nt_ref(nt, id, "value"));
+  TyKind dt = dn >= 0 ? hash_default_value_ty(c, dn) : TY_UNKNOWN;
+  if (dt == TY_UNKNOWN) return 0;
+  TyKind kt = ty_hash_key(wlv->type), vt = ty_unify(ty_hash_val(wlv->type), dt);
+  TyKind want = ty_hash_of(kt, vt);
+  if (!ty_is_hash(want)) want = (kt == TY_STRING) ? TY_STR_POLY_HASH : (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH : TY_POLY_POLY_HASH;
+  return want != wlv->type ? iwt_local_take(c, pins, wlv, want, nt_ref(nt, id, "value")) : 0;
+}
+
+static int iwt_apply_iwt2_write(Compiler *c, PinShadow *pins, int id, Scope *sc_hint, int has_any_tramp) {
+  const NodeTable *nt = c->nt;
+  int val_id = nt_ref(nt, id, "value");
+  if (val_id < 0) return 0;
+  NodeKind vk = nt_kind(nt, val_id);
+  Scope *sc = sc_hint ? sc_hint : comp_scope_of(c, id);
+  if (vk == NK_ParenthesesNode) {
+    const char *pnm = nt_str(nt, id, "name");
+    LocalVar *plv = pnm ? scope_local(sc, pnm) : NULL;
+    if (!plv || plv->is_param || plv->is_block_param) return 0;
+    int ch = iwt_paren_temps(c, pins, val_id, 0);
+    TyKind pt = infer_type(c, val_id);
+    ch |= pin_shadow_take(c, pins, plv, pt == TY_NIL ? TY_POLY : pt, val_id);
+    ch |= iwt_paren_temps(c, pins, val_id, 0);
+    return ch;
+  }
+  if (vk == NK_BeginNode || vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode) {
+    const char *snm = nt_str(nt, id, "name");
+    LocalVar *slv = snm ? scope_local(sc, snm) : NULL;
+    if (!slv || slv->is_param || slv->is_block_param) return 0;
+    TyKind st = infer_type(c, val_id);
+    return pin_shadow_take(c, pins, slv, st == TY_NIL ? TY_POLY : st, val_id);
+  }
+  if (vk != NK_CallNode || nt_ref(nt, val_id, "block") < 0) return 0;
+  const char *vnm = nt_str(nt, val_id, "name");
+  int vrecv = nt_ref(nt, val_id, "receiver");
+  if (!vnm || vrecv < 0) return 0;
+  int is_ie = is_instance_eval_family(vnm);
+  if (!is_ie && has_any_tramp) {
+    TyKind vrt = infer_type(c, vrecv);
+    int tramp = ty_is_object(vrt) &&
+                comp_trampoline_kind(c, call_target(c, val_id, ty_object_class(vrt), vnm, 0, NULL));
+    if (!tramp && !subtree_writes_any_local(nt, nt_ref(nt, val_id, "block"))) return 0;
+  }
+  const char *nm = nt_str(nt, id, "name");
+  LocalVar *lv = nm ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param) return 0;
+  TyKind newt = infer_type(c, val_id);
+  if (newt == TY_NIL) newt = TY_POLY;
+  return pin_shadow_take(c, pins, lv, newt, val_id);
+}
+
+int infer_write_types(Compiler *c) {
+  static int iwt_skip_on = -1, iwt_skip_check = 0;
+  if (iwt_skip_on < 0) {
+    const char *e = getenv("SPINEL_IWT_SKIP");
+    iwt_skip_on = !(e && e[0] == '0');
+    e = getenv("SPINEL_SKIP_CHECK");
+    iwt_skip_check = e && e[0] && e[0] != '0';
+  }
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  g_infer_write_round = 1;
+  changed |= class_value_fill_evidence(c);
+  int iwt_ns = c->nscopes, iwt_nl = 0;
+  uint64_t sc_flags_sig = UINT64_C(1469598103934665603);
+  for (int s = 0; s < iwt_ns; s++) {
+    const Scope *sc = &c->scopes[s];
+    iwt_nl += sc->nlocals;
+    uint64_t f = ((uint64_t)(!!sc->has_env_child)) | ((uint64_t)(sc->env_host > 0) << 1) |
+                 ((uint64_t)(!!sc->yields) << 2) | ((uint64_t)(sc->blk_param != NULL) << 3) |
+                 ((uint64_t)(!!sc->is_lowered_yield) << 4) | ((uint64_t)(!!sc->is_proc_form) << 5);
+    if (f) sc_flags_sig = iwt_mix(sc_flags_sig, f | ((uint64_t)(uint32_t)s << 8));
+  }
+  int has_any_tramp = 0;
+  iwt_ensure_caches(c, iwt_nl, sc_flags_sig, &has_any_tramp);
+  int nfb = g_iwt_fb.n, *fb = g_iwt_fb.blocks;
+  IvarWriteIndex ivw_ix = g_iwt_ivw;
+
+  /* The reset below moves every scope it resets a local of, and most of them
+     derive the same types again: their versions would say they changed, and
+     every kept answer that read them would be derived again, round after
+     round. Each scope's version and its locals' types are noted here, and a
+     scope whose only writes were its locals' types, all back where they
+     were, gets its version back at the end (#10325).
+     Also refresh lv->gc_root for every resettable local up front so no stale
+     gc_root from a prior round can leak into Phase 1A-fast. */
+  unsigned long *iwt_v0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
+  int *iwt_tc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
+  int *iwt_tc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
+  int *iwt_ty = sp_xmalloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
+  for (int s = 0, k = 0; s < iwt_ns; s++) {
+    iwt_v0[s] = s < comp_scope_ver_cap ? comp_scope_ver[s] : 0;
+    for (int i = 0; i < c->scopes[s].nlocals; i++, k += 2) {
+      LocalVar *lv = &c->scopes[s].locals[i];
+      iwt_ty[k] = (int)lv->type; iwt_ty[k + 1] = lv->proc_ret;
+      if (!lv->is_param && !lv->is_block_param && !lv->rbs_seeded) lv->gc_root = (int)lv->type;
+    }
+  }
+  comp_touch_count = iwt_tc; comp_lv_touch_count = iwt_lc;
+
+  /* Prepare per-scope skip stamps for isolated scopes. */
+  if (iwt_skip_on) {
+    if (g_iwt_st_c != c || comp_ty_edits < g_iwt_st_edits) {
+      for (int i = 0; i < g_iwt_st_cap; i++) free(g_iwt_st[i].dep);
+      if (g_iwt_st_cap) memset(g_iwt_st, 0, sizeof(IwtStamp) * (size_t)g_iwt_st_cap);
+      g_iwt_st_c = c;
+    }
+    g_iwt_st_edits = comp_ty_edits;
+    if (iwt_ns > g_iwt_st_cap) {
+      g_iwt_st = sp_xrealloc(g_iwt_st, sizeof(IwtStamp) * (size_t)iwt_ns);
+      memset(g_iwt_st + g_iwt_st_cap, 0, sizeof(IwtStamp) * (size_t)(iwt_ns - g_iwt_st_cap));
+      g_iwt_st_cap = iwt_ns;
+    }
+  }
+  uint64_t skip_key = iwt_skip_on ? iwt_skip_key(c, has_any_tramp) : 0;
+  static int iwt_dep_buf[IMEMO_STEP_DEPS];
+
+  unsigned char *sc_done = sp_xcalloc((size_t)(iwt_ns + 1), 1);
+  unsigned char *sc_dry_tried = sp_xcalloc((size_t)(iwt_ns + 1), 1);
+  unsigned char *sc_same_chk = iwt_skip_check ? sp_xcalloc((size_t)(iwt_ns + 1), 1) : NULL;
+  unsigned char *sc_dry_chk = iwt_skip_check ? sp_xcalloc((size_t)(iwt_ns + 1), 1) : NULL;
+  uint64_t *sc_self0 = iwt_skip_on ? sp_xmalloc(sizeof(uint64_t) * (size_t)(iwt_ns + 1)) : NULL;
+  int dry_why_mode = g_opt_warn_widen || g_opt_warn_boxed_builtin || g_opt_emit_types;
+
+  /* Phase 1A-fast: Run IwtStamp skips and no-reset dry-run verifications BEFORE
+     advancing to iwt_p0 and BEFORE resetting any scope. Zero scopes are reset
+     during this sub-phase, so every d->n >= 0 imemo entry built here is derived
+     from the true un-reset state and survives infer_memo_forget_since(iwt_p0)
+     once infer_memo_boundary() bumps comp_ty_edits at the boundary below. */
+  const unsigned char *isol = g_iwt_idx.isol;
+  const unsigned char *acyclic = g_iwt_idx.acyclic;
+  for (int s = 0, lv_base = 0; s < iwt_ns; lv_base += c->scopes[s].nlocals, s++) {
+    if (!isol[s]) continue;
+    Scope *sc = &c->scopes[s];
+    uint64_t self0 = iwt_skip_on ? iwt_scope_locals_sig(sc) : 0;
+    if (sc_self0) sc_self0[s] = self0;
+    IwtStamp *st = iwt_skip_on ? &g_iwt_st[s] : NULL;
+    int same = st && st->valid == 1 && st->key == skip_key && st->self == self0 &&
+               imemo_owners_stand(st->dep, st->n, st->at);
+    if (same) {
+      if (!iwt_skip_check) { sc_done[s] = 1; continue; }
+      if (sc_same_chk) sc_same_chk[s] = 1;
+      continue;
+    }
+    if (iwt_skip_on && !same && !dry_why_mode && acyclic[s] && s < comp_scope_ver_cap &&
+        !(st->skip_dry && st->dry_key == skip_key && st->dry_self == self0)) {
+      int nl = sc->nlocals;
+      int dry_pre = 1;
+      for (int i = 0; i < nl; i++) {
+        LocalVar *lv = &sc->locals[i];
+        if (lv->oa_pin != TY_UNKNOWN || lv->poly_hash_pin || lv->poly_array_pin || lv->why.reason != NULL ||
+            (lv->nctr_sites > 0 && ty_degraded(lv->type))) {
+          dry_pre = 0; break;
+        }
+        int written = g_iwt_idx.lv_written[lv_base + i];
+        if (lv->is_param || lv->is_block_param || lv->rbs_seeded) {
+          if (written || (lv->is_param && lv->body_write != TY_UNKNOWN)) { dry_pre = 0; break; }
+        }
+        else if (written) {
+          if (lv->type == TY_UNKNOWN) { dry_pre = 0; break; }
+        }
+        else if (lv->type != TY_UNKNOWN) { dry_pre = 0; break; }
+      }
+      if (dry_pre) {
+        sc_dry_tried[s] = 1;
+        TyKind acc_s[64];
+        int lsrc_s[64];
+        TyKind *acc = nl <= 64 ? acc_s : (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)nl);
+        int *lsrc = nl <= 64 ? lsrc_s : (int *)sp_xmalloc(sizeof(int) * (size_t)nl);
+        for (int i = 0; i < nl; i++) { acc[i] = TY_UNKNOWN; lsrc[i] = sc->locals[i].last_src; }
+        unsigned long at_d = comp_ty_edits, moves_d = comp_owner_moves;
+        int tc_d0 = iwt_tc[s], lc_d0 = iwt_lc[s];
+        int drec = imemo_step_open(s);
+        int wa = g_iwt_idx.sc_w_off[s], wb = g_iwt_idx.sc_w_off[s + 1];
+        int dry_ok = 1;
+        for (int wi = wa; wi < wb; wi++) {
+          int id = g_iwt_idx.sc_w[wi].id;
+          int li = g_iwt_idx.sc_w[wi].lv_idx;
+          LocalVar *lv = &sc->locals[li];
+          for (int ri = g_iwt_idx.sc_w_rd_off[wi]; ri < g_iwt_idx.sc_w_rd_off[wi + 1]; ri++) {
+            int rli = g_iwt_idx.sc_w_rd[ri];
+            const LocalVar *rlv = &sc->locals[rli];
+            if (rlv->is_param || rlv->is_block_param || rlv->rbs_seeded) continue;
+            TyKind cur_t = rlv->type;
+            /* Strict post-reset equivalence: every non-prior local read must
+               already hold its settled concrete non-container type via prior
+               writes (preventing whole-scope write-walkers on degraded or
+               container locals from inspecting later writes' un-reset RHS). */
+            if (acc[rli] != cur_t || ty_degraded(cur_t) || ty_is_array(cur_t) || ty_is_hash(cur_t)) {
+              dry_ok = 0; break;
+            }
+          }
+          if (!dry_ok) break;
+          int val_id = nt_ref(nt, id, "value");
+          TyKind newt = local_write_ty(c, id, 1, lv);
+          if (newt == TY_UNKNOWN) { dry_ok = 0; break; }
+          if ((!lv->range_held && !c->range_unheld &&
+               (newt == TY_RANGE || comp_ty_is_rangesub(c, newt) || value_may_be_range(c, val_id))) ||
+              (newt == TY_RANGE && !lv->range_float_end && range_may_end_float(c, val_id))) {
+            dry_ok = 0; break;
+          }
+          acc[li] = ty_unify(acc[li], newt);
+          if (!ty_degraded(acc[li]) && acc[li] != TY_UNKNOWN && val_id >= 0) lsrc[li] = val_id;
+          if (g_iwt_idx.sc_w[wi].is_last && acc[li] != lv->type) { dry_ok = 0; break; }
+          if (id < c->node_cap) c->lw_joined[id] = newt;
+        }
+        /* Reject dry-run if infer_type mutated any local in this scope (e.g.
+           an_bind_line_param typing a block param) or if a read-widened edge
+           could fire. */
+        if (dry_ok && iwt_lc[s] != lc_d0) dry_ok = 0;
+        if (dry_ok) {
+          int rwa = g_iwt_idx.sc_rw_off[s], rwb = g_iwt_idx.sc_rw_off[s + 1];
+          for (int k = rwa; k < rwb; k++) {
+            const IwtRwEdge *e = &g_iwt_idx.sc_rw[k];
+            LocalVar *dst = &sc->locals[e->dst_li];
+            if (dst->is_param || dst->is_block_param || dst->rbs_seeded || ty_degraded(dst->type)) continue;
+            if (ty_degraded(sc->locals[e->src_li].type)) { dry_ok = 0; break; }
+          }
+        }
+        int dndep = imemo_step_close(drec, iwt_dep_buf);
+        if (dry_ok && !iwt_skip_check) {
+          for (int i = 0; i < nl; i++) sc->locals[i].last_src = lsrc[i];
+          if (acc != acc_s) free(acc);
+          if (lsrc != lsrc_s) free(lsrc);
+          iwt_tc_p1[s] = iwt_tc[s];
+          iwt_lc_p1[s] = iwt_lc[s];
+          if (drec >= 0 && dndep >= 0 && comp_owner_moves == moves_d &&
+              iwt_tc[s] == tc_d0 && iwt_lc[s] == lc_d0) {
+            st->valid = 2;
+            st->at = at_d;
+            st->key = skip_key;
+            st->self = self0;
+            st->n = dndep;
+            st->dep = sp_xrealloc(st->dep, sizeof(int) * (size_t)(dndep + 1));
+            memcpy(st->dep, iwt_dep_buf, sizeof(int) * (size_t)dndep);
+          }
+          else {
+            st->valid = 0;
+          }
+          sc_done[s] = 1;
+          continue;
+        }
+        if (acc != acc_s) free(acc);
+        if (lsrc != lsrc_s) free(lsrc);
+        if (dry_ok && iwt_skip_check && sc_dry_chk) sc_dry_chk[s] = 1;
+      }
+    }
+  }
+
+  /* Advance comp_ty_edits before taking iwt_p0 so:
+     (1) pure d->n >= 0 imemo entries and dry-run stamps from Phase 1A-fast
+         have at < iwt_p0 and survive infer_memo_forget_since(iwt_p0), and
+     (2) any d->n < 0 entries from Phase 1A-fast are immediately invalidated. */
+  infer_memo_boundary();
+  unsigned long iwt_p0 = comp_ty_edits;
+
+  /* Phase 1A-reset: Remaining isolated scopes that did not skip or dry-run.
+     Share one PinShadow across Phase 1A-reset and Phase 1B so oa_pin locals
+     remain visible at their pinned types until pin_shadow_lift at the end of
+     Phase 1, matching the single-pass ordering. */
+  PinShadow pins = {0};
+  for (int s = 0; s < iwt_ns; s++) {
+    if (!isol[s] || sc_done[s]) continue;
+    Scope *sc = &c->scopes[s];
+    uint64_t self0 = sc_self0 ? sc_self0[s] : 0;
+    IwtStamp *st = iwt_skip_on ? &g_iwt_st[s] : NULL;
+    int same = sc_same_chk && sc_same_chk[s];
+    unsigned long at_s = comp_ty_edits;
+    unsigned long moves_s = comp_owner_moves;
+    int tc_s0 = iwt_tc[s], lc_s0 = iwt_lc[s];
+    for (int i = 0; i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      if (!lv->is_param && !lv->is_block_param && !lv->rbs_seeded) lv_set_type(lv, TY_UNKNOWN);
+      if (lv->is_param) lv->body_write = TY_UNKNOWN;
+    }
+    int rec = iwt_skip_on ? imemo_step_open(s) : -1;
+    int ch_s = 0, has_unk = 0, chk_lw_diff = 0;
+    int wa = g_iwt_idx.sc_w_off[s], wb = g_iwt_idx.sc_w_off[s + 1];
+    for (int wi = wa; wi < wb; wi++) {
+      int id = g_iwt_idx.sc_w[wi].id;
+      LocalVar *lv = &sc->locals[g_iwt_idx.sc_w[wi].lv_idx];
+      TyKind newt = local_write_ty(c, id, 1, lv);
+      if (id < c->node_cap) {
+        if ((same || (sc_dry_chk && sc_dry_chk[s])) && c->lw_joined[id] != newt) chk_lw_diff = 1;
+        c->lw_joined[id] = newt;
+      }
+      if (newt == TY_UNKNOWN) has_unk = 1;
+      ch_s |= iwt_local_take(c, &pins, lv, newt, nt_ref(nt, id, "value"));
+    }
+    if (has_unk) {
+      for (int wi = wa; wi < wb; wi++)
+        ch_s |= iwt_apply_hash_new_default(c, &pins, g_iwt_idx.sc_w[wi].id, &sc->locals[g_iwt_idx.sc_w[wi].lv_idx]);
+    }
+    int i2a = g_iwt_idx.sc_iwt2_off[s], i2b = g_iwt_idx.sc_iwt2_off[s + 1];
+    for (int i2 = i2a; i2 < i2b; i2++)
+      ch_s |= iwt_apply_iwt2_write(c, &pins, g_iwt_idx.sc_iwt2[i2], sc, has_any_tramp);
+    iwt_reads_widened_scope(c, s, &pins);
+    int ndep = iwt_skip_on ? imemo_step_close(rec, iwt_dep_buf) : -1;
+    changed |= ch_s;
+    iwt_tc_p1[s] = iwt_tc[s];
+    iwt_lc_p1[s] = iwt_lc[s];
+    if (iwt_skip_on) {
+      int same_ok = !ch_s && !chk_lw_diff &&
+                    (comp_owner_moves - moves_s) == (unsigned long)(iwt_lc[s] - lc_s0) &&
+                    (iwt_tc[s] - tc_s0) == (iwt_lc[s] - lc_s0) &&
+                    iwt_scope_locals_sig(sc) == self0;
+      int p1_quiet = same_ok && rec >= 0 && ndep >= 0 && s < comp_scope_ver_cap;
+      for (int i = 0; p1_quiet && i < sc->nlocals; i++) {
+        LocalVar *lv = &sc->locals[i];
+        if (lv->oa_pin != TY_UNKNOWN || lv->poly_hash_pin || lv->poly_array_pin) { p1_quiet = 0; break; }
+        if (!lv->is_param && !lv->is_block_param && !lv->rbs_seeded && lv->type == TY_UNKNOWN) { p1_quiet = 0; break; }
+      }
+      if (same && !same_ok) {
+        fprintf(stderr, "spinel: skip check: infer_write_types skipped scope %d (%s), and deriving it again %s\n", s,
+                sc->name ? sc->name : "?",
+                ch_s ? "changed it" : chk_lw_diff ? "changed lw_joined"
+                                    : (comp_owner_moves - moves_s) != (unsigned long)(iwt_lc[s] - lc_s0)
+                                        ? "moved an owner outside the scope" : "changed a local");
+        abort();
+      }
+      if (sc_dry_chk && sc_dry_chk[s] && (ch_s || chk_lw_diff || iwt_scope_locals_sig(sc) != self0)) {
+        fprintf(stderr, "spinel: skip check: infer_write_types dry-ran scope %d (%s), and full reset disagreed (%s)\n", s,
+                sc->name ? sc->name : "?", ch_s ? "changed" : chk_lw_diff ? "lw_joined" : "locals sig");
+        abort();
+      }
+      if (p1_quiet) {
+        st->valid = 2; /* pending commit after Phase 2 & version restores */
+        st->at = at_s;
+        st->key = skip_key;
+        st->self = self0;
+        st->n = ndep;
+        st->dep = sp_xrealloc(st->dep, sizeof(int) * (size_t)(ndep + 1));
+        memcpy(st->dep, iwt_dep_buf, sizeof(int) * (size_t)ndep);
+      }
+      else {
+        st->valid = 0;
+      }
+    }
+  }
+
+  /* Phase 1B: Coupled (non-isolated) scopes — exact full reset + re-derivation. */
+  for (int s = 0; s < iwt_ns; s++) {
+    if (isol[s]) continue;
+    for (int i = 0; i < c->scopes[s].nlocals; i++) {
+      LocalVar *lv = &c->scopes[s].locals[i];
+      if (!lv->is_param && !lv->is_block_param && !lv->rbs_seeded) {
+        lv->gc_root = (int)lv->type;
+        lv_set_type(lv, TY_UNKNOWN);
+      }
+      if (lv->is_param) lv->body_write = TY_UNKNOWN;
+    }
+  }
+  infer_bigint_loop_locals(c);
+  changed |= infer_case_pattern_locals(c);
+
+  int coup_has_unk = 0;
+  for (int wi = 0; wi < g_iwt_idx.coup_w_n; wi++) {
+    const IwtCoupWrite *cw = &g_iwt_idx.coup_w[wi];
+    int id = cw->id;
+    NodeKind ty_k = nt_kind(nt, id);
+    if (ty_k == NK_NONE) continue;
+    if (ty_k == NK_MatchWriteNode) {
+      int tn = 0; const int *tv = nt_arr(nt, id, "targets", &tn);
+      for (int ti = 0; ti < tn; ti++) {
+        const char *tnm = nt_str(nt, tv[ti], "name");
+        if (!tnm) continue;
+        changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, tv[ti]), tnm), TY_STRING, -1);
+      }
+      continue;
+    }
+    LocalVar *lv = (cw->own_sc >= 0 && cw->lv_idx >= 0) ? &c->scopes[cw->own_sc].locals[cw->lv_idx] : NULL;
+    TyKind newt = local_write_ty(c, id, 1, lv);
+    if (id < c->node_cap) c->lw_joined[id] = newt;
+    if (newt == TY_UNKNOWN) coup_has_unk = 1;
+    if (!lv) continue;
+    changed |= iwt_local_take(c, &pins, lv, newt, nt_ref(nt, id, "value"));
+  }
+  if (coup_has_unk) {
+    for (int wi = 0; wi < g_iwt_idx.coup_w_n; wi++) {
+      const IwtCoupWrite *cw = &g_iwt_idx.coup_w[wi];
+      LocalVar *wlv = (cw->own_sc >= 0 && cw->lv_idx >= 0) ? &c->scopes[cw->own_sc].locals[cw->lv_idx] : NULL;
+      changed |= iwt_apply_hash_new_default(c, &pins, cw->id, wlv);
+    }
+  }
+
+  for (int i2 = 0; i2 < g_iwt_idx.coup_iwt2_n; i2++)
+    changed |= iwt_apply_iwt2_write(c, &pins, g_iwt_idx.coup_iwt2[i2], NULL, has_any_tramp);
+
+  changed |= infer_write_multi_assign_pinned(c, nt, NULL);
+  infer_write_reads_widened_cached(c, &pins, NULL, 1);
+  pin_shadow_lift(&pins);
+
+  changed |= infer_case_pattern_locals(c);
+
+  for (int li = 0; li < g_iwt_lcase.n; li++) {
+    int id = g_iwt_lcase.ids[li];
     int cpred = nt_ref(nt, id, "predicate");
     if (cpred < 0) continue;
     TyKind cpt = infer_type(c, cpred);
@@ -10499,24 +11372,9 @@ int infer_write_types(Compiler *c) {
     for (int i = 0; i < c->scopes[s].nlocals; i++) fold_ty0[fold_base0[s] + i] = c->scopes[s].locals[i].type;
 
   changed |= infer_write_container_usage(c, nt, nfb, fb, ivw_ix);
-
-  /* Container widening across direct aliases (`b = a`): the fold above
-     runs AFTER the write-site unification, so an alias assigned before its
-     source widened would keep the narrower container kind. */
   changed |= propagate_alias_widening(c, &ivw_ix);
   changed |= join_container_alias_groups(c);
-  /* The fold has widened containers whose readers the main loop typed with
-     the kind the containers' writes alone give: `w = t[1]` and `_, w = t`
-     read t as a String Array, before the fold counted `t[1] = 3` and made
-     it the general Array. The multiple assignments and the writes that read
-     such a container are typed again now, so what the round binds from w
-     (a parameter, a Struct member) takes the box. Only those: a table held
-     at its narrowed kind during the joins reads as the poly array again by
-     now, and a target the fold widened past its literal's kind would join
-     the two kinds to a box. */
   {
-    /* indexed as the locals are now, which infer_write_reads_widened reads
-       it by; a local the fold added has no type before it to compare */
     int *fold_base = all_locals_base(c), nseed = 0;
     unsigned char *seed = sp_xcalloc((size_t)fold_base[c->nscopes] + 1, 1);
     for (int s = 0; s < c->nscopes && s < fold_ns0; s++)
@@ -10535,7 +11393,7 @@ int infer_write_types(Compiler *c) {
       }
       PinShadow fold_pins = {0};
       if (nsel) changed |= infer_write_multi_assign_pinned(c, nt, mw_sel);
-      infer_write_reads_widened(c, nt, &fold_pins, seed);
+      infer_write_reads_widened_cached(c, &fold_pins, seed, 0);
       pin_shadow_lift(&fold_pins);
       free(mw_sel);
     }
@@ -10543,80 +11401,49 @@ int infer_write_types(Compiler *c) {
   }
   free(fold_base0); free(fold_ty0);
 
-  /* The container-usage fold above can widen a hash's value layout after the
-     main write-site scan has already typed a destination local. Reconcile the
-     direct `value = hash[key]` shape now that the receiver is final: a boxed
-     hash value must flow into a boxed local, rather than being coerced through
-     an earlier scalar slot (for example, false becoming integer zero).
-
-     Keep this deliberately local to the affected assignment. The normal node
-     cache rebuild propagates the new slot type to its reads, while occurrence
-     typing can still narrow guarded reads later in analysis. */
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
-    int value = nt_ref(nt, id, "value");
-    if (value < 0 || nt_kind(nt, value) != NK_CallNode) continue;
-    const char *name = nt_str(nt, value, "name");
-    if (!name || !sp_streq(name, "[]") || nt_ref(nt, value, "block") >= 0) continue;
-    int args = nt_ref(nt, value, "arguments");
-    int argc = 0;
-    if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-    if (argc != 1) continue;
-    int recv = nt_ref(nt, value, "receiver");
-    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  /* Reconcile direct `value = hash[key]` writes using pre-filtered index. */
+  for (int hi = 0; hi < g_iwt_idx.hread_n; hi++) {
+    const IwtHashRead *hr = &g_iwt_idx.hread[hi];
+    LocalVar *lv = &c->scopes[hr->sc_idx].locals[hr->lv_idx];
+    if (lv->is_param || lv->is_block_param || lv->rbs_seeded || lv->type == TY_POLY) continue;
+    TyKind rt = hr->recv >= 0 ? infer_type(c, hr->recv) : TY_UNKNOWN;
     if (!ty_is_hash(rt) || ty_hash_val(rt) != TY_POLY) continue;
-    /* a hash whose values are all one class reads that class (#4846), nil
-       a NULL: the local holds the class, as `if node = cache[key]` needs */
-    if (hv_value_class(c, recv) >= 0) continue;
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
-    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
+    if (hv_value_class(c, hr->recv) >= 0) continue;
     TyKind merged = ty_unify(lv->type, TY_POLY);
     if (merged != lv->type) lv_set_type(lv, merged);
   }
 
-  /* A read that can run before any write of its local (du_read_maybe_unset:
-     `found = true if cond; p found`) answers nil, as a write of nil ahead of
-     it would. A true/false or a by-value struct (a Range, a Rational, a
-     Complex) has no nil of its own, its zero reads as false or 0..0, so the
-     slot takes the nil join a nil write gives it: the boxed value. */
-  {
-    static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
-                                   NK_LocalVariableOperatorWriteNode };
-    for (int q = 0; q < 3; q++)
-    for (int r = comp_kind_first(c, rk[q]); r >= 0; r = comp_kind_next(c, r)) {
-      if (nt_kind(nt, r) != rk[q]) continue;
-      const char *nm = nt_str(nt, r, "name");
-      Scope *rs = nm ? comp_scope_of(c, r) : NULL;
-      LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
-      if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
+  /* du_read_maybe_unset: only scan scopes that actually hold a TY_BOOL or
+     struct_valued non-param local. */
+  for (int s = 0; s < iwt_ns && s < c->nscopes; s++) {
+    int a = g_iwt_idx.du_off[s], b = g_iwt_idx.du_off[s + 1];
+    if (a == b) continue;
+    Scope *sc = &c->scopes[s];
+    int has_cand = 0;
+    for (int i = 0; i < sc->nlocals; i++) {
+      LocalVar *lv = &sc->locals[i];
+      if (lv->is_param || lv->is_block_param || lv->rbs_seeded || lv->type == TY_CLASS) continue;
       const TyTraits *tr = ty_traits_of(lv->type);
-      if (!tr || !(lv->type == TY_BOOL || tr->struct_valued) || lv->type == TY_CLASS) continue;
-      if (du_read_maybe_unset(c, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
+      if (tr && (lv->type == TY_BOOL || tr->struct_valued)) { has_cand = 1; break; }
+    }
+    if (!has_cand) continue;
+    for (int k = a; k < b; k++) {
+      int r = g_iwt_idx.du_reads[k].id;
+      LocalVar *lv = &sc->locals[g_iwt_idx.du_reads[k].lv_idx];
+      if (lv->is_param || lv->is_block_param || lv->rbs_seeded || lv->type == TY_CLASS) continue;
+      const TyTraits *tr = ty_traits_of(lv->type);
+      if (!tr || !(lv->type == TY_BOOL || tr->struct_valued)) continue;
+      const char *nm = nt_str(nt, r, "name");
+      if (nm && du_read_maybe_unset(c, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
     }
   }
 
-  /* Second pass: re-compute proc_ret for proc-typed locals after body-internal
-     locals have been typed. The first pass resets all locals to TY_UNKNOWN, so
-     computing proc_ret there would see stale TY_UNKNOWN for variables assigned
-     inside the proc body. Running after the first pass ensures those locals
-     have their correct types (e.g. `x = 10` -> TY_INT) before proc_node_ret
-     evaluates the body's return type.
-     A local written with two procs of different return types takes their
-     join (join_local_proc_rets). */
   changed |= join_local_proc_rets(c);
 
   for (int s = 0; s < c->nscopes; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++)
       lv_keep_decisions(c, &c->scopes[s].locals[i], 1);
 
-  /* Detect change vs the stashed old types -- over EXACTLY the slots the reset
-     above stashed. It used to skip only params and block params, so a slot the
-     reset skips for the third reason, rbs_seeded, was compared against a
-     gc_root nothing ever wrote: 0, which reads as UNKNOWN, against whatever
-     type the slot really has. That answered "changed" every round for every
-     desugar-synthesized temp (`__ie_*` for instance_eval, `__cd_sav_*` for
-     Dir.chdir), and the fixpoint ran to its cap on any program with one
-     (#4116). */
   for (int s = 0; s < c->nscopes; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *lv = &c->scopes[s].locals[i];
@@ -10624,22 +11451,59 @@ int infer_write_types(Compiler *c) {
       if ((TyKind)lv->gc_root != lv->type) changed = 1;
     }
   comp_touch_count = comp_lv_touch_count = NULL;
-  { int restored = 0;
-    for (int s = 0, k = 0; s < iwt_ns && s < c->nscopes; s++) {
-      int nl = c->scopes[s].nlocals, same = iwt_tc[s] > 0 && iwt_tc[s] == iwt_lc[s] && s < comp_scope_ver_cap;
-      for (int i = 0; i < nl && same; i++)
-        if ((int)c->scopes[s].locals[i].type != iwt_ty[k + 2 * i] || c->scopes[s].locals[i].proc_ret != iwt_ty[k + 2 * i + 1]) same = 0;
-      if (same) { comp_scope_ver[s] = iwt_v0[s]; restored++; }
-      k += 2 * nl;
-    }
-    /* (what was derived off the reset state reads as current under the
-       versions put back: it goes) */
-    if (restored) infer_memo_forget_since(iwt_p0);
+  unsigned char *sc_restored = iwt_skip_on ? sp_xcalloc((size_t)(iwt_ns + 1), 1) : NULL;
+  int restored = 0;
+  for (int s = 0, k = 0; s < iwt_ns && s < c->nscopes; s++) {
+    int nl = c->scopes[s].nlocals, same = iwt_tc[s] > 0 && iwt_tc[s] == iwt_lc[s] && s < comp_scope_ver_cap;
+    for (int i = 0; i < nl && same; i++)
+      if ((int)c->scopes[s].locals[i].type != iwt_ty[k + 2 * i] || c->scopes[s].locals[i].proc_ret != iwt_ty[k + 2 * i + 1]) same = 0;
+    if (same) { comp_scope_ver[s] = iwt_v0[s]; if (sc_restored) sc_restored[s] = 1; restored++; }
+    k += 2 * nl;
   }
-  free(iwt_v0); free(iwt_tc); free(iwt_lc); free(iwt_ty);
-  ivw_index_free(&ivw_ix);
+  /* (what was derived off the reset state reads as current under the
+     versions put back: it goes) */
+  if (restored) infer_memo_forget_since(iwt_p0);
+  /* Commit pending isolated-scope skip stamps only if Phase 2 made zero
+     touches to the scope, its version stands at iwt_v0, all recorded owners
+     still stand after the restores above, and (for stamps recorded at >= iwt_p0)
+     no dependency was another scope whose version was rolled back from a
+     transient reset state. */
+  if (iwt_skip_on) {
+    for (int s = 0; s < iwt_ns && s < g_iwt_st_cap; s++) {
+      IwtStamp *st = &g_iwt_st[s];
+      if (sc_dry_tried[s] && !sc_done[s] && !(sc_dry_chk && sc_dry_chk[s])) {
+        /* If dry-run failed because Phase 2 consistently overrides Phase 1 on this
+           scope (restored to same final state), back off dry-run until key/self moves. */
+        if (s < comp_scope_ver_cap && comp_scope_ver[s] == iwt_v0[s] &&
+            sc_self0 && iwt_scope_locals_sig(&c->scopes[s]) == sc_self0[s]) {
+          st->skip_dry = 1; st->dry_key = skip_key; st->dry_self = sc_self0[s];
+        }
+        else {
+          st->skip_dry = 0;
+        }
+      }
+      if (st->valid != 2) continue;
+      int dep_ok = s < comp_scope_ver_cap && comp_scope_ver[s] == iwt_v0[s] &&
+                   iwt_tc[s] == iwt_tc_p1[s] && iwt_lc[s] == iwt_lc_p1[s] &&
+                   iwt_scope_locals_sig(&c->scopes[s]) == st->self &&
+                   imemo_owners_stand(st->dep, st->n, st->at);
+      if (dep_ok && st->at >= iwt_p0 && restored > 0) {
+        for (int k = 0; k < st->n; k++) {
+          int d = st->dep[k];
+          if ((d >= 0 && d < iwt_ns && d != s && sc_restored[d]) ||
+              (d >= INT_MAX / 2 && d <= INT_MAX - 3)) {
+            dep_ok = 0; break;
+          }
+        }
+      }
+      st->valid = dep_ok ? 1 : 0;
+    }
+  }
+  free(sc_restored);
+  free(sc_done); free(sc_dry_tried); free(sc_same_chk); free(sc_dry_chk); free(sc_self0);
+  free(iwt_v0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
   g_infer_write_round = 0;
-  free(fb);
+  infer_memo_boundary();
   return changed;
 }
 
@@ -10664,6 +11528,7 @@ static void rejoin_one(Compiler *c, Rejoin *rj, int id, LocalVar *lv, TyKind v, 
   TyKind was = lv->type;
   TyKind m = lw_join(was, v);
   c->lw_joined[id] = v;
+  g_iwt_rejoin_gen++;
   if (m == was) return;
   slot_set(c, lv, m, v, vnode);
   if (lv->oa_pin != TY_UNKNOWN && lv->type != lv->oa_pin) lv->oa_pin = TY_UNKNOWN;
@@ -10706,7 +11571,7 @@ int rejoin_local_writes(Compiler *c) {
       const char *nm = nt_str(nt, id, "name");
       LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
       if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
-      rejoin_one(c, &rj, id, lv, local_write_ty(c, id, 0), nt_ref(nt, id, "value"));
+      rejoin_one(c, &rj, id, lv, local_write_ty(c, id, 0, lv), nt_ref(nt, id, "value"));
     }
   NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) masgn_runtime_targets(c, mw, rejoin_masgn_target, &rj);
   int changed = rj.changed, nboxed = rj.nboxed;
@@ -36216,6 +37081,25 @@ static struct {
   int n, cap, *node;
 } bi_memo;
 
+static int bi_memo_mark_scopes(const Compiler *c, unsigned char *isol, int ns) {
+  if (g_wrap_mode || g_no_bigint) return 1;
+  const NodeTable *nt = c->nt;
+  if (!bi_memo.valid || bi_memo.version != nt->version || bi_memo.count != nt->count ||
+      bi_memo.promote_mode != g_promote_mode)
+    return 0;
+  if (isol) {
+    for (int i = 0; i < bi_memo.n; i++) {
+      int id = bi_memo.node[i];
+      Scope *ws = comp_scope_of((Compiler *)c, id);
+      if (ws && (int)(ws - c->scopes) < ns) isol[ws - c->scopes] = 0;
+      const char *nm = nt_str(nt, id, "name");
+      LocalVar *lv = (ws && nm) ? scope_local(ws, nm) : NULL;
+      if (lv && lv->owner >= 0 && lv->owner < ns) isol[lv->owner] = 0;
+    }
+  }
+  return 1;
+}
+
 /* Does a write of body local `lname` give it a kind no Bignum seed can stand
    for? The seed then only meets that kind as untyped: `y = 1.0` and `y = y * 10.0`
    in a `while` have the shape of Integer growth, and came out on the boxed path.
@@ -36261,7 +37145,7 @@ static int bi_local_no_integer(Compiler *c, Scope *s, const char *lname, BiKindW
         continue;
       }
     }
-    if (bi_kind_says_no_integer(local_write_ty(c, id, 1))) return 1;
+    if (bi_kind_says_no_integer(local_write_ty(c, id, 1, NULL))) return 1;
   }
   return 0;
 }
@@ -37196,4 +38080,23 @@ void analyze_pass_caches_free(const Compiler *c) {
 
   free(ds_cache.calls);
   memset(&ds_cache, 0, sizeof ds_cache);
+
+  free(g_iwt_cache.ids); memset(&g_iwt_cache, 0, sizeof g_iwt_cache);
+  free(g_iwt2_cache.ids); memset(&g_iwt2_cache, 0, sizeof g_iwt2_cache);
+  free(g_iwt_lcase.ids); memset(&g_iwt_lcase, 0, sizeof g_iwt_lcase);
+  free(g_iwt_fb.blocks); memset(&g_iwt_fb, 0, sizeof g_iwt_fb);
+  if (g_iwt_ivw_nt) ivw_index_free(&g_iwt_ivw);
+  memset(&g_iwt_ivw, 0, sizeof g_iwt_ivw);
+  g_iwt_ivw_nt = NULL; g_iwt_ivw_cnt = -1; g_iwt_ivw_ver = 0;
+  free(g_iwt_idx.isol); free(g_iwt_idx.acyclic); free(g_iwt_idx.lv_written);
+  free(g_iwt_idx.sc_w_off); free(g_iwt_idx.sc_w);
+  free(g_iwt_idx.sc_w_rd_off); free(g_iwt_idx.sc_w_rd);
+  free(g_iwt_idx.coup_w); free(g_iwt_idx.sc_iwt2_off); free(g_iwt_idx.sc_iwt2);
+  free(g_iwt_idx.coup_iwt2); free(g_iwt_idx.rw); free(g_iwt_idx.sc_rw_off);
+  free(g_iwt_idx.sc_rw); free(g_iwt_idx.coup_rw); free(g_iwt_idx.hread);
+  free(g_iwt_idx.du_off); free(g_iwt_idx.du_reads);
+  memset(&g_iwt_idx, 0, sizeof g_iwt_idx);
+  for (int i = 0; i < g_iwt_st_cap; i++) free(g_iwt_st[i].dep);
+  free(g_iwt_st); g_iwt_st = NULL; g_iwt_st_cap = 0; g_iwt_st_c = NULL; g_iwt_st_edits = 0;
+  g_iwt_rejoin_gen = 0;
 }

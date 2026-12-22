@@ -27518,6 +27518,30 @@ static int dmp_def_param(NodeTable *nt, int def, int v) {
          (b >= 0 && nt_str(nt, b, "name") && sp_streq(nt_str(nt, b, "name"), ln));
 }
 
+/* The BlockParametersNode that writes out the n numbered parameters np holds (a NumberedParametersNode, or a
+   lambda) for block blk; `it`'s has no name to Method#parameters. */
+static int numbered_block_params(Compiler *c, int np, int blk, int n, int it) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int reqs[9];
+  for (int i = 0; i < n; i++) {
+    /* (the slot the reads were named for, and the decl a later rekey reads) */
+    char pn[4];
+    snprintf(pn, sizeof pn, "_%d", i + 1);
+    const char *slot = numbered_param_name(c, np, i);
+    reqs[i] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, reqs[i], "name", slot ? slot : pn);
+    if (slot) {
+      nt_node_set_str(nt, reqs[i], "wname", pn);
+      nt_node_set_int(nt, reqs[i], "decl", blk);
+    }
+    if (it) nt_node_set_int(nt, reqs[i], "desugared_param", DPN_NAMELESS);
+  }
+  int params = nt_new_node(nt, "ParametersNode"), bp = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_arr(nt, params, "requireds", reqs, n);
+  nt_node_set_ref(nt, bp, "parameters", params);
+  return bp;
+}
+
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or
    define_singleton_method's) in a class or module body, where <proc> is a
    value only the run holds (a call's result, a constant, an ivar): the
@@ -27877,8 +27901,10 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   if (nt_kind(nt, lit) == NK_LambdaNode) {
     /* a lambda holds its ParametersNode directly, a block through a
        BlockParametersNode */
-    int lp = nt_ref(nt, lit, "parameters");
-    if (lp >= 0 && nt_kind(nt, lp) == NK_ParametersNode) {
+    int lp = nt_ref(nt, lit, "parameters"), max = (int)nt_int(nt, lit, "numbered_max", 0);
+    if (max > 0 && max <= 9)
+      nt_node_set_ref(nt, lit, "parameters", numbered_block_params(c, lit, lit, max, (int)nt_int(nt, lit, "implicit_it", 0)));
+    else if (lp >= 0 && nt_kind(nt, lp) == NK_ParametersNode) {
       int bp = fwd_new_node_like(nt, lp, "BlockParametersNode");
       if (bp >= 0) {
         nt_node_set_ref(nt, bp, "parameters", lp);
@@ -28119,6 +28145,31 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written) {
   }
   return how;
 }
+/* A define_method or define_singleton_method block that takes `_1` .. `_9` or `it` is the method's body, and
+   its numbered parameters are the method's: write them out as required parameters, which every pass that
+   makes a method of the block reads. `it`'s parameter has no name to Method#parameters. */
+int desugar_define_method_numbered_params(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, count = nt->count;
+  for (int id = 0; id < count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int blk = nt_ref(nt, id, "block");
+    int np = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+    if (np < 0 || nt_kind(nt, np) != NK_NumberedParametersNode) continue;
+    const char *name = nt_str(nt, id, "name");
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (name && an > 0 && (sp_streq(name, "send") || sp_streq(name, "public_send") || sp_streq(name, "__send__")))
+      name = sym_or_str_literal(nt, av[0]);
+    if (!is_define_method_name(name) && !is_define_singleton_method_name(name)) continue;
+    int n = (int)nt_int(nt, np, "maximum", 0), it = (int)nt_int(nt, np, "implicit_it", 0);
+    if (n < 1 || n > 9) continue;
+    nt_node_set_ref(nt, blk, "parameters", numbered_block_params(c, np, blk, n, it));
+    changed = 1;
+  }
+  return changed;
+}
+
 /* Keep reflection separate from binding order. A destructuring group
    has one nameless slot. A trailing comma has no slot at all. */
 static int visit_parameter(const NodeTable *nt, int p, const char *kind, const char *anon,

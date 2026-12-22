@@ -1,0 +1,31 @@
+1
+[2, 3]
+[3, 4]
+[6]
+[0, [10], [2]]
+[[1, 2]]
+[1, 1, [[:req, :_1]]]
+[1, 1, [[:req]]]
+[2, 2, [[:req, :_1], [:req, :_2]]]
+[2, 2, [[:req, :_1], [:req, :_2]]]
+[0, 0, []]
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 2, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 3, expected 2)
+wrong number of arguments (given 1, expected 0)
+2
+2
+3
+9
+[[:req]]
+[:p, 1]
+[:q, 2]
+"r 3"
+1
+[[:req, :_1]]
+"6"
+14
+:m
+3

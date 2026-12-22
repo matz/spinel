@@ -86,6 +86,8 @@ void sp_fiber_release_stack(sp_Fiber *f);
    root fiber it is initialized to stays a shared static until per-worker root
    fibers land with the workers.) */
 extern SP_TLS sp_Fiber *sp_fiber_current;
+/* asking_name for a thread whose sp_fiber_current is NULL */
+extern SP_TLS unsigned char sp_main_asking_name;
 
 /* Adopt the calling OS thread's root fiber (its native scheduler stack) as its
    current coroutine, and read that per-worker root back. Worker 0 calls

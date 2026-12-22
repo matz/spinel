@@ -14165,6 +14165,16 @@ void enum_send_copy_take(NodeTable *nt, int call) {
   nt_node_set_int(nt, call, "enum_copy", g_enum_send_copy[bi]);
 }
 
+/* The blockless call of a bound Method's wrapper, for a name only a reopening of Enumerable has: the shared copy as
+   the block lane takes it, the builtin having no blockless lane of its own to keep */
+void enum_send_copy_take_own(NodeTable *nt, int call) {
+  if (nt_int(nt, call, "enum_copy", -1) >= 0) return;
+  int bi = builtin_enum_name_index(nt_str(nt, call, "name"));
+  if (bi < 0 || bi >= g_enum_send_copy_n || g_enum_send_copy[bi] < 0) return;
+  if (!nt_int(nt, g_enum_send_copy[bi], "enum_own_def", 0)) return;
+  enum_send_copy_take(nt, call);
+}
+
 /* The closed set of method names a runtime-name send (and respond_to?)
    dispatches over: the symbol and string literals the program spells, and
    the methods it defines, ranked so the names that can be meant survive the

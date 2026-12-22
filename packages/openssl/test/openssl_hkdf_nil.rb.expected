@@ -1,0 +1,14 @@
+strings: 319f6d0d1adba197
+empty salt: a3c740ad4a11ffc1
+to_str salt: 319f6d0d1adba197
+to_str empty salt: a3c740ad4a11ffc1
+to_str info: 319f6d0d1adba197
+to_str ikm: 319f6d0d1adba197
+nil salt: TypeError: no implicit conversion of nil into String
+nil info: TypeError: no implicit conversion of nil into String
+nil ikm: TypeError: no implicit conversion of nil into String
+Integer salt: TypeError: no implicit conversion of Integer into String
+Integer info: TypeError: no implicit conversion of Integer into String
+nil salt, bad length: TypeError: no implicit conversion of nil into String
+nil info, bad length: TypeError: no implicit conversion of nil into String
+nil ikm, bad length: TypeError: no implicit conversion of nil into String

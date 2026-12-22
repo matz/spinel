@@ -813,18 +813,10 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   int argc;
   call_args(c->nt, id, &argc);
   const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);
-  /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
-     the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
-  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) &&
-      (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
-       cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)))
+  /* a receiverless call shadowed by self's chain, an undef, or a block-carrying
+     top-level def stands down (cplan_kernel_fn_unshadowed; parser's END stays Kernel's) */
+  if (!cplan_kernel_fn_unshadowed(c, id, recv, g_cg.self.ie_class_id, g_cg.self.emitting_class_id))
     return 0;
-  /* (...and a block-carrying one the plan gives a top-level def, `def sleep(n, &b)` called `sleep(2) { }`: the
-     def's, which the call arm emits as for any name) */
-  if (recv < 0 && nt_ref(c->nt, id, "block") >= 0 && !nt_int(c->nt, id, "end_once", 0)) {
-    CallPlan up = cplan_user(c, id);
-    if (up.mi >= 0 && up.mi < c->nscopes && c->scopes[up.mi].class_id < 0 && !c->scopes[up.mi].is_cmethod) return 0;
-  }
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */
   int send = recv >= 0 && cplan_send_kernel_fn(c, id);

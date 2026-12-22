@@ -1,0 +1,30 @@
+nil
+1
+nil
+2
+nil
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+3
+"ArgumentError: unknown keywords: z"
+"ArgumentError: wrong number of arguments (given 2, expected 0)"
+nil
+4
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+nil
+"a"
+{b: "b"}
+"a"
+{b: "b", c: "c"}
+nil
+nil
+#<struct Counts n=nil, m=nil>
+#<struct Counts n=nil, m=nil>
+nil
+4
+2
+#<struct Counts n=nil, m=1>
+false
+#<data P x=1, y=nil>
+2
+#<struct Counts n=nil, m=nil>
+#<data P x=1, y=nil>

@@ -416,6 +416,10 @@ static const BuiltinOp bop_rows[] = {
     "sp_reopen_ahead($b0, $s1, $b2)", 0, 0, BOPF_INTERNAL },
   /* (the reopening's mark where Object's method tests it: a plain read of the Boolean, the branch likely) */
   { BOP_KERNEL, "__reopen_ran", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "SP_LIKELY(sp_poly_truthy($b0))", 0, 0, BOPF_INTERNAL },
+  /* (a feature hook's super where the hook may have written its parameter: the value is still the one given,
+     else NotImplementedError or TypeError, lr_feat_supers) */
+  { BOP_KERNEL, "__feat_base_same", 3, 3, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
+    "sp_feat_base_same($b0, $b1, $s2)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__env_to_h",  0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_to_h()", 0, 0, BOPF_INTERNAL },  /* the desugared ENV snapshot (#2742) */
   /* (one representation: a String Hash holds the String it is handed, and ENV a frozen copy; ENV itself as a value is a snapshot that copies what is stored into it) */
   { BOP_KERNEL, "__env_value", 0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_value()", 0, 0, BOPF_INTERNAL },
@@ -3697,7 +3701,7 @@ static const BuiltinClassOp bop_class_rows[] = {
   { "IO", { TY_CLASS, "new",         1,   3, BF_ANY, TY_UNKNOWN,    BOPE_IO_FOR_FD, NULL, 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS | BOPF_INFERRED } },
   { "IO", { TY_CLASS, "select",      1,   4, BF_ANY, TY_POLY,       BOPE_IO_SELECT } },
   { "IO", { TY_CLASS, "select",      1, 127, BF_ANY, TY_POLY,       BOPE_NONE } },
-  { "IO", { TY_CLASS, "copy_stream", 2,   2, BF_ANY, TY_INT,        BOPE_IO_COPY_STREAM } },
+  { "IO", { TY_CLASS, "copy_stream", 2,   4, BF_ANY, TY_INT,        BOPE_IO_COPY_STREAM } },
   { "IO", { TY_CLASS, "copy_stream", 0, 127, BF_ANY, TY_INT,        BOPE_NONE } },
   { "IO", { TY_CLASS, "sysopen",     1,   3, BF_ANY, TY_INT,        BOPE_IO_SYSOPEN } },
   { "IO", { TY_CLASS, "sysopen",     0, 127, BF_ANY, TY_INT,        BOPE_NONE } },

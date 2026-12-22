@@ -3747,8 +3747,17 @@ void unsupported_feature_in_place(Compiler *c, int id, const char *msg) {
    display changes. In a program that uses Threads the site's cache is per
    worker, so no two workers read or write it at once. The object obj (C,
    NULL for none) names the class made at run time it was built for
-   (emit_obj_class_id). 0 (nothing appended) for any other class. */
+   (emit_obj_class_id). A class whose own class method `name` answers is
+   named by that, as CRuby's NoMethodError asks the class, a named class too:
+   the answer may change, so it is asked at each raise
+   (sp_nomethod_own_name_msg). 0 (nothing appended) for any other class. */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b) {
+  if (cls_names_itself(c, ci)) {
+    buf_printf(b, "sp_nomethod_own_name_msg(SPL(\"%s\"), sp_box_class((sp_Class){", head);
+    emit_obj_class_id(c, ci, obj, b);
+    buf_puts(b, "}))");
+    return 1;
+  }
   if (!comp_class_anonymous(c, ci)) return 0;
   int t = ++g_tmp;
   /* in a program that uses Threads each worker keeps its own pair (SP_TLS), so

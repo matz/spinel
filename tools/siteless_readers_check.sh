@@ -43,7 +43,10 @@ cd "$ROOT" || exit 2
 # cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
 # same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
 # emitted.
+# cls_names_itself: whether a class answers a class method `name` of its own, which the runtime's NoMethodError text
+# asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
 FUNCS="
+src/compiler.c:cls_names_itself
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable

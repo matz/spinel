@@ -760,8 +760,8 @@ static int a_frame_cells_params(Compiler *c, int q, int is_proc) {
 }
 
 /* every arm counts: the dispatch makes one proc for all of them, so the resolved method ignoring the block proves nothing */
-static int a_dispatch_arm_takes_block(Compiler *c, int cls, const char *name) {
-  if (dispatch_impl_count(c, -1, cls, name) < 2) return 0;
+static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char *name) {
+  if (dispatch_impl_count(c, call, cls, name) < 2) return 0;
   int takes = 0;
   int nr = -1;
   const int *resp = comp_name_responders_nodep(c, name, 0, &nr);
@@ -814,7 +814,7 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
     }
     if (tmi < 0 || tmi == mi) continue;
     Scope *t = &c->scopes[tmi];
-    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, cls, tn)) return 1;
+    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, nid, cls, tn)) return 1;
     if (!t->blk_param) continue;
     if (!t->yields && t->blk_param[0]) return 1;
     if (a_scope_forwards_block_to_poly(c, tmi)) return 1;
@@ -1133,7 +1133,7 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
   if (mi < 0) return 0;
   /* a yielding method a subclass overrides is not spliced: the cls_id switch
      calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, cls, name))
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
     return 1;
   return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi, 0);
 }

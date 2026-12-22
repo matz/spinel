@@ -178,7 +178,8 @@ runtime must agree on the mode, so pass the same define to your own `cc`:
 
 ```sh
 spinel app.rb --int-overflow=wrap -c -o app.c
-cc app.c -DSP_INT_OVERFLOW_MODE_WRAP -Ilib libspinel_rt.a -lm -o app
+cc app.c -DSP_INT_OVERFLOW_MODE_WRAP -ffp-contract=off -fno-delete-null-pointer-checks \
+  -Ilib libspinel_rt.a -lm -o app
 ```
 
 ## See also

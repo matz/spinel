@@ -70,6 +70,11 @@ CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-th
 # The product build -- bin/spinel, libspinel_rt.a, and the generated
 # programs -- uses CFLAGS and never used LTO, so there is no LTO toggle.
 
+# What src/main.c gives the generated program's own command line beyond
+# the flags above, for the test harness's compile of it: every NULL test
+# kept, so a read the C compiler drops does not make it take nil for set.
+GEN_FLAGS = -fno-delete-null-pointer-checks
+
 # Per-function sections let the linker strip unused bigint/regexp code.
 SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(PLATFORM_FLAGS)
 # The target's word width, asked of the C compiler: 32 or 64. A 32-bit

@@ -654,6 +654,7 @@ sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_name_fn)(sp_Class, int *);
 const char *(*sp_class_inspect_name_fn)(sp_Class);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
 const char *(*sp_str_user_inspect_fn)(sp_RbVal);
@@ -1101,6 +1102,67 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
                     (unsigned long long)(uintptr_t)v.v.p);
 }
 
+/* The name a class method `name` of the program's answers for class c, as
+   CRuby's NoMethodError text asks the class (a Class.new class whose name
+   says "MyClass" is "an instance of MyClass" there, where its to_s stays
+   #<Class:0x...>): a String; NULL when the program has no such method, the
+   class none of its own, or it answers nil or any other value, raises or
+   throws, which print the display form. The method may raise and rescue an
+   error of its own, which takes what is staged for this one: that is put
+   back. A NoMethodError raised in it names its class by the display form,
+   rather than ask the method again. */
+struct sp_nomethod_name { sp_Class c; int found; sp_RbVal v; };
+static void sp_nomethod_name_run(void *p) {
+  struct sp_nomethod_name *n = p;
+  n->v = sp_class_user_name_fn(n->c, &n->found);
+}
+static const char *sp_nomethod_user_class_name(sp_Class c) {
+  /* (whether this fiber is asking, a mark on the fiber: another fiber the
+     method yields to asks for its own errors, and a fiber dropped while
+     suspended in it takes its mark with it) */
+  static SP_TLS unsigned char main_asking;
+  unsigned char *asking = sp_fiber_current ? &sp_fiber_current->asking_name : &main_asking;
+  /* (no room left for the protected call: the display form, before any state is touched) */
+  if (!sp_class_user_name_fn || *asking || sp_exc_top + 1 >= SP_EXC_STACK_MAX) return NULL;
+  struct sp_nomethod_name n = { c, 0, sp_box_nil() };
+  unsigned char flags = sp_pending_exc_flags;
+  sp_RbVal recv = flags & 1 ? sp_pending_exc_recv : sp_box_nil();
+  sp_RbVal key = flags & 2 ? sp_pending_exc_key : sp_box_nil();
+  sp_RbVal val = flags & 4 ? sp_pending_exc_val : sp_box_nil();
+  const char *name = sp_pending_exc_name;
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
+  sp_pending_exc_flags = 0;
+  *asking = 1;
+  int raised = sp_exc_protect(sp_nomethod_name_run, &n);
+  *asking = 0;
+  sp_pending_exc_recv = recv; sp_pending_exc_key = key; sp_pending_exc_val = val;
+  sp_pending_exc_name = name; sp_pending_exc_flags = flags;
+  if (raised || !n.found || n.v.tag == SP_TAG_NIL) return NULL;
+  SP_GC_ROOT_RBVAL(n.v);
+  return sp_strface_b_box(n.v);
+}
+/* The class a NoMethodError's text names for the class value v: its own
+   name's answer, else its display form */
+const char *sp_nomethod_class_text(sp_RbVal v) {
+  sp_Class c = v.cls_id == SP_CLASS_BY_NAME ? (sp_Class){-1, v.v.s ? v.v.s : ""} : (sp_Class){(int)v.v.i, NULL};
+  const char *n = sp_nomethod_user_class_name(c);
+  return n ? n : sp_class_val_display(v);
+}
+/* "<head><class>" for a raise site that knows the class, whose own name is
+   asked each time. Nothing roots the text before the raise stages it, so it
+   is a Symbol's, kept for good, one for each text. */
+/* ...staging the failed call's receiver and arguments first, which the
+   call evaluated before its class is asked, as CRuby evaluates them */
+const char *sp_stage_recv_args_own_name(const char *head, sp_RbVal cls, sp_RbVal recv, sp_int n, sp_RbVal *args) {
+  sp_exc_stage_recv(recv);
+  sp_stage_args_msg(NULL, n, args);
+  return sp_nomethod_own_name_msg(head, cls);
+}
+const char *sp_nomethod_own_name_msg(const char *head, sp_RbVal v) {
+  const char *t = sp_str_concat(head, sp_nomethod_class_text(v));
+  SP_GC_ROOT_STR(t);
+  return sp_sym_to_s_frozen(sp_sym_intern_n(t, sp_str_byte_len(t)));
+}
 /* A receiver with a singleton class is described as the object
    itself, without invoking user inspect or to_s. A negative visible
    id is the Object stand-in, not a user class with singleton methods. */
@@ -1108,6 +1170,15 @@ const char *sp_nomethod_instance_desc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cls_visible_fn) {
     int visible = sp_cls_visible_fn(v.cls_id);
     if (visible >= 0 && visible != v.cls_id) return sp_obj_to_s_fallback(v);
+  }
+  /* (a builtin's subclass of the program, `class Bag < Array`, by its own id) */
+  int own = v.tag != SP_TAG_OBJ || !v.v.p ? -1 : v.cls_id >= 0 ? v.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
+  if (own >= 0 && sp_class_user_name_fn) {
+    sp_Class c = {own, NULL};
+    sp_int k = v.cls_id >= 0 && sp_obj_rtclass_fn ? sp_obj_rtclass_fn(v) : -1;
+    if (k >= 0) c.cls_id = (int)k;
+    const char *n = sp_nomethod_user_class_name(c);
+    if (n) return sp_str_concat(SPL("an instance of "), n);
   }
   return sp_sprintf("an instance of %s", sp_poly_obj_class_display(v));
 }
@@ -4846,6 +4917,25 @@ sp_RbVal sp_reopen_ahead(sp_RbVal v, const char *cls, sp_RbVal mark) {
   return v;
 }
 
+/* The super of a mixin feature hook (append_features, prepend_features) whose parameter the hook may have
+   written: 1 where it still holds the class or module the mixin was given, which then mixes in. A class or
+   module other than that one raises NotImplementedError (the hook was expanded for its includer alone); any
+   other value raises CRuby's TypeError. */
+sp_bool sp_feat_base_same(sp_RbVal base, sp_RbVal given, const char *hook) {
+  if (sp_poly_equal(base, given)) return TRUE;
+  base = sp_arr_res(base);
+  if (base.tag == SP_TAG_CLASS) {
+    const char *cn = sp_class_val_name(base);
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("%s: a super given %s, a class or module other than the one the mixin names, is not supported",
+                            hook, cn ? cn : "an anonymous class"));
+  }
+  const char *nm = base.tag == SP_TAG_NIL ? "nil" : base.tag == SP_TAG_BOOL ? (base.v.b ? "true" : "false")
+                 : sp_poly_class_name(base);
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Class)", nm));
+  return FALSE;
+}
+
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what) {
   SP_GC_ROOT_RBVAL(v);
   what = sp_frozen_what(v, what);
@@ -7181,6 +7271,7 @@ typedef struct {
   sp_float fbeg, fend, fstep, fn;   /* a Float walk: i * step + begin, fn values */
   sp_int index;                /* a run's cursor */
   int form;
+  int dir;                     /* a walk by a step that is no number: begin <=> end */
   sp_bool excl, flt, started;
 } sp_ArithSeq;
 
@@ -7329,20 +7420,63 @@ static sp_RbVal sp_aseq_size_of(sp_ArithSeq *q) {
   return len;
 }
 
-/* the walk of a sequence whose step is no number: the begin plus the step,
-   which raises CRuby's TypeError (`String can't be coerced into Integer`) */
+/* CRuby's r_less: a <=> b as -1, 0 or 1, and 2 where it answers nil */
+static int sp_aseq_r_less(sp_RbVal a, sp_RbVal b) {
+  sp_oint c = sp_poly_spaceship(a, b);
+  return c.nil ? 2 : (c.v > 0) - (c.v < 0);
+}
+/* the walk of a sequence whose step is no number. Numeric#step asks the step's sign first; a Range's
+   is CRuby's generic one: the begin plus the step (the step's coerce, or the TypeError of one that
+   fails, `String can't be coerced into Integer`), again, while the value stays on the begin's side of
+   the end. index: 0 unstarted, 1 at the begin, 2 the next value is the sum, 3 done */
 static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_RbVal *out) {
   sp_ArithSeq *q = (sp_ArithSeq *)d;
-  (void)feed; (void)out;
+  SP_GC_ROOT(q);
+  (void)feed;
   sp_RbVal s = q->step;
-  /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
-  const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
-  /* Numeric#step first asks the step's sign */
-  if (!(q->form & SP_ASEQ_RANGE))
+  if (!(q->form & SP_ASEQ_RANGE)) {
+    /* (an object of the program's with no `>` fails the coerce CRuby's sign test falls back on) */
+    sp_RbVal gt;
+    if (sp_poly_is_user_obj(s) && !sp_poly_user_cmp(">", s, sp_box_int(0), &gt))
+      sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
-  sp_RbVal b = q->beg.tag == SP_TAG_NIL ? sp_box_int(0) : q->beg;
-  sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into %s", sn, b.tag == SP_TAG_FLT ? "Float" : "Integer"));
-  return SP_ENUM_RUN_DONE;
+  }
+  if (q->beg.tag == SP_TAG_NIL) {
+    /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
+    const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
+    sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Integer", sn));
+  }
+  if (q->index == 0) {
+    sp_gc_wb(q);
+    q->cur = q->beg;
+    q->index = 1;
+    if (q->end.tag != SP_TAG_NIL) {
+      q->dir = sp_aseq_r_less(q->beg, q->end);
+      if (q->dir == 0) {
+        q->index = 3;
+        if (!q->excl) { *out = q->cur; return SP_ENUM_RUN_YIELD; }
+        goto done;
+      }
+      if (q->dir != sp_aseq_r_less(q->beg, sp_poly_add(q->beg, s))) goto done;
+    }
+  }
+  if (q->index == 3) goto done;
+  if (q->index == 2) {
+    sp_RbVal next = sp_poly_add(q->cur, s);
+    sp_gc_wb(q);
+    q->cur = next;
+  }
+  q->index = 2;
+  if (q->end.tag != SP_TAG_NIL && sp_aseq_r_less(q->cur, q->end) != q->dir) {
+    q->index = 3;
+    if (q->excl || sp_aseq_r_less(q->cur, q->end) != 0) goto done;
+  }
+  *out = q->cur;
+  return SP_ENUM_RUN_YIELD;
+done:
+  q->index = 3;
+  *out = q->recv;
+  return SP_ENUM_RUN_RETURN;
 }
 
 sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
@@ -13276,12 +13410,24 @@ const char *sp_File_gets(sp_File *f) {
   return sp_File_gets_sep(f, sp_rs_set ? sp_rs : SPL("\n"), 0, 0);
 }
 
+/* pread(2) under a use of the handle, with its errno kept past the release */
+static ssize_t sp_io_pread_held(sp_File *f, char *buf, sp_int len, sp_int off) {
+  FILE *fp = sp_io_hold(f);
+  if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
+  ssize_t got;
+  do { got = pread(fileno(fp), buf, (size_t)len, (off_t)off); } while (got < 0 && errno == EINTR);
+  int e = errno;
+  sp_io_release(f);
+  errno = e;
+  return got;
+}
+
 const char *sp_File_pread(sp_File *f, sp_int len, sp_int off) {
   SP_GC_ROOT(f);   /* `File.new(path).pread(n, off)` holds the handle nowhere else */
   sp_pread_check(f, len, 0);
   if (len < 0) len = 0;
   char *buf = (char *)sp_str_alloc((size_t)len);
-  ssize_t got = len ? pread(fileno(f->fp), buf, (size_t)len, (off_t)off) : 0;
+  ssize_t got = len ? sp_io_pread_held(f, buf, len, off) : 0;
   if (got < 0) sp_io_raise_path_errno(f, "rb_io_pread");
   if (got == 0 && len > 0) sp_raise_cls("EOFError", "end of file reached");
   buf[got] = '\0';
@@ -13295,7 +13441,7 @@ const char *sp_File_pread_or_nil(sp_File *f, sp_int len, sp_int off) {
   sp_pread_check(f, len, 1);
   if (len < 0) len = 0;
   char *buf = (char *)sp_str_alloc((size_t)len);
-  ssize_t got = pread(fileno(f->fp), buf, (size_t)len, (off_t)off);
+  ssize_t got = sp_io_pread_held(f, buf, len, off);
   if (got < 0) sp_io_raise_path_errno(f, "rb_io_pread");
   if (got == 0 && len > 0) return NULL;
   buf[got] = '\0';
@@ -13361,6 +13507,96 @@ const char *sp_File_read_n(sp_File *f, sp_int n) {
   return s;
 }
 
+typedef struct {
+  sp_RbVal src, dst;
+  sp_int length, offset, total;
+  sp_File *in, *out;
+  int sio;
+  int seeked;    /* the source's stream was set at the start */
+  size_t held;   /* bytes its stdio held then */
+  sp_copy_read_fn read_sio;
+  sp_copy_write_fn write_sio;
+} sp_CopyRange;
+
+static sp_File *sp_copy_endpoint(sp_RbVal v, int sio, int input) {
+  if (sp_rbval_is_string(v)) return sp_File_open(sp_poly_unbox_s(v), input ? "rb" : "wb");
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return (sp_File *)v.v.p;
+  if (sio >= 0 && v.tag == SP_TAG_OBJ && v.cls_id == sio) return NULL;
+  sp_raise_nomethod(sp_nomethod_msg(input ? "read" : "write", v));
+  return NULL;
+}
+
+/* after the copy the descriptor is left where the source's stream is */
+static void sp_copy_range_end(void *ctx) {
+  sp_CopyRange *c = ctx;
+  sp_io_copy_seek(c->in, SP_SEEK_AFTER_READ, (size_t)c->total >= c->held);
+}
+
+static void sp_copy_range_run(void *ctx) {
+  sp_CopyRange *c = ctx;
+  /* the source is checked first: opening a path destination empties it */
+  c->in = sp_copy_endpoint(c->src, c->sio, 1);
+  if (c->in) sp_io_check_readable(c->in);
+  c->out = sp_copy_endpoint(c->dst, c->sio, 0);
+  if (c->out) sp_io_check_writable(c->out);
+  if (c->in && c->offset < 0) {
+    c->held = sp_io_copy_seek(c->in, SP_SEEK_BEFORE_READ, 0);
+    c->seeked = 1;
+  }
+  if (c->out) sp_io_copy_seek(c->out, SP_SEEK_WRITE, 0);
+  if (!c->in && c->offset >= 0 && c->length != 0)
+    sp_raise_cls("ArgumentError", "cannot specify src_offset for non-IO");
+
+  while (c->length < 0 || c->total < c->length) {
+    sp_int n = 65536;
+    if (c->length >= 0 && c->length - c->total < n) n = c->length - c->total;
+    const char *chunk;
+    /* the source may be the destination's file */
+    if (c->out) sp_io_flush_pending(c->out);
+    if (!c->in) chunk = c->read_sio(c->src.v.p, sp_box_int(n));
+    else if (c->offset < 0) {
+      chunk = sp_io_copy_read(c->in, (size_t)n);
+      /* a copy onto the same handle writes where the stream is */
+      if (c->in == c->out) sp_io_copy_seek(c->out, SP_SEEK_WRITE, 0);
+    }
+    else chunk = sp_File_pread_or_nil(c->in, n, c->offset + c->total);
+    if (!chunk || !sp_str_byte_len(chunk)) break;
+    /* a write cut short goes on from where it stopped */
+    c->total += c->out ? sp_io_copy_write(c->out, chunk, sp_str_byte_len(chunk))
+                       : c->write_sio(c->dst.v.p, chunk);
+  }
+  if (c->out) sp_io_flush_pending(c->out);
+}
+
+sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_RbVal offset,
+                               int sio, sp_copy_read_fn read_sio, sp_copy_write_fn write_sio) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(dst);
+  SP_GC_ROOT_RBVAL(length); SP_GC_ROOT_RBVAL(offset);
+  sp_CopyRange c = { .src = src, .dst = dst, .sio = sio, .read_sio = read_sio, .write_sio = write_sio };
+  c.length = length.tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(length);
+  c.offset = offset.tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(offset);
+  SP_GC_ROOT(c.in); SP_GC_ROOT(c.out);
+  sp_exc_guard_state st;
+  int raised = sp_exc_call_guarded(sp_copy_range_run, &c, &st);
+  SP_GC_ROOT(st.obj); SP_GC_ROOT(st.cause); SP_GC_ROOT_STR(st.msg);
+  SP_GC_ROOT_RBVAL(st.uw_value);
+  sp_exc_guard_state end_st = {0};
+  SP_GC_ROOT(end_st.obj); SP_GC_ROOT(end_st.cause); SP_GC_ROOT_STR(end_st.msg);
+  SP_GC_ROOT_RBVAL(end_st.uw_value);
+  int end_raised = c.seeked && !sp_rbval_is_string(src) &&
+                   sp_exc_call_guarded(sp_copy_range_end, &c, &end_st);
+  int close_errno = 0;
+  if (c.out && sp_rbval_is_string(dst) && sp_File_close(c.out) != 0) close_errno = errno;
+  if (c.in && sp_rbval_is_string(src)) sp_File_close(c.in);
+  if (raised) sp_exc_replay(&st);   /* the earlier failure is the one reported */
+  if (end_raised) sp_exc_replay(&end_st);
+  if (close_errno) {
+    errno = close_errno;
+    sp_file_raise_errno("close", sp_poly_unbox_s(dst));
+  }
+  return c.total;
+}
+
 uint32_t sp_re_opts_from_str(const char *s) {
   uint32_t f = 0;
   if (!s) return 0u;
@@ -13370,8 +13606,9 @@ uint32_t sp_re_opts_from_str(const char *s) {
     case 'i': f |= 1u; break;
     case 'x': f |= 2u; break;
     default:
+      /* (the whole option string, as CRuby names it: "unknown regexp option: mjx") */
       sp_raise_cls("ArgumentError",
-                   sp_sprintf("unknown regexp option: %c", *p));
+                   sp_sprintf("unknown regexp option: %s", s));
     }
   }
   return sp_re_opts_to_flags((sp_int)f);
@@ -18833,6 +19070,84 @@ void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos) 
   sp_bivar_inspect_cut(s, obj, sep, -1, npos);
 }
 
+/* ---- the default Object#inspect over a program's rows (sp_inspect.h) ---- */
+int sp_insp_set(const sp_insp_iv *v, const char *o) {
+  switch (v->set) {
+    case SP_INSP_SET_FLAG: return *(const sp_bool *)(o + v->setoff);
+    case SP_INSP_SET_UMARK: return ((const sp_RbVal *)(o + v->off))->cls_id != SP_INSP_UNSET_MARK;
+    case SP_INSP_SET_NB: return !*(const uint8_t *)(o + v->setoff);
+    case SP_INSP_SET_POLY: return ((const sp_RbVal *)(o + v->off))->tag != SP_TAG_NIL;
+    case SP_INSP_SET_NONNULL: return *(void *const *)(o + v->off) != NULL;
+    case SP_INSP_SET_BOOL: return *(const sp_bool *)(o + v->off);
+    default: return 1;
+  }
+}
+/* An ivar's text: an Array of objects by its element class, an object by its
+   class (or the one it carries, obj 2), through sp_poly_inspect; any other
+   kind through the unit's function for it */
+static const char *sp_insp_value(const sp_insp_unit *u, const sp_insp_iv *v, char *o) {
+  void *s = o + v->off;
+  if (u->oarr && v->obj == 3) return *(sp_PtrArray **)s ? u->oarr(*(sp_PtrArray **)s, v->arg) : "nil";
+  if (u->obj) {
+    if (v->obj == 2) return u->obj(sp_box_nullable_obj_dyn(*(void **)s, v->arg));
+    if (v->obj) return u->obj(*(void **)s ? sp_box_obj(*(void **)s, v->arg) : sp_box_nil());
+  }
+  if (!u->fn) return "";
+  return u->fn[v->arg](s, v->nb >= 0 ? (const uint8_t *)(o + v->nb) : NULL);
+}
+const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cls_id, void *p) {
+  char *o = (char *)p;
+  const char *nm = d->name ? d->name : u->anon_name(cls_id, p);
+  /* An ivar can point back at the object (a tree node's @parent), and the
+     walk renders each ivar through the inspects that come back here: CRuby
+     shows the repeated object as #<N:0x... ...>. The object and the builder
+     are rooted: the walk allocates, and a caller may hand over a fresh
+     temporary held nowhere else. */
+  int _rcm = 0;
+  if (d->niv > 0) {
+    if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, p, NULL))
+      return sp_sprintf("#<%s:0x%016llx ...>", nm, (unsigned long long)(uintptr_t)p);
+    _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, p, NULL);
+  }
+  sp_String *_s = sp_String_new(sp_sprintf("#<%s:0x%016llx", nm, (unsigned long long)(uintptr_t)p));
+  SP_GC_ROOT(_s);
+  /* The separator ahead of an ivar is ", " once anything follows the
+     address, which the builder's length tells: an ivar not set, one the
+     compiler keeps to itself, and the names a computed instance_variable_set
+     put in the object's table (#8219) all move what came before. */
+  int64_t _hl = _s->len;
+  sp_int _npos = 0;
+  if (d->ranked) {
+    int _ixv[d->niv > 0 ? d->niv : 1]; int _ixn = d->order(p, _ixv);
+    for (int k = 0; k < _ixn; k++) {
+      const sp_insp_iv *v = &d->ivs[_ixv[k]];
+      if (u->priv && (unsigned char)u->pool[v->name + 1] == SP_INSP_PRIVATE_MARK) continue;
+      if (u->bivar_at && d->computed) u->bivar_at(_s, (const void *)o, k, _s->len > _hl);
+      sp_String_append(_s, _s->len > _hl ? ", " : " "); sp_String_append(_s, u->pool + v->name); sp_String_append(_s, "=");
+      sp_String_append(_s, sp_insp_value(u, v, o));
+    }
+    _npos = _ixn;
+  }
+  else {
+    int _ivsep = 0;
+    for (int jj = 0; jj < d->niv; jj++) {
+      const sp_insp_iv *v = &d->ivs[jj];
+      if (d->any1 && !sp_insp_set(v, o)) continue;
+      if (u->priv && (unsigned char)u->pool[v->name + 1] == SP_INSP_PRIVATE_MARK) continue;
+      /* (a computed name's cut counts the declared ivars shown) */
+      if (u->bivar_at && d->computed) u->bivar_at(_s, (const void *)o, d->any1 ? _ivsep : jj, _s->len > _hl);
+      sp_String_append(_s, _s->len > _hl ? ", " : " "); sp_String_append(_s, u->pool + v->name);
+      sp_String_append(_s, "="); sp_String_append(_s, sp_insp_value(u, v, o));
+      if (d->any1) _ivsep++;
+    }
+    _npos = d->any1 ? _ivsep : d->niv;
+  }
+  if (u->bivar_into && d->computed) u->bivar_into(_s, (const void *)o, _s->len > _hl, _npos);
+  sp_String_append(_s, ">");
+  if (d->niv > 0) sp_poly_recur_pop(_rcm);
+  return _s->data;
+}
+
 sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {
   v = sp_arr_for_store(v, val);
   sp_poly_coll_chk(v, "[]=");
@@ -23579,7 +23894,9 @@ SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
   const char *cn = sp_poly_class_name(v);
   if (v.tag == SP_TAG_CLASS && cn && strcmp(cn, "Class") == 0)
     return sp_sprintf("undefined method '%s' for class '#<Class:%s>'", m, sp_class_val_display(v));
-  return sp_sprintf("undefined method '%s' for class '%s'", m, cn);
+  /* (an object's class by its display, as CRuby names it: an anonymous class is `#<Class:0x...>`, not the
+     compiler's own name for it) */
+  return sp_sprintf("undefined method '%s' for class '%s'", m, v.tag == SP_TAG_OBJ ? sp_poly_obj_class_display(v) : cn);
 }
 
 sp_bool sp_poly_range_exclude_end_p(sp_RbVal v) {
@@ -24911,4 +25228,8 @@ sp_float sp_poly_step_to_f(sp_RbVal v) {
        v.cls_id != SP_BUILTIN_COMPLEX))
     sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Float", sp_cmperr_desc(v)));
   return sp_poly_to_f(v);
+}
+
+sp_int sp_poly_is_exact_string(sp_RbVal v) {
+  return (sp_int)(sp_rbval_is_string(v) && !sp_poly_is_str_subclass(v));
 }

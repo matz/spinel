@@ -244,7 +244,7 @@ without its closing colon), ordinary documentation tags,
 magic comments, and `# spinel:` directives are not annotations. Strings,
 heredocs, regexps, and `=begin`/`=end` blocks do not supply annotations.
 
-The compiler links the vendored ruby/rbs 4.0.1 grammar after `make deps`.
+The compiler links the vendored ruby/rbs 4.3.0 grammar after `make deps`.
 A build without that parser warns once and skips inline annotations.
 
 ## With `--rbs`

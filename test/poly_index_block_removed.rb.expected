@@ -1,0 +1,7 @@
+undefined method 'index' for an instance of Kid
+undefined method 'index' for nil
+undefined method 'index' for an instance of Hash
+1
+undefined method 'rindex' for nil
+undefined method 'rindex' for an instance of Range
+1

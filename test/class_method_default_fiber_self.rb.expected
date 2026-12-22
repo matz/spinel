@@ -1,0 +1,11 @@
+"Base"
+"Child"
+"tag of Base"
+"tag of Child"
+"Base 1 2"
+"Child 2 3"
+["Base", "label of Base"]
+["Child", "child label"]
+"Base"
+"Child"
+:given

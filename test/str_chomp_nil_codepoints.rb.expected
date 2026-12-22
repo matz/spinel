@@ -20,3 +20,7 @@ true
 "ArgumentError: invalid byte sequence in UTF-8"
 1
 "ArgumentError: invalid byte sequence in UTF-8"
+"ArgumentError: invalid byte sequence in UTF-8"
+[97]
+"ArgumentError: invalid byte sequence in UTF-8"
+1

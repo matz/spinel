@@ -149,10 +149,11 @@ static int emit_p_splat_value(Compiler *c, const char *name, int is_p, int argc,
   if (emit_io_frozen(c))
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
                   "const char *_s%d = %s(_t%d->data[_i%d]); sp_io_stdout_check_frozen(); sp_p_line(_s%d); } %s",
-               t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); " : "");
+               t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); fflush(stdout); " : "");
   else
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
-                  "%s(%s(_t%d->data[_i%d])); } ", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t);
+                  "%s(%s(_t%d->data[_i%d])); } %s", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t,
+               is_p ? "fflush(stdout); " : "");
   buf_printf(b, "_t%d->len == 0 ? sp_box_nil() : _t%d->len == 1 ? _t%d->data[0] : sp_box_poly_array(_t%d); })",
              t, t, t, t);
   return 1;
@@ -1263,7 +1264,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
   const int *argv = call_args(nt, id, &argc);
-  int has_blk = nt_ref(nt, id, "block") >= 0;
+  /* (a block that can't be dropped leaves the call refused) */
+  int has_blk = !(recv < 0 ? an_output_block_ok(c, id) : nt_ref(nt, id, "block") < 0);
   if (recv < 0 && !has_blk) refuse_unredirected_output(c, id);
   if (recv >= 0) return 0;
   uint8_t op = KERNEL_OP_FIND(k_output_ops, name);

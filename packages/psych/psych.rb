@@ -1256,26 +1256,19 @@ module Psych
   end
 
   def self.sp_freeze(v, seen)
-    return v if v.nil? || v == true || v == false || v.is_a?(Integer) || v.is_a?(Float) || v.is_a?(Symbol)
-    id = v.object_id
-    return v if seen[id]
-    seen[id] = true
-    if v.is_a?(Array)
-      i = 0
-      while i < v.length
-        v[i] = sp_freeze(v[i], seen)
-        i += 1
+    if v.is_a?(Array) || v.is_a?(Hash)
+      return if seen[v.object_id]
+      seen[v.object_id] = true
+      if v.is_a?(Array)
+        v.each { |e| sp_freeze(e, seen) }
+      else
+        v.each_pair do |k, e|
+          sp_freeze(k, seen)
+          sp_freeze(e, seen)
+        end
       end
-      v.freeze
-    elsif v.is_a?(Hash)
-      v.keys.each do |k|
-        sp_freeze(k, seen)
-        v[k] = sp_freeze(v[k], seen)
-      end
-      v.freeze
-    else
-      v.freeze
     end
+    v.freeze
   end
 
   def self.sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)
@@ -1283,7 +1276,8 @@ module Psych
     src = src.byteslice(3, src.bytesize - 3) if src.start_with?("﻿")
     found, value = SpParser.new(src, filename, resolver, aliases, symbolize_names).parse_stream
     return fallback unless found
-    freeze ? sp_freeze(value, {}) : value
+    sp_freeze(value, {}) if freeze
+    value
   end
 
   # The tag tables a program registers its classes in (activesupport's

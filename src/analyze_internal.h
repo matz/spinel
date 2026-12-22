@@ -488,7 +488,16 @@ typedef struct {
   unsigned char flags;
   TyKind ret;
 } AnPolyRule;
-const AnPolyRule *an_poly_rule_find(Compiler *c, const AnPolyRule *rules, const char *name,
+enum { AN_POLY_TBL_CAP = 128, AN_POLY_TBL_MAX = 64 };
+typedef struct {
+  const AnPolyRule *rules;
+  signed char head[AN_POLY_TBL_CAP];
+  signed char next[AN_POLY_TBL_MAX];
+  unsigned char built;
+} AnPolyRuleTable;
+const AnPolyRule *an_poly_rule_find_h(Compiler *c, AnPolyRuleTable *tbl, const char *name,
+                                      unsigned name_hash, int argc, const int *argv, int has_blk);
+const AnPolyRule *an_poly_rule_find(Compiler *c, AnPolyRuleTable *tbl, const char *name,
                                     int argc, const int *argv, int has_blk);
 /* where the program's own method of a definer's name sits (an_user_method_kinds):
    the self a receiverless call of the name could reach it from */
@@ -1204,6 +1213,7 @@ const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
 void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 int desugar_table_loop_const_sets(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
+int desugar_define_method_numbered_params(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
@@ -1234,7 +1244,7 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* not
 enum {
   LW_DEFINE_METHOD_ZSUPER, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_CONST_SET_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
-  LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
+  LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
   LW_MARK_SYM_PROC_BLOCKS, LW_BUILDER_BLOCK_PARAM, LW_BODY_LOCAL_SCOPES, LW_ERRNO_ALIASES, LW_PAREN_DEF_BODY, LW_MARK_MATCH_RANGES,
   LW_MARK_RANGE_LOCALS, LW_DUPLICATE_UNDERSCORE_PARAMS, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES, LW_ALIAS_METHOD_SELF,
@@ -1430,6 +1440,8 @@ LowerFn desugar_self_superclass_at, desugar_self_superclass_left;
 LowerFn desugar_enum_chain_shapes_at;
 LowerFn desugar_paren_block_arg_at, desugar_paren_block_arg_left;           /* analyze.c */
 LowerFn desugar_paren_operands_at, desugar_paren_operands_left;
+LowerFn desugar_own_methods_list_at, desugar_own_methods_list_left;
+LowerGate desugar_own_methods_list_gate;
 LowerFn desugar_send_class_makers_at, desugar_send_class_makers_left;
 LowerFn desugar_class_value_record_builders_at, desugar_class_value_record_builders_left;
 LowerGate desugar_class_value_record_builders_gate;
@@ -1641,6 +1653,7 @@ int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
+int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);
@@ -2007,6 +2020,9 @@ void detect_bigint_loop_vars(Compiler *c);
 void propagate_bigint_cascade(Compiler *c);
 int cmp_int_asc(const void *a, const void *b);
 int an_alias_first(Compiler *c, const char *nm);
+int an_alias_cls(int e);
+int an_alias_next(int e);
+int an_alias_by_old_first(Compiler *c, const char *nm);
 /* Does anything under node `id` read the local `nm` (a read or an
    op-write of it, or a bare `super`, which passes the parameters)? A
    nested def or class is another scope; a block is searched. */

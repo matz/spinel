@@ -611,10 +611,6 @@ void refuse_super_init_value(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   static const NodeKind kinds[] = { NK_SuperNode, NK_ForwardingSuperNode };
-  /* (the pass only reads: each super's lookups up its chain, and the
-     top-level defs a super that reaches Object asks about, share one walk of
-     the scopes per name instead of a scan per super) */
-  comp_scope_batch_begin(c);
   for (int k = 0; k < 2; k++) {
     int cnt = 0;
     const int *ids = nt_nodes_of_kind(nt, kinds[k], &cnt);
@@ -626,13 +622,11 @@ void refuse_super_init_value(Compiler *c) {
       if (cplan_super_target(c, v, s0, NULL) < 0) continue;
       if (!par) par = comp_parent_map(c);
       if (!node_value_used_in_body(c, par, v)) continue;
-      comp_scope_batch_end();   /* (a refusal does not come back here) */
       unsupported_feature(c, v, "unsupported value of `super` in initialize: initialize is compiled to "
                                 "return nothing, so the parent's last value is not there to answer "
                                 "(see docs/limitations.md)");
     }
   }
-  comp_scope_batch_end();
 }
 
 /* An explicit call of initialize that binds one of the program's
@@ -6482,8 +6476,31 @@ static int body_stmt_assigns_civ(Compiler *c, const NodeTable *nt, int n, const 
   NodeKind k = nt_kind(nt, n);
   if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableTargetNode ||
       k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
-      k == NK_InstanceVariableOperatorWriteNode)
-    return nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivname);
+      k == NK_InstanceVariableOperatorWriteNode) {
+    if (nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivname)) return 1;
+    return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  }
+  /* a write whose value is used, `y = (@x = 9)`, `(@x = 9).tap { }` or
+     `p(@x = 9)`: the write the value holds is the body's */
+  if (k == NK_LocalVariableWriteNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  if (k == NK_ParenthesesNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "body"), ivname);
+  if (k == NK_CallNode) {
+    if (body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "receiver"), ivname)) return 1;
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; av && i < an; i++) if (body_stmt_assigns_civ(c, nt, av[i], ivname)) return 1;
+  }
+  /* ... and the elements such an argument wraps: `foo([@x = 1])`,
+     `foo(k: (@x = 1))`, `foo(*(@x = [1]))` */
+  if (k == NK_ArrayNode || k == NK_KeywordHashNode || k == NK_HashNode) {
+    int m = 0; const int *el = nt_arr(nt, n, "elements", &m);
+    for (int i = 0; i < m; i++) if (body_stmt_assigns_civ(c, nt, el[i], ivname)) return 1;
+    return 0;
+  }
+  if (k == NK_AssocNode)
+    return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "key"), ivname) ||
+           body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  if (k == NK_SplatNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "expression"), ivname);
+  if (k == NK_AssocSplatNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
   /* `@a, @b = 1, 2`: each target, nested ones too */
   if (k == NK_MultiWriteNode || k == NK_MultiTargetNode) {
     static const char *const parts[] = { "lefts", "rights", NULL };
@@ -14112,7 +14129,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
       if (mx[i].kind == LR_EXTEND && mx[i].body <= 0 && elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
         unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "
                                            "the class body (see docs/limitations.md)");
-      if (mx[i].kind != LR_EXTEND || (mx[i].body <= 0 && !ext_under_branches(c, mx[i].node, fbody))) continue;
+      if (mx[i].body <= 0 && (mx[i].kind != LR_EXTEND || !ext_under_branches(c, mx[i].node, fbody))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }
@@ -14339,8 +14356,10 @@ void register_extends(Compiler *c) {
           if (gw >= 0 && first_write < 0) first_write = gw;
           nt_node_set_int((NodeTable *)c->nt, s, "mixin_anc_cell", anc_cell);
           nt_node_set_int((NodeTable *)c->nt, s, "body_extend_guarded", 1);
-          if (first_write >= 0)
+          if (first_write >= 0) {
             nt_node_set_int((NodeTable *)c->nt, first_write, "body_extend_const_check", s + 1);
+            nt_node_set_int((NodeTable *)c->nt, first_write, "body_extend_freeze_owner", ci + 1);
+          }
         }
         body_stmt_guarded = 0;
       }
@@ -15311,10 +15330,6 @@ void specialize_inherited_cls_new(Compiler *c) {
       body_nest[id] = elab_header_class(c, u, NULL, NULL);
     }
   }
-  /* (the lookups below change no scope: they share one walk of the scopes
-     per name asked, a batch made again after each copy, which adds a scope
-     and sets its class) */
-  comp_scope_batch_begin(c);
   for (int id = 0; id < node_count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_CallNode) continue;
@@ -15352,11 +15367,8 @@ void specialize_inherited_cls_new(Compiler *c) {
             if (def_cls == k) continue;
           }
           int has_new = 0;
-          if (cmethod_needs_specialization(c, mi, k, def_cls, &has_new)) {
-            comp_scope_batch_end();
+          if (cmethod_needs_specialization(c, mi, k, def_cls, &has_new))
             specialize_cmethod_for(c, mi, NULL, def_cls, k, 0, -1);
-            comp_scope_batch_begin(c);
-          }
         }
       }
       continue;
@@ -15429,13 +15441,10 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (!cmethod_needs_specialization(c, mi, ci, def_cls, &has_new)) continue;
       /* Clone mi for ci and, transitively, the inherited intermediates it reaches
          (#1451). nscopes growth below stands in for the old did_clone flag. */
-      comp_scope_batch_end();
       if (ext >= 0) cmethod_copy_behind_extend(c, mi, def_cls, ci, c->scopes[ext].name);
       else specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
-      comp_scope_batch_begin(c);
     }
   }
-  comp_scope_batch_end();
   /* A Class value the analysis cannot pin (`CONTAINERS.fetch(ext).open`)
      runs an inherited class method on whichever class it holds, so its bare
      `new` must construct that class. Each class escaping as a value gets its
@@ -15463,7 +15472,6 @@ void specialize_inherited_cls_new(Compiler *c) {
     for (int k = 0; k < cve_n; k++) cve_snap[k] = (char)class_value_escapes(c, k);
     cve_used_infer = class_value_escapes_used_infer();
   }
-  comp_scope_batch_begin(c);   /* (as above: the targets are chosen by lookups alone) */
   for (int mi = 1; mi < snap; mi++) {
     if (!c->scopes[mi].is_cmethod || !c->scopes[mi].name || c->scopes[mi].class_id < 0) continue;
     int def_cls = c->scopes[mi].class_id;
@@ -15485,7 +15493,6 @@ void specialize_inherited_cls_new(Compiler *c) {
       tgt = nt2; tgt[ntgt++] = k;
     }
     if (ntgt > 0 && name_called_on_dynamic_recv(c, mi, tgt, ntgt, node_count, &an, has_ie)) {
-      comp_scope_batch_end();
       int sc_before = c->nscopes;
       for (int t = 0; t < ntgt; t++) specialize_cmethod_for(c, mi, NULL, def_cls, tgt[t], 0, -1);
       if (c->nclasses != cve_n || (cve_used_infer && c->nscopes != sc_before)) {
@@ -15495,11 +15502,9 @@ void specialize_inherited_cls_new(Compiler *c) {
         for (int k = 0; k < cve_n; k++) cve_snap[k] = (char)class_value_escapes(c, k);
         cve_used_infer = cve_n > 0 ? class_value_escapes_used_infer() : 0;
       }
-      comp_scope_batch_begin(c);
     }
     free(tgt);
   }
-  comp_scope_batch_end();
   free(cve_snap);
   /* A host calls an inherited class method on the class value of a class
      --ext-class exports with no call node in the program (sp_ext_send by
@@ -18028,6 +18033,12 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
   /* a callables query keeps the callable literals it reaches (in the
      origins' slots) */
   if (c->pivs->hash_mode == 2 && pivs_callable_lit(c, v)) return pivs_keep_literal(c, v);
+  /* (any other query: a callable literal is a Proc or a Method, a builtin's value that holds no object of the
+     program's, as the literals below are) */
+  if (pivs_callable_lit(c, v)) {
+    pivs_note_builtin(c);
+    return 1;
+  }
   /* (a Hash store's origins: a call or a constant typed a scalar, `Float::NAN`, `0.0 / 0`, holds no Hash and no
      object, as a literal of it does not) */
   if (c->pivs->hash_mode == 1 && (nt_kind(nt, v) == NK_CallNode || nt_is_const_ref_kind(nt_kind(nt, v)))) {

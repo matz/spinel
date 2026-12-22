@@ -2935,7 +2935,7 @@ static int smx_scan_top(Compiler *c, const char *name, int side) {
 }
 static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 /* See compiler.h. */
-int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
+static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
   *n = 0;
   if (!name) return NULL;
   smx_sync(c);
@@ -2945,7 +2945,7 @@ int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
   for (int k = smx.by_name.head[h & (unsigned)(smx.by_name.nb - 1)]; k >= 0; k = smx.by_name.e[k].next) {
     NT_WORK();
     int s = smx.by_name.e[k].s;
-    const char *un = smx.by_name.e[k].h == h ? comp_scope_user_name(&c->scopes[s]) : NULL;
+    const char *un = smx.by_name.e[k].h != h ? NULL : user ? comp_scope_user_name(&c->scopes[s]) : c->scopes[s].name;
     if (!un || !sp_streq(un, name)) continue;
     SP_VEC_ENSURE(out, cap, *n + 1, 8);
     out[(*n)++] = s;
@@ -2954,6 +2954,9 @@ int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
   if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
   return out;
 }
+/* See compiler.h. */
+int *comp_scopes_user_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 1); }
+int *comp_scopes_named(Compiler *c, const char *name, int *n) { return smx_scopes_named(c, name, n, 0); }
 /* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
    code names: more than it answers, never fewer), of the class count and shape they were read at */
 /* (and each class's direct subclasses by parent link, a list from head[]

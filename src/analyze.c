@@ -45044,10 +45044,9 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
 typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
 /* mv: the containers psb_mutations followed in this query, each with the
    shallowest depth it was followed at, apart on a guess (spec) or not */
-typedef struct { int kind; const char *vn; int key, by_class, spec, depth, call, sens; } PsbSymMut;
+typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
 typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int spec_call; int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy; int nvguess; int hash;
-                 PsbSymMut mv[PSB_PARAMS]; int nmv; PsbSymMut iv[PSB_PARAMS]; int niv; int ivopen[PSB_PARAMS]; int nivopen;
-                 struct { int iv, scope, pos, elems, rel; } ip[2 * PSB_PARAMS]; int nip; } PsbSyms;
+                 PsbSymMut mv[PSB_PARAMS]; int nmv; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -45090,40 +45089,19 @@ static int psb_arm(const VpLeaf *leaf, void *ud) {
    it followed, at every depth of its recursion; an application whose
    boxed block arguments reached many reads spent 35 minutes of each
    round in the walks, and the index answers the same calls. */
-/* The calls a query followed (psb_query), each with the shallowest depth it was followed at, apart by element-ness,
-   by a guess and by the call that opened it: a call whose answers reach a parameter of many calls' method (`[]`)
-   was walked again for each of them, at each depth, and one query of real-blog's took half a second */
-typedef struct { unsigned gen; int node, elems, spec, call, depth; } PsbCallSeen;
-static PsbCallSeen *g_pcs;
-static int g_pcs_cap, g_pcs_used, g_pcs_active;
-static unsigned g_pcs_gen;
-static unsigned psb_call_hash(int node, int elems, int spec, int call) {
-  return ((unsigned)node * 2654435761u) ^ ((unsigned)call * 40503u) ^ (unsigned)(elems * 2 + spec);
-}
-/* 0 when the call was followed in this query at depth or shallower, on the same terms */
-static int psb_call_first(int node, int elems, int spec, int call, int depth) {
-  if (2 * (g_pcs_used + 1) > g_pcs_cap) {
-    PsbCallSeen *old = g_pcs; int ocap = g_pcs_cap;
-    g_pcs_cap = ocap ? ocap * 2 : 4096;
-    g_pcs = sp_xcalloc((size_t)g_pcs_cap, sizeof *g_pcs);
-    for (int i = 0; i < ocap; i++) {
-      if (old[i].gen != g_pcs_gen) continue;
-      unsigned h = psb_call_hash(old[i].node, old[i].elems, old[i].spec, old[i].call) & (unsigned)(g_pcs_cap - 1);
-      while (g_pcs[h].gen == g_pcs_gen) h = (h + 1) & (unsigned)(g_pcs_cap - 1);
-      g_pcs[h] = old[i];
-    }
-    free(old);
-  }
-  unsigned mask = (unsigned)(g_pcs_cap - 1), h = psb_call_hash(node, elems, spec, call) & mask;
-  for (;; h = (h + 1) & mask) {
-    PsbCallSeen *e = &g_pcs[h];
-    if (e->gen != g_pcs_gen) { *e = (PsbCallSeen){ g_pcs_gen, node, elems, spec, call, depth }; g_pcs_used++; return 1; }
-    if (e->node == node && e->elems == elems && e->spec == spec && e->call == call) {
-      if (e->depth <= depth) return 0;
-      e->depth = depth;
-      return 1;
-    }
-  }
+/* The calls and the instance variables a query followed (psb_query), each with the shallowest depth it was
+   followed at. A call whose answers reach a parameter of many calls' method (`[]`), or an ivar many paths read, was
+   walked again for each path to it, at each depth: one query of an application's took half a second. The key holds
+   the call that opened the guess too: a parameter read below takes that call's argument (psb_opener_arg), so what
+   one opener's walk found is not another's. vn: an ivar's name, id its class; NULL for a call, id its node. */
+typedef struct { unsigned gen; int id; const char *vn; int elems, spec, call, depth; } PsbSeen;
+static PsbSeen *g_psn;
+static int g_psn_cap, g_psn_used, g_psn_active;
+static unsigned g_psn_gen;
+static unsigned psb_seen_hash(int id, const char *vn, int elems, int spec, int call) {
+  unsigned h = ((unsigned)id * 2654435761u) ^ ((unsigned)call * 2246822519u) ^ (unsigned)(elems * 2 + spec);
+  for (; vn && *vn; vn++) h = (h ^ (unsigned char)*vn) * 16777619u;
+  return h ^ h >> 15;
 }
 typedef struct { int scope; const char *name; int recv, ord; } PsbIterParam;
 static PsbIterParam *g_pip;
@@ -45305,17 +45283,6 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
      at run time, as with the record full */
   if (depth >= 8) { if (!s->spec) s->dyn = 1; return; }
   int guess = s->spec > 0, seen = -1;
-  /* (an ivar open on the same guess reads this parameter: another opener of it takes that call's argument here,
-     psb_collect_ivar) */
-  if (guess)
-    for (int k = 0; k < s->nivopen; k++) {
-      PsbSymMut *e = &s->iv[s->ivopen[k]];
-      if (e->call != s->spec_call || e->sens == 2) continue;
-      if (s->nip == 2 * PSB_PARAMS) { e->sens = 2; continue; }
-      e->sens = 1;
-      s->ip[s->nip].iv = s->ivopen[k]; s->ip[s->nip].scope = si; s->ip[s->nip].pos = pos;
-      s->ip[s->nip].elems = elems; s->ip[s->nip].rel = depth - e->depth; s->nip++;
-    }
   for (int k = 0; k < s->npv && seen < 0; k++)
     if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
   /* Not keyed by the opener: another opener's walk took the parameter, and the loop below lets only the
@@ -45516,35 +45483,39 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   return 0;
 }
 
+/* 0 where this query followed the same at depth or shallower, on the same terms: a visit no shallower finds a part
+   of what that one found */
+static int psb_follow_first(const PsbSyms *s, int id, const char *vn, int elems, int depth) {
+  int spec = s->spec > 0, call = spec ? s->spec_call : -1;
+  if (g_psn_active != 1) return 1;
+  if (2 * (g_psn_used + 1) > g_psn_cap) {
+    PsbSeen *old = g_psn; int ocap = g_psn_cap;
+    g_psn_cap = ocap ? ocap * 2 : 4096;
+    g_psn = sp_xcalloc((size_t)g_psn_cap, sizeof *g_psn);
+    for (int i = 0; i < ocap; i++) {
+      if (old[i].gen != g_psn_gen) continue;
+      unsigned h = psb_seen_hash(old[i].id, old[i].vn, old[i].elems, old[i].spec, old[i].call) & (unsigned)(g_psn_cap - 1);
+      while (g_psn[h].gen == g_psn_gen) h = (h + 1) & (unsigned)(g_psn_cap - 1);
+      g_psn[h] = old[i];
+    }
+    free(old);
+  }
+  unsigned mask = (unsigned)(g_psn_cap - 1), h = psb_seen_hash(id, vn, elems, spec, call) & mask;
+  for (;; h = (h + 1) & mask) {
+    PsbSeen *e = &g_psn[h];
+    if (e->gen != g_psn_gen) { *e = (PsbSeen){ g_psn_gen, id, vn, elems, spec, call, depth }; g_psn_used++; return 1; }
+    if (e->id == id && e->elems == elems && e->spec == spec && e->call == call && !e->vn == !vn && (!vn || sp_streq(e->vn, vn))) {
+      if (e->depth <= depth) return 0;
+      e->depth = depth;
+      return 1;
+    }
+  }
+}
 /* The Symbols instance variable vn of class cls can hold: what the class's methods write to it (`@h = h` of an
    initialize, whose parameter is what `new` passes), and any Symbol where something else writes it */
 static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
-  /* (an ivar is followed once at each depth no shallower than one it was followed at, as psb_mutations follows a
-     container: one whose writes read another ivar that writes it back, or many readers of one, walked every write
-     of the program again for each path to it) */
-  /* (on a guess, what another call opened it at finds is what this one's finds but for the parameters of the
-     opener's method its writes read, which take this call's argument: psb_param_args takes it for a parameter it
-     followed so, and so does the visit here. One whose parameters outran the room is followed again.) */
-  int spec = s->spec > 0, call = spec ? s->spec_call : -1, m = 0;
-  for (; m < s->niv; m++) {
-    PsbSymMut *e = &s->iv[m];
-    if (e->key == cls && e->by_class == elems && e->spec == spec && (e->sens != 2 || e->call == call) && sp_streq(e->vn, vn)) break;
-  }
-  int open = 0;
-  if (m < s->niv) {
-    if (s->iv[m].depth <= depth) {
-      if (s->iv[m].call != call)
-        for (int k = 0; k < s->nip; k++)
-          if (s->ip[k].iv == m && depth + s->ip[k].rel < 8)
-            psb_opener_arg(c, &c->scopes[s->ip[k].scope], s->ip[k].pos, s->ip[k].elems, s, depth + s->ip[k].rel);
-      return;
-    }
-    s->iv[m].depth = depth;
-    open = 1;
-  } else if (s->niv < PSB_PARAMS) { s->iv[s->niv++] = (PsbSymMut){ NK_InstanceVariableReadNode, vn, cls, elems, spec, depth, call, 0 }; open = 1; }
-  if (open && s->nivopen < PSB_PARAMS) s->ivopen[s->nivopen++] = m;
-  else open = 0;
+  if (!psb_follow_first(s, cls, vn, elems, depth)) return;
   if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
   psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
   NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
@@ -45553,7 +45524,6 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
     if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
       psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
   }
-  if (open) s->nivopen--;
 }
 
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -45586,7 +45556,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (!elems && !s->spec) s->dyn = 1;
     return;
   case NK_CallNode: {
-    if (g_pcs_active == 1 && !psb_call_first(node, elems, s->spec > 0, s->spec > 0 ? s->spec_call : -1, depth)) return;
+    if (!psb_follow_first(s, node, NULL, elems, depth)) return;
     const char *nm = nt_str(nt, node, "name");
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
     if (!elems && nm && (is_symbol_conversion(nm))) { if (!s->spec) s->dyn = 1; return; }
@@ -45673,11 +45643,11 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 /* A query of the Symbols `node` can evaluate to (psb_collect), from a fresh record */
 static void psb_query(Compiler *c, int node, PsbSyms *syms) {
   syms->n = 0; syms->dyn = 0; syms->npv = 0; syms->nguess = 0; syms->spec = 0; syms->spec_call = -1; syms->nodone = 0;
-  syms->obusy = -1; syms->nvguess = 0; syms->hash = 0; syms->nmv = 0; syms->niv = 0; syms->nivopen = 0; syms->nip = 0;
-  if (!g_pcs_active++ && ++g_pcs_gen == 0) { memset(g_pcs, 0, sizeof *g_pcs * (size_t)g_pcs_cap); g_pcs_gen = 1; }
-  if (g_pcs_active == 1) g_pcs_used = 0;
+  syms->obusy = -1; syms->nvguess = 0; syms->hash = 0; syms->nmv = 0;
+  if (!g_psn_active++ && ++g_psn_gen == 0) { memset(g_psn, 0, sizeof *g_psn * (size_t)g_psn_cap); g_psn_gen = 1; }
+  if (g_psn_active == 1) g_psn_used = 0;
   psb_collect(c, node, 0, syms, 0);
-  g_pcs_active--;
+  g_psn_active--;
 }
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? 2
    where only literals were found (no Symbol made at run time), 1 where one
@@ -60157,5 +60127,6 @@ void analyze_caches_free(Compiler *c) {
   free(wnh_bodies); wnh_bodies = NULL; wnh_n = wnh_cap = 0;
   mrr_writes_free();
   mrr_memo_reset();
+  free(g_psn); g_psn = NULL; g_psn_cap = g_psn_used = 0;
   free(g_pip); g_pip = NULL; g_pip_n = g_pip_cap = 0; g_pip_count = -1;
 }

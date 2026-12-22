@@ -2,5 +2,6 @@
 # SETUP, with tabs between the fields. DIR is from this directory. A sixth
 # field is CLASSES, the list of --ext-class for one more build.
 csvtable	../test/targets/csvtable	table.rb	data.csv		Unicode::DisplayWidth,Unicode::Emoji
+kramdown	../test/targets/kramdown	convert.rb	doc.md
 logq-errors	../examples/logq	bin/logq.rb	access.log queries/errors.rb	access.log=ruby gen.rb 1000000
 logq-per-row-block	../examples/logq	bin/logq.rb	access.log queries/per_row_block.rb	access.log=ruby gen.rb 1000000

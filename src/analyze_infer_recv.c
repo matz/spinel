@@ -2016,15 +2016,19 @@ static int poly_boxed_own_or_cmethod(Compiler *c, int id, const char *name, int 
 int an_main_singleton_only(Compiler *c, const char *name) {
   if (!name) return -1;
   int mi = -1;
-  for (int s = 0; s < c->nscopes; s++) {
+  /* (the scopes of the name, from the index by name: a walk of every scope per ask grew with the square of
+     the methods a class-body macro defines, test/scale/class_macros.sh) */
+  int ns = 0, *named = comp_scopes_named(c, name, &ns);
+  for (int k = 0; k < ns; k++) {
+    int s = named[k];
     const Scope *ts = &c->scopes[s];
     if (!ts->name || ts->def_node < 0 || ts->is_proc_form || ts->replaced || !sp_streq(ts->name, name)) continue;
-    if (ts->class_id >= 0 && !ts->is_cmethod) return -1;
-    if (ts->class_id < 0 && !ts->is_cmethod) return -1;
+    if (!ts->is_cmethod) { mi = -1; break; }
     if (ts->class_id >= 0) continue;
-    if (mi >= 0) return -1;
+    if (mi >= 0) { mi = -1; break; }
     mi = s;
   }
+  free(named);
   return mi;
 }
 
@@ -2502,7 +2506,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        is_enc_error_reader(name) ||
        sp_streq(name, "key") || sp_streq(name, "receiver") ||
        sp_streq(name, "backtrace") || sp_streq(name, "cause") ||
-       sp_streq(name, "full_message") || sp_streq(name, "detailed_message") ||
+       sp_streq(name, "full_message") || sp_streq(name, "detailed_message") || exc_own_acc(c, name) ||
        (an_exc_um_reentry(id) && exc_um_only_acc(name))))
     { *out = (sp_streq(name, "message") && !exc_has_nonstring_msg_override(c)) ||
              is_exception_full_message(name) ? TY_STRING : TY_POLY;

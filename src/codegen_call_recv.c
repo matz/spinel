@@ -1809,8 +1809,15 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
      (desugar_array_at): the Integer index read [] makes */
   if (is_at_name(name) && argc == 1 && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE && a0 != TY_STR_RANGE) {
     /* a receiver that can be nil raises under `at`, not under [] */
-    int nil_t = -1;
-    if (recv_never_nil(c, recv)) { buf_puts(b, "sp_PolyArray_get("); emit_expr(c, recv, b); }
+    int nil_t = -1, held = 0;
+    if (recv_never_nil(c, recv)) {
+      /* (as [] below: an index that allocates beside a receiver the read makes) */
+      Buf rb = {0};
+      if (operand_may_allocate(c, argv[0])) held = hold_recv_open(c, recv, rt, b, &rb);
+      else rb = expr_buf(c, recv);
+      buf_puts(b, "sp_PolyArray_get("); buf_puts(b, rb.p ? rb.p : "");
+      free(rb.p);
+    }
     else {
       Buf rx = expr_buf(c, recv);
       nil_t = nil_recv_open(c, recv, rx.p ? rx.p : "", "sp_PolyArray *", "sp_RbVal", subtree_may_allocate(c, argv[0]), b);
@@ -1821,6 +1828,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (a0 == TY_POLY && nt_kind(nt, argv[0]) != NK_SplatNode) { buf_puts(b, "sp_poly_arg_int_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     else emit_int_expr(c, argv[0], b);
     buf_puts(b, ")");
+    if (held) buf_puts(b, "; })");
     if (nil_t >= 0) nil_recv_close("at", nil_t, 1, b);
     { *out = 1; return 1; }
   }
@@ -1828,9 +1836,17 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* first, last and at were rewritten to this read: a nil receiver names
        the call as written, and [] only when it was written so */
     const char *wn = cplan_call_name(nt, id);
-    int nil_t = -1;
+    int nil_t = -1, held = 0;
     if (recv_never_nil(c, recv) || !nt_str(nt, id, "written_name")) {
-      buf_printf(b, "sp_PolyArray_get%s(", recv_never_nil(c, recv) ? "" : "_m"); emit_expr(c, recv, b);
+      /* (an index that allocates collects a receiver the read makes first,
+         a narrowed boxed Array's copy: C leaves the operands' order to the
+         compiler, and clang runs them left to right) */
+      Buf rb = {0};
+      if (operand_may_allocate(c, argv[0])) held = hold_recv_open(c, recv, rt, b, &rb);
+      else rb = expr_buf(c, recv);
+      buf_printf(b, "sp_PolyArray_get%s(", recv_never_nil(c, recv) ? "" : "_m");
+      buf_puts(b, rb.p ? rb.p : "");
+      free(rb.p);
     }
     else {
       Buf rx = expr_buf(c, recv);
@@ -1846,6 +1862,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     else if (a0 == TY_BIGINT) emit_int_expr(c, argv[0], b);   /* a widened counter used as an index */
     else emit_expr(c, argv[0], b);
     buf_puts(b, ")");
+    if (held) buf_puts(b, "; })");
     if (nil_t >= 0) nil_recv_close(wn, nil_t, 1, b);
     { *out = 1; return 1; }
   }
@@ -8137,6 +8154,16 @@ static int str_pattern_always_wrong(Compiler *c, int node) {
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) {
   TyKind t = repr_as_ty(c, sep);
   if (!str_pattern_always_wrong(c, sep) && !ty_is_untyped(t)) {
+    /* (a limit that allocates collects a separator made first: C leaves
+       the operands' order to the compiler, and clang runs them left to
+       right) */
+    if (operand_may_allocate(c, sep) && operand_may_allocate(c, lim)) {
+      int ts = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = ", ts); emit_str_pattern_expr(c, sep, b);
+      buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_str_split_limit(%s, _t%d, ", ts, r, ts);
+      emit_int_expr(c, lim, b); buf_puts(b, "); })");
+      return;
+    }
     buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, sep, b);
     buf_puts(b, ", "); emit_int_expr(c, lim, b); buf_puts(b, ")");
     return;
@@ -20946,9 +20973,17 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
           buf_printf(b, "({ sp_RbVal _t%d = sp_poly_ary_chk(", tv); emit_expr(c, recv, b);
           buf_printf(b, ", \"pack\", 0); SP_GC_ROOT_RBVAL(_t%d); ", tv);
         }
+        /* (a format that allocates collects a receiver the call made
+           first: C leaves the operands' order to the compiler, and clang
+           runs them left to right) */
+        Buf rb = {0};
+        int hold = !chk && operand_may_allocate(c, argv[0]);
+        int held = hold && hold_recv_open(c, recv, repr_as_ty(c, recv), b, &rb);
         buf_puts(b, "sp_poly_pack(");
         if (chk) buf_printf(b, "_t%d", tv);
+        else if (hold) buf_puts(b, rb.p ? rb.p : "");
         else emit_expr(c, recv, b);
+        free(rb.p);
         buf_puts(b, ", ");
         /* a boxed format unboxes to the const char * slot, and a format of
            another class takes the String slot's conversion, as the typed
@@ -20956,7 +20991,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         if (fmt_t != TY_STRING) emit_str_expr(c, argv[0], b);
         else emit_expr(c, argv[0], b);
         buf_puts(b, ")");
-        if (chk) buf_puts(b, "; })");
+        if (chk || held) buf_puts(b, "; })");
         c->args_in_call = recv;
         return 1;
       }

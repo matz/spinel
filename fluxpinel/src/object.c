@@ -147,6 +147,7 @@ static int fx_object_method_name(const char *name);
    the builtin method by its name (FX_M_BUILTIN), private when Kernel
    keeps it private. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+static int fx_builtin_module_private(const FxClass *k, sp_sym name);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static FxClass *fx_builtin(const char *name);
 
@@ -196,13 +197,21 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   c->single = single;
 }
 
+static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
+static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
+static int fx_basic_private(const char *name);
 /* undef and undef_method: an entry that stops the lookup of name at k, so
    the method of a superclass or a builtin method is no longer there.
    NameError when k has no such method to undefine. */
 static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   FxMethod *m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
   const char *n = sp_sym_to_s(name);
-  if (!m && (singleton || fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n))
+  /* a module has no Object among its ancestors, so only its own ancestors answer for a name */
+  /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
+  const int missing = k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
+                    : !m && (fx_undef_in(k, name, singleton) ||
+                             ((singleton || fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
+  if (missing)
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module ? "module" : "class", k->name));
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
@@ -263,6 +272,18 @@ static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
     const FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF;
+  }
+  return 0;
+}
+
+/* Whether a builtin module among the ancestors of k has name. */
+static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
+  const char *n = sp_sym_to_s(name);
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
+    if (e->mod->cls_id >= 0) continue;
+    if (!strcmp(e->mod->name, "Kernel") ? (fx_kernel_private(n) && !fx_basic_private(n)) || fx_rs_instance("Kernel", n)
+                                        : fx_builtin_module_has(e->mod, name) || fx_builtin_module_private(e->mod, name))
+      return 1;
   }
   return 0;
 }
@@ -1324,8 +1345,8 @@ static void fx_entry_names(sp_PolyArray *a, const FxEntry *e, int mask) {
   const FxClass *c = e->mod;
   fx_table_names(a, fx_entry_table(e), mask);
   if (!c->attached) {
-    if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
-  } else if (c->attached->cls_id < FX_CLS_BASE) {
+    if (c->cls_id < FX_CLS_BASE || (c->native && fx_rs_has_row(c->name))) fx_builtin_names(a, c, mask);
+  } else if (c->attached->cls_id < FX_CLS_BASE || (c->attached->native && fx_rs_has_row(c->attached->name))) {
     sp_int from = a->len;
     fx_rs_singleton_names(a, c->attached->name);
     if (!((mask >> FX_VIS_PUBLIC) & 1)) fx_names_hide_from(a, from);
@@ -1336,7 +1357,7 @@ static void fx_entry_names(sp_PolyArray *a, const FxEntry *e, int mask) {
    those of the program, and for a builtin class those of CRuby. */
 static void fx_class_names(sp_PolyArray *a, const FxClass *c, int mask) {
   fx_table_names(a, &c->methods, mask);
-  if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
+  if (c->cls_id < FX_CLS_BASE || (c->native && fx_rs_has_row(c->name))) fx_builtin_names(a, c, mask);
 }
 
 /* Kernel#methods and its kin on r. With all, the methods of the ancestors.
@@ -1411,6 +1432,11 @@ static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name
    the builtin methods answer. Kernel is left out. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name) {
   return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_instance(k->name, sp_sym_to_s(name));
+}
+
+/* Whether the builtin module k has name as a private method of its own, as Math has sqrt. */
+static int fx_builtin_module_private(const FxClass *k, sp_sym name) {
+  return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_private(k->name, sp_sym_to_s(name));
 }
 
 /* Whether the builtin class k has the instance method name of its own in
@@ -3474,8 +3500,8 @@ static void fx_attr(FxClass *k, int reader, int writer, int singleton, int vis, 
    Object, Kernel and BasicObject (Comparable, Exception, ...). */
 static int fx_builtin_ancestor(const FxClass *k) {
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
-    if (e->mod->cls_id < 0 && e->mod != L.object && strcmp(e->mod->name, "Kernel") &&
-        strcmp(e->mod->name, "BasicObject"))
+    if ((e->mod->cls_id < 0 || (e->mod->native && fx_rs_has_row(e->mod->name))) && e->mod != L.object &&
+        strcmp(e->mod->name, "Kernel") && strcmp(e->mod->name, "BasicObject"))
       return 1;
   return 0;
 }
@@ -3637,7 +3663,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
        the methods of the features of the runtime too (tools/responds_gen.rb);
        a miss is no method for a query without private, as CRuby has few
        protected builtin methods */
-    int d = (k->native && !k->native_sub) ? -1 : fx_rs_defined(k, n, inherit);
+    int d = (k->native && !k->native_sub && !fx_rs_has_row(k->name)) ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
     if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
     /* the private builtin methods of the class and its ancestors, which
@@ -3662,7 +3688,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
 static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
-  if (k->native && !k->native_sub) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
+  if (k->native && !k->native_sub && !fx_rs_has_row(k->name)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);

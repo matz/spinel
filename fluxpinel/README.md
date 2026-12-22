@@ -485,14 +485,15 @@ build/fluxpinel -v
   function of spinel where one exists.
 - A plain String literal is frozen, as in the code that spinel compiles.
   A change of such a String raises a FrozenError. Two literals of the same
-  text are one object. A `# frozen_string_literal: false` comment changes
-  nothing, as in spinel. `--disable=frozen-string-literal` gives the
-  mutable literals of `ruby`.
+  text are one object. A file with a `# frozen_string_literal: false`
+  comment keeps mutable literals, as in `ruby`. spinel ignores the
+  comment. `--disable=frozen-string-literal` gives the mutable literals of
+  `ruby` to each file with no comment.
 - An Integer that overflows becomes a Bignum, as in CRuby (the promote
   mode of spinel). `make INT_OVERFLOW=RAISE` builds an interpreter that
-  raises a RangeError on an overflow. A host build (`make host`) raises by
-  default, as the code that spinel compiles does: its mode is
-  `HOST_INT_OVERFLOW`, for Fluxpinel and the kernel together.
+  raises a RangeError on an overflow. A host build (`make host`) has the
+  promote mode by default too. Its mode is `HOST_INT_OVERFLOW`, for
+  Fluxpinel and the kernel together.
 - [optcarrot](https://github.com/mame/optcarrot), an NES emulator and a
   common benchmark of Ruby, runs. `make optcarrot` runs it under CRuby and
   Fluxpinel, and compares the checksums. On 180 frames, Fluxpinel runs at

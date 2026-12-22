@@ -159,6 +159,16 @@ const char*sp_str_chr(const char*s);
 sp_int sp_str_byte_to_char(const char*s,sp_int byteoff);
 sp_bool sp_str_include(const char*s,const char*sub);
 sp_String *sp_str_slice_key(const char *s, const char *key);
+/* Is byte offset `at` of s a character boundary: the ends always, every
+   byte of a BINARY string, and in UTF-8 a byte that is no continuation
+   byte. start_with? and end_with? match whole characters only (CRuby's
+   at_char_right_boundary and at_char_boundary), and so do delete_prefix
+   and delete_suffix: "\xC3\xA9" neither starts with "\xC3" nor ends
+   with "\xA9". */
+static inline int sp_str_split_at_char(const char *s, size_t at, size_t len) {
+  if (at == 0 || at >= len || sp_str_is_binary(s)) return 1;
+  return (((const unsigned char *)s)[at] & 0xC0) != 0x80;
+}
 sp_bool sp_str_start_with(const char*s,const char*p);
 sp_bool sp_str_end_with(const char*s,const char*suf);
 sp_StrArray *sp_str_partition(const char *s, const char *sep);

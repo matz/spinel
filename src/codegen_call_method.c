@@ -4810,7 +4810,11 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        must report the original method, recovered from the wrapper's body call */
     const char *disp = sym;
     if (bam_is_wrapper(c, mi)) disp = bam_builtin_sym(c, mi, sym);
-    emit_str_literal(b, disp);
+    /* (a builtin's captured by an alias of it: named by the alias, rendered `alias(builtin)`) */
+    const char *bal = mi >= 0 && c->scopes[mi].def_node >= 0 ? nt_str(nt, c->scopes[mi].def_node, "bam_alias") : NULL;
+    char baldesc[256];
+    if (bal) snprintf(baldesc, sizeof baldesc, "%s(%s)", bal, disp);
+    emit_str_literal(b, bal ? bal : disp);
     { int ar;
       if (tbr > 0) {
         /* the builtin's own arity, by the class the receiver has at run
@@ -4853,7 +4857,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       else buf_puts(b, ", (sp_int)-1"); }
     if (mi >= 0) {
       buf_puts(b, ", ");
-      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), disp, (MethodDescArgs){ .recv = tbr, .desc = desc }, b);
+      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), bal ? baldesc : disp, (MethodDescArgs){ .recv = tbr, .desc = desc }, b);
     }
     else if (bop) {
       /* (the facts name Array for each of the ops; none answered is nil) */

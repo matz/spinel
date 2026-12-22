@@ -7962,7 +7962,9 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
      (`(a; h.transform_values!(&b))`). Both calls below name the
      receiver node, and a later pass that moved the call into the
      parentheses made the inner call's receiver hold the outer call */
-  while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id)) {
+  /* (not a dynamic send's arm: its receiver is the send's, which every arm
+     shares and the send evaluates once, ahead of the arm it picks) */
+  while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id) && !nt_int(nt, id, "dyn_arm", 0)) {
     int pb = nt_ref(nt, recv, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
     if (pn < 1) break;
@@ -10723,7 +10725,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (bam_make_kernel_wrapper(c, id, ksym, kcls, kern)) changed = 1;
       continue;
     }
-    const char *sym = method_sym_arg(c, id);
+    const char *sym = method_sym_arg(c, id), *alias_nm = NULL;   /* (alias_nm: the alias of the builtin's sym captured) */
     if (!sym || !sym[0] || sym[0] == '_') continue;   /* already rewritten / internal */
     if (!imcap && bam_class_new(c, id, recv, sym)) { changed = 1; continue; }
     if (!imcap && bam_public_auto_private(c, id, recv, sym)) { changed = 1; continue; }
@@ -10866,6 +10868,16 @@ static int desugar_builtin_method_obj(Compiler *c) {
         /* (Object's own builtin method, `Foo.new.method(:inspect)`, where no def of the program's answers it) */
         if (!sub_bcls && builtin_object_method_known(sym) && cplan_root_method(c, id, "Object", sym, NULL) < 0)
           sub_bcls = "Object";
+        /* (and an alias of one, `alias fresh to_s`: the builtin's Method, which goes by the alias's name) */
+        if (!sub_bcls) {
+          const char *rn = comp_resolve_alias(c, ocid, sym);
+          if (rn && !sp_streq(rn, sym) && builtin_object_method_known(rn) &&
+              call_target(c, -1, ocid, rn, 0, NULL) < 0 && cplan_root_method(c, id, "Object", rn, NULL) < 0) {
+            sub_bcls = "Object";
+            alias_nm = sym;
+            sym = rn;
+          }
+        }
       }
       if (!obj_accessor && !sub_bcls) continue;       /* real def / non-accessor: handled elsewhere */
       if (obj_accessor) {
@@ -11342,6 +11354,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
        call is renamed ([] for slice) or rewritten (a splat dispatched on its
        length) */
     nt_node_set_str(nt, def, "bam_sym", sym);
+    /* (the alias the program captured it by: the Method's #name, and its rendering's `fresh(to_s)`) */
+    if (alias_nm) nt_node_set_str(nt, def, "bam_alias", alias_nm);
     /* an accessor's #source_location is its attr_* call's, a Struct
        member's none (nil); a builtin's no fact gives: CRuby writes some in
        C (nil) and some in Ruby (an `<internal:...>` pair, method_source_pos) */
@@ -40821,6 +40835,26 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   return changed;
 }
 
+/* A singleton's override (an extend's copy, `def o.m`) runs the parent's
+   method through its own C function until its statement has run
+   (emit_method's early-call arm), so a parent of its type that answers nil
+   makes it answer nil too. The parent is the one sg_delegate_scope asks
+   for, with no site. Whether a return was marked. */
+static int sg_override_nullable_rets(Compiler *c) {
+  int changed = 0;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    if (s->ret_nullable_int || !ty_is_int_or_float(s->ret) || s->class_id < 0 || s->is_cmethod || !s->name) continue;
+    const ClassInfo *k = &c->classes[s->class_id];
+    if (!k->is_singleton_of || k->is_value_type || k->parent < 0) continue;
+    int pm = call_target(c, -1, k->parent, s->name, CT_METHODS | CT_SHARED, NULL);
+    if (pm < 0 || pm >= c->nscopes || pm == mi) continue;
+    const Scope *ps = &c->scopes[pm];
+    if (ps->ret == s->ret && ps->ret_nullable_int) { s->ret_nullable_int = 1; changed = 1; }
+  }
+  return changed;
+}
+
 static void mark_nullable_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cm_cls = NULL, cm_cap = 0;
@@ -40944,6 +40978,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           !((ty_is_untyped(s->ret)) && s->yields))) continue;
       if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; changed = 1; }
     }
+    if (sg_override_nullable_rets(c)) changed = 1;
     for (int id = 0; id < nt->count; id++) {
       NodeKind wk = nt_kind(nt, id);
       if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableAndWriteNode &&

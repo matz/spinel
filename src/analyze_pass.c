@@ -3901,12 +3901,13 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
         }
         else if ((alias_read_kind(nt_kind(nt, v)) || alias_write_value_kind(nt_kind(nt, v))) && alias_side(c, v, &r))
           alias_slots_add(&rs, &r);
-        /* A parameter has no independent alias slot. If a global keeps
-           its Array, widen at the binding so reverse argument propagation
+        /* A parameter has no independent alias slot. If a global or a
+           class variable keeps its Array, widen at the binding so reverse argument propagation
            builds the caller's Array with the same representation. */
         else if (*d.slot == TY_POLY_ARRAY && nt_kind(nt, v) == NK_LocalVariableReadNode &&
                  (alias_writes[wk] == NK_GlobalVariableWriteNode || alias_writes[wk] == NK_GlobalVariableOrWriteNode ||
-                  alias_writes[wk] == NK_GlobalVariableAndWriteNode) &&
+                  alias_writes[wk] == NK_GlobalVariableAndWriteNode || alias_writes[wk] == NK_ClassVariableWriteNode ||
+                  alias_writes[wk] == NK_ClassVariableOrWriteNode || alias_writes[wk] == NK_ClassVariableAndWriteNode) &&
                  unassigned_param_or_kwarg_read(c, comp_scope_of(c, v), v) >= 0)
           changed |= widen_arg_array(c, v);
         for (int q = 0; q < rs.n; q++) {
@@ -31672,6 +31673,19 @@ int infer_block_params(Compiler *c) {
         TyKind dt = infer_type(c, dv);
         /* An empty literal still writes a container, even before its
            element types are known. A scalar body write cannot type it. */
+        if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
+        changed |= bp_widen(bs, kw, dt);
+      }
+    }
+    /* (and fetch_values's, whose binder takes the missing key the same way: a keyword the yield names
+       nothing for holds its default, which a write in the body joins) */
+    else if (sp_streq(name, "fetch_values") && (ty_is_hash(rt) || ty_is_array(rt))) {
+      Scope *bs = comp_scope_of(c, block);
+      const char *kw;
+      for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
+        int dv = block_keyword_default(c, block, k);
+        if (dv < 0) continue;
+        TyKind dt = infer_type(c, dv);
         if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
         changed |= bp_widen(bs, kw, dt);
       }

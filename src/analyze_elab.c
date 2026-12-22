@@ -682,8 +682,6 @@ static ElabPos elab_body_pos(const NodeTable *nt, int b, ElabPos q) {
   return q;
 }
 
-/* A written value on the statement's path: a call's (its block), a
-   require's (its file), or the parts of `x rescue y` */
 /* Is n a call with a literal block a builtin iterator runs at once or is assumed to (elab_block_when), which
    runs where its statement stands as a write's value does: a builtin iterator's on any receiver, whose block
    then may run partly (the block's case, elab_child); a block run as a class body in a value is its own (lr_nested_body) */
@@ -694,11 +692,15 @@ static int elab_block_call(Compiler *c, int n) {
   int runs = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? elab_block_when(c, n, 0) : ELAB_BLK_LATER;
   return runs == ELAB_BLK_NOW || (runs == ELAB_BLK_ASSUMED && !elab_opens_frame(nt, n));
 }
+/* A written value on the statement's path: a call's (its block), a require's (its file), the parts of `x rescue y`,
+   a write's (`s = t = v`), and the bodies of a parenthesized list or a compound statement (`x = begin ... end`,
+   `x = if c then ... end`), which run where the write stands as they do where the statement stands alone */
 static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
-  /* (and an if or unless whose value is written, `x = (if c ... end)`: its branches may not run, as a statement's) */
-  if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode ||
-      k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
+  int may;
+  if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode || k == NK_BeginNode ||
+      k == NK_CaseNode || k == NK_CaseMatchNode || nt_is_cond_kind(k) || nt_is_loop_kind(k) || elab_write_value_kind(k, &may))
+    q.kind = EP_SPINE;
   return q;
 }
 
@@ -8545,7 +8547,7 @@ static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, i
    setter may: those are answered as before, the record not counting what
    they call. */
 static int lr_variable_op_write(NodeKind k) {
-  return k == NK_InstanceVariableOperatorWriteNode || k == NK_ClassVariableOperatorWriteNode;
+  return k == NK_InstanceVariableOperatorWriteNode || k == NK_ClassVariableOperatorWriteNode || k == NK_GlobalVariableOperatorWriteNode;
 }
 
 /* The name a super at node n calls the next method of: the name of the def
@@ -8725,12 +8727,14 @@ static int lr_call_node_defines(Compiler *c, int n, int direct, int depth) {
   return o;
 }
 
+static int lr_gvar_write_kind(NodeKind k) {
+  return k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
+         k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableTargetNode;
+}
 static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   static const NodeKind kinds[] = {
     NK_DefNode, NK_AliasMethodNode, NK_AliasGlobalVariableNode, NK_UndefNode, NK_YieldNode,
-    NK_SuperNode, NK_ForwardingSuperNode, NK_ForwardingArgumentsNode, NK_GlobalVariableWriteNode,
-    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableOperatorWriteNode,
-    NK_GlobalVariableTargetNode,
+    NK_SuperNode, NK_ForwardingSuperNode, NK_ForwardingArgumentsNode,
     NK_LoadNode };   /* (a require or require_relative the parse made a LoadNode: its file's top level may run when the body does) */
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
@@ -8738,6 +8742,13 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   int nc = 0, o = lr_variable_write(k) ? LR_OPAQUE_WRITES : 0;
   const NodeKind *ck = elab_const_write_kinds(&nc);
   int tree = direct == LR_DEFINES_TREE;
+  /* (a write of a global: one the run time owns has a setter that may call back, `$stdout = obj` asks obj's
+     respond_to?, `$0 = obj` its to_str; the program's own global only writes, as an instance variable does) */
+  if (lr_gvar_write_kind(k)) {
+    const char *gn = nt_str(nt, n, "name");
+    if (!gn || gn[0] != '$' || gvar_name_runtime_owned(gn + 1)) return LR_OPAQUE_DEFINES;
+    o = LR_OPAQUE_WRITES;
+  }
   if (k == NK_DefNode && !tree && c->lrec->watch && (nt_ref(nt, n, "receiver") < 0 || c->lrec->watch_sg) &&
       sp_streq(nt_str(nt, n, "name"), c->lrec->watch))
     return LR_OPAQUE_DEFINES;   /* (the def the ask watches for) */
@@ -9357,6 +9368,19 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
 
 static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard, int *replacement);
 
+/* Is node in a block or a lambda inside its class, module or singleton class body (not a begin's rescue body,
+   whose statements the registration places where they run)? */
+static int lr_in_body_block(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par[node], d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+  }
+  return 0;
+}
+
 static const char *lr_event_hook(LrKind kind, int sg);
 
 /* A single literal edit in a branch or an iterator the load walk
@@ -9565,6 +9589,9 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         x->cut = 0;
       }
     else if ((attr_r || attr_w) && !(cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node)))) {
+      /* (one that may run partly in its class body, in an iterator's block there, `ARGV.each { attr_reader :v }`,
+         is under a condition: the run tells whether it ran, as for `attr_reader :v if c`) */
+      if (!may && lr_in_body_block(x->c, node)) { LrStmt f; const LrStmt *fs0 = lr_form_stmt(x->c, node, &f); if (fs0 && fs0->fpartial) may = 1; }
       if (attr_r) lr_method(x, cls, sg, an_, node, LR_READER, st, may, NULL);
       if (an_ && attr_w) {
         char *w = setter_name_of(an_);
@@ -11814,9 +11841,28 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
    that may define without it is no such case: a later macro call of the
    class body is declined for that already (the macro's own run is not:
    a known gap, as before this ask) */
+/* Does the program hold a send of a computed name (a send-family call whose
+   name the source does not spell) anywhere? Where it holds none, the two
+   asks below answer alike (watch_state reads only such a call), so neither
+   walks: asked for each statement a macro's run left as written, each
+   walked the methods the statement calls and the program's stored and held
+   code again (test/scale/held_code_asks.sh). Read from the index of calls
+   by name, which follows the table's edits (an_calls_named_first). */
+static int lr_any_computed_send(Compiler *c) {
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  const NodeTable *nt = c->nt;
+  for (size_t k = 0; k < sizeof sends / sizeof *sends; k++)
+    /* (a name the table never interned is no call's: most programs, asked without the index) */
+    for (int n = nt_sym_lookup(nt, sends[k], strlen(sends[k])) ? an_calls_named_first(c, sends[k]) : -1; n >= 0;
+         n = an_calls_named_next(n)) {
+      int used = 0;
+      if (nt_kind(nt, n) == NK_CallNode && !call_sent_name(nt, n, &used)) return 1;
+    }
+  return 0;
+}
 int elab_stmt_sends_computed(Compiler *c, int stmt) {
   LoadRecord *r = c->lrec;
-  return r && (r->recorded || r->walk) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
+  return r && (r->recorded || r->walk) && lr_any_computed_send(c) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
          !lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 0, 0);
 }
 /* The single def a copy in a body can see. A body called once takes its call's
@@ -14681,6 +14727,21 @@ static int lr_mixin_dup(Compiler *c, int cls, int sg, LrClass *k, int i) {
           ? ELAB_UNKNOWN : ELAB_YES;
     }
     if (o != ELAB_YES && !pre) o = lr_search(c, cls == LR_MAIN && !sg && lr_core(c->lrec, CORE_OBJECT) >= 0 ? lr_core(c->lrec, CORE_OBJECT) : cls, sg, NULL, m->mod, p, 0, 0, NULL, 0);
+    /* (`extend M if c; extend M`: where every earlier mixin of the module, of the same kind, may not have run, no
+       other module was mixed in the same way from the first of them on, and none mixed in that way before them may
+       bring the module itself, the module stands where the later one puts it either way, in front of what comes
+       before both: the later one counts as made) */
+    if (o == ELAB_UNKNOWN && (m->kind == LR_EXTEND || m->kind == LR_INCLUDE)) {
+      int e_at = -1, ok = 1;
+      for (int j = 0; j < i && e_at < 0; j++)
+        if (k->mix[j].kind == m->kind && k->mix[j].mod == m->mod) e_at = j;
+      for (int j = e_at; e_at >= 0 && j < i && ok; j++)
+        if (k->mix[j].kind == m->kind) ok = k->mix[j].mod == m->mod && k->mix[j].cond;
+      for (int j = 0; e_at >= 0 && j < e_at && ok; j++)
+        if (k->mix[j].kind == m->kind)
+          ok = k->mix[j].mod >= 0 && lr_search(c, k->mix[j].mod, 0, NULL, m->mod, p, 0, 0, NULL, 0) == ELAB_NO;
+      if (e_at >= 0 && ok && !m->cond) o = ELAB_NO;
+    }
     m->dup = (unsigned char)(1 + o);
   }
   return m->dup - 1;

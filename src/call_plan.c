@@ -27528,7 +27528,7 @@ CplanSendFallback cplan_send_fallback(Compiler *c, int id, CplanSendKind kind, i
 
 CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm) {
   const NodeTable *nt = c->nt;
-  CplanSendRoute a = { .predicate = -1 };
+  CplanSendRoute a = { .predicate = -1, .hold = -1 };
   const char *name = nt_str(nt, arm, "dyn_name");
   if (is_method_missing_method(name)) return a;
   if (p->kind == CP_SEND_CAPTURE_CALL) {
@@ -27539,8 +27539,21 @@ CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm
   /* Share the default only for a split made by desugar_missing_method_calls
      whose true branch calls that very hook for an ordinary miss, and whose
      else branch has no target. Keep the instance_of? guard on the group. */
-  if (p->mi < 0 || !name || nt_kind(nt, arm) != NK_IfNode) return a;
-  int pr = nt_ref(nt, arm, "predicate"), ts = nt_ref(nt, arm, "statements"), el = nt_ref(nt, arm, "subsequent");
+  if (p->mi < 0 || !name) return a;
+  /* (a split whose receiver could not be read twice holds it first, `(r = recv; if r.instance_of?(K) ...)`: where
+     what it holds is the send's own receiver, the hold is the test's, and runs ahead of it) */
+  int split = arm, hold = -1;
+  if (nt_kind(nt, arm) == NK_ParenthesesNode && p->arm >= 0) {
+    int pb = nt_ref(nt, arm, "body"), pn = 0;
+    const int *pv = nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    int rv = nt_ref(nt, p->arm, "receiver");
+    if (pn == 2 && nt_kind(nt, pv[0]) == NK_LocalVariableWriteNode && rv >= 0 && nt_ref(nt, pv[0], "value") == rv) {
+      hold = pv[0];
+      split = pv[1];
+    }
+  }
+  if (nt_kind(nt, split) != NK_IfNode) return a;
+  int pr = nt_ref(nt, split, "predicate"), ts = nt_ref(nt, split, "statements"), el = nt_ref(nt, split, "subsequent");
   if (ts < 0 || el < 0 || nt_kind(nt, pr) != NK_CallNode || !nt_name_is(nt, pr, SYM_INSTANCE_OF_P)) return a;
   int pn, tn, en;
   const int *pv = nt_call_args(nt, pr, &pn);
@@ -27548,6 +27561,8 @@ CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm
   const int *tv = nt_arr(nt, ts, "body", &tn);
   if (tn != 1) return a;
   int held, mm = mm_reason_call(nt, tv[0], &held);
+  /* (a program whose hooks read no reason calls the hook bare: no reason was put around it) */
+  if (mm < 0 && !c->mm_why_read && nt_kind(nt, tv[0]) == NK_CallNode) mm = tv[0], held = 0;
   if (mm < 0 || held || nt_kind(nt, mm) != NK_CallNode || !is_method_missing_method(nt_str(nt, mm, "name")) ||
       nt_int(nt, mm, "mm_why", 0) != 1 || cplan_user(c, mm).mi != p->mi) return a;
   int es = nt_ref(nt, el, "statements");
@@ -27556,6 +27571,7 @@ CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm
   if (en != 1 || nt_kind(nt, ev[0]) != NK_CallNode || cplan_user(c, ev[0]).mi >= 0 ||
       !ty_is_unknown_or_void(repr_as_ty(c, ev[0]))) return a;
   a.predicate = pr;
+  a.hold = hold;
   a.cls = nt_str(nt, pv[0], "name");
   return a;
 }
@@ -28481,6 +28497,19 @@ static int ver_mm_answers(Compiler *c, int cls, int sg, int mm) {
                (ver_chain_has_open_mm(c, cls, sg) && ver_basic_mm_eligible(c, c->scopes[mm_mi].class_id, sg));
   return mm == 1 || mm_ver ? 1 : -1;
 }
+/* Is one of the versions to[0..nv) a def a block's body makes (`ARGV.each { def f = 2 }`)? */
+static int ver_top_def_in_block(Compiler *c, const int *to, int nv) {
+  const int *par = comp_parent_map(c);
+  for (int i = 0; i < nv; i++) {
+    int d = to[i] >= 0 ? c->scopes[to[i]].def_node : -1;
+    for (int p = d >= 0 ? par[d] : -1; p >= 0; p = par[p]) {
+      NodeKind k = nt_kind(c->nt, p);
+      if (k == NK_BlockNode) return 1;
+      if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) break;
+    }
+  }
+  return 0;
+}
 static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm) {
   ElabVersion cv[VER_MAX_ARMS];
   int par = comp_super_parent(c, cls, sg), st, last = -1, nc = elab_chain_versions(c, cls, sg, name, cv, VER_MAX_ARMS);
@@ -28546,7 +28575,10 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (mmk) return mmk > 0 ? VK_MM : VK_KEEP;
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
-  return q && !acc && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
+  /* (not a top-level history with a def in a block: kept, its bare calls took the table's last def, one a block
+     that may run no time makes, `ARGV.each { def f = 2 }`; its entry answers by the cells, and NoMethodError, not a
+     bare call's NameError, where no version has run) */
+  return q && !acc && (cls >= 0 || !ver_top_def_in_block(c, to, nv)) && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
 }
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a

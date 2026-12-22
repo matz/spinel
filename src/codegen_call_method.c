@@ -325,7 +325,7 @@ static const char *method_desc_inspect_name(Compiler *c, int ci) {
    copy of (CRuby renders a class-side alias of a replaced body with the
    owner after the receiver's class) */
 static int alias_orig_replaced(Compiler *c, const Scope *m, int owner, const char *orig) {
-  int cur = orig ? call_target(c, -1, owner, orig, m->is_cmethod ? CT_CMETHOD : 0, NULL) : -1;
+  int cur = orig ? cplan_method_target(c, -1, owner, orig, m->is_cmethod ? CT_CMETHOD : 0, NULL) : -1;
   return cur >= 0 && c->scopes[cur].def_node != m->def_node;
 }
 
@@ -788,7 +788,7 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
     if (!sp_streq(el, fb))
       for (int k = 0; k < c->nclasses; k++) {
         if (!c->classes[k].instantiated || !an_class_includes_enumerable(c, k) ||
-            call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+            cplan_has_method(c, -1, k, sym, 0)) continue;
         emit_bam_cls_test(c, tbr, k, b); buf_puts(b, " ? ");
         emit_str_literal(b, el);
         buf_puts(b, " : ");
@@ -1063,7 +1063,7 @@ static const char *capture_priv_lookup_cls(Compiler *c, int recv, const char *sy
   TyKind t = repr_as_ty(c, recv);
   int k = ty_is_object(t) ? ty_object_class(t) : -1;
   if (k < 0 || k >= c->nclasses || class_builtin_parent(c, k) != -116 || singleton_visible_ci(c, k) != k ||
-      call_target(c, -1, k, sym, 0, NULL) >= 0) return *shown = NULL;
+      cplan_has_method(c, -1, k, sym, 0)) return *shown = NULL;
   *shown = method_desc_class_name(c, k);
   return "Object";
 }
@@ -1125,7 +1125,7 @@ static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what,
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (!ci->name || comp_class_is_module(c, ci) || class_builtin_parent(c, k) != -116 || singleton_visible_ci(c, k) != k ||
-        call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+        cplan_has_method(c, -1, k, sym, 0)) continue;
     if (ci->is_builtin_const) continue;
     emit_bam_cls_test(c, tbr, k, b); buf_puts(b, " ? ");
     emit_priv_value(c, ov, method_desc_class_name(c, k), sym, what, b);
@@ -2472,7 +2472,7 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
   buf_printf(b, "sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : _t%d->self_kind == SP_BM_SELF_CLASS ? sp_box_class(sp_bm_self_class(_t%d)) : sp_box_nil(); sp_Class _o%d = SP_CLASS_NIL; if (_t%d.tag == SP_TAG_CLASS) { switch (sp_unbox_class(_t%d).cls_id) {", tv, tr, tr, tr, tr, to, tv, tv);
   for (int k = 0; k < c->nclasses; k++) {
     if (comp_class_is_module(c, &c->classes[k])) continue;
-    int mi = call_target(c, mn, k, sym, CT_CMETHOD | CT_CAPTURE, NULL);
+    int mi = cplan_method_target(c, mn, k, sym, CT_CMETHOD | CT_CAPTURE, NULL);
     if (mi < 0) continue;
     buf_printf(b, " case %d: _o%d = ", k, to);
     emit_method_owner_class(c, mn, mi, 0, b);
@@ -5301,7 +5301,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
     for (int j = 0; j < nd; j++) under |= ds[j] != cls0;
     for (int j = -1; (under || may_nil) && cls0 >= 0 && !cplan_rt_family(c, cls0) && sym && j < nd && !any; j++) {
       int k = j < 0 ? cls0 : ds[j], vis = cplan_method_vis(c, id, k, sym, 0, NULL);
-      any = (vis == SP_VIS_PRIVATE || vis == SP_VIS_PROTECTED) && call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0;
+      any = (vis == SP_VIS_PRIVATE || vis == SP_VIS_PROTECTED) && cplan_has_method(c, id, k, sym, CT_CAPTURE);
     }
     if (any) {
       size_t at = b->len;
@@ -5322,7 +5322,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
         int k = j < 0 ? cls0 : ds[j];
         if (j >= 0 && k == cls0) continue;
         int vis = cplan_method_vis(c, id, k, sym, 0, NULL);
-        if ((vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) || call_target(c, id, k, sym, CT_CAPTURE, NULL) < 0) { all = 0; continue; }
+        if ((vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) || !cplan_has_method(c, id, k, sym, CT_CAPTURE)) { all = 0; continue; }
         buf_printf(b, " case %d: sp_exc_stage_name(", k);
         emit_str_literal(b, sym);
         buf_puts(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '\" \"");
@@ -5550,7 +5550,7 @@ static void emit_boxed_method_original_name(Compiler *c, int id, int recv, Buf *
           dup = c->classes[a2].alias_new[j2] && sp_streq(c->classes[a2].alias_new[j2], an);
       if (dup) continue;
       for (int k = 0; k < c->nclasses; k++) {
-        int mi = call_target(c, -1, k, an, 0, NULL);
+        int mi = cplan_method_target(c, -1, k, an, 0, NULL);
         const char *dnm = mi >= 0 ? method_def_name(c, mi) : NULL;
         if (!dnm || sp_streq(dnm, an)) continue;
         buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && strcmp(_t%d->name, ", tr, tr, k, tm);
@@ -5690,7 +5690,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
        dispatch's class-value arm answers) */
     int has_user_arity = 0;
     for (int _k = 0; _k < c->nclasses && !has_user_arity; _k++)
-      if (call_answers(c, -1, _k, name, 0, NULL) || call_target(c, id, _k, name, CT_CMETHOD, NULL) >= 0)
+      if (call_answers(c, -1, _k, name, 0, NULL) || cplan_has_method(c, id, _k, name, CT_CMETHOD))
         has_user_arity = 1;
     if (!has_user_arity) {
       /* the site may be typed boxed (a C extension's stub answers a box):
@@ -5742,7 +5742,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       (g_cg.fn.cls_tag_skip == id || !cls_value_sg_accessor_named(c, name, argc))) {
     int has_user_call = 0;
     for (int _k = 0; _k < c->nclasses && !has_user_call; _k++) {
-      int umi = call_target(c, id, _k, name, CT_OWN, NULL);
+      int umi = cplan_method_target(c, id, _k, name, CT_OWN, NULL);
       int cmi = g_cg.fn.cls_tag_skip != id ? cplan_cmethod_arm(c, id, _k, name, NULL, NULL, NULL) : -1;
       if ((umi >= 0 && (is_aref0 || argc >= c->scopes[umi].nrequired)) ||
           (cmi >= 0 && (is_aref0 || argc >= c->scopes[cmi].nrequired)) ||

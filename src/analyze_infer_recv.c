@@ -2003,7 +2003,7 @@ static int poly_boxed_own_or_cmethod(Compiler *c, int id, const char *name, int 
 /* The one top-level `def self.name` (main's singleton method), none of a
    program class's instance methods of the name beside it: -1 when not so. */
 int an_main_singleton_only(Compiler *c, const char *name) {
-  if (!name || comp_main_method(c, name) < 0) return -1;
+  if (!name) return -1;
   int mi = -1;
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *ts = &c->scopes[s];

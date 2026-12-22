@@ -10493,6 +10493,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_set_sym(sp_RbVal v, sp_sym key, sp_RbVal va
   if (v.tag == SP_TAG_SYM) sp_raise_poly_nomethod("[]=", v);   /* as sp_poly_arr_set */
   if (v.tag != SP_TAG_OBJ) return val;
   sp_poly_hash_check_mutable(v);
+  /* (a frozen Array raises before the key converts, as sp_poly_set_str's) */
+  if (sp_poly_is_array_kind(v.cls_id) && sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
   if (sp_poly_is_array_kind(v.cls_id) || sp_rbval_is_string(v))
     sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
   switch (v.cls_id) {

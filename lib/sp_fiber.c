@@ -451,10 +451,9 @@ static void sp_fiber_fault_flush(void) {
      - the kernel reports a fault of the address (SEGV_MAPERR / ACCERR,
        BUS_ADRERR), not a protection trap: an x86-64 non-canonical address
        comes as SI_KERNEL with si_addr 0;
-     - the faulting instruction is in the executable's own text, the
-       program's code or the runtime linked into it: not libc (malloc, stdio
-       and their locks) nor any shared library. Where libc is linked into the
-       same text (a static link) nothing is converted (sp_fiber_null_ok);
+     - the faulting instruction is in the program's code or the runtime's
+       (sp_fiber_null_bounds): not libc (malloc, stdio and their locks),
+       a shared library, a C extension or a --link object;
      - the runtime is not in a region a jump would leave half done
        (sp_sig_fault_unsafe: a collection, a held runtime lock). The
        allocator's slow path is not counted: its malloc is libc's, which
@@ -464,54 +463,42 @@ static void sp_fiber_fault_flush(void) {
    handler itself is not re-entered: SIGSEGV is blocked while it runs, and
    the kernel ends the process. */
 #define SP_NULL_WINDOW ((uintptr_t)64 << 10)
-static uintptr_t sp_fiber_text_lo, sp_fiber_text_hi;
+static uintptr_t sp_fiber_text_lo, sp_fiber_text_hi, sp_fiber_ext_lo, sp_fiber_ext_hi;
 static int sp_fiber_null_ok = 0;
 #if defined(__APPLE__)
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #endif
 #if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
-extern char __executable_start[] __attribute__((weak));
-extern char etext[] __attribute__((weak));
-/* (the C runtime's entry, first in the main text; and the end of spinel's
-   own code, which the driver links right after the runtime archive:
-   lib/textmark/sp_fiber_text_end.c) */
+/* (the C runtime's entry, first in the main text, after the cold, startup
+   and hot sections the linker gathers from every input) */
 extern char _start[] __attribute__((weak));
-extern void sp_fiber_text_end(void) __attribute__((weak));
 #endif
+/* The code a fault on nil is raised out of: the program's and the
+   runtime's, [start of the main text, sp_fiber_text_end) less
+   [sp_fiber_ext_begin, sp_fiber_ext_end), the C from outside the program
+   (lib/textmark/sp_fiber_text_end.c has the link order). The start is
+   _start on ELF, below which lie every input's cold, startup and hot
+   sections, libc's and an extension's among them; on Mach-O it is the
+   start of __TEXT,__text. Each of the program's and the runtime's own
+   cold or startup functions falls below it too, and a fault there stays a
+   crash. A link without the three markers, with them out of that order,
+   or with malloc inside the range (libc linked in ahead of the end),
+   converts nothing. */
 static void sp_fiber_null_bounds(void) {
+  uintptr_t lo = 0;
 #if defined(__APPLE__) && (defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__))
-  const struct segment_command_64 *seg = getsegbyname("__TEXT");
-  if (seg) {
-    sp_fiber_text_lo = (uintptr_t)&_mh_execute_header;
-    sp_fiber_text_hi = sp_fiber_text_lo + (uintptr_t)seg->vmsize;
-  }
+  unsigned long sz = 0;
+  lo = (uintptr_t)getsectiondata(&_mh_execute_header, "__TEXT", "__text", &sz);
 #elif (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
-  if (__executable_start && etext && etext > __executable_start) {
-    sp_fiber_text_lo = (uintptr_t)__executable_start;
-    sp_fiber_text_hi = (uintptr_t)etext;
-  }
+  lo = (uintptr_t)_start;
 #endif
-  /* libc in the same text, a static link: its malloc and stdio would pass
-     the text test. The text is then cut down to spinel's own code, from the
-     C runtime's entry (_start, which the linker puts first in the main
-     text, after the cold, startup and hot sections it gathers from every
-     input, libc's among them) to the marker the driver links right after
-     the runtime archive, ahead of libc. Between them are only the start
-     files' few functions, the program's and the runtime's; the program's
-     and the runtime's cold or startup functions fall below _start, and a
-     fault there stays a crash. Without the marker nothing is converted. On
-     a non-PIE dynamic link malloc's address may be its PLT entry, which
-     takes the same path: the safe side. */
+  uintptr_t xb = sp_fiber_text_marks[0], xe = sp_fiber_text_marks[1], hi = sp_fiber_text_marks[2];
   uintptr_t m = (uintptr_t)(void *)&malloc;
-  if (sp_fiber_text_lo && m >= sp_fiber_text_lo && m < sp_fiber_text_hi) {
-    sp_fiber_text_lo = sp_fiber_text_hi = 0;
-#if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
-    uintptr_t s = (uintptr_t)_start, e = (uintptr_t)(void *)sp_fiber_text_end;
-    if (s && e > s && !(m >= s && m < e)) { sp_fiber_text_lo = s; sp_fiber_text_hi = e; }
-#endif
-  }
-  sp_fiber_null_ok = sp_fiber_text_lo != 0;
+  if (!lo || !(lo < xb && xb < xe && xe < hi) || (m >= lo && m < hi)) return;
+  sp_fiber_text_lo = lo; sp_fiber_text_hi = hi;
+  sp_fiber_ext_lo = xb; sp_fiber_ext_hi = xe;
+  sp_fiber_null_ok = 1;
 }
 static uintptr_t sp_fiber_fault_pc(void *uctx) {
   if (!uctx) return 0;
@@ -547,7 +534,7 @@ static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
   uintptr_t a = (uintptr_t)si->si_addr;
   if (!(a < SP_NULL_WINDOW || a >= (uintptr_t)0 - SP_NULL_WINDOW)) return 0;
   uintptr_t pc = sp_fiber_fault_pc(uctx);
-  return pc >= sp_fiber_text_lo && pc < sp_fiber_text_hi;
+  return pc >= sp_fiber_text_lo && pc < sp_fiber_text_hi && !(pc >= sp_fiber_ext_lo && pc < sp_fiber_ext_hi);
 }
 static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
   sp_Fiber *f = sp_fiber_current;
@@ -619,6 +606,10 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
 void (*sp_stack_overflow_raise_fn)(void) = 0;
 void (*sp_sig_null_raise_fn)(void) = 0;   /* (see sp_fiber_null_fault_here) */
 SP_TLS int sp_sig_fault_unsafe = 0;
+/* the addresses of the link's three markers (sp_fiber_ext_begin,
+   sp_fiber_ext_end, sp_fiber_text_end), each set by its own object's
+   constructor: 0 for one the link left out (lib/textmark/) */
+uintptr_t sp_fiber_text_marks[3];
 SP_TLS char *sp_thread_stack_lo = 0;
 SP_TLS char *sp_thread_stack_hi = 0;
 

@@ -24167,6 +24167,21 @@ static int program_has_exc_mod_match(Compiler *c) {
         (c->n_prepend_cells && module_has_guarded_mixin(c, i))) return 1;
   return 0;
 }
+/* May ffi_source fragment `src` put code in the program's TU: a `{` (a
+   function, a struct, an initializer) or an #include of a header other
+   than <stdint.h>, <stddef.h> and <stdbool.h>, which may define inline
+   functions. A fragment of declarations only, as the bundled packages'
+   are, does not. */
+static int ffi_source_may_define(const char *src) {
+  if (strchr(src, '{')) return 1;
+  for (const char *p = src; (p = strstr(p, "include")); p += 7) {
+    const char *h = p + 7;
+    while (*h == ' ' || *h == '\t') h++;
+    if (strncmp(h, "<stdint.h>", 10) && strncmp(h, "<stddef.h>", 10) && strncmp(h, "<stdbool.h>", 11)) return 1;
+  }
+  return 0;
+}
+
 static void emit_regex_section(Compiler *c, Buf *b) {
   for (int i = 0; i < g_re.count; i++) {
     size_t slen = strlen(g_re.src[i]);
@@ -24376,8 +24391,14 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   /* A release build's call on nil that faulted on NULL raises NoMethodError
      from the same handler (sp_fiber_null_fault_here). A --debug build tests the
      receiver ahead of the call and names the method, so it leaves a fault a
-     fault. */
-  if (!g_debug) buf_puts(b, "  sp_sig_null_raise_fn = sp_raise_null_fault;\n");
+     fault. Nor does a program with an ffi_source fragment that may carry
+     code (ffi_source_may_define): its C shares this TU's text with the
+     program's, where the handler cannot tell them apart, and a fault in C
+     from outside stays the crash it is. */
+  int ffi_code = 0;
+  for (int si = 0; si < c->n_ffi_sources && !ffi_code; si++)
+    ffi_code = ffi_source_may_define(c->ffi_sources[si].val);
+  if (!g_debug && !ffi_code) buf_puts(b, "  sp_sig_null_raise_fn = sp_raise_null_fault;\n");
   buf_puts(b, "  sp_stack_guard_init();\n");
   if (g_cgp.has_user_cmp)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n");

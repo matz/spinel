@@ -218,6 +218,8 @@ extern void (*sp_sig_null_raise_fn)(void);
    a held runtime lock): a jump out of them leaves
    the heap or the lock half done, so such a fault stays a crash. */
 extern SP_TLS int sp_sig_fault_unsafe;
+/* the link's marker addresses, sp_fiber_null_bounds (lib/textmark/) */
+extern uintptr_t sp_fiber_text_marks[3];
 void sp_sig_unblock(int a, int b);
 void sp_stack_guard_init(void);
 /* Run the program body on a stack this library maps (see sp_main_stack_run);

@@ -617,7 +617,7 @@ int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth) {
   if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && m->class_id >= 0) {
     const char *cn = nt_str(nt, node, "name");
     if (cn && (is_method_object_maker(cn) ||
-               call_target(c, node, m->class_id, cn, 0, NULL) >= 0 ||
+               cplan_has_method(c, node, m->class_id, cn, 0) ||
                call_attr_target(c, -1, m->class_id, cn, CT_ATTR, NULL) ||
                builtin_instance_method_known(c->classes[m->class_id].name, cn))) return 1;
   }

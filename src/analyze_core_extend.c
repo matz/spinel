@@ -72,6 +72,7 @@ typedef struct {
   char **strs; int nstrs, cstrs;
   int *supers; int nsupers, csupers;
   int has_prepend, has_computed_def, has_core_mixin;
+  int salt;              /* in the temporaries' names: no local of the program is written with it */
   int computed_alias;    /* an alias_method of a name known only when it runs, -1 for none */
   CxGroup *g; int ng, cg;
   /* this run */
@@ -376,6 +377,7 @@ static void cx_lower_super(NodeTable *nt, int def, const char *name) {
     nt_node_set_ref(nt, ids[i], "receiver", nt_new_node(nt, "SelfNode"));
     if (args >= 0) nt_node_set_ref(nt, ids[i], "arguments", args);
     nt_node_set_int(nt, ids[i], "core_extend_super", 1);
+    nt_node_set_int(nt, def, "core_extend_supers", 1);
   }
   free(ids);
 }
@@ -660,6 +662,22 @@ static void cx_var(Cx *x, CxVarKind kind, int at, const char *name) {
   }
 }
 
+/* does the program define a method of this name anywhere, so that a call of it may be no builtin's */
+static int cx_program_names(const Cx *x, const char *name) {
+  if (x->has_computed_def) return 1;
+  for (int i = 0; i < x->ndefs; i++)
+    if (!x->defs[i].hidden && sp_streq(x->defs[i].name, name) && !nt_int(x->nt, x->defs[i].node, "node_bi", 0)) return 1;
+  for (int a = 0; a < x->nal; a++) if (sp_streq(x->al[a].neu, name)) return 1;
+  for (int i = 0; i < x->ncalls; i++) {
+    const char *nm = nt_str(x->nt, x->calls[i], "name");
+    if (!nm || !(sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) continue;
+    const int *av;
+    const char *s = cx_args(x->nt, x->calls[i], &av) ? cx_name_arg(x->nt, av[0]) : NULL;
+    if (s && sp_streq(s, name)) return 1;
+  }
+  return 0;
+}
+
 /* ---- branches a class test keeps the object out of ---- */
 
 static int cx_is_ancestor(const Cx *x, int k) {   /* 1: an ancestor of the object's class; 0: a class it is not of; -1: not known */
@@ -698,7 +716,7 @@ static int cx_test_excludes(const Cx *x, int t, NodeKind k, const char *var, int
   const char *nm = nt_str(nt, t, "name");
   int r = nt_ref(nt, t, "receiver");
   const int *av; int n = cx_args(nt, t, &av);
-  if (!nm || r < 0) return 0;
+  if (!nm || r < 0 || cx_program_names(x, nm)) return 0;
   if (sp_streq(nm, "!") && n == 0) return cx_test_excludes(x, r, k, var, !truth, depth + 1);
   if (cx_reads(nt, r, k, var)) {
     if (sp_streq(nm, "nil?") && n == 0) return truth;
@@ -1056,7 +1074,47 @@ static void cx_def_answers(Cx *x, int di) {   /* def di may answer the object: s
   if (x->defs[di].hidden) return;
   cx_answered(x, x->defs[di].name, di, x->defs[di].owner);
 }
+/* may the arguments of `call` extend an object as they are evaluated, so that its receiver is asked for the mark after them */
+static int cx_args_extend(Cx *x, int call) {
+  NodeTable *nt = x->nt;
+  int a = nt_ref(nt, call, "arguments");
+  if (a < 0) return 0;
+  int later = 0;   /* an extend that runs when something else is called */
+  for (int i = 0; i < x->ncalls && !later; i++) {
+    const char *nm = nt_str(nt, x->calls[i], "name");
+    if (!nm || !sp_streq(nm, "extend") || !nt_int(nt, x->calls[i], "core_extend_num", 0)) continue;
+    for (int p = x->par[x->calls[i]]; p >= 0 && !later; p = x->par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      later = k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode;
+    }
+  }
+  int n = 0, may = 0, *ids = nt_subtree_ids(nt, &a, 1, &n);
+  for (int i = 0; i < n && !may; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if (k == NK_YieldNode || nt_is_super_kind(k)) may = later;
+    if (k != NK_CallNode || ids[i] >= x->npar || x->par[ids[i]] == -2) continue;
+    const char *nm = nt_str(nt, ids[i], "name");
+    if (nm && sp_streq(nm, "extend")) { may = 1; break; }
+    if (!later) continue;
+    int cand[CX_MAX_CANDS], exact = 0;
+    may = !nm || cx_word_in("call yield () === send __send__ public_send", nm) || cx_program_names(x, nm) || cx_candidates(x, ids[i], cand, &exact) != 0;
+  }
+  free(ids);
+  return may;
+}
+static int cx_plain_args(const NodeTable *nt, int call) {   /* arguments that can be taken into locals one by one */
+  const int *av; int n = cx_args(nt, call, &av);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_ForwardingArgumentsNode) return 0;
+  }
+  return !nt_safe_nav(nt, call);
+}
 static void cx_site(Cx *x, int call, CxSiteKind kind, const char *callee, int def) {
+  if (cx_args_extend(x, call)) {
+    if (!cx_plain_args(x->nt, call)) { cx_stop(x, call, "is the receiver of `%s`, whose arguments may extend it as they are evaluated", nt_str(x->nt, call, "name")); return; }
+    nt_node_set_int(x->nt, call, "core_extend_args_first", 1);
+  }
   SP_VEC_ENSURE(x->sites, x->csites, x->nsites + 1, 32);
   x->sites[x->nsites++] = (CxSite){ call, x->cur->num, kind, callee, def };
   if (def < 0) return;
@@ -1076,7 +1134,8 @@ static void cx_receiver(Cx *x, int call) {
   int recv = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block") >= 0;
   if (!nm) { cx_stop(x, call, "is the receiver of a call that is not followed", NULL); return; }
   if (nt_int(nt, call, "core_extend_super", 0)) {   /* a copy's super: the builtin's */
-    if (cx_answers_self(nm)) cx_value(x, call);
+    if (cx_blockless_enum(nm)) cx_stop(x, call, "goes into the Enumerator the super of `%s` answers", nm);
+    else if (cx_answers_self(nm)) cx_value(x, call);
     else if (!cx_answers_other(nm)) cx_stop(x, call, "is the receiver of a super that is not followed (`%s`)", nm);
     return;
   }
@@ -1084,6 +1143,9 @@ static void cx_receiver(Cx *x, int call) {
   int h = cx_hidden(x, x->cur, nm, &callee);
   if (h >= 0 && sp_streq(nm, "respond_to_missing?") && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) {
     cx_stop(x, call, "is the receiver of `%s`, which is private", nm); return;
+  }
+  if (h >= 0 && blk && nt_int(nt, x->defs[h].node, "core_extend_supers", 0)) {
+    cx_stop(x, call, "is the receiver of `%s` with a block, which the super of the module's method would pass on", nm); return;
   }
   if (h >= 0) { cx_site(x, call, CXS_METHOD, callee, h); if (x->cur->bad >= 0) return; }
   size_t nl = strlen(nm);
@@ -1277,7 +1339,7 @@ static void cx_step(Cx *x, int id) {
     /* the block's own value, which the call ignores or not */
     int q = x->par[p];
     const char *nm = q >= 0 && nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
-    if (nm && cx_word_in("each each_with_index each_pair each_key each_value each_index times tap loop upto downto at_exit", nm)) return;
+    if (nm && cx_word_in("each each_with_index each_pair each_key each_value each_index times tap loop upto downto at_exit", nm) && !cx_program_names(x, nm)) return;
     cx_stop(x, id, "is the value of a block", NULL);
     return;
   }
@@ -1292,6 +1354,15 @@ static void cx_step(Cx *x, int id) {
 
 /* The literals and `new`s the receiver of an extend can hold, handed to fn; 0 when it can hold anything else */
 typedef struct { int ids[64]; int n; } CxMakings;
+static int cx_unparen(const NodeTable *nt, int id) {   /* what one expression in parentheses is */
+  for (int d = 0; d < 16 && id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode; d++) {
+    int n = 0, body = nt_ref(nt, id, "body");
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n != 1) return id;
+    id = b[0];
+  }
+  return id;
+}
 static int cx_makings(Cx *x, int id, CxMakings *mk, int depth) {
   NodeTable *nt = x->nt;
   NodeKind k = nt_kind(nt, id);
@@ -1310,7 +1381,7 @@ static int cx_makings(Cx *x, int id, CxMakings *mk, int depth) {
   }
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, id, "name");
-    int r = nt_ref(nt, id, "receiver"), rooted = 0;
+    int r = cx_unparen(nt, nt_ref(nt, id, "receiver")), rooted = 0;
     if (!nm || r < 0) return 0;
     const char *t = nt_is_const_ref_kind(nt_kind(nt, r)) ? cx_const_text(x, r, &rooted) : NULL;
     if (t && (sp_streq(t, "Hash") || sp_streq(t, "Array")) && sp_streq(nm, "new")) {
@@ -1369,7 +1440,7 @@ static const char *cx_making_class(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_HashNode) return "Hash";
   if (k == NK_ArrayNode) return "Array";
-  const char *of = nt_str(nt, nt_ref(nt, id, "receiver"), "name");
+  const char *of = nt_str(nt, cx_unparen(nt, nt_ref(nt, id, "receiver")), "name");
   return of && sp_streq(of, "Hash") ? "Hash" : "Array";
 }
 
@@ -1391,8 +1462,14 @@ static int cx_if(NodeTable *nt, int test, int yes, int no) {
 }
 /* node `id` becomes `(pre; value)`, or the value alone in its parentheses */
 static void cx_become(NodeTable *nt, int id, int pre, int value) {
-  int st[2] = { pre, value };
-  int body = pre >= 0 ? ast_stmts(nt, st, 2) : ast_stmts(nt, &value, 1);
+  int n = 0, m = 0;
+  const int *b = pre >= 0 && nt_kind(nt, pre) == NK_StatementsNode ? nt_arr(nt, pre, "body", &n) : NULL;
+  int *st = sp_xmalloc(sizeof(int) * (size_t)(n + 2));
+  for (int i = 0; i < n; i++) st[m++] = b[i];
+  if (pre >= 0 && !b) st[m++] = pre;
+  st[m++] = value;
+  int body = ast_stmts(nt, st, m);
+  free(st);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
 }
@@ -1421,14 +1498,41 @@ static void cx_rewrite_site(Cx *x, const CxSite *s, int serial) {
   else if (nt_kind(nt, subj) == NK_SelfNode || cx_steady_local(nt, id, subj)) rd = nt_clone_subtree(nt, subj);
   else {
     /* evaluated once, ahead of the arguments, as the call evaluates it */
-    snprintf(tmp, sizeof tmp, "__cxr_%d", serial);
+    snprintf(tmp, sizeof tmp, "__cx%d_r%d", x->salt, serial);
     wr = ast_lvar_write(nt, tmp, subj);
     rd = ast_lvar_read(nt, tmp);
     nt_replace_child(nt, s->kind == CXS_TRUE && s->def >= 0 ? nt_ref(nt, id, "arguments") : id, subj, ast_lvar_read(nt, tmp));
   }
+  int first = nt_int(nt, id, "core_extend_args_first", 0) && !(s->kind == CXS_TRUE && s->def >= 0);
+  if (first) {   /* the arguments too, ahead of the question */
+    const int *av; int n = cx_args(nt, id, &av);
+    int *st = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), *na = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), m = 0;
+    if (wr >= 0) st[m++] = wr;
+    for (int i = 0; i < n; i++) na[i] = av[i];
+    for (int i = 0; i < n; i++) {
+      NodeKind k = nt_kind(nt, na[i]);
+      if (k == NK_SymbolNode || k == NK_IntegerNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode) continue;
+      snprintf(tmp, sizeof tmp, "__cx%d_a%d_%d", x->salt, serial, i);
+      st[m++] = ast_lvar_write(nt, tmp, na[i]);
+      na[i] = ast_lvar_read(nt, tmp);
+    }
+    nt_node_set_ref(nt, id, "arguments", ast_args(nt, na, n));
+    nt_node_set_int(nt, id, "core_extend_args_first", 0);
+    if (m) wr = m == 1 ? st[0] : ast_stmts(nt, st, m);
+    free(st); free(na);
+  }
   int plain = nt_clone_subtree(nt, id), yes;
   switch (s->kind) {
-  case CXS_TRUE: yes = nt_new_node(nt, "TrueNode"); break;
+  case CXS_TRUE: {
+    const int *av; int n = s->def < 0 ? cx_args(nt, id, &av) : 0;
+    yes = nt_new_node(nt, "TrueNode");
+    if (n > 1) {   /* (respond_to?'s second argument is evaluated) */
+      int st[2] = { nt_clone_subtree(nt, av[1]), yes };
+      yes = nt_new_node(nt, "ParenthesesNode");
+      nt_node_set_ref(nt, yes, "body", ast_stmts(nt, st, 2));
+    }
+    break;
+  }
   case CXS_ASK_MISSING: {
     /* respond_to?'s own answer is no: respond_to_missing?(name, include_all), as true or false */
     const int *av; int n = cx_args(nt, id, &av);
@@ -1572,6 +1676,36 @@ void desugar_core_extend(Compiler *c) {
     cx_refuse(x, ex[i].call, !strncmp(g->why, "the module ", 11) ? ex[i].call : g->bad, msg);
   }
 
+  /* names for the temporaries that no local of the program has */
+  for (int again = 1; again; ) {
+    char pre[24];
+    int pn = snprintf(pre, sizeof pre, "__cx%d_", x->salt);
+    again = 0;
+    for (int i = 0; i < nt->count && !again; i++) {
+      NodeKind k = nt_kind(nt, i);
+      const char *nm = nt_is_lvar_write_kind(k) || k == NK_LocalVariableTargetNode || nt_is_param_kind(k) ? nt_str(nt, i, "name") : NULL;
+      again = nm && !strncmp(nm, pre, (size_t)pn);
+    }
+    if (again) x->salt++;
+  }
+  /* the extends, ahead of the calls: a call written on one, or with one in its arguments, is copied with the mark set */
+  for (int i = 0; i < nex; i++) {
+    CxGroup *g = &x->g[ex[i].group];
+    if (g->bad >= 0) continue;
+    int at = nt->count, id = ex[i].call, r = nt_ref(nt, id, "receiver");
+    int skip = nt_safe_nav(nt, id) != 0;
+    char tmp[40];
+    snprintf(tmp, sizeof tmp, "__cx%d_e%d", x->salt, i);
+    int wr = ast_lvar_write(nt, tmp, r);
+    int av[2] = { ast_lvar_read(nt, tmp), ast_int(nt, skip ? -g->num : g->num) };
+    int mark = ast_call(nt, -1, "__core_extend", ast_args(nt, av, 2));
+    nt_mark_builtin_call(nt, mark);
+    int st[3] = { wr, mark, ast_lvar_read(nt, tmp) };
+    int body = ast_stmts(nt, st, 3);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_stamp_nodes_from(c, at, id);
+  }
   /* the calls, the innermost first: an outer one is copied with the ones in its arguments rewritten */
   int *depth = sp_xmalloc(sizeof(int) * (size_t)(x->nsites + 1));
   for (int i = 0; i < x->nsites; i++) depth[i] = cx_depth(x, x->sites[i].call);
@@ -1596,22 +1730,6 @@ void desugar_core_extend(Compiler *c) {
       x->sites[j].call = eb[0];
       if (x->sites[j].kind == CXS_TRUE && x->sites[j].def >= 0) { const int *av; cx_args(nt, eb[0], &av); x->sites[j].def = av[0]; }
     }
-  }
-  for (int i = 0; i < nex; i++) {
-    CxGroup *g = &x->g[ex[i].group];
-    if (g->bad >= 0) continue;
-    int at = nt->count, id = ex[i].call, r = nt_ref(nt, id, "receiver");
-    char tmp[40];
-    snprintf(tmp, sizeof tmp, "__cxe_%d", i);
-    int wr = ast_lvar_write(nt, tmp, r);
-    int av[2] = { ast_lvar_read(nt, tmp), ast_int(nt, g->num) };
-    int mark = ast_call(nt, -1, "__core_extend", ast_args(nt, av, 2));
-    nt_mark_builtin_call(nt, mark);
-    int st[3] = { wr, mark, ast_lvar_read(nt, tmp) };
-    int body = ast_stmts(nt, st, 3);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", body);
-    comp_stamp_nodes_from(c, at, id);
   }
   for (int gi = 0; gi < x->ng; gi++) if (x->g[gi].bad >= 0) cx_drop_copies(x, &x->g[gi]);
   comp_grow_node_arrays(c);

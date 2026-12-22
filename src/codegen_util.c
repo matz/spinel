@@ -3920,7 +3920,7 @@ void refuse_from_plan(Compiler *c, int id, int from, const char *site) {
   const CallPlan p = cplan_refuse(c, id);
   if (p.dispatch != CP_REFUSE || p.rfrom != from) return;
   if (g_plan_check && !g_unsup.probe) cplan_served(site);
-  unsupported_feature(c, id, p.msg);
+  unsupported_feature(c, cplan_refused_at(c, id), p.msg);
 }
 
 /* A send with a runtime name, a runtime const_get and a binding call are

@@ -12428,8 +12428,13 @@ sp_SymPolyHash *sp_poly_as_sym_hash(sp_RbVal v) {
   return NULL;
 }
 
-void sp_core_extend(sp_RbVal v, sp_int num) {
+void sp_core_extend(sp_RbVal v, sp_int num) {   /* num below 0: written `obj&.extend(M)`, which nil skips */
   v = sp_arr_res(v);
+  if (sp_poly_nil_p(v)) {
+    if (num > 0) sp_raise_cls("NotImplementedError", "Object#extend of nil is not supported: only a Hash or an Array takes the module's mark");
+    return;
+  }
+  if (num < 0) num = -num;
   if (v.tag != SP_TAG_OBJ || !v.v.p) return;
   if (sp_poly_frozen(v)) {
     if (sp_poly_is_hash_kind(v.cls_id)) sp_raise_frozen_hash_at(v.v.p, v.cls_id);

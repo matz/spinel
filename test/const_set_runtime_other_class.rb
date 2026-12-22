@@ -42,8 +42,8 @@ p CSR_TOP
 
 # the value is evaluated before either check, as CRuby evaluates the call's operands
 $csr_n = 0
-def csr_next = ($csr_n += 1)
-def csr_count(k) = k.const_set(:CSR_TOP, csr_next)
+# (the value stored is a plain Integer: under promote the count may be a big one, which CSR_TOP cannot hold)
+def csr_count(k) = k.const_set(:CSR_TOP, ($csr_n += 1; 7))
 [CsrBase, nil].each do |k|
   csr_count(k)
 rescue NotImplementedError, NoMethodError

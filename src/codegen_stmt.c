@@ -23627,6 +23627,16 @@ static void buf_emit_res_zero_tail(Compiler *c, Buf *b) {
   else buf_printf(b, ", (__typeof__(%s))0)", g_cg.fn.res.var);
 }
 
+/* Parentheses whose last statement is a call or a constant read, `(f; o.nope)`:
+   the tail is that statement's value, which a raise the call folds into
+   types as the raise helper does, as the bare call's does */
+static int paren_tail_diverging_kind(Compiler *c, int id) {
+  if (nt_kind(c->nt, id) != NK_ParenthesesNode) return 0;
+  int tail = -1;
+  if (vp_one(c->nt, id, VPS_NONE | VP_PARENS_ONLY, &tail) != VP1_NODE || tail == id || tail < 0) return 0;
+  NodeKind tk = nt_kind(c->nt, tail);
+  return tk == NK_CallNode || tk == NK_ConstantReadNode || tk == NK_ConstantPathNode;
+}
 void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -24350,7 +24360,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   else if (g_cg.fn.res.var && !g_cg.fn.res.poly &&
            !(ty_is_object(vty) && ty_is_object(g_cg.fn.res.ty) && repr_store_fits(c, vty, g_cg.fn.res.ty)) &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
-            k == NK_ConstantPathNode ||
+            k == NK_ConstantPathNode || paren_tail_diverging_kind(c, id) ||
             (k == NK_LocalVariableReadNode && g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&
              /* (or of kinds no assignment joins, the call without a block answering an Integer and the
                 block's value a String: result_kinds_apart) */

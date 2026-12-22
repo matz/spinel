@@ -1778,6 +1778,11 @@ void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm);
 const char *past_open_parens(const char *s);
+/* The ParenthesesNode whose emission just ended in a raise helper's call
+   (`(f; zz)`, emit_paren_value), or -1: its text leads with the first
+   statement, so the scalar slots' raise test (coerce_const_raise) asks by
+   node */
+extern int g_paren_raised_node;
 int text_diverges(const char *txt);
 int inlined_local_needs_volatile(Compiler *c, LocalVar *lv);
 void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, int din);

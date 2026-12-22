@@ -4672,16 +4672,19 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
     if (_ca && _cb) return sp_complex_eq(*(sp_Complex *)a.v.p, *(sp_Complex *)b.v.p);
     if ((_ca || _cb) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) {
       /* (the real side against the real part, by the real == below: an
-         Integer past 2**53 is not the sp_float next to it) */
+         Integer past 2**53 is not the Integer next to it; where either is
+         a Float, as Floats, as complex.c's f_eqeq_p compares them) */
       sp_Complex _z = *(sp_Complex *)(_ca ? a : b).v.p;
       if (sp_complex_im_f(_z) != 0) return FALSE;
+      sp_RbVal _o = _ca ? b : a;
+      if (_o.tag == SP_TAG_FLT || sp_complex_re_is_f(_z)) return sp_complex_re_f(_z) == sp_poly_to_f_with_rational(_o);
       /* (a real part past 2**63 is a new Bignum, rooted while the
          compare runs) */
       sp_RbVal _re = sp_complex_re_box(_z); SP_GC_ROOT_RBVAL(_re);
       return sp_poly_eq(_ca ? b : a, _re);
     } }
   if (sp_poly_is_brat(a) || sp_poly_is_brat(b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_poly_to_f(a) == sp_poly_to_f(b); int _oka = sp_poly_is_brat(a) || sp_poly_is_rational(a) || a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT; int _okb = sp_poly_is_brat(b) || sp_poly_is_rational(b) || b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT; return (_oka && _okb) ? (sp_brat_cmp_poly(a, b) == 0) : FALSE; } /* A boxed Rational against a number: sp_poly_numeric_p covers only int/float/bigint, so without this a Rational operand fell through to the tag-equality test below and `Rational(1,1) == 1` answered false (#3382). The BigRational clause above already covers the mixed big cases. */ if (sp_poly_is_rational(a) || sp_poly_is_rational(b)) { int _qa = sp_poly_is_rational(a) || sp_poly_numeric_p(a); int _qb = sp_poly_is_rational(b) || sp_poly_numeric_p(b); if (!(_qa && _qb)) return FALSE; if (sp_poly_is_rational(a) && sp_poly_is_rational(b) && a.v.p && b.v.p) return sp_rational_eq(*(sp_Rational *)a.v.p, *(sp_Rational *)b.v.p); /* a Rational and an Integer compare exactly: equal only when the Rational is whole and its numerator is the Integer. Two Floats lost the low bits, so (2**53)r was == 2**53 + 1 (CRuby false). */ if (sp_poly_is_rational(a) && a.v.p && b.tag == SP_TAG_INT) return ((sp_Rational *)a.v.p)->den == 1 && ((sp_Rational *)a.v.p)->num == b.v.i; if (sp_poly_is_rational(b) && b.v.p && a.tag == SP_TAG_INT) return ((sp_Rational *)b.v.p)->den == 1 && ((sp_Rational *)b.v.p)->num == a.v.i; /* ... and a Bignum exactly too, through the big Rational compare: (2**63 - 1)r is not 2**63 */ if ((sp_poly_is_rational(a) && b.tag == SP_TAG_BIGINT) || (sp_poly_is_rational(b) && a.tag == SP_TAG_BIGINT)) { SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); return sp_brat_cmp_poly(a, b) == 0; } return sp_poly_to_f(a) == sp_poly_to_f(b); } if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { /* against a Float, exactly (sp_bigint_eq_f): sp_poly_as_bigint below would
-   truncate the Float into a bignum */ if (a.tag == SP_TAG_BIGINT && b.tag == SP_TAG_FLT) return sp_bigint_eq_f((sp_Bigint *)a.v.p, b.v.f); if (b.tag == SP_TAG_BIGINT && a.tag == SP_TAG_FLT) return sp_bigint_eq_f((sp_Bigint *)b.v.p, a.v.f); sp_Bigint *ba = sp_poly_as_bigint(a), *bb = sp_poly_as_bigint(b); if (ba && bb) return sp_bigint_cmp(ba, bb) == 0; if (sp_poly_numeric_p(a) && sp_poly_numeric_p(b)) return sp_poly_to_f(a) == sp_poly_to_f(b); return FALSE; } /* Two integers compare AS INTEGERS. The numeric fallback below converts both to double, which above 2^53 is lossy: -3145750702635002333 and -3145750702635002395 land on the same double and compared equal, so a poly-slotted Integer `==` answered true for two different numbers. The fallback is for the MIXED int/float case and keeps it. */ if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i == b.v.i; if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_int_flt_cmp(a.v.i, b.v.f) == 0; if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_int_flt_cmp(b.v.i, a.v.f) == 0; if (sp_poly_numeric_p(a) && sp_poly_numeric_p(b)) return sp_poly_to_f(a) == sp_poly_to_f(b); if (a.tag != b.tag) return FALSE; switch (a.tag) { case SP_TAG_INT: return a.v.i == b.v.i; case SP_TAG_FLT: return a.v.f == b.v.f; case SP_TAG_BOOL: return a.v.b == b.v.b; case SP_TAG_NIL: return TRUE; case SP_TAG_SYM: return a.v.i == b.v.i; case SP_TAG_ENCODING: return (a.v.s == NULL || b.v.s == NULL) ? (a.v.s == b.v.s) : (strcmp(a.v.s, b.v.s) == 0); case SP_TAG_OBJ: /* Arrays compare by VALUE across storage kinds: [1,2] boxed as an IntArray equals the same numbers rebuilt as a PolyArray (a splat-rest, a mapped run). Ruby has one Array; the kinds are a storage optimization and must not leak into ==. */ if (sp_poly_is_array_kind(a.cls_id) && sp_poly_is_array_kind(b.cls_id)) { if (a.cls_id == b.cls_id && a.v.p == b.v.p) return TRUE; return sp_poly_eq_deep(a, b); } if (sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_hash_kind(b.cls_id) && a.cls_id != b.cls_id) return sp_poly_eq_deep(a, b); if (a.cls_id != b.cls_id) { /* two program objects of one class to Ruby (one has a singleton class): the receiver's arm of the == hook decides, its own == or the Struct's members, as for one id below */ if (a.cls_id < 0 || b.cls_id < 0 || !sp_poly_same_visible_cls(a.cls_id, b.cls_id)) return FALSE; if (a.v.p == b.v.p) return TRUE; return sp_obj_eq_hook ? sp_poly_eq_deep(a, b) : FALSE; } if (a.v.p == b.v.p) return TRUE; switch (a.cls_id) { case SP_BUILTIN_INT_ARRAY: return sp_IntArray_eq((sp_IntArray*)a.v.p,(sp_IntArray*)b.v.p); case SP_BUILTIN_STR_ARRAY: return sp_StrArray_eq((sp_StrArray*)a.v.p,(sp_StrArray*)b.v.p); case SP_BUILTIN_FLT_ARRAY: return sp_FloatArray_eq((sp_FloatArray*)a.v.p,(sp_FloatArray*)b.v.p); case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_eq((sp_PolyArray*)a.v.p,(sp_PolyArray*)b.v.p); case SP_BUILTIN_TIME: { sp_Time *ta = (sp_Time*)a.v.p, *tb = (sp_Time*)b.v.p; /* two Times read out of containers compare by instant, not by box (#3699) */ if (SP_UNLIKELY(sp_time_cmp_check_fn != NULL)) sp_time_cmp_check_fn(a, b); return (ta && tb) ? (ta->tv_sec == tb->tv_sec && ta->tv_nsec == tb->tv_nsec) : (ta == tb); } case SP_BUILTIN_RATIONAL: { sp_Rational *ra = (sp_Rational*)a.v.p, *rb = (sp_Rational*)b.v.p; return (ra && rb) ? sp_rational_eq(*ra, *rb) : (ra == rb); } case SP_BUILTIN_TMS: { sp_Tms *ta = (sp_Tms*)a.v.p, *tb = (sp_Tms*)b.v.p; /* Process::Tms is a Struct: field-wise, like its other by-value siblings here */ return (ta && tb) ? (ta->utime == tb->utime && ta->stime == tb->stime && ta->cutime == tb->cutime && ta->cstime == tb->cstime) : (ta == tb); } /* the structural heap handles (Object's identity arm routes a poly operand here: emit_native_object_protocol) */ case SP_BUILTIN_RANDOM: return sp_Random_eq((sp_Random *)a.v.p, (sp_Random *)b.v.p); /* two boxed Methods are one when sp_bm_same says so (the typed ==, eql? and a Hash key agree): a boxed pair read as unequal by identity above */ case SP_BUILTIN_METHOD: return sp_bm_same((sp_BoundMethod *)a.v.p, (sp_BoundMethod *)b.v.p); /* a Proc and its dup or clone share one lineage root (Proc#==, as the typed == reads it) */ case SP_BUILTIN_PROC: return sp_proc_root((sp_Proc *)a.v.p) == sp_proc_root((sp_Proc *)b.v.p); /* a Regexp by its source and options, a MatchData by its match, as their typed == read them */ case SP_BUILTIN_REGEX: return sp_re_eq(a.v.p, b.v.p); case SP_BUILTIN_MATCHDATA: return sp_MatchData_eq((sp_MatchData *)a.v.p, (sp_MatchData *)b.v.p); case SP_BUILTIN_TIME_RANGE: return sp_trange_eq((sp_TimeRange *)a.v.p, (sp_TimeRange *)b.v.p); case SP_BUILTIN_OBJ_RANGE: return sp_orange_eq((sp_ObjRange *)a.v.p, (sp_ObjRange *)b.v.p); case SP_BUILTIN_OPENSTRUCT: return sp_OpenStruct_eq((sp_OpenStruct*)a.v.p, (sp_OpenStruct*)b.v.p); case SP_BUILTIN_EXCEPTION: return sp_exc_eq((sp_Exception*)a.v.p, (sp_Exception*)b.v.p); case SP_BUILTIN_IO: return sp_io_eq((sp_File*)a.v.p, (sp_File*)b.v.p); case SP_BUILTIN_COMPLEX: { sp_Complex *ca = (sp_Complex*)a.v.p, *cb = (sp_Complex*)b.v.p; return (ca && cb) ? (sp_complex_re_f(*ca) == sp_complex_re_f(*cb) && sp_complex_im_f(*ca) == sp_complex_im_f(*cb)) : (ca == cb); } case SP_BUILTIN_BIG_RATIONAL: { sp_BigRational *ra = (sp_BigRational*)a.v.p, *rb = (sp_BigRational*)b.v.p; return (ra && rb) ? (sp_bigint_cmp(ra->num, rb->num) == 0 && sp_bigint_cmp(ra->den, rb->den) == 0) : (ra == rb); } /* boxed hashes of the same variant compare by value like every other
+   truncate the Float into a bignum */ if (a.tag == SP_TAG_BIGINT && b.tag == SP_TAG_FLT) return sp_bigint_eq_f((sp_Bigint *)a.v.p, b.v.f); if (b.tag == SP_TAG_BIGINT && a.tag == SP_TAG_FLT) return sp_bigint_eq_f((sp_Bigint *)b.v.p, a.v.f); sp_Bigint *ba = sp_poly_as_bigint(a), *bb = sp_poly_as_bigint(b); if (ba && bb) return sp_bigint_cmp(ba, bb) == 0; if (sp_poly_numeric_p(a) && sp_poly_numeric_p(b)) return sp_poly_to_f(a) == sp_poly_to_f(b); return FALSE; } /* Two integers compare AS INTEGERS. The numeric fallback below converts both to double, which above 2^53 is lossy: -3145750702635002333 and -3145750702635002395 land on the same double and compared equal, so a poly-slotted Integer `==` answered true for two different numbers. The fallback is for the MIXED int/float case and keeps it. */ if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i == b.v.i; if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_int_flt_cmp(a.v.i, b.v.f) == 0; if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_int_flt_cmp(b.v.i, a.v.f) == 0; if (sp_poly_numeric_p(a) && sp_poly_numeric_p(b)) return sp_poly_to_f(a) == sp_poly_to_f(b); if (a.tag != b.tag) return FALSE; switch (a.tag) { case SP_TAG_INT: return a.v.i == b.v.i; case SP_TAG_FLT: return a.v.f == b.v.f; case SP_TAG_BOOL: return a.v.b == b.v.b; case SP_TAG_NIL: return TRUE; case SP_TAG_SYM: return a.v.i == b.v.i; case SP_TAG_ENCODING: return (a.v.s == NULL || b.v.s == NULL) ? (a.v.s == b.v.s) : (strcmp(a.v.s, b.v.s) == 0); case SP_TAG_OBJ: /* Arrays compare by VALUE across storage kinds: [1,2] boxed as an IntArray equals the same numbers rebuilt as a PolyArray (a splat-rest, a mapped run). Ruby has one Array; the kinds are a storage optimization and must not leak into ==. */ if (sp_poly_is_array_kind(a.cls_id) && sp_poly_is_array_kind(b.cls_id)) { if (a.cls_id == b.cls_id && a.v.p == b.v.p) return TRUE; return sp_poly_eq_deep(a, b); } if (sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_hash_kind(b.cls_id) && a.cls_id != b.cls_id) return sp_poly_eq_deep(a, b); if (a.cls_id != b.cls_id) { /* two program objects of one class to Ruby (one has a singleton class): the receiver's arm of the == hook decides, its own == or the Struct's members, as for one id below */ if (a.cls_id < 0 || b.cls_id < 0 || !sp_poly_same_visible_cls(a.cls_id, b.cls_id)) return FALSE; if (a.v.p == b.v.p) return TRUE; return sp_obj_eq_hook ? sp_poly_eq_deep(a, b) : FALSE; } if (a.v.p == b.v.p) return TRUE; switch (a.cls_id) { case SP_BUILTIN_INT_ARRAY: return sp_IntArray_eq((sp_IntArray*)a.v.p,(sp_IntArray*)b.v.p); case SP_BUILTIN_STR_ARRAY: return sp_StrArray_eq((sp_StrArray*)a.v.p,(sp_StrArray*)b.v.p); case SP_BUILTIN_FLT_ARRAY: return sp_FloatArray_eq((sp_FloatArray*)a.v.p,(sp_FloatArray*)b.v.p); case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_eq((sp_PolyArray*)a.v.p,(sp_PolyArray*)b.v.p); case SP_BUILTIN_TIME: { sp_Time *ta = (sp_Time*)a.v.p, *tb = (sp_Time*)b.v.p; /* two Times read out of containers compare by instant, not by box (#3699) */ if (SP_UNLIKELY(sp_time_cmp_check_fn != NULL)) sp_time_cmp_check_fn(a, b); return (ta && tb) ? (ta->tv_sec == tb->tv_sec && ta->tv_nsec == tb->tv_nsec) : (ta == tb); } case SP_BUILTIN_RATIONAL: { sp_Rational *ra = (sp_Rational*)a.v.p, *rb = (sp_Rational*)b.v.p; return (ra && rb) ? sp_rational_eq(*ra, *rb) : (ra == rb); } case SP_BUILTIN_TMS: { sp_Tms *ta = (sp_Tms*)a.v.p, *tb = (sp_Tms*)b.v.p; /* Process::Tms is a Struct: field-wise, like its other by-value siblings here */ return (ta && tb) ? (ta->utime == tb->utime && ta->stime == tb->stime && ta->cutime == tb->cutime && ta->cstime == tb->cstime) : (ta == tb); } /* the structural heap handles (Object's identity arm routes a poly operand here: emit_native_object_protocol) */ case SP_BUILTIN_RANDOM: return sp_Random_eq((sp_Random *)a.v.p, (sp_Random *)b.v.p); /* two boxed Methods are one when sp_bm_same says so (the typed ==, eql? and a Hash key agree): a boxed pair read as unequal by identity above */ case SP_BUILTIN_METHOD: return sp_bm_same((sp_BoundMethod *)a.v.p, (sp_BoundMethod *)b.v.p); /* a Proc and its dup or clone share one lineage root (Proc#==, as the typed == reads it) */ case SP_BUILTIN_PROC: return sp_proc_root((sp_Proc *)a.v.p) == sp_proc_root((sp_Proc *)b.v.p); /* a Regexp by its source and options, a MatchData by its match, as their typed == read them */ case SP_BUILTIN_REGEX: return sp_re_eq(a.v.p, b.v.p); case SP_BUILTIN_MATCHDATA: return sp_MatchData_eq((sp_MatchData *)a.v.p, (sp_MatchData *)b.v.p); case SP_BUILTIN_TIME_RANGE: return sp_trange_eq((sp_TimeRange *)a.v.p, (sp_TimeRange *)b.v.p); case SP_BUILTIN_OBJ_RANGE: return sp_orange_eq((sp_ObjRange *)a.v.p, (sp_ObjRange *)b.v.p); case SP_BUILTIN_OPENSTRUCT: return sp_OpenStruct_eq((sp_OpenStruct*)a.v.p, (sp_OpenStruct*)b.v.p); case SP_BUILTIN_EXCEPTION: return sp_exc_eq((sp_Exception*)a.v.p, (sp_Exception*)b.v.p); case SP_BUILTIN_IO: return sp_io_eq((sp_File*)a.v.p, (sp_File*)b.v.p); case SP_BUILTIN_COMPLEX: { sp_Complex *ca = (sp_Complex*)a.v.p, *cb = (sp_Complex*)b.v.p; return (ca && cb) ? sp_complex_eq(*ca, *cb) : (ca == cb); } case SP_BUILTIN_BIG_RATIONAL: { sp_BigRational *ra = (sp_BigRational*)a.v.p, *rb = (sp_BigRational*)b.v.p; return (ra && rb) ? (sp_bigint_cmp(ra->num, rb->num) == 0 && sp_bigint_cmp(ra->den, rb->den) == 0) : (ra == rb); } /* boxed hashes of the same variant compare by value like every other
      container -- the arm was simply missing, so [h] == [h-literal] was
      pointer identity and always false. */ case SP_BUILTIN_STR_INT_HASH: return sp_StrIntHash_eq((sp_StrIntHash*)a.v.p,(sp_StrIntHash*)b.v.p); case SP_BUILTIN_STR_STR_HASH: return sp_StrStrHash_eq((sp_StrStrHash*)a.v.p,(sp_StrStrHash*)b.v.p); case SP_BUILTIN_INT_STR_HASH: return sp_IntStrHash_eq((sp_IntStrHash*)a.v.p,(sp_IntStrHash*)b.v.p); case SP_BUILTIN_INT_INT_HASH: return sp_IntIntHash_eq((sp_IntIntHash*)a.v.p,(sp_IntIntHash*)b.v.p); case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH: return sp_poly_eq_deep(a, b); case SP_BUILTIN_RANGE: return sp_range_eq(*(sp_Range*)a.v.p,*(sp_Range*)b.v.p); case SP_BUILTIN_FLOAT_RANGE: { sp_FloatRange *fa=(sp_FloatRange*)a.v.p,*fb=(sp_FloatRange*)b.v.p; return (fa&&fb)?(fa->first==fb->first&&fa->last==fb->last&&fa->excl==fb->excl):(fa==fb); } case SP_BUILTIN_STR_RANGE: { sp_StrRange *sa=(sp_StrRange*)a.v.p,*sb=(sp_StrRange*)b.v.p; if(!sa||!sb)return sa==sb; return sp_srange_eq(*sa,*sb); } default: if (sp_obj_eq_hook) return sp_poly_eq_deep(a, b); /* a user exception subclass boxes under its own class id; with no hook installed nothing overrides its Exception#== */ return sp_is_exc_subclass_cls(a.cls_id) ? sp_exc_eq((sp_Exception*)a.v.p, (sp_Exception*)b.v.p) : FALSE; } case SP_TAG_CLASS: { /* a class held by its id renders its name (a singleton class's #<Class:C>, an allocation): the first is rooted while the second is built */ const char *an = sp_class_val_name(a); SP_GC_ROOT_STR(an); const char *bn = sp_class_val_name(b); return (an && bn) ? strcmp(an, bn) == 0 : an == bn; } default: return FALSE; } }
 
@@ -4715,7 +4718,7 @@ sp_RbVal sp_poly_coerce(sp_RbVal a, sp_RbVal b) {
       sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Complex", sp_poly_class_name(b)));
     sp_PolyArray *co = sp_PolyArray_new(); SP_GC_ROOT(co);
     sp_RbVal x = b;
-    if (sp_poly_is_rational(b)) x = sp_box_complex(sp_complex_new(sp_poly_to_f_with_rational(b), 0.0, SP_CPLX_RE_F));
+    if (sp_poly_is_rational(b) && b.v.p) x = sp_box_complex(sp_complex_from_q(*(sp_Rational *)b.v.p));
     else if (!(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) x = sp_box_complex(sp_poly_as_complex(b));
     SP_GC_ROOT_RBVAL(x);
     sp_PolyArray_push(co, x);
@@ -5263,8 +5266,9 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
         /* a -0.0 part hashes as 0.0: Complex(-0.0, 1) is eql? to Complex(0.0, 1) */
         if (re == 0.0) br = 0;
         if (im == 0.0) bi = 0;
-        /* the part kinds mix in: Complex(1, 0) and Complex(1.0, 0) are not eql? */
-        uintptr_t kinds = (sp_complex_re_is_f(*cx) ? SP_CPLX_RE_F : 0) | (sp_complex_im_is_f(*cx) ? SP_CPLX_IM_F : 0);
+        /* the part kinds mix in: Complex(1, 0), Complex(1.0, 0) and
+           Complex(1r, 0) are not eql? */
+        uintptr_t kinds = cx->fl;
         return (sp_int)((uintptr_t)(br * 31u) ^ (uintptr_t)bi ^ (kinds * 0x9e3779b9u));
       }
       /* The other values eql? compares by content hash by it, so that equal
@@ -9813,6 +9817,8 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
      Complex#to_int; nil otherwise */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
     sp_Complex c = *(sp_Complex *)v.v.p;
+    if (sp_complex_im_f(c) == 0.0 && !sp_complex_im_is_f(c) && sp_complex_re_is_i(c)) return sp_box_int(c.re.i);
+    if (sp_complex_im_f(c) == 0.0 && !sp_complex_im_is_f(c) && sp_complex_re_is_r(c)) return sp_box_int(c.re.i / c.re_den);
     if (sp_complex_im_f(c) != 0.0 || sp_complex_im_is_f(c) || !isfinite(sp_complex_re_f(c)) ||
         sp_complex_re_f(c) >= -(sp_float)INTPTR_MIN || sp_complex_re_f(c) < (sp_float)INTPTR_MIN) return sp_box_nil();
     return sp_box_int((sp_int)sp_complex_re_f(c));
@@ -10642,7 +10648,7 @@ sp_RbVal sp_random_number(sp_Random *g, sp_RbVal v) {
   else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
     /* the real part, which may be past sp_int; with an imaginary part, to_i's RangeError */
     sp_Complex z = *(sp_Complex *)v.v.p;
-    if (!sp_complex_im_is_f(z) && sp_complex_im_f(z) == 0) v = sp_complex_comp_v(sp_complex_re_f(z), sp_complex_re_is_f(z));
+    if (!sp_complex_im_is_f(z) && sp_complex_im_f(z) == 0) v = sp_complex_re_box(z);
     v = sp_poly_to_i_meth_v(v);
   }
   if (v.tag == SP_TAG_INT) { if (v.v.i > 0) r = sp_box_int(sp_Random_rand_int(g, v.v.i)); }
@@ -11829,10 +11835,10 @@ sp_RbVal sp_poly_to_c_m(sp_RbVal v) {
     return sp_box_complex(sp_complex_new(sp_poly_to_f(v), 0, 0));
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p) {
-    return sp_box_complex(sp_complex_new(sp_rational_to_f(*(sp_Rational *)v.v.p), 0, SP_CPLX_RE_F));
+    return sp_box_complex(sp_complex_from_q(*(sp_Rational *)v.v.p));
   }
   if (sp_poly_is_brat(v) && v.v.p) {
-    return sp_box_complex(sp_complex_new(sp_brat_to_f((sp_BigRational *)v.v.p), 0, SP_CPLX_RE_F));
+    return sp_box_complex(sp_complex_from_q(sp_poly_brat_part(v)));
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) return v;
   return sp_raise_nomethod(sp_nomethod_msg("to_c", v));  /* "for true", "for an instance of Array", as CRuby words it */
@@ -13392,27 +13398,34 @@ int64_t sp_time_zone_val_off(sp_RbVal z, int *is_utc_out) {
   return off;
 }
 
+/* See spinel_rt.h */
+sp_Rational sp_poly_brat_part(sp_RbVal v) {
+  sp_BigRational *q = (sp_BigRational *)v.v.p;
+  if (!sp_bigint_fits_int(q->num) || !sp_bigint_fits_int(q->den))
+    sp_raise_cls("RangeError", "Complex part out of sp_int range");
+  return sp_rational_new((sp_int)sp_bigint_to_int(q->num), (sp_int)sp_bigint_to_int(q->den));
+}
+
 sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cplx) {
-  sp_cplx_part ar = sp_cplx_part_new(sp_complex_re_f(a), sp_complex_re_is_f(a)), ai = sp_cplx_part_new(sp_complex_im_f(a), sp_complex_im_is_f(a));
-  sp_cplx_part br = sp_cplx_part_new(sp_complex_re_f(b), sp_complex_re_is_f(b)), bi = sp_cplx_part_new(sp_complex_im_f(b), sp_complex_im_is_f(b));
-  sp_cplx_part rr, ri;
+  sp_int i; sp_float f; sp_Rational r;
   /* a Complex with an exact-zero imaginary part is its real part */
-  if (a_cplx && sp_cplx_part_izero(ai)) a_cplx = 0;
-  if (b_cplx && sp_cplx_part_izero(bi)) b_cplx = 0;
-  if (!a_cplx) ai = sp_cplx_part_new(0, 0);
-  if (!b_cplx) bi = sp_cplx_part_new(0, 0);
+  int ai_exact0 = sp_complex_part(a, 1, &i, &f, &r) != 1 && sp_complex_im_f(a) == 0;
+  int bi_exact0 = sp_complex_part(b, 1, &i, &f, &r) != 1 && sp_complex_im_f(b) == 0;
+  int br_exact0 = sp_complex_part(b, 0, &i, &f, &r) != 1 && sp_complex_re_f(b) == 0;
+  if (a_cplx && ai_exact0) a_cplx = 0;
+  if (b_cplx && bi_exact0) b_cplx = 0;
   /* a Complex a with b an exact zero (a Complex b equal to 0 too) is a */
-  if (a_cplx && (b_cplx ? (sp_complex_re_f(b) == 0 && sp_complex_im_f(b) == 0) : sp_cplx_part_izero(br))) return a;
-  if ((a_cplx && ai.v != 0) || (b_cplx && bi.v != 0)) {
+  if (a_cplx && (b_cplx ? (sp_complex_re_f(b) == 0 && sp_complex_im_f(b) == 0) : br_exact0)) return a;
+  sp_Complex ar = a, br = b;
+  ar.im.i = 0; ar.fl &= SP_CPLX_RE_F | SP_CPLX_RE_R;
+  br.im.i = 0; br.fl &= SP_CPLX_RE_F | SP_CPLX_RE_R;
+  if ((a_cplx && sp_complex_im_f(a) != 0) || (b_cplx && sp_complex_im_f(b) != 0)) {
     /* a + b*i, b*i being comp_mul(b.re, b.im, 0, 1) */
-    sp_cplx_part zero = sp_cplx_part_new(0, 0), one = sp_cplx_part_new(1, 0);
-    sp_cplx_part mr = sp_cplx_part_sub(sp_cplx_part_safe_mul(br, zero), sp_cplx_part_safe_mul(bi, one));
-    sp_cplx_part mi = sp_cplx_part_add(sp_cplx_part_safe_mul(br, one), sp_cplx_part_safe_mul(bi, zero));
-    rr = sp_cplx_part_add(ar, mr);
-    ri = sp_cplx_part_add(ai, mi);
+    sp_Complex aa = a_cplx ? a : ar, bb = b_cplx ? b : br;
+    return sp_complex_add(aa, sp_complex_mul(bb, sp_complex_ii(0, 1)));
   }
-  else { rr = ar; ri = br; }   /* both real: Complex(a.real, b.real) */
-  return sp_complex_new(rr.v, ri.v, (rr.f ? SP_CPLX_RE_F : 0) | (ri.f ? SP_CPLX_IM_F : 0));
+  /* both real: Complex(a.real, b.real) */
+  return sp_complex_join(ar, b);
 }
 
 /* See spinel_rt.h. (The bridge roots the object across its method; the
@@ -13747,8 +13760,8 @@ sp_PolyArray *sp_poly_rect(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(re); SP_GC_ROOT_RBVAL(im);
   if (cx) {
     sp_Complex c = *(sp_Complex *)v.v.p;
-    re = sp_complex_comp_v(sp_complex_re_f(c), sp_complex_re_is_f(c));
-    im = sp_complex_comp_v(sp_complex_im_f(c), sp_complex_im_is_f(c));
+    re = sp_complex_re_box(c);
+    im = sp_complex_im_box(c);
   }
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_PolyArray_push(a, re);
@@ -13939,6 +13952,10 @@ sp_oint sp_sort_key_cmp(sp_RbVal a, sp_RbVal b) {
 sp_Complex sp_complex_div_poly(sp_Complex a, sp_RbVal b) {
   if (b.tag == SP_TAG_INT) return sp_complex_div_int(a, b.v.i);
   if (b.tag == SP_TAG_FLT) return sp_complex_div_real(a, b.v.f);
+  if (sp_poly_is_rational(b) && b.v.p) return sp_complex_div_q(a, *(sp_Rational *)b.v.p);
+  if (sp_poly_is_brat(b) && b.v.p) return sp_complex_div_q(a, sp_poly_brat_part(b));
+  if (b.tag == SP_TAG_BIGINT && !(sp_complex_re_is_f(a) && sp_complex_im_is_f(a)))
+    sp_raise_cls("RangeError", "Complex part out of sp_int range");
   if (b.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(b)) {
     if (sp_poly_zero_p(b) &&
         !(sp_complex_re_is_f(a) && sp_complex_im_is_f(a)))
@@ -17641,8 +17658,11 @@ sp_Complex sp_poly_complex_arg(sp_RbVal v, int *cplx, int lone) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) { *cplx = 1; return *(sp_Complex *)v.v.p; }
   if (sp_rbval_is_string(v)) { *cplx = 1; return sp_str_to_c_strict(sp_rbval_string_bytes(v) ? sp_rbval_string_bytes(v) : sp_str_empty); }
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't convert nil into Complex");
-  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_complex_new(sp_poly_to_f(v), 0.0, 0);
-  if (v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)))
+  if (v.tag == SP_TAG_INT) return sp_complex_ii(v.v.i, 0);
+  if (v.tag == SP_TAG_BIGINT) return sp_complex_new(sp_poly_to_f(v), 0.0, 0);   /* (RangeError: past sp_int) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p) return sp_complex_from_q(*(sp_Rational *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL && v.v.p) return sp_complex_from_q(sp_poly_brat_part(v));
+  if (v.tag == SP_TAG_FLT)
     return sp_complex_new(sp_poly_to_f(v), 0.0, SP_CPLX_RE_F);
   /* a lone object converts through its #to_c (row 9 of the generated
      bridge), which must answer a Complex (rb_convert_type_with_id) */
@@ -24335,6 +24355,10 @@ sp_RbVal sp_poly_pow_m(sp_RbVal a, sp_RbVal b, int ov) {
     if (b.tag == SP_TAG_FLT)
       return sp_box_complex(sp_complex_pow_f(ca, b.v.f));
   }
+  /* a real number ** a Complex: Complex(a, 0) ** b, as CRuby coerces it */
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p &&
+      (a.tag == SP_TAG_INT || a.tag == SP_TAG_FLT || (sp_poly_is_rational(a) && a.v.p)))
+    return sp_box_complex(sp_complex_pow_c(sp_poly_as_complex(a), *(sp_Complex *)b.v.p));
   if ((b.tag == SP_TAG_FLT || sp_poly_is_rat_kind(b)) && sp_poly_tower_p(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX)) {
     sp_float dx = sp_poly_to_f_with_rational(a), dy = sp_poly_to_f_with_rational(b);
     if (dx < 0 && dy != round(dy)) return sp_poly_polar_pi(pow(-dx, dy), dy);

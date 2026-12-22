@@ -2203,24 +2203,47 @@ static SP_O0_INLINE SP_NOINLINE sp_float sp_complex_to_f(sp_Complex c) {
 /* As in Integer#fdiv, preserve the exact zero in the numerator while
    dividing in floating point. The quotient must itself convert to Float. */
 static inline sp_float sp_int_fdiv_complex(sp_float x, sp_Complex y) {
-  return sp_complex_to_f(sp_complex_fdiv(sp_complex_new(x, 0, 0), y));
+  /* (an Integer past sp_int, a Bignum's double, divides as one: fdiv
+     reads every part as a Float) */
+  return sp_complex_to_f(sp_complex_fdiv(sp_complex_new(x, 0, fabs(x) < 9223372036854775808.0 ? 0 : SP_CPLX_RE_F), y));
 }
 /* Complex#denominator: the lcm of its parts' denominators (an Integer part's
    is 1, a Float part's its Float#denominator); #numerator is the value times
    it, in Integer parts, as CRuby builds them. */
+static inline sp_int sp_complex_part_den(sp_Complex c, int im) {
+  sp_int i; sp_float f; sp_Rational r;
+  int k = sp_complex_part(c, im, &i, &f, &r);
+  return k == 1 ? sp_float_denominator(f) : k == 2 ? r.den : 1;
+}
 static SP_O0_INLINE SP_NOINLINE sp_int sp_complex_denominator(sp_Complex c) {
-  sp_int dr = sp_complex_re_is_f(c) ? sp_float_denominator(sp_complex_re_f(c)) : 1;
-  sp_int di = sp_complex_im_is_f(c) ? sp_float_denominator(sp_complex_im_f(c)) : 1;
-  return sp_lcm(dr, di);
+  return sp_lcm(sp_complex_part_den(c, 0), sp_complex_part_den(c, 1));
+}
+/* a part's numerator times d / its denominator, an Integer */
+static inline sp_int sp_complex_part_num(sp_Complex c, int im, sp_int d) {
+  sp_int i = 0, r; sp_float f = 0; sp_Rational q;
+  int k = sp_complex_part(c, im, &i, &f, &q);
+  if (k == 1) { q = sp_float_to_rational(f); }
+  else if (k == 0) { q.num = i; q.den = 1; }
+  if (__builtin_mul_overflow(q.num, d / q.den, &r)) sp_raise_cls("RangeError", "Complex part out of sp_int range");
+  return r;
 }
 static SP_O0_INLINE SP_NOINLINE sp_Complex sp_complex_numerator(sp_Complex c) {
-  sp_float d = (sp_float)sp_complex_denominator(c);
-  return sp_complex_new(sp_complex_re_f(c) * d, sp_complex_im_f(c) * d, 0);
+  sp_int d = sp_complex_denominator(c);
+  return sp_complex_ii(sp_complex_part_num(c, 0, d), sp_complex_part_num(c, 1, d));
+}
+/* the real part as a Rational: an Integer n/1, a Rational itself, a Float
+   its exact value */
+static inline sp_Rational sp_complex_re_r(sp_Complex c) {
+  sp_int i = 0; sp_float f = 0; sp_Rational r;
+  int k = sp_complex_part(c, 0, &i, &f, &r);
+  if (k == 1) return sp_float_to_rational(f);
+  if (k == 0) { r.num = i; r.den = 1; }
+  return r;
 }
 static SP_O0_INLINE SP_NOINLINE sp_Rational sp_complex_to_r(sp_Complex c) {
   if (sp_complex_im_f(c) != 0.0)
     sp_raise_cls("RangeError", sp_sprintf("can't convert %s into Rational", sp_complex_to_s(c)));
-  return sp_float_to_rational(sp_complex_re_f(c));
+  return sp_complex_re_r(c);
 }
 /* Complex#rationalize(eps): the real part's #rationalize, when the imaginary
    part is an exact zero (a Float 0.0 is not, unlike #to_r); RangeError naming
@@ -2239,47 +2262,18 @@ static sp_Complex sp_complex_lmul_poly(sp_RbVal a, sp_Complex b);   /* fwd: with
 static SP_O0_INLINE SP_NOINLINE sp_Rational sp_complex_rationalize(sp_Complex c, int has_eps, sp_RbVal eps) {
   if (sp_complex_im_f(c) != 0.0 || sp_complex_im_is_f(c))
     sp_raise_cls("RangeError", sp_sprintf("can't convert %s into Rational", sp_complex_to_s(c)));
-  if (!sp_complex_re_is_f(c)) return sp_float_to_rational(sp_complex_re_f(c));
+  if (!sp_complex_re_is_f(c)) return sp_complex_re_r(c);
   return has_eps ? sp_float_rationalize(sp_complex_re_f(c), sp_poly_to_f_with_rational(sp_poly_abs(eps))) : sp_float_rationalize0(sp_complex_re_f(c));
 }
 static SP_INLINE sp_Complex sp_complex_real_chk(sp_Complex c) {
   if (sp_complex_im_f(c) != 0.0) sp_raise_cls("TypeError", "not a real");
   return c;
 }
-/* Kernel#Complex(a, b) with a Complex argument, as CRuby's nucomp_convert.
-   A part is a value and an is-Float bit, and the arithmetic takes CRuby's
-   Integer shortcuts (f_add, f_sub, f_mul, safe_mul), so each part of the
-   answer keeps the class CRuby gives it: Complex(Complex(1, 0.0), 1) is
-   (1+1i), Complex(Complex(1, 0), 1.5) is (1+1.5i). */
-typedef struct { sp_float v; int f; } sp_cplx_part;
-static inline sp_cplx_part sp_cplx_part_new(sp_float v, int f) {
-  sp_cplx_part r; r.v = v; r.f = f; return r;
-}
-static inline int sp_cplx_part_izero(sp_cplx_part x) { return !x.f && x.v == 0; }
-static inline sp_cplx_part sp_cplx_part_add(sp_cplx_part x, sp_cplx_part y) {
-  if (sp_cplx_part_izero(x)) return y;
-  if (sp_cplx_part_izero(y)) return x;
-  return sp_cplx_part_new(x.v + y.v, x.f | y.f);
-}
-static inline sp_cplx_part sp_cplx_part_sub(sp_cplx_part x, sp_cplx_part y) {
-  if (sp_cplx_part_izero(y)) return x;
-  return sp_cplx_part_new(x.v - y.v, x.f | y.f);
-}
-static inline sp_cplx_part sp_cplx_part_mul(sp_cplx_part x, sp_cplx_part y) {
-  if (!x.f) {
-    if (sp_cplx_part_izero(y) || (x.v == 0 && !y.f)) return sp_cplx_part_new(0, 0);
-    if (x.v == 1) return y;
-  }
-  if (!y.f && y.v == 1) return x;
-  return sp_cplx_part_new(x.v * y.v, x.f | y.f);
-}
-/* safe_mul: a finite Float multiplied by a zero is taken as +-1.0 first */
-static inline sp_cplx_part sp_cplx_part_safe_mul(sp_cplx_part a, sp_cplx_part b) {
-  int az = a.v == 0, bz = b.v == 0;
-  if (!az && bz && a.f && !isnan(a.v)) a = sp_cplx_part_new(signbit(a.v) ? -1.0 : 1.0, 1);
-  if (!bz && az && b.f && !isnan(b.v)) b = sp_cplx_part_new(signbit(b.v) ? -1.0 : 1.0, 1);
-  return sp_cplx_part_mul(a, b);
-}
+/* Kernel#Complex(a, b) with a Complex argument, as CRuby's nucomp_convert:
+   a + b*i by the Complex arithmetic, whose Integer shortcuts (f_add, f_sub,
+   f_mul, safe_mul) keep each part the class CRuby gives it:
+   Complex(Complex(1, 0.0), 1) is (1+1i), Complex(Complex(1, 0), 1.5) is
+   (1+1.5i). */
 sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cplx);
 /* Kernel#Rational on a boxed argument: a Rational passes through exactly, a
    Float converts to its exact value the way Rational(2.5) does, a String
@@ -2368,8 +2362,14 @@ static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
    real part stays Float-classed, as sp_poly_complex_arg keeps it: cleared, a
    whole Float read as an Integer, so `x + Complex(0, 2)` with x = 1.0 was
    (1+2i) where CRuby answers (1.0+2i). */
+/* A big Rational (--int-overflow=promote's) as a Complex part: the
+   Rational it is when it fits sp_int, else RangeError (sp_poly_cold.c) */
+sp_Rational sp_poly_brat_part(sp_RbVal v);
 static inline sp_Complex sp_poly_as_complex(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return *(sp_Complex *)v.v.p;
+  if (v.tag == SP_TAG_INT) return sp_complex_ii(v.v.i, 0);
+  if (sp_poly_is_rational(v) && v.v.p) return sp_complex_from_q(*(sp_Rational *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL && v.v.p) return sp_complex_from_q(sp_poly_brat_part(v));
   return sp_complex_new(sp_poly_to_f(v), 0.0, v.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0);
 }
 /* A boxed argument of Complex.polar / .rectangular: a Complex as it is
@@ -3553,6 +3553,9 @@ static SP_O0_INLINE SP_NOINLINE sp_File *sp_File_reopen_poly(sp_File *f, sp_RbVa
 static SP_O0_INLINE SP_NOINLINE sp_int sp_complex_to_int(sp_Complex c) {
   if (sp_complex_im_f(c) != 0.0 || sp_complex_im_is_f(c))
     sp_raise_cls("RangeError", sp_sprintf("can't convert %s into Integer", sp_complex_to_s(c)));
+  /* an exact real part exactly: an Integer itself, a Rational truncated */
+  if (sp_complex_re_is_i(c)) return c.re.i;
+  if (sp_complex_re_is_r(c)) return c.re.i / c.re_den;
   if (!isfinite(sp_complex_re_f(c)))
     sp_raise_cls("FloatDomainError", isnan(sp_complex_re_f(c)) ? "NaN" : sp_complex_re_f(c) > 0 ? "Infinity" : "-Infinity");
   return sp_float_fit_i(trunc(sp_complex_re_f(c)));
@@ -5486,7 +5489,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_infinite(sp_RbVal v) { if (v.tag == SP_TAG_
 static SP_O0_INLINE sp_RbVal sp_poly_real(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex *c = (sp_Complex *)v.v.p;
-    return sp_complex_comp_v(sp_complex_re_f(*c), sp_complex_re_is_f(*c));
+    return sp_complex_re_box(*c);
   }
   if (sp_poly_numeric_p(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v)) return v;
   sp_raise_poly_nomethod0("real", v);
@@ -5494,7 +5497,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_real(sp_RbVal v) {
 static SP_O0_INLINE sp_RbVal sp_poly_imaginary(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex *c = (sp_Complex *)v.v.p;
-    return sp_complex_comp_v(sp_complex_im_f(*c), sp_complex_im_is_f(*c));
+    return sp_complex_im_box(*c);
   }
   if (sp_poly_numeric_p(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v)) return sp_box_int(0);
   sp_raise_poly_nomethod0("imaginary", v);
@@ -5589,13 +5592,13 @@ static SP_O0_INLINE sp_RbVal sp_poly_arg(sp_RbVal v, const char *m) {
    receivers build it; NoMethodError for any other kind (a Complex has no #i;
    a Bignum or a big Rational has one in CRuby, which this does not build). */
 static SP_O0_INLINE sp_RbVal sp_poly_i(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return sp_box_complex(sp_complex_new(0.0, (sp_float)v.v.i, 0));
+  if (v.tag == SP_TAG_INT) return sp_box_complex(sp_complex_ii(0, v.v.i));
   if (v.tag == SP_TAG_FLT) return sp_box_complex(sp_complex_new(0.0, v.v.f, SP_CPLX_IM_F));
   /* (a Bignum and a big Rational, --int-overflow=promote's, as a Float part) */
   if (v.tag == SP_TAG_BIGINT) return sp_box_complex(sp_complex_new(0.0, sp_poly_to_f(v), 0));
-  if (sp_poly_is_brat(v) && v.v.p) return sp_box_complex(sp_complex_new(0.0, sp_poly_to_f_with_rational(v), SP_CPLX_IM_F));
+  if (sp_poly_is_brat(v) && v.v.p) return sp_box_complex(sp_complex_i_q(sp_poly_brat_part(v)));
   if (sp_poly_is_rational(v) && v.v.p)
-    return sp_box_complex(sp_complex_new(0.0, sp_rational_to_f(*(sp_Rational *)v.v.p), SP_CPLX_IM_F));
+    return sp_box_complex(sp_complex_i_q(*(sp_Rational *)v.v.p));
   sp_raise_poly_nomethod0("i", v);
 }
 sp_PolyArray *sp_poly_rect(sp_RbVal v, const char *m);
@@ -6129,8 +6132,7 @@ static SP_O0_INLINE sp_bool sp_range_frange_eq(sp_Range r, sp_FloatRange f) {
    Complex(1.0, 0) but not eql? to it. The boxed eql?, the Hash key eql?
    and the strict eql? share it (the Complex hash mixes the same kinds in). */
 static SP_O0_INLINE SP_UNUSED sp_bool sp_complex_eql(const sp_Complex *x, const sp_Complex *y) {
-  return sp_complex_re_f(*x) == sp_complex_re_f(*y) && sp_complex_im_f(*x) == sp_complex_im_f(*y) &&
-         sp_complex_re_is_f(*x) == sp_complex_re_is_f(*y) && sp_complex_im_is_f(*x) == sp_complex_im_is_f(*y);
+  return sp_complex_eql_v(*x, *y);
 }
 /* Rational == Complex (the typed operator rows): the Complex's real part
    against the Rational when the imaginary part is 0. A real part past
@@ -6857,10 +6859,11 @@ static SP_O0_INLINE sp_Complex sp_complex_div_c(sp_Complex a, sp_Complex b) {
 /* Complex * a boxed number: a real one multiplies each part (sp_complex_mul_r),
    a Complex one runs the Complex formula */
 static SP_O0_INLINE sp_Complex sp_complex_mul_poly(sp_Complex a, sp_RbVal b) {
-  if (b.tag == SP_TAG_INT) return sp_complex_mul_r(a, (sp_float)b.v.i, 0);
+  if (b.tag == SP_TAG_INT) return sp_complex_mul_i(a, b.v.i);
   if (b.tag == SP_TAG_FLT) return sp_complex_mul_r(a, b.v.f, 1);
-  if (b.tag == SP_TAG_BIGINT) return sp_complex_mul_r(a, sp_poly_to_f(b), 0);
-  if (sp_poly_is_rat_kind(b)) return sp_complex_mul_r(a, sp_poly_to_f_with_rational(b), 1);
+  if (b.tag == SP_TAG_BIGINT) return sp_complex_mul_big(a, sp_poly_to_f(b));
+  if (sp_poly_is_rational(b) && b.v.p) return sp_complex_mul_q(a, *(sp_Rational *)b.v.p);
+  if (sp_poly_is_brat(b) && b.v.p) return sp_complex_mul_q(a, sp_poly_brat_part(b));
   return sp_complex_mul(a, sp_poly_as_complex(b));
 }
 /* a boxed number (the receiver) times a Complex: see sp_complex_imul and
@@ -6868,8 +6871,9 @@ static SP_O0_INLINE sp_Complex sp_complex_mul_poly(sp_Complex a, sp_RbVal b) {
 static SP_O0_INLINE sp_Complex sp_complex_lmul_poly(sp_RbVal a, sp_Complex b) {
   if (a.tag == SP_TAG_INT) return sp_complex_imul((int64_t)a.v.i, b);
   if (a.tag == SP_TAG_FLT) return sp_complex_fmul(a.v.f, b);
-  if (sp_poly_is_rat_kind(a)) return sp_complex_fmul(sp_poly_to_f_with_rational(a), b);
-  if (a.tag == SP_TAG_BIGINT) { sp_Complex r = { sp_poly_to_f(a), 0, 0 }; return sp_complex_mul(r, b); }
+  if (sp_poly_is_rational(a) && a.v.p) return sp_complex_qmul(*(sp_Rational *)a.v.p, b);
+  if (sp_poly_is_brat(a) && a.v.p) return sp_complex_qmul(sp_poly_brat_part(a), b);
+  if (a.tag == SP_TAG_BIGINT) return sp_complex_big_mul(sp_poly_to_f(a), b);
   return sp_complex_mul(sp_poly_as_complex(a), b);
 }
 sp_Complex sp_complex_div_poly(sp_Complex a, sp_RbVal b);

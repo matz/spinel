@@ -1624,7 +1624,7 @@ int hold_string_handle(Compiler *c, int node, Buf *b);
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
 /* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
-/* hold_operand_pre_repr and bind the temp to `node` (view_bind_temp_o for RK_OPT). */
+/* hold_operand_pre_repr and bind the temp to `node` (optional for RK_OPT). */
 int hold_and_bind_pre(Compiler *c, int node, int root);
 /* Parameter dependencies or observable effects require ordered bindings. */
 int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);
@@ -3287,7 +3287,7 @@ int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name);
 int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* As view_bind, to the temp _t<t> that the binder assigned the node's value
    (or a conversion of it) before any read of the binding: the slot records
-   ARGOV_RAN. view_bind_temp_o is view_bind_o's form, and
+   ARGOV_RAN. view_bind_temp_form records whether it carries a nil bit.
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
    temp (sp_strbuf_read, sp_unbox_class). */
 int view_bind_temp(int node, int t);
@@ -3297,7 +3297,7 @@ ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
 /* One group per call. Start with NULL and unwind to the call's view_mark. */
 typedef struct BoxedTemps BoxedTemps;
 void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
-int view_bind_temp_o(int node, int t);
+int view_bind_temp_form(int node, int t, int optional);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
 /* Newest binding of this exact node, or -1. Valid until the view changes. */

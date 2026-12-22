@@ -5155,7 +5155,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
        nil's NoMethodError, not the unwrap's TypeError */
     if (oint_kind(rt) && repr_opt_producer(c, recv)) {
       buf_printf(hd, "%s _t%d = ", oint_ctype(rt), tr); emit_oint_expr(c, recv, rt, hd); buf_puts(hd, "; ");
-      view_bind_temp_o(recv, tr);
+      view_bind_temp_form(recv, tr, 1);
     }
     /* (a receiver that is nil, `y { nil }`, has no C value to hold: it runs here, and the arms read nil) */
     else if (rt == TY_NIL) {
@@ -13398,7 +13398,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
     buf_printf(g_pre, " _t%d = %s;\n", ta, vb.p ? vb.p : "");
     free(vb.p);
     buf_printf(&argb, "_t%d", ta);
-    mark = ao ? view_bind_temp_o(arg, ta) : view_bind_temp(arg, ta);
+    mark = view_bind_temp_form(arg, ta, ao);
   }
   buf_printf(b, "((%s) ? %s", selfb.p, eq || !sp_streq(name, "==") ? "" : "!");
   int ret = view_push(c, id, dispatch_ret_over(c, ecid, name, 0, mi, mi >= 0 ? c->scopes[mi].ret : TY_BOOL, -1));
@@ -14654,7 +14654,7 @@ static void splice_hold_index(Compiler *c, int node, Buf *b) {
   int tr = ++g_tmp;
   if (oint_kind(t) && repr_opt_producer(c, node)) {
     buf_printf(b, "%s _t%d = ", oint_ctype(t), tr); emit_oint_expr(c, node, t, b); buf_puts(b, "; ");
-    view_bind_temp_o(node, tr);
+    view_bind_temp_form(node, tr, 1);
     return;
   }
   emit_ctype(c, t, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, node, b); buf_puts(b, "; ");
@@ -24579,7 +24579,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         else ran_first_bind(node[i], tmp[i], tmp[i]);
         if (ty_h[i]) view_hold_handle(g_argov.n - 1);
       }
-      else if (oo[i]) view_bind_temp_o(node[i], tmp[i]);
+      else if (oo[i]) view_bind_temp_form(node[i], tmp[i], 1);
       else {
         view_bind_temp(node[i], tmp[i]);
         if (ty[i] == TY_POLY || ty[i] == TY_STR_RANGE || comp_ty_value_obj(c, ty[i]) ||
@@ -25517,7 +25517,7 @@ int fetch_hold_operand(Compiler *c, int node) {
     buf_drain_to(&pre, g_pre);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(t), tr, (vb.p && vb.p[0]) ? vb.p : oint_nil(t));
-    view_bind_temp_o(node, tr);
+    view_bind_temp_form(node, tr, 1);
   }
   else {
     emit_expr(c, node, &vb);
@@ -26837,7 +26837,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
       buf_printf(b, " _t%d = ", ta);
       if (ko) emit_oint_expr(c, argv[i], at, b); else emit_expr(c, argv[i], b);
       buf_puts(b, "; ");
-      if (ko) view_bind_temp_o(argv[i], ta); else view_bind_temp(argv[i], ta);
+      view_bind_temp_form(argv[i], ta, ko);
     }
     emit_at_owner_check(b, t);
     view_bind_temp(recv, t);
@@ -26956,7 +26956,7 @@ static void emit_call_held_body(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, " _t%d = %s;\n", t, rb.p ? rb.p : "");
       free(rb.p);
       emit_pre_root(c, rt, t);
-      if (opt) view_bind_temp_o(rrecv, t); else view_bind_temp(rrecv, t);
+      view_bind_temp_form(rrecv, t, opt);
       mark = g_argov.n - 1;
     }
     emit_call_held(c, id, b);

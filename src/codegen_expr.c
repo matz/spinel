@@ -7536,7 +7536,7 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       int t = ++g_tmp;
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(vt), t, vb.p ? vb.p : "");
-      view_bind_temp_o(v, t);
+      view_bind_temp_form(v, t, 1);
       free(vb.p);
       continue;
     }

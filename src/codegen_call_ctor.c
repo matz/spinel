@@ -5635,7 +5635,7 @@ static int array_new_size_hold(Compiler *c, int size, int fill, int after, int t
    converted into the sp_int _t<tn> where CRuby converts it; then the
    indent of the line after it. */
 static void array_new_size_convert(Compiler *c, int size, int form, int ts, int tn) {
-  int slot = form == 2 ? view_bind_temp_o(size, ts) : view_bind_temp(size, ts);
+  int slot = view_bind_temp_form(size, ts, form == 2);
   Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, size, &nb);
   view_unbind(slot);
   buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0");

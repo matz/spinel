@@ -2975,7 +2975,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (!so) emit_gc_root_tmp(c, at, ta, g_pre);
         buf_puts(g_pre, "\n");
         free(av.p);
-        if (so) view_bind_temp_o(argv[0], ta); else view_bind_temp(argv[0], ta);
+        view_bind_temp_form(argv[0], ta, so);
       }
       /* a nil-valued one runs once for its effect; both arms read nil */
       else if (subtree_has_side_effect(c, argv[0]) && (ty_is_nil_or_void(at)) &&

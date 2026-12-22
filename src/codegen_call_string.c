@@ -303,7 +303,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     emit_oint_expr(c, recv, rt, &rb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), tr, rb.p ? rb.p : "0");
-    view_bind_temp_o(recv, tr);
+    view_bind_temp_form(recv, tr, 1);
   }
   else {
     emit_expr(c, recv, &rb);

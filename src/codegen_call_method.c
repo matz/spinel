@@ -5215,8 +5215,9 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
      object has at the run decides, by its class id; the capture itself
      follows, as written. */
   static int g_capture_cls_guarded = -1;
+  /* (not where the cells tell the visibility at the run, CP_CLOSED_RUN: the table's answer is not the run's) */
   if (is_method_object_maker(name) && nt_int(nt, id, "public_capture", 0) && g_capture_cls_guarded != id &&
-      (plan.mi < 0 || !c->scopes[plan.mi].is_cmethod)) {
+      plan.closed != CP_CLOSED_RUN && (plan.mi < 0 || !c->scopes[plan.mi].is_cmethod)) {
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
     const Scope *cs = comp_scope_of(c, id);
     int self_obj = (recv < 0 || rk == NK_SelfNode) && cs && cs->class_id >= 0 && !cs->is_cmethod && g_cg.self.self && g_cg.self.ie_class_id < 0;

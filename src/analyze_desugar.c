@@ -19997,7 +19997,7 @@ static int fwd_poly_recv_one_param_iter(const char *name) {
     "filter_map", "select", "filter", "reject", "find", "detect", "find_index",
     "any?", "all?", "none?", "one?", "sort_by", "min_by", "max_by", "group_by",
     "partition", "count", "sum", "take_while", "drop_while", "each_char", "each_line", "each_byte",
-    "bsearch", "bsearch_index", "each_slice", "each_cons", "times", "upto", "downto", NULL };
+    "each_codepoint", "bsearch", "bsearch_index", "each_slice", "each_cons", "times", "upto", "downto", NULL };
   return str_in(name, names);
 }
 
@@ -22918,7 +22918,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     else if (rt == TY_POLY && fwd_poly_recv_one_param_iter(name) &&
              (anon || (blockless_form && fwd_blockless_args_ok(nt, id, name) && fwd_own_named_block(c, id, ex) &&
               !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) || sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
-              sp_streq(name, "each_byte"))) {
+              sp_streq(name, "each_byte") || sp_streq(name, "each_codepoint"))) {
       /* A poly receiver (`@mutex.synchronize { @items.dup }.each(&)`, a
          snapshot handed out from under a lock) has no static element type
          to read a yield shape from, and the decline below left the forward

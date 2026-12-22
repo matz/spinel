@@ -7756,8 +7756,8 @@ int desugar_kernel_fn_aliases(Compiler *c) {
     const int *par = nt_parents(nt);
     int st = par[s], up = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
     if (up < 0) continue;
-    char nwc[256], odc[256], owc[256];
-    snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
+    char owc[256];
+    const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
     if (nt_kind(nt, up) == NK_ProgramNode) {
       if (sk == NK_CallNode) continue;   /* (alias_method is Module's: at the top level main has none) */
       snprintf(owc, sizeof owc, "Object");
@@ -40435,8 +40435,7 @@ int desugar_send_aliases(Compiler *c) {
       if (!nw || !od || !(is_send_family(od)) ||
           send_alias_reaches_program_method(nt, cls, od, s, n0))
         continue;
-      char nwc[256];
-      snprintf(nwc, sizeof nwc, "%s", nw);
+      const char *nwc = nt_name_hold(nt, nw);
       int fd = send_forwarder_like(nt, s, nwc, sp_streq(od, "public_send") ? "public_send" : "__send__");
       if (fd < 0) continue;
       /* the forwarder in the alias's place (st is read again: the new nodes may
@@ -40521,8 +40520,7 @@ int desugar_object_method_aliases(Compiler *c) {
         argc = an;
       }
       if (!ok || argc < lo || argc > hi) continue;
-      char nwc[256], odc[256];
-      snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
+      const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
       int fd = alias_forwarder_like(nt, s, nwc, odc, argc);
       if (fd < 0) continue;
       /* (an operator's call has self for its receiver: `self == a0`) */
@@ -40588,8 +40586,7 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     if (!(is_class && sp_streq(od, "new")) && !(is_struct && op)) continue;
     if (oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
     { int dup = 0; for (int id = 0; id < n0 && !dup; id++) dup = nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), nw); if (dup) continue; }
-    char nwc[256];
-    snprintf(nwc, sizeof nwc, "%s", nw);
+    const char *nwc = nt_name_hold(nt, nw);
     /* (a Struct class's `[]` is its `new`) */
     int fd = send_forwarder_like(nt, s, nwc, "new");
     if (fd < 0) continue;
@@ -41024,8 +41021,7 @@ static int ext_forwarder_set(NodeTable *nt, int like, int def, const char *name,
   /* the fixed counts: nr .. nr+no, the last one only with no rest;
      then the rest forwarder; and each of them again with the block */
   int nf = no + (rest ? 0 : 1), nset = nf + (rest ? 1 : 0), nfw = nset * (blk ? 2 : 1);
-  char nmc[256];
-  snprintf(nmc, sizeof nmc, "%s", name);
+  const char *nmc = nt_name_hold(nt, name);
   int *fw = malloc(sizeof(int) * (size_t)nfw);
   if (!fw) { fprintf(stderr, "out of memory\n"); exit(1); }
   for (int b = 0; b <= blk; b++) {
@@ -41149,8 +41145,7 @@ static int alias_called_with_block(const NodeTable *nt, const char *name, int n0
    only where the program calls nw with one: a builtin that takes none
    (Array#size) has no call with a block argument. */
 static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int ar, int n0) {
-  char nwb[256], odb[256];
-  snprintf(nwb, sizeof nwb, "%s", nw); snprintf(odb, sizeof odb, "%s", od);
+  const char *nwb = nt_name_hold(nt, nw), *odb = nt_name_hold(nt, od);
   int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
   int call = fwd_new_node_like(nt, s, "CallNode"), self = fwd_new_node_like(nt, s, "SelfNode");
   if (ar < 0) {
@@ -41246,7 +41241,7 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
           nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
     }
   }
-  char odc[256]; snprintf(odc, sizeof odc, "%s", od);
+  const char *odc = nt_name_hold(nt, od);
   int fd = alias_builtin_forwarder(nt, s, nw, odc, ar, n0);
   nt_node_set_str(nt, fd, "alias_of_builtin", odc);
   if (redef) {
@@ -41288,9 +41283,12 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
     *repl = alias_builtin_forwarder(nt, s, nw, od, ar, n0);
     return 1;
   }
-  char nwc[256], odc[256], hid[300];
-  snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
-  snprintf(hid, sizeof hid, "%s#inherited", nwc);
+  const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
+  size_t hl = strlen(nwc) + sizeof "#inherited";
+  char *hb = sp_xmalloc(hl);
+  snprintf(hb, hl, "%s#inherited", nwc);
+  const char *hid = nt_name_hold(nt, hb);
+  free(hb);
   nt_node_reset_keep_loc(nt, s, "AliasMethodNode");
   int ns = fwd_new_node_like(nt, s, "SymbolNode"), os = fwd_new_node_like(nt, s, "SymbolNode");
   nt_node_set_str(nt, ns, "value", hid);
@@ -42189,7 +42187,7 @@ static int rod_list(RodWalk *w, NodeTable *nt, int cls, int body, int list, int 
       if (!meth || !anh_has(w->defs, meth) || rod_body_defs(nt, body, meth)) continue;
       if (!*w->built) *w->built = rod_index_build(w->rx, nt, w->n0);
       if (!rod_inherits(w->rx, nt, cls, meth)) continue;
-      char mb[256]; snprintf(mb, sizeof mb, "%s", meth);
+      const char *mb = nt_name_hold(nt, meth);
       int d = rod_reader_def(nt, s, mb);
       if (d < 0) continue;
       nb = sp_xrealloc(nb, sizeof(int) * (size_t)(n + nbn + 2));

@@ -696,6 +696,12 @@ SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }
+/* A name held across edits that add or reset nodes, whatever its length: the
+   text of its interned symbol, which the table neither moves nor frees. (A
+   copy into a fixed buffer cut a long method name short.) */
+static inline const char *nt_name_hold(NodeTable *nt, const char *s) {
+  return s ? nt_sym_cstr(nt, nt_sym_intern(nt, s, strlen(s))) : NULL;
+}
 static inline size_t nt_sym_len(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_len[sym] : 0;
 }

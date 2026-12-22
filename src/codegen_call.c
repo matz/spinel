@@ -12545,7 +12545,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          send's arm) where some class defines it: an attr_writer of another
          class answers too, storing the value it answers with (the method
          arms answer their own values over it) */
-      char wbase[256];
+      SP_NAME(wbn);
       /* (keywords alone, `o.send(:x=, **h)`, hand the writer their Hash) */
       int wr_kw = argc == 1 && pos_argc == 0 && kwh >= 0;
       /* An assignment of an empty container (an_bare_empty_container) takes
@@ -12556,7 +12556,8 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
                      an_bare_empty_container(c, argv[0]);
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
                                           pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
-                                          is_setter_val && !wr_empty, wbase, sizeof wbase);
+                                          is_setter_val && !wr_empty, &wbn);
+      const char *wbase = sp_name_str(&wbn);
       int wr_spl = attr_wr && splat_a == 0;
       int wr_src = attr_wr ? (wr_kw || wr_spl ? ++g_tmp : atmp[0]) : -1;
       TyKind wr_ty = wr_kw || wr_spl ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;

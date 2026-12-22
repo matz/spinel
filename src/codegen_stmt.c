@@ -20793,6 +20793,11 @@ int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b) {
   return 1;
 }
 
+void emit_ivar_operator_slot(Compiler *c, int id, HolderRef *h, Buf *b) {
+  if (!holder_of_node(c, id, h) || !holder_slot_buf(c, h, b))
+    unsupported(c, id, "ivar operator assignment without a slot");
+}
+
 static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableWriteNode) {
     const char *nm = nt_str(nt, id, "name");
@@ -21048,10 +21053,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     const char *op = nt_str(nt, id, "binary_operator");
     HolderRef h;
     Buf slot = {0};
-    if (!holder_of_node(c, id, &h) || !holder_slot_buf(c, &h, &slot)) {
-      unsupported(c, id, "ivar operator assignment without a slot");
-      return 1;
-    }
+    emit_ivar_operator_slot(c, id, &h, &slot);
     const char *ref = slot.p;
     TyKind vt = h.r.as_ty;
     int vt_h = h.r.handle;

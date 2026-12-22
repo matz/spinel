@@ -2512,11 +2512,6 @@ static void emit_engine_const_str(Compiler *c, const char *var, const char *lit,
 /* Use the statement's checked operator in every context. Capture its
    result before a sibling expression can overwrite the same slot. */
 static void emit_ivar_operator_value(Compiler *c, int id, Buf *b) {
-  HolderRef h;
-  if (!holder_of_node(c, id, &h)) {
-    unsupported(c, id, "ivar operator assignment without a slot");
-    return;
-  }
   Buf *out = g_pre ? g_pre : b;
   int indent = g_pre ? g_indent : 0;
   if (!g_pre) buf_puts(b, "({\n");
@@ -2524,7 +2519,8 @@ static void emit_ivar_operator_value(Compiler *c, int id, Buf *b) {
   int t = ++g_tmp;
   emit_indent(out, indent);
   buf_printf(out, "__auto_type _t%d = ", t);
-  holder_slot_buf(c, &h, out);
+  HolderRef h;
+  emit_ivar_operator_slot(c, id, &h, out);
   if (h.cls_slot && h.idx >= 0 && civ_is_oint(c, h.cid, h.idx)) buf_puts(out, ".v");
   buf_puts(out, "; ");
   emit_gc_root_tmp_refs_h(c, h.r.as_ty, h.r.handle, t, out);

@@ -203,6 +203,9 @@ int strbuf_slot_has(Compiler *c, int recv);
    b, whatever their length; with b NULL the answer alone */
 int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b);
 int holder_static_handle_buf(Compiler *c, int node, Buf *b);
+/* The checked slot for an instance variable operator assignment, used
+   both for the store and for the value captured immediately after it. */
+void emit_ivar_operator_slot(Compiler *c, int id, HolderRef *h, Buf *b);
 void emit_strbuf_param_bind_h(Compiler *c, const LocalVar *pv, TyKind want, int want_h, const char *src, Buf *b);
 void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const char *src, Buf *b);
 /* `REF ||= v` / `REF &&= v` on a shared-handle String slot (codegen_expr.c) */

@@ -53373,6 +53373,11 @@ static void mo_take_cond_arms(NodeTable *nt, int n0, int n, int **out, int *nout
 /* Where the branch of a def under a condition of a name the guard class's builtin has did not run, the builtin's
    method answers (`class Regexp; case x when 1 then def source`): `self.m(a, b)` past Object's method, for a def of
    required parameters alone; NotImplementedError for any other, -1 when the builtin has no method of the name. */
+/* (A name a program's module among g's ancestors also defines, `module Comparable; def m` beside `class Complex;
+   def m`, called on a Complex ahead of the reopening: CRuby answers with the module's method, this raises
+   NoMethodError. `Comparable.instance_method(:m).bind_call(self)` here does not reach it, a program module's
+   method being compiled for a Complex only where the call names it; an else that calls a Complex copy of the
+   module's method would.) */
 static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mname) {
   if (!builtin_owns_instance_method(g, mname)) return -1;
   int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;

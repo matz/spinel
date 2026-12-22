@@ -1,0 +1,9 @@
+TypeError 1
+TypeError 2
+TypeError 3
+TypeError 4
+TypeError 5
+TypeError 6
+TypeError 7
+TypeError 8: :z can't be coerced into Integer
+[5.0, 5, 3]

@@ -30834,6 +30834,65 @@ static int cdef_alias_snapshot(Compiler *c, const CondDef *g0, const CondDef *g,
   nt_node_set_ref(nt, al, "statements", ast_stmts(nt, body, nb));
   return 1;
 }
+/* A visibility word of a class or module body (`module_function :m`,
+   `private :m`, ...) whose first name is that of a lone def under a
+   run-time condition: m is the program's only def of the name, so where
+   its branch has not run CRuby's word finds no method and raises
+   NameError. Each such word gets that test in front of it (sels[j] the
+   cell the def's branch writes), whose ancestry the record answers after
+   it as before. One walk of the class bodies, for every lone name. */
+static void cdef_lone_word_checks(Compiler *c, char *const *lone, char (*sels)[64], int nlone) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const words[] = { "module_function", "private", "public", "protected", NULL };
+  int n0 = nt->count;
+  for (int dn = 0; dn < n0; dn++) {
+    NodeKind dk = nt_kind(nt, dn);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode) continue;
+    int body = class_def_body(nt, dn), bn = 0;
+    if (body < 0) continue;
+    const int *b0 = nt_arr(nt, body, "body", &bn);
+    if (bn <= 0) continue;
+    int *b = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(b, b0, sizeof(int) * (size_t)bn);
+    int *nb = NULL, m = 0, any = 0;
+    for (int i = 0; i < bn; i++) {
+      int s = b[i], hit = -1;
+      const char *wn = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "block") < 0
+                     ? nt_str(nt, s, "name") : NULL;
+      int is_word = 0;
+      for (int w = 0; wn && words[w] && !is_word; w++) is_word = sp_streq(wn, words[w]);
+      if (is_word) {
+        int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+        NodeKind ak = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+        const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                        ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+        for (int j = 0; q && j < nlone && hit < 0; j++) if (sp_streq(q, lone[j])) hit = j;
+      }
+      if (hit >= 0) {
+        if (!nb) { nb = sp_xmalloc(sizeof(int) * (size_t)bn * 2); memcpy(nb, b, sizeof(int) * (size_t)i); m = i; }
+        DispArm arm = { sels[hit], 1, NULL, 0, -1 };
+        /* (the name the class has where the word runs, which a path written in front of it may not spell) */
+        int owner = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "inspect", -1);
+        nt_mark_builtin_call(nt, owner);
+        int args[] = { fwd_new_node_like(nt, s, "SelfNode"), ast_str(nt, lone[hit]),
+                       ast_str(nt, dk == NK_ModuleNode ? "module" : "class"), owner };
+        int fail = ast_call_args(nt, -1, "__word_missing", args, 4);
+        nt_mark_builtin_call(nt, fail);
+        int unl = fwd_new_node_like(nt, s, "UnlessNode"), ust = fwd_new_node_like(nt, s, "StatementsNode");
+        nt_node_set_arr(nt, ust, "body", &fail, 1);
+        nt_node_set_ref(nt, unl, "predicate", disp_cell_any(nt, &arm, 1));
+        nt_node_set_ref(nt, unl, "statements", ust);
+        nb[m++] = unl;
+        any = 1;
+      }
+      if (nb) nb[m++] = s;
+    }
+    if (any) nt_node_set_arr(nt, body, "body", nb, m);
+    free(nb);
+    free(b);
+  }
+}
+
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;
@@ -30841,6 +30900,7 @@ int desugar_conditional_defs(Compiler *c) {
   CondDef *v = cg->v;
   int serial = 0, groups = 0;
   char **lone = NULL;   /* the names a single def under a run-time condition defines */
+  char (*lsel)[64] = NULL;   /* (and the cell each one's branch writes) */
   int nlone = 0;
   for (int gx = 0; gx < cg->ngrp; gx++) {
     CdefGroup *r = &cg->grp[gx];
@@ -30885,6 +30945,8 @@ int desugar_conditional_defs(Compiler *c) {
     if (bad || (ng >= 2 && same)) continue;
     if (ng == 1) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
+      lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
+      lsel[nlone][0] = '\0';
       lone[nlone++] = sp_xstrdup(base);
     }
     char msg[512], sel[64];
@@ -30894,6 +30956,7 @@ int desugar_conditional_defs(Compiler *c) {
                                class_def_is_module(nt, g[0].cls) ? "module" : "class", cn);
     else snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", base, cn);
     snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
+    if (ng == 1 && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);
     if (!arm || !nm) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -31022,8 +31085,14 @@ int desugar_conditional_defs(Compiler *c) {
   cdef_free_groups(cg);
   c->cond_groups = NULL;
   if (nlone) cdef_refuse_reflection(nt, (const char *const *)lone, nlone);
+  /* (a class method's lone def keeps no instance method of its name: its words are left as they were) */
+  int nw = 0;
+  for (int i = 0; i < nlone; i++)
+    if (lsel[i][0]) { char *t = lone[nw]; lone[nw] = lone[i]; lone[i] = t; memcpy(lsel[nw], lsel[i], sizeof lsel[i]); nw++; }
+  if (nw) cdef_lone_word_checks(c, lone, lsel, nw);
   for (int i = 0; i < nlone; i++) free(lone[i]);
   free(lone);
+  free(lsel);
   comp_grow_node_arrays(c);
   return groups > 0;
 }

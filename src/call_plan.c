@@ -2236,6 +2236,12 @@ int cplan_super_chain_mi(Compiler *c, int id, const Scope *s, int par, const cha
       int k = comp_core_class(c, roots[i]);
       if (roots[i] == CORE_OBJECT && !cplan_self_reaches_object(c, s->class_id)) continue;
       if (k >= 0 && k != s->class_id) mi = call_target(c, id, k, name, CT_REACH | CT_CMETHOD, ml);
+      /* (not the root's copy of Class's or Module's method, which runs with the root as self: the owners' below takes
+         the class the super runs on) */
+      if (mi >= 0 && reopen_copy_cmethod(c, id, k, name, 0) == mi) {
+        mi = -1;
+        *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
+      }
     }
     for (unsigned i = 0; mi < 0 && i < sizeof owners / sizeof *owners; i++) {
       if (is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) continue;

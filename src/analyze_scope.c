@@ -1719,7 +1719,7 @@ int reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own)
    program's */
 int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
   int cm = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
-  if ((cm < 0 && mm < 0) || !name) return -1;
+  if (!name) return -1;
   int is_mod = 0;
   if (recv >= 0) {
     NodeKind rk = nt_kind(c->nt, recv);
@@ -1730,6 +1730,13 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
     int ci = cn ? const_node_class_index(c, recv) : -1;
     if (!cn || !(qn || builtin_class_known(cn)) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
     is_mod = is_builtin_module_name(cn);
+    /* (a class's singleton chain reaches Object's, then BasicObject's, ahead of Class and Module) */
+    static const int roots[] = { CORE_OBJECT, CORE_BASIC_OBJECT };
+    for (int i = 0; i < 2 && !is_mod; i++) {
+      int k = comp_core_class(c, roots[i]);
+      int own = k >= 0 && k != ci ? call_target(c, call, k, name, CT_OWN | CT_CMETHOD, NULL) : -1;
+      if (own >= 0) return own;
+    }
     /* (`Class.x`: the Class reopening's own singleton method too, a `def self.x` or a module it extends) */
     if (cm >= 0 && sp_streq(cn, "Class")) {
       int own = call_target(c, call, cm, name, CT_OWN | CT_CMETHOD, NULL);
@@ -10511,6 +10518,34 @@ int an_class_parent(Compiler *c, int k) {
   return q == k || q < 0 ? -1 : q;
 }
 
+/* Has class k (-1: none) a class-side method of its own? */
+static int class_has_cmethod(Compiler *c, int k) {
+  for (int s = 0; k >= 0 && s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && c->scopes[s].is_cmethod) return 1;
+  return 0;
+}
+/* A class that names no superclass is Object's subclass, as `class K <
+   Object` says, and Object is BasicObject's: where the program reopens
+   Object or BasicObject with a singleton method (`class Object; def
+   self.m`), K's singleton chain reaches it, with K as self */
+static void object_reopen_root_parents(Compiler *c) {
+  int obj = comp_core_class(c, CORE_OBJECT), bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (!class_has_cmethod(c, obj) && !class_has_cmethod(c, bo)) return;
+  int root = obj >= 0 ? obj : bo;
+  if (obj >= 0 && bo >= 0 && c->classes[obj].parent < 0) {
+    c->classes[obj].parent = bo;
+    comp_class_shape_changed();
+  }
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *k = &c->classes[i];
+    if (k->parent >= 0 || k->is_native_class || is_builtin_reopen(k->name) || comp_class_is_module(c, k) ||
+        (k->enclosing_class < 0 && builtin_core_class_slot(k->name) >= 0) ||
+        class_def_super(c->nt, k->def_node) >= 0) continue;
+    k->parent = root;
+    comp_class_shape_changed();
+  }
+}
+
 void resolve_parents(Compiler *c) {
   check_class_redeclarations(c);
   check_blk_param_writes(c);
@@ -10532,6 +10567,7 @@ void resolve_parents(Compiler *c) {
     }
     if (p >= 0 && p != i) { c->classes[i].parent = p; comp_class_shape_changed(); }
   }
+  object_reopen_root_parents(c);
   /* (a desugar ahead of this may have asked for a class's descendants
      already, an inference of a splat call's receiver: those lists were
      made before any parent link, and the class count, which alone renews

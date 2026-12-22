@@ -459,7 +459,13 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                              argc > 0 ? argv[0] : -1, b);
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " default: break; } if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
+  buf_puts(b, " default: break; }");
+  /* (nil, true, false, an Integer, a Float or a Symbol has no singleton method: its singleton list is empty) */
+  if (sg)
+    buf_printf(b, " if (!_t%d && (_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT ||"
+                  " _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_SYM)) _t%d = sp_PolyArray_new();",
+               ta, tv, tv, tv, tv, tv, tv, ta);
+  buf_printf(b, " if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
   if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);
   else buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
   return 1;

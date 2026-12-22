@@ -1,0 +1,22 @@
+"/\\\\\\//"
+"/a\\\\\\/b/"
+"/\\\\\\\\\\//"
+"/a\\\\\\/b/"
+"/a\\/b/"
+"/a\\/b/"
+"/\\\\\\//"
+"/\\//"
+"unknown regexp option: mjx"
+"unknown regexp option: ixq"
+"unknown regexp option: e"
+/Hi/ix
+nil
+nil
+nil
+nil
+nil
+"T"
+"T"
+"T"
+"T"
+"no implicit conversion of Object into Integer"

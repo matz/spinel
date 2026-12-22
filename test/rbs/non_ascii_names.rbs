@@ -1,0 +1,7 @@
+# Names outside ASCII: a method, a parameter, a keyword, an instance variable.
+class Tree
+  @âge: Integer
+  attr_reader récolte: Integer
+  def compter_arbres_été: (Integer année, ?où: String) -> Integer
+  def 数: () -> String
+end

@@ -50,7 +50,7 @@ PRISM_LIB    = build/libprism.a
 
 # rbs C parser. Fetched via `make deps` from rubygems.org. Consumed by
 # spinel_rbs_extract to produce a seed file for the analyzer.
-RBS_VERSION ?= 4.0.1
+RBS_VERSION ?= 4.3.0
 RBS_DIR      = vendor/rbs
 RBS_INC      = $(RBS_DIR)/include
 RBS_SRC      = $(wildcard $(RBS_DIR)/src/*.c) $(wildcard $(RBS_DIR)/src/util/*.c)
@@ -1340,6 +1340,13 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/dnu.c" | grep -Fq 'sp_Base * iv_model;' || { echo "infer-test: FAIL (a new on an unpinned receiver bound the initialize of a class it cannot reach)"; ok=0; }; \
 	$(SPINEL) test/dynamic_new_unreached_initialize_any.rb -c --no-line-map -o "$$tmp/dna.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dynamic_new_unreached_initialize_any: -c)"; ok=0; }; \
 	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/dna.c" | grep -Fq 'sp_Base * iv_model;' || { echo "infer-test: FAIL (a new on a receiver the walk knows nothing of bound the initialize of a class it cannot reach)"; ok=0; }; \
+	$(SPINEL) test/never_returning_receiver_typed_store.rb -c --no-line-map -o "$$tmp/nrts.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (never_returning_receiver_typed_store: -c)"; ok=0; }; \
+	awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -Fq 'sp_SymPolyHash * iv_options;' || { echo "infer-test: FAIL (a call no method answers boxed the ivar its method reads)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; }; \
+	$(SPINEL) test/builtin_part_unknown_method.rb -c --no-line-map -o "$$tmp/bpu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_part_unknown_method: -c)"; ok=0; }; \
+	awk '/^struct sp_Report_s \{/,/^\}/' "$$tmp/bpu.c" | grep -Fq 'sp_int iv_depth;' || { echo "infer-test: FAIL (a call no builtin value answers loaded the contents of the receiver through its builtin part)"; ok=0; }; \
+	$(SPINEL) test/builtin_part_unknown_method_files.rb -c --no-line-map -o "$$tmp/bpf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_part_unknown_method_files: -c)"; ok=0; }; \
+	awk '/^struct sp_Report_s \{/,/^\}/' "$$tmp/bpf.c" | grep -Fq 'sp_int iv_depth;' || { echo "infer-test: FAIL (a library a program requires, or a module method of the name, made a call no builtin value answers one it may)"; ok=0; }; \
 	$(SPINEL) test/obj_array_concat_operands.rb -c --no-line-map -o "$$tmp/oacat.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (obj_array_concat_operands: -c)"; ok=0; }; \
 	[ "$$(grep -E -o -w 'sp_PtrArray \*( ?volatile)? *lv_c[a-z]' "$$tmp/oacat.c" | sed 's/.*[ *]//' | LC_ALL=C sort -u | tr '\n' ' ')" = "lv_ca lv_cl " ] && grep -Fq 'sp_int sp_total(sp_PtrArray * lv_a)' "$$tmp/oacat.c" && awk '/^struct sp_Bag_s \{/,/^\}/' "$$tmp/oacat.c" | grep -Fq 'sp_PolyArray * iv_items;' || { echo "infer-test: FAIL (a concat whose value is thrown away kept the receiver boxed for a returned Array or a literal of one class, or one of another class, an empty [] or a concat whose value is read was narrowed)"; ok=0; }; \
 	$(SPINEL) test/obj_array_tail_dropped.rb -c --no-line-map -o "$$tmp/oatd.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (obj_array_tail_dropped: -c)"; ok=0; }; \
@@ -3689,10 +3696,10 @@ FACE_LANDINGS_LIMIT ?= 2.2
 # N=200 and N=800, by the class structure phase's work: before the scope
 # index is frozen each lookup of a call's name up the class's chain scanned
 # every scope (specialize_inherited_cls_new, comp_name_answered): 13.85x at
-# 4x the classes, 3.53x with one walk of the scopes per name for every
-# class (comp_scope_batch_begin). sm_scan counts each scope it reads; the
-# line was timed until it did, and a time ratio moved with the machine's
-# cores and load (#12183).
+# 4x the classes, linear with the incremental (name, class) hash index
+# (smx). smx_scan counts each entry it reads; the line was timed until
+# work counting covered those lookups, and a time ratio moved with the
+# machine's cores and load (#12183).
 INHERITED_CLASS_CALLS_LIMIT ?= 4.4
 # N `x = begin; k; rescue => e; 0; end` in one scope, every arm binding the
 # same name (test/scale/rescue_shared_name.sh), at N=200 and N=800, by the
@@ -4507,7 +4514,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  { echo "scale-test: FAIL (each class a call may land on asked lookups that answer the same for every class: see ct_face_for)"; exit 1; }; \
 	awk -v a="$$iha" -v b="$$ihb" -v lim="$(INHERITED_CLASS_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: inherited class method lookup work at 4x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see comp_scope_batch_begin)"; exit 1; }; \
+	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see smx_scan)"; exit 1; }; \
 	awk -v a="$$rsna" -v b="$$rsnb" -v lim="$(RESCUE_SHARED_NAME_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: rescue binding work at 4x the arms of one name is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (each rescue arm asked again what its name's arms share, or walked every begin for its own: see type_rescue_bindings)"; exit 1; }; \

@@ -24,7 +24,7 @@ for prog in test/float32/*.rb; do
   b=$dir/$(basename "$prog" .rb)
   "$spinel" "$prog" -S > "$b.c" || { echo "float32-check: spinel failed on $prog"; exit 1; }
   # shellcheck disable=SC2086
-  $cc $copt $defs -ffp-contract=off -Ilib "$b.c" $dir/*.o $re_obj $platform_obj $platform_libs -lm -lpthread -o "$b" \
+  $cc $copt $defs -ffp-contract=off -fno-delete-null-pointer-checks -Ilib "$b.c" $dir/*.o $re_obj $platform_obj $platform_libs -lm -lpthread -o "$b" \
     || { echo "float32-check: $prog does not link against the runtime built under $defs"; exit 1; }
   "$b" < /dev/null > "$b.out" || { echo "float32-check: $prog exited with status $?"; exit 1; }
   cmp -s "$b.out" "$prog.expected" || { echo "float32-check: $prog differs from $prog.expected"; exit 1; }

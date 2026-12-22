@@ -4832,6 +4832,26 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a call on a boxed receiver that holds a class whose method never answers
+     (it only raises, or ends in a throw or an exit), where another class's
+     method or reader of the name does: that one is no arm, as the receiver
+     never holds its class, but the dispatch is one of a boxed value all the
+     same (`1 + o.m`). Where nothing of the name answers, or the receiver's
+     classes are not known, the call stays as it is and widens no slot. */
+  if ((t == TY_VOID || (t == TY_UNKNOWN && !g_infer_optimistic)) && !an_builtin_only) {
+    int vr = nt_ref(c->nt, id, "receiver");
+    const char *vn = nt_str(c->nt, id, "name");
+    const ClsSet *vs = vn && vr >= 0 && comp_ntype(c, vr) == TY_POLY ? cls_fact_node(c, vr) : NULL;
+    int never = 0;
+    for (int k = vs && !vs->all ? cls_set_next(vs, -1) : -1; k >= 0 && k < c->nclasses && !never; k = cls_set_next(vs, k)) {
+      int m = call_target(c, id, k, vn, 0, NULL);
+      never = m >= 0 && ty_is_unknown_or_void((TyKind)c->scopes[m].ret);
+    }
+    int answers = never && comp_name_reader_any(c, vn);
+    for (int m = never && !answers ? an_scopes_named_first(c, vn) : -1; m >= 0 && !answers; m = an_scopes_named_next(c, vn, m))
+      answers = c->scopes[m].class_id >= 0 && !ty_is_unknown_or_void((TyKind)c->scopes[m].ret);
+    if (answers) t = TY_POLY;
+  }
   /* a Class value the boxed receiver holds answers by its class method of
      the name, which the dispatch arms ahead of the builtin's shortcut
      (cplan_cls_value_arm): the slot holds that answer too */
@@ -5907,11 +5927,24 @@ int an_any_class_cmethod_at(Compiler *c, int id, const char *name) {
   return 0;
 }
 
-const AnPolyRule *an_poly_rule_find(Compiler *c, const AnPolyRule *rules, const char *name,
-                                    int argc, const int *argv, int has_blk) {
+const AnPolyRule *an_poly_rule_find_h(Compiler *c, AnPolyRuleTable *tbl, const char *name,
+                                      unsigned name_hash, int argc, const int *argv, int has_blk) {
   if (!name) return NULL;
+  if (!tbl->built) {
+    memset(tbl->head, -1, sizeof tbl->head);
+    int n = 0;
+    while (tbl->rules[n].name) n++;
+    if (n > AN_POLY_TBL_MAX) abort();
+    for (int i = n - 1; i >= 0; i--) {
+      unsigned h = sp_strhash(tbl->rules[i].name) & (AN_POLY_TBL_CAP - 1);
+      tbl->next[i] = tbl->head[h];
+      tbl->head[h] = (signed char)i;
+    }
+    tbl->built = 1;
+  }
   const NodeTable *nt = c->nt;
-  for (const AnPolyRule *r = rules; r->name; r++) {
+  for (int i = tbl->head[name_hash & (AN_POLY_TBL_CAP - 1)]; i >= 0; i = tbl->next[i]) {
+    const AnPolyRule *r = &tbl->rules[i];
     if (!sp_streq(name, r->name)) continue;
     if (argc < r->min_ac || argc > r->max_ac) continue;
     unsigned f = r->flags;
@@ -5925,6 +5958,10 @@ const AnPolyRule *an_poly_rule_find(Compiler *c, const AnPolyRule *rules, const 
     return r;
   }
   return NULL;
+}
+const AnPolyRule *an_poly_rule_find(Compiler *c, AnPolyRuleTable *tbl, const char *name,
+                                    int argc, const int *argv, int has_blk) {
+  return name ? an_poly_rule_find_h(c, tbl, name, sp_strhash(name), argc, argv, has_blk) : NULL;
 }
 
 /* A container read the poly dispatch may have to serve from a builtin Array
@@ -6171,7 +6208,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (found && !an_builtin_only && argc == 1 && name_is_plain_setter(name) &&
       !call_is_setter_assign(nt, id) && nt_ref(nt, id, "block") < 0) {
     const char *wb = NULL;
-    if ((wb = setter_base(name)) != NULL)
+    if ((wb = setter_base(name)) != NULL && comp_name_writer_any(c, wb))
       for (int k = 0; k < c->nclasses; k++)
         if (comp_is_writer(&c->classes[k], wb) && call_target(c, id, k, name, 0, NULL) < 0) { *out = TY_POLY; return 1; }
   }
@@ -6325,6 +6362,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
      NoMethodError). abs keeps the receiver's class and floor/... can
      return a bigint unchanged, so those stay boxed. */
   int has_blk = nt_ref(nt, id, "block") >= 0;
+  unsigned nh = sp_strhash(name);
   if (argc == 0 && (sp_streq(name, "next_float") || sp_streq(name, "prev_float"))) {
     /* A class method of the name is a boxed Class's, dispatched on the
        class tag (#3215) beside the Float helper: Float while every such
@@ -6361,7 +6399,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     { NULL, 0, 0, 0, TY_UNKNOWN }
   };
   {
-    const AnPolyRule *pr = an_poly_rule_find(c, AN_POLY_NUM_RULES, name, argc, argv, has_blk);
+    static AnPolyRuleTable num_tbl = { .rules = AN_POLY_NUM_RULES };
+    const AnPolyRule *pr = an_poly_rule_find_h(c, &num_tbl, name, nh, argc, argv, has_blk);
     if (pr) { *out = an_poly_concrete(c, id, name, pr->ret); return 1; }
   }
   /* Numeric#round(ndigits[, half:]) on a boxed value: boxed poly (sp_poly_round_n). */
@@ -6437,7 +6476,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   if (sp_streq(name, "max=") && (argc == 1 || !nt_argv_has_splat(nt, argv, argc)))
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   {
-    const AnPolyRule *pr = an_poly_rule_find(c, AN_POLY_CONC_RULES, name, argc, argv, has_blk);
+    static AnPolyRuleTable conc_tbl = { .rules = AN_POLY_CONC_RULES };
+    const AnPolyRule *pr = an_poly_rule_find_h(c, &conc_tbl, name, nh, argc, argv, has_blk);
     if (pr) {
       *out = (pr->flags & APR_DIRECT) ? pr->ret : an_poly_concrete(c, id, name, pr->ret);
       return 1;
@@ -6479,7 +6519,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       { "do_not_reverse_lookup", 0, 0, 0,            TY_BOOL       },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
-    const AnPolyRule *sr = an_poly_rule_find(c, AN_POLY_SOCK_RULES, name, argc, argv, has_blk);
+    static AnPolyRuleTable sock_tbl = { .rules = AN_POLY_SOCK_RULES };
+    const AnPolyRule *sr = an_poly_rule_find_h(c, &sock_tbl, name, nh, argc, argv, has_blk);
     if (sr) { *out = an_poly_concrete(c, id, name, sr->ret); return 1; }
     if (sp_streq(name, "connect_nonblock") && argc >= 1)
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_INT); return 1; }
@@ -6576,7 +6617,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     { NULL, 0, 0, 0, TY_UNKNOWN }
   };
   {
-    const AnPolyRule *ir = an_poly_rule_find(c, AN_POLY_IO_RULES, name, argc, argv, has_blk);
+    static AnPolyRuleTable io_tbl = { .rules = AN_POLY_IO_RULES };
+    const AnPolyRule *ir = an_poly_rule_find_h(c, &io_tbl, name, nh, argc, argv, has_blk);
     if (ir) {
       *out = (ir->flags & APR_DIRECT) ? ir->ret : an_poly_concrete(c, id, name, ir->ret);
       return 1;
@@ -6590,11 +6632,32 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     int owned = 0;
     char wbase[16] = "";
     if (sp_streq(name, "pos=")) memcpy(wbase, "pos", 4);
-    for (int k = 0; k < c->nclasses && !owned; k++)
-      if (comp_poly_arm_defines(c, k, name) || call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0 ||
-          (!c->classes[k].is_native_class && comp_is_reader(&c->classes[k], name)) ||
-          (wbase[0] && call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)))
-        owned = 1;
+    int nr = -1, ncr = -1;
+    const int *resp = NULL, *cresp = NULL;
+    if (!c->nver_pins && !elab_method_versions(c, name) && !an_native_defines_method(c, name)) {
+      resp = comp_name_responders_nodep(c, name, 0, &nr);
+      if (nr >= 0) cresp = comp_name_responders_nodep(c, name, 1, &ncr);
+    }
+    if (nr < 0 || ncr < 0) {
+      for (int k = 0; k < c->nclasses && !owned; k++)
+        if (comp_poly_arm_defines(c, k, name) || call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0 ||
+            (!c->classes[k].is_native_class && comp_is_reader(&c->classes[k], name)) ||
+            (wbase[0] && call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)))
+          owned = 1;
+    } else {
+      for (int i = 0; i < nr && !owned; i++)
+        if (comp_poly_arm_defines(c, resp[2 * i], name)) owned = 1;
+      for (int i = 0; i < ncr && !owned; i++)
+        if (call_target(c, id, cresp[2 * i], name, CT_CMETHOD, NULL) >= 0) owned = 1;
+      if (!owned && (comp_name_reader_any(c, name) || an_alias_first(c, name) >= 0)) {
+        for (int k = 0; k < c->nclasses && !owned; k++)
+          if (!c->classes[k].is_native_class && comp_is_reader(&c->classes[k], name)) owned = 1;
+      }
+      if (!owned && wbase[0] && comp_name_writer_any(c, wbase)) {
+        for (int k = 0; k < c->nclasses && !owned; k++)
+          if (call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)) owned = 1;
+      }
+    }
     if (!owned) { *out = (sp_streq(name, "advise") || sp_streq(name, "flock")) ? TY_POLY : TY_INT; return 1; }
   }
   /* a stat's mode, numeric fields and predicates, where the poly-IO arm
@@ -6770,14 +6833,28 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
            (#4195's concern). A count on a class the receiver never is
            leaves the builtin call direct. */
         if (sp_streq(name, "count")) {
-          int can1 = 0;
-          for (int k2 = 0; k2 < c->nclasses && !can1; k2++) {
-            if (c->classes[k2].is_native_class) {   /* bindings only (#4504) */
-              if (comp_poly_arm_defines_n(c, k2, "count", 1)) can1 = 1;
-              continue;
+          int can1 = 0, nr = -1;
+          const int *resp = (!c->nver_pins && !elab_method_versions(c, "count") && !an_native_defines_method(c, "count"))
+                            ? comp_name_responders_nodep(c, "count", 0, &nr) : NULL;
+          if (nr >= 0) {
+            for (int i = 0; i < nr && !can1; i++) {
+              int k2 = resp[2 * i];
+              if (c->classes[k2].is_native_class) {
+                if (comp_poly_arm_defines_n(c, k2, "count", 1)) can1 = 1;
+                continue;
+              }
+              int mi2 = poly_recv_may_be(c, id, k2) ? call_target(c, id, k2, "count", CT_METHODS, NULL) : -1;
+              if (mi2 >= 0 && mi2 < c->nscopes) can1 = 1;
             }
-            int mi2 = poly_recv_may_be(c, id, k2) ? call_target(c, id, k2, "count", CT_METHODS, NULL) : -1;
-            if (mi2 >= 0 && mi2 < c->nscopes) can1 = 1;
+          } else {
+            for (int k2 = 0; k2 < c->nclasses && !can1; k2++) {
+              if (c->classes[k2].is_native_class) {   /* bindings only (#4504) */
+                if (comp_poly_arm_defines_n(c, k2, "count", 1)) can1 = 1;
+                continue;
+              }
+              int mi2 = poly_recv_may_be(c, id, k2) ? call_target(c, id, k2, "count", CT_METHODS, NULL) : -1;
+              if (mi2 >= 0 && mi2 < c->nscopes) can1 = 1;
+            }
           }
           if (!can1) { *out = TY_INT; return 1; }
         }
@@ -7873,7 +7950,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
       { "eof?",      0, APR_AC_ANY, 0, TY_BOOL      }, { "eof",      0, APR_AC_ANY, 0, TY_BOOL      },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
-    const AnPolyRule *ar = an_poly_rule_find(c, AN_ARGF_RULES, name, argc, argv, 0);
+    static AnPolyRuleTable argf_tbl = { .rules = AN_ARGF_RULES };
+    const AnPolyRule *ar = an_poly_rule_find(c, &argf_tbl, name, argc, argv, 0);
     if (ar) { *out = ar->ret; return 1; }
     if (sp_streq(name, "each_line") || sp_streq(name, "each_string") || sp_streq(name, "each")) {
       int blk = nt_ref(nt, id, "block");
@@ -7908,7 +7986,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
       { "rewind",   0, APR_AC_ANY, 0, TY_DIR       }, { "seek",    0, APR_AC_ANY, 0, TY_DIR       },
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
-    const AnPolyRule *dr = an_poly_rule_find(c, AN_DIR_RULES, name, argc, argv, 0);
+    static AnPolyRuleTable dir_tbl = { .rules = AN_DIR_RULES };
+    const AnPolyRule *dr = an_poly_rule_find(c, &dir_tbl, name, argc, argv, 0);
     if (dr) { *out = dr->ret; return 1; }
     /* Enumerable#each_entry yields what #each yields (dots included) and
        answers the receiver, so on a Dir it IS #each (#3395). */
@@ -10982,7 +11061,8 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       { NULL, 0, 0, 0, TY_UNKNOWN }
     };
     {
-      const AnPolyRule *er = an_poly_rule_find(c, AN_EXC_RULES, name, argc, NULL, 0);
+      static AnPolyRuleTable exc_tbl = { .rules = AN_EXC_RULES };
+      const AnPolyRule *er = an_poly_rule_find(c, &exc_tbl, name, argc, NULL, 0);
       if (er) { *out = er->ret; return 1; }
     }
     if (rt == TY_EXCEPTION && sp_streq(name, "exception")) { *out = TY_EXCEPTION; return 1; }  /* self, or a copy carrying a new message */
@@ -11392,6 +11472,13 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
       if (body >= 0) {
         int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
         if (bn > 0) result = infer_type(c, bb[bn - 1]);
+        /* a yield there whose blocks answer different kinds: the one slot
+           serves them all, boxed (as a forwarded block's value, below) */
+        int yn = bn > 0 ? nt_paren_single(nt, bb[bn - 1]) : -1;
+        if (yn >= 0 && nt_kind(nt, yn) == NK_YieldNode) {
+          Scope *ys = comp_scope_of(c, yn);
+          if (ys && yield_value_diverges(c, (int)(ys - c->scopes))) result = TY_POLY;
+        }
       }
       const char *tag = NULL;
       int tac; const int *tav = nt_call_args(nt, id, &tac);
@@ -13438,6 +13525,14 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       (sp_streq(name, "initialize_copy") || sp_streq(name, "initialize_dup") || sp_streq(name, "initialize_clone")) &&
       !an_user_defines_or_reads(c, "initialize_copy") && !an_user_defines_or_reads(c, name))
     return TY_POLY;
+  /* (...and on true or false, an Integer, a Float or a Symbol: the receiver given itself, else the FrozenError
+     (emit_immediate_init_copy)) */
+  if (recv >= 0 && argc == 1 && (rt == TY_BOOL || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL) &&
+      nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+      (nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) &&
+      (sp_streq(name, "initialize_copy") || sp_streq(name, "initialize_dup") || sp_streq(name, "initialize_clone")) &&
+      !an_user_defines_or_reads(c, "initialize_copy") && !an_user_defines_or_reads(c, name))
+    return rt;
 
   if (recv >= 0 && argc == 1) {
     TyKind special = infer_binary_result(c, id, name, recv, rt, argv[0], a0);

@@ -252,6 +252,7 @@ struct LoadRecord {
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
   unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
   unsigned char refl_sg_any;            /* ...or lists the singleton methods of a value (`x.singleton_methods`, `x.methods(false)`): a name of the class side, and of a module an extend mixes in (lr_singleton_mixed) */
+  unsigned char refl_sg_cells;          /* ...the same, in a form that reads the class side's cells (lr_value_sg_list): those of a module an extend mixes in */
   unsigned char refl_method_query;      /* runtime-name method_defined? and its visibility variants */
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
@@ -4883,6 +4884,20 @@ static int lr_list_class_value_shape(const NodeTable *nt, int n) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   return nm && is_instance_method_list(nm) && rk != NK_SelfNode && !nt_is_const_ref_kind(rk);
 }
+/* Is call n a singleton list on a value the run gives (`k.singleton_methods(false)`, `k.methods(false)`: a receiver
+   that is no constant and no self, no block, one argument at most)? On a value that may be a class it becomes an arm
+   per class's constant (cvb_split), which reads that class side's cells as a list on the constant does. */
+static int lr_value_sg_list(const NodeTable *nt, int n) {
+  int recv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
+  const char *nm = recv >= 0 ? nt_str(nt, n, "name") : NULL;
+  if (!nm || nt_ref(nt, n, "block") >= 0) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_SelfNode || nt_is_const_ref_kind(rk)) return 0;
+  int ac = 0; const int *av = call_args(nt, n, &ac);
+  NodeKind ak = ac == 1 ? nt_kind(nt, av[0]) : NK_NONE;
+  if (sp_streq(nm, "methods")) return ac == 1 && (ak == NK_FalseNode || ak == NK_NilNode);
+  return is_singleton_method_list(nm) && (ac == 0 || ak == NK_FalseNode || ak == NK_TrueNode);
+}
 /* (the frame node x's code belongs to: the nearest def, class, module or `class << x` body, or class builder's
    block, around it; -1 at the top) */
 static int lr_builder_frame(const NodeTable *nt, const int *par, int x) {
@@ -4997,7 +5012,13 @@ static void lr_refl_take(Compiler *c) {
     if (sp_streq(rn, nt_str(nt, n, "name")) && nt_ref(nt, n, "block") < 0 &&
         (is_singleton_method_list(rn) ||
          (sp_streq(rn, "methods") && ac == 1 && (nt_kind(nt, av[0]) == NK_FalseNode || nt_kind(nt, av[0]) == NK_NilNode)))) {
-      r->refl_sg_any = 1;
+      /* (on a value that may be a class, the list is an arm per class's constant, which reads the class side's
+         cells as a constant's list does: lr_value_sg_list) */
+      if (lr_value_sg_list(nt, n)) {
+        r->refl_sg_cells = 1;
+        r->refl_cell_list |= 1;
+      }
+      else r->refl_sg_any = 1;
       continue;
     }
     if (sp_streq(rn, nt_str(nt, n, "name")) && lr_builder_list(c, n)) continue;
@@ -12697,6 +12718,7 @@ static int lr_refl_has(char *const *l, int n, const char *name) {
    way: such a reader answers a def by its table, whichever name it lists. A body's version it reads by the cells
    (cplan_list_cells), so no reader asks the body's late bit. (The instance side: lr_late_asked.) */
 static int lr_refl_wide(const LoadRecord *r) {
+  /* (a value's singleton list that reads the cells, as its arms per class do, lr_value_sg_list, is no such reader) */
   return r->refl_any || r->refl_sg_any || (r->refl_cell_list & 4);
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
@@ -12902,7 +12924,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
      calls' agree whichever method the calls run, and a call before the def takes the builtin's) */
   int held_builtin = cside && lr_builtin_singleton_ends(c, h->a, 1, x->name);
   if (!extent && !beside && !held_builtin &&
-      ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
+      ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || ((r->refl_sg_any || r->refl_sg_cells) && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
     return 0;
   *maker = !extent && !beside && !cside && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
   /* A direct accessor capture uses the definition at the bind (ct_accessor_met).
@@ -13114,6 +13136,7 @@ static void lr_late_make(Compiler *c) {
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
+    if (!ls && (r->refl_cell_list & 1) && lr_value_sg_list(c->nt, id)) ls = 1;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
     int query = r->refl_method_query && !pa && lr_dynamic_method_query(c->nt, id, pq, pac, pav);
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
@@ -19246,6 +19269,8 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     return ELAB_YES;
   }
   const Scope *v = nt_kind(c->nt, a) == NK_DefNode ? comp_scope_of(c, id) : NULL;
+  /* (a proc form runs where the method it clones would, a replaced version's until the version ends) */
+  if (v && v->is_proc_form && v->pf_source > 0 && v->pf_source <= c->nscopes) v = &c->scopes[v->pf_source - 1];
   if (v && v->def_node == a && v->replaced && elab_body_def(c, id) == a &&
       elab_version_end(c, v->class_id, v->name, v->is_cmethod, a, &end) == ELAB_YES &&
       !elab_version_captured(c, v->name) && elab_runs_with(c, id, a)) {

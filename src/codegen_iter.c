@@ -2737,7 +2737,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
         emit_block_arg_coerced_lv(c, yargs[yi], ol, ot, b);
     }
     else if (dv >= 0) {
-      emit_block_default(c, ol, dv, ot, bi, b);
+      emit_block_default_arm(c, ol, dv, ot, bi, indent, b);
     }
     else {
       buf_puts(b, odflt);
@@ -2846,7 +2846,9 @@ static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
      after it), one that never returns, or one no class answers (`nil.at(0)`,
      its placeholder 0) */
   return want_ty != TY_POLY || g_promote_mode ||
-         call_answers_no_value(c, tail) || call_never_returns(c, tail) || call_unanswered_boxed(c, tail);
+         call_answers_no_value(c, tail) || call_never_returns(c, tail) || call_unanswered_boxed(c, tail) ||
+         /* (a number's operator over such a raise, `2 * b.missing`: the C number, not a box) */
+         (recv >= 0 && ty_is_int_or_float(repr_as_ty(c, recv)) && is_arith_op(nt_str(c->nt, tail, "name")));
 }
 
 /* Is id an ivar write whose statement form ends in its assigned mark
@@ -2894,7 +2896,7 @@ static int block_site_tail_untyped(Compiler *c) {
    statement expression whose value is the block's, read into a slot of
    type want_ty. */
 static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent, int as_expr,
-                                      TyKind want_ty, int want_h, int want_oint) {
+                                      TyKind want_ty, int want_h, int want_oint, const char *frame, int frame_first) {
   /* want_ty: the consumer's slot type for the block's value (the YieldNode's
      unified type). A poly slot must receive sp_RbVal even when THIS block's
      tail is concrete (a yield-result union of an rbs-seeded Hash and a class
@@ -2922,6 +2924,11 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
   #define BI_BLOCK_SIDE() bi_block_side(&bi)
   #define BI_METHOD_SIDE() bi_method_side(&bi)
   if (as_expr) buf_puts(b, "({ ");
+  if (frame && frame_first) {
+    /* the values that do something or read the registers run ahead, out of the block's frame */
+    emit_args_before_match_regs(c, yargs, yc, g_pre);
+    buf_puts(b, frame);
+  }
   /* Bind the call's literal block as a value; lexical yield stays unchanged. */
   const char *bpn = used_block_param(c, blk);
   if (bpn && bpn[0]) {
@@ -2948,6 +2955,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     BI_METHOD_SIDE();
   }
   emit_block_binds(c, blk, yargs, yc, b, indent, as_expr, &bi);
+  /* the binds ran the yielded values, in the yielding method's `$~` frame */
+  if (frame && !frame_first) buf_puts(b, frame);
   /* a parameter bound from a versioned loop's index reads as that index in
      the body (hcv_alias_param), on the block's side below; a yield that
      spreads binds its parameters from the gathered values, not argument k
@@ -3581,6 +3590,18 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
   #undef BI_METHOD_SIDE
 }
 
+/* Does binding block blk's parameters itself run in the block's `$~` frame: a `&` parameter, whose proc records
+   the frame, or a default that reads or sets the registers? */
+static int block_binds_in_match_frame(Compiler *c, int blk) {
+  const char *bpn = used_block_param(c, blk);
+  if (bpn && bpn[0]) return 1;
+  for (int i = 0; block_opt_name(c, blk, i); i++)
+    if (subtree_touches_match_regs(c, block_opt_default(c, blk, i))) return 1;
+  for (int i = 0; block_keyword_name(c, blk, i); i++)
+    if (subtree_touches_match_regs(c, block_keyword_default(c, blk, i))) return 1;
+  return 0;
+}
+
 /* A literal block that reads or writes `$~` and its derived registers runs
    in its caller's, where the method yielding to it has a frame of its own
    (inline_block_re_frame) */
@@ -3588,18 +3609,18 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
                          TyKind want_ty, int want_h, int want_oint) {
   int blk = g_cg.yield.block_id;
   int rf = inline_block_re_frame(blk);
-  if (!rf || !subtree_touches_match_regs(c, nt_ref(c->nt, blk, "body"))) {
-    emit_block_invoke_spliced(c, site, b, indent, as_expr, want_ty, want_h, want_oint);
+  if (!rf || (!subtree_touches_match_regs(c, nt_ref(c->nt, blk, "body")) && !block_binds_in_match_frame(c, blk))) {
+    emit_block_invoke_spliced(c, site, b, indent, as_expr, want_ty, want_h, want_oint, NULL, 0);
     return;
   }
   int t = ++g_tmp;
-  if (as_expr) buf_puts(b, "({ ");
-  else { emit_indent(b, indent); buf_puts(b, "{\n"); emit_indent(b, indent + 1); }
-  buf_printf(b, "sp_re_frame _sp_ry%d SP_CLEANUP(sp_re_frame_pop); sp_re_yield_enter(&_sp_ry%d, &_sp_rf_y%d);", t, t, rf - 1);
-  buf_puts(b, as_expr ? " " : "\n");
-  emit_block_invoke_spliced(c, site, b, as_expr ? indent : indent + 1, as_expr, want_ty, want_h, want_oint);
-  if (as_expr) buf_puts(b, "; })");
-  else { emit_indent(b, indent); buf_puts(b, "}\n"); }
+  char frame[160];
+  snprintf(frame, sizeof frame, "sp_re_frame _sp_ry%d SP_CLEANUP(sp_re_frame_pop); sp_re_yield_enter(&_sp_ry%d, &_sp_rf_y%d);%s",
+           t, t, rf - 1, as_expr ? " " : "\n");
+  if (!as_expr) { emit_indent(b, indent); buf_puts(b, "{\n"); }
+  emit_block_invoke_spliced(c, site, b, as_expr ? indent : indent + 1, as_expr, want_ty, want_h, want_oint,
+                            frame, block_binds_in_match_frame(c, blk));
+  if (!as_expr) { emit_indent(b, indent); buf_puts(b, "}\n"); }
 }
 
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,

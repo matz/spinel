@@ -1535,6 +1535,12 @@ static int warn_unresolved_pos(Compiler *c, int id) {
   return 1;
 }
 
+/* Is name an attribute or a member that instances of class k are sure to have as their index or rindex? Not where
+   an Object, Kernel or BasicObject reopening holds the name, nor where the program takes a method of the name away. */
+static int class_reads_index(Compiler *c, int id, int k, const char *name) {
+  return is_string_index(name) && !c->classes[k].is_native_class && !is_builtin_reopen(c->classes[k].name) &&
+         call_attr_target(c, id, k, name, CT_ATTR, NULL) && !root_reopen_holds(c, name) && !oa_name_may_be_removed(c, name);
+}
 /* A block-carrying call on a POLY receiver whose name an instantiated user
    class also owns as a block-taking method (it yields, or keeps a real &blk).
    The element-loop emitters assume the receiver is a builtin container and
@@ -1595,6 +1601,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) continue;
     if (is_each_name(name) && cls_fact_excludes(c, recv, k)) continue;
     int mi = call_target(c, id, k, name, 0, NULL);
+    /* (an attribute or a member of the name is the instance's, which the element loop does not have) */
+    if (mi < 0 && class_reads_index(c, id, k, name)) owned = 1;
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     int takes = m->yields || (m->blk_param && m->blk_param[0]);
@@ -18575,6 +18583,16 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
   view_unbind(g_argov.n - 1);
   buf_puts(b, pick ? "; }); })" : "; })");
 }
+/* A method of the program named as a case mapping does not answer a String or Symbol receiver unless it is one of
+   that class, or of Object or a module of theirs. */
+static int case_name_left_builtin(Compiler *c, TyKind rt, const char *name) {
+  const char *const own[] = { rt == TY_SYMBOL ? "Symbol" : "String", "Object" };
+  for (int i = 0; i < 2; i++) {
+    int k = comp_builtin_class_named(c, own[i]);
+    if (k >= 0 && comp_method_in_chain(c, k, name, NULL) >= 0) return 0;
+  }
+  return 1;
+}
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
@@ -18593,7 +18611,7 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   if (rt != TY_STRING && rt != TY_SYMBOL) return 0;
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
-  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name))) return 0;
+  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name) && !case_name_left_builtin(c, rt, name))) return 0;
   if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
   if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {
@@ -20235,6 +20253,34 @@ static int vis_recv_class_varies(Compiler *c, int cid) {
   for (int i = 0; i < nd && ds; i++)
     if (ds[i] != cid && c->classes[ds[i]].instantiated && !c->classes[ds[i]].is_native_class) return 1;
   return 0;
+}
+/* Kernel#initialize_copy (initialize_dup, initialize_clone) sent to a receiver typed true or false, an Integer, a
+   Float or a Symbol, where no class of the program defines its own: the value is frozen, so the call answers the
+   value given itself and raises FrozenError naming it given anything else, as CRuby's does. 1 if emitted. */
+static int emit_immediate_init_copy(Compiler *c, int id, TyKind grt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0 || !nm || argc != 1 || !(grt == TY_BOOL || grt == TY_INT || grt == TY_FLOAT || grt == TY_SYMBOL) ||
+      !(is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) ||
+      !(nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) || nt_ref(nt, id, "block") >= 0 ||
+      nt_kind(nt, argv[0]) == NK_SplatNode ||
+      an_user_defines_method(c, "initialize_copy") || an_user_defines_method(c, nm))
+    return 0;
+  Repr rr = repr_of(c, id);
+  TyKind ret = rr.as_ty;
+  const char *self_v = rr.kind == RK_BOXED || ret == TY_POLY ? "_t%d" : ret != grt ? NULL
+                     : grt == TY_FLOAT ? "_t%d.v.f" : grt == TY_SYMBOL ? "(sp_sym)_t%d.v.i" : "_t%d.v.i";
+  if (!self_v) return 0;
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; if (!sp_poly_equal(_t%d, _t%d)) sp_raise_frozen_obj(_t%d, sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]),"
+                " sp_poly_class_name(_t%d))); ", tr, ta, tr, tr);
+  buf_printf(b, self_v, tr);
+  buf_puts(b, "; })");
+  return 1;
 }
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
@@ -22930,6 +22976,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        what CRuby does. */
     int value_gap = cplan_missing_value_method(c, id, grt, name);
     if (grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
+        /* (a call of a method that only raises: this one is never made) */
+        grt == TY_VOID ||
         grt == TY_STRING || grt == TY_FLOAT || grt == TY_BOOL ||
         grt == TY_COMPLEX || grt == TY_RATIONAL || grt_builtin_cls ||
         grt == TY_SYMBOL || grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE ||
@@ -22996,8 +23044,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* (Object#initialize_copy and its kin on a boxed value, one read out of an Array, where no class of the
          program defines its own: an object of the program's answers itself, as the direct call's arm has it
          (emit_call_object_override_arms); any other value misses as before. The receiver runs nothing, so the miss
-         reads it again; the argument runs in either arm, once) */
-      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 && grt == TY_POLY &&
+         reads it again; the argument runs in either arm, once). nil, true, false, a number or a Symbol is frozen:
+         Kernel#initialize_copy answers it given itself, and raises FrozenError naming it for anything else */
+      if (g_gate_raise && emit_immediate_init_copy(c, id, grt, b)) return 1;
+      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 &&
+                  (grt == TY_POLY || grt == TY_NIL) &&
                   (is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) &&
                   sp_streq(dflt, "sp_box_nil()") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
                   !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm);
@@ -23009,6 +23060,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr, tr);
         emit_expr_for_effect(c, argv[0], b);
         buf_printf(b, "), _t%d) : ", tr);
+        int ta = ++g_tmp;
+        buf_printf(b, "(_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_FLT ||"
+                      " _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_BIGINT) ? ({ sp_RbVal _t%d = ", tr, tr, tr, tr, tr, tr, ta);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; if (!sp_poly_equal(_t%d, _t%d)) sp_raise_frozen_obj(_t%d, sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]),"
+                      " sp_poly_class_name(_t%d))); _t%d; }) : ", tr, ta, tr, tr, tr);
         icv = view_bind(recv, "_t%d", tr);
       }
       if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
@@ -31374,41 +31431,26 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      a block-carrying call, and a callee that yields (its C signature grows a
      block parameter). */
   {
+    int ecls0 = -1;
     const char *bn0 = nt_str(c->nt, id, "name");
-    int bmi0 = bn0 ? call_target(c, id, -1, bn0, CT_TOP, NULL) : -1;
-    if (bmi0 >= 0 && nt_ref(c->nt, id, "receiver") < 0 &&
-        nt_ref(c->nt, id, "block") < 0 &&
-        !(bmi0 < c->nscopes && c->scopes[bmi0].yields)) {
-      Scope *esc0 = comp_scope_of(c, id);
-      int ecls0 = g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
-      /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
-         class a copy is made for, or of the scope's; a class or module body's own class method) */
-      int shad0 = cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
-                  cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
-      /* a descendant of self's class overrides the def: the dispatch on
-         self's class below, the def its default (cplan_self_root_override) */
-      if (!shad0 && g_cg.self.ie_class_id < 0 && (g_cg.self.emitting_class_id < 0 || g_cg.self.emitting_class_id == ecls0) &&
-          cplan_root_switch(c, id, ecls0)) shad0 = 1;
-      /* Module#name on a class precedes a top-level def on Object. */
-      if (!shad0 && g_cg.self.ie_class_id < 0 && is_class_name_name(bn0) && call_is_cmethod_class_name(c, id)) shad0 = 1;
-      if (!shad0) {
-        if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
-        /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry
-           raises naming main, so the raise where its version cell is still unset names this self) */
-        const LocalVar *lg = ecls0 >= 0 ? cplan_top_def_live_cell_var(c, id, bn0) : NULL;
-        if (lg) {
-          buf_puts(b, "((");
-          buf_printf(b, repr_slot_kind(c, lg) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lg->name);
-          buf_puts(b, ") ? (");
-          emit_method_call(c, id, b);
-          buf_puts(b, ") : (");
-          emit_self_undef_raise(c, id, b);
-          buf_puts(b, "))");
-          return;
-        }
+    if (cplan_bare_top_def(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id, &ecls0) >= 0 &&
+        !(g_cg.self.ie_class_id < 0 && bn0 && is_class_name_name(bn0) && call_is_cmethod_class_name(c, id))) {
+      if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
+      /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry
+         raises naming main, so the raise where its version cell is still unset names this self) */
+      const LocalVar *lg = ecls0 >= 0 ? cplan_top_def_live_cell_var(c, id, bn0) : NULL;
+      if (lg) {
+        buf_puts(b, "((");
+        buf_printf(b, repr_slot_kind(c, lg) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lg->name);
+        buf_puts(b, ") ? (");
         emit_method_call(c, id, b);
+        buf_puts(b, ") : (");
+        emit_self_undef_raise(c, id, b);
+        buf_puts(b, "))");
         return;
       }
+      emit_method_call(c, id, b);
+      return;
     }
   }
   const NodeTable *nt = c->nt;

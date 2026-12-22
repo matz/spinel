@@ -28102,11 +28102,53 @@ int elab_source_values_const(Compiler *c, const char *name) {
 int elab_consts_by_value(Compiler *c, int unheld) {
   return lr_consts_by_value(c, unheld, 1);
 }
+/* Is call `id` in the body of a def nothing can call, so that it never
+   runs? So for a def of two or more required parameters whose name is no
+   core method's (which Ruby may call by itself: initialize, []=,
+   respond_to_missing?) and that the program names in no call, Symbol or
+   String, where it takes no Method and makes no alias of a name it
+   computes. (A send of a computed name that handed such a def its arguments
+   carries two of them, for which lr_consts_by_value answers yes by itself.)
+   *spelled holds the names, gathered at the first ask: *built is then 1, or
+   2 where a name is computed. */
+static int lr_in_uncalled_def(Compiler *c, int id, SpStrIntMap *spelled, int *built) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int d = -1, rn = 0;
+  for (int from = id, q = par[id]; q >= 0; from = q, q = par[q])
+    if (nt_kind(nt, q) == NK_DefNode) { d = nt_ref(nt, q, "body") == from ? q : -1; break; }
+  const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+  int pn = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  if (pn >= 0) nt_arr(nt, pn, "requireds", &rn);
+  if (!dn || rn < 2 || core_method_name_any(dn) || core_class_value_name_any(dn) || bop_core_name(dn)) return 0;
+  if (!*built) {
+    *built = 1;
+    static const struct { NodeKind k; const char *f; } names[] = {
+      { NK_CallNode, "name" }, { NK_SymbolNode, "value" }, { NK_StringNode, "content" } };
+    for (int q = 0; q < 3; q++) {
+      int n = 0;
+      const int *v = nt_nodes_of_kind(nt, names[q].k, &n);
+      for (int i = 0; i < n; i++) {
+        const char *w = nt_str(nt, v[i], names[q].f);
+        if (w) sp_strint_put_copy(spelled, w, 1, 256);
+        if (q > 0) continue;
+        int u = 0, an = 0;
+        const char *m = call_sent_name(nt, v[i], &u);
+        if (!m || !(is_alias_method_name(m) || is_method_object_name(m) || sp_streq(m, "singleton_method") ||
+                    sp_streq(m, "public_instance_method"))) continue;
+        const int *av = call_args(nt, v[i], &an);
+        for (int j = u; j < an; j++) if (!vis_arg_name(nt, av[j])) *built = 2;
+      }
+    }
+  }
+  return *built == 1 && !sp_strint_get(spelled, dn, 0);
+}
 /* ...with `arms` 0, a computed send's arms (dyn_arm) left out: the calls
    desugar_dynamic_send makes, after the record may have been asked */
 static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   const NodeTable *nt = c->nt;
-  int hit = 0, n = 0;
+  int hit = 0, n = 0, built = 0;
+  SpStrIntMap spelled; memset(&spelled, 0, sizeof spelled);
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !hit && i < n; i++) {
     if (!arms && nt_int(nt, v[i], "dyn_arm", 0)) continue;
@@ -28135,9 +28177,12 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
         NodeKind k = nt_kind(nt, av[j]);
         splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
       }
-      hit = splat || an > u;
+      /* (one in the body of a method nothing calls never runs: net/protocol's
+         Protocol.protocol_param) */
+      hit = (splat || an > u) && !lr_in_uncalled_def(c, v[i], &spelled, &built);
     }
   }
+  sp_strint_clear_owned(&spelled); sp_strint_free_refs(&spelled);
   v = unheld ? nt_nodes_of_kind(nt, NK_DefNode, &n) : NULL;
   for (int i = 0; !hit && v && i < n; i++) hit = is_const_missing_name(nt_str(nt, v[i], "name"));
   return hit;

@@ -326,6 +326,22 @@ spinel: 1 refusal, nothing written
 == test/reject/attr_loop_undone_ivar.rb [promote] rc=1
 spinel: test/reject/attr_loop_undone_ivar.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/attr_macro_module_eval_by_alias.rb [default] rc=1
+spinel: test/reject/attr_macro_module_eval_by_alias.rb:8: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/attr_macro_module_eval_by_alias.rb:20: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/attr_macro_module_eval_by_alias.rb [promote] rc=1
+spinel: test/reject/attr_macro_module_eval_by_alias.rb:8: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/attr_macro_module_eval_by_alias.rb:20: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/attr_macro_module_eval_by_method_object.rb [default] rc=1
+spinel: test/reject/attr_macro_module_eval_by_method_object.rb:8: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/attr_macro_module_eval_by_method_object.rb:18: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/attr_macro_module_eval_by_method_object.rb [promote] rc=1
+spinel: test/reject/attr_macro_module_eval_by_method_object.rb:8: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/attr_macro_module_eval_by_method_object.rb:18: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/attr_reader_in_extended_module_method_subclass_super.rb [default] rc=1
 spinel: test/reject/attr_reader_in_extended_module_method_subclass_super.rb:8: Module#attr_reader in a method body is not supported where a subclass's method of the name calls super: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/attr_reader_in_extended_module_method_subclass_super.rb [promote] rc=1

@@ -8621,8 +8621,8 @@ static int fwd_block_typed_callable(Compiler *c, int id) {
   if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
       (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode))
     return 0;
-  TyKind xt = infer_type(c, ex);
-  return xt == TY_PROC || xt == TY_METHOD || xt == TY_CURRY || xt == TY_POLY;   /* (a boxed one is converted as it is for a boxed receiver) */
+  Repr xr = repr_of(c, ex);
+  return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;   /* (a boxed one is converted as it is for a boxed receiver) */
 }
 int fwd_typed_ary_to_driver(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");

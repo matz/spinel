@@ -4554,6 +4554,11 @@ static void emit_const_mixin_choice(ConstMixinChoice choice, int bytes, Buf *b) 
   }
 }
 
+static const LocalVar *const_mixin_fallback_slot(Compiler *c, int id) {
+  const char *key = elab_const_mixin_fallback(c, id);
+  HolderRef alt;
+  return key && holder_const_slot(c, id, key, &alt) ? alt.lv : NULL;
+}
 /* A held constant's read (holder_slot_buf, a String's handle) that names a constant a conditional include or
    prepend brings (elab_const_keys's cmx_mod, as emit_constant_expr reads it): the module's where the run made
    the class hold it; where it did not, the one later in the lookup (cmx_alt) where that one is held alike, and
@@ -4563,18 +4568,11 @@ int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (!lv || id < 0 || nt_kind(nt, id) != NK_ConstantReadNode || const_has_flag(lv)) return 0;
   int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   if (cmod < 0 || ccls < 0 || cmod >= c->nclasses || ccls >= c->nclasses) return 0;
-  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
-  const LocalVar *lb = NULL;
-  if (alt >= 0) {
-    int own = nt_const_id(nt, id);
-    nt_const_id_set((NodeTable *)nt, id, alt);
-    lb = comp_const_at(c, id);
-    nt_const_id_set((NodeTable *)nt, id, own);
-    if (lb && (lb == lv || const_has_flag(lb) || lb->type != lv->type)) lb = NULL;
-    if (lb) {
-      Repr ra = repr_of_slot(c, lv), rb = repr_of_slot(c, lb);
-      if (ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle || ra.big != rb.big) lb = NULL;
-    }
+  const LocalVar *lb = const_mixin_fallback_slot(c, id);
+  if (lb && (lb == lv || const_has_flag(lb) || lb->type != lv->type)) lb = NULL;
+  if (lb) {
+    Repr ra = repr_of_slot(c, lv), rb = repr_of_slot(c, lb);
+    if (ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle || ra.big != rb.big) lb = NULL;
   }
   if (lb) {
     buf_printf(b, "(*(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? &cst_%s : &cst_%s))", ccls, cmod, lv->name, lb->name);
@@ -4594,11 +4592,6 @@ int emit_const_get_mixin(Compiler *c, int id, int k, const char *nm, const Local
   if (!const_mixin_choice(c, id, k, nm, lv, &choice)) return 0;
   emit_const_mixin_choice(choice, repr_storage_is_handle(lv->type) && !native_handle_wanted(c, id), b);
   return 1;
-}
-static const LocalVar *const_mixin_fallback_slot(Compiler *c, int id) {
-  const char *key = elab_const_mixin_fallback(c, id);
-  HolderRef alt;
-  return key && holder_const_slot(c, id, key, &alt) ? alt.lv : NULL;
 }
 static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   if (own && lv->init_guarded && nt_kind(c->nt, id) == NK_ConstantReadNode) {

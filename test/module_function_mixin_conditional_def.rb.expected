@@ -1,0 +1,10 @@
+:nc
+:then
+undefined method 'late' for module 'Outer::SkippedFn'
+:late
+undefined method 'late' for module Outer::SkippedFn
+undefined method 'own' for module 'OwnSkipped'
+undefined method 'pc' for class 'Hidden'
+undefined method 'pc' for an instance of Hidden
+private method 'sc' called for an instance of Shown
+:sc

@@ -7096,15 +7096,20 @@ static void mf_copy_scope(Compiler *c, int cls, int si, const char *name) {
 static void mf_copy_arms(Compiler *c, int cls, int disp, int at, int own) {
   const NodeTable *nt = c->nt;
   const char *base = c->scopes[disp].name;
-  if (c->scopes[disp].class_id != cls || !base || !nt_int(nt, c->scopes[disp].def_node, "cond_lone_disp", 0)) return;
+  int dc = c->scopes[disp].class_id;
+  if (dc < 0 || !base || !nt_int(nt, c->scopes[disp].def_node, "cond_lone_disp", 0)) return;
+  /* (a dispatcher of a module cls includes gives cls copies of that module's arms: the word in front of the copy
+     raised NameError where none had run, cdef_lone_word_checks, so the record need only not rule them out) */
+  if (dc != cls && (own || !comp_class_is_module(c, &c->classes[dc]))) return;
   int len = (int)strlen(base), sure = 0, n0 = c->nscopes;
   LoadPoint p = elab_point_of(c, at);
   for (int mi = 0; mi < n0 && !sure; mi++)
-    sure = c->scopes[mi].class_id == cls && !c->scopes[mi].is_cmethod && mf_arm_of(nt, c->scopes[mi].def_node, base, len) &&
-           elab_own_method_at(c, cls, c->scopes[mi].name, p) == ELAB_YES;
+    sure = c->scopes[mi].class_id == dc && !c->scopes[mi].is_cmethod && mf_arm_of(nt, c->scopes[mi].def_node, base, len) &&
+           (dc == cls ? elab_own_method_at(c, dc, c->scopes[mi].name, p) == ELAB_YES
+                      : elab_own_method_at(c, dc, c->scopes[mi].name, p) != ELAB_NO);
   for (int mi = 0; sure && mi < n0; mi++) {
     const Scope *s = &c->scopes[mi];
-    if (s->class_id != cls || s->is_cmethod || !mf_arm_of(nt, s->def_node, base, len)) continue;
+    if (s->class_id != dc || s->is_cmethod || !mf_arm_of(nt, s->def_node, base, len)) continue;
     if (own) { mf_mark(c, mi); continue; }
     int had = 0;
     for (int k = 0; k < c->nscopes && !had; k++)

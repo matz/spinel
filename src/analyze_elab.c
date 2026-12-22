@@ -21870,6 +21870,27 @@ int elab_lexical_header(const NodeTable *nt, const int *par, int id) {
   return -1;
 }
 
+/* The class a header of the same kind (class or module) opened under owner
+   and leaf in another region than header node's: the walk can reach a file
+   placed in a region of its own ahead of one that file requires, so that
+   header runs after node (elab_req_before) though its class was made
+   first. Both open the one constant. -1 for none. */
+static int lr_walked_header_class(Compiler *c, int owner, const char *leaf, int node) {
+  LoadRecord *r = c->lrec;
+  if (r->nregion < 2) return -1;
+  LoadPoint p = elab_point_of(c, node);
+  const LrHist *h = p.region >= 0 ? lr_hist(r, LR_KEY_CONST, lr_const_owner(owner), leaf, 0) : NULL;
+  for (int i = 0; h && i < h->n; i++) {
+    int n = h->v[i].node;
+    if (n < 0 || n == node || nt_kind(c->nt, n) != nt_kind(c->nt, node)) continue;
+    LoadPoint q = elab_point_of(c, n);
+    if (q.region < 0 || q.region == p.region) continue;
+    int k = elab_header_class(c, n, NULL, NULL);
+    if (k >= 0) return k;
+  }
+  return -1;
+}
+
 /* As the scope walk reaches class or module header `node`, which stands
    at *pos, before registration opens its class: its entity, (owner, leaf).
    `class X` names X in the class whose body is its lexical scope (a
@@ -22103,6 +22124,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
      top-level header reopens the class of its name such an opening made) */
   if (h->want == LR_NEW && h->owner >= 0 && h->leaf) {
     int u = elab_unplaced_header_class(c, h->owner, h->leaf);
+    if (u < 0) u = lr_walked_header_class(c, h->owner, h->leaf, node);
     if (u >= 0) h->want = u;
   }
   /* (...and a header itself at no point of its own, in a lambda's body in a class or

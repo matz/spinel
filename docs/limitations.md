@@ -173,10 +173,11 @@ context's certificate and key to a server that asks for one. A server asks
 only once the program sets `verify_mode` (or calls `set_params`), and checks
 what it gets against its `cert_store`, which is empty unless one is given
 (CRuby's `set_params` gives it the system's). `verify_mode` reads
-`VERIFY_NONE` before it is set, as CRuby's does, and a client's connect does
-not verify then: a raw TLS client calls `set_params` or sets `verify_mode`
-and `verify_hostname` itself. `Net::HTTP` and `Net::SMTP` call `set_params`,
-and verify the server by default.
+`VERIFY_PEER` and `verify_hostname` true before they are set, and a client's
+connect verifies then, where CRuby's read `VERIFY_NONE` and false and does not
+verify: a deliberate difference, so that a client that sets nothing never
+accepts any certificate silently. `Net::HTTP` and `Net::SMTP` call
+`set_params`, and verify the server by default, as in CRuby.
 `set_params` reads `verify_mode` and `verify_hostname` from its params, hands
 `min_version`, `max_version`, `cert_store`, `cert`, `key`, `extra_chain_cert`,
 `alpn_protocols`, `servername_cb`, `verify_depth` and `verify_callback` to their

@@ -306,9 +306,10 @@ module OpenSSL
     # (#9341): there is no setup step, and nothing to free. A client sends
     # them to a server that asks for a certificate.
     #
-    # verify_mode reads VERIFY_NONE until it is set, as CRuby's does, and a
-    # server asks for a client certificate only once the program has set it
-    # (4a in #9341).
+    # verify_mode reads VERIFY_PEER until it is set, and a client verifies
+    # then, where CRuby's reads VERIFY_NONE and accepts any certificate: a
+    # deliberate difference (docs/limitations.md). A server asks for a client
+    # certificate only once the program has set it, as CRuby's does.
     class SSLContext
       attr_reader :verify_mode
       attr_accessor :verify_hostname
@@ -336,9 +337,9 @@ module OpenSSL
       SESSION_CACHE_NO_INTERNAL_STORE = 0x200
 
       def initialize(version = nil)
-        @verify_mode = VERIFY_NONE
+        @verify_mode = VERIFY_PEER
         @setup_verify_mode = nil
-        @verify_hostname = false
+        @verify_hostname = true
         @cert_store = nil
         @cert = nil
         @key = nil

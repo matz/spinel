@@ -1,5 +1,3 @@
-0
-false
 1
 true
 "0"
@@ -66,7 +64,7 @@ TypeError
 nil
 RangeError
 nil
-0
+OpenSSL::SSL::SSLContext
 wrong argument type nil (expected OpenSSL/SSL/CTX)
 wrong argument type Integer (expected OpenSSL/SSL/CTX)
 wrong argument type String (expected OpenSSL/SSL/CTX)

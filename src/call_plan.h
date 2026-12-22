@@ -2452,6 +2452,17 @@ typedef struct {
    its Scope index, owner, and visibility independently of the receiver's
    physical representation. */
 CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name);
+/* Does class k answer call `call`'s `name` itself: a def, an attr_reader,
+   or an alias (`alias to_a children`), which would otherwise run for a nil
+   receiver as the method it names? */
+int cplan_class_answers_name(Compiler *c, int call, int k, const char *name);
+/* The program method (NilClass's or Object's) that runs for a nil value in
+   an optional Integer/Float slot at call `id`, when the number's own class
+   (Integer/Float or Numeric) does not already resolve to the same method
+   (and for Object's method, only when the number overrides the name). Sets
+   `*nilcls` (when non-NULL) to 1 for NilClass's method, 0 for Object's;
+   returns the Scope index or -1. */
+int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *name, int *nilcls);
 /* nil's answer to respond_to?(name) by the first method of the program's
    on NilClass, Object, Kernel or BasicObject (-1 for none; 0 when an undef
    hides it). include_all is 1 or 0 when known, -1 when only the run time

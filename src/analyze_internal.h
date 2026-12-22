@@ -1887,6 +1887,7 @@ void scope_read_keys_from(Compiler *c);
 void topup_forwarding_arity(Compiler *c);
 void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
+void mark_captured_init_values(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
 void mark_overtaken_class_vars(Compiler *c);

@@ -6336,6 +6336,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         else buf_printf(b, "%s%s%s", str_handle_face_open(sc_handle), sc_get_e, str_handle_face_close(sc_handle));
         buf_puts(b, ";\n");
       }
+      /* keyword parameters take their defaults, a **kwrest an empty Hash */
+      if (block_keyword_name(c, block, 0) || block_kwrest_name(c, block))
+        emit_block_kw_binds(c, block, -1, comp_scope_of(c, block), b, bodyIndent, 0, NULL);
       emit_loop_body(c, body, b, bodyIndent);
     }
     emit_indent(b, indent); buf_puts(b, "}\n");

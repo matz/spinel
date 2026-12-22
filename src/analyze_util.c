@@ -3489,11 +3489,12 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
       c->anon_struct_ids = ids;
       c->n_anon_struct_ids = 0;
       for (int k = 0; k < c->nclasses; k++)
-        if (c->classes[k].is_anon_struct) c->anon_struct_ids[c->n_anon_struct_ids++] = k;
+        if (c->classes[k].is_anon_struct || c->classes[k].record_call1) c->anon_struct_ids[c->n_anon_struct_ids++] = k;
       c->anon_struct_ids_valid = 1;
     }
     else {
       for (int k = 0; k < c->nclasses; k++) {
+        if (c->classes[k].record_call1 == val + 1) return k;
         if (!c->classes[k].is_anon_struct) continue;
         int w = c->classes[k].def_node;
         if (w >= 0 && (nt_ref(nt, w, "value") == val || w == val)) return k;
@@ -3503,6 +3504,10 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
   }
   for (int q = 0; q < c->n_anon_struct_ids; q++) {
     int k = c->anon_struct_ids[q];
+    if (c->classes[k].record_call1) {
+      if (c->classes[k].record_call1 == val + 1) return k;
+      continue;
+    }
     int w = c->classes[k].def_node;
     /* keyed by a write node (k = Struct.new -> def_node's value is the call),
        or, for an inline `Data.define(...).method(...)` receiver, keyed by the
@@ -6083,6 +6088,10 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
     else {
       ft = all ? yvt_forwarded_value(c, cmi) : yield_value_type(c, cmi);
       if (all) ft = yvt_join(ft, yvt_via_super(c, cmi, 1));
+      /* (a nil block beside a Float one joins to the Float, the nil riding
+         beside the value: the child's blocks still differ, and the one
+         super node that hands them on serves both) */
+      if (all && ft != TY_POLY && ty_is_int_or_float(ft) && yield_value_diverges(c, cmi)) ft = TY_POLY;
       else if (ft == TY_UNKNOWN) ft = yvt_via_super(c, cmi, 0);
     }
     if (ft == TY_VOID) ft = TY_NIL;
@@ -6097,7 +6106,12 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) { return yvt_via_super(c,
    enters it: poly where two of them differ, since the one node that hands it
    on serves them all. */
 TyKind method_block_value(Compiler *c, int mi) {
-  return yvt_join(yvt_forwarded_value(c, mi), yvt_via_super(c, mi, 1));
+  TyKind t = yvt_join(yvt_forwarded_value(c, mi), yvt_via_super(c, mi, 1));
+  /* `{ 2.5 }` and `{ nil }` join to a Float whose nil rides beside it, but
+     the super node's slot is the plain Float: blocks that differ so box it,
+     or the nil was converted to a Float and raised TypeError */
+  if (ty_is_int_or_float(t) && yield_value_diverges(c, mi)) return TY_POLY;
+  return t;
 }
 /* Whether a yield-inlined method's block value type DIVERGES across its call
    sites (one caller's block returns int, another's an object): the shared
@@ -6131,6 +6145,15 @@ int yield_value_diverges(Compiler *c, int mi) {
       if (!have) { seen = bt; have = 1; continue; }
       if (bt != seen) return 1;
     }
+  }
+  /* The blocks a super chain hands down reach the yield too: a child's
+     `def m = super` entered with `{ 1 }` at one call and `{ "s" }` at
+     another, or a site of mi's own beside a child's, diverge as two direct
+     sites do. Read from the direct sites alone, the yield took the first
+     block's type and a String block's `yield + yield` answered 0. */
+  {
+    TyKind s = yvt_via_super(c, mi, 1);
+    if (!ty_is_unknown_or_void(s) && yvt_join(t, s) == TY_POLY) return 1;
   }
   return 0;
 }

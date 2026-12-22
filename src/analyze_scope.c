@@ -6251,6 +6251,28 @@ void register_singleton_defs(Compiler *c) {
    one ivar, reader and (Struct) writer per member, onto the class the node ->
    class map holds for the write. A class an earlier write of its name, or a
    header, already made a Struct or Data keeps the members it has. */
+/* The class a `class Name` header after constant write `w` (a split's, one of whose branches makes a record class)
+   makes, which reopens what the constant holds: the one class of the name, opened by such a header with no
+   superclass written, no record class already, after the write in the same file. -1 for none. */
+static int split_write_reopened(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, w) == NK_ConstantWriteNode ? nt_str(nt, w, "name") : NULL;
+  if (!nm) return -1;
+  long long wl = nt_int(nt, w, "node_line", 0), wf = nt_int(nt, w, "node_file", 0);
+  int found = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || !sp_streq(ci->name, nm)) continue;
+    if (found >= 0) return -1;
+    int h = ci->def_node;
+    if (h < 0 || nt_kind(nt, h) != NK_ClassNode || class_def_super(nt, h) >= 0 || ci->is_struct || ci->is_data ||
+        ci->record_call1 || ci->is_anon_struct || comp_class_is_module(c, ci) ||
+        nt_int(nt, h, "node_file", 0) != wf || nt_int(nt, h, "node_line", 0) <= wl)
+      return -1;
+    found = k;
+  }
+  return found;
+}
 void register_structs(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
@@ -6289,6 +6311,7 @@ void register_structs(Compiler *c) {
            it): the write names the class it holds when it runs. */
         /* (so does a constant written with what a call answers, the class passed to it: `P = id(Struct.new(:a))`,
            whose method may answer its argument) */
+        int cwrite = -1;
         if (!is_recv) {
           VpUp up;
           int at = id;
@@ -6297,12 +6320,22 @@ void register_structs(Compiler *c) {
             if ((ak == NK_ConstantWriteNode || ak == NK_ConstantPathWriteNode) &&
                 nt_ref(nt, up.parent, "value") == up.node) {
               nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
+              cwrite = up.parent;
               break;
             }
             int call = ak == NK_ArgumentsNode ? par[up.parent] : -1;
             if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "arguments") != up.parent) break;
             at = call;
           }
+        }
+        /* (a header of the constant's name after the write reopens the class the branch makes, `class S` after
+           `S = (w = Struct; ...; w).new(:a)`: the record class is that header's) */
+        int ri = cwrite >= 0 ? split_write_reopened(c, cwrite) : -1;
+        if (ri >= 0) {
+          c->classes[ri].record_call1 = id + 1;
+          c->anon_struct_ids_valid = 0;
+          register_struct_members(c, &c->classes[ri], id);
+          continue;
         }
         ClassInfo *cls = comp_class_new(c, an, id);
         cls->is_anon_struct = 1;
@@ -7602,6 +7635,24 @@ static void alias_init_super_values(Compiler *c, int di) {
     c->scopes[t].init_value = 1;
     s = t;
   }
+}
+
+/* A Method of an initialize (`obj.method(:initialize)`, `instance_method`,
+   `public_method`) answers the body's last value when called, as CRuby's
+   does: where the program names :initialize so, each initialize of the
+   program's answers its value (init_value), not the void of a constructor
+   body. */
+void mark_captured_init_values(Compiler *c) {
+  static const char *const getters[] = { "method", "public_method", "instance_method" };
+  int any = 0;
+  for (int g = 0; g < 3 && !any; g++)
+    for (int id = an_calls_named_first(c, getters[g]); id >= 0 && !any; id = an_calls_named_next(id)) {
+      const char *sym = method_sym_arg(c, id);
+      any = sym && sp_streq(sym, "initialize");
+    }
+  if (!any) return;
+  for (int s = 0; s < c->nscopes; s++)
+    if (!c->scopes[s].is_cmethod && scope_is_initialize(&c->scopes[s])) c->scopes[s].init_value = 1;
 }
 
 /* A String reader alias can capture the builtin before any Ruby body is

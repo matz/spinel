@@ -17478,8 +17478,9 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
      cls_id switch over the writer arms, yielding the assigned value the way
      `[]=` below does. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0) {
-    char base[256];
-    if (cplan_boxed_writer(c, id, name, base, sizeof base)) {
+    SP_NAME(basen);
+    if (cplan_boxed_writer(c, id, name, &basen)) {
+      const char *base = sp_name_str(&basen);
       Repr ar0 = repr_of(c, argv[0]);
       TyKind at = ar0.as_ty;
       int nil_rhs = (ty_is_nil_or_void(at));
@@ -20204,8 +20205,8 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
      `attr_accessor :default` beside Hash#default=: the writer switch
      (emit_poly_index_call) has its arm, and re-enters here for the
      builtin's in its default) */
-  char wbase[256];
-  if (argc == 1 && !has_blk && g_arm.pd_skip != id && cplan_boxed_writer(c, id, name, wbase, sizeof wbase)) return 0;
+  SP_NAME(wbn);
+  if (argc == 1 && !has_blk && g_arm.pd_skip != id && cplan_boxed_writer(c, id, name, &wbn)) return 0;
   unsigned own = an_zero_arg_builtin_shadowed(c, name, argc) ? 0
                  : ty_poly_face_owners(name, argc, has_blk, nt_call_args_plain(nt, id), 0);
   unsigned kinds = own & PF_OWNERS;

@@ -10534,7 +10534,9 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   /* (not a run-time-name send's arm whose receiver's class has a
      method_missing: an arm no method defines is dropped, and the send's
      method_missing is called for its name, as for a name without `?`) */
-  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt)) { *out = TY_BOOL; return 1; }
+  /* (nor a respond_to? probe: its type says whether the receiver has the
+     method, which the name alone does not, desugar_respond_to_probe) */
+  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt) && !nt_int(nt, id, "rt_probe", 0)) { *out = TY_BOOL; return 1; }
 
   if (sp_streq(name, "to_s") || sp_streq(name, "inspect") ||
       sp_streq(name, "chr") || sp_streq(name, "to_str")) { *out = TY_STRING; return 1; }

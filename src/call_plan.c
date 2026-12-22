@@ -9135,7 +9135,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   if (rn && (nt_int(nt, id, "public_capture", 0) || is_public_method_lookup(rn)) &&
       !sp_streq(rn, "public_instance_method")) {
     const char *qm = method_sym_arg(c, id);
-    if (!qm || !elab_method_body_word(c, qm, 0)) return;
+    if (!qm || !(elab_method_body_word(c, qm, 0) || elab_method_vis_gated(c, qm))) return;
     int ci = capture_inst_recv_class(c, id, NULL);
     if (ci >= 0) fn(c, id, qm, ci, 0, arg);
     else {
@@ -9460,7 +9460,7 @@ static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup 
   /* (a module's own where the table answers, its versions more than one: their cells all the same, pres_module_cells) */
   int mod_cells = !sg && pres_module_cells(c, id, e, ml, cls, name);
   if (koc < 0 && ((ml->kind != ML_METHOD && !(ml->kind == ML_TABLE && mod_cells)) || e < 0)) return 0;
-  if ((!mod_cells && !elab_method_body_word(c, name, sg)) ||
+  if ((!mod_cells && !elab_method_body_word(c, name, sg) && (sg || !elab_method_vis_gated(c, name))) ||
       (koc < 0 && elab_method_vis_at(c, cls, name, sg, elab_point_of(c, id)) >= 0))
     return 0;
   int vcls = koc >= 0 ? koc : cls;
@@ -15336,8 +15336,10 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
   if (sym && ci < 0 && !sg) ci = capture_inst_recv_class(c, id, &may_nil);
   /* A conditional visibility change on the lookup class may leave
      the final table different from the state at the lookup. Require
-     the same run-time evidence as a public_method capture. */
-  int gated = instance && mi >= 0 && ci >= 0 && elab_method_vis_gated(c, sym);
+     the same run-time evidence as a public_method capture (for a
+     public_method itself, a class body's conditional word: a method
+     body's is asked below as before). */
+  int gated = mi >= 0 && ci >= 0 && (instance || !elab_method_body_word(c, sym, 0)) && elab_method_vis_gated(c, sym);
   if (sym && !sg && (gated || elab_method_body_word(c, sym, 0))) {
     int nd = 0;
     const int *ds = ci >= 0 ? comp_descendants(c, ci, &nd) : NULL;

@@ -30915,38 +30915,105 @@ static int cdef_alias_snapshot(Compiler *c, const CondDef *g0, const CondDef *g,
    branch (`if c then def initialize(v = 0) ... end end; alias reset initialize`): CRuby's alias takes the def where
    the branch ran, and the initialize the class had before it where it did not. The def stays the load record's (what
    `new` runs); the branch marks that it ran, the alias copies the def under a name of its own, and its name becomes a
-   dispatcher on the mark as the alias saw it: the copy, or else BasicObject#initialize (nil, and no argument). Only
-   for a class with no superclass written whose initialize no module or other form can supply: elsewhere the
-   initialize the class had before is not known here, and the alias is left as it was. 1 when lowered. */
-static int cdef_init_alias_parent_basic(Compiler *c, const NodeTable *nt, const CondDef *g0) {
-  if (g0->cm || g0->cls < 0 || class_def_is_module(nt, g0->cls) || class_def_super(nt, g0->cls) >= 0) return 0;
+   dispatcher on the mark as the alias saw it: the copy, or else the initialize the class had before (InitBefore).
+   1 when lowered. */
+/* What the initialize a class had before its own conditional def is, as cdef_init_before answers it */
+enum { IB_BASIC, IB_PARENT_DEF, IB_UNKNOWN };
+/* A def a superclass's body holds as a statement of its own whose copy in the subclass runs as the def does: no
+   super (whose method would be the subclass's next one), no constant or class variable (looked up from the
+   subclass's body), no yield of the def's own block that the copy would not see */
+static int cdef_parent_def_copies(const NodeTable *nt, int n) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_super_kind(k) || k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_ClassVariableReadNode ||
+      k == NK_ClassVariableWriteNode || k == NK_ClassVariableOperatorWriteNode || k == NK_ClassVariableOrWriteNode ||
+      k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableTargetNode || k == NK_DefNode || k == NK_ClassNode ||
+      k == NK_ModuleNode || k == NK_SingletonClassNode)
+    return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (!cdef_parent_def_copies(nt, ch)) return 0;
+  return 1;
+}
+/* Is `def` a statement of the body of class node cls? */
+static int cdef_body_stmt(const NodeTable *nt, int cls, int def) {
+  int body = nt_ref(nt, cls, "body"), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (st[i] == def) return 1;
+  return 0;
+}
+/* The initialize class g0->cls had before its conditional def, where the program decides it: IB_BASIC for
+   BasicObject's (no class up the chain of written superclasses defines one, and the top one names none), IB_PARENT_DEF
+   for the one def of the nearest superclass that has one (*pdef), which a copy runs as it is
+   (cdef_parent_def_copies). IB_UNKNOWN where a module, define_method or an alias may supply it, a superclass is not a
+   class of the program's, or its initialize is not one such def. */
+static int cdef_init_before(Compiler *c, const NodeTable *nt, const CondDef *g0, int *pdef) {
+  if (g0->cm || g0->cls < 0 || class_def_is_module(nt, g0->cls)) return IB_UNKNOWN;
   const char *key = class_def_key(c, g0->cls);
-  if (!key) return 0;
+  if (!key) return IB_UNKNOWN;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    /* (no other body of the class names a superclass) */
-    if ((k == NK_ClassNode) && id != g0->cls) {
-      const char *ik = class_def_key(c, id);
-      if (ik && sp_streq(ik, key) && nt_ref(nt, id, "superclass") >= 0) return 0;
-    }
     /* (no module defines initialize, and no form but a def makes it) */
     if (k == NK_DefNode && id != g0->def && sp_streq(nt_str(nt, id, "name"), "initialize")) {
       for (int m = 0; m < nt->count; m++)
-        if (nt_kind(nt, m) == NK_ModuleNode && nt_subtree_contains(nt, m, id)) return 0;
+        if (nt_kind(nt, m) == NK_ModuleNode && nt_subtree_contains(nt, m, id)) return IB_UNKNOWN;
     }
     if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "define_method") &&
         cdef_call_names(nt, id, "initialize"))
-      return 0;
+      return IB_UNKNOWN;
     int nw = -1;
-    if (cdef_alias(nt, id, &nw) >= 0 && nw >= 0 && cdef_lit(nt, nw) && sp_streq(cdef_lit(nt, nw), "initialize")) return 0;
+    if (cdef_alias(nt, id, &nw) >= 0 && nw >= 0 && cdef_lit(nt, nw) && sp_streq(cdef_lit(nt, nw), "initialize"))
+      return IB_UNKNOWN;
   }
-  return 1;
+  /* up the chain of written superclasses, each a top-level class of the program's that every body of it names alike */
+  const char *cur = key;
+  for (int depth = 0; depth < 16; depth++) {
+    const char *sup = NULL;
+    int bodies = 0, ndef = 0, def = -1, dcls = -1;
+    for (int id = 0; id < nt->count; id++) {
+      if (nt_kind(nt, id) != NK_ClassNode) continue;
+      const char *ik = class_def_key(c, id);
+      if (!ik || !sp_streq(ik, cur)) continue;
+      bodies++;
+      int sc = class_def_super(nt, id);
+      if (sc >= 0) {
+        const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+        if (!sn || (sup && !sp_streq(sup, sn))) return IB_UNKNOWN;
+        sup = sn;
+      }
+    }
+    if (!bodies) return IB_UNKNOWN;
+    if (depth > 0) {
+      for (int id = 0; id < nt->count; id++) {
+        if (nt_kind(nt, id) != NK_DefNode || nt_ref(nt, id, "receiver") >= 0 || !sp_streq(nt_str(nt, id, "name"), "initialize"))
+          continue;
+        for (int k = 0; k < nt->count; k++) {
+          if (nt_kind(nt, k) != NK_ClassNode || !nt_subtree_contains(nt, k, id)) continue;
+          const char *ik = class_def_key(c, k);
+          if (ik && sp_streq(ik, cur)) { ndef++; def = id; dcls = k; }
+        }
+      }
+      if (ndef > 1 || (ndef == 1 && !cdef_body_stmt(nt, dcls, def))) return IB_UNKNOWN;
+      if (ndef == 1) {
+        if (!cdef_parent_def_copies(nt, nt_ref(nt, def, "parameters")) || !cdef_parent_def_copies(nt, nt_ref(nt, def, "body")))
+          return IB_UNKNOWN;
+        *pdef = def;
+        return IB_PARENT_DEF;
+      }
+    }
+    if (!sup) return IB_BASIC;
+    /* (a superclass written inside a namespace may be another class than the top-level one of its name) */
+    if (strchr(cur, ':')) return IB_UNKNOWN;
+    cur = sup;
+  }
+  return IB_UNKNOWN;
 }
 static void cdef_init_alias_lower(Compiler *c, CondDef *v, const CondDef *g0, int i0, int jend) {
   static int serial;
   NodeTable *nt = (NodeTable *)c->nt;
   char ran[48];
-  int made = 0;
+  int made = 0, before = IB_UNKNOWN, pdef = -1;
   snprintf(ran, sizeof ran, "$__init_ran%d", ++serial);
   for (int a = i0 + 1; a < jend; a++) {
     int nw, od = v[a].al >= 0 ? cdef_alias(nt, v[a].al, &nw) : -1;
@@ -30957,11 +31024,12 @@ static void cdef_init_alias_lower(Compiler *c, CondDef *v, const CondDef *g0, in
     if (!nn || !on || sp_streq(nn, "initialize")) break;
     if (!sp_streq(on, "initialize") || v[a].st != g0->tst || (g0->br >= 0 && nt_subtree_contains(nt, g0->br, v[a].al))) continue;
     /* (asked once there is such an alias: the walk reads the whole tree) */
-    if (!made && !cdef_init_alias_parent_basic(c, nt, g0)) return;
+    if (!made) before = cdef_init_before(c, nt, g0, &pdef);
     int al = v[a].al;
-    char copy[96], snap[48];
+    char copy[96], snap[48], pcopy[96];
     snprintf(copy, sizeof copy, "initialize#__alias%d_%d", serial, made + 1);
     snprintf(snap, sizeof snap, "$__init_alias%d_%d", serial, made + 1);
+    snprintf(pcopy, sizeof pcopy, "initialize#__alias%d_%d_super", serial, made + 1);
     /* the def's copy, under its own name; its __method__ stays initialize */
     int cp = nt_clone_subtree(nt, g0->def);
     nt_node_set_str(nt, cp, "name", copy);
@@ -30975,14 +31043,36 @@ static void cdef_init_alias_lower(Compiler *c, CondDef *v, const CondDef *g0, in
     nt_node_set_int(nt, w, "disp_made", 1);
     nt_node_set_ref(nt, w, "value", rd);
     DispArm arm = { snap, 1, copy, 0, 0 };
-    int els = disp_when_fixed_arity(c, nt_new_node(nt, "NilNode"), 0, 0);
+    /* where the branch did not run: BasicObject#initialize, a copy of the superclass's def, or else the
+       NotImplementedError of an initialize this does not know */
+    int els, pc = -1;
+    if (before == IB_BASIC) els = disp_when_fixed_arity(c, nt_new_node(nt, "NilNode"), 0, 0);
+    else if (before == IB_PARENT_DEF) {
+      pc = nt_clone_subtree(nt, pdef);
+      nt_node_set_str(nt, pc, "name", pcopy);
+      nt_node_set_int(nt, pc, "disp_made", 1);
+      cdef_method_name(nt, nt_ref(nt, pc, "parameters"), "initialize");
+      cdef_method_name(nt, nt_ref(nt, pc, "body"), "initialize");
+      els = disp_forward_call(nt, pcopy, -1, 1);
+    } else {
+      char msg[256];
+      snprintf(msg, sizeof msg, "alias %s of an initialize defined under a condition that did not run: the initialize "
+               "the class had before (a superclass's, a module's or one define_method or alias_method made) is not "
+               "known", nn);
+      els = fwd_cmp_raise(nt, "NotImplementedError", msg, NULL, NULL, NULL, NULL);
+    }
     int def = disp_def_build(nt, g0->def, nn, 0, -1, 1, &arm, 1, els);
-    /* (both private, as initialize and the alias of it are) */
-    int s1 = ast_sym(nt, nn), s2 = ast_sym(nt, copy), syms[2] = { s1, s2 };
-    int pv = ast_call_args(nt, -1, "private", syms, 2);
-    int body[4] = { cp, w, def, pv };
+    /* (all private, as initialize and the alias of it are) */
+    int syms[3] = { ast_sym(nt, nn), ast_sym(nt, copy), pc >= 0 ? ast_sym(nt, pcopy) : -1 };
+    int pv = ast_call_args(nt, -1, "private", syms, pc >= 0 ? 3 : 2);
+    int body[5], nb = 0;
+    body[nb++] = cp;
+    if (pc >= 0) body[nb++] = pc;
+    body[nb++] = w;
+    body[nb++] = def;
+    body[nb++] = pv;
     nt_node_reset(nt, al, "BeginNode");
-    nt_node_set_ref(nt, al, "statements", ast_stmts(nt, body, 4));
+    nt_node_set_ref(nt, al, "statements", ast_stmts(nt, body, nb));
     made++;
   }
   if (!made) return;

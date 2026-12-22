@@ -31499,12 +31499,16 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
        MatchData face instead of coercing the key to an index (#3601) */
     if (recv_is_tilde && sp_streq(name, "[]") && argc == 1 &&
         (repr_as_ty(c, argv[0]) == TY_SYMBOL || repr_as_ty(c, argv[0]) == TY_STRING)) {
-      buf_puts(b, "sp_MatchData_aref_name(sp_re_last_matchdata(), ");
+      /* (a key that allocates runs after the MatchData is read, which it
+         holds rooted: `$~[(s.dup; "x")]`) */
+      int tm = subtree_may_allocate(c, argv[0]) ? ++g_tmp : 0;
+      if (tm) buf_printf(b, "({ sp_MatchData *_t%d = sp_re_last_matchdata(); SP_GC_ROOT(_t%d); sp_MatchData_aref_name(_t%d, ", tm, tm, tm);
+      else buf_puts(b, "sp_MatchData_aref_name(sp_re_last_matchdata(), ");
       if (repr_as_ty(c, argv[0]) == TY_SYMBOL) {
         buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")");
       }
       else emit_expr(c, argv[0], b);
-      buf_puts(b, ")");
+      buf_puts(b, tm ? "); })" : ")");
       return;
     }
     if (recv_is_tilde && sp_streq(name, "[]") && argc == 1 && repr_as_ty(c, argv[0]) == TY_POLY) {

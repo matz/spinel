@@ -8312,6 +8312,28 @@ static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
       return core_method_vis(w, nm, 1, NULL) == 0 && lr_const_stays_builtin(c, w, &c->lrec->mixin_builtin[i]);
   return 0;
 }
+/* Is node n a constant path (`App::Model::Macros`) that names a module or
+   class of the program's, or nothing at all (a NameError, which mixes nothing
+   in): does each name in it have a class or module statement of the
+   program's, and no other write the record reads, and is none a builtin's?
+   Asked by the names alone: a path in a class body the walk has not reached
+   yet resolves to no class (const_node_class_ref). A Method of const_set,
+   whose write is not read, is the caller's to exclude. */
+static int lr_path_of_program_modules(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  if (nt_kind(nt, n) != NK_ConstantPathNode) return 0;
+  for (; n >= 0; n = nt_kind(nt, n) == NK_ConstantPathNode ? nt_ref(nt, n, "parent") : -1) {
+    const char *xn = nt_is_const_ref_kind(nt_kind(nt, n)) ? nt_str(nt, n, "name") : NULL;
+    if (!xn || is_builtin_class_name(xn) || is_builtin_module_name(xn) || is_builtin_module_const_name(xn)) return 0;
+    int i = lr_srcw_next(r, nt, xn, -1, 0);
+    if (i < 0) return 0;
+    for (; i >= 0; i = lr_srcw_next(r, nt, xn, i, 0))
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node))) return 0;
+    if (lr_call_writes_const_in_tree(r, nt, NULL, xn, 0) || lr_tree_writes_const(nt, xn)) return 0;
+  }
+  return 1;
+}
 /* Is call n a `load(f)`, `require(f)` or `require_relative(f)`, without a
    receiver or on self, in a method of a class whose body defines that name
    itself? Then the method its self finds is the program's, never Kernel's
@@ -8339,7 +8361,7 @@ static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
      constant naming a module of the program's, or Comparable or Enumerable,
      which have no method of the name (lr_mixes_no_file_load), nor any where
      it may mix in another (lr_mixin_may_take_another), no Method of
-     one of these forms or a send, or of a name the source does not spell, no
+     one of these forms, a const_set or a send, or of a name the source does not spell, no
      eval of a String and no send of a computed name with more than one
      argument, a block or a splat (one handed at most one plain argument
      reaches none of these forms that makes or mixes in a method, and a
@@ -8408,7 +8430,8 @@ static int lr_own_file_load(Compiler *c, int n) {
         sp_streq(m, "public_instance_method") || sp_streq(m, "singleton_method"))
       for (int j = u; j < an; j++) {
         const char *a = vis_arg_name(nt, xv[j]);
-        if (!a || is_method_naming_call(a) || is_mixin_call(a) || sp_streq(a, "import_methods") || is_send_family(a)) return 0;
+        if (!a || is_method_naming_call(a) || is_mixin_call(a) || sp_streq(a, "import_methods") || is_send_family(a) ||
+            is_const_set_name(a)) return 0;
       }
     if (is_method_naming_call(m))
       for (int j = u; j < an; j++) {
@@ -8424,7 +8447,7 @@ static int lr_own_file_load(Compiler *c, int n) {
         if (!nt_is_const_ref_kind(nt_kind(nt, xv[j]))) return 0;
         if (lr_mixes_no_file_load(c, xv[j], nm)) continue;
         int ref = const_node_class_ref(c, xv[j]);
-        if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 0;
+        if (CLASS_REF_IS_PROG(ref) ? c->classes[ref].core_slot >= 0 : !lr_path_of_program_modules(c, xv[j])) return 0;
       }
   }
   return 1;

@@ -10520,6 +10520,8 @@ sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val);
    boxed element accessors. */
 void sp_poly_shuffle_bang_r(sp_RbVal a, sp_Random *g);
 static SP_O0_INLINE sp_RbVal sp_poly_shuffle_r(sp_RbVal a, sp_Random *g) {
+  /* (g may be a Random the call's own argument made: the copy allocates) */
+  SP_GC_ROOT(g);
   sp_RbVal cp = sp_poly_dup(a, 0); SP_GC_ROOT_RBVAL(cp);
   sp_poly_shuffle_bang_r(cp, g);
   return cp;

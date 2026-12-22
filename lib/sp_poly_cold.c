@@ -18496,6 +18496,7 @@ sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {
 
 void sp_poly_shuffle_bang_r(sp_RbVal a, sp_Random *g) {
   SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT(g);
   if (a.tag == SP_TAG_OBJ && a.v.p && sp_gc_is_frozen(a.v.p)) sp_raise_frozen_array_at(a.v.p, a.cls_id);
   sp_int n = sp_poly_length(a);
   for (sp_int i = n - 1; i > 0; i--) {

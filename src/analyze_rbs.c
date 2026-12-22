@@ -1321,7 +1321,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
   TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
-    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt; s->ret_rbs_type_nilable = ret_nilable != 0;
     /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
        carries nil as NULL, so the seed has to record it or the implicit
        nil arm returns the empty string instead (#4250). */

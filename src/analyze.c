@@ -40869,9 +40869,53 @@ static int sg_override_nullable_rets(Compiler *c) {
   return changed;
 }
 
+/* The nil marks of each scope (its locals' and its return's), of each class's class variables, and of the globals, as
+   counts: the marks are only ever set, so a count that moved is a slot marked since the last look. */
+typedef struct { int *scope, *cls, gv, nscopes, nclasses; } NnMarkSig;
+static int nn_scope_marks(const Scope *s) {
+  int n = s->ret_nullable_int ? 1 : 0;
+  for (int i = 0; i < s->nlocals; i++) n += (s->locals[i].nullable_int ? 1 : 0) + (s->locals[i].nullable_int_elem ? 1 : 0);
+  return n;
+}
+static int nn_class_marks(const ClassInfo *ci) {
+  int n = 0;
+  for (int i = 0; ci->cvar_nullable_int && i < ci->ncvars; i++) n += ci->cvar_nullable_int[i] ? 1 : 0;
+  return n;
+}
+static int nn_gvar_marks(const Compiler *c) {
+  int n = 0;
+  for (int i = 0; i < c->ngvars; i++) n += c->gvars[i].nullable_int ? 1 : 0;
+  return n;
+}
+static void nn_marks_take(Compiler *c, NnMarkSig *g) {
+  g->nscopes = c->nscopes; g->nclasses = c->nclasses;
+  g->scope = sp_xrealloc(g->scope, sizeof(int) * (size_t)(c->nscopes > 0 ? c->nscopes : 1));
+  g->cls = sp_xrealloc(g->cls, sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  for (int i = 0; i < c->nscopes; i++) g->scope[i] = nn_scope_marks(&c->scopes[i]);
+  for (int k = 0; k < c->nclasses; k++) g->cls[k] = nn_class_marks(&c->classes[k]);
+  g->gv = nn_gvar_marks(c);
+}
+/* A mark is a slot's change that inference reads (repr_has_opt, an_program_makes_open_range's nilable ends): the
+   owner of each slot marked since the last look moves, as a setter's write would move it. An instance variable's
+   mark moves its class where it is set. */
+static void nn_marks_moved(Compiler *c, NnMarkSig *g) {
+  if (c->nscopes != g->nscopes || c->nclasses != g->nclasses) { comp_touch_global(); nn_marks_take(c, g); return; }
+  for (int i = 0; i < c->nscopes; i++) {
+    int n = nn_scope_marks(&c->scopes[i]);
+    if (n != g->scope[i]) { g->scope[i] = n; comp_touch_scope(i); }
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    int n = nn_class_marks(&c->classes[k]);
+    if (n != g->cls[k]) { g->cls[k] = n; comp_touch_class(k); }
+  }
+  int n = nn_gvar_marks(c);
+  if (n != g->gv) { g->gv = n; comp_touch_global(); }
+}
 static void mark_nullable_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cm_cls = NULL, cm_cap = 0;
+  NnMarkSig nn_sig = { 0 };
+  nn_marks_take(c, &nn_sig);
   /* A scalar local a read can reach before any write starts as its nil and
      carries it (du_read_maybe_unset); the rounds below spread the mark */
   {
@@ -40960,6 +41004,7 @@ static void mark_nullable_int_locals(Compiler *c) {
   block_sites_index(c);   /* the block arm reads each method's yields */
   int nimeth = 0;
   NamedMethod *imeth = instance_methods_by_name(c, &nimeth);
+  nn_marks_moved(c, &nn_sig);   /* (the seeds above) */
   for (long round = 0; round < rounds_max; round++) {
     int changed = 0;
     em_reset();   /* the marking walks' memo lasts a round */
@@ -41307,6 +41352,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       ci->cvar_nullable_int[cv] = 1; changed = 1;
     }
     changed |= mark_nullable_param_block_round(c, imeth, nimeth, &cm_cls, &cm_cap);
+    nn_marks_moved(c, &nn_sig);
     if (!changed) { converged = 1; break; }
   }
   /* Running out of rounds means some slot that CAN hold nil is still
@@ -41317,6 +41363,7 @@ static void mark_nullable_int_locals(Compiler *c) {
      predicate whatever the program (the bound counts the flags themselves), so
      this firing means a marking arm that is not monotone -- worth a bug
      report. */
+  free(nn_sig.scope); free(nn_sig.cls);
   free(imeth); free(cm_cls);
   if (!converged) {
     fprintf(stderr, "spinel: internal: nilable-scalar marking did not converge in "

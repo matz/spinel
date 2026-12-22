@@ -9,16 +9,6 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
-/* A method in `cid`'s chain that reflection must not report: a
-   compiler-synthesized helper, or a generated Struct iterator on a Data
-   class. */
-int method_hidden_from_reflection(Compiler *c, int cid, const char *m) {
-  if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, cid, m)) return 1;
-  if (class_struct_kind(c, cid) != 2) return 0;
-  int mi = comp_method_in_chain(c, cid, m, NULL);
-  return mi >= 0 && scope_is_struct_synth(c, mi);
-}
-
 /* ReflNames: codegen_call_arms.h */
 
 /* (1 where m is new to r) */

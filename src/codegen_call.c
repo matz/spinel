@@ -20674,8 +20674,18 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
       TyKind vt = vr.as_ty;
       int conv = vr.kind == RK_BOXED || kw_splat_raises(c, v) || kw_splat_checked_boxed(c, v);
       int eff = subtree_has_side_effect(c, v);
-      if (!conv && !eff) continue;
-      if (eff) {
+      /* (a Hash a later operand may change, `**h, z: h.clear`: the pairs it holds here, as CRuby spreads
+         them where the operand stands, copied, as a splat's array is (sp_splat_snapshot); a typed one by its
+         dup, a boxed one converted and merged into a new Hash, as a `{**h}` literal builds one) */
+      int later = 0;
+      for (int j = a + 1; j < nhn && !later && ((!conv && ty_is_hash(vt)) || vr.kind == RK_BOXED); j++)
+        later = subtree_has_side_effect(c, hn[j]) ||
+                /* a later `**` converted where it stands may run a to_hash of the program */
+                (kind[j] == ARG_KWSPLAT && (repr_of(c, hn[j]).kind == RK_BOXED || kw_splat_checked_boxed(c, hn[j])));
+      int copy_boxed = later && vr.kind == RK_BOXED;
+      if (copy_boxed) later = 0;
+      if (!conv && !eff && !later) continue;
+      if (eff || later) {
         if (!ty_is_object(vt) && !c_type_name(vt) && vr.kind != RK_BOXED) continue;
         argov_reserve();
         int ht = ++g_tmp;
@@ -20684,14 +20694,30 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
         emit_indent(g_pre, g_indent);
         if (vr.kind == RK_BOXED) buf_puts(g_pre, "sp_RbVal");
         else emit_ctype(c, vt, g_pre);
-        buf_printf(g_pre, " _t%d = %s;", ht, vb.p ? vb.p : default_value_from_compiler(c, vt));
+        if (later) buf_printf(g_pre, " _t%d = sp_%sHash_dup(%s);", ht, ty_hash_cname(vt), vb.p ? vb.p : "NULL");
+        else buf_printf(g_pre, " _t%d = %s;", ht, vb.p ? vb.p : default_value_from_compiler(c, vt));
         if (vr.kind == RK_BOXED || vt != TY_STR_RANGE)
           emit_operand_root(c, vr.kind == RK_BOXED ? TY_POLY : vt, 1, ht, g_pre);
         buf_puts(g_pre, "\n");
         free(vb.p);
         view_bind_temp(v, ht);
       }
-      if (conv) {
+      if (copy_boxed) {
+        argov_reserve();
+        int th = ++g_tmp, ht = ++g_tmp;
+        Buf vb; memset(&vb, 0, sizeof vb);
+        emit_boxed(c, v, &vb);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new();", th);
+        emit_operand_root(c, TY_POLY_POLY_HASH, 1, th, g_pre);
+        buf_printf(g_pre, " sp_kw_merge_any(_t%d, sp_kw_splat_conv(%s, %d)); sp_RbVal _t%d = sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH);",
+                   th, vb.p ? vb.p : "sp_box_nil()", kw_splat_user_may_convert(c), ht, th);
+        emit_operand_root(c, TY_POLY, 1, ht, g_pre);
+        buf_puts(g_pre, "\n");
+        free(vb.p);
+        view_bind_temp(v, ht);
+      }
+      else if (conv) {
         Buf cb2; memset(&cb2, 0, sizeof cb2);
         emit_kw_splat_operand_inline(c, v, &cb2);
         emit_indent(g_pre, g_indent);

@@ -6531,6 +6531,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     { Scope *csc3 = comp_scope_of(c, block); int ncl = 0;
       const char *const *cls3 = nt_scope_locals(nt, block, &ncl);
       for (int li = 0; csc3 && li < ncl; li++) { LocalVar *cl = scope_local(csc3, cls3[li]); if (cl && cl->is_cell) celled2 = 1; } }
+    /* (a parameter is rooted too where the body may allocate: the element a
+       Hash's walk hands it is a pair built for the step, held by nothing
+       else, which the shadow hides from the outer slot's root) */
+    if (!celled2 && body2 >= 0 && subtree_may_allocate(c, body2)) celled2 = 1;
     const char *root2 = celled2 ? " SP_GC_ROOT_RBVAL(lv_%s);" : "";
     if (gather2) {
       char vals[160];

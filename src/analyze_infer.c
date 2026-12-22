@@ -4403,9 +4403,7 @@ static int an_to_a_result_returned(Compiler *c, int id) {
    section had thought to ask; the rest had not, which is why the answer
    depended on which name you picked. Ask once, on the way out. */
 static TyKind an_reader_ret(Compiler *c, int k, int rdcls, const char *name) {
-  char ivn[256];
-  snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, k, name));
-  int iv = comp_ivar_index(&c->classes[rdcls], ivn);
+  int iv = comp_attr_ivar_index(&c->classes[rdcls], comp_resolve_alias(c, k, name));
   TyKind r = iv >= 0 ? ivar_value_ty(&c->classes[rdcls], iv) : TY_UNKNOWN;
   return r == TY_POLY && (is_len_alias(name) || sp_streq(name, "to_i")) ? TY_UNKNOWN : r;
 }
@@ -9681,10 +9679,8 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
         if (call_attr_target(c, -1, self->class_id, name, 0, &rml2)) {
           rdcls2 = rml2.def_class;
           const char *rname2 = comp_resolve_alias(c, self->class_id, name);
-          char ivn[256];
-          snprintf(ivn, sizeof ivn, "@%s", rname2);
           ClassInfo *rci2 = (rdcls2 >= 0 && rdcls2 < c->nclasses) ? &c->classes[rdcls2] : &c->classes[self->class_id];
-          int iv = comp_ivar_index(rci2, ivn);
+          int iv = comp_attr_ivar_index(rci2, rname2);
           if (iv >= 0) {
             /* a def in a subclass overrides the reader for that subclass */
             TyKind rt2 = ivar_value_ty(rci2, iv);

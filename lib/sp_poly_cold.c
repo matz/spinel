@@ -20762,11 +20762,13 @@ int sp_orange_end_to_int(sp_RbVal v) {
   return ok;
 }
 sp_RbVal sp_orange_min(const sp_ObjRange *r) {
+  SP_GC_ROOT(r);   /* the ends' <=> may allocate, and r may be a temporary */
   if (r->first.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
   if (r->last.tag != SP_TAG_NIL && !sp_orange_le(r->first, r->last, (int)r->excl)) return sp_box_nil();
   return r->first;
 }
 sp_RbVal sp_orange_max(const sp_ObjRange *r) {
+  SP_GC_ROOT(r);   /* (as sp_orange_min) */
   if (r->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
   if (r->excl) {
     if (r->first.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of beginless range with custom comparison method");

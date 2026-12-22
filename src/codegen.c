@@ -24373,6 +24373,11 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
   buf_puts(b, "  sp_stack_overflow_raise_fn = sp_raise_stack_overflow;\n");
+  /* A release build's call on nil that faulted on NULL raises NoMethodError
+     from the same handler (sp_fiber_null_fault_here). A --debug build tests the
+     receiver ahead of the call and names the method, so it leaves a fault a
+     fault. */
+  if (!g_debug) buf_puts(b, "  sp_sig_null_raise_fn = sp_raise_null_fault;\n");
   buf_puts(b, "  sp_stack_guard_init();\n");
   if (g_cgp.has_user_cmp)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n");

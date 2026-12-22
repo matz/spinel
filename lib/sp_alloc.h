@@ -18,8 +18,8 @@ const char *sp_sprintf(const char *fmt, ...) SP_PRINTF_FORMAT(1, 2);  /* defined
 #ifdef SP_THREADS
 #include <pthread.h>
 extern pthread_mutex_t sp_heap_lock;
-#define SP_HEAP_LOCK()   pthread_mutex_lock(&sp_heap_lock)
-#define SP_HEAP_UNLOCK() pthread_mutex_unlock(&sp_heap_lock)
+#define SP_HEAP_LOCK()   sp_mutex_rt_lock(&sp_heap_lock)
+#define SP_HEAP_UNLOCK() sp_mutex_rt_unlock(&sp_heap_lock)
 #else
 #define SP_HEAP_LOCK()   ((void)0)
 #define SP_HEAP_UNLOCK() ((void)0)

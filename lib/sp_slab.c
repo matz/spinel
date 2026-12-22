@@ -229,8 +229,8 @@ unsigned sp_slab_epoch = 0;
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_slab_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_SLAB_LOCK()   pthread_mutex_lock(&sp_slab_lock)
-#define SP_SLAB_UNLOCK() pthread_mutex_unlock(&sp_slab_lock)
+#define SP_SLAB_LOCK()   sp_mutex_rt_lock(&sp_slab_lock)
+#define SP_SLAB_UNLOCK() sp_mutex_rt_unlock(&sp_slab_lock)
 #else
 #define SP_SLAB_LOCK()   ((void)0)
 #define SP_SLAB_UNLOCK() ((void)0)

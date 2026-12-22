@@ -737,8 +737,8 @@ typedef struct sp_mar_rd_s {
 static sp_mar_rd *sp_mar_active = NULL;
 #ifdef SP_THREADS
 static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_MAR_LOCK()   pthread_mutex_lock(&sp_mar_lock)
-#define SP_MAR_UNLOCK() pthread_mutex_unlock(&sp_mar_lock)
+#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
+#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
 #else
 #define SP_MAR_LOCK()   ((void)0)
 #define SP_MAR_UNLOCK() ((void)0)

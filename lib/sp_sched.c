@@ -128,8 +128,8 @@ static pthread_mutex_t g_sched_lock = PTHREAD_MUTEX_INITIALIZER;
 /* (#8702) whether this thread holds g_sched_lock, so a wake that
    has to go through it (main's worker) knows whether to take it. */
 static SP_TLS int g_sched_held = 0;
-#define SCHED_LOCK()    (pthread_mutex_lock(&g_sched_lock), g_sched_held = 1)
-#define SCHED_UNLOCK()  (g_sched_held = 0, pthread_mutex_unlock(&g_sched_lock))
+#define SCHED_LOCK()    (sp_mutex_rt_lock(&g_sched_lock), g_sched_held = 1)
+#define SCHED_UNLOCK()  (g_sched_held = 0, sp_mutex_rt_unlock(&g_sched_lock))
 /* each worker's local run queue and its idle flag have a lock of their
    own, so a wake can push a thread to its home worker without the scheduler
    lock. Order: g_sched_lock -> a wait lock -> a run-queue lock. */
@@ -137,13 +137,13 @@ static SP_TLS int g_sched_held = 0;
    every push and pop on one worker took its neighbours' lines away. */
 typedef struct { pthread_mutex_t m; } __attribute__((aligned(64))) sp_rq_lock;
 static sp_rq_lock g_rq_lock[SP_MAX_WORKERS] = { [0 ... SP_MAX_WORKERS - 1] = { PTHREAD_MUTEX_INITIALIZER } };
-#define RQ_LOCK(w)   pthread_mutex_lock(&g_rq_lock[w].m)
-#define RQ_UNLOCK(w) pthread_mutex_unlock(&g_rq_lock[w].m)
+#define RQ_LOCK(w)   sp_mutex_rt_lock(&g_rq_lock[w].m)
+#define RQ_UNLOCK(w) sp_mutex_rt_unlock(&g_rq_lock[w].m)
 /* The live-thread registry (g_all) has a lock of its own, so a thread's death
    leaves it without the scheduler lock. Nothing is taken while it is held. */
 static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
-#define REG_LOCK()   pthread_mutex_lock(&g_reg_lock)
-#define REG_UNLOCK() pthread_mutex_unlock(&g_reg_lock)
+#define REG_LOCK()   sp_mutex_rt_lock(&g_reg_lock)
+#define REG_UNLOCK() sp_mutex_rt_unlock(&g_reg_lock)
 /* A short spin, then a yield: with fewer cores than workers the holder can be
    descheduled inside its few instructions, and spinning on then only keeps it
    off the CPU (2 cores, 8 workers: a pool round 24% slower than master with a
@@ -2687,7 +2687,7 @@ static int sp_cs_chunks_settled(int wid) {
    still walking the array for something to claim would otherwise read the
    next sweep's entries as they are written. */
 static void sp_cs_finish(int ran) {
-  pthread_mutex_lock(&g_cs_lock);
+  sp_mutex_rt_lock(&g_cs_lock);
   /* release: the collector may find both counters at rest with an acquire
      load and proceed without the lock, and it then reads what the tasks wrote */
   int fin = SP_ATOMIC_ADD_FETCH(&g_cs_finished, ran, __ATOMIC_RELEASE);
@@ -2696,7 +2696,7 @@ static void sp_cs_finish(int ran) {
     if (sp_gc_ph_on) sp_gc_ph_conc_wall += sp_monotonic_now() - g_cs_t0;
     pthread_cond_broadcast(&g_cs_done);
   }
-  pthread_mutex_unlock(&g_cs_lock);
+  sp_mutex_rt_unlock(&g_cs_lock);
 }
 /* Entering the task list: only a sweep with a task still unclaimed. A
    thread that saw work to do and reaches here late -- a sweeper thread the
@@ -2716,7 +2716,7 @@ static int sp_cs_join_locked(void) {
   SP_ATOMIC_FETCH_ADD(&g_cs_running, 1, __ATOMIC_RELAXED);
   return 1;
 }
-static int sp_cs_enter(void) { pthread_mutex_lock(&g_cs_lock); int in = sp_cs_join_locked(); pthread_mutex_unlock(&g_cs_lock); return in; }
+static int sp_cs_enter(void) { sp_mutex_rt_lock(&g_cs_lock); int in = sp_cs_join_locked(); sp_mutex_rt_unlock(&g_cs_lock); return in; }
 /* The owner's share, run by the released worker with the world running. */
 static void sp_cs_owner_run(int wid) {
   int was = sp_gc_in_sweeper;
@@ -2748,14 +2748,14 @@ static void *sp_cs_sweeper_main(void *arg) {
 #endif
   unsigned seen = 0;
   for (;;) {
-    pthread_mutex_lock(&g_cs_lock);
+    sp_mutex_rt_lock(&g_cs_lock);
     /* g_shutdown is set under the sched lock at drain, which this thread
        does not hold: read it atomically, as the trim thread does */
     while (g_cs_gen == seen && !SP_ATOMIC_LOAD(&g_shutdown, __ATOMIC_RELAXED)) pthread_cond_wait(&g_cs_go, &g_cs_lock);
-    if (SP_ATOMIC_LOAD(&g_shutdown, __ATOMIC_RELAXED)) { pthread_mutex_unlock(&g_cs_lock); break; }
+    if (SP_ATOMIC_LOAD(&g_shutdown, __ATOMIC_RELAXED)) { sp_mutex_rt_unlock(&g_cs_lock); break; }
     seen = g_cs_gen;
     int in = sp_cs_join_locked();
-    pthread_mutex_unlock(&g_cs_lock);
+    sp_mutex_rt_unlock(&g_cs_lock);
     if (in) sp_cs_finish(sp_cs_run_tasks(CS_RUN_SWEEPER, -1));
   }
   return NULL;
@@ -2786,7 +2786,7 @@ static void sp_sched_conc_start(int full) {
     g_cs_obj_old = sp_gc_old_detach();
     if (g_cs_obj_old) g_cs_tasks[nt++] = (sp_sw_task){ CS_OBJ_OLD, 0 };
   }
-  pthread_mutex_lock(&g_cs_lock);
+  sp_mutex_rt_lock(&g_cs_lock);
   if (sp_gc_ph_on) g_cs_t0 = sp_monotonic_now();
   g_cs_ntasks = nt; SP_ATOMIC_STORE(&g_cs_finished, 0, __ATOMIC_RELAXED);
   memset(g_cs_claimed, 0, (size_t)nt);
@@ -2794,7 +2794,7 @@ static void sp_sched_conc_start(int full) {
   g_cs_pending = 1;
   g_cs_gen++;
   pthread_cond_broadcast(&g_cs_go);
-  pthread_mutex_unlock(&g_cs_lock);
+  sp_mutex_rt_unlock(&g_cs_lock);
 }
 /* Under the barrier, at the start of the next collection (or the end of an
    explicit one): join the sweepers and apply what they produced. */
@@ -2810,9 +2810,9 @@ static void sp_sched_conc_wait(void) {
     pthread_cond_broadcast(&g_stw_release);
     SCHED_UNLOCK();
     sp_cs_help_run();
-    pthread_mutex_lock(&g_cs_lock);
+    sp_mutex_rt_lock(&g_cs_lock);
     while (SP_ATOMIC_LOAD(&g_cs_finished, __ATOMIC_RELAXED) < g_cs_ntasks || SP_ATOMIC_LOAD(&g_cs_running, __ATOMIC_RELAXED) > 0) pthread_cond_wait(&g_cs_done, &g_cs_lock);
-    pthread_mutex_unlock(&g_cs_lock);
+    sp_mutex_rt_unlock(&g_cs_lock);
     SCHED_LOCK();
     g_cs_help = 0;
     SCHED_UNLOCK();
@@ -6711,18 +6711,18 @@ enum { SP_OFFLOAD_MAX_THREADS = 64 };
 
 static void *sp_offload_main(void *u) {
   (void)u;
-  pthread_mutex_lock(&g_off_mu);
+  sp_mutex_rt_lock(&g_off_mu);
   for (;;) {
     while (!g_off_head) { g_off_idle++; pthread_cond_wait(&g_off_cv, &g_off_mu); g_off_idle--; }
     sp_offload_job *j = g_off_head;
     g_off_head = j->next;
     if (!g_off_head) g_off_tail = NULL;
-    pthread_mutex_unlock(&g_off_mu);
+    sp_mutex_rt_unlock(&g_off_mu);
     j->fn(j->arg);
     char one = 1;
     while (write(j->wfd, &one, 1) < 0 && errno == EINTR) {}
     __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);   /* (the last touch: j may be gone after it) */
-    pthread_mutex_lock(&g_off_mu);
+    sp_mutex_rt_lock(&g_off_mu);
   }
   return NULL;
 }
@@ -6753,9 +6753,9 @@ static int sp_offload_spawn_locked(void) {
 
 void sp_offload_call(void (*fn)(void *), void *arg) {
   int p[2] = { -1, -1 };
-  pthread_mutex_lock(&g_off_mu);
+  sp_mutex_rt_lock(&g_off_mu);
   if (g_off_npipes) { g_off_npipes--; p[0] = g_off_pipes[2 * g_off_npipes]; p[1] = g_off_pipes[2 * g_off_npipes + 1]; }
-  pthread_mutex_unlock(&g_off_mu);
+  sp_mutex_rt_unlock(&g_off_mu);
   if (p[0] < 0) {
     if (pipe(p) != 0) { fn(arg); return; }
     for (int k = 0; k < 2; k++) {
@@ -6764,10 +6764,10 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
     }
   }
   sp_offload_job j = { fn, arg, p[1], 0, NULL };
-  pthread_mutex_lock(&g_off_mu);
+  sp_mutex_rt_lock(&g_off_mu);
   if (!g_off_idle && g_off_threads < SP_OFFLOAD_MAX_THREADS && !sp_offload_spawn_locked() && !g_off_threads) {
     /* no offload thread at all: the call runs in place */
-    pthread_mutex_unlock(&g_off_mu);
+    sp_mutex_rt_unlock(&g_off_mu);
     close(p[0]); close(p[1]);
     fn(arg);
     return;
@@ -6775,7 +6775,7 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   if (g_off_tail) g_off_tail->next = &j; else g_off_head = &j;
   g_off_tail = &j;
   pthread_cond_signal(&g_off_cv);
-  pthread_mutex_unlock(&g_off_mu);
+  sp_mutex_rt_unlock(&g_off_mu);
   /* the job is on this stack: a #raise or #kill waits until it is done */
   sp_fiber_defer_inject();
   for (int got = 0; !__atomic_load_n(&j.done, __ATOMIC_ACQUIRE); ) {
@@ -6793,14 +6793,14 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
      unread: drain it, or the next call on this pipe reads it at once and
      waits its whole call out in sched_yield, holding the worker. */
   { char buf[16]; while (read(p[0], buf, sizeof buf) > 0) {} }
-  pthread_mutex_lock(&g_off_mu);
+  sp_mutex_rt_lock(&g_off_mu);
   if (g_off_npipes == g_off_cpipes) {
     int nc = g_off_cpipes ? g_off_cpipes * 2 : 8;
     int *np = realloc(g_off_pipes, sizeof(int) * 2 * (size_t)nc);
     if (np) { g_off_pipes = np; g_off_cpipes = nc; }
   }
   if (g_off_npipes < g_off_cpipes) { g_off_pipes[2 * g_off_npipes] = p[0]; g_off_pipes[2 * g_off_npipes + 1] = p[1]; g_off_npipes++; p[0] = -1; }
-  pthread_mutex_unlock(&g_off_mu);
+  sp_mutex_rt_unlock(&g_off_mu);
   if (p[0] >= 0) { close(p[0]); close(p[1]); }
   sp_fiber_fire_inject_if_pending();
 }

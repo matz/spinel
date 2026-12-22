@@ -690,6 +690,9 @@ extern double sp_gc_ph_mk_roots, sp_gc_ph_mk_fibers,
 extern int sp_gc_ph_on;
 #endif
 void sp_gc_collect(void);
+/* (a collection and the runtime's locks count themselves in it: a
+   fault there is not raised as a call on nil, sp_fiber.c) */
+extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
@@ -812,6 +815,11 @@ extern sp_sym (*sp_sym_intern_n_fn)(const char *, size_t);  /* counted symbol in
    static first index, which is never freed. */
 #ifdef SP_THREADS
 #include <pthread.h>
+/* A runtime lock is held in a region a fault is not raised out of: the jump
+   would leave the lock held (sp_sig_fault_unsafe, sp_fiber.c). The runtime's
+   own locks are taken through these. */
+static inline int sp_mutex_rt_lock(pthread_mutex_t *m) { sp_sig_fault_unsafe++; return pthread_mutex_lock(m); }
+static inline int sp_mutex_rt_unlock(pthread_mutex_t *m) { int r = pthread_mutex_unlock(m); sp_sig_fault_unsafe--; return r; }
 #endif
 typedef struct sp_DsymTab {
   const char *const *names;

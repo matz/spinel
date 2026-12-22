@@ -17,8 +17,8 @@
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_crypt_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_CRYPT_LOCK()   pthread_mutex_lock(&sp_crypt_lock)
-#define SP_CRYPT_UNLOCK() pthread_mutex_unlock(&sp_crypt_lock)
+#define SP_CRYPT_LOCK()   sp_mutex_rt_lock(&sp_crypt_lock)
+#define SP_CRYPT_UNLOCK() sp_mutex_rt_unlock(&sp_crypt_lock)
 #else
 #define SP_CRYPT_LOCK()   ((void)0)
 #define SP_CRYPT_UNLOCK() ((void)0)

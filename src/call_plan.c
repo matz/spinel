@@ -35288,3 +35288,10 @@ int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
   }
   return 0;
 }
+
+int cplan_program_defines_builtin_aset(Compiler *c, int cn) {
+  int ci = comp_core_class(c, cn);
+  int mi = ci >= 0 ? comp_method_in_chain(c, ci, "[]=", NULL) : -1;
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+         !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
+}

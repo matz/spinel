@@ -3254,6 +3254,7 @@ static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int
   if (core) *core = dcore;
   return 1;
 }
+static int elab_unplaced_header_read(Compiler *c, int at, const char *nm);
 static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -3263,7 +3264,17 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   if (c->lrec->plan_depth) lr_plan_place(c, node, 0);
   const char *nm = lr_written_name(nt, node);
   int o, ci, pc = LR_MAIN, at = lr_anchor(c, node);
-  if (k == NK_ConstantReadNode && !lr_root_read(nt, node)) o = lr_const_at(c, at, nm, elab_point_of(c, at), &d, LR_KEY_CONST);
+  if (k == NK_ConstantReadNode && !lr_root_read(nt, node)) {
+    o = lr_const_at(c, at, nm, elab_point_of(c, at), &d, LR_KEY_CONST);
+    /* (a class body's read of a name a lambda's body opened in that class, after the statement that holds the
+       lambda: `-> { class Options; end }.call; X = Options` in a module body is the module's Options, where the
+       lexical lookup finds a top-level one of the name. Where the lambda did not run, the class's presence flag
+       raises NameError) */
+    if (o == ELAB_YES) {
+      int u = elab_unplaced_header_read(c, at, nm);
+      if (u >= 0) return u;
+    }
+  }
   else {
     int par = k == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
     LoadPoint p = elab_point_of(c, at);
@@ -22059,6 +22070,59 @@ int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
     int st = r->st[r->at[o->node]].node, rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
     if (rv < 0 || nt_kind(nt, rv) != NK_LambdaNode || !nt_str(nt, st, "name") || !sp_streq(nt_str(nt, st, "name"), "call"))
       continue;
+    /* (...whose own body holds the header: one in a lambda, block or def that body only makes does not run) */
+    const int *par = comp_parent_map((Compiler *)c);
+    int q = par ? par[o->node] : -1;
+    while (q >= 0 && q != rv && nt_kind(nt, q) != NK_LambdaNode && nt_kind(nt, q) != NK_BlockNode && nt_kind(nt, q) != NK_DefNode)
+      q = par[q];
+    if (q != rv) continue;
+    return o->cls;
+  }
+  return -1;
+}
+static int lr_entity_own_at(Compiler *c, int owner, const char *leaf, LoadPoint p, const LrDef **d);
+/* Is statement st a call of a literal lambda or proc whose body holds node: `-> { ... }.call`, `lambda { ... }.()`,
+   `proc { ... }.call`, which runs the body as the statement runs? */
+static int elab_stmt_calls_literal_proc(Compiler *c, int st, int node) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, st) != NK_CallNode || !sp_streq(nt_str(nt, st, "name"), "call") || nt_ref(nt, st, "block") >= 0)
+    return 0;
+  if (c->lrec && lr_defines(c->lrec, "call")) return 0;
+  int rv = nt_ref(nt, st, "receiver"), body = -1;
+  if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode) body = rv;
+  else if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode && nt_ref(nt, rv, "receiver") < 0 &&
+           (sp_streq(nt_str(nt, rv, "name"), "lambda") || sp_streq(nt_str(nt, rv, "name"), "proc")) &&
+           !(c->lrec && lr_defines(c->lrec, nt_str(nt, rv, "name"))))
+    body = nt_ref(nt, rv, "block");
+  if (body < 0 || !nt_subtree_contains(nt, body, node)) return 0;
+  /* (a header in a lambda, block or def the body only makes does not run with it) */
+  const int *par = comp_parent_map(c);
+  for (int q = par[node]; q >= 0 && q != body; q = par[q]) {
+    NodeKind qk = nt_kind(nt, q);
+    if (qk == NK_LambdaNode || qk == NK_BlockNode || qk == NK_DefNode) return 0;
+  }
+  return 1;
+}
+/* ...for a read at `at` in a class body (its cref a class of the program's other than Object): that class, where a
+   header at no point of its own opened it as the cref's constant nm, in a statement of the same body done before the
+   read, and nothing placed in the cref defines nm there; -1 otherwise */
+static int elab_unplaced_header_read(Compiler *c, int at, const char *nm) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !nm || at < 0 || at >= r->n || r->at[at] < 0) return -1;
+  int own = lr_cref(c, r->at[at]);
+  if (own < 0 || own >= c->nclasses || own == comp_core_class(c, CORE_OBJECT)) return -1;
+  for (int i = 0; i < r->nhdr; i++) {
+    const LrHeader *o = &r->hdr[i];
+    if (o->cls < 0 || o->cls >= c->nclasses || o->owner != own || !o->leaf || !sp_streq(o->leaf, nm) ||
+        !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0)
+      continue;
+    int st = r->st[r->at[o->node]].node;
+    if (st == o->node || lr_cref(c, r->at[o->node]) != own || !elab_stmt_calls_literal_proc(c, st, o->node)) continue;
+    if (elab_point_may(c, st) || elab_point_partial(c, st) ||
+        elab_cmp(elab_point_done(c, st), elab_point_from(c, at)) != PROG_BEFORE) continue;
+    const LrDef *d = NULL;
+    if (lr_entity_own_at(c, own, nm, elab_point_of(c, at), &d) != ELAB_NO) return -1;
     return o->cls;
   }
   return -1;
@@ -22090,7 +22154,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
     int lex = elab_lexical_header(nt, pm, node), st = r->at[node] >= 0 ? r->st[r->at[node]].node : -1;
     int inside = 0;
     for (int a = lex; a >= 0 && st >= 0 && !inside; a = pm[a]) inside = a == st;
-    if (inside && lex != st) {
+    if (inside && lex >= 0) {
       int lc = elab_header_class(c, lex, NULL, NULL);
       if (lc >= 0) h->owner = lc;
     }
@@ -27400,6 +27464,20 @@ static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, in
   }
   return ci;
 }
+/* The class owner holds under the walk's spelling cname: a class it encloses, or one walking under a provisional
+   name whose owner it is; -1 for none */
+static int elab_owned_class_named(Compiler *c, const char *cname, int owner) {
+  int ci = -1;
+  if (c->class_buckets)
+    for (int k = c->class_head[sp_strhash(cname) % (unsigned)c->class_buckets]; k >= 0; k = c->class_next[k])
+      if (c->classes[k].enclosing_class == owner && c->classes[k].name && sp_streq(c->classes[k].name, cname)) ci = k;
+  const LoadRecord *r = c->lrec;
+  if (r)
+    for (int i = anh_find(&r->prov.names, cname); i >= 0; i = r->prov.names.next[i])
+      if (sp_streq(r->prov.names.key[i], cname) && r->prov.owner[i] == owner && (ci < 0 || r->prov.cls[i] < ci))
+        ci = r->prov.cls[i];
+  return ci;
+}
 /* The leaves of the classes elab_prov_apply qualified, each once: the
    reads qualify_colliding_reads keys after the walk */
 static char **g_qual_leaves; static int g_nqual_leaves, g_cqual_leaves;
@@ -27578,7 +27656,13 @@ int elab_rec_open(Compiler *c, int node, int cp, const char *cname, const char *
      beside a top-level Base). A top-level one may still reopen the class
      of its name, which an opening the record has no point for (a proc's
      `class Foo` under the load graph) made */
+  /* (a bare nested header the record has no point for, `-> { class Options; end }.call` in a module body, whose
+     name nothing else defines there: CRuby's `class` looks in its lexical class alone, so it opens that class's
+     constant, made by this header, never the top-level class of the leaf's name) */
+  int lex_own = h && h->want == LR_UNKNOWN_CLASS && h->found < 0 && h->owner >= 0 && h->owner < c->nclasses &&
+                h->owner != comp_core_class(c, CORE_OBJECT) && cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantReadNode;
   int ci = h && h->want >= 0 && h->want < c->nclasses ? h->want
+         : lex_own ? elab_owned_class_named(c, cname, h->owner)
          : h && h->want == LR_NEW && (nested_hdr || elab_prov_index(c, cp, cname, fown, encl) < 0) ? -1
          /* (a builtin's reopening at the top level: never a nested class
             that goes by the builtin's leaf during the walk) */

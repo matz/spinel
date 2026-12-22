@@ -797,6 +797,8 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+/* does class cls's own body undef or remove name */
+int elab_removes_name(Compiler *c, int cls, const char *name);
 /* Can a module included or prepended by cls supply name through its chain? */
 int elab_mixin_has_method(Compiler *c, int cls, const char *name);
 /* Include the full superclass chain and implicit Object tail. */
@@ -2316,6 +2318,7 @@ int an_class_can_be_reached(Compiler *c, int ci);
 /* Can a Class value reach a receiver the analysis cannot pin? Memoized
    alongside dynamic constructor binding; shared with boxed ivar emission. */
 int class_value_escapes(Compiler *c, int cid);
+int class_value_escapes_used_infer(void);
 
 int a_block_is_lifted(Compiler *c, int id);
 int an_adjacent_predicate_mode(Compiler *c, int id);

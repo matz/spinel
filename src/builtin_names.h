@@ -633,7 +633,10 @@ int builtin_owns_public_instance_method(const char *cls, const char *m);   /* cl
 const char *builtin_next_class_answering(int *i, const char *m);   /* the next class of the tables, from table *i, that Spinel has as a value and that answers m ahead of Object */
 int builtin_id_below_object_answers(int id, const char *m);   /* the builtin class with run-time id `id` does */
 int builtin_id_has_instance_method(int id, const char *m);   /* ...or an ancestor of its has m, any visibility, no undefine ahead */
-int builtin_mixin_module_id(const char *n);   /* Comparable Enumerable Kernel Math: its builtin id */
+enum { BUILTIN_MIXIN_MODULE_COUNT = 4 };
+extern const int builtin_mixin_module_ids[BUILTIN_MIXIN_MODULE_COUNT]; /* -114 Comparable, -115 Enumerable, -119 Kernel, -130 Math */
+int builtin_mixin_module_id(const char *n);      /* Comparable Enumerable Kernel Math: its builtin id */
+const char *builtin_mixin_module_name(int id);   /* -114/-115/-119/-130: its name, NULL otherwise */
 static inline int is_include_name(const char *n) { return n && sp_streq(n, "include"); }
 static inline int is_prepend_name(const char *n) { return n && sp_streq(n, "prepend"); }
 static inline int is_load_name(const char *n) { return n && sp_streq(n, "load"); }
@@ -764,12 +767,13 @@ typedef enum {
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
 /* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
-   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, and Module#name,
-   #to_s and #inspect (CSA_TEXT).
+   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, Module#name,
+   #to_s and #inspect (CSA_TEXT), Module#instance_methods and its public_, private_ and protected_ kin
+   (CSA_INSTANCE_METHODS), and Module#included_modules.
    CSA_NONE for any other name. */
 typedef enum {
   CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P,
-  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT
+  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT, CSA_INSTANCE_METHODS, CSA_INCLUDED_MODULES
 } ClassSuperArm;
 ClassSuperArm class_super_arm(const char *n);
 static inline int is_backtick_name(const char *n) { return n && sp_streq(n, "`"); }   /* ` (Kernel#`) */

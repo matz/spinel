@@ -6705,7 +6705,10 @@ typedef struct sp_offload_job { void (*fn)(void *); void *arg; int wfd; int done
 static pthread_mutex_t g_off_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_off_cv = PTHREAD_COND_INITIALIZER;
 static sp_offload_job *g_off_head, *g_off_tail;
-static int g_off_threads, g_off_idle, g_off_atfork;
+/* g_off_pending: jobs on the queue that no thread has taken yet. A thread a
+   caller has woken still counts in g_off_idle until it runs, so the idle
+   threads not yet spoken for are g_off_idle - g_off_pending. */
+static int g_off_threads, g_off_idle, g_off_pending, g_off_atfork;
 static int *g_off_pipes, g_off_npipes, g_off_cpipes;   /* free pipes: read, write ends in pairs */
 enum { SP_OFFLOAD_MAX_THREADS = 64 };
 
@@ -6715,6 +6718,7 @@ static void *sp_offload_main(void *u) {
   for (;;) {
     while (!g_off_head) { g_off_idle++; pthread_cond_wait(&g_off_cv, &g_off_mu); g_off_idle--; }
     sp_offload_job *j = g_off_head;
+    g_off_pending--;
     g_off_head = j->next;
     if (!g_off_head) g_off_tail = NULL;
     sp_mutex_rt_unlock(&g_off_mu);
@@ -6731,7 +6735,7 @@ static void sp_offload_atfork_child(void) {
   pthread_mutex_init(&g_off_mu, NULL);
   pthread_cond_init(&g_off_cv, NULL);
   g_off_head = g_off_tail = NULL;
-  g_off_threads = g_off_idle = 0;
+  g_off_threads = g_off_idle = g_off_pending = 0;
 }
 /* PRE: g_off_mu held. 0 when no thread could be made */
 static int sp_offload_spawn_locked(void) {
@@ -6765,7 +6769,11 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   }
   sp_offload_job j = { fn, arg, p[1], 0, NULL };
   sp_mutex_rt_lock(&g_off_mu);
-  if (!g_off_idle && g_off_threads < SP_OFFLOAD_MAX_THREADS && !sp_offload_spawn_locked() && !g_off_threads) {
+  /* a thread is added unless an idle one is left over for this job: counting
+     every idle thread, one woken for a job queued a moment ago included, put
+     a burst of calls on one thread, one after another, so a call that would
+     end the others (a lock holder's) waited behind them */
+  if (g_off_idle <= g_off_pending && g_off_threads < SP_OFFLOAD_MAX_THREADS && !sp_offload_spawn_locked() && !g_off_threads) {
     /* no offload thread at all: the call runs in place */
     sp_mutex_rt_unlock(&g_off_mu);
     close(p[0]); close(p[1]);
@@ -6774,6 +6782,7 @@ void sp_offload_call(void (*fn)(void *), void *arg) {
   }
   if (g_off_tail) g_off_tail->next = &j; else g_off_head = &j;
   g_off_tail = &j;
+  g_off_pending++;
   pthread_cond_signal(&g_off_cv);
   sp_mutex_rt_unlock(&g_off_mu);
   /* the job is on this stack: a #raise or #kill waits until it is done */

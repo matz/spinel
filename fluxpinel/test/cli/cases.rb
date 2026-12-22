@@ -78,6 +78,9 @@ CLI_CASES = [
     env: { "HOME" => Dir.tmpdir },
     out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Integer#succ \(NotImplementedError\).*^2\n+\z/m },
   { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
+  # a super to a builtin method that Fluxpinel lacks does not reach method_missing
+  { args: ["super_unlisted.rb"],
+    out: /\Aoriginal_message: super\ncorrections: super\npretty_print_cycle: super\npretty_print_instance_variables: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
   # a redirection of a descriptor past 2 to a descriptor of the child
   # ([:child, fd]) is a form Fluxpinel does not make: a gap, not the
   # TypeError of a path
@@ -213,4 +216,10 @@ CLI_CASES = [
                  "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
     env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
     out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
+  # Marshal of a Time subclass with a dump or load hook is a gap: the form of
+  # a plain Time would be the wrong data
+  *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|
+    { args: ["-e", "class A < Time; #{hook}; end; Marshal.dump(A.at(0))"],
+      out: /\A\z/, status: 2, stderr: /unsupported Marshal of A, a Time subclass with/ }
+  end,
 ].freeze

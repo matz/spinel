@@ -2728,6 +2728,8 @@ RB
   File.write(File.join(name, "ext", name, "extconf.rb"), <<RB)
 require "mkmf"
 $INCFLAGS << " -I$(srcdir)"
+# What spinel compiles its own output with: every NULL test kept
+append_cflags("-fno-delete-null-pointer-checks")
 create_makefile("#{name}/#{name}")
 RB
   File.write(File.join(name, "test", "differential.rb"), <<RB)
@@ -2834,7 +2836,7 @@ def cmd_ext_test(root)
   Dir.mkdir(pkg_dir) unless File.exist?(pkg_dir)
   soflags = sh_read("uname -s").strip == "Darwin" ? "-bundle -Wl,-undefined,dynamic_lookup" : "-shared"
   cc = ENV["CC"].to_s == "" ? "cc" : ENV["CC"]
-  cmd = cc + " " + soflags + " -fPIC -O2 -Wno-all" +
+  cmd = cc + " " + soflags + " -fPIC -O2 -Wno-all -fno-delete-null-pointer-checks" +
         " -I" + rh + " -I" + ra + " -I" + extdir +
         " " + Dir.glob(File.join(extdir, "*.c")).join(" ") +
         " -lm -o " + File.join(pkg_dir, pkg + "." + dlext)

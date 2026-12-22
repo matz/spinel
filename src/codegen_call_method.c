@@ -62,6 +62,7 @@ static void method_param_add(void *data, const char *kind, const char *name) {
   method_param_add_n(&m->entries, &m->n, &m->cap, kind, name, name ? strlen(name) : 0);
 }
 
+static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap);
 static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   const NodeTable *nt = c->nt;
   MethodParams m = {0};
@@ -73,6 +74,22 @@ static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
     for (int i = 0; i < count; i++) method_param_add(&m, ca < 0 ? "rest" : "req", NULL);
   }
   else an_each_parameter(nt, pn4, 1, method_param_add, &m);
+  /* (a define_method block whose keywords its body binds from a **rest of its own, dm_block_keywords_to_rest:
+     the keywords as written stand where that rest does) */
+  const char *sig = nt_str(nt, pn4, "dm_kw_sig");
+  if (sig) {
+    MethodParam *v = NULL;
+    int n = 0, cap = 0;
+    for (int i = 0; i < m.n; i++) {
+      MethodParam *e = &m.entries[i];
+      if (sp_streq(e->kind, "keyrest") && e->name && e->len == 6 && !strncmp(e->name, "__dmkw", 6))
+        method_params_parse(sig, &v, &n, &cap);
+      else method_param_add_n(&v, &n, &cap, e->kind, e->name, e->len);
+    }
+    free(m.entries);
+    *out = v;
+    return n;
+  }
   *out = m.entries;
   return m.n;
 }
@@ -236,6 +253,14 @@ void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b) {
   free(v);
 }
 
+/* The def a method's #original_name and #source_location are of: the one a
+   module's alias copies where dn is the def the alias was given
+   (desugar_cond_include_aliases, ensure_module_alias_defs), else dn */
+static int alias_src_def(const NodeTable *nt, int dn) {
+  int src = (int)nt_int(nt, dn, "alias_src", 0) - 1;
+  return src >= 0 ? src : dn;
+}
+
 /* The name method mi's def gives it, CRuby's #original_name; NULL where no
    def of the program names it: a define_method block (the copy an alias is
    names the method it copies), or a builtin's wrapper
@@ -245,7 +270,7 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
-  return comp_def_ruby_name(c, dn);
+  return comp_def_ruby_name(c, alias_src_def(nt, dn));
 }
 
 /* A class's name as a Method's rendering writes it */
@@ -843,7 +868,7 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
      (cplan_accessor_met), so there is none */
   int home = accessor_declaration_class(c, mi);
   if (home >= 0 && comp_class_is_module(c, &c->classes[home])) return 0;
-  node_source_pos(nt, dn, file, line);
+  node_source_pos(nt, alias_src_def(nt, dn), file, line);
   return known;
 }
 /* A #source_location's path: frozen, as CRuby's is */
@@ -2825,6 +2850,9 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
         NodeKind kk = nt_kind(c->nt, kws[i]);
         if (kk == NK_RequiredKeywordParameterNode) has_req_kw = 1;
       }
+      /* (the keywords a define_method block's body binds: dm_block_keywords_to_rest) */
+      const char *sig = nt_str(c->nt, pn, "dm_kw_sig");
+      if (sig && strstr(sig, "keyreq:")) has_req_kw = 1;
       int kwrp = nt_ref(c->nt, pn, "keyword_rest");
       if (kwrp >= 0) {
         NodeKind kk = nt_kind(c->nt, kwrp);
@@ -2947,7 +2975,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (!so) emit_gc_root_tmp(c, at, ta, g_pre);
         buf_puts(g_pre, "\n");
         free(av.p);
-        if (so) view_bind_temp_o(argv[0], ta); else view_bind_temp(argv[0], ta);
+        view_bind_temp_form(argv[0], ta, so);
       }
       /* a nil-valued one runs once for its effect; both arms read nil */
       else if (subtree_has_side_effect(c, argv[0]) && (ty_is_nil_or_void(at)) &&
@@ -4556,7 +4584,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       emit_capture_source(c, id, bsym, tbr, b);
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
       emit_boxed_public_capture_closed(c, id, bsym, tbr, b);
-      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION)) emit_capture_guard(c, id, mi, bsym, tbr, b);
+      /* (the test of the name a boxed receiver takes: the wrapper took the receiver boxed when it was made, so a
+         receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
+         too, as the wrapper's plan says it may lack the name; left untested, `o.method(:foo)` of a foo nothing
+         defines answered a Method) */
+      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
+        emit_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
@@ -4890,6 +4923,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           /* (an object's singleton class is named by the object, as CRuby names it: ClassInfo.is_singleton_of) */
           buf_puts(b, sing ? "' for class '#<Class:#<%s:0x%016llx>>'\", " : "' for class '%s'\", ");
           if (nrt == TY_BOOL) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ") ? \"TrueClass\" : \"FalseClass\""); }
+          /* (an anonymous class is named by its display, `#<Class:0x...>`, as CRuby names it, not the compiler's own
+             name for it: the constant it is assigned to later, if any, is known only at run time) */
+          else if (!sing && ty_is_object(nrt) && comp_class_anonymous(c, singleton_visible_ci(c, ty_object_class(nrt))))
+            buf_printf(b, "sp_class_display((sp_Class){%d})", singleton_visible_ci(c, ty_object_class(nrt)));
           else buf_printf(b, "\"%s\"", shown);
           if (sing) { buf_puts(b, ", (unsigned long long)(uintptr_t)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
           buf_puts(b, ")), 0)");
@@ -5215,8 +5252,9 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
      object has at the run decides, by its class id; the capture itself
      follows, as written. */
   static int g_capture_cls_guarded = -1;
+  /* (not where the cells tell the visibility at the run, CP_CLOSED_RUN: the table's answer is not the run's) */
   if (is_method_object_maker(name) && nt_int(nt, id, "public_capture", 0) && g_capture_cls_guarded != id &&
-      (plan.mi < 0 || !c->scopes[plan.mi].is_cmethod)) {
+      plan.closed != CP_CLOSED_RUN && (plan.mi < 0 || !c->scopes[plan.mi].is_cmethod)) {
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
     const Scope *cs = comp_scope_of(c, id);
     int self_obj = (recv < 0 || rk == NK_SelfNode) && cs && cs->class_id >= 0 && !cs->is_cmethod && g_cg.self.self && g_cg.self.ie_class_id < 0;

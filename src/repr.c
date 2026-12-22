@@ -553,7 +553,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
         const char *rn = comp_resolve_cm_alias_at(c, sgc, nm, NULL);
         if (!rn) rn = nm;
         if (comp_is_sg_reader(sgi, rn) && comp_is_sg_civ(sgi, rn)) {
-          char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", rn);
+          const char *ivb = ivar_name_of(rn);
           int iv = comp_ivar_index(sgi, ivb);
           return iv >= 0 && civ_is_oint(c, sgc, iv);
         }

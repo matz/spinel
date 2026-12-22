@@ -127,7 +127,7 @@ src/codegen.c obj_conv_method the conversion protocol's names
 src/codegen_call_kernel.c emit_kconv_obj_nil the conversion protocol's names
 src/codegen_call_recv.c emit_obj_conv_call the conversion protocol's names
 src/codegen_call_recv.c obj_may_answer whether any value of the class can answer the name
-src/codegen_call_recv.c zip_hash_arm_builtin a name's presence (to_ary, method_missing) in the classes a Hash answers through
+src/call_plan.c cplan_zip_hash_arm_builtin a name's presence (to_ary, method_missing) in the classes a Hash answers through
 src/codegen_stmt.c ops_builtin the operators' names
 src/codegen_util.c exc_has_nonstring_msg_override message / to_s
 src/codegen_util.c exc_has_user_msg_override message / to_s
@@ -201,7 +201,7 @@ src/analyze_util.c method_obj_lookup a Method object's method
 src/analyze_util.c ext_method_exported the method a class answers for an exported name (--ext-class)
 src/analyze_util.c ext_fwd_callee the method a class answers for the name a forwarder calls, or its initialize for `new` (--ext-class)
 src/codegen_call.c class_responds_to a Symbol argument's method (respond_to?)
-src/codegen_call_refl.c method_hidden_from_reflection a reflected method's name
+src/call_plan.c method_hidden_from_reflection a reflected method's name
 src/codegen_call.c obj_responds_answer a Symbol argument's method (respond_to?)
 src/codegen_call.c respond_to_static_answer =qm a Symbol argument's method (respond_to?)
 src/codegen_call.c rt_probe_unfounded a Symbol argument's method (respond_to?)
@@ -234,10 +234,8 @@ src/analyze_scope.c ensure_module_attr_defs an extended module's accessor's own 
 src/analyze_scope.c mf_copy_entries a module_function accessor copy checks for an existing instance def of the name
 src/analyze_scope.c extend_class_with an extended module's method's own name
 src/analyze_scope.c include_module_methods an included module's method's own name
-src/analyze_scope.c include_shadow_copy an included module's method's own name
 src/analyze_scope.c inherit_members a member's own name
 src/analyze_scope.c process_prepend_body a prepended module's method's own name
-src/analyze_scope.c register_include_attrs an alias's original name
 src/analyze_scope.c resolve_inherited_aliases an alias's original name
 src/analyze_scope.c resolve_parents a scope's own name
 src/analyze_scope.c settle_mixin_aliases an alias's name

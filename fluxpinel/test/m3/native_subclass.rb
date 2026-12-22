@@ -247,3 +247,35 @@ p [l_a.hi, l_ac.hi]
 l_f = ->(l) { l.map { |x| x.to_s.sub(/0x\h+/, "X") } }
 p l_f.(l_kc.singleton_class.ancestors.take(4)), l_f.(l_cc.singleton_class.ancestors.take(4))
 
+
+# dup and clone of a StringIO subclass keep the class and ivars and share the String and position
+class CopyIO < PrefixIO
+  attr_accessor :note
+end
+src_io = CopyIO.new("> ", +"ab\ncd\n")
+src_io.note = :kept
+src_io.gets
+dio = src_io.dup
+cio3 = src_io.clone
+p [dio.class, cio3.class, dio.equal?(src_io), dio.prefix, cio3.note, dio.string.equal?(src_io.string)]
+p [dio.pos, cio3.pos, dio.lineno]
+p [dio.gets, src_io.pos, cio3.pos, src_io.lineno]
+dio.puts("z")
+p src_io.string
+dio.close
+p [dio.closed?, src_io.closed?, cio3.closed?]
+def src_io.only_here = :sing
+p [src_io.clone.only_here, src_io.dup.respond_to?(:only_here)]
+
+class HookIO < StringIO
+  attr_reader :log
+
+  def initialize_copy(other)
+    @log = [:copy, other.class]
+    super
+  end
+end
+hio = HookIO.new(+"xyz")
+hio.read(1)
+hd = hio.dup
+p [hd.class, hd.log, hd.pos, hd.read]

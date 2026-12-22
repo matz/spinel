@@ -217,7 +217,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(path);
     sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, 0, "readlines");
     if (lines) {
-      *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     sp_File *f;
@@ -231,7 +231,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
       fx_strs_push(a, s);
     }
     FX_UNLOCKED(sp_File_close(f));
-    *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   if (FX_IS("delete") || FX_IS("unlink")) { *out = fx_file_delete(argc, argv); return 1; }
@@ -893,7 +893,7 @@ static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock
       one = sp_dir_glob_keywords(p, base, flags, fg, sort, sg);
     for (sp_int j = 0; one && j < one->len; j++) fx_strs_push(a, sp_StrArray_get(one, j));
   }
-  if (!blk) { *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY); return 1; }
+  if (!blk) { *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY)); return 1; }
   for (sp_int i = 0; i < a->len; i++) {
     fx_y1(blk, sp_box_str_new(sp_str_dup(sp_StrArray_get(a, i))));
     if (L.ctl != FX_CTL_NONE) break;
@@ -905,6 +905,7 @@ static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock
 /* A time of File.utime: a Time's seconds and nanoseconds, or a number of
    seconds (a Float or a Rational carries a fraction). */
 static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec) {
+  fx_timesub_check(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) {
     const sp_Time *t = (const sp_Time *)v.v.p;
     *nsec = t->tv_nsec;
@@ -1016,7 +1017,7 @@ static int fx_dir_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     if (FX_IS("tell") || FX_IS("pos")) { *out = sp_box_int(sp_Dir_tell(d)); return 1; }
     if (FX_IS("fileno")) { *out = sp_box_int(sp_Dir_fileno(d)); return 1; }
     if (FX_IS("children") || FX_IS("entries")) {
-      *out = sp_box_nullable_obj((void *)sp_Dir_entries_h(d, name[0] == 'c'), SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj((void *)sp_Dir_entries_h(d, name[0] == 'c'), SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     if (FX_IS("dup") || FX_IS("clone")) { *out = fx_dir_box(sp_dir_dup_handle(d)); return 1; }
@@ -1033,7 +1034,7 @@ static int fx_dir_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
      the entries, from the start, as the runtime's count and include? read
      them */
   if (fx_enumerable_name(name)) {
-    sp_RbVal items = sp_box_nullable_obj((void *)sp_Dir_entries_h(d, 0), SP_BUILTIN_STR_ARRAY);
+    sp_RbVal items = fx_box_poly_arr(sp_box_nullable_obj((void *)sp_Dir_entries_h(d, 0), SP_BUILTIN_STR_ARRAY));
     SP_GC_ROOT_RBVAL(items);
     *out = fx_send_b(items, name, argc, argv, blk);
     return 1;
@@ -1114,7 +1115,7 @@ static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBloc
                    : has_enc ? sp_dir_entries_enc(path, children, enc)
                    : children ? sp_dir_children(path) : sp_dir_entries(path);
   SP_GC_ROOT(a);
-  sp_RbVal list = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+  sp_RbVal list = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
   SP_GC_ROOT_RBVAL(list);
   if (!each) { *out = list; return 1; }
   if (!blk) {
@@ -1360,8 +1361,21 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   return 1;
 }
 
+/* foreach of File, IO or a subclass with no block: an Enumerator that opens the file when it is walked */
+static int fx_file_foreach_enum(const FxClass *k, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  const FxClass *b = k->cls_id < 0 ? k : fx_builtin_base(k);
+  if (argc < 1 || !b || (strcmp(b->name, "File") && strcmp(b->name, "IO"))) return 0;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern("foreach")));
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  *out = fx_to_enum_b(fx_class_box(k), (int)a->len, a->data, NULL);
+  return 1;
+}
+
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
+  if (!blk && FX_IS("foreach") && fx_file_foreach_enum(k, argc, argv, out)) return 1;
   if (k->cls_id >= 0) return 0;
   if (!strcmp(k->name, "Dir")) return fx_dir_class(name, argc, argv, blk, out);
   /* File inherits IO's try_convert */

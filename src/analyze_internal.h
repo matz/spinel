@@ -832,6 +832,7 @@ int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a valu
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
 int rest_packable_arm(Compiler *c, Scope *s);                    /* codegen_fold.c */
+int cls_switch_rest_arm(Compiler *c, Scope *s);                  /* codegen_fold.c */
 int class_is_comparable(Compiler *c, int cid);                   /* codegen_call.c */
 /* More codegen-side helpers the analyzer calls (declared here so no analyzer
    TU calls one undeclared, as with unsupported_feature above; codegen_internal.h
@@ -1115,6 +1116,7 @@ int merge_block_recorded(Compiler *c);
 int narrow_empty_array_args_by_yield(Compiler *c);
 int builtin_enum_name_index(const char *name);
 void enum_send_copy_take(NodeTable *nt, int call);
+void enum_send_copy_take_own(NodeTable *nt, int call);
 int an_class_includes_enumerable(Compiler *c, int ci);
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
@@ -1136,6 +1138,7 @@ int desugar_class_body_bare_new(Compiler *c);
 int desugar_bare_spawn(Compiler *c);
 int desugar_json_state_to_json(Compiler *c);
 int desugar_copy_hook_supers(Compiler *c);
+int super_passes_copy_original(Compiler *c, int id, const char *param);
 int desugar_kw_init_zsuper(Compiler *c);
 int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
@@ -1200,6 +1203,7 @@ const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
 void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 int desugar_table_loop_const_sets(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
+int desugar_define_method_numbered_params(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
@@ -1636,6 +1640,7 @@ int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instan
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
+int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);
@@ -1721,6 +1726,7 @@ int elab_prov_any(void);
 int desugar_builtin_alias_calls(Compiler *c);
 int desugar_core_initialize_calls(Compiler *c);
 int desugar_random_number_calls(Compiler *c);
+int desugar_rescued_module_function(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
@@ -2001,6 +2007,9 @@ void detect_bigint_loop_vars(Compiler *c);
 void propagate_bigint_cascade(Compiler *c);
 int cmp_int_asc(const void *a, const void *b);
 int an_alias_first(Compiler *c, const char *nm);
+int an_alias_cls(int e);
+int an_alias_next(int e);
+int an_alias_by_old_first(Compiler *c, const char *nm);
 /* Does anything under node `id` read the local `nm` (a read or an
    op-write of it, or a bare `super`, which passes the parameters)? A
    nested def or class is another scope; a block is searched. */

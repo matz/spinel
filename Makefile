@@ -50,7 +50,7 @@ PRISM_LIB    = build/libprism.a
 
 # rbs C parser. Fetched via `make deps` from rubygems.org. Consumed by
 # spinel_rbs_extract to produce a seed file for the analyzer.
-RBS_VERSION ?= 4.0.1
+RBS_VERSION ?= 4.3.0
 RBS_DIR      = vendor/rbs
 RBS_INC      = $(RBS_DIR)/include
 RBS_SRC      = $(wildcard $(RBS_DIR)/src/*.c) $(wildcard $(RBS_DIR)/src/util/*.c)
@@ -1553,6 +1553,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_IntArray \* sp_Restore_s_apply(sp_Table \* lv_table, sp_IntArray \* lv_names)' "$$tmp/pcn.c" || { echo "infer-test: FAIL (a call naming a keyword a method lacks bound its positional parameters)"; ok=0; }; \
 	$(SPINEL) test/poly_dispatch_type_receiver_classes.rb -c --no-line-map -o "$$tmp/pdt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (poly_dispatch_type_receiver_classes: -c)"; ok=0; }; \
 	grep -q 'sp_int sp_as_int(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_oint sp_count(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_int sp_area_of(sp_int lv_i) {' "$$tmp/pdt.c" || { echo "infer-test: FAIL (a boxed call was typed from a class its receiver never holds)"; ok=0; }; \
+	for f in type join; do \
+	  $(SPINEL) test/native_class_subclass_dispatch_$$f.rb -c --no-line-map -o "$$tmp/ncsd.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (native_class_subclass_dispatch_$$f: -c)"; ok=0; }; \
+	  grep -Eq 'sp_IntArray \*( ?volatile)? *lv_f[lj][ ;]' "$$tmp/ncsd.c" || { echo "infer-test: FAIL (native_class_subclass_dispatch_$$f: an IO::Buffer the receiver never holds stayed an arm of a base class's dispatch and typed its subclasses' answer poly)"; ok=0; }; \
+	done; \
 	for sup in LoadError NoMemoryError SystemCallError SystemStackError; do \
 	  sed "s/^class NotFound < LoadError; end/class NotFound < $$sup; end/" test/exception_superclass_name_answer.rb > "$$tmp/esn.rb"; \
 	  $(SPINEL) "$$tmp/esn.rb" -c --no-line-map -o "$$tmp/esn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (exception_superclass_name_answer under $$sup: -c)"; ok=0; }; \
@@ -1983,6 +1987,9 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/renarrow_store_fed_site_floor.rb --strict-rbs -c --no-line-map -o "$$tmp/rsf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_store_fed_site_floor: refused under --strict-rbs)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|pr_buf)/ { print c, $$1; c = "" }' "$$tmp/rsf.c" | tr '\n' ' ')" = "sp_Ctx_s sp_FloatArray sp_Forest_s sp_FloatArray " ] || { echo "infer-test: FAIL (an alias group's site floor set through a store of a value the re-narrow resets stayed general)"; ok=0; }; \
 	$(SPINEL) test/array_index_answer_never_nil_bit_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_bit_recv: a bit operation on a receiver never nil boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
+	$(SPINEL) test/array_index_answer_never_nil_builtin_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_builtin_recv: a bit operation on a builtin's never-nil Integer answer boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
+	$(SPINEL) test/array_index_answer_never_nil_method_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_recv: a bit operation on a method's never-nil answer boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
+	$(SPINEL) test/array_index_answer_never_nil_method_tail_return.rb --strict-rbs -c --no-line-map -o "$$tmp/aint.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_tail_return: a bit operation on a method's never-nil tail return boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	else echo "infer-test: renarrow_param_fed_return, renarrow_store_fed_site_floor skipped (no rbs parser)"; fi; \
 	for t in rbs_seed_param_shares_caller_array; do \
 	  rm -rf "$$tmp/rtsig" && mkdir -p "$$tmp/rtsig" && $(SPINEL) test/infer/$$t.rb --emit-rbs -o "$$tmp/rtsig/$$t.rbs" >/dev/null 2>&1 && \
@@ -2011,6 +2018,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	[ "$$(grep -cE "^static .* $$urr" "$$tmp/urr.c")" = 12 ] && ! grep -qE "^static .*void $$urr" "$$tmp/urr.c" || { echo "infer-test: FAIL (unread_return_read: a method whose value a call, a return, a block, a super, a send, a Method or the runtime reads, or that the runtime may call, lost its C result)"; ok=0; }; \
 	$(SPINEL) test/unread_return_receiver.rb -c --no-line-map -o "$$tmp/urx.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_receiver: -c)"; ok=0; }; \
 	[ "$$(grep -cE '^static (inline |[A-Z_]+ )*void sp_(Columns_emit|Lookups_emit|Tag_mark|Layer_lay)\(.*\);$$' "$$tmp/urx.c")" = 4 ] && [ "$$(grep -cE '^static .* sp_(Decision_s_emit|Pen_mark|Ink_mark|Plan_s_lay)\(.*\);$$' "$$tmp/urx.c")" = 4 ] && ! grep -qE '^static .*void sp_(Decision_s_emit|Pen_mark|Ink_mark|Plan_s_lay)\(' "$$tmp/urx.c" || { echo "infer-test: FAIL (unread_return_receiver: a method a kept call's receiver cannot reach stayed read by its name, or one it may reach lost its C result)"; ok=0; }; \
+	$(SPINEL) test/unread_return_core_named.rb -c --no-line-map -o "$$tmp/urn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_core_named: -c)"; ok=0; }; \
+	[ "$$(grep -cE '^static (inline |[A-Z_]+ )*void sp_(Job_s_run|Job_s_exec|Batch_s_push|Batch_s_append)\(.*\);$$' "$$tmp/urn.c")" = 4 ] && [ "$$(grep -E '^static .* \*?sp_(Kept_s_store|Held_s_update|Captured_s_fill|Listed_s_insert|Shown_s_write)\(.*\);$$' "$$tmp/urn.c" | grep -cvE '^static .*void sp_')" = 5 ] || { echo "infer-test: FAIL (unread_return_core_named: a class method named as a core method, of a class no code holds as a value, kept a value nothing reads, or one that is read, called back or whose module is a value lost it)"; ok=0; }; \
 	$(SPINEL) test/unread_return_block_tail.rb -c --no-line-map -o "$$tmp/ubt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_block_tail: -c)"; ok=0; }; \
 	[ "$$(grep -cE '^static (inline |[A-Z_]+ )*void sp_Fit_(record_draw|note_row)\(.*\);$$' "$$tmp/ubt.c")" = 2 ] && [ "$$(grep -cE '^static .* sp_Fit_(fed|gen_fed|mapped)\(.*\);$$' "$$tmp/ubt.c")" = 3 ] && ! grep -qE '^static .*void sp_Fit_(fed|gen_fed|mapped)\(' "$$tmp/ubt.c" || { echo "infer-test: FAIL (unread_return_block_tail: a block's last call whose answer the C drops kept its value, or one whose answer the C holds lost it)"; ok=0; }; \
 	$(SPINEL) test/unread_return_block_proc.rb -c --no-line-map -o "$$tmp/ubp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_block_proc: -c)"; ok=0; }; \
@@ -2045,7 +2054,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	done; \
 	for t in renarrow_param_elem_write renarrow_param_elem_write_ivar; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: refused, an Array parameter a value boxed until the fixpoint settled made general)"; ok=0; }; \
-	grep -qE '^static inline sp_int sp_Tree_s_fill\(sp_Ctx \* lv_ctx, sp_FloatArray \* lv_hz, sp_int lv_n\);$$' "$$tmp/$$t.c" && \
+	grep -qE '^static inline (sp_int|void) sp_Tree_s_fill\(sp_Ctx \* lv_ctx, sp_FloatArray \* lv_hz, sp_int lv_n\);$$' "$$tmp/$$t.c" && \
 	awk '/^struct sp_Forest_s \{/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_FloatArray \* iv_hr;' || { echo "infer-test: FAIL ($$t: an element write of a value boxed until the fixpoint settled made the parameter or the caller's Array general)"; ok=0; }; \
 	done; \
 	$(SPINEL) test/renarrow_param_elem_write_boxed.rb -c --no-line-map -o "$$tmp/rpeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (renarrow_param_elem_write_boxed: -c)"; ok=0; }; \
@@ -2183,6 +2192,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojub.json" || { echo "infer-test: FAIL (a block parameter nothing reads, of an iterator on a constant, denied every join)"; ok=0; }; \
 	$(SPINEL) test/obj_join_scalar_op_write.rb --emit-types -o "$$tmp/ojso.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_scalar_op_write)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojso.json" || { echo "infer-test: FAIL (an operator write on a scalar slot the class facts do not follow denied every join)"; ok=0; }; \
+	$(SPINEL) test/obj_join_field_io_names.rb --emit-types -o "$$tmp/ojio.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_field_io_names)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojio.json" || { echo "infer-test: FAIL (ordinary read and write calls boxed the model field)"; ok=0; }; \
 	$(SPINEL) test/obj_join_scalar_elem_store.rb --emit-types -o "$$tmp/ojse.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_scalar_elem_store)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojse.json" || { echo "infer-test: FAIL (a scalar stored into an element or a variable the class facts do not follow denied every join)"; ok=0; }; \
 	$(SPINEL) test/obj_join_respond_to_module_method.rb --emit-types -o "$$tmp/ojrm.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_respond_to_module_method)"; ok=0; }; \
@@ -2431,7 +2442,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 3)"; else exit 1; fi
 infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	@tmp=$$(mktemp -d /tmp/spinel-infer.XXXXXX); ok=1; \
-	for t in file_open_block_typed_each_user_each file_open_block_typed_each_io_buffer file_open_block_typed_each_mapped_io_buffer file_open_block_typed_each_copied_io_buffer file_open_block_typed_each_selected_io_buffer file_open_block_typed_each_filled_io_buffer file_open_block_typed_each_abstract_raise file_open_block_typed_each_native_raise; do \
+	for t in file_open_block_typed_each_user_each file_open_block_typed_each_io_buffer file_open_block_typed_each_mapped_io_buffer file_open_block_typed_each_copied_io_buffer file_open_block_typed_each_selected_io_buffer file_open_block_typed_each_filled_io_buffer file_open_block_typed_each_abstract_raise file_open_block_typed_each_native_raise file_open_block_typed_each_index_walk; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
 	awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'lv_values' || { echo "infer-test: FAIL ($$t: write_values not found in the C)"; ok=0; }; \
 	! awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_proc_call(' || { echo "infer-test: FAIL ($$t: a typed Array's each in File.open's block lifted the block to a Proc because some class has a yielding each)"; ok=0; }; \
@@ -3622,7 +3633,7 @@ ARR_BOX_SEED_DAG_LIMIT ?= 2.2
 # compiled to C at N=2 and N=4. Without VoWalk memoization in
 # nullable_int_elem_expr, revisiting each callee per path explodes by 16^N
 # across the depth cap; with vo_walk_run the ratio stays linear.
-NULLABLE_ELEM_DAG_LIMIT ?= 2.5
+NULLABLE_ELEM_DAG_LIMIT ?= 2.3
 # A chain of N methods, each answering one of sixteen calls of the one below,
 # down to an Integer Array literal pushed with a String
 # (test/scale/src_walk_dag.sh), compiled to C at N=2 and N=4. Without VoMemo
@@ -3682,10 +3693,10 @@ FACE_LANDINGS_LIMIT ?= 2.2
 # N=200 and N=800, by the class structure phase's work: before the scope
 # index is frozen each lookup of a call's name up the class's chain scanned
 # every scope (specialize_inherited_cls_new, comp_name_answered): 13.85x at
-# 4x the classes, 3.53x with one walk of the scopes per name for every
-# class (comp_scope_batch_begin). sm_scan counts each scope it reads; the
-# line was timed until it did, and a time ratio moved with the machine's
-# cores and load (#12183).
+# 4x the classes, linear with the incremental (name, class) hash index
+# (smx). smx_scan counts each entry it reads; the line was timed until
+# work counting covered those lookups, and a time ratio moved with the
+# machine's cores and load (#12183).
 INHERITED_CLASS_CALLS_LIMIT ?= 4.4
 # N `x = begin; k; rescue => e; 0; end` in one scope, every arm binding the
 # same name (test/scale/rescue_shared_name.sh), at N=200 and N=800, by the
@@ -4500,7 +4511,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  { echo "scale-test: FAIL (each class a call may land on asked lookups that answer the same for every class: see ct_face_for)"; exit 1; }; \
 	awk -v a="$$iha" -v b="$$ihb" -v lim="$(INHERITED_CLASS_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: inherited class method lookup work at 4x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see comp_scope_batch_begin)"; exit 1; }; \
+	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see smx_scan)"; exit 1; }; \
 	awk -v a="$$rsna" -v b="$$rsnb" -v lim="$(RESCUE_SHARED_NAME_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: rescue binding work at 4x the arms of one name is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (each rescue arm asked again what its name's arms share, or walked every begin for its own: see type_rescue_bindings)"; exit 1; }; \

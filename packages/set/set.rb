@@ -32,6 +32,7 @@ class Set
     native_func :enter_flatten, [:any], :int, "sp_poly_recur_enter_flatten"
     native_func :enter_hash, [:any], :int, "sp_poly_recur_enter_hash"
     native_func :leave, [:int], :nil, "sp_poly_recur_leave"
+    native_func :exact_string, [:any], :int, "sp_poly_is_exact_string"
   end
   private_constant :RecursionGuard
 
@@ -150,6 +151,7 @@ class Set
           return @data.rindex { |m| m.equal?(e) }
         end
         # (the walk goes on over the Set as an eql? left it)
+        return nil if @index || @ident || !@hashes.equal?(hs)
         n = @data.size
         _i += 1 if _i < @data.size && @data[_i].equal?(e)
       else
@@ -223,19 +225,21 @@ class Set
     idx = @index
     if idx
       k = nil
+      matched = false
       idx.keys.each do |kk|
         if kk.equal?(x) || x.eql?(kk)
           k = kk
+          matched = true
           break
         end
       end
       if @index.equal?(idx)
-        if k
+        if matched
           idx.reject! { |kk, _v| kk.equal?(k) }
           i = @data.rindex { |e| e.equal?(k) }
           @data.delete_at(i) if i
         end
-      elsif k && @index && @index.keys.any? { |kk| kk.equal?(k) }
+      elsif matched && @index && @index.keys.any? { |kk| kk.equal?(k) }
         @index.reject! { |kk, _v| kk.equal?(k) }
         i = @data.rindex { |e| e.equal?(k) }
         @data.delete_at(i) if i
@@ -243,6 +247,7 @@ class Set
         remove_current(x, attempts + 1, h)
       end
     else
+      return if @data.empty?
       if h.nil?
         h = x.hash
         if @index || @ident
@@ -700,17 +705,16 @@ class Set
     idx = @index
     begin
       _i = 0
-      n = elems.size
-      while _i < n
+      while _i < elems.size
         x = elems[_i]
-        if idx && (x.instance_of?(Integer) || x.instance_of?(Float) || x.instance_of?(Symbol) || x.instance_of?(String) || x.nil? || x.equal?(true) || x.equal?(false))
+        if idx && (Integer === x || Float === x || Symbol === x || NilClass === x || TrueClass === x || FalseClass === x || (String === x && RecursionGuard.exact_string(x) != 0))
           check_frozen
           found = true
           idx.delete(x) { found = false }
           removed = true if found
         else
           if removed
-            @data.replace(idx.keys)
+            @data.replace(idx.keys) if idx && @index.equal?(idx)
             removed = false
           end
           remove_member(x)

@@ -768,7 +768,9 @@ static int sce_const_list_escapes(const NodeTable *nt, const char *name) {
 }
 /* the element texts of an Array literal of Strings and Symbols (`%w(a b)`,
    `%i[a b]`, `["a", :b]`), or -1 */
+static int sce_elems_symbols;   /* the last list sce_array_elems read held a Symbol */
 static int sce_array_elems(const NodeTable *nt, int v, const char ***out) {
+  sce_elems_symbols = 0;
   if (v < 0 || nt_kind(nt, v) != NK_ArrayNode) return -1;
   int en = 0; const int *els = nt_arr(nt, v, "elements", &en);
   const char **res = (const char **)malloc(sizeof(char *) * (size_t)(en > 0 ? en : 1));
@@ -776,7 +778,8 @@ static int sce_array_elems(const NodeTable *nt, int v, const char ***out) {
   for (int i = 0; i < en; i++) {
     NodeKind k = nt_kind(nt, els[i]);
     const char *t = k == NK_StringNode ? nt_str(nt, els[i], "content") : k == NK_SymbolNode ? nt_str(nt, els[i], "value") : NULL;
-    if (!t) { free(res); return -1; }
+    if (!t || strlen(t) != nt_str_len(nt, els[i], k == NK_StringNode ? "content" : "value")) { free(res); return -1; }
+    if (k == NK_SymbolNode) sce_elems_symbols = 1;
     res[i] = t;
   }
   *out = res;
@@ -4151,6 +4154,518 @@ static int sce_name_conversion_changed(const NodeTable *nt, int str) {
    them, in the body as written (not one a graft brought in), keeps every
    graft out. The count the n statements become; *changed when the body
    changed. */
+/* The public methods of a String (what `"x".respond_to?(name)` answers true for in the CRuby this follows) */
+static int sce_string_responds(const char *nm) {
+  static const char *const names[] = { "!", "!=", "!~", "%", "*", "+", "+@", "-@", "<", "<<", "<=", "<=>", "==", "===", "=~", ">", ">=", "[]", "[]=", "__id__", "__send__", "append_as_bytes", "ascii_only?", "b", "between?", "byteindex", "byterindex", "bytes", "bytesize", "byteslice", "bytesplice", "capitalize", "capitalize!", "casecmp", "casecmp?", "center", "chars", "chomp", "chomp!", "chop", "chop!", "chr", "clamp", "class", "clear", "clone", "codepoints", "concat", "count", "crypt", "dedup", "define_singleton_method", "delete", "delete!", "delete_prefix", "delete_prefix!", "delete_suffix", "delete_suffix!", "display", "downcase", "downcase!", "dump", "dup", "each_byte", "each_char", "each_codepoint", "each_grapheme_cluster", "each_line", "empty?", "encode", "encode!", "encoding", "end_with?", "enum_for", "eql?", "equal?", "extend", "force_encoding", "freeze", "frozen?", "getbyte", "grapheme_clusters", "gsub", "gsub!", "hash", "hex", "include?", "index", "insert", "inspect", "instance_eval", "instance_exec", "instance_of?", "instance_variable_defined?", "instance_variable_get", "instance_variable_set", "instance_variables", "intern", "is_a?", "itself", "kind_of?", "length", "lines", "ljust", "lstrip", "lstrip!", "match", "match?", "method", "methods", "next", "next!", "nil?", "object_id", "oct", "ord", "partition", "prepend", "private_methods", "protected_methods", "public_method", "public_methods", "public_send", "remove_instance_variable", "replace", "respond_to?", "reverse", "reverse!", "rindex", "rjust", "rpartition", "rstrip", "rstrip!", "scan", "scrub", "scrub!", "send", "setbyte", "singleton_class", "singleton_method", "singleton_methods", "size", "slice", "slice!", "split", "squeeze", "squeeze!", "start_with?", "strip", "strip!", "sub", "sub!", "succ", "succ!", "sum", "swapcase", "swapcase!", "tap", "then", "to_c", "to_enum", "to_f", "to_i", "to_r", "to_s", "to_str", "to_sym", "tr", "tr!", "tr_s", "tr_s!", "undump", "unicode_normalize", "unicode_normalize!", "unicode_normalized?", "unpack", "unpack1", "upcase", "upcase!", "upto", "valid_encoding?", "yield_self", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* The leaf name node i writes a constant under, or NULL; *value its value, -1 where the write does not say one */
+static const char *sce_const_written(const NodeTable *nt, int i, int *value) {
+  NodeKind k = nt_kind(nt, i);
+  *value = -1;
+  if (k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) return nt_str(nt, i, "name");
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode) {
+    *value = nt_ref(nt, i, "value");
+    return nt_str(nt, i, "name");
+  }
+  if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode) {
+    int t = nt_ref(nt, i, "target");
+    *value = nt_ref(nt, i, "value");
+    return t >= 0 ? nt_str(nt, t, "name") : NULL;
+  }
+  return NULL;
+}
+/* The names the guarded graft's check asks about, each table sorted by name: the constant writes, the modules
+   include, prepend and extend name, the classes and modules opened, and the local variable writes. Built once
+   per guarded loop. seen marks a name already followed in the running query. */
+typedef struct { const char *name; int node, value; unsigned seen; } SceEnt;
+typedef struct { SceEnt *e; int n, cap; } SceTab;
+static struct { SceTab consts, aliases, mixes, opens, locals; unsigned stamp, mix_stamp; int unread, own_new; } g_sce_idx;
+static void sce_tab_add(SceTab *t, const char *name, int node, int value) {
+  if (!name) return;
+  if (t->n == t->cap) {
+    t->cap = t->cap ? t->cap * 2 : 64;
+    t->e = sp_xrealloc(t->e, sizeof(SceEnt) * (size_t)t->cap);
+  }
+  t->e[t->n++] = (SceEnt){ name, node, value, 0 };
+}
+static int sce_ent_cmp(const void *a, const void *b) {
+  const SceEnt *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  return d ? d : x->node - y->node;
+}
+/* the first entry of name, or -1 */
+static int sce_tab_find(const SceTab *t, const char *name) {
+  int lo = 0, hi = t->n;
+  while (lo < hi) {
+    int m = lo + (hi - lo) / 2;
+    if (strcmp(t->e[m].name, name) < 0) lo = m + 1; else hi = m;
+  }
+  return lo < t->n && sp_streq(t->e[lo].name, name) ? lo : -1;
+}
+static void sce_idx_free(void) {
+  free(g_sce_idx.consts.e); free(g_sce_idx.aliases.e); free(g_sce_idx.mixes.e); free(g_sce_idx.opens.e); free(g_sce_idx.locals.e);
+  memset(&g_sce_idx, 0, sizeof g_sce_idx);
+}
+/* The name `send(:name, ...)` calls, else the call's own; *at the first argument that is the callee's */
+static const char *sce_sent_name(const NodeTable *nt, int i, int *at) {
+  const char *cn = nt_str(nt, i, "name");
+  int an = 0;
+  const int *av = nt_call_args(nt, i, &an);
+  *at = 0;
+  if (cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) && an > 0 &&
+      (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
+    *at = 1, cn = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+  return cn;
+}
+static int sce_local_kind(NodeKind k) {
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableOperatorWriteNode || k == NK_BlockLocalVariableNode ||
+         k == NK_BlockParameterNode || k == NK_KeywordRestParameterNode || k == NK_OptionalKeywordParameterNode ||
+         k == NK_OptionalParameterNode || k == NK_RequiredKeywordParameterNode || k == NK_RequiredParameterNode ||
+         k == NK_RestParameterNode;
+}
+static void sce_idx_build(const NodeTable *nt) {
+  sce_idx_free();
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    int v = -1;
+    const char *w = sce_const_written(nt, i, &v);
+    if (w) sce_tab_add(&g_sce_idx.consts, w, i, v);
+    if (w && v >= 0 && (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode))
+      sce_tab_add(&g_sce_idx.aliases, nt_str(nt, v, "name"), i, -1);   /* (keyed by the name given away) */
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, i, "constant_path");
+      if (cp >= 0) sce_tab_add(&g_sce_idx.opens, nt_str(nt, cp, "name"), i, -1);
+    }
+    else if (sce_local_kind(k))
+      sce_tab_add(&g_sce_idx.locals, nt_str(nt, i, "name"), i, k == NK_LocalVariableWriteNode ? nt_ref(nt, i, "value") : -1);
+    else if (k == NK_DefNode && nt_ref(nt, i, "receiver") >= 0 && sp_streq(nt_str(nt, i, "name"), "new"))
+      g_sce_idx.own_new = 1;
+    if (k != NK_CallNode) continue;
+    int at = 0, an = 0;
+    const char *cn = sce_sent_name(nt, i, &at);
+    const int *av = nt_call_args(nt, i, &an);
+    if (!cn) continue;
+    if (sp_streq(cn, "const_set") && an == at + 2) {
+      NodeKind ak = nt_kind(nt, av[at]);
+      w = ak == NK_SymbolNode ? nt_str(nt, av[at], "value") : ak == NK_StringNode ? nt_str(nt, av[at], "content") : NULL;
+      if (w) sce_tab_add(&g_sce_idx.consts, w, i, av[at + 1]);
+      else g_sce_idx.unread = 1;
+    }
+    else if (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))
+      for (int a = at; a < an; a++) {
+        NodeKind ak = nt_kind(nt, av[a]);
+        if (ak == NK_ConstantReadNode || ak == NK_ConstantPathNode) sce_tab_add(&g_sce_idx.mixes, nt_str(nt, av[a], "name"), i, -1);
+      }
+  }
+  SceTab *tabs[] = { &g_sce_idx.consts, &g_sce_idx.aliases, &g_sce_idx.mixes, &g_sce_idx.opens, &g_sce_idx.locals };
+  for (int t = 0; t < 5; t++) if (tabs[t]->n) qsort(tabs[t]->e, (size_t)tabs[t]->n, sizeof(SceEnt), sce_ent_cmp);
+}
+/* A literal, which is never String or an ancestor */
+static int sce_literal_value(NodeKind k) {
+  return k == NK_StringNode || k == NK_InterpolatedStringNode || k == NK_IntegerNode || k == NK_FloatNode ||
+         k == NK_SymbolNode || k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode ||
+         k == NK_RegularExpressionNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode;
+}
+/* `Struct.new(...)`, `Class.new(...)` or `Data.define(...)`: a class of its own */
+static int sce_fresh_class(const NodeTable *nt, int v) {
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, v, "name");
+  int rcv = nt_ref(nt, v, "receiver");
+  const char *rn = rcv >= 0 && nt_kind(nt, rcv) == NK_ConstantReadNode ? nt_str(nt, rcv, "name") : NULL;
+  if (!cn || !rn || sce_tab_find(&g_sce_idx.consts, rn) >= 0) return 0;
+  return sp_streq(cn, "new") ? sp_streq(rn, "Struct") || sp_streq(rn, "Class")
+                             : sp_streq(cn, "define") && sp_streq(rn, "Data");
+}
+/* May the constant named n hold String or an ancestor of it? By each write of that name, wherever it is
+   (`S = String`, `Box::S ||= String`); a value that is neither a literal, a new class nor another constant may,
+   and so may a name a multiple assignment or an unreadable const_set gives. */
+static int sce_const_may_be_string(const NodeTable *nt, const char *n) {
+  static const char *const open_cls[] = { "String", "Object", "Kernel", "BasicObject", "Comparable", NULL };
+  for (int j = 0; open_cls[j]; j++) if (sp_streq(n, open_cls[j])) return 1;
+  if (g_sce_idx.unread) return 1;
+  int i = sce_tab_find(&g_sce_idx.consts, n);
+  if (i < 0 || g_sce_idx.consts.e[i].seen == g_sce_idx.stamp) return 0;
+  g_sce_idx.consts.e[i].seen = g_sce_idx.stamp;
+  for (; i < g_sce_idx.consts.n && sp_streq(g_sce_idx.consts.e[i].name, n); i++) {
+    int v = g_sce_idx.consts.e[i].value;
+    NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
+    if (v >= 0 && (sce_literal_value(vk) || sce_fresh_class(nt, v))) continue;
+    if (v < 0 || (vk != NK_ConstantReadNode && vk != NK_ConstantPathNode)) return 1;
+    if (sce_const_may_be_string(nt, nt_str(nt, v, "name"))) return 1;
+  }
+  return 0;
+}
+static int sce_names_string_class(const NodeTable *nt, int cp) {
+  NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
+  const char *n = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, cp, "name") : NULL;
+  g_sce_idx.stamp++;
+  return n && sce_const_may_be_string(nt, n);
+}
+static int sce_name_in(const char *n, const char *const *list) {
+  for (int j = 0; n && list[j]; j++) if (sp_streq(n, list[j])) return 1;
+  return 0;
+}
+/* The name of cp where it is a top-level constant as written (`Module`, `::Class`), else NULL */
+static const char *sce_meta_name(const NodeTable *nt, int cp) {
+  NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
+  if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0)) return NULL;
+  const char *n = nt_str(nt, cp, "name");
+  return n && (sp_streq(n, "Module") || sp_streq(n, "Class") || sp_streq(n, CLASS_REOPEN_NAME)) ? n : NULL;
+}
+static int sce_body_acts_on_string(const NodeTable *nt, int d, const int *par);
+/* Is module `name` mixed into String, an ancestor, Module or Class, or into a module that is? */
+static int sce_mixed_into_string(const NodeTable *nt, const char *name, const int *par) {
+  if (!name) return 0;
+  /* (`X = Me; include X` mixes Me in) */
+  for (int k = sce_tab_find(&g_sce_idx.aliases, name);
+       k >= 0 && k < g_sce_idx.aliases.n && sp_streq(g_sce_idx.aliases.e[k].name, name); k++) {
+    if (g_sce_idx.aliases.e[k].seen == g_sce_idx.mix_stamp) continue;
+    g_sce_idx.aliases.e[k].seen = g_sce_idx.mix_stamp;
+    int v = -1;
+    if (sce_mixed_into_string(nt, sce_const_written(nt, g_sce_idx.aliases.e[k].node, &v), par)) return 1;
+  }
+  int m = sce_tab_find(&g_sce_idx.mixes, name);
+  if (m < 0 || g_sce_idx.mixes.e[m].seen == g_sce_idx.mix_stamp) return 0;
+  g_sce_idx.mixes.e[m].seen = g_sce_idx.mix_stamp;
+  for (; m < g_sce_idx.mixes.n && sp_streq(g_sce_idx.mixes.e[m].name, name); m++) {
+    int i = g_sce_idx.mixes.e[m].node;
+    int rcv = nt_ref(nt, i, "receiver");
+    if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) {
+      if (sce_names_string_class(nt, rcv) || sce_meta_name(nt, rcv)) return 1;
+      continue;
+    }
+    int d = par[i];
+    while (d >= 0 && nt_kind(nt, d) != NK_ClassNode && nt_kind(nt, d) != NK_ModuleNode) d = par[d];
+    if (d < 0 || sce_body_acts_on_string(nt, d, par)) return 1;
+  }
+  return 0;
+}
+/* May a method or statement in the class or module body d change what a String answers? */
+static int sce_body_acts_on_string(const NodeTable *nt, int d, const int *par) {
+  int cp = nt_ref(nt, d, "constant_path");
+  if (sce_names_string_class(nt, cp)) return 1;
+  if (sce_meta_name(nt, cp)) {
+    for (int o = par[d]; o >= 0; o = par[o])   /* (`module Digest; class Class` is another class) */
+      if (nt_kind(nt, o) == NK_ClassNode || nt_kind(nt, o) == NK_ModuleNode) return nt_kind(nt, cp) == NK_ConstantPathNode;
+    return 1;
+  }
+  return nt_kind(nt, d) == NK_ModuleNode && cp >= 0 && sce_mixed_into_string(nt, nt_str(nt, cp, "name"), par);
+}
+static int sce_body_acts(const NodeTable *nt, int d, const int *par) {
+  g_sce_idx.mix_stamp++;
+  return sce_body_acts_on_string(nt, d, par);
+}
+/* Is the class or module name also assigned through a path, or by anything but `NAME = OtherConstant`? */
+static int sce_name_reassigned(const NodeTable *nt, const char *name) {
+  for (int i = name ? sce_tab_find(&g_sce_idx.consts, name) : -1;
+       i >= 0 && i < g_sce_idx.consts.n && sp_streq(g_sce_idx.consts.e[i].name, name); i++) {
+    int v = g_sce_idx.consts.e[i].value, w = g_sce_idx.consts.e[i].node;
+    NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
+    if (nt_kind(nt, w) != NK_ConstantWriteNode) return 1;
+    if (vk != NK_ConstantReadNode && vk != NK_ConstantPathNode && !sce_fresh_class(nt, v)) return 1;
+  }
+  return 0;
+}
+/* a top-level def of nm makes a private method of Object, which hides an inherited String method */
+static int sce_top_level_def(const NodeTable *nt, const char *nm, const int *par) {
+  for (int i = 0; i < nt->count; i++) {
+    if (nt_kind(nt, i) != NK_DefNode || nt_ref(nt, i, "receiver") >= 0 || !sp_streq(nt_str(nt, i, "name"), nm)) continue;
+    int d = par[i];
+    while (d >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, d)) && nt_kind(nt, d) != NK_SingletonClassNode) d = par[d];
+    if (d < 0) return 1;
+  }
+  return 0;
+}
+/* The public methods a String has from Kernel, Object, Comparable and BasicObject */
+static int sce_string_inherits(const char *nm) {
+  static const char *const names[] = { "!", "!=", "!~", "<", "<=", ">", ">=", "__id__", "__send__", "between?", "clamp", "class", "clone", "define_singleton_method", "display", "enum_for", "equal?", "extend", "frozen?", "instance_eval", "instance_exec", "instance_of?", "instance_variable_defined?", "instance_variable_get", "instance_variable_set", "instance_variables", "is_a?", "itself", "kind_of?", "method", "methods", "nil?", "object_id", "private_methods", "protected_methods", "public_method", "public_methods", "public_send", "remove_instance_variable", "respond_to?", "send", "singleton_class", "singleton_method", "singleton_methods", "tap", "then", "to_enum", "yield_self", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* Is cp a bare constant naming a class or module the program opens or makes, other than String and its
+   ancestors, and written by nothing else? A qualified receiver (`Box::S`) may be another constant of that
+   last name. */
+static int sce_names_own_class(const NodeTable *nt, int cp, const int *par) {
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || sce_names_string_class(nt, cp) || sce_meta_name(nt, cp)) return 0;
+  const char *n = nt_str(nt, cp, "name");
+  g_sce_idx.mix_stamp++;
+  if (!n || g_sce_idx.unread || sce_mixed_into_string(nt, n, par)) return 0;
+  int w = sce_tab_find(&g_sce_idx.consts, n);
+  if (w < 0) return sce_tab_find(&g_sce_idx.opens, n) >= 0;
+  for (; w < g_sce_idx.consts.n && sp_streq(g_sce_idx.consts.e[w].name, n); w++)
+    if (!sce_fresh_class(nt, g_sce_idx.consts.e[w].value)) return 0;
+  return 1;
+}
+/* Is e `new` in a class method of the program's own class, or `Own.new`? */
+static int sce_new_of_own(const NodeTable *nt, int e, const int *par) {
+  if (e < 0 || g_sce_idx.own_new || nt_kind(nt, e) != NK_CallNode || !sp_streq(nt_str(nt, e, "name"), "new")) return 0;
+  int rcv = nt_ref(nt, e, "receiver");
+  if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) return sce_names_own_class(nt, rcv, par);
+  int d = par[e];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+  if (d < 0 || nt_ref(nt, d, "receiver") < 0 || nt_kind(nt, nt_ref(nt, d, "receiver")) != NK_SelfNode) return 0;
+  while (d >= 0 && nt_kind(nt, d) != NK_ClassNode && nt_kind(nt, d) != NK_ModuleNode) d = par[d];
+  return d >= 0 && nt_kind(nt, d) == NK_ClassNode && !sce_body_acts(nt, d, par);
+}
+/* Is e known to be an instance of a program class: such a `new`, or a local each of whose writes is one? */
+static int sce_own_instance(const NodeTable *nt, int e, const int *par) {
+  if (e < 0) return 0;
+  if (nt_kind(nt, e) != NK_LocalVariableReadNode) return sce_new_of_own(nt, e, par);
+  const char *n = nt_str(nt, e, "name");
+  int i = n ? sce_tab_find(&g_sce_idx.locals, n) : -1;
+  if (i < 0) return 0;
+  for (; i < g_sce_idx.locals.n && sp_streq(g_sce_idx.locals.e[i].name, n); i++)
+    if (!sce_new_of_own(nt, g_sce_idx.locals.e[i].value, par)) return 0;
+  return 1;
+}
+static const char *const sce_eval_family[] = { "class_eval", "module_eval", "class_exec", "module_exec",
+                                               "instance_eval", "instance_exec", "refine", NULL };
+/* May node i act on String or an ancestor when it names no receiver: at the top level (Object), in a class or
+   module body of one, or in an eval block on a receiver that is not the program's own class? */
+static int sce_self_may_be_string(const NodeTable *nt, int i, const int *par) {
+  for (int d = par[i]; d >= 0; d = par[d]) {
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_ClassNode || k == NK_ModuleNode) return sce_body_acts(nt, d, par);
+    if (k == NK_CallNode && nt_ref(nt, d, "block") >= 0 && sp_streq(nt_str(nt, d, "name"), "new")) {
+      int rcv = nt_ref(nt, d, "receiver");
+      if (rcv >= 0 && nt_kind(nt, rcv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rcv, "name"), "Module")) return 1;
+    }
+    if (k == NK_CallNode && sce_name_in(nt_str(nt, d, "name"), sce_eval_family)) {
+      int rcv = nt_ref(nt, d, "receiver");
+      if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) return !sce_names_own_class(nt, rcv, par);
+    }
+  }
+  return 1;
+}
+/* Does a def of nm, a respond_to_missing? or method_missing def, or an alias stand where it can reach a String?
+   A body of another program class or module may hold any of them. (define_method and alias_method are calls,
+   which sce_string_untouched reads.) */
+static int sce_program_defs_name(const NodeTable *nt, const char *nm, const int *par) {
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_DefNode) {
+      const char *dn = nt_str(nt, i, "name");
+      if (nt_ref(nt, i, "receiver") >= 0 || !dn) continue;
+      /* (json gives Object a to_json that no body written here shows) */
+      if (sp_streq(dn, nm) && sp_streq(nm, "to_json")) return 1;
+      if ((sp_streq(dn, nm) || sp_streq(dn, "respond_to_missing?") || sp_streq(dn, "method_missing")) &&
+          sce_self_may_be_string(nt, i, par))
+        return 1;
+    }
+    else if (k == NK_AliasMethodNode && sce_self_may_be_string(nt, i, par)) return 1;
+  }
+  return 0;
+}
+/* Is each top-level statement of text a def with no receiver? Such a text runs nothing as the loop goes, so it
+   cannot change what a later element's guard is answered. */
+static int sce_text_only_defs(const char *text) {
+  SnipFrame sf = { .line = 1, .path = "(eval)" };
+  NodeTable *in = sp_parse_snippet_in(text, &sf);
+  if (!in) return 0;
+  int stmts = in->root_id >= 0 ? nt_ref(in, in->root_id, "statements") : -1, n = 0, ok = 1;
+  const int *st = stmts >= 0 ? nt_arr(in, stmts, "body", &n) : NULL;
+  for (int i = 0; ok && i < n; i++) ok = nt_kind(in, st[i]) == NK_DefNode && nt_ref(in, st[i], "receiver") < 0;
+  nt_free(in);
+  return ok;
+}
+/* Is the value of the loop statement st used: as the last statement of a class or module body whose value is
+   read or tested (`x = class B; ...; end`, `if (class B; ...; end)`)? The graft leaves that body another value
+   than the loop's list. */
+static int sce_body_value_read(const NodeTable *nt, const int *par, int st) {
+  for (int cur = st, p = par[st]; p >= 0; cur = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode) {
+      int n = 0;
+      const int *sv = nt_arr(nt, p, "body", &n);
+      if (n && sv[n - 1] != cur) return 0;
+    }
+    else if (k == NK_ProgramNode) return 0;
+    else if (k == NK_IfNode || k == NK_UnlessNode) {
+      if (nt_ref(nt, p, "predicate") == cur) return 1;
+    }
+    else if (!nt_is_class_or_mod_kind(k) && k != NK_SingletonClassNode && k != NK_ElseNode && k != NK_BeginNode &&
+             k != NK_ParenthesesNode)
+      return 1;
+  }
+  return 0;
+}
+/* Is str one literal whose code only makes a proc that assigns and reads variables (`proc { |m| $~ = m }`)? It
+   can then define and change nothing. */
+static int sce_inert_eval_text(const NodeTable *nt, int str) {
+  if (str < 0 || nt_kind(nt, str) != NK_StringNode || !nt_str(nt, str, "content")) return 0;
+  SnipFrame sf = { .line = 1, .path = "(eval)" };
+  NodeTable *in = sp_parse_snippet_in(nt_str(nt, str, "content"), &sf);
+  if (!in) return 0;
+  int ok = 1;
+  for (int i = 0; ok && i < in->count; i++) {
+    NodeKind k = nt_kind(in, i);
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(in, i, "name");
+      int an = 0;
+      (void)nt_call_args(in, i, &an);
+      ok = cn && nt_ref(in, i, "receiver") < 0 && an == 0 && (sp_streq(cn, "proc") || sp_streq(cn, "lambda"));
+    }
+    else ok = k == NK_ProgramNode || k == NK_StatementsNode || k == NK_BlockNode || k == NK_BlockParametersNode ||
+              k == NK_ParametersNode || k == NK_RequiredParameterNode || k == NK_GlobalVariableWriteNode ||
+              k == NK_GlobalVariableReadNode || k == NK_LocalVariableReadNode || k == NK_NilNode;
+  }
+  nt_free(in);
+  return ok;
+}
+/* Is i a `private`, `protected`, `public` or `module_function` with nothing after it, a statement of a class or
+   module body? It changes only what is defined under it. */
+static int sce_bare_section(const NodeTable *nt, int i) {
+  if (nt_kind(nt, i) != NK_CallNode || nt_ref(nt, i, "receiver") >= 0 || nt_ref(nt, i, "block") >= 0) return 0;
+  const char *cn = nt_str(nt, i, "name");
+  int an = 0;
+  (void)nt_call_args(nt, i, &an);
+  return cn && an == 0 && (sp_streq(cn, "private") || sp_streq(cn, "protected") || sp_streq(cn, "public") ||
+                           sp_streq(cn, "module_function"));
+}
+/* Does a body that can reach a String hold only defs, and sections with no String method defined under them? */
+static int sce_body_only_adds(const NodeTable *nt, int body) {
+  if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int n = 0, hidden = 0;
+  const int *st = nt_arr(nt, body, "body", &n);
+  for (int j = 0; j < n; j++) {
+    if (sce_bare_section(nt, st[j])) { hidden = !sp_streq(nt_str(nt, st[j], "name"), "public"); continue; }
+    if (nt_kind(nt, st[j]) != NK_DefNode) return 0;
+    const char *dn = nt_str(nt, st[j], "name");
+    if (hidden && (!dn || sce_string_responds(dn) || sce_string_inherits(dn))) return 0;
+  }
+  return 1;
+}
+static int sce_module_name(const NodeTable *nt, const char *name) {
+  for (int i = name ? sce_tab_find(&g_sce_idx.opens, name) : -1;
+       i >= 0 && i < g_sce_idx.opens.n && sp_streq(g_sce_idx.opens.e[i].name, name); i++)
+    if (nt_kind(nt, g_sce_idx.opens.e[i].node) == NK_ModuleNode) return 1;
+  return 0;
+}
+/* Is what a String answers to respond_to? surely as CRuby's own classes have it? No visibility call, bare
+   visibility section, attr_*, undef or removal reaches String or an ancestor, and no reopening of one holds
+   anything but defs. */
+static int sce_string_untouched(const NodeTable *nt, const int *par) {
+  static const char *const unknown[] = { "private", "protected", "public", "attr", "attr_reader", "attr_writer",
+                                         "attr_accessor", "undef_method", "remove_method", "alias_method",
+                                         "define_method", NULL };
+  static const char *const more[] = { "module_function", "include", "prepend", "extend", NULL };
+  static const char *const answers[] = { "respond_to?", "respond_to_missing?", "method_missing", NULL };
+  static const char *const getters[] = { "method", "public_method", "instance_method", "public_instance_method", NULL };
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int body = nt_ref(nt, i, "body"), cp = nt_ref(nt, i, "constant_path");
+      if (cp >= 0 && sce_name_reassigned(nt, nt_str(nt, cp, "name"))) return 0;
+      if (body < 0 || !sce_body_acts(nt, i, par)) continue;
+      if (!sce_body_only_adds(nt, body)) return 0;
+    }
+    else if (k == NK_DefNode) {
+      /* (a String asks these of each ancestor) */
+      if (nt_ref(nt, i, "receiver") < 0 && sce_name_in(nt_str(nt, i, "name"), answers) && sce_self_may_be_string(nt, i, par))
+        return 0;
+    }
+    else if (k == NK_UndefNode) {
+      if (sce_self_may_be_string(nt, i, par)) return 0;
+    }
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, i, "name");
+      if (!cn) continue;
+      /* (a section of a body is read with its body, above) */
+      if (sce_bare_section(nt, i) && par[i] >= 0 && par[par[i]] >= 0 &&
+          (nt_kind(nt, par[par[i]]) == NK_ClassNode || nt_kind(nt, par[par[i]]) == NK_ModuleNode))
+        continue;
+      int rcv = nt_ref(nt, i, "receiver"), an = 0;
+      const int *av = nt_call_args(nt, i, &an);
+      int self_rcv = rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode;
+      int on_string = !self_rcv && (sce_names_string_class(nt, rcv) || sce_meta_name(nt, rcv));
+      int sent = 0;
+      if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+        NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
+        cn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+        if (!cn) {
+          if (on_string) return 0;
+          /* (a computed name handed a module of the program may mix it in) */
+          for (int a = 1; a < an; a++)
+            if ((nt_kind(nt, av[a]) == NK_ConstantReadNode || nt_kind(nt, av[a]) == NK_ConstantPathNode) &&
+                sce_module_name(nt, nt_str(nt, av[a], "name"))) return 0;
+          continue;
+        }
+        sent = 1;
+      }
+      if (sp_streq(cn, "eval") && !(sent == 0 && an == 1 && sce_inert_eval_text(nt, av[0]))) return 0;
+      /* (nor is what these put into the class they are handed read) */
+      if (sp_streq(cn, "append_features") || sp_streq(cn, "prepend_features") ||
+          sp_streq(cn, "extend_object")) return 0;
+      if (sp_streq(cn, "refine") && an > sent) {
+        NodeKind ak = nt_kind(nt, av[sent]);
+        if ((ak != NK_ConstantReadNode && ak != NK_ConstantPathNode) || sce_names_string_class(nt, av[sent])) return 0;
+      }
+      if (sce_name_in(cn, getters) && an > sent) {
+        NodeKind ak = nt_kind(nt, av[sent]);
+        const char *of = ak == NK_SymbolNode ? nt_str(nt, av[sent], "value")
+                         : ak == NK_StringNode ? nt_str(nt, av[sent], "content") : NULL;
+        if (of && (sce_name_in(of, unknown) || sce_name_in(of, more))) return 0;
+      }
+      /* (an eval of a String or a passed block on a receiver that may hold String; a literal block is read where
+         it stands) */
+      if (sce_name_in(cn, sce_eval_family) && !self_rcv && !sce_names_own_class(nt, rcv, par) &&
+          !sce_own_instance(nt, rcv, par)) {
+        int blk = nt_ref(nt, i, "block");
+        if (on_string || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+      }
+      if (!sce_name_in(cn, unknown) && !sce_name_in(cn, more)) continue;
+      if (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend")) {
+        /* a module named by a constant is read where it is written (sce_mixed_into_string); any other is not */
+        int named = 1;
+        for (int a = sent; a < an; a++) {
+          NodeKind ak = nt_kind(nt, av[a]);
+          if (ak != NK_ConstantReadNode && ak != NK_ConstantPathNode && ak != NK_SelfNode) named = 0;
+        }
+        for (int a = sent; named && a < an; a++)
+          for (int w = nt_kind(nt, av[a]) == NK_SelfNode ? -1 : sce_tab_find(&g_sce_idx.consts, nt_str(nt, av[a], "name"));
+               w >= 0 && w < g_sce_idx.consts.n && sp_streq(g_sce_idx.consts.e[w].name, nt_str(nt, av[a], "name")); w++) {
+            int v = g_sce_idx.consts.e[w].value;
+            NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
+            int module_new = vk == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "new");
+            if (vk != NK_ConstantReadNode && vk != NK_ConstantPathNode && !module_new) named = 0;
+          }
+        if (self_rcv) { if (!named && sce_self_may_be_string(nt, i, par)) return 0; }
+        else if (on_string) return 0;
+        /* (a module of the program, or a new one, put into a value that may be String) */
+        else if (!sce_names_own_class(nt, rcv, par) && !sce_own_instance(nt, rcv, par))
+          for (int a = sent; a < an; a++)
+            if (sce_names_own_class(nt, av[a], par) || (nt_kind(nt, av[a]) == NK_CallNode && sp_streq(nt_str(nt, av[a], "name"), "new")))
+              return 0;
+        continue;
+      }
+      if (self_rcv) {
+        if (sce_self_may_be_string(nt, i, par)) return 0;
+      }
+      else if (on_string || (sce_name_in(cn, unknown) && !sce_names_own_class(nt, rcv, par))) return 0;
+    }
+  }
+  return 1;
+}
+/* `if V.respond_to?(V)` around the one class_eval statement of an each block over names (Rails' SafeBuffer: the
+   loop's V names a String method or not): the class_eval statement, or -1. V is the block's parameter var. */
+static int sce_respond_guard(const NodeTable *nt, int st, const char *var) {
+  if (!var || nt_kind(nt, st) != NK_IfNode || nt_ref(nt, st, "subsequent") >= 0) return -1;
+  int pred = nt_ref(nt, st, "predicate"), sts = nt_ref(nt, st, "statements");
+  if (pred < 0 || sts < 0 || nt_kind(nt, sts) != NK_StatementsNode || nt_kind(nt, pred) != NK_CallNode) return -1;
+  const char *pn = nt_str(nt, pred, "name");
+  int rcv = nt_ref(nt, pred, "receiver"), an = 0; const int *av = nt_call_args(nt, pred, &an);
+  if (!pn || !sp_streq(pn, "respond_to?") || rcv < 0 || an != 1 || !av || nt_ref(nt, pred, "block") >= 0 ||
+      nt_call_block_arg(nt, pred) >= 0) return -1;
+  if (nt_kind(nt, rcv) != NK_LocalVariableReadNode || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) return -1;
+  const char *a = nt_str(nt, rcv, "name"), *b = nt_str(nt, av[0], "name");
+  if (!a || !b || !sp_streq(a, var) || !sp_streq(b, var)) return -1;
+  int n = 0; const int *body = nt_arr(nt, sts, "body", &n);
+  return n == 1 ? body[0] : -1;
+}
+
 static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n, const char *locals,
                     const char *gone, int *changed) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -4203,6 +4718,20 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
       if (var && ct_table_each_changed_now(nt, "Array", "each")) var = NULL;
       int sn = 0; const int *ss = bbody >= 0 && nt_kind(nt, bbody) == NK_StatementsNode ? nt_arr(nt, bbody, "body", &sn) : NULL;
       int estr = sn == 1 ? sce_eval_string(nt, ss[0]) : -1;
+      /* (an `if var.respond_to?(var)` around it: each element is asked here, of a String's builtin methods, the
+         ones String does not answer for left out) */
+      int guard = -1;
+      if (estr < 0 && sn == 1 && var) {
+        guard = sce_respond_guard(nt, ss[0], var);
+        estr = guard >= 0 ? sce_eval_string(nt, guard) : -1;
+        /* (nor a name the program may define: the list is of a String's methods as CRuby has them) */
+        if (estr >= 0) sce_idx_build(nt);
+        if (estr >= 0 && sce_program_defs_name(nt, "", comp_parent_map(c))) estr = -1;
+        if (estr >= 0 && !sce_string_untouched(nt, comp_parent_map(c))) estr = -1;
+        /* (the graft leaves no loop to answer its list) */
+        if (estr >= 0 && (!ct_value_discarded(nt, comp_parent_map(c), st) ||
+                          sce_body_value_read(nt, comp_parent_map(c), st))) estr = -1;
+      }
       /* (and the text of an element is the builtin conversion's) */
       if (var && estr >= 0 && sce_name_conversion_changed(nt, estr)) var = NULL;
       /* (and the text leaves the list alone: one that names it may change it as the loop runs) */
@@ -4223,19 +4752,29 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
                     : sce_const_unmutated(nt, &f->consts, cname, 0, 1) && !sce_const_list_escapes(nt, cname)))
           ne = sce_array_elems(nt, tv, &elems);
       }
+      /* (a Symbol list asks Symbol's methods, not String's) */
+      if (guard >= 0 && ne >= 0 && sce_elems_symbols) ne = -1;
       if (var && estr >= 0 && ne >= 0) {
         /* the block's locals, which the graft outside it leaves */
         SceScope bs[2] = { scope, { 0 } };
         if (known) sce_scope_of(nt, &bs[1], nt_str(nt, blk, "locals"), 0);
         SceFrame bfr = { bs, known ? 2 : 0 };
         ok = 1;
+        int texts = 0;   /* (a name the guard skips has no text) */
         for (int e = 0; e < ne && (ok || sce_where == SCE_STEP); e++) {
+          if (guard >= 0 && sce_string_inherits(elems[e]) && sce_top_level_def(nt, elems[e], comp_parent_map(c))) ok = 0;
+          if (guard >= 0 && !sce_string_responds(elems[e])) {
+            /* (a method of that name the program defines may be a String's: not decided here) */
+            if (sce_program_defs_name(nt, elems[e], comp_parent_map(c))) ok = 0;
+            continue;
+          }
           char *text = sce_text(nt, estr, var, elems[e]);
           /* the first step grafts nothing (-2), and reads each text of the
              loop for its names: a text it cannot make or parse leaves the
              statement unreadable to the load record */
-          sce_names_only = sce_where == SCE_STEP && e > 0;
-          int r = text ? sce_graft(c, &bfr, NULL, e, text, ss[0], NULL, &ins, &nins) : -1;
+          if (guard >= 0 && text && !sce_text_only_defs(text)) ok = 0;
+          sce_names_only = sce_where == SCE_STEP && texts++ > 0;
+          int r = text ? sce_graft(c, &bfr, NULL, e, text, guard >= 0 ? guard : ss[0], NULL, &ins, &nins) : -1;
           sce_names_only = 0;
           if (r < 0) ok = 0;
           if (sce_where == SCE_STEP && r != -2) sce_text_names_fail(st);
@@ -4243,18 +4782,20 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         }
         sce_scope_free(&bs[1]);
       }
+      sce_idx_free();
       free(elems);
     }
     if (ok) { for (int j = 0; j < nins; j++) xc_push(&nb, &nbn, ins[j]); any = 1; }
     else xc_push(&nb, &nbn, st);
     free(ins);
   }
-  if (any && nb) {
+  /* (a loop that grafts nothing leaves no statement, and nbn may be 0) */
+  if (any) {
     /* the body with the range's statements in place of the n it had */
     int on = 0; const int *ob = nt_arr(nt, body, "body", &on);
     int *all = sp_xmalloc(sizeof(int) * (size_t)(on - n + nbn));
     memcpy(all, ob, sizeof(int) * (size_t)at);
-    memcpy(all + at, nb, sizeof(int) * (size_t)nbn);
+    if (nbn) memcpy(all + at, nb, sizeof(int) * (size_t)nbn);
     memcpy(all + at + nbn, ob + at + n, sizeof(int) * (size_t)(on - at - n));
     nt_node_set_arr(nt, body, "body", all, on - n + nbn);
     free(all);

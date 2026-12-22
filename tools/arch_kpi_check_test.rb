@@ -68,6 +68,72 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     ok(!st.success? && err.include?("cg_type_mut: 1 > ceiling 0"), "rejects #{helper}")
   end
 
+  # These families were invisible to the direct type and setter counts.
+  # A projection still reads the type when the caller also asks for kind.
+  File.binwrite(File.join(dir, "src/codegen_sample.c"), <<~'C')
+    void f(void) {
+      TyKind t = comp_ntype_settled(c, x);
+      if (r.kind && r.as_ty == t) t = p->as_ty;
+      t = repr_as_ty /* stored */ (c, x);
+      t = repr_of(c, x).as_ty;
+      r.as_ty = t;
+      (r.as_ty) = t;
+      *slot_for(r.as_ty) = t;
+      *(table + r.as_ty) = t;
+      *slot_for((r.as_ty)) = t;
+      ((p->as_ty /* slot */ )) = t;
+      if ((r.as_ty) == t) (p->as_ty) += 1;
+      Repr init = { .as_ty = t };
+      nt_node_set_ref(nt, x, "block", -1);
+      nt_set_safe_nav(nt, x, 0);
+      nt_node_swap_str(nt, x, "name", s);
+      nt_node_restore_str(nt, x, "name", old);
+      nt_str_freeze(nt, x);
+      nt_range_set_excl(nt, x, 1);
+      nt_copy_loc(nt, x, y);
+      nt_mark_builtin_call(nt, x);
+      nt_clear_builtin_call(nt, x);
+      nt_pass_flag_set(nt, x, flag);
+      nt_pass_flag_clear(nt, x, flag);
+      nt_pass_flags_copy(nt, x, y);
+      nt_put_kind(nt, x, kind);
+      nt_scope_locals_set(nt, x, names, n);
+      nt_decl_in(nt, x, scope);
+      nt_local_facts_from(nt, x, y);
+      nt_rekey_scope(nt, x, from, to);
+      nt_paren_peel(nt, x);
+      nt_origin_set(nt, x, y, 'r', 0);
+      nt_const_id_set(nt, x, cid);
+      nt_const_id_clear(nt);
+      nt_add_load_cands(nt, x, files, n);
+      nt_note_dropped_target(nt, x);
+      nt_const_id(nt, x);
+      nt_scope_locals(nt, x, &n);
+      nt_pass_flag(nt, x, flag);
+      nt_put_file(nt, fid, path);
+      nt_put_file_tier(nt, fid, tier);
+      nt_put_file_defers(nt, fid);
+      nt_put_source_file(nt, path);
+      nt_new_table();
+      nt_set_pass(nt, "name");
+      ast_call(nt, x, "f", -1);
+      ast_lvar_read(nt, "v");
+      ast_builtin_lambda(nt, x);
+      nt_new_node(nt, "CallNode");
+      nt_clone_subtree(nt, x);
+      nt_import_subtree(nt, src, x);
+      // nt_node_set_int(nt, x, "key", 0); comp_ntype_settled(c, x);
+      const char *ignored = "nt_new_node( nt_set_ref( repr_as_ty( r.as_ty";
+      other_nt_new_node(); other_repr_as_ty(); nt_clone_source(nt, x);
+    }
+  C
+  out, err, st = run_kpi("--root", dir, "--report")
+  ok(!st.success?, "type reads and node edits exceed zero ceilings")
+  {cg_settled: 1, cg_repr_as_ty: 9, cg_node_mut: 23, cg_node_create: 6}.each do |key, count|
+    ok(err.include?("#{key}: #{count} > ceiling 0") && out.match?(/^#{key}\s+#{count}\s+0\s+\+#{count}\s+codegen_sample.c:#{count}$/),
+       "reports #{key} separately with its file count")
+  end
+
   # Each retired String helper must independently trip the zero ceiling.
   %w[emit_ctype_h emit_unbox_text_h emit_coerce_text_h].each do |helper|
     File.binwrite(File.join(dir, "src/codegen_sample.c"), "void f(void) { #{helper}(); }\n")

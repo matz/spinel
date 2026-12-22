@@ -21,6 +21,16 @@ sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen) {
   return r;
 }
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_proc_new_meta(fn, cap, cap_scan, 0, FALSE, 0, NULL, NULL); }
+/* Call a proc with the sp_int-slot calling convention: argc values in args
+   (NULL for none), the result in the return value or _sp_proc_poly_ret. The
+   generated unit keeps this body for inlining (spinel_rt.h, SP_ARCHIVE_INLINE)
+   and calls this one where it does not; the archive calls it too. A call that
+   enters the body this way passes it no block. */
+extern SP_TLS sp_Proc *_sp_proc_blk;   /* the generated unit's (spinel_rt.h) */
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+/* A Proc as a boxed value: the program boxes one where it hands a proc on
+   as a value, which allocated it already */
+sp_RbVal sp_box_proc(void *p) { return sp_box_obj(p, SP_BUILTIN_PROC); }
 sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
   if (!p || v.tag != SP_TAG_OBJ || !v.v.p) return p;
   if (v.cls_id == SP_BUILTIN_PROC) { p->shape_of = (sp_Proc *)v.v.p; sp_gc_wb((void *)p); return p; }

@@ -243,6 +243,12 @@ static const char *box(Str *s, TyKind k, int oint, const char *expr) {
     str_puts(s, ")");
     return NULL;
   }
+  if (ty_is_prim_array(k)) {
+    str_puts(s, "fx_bop_poly_arr(recv, ");
+    render(s, tr->box_text, expr);
+    str_puts(s, ")");
+    return NULL;
+  }
   render(s, tr->box_text, expr);
   return NULL;
 }

@@ -138,11 +138,13 @@ A library (`--ext-init`/`--ext-entry`, [spin.md](spin.md)) builds into a
 DLL that a host loads with `LoadLibrary` -- Python's ctypes, a C#
 `DllImport` -- over the same archives a shared object takes on Linux:
 `make runtime-pic` builds them here too, and the library is compiled with
-the flags `win32.mk` gives every compile.
+the flags `win32.mk` gives every compile and the `cflag` lines
+`--print-build` reports for the generated C.
 
 ```sh
 gcc -shared -Ilib -Ilib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN \
-  -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 kernel.c lib/libspinel_rt_pic.a \
+  -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -ffp-contract=off -fno-delete-null-pointer-checks \
+  kernel.c lib/libspinel_rt_pic.a \
   -static -lws2_32 -lbcrypt -lwinpthread -o kernel.dll
 ```
 

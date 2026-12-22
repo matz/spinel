@@ -17996,6 +17996,9 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   /* Only once the optimistic rounds have settled: a slot is boxed for a
      round or two while its evidence arrives, and a widening is for good. */
   if (v < 0 || depth > 6 || elem == TY_UNKNOWN || g_infer_optimistic) return 0;
+  /* a sequence (`(f; s.bytes)`): the Array its value is, which
+     box_lift_marked finds the same way */
+  if (nt_kind(nt, v) == NK_ParenthesesNode && vp_one(nt, v, VPS_NONE, &v) != VP1_NODE) return 0;
   TyKind vt = infer_type(c, v);
   /* an empty literal's kind is what its uses store, this one among them,
      and so is a local's that only empty literals are written */

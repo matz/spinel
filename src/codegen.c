@@ -3134,7 +3134,12 @@ void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
 /* See codegen_internal.h. */
 int box_lift_marked(Compiler *c, int node, TyKind t) {
   node = nt_paren_single(c->nt, node);
-  return array_lift_fn(t) && c->box_lift_arr && node >= 0 && node < c->node_cap && c->box_lift_arr[node];
+  if (!array_lift_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
+  if (c->box_lift_arr[node]) return 1;
+  /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
+  int v = -1;
+  return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
+         v >= 0 && v < c->node_cap && c->box_lift_arr[v];
 }
 static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Parentheses are transparent: box the inner expression directly so a

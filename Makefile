@@ -50,7 +50,7 @@ PRISM_LIB    = build/libprism.a
 
 # rbs C parser. Fetched via `make deps` from rubygems.org. Consumed by
 # spinel_rbs_extract to produce a seed file for the analyzer.
-RBS_VERSION ?= 4.0.1
+RBS_VERSION ?= 4.3.0
 RBS_DIR      = vendor/rbs
 RBS_INC      = $(RBS_DIR)/include
 RBS_SRC      = $(wildcard $(RBS_DIR)/src/*.c) $(wildcard $(RBS_DIR)/src/util/*.c)

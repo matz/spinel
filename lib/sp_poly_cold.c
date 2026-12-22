@@ -10608,6 +10608,34 @@ sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
   return sp_box_nil();
 }
 
+/* Random::Formatter#random_number: a draw as Random#rand's where the bound
+   has one, and a Float in [0, 1) for nil, a bound of zero or below and an
+   empty Range, which rand refuses. What converts to no Integer is an
+   ArgumentError here, not rand's TypeError. */
+sp_RbVal sp_random_number(sp_Random *g, sp_RbVal v) {
+  SP_GC_ROOT(g); SP_GC_ROOT_RBVAL(v);
+  sp_RbVal r = sp_box_nil();
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_int_fn) {
+    int ok = 0;
+    sp_int n = sp_obj_to_int_fn((int)v.cls_id, v.v.p, &ok);
+    if (ok) v = sp_box_int(n);
+  }
+  else if (sp_poly_is_rat_kind(v)) v = sp_poly_to_i_meth_v(v);   /* (a Bignum where it is one) */
+  else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
+    /* the real part, which may be past sp_int; with an imaginary part, to_i's RangeError */
+    sp_Complex z = *(sp_Complex *)v.v.p;
+    if (!sp_complex_im_is_f(z) && sp_complex_im_f(z) == 0) v = sp_complex_comp_v(sp_complex_re_f(z), sp_complex_re_is_f(z));
+    v = sp_poly_to_i_meth_v(v);
+  }
+  if (v.tag == SP_TAG_INT) { if (v.v.i > 0) r = sp_box_int(sp_Random_rand_int(g, v.v.i)); }
+  else if (v.tag == SP_TAG_FLT) { if (!(v.v.f < 0) || isinf(v.v.f)) r = sp_box_float(sp_Random_rand_float_bound(g, v.v.f)); }
+  else if (v.tag == SP_TAG_BIGINT) { if (sp_bigint_sign((sp_Bigint *)v.v.p) > 0) r = sp_box_bigint(sp_bigint_rand(g, (sp_Bigint *)v.v.p)); }
+  else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) r = sp_rand_range_v(g, *(sp_Range *)v.v.p, 1);
+  else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) r = sp_rand_frange_v(g, *(sp_FloatRange *)v.v.p, 1);
+  else if (v.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", sp_sprintf("invalid argument - %s", sp_poly_to_s(v)));
+  return r.tag == SP_TAG_NIL ? sp_box_float(sp_Random_rand_float(g)) : r;
+}
+
 sp_PolyArray *sp_range_first_n_v(sp_Range r, sp_int n) {
   sp_range_first_n_capa(n);
   sp_int s = sp_range_step(r), cnt = sp_range_count(r);

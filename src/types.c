@@ -16,6 +16,7 @@ static const PolyFace ty_poly_face_tbl[] = {
      to String and keeps its existing dispatch. */
   {"rand", PF_RANDOM, 0, -1, -1},
   {"bytes", PF_RANDOM, 1, -1, -1},
+  {"random_number", PF_RANDOM, 1, 1, -1},
   {"seed", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */

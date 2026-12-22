@@ -4300,6 +4300,7 @@ static SP_O0_INLINE SP_UNUSED sp_float sp_random_rand_fend(sp_Random *g, sp_Rang
    bound, a Range of either, nil) answers as it does there, and anything else
    is the conversion TypeError */
 sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel);
+sp_RbVal sp_random_number(sp_Random *g, sp_RbVal v);
 /* Random#bytes names nil like its typed argument conversion does. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_random_bytes_count(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);

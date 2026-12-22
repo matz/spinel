@@ -3003,11 +3003,11 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      share a lazily-seeded default instance. */
   int ercore = const_recv_core_class(c, recv);
   if (ercore == CORE_RANDOM) {
-    enum { RNDCOP_RAND = MOD_OP_BASE, RNDCOP_BYTES, RNDCOP_URANDOM, RNDCOP_SRAND };
+    enum { RNDCOP_RAND = MOD_OP_BASE, RNDCOP_BYTES, RNDCOP_URANDOM, RNDCOP_SRAND, RNDCOP_NUMBER };
     static const ModArm k_random_cls_arms[] = {
       {"new_seed", MOD_LIT0, 0, 0, "sp_Random_new_seed()", 0}, {"rand", RNDCOP_RAND, 0, -1, NULL, 0},
       {"bytes", RNDCOP_BYTES, 1, 1, NULL, 0}, {"urandom", RNDCOP_URANDOM, 1, 1, NULL, 0},
-      {"srand", RNDCOP_SRAND, 0, -1, NULL, 0},
+      {"srand", RNDCOP_SRAND, 0, -1, NULL, 0}, {"random_number", RNDCOP_NUMBER, 1, 1, NULL, 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_random_cls_arms, name, argc);
     if (arm) {
@@ -3049,6 +3049,9 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       case RNDCOP_BYTES:
         buf_puts(b, "sp_Random_bytes(sp_random_default_get(), ");
         emit_to_int_expr(c, argv[0], b); buf_puts(b, ")");
+        return 1;
+      case RNDCOP_NUMBER:
+        buf_puts(b, "sp_random_number(sp_random_default_get(), "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         return 1;
       case RNDCOP_URANDOM: /* #2543 */
         buf_puts(b, "sp_Random_urandom("); emit_int_expr_conv(c, argv[0], b); buf_puts(b, ")");

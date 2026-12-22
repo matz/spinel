@@ -71,6 +71,9 @@ typedef struct {
   /* into nil: a new object of the class; into an object: its ivars set
      from iv (a boxed PolyArray of name, value pairs) */
   sp_RbVal (*obj_load)(const char *clsname, sp_RbVal into, sp_RbVal iv, int *ok);
+  /* custom marshal_load (U): into nil allocates an instance and verifies
+     marshal_load exists; into an instance invokes its marshal_load(data) */
+  sp_RbVal (*user_load)(const char *clsname, sp_RbVal into, sp_RbVal data);
   void     (*raise)(const char *cls, const char *msg);
   sp_RbVal (*hash_default)(sp_RbVal h, int *has_proc);    /* nil for none */
   void     (*hash_set_default)(sp_RbVal h, sp_RbVal d);   /* on a hash_new one */

@@ -1155,15 +1155,26 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'U': {
       int id = sp_mar_reg(r);
       sp_RbVal sym = sp_mar_r(r);
-      sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
       const char *cn = (sym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)sym.v.i) : "";
-      sp_RbVal a0 = mk_nil(), a1 = mk_nil();
-      if (data.tag == SP_TAG_OBJ) { a0 = sp_json_aref_fn(data, 0); a1 = sp_json_aref_fn(data, 1); }
-      sp_RbVal v;
-      if (!strcmp(cn, "Complex")) v = sp_marshal_v.box_complex(poly_f(a0), poly_f(a1), (a0.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0) | (a1.tag == SP_TAG_FLT ? SP_CPLX_IM_F : 0));
-      else if (!strcmp(cn, "Rational")) v = sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
-      else { mar_raise("ArgumentError", "unsupported user class in Marshal.load"); v = mk_nil(); }
-      r->objs[id] = v; return v;
+      if (!strcmp(cn, "Complex") || !strcmp(cn, "Rational")) {
+        sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
+        sp_RbVal a0 = mk_nil(), a1 = mk_nil();
+        if (data.tag == SP_TAG_OBJ) { a0 = sp_json_aref_fn(data, 0); a1 = sp_json_aref_fn(data, 1); }
+        sp_RbVal v = !strcmp(cn, "Complex")
+          ? sp_marshal_v.box_complex(poly_f(a0), poly_f(a1), (a0.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0) | (a1.tag == SP_TAG_FLT ? SP_CPLX_IM_F : 0))
+          : sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
+        r->objs[id] = v; return v;
+      }
+      if (!sp_marshal_v.user_load) {
+        mar_raise("ArgumentError", "unsupported user class in Marshal.load");
+        return mk_nil();
+      }
+      sp_RbVal v = sp_marshal_v.user_load(cn, mk_nil(), mk_nil());
+      SP_GC_ROOT_RBVAL(v);
+      r->objs[id] = v;
+      sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
+      sp_marshal_v.user_load(cn, v, data);
+      return v;
     }
     case 'S': {
       /* a Struct or Data: the class, then each member's name and value; a host

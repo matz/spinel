@@ -1177,6 +1177,9 @@ typedef struct {
                           cplan_rt_family) */
   int is_anon_struct;  /* k = Struct.new(:a, :b): synthesized for a local-held
                           anonymous struct class; #inspect omits the name. */
+  int record_call1;    /* + 1: the record call (`Struct.new(:a)`) whose class a header of
+                          the class reopens, the call one branch of a split constant write
+                          (`S = (w = Struct; ...; w).new(:a)` then `class S`); 0 for none */
   int is_singleton_of; /* +1-based parent class index (0 = not one): a
                           synthesized anonymous subclass carrying a constant's
                           / local's singleton methods (def obj.m). It must

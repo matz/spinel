@@ -3489,11 +3489,12 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
       c->anon_struct_ids = ids;
       c->n_anon_struct_ids = 0;
       for (int k = 0; k < c->nclasses; k++)
-        if (c->classes[k].is_anon_struct) c->anon_struct_ids[c->n_anon_struct_ids++] = k;
+        if (c->classes[k].is_anon_struct || c->classes[k].record_call1) c->anon_struct_ids[c->n_anon_struct_ids++] = k;
       c->anon_struct_ids_valid = 1;
     }
     else {
       for (int k = 0; k < c->nclasses; k++) {
+        if (c->classes[k].record_call1 == val + 1) return k;
         if (!c->classes[k].is_anon_struct) continue;
         int w = c->classes[k].def_node;
         if (w >= 0 && (nt_ref(nt, w, "value") == val || w == val)) return k;
@@ -3503,6 +3504,10 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
   }
   for (int q = 0; q < c->n_anon_struct_ids; q++) {
     int k = c->anon_struct_ids[q];
+    if (c->classes[k].record_call1) {
+      if (c->classes[k].record_call1 == val + 1) return k;
+      continue;
+    }
     int w = c->classes[k].def_node;
     /* keyed by a write node (k = Struct.new -> def_node's value is the call),
        or, for an inline `Data.define(...).method(...)` receiver, keyed by the

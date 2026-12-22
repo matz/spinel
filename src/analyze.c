@@ -59674,7 +59674,7 @@ static void an_phase_reconcile_check(Compiler *c) {
           if (s < 1 || s >= c->nscopes || pf_marked[s]) continue;
           Scope *d = &c->scopes[s];
           if (!d->is_proc_form || !d->blk_param || !d->blk_param[0]) continue;
-          if (!a_proc_create_or_lifted(c, cur)) continue;
+          if (!a_proc_create_or_lifted(c, cur) && !a_block_forwarded_to_proc(c, cur)) continue;
           if (pb < 0 || (pb != prev && pb != prev2)) continue;
           LocalVar *bl = scope_local_intern(d, d->blk_param);
           if (bl) { bl->is_cell = 1; comp_touch_scope(bl->owner); }

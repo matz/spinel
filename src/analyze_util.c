@@ -6132,6 +6132,15 @@ int yield_value_diverges(Compiler *c, int mi) {
       if (bt != seen) return 1;
     }
   }
+  /* The blocks a super chain hands down reach the yield too: a child's
+     `def m = super` entered with `{ 1 }` at one call and `{ "s" }` at
+     another, or a site of mi's own beside a child's, diverge as two direct
+     sites do. Read from the direct sites alone, the yield took the first
+     block's type and a String block's `yield + yield` answered 0. */
+  {
+    TyKind s = yvt_via_super(c, mi, 1);
+    if (!ty_is_unknown_or_void(s) && yvt_join(t, s) == TY_POLY) return 1;
+  }
   return 0;
 }
 /* The value type `node` contributes to an accumulator, widened to poly when it

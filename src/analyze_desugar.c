@@ -10228,7 +10228,7 @@ int desugar_ostruct_boxed_writer(Compiler *c) {
     nt_node_set_arr(nt, stmts, "body", body, 4);
     scope_local_intern(comp_scope_of(c, id), rn);
     scope_local_intern(comp_scope_of(c, id), vn);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", stmts);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
@@ -10328,7 +10328,7 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     body[nb++] = ifn;
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", body, nb);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", stmts);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {

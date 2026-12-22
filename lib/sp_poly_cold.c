@@ -7174,6 +7174,7 @@ typedef struct {
   sp_float fbeg, fend, fstep, fn;   /* a Float walk: i * step + begin, fn values */
   sp_int index;                /* a run's cursor */
   int form;
+  int dir;                     /* a walk by a step that is no number: begin <=> end */
   sp_bool excl, flt, started;
 } sp_ArithSeq;
 
@@ -7322,20 +7323,63 @@ static sp_RbVal sp_aseq_size_of(sp_ArithSeq *q) {
   return len;
 }
 
-/* the walk of a sequence whose step is no number: the begin plus the step,
-   which raises CRuby's TypeError (`String can't be coerced into Integer`) */
+/* CRuby's r_less: a <=> b as -1, 0 or 1, and 2 where it answers nil */
+static int sp_aseq_r_less(sp_RbVal a, sp_RbVal b) {
+  sp_oint c = sp_poly_spaceship(a, b);
+  return c.nil ? 2 : (c.v > 0) - (c.v < 0);
+}
+/* the walk of a sequence whose step is no number. Numeric#step asks the step's sign first; a Range's
+   is CRuby's generic one: the begin plus the step (the step's coerce, or the TypeError of one that
+   fails, `String can't be coerced into Integer`), again, while the value stays on the begin's side of
+   the end. index: 0 unstarted, 1 at the begin, 2 the next value is the sum, 3 done */
 static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_RbVal *out) {
   sp_ArithSeq *q = (sp_ArithSeq *)d;
-  (void)feed; (void)out;
+  SP_GC_ROOT(q);
+  (void)feed;
   sp_RbVal s = q->step;
-  /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
-  const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
-  /* Numeric#step first asks the step's sign */
-  if (!(q->form & SP_ASEQ_RANGE))
+  if (!(q->form & SP_ASEQ_RANGE)) {
+    /* (an object of the program's with no `>` fails the coerce CRuby's sign test falls back on) */
+    sp_RbVal gt;
+    if (sp_poly_is_user_obj(s) && !sp_poly_user_cmp(">", s, sp_box_int(0), &gt))
+      sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
-  sp_RbVal b = q->beg.tag == SP_TAG_NIL ? sp_box_int(0) : q->beg;
-  sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into %s", sn, b.tag == SP_TAG_FLT ? "Float" : "Integer"));
-  return SP_ENUM_RUN_DONE;
+  }
+  if (q->beg.tag == SP_TAG_NIL) {
+    /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
+    const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
+    sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Integer", sn));
+  }
+  if (q->index == 0) {
+    sp_gc_wb(q);
+    q->cur = q->beg;
+    q->index = 1;
+    if (q->end.tag != SP_TAG_NIL) {
+      q->dir = sp_aseq_r_less(q->beg, q->end);
+      if (q->dir == 0) {
+        q->index = 3;
+        if (!q->excl) { *out = q->cur; return SP_ENUM_RUN_YIELD; }
+        goto done;
+      }
+      if (q->dir != sp_aseq_r_less(q->beg, sp_poly_add(q->beg, s))) goto done;
+    }
+  }
+  if (q->index == 3) goto done;
+  if (q->index == 2) {
+    sp_RbVal next = sp_poly_add(q->cur, s);
+    sp_gc_wb(q);
+    q->cur = next;
+  }
+  q->index = 2;
+  if (q->end.tag != SP_TAG_NIL && sp_aseq_r_less(q->cur, q->end) != q->dir) {
+    q->index = 3;
+    if (q->excl || sp_aseq_r_less(q->cur, q->end) != 0) goto done;
+  }
+  *out = q->cur;
+  return SP_ENUM_RUN_YIELD;
+done:
+  q->index = 3;
+  *out = q->recv;
+  return SP_ENUM_RUN_RETURN;
 }
 
 sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {

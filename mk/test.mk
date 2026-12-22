@@ -675,6 +675,14 @@ main-split-required-return-test: $(SPINEL)
 
 test-run: main-split-required-return-test
 
+# An instance_variable_set in a file required in a dropped branch gives no
+# class a slot. One of test-run's legs.
+.PHONY: dropped-file-ivar-set-test
+dropped-file-ivar-set-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/dropped_file_ivar_set_test.sh
+
+test-run: dropped-file-ivar-set-test
+
 # A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test

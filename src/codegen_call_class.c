@@ -1977,8 +1977,68 @@ static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, 
   return 0;
 }
 
+/* const_get or const_defined? with a literal name on a receiver that is a singleton class: `X.singleton_class`
+   (static), or a local of a class value (which may hold one). A name the program sets in a `class << X` body is
+   read from the class's own table here, which does not hold it: refused. For a static singleton receiver other than
+   `X.singleton_class` (emit_sclass_const_reflect), or a name a singleton class's ancestors may hold, a const_get of a
+   name the program sets on a class is refused too, as the lookup answers that class's constant. A written
+   `X.const_get(:N, false)` of a name set only in a `class << X` body is refused as well (CRuby: NameError). */
+static int sclass_const_inherited_maybe(Compiler *c, const char *n);
+static void refuse_sclass_const_reflect(Compiler *c, int id, int recv, const char *cn, int get, int own_flag) {
+  if (!cn || recv < 0) return;
+  const int stat = sclass_value_call(c, recv);
+  const int rewritten = own_flag && nt_is_const_ref_kind(nt_kind(c->nt, recv));
+  if (!stat && !rewritten && !(nt_kind(c->nt, recv) == NK_LocalVariableReadNode && repr_as_ty(c, recv) == TY_CLASS)) return;
+  int on_singleton = 0, on_class = 0;
+  NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, w) {
+    const char *wn = nt_str(c->nt, w, "name");
+    if (!wn || !sp_streq(wn, cn)) continue;
+    if (elab_const_write_on_singleton(c, w)) on_singleton = 1;
+    else on_class = 1;
+  }
+  if (on_singleton && (stat || rewritten || !on_class))
+    unsupported(c, id, get
+      ? "const_get of a constant that `class << self` sets (the singleton class's constant is not read yet)"
+      : "const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet)");
+  int x = stat ? nt_ref(c->nt, recv, "receiver") : -1;
+  /* (emit_sclass_const_reflect answers `X.singleton_class` for a name no ancestor of a singleton class holds) */
+  if (stat && get && on_class && (sclass_const_inherited_maybe(c, cn) || x < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, x)))) unsupported(c, id, "const_get of a constant the singleton class does not hold (the class's own constant is read instead)");
+}
+
+/* Could a singleton class's inherited lookup (Class, Module, Object, Kernel, BasicObject) find name? */
+static int sclass_const_inherited_maybe(Compiler *c, const char *n) {
+  return const_defined_top_level(c, n) || is_runtime_const_name(n) || comp_is_wellknown_const(n) || is_builtin_class_name(n) ||
+         is_builtin_module_const_name(n) || is_builtin_exception_name(n) ||
+         builtin_scoped_const_type(c, -1, "Object", n) != TY_UNKNOWN || builtin_scoped_const_type(c, -1, "Module", n) != TY_UNKNOWN ||
+         builtin_scoped_const_type(c, -1, "Kernel", n) != TY_UNKNOWN || builtin_scoped_const_type(c, -1, "Class", n) != TY_UNKNOWN;
+}
+/* const_get or const_defined? of a literal name on `X.singleton_class`: the singleton class's own table holds no
+   name but one a `class << X` body sets (refused before this, refuse_sclass_const_reflect), so the own-only search
+   misses, and so does the inherited one for a name no ancestor of a singleton class can hold: NameError or false. */
+static int emit_sclass_const_reflect(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv, int get) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || argc < 1 || argc > 2 || !sclass_value_call(c, recv)) return 0;
+  int x = nt_ref(nt, recv, "receiver");
+  const char *qm = vis_arg_name(nt, argv[0]);
+  /* (const_defined? needs no name of X: `self.singleton_class` in a class body too) */
+  if (x < 0 || !(nt_is_const_ref_kind(nt_kind(nt, x)) || (!get && nt_kind(nt, x) == NK_SelfNode)) || !qm || const_name_is_wrong(qm)) return 0;
+  int own = argc == 2 && nt_kind(nt, argv[1]) == NK_FalseNode;
+  if (argc == 2 && !own && nt_kind(nt, argv[1]) != NK_TrueNode) return 0;
+  if (!own && sclass_const_inherited_maybe(c, qm)) return 0;
+  if (!get) { buf_puts(b, "0"); return 1; }
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_Class _sx%d = ", t);
+  emit_expr(c, x, b);
+  buf_printf(b, "; sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant #<Class:%%s>::%s\", sp_class_to_s(_sx%d))); ", qm, t);
+  TyKind rt = repr_as_ty(c, id);
+  if (rt == TY_POLY) buf_puts(b, "sp_box_nil(); })");
+  else buf_printf(b, "(%s){0}; })", c_type_name(rt));
+  return 1;
+}
+
 static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
+  if (emit_sclass_const_reflect(c, id, b, recv, argc, argv, 1)) return 1;
   if (recv >= 0 && argc >= 1 && !obj_defines_own(c, id, recv, "const_get")) {
     const char *cg_qm = vis_arg_name(nt, argv[0]);
     /* const_get(name, false) searches only the receiver's own constants */
@@ -2203,6 +2263,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
 
 static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
+  if (emit_sclass_const_reflect(c, id, b, recv, argc, argv, 0)) return 1;
   if (recv < 0 || argc < 1 || nt_kind(nt, recv) != NK_ConstantReadNode ||
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
   if (nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
@@ -2259,6 +2320,16 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   }
   emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
   return 1;
+}
+
+/* Refuses the const_get and const_defined? calls of a singleton class receiver before any arm answers them. */
+void refuse_sclass_reflect_call(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(c->nt, id, &argc);
+  if (name && recv >= 0 && argc >= 1 && (sp_streq(name, "const_get") || is_const_defined_name(name)))
+    refuse_sclass_const_reflect(c, id, recv, vis_arg_name(c->nt, argv[0]), sp_streq(name, "const_get"),
+                                argc == 2 && nt_kind(c->nt, argv[1]) == NK_FalseNode);
 }
 
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt) {

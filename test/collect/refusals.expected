@@ -2058,10 +2058,64 @@ spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module 
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/conditional_nested_capture_include.rb [promote] rc=1
 spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/const_defined_singleton_const_refused.rb [default] rc=1
+spinel: test/reject/const_defined_singleton_const_refused.rb:8: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_defined_singleton_const_refused.rb [promote] rc=1
+spinel: test/reject/const_defined_singleton_const_refused.rb:8: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_defined_singleton_false_flag_refused.rb [default] rc=1
+spinel: test/reject/const_defined_singleton_false_flag_refused.rb:8: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=CallNode/ty48 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_defined_singleton_false_flag_refused.rb [promote] rc=1
+spinel: test/reject/const_defined_singleton_false_flag_refused.rb:8: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=CallNode/ty48 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_defined_singleton_local_refused.rb [default] rc=1
+spinel: test/reject/const_defined_singleton_local_refused.rb:9: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_defined_singleton_local_refused.rb [promote] rc=1
+spinel: test/reject/const_defined_singleton_local_refused.rb:9: unsupported const_defined? of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_defined?`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/const_get_runtime_name.rb [default] rc=1
 spinel: test/reject/const_get_runtime_name.rb:7: unsupported const_get with a name known only at run time and no class or module receiver (an instance has no const_get; constants are resolved at compile time): node N (CallNode `const_get`) recv=-/ty-1 argc=1 arg0ty6
 == test/reject/const_get_runtime_name.rb [promote] rc=1
 spinel: test/reject/const_get_runtime_name.rb:7: unsupported const_get with a name known only at run time and no class or module receiver (an instance has no const_get; constants are resolved at compile time): node N (CallNode `const_get`) recv=-/ty-1 argc=1 arg0ty6
+== test/reject/const_get_self_singleton_body_refused.rb [default] rc=1
+spinel: test/reject/const_get_self_singleton_body_refused.rb:7: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_self_singleton_body_refused.rb [promote] rc=1
+spinel: test/reject/const_get_self_singleton_body_refused.rb:7: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_class_only_name_refused.rb [default] rc=1
+spinel: test/reject/const_get_singleton_class_only_name_refused.rb:8: unsupported const_get of a constant the singleton class does not hold (the class's own constant is read instead): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_class_only_name_refused.rb [promote] rc=1
+spinel: test/reject/const_get_singleton_class_only_name_refused.rb:8: unsupported const_get of a constant the singleton class does not hold (the class's own constant is read instead): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_const_refused.rb [default] rc=1
+spinel: test/reject/const_get_singleton_const_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_const_refused.rb [promote] rc=1
+spinel: test/reject/const_get_singleton_const_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_false_flag_refused.rb [default] rc=1
+spinel: test/reject/const_get_singleton_false_flag_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_false_flag_refused.rb [promote] rc=1
+spinel: test/reject/const_get_singleton_false_flag_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_local_refused.rb [default] rc=1
+spinel: test/reject/const_get_singleton_local_refused.rb:9: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_local_refused.rb [promote] rc=1
+spinel: test/reject/const_get_singleton_local_refused.rb:9: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_string_name_refused.rb [default] rc=1
+spinel: test/reject/const_get_singleton_string_name_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/const_get_singleton_string_name_refused.rb [promote] rc=1
+spinel: test/reject/const_get_singleton_string_name_refused.rb:8: unsupported const_get of a constant that `class << self` sets (the singleton class's constant is not read yet): node N (CallNode `const_get`) recv=CallNode/ty48 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/const_path_value_parent_middle_collides.rb [default] rc=1
 spinel: test/reject/const_path_value_parent_middle_collides.rb:9: a constant path through a run-time value (`<value>::...::Foo`) is not supported when a middle name of the path and Foo each name classes or modules in more than one scope (see docs/limitations.md)
 == test/reject/const_path_value_parent_middle_collides.rb [promote] rc=1

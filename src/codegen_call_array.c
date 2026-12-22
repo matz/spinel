@@ -154,7 +154,15 @@ static void emit_bsearch_param(Compiler *c, int block, const char *bp, const cha
   if (live) {
     if (slot.kind == RK_OPT)
       buf_printf(g_pre, "lv_%s = %s(sp_poly_arr_get(_t%d, _t%d));\n", bp, oint_unbox(slot.as_ty), trecv, tmid);
-    else buf_printf(g_pre, "lv_%s = sp_poly_arr_get(_t%d, _t%d);\n", bp, trecv, tmid);
+    else {
+      /* (a slot of the element's own type, a String's where the Array holds Strings here: the element unboxed) */
+      char src[96];
+      Buf u = {0};
+      snprintf(src, sizeof src, "sp_poly_arr_get(_t%d, _t%d)", trecv, tmid);
+      emit_unbox_repr(c, slot, src, &u);
+      buf_printf(g_pre, "lv_%s = %s;\n", bp, u.p ? u.p : src);
+      free(u.p);
+    }
     return;
   }
   if (slot.kind == RK_OPT) {

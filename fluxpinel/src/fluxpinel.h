@@ -102,7 +102,6 @@ typedef struct {
                              and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
-  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
   int priv;               /* private_constant */
   int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
 } FxConst;

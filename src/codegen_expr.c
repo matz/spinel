@@ -4123,7 +4123,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         int tk = ++g_tmp, tr = ++g_tmp;
         buf_printf(b, "({ sp_Class _t%d = ", tk);
         /* a poly slot carries the class boxed; unwrap it to the same key */
-        if (prtr.kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par_idc, b); buf_puts(b, ")"); }
+        if (prtr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
         else emit_expr(c, par_idc, b);
         buf_puts(b, "; ");
         if (boxed) buf_puts(b, "sp_RbVal");
@@ -4231,9 +4231,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
        class is no member of another class or module, #10577) */
     if (nm) {
       int _cpidx = const_node_class_index(c, id);
+      /* (a parent that is an expression, `own(x)::Inner`, runs first) */
+      int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
       if (_cpidx >= 0) {
-        /* (a parent that is an expression, `own(x)::Inner`, runs first) */
-        int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
         if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
         emit_const_read_open(c, id, NULL, b);
         buf_printf(b, "((sp_Class){%d})", _cpidx);
@@ -4245,7 +4245,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       /* A builtin leaf cannot hide an unresolved parent. Let the path
          diagnostic below name the first missing segment. */
       if (_bcpid != 0 && builtin_path_has_scope(c, id)) {
+        if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
         buf_printf(b, "((sp_Class){%d})", _bcpid);
+        if (runs) buf_puts(b, ")");
         return 1;
       }
     }
@@ -4302,7 +4304,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           int tk = ++g_tmp, obj_k = comp_core_class(c, CORE_OBJECT), oid = builtin_class_id("Object");
           const_raise_open(b);
           buf_printf(b, "({ sp_Class _t%d = ", tk);
-          if (dr.kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par_idc, b); buf_puts(b, ")"); }
+          if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
           else emit_expr(c, par_idc, b);
           buf_printf(b, "; _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
                         "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d)); })",

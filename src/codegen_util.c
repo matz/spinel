@@ -4034,13 +4034,16 @@ int const_path_root_call(const NodeTable *nt, int n) {
 void emit_path_root_effect(Compiler *c, int root, Buf *b) {
   buf_puts(b, "(void)(");
   if (repr_as_ty(c, root) == TY_CLASS) emit_expr_for_effect(c, root, b);
-  else {
-    int t = ++g_tmp;
-    buf_printf(b, "{ sp_RbVal _rc%d = ", t);
-    emit_boxed(c, root, b);
-    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); 0; }", t, t);
-  }
+  else emit_boxed_path_parent(c, root, b);
   buf_puts(b, ")");
+}
+/* The class of a constant path's boxed parent: one that holds no class or module raises CRuby's TypeError
+   (`xs[1]::Y` with xs[1] = "a"). An sp_Class expression. */
+void emit_boxed_path_parent(Compiler *c, int par, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _rc%d = ", t);
+  emit_boxed(c, par, b);
+  buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
 }
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */

@@ -630,6 +630,162 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_proc_block_arg.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_alias_receiver.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
+spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_alias_receiver.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
+spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_attr_receiver.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_attr_receiver.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_attr_receiver.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_attr_receiver.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_class_define_method.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_class_define_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_class_define_method.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_class_define_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_class_method.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_class_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_class_method.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_class_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_computed_alias.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_computed_alias.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_computed_alias.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_computed_alias.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_eval_text.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_eval_text.rb:2: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_eval_text.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_eval_text.rb:2: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_hidden_method.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_hidden_method.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_hidden_method.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_hidden_method.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_hidden_section.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_hidden_section.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_hidden_section.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_hidden_section.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_mixed_module.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_mixed_module.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_mixed_module.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_mixed_module.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_module_alias.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_module_alias.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_module_alias.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_module_alias.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_module_new.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_module_new.rb:2: String.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class String ... end` (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_module_new.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_module_new.rb:2: String.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class String ... end` (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_nul_name.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_nul_name.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_nul_name.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_nul_name.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_private_section.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_private_section.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_private_section.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_private_section.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_public.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_public.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_public.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_public.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_refine.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_refine.rb:2: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/class_eval_respond_guard_refine.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_refine.rb:2: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/class_eval_respond_guard_respond_alias.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_respond_alias.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_respond_alias.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_respond_alias.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_respond_to_missing.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_respond_to_missing.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_respond_to_missing.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_respond_to_missing.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_sent_include.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_sent_include.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_sent_include.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_sent_include.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_string_define_method.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_string_define_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_string_define_method.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_string_define_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_symbol_list.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_symbol_list.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_symbol_list.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_symbol_list.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_text_statement.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_text_statement.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_text_statement.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_text_statement.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_top_def.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_top_def.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_top_def.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_top_def.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_unknown_value.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_unknown_value.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_unknown_value.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_unknown_value.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_value.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_value.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_value.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_value.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_value_read.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_value_read.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_value_read.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_value_read.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_value_tested.rb [default] rc=1
+spinel: test/reject/class_eval_respond_guard_value_tested.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_respond_guard_value_tested.rb [promote] rc=1
+spinel: test/reject/class_eval_respond_guard_value_tested.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_site_local_ivar.rb [default] rc=1
 spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written

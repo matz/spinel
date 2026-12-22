@@ -3345,7 +3345,34 @@ static void strict_rbs_check_returns(Compiler *c) {
   }
 }
 
+/* Check new(*[a, b], k: v) just as new(a, b, k: v), even if another,
+   speculative new widened the initializer. Keep the call's other arguments
+   in place and leave a splat of unknown length to the ordinary layout. */
+static const int *strict_new_args(const NodeTable *nt, const int *argv, int *argc, int **scratch) {
+  int n = 0;
+  size_t cap = 0;
+  for (int i = 0; i < *argc; i++) {
+    int count = 1;
+    const int *items = argv + i;
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) {
+      int ary = nt_paren_single(nt, nt_ref(nt, argv[i], "expression"));
+      if (ary < 0 || nt_kind(nt, ary) != NK_ArrayNode || nt_array_has_splat(nt, ary)) return argv;
+      items = nt_arr(nt, ary, "elements", &count);
+    }
+    if (!count) continue;
+    if ((size_t)n + count > cap) {
+      cap = 2 * ((size_t)n + count);
+      *scratch = sp_xrealloc(*scratch, sizeof **scratch * cap);
+    }
+    memcpy(*scratch + n, items, sizeof **scratch * (size_t)count);
+    n += count;
+  }
+  *argc = n;
+  return n ? *scratch : NULL;
+}
+
 static void strict_rbs_check_calls(Compiler *c) {
+  int *expanded = NULL;
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];
   unsigned char *param_reported = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
@@ -3363,6 +3390,8 @@ static void strict_rbs_check_calls(Compiler *c) {
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
     int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (argv && sp_streq(name, "new") && nt_argv_has_splat(nt, argv, argc))
+      argv = strict_new_args(nt, argv, &argc, &expanded);
     if (!argv || (argc > m->nparams && m->rest_idx < 0 && m->kwrest_idx < 0)) continue;
     ArgLayout L;
     call_layout(c, m, argv, argc, &L);
@@ -3472,6 +3501,7 @@ static void strict_rbs_check_calls(Compiler *c) {
       }
     }
   }
+  free(expanded);
   free(param_reported);
 }
 

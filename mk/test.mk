@@ -1162,9 +1162,11 @@ test-run: analysis-forms-test
 # The analysis' compile-time forms (a class body's table loop), run as the
 # graph load model runs them: under their test-only switch, the programs of
 # test/analysis-forms/ and the table-loop tests against their .expected, and
-# the table-loop refusals refused (tools/analysis_forms_check.sh).
+# the table-loop refusals refused (tools/analysis_forms_check.sh). Its
+# programs run through xargs, outside the job server, NPROC at a time (or
+# ANALYSIS_FORMS_JOBS), as method-table-check's compiles do.
 analysis-forms-test: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@tools/analysis_forms_check.sh $(SPINEL)
+	@ANALYSIS_FORMS_JOBS=$(or $(ANALYSIS_FORMS_JOBS),$(NPROC)) tools/analysis_forms_check.sh $(SPINEL)
 
 # --check-stores: each value the emitter writes as it is into a C slot of
 # another C type is reported at its Ruby line, and the C is the same as without

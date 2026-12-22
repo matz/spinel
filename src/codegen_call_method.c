@@ -515,6 +515,8 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   const char *lf = scope_def_file(c, m);
   /* (an accessor's wrapper stands at its attr_* call, as its #source_location does) */
   if (!bo && nt_int(c->nt, m->def_node, "bam_accessor", 0) && method_source_pos(c, mi, &lf, &ln) <= 0) ln = 0;
+  /* (a Struct member alias's def keeps the alias statement's position, which #source_location does not give) */
+  if (!bo && nt_int(c->nt, m->def_node, "member_alias", 0)) ln = 0;
   char mapped[SP_OUT_PATH_MAX];
   if (ln > 0) buf_printf(&d, " %s:%d", codegen_out_path(lf, mapped, sizeof mapped), ln);
   buf_puts(&d, ">");
@@ -804,7 +806,7 @@ static void node_source_pos(const NodeTable *nt, int dn, const char **file, int 
 static int method_source_pos(Compiler *c, int mi, const char **file, int *line) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1, known = 1;
-  if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0)) return 0;
+  if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0) || nt_int(nt, dn, "member_alias", 0)) return 0;
   if (bam_builtin_sym(c, mi, NULL)) {
     int src = (int)nt_int(nt, dn, "bam_src", -1);
     /* (a method_missing Method's is nil, as CRuby's) */
@@ -4557,7 +4559,9 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     }
     else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
     /* (on main, Object's method binds main: ML_OBJECT, method_obj_lookup) */
-    else if (self_bound && self_is_main_raw(c, id)) { buf_puts(b, "sp_main_self().v.p"); self_kind = "SP_BM_SELF_MAIN"; }
+    /* (and a top level def's, taken where self is main: its #receiver is main) */
+    else if ((self_bound || (mi >= 0 && c->scopes[mi].class_id < 0 && !c->scopes[mi].is_cmethod)) &&
+             self_is_main_raw(c, id)) { buf_puts(b, "sp_main_self().v.p"); self_kind = "SP_BM_SELF_MAIN"; }
     else if (self_bound) { buf_printf(b, "(void *)%s", g_cg.self.self); self_kind = "SP_BM_SELF_OBJ"; }
     else buf_puts(b, "NULL");
     buf_printf(b, ", %s, ", self_kind);

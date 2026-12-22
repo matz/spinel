@@ -7757,7 +7757,7 @@ static void emit_match_write_value(Compiler *c, int id, Buf *b) {
     if (one_h) buf_printf(b, " = sp_strface_h_bytes(sp_re_named_capture(%s, ", re_pat_name(reidx));
     else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(%s, ", re_pat_name(reidx));
     else buf_printf(b, " = sp_re_named_capture(%s, ", re_pat_name(reidx));
-    emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
+    emit_str_literal(b, nt_name_written(nt_wname(nt, tv[ti])));   /* the group is named as the program wrote it */
     buf_puts(b, one_h || boxed ? ")); " : "); ");
   }
   buf_printf(b, "_t%d; })", t);

@@ -7227,6 +7227,8 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   comp_grow_node_arrays(c);
   walk_scope(c, def, c->nscope[e->node], e->cls);
   if (s >= c->nscopes || c->scopes[s].def_node != def) return 0;
+  /* (a Struct or Data member has no position: its Method's source_location is nil) */
+  if (!accessor) nt_node_set_int(nt, def, "member_alias", 1);
   free(c->scopes[s].name);
   { c->scopes[s].name = sp_xstrdup(e->name); c->scopes[s].accessor_of = accessor; comp_touch_scope_shape(c, c->scopes[s].idx); }
   snprintf(ivname, sizeof ivname, "@%s", base);
@@ -7383,6 +7385,43 @@ static int alias_of_member_writer(Compiler *c, const ElabEntry *e) {
          (c->classes[dc].is_struct || c->classes[dc].is_data);
 }
 
+/* The binding by name that register_aliases made of the alias statement at node: the alias is a method now. */
+static void alias_unregister(ClassInfo *cls, int node) {
+  for (int i = 0; i < cls->naliases; i++) {
+    if (cls->alias_node[i] != node || cls->alias_sg[i]) continue;
+    free(cls->alias_new[i]);
+    free(cls->alias_old[i]);
+    for (int j = i + 1; j < cls->naliases; j++) {
+      cls->alias_new[j - 1] = cls->alias_new[j];
+      cls->alias_old[j - 1] = cls->alias_old[j];
+      cls->alias_cls[j - 1] = cls->alias_cls[j];
+      cls->alias_node[j - 1] = cls->alias_node[j];
+      cls->alias_builtin[j - 1] = cls->alias_builtin[j];
+      cls->alias_sg[j - 1] = cls->alias_sg[j];
+    }
+    cls->naliases--;
+    comp_class_shape_changed();
+    return;
+  }
+}
+
+/* Does instance alias e name the reader of a Struct or Data member that the record has no version of at the alias's
+   point? A method of the ancestor class that reads the member by name (`def e2 = b`) must meet the alias in a
+   subclass, so the alias is a method (alias_accessor_method) as a member writer's is. */
+static int alias_of_member_reader(Compiler *c, const ElabEntry *e) {
+  const LrDef *d = NULL;
+  if (e->kind != LR_ALIAS || !e->target || e->sg || e->cls < 0 || name_is_plain_setter(e->target)) return 0;
+  LoadPoint p = elab_point_of(c, e->node);
+  if (p.region >= 0 && (elab_method_at(c, e->cls, e->target, 0, p, &d) == ELAB_YES || d)) return 0;
+  char iv[260];
+  snprintf(iv, sizeof iv, "@%s", e->target);
+  for (int k = e->cls, g = 0; k >= 0 && g < c->nclasses; k = c->classes[k].parent, g++) {
+    if ((c->classes[k].is_struct || c->classes[k].is_data) && comp_member_index(&c->classes[k], iv) >= 0) return 1;
+    if (k == c->classes[k].parent) break;
+  }
+  return 0;
+}
+
 /* Does a module the chain of the class method hold's class extends define the name hold's super asks for? */
 static int alias_super_in_extended(Compiler *c, int hold) {
   const Scope *hs = &c->scopes[hold];
@@ -7494,6 +7533,13 @@ void register_alias_methods(Compiler *c, int modules) {
   for (int i = 0; i < n; i++) {
     if (string_cls >= 0 && a[i].cls == string_cls && !a[i].sg && a[i].kind == LR_ALIAS &&
         a[i].target && alias_string_reader_scope(c, &a[i])) {
+      copied = 1;
+      continue;
+    }
+    if (src[i] < 0 && !modules && a[i].kind == LR_ALIAS && a[i].target && a[i].cls >= 0 && !alias_replaced_later(a, n, i) &&
+        !comp_class_is_module(c, &c->classes[a[i].cls]) && alias_of_member_reader(c, &a[i]) &&
+        alias_accessor_method(c, &a[i], 0, a[i].node, 0)) {
+      alias_unregister(&c->classes[a[i].cls], a[i].node);
       copied = 1;
       continue;
     }
@@ -9056,6 +9102,36 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
   return nk == NK_CallNode && nt_ref(nt, node, "block") < 0 && an_empty_container_kind(c, node) == 2;
 }
 
+/* The receiver of call `node` when the call answers it unchanged: `itself`,
+   `tap` with a block, `then` / `yield_self` with a block whose body is the
+   read of its one parameter; -1 otherwise. A program method of the name
+   may answer anything: -1 then too. */
+static int empty_hash_identity_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "arguments") >= 0) return -1;
+  const char *nm = nt_str(nt, node, "name");
+  int recv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
+  if (!nm || recv < 0 || an_user_defines_method(c, nm)) return -1;
+  if (sp_streq(nm, "itself")) return blk < 0 ? recv : -1;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  if (sp_streq(nm, "tap")) return recv;
+  if (!sp_streq(nm, "then") && !sp_streq(nm, "yield_self")) return -1;
+  int params = nt_ref(nt, blk, "parameters"), inner = params >= 0 ? nt_ref(nt, params, "parameters") : -1;
+  int nreq = 0;
+  const int *req = inner >= 0 ? nt_arr(nt, inner, "requireds", &nreq) : NULL;
+  if (nreq != 1 || nt_kind(nt, req[0]) != NK_RequiredParameterNode) return -1;
+  if (nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "block") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0) return -1;
+  int on = 0; nt_arr(nt, inner, "optionals", &on);
+  int pn = 0; nt_arr(nt, inner, "posts", &pn);
+  int kn = 0; nt_arr(nt, inner, "keywords", &kn);
+  if (on || pn || kn) return -1;
+  int body = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn != 1 || nt_kind(nt, bb[0]) != NK_LocalVariableReadNode || nt_int(nt, bb[0], "depth", 0) != 0) return -1;
+  const char *pnm = nt_str(nt, req[0], "name"), *rnm = nt_str(nt, bb[0], "name");
+  return pnm && rnm && sp_streq(pnm, rnm) ? recv : -1;
+}
+
 /* (ud: an EmptyHashWalk; with nil_ok a nil may be written too, and saw_hash tells an empty Hash was) */
 typedef struct { Compiler *c; int nil_ok, saw_hash; } EmptyHashWalk;
 static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
@@ -9084,6 +9160,9 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
   }
+  /* (a call that answers its receiver: `itself`, `tap { }`, `then { |v| v }`) */
+  int self_recv = empty_hash_identity_call(c, node);
+  if (self_recv >= 0) return vo_walk_node(w, self_recv, depth + 1) ? VO_STOP_1 : VO_STOP_0;
   if (!node_is_direct_empty_hash(c, node)) return VO_STOP_0;
   en->saw_hash = 1;
   return VO_STOP_1;
@@ -9092,7 +9171,7 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
 static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en);
 static int node_is_empty_hash_producer(Compiler *c, int node) {
   EmptyHashWalk en = { c, 0, 0 };
-  return empty_hash_walk(c, node, &en);
+  return empty_hash_walk(c, node, &en) && (en.saw_hash || nt_kind(c->nt, node) != NK_LocalVariableReadNode);
 }
 /* ...or, nil_ok, a local every write of which is such a value or nil, one of them an empty Hash (`h = Hash.new(0)`
    with `h = nil if c` later) */
@@ -9111,7 +9190,9 @@ static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en) {
     .is_pred = 1,
     .absorb = 0,
     .capped_val = 0,
-    .cycle_val = 0,
+    /* (a write that reads the local back, `h = h.then { |v| v }`, adds no
+       kind: the other writes decide, one of them an empty Hash, saw_hash) */
+    .cycle_val = 1,
     .on_node = empty_hash_producer_node,
     .on_vp_special = NULL
   };
@@ -11165,6 +11246,12 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       }
     }
     if (oc != ci) own = -1;
+    /* (the class's own accessor answers ahead of the module's method, wherever its attr_* stands) */
+    if (own < 0 && !src->shadow && !src->is_cmethod && !src->is_module_function && elab_declares_accessor(c, ci, src->name) &&
+        !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
+      src->is_transplanted_source = 1;
+      continue;
+    }
     if (own < 0 && !src->shadow && ci == comp_core_class(c, CORE_OBJECT)) {
       int top = comp_method_index(c, src->name);
       if (top >= 0 && !c->scopes[top].is_cmethod) own = top;

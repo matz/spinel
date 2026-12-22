@@ -2319,12 +2319,67 @@ static const FxBlock *fx_method_value_block(sp_RbVal v) {
   return &mv->proc->b;
 }
 
+/* CRuby's Method#arity of the class methods that are not -1 and that
+   fx_arity_table, whose class rows are the fixed counts of
+   builtin_arity.inc, has no row for */
+static int fx_class_method_arity(const char *cls, const char *name, int *out) {
+  static const struct { const char *cls, *name; int arity; } rows[] = {
+    { "File", "executable_real?", 1 }, { "File", "readable_real?", 1 }, { "File", "writable_real?", 1 },
+    { "Dir", "chroot", 1 }, { "Dir", "fchdir", 1 }, { "Dir", "for_fd", 1 },
+    { "Dir", "glob", -2 }, { "Dir", "open", -2 },
+    { "Hash", "ruby2_keywords_hash", 1 }, { "Hash", "ruby2_keywords_hash?", 1 },
+    { "Time", "at", -2 },
+    { "Process", "_fork", 0 }, { "Process", "argv0", 0 }, { "Process", "detach", 1 },
+    { "Process", "egid=", 1 }, { "Process", "euid=", 1 }, { "Process", "fork", 0 },
+    { "Process", "getpgid", 1 }, { "Process", "getpgrp", 0 }, { "Process", "gid=", 1 },
+    { "Process", "groups", 0 }, { "Process", "groups=", 1 }, { "Process", "initgroups", 2 },
+    { "Process", "maxgroups", 0 }, { "Process", "maxgroups=", 1 }, { "Process", "setpgid", 2 },
+    { "Process", "setpgrp", 0 }, { "Process", "setsid", 0 }, { "Process", "uid=", 1 },
+    { "Process", "waitall", 0 }, { "Process", "warmup", 0 },
+    { "Kernel", "Float", -2 }, { "Kernel", "Integer", -2 }, { "Kernel", "Pathname", 1 },
+    { "Kernel", "__callee__", 0 }, { "Kernel", "__dir__", 0 }, { "Kernel", "__method__", 0 },
+    { "Kernel", "`", 1 }, { "Kernel", "at_exit", 0 }, { "Kernel", "autoload", 2 },
+    { "Kernel", "fork", 0 }, { "Kernel", "iterator?", 0 }, { "Kernel", "loop", 0 },
+    { "Kernel", "putc", 1 }, { "Kernel", "require", 1 }, { "Kernel", "require_relative", 1 },
+    { "Kernel", "set_trace_func", 1 },
+#ifdef __APPLE__
+    /* CRuby has no syscall on Darwin (lib/sp_core_methods.c); elsewhere
+       the arity is -1 */
+    { "Kernel", "syscall", 0 },
+#endif
+    { "GC", "auto_compact", 0 }, { "GC", "auto_compact=", 1 }, { "GC", "latest_compact_info", 0 },
+    { "GC", "measure_total_time", 0 }, { "GC", "measure_total_time=", 1 }, { "GC", "stress=", 1 },
+    { "GC", "total_time", 0 }, { "GC", "verify_internal_consistency", 0 },
+    { "Symbol", "all_symbols", 0 },
+    { "Regexp", "timeout", 0 }, { "Regexp", "timeout=", 1 },
+    { "Marshal", "load", -2 }, { "Marshal", "restore", -2 },
+
+    { "Thread", "abort_on_exception=", 1 }, { "Thread", "exit", 0 }, { "Thread", "ignore_deadlock", 0 },
+    { "Thread", "ignore_deadlock=", 1 }, { "Thread", "kill", 1 },
+    { "Fiber", "[]", 1 }, { "Fiber", "[]=", 2 }, { "Fiber", "blocking", 0 },
+    { "Fiber", "blocking?", 0 }, { "Fiber", "current_scheduler", 0 }, { "Fiber", "scheduler", 0 },
+    { "Fiber", "set_scheduler", 1 },
+    { "Encoding", "_load", 1 }, { "Encoding", "aliases", 0 }, { "Encoding", "compatible?", 2 },
+    { "Encoding", "default_external", 0 }, { "Encoding", "default_external=", 1 }, { "Encoding", "default_internal", 0 },
+    { "Encoding", "default_internal=", 1 }, { "Encoding", "find", 1 }, { "Encoding", "list", 0 },
+    { "Encoding", "locale_charmap", 0 }, { "Encoding", "name_list", 0 },
+    { "Random", "bytes", 1 }, { "Random", "new_seed", 0 }, { "Random", "seed", 0 },
+    { "Random", "urandom", 1 },
+    { "Class", "allocate", 0 },
+    { "Module", "nesting", 0 }, { "Module", "used_modules", 0 }, { "Module", "used_refinements", 0 },
+    { "Exception", "to_tty?", 0 },
+  };
+  for (size_t i = 0; cls && i < sizeof rows / sizeof *rows; i++)
+    if (!strcmp(rows[i].cls, cls) && !strcmp(rows[i].name, name)) { *out = rows[i].arity; return 1; }
+  return 0;
+}
+
 /* CRuby's Method#arity of builtin method name of class or module cls, its
    class method when side is 1 (fx_arity_table); 0 if the table has none */
 static int fx_builtin_arity(const char *cls, const char *name, int side, int *out) {
   for (const FxArity *a = fx_arity_table; cls && a->cls; a++)
     if (a->side == side && !strcmp(a->cls, cls) && !strcmp(a->name, name)) { *out = a->arity; return 1; }
-  return 0;
+  return side == 1 && fx_class_method_arity(cls, name, out);
 }
 
 /* a builtin method's arity: by the owner the lookup found, then by the

@@ -480,6 +480,9 @@ void const_writes_free(Compiler *c);
    module's) stops the lookup, the core's methods' too, ELAB_UNKNOWN when
    the record cannot say. */
 int elab_main_singleton_at(Compiler *c, const char *name, LoadPoint p, const LrDef **out);
+/* The scope of the one top-level `def self.name` (main's singleton
+   method) when no other def of the name exists, -1 otherwise. */
+int an_main_singleton_only(Compiler *c, const char *name);
 /* What a self-call of `name` on main (from_object: on another Object
    instance, Object's chain alone) meets at p, in CRuby's lookup order:
    main's singleton (its prepends and own methods, EMC_MAIN; the core's of
@@ -1383,6 +1386,8 @@ int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singlet
    side, wherever in the body (under a condition, in a block), placed or
    not? */
 int elab_defines(Compiler *c, int cls, const char *name);
+/* Does class cls itself declare an accessor named name, with no undef or removal of it? */
+int elab_declares_accessor(Compiler *c, int cls, const char *name);
 /* the module mixin m names: the one the record resolved where the call
    stands, else the one its constant names (elab_module_named); -1 for none */
 int elab_mixin_module(Compiler *c, const LrMixin *m);
@@ -1474,6 +1479,7 @@ int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a 
    phase's walk) */
 int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf);
 int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf);
+void elab_lambda_hdrs_reset(void);   /* each program's analysis starts with none kept */
 /* The core slot of the builtin that owns the entity of the header at node,
    written under a builtin the program has not opened (`class
    String::Helper`); -1 for any other header */

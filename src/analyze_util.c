@@ -2520,23 +2520,49 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
    the table changes as the call names are */
 static int *g_ba_ids, g_ba_n, g_ba_cnt = -1;
 static unsigned g_ba_ver;
+static unsigned long g_ba_edits;
 static const NodeTable *g_ba_nt;
 int an_calls_with_block_arg(Compiler *c, int n0, int **out) {
   const NodeTable *nt = c->nt;
-  if (g_ba_nt != nt || g_ba_ver != nt->version || g_ba_cnt != nt->count) {
+  unsigned long edits = nt->edits - nt->int_edits;
+  if (g_ba_nt != nt || g_ba_ver != nt->version || g_ba_cnt != nt->count || g_ba_edits != edits) {
     g_ba_n = 0;
     int cap = 64;
     free(g_ba_ids);
     g_ba_ids = sp_xmalloc(sizeof(int) * (size_t)cap);
-    for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
-      if (nt_call_block_arg(nt, id) < 0) continue;
-      if (g_ba_n == cap) {
-        cap *= 2;
-        g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
+    const int *par = nt_parents((NodeTable *)nt);
+    int multi = !par || !nt->par_nref;
+    if (!multi) {
+      NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
+        if (ba >= nt->par_cap || nt->par_nref[ba] > 1) { multi = 1; break; }
+        int id = par[ba];
+        if (id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") == ba) {
+          if (g_ba_n == cap) {
+            cap *= 2;
+            g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
+          }
+          g_ba_ids[g_ba_n++] = id;
+        }
       }
-      g_ba_ids[g_ba_n++] = id;
+      if (!multi && g_ba_n > 1) {
+        qsort(g_ba_ids, (size_t)g_ba_n, sizeof(int), an_int_cmp);
+        int u = 0;
+        for (int i = 0; i < g_ba_n; i++) if (u == 0 || g_ba_ids[u - 1] != g_ba_ids[i]) g_ba_ids[u++] = g_ba_ids[i];
+        g_ba_n = u;
+      }
     }
-    g_ba_nt = nt; g_ba_ver = nt->version; g_ba_cnt = nt->count;
+    if (multi) {
+      g_ba_n = 0;
+      for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+        if (nt_call_block_arg(nt, id) < 0) continue;
+        if (g_ba_n == cap) {
+          cap *= 2;
+          g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
+        }
+        g_ba_ids[g_ba_n++] = id;
+      }
+    }
+    g_ba_nt = nt; g_ba_ver = nt->version; g_ba_cnt = nt->count; g_ba_edits = edits;
   }
   int m = 0;
   while (m < g_ba_n && g_ba_ids[m] < n0) m++;
@@ -3122,6 +3148,29 @@ int lazy_stage_name(const char *nm) {
 }
 
 static int chain_is_lazy_valued_1(Compiler *c, int node);
+/* Does a class of the program define a `lazy` that call may reach: then the call's value is whatever that method
+   answers, which no Enumerator::Lazy is known to be (a user's `def lazy = @memo ||= {}`) */
+static int lazy_name_is_programs(Compiler *c, int call) {
+  int any = 0;
+  for (int ci = 0; ci < c->nclasses && !any; ci++)
+    if (call_target(c, call, ci, "lazy", CT_OWN, NULL) >= 0) any = 1;
+  if (!any) return 0;
+  /* (a receiver of one class: whether its own lookup reaches the program's; any other receiver may be one) */
+  int recv = nt_ref(c->nt, call, "receiver");
+  TyKind t = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if (ty_is_object(t)) {
+    int cid = ty_object_class(t);
+    return cid < 0 || cid >= c->nclasses || call_target(c, call, cid, "lazy", 0, NULL) >= 0;
+  }
+  if (ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE) {
+    /* (a builtin's lazy, unless the program reopens that builtin with its own) */
+    const char *bn = ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : "Range";
+    int bc = comp_builtin_class_named(c, bn);
+    return bc >= 0 && bc < c->nclasses && call_target(c, call, bc, "lazy", 0, NULL) >= 0;
+  }
+  /* (a boxed receiver may be one of the program's; one not typed yet is asked again once it is) */
+  return t == TY_POLY;
+}
 /* lazy_alias_chain resolves an alias by calling back in here, so the hop bound
    inside has to span the RECURSION and not just one call's own walk: on a
    self-referential write (`s = s.take(n)`) the two alternate, every new frame
@@ -3163,7 +3212,7 @@ static int chain_is_lazy_valued_1(Compiler *c, int node) {
     }
     if (nt_kind(nt, cur) != NK_CallNode) return 0;
     const char *nm = nt_str(nt, cur, "name");
-    if (nm && sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) return 1;
+    if (nm && sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) return !lazy_name_is_programs(c, cur);
     cur = nt_ref(nt, cur, "receiver");
   }
   return 0;
@@ -11014,7 +11063,7 @@ void analyze_util_caches_free(const Compiler *c) {
   }
   if (g_ba_nt == c->nt) {
     free(g_ba_ids); g_ba_ids = NULL;
-    g_ba_n = 0; g_ba_cnt = -1; g_ba_ver = 0; g_ba_nt = NULL;
+    g_ba_n = 0; g_ba_cnt = -1; g_ba_ver = 0; g_ba_edits = 0; g_ba_nt = NULL;
   }
   if (g_lw_nt == c->nt) {
     anh_free(&g_lw_names); memset(&g_lw_names, 0, sizeof g_lw_names);

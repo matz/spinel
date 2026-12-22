@@ -43969,7 +43969,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (ex < 0) continue;
     NodeKind exk = nt_kind(nt, ex);
     if (exk == NK_NONE) continue;
-    int is_lit = exk == NK_ArrayNode;
+    /* (a literal holding a splat, `[*e, 1]`, is of the run time's length too) */
+    int is_lit = exk == NK_ArrayNode && splat_lit_len(c, ex) >= 0;
     int lit_n = 0, lit_el[24];
     int n;
     if (is_lit) {

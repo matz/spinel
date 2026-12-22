@@ -4360,7 +4360,8 @@ static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
    a fill -- its address handed to a callee, an alias of it, a declaration
    of another `_cell_x` -- or a setjmp in the method whose landing goes on
    to run the body (a rescue's: the longjmp would land with `_cell_x` as
-   setjmp saw it) makes the cell on entry instead, as before.
+   setjmp saw it) makes the cell on entry instead, as before -- the
+   setjmp only when the C uses `_cell_x` past its declaration.
 
    A method inlined into the def (a yielding builtin's copy spliced at a
    block call, a user method that yields) declares its locals in the def's
@@ -4518,7 +4519,7 @@ static void cdefer_finish_seq(Buf *b, size_t from, const char *only, int keep_pe
        statement it is in, and whether that is nested in an expression */
     typedef struct { size_t s0, s1, ar; int stmt, nested, is_fill; } Use;
     Use *use = NULL; int nuse = 0, capuse = 0;
-    int bad = sj;
+    int bad = 0;
     int pd = 0, str = 0, chr = 0, cmt = 0, stmt = 0;   /* open parentheses, outside literals and comments */
     /* `_cell_x = (T *)sp_gc_alloc(...)`, a block's local made afresh for a
        run of the block: the form above roots `_cellh_x`, not `_cell_x`, so
@@ -4591,6 +4592,10 @@ static void cdefer_finish_seq(Buf *b, size_t from, const char *only, int keep_pe
       for (int g = 0; g < nuse; g++)
         if (g != f && use[g].stmt == use[f].stmt && !(use[g].is_fill && use[g].nested)) { bad = 1; break; }
     }
+    /* A setjmp whose landing runs on makes on entry a cell the C reads, writes or hands
+       to a closure; one it never uses past its declaration (an inlined arm that is not
+       emitted) has nothing a longjmp could land on, and is left to go unmade. */
+    if (sj && nuse) bad = 1;
     if (!decl_end) bad = 0, nuse = 0;   /* (not this method's: nothing to place) */
     if (bad && decl_end)
       for (int r = nrea - 1; r >= 0; r--) {
@@ -4984,7 +4989,7 @@ static void cdefer_finish(Buf *b, size_t from) {
     size_t decl_end = 0;
     typedef struct { size_t s0, s1, ar; int stmt, nested, is_fill; } Use;
     Use *use = NULL; int nuse = 0, capuse = 0;
-    int bad = sj;
+    int bad = 0;
     size_t *rea = NULL; int nrea = 0, caprea = 0;
     int shd = -1, prevg = -1;
     int cnt = 0, first = 0;
@@ -5058,6 +5063,10 @@ static void cdefer_finish(Buf *b, size_t from) {
       for (int g = 0; g < nuse; g++)
         if (g != f && use[g].stmt == use[f].stmt && !(use[g].is_fill && use[g].nested)) { bad = 1; break; }
     }
+    /* A setjmp whose landing runs on makes on entry a cell the C reads, writes or hands
+       to a closure; one it never uses past its declaration (an inlined arm that is not
+       emitted) has nothing a longjmp could land on, and is left to go unmade. */
+    if (sj && nuse) bad = 1;
     if (!decl_end) bad = 0, nuse = 0;   /* (not this method's: nothing to place) */
     if (bad && decl_end)
       for (int r = nrea - 1; r >= 0; r--) {

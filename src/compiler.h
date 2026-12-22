@@ -2311,8 +2311,9 @@ typedef struct {
   /* ...by name: ver_ix chains the entries of one (class, side, name, parameter
      count) and ver_names one scope-holding entry of each name (ver_entries_index) */
   int *ver_ix, *ver_ix_next, *ver_names, *ver_names_next;
+  unsigned char *ver_init_cls;
   unsigned ver_ix_nb;
-  int ver_ix_n;   /* nver_entries when ver_ix was built: entries added since are not in it */
+  int ver_ix_n, ver_init_ncls;   /* nver_entries / nclasses when ver_ix was built */
   struct VerPin { int node, scope, vis; } *ver_pins;
   int nver_pins;
   unsigned char *ver_pin_bits;

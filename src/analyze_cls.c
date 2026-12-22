@@ -3625,6 +3625,39 @@ static void cf_member_args(CF *f, int x, const int *argv, int argc) {
       continue;
     }
     int kwh = ak == NK_KeywordHashNode;
+    /* a keyword_init Struct given one positional: a Hash is its keywords,
+       as CRuby's Struct#initialize takes a lone Hash (the constant form is
+       rewritten to them, desugar_kw_init_hash_new; a class value's `new`
+       tells a Hash at run time): a literal's Symbol keys name the members,
+       any other value it may hold reaches every member, as a `**` does. Any
+       other argument raises and stores nothing. Taken as the first member's
+       value, the Hash typed that member, and the keyword it named was
+       unboxed into a Hash slot: nil. */
+    if (!kwh && k->is_struct && !k->is_data && k->kw_init > 0 && argc == 1 && !after_splat) {
+      int en = 0; const int *els = ak == NK_HashNode ? nt_arr(nt, argv[i], "elements", &en) : NULL;
+      if (ak != NK_HashNode) {
+        for (int r = 0; r < k->nreaders; r++) {
+          int me = cf_member_el(f, x, k->readers[r]);
+          cf_flow(f, argv[i], me);
+          cf_load(f, argv[i], me);
+        }
+      }
+      for (int e = 0; e < en; e++) {
+        int dsplat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
+        int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
+        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        int val = nt_ref(nt, els[e], "value");
+        if (val < 0) continue;
+        if (kn) { cf_flow(f, val, cf_member_el(f, x, kn)); continue; }
+        for (int r = 0; r < k->nreaders; r++) {
+          int me = cf_member_el(f, x, k->readers[r]);
+          cf_flow(f, val, me);
+          if (dsplat) cf_load(f, val, me);
+        }
+      }
+      p++;
+      continue;
+    }
     /* (after an empty splat the keywords still go by name) */
     int by_name = kwh && (k->is_data || (k->kw_init != -1 && p == 0));
     int as_hash = kwh && !k->is_data && (k->kw_init == -1 || p > 0 || after_splat);

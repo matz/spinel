@@ -403,6 +403,8 @@ static inline int ctor_blk_tmp_of(int id) {
   return g_cg.fn.ctor_block.call == id ? g_cg.fn.ctor_block.tmp : -1;
 }
 int struct_nil_fills(const ClassInfo *k);
+/* The arm of a Class-value `new` for a keyword_init Struct given no argument or a sole one (codegen_call_ctor.c) */
+void emit_struct_kw_init_cv_arm(Compiler *c, int ci, int argc, const int *atmp, int rt2, Buf *b);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);

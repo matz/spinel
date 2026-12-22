@@ -1329,6 +1329,31 @@ static void emit_struct_spread_kw(ClassInfo *cls, int kw_init, int ta, int kt, B
   else buf_printf(ab, " }\nelse sp_PolyArray_push(_t%d, _t%d); }", ta, kt);
   if (kw_init) buf_printf(ab, "\nelse sp_arity_check(_t%d->len, 0, 0, NULL);", ta);
 }
+/* The arm of a Class-value `new` for a keyword_init Struct given no
+   argument or one, the argument's value in the boxed temp _t<atmp[0]>:
+   none is every member nil, as the static `S.new` builds it; a sole
+   argument is the keywords when it is a Hash (CRuby takes a sole Hash as
+   them, `k.new({a: 1})` and `k.new(h)`), checked and bound by name, and
+   CRuby's "wrong number of arguments (given 1, expected 0)" otherwise. The
+   positional arm laid out no arm for either, and the class value's `new`
+   fell to the NoMethodError default. The object, boxed, into _t<rt2>. */
+void emit_struct_kw_init_cv_arm(Compiler *c, int ci, int argc, const int *atmp, int rt2, Buf *b) {
+  ClassInfo *cls = &c->classes[ci];
+  int ta = ++g_tmp;
+  buf_printf(b, "case %d: { sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ci, ta, ta);
+  if (argc == 1) {
+    buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id))) sp_raise_arity(1, 0, 0, NULL);",
+               atmp[0], atmp[0]);
+    emit_struct_spread_kw(cls, 1, ta, atmp[0], b);
+  }
+  char arr[32]; snprintf(arr, sizeof arr, "_t%d", ta);
+  Buf val = {0};
+  emit_struct_spread_new(c, cls, arr, 0, &val);
+  buf_printf(b, " _t%d = ", rt2);
+  emit_boxed_text(c, ty_object(ci), val.p ? val.p : "0", b);
+  buf_puts(b, "; } break;");
+  free(val.p);
+}
 /* `X.new(0, *rest)` / `X.new(*mid, last)`: positionals beside a splat. The
    count is still only known at run time, so gather every argument into one
    array in order and spread that, as a sole splat does. Returns 0 (emitting
@@ -3002,6 +3027,16 @@ static int struct_kw_splat_ok(Compiler *c, int id, int ci, int initm, int argc, 
   int plain_pos = sole_splat < 0 && kw_splat < 0 &&
                   !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
   if (initm >= 0) return 0;
+  /* a Struct taking positionals (keyword_init false or unspecified) given
+     positionals and keywords: the keywords are its next member, a Hash, as
+     the static `S.new("a", b: "b")` takes them (emit_struct_new_call); the
+     arm was laid out for a sole keyword hash only, and `k.new("a", b: "b")`
+     through a class value fell to the NoMethodError default */
+  if (!k->is_data && k->kw_init <= 0 && argc >= 2 && sole_splat < 0 && kw_splat < 0 &&
+      nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && argc <= k->nmembers &&
+      !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK) &&
+      dynamic_new_may_reach(c, id, ci))
+    return 1;
   if (plain_pos) {
     if (!dynamic_new_may_reach(c, id, ci)) return 0;
     if ((k->is_data && argc != k->nmembers) || (!k->is_data && k->kw_init > 0 && argc > 0) ||

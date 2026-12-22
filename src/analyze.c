@@ -40562,18 +40562,24 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     /* a splat or a `**` member is boxed (struct_new_types_members) */
     int plain = !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK);
     int kwh = an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode && ci->kw_init != -1 ? av[0] : -1;
+    /* (a keyword_init Struct takes a literal Hash, `k.new({n: nil})`, as its keywords) */
+    if (an == 1 && kwh < 0 && nt_kind(nt, av[0]) == NK_HashNode && ci->is_struct && !ci->is_data && ci->kw_init > 0) kwh = av[0];
+    /* (a keyword_init Struct's one positional is its keywords as a Hash, or raises: no member's value) */
+    if (an == 1 && kwh < 0 && ci->is_struct && !ci->is_data && ci->kw_init > 0) continue;
     int kn = 0; const int *ke = kwh >= 0 ? nt_arr(nt, kwh, "elements", &kn) : NULL;
     for (int e = 0; e < kn && plain; e++) plain = nt_kind(nt, ke[e]) == NK_AssocNode;
     if (!plain) continue;
     for (int m = 0; m < ci->nivars; m++) {
       if (ci->ivar_nullable_int[m] || (!ty_is_int_or_float(ci->ivar_types[m]))) continue;
-      int vnode = kwh < 0 && m < an ? av[m] : -1;
+      int vnode = kwh < 0 && m < an ? av[m] : -1, cnil = 0;
       for (int e = 0; e < kn; e++) {
         int key = nt_ref(nt, ke[e], "key");
         const char *kv = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
         if (kv && sp_streq(kv, ci->ivars[m] + 1)) vnode = nt_ref(nt, ke[e], "value");
+        /* (a computed key, or a String one, may name any member: its value may be this one's) */
+        else if (!kv && scalar_input_may_be_nil(c, nt_ref(nt, ke[e], "value"))) cnil = 1;
       }
-      if (vnode < 0 ? !ci->is_data : scalar_input_may_be_nil(c, vnode)) {
+      if (cnil || (vnode < 0 ? !ci->is_data : scalar_input_may_be_nil(c, vnode))) {
         { ci->ivar_nullable_int[m] = 1; comp_touch_class(ci->idx); } changed = 1;
       }
     }

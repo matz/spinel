@@ -22349,6 +22349,17 @@ static int struct_new_types_members_at(Compiler *c, int id, int ci, int given_on
   int splat_at = -1;
   for (int a = 0; a < an && kwh < 0; a++)
     if (nt_kind(nt, argv[a]) == NK_SplatNode) { splat_at = a; break; }
+  /* A keyword_init Struct's one positional is its keywords, as CRuby's
+     Struct#initialize takes a lone Hash (the constant form is rewritten to
+     them, desugar_kw_init_hash_new; a class value's `new` tells a Hash at
+     run time): a Hash literal's pairs name the members, as keywords do;
+     another value may hold any member under any name, so every member is
+     boxed, as a `**` leaves them. Read as the first member's value, the
+     Hash typed that member, and the keyword it named was unboxed into the
+     Hash's slot: nil. */
+  int kw_sole = cls->is_struct && !cls->is_data && cls->kw_init > 0 && an == 1 && kwh < 0 && splat_at < 0 &&
+                nt_kind(nt, argv[0]) != NK_BlockArgumentNode;
+  if (kw_sole && nt_kind(nt, argv[0]) == NK_HashNode) { kwh = argv[0]; kw_sole = 0; }
   /* `S.new(k: v, **h)`: likewise, a member no literal key names takes
      whatever h holds under its name, or nil -- boxed, as a `**h` binds a
      method's keyword parameters. Typing it nil left it to the other
@@ -22368,6 +22379,12 @@ static int struct_new_types_members_at(Compiler *c, int id, int ci, int given_on
   int kwf = cls->kw_init == -1;
   if (kwf && !kw_splat) kwh = -1;
   for (int a = 0; a < cls->nmembers; a++) {
+    /* (a keyword_init Struct's one positional of a value not a literal: any member, boxed) */
+    if (kw_sole) {
+      TyKind sm = ty_unify(cls->ivar_types[a], TY_POLY);
+      if (sm != cls->ivar_types[a]) { ivar_set_type(cls, a, sm); changed = 1; }
+      continue;
+    }
     /* a member not supplied at this construction can be nil */
     const char *mname = cls->ivars[a] + 1;
     int kn = 0;

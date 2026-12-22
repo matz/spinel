@@ -28528,6 +28528,17 @@ static int lr_top_plain_header(Compiler *c, int h) {
   }
   return 1;
 }
+/* Does constant `name` name the builtin class of that name wherever it is
+   read: no write of the name anywhere in the source, in any scope, no
+   removal of it, and no code the record cannot follow that may do either?
+   (elab_const_written_only_by, for a constant the program writes) */
+int elab_builtin_class_stays(Compiler *c, const char *name) {
+  LoadRecord *r = lr_get(c);
+  if (!name || !is_builtin_class_name(name) || elab_runs_unseen(c)) return 0;
+  const struct LrFinal *fin = lr_final_of(c, name);
+  if ((fin && fin->removed) || r->fin_calls) return 0;
+  return !elab_source_writes_const(c, name, 0) && !lr_tree_writes_const(c->nt, name) && !elab_consts_by_value(c, 1);
+}
 /* See analyze.h. */
 int elab_const_written_only_by(Compiler *c, const char *name, const LrDef *d) {
   LoadRecord *r = lr_get(c);

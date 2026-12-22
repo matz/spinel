@@ -2440,6 +2440,11 @@ static int ct_const_reads_alike(const CtBind *b, int id, int lv) {
   if (!nm) return 0;
   LoadPoint p = elab_point_of(b->c, b->call);
   const LrDef *at_def = NULL, *at_call = NULL;
+  /* (in the raise that ends the run, a builtin class the program writes no
+     constant of the name of, in any scope: `raise ArgumentError`) */
+  if (b->fx && b->e->raised == b->fx->site + 1 && elab_builtin_class_stays(b->c, nm) && elab_const_at(b->c, def, nm, p, NULL) == ELAB_NO &&
+      elab_const_at(b->c, b->call, nm, p, NULL) == ELAB_NO)
+    return 1;
   return elab_const_at(b->c, def, nm, p, &at_def) == ELAB_YES &&
          elab_const_at(b->c, b->call, nm, p, &at_call) == ELAB_YES && at_def && at_def == at_call &&
          elab_const_written_only_by(b->c, nm, at_def);
@@ -2480,7 +2485,9 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
                   (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode) &&
                   nt_ref(nt, id, "block") < 0 && nt_str(nt, id, "name") && !ct_body_word_name(nt_str(nt, id, "name")) &&
                   b->e->self_macro(b->e->host, nt_str(nt, id, "name")) >= 0;
-  if (b->residual && !self_call && !(k == NK_CallNode && ct_bind_self_name(b, id)) && !ct_residual_node(nt, id, k)) return 0;
+  /* (the raise that ends the run, Kernel's: ct_raises) */
+  int ends = id == b->root && b->fx && b->e->raised == b->fx->site + 1;
+  if (b->residual && !self_call && !ends && !(k == NK_CallNode && ct_bind_self_name(b, id)) && !ct_residual_node(nt, id, k)) return 0;
   switch (k) {
   case NK_LocalVariableReadNode: return !here || ct_bind_read(b, id, lv, par, gpar);
   case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:
@@ -3468,7 +3475,139 @@ static int ct_frame_dropped(Compiler *c, int frame) {
   }
   return 0;
 }
-int ct_macro_form(Compiler *c, int call, int list, int j) {
+/* Is statement n the write of a literal to a constant, a local or a global:
+   one that leaves nothing the compiler reads as done where a raise skips it? */
+static int ct_writes_literal(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode && k != NK_GlobalVariableWriteNode) return 0;
+  switch (nt_kind(nt, nt_ref(nt, n, "value"))) {
+  case NK_StringNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode:
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: return 1;
+  default: return 0;
+  }
+}
+/* Does the program define a method `name`, or one on the constant `on`
+   (`def ArgumentError.new`)? By the defs' names alone. */
+static int ct_def_named(const NodeTable *nt, const char *name, const char *on) {
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_DefNode, &n);
+  for (int i = 0; i < n; i++) {
+    int rv = nt_ref(nt, v[i], "receiver");
+    if (name && sp_streq(nt_str(nt, v[i], "name"), name)) return 1;
+    if (on && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && sp_streq(nt_str(nt, rv, "name"), on)) return 1;
+  }
+  return 0;
+}
+/* A node that may raise or leave the statement it is in: any but literals,
+   Strings that interpolate, writes of locals and constants, reads of a local
+   (of the one ud names, if it does: the error a rescue took; another's to_s
+   may raise), its message, inspect, to_s and class, and puts, p, print and
+   warn; but for the error's, only where no def of the program's has the
+   name. */
+static NtWalkAction ct_may_leave_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  switch (nt_kind(nt, id)) {
+  case NK_StatementsNode: case NK_ArgumentsNode: case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode:
+  case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+  case NK_LocalVariableWriteNode: case NK_ConstantWriteNode:
+    return NT_WALK_CONTINUE;
+  case NK_LocalVariableReadNode: return !ud || sp_streq(nt_str(nt, id, "name"), ud) ? NT_WALK_CONTINUE : NT_WALK_STOP;
+  case NK_CallNode: {
+    int rv = nt_ref(nt, id, "receiver"), ac = 0;
+    const char *nm = nt_str(nt, id, "name");
+    nt_call_args(nt, id, &ac);
+    /* (the error's own are Exception's, which no body opens: ct_rescue_takes) */
+    int own = ud && rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, rv, "name"), ud);
+    if (!nm || nt_ref(nt, id, "block") >= 0 || (!own && ct_def_named(nt, nm, NULL))) return NT_WALK_STOP;
+    if (rv < 0) return sp_streq(nm, "puts") || sp_streq(nm, "p") || sp_streq(nm, "print") || sp_streq(nm, "warn") ? NT_WALK_CONTINUE : NT_WALK_STOP;
+    return nt_kind(nt, rv) == NK_LocalVariableReadNode && ac == 0 &&
+           (sp_streq(nm, "message") || sp_streq(nm, "inspect") || sp_streq(nm, "to_s") || sp_streq(nm, "class")) ? NT_WALK_CONTINUE : NT_WALK_STOP;
+  }
+  default: return sp_streq(nt_type(nt, id), "EmbeddedStatementsNode") ? NT_WALK_CONTINUE : NT_WALK_STOP;
+  }
+}
+/* Does begin `beg` take the error of `raise`, and go on after it: a
+   raise of ArgumentError, TypeError, RuntimeError or StandardError with at
+   most a message that raises nothing itself (or of a message alone), a
+   rescue that names that class or none, no ensure, and in each clause only
+   what does not leave it (ct_may_leave_cb)? What the program may change of
+   these classes is asked by the forms of a def and a class body. */
+static int ct_rescue_takes(Compiler *c, int beg, int raise) {
+  static const char *const standard[] = { "ArgumentError", "TypeError", "RuntimeError", "StandardError" };
+  const NodeTable *nt = c->nt;
+  int ac = 0, takes = 0, known = 0;
+  const int *av = nt_call_args(nt, raise, &ac);
+  if (ac < 1 || ac > 2 || nt_ref(nt, beg, "ensure_clause") >= 0) return 0;
+  const char *nm = nt_kind(nt, av[0]) == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : ac == 1 ? "RuntimeError" : NULL;
+  int msg = nt_kind(nt, av[0]) == NK_ConstantReadNode ? (ac == 2 ? av[1] : -1) : av[0];
+  for (int i = 0; nm && i < 4; i++) known |= sp_streq(nm, standard[i]);
+  if (!known) return 0;
+  /* (what makes and matches the error: no body opens these, no def is on them) */
+  const char *made[] = { nm, "StandardError", "Exception", "Module" };
+  int sn = 0;
+  const int *sv = nt_nodes_of_kind(nt, NK_SingletonClassNode, &sn);
+  for (int i = 0; i < 4; i++) {
+    if (!elab_builtin_class_stays(c, made[i]) || ct_def_named(nt, NULL, made[i])) return 0;
+    for (int j = 0; j < sn; j++) {
+      int x = nt_ref(nt, sv[j], "expression");
+      if (nt_is_const_ref_kind(nt_kind(nt, x)) && sp_streq(nt_str(nt, x, "name"), made[i])) return 0;
+    }
+  }
+  if (msg >= 0 && ((nt_kind(nt, msg) != NK_StringNode && nt_kind(nt, msg) != NK_InterpolatedStringNode) ||
+                   nt_walk_preorder(nt, msg, ct_may_leave_cb, NULL))) return 0;
+  for (int r = nt_ref(nt, beg, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent")) {
+    int en = 0;
+    const int *ev = nt_arr(nt, r, "exceptions", &en);
+    int ref = nt_ref(nt, r, "reference");
+    if (ref >= 0 && nt_kind(nt, ref) != NK_LocalVariableTargetNode) return 0;
+    const char *err = ref >= 0 ? nt_str(nt, ref, "name") : NULL;
+    if (nt_walk_preorder(nt, nt_ref(nt, r, "statements"), ct_may_leave_cb, (void *)(err ? err : ""))) return 0;
+    if (!en) takes = 1;
+    for (int i = 0; i < en; i++) {
+      if (nt_kind(nt, ev[i]) != NK_ConstantReadNode || !elab_builtin_class_stays(c, nt_str(nt, ev[i], "name"))) return 0;
+      takes |= sp_streq(nt_str(nt, ev[i], "name"), nm);
+    }
+  }
+  return takes;
+}
+/* Is each effect of run `e` ahead of the raise that ends it one the run
+   followed? Code left as written may raise first, another error. */
+static int ct_followed_to_raise(const CtEnv *e) {
+  if (e->raise_unsure) return 0;
+  for (int f = 0; f < e->nfx; f++)
+    if ((e->fx[f].k == CT_FX_RESIDUAL && e->fx[f].site != e->raise_at) || e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CONST_SET) return 0;
+  return 1;
+}
+/* May the raise that ends `call`, a statement of a class body, be written
+   there? A method that a macro, an alias or some defs make after a raise
+   (`many :z`, `def to_s`), or an instance variable set there, is read as made
+   or set though the statement did not run. So only where the call stands in
+   class bodies and statement lists alone, out to a begin with no else whose
+   rescue takes the error (ct_rescue_takes), and each statement that the raise
+   skips on the way writes a literal (ct_writes_literal). */
+static int ct_raise_skips_none(Compiler *c, int call, int raise) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = call, up = par[n]; up >= 0; n = up, up = par[up]) {
+    NodeKind k = nt_kind(nt, up);
+    if (k == NK_StatementsNode) {
+      int bn = 0, i = 0;
+      const int *b = nt_arr(nt, up, "body", &bn);
+      while (i < bn && b[i] != n) i++;
+      if (i == bn) return 0;
+      while (++i < bn) if (!ct_writes_literal(nt, b[i])) return 0;
+    }
+    else if (k == NK_BeginNode)
+      return nt_ref(nt, up, "statements") == n && nt_ref(nt, up, "else_clause") < 0 && ct_rescue_takes(c, up, raise);
+    else if (!nt_is_class_or_mod_kind(k)) return 0;
+  }
+  return 0;
+}
+
+static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain);
+int ct_macro_form(Compiler *c, int call, int list, int j) { return ct_macro_form_as(c, call, list, j, 0); }
+/* ...with raise_plain, a raise the run reaches does not end it (CtEnv) */
+static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
   const char *name = nt_str(nt, call, "name");
@@ -3494,6 +3633,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;
   e.self_sends_computed = ct_macro_sends_computed;
   e.host = &mh;
+  e.raise_plain = raise_plain;
   /* self's state as the class's statements before the call leave it */
   CtIvs st;
   ct_class_state(c, ct_macro_facts(c, h), cls, call, list, j, &st);
@@ -3526,6 +3666,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
     }
   if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);
+  if (ok && e.raised) ok = ct_followed_to_raise(&e) && ct_raise_skips_none(c, call, e.raised - 1);
   /* the code each effect carries must run where the call stands; a local
      a promoted local's value reads may need promoting too */
   CtBind b = { nt, &e, 0, 0, 0, 0, 0, -1, NULL, NULL, 0, 0, c, call };
@@ -3552,7 +3693,12 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
      dropped, as nearly every one is, has its last statement's value read
      by no one) */
   int read = j == bn - 1 && !(list == class_def_body(nt, frame) && ct_frame_dropped(c, frame));
-  if (ok && read) ok = last >= 0 && ct_fx_answers(nt, &e, &e.fx[last]);
+  if (ok && read && !e.raised) ok = last >= 0 && ct_fx_answers(nt, &e, &e.fx[last]);
+  if (!ok && e.raised) {   /* (a check that a macro it calls makes, `check(mode)`, may be left as that call) */
+    free(seed_nw);
+    ct_macro_drop(nt, &b, &e, tid, tn, 0);
+    return ct_macro_form_as(c, call, list, j, 1);
+  }
   if (!ok) {
     if (ran) ct_state_note(c, h, call, &e, seeded, seed_nw);
     free(seed_nw);

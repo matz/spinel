@@ -807,6 +807,13 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 /* respond_to?(name, include_all) gets both arguments, unless the method of the
    program takes exactly one, as rb_check_funcall passes them. */
 static int fx_respond_to_two_args(const FxMethod *m) {
+  if (m->kind == FX_M_PROC) {
+    /* (the block as a method counts its parameters as a lambda does) */
+    FxBlock b = ((FxProc *)m->proc)->b;
+    b.lambda = 1;
+    return fx_proc_arity(&b) != 1;
+  }
+  if (m->kind == FX_M_WRITER) return 0;
   if (m->kind != FX_M_DEF || !m->def->parameters) return 1;
   return fx_params_arity(m->def->parameters, 1) != 1;
 }
@@ -818,7 +825,7 @@ static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
   if (rtm) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rtm, v, fx_respond_to_two_args(rtm) ? 2 : 1, args))) return 0;
+    if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args))) return 0;
     explicit = 1;
   }
   SP_GC_ROOT_RBVAL(v);

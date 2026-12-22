@@ -1026,4 +1026,5 @@ static int fx_r2k_used;
 /* array.c */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name);
 
+static int fx_proc_arity(const FxBlock *b);
 #endif

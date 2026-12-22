@@ -67,3 +67,16 @@ p h.slice_after { |k, v| v == 1 }.to_a
 x = (1..)
 x = nil if ARGV.size > 99
 p x.chunk { |i| i % 3 == 0 }.first(3)
+# a String Range is read through its items, as a materialized run is
+sr = ("a".."e")
+sr = nil if ARGV.size > 99
+p sr.slice_after { |x| x == "b" }.first(2)
+p sr.chunk_while { |a, b| b == a.succ }.to_a
+p sr.slice_when { |a, b| b == "d" }.first(2)
+fr = (1.0..2.0)
+fr = nil if ARGV.size > 99
+begin
+  p fr.slice_after { |x| x > 1 }.first(1)
+rescue TypeError => e
+  p e.message
+end

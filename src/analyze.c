@@ -41237,6 +41237,20 @@ static int splat_local_len(Compiler *c, int ex, int callid) {
   if (!nm || callid >= c->node_cap) return -1;
   int sc = c->nscope[callid];
   int len = -1, writes = 0, reads = 0, seen = 0;
+  /* (the one write first, from the writes alone: a splatted parameter has
+     none, and the scan below answers -1 for it after reading every node) */
+  int nw = 0, sole = -1;
+  const int *ws = nt_nodes_of_kind(nt, NK_LocalVariableWriteNode, &nw);
+  for (int i = 0; i < nw; i++) {
+    int w = ws[i];
+    if (w >= c->node_cap || c->nscope[w] != sc) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    if (sole >= 0) return -1;
+    sole = w;
+  }
+  int sv = sole >= 0 ? nt_ref(nt, sole, "value") : -1;
+  if (sv < 0 || splat_lit_len(c, sv) < 0) return -1;
   /* (the scope first: the scan is of every node of the program, once per
      splat of a local, and reading each node's type was most of it) */
   for (int id = 0; id < nt->count && id < c->node_cap; id++) {

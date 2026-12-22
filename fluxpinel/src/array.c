@@ -49,20 +49,6 @@ static sp_RbVal fx_ary_transpose(sp_RbVal r) {
   return sp_box_poly_array(out);
 }
 
-/* Array#tally: a Hash from each element to the count of it. */
-static sp_RbVal fx_ary_tally(sp_RbVal r) {
-  sp_PolyArray *a = sp_poly_to_poly_array(r);
-  SP_GC_ROOT(a);
-  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
-  SP_GC_ROOT(h);
-  for (sp_int i = 0; i < a->len; i++) {
-    sp_RbVal e = a->data[i];
-    sp_int n = sp_PolyPolyHash_has_key(h, e) ? sp_PolyPolyHash_get(h, e).v.i : 0;
-    sp_PolyPolyHash_set(h, e, sp_box_int(n + 1));
-  }
-  return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
-}
-
 /* union, intersection and difference of one Array or more, and | & - of
    one. Each operand converts as CRuby converts it, or raises TypeError. */
 static sp_RbVal fx_ary_setop(sp_RbVal r, char op, int argc, sp_RbVal *argv) {
@@ -199,7 +185,6 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     if (FX_IS("transpose")) { *out = fx_ary_transpose(r); return 1; }
-    if (FX_IS("tally")) { *out = fx_ary_tally(r); return 1; }
     if (FX_IS("sort!")) {
       w = sp_poly_array_recv(r, name, 1);
       sp_PolyArray_sort_bang(w);
@@ -215,6 +200,17 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = c.tag == SP_TAG_NIL ? c : r;
       return 1;
     }
+  }
+  /* fetch_values(*indexes) without a block: fetch each index in turn */
+  if (FX_IS("fetch_values")) {
+    sp_PolyArray *out_a = sp_PolyArray_new();
+    SP_GC_ROOT(out_a);
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal v = fx_send(r, "fetch", 1, &argv[i]);
+      sp_PolyArray_push(out_a, v);
+    }
+    *out = sp_box_poly_array(out_a);
+    return 1;
   }
   /* shuffle, shuffle! and sample given random: draw from that Random */
   if (argc >= 1 && argc <= 2 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash &&

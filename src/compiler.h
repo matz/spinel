@@ -2209,9 +2209,9 @@ typedef struct {
      String history; anyform, 1 where its else arm runs a method or
      the core's no-op, raising nothing of its own, so a variable-like call
      takes it as a call with a receiver does (ver_late_make). Each name
-     is the entry's own copy (ver_entry_add), as in ver_late, ver_memo and
-     the chain counts: a caller may ask with a name it frees itself
-     (desugar_call_op_write's setter name) */
+     is the entry's own copy (ver_entry_add), as in ver_late and the chain
+     counts (ver_memo keys by SpSymId): a caller may ask with a name it
+     frees itself (desugar_call_op_write's setter name) */
   struct VerEntry { char *name; int guard, cls, sg, ar, scope, absent, cells, finds, from, behind, face, vis, anyform, end_arm; } *ver_entries;
   int nver_entries;
   /* by scope, 1 where an entry of that scope has a face (cplan_guarded_call_visibility), read again once the entries
@@ -2341,11 +2341,14 @@ typedef struct {
      comp_name_is_shadow_copy reads */
   int *shadow_copies, nshadow_copies, cshadow_copies;
   /* the version each call asked on a class runs, once the entries are
-     made (call_plan.c, ct_version): open addressing, name (the memo's own
-     copy) NULL for a free slot; dc the class it answers, -2 for the table's;
-     kind, why, copies and n the rest of its MethodLookup (call_plan.h) */
-  struct VerMemo { char *name; unsigned hash; int id, cls; unsigned flags; int vi, dc; unsigned char kind, why, copies; short n; } *ver_memo;
+     made (call_plan.c, ct_version): open addressing, name_sym (SpSymId from
+     nt->syms, or 0x80000000u | (extra_idx + 1) for rare non-AST names) 0 for
+     a free slot; dc the class it answers, -2 for the table's; kind, why,
+     copies and n the rest of its MethodLookup (call_plan.h) */
+  struct VerMemo { SpSymId name_sym; int id, cls; unsigned flags; int vi, dc; unsigned char kind, why, copies; short n; } *ver_memo;
   int ver_memo_cap, ver_memo_n;
+  char **ver_memo_extra;
+  int ver_memo_extra_n, ver_memo_extra_cap;
   /* the methods a guard entry chooses from for each scope asked once the
      entries are made (call_plan.c, guard_chain): at[mi] - 1 is where in
      `to` their count and then they are, 0 for a scope not asked yet;

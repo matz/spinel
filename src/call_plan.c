@@ -4564,10 +4564,11 @@ static int ver_takes(Compiler *c, int s, int n) {
    target's, whose scope holds one. */
 /* Does a builtin module that class cid mixes in have instance method m? */
 static int ct_builtin_mixin_has(Compiler *c, int cid, const char *m) {
-  for (int i = 0, mod; builtin_class_at(i); i++)
-    if ((mod = builtin_mixin_module_id(builtin_class_at(i)->name)) && class_mixes_in(c, cid, mod, 0) &&
-        builtin_id_has_instance_method(mod, m))
+  for (int i = 0; i < BUILTIN_MIXIN_MODULE_COUNT; i++) {
+    int mod = builtin_mixin_module_ids[i];
+    if (class_mixes_in(c, cid, mod, 0) && builtin_id_has_instance_method(mod, m))
       return 1;
+  }
   return 0;
 }
 static int ct_versioned(Compiler *c, int mi, const char *name) {
@@ -8255,28 +8256,52 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
    and entries no longer change, so a call asked again (each round of the
    fixpoint asks) gets the version it got. Its slot, a free one where none
    is kept. */
-static unsigned ver_memo_hash(int id, int cls, const char *name, unsigned flags) {
-  unsigned nh = id < 0 ? sp_strhash(name) : (unsigned)(unsigned char)name[0];
-  return ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^ (flags * 0x27D4EB2Fu) ^ nh);
+_Static_assert(sizeof(struct VerMemo) == 32, "VerMemo fits in half a cache line");
+
+/* Intern `name` for ver_memo without mutating nt->syms (preserving nt_sym_lookup
+   and seen_wk purity): fast-path matches nt->nodes[id].name_sym by pointer, then
+   read-only nt_sym_find_raw, falling back to ver_memo_extra with bit 31 set. */
+static SpSymId ver_memo_sym(Compiler *c, int id, const char *name) {
+  if (!name) return SP_SYM_NONE;
+  const NodeTable *nt = c->nt;
+  if (id >= 0 && id < nt->count) {
+    SpSymId s = nt->nodes[id].name_sym;
+    if (s && nt_sym_cstr(nt, s) == name) return s;
+  }
+  SpSymId s = nt_sym_find_raw(nt, name, strlen(name));
+  if (s) return s;
+  for (int i = 0; i < c->ver_memo_extra_n; i++)
+    if (sp_streq(c->ver_memo_extra[i], name)) return 0x80000000u | (uint32_t)(i + 1);
+  SP_VEC_ENSURE(c->ver_memo_extra, c->ver_memo_extra_cap, c->ver_memo_extra_n + 1, 8);
+  int idx = c->ver_memo_extra_n++;
+  c->ver_memo_extra[idx] = sp_xstrdup(name);
+  return 0x80000000u | (uint32_t)(idx + 1);
 }
-static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, const char *name, unsigned flags, unsigned h) {
-  if (3 * (c->ver_memo_n + 1) > 2 * c->ver_memo_cap) {   /* grown past 2/3 full: every kept answer moves */
+
+static inline unsigned ver_memo_hash(int id, int cls, SpSymId sym, unsigned flags) {
+  return ver_mix(((unsigned)id * 0x9E3779B1u) ^ (((unsigned)cls + 0x7F4A7C15u) * 0x85EBCA6Bu) ^
+                 (flags * 0x27D4EB2Fu) ^ (sym * 0x517CC1B7u));
+}
+
+static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, SpSymId sym, unsigned flags, unsigned h) {
+  if (2 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown past 1/2 full: every kept answer moves */
     struct VerMemo *old = c->ver_memo;
     int ocap = c->ver_memo_cap;
     c->ver_memo_cap = ocap ? 2 * ocap : 1024;
     c->ver_memo = sp_xcalloc((size_t)c->ver_memo_cap, sizeof *c->ver_memo);
     unsigned mask = (unsigned)(c->ver_memo_cap - 1);
     for (int i = 0; i < ocap; i++)
-      if (old[i].name) {
-        for (int j = (int)(old[i].hash & mask);; j = (j + 1) & (int)mask)
-          if (!c->ver_memo[j].name) { c->ver_memo[j] = old[i]; break; }
+      if (old[i].name_sym) {
+        unsigned oh = ver_memo_hash(old[i].id, old[i].cls, old[i].name_sym, old[i].flags);
+        for (int j = (int)(oh & mask);; j = (j + 1) & (int)mask)
+          if (!c->ver_memo[j].name_sym) { c->ver_memo[j] = old[i]; break; }
       }
     free(old);
   }
   unsigned mask = (unsigned)(c->ver_memo_cap - 1);
   for (int i = (int)(h & mask);; i = (i + 1) & (int)mask) {
     struct VerMemo *m = &c->ver_memo[i];
-    if (!m->name || (m->hash == h && m->id == id && m->cls == cls && m->flags == flags && (m->name == name || sp_streq(m->name, name)))) return m;
+    if (!m->name_sym || (m->id == id && m->cls == cls && m->name_sym == sym && m->flags == flags)) return m;
   }
 }
 /* A boxed forwarding body chooses its receiver arm at invocation.
@@ -8308,9 +8333,11 @@ static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned f
     flags |= CT_CAPTURE;
   }
   int memo = !ml->survey && c->ver_built && !elab_check_on(c);
-  unsigned h = memo ? ver_memo_hash(id, cls, name, flags) : 0;
-  struct VerMemo *m = memo ? ver_memo_slot(c, id, cls, name, flags, h) : NULL;
-  if (m && m->name) {
+  SpSymId sym = memo ? ver_memo_sym(c, id, name) : SP_SYM_NONE;
+  if (!sym) memo = 0;
+  unsigned h = memo ? ver_memo_hash(id, cls, sym, flags) : 0;
+  struct VerMemo *m = memo ? ver_memo_slot(c, id, cls, sym, flags, h) : NULL;
+  if (m && m->name_sym) {
     if (m->dc != -2) ml->def_class = m->dc;
     ml->kind = m->kind; ml->why = m->why; ml->copies = m->copies; ml->n = m->n;
     return m->vi;
@@ -8321,10 +8348,10 @@ static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned f
   if (memo) at.def_class = -2;   /* (the class it answers, -2 for the table's) */
   int vi = ct_version_at(c, id, cls, name, flags, mi, &at);
   if (memo && !at.unsure) {
-    struct VerMemo *dst = (c->ver_memo_n == n0 && c->ver_memo_cap == cap0 && m && !m->name)
-                        ? m : ver_memo_slot(c, id, cls, name, flags, h);
-    *dst = (struct VerMemo){ name_dup(name), h, id, cls, flags, vi, at.def_class, at.kind, at.why, at.copies, at.n };
-    c->ver_memo_n++;
+    struct VerMemo *dst = (c->ver_memo_n == n0 && c->ver_memo_cap == cap0 && m && !m->name_sym)
+                        ? m : ver_memo_slot(c, id, cls, sym, flags, h);
+    if (!dst->name_sym) c->ver_memo_n++;
+    *dst = (struct VerMemo){ sym, id, cls, flags, vi, at.def_class, (unsigned char)at.kind, at.why, at.copies, at.n };
   }
   *ml = at;
   if (ml->def_class == -2) ml->def_class = dc;
@@ -14049,12 +14076,8 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name) {
    root finds (Kernel's through Object), or one a builtin module it includes or prepends has, directly or through
    a program module (class_mixes_in)? */
 static int class_builtin_has_method(Compiler *c, int cid, const char *m) {
-  if (builtin_id_has_instance_method(class_builtin_parent(c, cid), m)) return 1;
-  for (int i = 0, mod; builtin_class_at(i); i++)
-    if ((mod = builtin_mixin_module_id(builtin_class_at(i)->name)) && class_mixes_in(c, cid, mod, 0) &&
-        builtin_id_has_instance_method(mod, m))
-      return 1;
-  return 0;
+  return builtin_id_has_instance_method(class_builtin_parent(c, cid), m) ||
+         ct_builtin_mixin_has(c, cid, m);
 }
 /* See call_plan.h. */
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out) {
@@ -15233,19 +15256,21 @@ static int fixed_instance_class(Compiler *c, int id) {
 static int instance_removed(Compiler *c, int id, int ci, const char *sym) {
   enum { VM_CAPTURE_ABSENT = 1u << 30 };
   int memo = c->ver_built && !elab_check_on(c);
-  unsigned h = memo ? ver_memo_hash(id, ci, sym, VM_CAPTURE_ABSENT) : 0;
+  SpSymId nsym = memo ? ver_memo_sym(c, id, sym) : SP_SYM_NONE;
+  if (!nsym) memo = 0;
+  unsigned h = memo ? ver_memo_hash(id, ci, nsym, VM_CAPTURE_ABSENT) : 0;
   if (memo) {
-    const struct VerMemo *m = ver_memo_slot(c, id, ci, sym, VM_CAPTURE_ABSENT, h);
-    if (m->name) return m->vi;
+    const struct VerMemo *m = ver_memo_slot(c, id, ci, nsym, VM_CAPTURE_ABSENT, h);
+    if (m->name_sym) return m->vi;
   }
   /* A later call can also see a reopening of an implicit ancestor,
      including Kernel when it is included explicitly by a module. */
   int gone = instance_removal_before(c, id, ci, sym, 1) >= 0 &&
              !elab_reopen_answers(c, comp_super_builtin_root(c, ci, NULL), sym);
   if (memo) {
-    struct VerMemo *m = ver_memo_slot(c, id, ci, sym, VM_CAPTURE_ABSENT, h);
-    *m = (struct VerMemo){ name_dup(sym), h, id, ci, VM_CAPTURE_ABSENT, gone };
-    c->ver_memo_n++;
+    struct VerMemo *m = ver_memo_slot(c, id, ci, nsym, VM_CAPTURE_ABSENT, h);
+    if (!m->name_sym) c->ver_memo_n++;
+    *m = (struct VerMemo){ .name_sym = nsym, .id = id, .cls = ci, .flags = VM_CAPTURE_ABSENT, .vi = gone };
   }
   return gone;
 }
@@ -32504,10 +32529,13 @@ void ver_memo_drop(Compiler *c) {
     for (int s = 0; s < 2; s++)
       for (int i = 0; i < m->poly[s].cap; i++) { free(m->poly[s].name[i]); m->poly[s].name[i] = NULL; }
   }
-  for (int i = 0; i < c->ver_memo_cap; i++) free(c->ver_memo[i].name);
   free(c->ver_memo);
   c->ver_memo = NULL;
   c->ver_memo_cap = c->ver_memo_n = 0;
+  for (int i = 0; i < c->ver_memo_extra_n; i++) free(c->ver_memo_extra[i]);
+  free(c->ver_memo_extra);
+  c->ver_memo_extra = NULL;
+  c->ver_memo_extra_n = c->ver_memo_extra_cap = 0;
   free(c->guard_memo.at); free(c->guard_memo.to);
   free(c->lrb_memo.key); free(c->lrb_memo.val);
   memset(&c->lrb_memo, 0, sizeof c->lrb_memo);

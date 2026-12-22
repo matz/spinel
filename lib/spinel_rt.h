@@ -14009,6 +14009,7 @@ sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth
    select/...) would have to rebuild its collected result here -- reject that
    loudly rather than hand back the wrong value. */
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e);
+int sp_enum_returns_nil(sp_Enumerator *e);
 /* Enumerator#with_index block-form return value, given the block results collected
    as `mapped`: a map/collect enumerator returns the mapped array; each/
    each_with_index returns the source receiver; anything else is unsupported. */

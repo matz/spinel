@@ -5525,7 +5525,7 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
   return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
-               strncmp(m, "cycle(", 6) == 0 || strncmp(m, "combination(", 12) == 0 ||
+               strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
                strncmp(m, "repeated_permutation(", 21) == 0 ||
@@ -5542,7 +5542,12 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
                strcmp(m, "reverse_each") == 0 || strncmp(m, "each_slice(", 11) == 0 ||
                strncmp(m, "each_cons(", 10) == 0);
 }
+/* cycle(n) walks its source n times and answers nil */
+int sp_enum_returns_nil(sp_Enumerator *e) {
+  return e->meth && strncmp(e->meth, "cycle(", 6) == 0;
+}
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -5568,6 +5573,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_G
     return sp_box_poly_array(mapped);
   /* (a sequence's source is not its receiver) */
   if (e->is_aseq) return sp_aseq_receiver(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",

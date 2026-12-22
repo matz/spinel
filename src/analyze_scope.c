@@ -14934,6 +14934,19 @@ void specialize_inherited_cls_new(Compiler *c) {
       break;
     }
   }
+  /* Snapshot class_value_escapes across the specialization loop so growing
+     nt->count on each clone does not invalidate cve_cache unnecessarily.
+     Recompute only if a clone grows c->nclasses (e.g. Struct.new/Data.define
+     inside walk_scope) or adds a specialized scope when the snapshot relied
+     on infer_type for a handed-on `.class` receiver. */
+  int cve_n = 0, cve_used_infer = 0;
+  char *cve_snap = NULL;
+  if (c->nclasses > 0) {
+    cve_n = c->nclasses;
+    cve_snap = sp_xmalloc((size_t)cve_n);
+    for (int k = 0; k < cve_n; k++) cve_snap[k] = (char)class_value_escapes(c, k);
+    cve_used_infer = class_value_escapes_used_infer();
+  }
   comp_scope_batch_begin(c);   /* (as above: the targets are chosen by lookups alone) */
   for (int mi = 1; mi < snap; mi++) {
     if (!c->scopes[mi].is_cmethod || !c->scopes[mi].name || c->scopes[mi].class_id < 0) continue;
@@ -14943,7 +14956,8 @@ void specialize_inherited_cls_new(Compiler *c) {
     const int *ds = comp_descendants(c, def_cls, &nds);   /* (ascending, as the loop over every class was) */
     for (int di = 0; di < nds; di++) {
       int k = ds[di];
-      if (k == def_cls || !is_descendant(c, k, def_cls) || !class_value_escapes(c, k)) continue;
+      if (k == def_cls || !is_descendant(c, k, def_cls) ||
+          !(k < cve_n ? cve_snap[k] : class_value_escapes(c, k))) continue;
       /* the original, or a copy made above for an intermediate class */
       int kmi = comp_cmethod_in_chain(c, k, mname, NULL);
       if (kmi != mi && (kmi < snap || c->scopes[kmi].def_node != c->scopes[mi].def_node ||
@@ -14956,12 +14970,21 @@ void specialize_inherited_cls_new(Compiler *c) {
     }
     if (ntgt > 0 && name_called_on_dynamic_recv(c, mi, tgt, ntgt, node_count, &an, has_ie)) {
       comp_scope_batch_end();
+      int sc_before = c->nscopes;
       for (int t = 0; t < ntgt; t++) specialize_cmethod_for(c, mi, NULL, def_cls, tgt[t], 0, -1);
+      if (c->nclasses != cve_n || (cve_used_infer && c->nscopes != sc_before)) {
+        free(cve_snap);
+        cve_n = c->nclasses;
+        cve_snap = cve_n > 0 ? sp_xmalloc((size_t)cve_n) : NULL;
+        for (int k = 0; k < cve_n; k++) cve_snap[k] = (char)class_value_escapes(c, k);
+        cve_used_infer = cve_n > 0 ? class_value_escapes_used_infer() : 0;
+      }
       comp_scope_batch_begin(c);
     }
     free(tgt);
   }
   comp_scope_batch_end();
+  free(cve_snap);
   /* A host calls an inherited class method on the class value of a class
      --ext-class exports with no call node in the program (sp_ext_send by
      name), so the row of that class must run it on the class's own

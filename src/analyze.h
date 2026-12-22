@@ -2295,6 +2295,7 @@ int an_class_can_be_reached(Compiler *c, int ci);
 /* Can a Class value reach a receiver the analysis cannot pin? Memoized
    alongside dynamic constructor binding; shared with boxed ivar emission. */
 int class_value_escapes(Compiler *c, int cid);
+int class_value_escapes_used_infer(void);
 
 int a_block_is_lifted(Compiler *c, int id);
 int an_adjacent_predicate_mode(Compiler *c, int id);

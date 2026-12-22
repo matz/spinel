@@ -4196,6 +4196,48 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [promote] rc=1
 spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_changes_table.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_changes_table.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_changes_table.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_changes_table.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_string.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_string.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_long_local_chain.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_long_local_chain.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_method_missing.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_method_missing.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_method_missing.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_method_missing.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_redefined.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_redefined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_redefined.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_redefined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_singleton_defined.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_singleton_defined.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [default] rc=1
 spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written

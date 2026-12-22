@@ -246,6 +246,7 @@ struct LoadRecord {
   char **refl_capt; int nrefl_capt, crefl_capt;      /* ...a Method's maker that takes the entry, as a call */
   char **refl_maker; int nrefl_maker, crefl_maker;   /* ...a Method's maker that does not (LR_REFL_MAKER, elab_method_captured) */
   char **refl_fixed[2]; int nrefl_fixed[2], crefl_fixed[2];   /* ...the table's readers but a respond_to? or method_defined? of an instance's (elab_method_reflected's class side under an extend) */
+  unsigned char refl_super_method;      /* a call that can read super_method */
   unsigned char refl_indirect_bind;  /* a bind with no visible receiver argument */
   unsigned char refl_capture_any;       /* a Method or UnboundMethod of a computed name */
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
@@ -4946,6 +4947,10 @@ static void lr_refl_take(Compiler *c) {
     int ac = 0, a = 0, pq;
     const int *av = call_args(nt, n, &ac);
     const char *rn = call_sent_name(nt, n, &a);
+    /* Dynamic send adds its zero-argument Method arms after version
+       planning. Keep parent history available for a computed name too. */
+    if (rn ? is_super_method_name(rn) : a && a == ac && !vis_arg_name(nt, av[a-1]))
+      r->refl_super_method = 1;
     /* A computed send can itself be a Method maker. Its arms are
        materialized after aliases have been registered. */
     if (!rn) {
@@ -12858,9 +12863,13 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
     return 0;
   *maker = !extent && !beside && !cside && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
-  /* (an accessor's, whose Method reports the accessor the record finds at the bind, ct_accessor_met, and a module's,
-     whose copies' entry no capture states the NameError of: kept off) */
-  if (*maker && (fv->kind == LR_READER || fv->kind == LR_WRITER || h->a < 0 || comp_class_is_module(c, &c->classes[h->a]))) return 0;
+  /* A direct accessor capture uses the definition at the bind (ct_accessor_met).
+     A Method of an override can ask for its parent before that accessor
+     runs. Let the maker's window reach the usual late-accessor check. */
+  if (*maker) {
+    if (h->a < 0 || comp_class_is_module(c, &c->classes[h->a])) return 0;
+    if ((fv->kind == LR_READER || fv->kind == LR_WRITER) && an_calls_named_first(c, "super_method") < 0) return 0;
+  }
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
   if (str_reader || beside || lr_body_word_of(h)) return 1;
@@ -28737,6 +28746,12 @@ static int lr_hist_shadows_runs(Compiler *c, const LoadRecord *r, const LrHist *
     if (lr_hist_runs(r, lr_hist((LoadRecord *)r, a, h->b, h->name, 0))) return 1;
   return 0;
 }
+static int lr_super_capture_name(Compiler *c, const LrHist *h) {
+  const LoadRecord *r = c->lrec;
+  return r->refl_capture_any || elab_method_captured(c, h->name) ||
+         lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) || an_aliases_name(c, h->name, NULL);
+}
+
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -28745,6 +28760,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   if (r && r->recorded) lr_late_make(c);
   /* A class value can capture an accessor without constructing an
      instance. Index these literal names once for all histories. */
+  int parents = elab_reads_super_method(c);
   SpStrSet captured = {0};
   for (int id = an_calls_named_first(c, "instance_method"); id >= 0; id = an_calls_named_next(id)) {
     const char *sym = method_sym_arg(c, id);
@@ -28766,7 +28782,8 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
       const LrDef *d = &h->v[j];
       if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d)) continue;
       int only = !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
-      if (only && (h->b || !sp_strset_has(&captured, h->name) || comp_class_is_module(c, &c->classes[h->a]))) continue;
+      if (only && (h->b || comp_class_is_module(c, &c->classes[h->a]))) continue;
+      if (only && !sp_strset_has(&captured, h->name) && !(parents && lr_super_capture_name(c, h))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, only ? d->capture_scope : d->scope, .capture_only = only };
@@ -28906,11 +28923,40 @@ int elab_super_include(Compiler *c, int cls, int mod, const char *name) {
          (p < 0 || !lr_chain_mixin_has_method(c, p, 0, name));
 }
 
+/* Literal sends are normalized after version planning. Later passes can
+   also synthesize calls that were absent from the source record. */
+int elab_reads_super_method(Compiler *c) {
+  return (c->lrec && c->lrec->refl_super_method) || an_calls_named_first(c, "super_method") >= 0;
+}
+
+/* A Method can escape before the first parent lookup. Bound both
+   operations once for all histories, including indirect sends. */
+static int lr_first_super_lookup(Compiler *c, ElabWindow *first) {
+  static const char *const names[] = {
+    "super_method", "method", "public_method", "singleton_method", "instance_method",
+    "public_instance_method", "send", "__send__", "public_send", NULL
+  };
+  int found = 0;
+  for (int i = 0; names[i]; i++) {
+    for (int id = an_calls_named_first(c, names[i]); id >= 0; id = an_calls_named_next(id)) {
+      const char *name = call_sent_name(c->nt, id, NULL);
+      if (name && !is_super_method_name(name) && !lr_name_makes_code(name)) continue;
+      ElabWindow w;
+      if (elab_call_window(c, id, &w) != ELAB_YES || (found && first->from.region != w.from.region)) return 0;
+      if (!found || elab_cmp(w.from, first->from) == PROG_BEFORE) *first = w;
+      found = 1;
+    }
+  }
+  return found;
+}
+
 /* A Method of an override can reach earlier definitions even if the
    program never calls the parent class by name. */
 void elab_mark_super_captures(Compiler *c) {
   LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || an_calls_named_first(c, "super_method") < 0) return;
+  if (!r || !r->recorded || !elab_reads_super_method(c)) return;
+  ElabWindow first_lookup;
+  int bounded = lr_first_super_lookup(c, &first_lookup);
   for (int i = 0; i < r->nhist; i++) {
     LrHist *h = &r->hist[i];
     h->capture_undef = 0;
@@ -28921,12 +28967,15 @@ void elab_mark_super_captures(Compiler *c) {
     int stop = first && first->kind == LR_UNDEF;
     for (int j = 0; stop && j < h->n; j++)
       if (&h->v[j] != first && h->v[j].kind != LR_VIS) stop = 0;
-    int presence = stop || (!h->b && h->n == 1 && !h->v[0].early);
+    int accessor_entry = !h->b && first && (first->kind == LR_READER || first->kind == LR_WRITER) && elab_hist_cond_accessor(c, i);
+    int presence = stop || accessor_entry || (!h->b && h->n == 1 && !h->v[0].early);
     if (!presence && !elab_method_replaced(c, h->name)) continue;
-    if (!lr_super_captured(c, h->name)) continue;
+    if (!lr_super_capture_name(c, h)) continue;
     ElabVersion vs[VER_MAX_ARMS];
     int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
-    int changing = presence && n > 1;
+    /* Even a lone late or conditional accessor can change from absent
+       to present. Its entry already has the installation test. */
+    int changing = (presence && n > 1) || (n == 1 && accessor_entry);
     for (int j = 0; j < n; j++) {
       int owner = elab_version_owner(c, &vs[j]);
       const LrDef *v = vs[j].v;
@@ -28940,6 +28989,12 @@ void elab_mark_super_captures(Compiler *c) {
     }
     if (!changing) continue;
     h->capture_undef = stop;
+    if (bounded && n > 1) {
+      int fixed = 1;
+      for (int j = 0; j < n; j++)
+        if (vs[j].v->kind != LR_DEF || !elab_def_before_window(c, &first_lookup, vs[j].v->node)) fixed = 0;
+      if (fixed) continue;
+    }
     /* A single definition already installed before the override is
        a fixed step. A later one needs its own presence test. */
     int accessor = 0;

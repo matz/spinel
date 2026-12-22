@@ -14731,7 +14731,7 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out, unsigned 
   free(owners.items);
   /* A saved dynamic capture can observe the live parent even without
      a bind. Retain the same version cells and bodies as a fixed capture. */
-  if (n && c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0) {
+  if (n && elab_reads_super_method(c)) {
     for (int i = 0, roots = n; i < roots; i++) {
       int *parents;
       int count = cplan_capture_parents(c, (*out)[i], &parents);
@@ -14746,7 +14746,7 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out, unsigned 
     }
   }
   /* Binding also needs the fixed parents reachable from these functions. */
-  if (n && an_calls_named_first(c, "super_method") >= 0 && held_bind_used(c)) {
+  if (n && elab_reads_super_method(c) && held_bind_used(c)) {
     unsigned char *behind = capture_parents_behind_mixin(c, sym);
     for (int i = 0; i < n; i++) {
       int parent;
@@ -14830,7 +14830,7 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
    including the proc form of a method that takes a block. */
 void cplan_record_held_methods(Compiler *c) {
   int bind = held_bind_used(c);
-  if (!bind && an_calls_named_first(c, "super_method") < 0) return;
+  if (!bind && !elab_reads_super_method(c)) return;
   int *ids = NULL;
   int n = an_unbound_method_captures(c, &ids);
   if (!n) { free(ids); return; }
@@ -14917,6 +14917,24 @@ typedef struct {
   int typed;
 } BoxedSupers;
 
+/* A version entry stores a concrete body at the lookup site. Enumerate
+   those same bodies for reachability and for subsequent parent lookups. */
+int cplan_capture_arm_bodies(Compiler *c, CplanClassArm arm, int capture, int *out) {
+  if (arm.mi < 0) return 0;
+  if (arm.kind == CP_CARM_ENTRY) return cplan_method_held(c, arm.mi, capture, out);
+  if (arm.kind != CP_CARM_METHOD) return 0;
+  out[0] = arm.mi;
+  return 1;
+}
+
+static void boxed_super_record(BoxedSupers *p, int capture, int fn, int parent, int unbound) {
+  int bit = 1 << unbound;
+  if (p->seen[fn] & bit) return;
+  p->seen[fn] |= bit;
+  SP_VEC_ENSURE(p->arms, p->cap, p->n + 1, 8);
+  p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound, 0 };
+}
+
 /* An escaped Method and UnboundMethod can hold the same function.
    Keep one arm per (function, kind), including the parent of an
    earlier super_method. A builtin with no capture has no arm. */
@@ -14952,13 +14970,48 @@ static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int
       method_obj_target_mi(c, capture) < 0 && (parent == CPLAN_ARM_NONE || !held_bind_used(c)) &&
       !instance_capture_chain(c, mi, method_sym_arg(c, capture), NULL))
     parent = CPLAN_SUPER_UNMODELED;
-  p->seen[fn] |= bit;
-  SP_VEC_ENSURE(p->arms, p->cap, p->n + 1, 8);
-  p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound };
+  boxed_super_record(p, capture, fn, parent, unbound);
   return 1;
 }
 
-typedef struct { int capture, mi, unbound; } BoxedCapture;
+/* A wrapper saves the concrete function at capture. Fold sites
+   selecting that function into one arm. A hidden mixin can change
+   the next step even when the captured method is fixed. */
+enum { SUPER_HELD = 4 }; /* seen bits 1 and 2 mark bound and unbound */
+static void boxed_super_wrapper(Compiler *c, BoxedSupers *p, int capture, int mi, int erased) {
+  int n;
+  CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &n);
+  for (int i = 0; i < n; i++) {
+    int targets[2 * (VER_MAX_ARMS + 1)];
+    int count = cplan_capture_arm_bodies(c, arms[i], capture, targets);
+    for (int j = 0; j < count; j++) {
+      int t = targets[j], up;
+      if (t < 0 || c->scopes[t].entry) continue;
+      int ok = cplan_boxed_super_step(c, t, &up);
+      if (ok > 0 && up < 0 && p->typed) continue;
+      int fn = cplan_held_function(c, arms[i].cls, t);
+      if (fn >= 0) {
+        const char *name = comp_scope_user_name(&c->scopes[fn]);
+        int known = ok > 0 && (cplan_versioned_capture(c, up) ? !elab_chain_mixin_has_method(c, arms[i].cls, name)
+                                                               : instance_capture_chain(c, fn, name, NULL));
+        /* A typed wrapper keeps its class switch for a deferred or
+           conditional parent. Only erased captures need a refusal arm
+           to avoid falling through to a sibling's NoMethodError. */
+        if (known || !p->typed) {
+          p->seen[fn] |= SUPER_HELD;
+          if (known) boxed_super_add(c, p, capture, fn, 0);
+          else boxed_super_record(p, capture, fn, CPLAN_SUPER_UNMODELED, 0);
+        }
+      }
+      if (!erased || ok <= 0 || up < 0) continue;
+      boxed_super_add(c, p, capture, up, 0);
+      if (an_calls_named_first(c, "unbind") >= 0) boxed_super_add(c, p, capture, up, 1);
+    }
+  }
+  free(arms);
+}
+
+typedef struct { int capture, mi, unbound, wrapper_parent; } BoxedCapture;
 
 /* The methods a boxed value node may hold as a Method, each with the
    capture, scope and binding at the use, at most cap: a send by a
@@ -15003,9 +15056,9 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
       free(cls);
       if (n + nf >= cap) { free(overrides); return -1; }
       for (int j = 0; j < nf; j++)
-        out[n++] = (BoxedCapture){ a, overrides[j], kind == MK_UNBOUND };
+        out[n++] = (BoxedCapture){ a, overrides[j], kind == MK_UNBOUND, 0 };
       free(overrides);
-      out[n++] = (BoxedCapture){ a, mi, kind == MK_UNBOUND };
+      out[n++] = (BoxedCapture){ a, mi, kind == MK_UNBOUND, 0 };
     }
     return n;
   }
@@ -15015,6 +15068,13 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
        method's parent is a builtin's, desugar_builtin_super_method; the program's parents are those below) */
     int n = boxed_method_held(c, bsm_of >= 0 ? bsm_of : nt_ref(nt, node, "receiver"), out, cap, depth + 1), m = 0;
     for (int k = 0; k < n; k++) {
+      /* A wrapper has several possible parents. Expand it with
+         boxed_super_wrapper without discarding the other captures. */
+      if (bam_poly_wrapper(c, out[k].mi)) {
+        out[m] = out[k];
+        out[m++].wrapper_parent = 1;
+        continue;
+      }
       /* (a builtin's parent: that super_method raised, and holds nothing on) */
       int st, ok = cplan_boxed_super_step(c, out[k].mi, &st);
       if (!ok) return -1;
@@ -15083,13 +15143,18 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
     for (int i = 0; i < n; i++) held[i].unbound = method_expr_kind(c, recv) == MK_UNBOUND;
   BoxedSupers p = { .seen = sp_xcalloc((size_t)c->nscopes, 1), .typed = repr_of(c, recv).kind != RK_BOXED };
   if (n > 0) {
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
+      if (held[i].wrapper_parent || (!held[i].unbound && bam_poly_wrapper(c, held[i].mi))) {
+        boxed_super_wrapper(c, &p, held[i].capture, held[i].mi, held[i].wrapper_parent);
+        if (held[i].wrapper_parent) continue;
+      }
       if (!boxed_super_add(c, &p, held[i].capture, held[i].mi, held[i].unbound)) {
         free(p.arms);
         p.arms = NULL;
         p.n = 0;
         break;
       }
+    }
   }
   else {
     /* With no capture node, use the same targets as bind and bind_call.
@@ -15109,18 +15174,7 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
         int mi = is_method_obj_call(c, a) && method_expr_kind(c, a) != MK_UNBOUND ? method_obj_target_mi(c, a) : -1;
         if (mi < 0) continue;
         if (bam_poly_wrapper(c, mi)) {
-          /* After the first lookup the Method holds a concrete parent,
-             not the wrapper. Later lookups must use its saved function. */
-          int na;
-          CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
-          for (int j = 0; j < na; j++) {
-            int up;
-            if (arms[j].kind != CP_CARM_METHOD || arms[j].mi < 0 ||
-                cplan_boxed_super_step(c, arms[j].mi, &up) <= 0 || up < 0) continue;
-            boxed_super_add(c, &p, a, up, 0);
-            if (unbinds) boxed_super_add(c, &p, a, up, 1);
-          }
-          free(arms);
+          boxed_super_wrapper(c, &p, a, mi, 1);
           continue;
         }
         if (c->scopes[mi].class_id < 0 && !p.typed) continue;
@@ -15139,6 +15193,7 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
   }
   for (int i = 0; i < p.n; i++) {
     CplanBoxedSuper a = p.arms[i];
+    p.arms[i].held = !a.unbound && (p.seen[a.fn] & SUPER_HELD);
     if (a.parent >= 0) boxed_super_add(c, &p, a.capture, a.parent, a.unbound);
   }
   free(p.seen);
@@ -16575,7 +16630,7 @@ static const SelfOnlyFacts *self_only_gather(Compiler *c) {
      aasm's `record.method(subject)`, whose arms name each method, had
      Date#marshal_load's `initialize(jd, sg, nil, ...)` checked against
      DateTime's. */
-  int reach_up = an_calls_named_first(c, "super_method") >= 0 || an_calls_named_first(c, "unbind") >= 0;
+  int reach_up = elab_reads_super_method(c) || an_calls_named_first(c, "unbind") >= 0;
   if (!reach_up &&
       (nt->has_nul_str || nt_sym_lookup(nt, "super_method", 12) || nt_sym_lookup(nt, "unbind", 6))) {
     static const NodeKind lit_kinds[] = { NK_SymbolNode, NK_StringNode };
@@ -26404,7 +26459,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
   /* A subclass can ask for its parent before any definition has run. */
-  int capture = nd && comp_capture_def_scope(c, dto[0]) && an_calls_named_first(c, "super_method") >= 0;
+  int capture = nd && comp_capture_def_scope(c, dto[0]) && elab_reads_super_method(c);
   if (!late && capture) kind = VK_NOMETHOD;
   /* (an implied conversion's call that finds no method makes none: CRuby asks for the method before it calls it,
      rb_check_funcall, and calls only a method_missing of the program's) */
@@ -27099,6 +27154,50 @@ CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n) {
   return sym && site >= 0 ? cplan_capture_class_arms(c, site, sym, n) : NULL;
 }
 
+/* An alias can keep a second copy of the same def so a subclass
+   override cannot take it over (alias_body_copy). Prefer the emitted
+   original as identity, while keeping the copy for invocation. */
+int cplan_alias_original(Compiler *c, int mi) {
+  if (mi < 0 || c->scopes[mi].shadow != SHADOW_INC) return -1;
+  const Scope *s = &c->scopes[mi];
+  if (s->is_include_copy || s->origin_module_ci || s->is_cmethod || cplan_versioned_capture(c, mi)) return -1;
+  int t = comp_method_version(c, s->class_id, comp_scope_user_name(s), 0, s->def_node, NULL);
+  if (t < 0 || t == mi || c->scopes[t].class_id != s->class_id) return -1;
+  int pf = scope_proc_form_of(c, t), fn = pf >= 0 ? pf : t;
+  return scope_is_emitted(c, fn) ? fn : -1;
+}
+
+/* Keep invocation on the wrapper. A concrete emitted body, including a
+   version selected at capture, can identify the saved parent lookup. */
+int cplan_held_function(Compiler *c, int cls, int t) {
+  if (t < 0 || !comp_plain_class(c, cls)) return -1;
+  const Scope *s = &c->scopes[t];
+  if (s->is_cmethod || s->class_id < 0 || s->entry ||
+      (cplan_versioned_capture(c, t) && !elab_reads_super_method(c)) ||
+      (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0))) return -1;
+  int original = cplan_alias_original(c, t);
+  if (original >= 0) return original;
+  int pf = scope_proc_form_of(c, t), fn = pf >= 0 ? pf : t;
+  return scope_is_emitted(c, fn) ? fn : -1;
+}
+
+CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n) {
+  int count;
+  CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &count);
+  *n = 0;
+  for (int i = 0; i < count; i++) {
+    if (arms[i].kind == CP_CARM_ENTRY && cplan_versioned_capture(c, arms[i].mi) &&
+        comp_plain_class(c, arms[i].cls) && elab_reads_super_method(c)) {
+      arms[(*n)++] = arms[i];
+      continue;
+    }
+    if (arms[i].kind != CP_CARM_METHOD) continue;
+    int fn = cplan_held_function(c, arms[i].cls, arms[i].mi);
+    if (fn >= 0) arms[(*n)++] = (CplanClassArm){ arms[i].cls, fn, CP_CARM_METHOD };
+  }
+  return arms;
+}
+
 /* A parent that only undefines an inherited method has no function
    for super to find. Start the reflective lookup at that table. */
 static int capture_undef_parent(Compiler *c, const Scope *source, int *body) {
@@ -27122,7 +27221,7 @@ static int capture_undef_parent(Compiler *c, const Scope *source, int *body) {
    reachability and binding, even if only an override is ever named. */
 int cplan_capture_parents(Compiler *c, int mi, int **out) {
   *out = NULL;
-  if (!c->has_capture_definitions || mi < 0 || an_calls_named_first(c, "super_method") < 0) return 0;
+  if (mi < 0 || !elab_reads_super_method(c)) return 0;
   int p = cplan_super_method_target(c, mi), n = 0, cap = 0;
   /* A guard's last arm continues at its own parent. Keep the cells
      read by that suffix of cplan_super_method_arms as well. */
@@ -27134,7 +27233,7 @@ int cplan_capture_parents(Compiler *c, int mi, int **out) {
   }
   int live = cplan_versioned_capture(c, mi);
   while (p >= 0 && n < c->nscopes) {
-    live |= cplan_versioned_capture(c, p);
+    live |= cplan_versioned_capture(c, p) || c->scopes[p].attr_version;
     SP_VEC_ENSURE(*out, cap, n + 1, 4);
     (*out)[n++] = p;
     if (c->scopes[p].entry) {
@@ -27170,6 +27269,15 @@ int cplan_super_method_target(Compiler *c, int mi) {
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
+  /* A lone accessor needs no callable method for ordinary sends.
+     Reflection can still bind the body registered for captures. */
+  if (t < 0 && from == mi) {
+    const Scope *s = comp_super_site(c, &c->scopes[mi]);
+    int par = s->class_id >= 0 && !s->is_cmethod && !comp_super_shadow(c, s) ? comp_super_parent(c, s->class_id, 0) : -1;
+    const char *name = par >= 0 ? comp_super_name(c, par, s) : NULL;
+    if (name && elab_chain_versions(c, par, 0, name, vs, 1) == 1 && vs[0].v->capture_scope)
+      return vs[0].v->capture_scope;
+  }
   /* Read the parent's cells at lookup. A hidden include is
      already past the class whose own method the cells name. */
   if (c->ver_built && comp_capture_def_scope(c, t) && c->scopes[t].shadow != SHADOW_INC) {
@@ -29443,15 +29551,17 @@ static int ver_layer_arms(const Compiler *c, int e, int *out, int *tests, int li
    known (cap -1), or on the class side, the arm is the entry. At most
    2 * (VER_MAX_ARMS + 1) of them. */
 int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
-  int to[VER_MAX_ARMS + 1], t[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, t), m = 0, lt, la;
-  /* (an open history's else arm whose super reaches a late layer that raises: that layer's arms, ver_layer_arms) */
-  int layer = n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED ? ver_named_raising_layer(c, e, &lt, &la) : -1;
-  if (layer >= 0) to[n - 1] = layer;
-  /* ver_entry_targets repeats the last body for an ordinary capture.
-     For parent lookup preserve the missing else arm so the lookup
-     ends at nil when no definition ran. */
-  else if (cap < 0 && n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED &&
-           cplan_entry_finds(c, e) == VER_FINDS_NONE) to[n - 1] = -1;
+  int to[VER_MAX_ARMS + 1], t[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, t), m = 0;
+  if (n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED) {
+    int parent = -1, ar;
+    int layer = ver_named_raising_layer(c, e, &parent, &ar);
+    int lookup = cap < 0 || nt_name_is(c->nt, cap, SYM_SUPER_METHOD);
+    /* ver_entry_targets repeats the last body for an ordinary capture.
+       Parent lookup follows the entry's super when no version ran. */
+    if (layer >= 0) to[n - 1] = layer;
+    else if (lookup && c->ver_built && parent >= 0 && !c->scopes[parent].entry) to[n - 1] = parent;
+    else if (lookup && cplan_entry_finds(c, e) == VER_FINDS_NONE) to[n - 1] = -1;
+  }
   for (int k = 0; k < n; k++) {
     int sub[VER_MAX_ARMS + 1], st[VER_MAX_ARMS + 1], ns = 0;
     const struct VerEntry *history = to[k] >= 0 ? guard_history_of(c, to[k]) : NULL;
@@ -29913,7 +30023,8 @@ static void list_ver_target(Compiler *c, int id, const char *name, int cls, void
 /* The entry of the late layer the else arm of d, an open history's entry (ver_named_make), runs a super into, where
    the layer's lookup ends past it in a raise (pos_end_arm); -1 for none. That raise is NameError for a variable-like
    call, as its version entry's is: as the entries are built, *t the layer's position and *ar its arguments, for the
-   entry of that face (pos_entry); once built, the cells' readers ask it (entry_end_finds, cplan_method_arms). */
+   entry of that face (pos_entry). Once built, *t also reports the super target when it is a fixed method
+   instead of a layer (cplan_method_arms). */
 static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar) {
   const NodeTable *nt = c->nt;
   int st = c->scopes[d].entry == ENTRY_NAMED ? ver_first_stmt(nt, nt_ref(nt, c->scopes[d].def_node, "body")) : -1;
@@ -29922,7 +30033,7 @@ static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar) {
   /* (asked as the entries are built: the super's position, its layer's entry made, super_layer_entry; once built,
      the super's target is that entry) */
   int p = st >= 0 && nt_kind(nt, st) == NK_SuperNode ? cplan_super_target(c, st, &c->scopes[d], NULL) : -1, to[VER_MAX_ARMS], layer = 0;
-  if (c->ver_built) { *t = *ar = -1; return p >= 0 && pos_end_arm(c, p) ? p : -1; }
+  if (c->ver_built) { *t = p; *ar = -1; return p >= 0 && pos_end_arm(c, p) ? p : -1; }
   int n = p >= 0 ? pos_runs(c, &c->scopes[d], p, to, &layer) : 0;
   if (!layer) return -1;
   *t = p;
@@ -30551,7 +30662,7 @@ void ver_entries_build(Compiler *c) {
   comp_ver_asking(c, 1);
   /* A subclass's super_method may be the only reader of the parent.
      Its first use may precede the installation. Keep the whole history. */
-  if (c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0) {
+  if (c->has_capture_definitions && elab_reads_super_method(c)) {
     for (int i = 1; i < c->nscopes; i++) {
       const Scope *s = &c->scopes[i];
       if (s->is_proc_form || s->replaced || !s->name) continue;

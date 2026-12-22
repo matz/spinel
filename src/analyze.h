@@ -383,7 +383,7 @@ typedef struct {
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
   unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
-  int capture_scope;   /* Addressable accessor body for instance_method alone. */
+  int capture_scope;   /* Addressable accessor body for instance_method and super_method. */
   int edit_hook;       /* The hook call for a later name of an attr, removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
@@ -847,6 +847,7 @@ int elab_method_holder(Compiler *c, const char *name, int i, int *cls, int *sg);
 void elab_mark_versions(Compiler *c);
 /* Record the defining scope shared by copies of a captured definition. */
 void elab_mark_capture_def(Compiler *c, int mi);
+int elab_reads_super_method(Compiler *c);
 void elab_mark_super_captures(Compiler *c);
 int elab_super_include(Compiler *c, int cls, int mod, const char *name);
 /* does node run whenever the body of def node `def` runs: is it inside that

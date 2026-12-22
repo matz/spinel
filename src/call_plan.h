@@ -302,7 +302,7 @@ int cplan_capture_parents(Compiler *c, int mi, int **out);
    refuses only if the corresponding function is reached at runtime.
    The caller frees the returned arms. */
 enum { CPLAN_SUPER_UNMODELED = -2 };
-typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+typedef struct { int capture, fn, parent, unbound, held; } CplanBoxedSuper;
 int cplan_boxed_super_step(Compiler *c, int mi, int *st);
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
 /* First arm above the owner of the saved method at index i. */
@@ -411,6 +411,12 @@ typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } C
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n);
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
+int cplan_alias_original(Compiler *c, int mi);
+/* out has room for 2 * (VER_MAX_ARMS + 1) scopes, as for cplan_method_held. */
+int cplan_capture_arm_bodies(Compiler *c, CplanClassArm arm, int capture, int *out);
+int cplan_held_function(Compiler *c, int cls, int mi);
+/* The functions or version entries a held Method can identify, caller frees. */
+CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n);
 /* Which boxed receivers are known to lack the requested method at
    capture. For public_method, root_vis is the inherited method visibility,
    or -1 without a program root. overrides lists the program classes

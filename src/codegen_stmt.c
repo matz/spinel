@@ -20983,10 +20983,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       emit_array_store_value(c, ivt, v, b);
     }
     else if (!ty_is_untyped(ivt) && repr_of(c, v).kind == RK_BOXED) {
-      /* poly rhs assigned to a typed ivar: unbox to the concrete type. The
-         nil-preserving form -- the RHS is a tagged union whose nil-ness is not
-         ruled out here, and an --rbs `Integer?` / `Float?` pin makes this
-         exactly the slot a nil is expected to survive in (#3412). */
+      /* poly rhs assigned to a typed ivar: unbox to the concrete type.
+         Instance fields with nil bits and optional class statics are already
+         handled above, so remaining Integer/Float instance fields have plain
+         scalar C types and take emit_unbox_text; class statics and pointer
+         slots keep their nil-preserving unbox. */
       Buf _rb; memset(&_rb, 0, sizeof _rb);
       emit_expr(c, v, &_rb);
       /* A seeded slot is the only place a narrowing can be WRONG rather than
@@ -21005,8 +21006,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         buf_printf(b, "({ sp_RbVal _t%d = %s; _t%d.tag == SP_TAG_NIL ? NULL : sp_poly_to_poly_array(_t%d); })",
                    tv, _ck.p ? _ck.p : "sp_box_nil()", tv, tv);
       }
+      else if (oint_kind(ivt) && !cls_slot)
+        emit_unbox_text(c, ivt, _ck.p ? _ck.p : "sp_box_nil()", b);
       else
-      emit_unbox_nilable_text(c, ivt, _ck.p ? _ck.p : "sp_box_nil()", b);
+        emit_unbox_nilable_text(c, ivt, _ck.p ? _ck.p : "sp_box_nil()", b);
       free(_ck.p);
       free(_rb.p);
     }

@@ -33601,11 +33601,15 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
     return;
   }
   cr_add_parent_arms(c, mi, out, n, cap);
-  if (c->has_capture_definitions && mi >= 0 && bam_poly_wrapper(c, mi)) {
+  if (mi >= 0 && bam_poly_wrapper(c, mi) && elab_reads_super_method(c)) {
     int na;
     CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
-    for (int i = 0; i < na; i++)
-      if (arms[i].kind == CP_CARM_METHOD) cr_add_parent_arms(c, arms[i].mi, out, n, cap);
+    for (int i = 0; i < na; i++) {
+      /* The saved function is a dispatch key even if never invoked. */
+      int nh = cplan_capture_arm_bodies(c, arms[i], m, to);
+      cr_add_method_scopes(to, nh, out, n, cap);
+      for (int j = 0; j < nh; j++) cr_add_parent_arms(c, to[j], out, n, cap);
+    }
     free(arms);
   }
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;

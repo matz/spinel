@@ -6693,7 +6693,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
     snprintf(hidden, sizeof hidden, "%s#%s", od, comp_node_tag(c, alias_node));
     /* The alias's own later def needs a temporary binding. Keep the
        original available for parent lookups under its Ruby name. */
-    if (nw_redef && an_calls_named_first(c, "super_method") >= 0)
+    if (nw_redef && elab_reads_super_method(c))
       before = scope_copy_to_class(c, before, cid, hidden, cm);
     else {
       free(c->scopes[before].name);
@@ -7398,7 +7398,7 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   /* A capture through super_method still needs the original after
      aliasing. Copy the alias instead of renaming the earlier def so
      each spelling has its own __callee__ and the same def_node. */
-  int saved = q == e->cls && an_calls_named_first(c, "super_method") >= 0 &&
+  int saved = q == e->cls && elab_reads_super_method(c) &&
               alias_def_after(c, q, t, e->node, e->sg) >= 0;
   /* (the class's own def is bound by name, but for initialize, and for an alias that takes the original's visibility
      as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its

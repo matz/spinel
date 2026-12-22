@@ -2601,6 +2601,12 @@ static int cf_object_container_class(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   return ci->ary_root && !ci->ary_str && !ci->ary_time && !ci->ary_range;
 }
+/* x holds such a container, or is self in a method of one: its elements are
+   anything. In the unified walk, where a container's own set holds its
+   elements', that is x's set. */
+static void cf_untracked_container(CF *f, int x) {
+  if (f->directed) cf_ptop_set(f, x); else cf_all(f, x);
+}
 
 /* an iteration that drops its block's values */
 static int cf_drops_block_value(const char *nm) {
@@ -3696,10 +3702,10 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
   /* an instance of a builtin class the program reopens, or of a subclass of Array, Hash or String, is a builtin
      value whose contents the runtime fills */
   if (cf_container_class(c, x) || is_builtin_reopen_name(c->classes[x].name)) cf_add_set(f, v, cf_bk_any(f));
-  /* (directed) an instance of a subclass of Array, Hash or String is a
-     container whose contents the walk does not follow (its own methods
-     fill it through self) */
-  if (f->directed && cf_object_container_class(c, x)) { cf_ptop_set(f, v); }
+  /* an instance of a subclass of Array or Hash is a container whose
+     contents the walk does not follow (its own methods fill it through
+     self) */
+  if (cf_object_container_class(c, x)) cf_untracked_container(f, v);
   ClassInfo *k = &c->classes[x];
   int cn = sp_streq(nm, "new") ? cf_new_cm_cached(f, x) : -1;
   int forwarded = 0;
@@ -5466,6 +5472,10 @@ static void cf_call(CF *f, int v) {
       if (ps != CF_ALL) {
         cf_call_known(f, v, ps, pr, nm, argv, argc, blk);
         if (!own_exec) return;
+      } else if (pr >= 0) {
+        /* (self is any object: the call is one on any) */
+        cf_call_any(f, v, nm, argv, argc, blk);
+        if (!own_exec) return;
       } else {
         exec_all = 1;
         cf_add_set(f, v, cf_bk_any(f));
@@ -5485,7 +5495,7 @@ static void cf_call(CF *f, int v) {
            or Data's members, which have none */
         for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0; i = cls_set_next(&f->pool[dsi], i)) {
           cf_construct(f, -1, i, argv, argc, blk, nm);
-          if (f->directed && cf_object_container_class(c, i)) { cf_ptop_set(f, v); }
+          if (cf_object_container_class(c, i)) cf_untracked_container(f, v);
         }
         return;
       }
@@ -7539,14 +7549,12 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     f.desc[k] = cf_pool_tb(&f, b, 0, 0);
     f.self_el[k] = cf_new_el(&f);
     f.set[f.self_el[k]] = f.desc[k];
-    /* (directed) self in a method an Array, Hash or String subclass runs
-       is such a container (cf_construct) */
-    if (directed) {
-      const ClsSet *ds = &f.pool[f.desc[k]];
-      int box = ds->all;
-      for (int i = cls_set_next(ds, -1); i >= 0 && !box; i = cls_set_next(ds, i)) box = cf_object_container_class(c, i);
-      if (box) { cf_ptop_set(&f, f.self_el[k]); }
-    }
+    /* self in a method an Array or Hash subclass runs is such a container
+       (cf_construct) */
+    const ClsSet *ds = &f.pool[f.desc[k]];
+    int box = ds->all;
+    for (int i = cls_set_next(ds, -1); i >= 0 && !box; i = cls_set_next(ds, i)) box = cf_object_container_class(c, i);
+    if (box) cf_untracked_container(&f, f.self_el[k]);
     /* a class or module the compiler supplies, or one of the runtime's the
        program reopens, runs for any object */
     if (c->classes[k].def_node >= 0 && nt_int(nt, c->classes[k].def_node, "node_bi", 0) != 0) cf_all(&f, f.self_el[k]);

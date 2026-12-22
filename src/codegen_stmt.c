@@ -3901,11 +3901,7 @@ int static_isa_cond(Compiler *c, int pred) {
       return -1;
   }
   int rcls = ty_object_class(rt);
-  if (call_target(c, pred, rcls, nm, 0, NULL) >= 0) return -1;
-  for (int ci = 0; ci < c->nclasses; ci++)
-    if (ci != rcls && is_descendant(c, ci, rcls) &&
-        call_target(c, pred, ci, nm, 0, NULL) >= 0)
-      return -1;
+  if (cplan_class_or_sub_defines(c, pred, rcls, nm)) return -1;
   /* a heap object slot may hold nil (its NULL), which is none of these: a
      yes is answered at run time, where the call emitter tests the slot. A
      no holds for nil too, and self is never nil. */
@@ -5059,8 +5055,7 @@ static int pm_hash_value_class(Compiler *c, int vpat) {
     if (pm_class_const_read(c, cv)) cp = cv;
   }
   if (cp >= 0) {
-    int ck = const_node_class_index(c, cp);
-    if (ck >= 0 && call_target(c, cp, ck, "===", CT_CMETHOD, NULL) >= 0) return PM_HASH_VAL_REJECT;
+    if (cplan_const_has_custom_eqq(c, cp)) return PM_HASH_VAL_REJECT;
     return cp;
   }
   return PM_HASH_VAL_REJECT;
@@ -6087,8 +6082,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
         if (classpat >= 0) {
           const char *cn2 = pm_class_name(c, classpat);
           int ck2 = const_node_class_index(c, classpat);
-          int custom_eqq = ck2 >= 0 && call_target(c, classpat, ck2, "===", CT_CMETHOD, NULL) >= 0;
-          if (custom_eqq) { prior_effect = 1; continue; }
+          if (cplan_const_has_custom_eqq(c, classpat)) { prior_effect = 1; continue; }
           if (!prior_effect && cn2 && ty_matches_class(c, et2, cn2, ck2, 0) == 0 &&
               !(et2 == TY_STRING && sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
             class_mismatch = 1;

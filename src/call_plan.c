@@ -10522,6 +10522,37 @@ int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   return call_target(c, id, cls, name, flags, NULL) >= 0;
 }
+/* See call_plan.h. */
+int cplan_class_or_sub_defines(Compiler *c, int id, int rcls, const char *name) {
+  if (call_target(c, id, rcls, name, 0, NULL) >= 0) return 1;
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (ci != rcls && is_descendant(c, ci, rcls) &&
+        call_target(c, id, ci, name, 0, NULL) >= 0)
+      return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_const_has_custom_eqq(Compiler *c, int const_node) {
+  int ck = const_node_class_index(c, const_node);
+  return ck >= 0 && call_target(c, const_node, ck, "===", CT_CMETHOD, NULL) >= 0;
+}
+/* See call_plan.h. */
+int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out) {
+  if (nt_ref(c->nt, id, "block") < 0) return 0;
+  if (recv >= 0) {
+    TyKind rt = repr_as_ty(c, recv);
+    if (ty_is_object(rt))
+      return comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), name, 0, NULL));
+    return 0;
+  }
+  Scope *trs = comp_scope_of(c, id);
+  if (trs && trs->class_id >= 0 && !trs->is_cmethod) {
+    int tk = comp_trampoline_kind(c, call_target(c, id, trs->class_id, name, 0, NULL));
+    if (tk && self_cls_out) *self_cls_out = trs->class_id;
+    return tk;
+  }
+  return 0;
+}
 /* Is call id a `new` (or a record class's `[]`) on a record class whose
    target the record cannot place (user_new_at)? The class is the
    receiver's constant, or self's in a class method (the copy's class for

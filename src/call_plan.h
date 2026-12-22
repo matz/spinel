@@ -3792,6 +3792,17 @@ int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned
 /* Does call `id` reach a method of `name` on class `cls` under the lookup
    `flags` (cplan_method_target >= 0)? */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags);
+/* Does class `rcls` or any proper descendant of `rcls` reach a program
+   instance method of `name` at call `id`? */
+int cplan_class_or_sub_defines(Compiler *c, int id, int rcls, const char *name);
+/* Does class constant node `const_node` resolve to a class with a custom
+   class-level `===` method at `const_node`? */
+int cplan_const_has_custom_eqq(Compiler *c, int const_node);
+/* Is block-carrying call `id` (`name`, receiver `recv`) a call to an
+   instance_eval/exec trampoline method (1 = eval, 2 = exec, 0 = none)?
+   For receiverless calls inside an instance method, sets *self_cls_out to
+   the enclosing class id when non-NULL and returning non-zero. */
+int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out);
 /* How a NameError or NoMethodError of call id names self, into buf:
    "class U" or "module M" in a class or module body and "main" at the top
    level (the record's self where the call runs, elab_self_at), else "an

@@ -78,6 +78,7 @@
 #include <spawn.h>
 #include <sys/stat.h>
 #else
+#include <dirent.h>
 #include <poll.h>
 #endif
 
@@ -421,6 +422,41 @@ typedef struct {
   int xtmp[SP_SPAWN_X_MAX];          /* the source held above every target while the streams move */
 } sp_spawn_opts;
 
+/* Lowering RLIMIT_NOFILE leaves descriptors above it open. Sample the
+   highest open descriptor before fork, where readdir may allocate. Keep
+   the soft limit too, for descriptors opened after this scan. */
+static long spawn_close_limit(void) {
+  long limit = sysconf(_SC_OPEN_MAX);
+  if (limit < 0) return -1;
+#ifndef _WIN32
+#ifdef __linux__
+  DIR *dir = opendir("/proc/self/fd");
+#else
+  DIR *dir = opendir("/dev/fd");
+#endif
+  if (dir) {
+    struct dirent *entry;
+    for (;;) {
+      errno = 0;
+      entry = readdir(dir);
+      if (!entry) break;
+      char *end;
+      long fd = strtol(entry->d_name, &end, 10);
+      if (!*end && fd >= limit && fd < INT_MAX) limit = fd + 1;
+    }
+    int error = errno;
+    closedir(dir);
+    if (!error) return limit;
+  }
+  {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_max < INT_MAX &&
+        (long)rl.rlim_max > limit) limit = (long)rl.rlim_max;
+  }
+#endif
+  return limit;
+}
+
 /* Read the options array into *o; owned gets the fds the generated program
    opened for this call (slot 7), which the raises below release. */
 static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
@@ -481,7 +517,7 @@ static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
     sp_process_spawn_fail(owned, "ArgumentError", "expected true or false as close_others");
   o->close_limit = 0;
   if (others.tag == SP_TAG_BOOL && others.v.b) {
-    long limit = sysconf(_SC_OPEN_MAX);
+    long limit = spawn_close_limit();
     if (limit < 0) sp_process_spawn_fail(owned, "RuntimeError", "cannot determine open file limit");
     o->close_limit = limit > INT_MAX ? INT_MAX : (int)limit;
   }

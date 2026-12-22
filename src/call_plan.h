@@ -4002,4 +4002,13 @@ int cplan_range_each_deferred(Compiler *c, int id);
    creation span and checks the iterator again when resumed. */
 int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live);
 
+/* Whether an empty `{}` passed to Array#zip can take the builtin Hash arm:
+   no program `each` on Hash's chain, and no `to_ary` or `method_missing`
+   reachable by Hash (its chain, Object/Kernel/BasicObject, or top-level). */
+int cplan_zip_hash_arm_builtin(Compiler *c);
+/* Whether a program method of `name` can take splat mutator call `id`: any
+   program method for a boxed/non-Array receiver; for a typed Array, a
+   non-builtin method on Array's chain. */
+int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name);
+
 #endif

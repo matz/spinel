@@ -2,6 +2,7 @@
 #include "builtin_ops.h"
 #include "builtin_names.h"
 #include <limits.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1250,6 +1251,84 @@ char *sp_xstrdup(const char *s) {
   if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memcpy(p, s, len);
   return p;
+}
+
+void sp_name_drop(SpName *n) {
+  free(n->heap);
+  n->heap = NULL;
+}
+
+const char *sp_namef(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(n->sb, sizeof n->sb, fmt, ap);
+  va_end(ap);
+  /* (the previous heap copy goes last: an argument may be it) */
+  char *old = n->heap;
+  n->heap = NULL;
+  if (r < 0) n->sb[0] = '\0';
+  else if ((size_t)r >= sizeof n->sb) {
+    n->heap = sp_xmalloc((size_t)r + 1);
+    va_start(ap, fmt);
+    vsnprintf(n->heap, (size_t)r + 1, fmt, ap);
+    va_end(ap);
+  }
+  free(old);
+  return n->heap ? n->heap : n->sb;
+}
+
+const char *sp_namecat(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  const char *cur = sp_name_str(n);
+  if (r <= 0) return cur;
+  /* (formatted apart first: an argument may be the text being appended to) */
+  char *add = sp_xmalloc((size_t)r + 1);
+  va_start(ap, fmt);
+  vsnprintf(add, (size_t)r + 1, fmt, ap);
+  va_end(ap);
+  size_t have = strlen(cur), need = have + (size_t)r + 1;
+  if (!n->heap && need <= sizeof n->sb) memcpy(n->sb + have, add, (size_t)r + 1);
+  else {
+    char *h = sp_xmalloc(need);
+    memcpy(h, cur, have);
+    memcpy(h + have, add, (size_t)r + 1);
+    free(n->heap);
+    n->heap = h;
+  }
+  free(add);
+  return sp_name_str(n);
+}
+
+/* The one copy of a name, kept for the run (a mangled name too long for
+   the static buffer its maker returns otherwise) */
+const char *sp_name_keep(const char *s) {
+  static char **tab; static size_t cap, n;
+  if (n * 2 >= cap) {
+    size_t ncap = cap ? cap * 2 : 64;
+    char **nt = sp_xcalloc(ncap, sizeof *nt);
+    for (size_t i = 0; i < cap; i++) {
+      if (!tab[i]) continue;
+      size_t h = 5381;
+      for (const char *p = tab[i]; *p; p++) h = h * 33 + (unsigned char)*p;
+      size_t j = h & (ncap - 1);
+      while (nt[j]) j = (j + 1) & (ncap - 1);
+      nt[j] = tab[i];
+    }
+    free(tab); tab = nt; cap = ncap;
+  }
+  size_t h = 5381;
+  for (const char *p = s; *p; p++) h = h * 33 + (unsigned char)*p;
+  size_t j = h & (cap - 1);
+  while (tab[j]) {
+    if (strcmp(tab[j], s) == 0) return tab[j];
+    j = (j + 1) & (cap - 1);
+  }
+  tab[j] = sp_xstrdup(s);
+  n++;
+  return tab[j];
 }
 
 void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz) {

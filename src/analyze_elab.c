@@ -667,6 +667,7 @@ static int elab_opens_frame(const NodeTable *nt, int call) {
   const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_key_name(nt, rv) : NULL;
   return nm && (is_eval_exec_family(nm) || is_class_builder(rn, nm));
 }
+static int lr_frame_call_recv(const NodeTable *nt, int a);
 
 /* A body that runs where it stands, at q: a statement list, a lone
    expression, which is a statement, or a body with rescue clauses (a
@@ -881,8 +882,11 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
          against the calls around it: nested_body_in_value.) */
       if (spine && ch >= 0 && ch == nt_ref(nt, p, "receiver")) {
         /* (...as does an if's value it is called on, `(if c ... end).tap { }`) */
+        /* (...and a call whose block is a frame, `K.class_eval { def m = 1 }.itself`, which the statement's frame
+           takes: lr_frame_call_recv) */
         if (elab_block_call(c, ch) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
-            nt_kind(nt, ch) == NK_UnlessNode) q.kind = EP_SPINE;
+            nt_kind(nt, ch) == NK_UnlessNode || (nt_kind(nt, ch) == NK_CallNode && lr_frame_call_recv(nt, p) == ch))
+          q.kind = EP_SPINE;
         break;
       }
       if (spine && ch >= 0 && ch == nt_ref(nt, p, "arguments")) {
@@ -3884,11 +3888,35 @@ static int lr_receiver(ElabRec *x, int recv, int fc, int fs, int *sg, unsigned c
    own call, a written value's, or either side of `x rescue y`; -1 for
    none, and LR_UNKNOWN_CLASS when both sides of a rescue modifier open
    one, which the walk gives the statement's one frame */
+/* ...and a frame call that is the receiver of the statement's call, through parentheses around it alone:
+   `(K.class_eval { def m = 1 }).tap { }`, `K.class_eval { defs }.itself`. Only where no call on the way holds a block
+   with a statement, which would stand in the frame too */
+static int lr_frame_call_recv(const NodeTable *nt, int a) {
+  for (int v = a, d = 0; v >= 0 && d < 8; d++) {
+    if (nt_kind(nt, v) == NK_ParenthesesNode) {
+      int b = nt_ref(nt, v, "body"), bn = 0;
+      const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      if (bn != 1) return a;
+      v = bs[0];
+      continue;
+    }
+    if (nt_kind(nt, v) != NK_CallNode) return a;
+    int blk = nt_ref(nt, v, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && elab_opens_frame(nt, v)) return v == a ? a : v;
+    if (blk >= 0) {
+      int bb = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -2, bn = 0;
+      if (bb == -2 || (bb >= 0 && (nt_kind(nt, bb) != NK_StatementsNode || (nt_arr(nt, bb, "body", &bn), bn > 0)))) return a;
+    }
+    v = nt_ref(nt, v, "receiver");
+  }
+  return a;
+}
 static int lr_frame_call(const NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
   int v = k == NK_CallNode || k == NK_RescueModifierNode ? node : nt_ref(nt, node, "value");
   int a = v, b = -1;
   if (v >= 0 && nt_kind(nt, v) == NK_RescueModifierNode) { a = nt_ref(nt, v, "expression"); b = nt_ref(nt, v, "rescue_expression"); }
+  a = lr_frame_call_recv(nt, a);
   int fa = a >= 0 && nt_kind(nt, a) == NK_CallNode && nt_ref(nt, a, "block") >= 0 && elab_opens_frame(nt, a);
   int fb = b >= 0 && nt_kind(nt, b) == NK_CallNode && nt_ref(nt, b, "block") >= 0 && elab_opens_frame(nt, b);
   return fa && fb ? LR_UNKNOWN_CLASS : fa ? a : fb ? b : -1;
@@ -4139,6 +4167,9 @@ static void lr_def(ElabRec *x, int def, int fc, int fs, int bvis, int may) {
      the builtin's, which the alias kept (lr_method asks it, lr_original_vis), is public where
      the record cannot say */
   if (fwd && nt_pass_flag(nt, st[0], NT_PF_BUILTIN_ONLY)) bvis = BVIS_PUBLIC;
+  /* (and `alias eql? ==` of Comparable's, desugar_comparable_eql_aliases',
+     where no `private :==` came ahead) */
+  if (n == 1 && nt_kind(nt, st[0]) == NK_OrNode) { bvis = BVIS_PUBLIC; fwd = "=="; }
   lr_method(x, cls, sg, nt_str(nt, def, "name"), def, LR_DEF, bvis, may, fwd);
 }
 
@@ -9272,14 +9303,22 @@ static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   if (!par || v->node < 0 || v->node >= nt->count) return 0;
-  int conds = 0;
+  int conds = 0, sclass = 0;
   for (int a = par[v->node]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return conds > 0;
+    if (nt_is_class_or_mod_kind(k)) return conds > 0;
+    /* (a singleton class body itself under a branch, `if c then class << R; alias saved []; end end`, as the
+       alias in a branch of the body: past it, the branches up to the class body or the top level) */
+    if (k == NK_SingletonClassNode) {
+      if (conds > 0) return 1;
+      if (sclass++) return 0;
+      continue;
+    }
     if (k == NK_IfNode || k == NK_UnlessNode) { conds++; continue; }
+    if (k == NK_ProgramNode) return sclass && conds > 0;
     if (k != NK_StatementsNode) return 0;
   }
-  return 0;
+  return sclass && conds > 0;
 }
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
 static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -10130,9 +10169,11 @@ static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int
   for (int i = from; i < to; i++) {
     NodeKind k = nt_kind(nt, st[i]);
     int recv = k == NK_CallNode ? nt_ref(nt, st[i], "receiver") : -1;
-    if ((k == NK_IfNode || k == NK_UnlessNode) && x->unplaced) {
+    /* (a branch's defs, each one that may not run: also in a body in a value placed at its statement, where an
+       unrecorded one would be the table's from the start) */
+    if (k == NK_IfNode || k == NK_UnlessNode) {
       lr_body_branch_defs(x, ci, st[i], *vs, 0);
-      if (!may) lr_body_branch_mixins(x, ci, fnode, st[i], vs, nested);
+      if (!may && x->unplaced) lr_body_branch_mixins(x, ci, fnode, st[i], vs, nested);
     }
     else if (k == NK_DefNode) lr_def(x, st[i], ci, LR_FS_NONE, *vs, may);
     else if (k == NK_AliasMethodNode || k == NK_UndefNode) lr_alias_undef(x, st[i], ci, 0, *vs, may);
@@ -12346,7 +12387,7 @@ static void lr_settle_regions(Compiler *c) {
    define_method, an attr, an alias, a module_function copy, an undef or
    remove), not a visibility change. lr_vers_index indexes the histories as
    they stand, again once more entries have been recorded. */
-typedef struct LrVers { const char *name; int first, nver, next, pend, alias; unsigned char captured, replaced, late, visvar, supply, vgate; } LrVers;   /* vgate: elab_method_vis_gated's, 1 no, 2 yes; captured: elab_version_captured's memo, 1 no, 2 yes; visvar: elab_method_vis_varies's, the same; supply: lr_vers_unordered's, the same; replaced: one history holds two versions, or an alias; late: lr_late_make's, 1 no history late, 2 one is, 3 none asked; pend: the histories asked that are not late yet; alias: the first alias of the name, in LoadRecord.valias, -1 for none */
+typedef struct LrVers { const char *name; int first, nver, next, pend, alias; unsigned char captured, replaced, late, visvar, supply, vgate, removed; } LrVers;   /* vgate: elab_method_vis_gated's, 1 no, 2 yes; captured: elab_version_captured's memo, 1 no, 2 yes; visvar: elab_method_vis_varies's, the same; supply: lr_vers_unordered's, the same; replaced: one history holds two versions, or an alias; late: lr_late_make's, 1 no history late, 2 one is, 3 none asked; pend: the histories asked that are not late yet; alias: the first alias of the name, in LoadRecord.valias, -1 for none */
 
 static int lr_is_version(const LrDef *v) { return v->kind <= LR_REMOVE && !v->unplaced && !v->absent; }
 
@@ -12381,6 +12422,7 @@ static void lr_vers_index(LoadRecord *r) {
     for (int j = 0; j < h->n; j++) {
       nh += lr_is_version(&h->v[j]);
       h->ordered_remove |= h->v[j].ordered_remove;
+      if (h->v[j].kind == LR_UNDEF || h->v[j].kind == LR_REMOVE) r->vers[k].removed = 1;
       if (h->v[j].kind == LR_ALIAS && !h->v[j].unplaced) r->vers[k].replaced = 1;
     }
     r->vers[k].nver += nh;
@@ -13262,11 +13304,11 @@ int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return 1;
   const LrVers *x = name ? lr_vers(r, name) : NULL;
-  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
-    for (int j = 0; j < r->hist[i].n; j++) {
-      const LrDef *v = &r->hist[i].v[j];
-      if (v->kind == LR_UNDEF || v->kind == LR_REMOVE ? 1 : !on_self && v->vis != SP_VIS_PUBLIC) return 1;
-    }
+  if (!x) return 0;
+  if (on_self || x->removed) return x->removed;
+  for (int i = x->first; i >= 0; i = r->hist[i].nlink)
+    for (int j = 0; j < r->hist[i].n; j++)
+      if (r->hist[i].v[j].vis != SP_VIS_PUBLIC) return 1;
   return 0;
 }
 
@@ -16564,12 +16606,15 @@ static int lr_ready(Compiler *c, LoadPoint p) {
 /* lr_last_before skips unplaced entries. A deferred definition or
    visibility change can restore the slot, but no earlier than the
    statement that makes its body, including a previous iteration. */
+static int lr_deferred_before(Compiler *c, int node, LoadPoint p) {
+  LoadPoint from = elab_point_from(c, node);
+  return elab_cmp(p, from) != PROG_BEFORE || lr_runs_again(c, c->lrec->st[from.seq].node, p);
+}
+
 static int lr_may_restore(Compiler *c, const LrHist *h, LoadPoint p) {
   for (int i = 0; h && i < h->n; i++) {
     const LrDef *v = &h->v[i];
-    if (!v->unplaced || v->absent) continue;
-    LoadPoint from = elab_point_from(c, v->node);
-    if (elab_cmp(p, from) != PROG_BEFORE || lr_runs_again(c, c->lrec->st[from.seq].node, p)) return 1;
+    if (v->unplaced && !v->absent && lr_deferred_before(c, v->node, p)) return 1;
   }
   return 0;
 }
@@ -16586,12 +16631,12 @@ int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   return h && !lr_may_restore(c, h, p) && !lr_may_restore(c, lr_table_twin(c, h), p);
 }
 
-const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return NULL;
   const LrDef *d = NULL;
   int unsure = 0;
   int o = lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
-  return !unsure && o == ELAB_NO && d && d->kind == LR_UNDEF ? d : NULL;
+  return !unsure && o == ELAB_NO && d && (d->kind == LR_UNDEF || d->kind == LR_REMOVE) ? d : NULL;
 }
 
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out) {
@@ -19170,6 +19215,33 @@ static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) 
     }
   }
   return n;
+}
+
+/* A class body in a value (including a block argument) can restore
+   the name either by writing a table or by changing the ancestry. */
+int elab_instance_missing_at(Compiler *c, int cls, const char *name, int site) {
+  LoadPoint p = elab_point_from(c, site);
+  /* Use the method_defined? walk with all visibilities. An implicit
+     ancestor can answer before a recorded undef, e.g. Array before Object. */
+  if (elab_method_query_at(c, cls, name, 7, 1, p) != 0) return 0;
+  /* A class_eval in a block argument can restore the method within
+     this very statement, before the lookup but after its load point. */
+  int count;
+  const int *before = an_instance_lookup_prelude(c, site, &count);
+  if (before && lr_between_redefines(c, name, before, 0, count)) return 0;
+  int owners[64];
+  int n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]));
+  if (n < 0) return 0;
+  for (int i = 0; i < n; i++) {
+    int k = owners[i];
+    if (lr_may_restore(c, lr_hist(c->lrec, k, 0, name, 0), p)) return 0;
+    const LrClass *kc = lr_class(c->lrec, k);
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      const LrMixin *m = &kc->mix[j];
+      if (m->unplaced && lr_deferred_before(c, m->node, p)) return 0;
+    }
+  }
+  return 1;
 }
 
 /* Does the statement holding node run for sure before p: placed, on no

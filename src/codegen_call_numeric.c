@@ -219,9 +219,11 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   const char *r = x->rtext;
   if (argc == 1) {
-    if (repr_as_ty(c, argv[0]) == TY_RANGE) {
+    if (repr_as_ty(c, argv[0]) == TY_RANGE || repr_as_ty(c, argv[0]) == TY_FLOAT_RANGE) {
+      /* (the bounds read by to_int, an infinite Float one a FloatDomainError) */
       int trb = ++g_tmp;
-      buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", trb); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_Range _t%d = %s(", trb, repr_as_ty(c, argv[0]) == TY_RANGE ? "sp_int_aref_range" : "sp_int_aref_frange");
+      emit_expr(c, argv[0], b);
       buf_printf(b, "); sp_int_bit_range_of((%s), _t%d); })", r, trb);
     } else if (repr_of(c, argv[0]).big) {
       buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
@@ -596,6 +598,11 @@ int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
     if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
       /* (CRuby's fix_pow: a zero base raised to NaN is 0.0, sp_int_pow_float) */
       buf_printf(b, "sp_int_pow_float((sp_int)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
+    } else if (repr_as_ty(c, argv[0]) == TY_RATIONAL) {
+      /* a Rational exponent: the boxed power, a Rational for a whole one
+         and a Float otherwise (the Integer read of the Rational raised to
+         its truncation, 1 for 9.pow(1/2r)) */
+      buf_printf(b, "sp_poly_pow(sp_box_int(%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     } else if (repr_as_ty(c, id) == TY_BIGINT) {
       buf_printf(b, "sp_bigint_pow(sp_bigint_new_int(%s), (int64_t)(", r); emit_int_expr(c, argv[0], b); buf_puts(b, "))");
     } else if (repr_as_ty(c, argv[0]) == TY_BIGINT) {

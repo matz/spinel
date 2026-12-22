@@ -166,7 +166,7 @@ const char*sp_sym_to_s_frozen(sp_sym id){
   o->h.next=(sp_str_hdr*)&sp_sym_str_tag;
   o->h.size=(uint32_t)(n+1)|(ascii7?SP_STR_SIZE_ASCII7:0u)|(sp_str_is_binary(nm)?SP_STR_SIZE_BINARY:0u);
   o->h.len=(uint32_t)n;o->h.hash=0;
-  o->m=0xf1;memcpy(o->d,nm,n);o->d[n]=0;
+  o->m=SP_STR_MARKER_FROZEN;memcpy(o->d,nm,n);o->d[n]=0;
   SP_HEAP_LOCK();
   if(id>=sp_sym_str_cap){
     sp_int nc=sp_sym_str_cap?sp_sym_str_cap:64;
@@ -223,15 +223,15 @@ const char *sp_hash_key_from_str(const char *data) {
   uint32_t gen1 = 0;
   if (data && sp_str_has_hdr(data)) {
     m = sp_str_marker_load(data);
-    if (m != 0xf9 && (m != 0xfd || sp_str_fd_hash_kept(data))) {
+    if (m != SP_STR_MARKER_RETIRED && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_hash_kept(data))) {
       sh = ((const sp_str_hdr *)(data - 1)) - 1;
-      if (m == 0xfd) gen1 = sp_str_fd_gen(sh);
+      if (m == SP_STR_MARKER_PAYLOAD) gen1 = sp_str_fd_gen(sh);
 #ifdef SP_THREADS
       /* a 0xfe source has no generation counter and its writers update
          the size/length before zeroing the hash, so no stability check
          can tell a raced carry from a clean one: carry only from
          markers that cannot be written (0xf1/0xfa/0xfb, frozen 0xfd) */
-      if (m == 0xfe) sh = NULL;
+      if (m == SP_STR_MARKER_HEAP) sh = NULL;
 #endif
     }
   }
@@ -239,13 +239,13 @@ const char *sp_hash_key_from_str(const char *data) {
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
-      sp_str_is_binary(data) == bin && (m != 0xfd || sp_str_fd_gen(sh) == gen1)) {
+      sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1)) {
     if (len == 0 || sp_str_is_ascii7(data)) sp_fd_mark_ascii7(h);
     if (sp_str_fd_hash_kept(h->data)) {
       uint64_t hv1 = sp_str_hash_word_load(sh);
       if (hv1 && memcmp(data, h->data, len) == 0 &&
           sp_str_hash_word_load(sh) == hv1 && sh->len == len &&
-          sp_str_is_binary(data) == bin && (m != 0xfd || sp_str_fd_gen(sh) == gen1) &&
+          sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1) &&
           sp_str_marker_load(data) == m)
         sp_str_hash_word_store((sp_str_hdr *)sp_fd_base(h->data), hv1);
     }
@@ -264,7 +264,7 @@ SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c) {
   sp_str_hdr *h = (sp_str_hdr *)(void *)(r + 1);
   char *data = (char *)(h + 1) + 1;
   h->next = (sp_str_hdr *)(void *)r; h->len = c != 0;
-  data[-1] = (char)0xfd; data[0] = (char)c;
+  data[-1] = (char)SP_STR_MARKER_PAYLOAD; data[0] = (char)c;
   r->data = data; r->len = c != 0; r->cap = CAP;
   if (c < 0x80) h->size = SP_STR_SIZE_ASCII7;
   else sp_str_lcache_drop(data);
@@ -273,7 +273,7 @@ SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c) {
 
 SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   if (!s) return NULL;
-  if (((const unsigned char *)s)[-1] == 0xfd) {
+  if (((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(s))->next;
     if (o) return o;
   }

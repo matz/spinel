@@ -362,9 +362,10 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("dup")) { *out = sp_poly_dup(r, 0); return 1; }
     if (FX_IS("to_str")) { *out = r; return 1; }
     if (FX_IS("clone")) { *out = sp_poly_dup(r, 1); return 1; }
-    /* -s: s itself when frozen, else a frozen copy */
+    /* -s: deduplicate plain Strings even when frozen (matching CRuby 3+);
+       a frozen subclass or singleton-extended String keeps its own object. */
     if (FX_IS("-@") || FX_IS("dedup")) {
-      *out = sp_poly_frozen(r) ? r : sp_poly_neg_chk(r);
+      *out = (sp_poly_frozen(r) && (r.cls_id != SP_BUILTIN_STRBUF || fx_singleton_of(r, 0))) ? r : sp_poly_neg_chk(r);
       return 1;
     }
     if (FX_IS("freeze")) { *out = sp_poly_freeze(r); return 1; }
@@ -460,7 +461,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
-    if (FX_IS("replace")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
+    if (FX_IS("replace") || FX_IS("initialize_copy")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
     if (FX_IS("force_encoding")) {
       /* a frozen String raises before a bad argument does, as in
          emit_strbuf_force_encoding_mode */

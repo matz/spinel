@@ -1112,7 +1112,7 @@ static SP_O0_INLINE const char *sp_str_frozen_name(const char *s) {
   static SP_TLS const char **src = NULL, **frz = NULL;
   static SP_TLS int n = 0, cap = 0;
   if (!s) return NULL;
-  if (((const unsigned char *)s)[-1] != 0xff)
+  if (((const unsigned char *)s)[-1] != SP_STR_MARKER_STATIC)
     return sp_str_dedup_as(s, sp_str_ascii_only(s));
   for (int i = 0; i < n; i++) if (src[i] == s) return frz[i];
   if (n == cap) {
@@ -1132,19 +1132,19 @@ static inline const char *sp_str_freeze_val(const char *s) {
   if (!s) return s;
   if (sp_str_is_locked(s)) sp_raise_locked_str();
   unsigned char m = ((const unsigned char *)s)[-1];
-  if (m == 0xfe) {
+  if (m == SP_STR_MARKER_HEAP) {
     /* a frozen heap string is immortal, as a literal is: the sweep is told */
-    ((unsigned char *)s)[-1] = 0xf1;
+    ((unsigned char *)s)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(s);
     return s;
   }
-  if (m == 0xff || m == 0xf1 || m != 0xfd) {
+  if (m == SP_STR_MARKER_STATIC || m == SP_STR_MARKER_FROZEN || m != SP_STR_MARKER_PAYLOAD) {
     /* rodata literal or already frozen: copy to heap and freeze */
     if (sp_str_is_frozen_val(s)) return s;  /* already heap-frozen */
     size_t n = strlen(s);
     char *r = sp_str_alloc(n);
     memcpy(r, s, n);
-    ((unsigned char *)r)[-1] = 0xf1;
+    ((unsigned char *)r)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(r);
     return r;
   }
@@ -6011,11 +6011,37 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* A stepped Range materialized into an Array ((..10).step(2).to_a): its
+   walk starts from the begin, nil for a beginless one, CRuby's TypeError
+   (a Float walk converts it first). The step has been read by then. */
+static SP_O0_INLINE SP_UNUSED void sp_range_step_beg_chk(int nobeg, int flt) {
+  if (nobeg) sp_raise_cls("TypeError", flt ? "no implicit conversion to float from nil" : "nil can't be coerced into Integer");
+}
+/* Integer#[]'s typed Range argument: CRuby reads each bound by to_int, so
+   an infinite Float bound is its FloatDomainError (`1[3..Float::INFINITY]`),
+   where an Array's reader raises RangeError; sp_range_ix otherwise. */
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_range(sp_Range r) {
+  if (r.fe && !isfinite(r.fend)) sp_float_to_i_checked_slow(r.fend);
+  return sp_range_ix(r);
+}
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_frange(sp_FloatRange f) {
+  if (!(f.omitted & SP_FRANGE_NO_BEGIN) && !isfinite(f.first)) sp_float_to_i_checked_slow(f.first);
+  if (!(f.omitted & SP_FRANGE_NO_END) && !isfinite(f.last)) sp_float_to_i_checked_slow(f.last);
+  return sp_frange_ix(f);
+}
 /* Integer#[] with its one argument boxed: a Range is the bit field above,
    anything else the single bit index (sp_poly_bit_index_arg). The bit index
    took every boxed argument before, and a Range raised its TypeError. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_int_aref_poly(sp_int n, sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) {
+    /* CRuby reads the Range's bounds by to_int: an infinite or NaN Float
+       bound is its FloatDomainError (`1[3..Float::INFINITY]`), where the
+       Array readers' NUM2LONG is a RangeError */
+    sp_RbVal lo = sp_poly_range_begin_v(v), hi = sp_poly_range_end_v(v);
+    if (lo.tag == SP_TAG_FLT && !isfinite(lo.v.f)) sp_float_to_i_checked_slow(lo.v.f);
+    if (hi.tag == SP_TAG_FLT && !isfinite(hi.v.f)) sp_float_to_i_checked_slow(hi.v.f);
+    return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  }
   return sp_int_bit(n, sp_poly_bit_index_arg(v));
 }
 const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a);
@@ -11981,6 +12007,7 @@ static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery be
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
 sp_Proc *sp_poly_hash_to_proc(sp_RbVal h);
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
+sp_Proc *sp_default_proc_chk(sp_Proc *p);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
    block is decided at run time (`m(&(cond ? nil : pr))`) writes exactly that.
@@ -16086,7 +16113,7 @@ SP_NO_POLY_FALLBACK sp_sym sp_sym_intern_n(const char *s, size_t n) { (void)s; (
    other cases; at -Oz that call and the adoption were not inlined, and an
    interpolated String paid both calls (#10651) */
 static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfe) {
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_HEAP) {
     sp_str_hdr *h = ((sp_str_hdr *)(void *)(s - 1)) - 1;
     sp_String *o = (sp_String *)(void *)h->next;
     if (o && (const char *)(o + 1) == (const char *)h) {
@@ -16095,7 +16122,7 @@ static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const 
 #ifdef SP_THREADS
       SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
 #endif
-      ((unsigned char *)s)[-1] = 0xfd;
+      ((unsigned char *)s)[-1] = SP_STR_MARKER_PAYLOAD;
       return o;
     }
   }
@@ -16111,7 +16138,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfd && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
@@ -16122,7 +16149,7 @@ static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) 
    (the receiver, as CRuby's mutator answers); other bytes were a String no
    one holds, and the new bytes are the answer (emit_str_mut_writeback) */
 static inline const char *sp_strface_write_through(const char *recv, const char *nb) {
-  if (recv && nb && ((const unsigned char *)recv)[-1] == 0xfd) {
+  if (recv && nb && ((const unsigned char *)recv)[-1] == SP_STR_MARKER_PAYLOAD) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(recv))->next;
     if (o) { SP_GC_ROOT_STR(nb); sp_String_set_bin_enc(o, nb); return o->data; }
   }

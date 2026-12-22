@@ -52838,6 +52838,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_table_loop_defines", desugar_table_loop_defines(c));       /* COLORS.each { |k, v| define_method(k) { v } } -> one copy per entry */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("N", v) -> N = v, for a loop a step above uncovered */
   AN_STEP_V("desugar_attr_const_splat", desugar_attr_const_splat(c));           /* attr_accessor(*FLAGS), FLAGS = %i[a b] -> attr_accessor(:a, :b) */
+  AN_STEP_V("desugar_alias_runtime_names", desugar_alias_runtime_names(c));     /* alias_method(name, :o): the methods the name redefines raise */
   AN_STEP_V("desugar_sclass_readers_through_class", desugar_sclass_readers_through_class(c)); /* class << self; attr_reader :x read as obj.class.x -> def x = @x */
   AN_STEP_V("desugar_fiber_prepended_init", desugar_fiber_prepended_init(c));       /* a prepended Fiber#initialize -> __spinel_init run on the new fiber */
   AN_STEP_V("desugar_handle_ivars", desugar_handle_ivars(c));               /* @x in a Fiber / Thread reopening or its mixin -> the same store */

@@ -322,9 +322,9 @@ static inline int sp_gc_is_non_hdr_marker(unsigned char pm) {
   return pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_FROZEN ||
          pm == SP_STR_MARKER_HEAP || pm == SP_STR_MARKER_STATIC_HDR || pm == SP_STR_MARKER_HEAP_FROZEN;
 }
-static inline void sp_gc_wb(void *obj) {
+static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #ifdef SP_GC_NONE
-  (void)obj;   /* no collection reads the remembered set (#10699) */
+  (void)obj; (void)may_be_null;   /* no collection reads the remembered set (#10699) */
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
@@ -338,7 +338,7 @@ static inline void sp_gc_wb(void *obj) {
        to touch anyway, so the call is paid only by a store that actually
        records something. The tag byte says whether there is a header at all
        (the same protocol sp_gc_wb_slow and sp_gc_mark read). */
-    if (!obj) return;
+    if (may_be_null && !obj) return;
     if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
     const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
     if (!h->old || h->dirty) return;
@@ -346,6 +346,13 @@ static inline void sp_gc_wb(void *obj) {
   }
 #endif
 }
+static inline void sp_gc_wb(void *obj) { sp_gc_wb_test(obj, 1); }
+/* The barrier of a store the program has just made through `obj`
+   (`o->f = v; sp_gc_wb_stored(o)`, codegen.c): the store has read through
+   it, so it is not NULL. The generated C keeps every NULL test
+   (-fno-delete-null-pointer-checks), and this one was what gcc used to drop
+   after the store: 3% of the instructions of an allocation-heavy program. */
+static inline void sp_gc_wb_stored(void *obj) { sp_gc_wb_test(obj, 0); }
 /* --gc=none: the store itself, with no barrier around it. */
 #ifdef SP_GC_NONE
 #undef SP_WBO

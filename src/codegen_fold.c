@@ -168,8 +168,9 @@ int resolve_forwarded_block(Compiler *c, int block) {
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b) {
   Repr fr = repr_of(c, fe);
   TyKind t = fr.as_ty;
-  /* A nil result means no block. The expression producing it still runs. */
-  if (t == TY_NIL && nt_kind(c->nt, fe) != NK_NilNode) {
+  /* A nil result means no block, as does a call that never returns (typed void). The expression producing it
+     still runs. */
+  if (ty_is_nil_or_void(t) && nt_kind(c->nt, fe) != NK_NilNode) {
     buf_puts(b, "((void)(");
     emit_expr_for_effect(c, fe, b);
     buf_puts(b, "), (sp_Proc *)NULL)");

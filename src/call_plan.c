@@ -19416,8 +19416,11 @@ int cplan_recv_user_defines(Compiler *c, const char *name) {
 /* An instance method takes the general dispatch. A class method only
    does so where the receiver can hold a Class that answers (#15993).
    Native setters can share the synthesized writer switch. */
-int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap) {
-  return setter_base_name(name, base, cap) && comp_name_writer_any(c, base) && !recv_user_defines_at(c, id, name);
+int cplan_boxed_writer(Compiler *c, int id, const char *name, SpName *base) {
+  if (!name_is_plain_setter(name)) return 0;
+  /* the base name whole however long it is (poly_writer_attr_arms) */
+  const char *b = sp_namef(base, "%.*s", (int)strlen(name) - 1, name);
+  return comp_name_writer_any(c, b) && !recv_user_defines_at(c, id, name);
 }
 
 /* Unlike cplan_boxed_cmethod this asks about a possible method, not
@@ -23509,13 +23512,14 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   int nks = cpoly_arm_classes(c, id, name, ks);
   /* a class whose writer is an attr writer takes the field-write arm the
      dispatch writes after the user arms: no user arm for it */
-  char wbase[256];
+  SP_NAME(wbn);
   /* (as the dispatch reads the result: a call typed as no value answers boxed) */
   TyKind wret = repr_poly_result_slot(is_scalar_ret(ret) ? ret : TY_POLY);
   /* (the value's kind as the emitter's temp holds it: the gate answers alike on both sides) */
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, wret,
                                       pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
-                                      is_setter_val, wbase, sizeof wbase);
+                                      is_setter_val, &wbn);
+  const char *wbase = sp_name_str(&wbn);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
     if (attr_wr && cplan_boxed_writer_attr_wins(c, id, k, wbase)) continue;

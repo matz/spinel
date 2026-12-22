@@ -1138,12 +1138,14 @@ static int fx_range_step(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (ig) {
       if (ig->nobeg) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
       fr = sp_frange_new_o((sp_float)ig->first, ig->noend ? HUGE_VAL : ig->fe ? ig->fend : (sp_float)ig->last,
-                           ig->excl, ig->noend ? SP_FRANGE_NO_END : 0);
+                           ig->excl, ig->noend && !ig->fe ? SP_FRANGE_NO_END : 0);
     } else {
       fr = *(const sp_FloatRange *)r.v.p;
     }
     sp_float unit = n.tag == SP_TAG_FLT ? n.v.f : (sp_float)n.v.i;
-    if (!blk && (fr.omitted & SP_FRANGE_NO_END) && !(fr.omitted & SP_FRANGE_NO_BEGIN)) {
+    /* an infinite stride or a begin that equals the infinite end walks once or not at all, as the count answers */
+    int toward_infinity = isfinite(unit) && fr.first != fr.last && ((unit > 0 && fr.last == HUGE_VAL) || (unit < 0 && fr.last == -HUGE_VAL));
+    if (!blk && !(fr.omitted & SP_FRANGE_NO_BEGIN) && ((fr.omitted & SP_FRANGE_NO_END) || toward_infinity)) {
       *out = sp_range_endless_step_v(sp_box_float(fr.first), n);
       return 1;
     }

@@ -413,6 +413,7 @@ struct LoadRecord {
   struct LrPWord { int node, cls, sg, side, vis, reach; unsigned char cside; } *pword; int npword, cpword;   /* the visibility words the walk made entries of that stop short of their names (lr_call), asked again once the bodies are ordered (lr_words_refine) */
   unsigned char *bown; int nbown;   /* [nbown] by node: a body's definer call every run of which defines on one class and side (lr_body_owner_fixed, set with the forms) */
   struct LrHeader *hdr; int nhdr, chdr, *hdr_head;   /* the class and module headers, in the order the walk reaches them (elab_header_class), and the class builders' calls and writes noted ahead of the walk (elab_builder_note) */
+  int *uhdr, nuhdr, cuhdr;   /* ascending indices into hdr of opened class/module headers unplaced or placed under `-> { ... }.call` (superset once plan_made; elab_unplaced_header_class) */
   struct LrNatDecl { int decl, cls; } *nat_decl; int nnat_decl, nat_decl_ncls;   /* sorted reverse map of ClassInfo.native_decl -> class index (lr_class_of) */
   ElabSurface *surf; int *surf_at;   /* elab_class_surface's, by class side: [2 * (cls + 1) + sg] .. [+ 1] */
   int *dscope, ndscope;      /* [ndscope] by node: the method scope the scope walk made of a def or define_method (elab_def_scope), 0 for none */
@@ -1238,6 +1239,7 @@ static int lr_defers(Compiler *c, const int *par, int p) {
 }
 
 static void lr_chain_bump_gen(LoadRecord *r);
+static void lr_uhdr_rebuild(LoadRecord *r, const NodeTable *nt);
 /* The record's statements, walked from the roots (reg: by the scope walk,
    registering as it goes), then every other node's point */
 static void elab_points_walk(Compiler *c, int reg) {
@@ -1340,6 +1342,7 @@ static void elab_points_walk(Compiler *c, int reg) {
   for (int f = 0; f < nroots; f++) r->kd_root_ids[f] = nt_root(nt, f);
   if (reg) free(live);
   free(stack); free(w.entered);
+  lr_uhdr_rebuild(r, nt);
   nt_elab_watch((NodeTable *)nt);
   r->hold_dirty = 0;
   r->builds++;
@@ -2212,7 +2215,7 @@ static void lr_nbody_note(LoadRecord *r, int b, int a, int sg, const char *name)
    class's site (site, -1 for none): such an entry opens no class
    (cls and want LR_UNKNOWN_CLASS), so the header readers answer it as a
    node they hold nothing for. */
-typedef struct LrHeader { int node, cls, owner, verdict, found, want, next; char *leaf; unsigned char builder; int site_def; } LrHeader;
+typedef struct LrHeader { int node, cls, owner, verdict, found, want, next; char *leaf; unsigned char builder, unplaced; int site_def; } LrHeader;
 
 static LrCheck *lr_family(LoadRecord *r, const char *reader);
 static void lr_node_desc(Compiler *c, int id, char *buf, size_t sz);
@@ -2227,9 +2230,50 @@ static LrHeader *lr_header(LoadRecord *r, int node, int make) {
   for (int i = r->hdr_head[h]; i >= 0; i = r->hdr[i].next) if (r->hdr[i].node == node) return &r->hdr[i];
   if (!make) return NULL;
   r->hdr = lr_grow(r->hdr, &r->chdr, r->nhdr, sizeof *r->hdr);
-  r->hdr[r->nhdr] = (LrHeader){ node, LR_UNKNOWN_CLASS, LR_UNKNOWN_CLASS, ELAB_UNKNOWN, -1, LR_UNKNOWN_CLASS, r->hdr_head[h], NULL, EB_NONE, -1 };
+  r->hdr[r->nhdr] = (LrHeader){ node, LR_UNKNOWN_CLASS, LR_UNKNOWN_CLASS, ELAB_UNKNOWN, -1, LR_UNKNOWN_CLASS, r->hdr_head[h], NULL, EB_NONE, 0, -1 };
   r->hdr_head[h] = r->nhdr;
   return &r->hdr[r->nhdr++];
+}
+
+/* Is header entry `o` a class/module header placed inside an immediately-called
+   lambda (`-> { ... }.call`) rather than as its own statement? */
+static inline int lr_header_is_unplaced_lambda(const LoadRecord *r, const NodeTable *nt, const LrHeader *o) {
+  if (o->node < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0)
+    return 0;
+  int st = r->st[r->at[o->node]].node;
+  if (st == o->node) return 0;
+  /* (only a lambda called where it is made, `-> { ... }.call`: one kept for later
+     may not have run where the name is read) */
+  int rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
+  if (rv < 0 || nt_kind(nt, rv) != NK_LambdaNode) return 0;
+  const char *sn = nt_str(nt, st, "name");
+  return sn && sp_streq(sn, "call");
+}
+
+/* Record `h` in r->uhdr (sorted ascending by hdr index) if it is an opened
+   class/module header that is either not yet placed (may later be placed under
+   a lambda by held-mode elab_fresh or lr_plan_place) or currently placed under
+   `-> { ... }.call`. */
+static void lr_uhdr_note(LoadRecord *r, const NodeTable *nt, LrHeader *h) {
+  if (h->unplaced || h->cls < 0 || h->node < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, h->node))) return;
+  if (h->node < r->n && r->at[h->node] >= 0 && !lr_header_is_unplaced_lambda(r, nt, h)) return;
+  int idx = (int)(h - r->hdr);
+  h->unplaced = 1;
+  SP_VEC_ENSURE(r->uhdr, r->cuhdr, r->nuhdr + 1, 8);
+  int j = r->nuhdr++;
+  while (j > 0 && r->uhdr[j - 1] > idx) { r->uhdr[j] = r->uhdr[j - 1]; j--; }
+  r->uhdr[j] = idx;
+}
+
+/* Rebuild r->uhdr after elab_points_walk. Once r->plan_made is set, r->uhdr is
+   shared with the frozen r->plan map (not swapped by lr_plan_swap), so we only
+   grow it and let elab_unplaced_header_class re-validate against the active map. */
+static void lr_uhdr_rebuild(LoadRecord *r, const NodeTable *nt) {
+  if (!r->plan_made) {
+    for (int i = 0; i < r->nuhdr; i++) r->hdr[r->uhdr[i]].unplaced = 0;
+    r->nuhdr = 0;
+  }
+  for (int i = 0; i < r->nhdr; i++) lr_uhdr_note(r, nt, &r->hdr[i]);
 }
 
 /* Does the header at node reopen a builtin (LR_BUILTIN)? */
@@ -3290,10 +3334,12 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   /* (a bare read in a class or module body where a lambda's body there opened the
      name, `module Retry; -> { class Options; end }.call; X = Options`: the lexical
      scope's own class, which no point of the walk holds, comes before an outer one) */
-  if (k == NK_ConstantReadNode && !lr_root_read(nt, node) && at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0) {
+  if (c->lrec->nuhdr && k == NK_ConstantReadNode && !lr_root_read(nt, node) && at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0) {
     int cr = lr_cref(c, c->lrec->at[at]);
-    int u = cr >= 0 ? elab_unplaced_header_class(c, cr, nm) : -1;
-    if (u >= 0 && (o != ELAB_YES || !d || d->owner != cr)) return u;
+    if (cr >= 0 && (o != ELAB_YES || !d || d->owner != cr)) {
+      int u = elab_unplaced_header_class(c, cr, nm);
+      if (u >= 0) return u;
+    }
   }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
   /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
@@ -3315,7 +3361,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   }
   /* (a class or module a lambda's body opened, which no point of the walk holds: `Shop::Item`
      after `-> { module Shop; class Item; end; end }.call`, the class its header opened) */
-  if (o == ELAB_NO && nm && !lr_root_read(nt, node)) {
+  if (o == ELAB_NO && c->lrec->nuhdr && nm && !lr_root_read(nt, node)) {
     int own = k == NK_ConstantPathNode ? pc : at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0 ? lr_cref(c, c->lrec->at[at]) : LR_UNKNOWN_CLASS;
     int u = own >= LR_MAIN ? elab_unplaced_header_class(c, own, nm) : -1;
     if (u >= 0) return u;
@@ -3787,7 +3833,7 @@ static int lr_class_named(Compiler *c, ElabNames *nx, int node, int depth, int c
 int elab_class_named(Compiler *c, ElabNames *nx, int node) {
   /* (a bare read in a class or module body of a name a lambda's body there opened,
      which the walk places after the read: that class, ahead of an outer one) */
-  if (c->lrec && nt_kind(c->nt, node) == NK_ConstantReadNode && !lr_root_read(c->nt, node)) {
+  if (c->lrec && c->lrec->nuhdr && nt_kind(c->nt, node) == NK_ConstantReadNode && !lr_root_read(c->nt, node)) {
     int lex = elab_lexical_header(c->nt, comp_parent_map(c), node);
     int cr = lex >= 0 ? elab_header_class(c, lex, NULL, NULL) : -1;
     int u = cr >= 0 ? elab_unplaced_header_class(c, cr, lr_written_name(c->nt, node)) : -1;
@@ -21841,17 +21887,11 @@ void elab_unplaced_headers_check(Compiler *c) {
 int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
   const LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
-  if (!r || !leaf) return -1;
-  for (int i = 0; i < r->nhdr; i++) {
-    const LrHeader *o = &r->hdr[i];
+  if (!r || !leaf || !r->nuhdr) return -1;
+  for (int j = 0; j < r->nuhdr; j++) {
+    const LrHeader *o = &r->hdr[r->uhdr[j]];
     if (o->cls < 0 || o->cls >= c->nclasses || o->owner != owner || !o->leaf || !sp_streq(o->leaf, leaf) ||
-        !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0 ||
-        r->st[r->at[o->node]].node == o->node)
-      continue;
-    /* (only a lambda called where it is made, `-> { ... }.call`: one kept for later
-       may not have run where the name is read) */
-    int st = r->st[r->at[o->node]].node, rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
-    if (rv < 0 || nt_kind(nt, rv) != NK_LambdaNode || !nt_str(nt, st, "name") || !sp_streq(nt_str(nt, st, "name"), "call"))
+        !lr_header_is_unplaced_lambda(r, nt, o))
       continue;
     return o->cls;
   }
@@ -22080,6 +22120,7 @@ void elab_header_opened(Compiler *c, int node, int cls, int made) {
   LoadRecord *r = lr_get(c);
   LrHeader *h = lr_header(r, node, 1);
   h->cls = cls >= 0 ? cls : LR_UNKNOWN_CLASS;
+  lr_uhdr_note(r, c->nt, h);
   int core = cls >= 0 ? c->classes[cls].core_slot : -1;
   if (core >= 0) r->core[core] = cls + 1;
   if (!r->check || !r->walk || !h->leaf) return;
@@ -27181,8 +27222,8 @@ void elab_swap_nodes(Compiler *c, int a, int b) {
   LoadRecord *r = c->lrec;
   if (!r) return;
   LrHeader *ha = lr_header(r, a, 0), *hb = lr_header(r, b, 0);
-  if (ha) lr_header_rekey(r, ha, b);
-  if (hb) lr_header_rekey(r, hb, a);
+  if (ha) { lr_header_rekey(r, ha, b); lr_uhdr_note(r, c->nt, ha); }
+  if (hb) { lr_header_rekey(r, hb, a); lr_uhdr_note(r, c->nt, hb); }
   int sa_sw = a < r->nsrcw_by_node ? r->srcw_by_node[a] : -1;
   int sb_sw = b < r->nsrcw_by_node ? r->srcw_by_node[b] : -1;
   if (sa_sw >= 0 || sb_sw >= 0) {
@@ -29686,7 +29727,7 @@ void elab_free(Compiler *c) {
   free(r->brings); free(r->mixwalk); free(r->hist); free(r->mixed); free(r->mby); free(r->mby_at); free(r->rclass); free(r->cref); free(r->sgm); free(r->sgchain); free(r->unset.key); free(r->unset.un); free(r->anc.at); free(r->anc.list); free(r->anc.seen); free(r->anc.up); free(r->clsmod); free(r->hhead); free(r->cls); free(r->vers); free(r->vers_head); free(r->valias); free(r->rdr); free(r->rdr_head); free(r->bform); free(r->pword); free(r->set);
   if (r->bnames) { lr_body_names_free(r->bnames); free(r->bnames); }
   for (int i = 0; i < r->nhdr; i++) free(r->hdr[i].leaf);
-  free(r->hdr); free(r->hdr_head); free(r->nat_decl);
+  free(r->hdr); free(r->hdr_head); free(r->uhdr); free(r->nat_decl);
   anh_free(&r->lrc.roots);
   for (int i = 0; i < r->nfdep; i++) free(r->fdep[i].iv);
   free(r->fdep);

@@ -15050,6 +15050,7 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
     buf_puts(b, "  const sp_raise_site_t *raise_site;\n");
     buf_puts(b, "  sp_RbVal bt_locs;\n");
     buf_puts(b, "  sp_bool has_bt_locs;\n");
+    buf_puts(b, "  sp_bool cause_nil;\n");
     buf_puts(b, "  void *bt_frames;\n");
     /* the nil bytes follow the base fields: the runtime reads msg_h through
        the sp_Exception cast */

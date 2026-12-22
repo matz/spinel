@@ -21518,7 +21518,17 @@ int desugar_concurrency_raise_class(Compiler *c) {
     if (id >= c->node_cap || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), ac = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if (recv < 0 || ac != 1 || nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) continue;
+    /* (`cause:` alone may follow the class) */
+    int kw = -1;
+    if (ac == 2 && nt_kind(nt, av[1]) == NK_KeywordHashNode) {
+      int kn = 0, as = 0;
+      const int *kel = nt_arr(nt, av[1], "elements", &kn);
+      if (kn == 1 && nt_kind(nt, kel[0]) == NK_AssocNode) as = nt_ref(nt, kel[0], "key");
+      if (as > 0 && nt_kind(nt, as) == NK_SymbolNode && nt_str(nt, as, "value") && sp_streq(nt_str(nt, as, "value"), "cause"))
+        kw = av[1];
+    }
+    if (recv < 0 || ac != (kw >= 0 ? 2 : 1) ||
+        nt_argv_has(nt, av, 1, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) continue;
     if (!nt_is_const_ref_kind(nt_kind(nt, av[0]))) continue;
     int ci = class_recv_static_ci(c, av[0]);
     if (ci < 0 || !class_is_exc_subclass(c, ci) || class_is_builtin_reopen(c, ci)) continue;
@@ -21531,16 +21541,37 @@ int desugar_concurrency_raise_class(Compiler *c) {
     int ex = fwd_new_call(nt, av[0], "exception", -1);
     nt_copy_loc(nt, ex, id);
     nt_set_ignore_visibility(nt, ex, 1);
-    int moved[1] = { ex };
-    nt_node_set_arr(nt, args, "arguments", moved, 1);
-    if (rt == TY_THREAD) {
+    int moved[2] = { ex, kw };
+    nt_node_set_arr(nt, args, "arguments", moved, kw >= 0 ? 2 : 1);
+    if (rt == TY_THREAD || kw >= 0) {
       /* a thread that has ended takes no exception: `K.exception` is not run
-         for it, so the rewrite is `(t = th).alive? ? t.raise(K.exception) : nil` */
-      char temp[64];
+         for it, so the rewrite is `(t = th).alive? ? t.raise(K.exception) : nil`.
+         A cause: is evaluated after the receiver and before both, as an argument is:
+         `(t = th; z = cause; t.alive?) ? t.raise(K.exception, cause: z) : nil` */
+      char temp[64], ztemp[64];
       int call;
+      int assoc = kw >= 0 ? nt_arr(nt, kw, "elements", &(int){0})[0] : -1;
+      int zwrite = -1;
+      if (assoc >= 0) {
+        Scope *scope = comp_scope_of(c, id);
+        int suffix = id;
+        do { snprintf(ztemp, sizeof ztemp, "__sp_raise_cause_%d", suffix++); } while (scope_local(scope, ztemp));
+        scope_local_intern(scope, ztemp);
+        zwrite = ast_lvar_write(nt, ztemp, nt_ref(nt, assoc, "value"));
+        nt_node_set_ref(nt, assoc, "value", ast_lvar_read(nt, ztemp));
+      }
       int saved = fwd_split_receiver(c, id, recv, "__sp_thraise", temp, &call);
-      int live = fwd_new_call(nt, saved, "alive?", -1);
-      nt_mark_builtin_call(nt, live);
+      int live = -1;
+      if (rt == TY_THREAD) {
+        live = fwd_new_call(nt, zwrite >= 0 ? ast_lvar_read(nt, temp) : saved, "alive?", -1);
+        nt_mark_builtin_call(nt, live);
+      }
+      else live = nt_new_node(nt, "TrueNode");
+      if (zwrite >= 0) {
+        int seq[3] = { saved, zwrite, live };
+        live = nt_new_node(nt, "ParenthesesNode");
+        nt_node_set_ref(nt, live, "body", ast_stmts(nt, seq, 3));
+      }
       int none = nt_new_node(nt, "NilNode");
       int els = nt_new_node(nt, "ElseNode");
       nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &none, 1));

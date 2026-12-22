@@ -502,6 +502,8 @@ def probe_calls(label, mname, counts, build_recv, own: nil, elems: false, own_ro
     # chunk compares consecutive block keys with rb_equal, which skips `==`
     # when both keys are the same object: alternate two distinct :block probes
     shapes << [->(_mk) { [] }, ->(mk) { a, b = mk.(:block), mk.(:block); i = 0; proc { |*| (i += 1).odd? ? a : b } }] if mname == :chunk && n == 0
+    # upto without a block answers an Enumerator and converts its limit at the walk
+    shapes << [->(mk) { Array.new(n) { mk.(:arg) } }, ->(_mk) { proc { |*| nil } }] if mname == :upto && n.positive?
     shapes.each do |args, blk|
       probe(label, mname.to_s, own: own, self_omit: own ? [own] : [], own_role: own_role) do |mk|
         recv = build_recv.(mk)

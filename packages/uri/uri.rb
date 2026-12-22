@@ -33,19 +33,46 @@ module URI
     # "urn:isbn:1"); nil for every other URI.
     attr_reader :opaque
 
-    def initialize(scheme, userinfo, host, port, path, query, fragment)
-      @parser = nil
-      @scheme = scheme.nil? ? nil : scheme.downcase
-      # An empty userinfo ("http://@h/") has no user, as CRuby splits it.
-      @userinfo = userinfo.nil? || userinfo.empty? ? nil : userinfo
-      @host = host
-      @port = port
-      @path = path
+    def initialize(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser = nil, arg_check = false)
+      @parser = parser.nil? || parser.equal?(RFC3986_PARSER) ? nil : parser
+      @scheme = nil
+      @userinfo = nil
+      @host = nil
+      @port = nil
+      @path = nil
       @opaque = nil
-      # CRuby's initialize sends both through their writers, which escape
-      # what a query or a fragment may not carry: "?a b" is "?a%20b".
-      @query = URI.normalize_query(query)
-      @fragment = URI.normalize_fragment(fragment)
+      @query = nil
+      @fragment = nil
+      if arg_check
+        self.scheme = scheme
+        self.hostname = host
+        self.port = port
+        self.userinfo = userinfo
+        self.registry = registry unless registry.nil?
+        self.path = path
+        self.query = query
+        self.opaque = opaque
+        self.fragment = fragment
+      else
+        unless registry.nil?
+          raise InvalidURIError, "the scheme #{scheme} does not accept registry part: #{registry} (or bad hostname?)"
+        end
+        set_scheme(scheme)
+        set_userinfo(userinfo)
+        set_host(host)
+        pn = port
+        if pn.is_a?(String)
+          pn = pn.empty? ? nil : pn.to_i
+        end
+        set_port(pn)
+        set_path(path)
+        # CRuby's initialize assigns query before opaque so build/for with both
+        # query and opaque succeeds, while later query= on an opaque URI raises.
+        self.query = query
+        set_opaque(opaque)
+        self.fragment = fragment
+      end
+      set_path("") if @path.nil? && @opaque.nil?
       @port = default_port if @port.nil?
     end
 
@@ -54,10 +81,15 @@ module URI
     # parsed it): a bad component raises InvalidComponentError, one the
     # URI's other parts rule out InvalidURIError. Setting the host or the
     # port drops the userinfo, as CRuby's writers do.
-    def scheme=(v)
+    def check_scheme(v)
       if !v.nil? && !grammar_match?(:SCHEME, v)
         raise InvalidComponentError, "bad component(expected scheme component): #{v}"
       end
+      true
+    end
+
+    def scheme=(v)
+      check_scheme(v)
       set_scheme(v)
       v
     end
@@ -128,7 +160,7 @@ module URI
 
     # An absolute path once the URI has a scheme (FTP's is relative to the
     # login directory, so either kind), and no path beside an opaque part.
-    def path=(v)
+    def check_path(v)
       raise InvalidURIError, "path conflicts with opaque" if !v.nil? && !@opaque.nil?
       if !v.nil? && !v.empty? && !grammar_match?(:ABS_PATH, v)
         if !@scheme.nil? && @scheme != "ftp"
@@ -137,14 +169,19 @@ module URI
           raise InvalidComponentError, "bad component(expected relative path component): #{v}"
         end
       end
+      true
+    end
+
+    def path=(v)
+      check_path(v)
       set_path(v)
       v
     end
 
     def query=(v)
-      return set_query(nil) if v.nil?
+      return @query = nil if v.nil?
       raise InvalidURIError, "query conflicts with opaque" unless @opaque.nil?
-      set_query(URI.normalize_query(v))
+      @query = URI.normalize_query(v)
     end
 
     def opaque=(v)
@@ -244,7 +281,7 @@ module URI
     # host bracketed, a port String read as a number), a port not given
     # being the scheme's default.
     def self.from_components(h)
-      g = Generic.new(nil, nil, nil, nil, nil, nil, nil)
+      g = Generic.new(nil, nil, nil, nil, nil, nil, nil, nil, nil)
       g.scheme = h[:scheme]
       g.hostname = h[:host]
       g.port = h[:port]
@@ -256,10 +293,7 @@ module URI
       g.fragment = h[:fragment]
       path = g.path
       path = "" if path.nil? && g.opaque.nil?
-      u = new(g.scheme, g.userinfo, g.host, g.port, path, g.query, g.fragment)
-      u.check_host(u.host)
-      u.set_opaque(g.opaque) unless g.opaque.nil?
-      u
+      new(g.scheme, g.userinfo, g.host, g.port, nil, path, g.opaque, g.query, g.fragment, nil, true)
     end
 
     # File refuses a userinfo; every other class takes one.
@@ -462,7 +496,7 @@ module URI
       raise BadURIError, "relative URI: #{oth}" if oth.relative?
       return dup if @scheme != oth.scheme
 
-      rel = Generic.new(nil, @userinfo, @host, @port, @path, @query, @fragment)
+      rel = Generic.new(nil, @userinfo, @host, @port, nil, @path, nil, @query, @fragment)
       rel.set_opaque(@opaque)
       if rel.userinfo != oth.userinfo || rel.host.to_s.downcase != oth.host.to_s.downcase || rel.port != oth.port
         return dup if @userinfo.nil? && @host.nil?
@@ -806,7 +840,7 @@ module URI
       from_components(h)
     end
 
-    def initialize(scheme, userinfo, host, port, path, query, fragment)
+    def initialize(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser = nil, arg_check = false)
       raise InvalidURIError if path.nil?
       super
       @typecode = nil
@@ -880,7 +914,7 @@ module URI
       from_components(components_hash(args, kw))
     end
 
-    def initialize(scheme, userinfo, host, port, path, query, fragment)
+    def initialize(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser = nil, arg_check = false)
       super
       @host = "" if @host.nil? || @host == "localhost"
       @userinfo = nil
@@ -1002,7 +1036,7 @@ module URI
         # build a new String rather than mutating opaque in place
         opaque = "#{opaque}?#{query}" unless query.empty?
       end
-      u = new("mailto", nil, nil, nil, nil, nil, nil)
+      u = new("mailto", nil, nil, nil, nil, nil, nil, nil, nil)
       u.set_opaque(opaque)
       u.check_mailto!
       to_part, header_part = opaque.split("?", 2)
@@ -1143,7 +1177,7 @@ module URI
       from_components(h)
     end
 
-    def initialize(scheme, userinfo, host, port, path, query, fragment)
+    def initialize(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser = nil, arg_check = false)
       super
       raise InvalidURIError, "bad LDAP URL" unless @fragment.nil?
       raise InvalidURIError, "bad LDAP URL" if @path.nil?
@@ -1281,9 +1315,7 @@ module URI
       pn = port.to_i
     end
     path = "" if path.nil? && opaque.nil?
-    u = klass.new(s, userinfo, host, pn, path, query, fragment)
-    u.set_opaque(opaque) unless opaque.nil?
-    u.parser = parser unless parser.nil? || parser.equal?(RFC3986_PARSER)
+    u = klass.new(s, userinfo, host, pn, nil, path, opaque, query, fragment, parser)
     u.check_mailto! if u.is_a?(MailTo)
     u
   end

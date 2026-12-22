@@ -1,0 +1,14 @@
+"plain"
+"other"
+true
+"AB"
+"BA"
+["B", "x"]
+"BA"
+true
+"CD"
+true
+"DC"
+["D", "y"]
+"override"
+"DC"

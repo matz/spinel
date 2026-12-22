@@ -757,6 +757,7 @@ void comp_free(Compiler *c) {
   codegen_poly_plan_caches_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
+  an_new_call_idx_free(c);
   codegen_stmt_caches_free();
   ysa_free();
   free(c->ts_site);
@@ -4101,9 +4102,8 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
    (bop_answers_self) or, with args_builtin, whether it reads an Array
    argument as an Array (bop_args_as_builtin). Every Array kind reads the
    same family rows. */
-static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin) {
+static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin, const char *n) {
   /* hash: 0 an Array, 1 a Hash, 2 a String, 3 a Time, 4 a Range (comp_arysub_emb) */
-  const char *n = nt_str(c->nt, id, "name");
   int args = nt_ref(c->nt, id, "arguments"), argc = 0;
   if (!n) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &argc);
@@ -4113,7 +4113,7 @@ static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin) {
   return args_builtin ? bop_args_as_builtin(fam, n, argc, blk)
                       : bop_answers_self(fam, n, argc, blk);
 }
-int comp_arysub_answer(Compiler *c, int id, int hash) { return arysub_call_flags(c, id, hash, 0); }
+int comp_arysub_answer(Compiler *c, int id, int hash) { return arysub_call_flags(c, id, hash, 0, nt_str(c->nt, id, "name")); }
 /* Array's answer to call `id` is its receiver -- always (BOPF_SELF) or when
    it changed it (BOPF_SELF_OR_NIL) -- so on an Array subclass instance it
    is the instance (#7449). */
@@ -4158,14 +4158,13 @@ int comp_timesub_copy_name(Compiler *c, const char *n) {
    another Array (BOPF_ARGS_BUILTIN) -- not the stores, which keep the
    instance itself as an element -- and Kernel#puts, which prints an Array's
    elements. */
-int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt) {
+int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt, const char *n) {
   const NodeTable *nt = c->nt;
-  const char *n = nt_str(nt, id, "name");
   if (!n || nt_kind(nt, id) != NK_CallNode) return 0;
   if (nt_ref(nt, id, "receiver") < 0)
     return sp_streq(n, "puts") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
   int emb = ty_is_hash(rt) ? 1 : (ty_is_string(rt)) ? 2 : 0;
-  return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1);
+  return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1, n);
 }
 
 /* Whether a Range subclass instance among the arguments of call `id`, on a
@@ -5709,7 +5708,7 @@ struct NameOwners {
   ANameHash names; char **key; int *head, *ent_cls, *ent_next, nent, cent;   /* per name: its owners */
   int *always, nalways;   /* the native classes and those below one */
   int *sc_head, *sc_next;   /* per class (and top level), its scopes in order */
-  int *mark, tick;   /* a class's candidacy by the name being asked */
+  unsigned *mark, tick;   /* a class's candidacy by the name being asked */
 };
 void name_owners_free(Compiler *c) {
   struct NameOwners *m = c->name_owners;
@@ -5748,7 +5747,7 @@ static struct NameOwners *name_owners(Compiler *c) {
   m->gen = sm_gen; m->tgen = comp_table_gen; m->shape = cmc_shape; m->nscopes = c->nscopes; m->nclasses = c->nclasses;
   m->sc_head = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   m->sc_next = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
-  m->mark = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+  m->mark = sp_xcalloc((size_t)c->nclasses, sizeof(unsigned));
   m->always = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
   for (int k = 0; k <= c->nclasses; k++) m->sc_head[k] = -1;
   for (int sc = c->nscopes - 1; sc >= 0; sc--) {
@@ -5769,26 +5768,44 @@ static struct NameOwners *name_owners(Compiler *c) {
   }
   return m;
 }
-/* The classes that can answer name by their own chain, ascending (malloc'd, *n of them), or NULL while the index is
-   not available: the caller asks every class. */
-static int *pc_classes_of(Compiler *c, const char *name, int *n) {
+/* See compiler.h. */
+int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n) {
+  *out = NULL; *n = 0;
+  if (!name) return 1;
   struct NameOwners *m = name_owners(c);
-  if (!m) return NULL;
-  int cnt = 0, ix = anh_find(&m->names, name);
-  int *out = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
-  m->tick++;
-  for (int i = 0; i < m->nalways; i++) if (m->mark[m->always[i]] != m->tick) { m->mark[m->always[i]] = m->tick; out[cnt++] = m->always[i]; }
+  if (!m) return 0;
+  int ix = anh_find(&m->names, name);
+  if (ix < 0 && (!(flags & NO_ALWAYS) || m->nalways == 0)) return 1;
+  int cnt = 0;
+  int *res = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  if (++m->tick == 0) {
+    memset(m->mark, 0, sizeof(unsigned) * (size_t)c->nclasses);
+    m->tick = 1;
+  }
+  if (flags & NO_ALWAYS) {
+    for (int i = 0; i < m->nalways; i++)
+      if (m->mark[m->always[i]] != m->tick) { m->mark[m->always[i]] = m->tick; res[cnt++] = m->always[i]; }
+  }
   for (int e = ix >= 0 ? m->head[ix] : -1; e >= 0; e = m->ent_next[e]) {
-    int nd = 0, o = m->ent_cls[e];
-    const int *ds = comp_descendants(c, o, &nd);
-    for (int i = -1; i < nd; i++) {
-      int k = i < 0 ? o : ds[i];
-      if (m->mark[k] != m->tick) { m->mark[k] = m->tick; out[cnt++] = k; }
+    int o = m->ent_cls[e];
+    if (m->mark[o] != m->tick) { m->mark[o] = m->tick; res[cnt++] = o; }
+    if (flags & NO_DESC) {
+      int nd = 0;
+      const int *ds = comp_descendants(c, o, &nd);
+      for (int i = 0; i < nd; i++)
+        if (m->mark[ds[i]] != m->tick) { m->mark[ds[i]] = m->tick; res[cnt++] = ds[i]; }
+    }
+    if (flags & NO_ANC) {
+      for (int anc = c->classes[o].parent, d = 0; anc >= 0 && anc < c->nclasses && d <= c->nclasses;
+           anc = c->classes[anc].parent, d++) {
+        if (m->mark[anc] != m->tick) { m->mark[anc] = m->tick; res[cnt++] = anc; }
+      }
     }
   }
-  if (cnt > 1) qsort(out, (size_t)cnt, sizeof *out, owner_int_cmp);
-  *n = cnt;
-  return out;
+  if (cnt == 0) { free(res); return 1; }
+  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, owner_int_cmp);
+  *out = res; *n = cnt;
+  return 1;
 }
 /* See compiler.h. */
 int *comp_class_scopes(Compiler *c, int cls, int *n) {
@@ -5806,9 +5823,10 @@ int *comp_class_scopes(Compiler *c, int cls, int *n) {
 }
 static void pc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) {
   PolyCand *v = NULL; int n = 0, cap = 0, nks = 0;
-  int *ks = pc_classes_of(c, name, &nks);   /* (the classes that can answer it, or every class) */
-  for (int i = 0; i < (ks ? nks : c->nclasses); i++) {
-    int k = ks ? ks[i] : i;
+  int *ks = NULL;
+  int known = comp_name_owner_classes(c, name, NO_ALWAYS | NO_DESC, &ks, &nks);
+  for (int i = 0; i < (known ? nks : c->nclasses); i++) {
+    int k = known ? ks[i] : i;
     PolyCand pc; pc.cls = k; pc.rdcls = -1; pc.native = c->classes[k].is_native_class;
     int mdc = -1, rdc = -1;
     pc.mi = comp_method_in_chain(c, k, name, &mdc);

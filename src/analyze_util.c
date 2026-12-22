@@ -7887,14 +7887,7 @@ const char *method_sym_arg(Compiler *c, int node) {
     return imn >= 0 ? method_sym_arg(c, imn) : NULL;
   }
   int an; const int *av = nt_call_args(nt, node, &an);
-  if (an < 1) return NULL;
-  NodeKind ak = nt_kind(nt, av[0]);
-  if (ak == NK_SymbolNode) return nt_str(nt, av[0], "value");
-  if (ak == NK_StringNode) {
-    const char *s = nt_str(nt, av[0], "content");
-    return s ? s : nt_str(nt, av[0], "unescaped");
-  }
-  return NULL;
+  return an ? vis_arg_name(nt, av[0]) : NULL;
 }
 
 /* Does call node's receiver hold an object whose class's chain has a
@@ -7977,6 +7970,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
       const int *iav = call_args(nt, node, &ian);
       if (ian >= 1 && bam_wrapper_symbol(nt, iav[0]))
         return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
+      if (cplan_missing_instance_class(c, node) >= 0) return -1;
       const char *rn = (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv))))
                        ? nt_str(nt, recv, "name") : NULL;
       /* (the class the receiver names: an alias's, a class body's self) */
@@ -9834,6 +9828,27 @@ static int lower_const_is(const NodeTable *nt, int n, const char *name) {
 }
 /* The row of `family` whose shape call `id` has, or NULL: the desugar that
    lowers the family asks it before its own value, type and program tests. */
+/* Does a write of local `rd`'s name give it a blockless call's Enumerator whose name is none of `srcs` (the sources
+   a row walks): `h = %w[a b].collect`? */
+static int lower_local_other_source(const NodeTable *nt, int rd, const char *const *srcs) {
+  const char *vn = nt_str(nt, rd, "name");
+  if (!vn) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), vn)) continue;
+    int v = nt_ref(nt, w, "value");
+    while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+      int b = nt_ref(nt, v, "body"), n = 0;
+      const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+      v = n ? st[n - 1] : -1;
+    }
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || nt_ref(nt, v, "receiver") < 0) continue;
+    const char *m = nt_str(nt, v, "name");
+    int k = 0;
+    while (m && srcs[k] && !sp_streq(m, srcs[k])) k++;
+    if (m && !srcs[k]) return 1;
+  }
+  return 0;
+}
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return NULL;
   const char *nm = nt_str(nt, id, "name");
@@ -9860,6 +9875,10 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
       while (rn && r->recv_calls[k] && !sp_streq(rn, r->recv_calls[k])) k++;
       if (!rn || !r->recv_calls[k]) continue;
     }
+    /* (...and a local's: one a write of the name gives the Enumerator of another source, `h = a.collect`, whose
+       with_index answers that source's values, is not a plain walk either) */
+    if (r->recv_calls && rc >= 0 && nt_kind(nt, rc) == NK_LocalVariableReadNode && lower_local_other_source(nt, rc, r->recv_calls))
+      continue;
     if (!lower_args_fit(nt, id, r->argc_min, r->argc_max, r->flags)) continue;
     return r;
   }
@@ -9897,6 +9916,12 @@ int lower_rows_check(const NodeTable *nt) {
         if (r->family == fam && (mask >> i & 1)) a = r;
       const LowerRow *b = lower_row_nt(nt, id, fam);
       if (a == b) continue;
+      /* (a local receiver that a write gives another source's Enumerator: lower_row_nt leaves it out on purpose,
+         which the parse, matching one call at a time, cannot see) */
+      int rc = nt_ref(nt, id, "receiver");
+      if (a && !b && a->recv_calls && rc >= 0 && nt_kind(nt, rc) == NK_LocalVariableReadNode &&
+          lower_local_other_source(nt, rc, a->recv_calls))
+        continue;
       bad++;
       int f = (int)nt_int(nt, id, "node_file", 0);
       fprintf(stderr, "lower-rows-check: %s:%lld:%lld `%s`: the parse matches %s, the node %s\n",

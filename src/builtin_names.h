@@ -303,8 +303,12 @@ static inline int is_equal_name(const char *n) { return n && sp_streq(n, "equal?
 static inline int is_eqeq_name(const char *n) { return n && sp_streq(n, "=="); }    /* == */
 static inline int is_substitution(const char *n) { return n && (sp_streq(n, "gsub") || sp_streq(n, "sub")); } /* gsub sub */
 static inline int is_substitution_bang(const char *n) { return n && (sp_streq(n, "gsub!") || sp_streq(n, "sub!")); } /* gsub! sub! */
+/* The argument-taking transforms with a direct statement writeback. */
+int is_str_statement_transform(const char *n);
 static inline int is_str_reassign_mutator(const char *n) { return bn_has(n, BN_STR_REASSIGN_MUTATOR); } /* prepend << concat replace delete_prefix! delete_suffix! */
-static inline int is_element_at_alias(const char *n) { return n && (sp_streq(n, "[]") || sp_streq(n, "at")); } /* [] at */
+static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
+static inline int is_at_name(const char *n) { return n && sp_streq(n, "at"); } /* at: one index, never a slice */
+static inline int is_element_at_alias(const char *n) { return is_aref_name(n) || is_at_name(n); } /* [] at */
 static inline int is_uniq_family(const char *n) { return n && (sp_streq(n, "uniq") || sp_streq(n, "uniq!")); } /* uniq uniq! */
 static inline int is_map_bang_alias(const char *n) { return n && (sp_streq(n, "map!") || sp_streq(n, "collect!")); } /* collect! map! */
 static inline int is_each_or_pair(const char *n) { return n && (sp_streq(n, "each") || sp_streq(n, "each_pair")); } /* each each_pair */
@@ -724,7 +728,6 @@ static inline int is_argv_const(const char *n) { return n && sp_streq(n, "ARGV")
 int is_engine_string_const(const char *n); /* RUBY_DESCRIPTION RUBY_VERSION ...: a frozen String */
 static inline int is_to_proc_name(const char *n) { return n && sp_streq(n, "to_proc"); } /* to_proc */
 static inline int is_proc_conversion_name(const char *n) { return is_to_proc_name(n) || (n && sp_streq(n, "curry")); } /* to_proc curry: makes a proc */
-static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
 static inline int is_fetch_name(const char *n) { return n && sp_streq(n, "fetch"); }        /* fetch: an element read with a fallback */
 static inline int is_shovel_name(const char *n) { return n && sp_streq(n, "<<"); }       /* <<: an append, a chain's link */
 
@@ -1081,7 +1084,7 @@ static inline int is_attr_may_write(const char *n) { return n && (is_attr_decl_w
 void attr_synonyms_set(int on);         /* whether attribute and attributes are is_attr_decl_reader and _writer names */      /* is_attr_decl_writer's, and attr (`attr :x, true`) */
 int class_method_vis_of_name(const char *n); /* private_class_method public_class_method: BVIS_PRIVATE / BVIS_PUBLIC, else 0 */
 static inline int is_refine_name(const char *n) { return n && sp_streq(n, "refine"); }         /* refine */
-static inline int is_enum_helper_name(const char *n) { return bn_has(n, BN_P_IS_ENUM_HELPER_NAME); }   /* __enum_pairs __enum_count_int __enum_named __enum_each_answer: the compiler's helpers a receiverless call names */
+static inline int is_enum_helper_name(const char *n) { return bn_has(n, BN_P_IS_ENUM_HELPER_NAME); }   /* __enum_pairs __enum_count_int __enum_named __enum_sizeless __enum_each_answer: the compiler's helpers a receiverless call names */
 static inline int is_codegen_intrinsic_name(const char *n) { return bn_has(n, BN_CODEGEN_INTRINSIC_NAME); }   /* those, __exc_class, __rself_bound and __enum_chain(_of): a receiverless call the program never writes */
 static inline int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item"); }
 int is_load_effect_call(const char *n);    /* a method body's call that defines, writes, loads or runs code the load record cannot follow */

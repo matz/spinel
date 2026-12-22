@@ -81,7 +81,7 @@ int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m) {
 /* A candidate of a method list (cplan_list_candidates), noted shown where
    its visibility is one the form asks. A list leaves out the helpers the
    compiler synthesizes (name_is_synth_method), whatever the tables hold. */
-typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv; } ReflCand;
+typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv, cls, own; } ReflCand;
 /* (the visibilities a list shows, as ReflNames.vis_mask holds them) */
 static int refl_vis_mask(int pub, int prot, int priv) { return (!!pub) | ((!!prot) << 1) | ((!!priv) << 2); }
 static void refl_cand_note(void *ud, const char *nm, int vis) {
@@ -260,6 +260,9 @@ void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, Re
    runs (cplan_cmethod_list_vis), where that is one the form asks. */
 static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   const ReflCand *n = ud;
+  /* (a name only defs that never run define, `def make = (def K.v = 1)` with make never called: no cell of it
+     says it is live, and the list shows it nowhere) */
+  if (cplan_cmethod_never_defined(n->c, n->cls, n->own, nm)) return;
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_cand_note(ud, nm, vis);
 }
@@ -267,7 +270,7 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
    accessors) of the visibilities asked, then with `all` those of its
    superclasses and extended modules. */
 static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot, int priv, ReflNames *r) {
-  ReflCand n = { c, r, pub, prot, priv };
+  ReflCand n = { c, r, pub, prot, priv, ci, !all };
   r->vis_mask = (!!pub) | ((!!prot) << 1) | ((!!priv) << 2);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, CT_CMETHOD | (all ? 0 : CT_OWN), refl_cmethod_cand_note, &n);

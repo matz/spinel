@@ -1321,15 +1321,19 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
                                sp_RbVal *out) {
   /* IO#printf and StringIO#printf: Kernel#printf to the receiver, which
      needs a format */
-  if (!blk && !strcmp(name, "printf") &&
-      ((recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO) ||
-       (fx_is_native_obj(recv) && !strcmp(fx_class_of(recv)->name, "StringIO")))) {
-    if (argc == 0) sp_raise_cls("ArgumentError", "too few arguments");
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    sp_PolyArray_push(a, recv);
-    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-    return fx_kernel(name, (int)a->len, a->data, out);
+  if (!blk && !strcmp(name, "printf")) {
+    int is_io = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO;
+    if (!is_io && fx_is_native_obj(recv))
+      for (const FxClass *c = fx_class_of(recv); c && !is_io; c = c->super)
+        is_io = !strcmp(c->name, "StringIO");
+    if (is_io) {
+      if (argc == 0) sp_raise_cls("ArgumentError", "too few arguments");
+      sp_PolyArray *a = sp_PolyArray_new();
+      SP_GC_ROOT(a);
+      sp_PolyArray_push(a, recv);
+      for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+      return fx_kernel(name, (int)a->len, a->data, out);
+    }
   }
   if (fx_singleton_core(recv, name, argc, argv, blk, out)) return 1;
   /* An instance of a subclass of String: to_s and to_str are a plain
@@ -1559,8 +1563,43 @@ static int fx_is_orange(sp_RbVal r);   /* iter.c */
    byteslice): the ends convert by to_int first, in the order of the ends,
    and the method takes the Range of Integers, as CRuby reads the ends
    before the receiver. */
+static int fx_builtin_call_h(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
+  const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
+  if (argc != ckw || blk || (strcmp(name, "dup") && strcmp(name, "clone")) ||
+      !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv)))
+    return fx_builtin_call_h(recv, name, argc, argv, blk, out);
+  /* the copy of an Array, a Hash or a String runs the initialize_dup or initialize_clone of the program, else its
+     initialize_copy, as dup and clone of an object of the program do; clone keeps the singleton methods and the
+     frozen flag, which freeze: sets or clears */
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+  /* (the frozen flag and the freezing are the builtin's: a subclass that overrides frozen? or freeze changes neither) */
+  sp_RbVal tmp = sp_box_nil();
+  int was_frozen = 0;
+  if (name[0] == 'c' && fz.tag == SP_TAG_NIL && fx_builtin_call_0(recv, "frozen?", 0, NULL, NULL, &tmp))
+    was_frozen = sp_poly_truthy(tmp);
+  const int refreeze = name[0] == 'c' && (fz.tag == SP_TAG_NIL ? was_frozen : fz.v.b);
+  if (!fx_builtin_call_h(recv, "dup", 0, NULL, blk, out)) return 0;
+  SP_GC_ROOT_RBVAL(*out);
+  if (name[0] == 'c') fx_singleton_copy(recv, *out);
+  FxClass *lk = fx_lookup_class(*out);
+  const char *hook = name[0] == 'd' ? "initialize_dup" : "initialize_clone";
+  if (fx_find_method(lk, sp_sym_intern(hook))) {
+    sp_RbVal av[2] = { recv, ckw ? argv[0] : sp_box_nil() };
+    if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
+    fx_send(*out, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
+  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy"))) {
+    fx_send(*out, "initialize_copy", 1, &recv);
+  }
+  if (refreeze) fx_builtin_call_0(*out, "freeze", 0, NULL, NULL, &tmp);
+  return 1;
+}
+static int fx_builtin_call_h(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out) {
   int ranged = 0;
   if (fx_is_fx_object(recv) && fx_class_by_id(recv.cls_id)->qkind != 1 && fx_queue_delegate(recv, name, argc, argv, blk, out))
     return 1;

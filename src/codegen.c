@@ -1676,19 +1676,14 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
     emit_obj_conv_call(c, node, t, def, mi, conv, nil_w, b);
     return 1;
   }
-  /* The class is static and settled here, so a missing #to_str / #to_int is
-     not a run-time question: the call can only ever raise. Say so at compile
-     time, where the author can act on it, rather than emitting a raise -- and
-     where the raw object pointer used to land in the scalar slot and stop the
-     C build with a message about a generated symbol. */
+  /* The class is static and settled here, so a missing #to_str / #to_int
+     can only ever raise: CRuby's TypeError, where the conversion runs (the
+     raw object pointer must not land in the scalar slot). */
   const char *cn = class_ruby_name(c, cid);
   char msg[256];
   /* The class DOES define the method, but its answer is statically of
-     another kind -- `def to_int = "no"`. That call can only ever raise, the
-     same way a missing method can, so it is refused here too rather than
-     left to the old path, where the raw object pointer landed in the scalar
-     slot and the C build stopped with a message about a generated symbol.
-     CRuby names the offending kind, so this does as well. */
+     another kind -- `def to_int = "no"`. The method runs and CRuby's
+     TypeError naming the answer's kind follows, as with a missing method. */
   MethodLookup wml;
   { int wmi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, conv, 0, &wml), wdef = wml.def_class;
     if (wmi >= 0 && c->scopes[wmi].nparams == 0) {
@@ -1703,47 +1698,29 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
                      : ty_name(wr);
       snprintf(msg, sizeof msg, "can't convert %s to %s (%s#%s gives %s)",
                cn ? cn : "Object", into, cn ? cn : "the class", conv, wn);
-      /* in a builtin class's arm of a split call (conv_arg_of_cvb_arm, below)
-         the method runs and CRuby's TypeError follows, where the arm runs */
-      if (conv_arg_of_cvb_arm(c, node)) {
-        /* a conversion for the operand-order gate: the arguments after this
-           one run first, as CRuby evaluates them before converting */
-        g_conv.emitted++;
-        buf_puts(b, "((void)(");
-        emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, nil_w, b);
-        buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
-        emit_str_literal(b, msg);
-        buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
-        return 1;
-      }
-      unsupported_feature(c, node, msg);
-    }
-    if (wmi >= 0) return 0;  /* another shape entirely (parameters): old path */
-  }
-  /* In a method a call on a poly receiver bound its arguments to, as one of
-     the methods it may reach, the class may be only what that call would
-     hand: the receiver may never be of this method's class (an Array's `<<`
-     beside a Digest's). Likewise a builtin class's arm of a call split on a
-     boxed class value: the value may never be that class. CRuby raises if
-     it ever is, so the raise is left to run time rather than refusing the
-     program. Likewise a class whose conversion the record proves undefined
-     before this site (the plan's none with MLW_RECORD): the call raises
-     where it runs, and the lines before it stay. */
-  { Scope *es = comp_scope_of(c, node);
-    if ((es && es->cand_bound) || conv_arg_of_cvb_arm(c, node) || wml.why == MLW_RECORD) {
-      /* (a conversion for the operand-order gate, as above) */
+      /* a conversion for the operand-order gate: the arguments after this
+         one run first, as CRuby evaluates them before converting */
       g_conv.emitted++;
-      snprintf(msg, sizeof msg, "no implicit conversion of %s into %s", cn ? cn : "Object", into);
       buf_puts(b, "((void)(");
-      emit_expr_for_effect(c, node, b);
+      emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, nil_w, b);
       buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
       emit_str_literal(b, msg);
       buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
       return 1;
-    } }
-  snprintf(msg, sizeof msg, "no implicit conversion of %s into %s (%s defines no #%s)",
-           cn ? cn : "Object", into, cn ? cn : "the class", conv);
-  unsupported_feature(c, node, msg);
+    }
+    if (wmi >= 0) return 0;  /* another shape entirely (parameters): old path */
+  }
+  /* No conversion method: the value is taken for its effects, and CRuby's
+     TypeError follows where the conversion runs, the lines before it run.
+     (a conversion for the operand-order gate, as above) */
+  g_conv.emitted++;
+  snprintf(msg, sizeof msg, "no implicit conversion of %s into %s", cn ? cn : "Object", into);
+  buf_puts(b, "((void)(");
+  emit_expr_for_effect(c, node, b);
+  buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
+  emit_str_literal(b, msg);
+  buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
+  return 1;
 }
 
 /* A value KNOWN at compile time to be nil / true / false entering a String-
@@ -1799,6 +1776,13 @@ static const char *unsettled_container_cls(Compiler *c, int node) {
   const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
   if (rn && (sp_streq(rn, "Array") || sp_streq(rn, "Hash"))) return rn;
   return NULL;
+}
+
+/* See codegen_internal.h. */
+const char *conv_cls_name_of_node(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  if (r.kind == RK_BOXED) return NULL;
+  return r.as_ty == TY_UNKNOWN ? unsettled_container_cls(c, node) : conv_cls_name_of(c, r.as_ty);
 }
 
 static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil_ok,
@@ -2557,8 +2541,25 @@ void emit_str_expr(Compiler *c, int node, Buf *b) {
    Pathname, or any user class that names a file, is accepted wherever a
    String path is. A statically-typed object converts through a direct call;
    a boxed one goes through sp_poly_arg_path, whose generated bridge reaches
-   the same methods. A class defining neither is refused at compile time the
-   way the String slot refuses it, naming both methods. */
+   the same methods. A class defining neither raises CRuby's TypeError where
+   the conversion runs, as the String slot's does. */
+/* The count of arguments a #to_path of only positional parameters expects,
+   as CRuby's ArgumentError words it ("1", "1..2", "1+"), into out; 0 for
+   another shape (keywords), whose error is worded otherwise. */
+static int to_path_arity_text(Compiler *c, int mi, char *out, size_t cap) {
+  const NodeTable *nt = c->nt;
+  int d = c->scopes[mi].def_node, pn = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  if (pn < 0) return 0;
+  int nr = 0, no = 0, np = 0, nk = 0;
+  nt_arr(nt, pn, "requireds", &nr); nt_arr(nt, pn, "optionals", &no);
+  nt_arr(nt, pn, "posts", &np); nt_arr(nt, pn, "keywords", &nk);
+  if (nk || nt_ref(nt, pn, "keyword_rest") >= 0 || nr + np == 0) return 0;
+  if (nt_ref(nt, pn, "rest") >= 0) snprintf(out, cap, "%d+", nr + np);
+  else if (no) snprintf(out, cap, "%d..%d", nr + np, nr + np + no);
+  else snprintf(out, cap, "%d", nr + np);
+  return 1;
+}
+
 void emit_path_expr(Compiler *c, int node, Buf *b) {
   if (yield_site_type(c, node) == TY_POLY) {
     int tmp; Buf *hb = conv_hold_begin(b, &tmp);
@@ -2594,6 +2595,29 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
         if (hb) conv_hold_end(tmp);
         return;
       }
+      /* (any other answer: CRuby's TypeError for it, the String slot's check of the boxed answer) */
+      TyKind pr = (TyKind)c->scopes[mi].ret;
+      if (conv_takes_no_args(c, mi) && pr != TY_UNKNOWN && !ty_is_nil_or_void(pr)) {
+        Buf cb = {0}, bx = {0};
+        emit_obj_conv_call_inline(c, node, t, def, mi, "to_path", 0, &cb);
+        emit_boxed_repr(c, repr_rendered(c, pr, 0), cb.p ? cb.p : "0", &bx);
+        int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+        Buf *ob = hb ? hb : b;
+        buf_printf(ob, "sp_poly_arg_str_chk(%s)", bx.p ? bx.p : "sp_box_nil()");
+        if (hb) conv_hold_end(tmp);
+        free(cb.p); free(bx.p);
+        return;
+      }
+      /* (one that takes positional arguments: CRuby's ArgumentError at the call it makes with none) */
+      char want[48];
+      if (!conv_takes_no_args(c, mi) && to_path_arity_text(c, mi, want, sizeof want)) {
+        g_conv.emitted++;
+        buf_puts(b, "({ (void)(");
+        emit_expr_for_effect(c, node, b);
+        buf_printf(b, "); sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected %s)\"); "
+                      "(const char *)0; })", want);
+        return;
+      }
       const char *cn = class_ruby_name(c, cid);
       char msg[256];
       snprintf(msg, sizeof msg,
@@ -2605,23 +2629,14 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
     if (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, &sml) < 0 &&
         sml.why != MLW_RECORD) {
       const char *cn = class_ruby_name(c, cid);
-      /* not refused in an arm the boxed dispatch made for a builtin class the
-         receiver may be (cvb_split: `proxy.new(store)` as `File.new(store)`
-         where proxy may be File): run, it raises CRuby's TypeError, and the
-         arm may never run */
-      if (conv_arg_of_cvb_arm(c, node)) {
-        /* (a conversion for the operand-order gate, as emit_obj_conv's raise) */
-        g_conv.emitted++;
-        buf_puts(b, "({ (void)(");
-        emit_expr_for_effect(c, node, b);
-        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (const char *)0; })", cn ? cn : "Object");
-        return;
-      }
-      char msg[256];
-      snprintf(msg, sizeof msg,
-               "no implicit conversion of %s into String (%s defines neither #to_path nor #to_str)",
-               cn ? cn : "Object", cn ? cn : "the class");
-      unsupported_feature(c, node, msg);
+      /* CRuby's TypeError where the conversion runs, the value taken for its
+         effects first (a conversion for the operand-order gate, as
+         emit_obj_conv's raise) */
+      g_conv.emitted++;
+      buf_puts(b, "({ (void)(");
+      emit_expr_for_effect(c, node, b);
+      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (const char *)0; })", cn ? cn : "Object");
+      return;
     }
   }
   emit_str_expr(c, node, b);
@@ -6934,7 +6949,7 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
     if (!a) return 0;
-    char an[160]; sg_param_cname(c, s, 0, an, sizeof an);
+    char an[SP_NAMES_BUF]; sg_param_cname(c, s, 0, an, sizeof an);
     if (comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
     else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
     else if (a->type == TY_POLY)
@@ -10078,38 +10093,26 @@ static void emit_lambda_home_enter(Buf *b) {
 static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *capst, size_t cap);
 static void emit_env_decl(Compiler *c, const Scope *dm);
 /* An emitted function owns its exception frames and C labels. The
-   surrounding function can still be inside a rescue or ensure. Only
-   save the live prefix of each stack, usually empty. CgEmitState
-   restores the depths and local names when we leave. */
-typedef struct {
-  EnsureCtx *ensures;
-  RescueSave *rescues;
-} SavedHandlers;
-
-static SavedHandlers enter_function_handlers(void) {
-  SavedHandlers saved = {0};
+   surrounding function can still be inside an ensure. CgEmitState
+   restores the depths, so only save the live ensure entries. */
+static EnsureCtx *enter_function_handlers(void) {
+  EnsureCtx *saved = NULL;
   if (g_cg.fn.ensure_depth) {
     size_t n = sizeof(EnsureCtx) * (size_t)g_cg.fn.ensure_depth;
-    saved.ensures = sp_xmalloc(n);
-    memcpy(saved.ensures, g_eh.ensure, n);
-  }
-  if (g_cg.fn.rescue_save_depth) {
-    size_t n = sizeof(RescueSave) * (size_t)g_cg.fn.rescue_save_depth;
-    saved.rescues = sp_xmalloc(n);
-    memcpy(saved.rescues, g_eh.rescue_save, n);
+    saved = sp_xmalloc(n);
+    memcpy(saved, g_eh.ensure, n);
   }
   g_cg.fn.ensure_depth = 0;
   g_cg.fn.method_pr_rescue_depth = g_cg.fn.method_pr_ensure_depth = 0;
-  g_cg.fn.rescue_cls = g_cg.fn.rescue_msg = g_cg.fn.retry_label = NULL;
+  g_cg.fn.retry = (CgRestart){0};
   g_cg.fn.raise_cz = 0;
   return saved;
 }
 
-static void restore_function_handlers(SavedHandlers saved) {
-  if (saved.ensures) memcpy(g_eh.ensure, saved.ensures, sizeof(EnsureCtx) * (size_t)g_cg.fn.ensure_depth);
-  if (saved.rescues) memcpy(g_eh.rescue_save, saved.rescues, sizeof(RescueSave) * (size_t)g_cg.fn.rescue_save_depth);
-  free(saved.ensures);
-  free(saved.rescues);
+static void restore_function_handlers(EnsureCtx *saved) {
+  if (!saved) return;
+  memcpy(g_eh.ensure, saved, sizeof(EnsureCtx) * (size_t)g_cg.fn.ensure_depth);
+  free(saved);
 }
 
 static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
@@ -10225,7 +10228,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       for (int i = 0; i < s->nparams; i++) {
         LocalVar *a = scope_local(s, s->pnames[i]);
         LocalVar *bp = scope_local(ps, ps->pnames[i]);
-        char an[160]; sg_param_cname(c, s, i, an, sizeof an);
+        char an[SP_NAMES_BUF]; sg_param_cname(c, s, i, an, sizeof an);
         buf_puts(&cb, ", ");
         Repr ar = a ? repr_of_slot(c, a) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
         Repr bpr = bp ? repr_of_slot(c, bp) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
@@ -10308,7 +10311,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   /* and for a delivered Signal.trap */
   if (sig_polls() && poll_scope_on_cycle(c, (int)(s - c->scopes)) && !poll_pure_method(c, (int)(s - c->scopes)))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
-  SavedHandlers handlers = enter_function_handlers();
+  EnsureCtx *handlers = enter_function_handlers();
   g_cg.self.emitting_class_id = s->class_id;
   /* A proc form holds its block as a real parameter and lowers `yield` to a
      call on it, exactly as a lowered yield method does -- so a nested lifted
@@ -11271,7 +11274,7 @@ static void emit_fiber_param_or_default(Compiler *c, Scope *encl, const char *nm
   CgPre sv_pre = cg_pre_enter(&pre, 2);
   emit_boxed(c, dflt, &dv);
   cg_pre_leave(sv_pre);
-  char tgt[160];
+  char tgt[SP_NAMES_BUF];
   if (dst) snprintf(tgt, sizeof tgt, "lv_%s", dst); else snprintf(tgt, sizeof tgt, "*_cell_%s", nm);
   buf_printf(pb, "    if (%s) %s = %s;\n    else {\n", have, tgt, val);
   buf_drain_to(&pre, pb);
@@ -11575,7 +11578,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      emitting the fiber body below resets g_nren to 0 for the body's OWN
      locals (a nested inline inside it, e.g. an `each { }` the body itself
      calls, pushes its renames starting at that same index 0), overwriting
-     g_ren_from/g_ren_to at the very slots this call site's names occupy.
+     g_ren.from/g_ren.to at the very slots this call site's names occupy.
      g_nren itself is saved and restored around the body, so the COUNT is
      right afterward, but the array CONTENTS at those low indices are not --
      a rename_local() lookup for a capture done only after the body is
@@ -11697,7 +11700,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* Save global emission state */
   CgPre sv_pre = cg_pre_enter(NULL, 1);
   CgEmitState sv_cg = g_cg;
-  SavedHandlers handlers = enter_function_handlers();
+  EnsureCtx *handlers = enter_function_handlers();
   const char *sv_self = sv_cg.self.self;
   g_cg.fn.c_ret_void = 1;   /* the C function is `static void` */
   /* A `return` written in a fiber/thread body cannot reach its home method:
@@ -12115,6 +12118,9 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
     if (cplan_missing(c, id, st, sizeof st, NULL) == CM_NOMETHOD_SELF) return 1;
     /* a call whose raise stages self as its receiver (emit_missing_raise) */
     if (cplan_bare_raise_names_self(c, id)) return 1;
+    /* a top-level def the run may not have made yet: where it has not, the
+       raise names self (emit_call_inner's cplan_top_def_live_cell_var arm) */
+    if (class_id >= 0 && nm && cplan_top_def_live_cell_var(c, id, nm)) return 1;
     /* an attr_reader is not a method in the chain -- it reads the ivar
        directly off self, which the body needs captured all the same (#3750) */
     if (nm && call_attr_target(c, id, class_id, nm, CT_ATTR, NULL)) return 1;
@@ -13348,7 +13354,7 @@ static int proc_takes_ie_boxed_self(Compiler *c, int create, int body, int class
    the C function that constructs this Proc. */
 typedef struct {
   CgEmitState outer;
-  SavedHandlers handlers;
+  EnsureCtx *handlers;
   CgPre pre;
   RenPark ren;
   int bridge_dflt;
@@ -15310,7 +15316,7 @@ static void emit_ctor_srange_roots(Compiler *c, int init, Buf *b) {
   Scope *s = &c->scopes[init];
   for (int i = 0; i < s->nparams; i++) {
     if (scope_param_type(c, s, i) != TY_STR_RANGE) continue;
-    char name[160]; snprintf(name, sizeof name, "lv_%s", s->pnames[i]);
+    char name[SP_NAMES_BUF]; snprintf(name, sizeof name, "lv_%s", s->pnames[i]);
     emit_srange_param_root(c, name, b);
   }
 }
@@ -15877,7 +15883,7 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     Repr pr = (p && p->type != TY_UNKNOWN) ? repr_of_slot(c, p) : (Repr){ .kind = RK_BOXED, .as_ty = TY_POLY };
     Repr qr = (q && q->type != TY_UNKNOWN) ? repr_of_slot(c, q) : (Repr){ .kind = RK_BOXED, .as_ty = TY_POLY };
     TyKind pt = pr.as_ty, qt = qr.as_ty;
-    char ln[128]; snprintf(ln, sizeof ln, "lv_%s", s->pnames[i]);
+    char ln[SP_NAMES_BUF]; snprintf(ln, sizeof ln, "lv_%s", s->pnames[i]);
     buf_puts(b, ", ");
     /* (an oint slot, emit_ctor_param_ctype's, boxes with its nil) */
     if (qt == TY_POLY && pt != TY_POLY && p && slot_is_oint(p))
@@ -17601,7 +17607,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
           char ln[48]; snprintf(ln, sizeof ln, "lv__ow%d_%d", uid, j);
           buf_puts(b, "      "); emit_gc_root_var_refs_h(c, pt, pt_h, ln, b); buf_puts(b, "\n");
         }
-        if (g_ren.n < MAX_RENAME) ren_push(pn, "_ow%d_%d", uid, j);
+        ren_push(pn, "_ow%d_%d", uid, j);
       }
       g_ren.n = ren_base;
       g_cg.self.ctor_self = sv_cs; g_cg.self.ctor_self_deref = sv_csd;
@@ -17722,7 +17728,7 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
       emit_gc_root_var_h(c, pr.as_ty, pr.handle, vn, &d);
       buf_puts(&d, " ");
     }
-    if (pv && g_ren.n < MAX_RENAME) {
+    if (pv) {
       emit_pd_cell_alias_into(c, pv, vn + 3, &d, 0);
       ren_push(m->pnames[i], "_bd%d_%d", t, i);
     }
@@ -19734,7 +19740,7 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
   if (!cplan_super_gathered(c, id, &lo, &hi)) return -1;
   const NodeTable *nt = c->nt;
   int ct;
-  char gv[256];
+  char gv[SP_NAMES_BUF];
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     /* (the builtin takes no keywords: this method's are one more positional Hash) */
     int kwpos = zsuper_has_keywords(c, s);
@@ -27620,7 +27626,6 @@ typedef struct EmitUnitState {
      the block left its frame, and a lazy chain in a later unit read the
      dead frame's self */
   int ie_depth;
-  CgSubBang sub_bang;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -27631,7 +27636,6 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->views = view_mark();
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
-  s->sub_bang = g_sub_bang;
   s->cg = g_cg;
   s->pre = g_pre;
   s->indent = g_indent;
@@ -27647,7 +27651,6 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   view_unwind(s->views);
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
-  g_sub_bang = s->sub_bang;
   g_cg = s->cg;
   g_pre = s->pre;
   g_indent = s->indent;

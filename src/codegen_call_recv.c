@@ -20655,6 +20655,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
          dispatch does not, keeps its universal fallback. */
       /* (a countless one the call boxes: a yield's, where the analysis typed the call poly for a site whose block
          answers more than one kind, yield_recv_builtin_every_site) */
+      ;  /* (a declaration right after a label is C23, which clang before 18 refuses) */
       int boxed_cycle = argc == 0 && repr_of(c, id).as_ty == TY_POLY && repr_of(c, id).kind == RK_BOXED;
       if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
           ((argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) ||

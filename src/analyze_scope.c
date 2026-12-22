@@ -12644,6 +12644,25 @@ static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
   int rs = root ? builtin_core_class_slot(root) : -1, ms = builtin_core_class_slot(mod);
   return rs >= 0 && ms >= 0 && builtin_core_is_a(rs, ms);
 }
+/* Does module mod_id (or a module it includes) define an instance method Object or Kernel has, or a
+   module_function? An include of it in Object stays as it was (not late): its copies' guard would reach Object's
+   or Kernel's method by super, and a private copy's visibility is read at the call, ahead of the guard. */
+static int mod_defines_object_name(Compiler *c, int mod_id, int depth) {
+  if (mod_id < 0 || depth > 8) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id != mod_id || !sc->name) continue;
+    /* (a module_function's method, whose instance copy is private: its visibility is read where the call is) */
+    if (sc->is_cmethod && sc->def_node >= 0 && nt_kind(c->nt, sc->def_node) == NK_DefNode &&
+        nt_ref(c->nt, sc->def_node, "receiver") < 0) return 1;
+    if (sc->is_cmethod) continue;
+    if (builtin_instance_method_known("Object", sc->name) || builtin_instance_method_known("Kernel", sc->name) ||
+        core_method_vis("Object", sc->name, 1, NULL) != 0) return 1;
+  }
+  for (int k = 0; k < c->classes[mod_id].nincluded_mods; k++)
+    if (mod_defines_object_name(c, c->classes[mod_id].included_mods[k], depth + 1)) return 1;
+  return 0;
+}
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -12655,7 +12674,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
      copies under guarded hidden names, which no call on a class reached) */
   const char *cn = c->classes[ci].name;
   int core = is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME) || ci == module_reopen_class(c);
-  int unplaced = 0, late = core ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
+  /* (...but Object's, a top-level include above all, as a program class's: the copies are the program module's
+     methods, and an include that runs after a call may have reached the name leaves its copies guarded from its
+     point, as a reopening's does) */
+  int obj = core && sp_streq(cn, "Object");
+  int unplaced = 0, late = core && !obj ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
   if ((nt_is_const_ref_kind(sk)) &&
@@ -12676,6 +12699,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
     int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
+    /* (Object's include is late only where code may run ahead of it: prog_code_runs_before. Not one of a module
+       with a name Object or Kernel has, or a module_function (mod_defines_object_name): a call that runs ahead of
+       it still finds the module's method, a wrong answer left as it was) */
+    if (obj && !mx[j].conditional && (mod_defines_object_name(c, mod_id, 0) || !prog_code_runs_before(nt, mx[j].stmt)))
+      jlate = -1;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;

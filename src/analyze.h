@@ -1200,6 +1200,8 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
    one the record does not hold, a mixin's module is not known, or past
    cap. */
 typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
+/* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
+int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
 /* Instance versions reachable at a capture from this point on. A
    builtin mixin already answering the name ends the search. For one

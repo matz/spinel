@@ -37889,6 +37889,7 @@ static int bx_guard_arm_names(const NodeTable *nt, int def, const char *cls) {
   const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
   for (int f = bn > 0 ? bb[0] : -1, g = 0; f >= 0 && nt_kind(nt, f) == NK_IfNode && g < 64; f = nt_ref(nt, f, "subsequent"), g++) {
     int pr = nt_ref(nt, f, "predicate"), an = 0;
+    if (pr >= 0 && nt_kind(nt, pr) == NK_AndNode) pr = nt_ref(nt, pr, "left");   /* (`is_a?(K) && $mark`) */
     const char *pn = pr >= 0 && nt_kind(nt, pr) == NK_CallNode ? nt_str(nt, pr, "name") : NULL;
     if (!pn || !sp_streq(pn, "is_a?")) continue;
     int args = nt_ref(nt, pr, "arguments");
@@ -53823,6 +53824,134 @@ static int mo_vis_changed(const NodeTable *nt, int n0, const char *cn, const cha
    the body): each arm leaves its branch for Object's guarded method as the body's own defs do, and the branch
    keeps the def's value, the name's Symbol, beside the mark the arm's branch writes, which the dispatcher reads.
    The condition stays in the class body, with its self and constants. Appends the arms to *out. */
+/* ---- may a call run ahead of a guard class's reopening? ----
+   Object's method a reopening becomes is there from the start of the program. Where some statement ahead of the
+   reopening in the load order may run code, a call of the name there finds the builtin's method, or none, in
+   CRuby: the reopening then writes a mark of its own where it stands, which the moved method tests beside is_a?
+   (mo_cond_mark), and the builtin answers until it is set. Where everything ahead is one of the forms below, the
+   order is certain and the method is as it was. Erring on the side of the mark:
+     - a def (top-level or of a body), an alias, a literal constant write (`X = 1`, `Y = %w[a b].freeze`);
+     - a class or module body of those forms, whose header names constants (a superclass's `inherited` and the
+       program's mixin hooks are code: with one of them defined, a header with a superclass or a mixin is not);
+     - a visibility word, an attr_* or alias_method of literal names, an include, extend or prepend of
+       constants in a body;
+     - a require of a file whose top level is all of these, or of a library with no file of the program's.
+   (Once the load record exists, a call it places after the reopening could drop the read: not done, the record
+   is made after this step.) */
+typedef struct { const NodeTable *nt; int hooks; unsigned char *seen; int target, found; } MoInert;
+static int mo_inert_list(MoInert *s, int list, int top);
+static int mo_inert_lit(const NodeTable *nt, int v) {
+  NodeKind k = nt_kind(nt, v);
+  switch (k) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_NilNode:
+  case NK_TrueNode: case NK_FalseNode: case NK_RationalNode: case NK_ImaginaryNode: case NK_RegularExpressionNode:
+    return 1;
+  case NK_ArrayNode: {
+    int n = 0; const int *e = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++) if (!mo_inert_lit(nt, e[i])) return 0;
+    return 1;
+  }
+  case NK_CallNode: {   /* (`.freeze` of a literal) */
+    const char *nm = nt_str(nt, v, "name");
+    int r = nt_ref(nt, v, "receiver"), ac = 0;
+    nt_call_args(nt, v, &ac);
+    return nm && sp_streq(nm, "freeze") && r >= 0 && !ac && nt_ref(nt, v, "block") < 0 && mo_inert_lit(nt, r);
+  }
+  default: return 0;
+  }
+}
+static int mo_inert_word(const NodeTable *nt, int s) {
+  static const char *const words[] = { "private", "public", "protected", "module_function", "private_constant",
+                                       "attr_reader", "attr_writer", "attr_accessor", "attr", "alias_method",
+                                       "private_class_method", "public_class_method", NULL };
+  const char *nm = nt_str(nt, s, "name");
+  if (!nm || nt_ref(nt, s, "receiver") >= 0 || nt_ref(nt, s, "block") >= 0) return 0;
+  int w = 0;
+  for (int i = 0; words[i] && !w; i++) w = sp_streq(nm, words[i]);
+  int mix = sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend");
+  if (!w && !mix) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+  for (int i = 0; i < ac; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (mix ? !nt_is_const_ref_kind(ak) : !nt_is_str_or_sym_kind(ak)) return 0;
+  }
+  return 1;
+}
+static int mo_inert_stmt(MoInert *s, int st, int top) {
+  const NodeTable *nt = s->nt;
+  if (st == s->target) { s->found = 1; return 1; }
+  NodeKind k = nt_kind(nt, st);
+  switch (k) {
+  case NK_DefNode: case NK_AliasMethodNode: case NK_NilNode: return 1;
+  case NK_ConstantWriteNode: return mo_inert_lit(nt, nt_ref(nt, st, "value"));
+  case NK_GlobalVariableWriteNode: return nt_int(nt, st, "disp_made", 0) && mo_inert_lit(nt, nt_ref(nt, st, "value"));   /* (a mark) */
+  case NK_CallNode: return !top && mo_inert_word(nt, st) && (!s->hooks || !nt_str(nt, st, "name") ||
+                                                              (!sp_streq(nt_str(nt, st, "name"), "include") &&
+                                                               !sp_streq(nt_str(nt, st, "name"), "extend") &&
+                                                               !sp_streq(nt_str(nt, st, "name"), "prepend")));
+  case NK_ClassNode: case NK_ModuleNode: {
+    int cp = nt_ref(nt, st, "constant_path");
+    if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+    int sc = k == NK_ClassNode ? nt_ref(nt, st, "superclass") : -1;
+    if (sc >= 0 && (s->hooks || !nt_is_const_ref_kind(nt_kind(nt, sc)))) return 0;
+    int b = nt_ref(nt, st, "body");
+    return b < 0 || mo_inert_list(s, b, 0);
+  }
+  case NK_LoadNode: {
+    int tf = (int)nt_int(nt, st, "target_file", -1);
+    if (tf < 0) return !nt_ref(nt, st, "argument") || nt_str(nt, st, "path") != NULL;   /* (a library, a literal path) */
+    if (!s->seen) return 0;   /* (a require in a body) */
+    if (tf >= nt_nroots(nt) || s->seen[tf]) return 1;
+    s->seen[tf] = 1;
+    /* (a library the compiler carries, lib/, builtins/ or a package: none of the program's code) */
+    int nf = (int)nt_int(nt, nt_root(nt, tf), "node_file", -1), tier = nt_file_tier(nt, nf);
+    if ((tier == SP_LIB_LIB || tier == SP_LIB_BUILTIN || tier == SP_LIB_PACKAGE) &&
+        nt_int(nt, s->target, "node_file", -2) != nf) return 1;
+    return mo_inert_list(s, nt_ref(nt, nt_root(nt, tf), "statements"), 1);
+  }
+  default: return 0;
+  }
+}
+/* (every statement of list up to the target, which ends the walk) */
+static int mo_inert_list(MoInert *s, int list, int top) {
+  const NodeTable *nt = s->nt;
+  if (list < 0) return 1;
+  if (nt_kind(nt, list) != NK_StatementsNode) return mo_inert_stmt(s, list, top);
+  int n = 0; const int *b = nt_arr(nt, list, "body", &n);
+  for (int i = 0; i < n && !s->found; i++) if (!mo_inert_stmt(s, b[i], top)) return 0;
+  return 1;
+}
+/* Is everything ahead of the reopening m (a top-level class header) in the load order one of the forms above?
+   (its own body's statements ahead of a def are asked as the body is walked: mo_inert_body_stmt) */
+static int mo_reopen_first(const NodeTable *nt, int m, int hooks) {
+  MoInert s = { nt, hooks, sp_xcalloc((size_t)nt_nroots(nt) + 1, 1), m, 0 };
+  s.seen[0] = 1;
+  int ok = mo_inert_list(&s, nt_ref(nt, nt_root(nt, 0), "statements"), 1) && s.found;
+  free(s.seen);
+  return ok;
+}
+/* May code run ahead of top-level statement (or statement of a top-level class body) st in the load order: is
+   some statement ahead of it other than the forms mo_reopen_first lists? 1 too where st is not found. Read from
+   the program's text; process_include_body asks it of an include in Object. */
+static int mo_program_hooks(const NodeTable *nt);
+int prog_code_runs_before(const NodeTable *nt, int st) {
+  return !mo_reopen_first(nt, st, mo_program_hooks(nt));
+}
+static int mo_inert_body_stmt(const NodeTable *nt, int st, int hooks) {
+  MoInert t = { nt, hooks, NULL, -1, 0 };
+  return mo_inert_stmt(&t, st, 0);
+}
+/* Does the program define a method a class header or a mixin runs (inherited, included, ...)? */
+static int mo_program_hooks(const NodeTable *nt) {
+  static const char *const hk[] = { "inherited", "included", "extended", "prepended", "append_features",
+                                    "prepend_features", "extend_object", "method_added", "singleton_method_added", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    for (int i = 0; nm && hk[i]; i++) if (sp_streq(nm, hk[i])) return 1;
+  }
+  return 0;
+}
+
 /* (a def under a condition that desugar_conditional_defs left as it was, `case` or a name another method
    answers: its place in the branch becomes a write of a mark of its own, `$__spinel_bro<N> = true`, which
    Object's method tests beside is_a?, its "mo_cond_mark") */
@@ -53879,6 +54008,11 @@ static void mo_take_cond_arms(NodeTable *nt, int n0, int n, int **out, int *nout
 /* Where the branch of a def under a condition of a name the guard class's builtin has did not run, the builtin's
    method answers (`class Regexp; case x when 1 then def source`): `self.m(a, b)` past Object's method, for a def of
    required parameters alone; NotImplementedError for any other, -1 when the builtin has no method of the name. */
+/* (A name a program's module among g's ancestors also defines, `module Comparable; def m` beside `class Complex;
+   def m`, called on a Complex ahead of the reopening: CRuby answers with the module's method, this raises
+   NoMethodError. `Comparable.instance_method(:m).bind_call(self)` here does not reach it, a program module's
+   method being compiled for a Complex only where the call names it; an else that calls a Complex copy of the
+   module's method would.) */
 static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mname) {
   if (!builtin_owns_instance_method(g, mname)) return -1;
   int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
@@ -53909,7 +54043,9 @@ static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mnam
 static int mo_params_sig(const NodeTable *nt, int def, char *out, size_t cap);
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, bro_serial = 0;
+  int n0 = nt->count, changed = 0, bro_serial = 0, hooks = -1;
+  struct { const char *name, *g, *mark; } *rtq = NULL;   /* (a new name a marked def adds: respond_to? asks the mark) */
+  int nrtq = 0, crtq = 0;
   int root = nt->root_id;
   int rst = root >= 0 ? nt_ref(nt, root, "statements") : -1;
   if (rst < 0) return 0;
@@ -53928,14 +54064,37 @@ int desugar_builtin_reopen_methods(Compiler *c) {
     /* a program's own class of the name (with a superclass) is its own */
     if (class_def_super(nt, m) >= 0 || mo_program_owns(c, nt, n0, cn)) continue;
     int b = class_def_body(nt, m);
-    int bn = 0; const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    int bn = 0; const int *bs0 = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    int *bs = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1));
+    if (bn) memcpy(bs, bs0, sizeof(int) * (size_t)bn);
     int *keep = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1)); int nk = 0;
     int *arms = NULL, narms = 0, carms = 0;
+    /* (may a call run ahead of this reopening, or ahead of a def in its body: mo_reopen_first) */
+    if (hooks < 0) hooks = mo_program_hooks(nt);
+    int first = mo_reopen_first(nt, m, hooks), body_ok = 1;
     for (int k = 0; k < bn; k++)
       if (nt_kind(nt, bs[k]) != NK_DefNode) mo_take_cond_arms(nt, n0, bs[k], &arms, &narms, &carms, &bro_serial);
     for (int k = 0; k < bn + narms; k++) {
       int d = k < bn ? bs[k] : arms[k - bn];
+      int sure = first && body_ok;
+      if (k < bn && body_ok) body_ok = mo_inert_body_stmt(nt, d, hooks);
       if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) { keep[nk++] = d; continue; }
+      /* (a def a call may meet ahead of: a mark where it stands, which Object's method tests) */
+      if (k < bn && !sure && nt_str(nt, d, "name") && !mo_object_defines(nt, n0, nt_str(nt, d, "name"))) {
+        char mark[48];
+        snprintf(mark, sizeof mark, "$__spinel_bro%d", ++bro_serial);
+        int wk = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
+        nt_node_set_str(nt, wk, "name", mark);
+        nt_node_set_int(nt, wk, "disp_made", 1);
+        nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, d, "TrueNode"));
+        nt_node_set_str(nt, d, "mo_cond_mark", mark);
+        keep[nk++] = wk;
+        if (!builtin_owns_instance_method(g, nt_str(nt, d, "name"))) {
+          SP_VEC_ENSURE(rtq, crtq, nrtq + 1, 8);
+          rtq[nrtq].name = nt_str(nt, d, "name"); rtq[nrtq].g = g; rtq[nrtq].mark = nt_str(nt, d, "mo_cond_mark");
+          nrtq++;
+        }
+      }
       /* def m(...) = if is_a?(K) then body else raise NoMethodError, "..." end,
          in a fresh `class Object` at the top level */
       const char *mname = nt_str(nt, d, "name");
@@ -53993,8 +54152,13 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       if (cmark) {
         int both = fwd_new_node_like(nt, d, "AndNode"), rd = fwd_new_node_like(nt, d, "GlobalVariableReadNode");
         nt_node_set_str(nt, rd, "name", cmark);
+        /* (a plain read of the mark, the branch likely: __reopen_ran. A call the load record places after the
+           reopening could go without the read; the record is made after this step, and dropping it there is a
+           change to the codegen of this predicate, left for now) */
+        int ran = ast_call_args(nt, -1, "__reopen_ran", &rd, 1);
+        nt_mark_builtin_call(nt, ran);
         nt_node_set_ref(nt, both, "left", pred);
-        nt_node_set_ref(nt, both, "right", rd);
+        nt_node_set_ref(nt, both, "right", ran);
         pred = both;
       }
       nt_node_set_ref(nt, ifn, "predicate", pred);
@@ -54080,8 +54244,9 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       free(nr);
       changed = 1;
     }
-    if (nk != bn) nt_node_set_arr(nt, b, "body", keep, nk);
+    if (nk != bn || (bn && memcmp(keep, bs, sizeof(int) * (size_t)nk) != 0)) nt_node_set_arr(nt, b, "body", keep, nk);
     free(keep);
+    free(bs);
     free(arms);
     if (nk == 0 && b >= 0) {
       /* nothing left: the reopening itself goes */
@@ -54089,6 +54254,27 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       changed = 1;
     }
   }
+  /* a respond_to? of a name a marked def adds answers no for a value of the class until the mark is set: it asks
+     `__reopen_ahead(recv, "Regexp", $mark)`, nil there (whose answer is no) */
+  for (int id = 0; nrtq && id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "respond_to?")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    NodeKind ak = ac >= 1 ? nt_kind(nt, av[0]) : NK_NONE;
+    const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    for (int i = 0; q && i < nrtq; i++) {
+      if (!sp_streq(q, rtq[i].name)) continue;
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0) r = fwd_new_node_like(nt, id, "SelfNode");
+      int gr = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+      nt_node_set_str(nt, gr, "name", rtq[i].mark);
+      int args[3] = { r, ast_str(nt, rtq[i].g), gr };
+      int w = ast_call_args(nt, -1, "__reopen_ahead", args, 3);
+      nt_mark_builtin_call(nt, w);
+      nt_node_set_ref(nt, id, "receiver", w);
+      changed = 1;
+    }
+  }
+  free(rtq);
   free(mv);
   if (changed) comp_grow_node_arrays(c);
   return changed;

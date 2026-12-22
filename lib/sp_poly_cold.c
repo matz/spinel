@@ -4911,6 +4911,13 @@ SP_COLD sp_RbVal sp_poly_arr_get_typed(sp_RbVal a, sp_int i) { a = sp_arr_res(a)
   }
 }
 
+/* The value a respond_to? of a method a reopening of builtin class cls adds asks: nil, which answers no such
+   method, where v is a cls and the reopening has not run yet (its mark unset); v otherwise. */
+sp_RbVal sp_reopen_ahead(sp_RbVal v, const char *cls, sp_RbVal mark) {
+  if (!sp_poly_truthy(mark) && sp_poly_kind_of_builtin(v, cls)) return sp_box_nil();
+  return v;
+}
+
 /* The super of a mixin feature hook (append_features, prepend_features) whose parameter the hook may have
    written: 1 where it still holds the class or module the mixin was given, which then mixes in. A class or
    module other than that one raises NotImplementedError (the hook was expanded for its includer alone); any

@@ -17523,6 +17523,7 @@ static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, cons
    between p0 and p1: a module that has or may have the name mixed into a
    class on it, code the record cannot follow run on one of them that may
    define (LR_OPAQUE_DEFINES)? */
+static int lr_hist_mixed_at(Compiler *c, const LrHist *h);
 static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPoint p0, LoadPoint p1) {
   LoadRecord *r = c->lrec;
   int nk = 0, nc = 0;
@@ -17540,6 +17541,10 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       /* (an unreopened builtin module that lacks the name moves nothing for it, as elab_chain_settled reads it) */
       if (lr_mixin_lacks(c, m, name)) continue;
+      /* (a module's one version that its one mixin makes a method of the class: a change point of the span,
+         lr_span_take, whose cell is written at the mixin) */
+      int mmod = sg || m->node < 0 ? -1 : elab_mixin_module(c, m);
+      if (mmod >= 0 && lr_hist_mixed_at(c, lr_hist(r, mmod, 0, name, 0)) == m->node) continue;
       if (lr_inside(c, m->node, p0, p1) &&
           (lr_mixin_class(c, m) < 0 || lr_search(c, m->mod, 0, name, -1, p1, 1, 0, NULL, 0) != ELAB_NO)) return 1;
     }
@@ -17573,6 +17578,8 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
       if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
+      /* (one whose version's cell its statement writes, lr_hist_mixed_at: the versions tell it apart) */
+      if (!sg && m->node >= 0 && lr_hist_mixed_at(c, lr_hist(r, m->mod, 0, name, 0)) == m->node) continue;
       if (elab_mixin_may(c, m) || elab_cmp(elab_point_of(c, m->node), p) != PROG_BEFORE) return 0;
     }
   }
@@ -19910,12 +19917,32 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
 }
 
 typedef struct { int m, nh, any, *cp; } LrSpanAcc;
+/* The mixin statement where module history h's one version becomes a class's method (elab_version_mixed_at), -1 */
+static int lr_hist_mixed_at(Compiler *c, const LrHist *h) {
+  if (!h || h->n != 1) return -1;
+  ElabVersion v = { &h->v[0], (int)(h - c->lrec->hist), 0, 1 };
+  return elab_version_mixed_at(c, &v);
+}
+static void lr_span_cp(LrSpanAcc *s, int seq) {
+  if (!(s->m & (s->m - 1))) s->cp = sp_xrealloc(s->cp, sizeof(int) * (size_t)(s->m ? 2 * s->m : 1));
+  int k = s->m++;
+  while (k > 0 && s->cp[k - 1] > seq) { s->cp[k] = s->cp[k - 1]; k--; }
+  s->cp[k] = seq;
+}
 /* history h's versions inside the window (p0, p1), when it is one of cls's ancestors' */
 static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoint p0, LoadPoint p1, int post, LrSpanAcc *s) {
   /* (a module's singleton is on its own singleton's chain alone: one that extends it takes its instance methods) */
   int msg = h->b && h->a != cls && h->a >= 0 && h->a < c->nclasses && comp_class_is_module(c, &c->classes[h->a]);
   if ((h->b != sg && !sg) || msg || !lr_in_ancestry(c, cls, sg, h->a, p1)) return;
   int had = s->m;
+  /* (a module's version a class meets from its one mixin on: the change is at the mixin, lr_chain_moves passes it) */
+  int mixed = sg ? -1 : lr_hist_mixed_at(c, h);
+  if (mixed >= 0) {
+    LoadPoint q = elab_point_of(c, mixed);
+    if (lr_inside(c, mixed, p0, p1) && elab_cmp(p0, q) == PROG_BEFORE && elab_cmp(q, p1) == PROG_BEFORE) lr_span_cp(s, q.seq);
+    s->nh += s->m > had;
+    return;
+  }
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
     /* (a version a body makes that first runs after the load is in a window that reaches past it: LoadRecord.post) */
@@ -19923,10 +19950,7 @@ static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoin
     if (!lr_is_version(v) || (v->body ? after : !lr_inside(c, v->node, p0, p1))) continue;
     LoadPoint q = elab_point_of(c, v->node);
     if (v->may || elab_cmp(p0, q) != PROG_BEFORE || elab_cmp(q, p1) != PROG_BEFORE) { s->any = 1; continue; }
-    if (!(s->m & (s->m - 1))) s->cp = sp_xrealloc(s->cp, sizeof(int) * (size_t)(s->m ? 2 * s->m : 1));
-    int k = s->m++;
-    while (k > 0 && s->cp[k - 1] > q.seq) { s->cp[k] = s->cp[k - 1]; k--; }
-    s->cp[k] = q.seq;
+    lr_span_cp(s, q.seq);
   }
   s->nh += s->m > had;
 }
@@ -31393,6 +31417,50 @@ int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
     }
   }
   return 0;
+}
+/* The include or prepend that makes module version v a method of a class, where a call may run between the two: v
+   the one def of its name in a module's history, before the module's one mixin (of any kind, in the whole program),
+   which a query can run ahead of (its ancestry cell, elab_mixin_anc_late) and which surely runs where it stands. A
+   class reaches v only through that mixin, so its version cell is written there rather than at the def
+   (ver_write_version): a call between the two meets what answered before the mixin. The mixin's statement node, or
+   -1. Each module's mixins are counted once per change of the record's mixins. */
+int elab_version_mixed_at(Compiler *c, const ElabVersion *v) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !v || !v->v || v->v->kind != LR_DEF || v->hist < 0 || v->hist >= r->nhist) return -1;
+  /* (a def that surely runs where it stands: none in a body or block, none under a condition) */
+  if (v->v->body || v->v->may || v->v->unplaced || v->v->node < 0 || elab_point_may(c, v->v->node)) return -1;
+  const LrHist *h = &r->hist[v->hist];
+  if (h->b || h->n != 1 || h->a < 0 || h->a >= c->nclasses || !comp_class_is_module(c, &c->classes[h->a])) return -1;
+  static const LoadRecord *memo_r;
+  static unsigned memo_edits;
+  static int memo_n, *edge;   /* (per module: -1 none, -2 more than one, else (cls + 1) << 16 | mixin index, main's 0) */
+  if (memo_r != r || memo_edits != r->mix_edits + 1 || memo_n != c->nclasses) {
+    memo_r = r; memo_edits = r->mix_edits + 1; memo_n = c->nclasses;
+    edge = sp_xrealloc(edge, sizeof *edge * (size_t)(c->nclasses ? c->nclasses : 1));
+    for (int k = 0; k < c->nclasses; k++) edge[k] = -1;
+    for (int k = LR_MAIN; k + 1 < r->ncls && k < c->nclasses; k++) {
+      const LrClass *kc = lr_class(r, k);
+      for (int i = 0; kc && i < kc->nmix && i < 0xffff; i++) {
+        int mod = elab_mixin_module(c, &kc->mix[i]);
+        /* (the same class's mixin of it again changes nothing, CRuby's no-op re-include: the first stands) */
+        if (mod < 0 || mod >= c->nclasses) continue;
+        const LrMixin *was = edge[mod] >= 0 && (edge[mod] >> 16) == k + 1 ? &kc->mix[edge[mod] & 0xffff] : NULL, *now = &kc->mix[i];
+        int again = was && !was->cond && !was->may && !now->cond && !now->may && !elab_mixin_may(c, was) && !elab_mixin_may(c, now) &&
+                    elab_cmp(elab_point_of(c, was->node), elab_point_of(c, now->node)) == PROG_BEFORE;
+        edge[mod] = edge[mod] == -1 ? ((k + 1) << 16 | i) : again ? edge[mod] : -2;
+      }
+    }
+  }
+  if (edge[h->a] < 0) return -1;
+  int k = (edge[h->a] >> 16) - 1;
+  const LrMixin *m = &lr_class(r, k)->mix[edge[h->a] & 0xffff];
+  /* (main's and Object's: where code may run ahead of it, as process_include_body makes it late) */
+  int obj = k == LR_MAIN || k == comp_core_class(c, CORE_OBJECT);
+  if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || m->node < 0 || m->cond || m->may || !m->applied ||
+      elab_mixin_may(c, m) || !(obj ? prog_code_runs_before(c->nt, m->node) : elab_mixin_anc_late(c, k, m)))
+    return -1;
+  LoadPoint d = elab_point_of(c, v->v->node), at = elab_point_of(c, m->node);
+  return d.region >= 0 && at.region >= 0 && elab_cmp(d, at) == PROG_BEFORE ? m->node : -1;
 }
 /* elab_runs_below's walk of d's chain: the first owner with an entry of the name decides */
 typedef struct { Compiler *c; const char *name; int upto; const int *nodes; int n, entry, o; } LrBelow;

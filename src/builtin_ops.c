@@ -410,6 +410,12 @@ static const BuiltinOp bop_rows[] = {
   /* (a visibility word's name that is no method where it runs: NameError#name is the Symbol) */
   { BOP_KERNEL, "__word_missing", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_lookup_absent($b0, $s1, 0, $s2, $s3)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
+  /* (the receiver a respond_to? of a reopened guard class's method asks, nil for a value of that class until the
+     reopening's mark is set: desugar_builtin_reopen_methods) */
+  { BOP_KERNEL, "__reopen_ahead", 3, 3, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "sp_reopen_ahead($b0, $s1, $b2)", 0, 0, BOPF_INTERNAL },
+  /* (the reopening's mark where Object's method tests it: a plain read of the Boolean, the branch likely) */
+  { BOP_KERNEL, "__reopen_ran", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "SP_LIKELY(sp_poly_truthy($b0))", 0, 0, BOPF_INTERNAL },
   /* (a feature hook's super where the hook may have written its parameter: the value is still the one given,
      else NotImplementedError or TypeError, lr_feat_supers) */
   { BOP_KERNEL, "__feat_base_same", 3, 3, BF_NONE, TY_BOOL, BOPE_TEMPLATE,

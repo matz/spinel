@@ -33,7 +33,7 @@ typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int a
    dropped the 17th on, and the call then bound nil past the 16th). */
 typedef struct { sp_Proc *target; sp_int arity; sp_int nargs; sp_RbVal args[]; } sp_Curry;
 
-sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);   /* defined in the generated TU */
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);   /* lib/sp_proc.c */
 /* The proc calling convention's boxed side channel: how many arguments it
    carries. Every publisher, the GC scan that keeps them alive, and the gates
    that decline a longer call read this one name -- a second copy of the

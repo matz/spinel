@@ -40,6 +40,16 @@ static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, 
    loop's. */
 /* (set while a fetch whose answer is an Integer or Float with its nil emits its block's tail: the value with its
    nil, as the hit keeps it, emit_hash_fetch_block) */
+/* A block the call runs itself, handed no keywords: its keyword
+   parameters take their defaults and a **kwrest an empty Hash, as a
+   yield of no keywords binds them (emit_block_kw_binds). */
+static int g_fallback_kw_bound;   /* (set where the bind given already bound them: emit_single_yield_binds) */
+static void emit_fallback_kw_binds(Compiler *c, int blk, Buf *b) {
+  if (g_fallback_kw_bound || blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) return;
+  const char *k0 = block_keyword_name(c, blk, 0), *kr = block_kwrest_name(c, blk);
+  if (!k0 && !kr) return;
+  emit_block_kw_binds(c, blk, -1, comp_scope_of(c, blk), b, 0, 1, NULL);
+}
 static int g_fallback_oint;
 static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, int boxed, TyKind vt, Buf *b) {
   int body = nt_ref(c->nt, blk, "body");
@@ -47,6 +57,7 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
   const char *empty = vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt);
   buf_puts(b, "({ ");
   if (bind) buf_puts(b, bind);
+  emit_fallback_kw_binds(c, blk, b);
   if (emit_blk_value_in_frame(c, blk, vt, 0, b)) {
     buf_puts(b, "; })");
     return;
@@ -1972,6 +1983,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     else if (blk >= 0) {
       buf_puts(b, " ({ ");
       emit_fetch_blk_param(c, id, blk, TY_INT, ti, b);
+      emit_fallback_kw_binds(c, blk, b);
       /* The value with its setup, after the parameter is bound: left in
          g_pre the setup ran ahead of the whole call, on the nil the
          parameter starts as. */
@@ -2880,6 +2892,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
        (original) index to the block; its value is the result */
     buf_puts(b, " ({ ");
     emit_fetch_blk_param(c, id, blk, TY_INT, ti, b);
+    emit_fallback_kw_binds(c, blk, b);
     /* the value with its setup after the parameter is bound, as above */
     int one_b = !boxed && !fo && et == TY_STRING;
     if (fo) emit_blk_value_as_o(c, blk, et, b);
@@ -7431,9 +7444,10 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
 static void emit_hash_fetch_values_miss(Compiler *c, int id, int blk, int tp, int th, int key, Buf *b) {
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) {
     Buf bind = {0};
-    if (!emit_single_yield_binds(c, blk, key, &bind, 0, 1))
-      emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
+    if (emit_single_yield_binds(c, blk, key, &bind, 0, 1)) g_fallback_kw_bound = 1;
+    else emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
     emit_fallback_block_value(c, blk, bind.p, 1, TY_POLY, b);
+    g_fallback_kw_bound = 0;
     free(bind.p);
     return;
   }
@@ -9414,6 +9428,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(!live, dh), value, str_face_conv_close(!live, dh));
       }
     }
+    /* keyword parameters take their defaults, a **kwrest an empty Hash */
+    if (block_keyword_name(c, blk, 0) || block_kwrest_name(c, blk))
+      emit_block_kw_binds(c, blk, -1, comp_scope_of(c, blk), g_pre, g_indent + 1, 0, NULL);
     /* a `next` continues this C loop: it leaves only the frames and rescue
        handlers its body opens, not a begin around the scan */
     CgLoopState sv_loop = cg_loop_enter();

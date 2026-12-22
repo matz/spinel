@@ -2268,6 +2268,9 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     snprintf(ms, sizeof ms, "sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)", ts, tpos, tms, tme, tms);
     emit_iter_bind_rest(c, block, named ? 1 : 0, TY_STRING, ms, g_pre, g_indent + 1);
   }
+  /* keyword parameters take their defaults, a **kwrest an empty Hash */
+  if (block_keyword_name(c, block, 0) || block_kwrest_name(c, block))
+    emit_block_kw_binds(c, block, -1, comp_scope_of(c, block), g_pre, g_indent + 1, 0, NULL);
   IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
   int save = g_indent; g_indent++;
   /* CRuby stringifies a non-string block value (gsub { 2 } -> "2"): box a

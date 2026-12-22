@@ -20,7 +20,7 @@
  * Process.spawn(cmd, *args, opts) -> child pid
  * Process.waitpid2(pid) -> [pid, raw_status]
  *
- * opts is a PolyArray with these slots (the last two are optional):
+ * opts is a PolyArray with these slots (slots after 7 are optional):
  *   [0] in_fd        - Integer fd (>= 0), -1 for false/nil/absent, -2 for :close (SP_SPAWN_FD_CLOSE). An IO
  *                      was resolved to its fd by the codegen; a String
  *                      path was opened here, by sp_process_open_redirect,
@@ -48,6 +48,7 @@
  *                      path, its open flags and its permission. The child
  *                      opens a path itself, so no fd of these is the
  *                      parent's to close.
+ *  [11] close_others - true marks unredirected descriptors past 2 close-on-exec.
  *
  * An IO value in opts[0..2] is resolved to its fd by the codegen (which
  * has access to sp_File_fileno); a String value reaches the runtime
@@ -69,11 +70,15 @@
 #include <unistd.h>
 #include <errno.h>
 #include <limits.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #if defined(_WIN32)
 #include <spawn.h>
 #include <sys/stat.h>
 #else
+#include <dirent.h>
 #include <poll.h>
 #endif
 
@@ -406,6 +411,7 @@ typedef struct {
   const char *chdir_to;      /* NULL for none */
   sp_RbVal env;              /* nil for none */
   int unsetenv_others;
+  int close_limit;            /* exclusive upper bound for close_others, 0 when off */
   /* the descriptors past 2 (slot 10), in the order of the options */
   int nx;
   int xdst[SP_SPAWN_X_MAX];          /* the descriptor of the child */
@@ -415,6 +421,41 @@ typedef struct {
   int xflags[SP_SPAWN_X_MAX], xperm[SP_SPAWN_X_MAX];
   int xtmp[SP_SPAWN_X_MAX];          /* the source held above every target while the streams move */
 } sp_spawn_opts;
+
+/* Lowering RLIMIT_NOFILE leaves descriptors above it open. Sample the
+   highest open descriptor before fork, where readdir may allocate. Keep
+   the soft limit too, for descriptors opened after this scan. */
+static long spawn_close_limit(void) {
+  long limit = sysconf(_SC_OPEN_MAX);
+  if (limit < 0) return -1;
+#ifndef _WIN32
+#ifdef __linux__
+  DIR *dir = opendir("/proc/self/fd");
+#else
+  DIR *dir = opendir("/dev/fd");
+#endif
+  if (dir) {
+    struct dirent *entry;
+    for (;;) {
+      errno = 0;
+      entry = readdir(dir);
+      if (!entry) break;
+      char *end;
+      long fd = strtol(entry->d_name, &end, 10);
+      if (!*end && fd >= limit && fd < INT_MAX) limit = fd + 1;
+    }
+    int error = errno;
+    closedir(dir);
+    if (!error) return limit;
+  }
+  {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_max < INT_MAX &&
+        (long)rl.rlim_max > limit) limit = (long)rl.rlim_max;
+  }
+#endif
+  return limit;
+}
 
 /* Read the options array into *o; owned gets the fds the generated program
    opened for this call (slot 7), which the raises below release. */
@@ -471,6 +512,15 @@ static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
   if (clear.tag != SP_TAG_NIL && clear.tag != SP_TAG_BOOL)
     sp_process_spawn_fail(owned, "ArgumentError", "expected true or false as unsetenv_others");
   o->unsetenv_others = clear.tag == SP_TAG_BOOL && clear.v.b;
+  sp_RbVal others = opts->len > 11 ? opts->data[11] : sp_box_nil();
+  if (others.tag != SP_TAG_NIL && others.tag != SP_TAG_BOOL)
+    sp_process_spawn_fail(owned, "ArgumentError", "expected true or false as close_others");
+  o->close_limit = 0;
+  if (others.tag == SP_TAG_BOOL && others.v.b) {
+    long limit = spawn_close_limit();
+    if (limit < 0) sp_process_spawn_fail(owned, "RuntimeError", "cannot determine open file limit");
+    o->close_limit = limit > INT_MAX ? INT_MAX : (int)limit;
+  }
   if (o->env.tag != SP_TAG_NIL) sp_spawn_env_check(o->env, owned);
 
   /* Slot 10: the descriptors past 2, six values each. The paths stay the
@@ -606,6 +656,25 @@ static int spawn_past_std_place(sp_spawn_opts *o, int *which) {
    for the standard streams only, so a child that reads `3 => r` of an
    IO.pipe with nothing in it yet gets EAGAIN under CRuby too.) */
 
+/* Mark before spawn_past_std_place: dup2 clears FD_CLOEXEC on the targets,
+   including a descriptor redirected to itself through its held copy. An
+   exec that fails leaves the caller's descriptors open. */
+static int spawn_close_others(int limit) {
+#if defined(__linux__) && defined(SYS_close_range)
+  const unsigned cloexec = 1U << 2;  /* CLOSE_RANGE_CLOEXEC since Linux 5.11 */
+  if (syscall(SYS_close_range, 3U, UINT_MAX, cloexec) == 0) return 0;
+#endif
+  for (int fd = 3; fd < limit; fd++) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags < 0) {
+      if (errno == EBADF) continue;
+      return -1;
+    }
+    if (!(flags & FD_CLOEXEC) && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) return -1;
+  }
+  return 0;
+}
+
 /* Apply the options to this process: the directory, the rlimits, the
    process group, then the redirections, in the order the forked child of a
    spawn has always made them. The sources of the redirections are closed in
@@ -642,6 +711,11 @@ static int spawn_opts_apply(sp_spawn_opts *o, int for_exec, int *which) {
       int fl = fcntl(fds[i], F_GETFD);
       if (fl >= 0) fcntl(fds[i], F_SETFD, fl | FD_CLOEXEC);
     }
+  }
+  if (o->close_limit && spawn_close_others(o->close_limit) != 0) {
+    *which = 0;
+    spawn_past_std_release(o);
+    return -1;
   }
   return spawn_past_std_place(o, which);
 }

@@ -21351,6 +21351,18 @@ static void emit_class_const_name(Compiler *c, const char *key, const char *name
   buf_printf(b, "sp_class_assign_name(cst_%s, SPL(\"%s%s%s\"));\n",
              key, prefix ? prefix : "", prefix ? "::" : "", name);
 }
+/* The same for a constant of no fixed kind (`X = [Class.new].first`): it
+   names the class it holds when it holds one, as CRuby names any class a
+   constant's first write holds */
+static void emit_poly_class_const_name(Compiler *c, const char *key, const char *name,
+                                       int owner, Buf *b, int indent) {
+  if (!c->has_anonymous_classes) return;
+  const char *prefix = owner >= 0 ? class_ruby_name(c, owner) : NULL;
+  emit_indent(b, indent);
+  buf_printf(b, "if (cst_%s.tag == SP_TAG_CLASS && cst_%s.cls_id != SP_CLASS_BY_NAME) "
+                "sp_class_assign_name(sp_unbox_class(cst_%s), SPL(\"%s%s%s\"));\n",
+             key, key, key, prefix ? prefix : "", prefix ? "::" : "", name);
+}
 
 /* Is the write `id` inside the body of a `class << self`? Its `self` is the
    singleton class, which no class of the program stands for. */
@@ -21436,6 +21448,12 @@ static void emit_const_target_class_name(Compiler *c, int tgt, const char *nm, B
   int owner;
   if (!const_name_owner(c, tgt, &owner)) return;
   emit_class_const_name(c, nm, nt_str(c->nt, tgt, "name"), owner, b, indent);
+}
+/* (a target of no fixed kind: the class it holds, if it holds one) */
+static void emit_const_target_poly_class_name(Compiler *c, int tgt, const char *nm, Buf *b, int indent) {
+  int owner;
+  if (!const_name_owner(c, tgt, &owner)) return;
+  emit_poly_class_const_name(c, nm, nt_str(c->nt, tgt, "name"), owner, b, indent);
 }
 
 /* After the value is evaluated, before it is stored: a receiver that is not a
@@ -22286,11 +22304,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (!isg && lv->type == TY_POLY && c->has_anonymous_classes) {
       int owner;
       const_name_owner(c, id, &owner);
-      const char *prefix = owner >= 0 ? class_ruby_name(c, owner) : NULL;
-      emit_indent(b, indent);
-      buf_printf(b, "if (cst_%s.tag == SP_TAG_CLASS && cst_%s.cls_id != SP_CLASS_BY_NAME) "
-                    "sp_class_assign_name(sp_unbox_class(cst_%s), SPL(\"%s%s%s\"));\n",
-                 key, key, key, prefix ? prefix : "", prefix ? "::" : "", nm);
+      emit_poly_class_const_name(c, key, nm, owner, b, indent);
     }
     if (!isg) emit_const_write_last_value(lv, key, b, indent);
     return 1;
@@ -22380,6 +22394,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       if (cv->type == TY_CLASS) emit_cpath_recv_name(c, nm, recv_t, b, indent);
     }
     else if (cv->type == TY_CLASS) emit_const_target_class_name(c, tgt, nm, b, indent);
+    else if (cv->type == TY_POLY) emit_const_target_poly_class_name(c, tgt, nm, b, indent);
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
   }

@@ -11597,6 +11597,8 @@ static SP_O0_INLINE void sp_kwargs_list_add(char *list, int *n, int *cnt, const 
    then those written after it, save a key the `**` holds, which keeps the
    `**`'s place. */
 void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *const *required, const char *const *lit, const char *const *unk, int nbefore, int check_unknown);
+/* ...with the names as one space-separated list each (allowed, required) */
+void sp_kwargs_verify_names(sp_RbVal h, const char *allowed, const char *required, int check_unknown);
 static SP_O0_INLINE void sp_kwargs_verify_lit(sp_RbVal h, const char *const *allowed, const char *const *required,
                                  const char *const *lit, const char *const *unk, int check_unknown) {
   sp_kwargs_verify_at(h, allowed, required, lit, unk, -1, check_unknown);

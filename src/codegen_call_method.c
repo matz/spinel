@@ -62,6 +62,7 @@ static void method_param_add(void *data, const char *kind, const char *name) {
   method_param_add_n(&m->entries, &m->n, &m->cap, kind, name, name ? strlen(name) : 0);
 }
 
+static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap);
 static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   const NodeTable *nt = c->nt;
   MethodParams m = {0};
@@ -73,6 +74,22 @@ static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
     for (int i = 0; i < count; i++) method_param_add(&m, ca < 0 ? "rest" : "req", NULL);
   }
   else an_each_parameter(nt, pn4, 1, method_param_add, &m);
+  /* (a define_method block whose keywords its body binds from a **rest of its own, dm_block_keywords_to_rest:
+     the keywords as written stand where that rest does) */
+  const char *sig = nt_str(nt, pn4, "dm_kw_sig");
+  if (sig) {
+    MethodParam *v = NULL;
+    int n = 0, cap = 0;
+    for (int i = 0; i < m.n; i++) {
+      MethodParam *e = &m.entries[i];
+      if (sp_streq(e->kind, "keyrest") && e->name && e->len == 6 && !strncmp(e->name, "__dmkw", 6))
+        method_params_parse(sig, &v, &n, &cap);
+      else method_param_add_n(&v, &n, &cap, e->kind, e->name, e->len);
+    }
+    free(m.entries);
+    *out = v;
+    return n;
+  }
   *out = m.entries;
   return m.n;
 }
@@ -2825,6 +2842,9 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
         NodeKind kk = nt_kind(c->nt, kws[i]);
         if (kk == NK_RequiredKeywordParameterNode) has_req_kw = 1;
       }
+      /* (the keywords a define_method block's body binds: dm_block_keywords_to_rest) */
+      const char *sig = nt_str(c->nt, pn, "dm_kw_sig");
+      if (sig && strstr(sig, "keyreq:")) has_req_kw = 1;
       int kwrp = nt_ref(c->nt, pn, "keyword_rest");
       if (kwrp >= 0) {
         NodeKind kk = nt_kind(c->nt, kwrp);

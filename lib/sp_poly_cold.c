@@ -2958,6 +2958,24 @@ static void sp_kw_error_add(sp_String **list, int *cnt, const char *item) {
   sp_kw_error_append(list, cnt, item);
 }
 
+/* sp_kwargs_verify over names given as one space-separated list each: a define_method block whose method binds
+   its keywords from a **rest of its own (dm_block_keywords_to_rest) checks them so as it starts */
+void sp_kwargs_verify_names(sp_RbVal h, const char *allowed, const char *required, int check_unknown) {
+  SP_GC_ROOT_RBVAL(h);
+  char ab[1024], rb[1024];
+  const char *av[129], *rv[129], *none[1] = { NULL };
+  const char *src[2] = { allowed ? allowed : "", required ? required : "" };
+  char *buf[2] = { ab, rb };
+  const char **out[2] = { av, rv };
+  for (int k = 0; k < 2; k++) {
+    snprintf(buf[k], sizeof ab, "%s", src[k]);
+    int n = 0;
+    for (char *p = strtok(buf[k], " "); p && n < 128; p = strtok(NULL, " ")) out[k][n++] = p;
+    out[k][n] = NULL;
+  }
+  sp_kwargs_verify_at(h, av, rv, none, NULL, -1, check_unknown);
+}
+
 void sp_kwargs_verify_at(sp_RbVal h, const char *const *allowed, const char *const *required, const char *const *lit, const char *const *unk, int nbefore, int check_unknown)
 {
   SP_GC_ROOT_RBVAL(h);

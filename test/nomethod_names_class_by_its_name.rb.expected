@@ -1,0 +1,53 @@
+"NoMethodError: undefined method 'foo' for an instance of MyClass"
+"NoMethodError: undefined method 'foo' for class MyClass"
+"MyClass"
+"#<Class:0x..>"
+"NoMethodError: undefined method 'foo' for an instance of Renamed"
+"NoMethodError: undefined method 'foo' for class Renamed"
+"Named"
+"Named"
+"Renamed"
+"NoMethodError: undefined method 'foo' for an instance of Renamed"
+"NoMethodError: undefined method 'foo' for class Renamed"
+"NoMethodError: undefined method 'foo' for an instance of MyClass"
+"NoMethodError: undefined method 'foo' for an instance of #<Class:0x..>"
+"NoMethodError: undefined method 'foo' for class #<Class:0x..>"
+"NoMethodError: undefined method 'foo' for an instance of #<Class:0x..>"
+"NoMethodError: undefined method 'foo' for an instance of #<Class:0x..>"
+"NoMethodError: undefined method 'foo' for an instance of #<Class:0x..>"
+"NoMethodError: undefined method 'foo' for class #<Class:0x..>"
+"NoMethodError: undefined method 'foo' for module MyMod"
+"NoMethodError: undefined method 'foo' for an instance of Quiet"
+"NoMethodError: undefined method 'foo' for class Quiet"
+"undefined method 'foo' for an instance of Inner"
+true
+[1, 2]
+"undefined method 'bar' for class Inner"
+true
+[3]
+"undefined method 'foo' for an instance of Failing"
+1
+"undefined method 'foo' for an instance of Opt"
+"undefined method 'foo' for class Opt"
+"undefined method 'foo' for an instance of Rest"
+"undefined method 'zork' for an instance of First"
+"undefined method 'zork' for class First"
+"undefined method 'zork' for an instance of Other"
+"undefined method 'zork' for class Other"
+"NoMethodError: private method 'pv' called for an instance of Pa"
+"NoMethodError: private method 'pv' called for an instance of Ch"
+"NoMethodError: undefined method 'zork' for an instance of Ch"
+"undefined method 'missing' for an instance of N1"
+"undefined method 'missing' for an instance of N2"
+1
+"undefined method 'zz' for an instance of On"
+"undefined method 'zz' for an instance of Yn"
+1
+1
+"undefined method 'zz' for an instance of Twice"
+"undefined method 'yy' for an instance of Twice"
+2
+["undefined method 'zz' for an instance of Twice"]
+42
+"undefined method 'zork' for an instance of BagName"
+"undefined method 'zork' for an instance of BagName"

@@ -14538,6 +14538,15 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
      par_nmc, which already accepts a ConstantPathNode parent here */
   const char *par_nm = ((nt_is_const_ref_kind(par_k)))
                        ? nt_str(nt, par_id, "name") : NULL;
+  /* `klass::Errno` on a Class value: the Errno class's number, read at run
+     time (emit_constant_value), an Integer; read as the leaf alone it was
+     the module Errno, a Class */
+  if (nm && sp_streq(nm, "Errno") && par_id >= 0 && !nt_is_const_ref_kind(par_k) && !nt_kind_is_constant(par_k) &&
+      !const_written_through_value(c, nm) && (comp_ntype(c, par_id) == TY_CLASS || comp_ntype(c, par_id) == TY_POLY)) {
+    int *ecands = NULL, nec = comp_const_tail_cands(c, nm, &ecands);
+    free(ecands);
+    if (nec == 0) { *out = TY_INT; return 1; }
+  }
   { TyKind bt = builtin_scoped_const_type(c, par_id, par_nm, nm); if (bt != TY_UNKNOWN) { *out = bt; return 1; } }
   if (par_nm && sp_streq(par_nm, "Integer")) {
     if (nm && (sp_streq(nm, "MAX") || sp_streq(nm, "MIN"))) { *out = TY_UNKNOWN; return 1; } /* raises NameError */

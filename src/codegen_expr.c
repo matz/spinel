@@ -3894,6 +3894,34 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         return 1;
       }
     }
+    /* `klass::Errno` on a Class VALUE: the number of the Errno class the
+       value is or descends from, which only the run knows; off the family
+       NameError, as CRuby's. Read as the leaf alone it answered the
+       top-level module Errno for every receiver, so `x = Errno::EINVAL;
+       x::Errno` was the module, and SystemCallError.new("m", x::Errno)
+       a TypeError. (A constant Errno of the program's keeps the keyed
+       read below.) */
+    if (nm && sp_streq(nm, "Errno") && par_idc >= 0 && !par_nmc && !nt_kind_is_constant(par_tyc_k) &&
+        !const_written_through_value(c, nm)) {
+      int *ecands = NULL, nec = comp_const_tail_cands(c, nm, &ecands);
+      free(ecands);
+      Repr dr = repr_of(c, par_idc);
+      /* (a poly slot carries the class boxed, as the keyed read below unwraps it) */
+      if (nec == 0 && (dr.as_ty == TY_CLASS || (dr.as_ty == TY_POLY && dr.kind == RK_BOXED))) {
+        buf_puts(b, "sp_class_errno_const(");
+        if (dr.kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par_idc, b); buf_puts(b, ")"); }
+        else emit_expr(c, par_idc, b);
+        /* the program's classes named into Errno that are no exceptions,
+           whose names alone would pass for Errno classes' */
+        buf_puts(b, ", sp_class_to_s, (const int[]){");
+        for (int i = 0; i < c->nclasses; i++) {
+          const char *rn = class_ruby_name(c, i);
+          if (rn && !strncmp(rn, "Errno::", 7) && !class_is_exc_subclass(c, i)) buf_printf(b, "%d,", i);
+        }
+        buf_puts(b, "-1})");
+        return 1;
+      }
+    }
     /* a ::-scoped BUILTIN class is a first-class Class value (#2840) */
     {
       const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;

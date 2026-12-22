@@ -1082,6 +1082,22 @@ sp_int sp_errno_num(const char *cls) {
   /* a name the platform has no number for is CRuby's Errno 0 class */
   return strncmp(cls, "Errno::", 7) ? -1 : 0;
 }
+/* `klass::Errno` on a Class value: the number of the Errno class it is or
+   descends from (sp_syserr_kind), as CRuby reads the class's own or
+   inherited constant; NameError off the family, where CRuby finds no
+   constant Errno of the class (the top-level module is none of a class's,
+   and SystemCallError itself defines none). `plain` lists, ending in -1,
+   the program's classes named into Errno that are no exceptions (`class
+   Errno::Mine; end`), whose names alone would read as Errno classes'. */
+sp_int sp_class_errno_const(sp_Class k, const char *(*to_s)(sp_Class), const int *plain) {
+  const char *cn = to_s(k);
+  sp_int num = 0;
+  int off = 0;
+  for (; plain && *plain >= 0; plain++) off |= *plain == k.cls_id;
+  if (!off && cn && sp_syserr_kind(cn, &num) == SP_SYSERR_NUM) return num;
+  sp_exc_stage_recv(sp_box_class(k));   /* (NameError#receiver: the class asked) */
+  sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s::Errno", cn ? sp_exc_cls_display(cn) : ""));
+}
 /* Where class `cls` stands in the SystemCallError family, walking its user
    and builtin parents: SP_SYSERR_NUM when it is (or descends from) an Errno
    class, whose number goes to *num; SP_SYSERR_BASE for SystemCallError
@@ -1092,7 +1108,8 @@ sp_int sp_errno_num(const char *cls) {
    family. */
 int sp_syserr_kind(const char *cls, sp_int *num) {
   const char *cn = sp_exc_canonical_name(cls);
-  for (int depth = 0; depth < 30 && cn; depth++) {
+  /* (a class's ancestry ends: no depth to cap) */
+  for (int depth = 0; cn; depth++) {
     /* a class of the program named into Errno (`class Errno::Mine <
        Errno::ENOENT`) reads its parent's number, as CRuby reads the
        inherited Errno constant */
@@ -2289,10 +2306,10 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
     if (strncmp(msg, pfx, 23) == 0) p = msg + 23;
     else if (strncmp(msg, "private constant ", 17) == 0) p = msg + 17;
     else return NULL;
-    while (p[n] && (isalnum((unsigned char)p[n]) || p[n] == '_' || p[n] == ':')) n++;
-    /* (of `Q::NAME` the last segment: the message names the scope too) */
-    for (size_t i = n; i > 0; i--)
-      if (p[i - 1] == ':') { p += i; n -= i; break; }
+    /* (of `Q::NAME` the segment after the last `::`: the message names the
+       scope too, which may print as no constant does, `#<Class:0x...>`) */
+    for (const char *q = p; (q = strstr(q, "::")); q += 2) p = q + 2;
+    while (p[n] && (isalnum((unsigned char)p[n]) || p[n] == '_')) n++;
     if (n == 0) return NULL;
     np = p;
   }

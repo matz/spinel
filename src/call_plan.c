@@ -10743,6 +10743,12 @@ int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *se
   }
   return 0;
 }
+/* See call_plan.h. */
+int cplan_array_index_is_own(Compiler *c) {
+  int ci = comp_core_class(c, CORE_ARRAY);
+  return ci >= 0 && (comp_method_in_chain(c, ci, "[]", NULL) >= 0 ||
+                     comp_reader_in_chain(c, ci, "[]", NULL));
+}
 /* Is call id a `new` (or a record class's `[]`) on a record class whose
    target the record cannot place (user_new_at)? The class is the
    receiver's constant, or self's in a class method (the copy's class for

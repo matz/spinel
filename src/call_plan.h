@@ -3849,6 +3849,10 @@ int cplan_const_has_custom_eqq(Compiler *c, int const_node);
    For receiverless calls inside an instance method, sets *self_cls_out to
    the enclosing class id when non-NULL and returning non-zero. */
 int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out);
+/* Does `[]` on an Array reach a method of the program's? Only one in the
+   chain of the program's own reopening of Array can be: a `[]` another class
+   defines (a Grid's) is never what an Array receiver calls. */
+int cplan_array_index_is_own(Compiler *c);
 /* How a NameError or NoMethodError of call id names self, into buf:
    "class U" or "module M" in a class or module body and "main" at the top
    level (the record's self where the call runs, elab_self_at), else "an

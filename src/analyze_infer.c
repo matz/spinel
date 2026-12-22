@@ -4674,21 +4674,16 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
   TyKind rk;
   int recv = nt_ref(nt, node, "receiver"), rhs = arith_right_operand(nt, node);
   int on_recv = yield_recv_chain_root(nt, recv) >= 0;
-  if (on_recv && !yield_recv_chain_kind(c, recv, bt, &rk)) return 0;
-  if (recv >= 0 && yield_recv_chain_root(nt, rhs) >= 0) {
-    /* a yield on an operator's right: numbers are answered from both
-       operands' kinds at this site, as yield_operator_site_type does */
-    const char *op = nt_str(nt, node, "name");
-    TyKind at, num;
-    if (!on_recv) rk = comp_ntype(c, recv);
-    if (!yield_recv_chain_kind(c, rhs, bt, &at)) return 0;
-    num = ty_scalar_arith_result(op, rk, at);
-    if (num != TY_UNKNOWN) {
-      *out = num == TY_INT && g_promote_mode && !sp_streq(op, "%") ? TY_POLY : num;
-      return 1;
-    }
+  int on_rhs = recv >= 0 && yield_recv_chain_root(nt, rhs) >= 0;
+  if (on_recv) { if (!yield_recv_chain_kind(c, recv, bt, &rk)) return 0; }
+  else if (!on_rhs) return 0;
+  else {
+    /* `10 - yield` is of the site's kind only where it is typed boxed
+       (yield_operator_site_type); elsewhere every site has the node's */
+    rk = comp_ntype(c, node);
+    if (rk != TY_POLY) { *out = rk; return !ty_is_unknown_or_void(rk); }
+    rk = comp_ntype(c, recv);
   }
-  if (!on_recv) return 0;
   int an = nt_ref(nt, node, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   /* first(n) / take(n) over the endless cycle of a site's array: the bounded
@@ -4723,6 +4718,19 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
       *out = (rr == TY_UNKNOWN || rr == TY_VOID) ? TY_POLY : rr;
       return 1;
     } }
+  if (on_rhs) {
+    /* a yield on an operator's right: numbers are answered from both
+       operands' kinds at this site, as yield_operator_site_type does */
+    const char *op = nt_str(nt, node, "name");
+    TyKind at, num;
+    if (!yield_recv_chain_kind(c, rhs, bt, &at)) return 0;
+    num = ty_scalar_arith_result(op, rk, at);
+    if (num != TY_UNKNOWN) {
+      *out = num == TY_INT && g_promote_mode && !sp_streq(op, "%") ? TY_POLY : num;
+      return 1;
+    }
+    if (!on_recv) return 0;
+  }
   const struct BuiltinOp *row;
   if (ty_recv_builtin_result(nt_str(nt, node, "name"), ac, a0, a1, rhfb, rk, g_promote_mode, out, &row)) {
     /* the row the site's answer came from is the call's, as for any call a

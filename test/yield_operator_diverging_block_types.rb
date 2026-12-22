@@ -104,3 +104,8 @@ begin
 rescue TypeError => e
   puts "TypeError: #{e.message}"
 end
+
+# a Bignum block beside an Integer one
+def scaled(x) = yield(x) + 2 * yield(x)
+p scaled(1) { |x| 2**65 + x }
+p scaled(3) { |x| x * 2 }

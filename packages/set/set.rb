@@ -604,13 +604,17 @@ class Set
     @data.size == n ? nil : self
   end
 
-  def merge(enum)
+  def merge(*enums, **kw)
+    # not **nil, which Fluxpinel does not enforce
+    raise ArgumentError, "no keywords accepted" unless kw.empty?
     check_frozen
     check_iterating("cannot add to set during iteration")
-    Set.check_enum(enum)
-    # materialize first: a Range (or any other Enumerable) reaching this poly
-    # slot does not dispatch #each through it (#3619)
-    Set.elements(enum).each { |x| add(x) }
+    enums.each do |enum|
+      Set.check_enum(enum)
+      # materialize first: a Range (or any other Enumerable) reaching this poly
+      # slot does not dispatch #each through it (#3619)
+      Set.elements(enum).each { |x| add(x) }
+    end
     self
   end
 

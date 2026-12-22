@@ -1559,6 +1559,7 @@ typedef struct {
   struct IvarWalkMemo *ivar_walk_memo;   /* per class ivar, the source walk's answers from a read, kept while no fact moves (analyze_pass.c, ivar_src_walk), made on first ask */
   struct SlotWriteIndex *slot_write_index;   /* each named slot's writes, by family and name (analyze_pass.c, slot_writes_each), made on first ask */
   struct ContainerMemo *container_memo;   /* container_literals' answers, kept while what they rest on stands (analyze_pass.c, container_kept), made on first ask */
+  struct PsbIndex *psb_idx;   /* cached iterator-param, mutation, and untraced-ivar indexes for psb_collect (analyze.c) */
   struct {
     unsigned char *flags;
     int *reopen, nreopen, nclasses;
@@ -3409,6 +3410,7 @@ void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the class
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
 void container_memo_free(Compiler *c);   /* analyze_pass.c: container_literals' kept answers */
+void an_psb_idx_free(Compiler *c);       /* analyze.c: psb_collect's cached indexes */
 void slot_write_index_free(Compiler *c);   /* analyze_pass.c: each named slot's writes */
 void cplan_memo_free(Compiler *c);   /* call_plan.c: the plans kept per node and the storage the plans handed out point into */
 /* Is class k one the fact bounds: a class the program defines, whose

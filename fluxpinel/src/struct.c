@@ -102,7 +102,7 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
       fx_define_method(k, fx_method_new(FX_M_WRITER, sp_sym_intern(sp_sprintf("%s=", sp_sym_to_s(members[i]))),
                                             NULL, members[i], k), 0);
   }
-  if (blk) fx_yield_under(blk, fx_class_box(k), k, 0, NULL);
+  if (blk) fx_yield_under(blk, kv, k, 1, &kv);
   return k;
 }
 

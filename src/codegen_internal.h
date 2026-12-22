@@ -59,10 +59,8 @@ static inline void emit_indent(Buf *b, int n) {
 /* A String's grapheme_clusters or each_grapheme_cluster, which the analysis
    renames to chars or each_char and marks (demr_rewrite_grapheme): the
    emission is the characters' with the cluster helpers in their place. */
-extern int g_grapheme_call;
 static inline int node_is_grapheme(const NodeTable *nt, int id) {
   if (id < 0) return 0;
-  if (id == g_grapheme_call) return 1;
   const char *wn = nt_str(nt, id, "written_name"), *nm = nt_str(nt, id, "name");
   return wn && nm && ((sp_streq(wn, "grapheme_clusters") && sp_streq(nm, "chars")) ||
                       (sp_streq(wn, "each_grapheme_cluster") && sp_streq(nm, "each_char")));

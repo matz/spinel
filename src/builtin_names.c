@@ -540,6 +540,8 @@ int is_async_code_entry(const char *recv, const char *n) {
   return sp_streq(recv, "Fiber") && sp_streq(n, "new");
 }
 
+int is_find_all_name(const char *n) { return n && sp_streq(n, "find_all"); }
+
 /* Enumerator.new: its block is the Enumerator's generator, which hands its
    values out through the yielder and whose own value is thrown away */
 int is_enumerator_generator(const char *recv, const char *n) {
@@ -3398,6 +3400,8 @@ static const LowerRow lower_rows[] = {
   { LR_STR_STOP, "first", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_first", "builtins/enumerator" },
   { LR_STR_STOP, "first", LR_RECV_CALL, "each_char", NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
+    "__strw_chars_first_n", "builtins/enumerator" },
+  { LR_STR_STOP, "take", LR_RECV_CALL, "each_char", NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_first_n", "builtins/enumerator" },
   { LR_STR_STOP, "take_while", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_take_while", "builtins/enumerator" },

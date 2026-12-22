@@ -4189,7 +4189,8 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
     TyKind want0 = ty_array_of(*vt);
     for (int _r = ivw_index_first(ivw, inm); _r >= 0; _r = ivw->next[_r]) {
       int _wi = ivw->node[_r];
-      if (nt_kind(nt, _wi) != NK_InstanceVariableWriteNode) continue;
+      /* (an or-write too: `@x ||= [1]` can be the slot's one Array write) */
+      if (nt_kind(nt, _wi) != NK_InstanceVariableWriteNode && nt_kind(nt, _wi) != NK_InstanceVariableOrWriteNode) continue;
       const char *_wnm = nt_str(nt, _wi, "name");
       if (!_wnm || !sp_streq(_wnm, inm)) continue;
       Scope *_ws = comp_scope_of(c, _wi);
@@ -9898,6 +9899,14 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
     else if (ty_is_array(ct) && ty_is_array(vt) && vt != ct &&
              sp_streq(nt_str(nt, id, "binary_operator") ? nt_str(nt, id, "binary_operator") : "", "+"))
       newt = TY_POLY_ARRAY;
+    /* an object takes what its class's operator answers, as `b = b + v`
+       does: another kind widens the local */
+    else if (ty_is_object(ct)) {
+      int mi = call_target(c, id, ty_object_class(ct), nt_str(nt, id, "binary_operator"), 0, NULL);
+      TyKind rt = mi >= 0 ? (TyKind)c->scopes[mi].ret : TY_UNKNOWN;
+      int held = ty_is_object(rt) && is_descendant(c, ty_object_class(rt), ty_object_class(ct));
+      newt = rt == TY_UNKNOWN || held ? ct : ty_is_nil_or_void(rt) ? TY_POLY : ty_unify(ct, rt);
+    }
     else newt = ct;
   }
   else if (k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) {
@@ -17395,13 +17404,21 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
   int lv[16];
-  int n = method_value_leaves(c, mi, lv, 16), ch = 0;
+  /* (a nil arm adds no Array: `(self if f)`) */
+  int n = method_value_leaves_or_nil(c, mi, lv, 16), ch = 0;
   /* A value that is one of the method's parameters is, at this call, this
      call's argument for it (`def id(a) = a`), not every caller's. */
   int aargc; const int *aargv = nt_call_args(nt, v, &aargc);
   int boxed_param = 0, tread[16];
+  int recv = nt_ref(nt, v, "receiver");
   for (int i = 0; i < n; i++) {
     tread[i] = -1;
+    /* a boxed `self` it answers is this call's receiver (`c.pres`) */
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !m->is_cmethod &&
+        nt_kind(nt, lv[i]) == NK_SelfNode && infer_type(c, lv[i]) == TY_POLY) {
+      lv[i] = recv; boxed_param = 1;
+      continue;
+    }
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
     if (arg < 0) continue;
@@ -31413,10 +31430,12 @@ int infer_block_params(Compiler *c) {
     if (pn < 0) continue;
     int inner = nt_ref(nt, pn, "parameters");
     int pnode = inner >= 0 ? inner : pn;
+    int numbered = nt_kind(nt, pn) == NK_NumberedParametersNode;
     int rnp = 0; const int *reqs = nt_arr(nt, pnode, "requireds", &rnp);
+    if (numbered) rnp = (int)nt_int(nt, pn, "maximum", 0);
     Scope *bs = comp_scope_of(c, blk);
     for (int k = 0; k < rnp; k++) {
-      const char *p = nt_str(nt, reqs[k], "name");
+      const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_POLY); changed = 1; }
@@ -31437,9 +31456,11 @@ int infer_block_params(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!recv_is_const(c, nt, recv, "Thread") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int pn = nt_ref(nt, blk, "parameters");
-    int inner = pn >= 0 ? nt_ref(nt, pn, "parameters") : -1;
+    int numbered = pn >= 0 && nt_kind(nt, pn) == NK_NumberedParametersNode;
+    int inner = pn >= 0 ? (numbered ? pn : nt_ref(nt, pn, "parameters")) : -1;
     if (inner < 0) continue;
     int rnp = 0, other = 0; const int *reqs = nt_arr(nt, inner, "requireds", &rnp);
+    if (numbered) rnp = (int)nt_int(nt, pn, "maximum", 0);
     static const char *const more[] = { "optionals", "posts", "keywords", NULL };
     for (int m = 0; more[m]; m++) { int mn = 0; nt_arr(nt, inner, more[m], &mn); other |= mn > 0; }
     other |= nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0 || nt_ref(nt, inner, "block") >= 0;
@@ -31450,8 +31471,8 @@ int infer_block_params(Compiler *c) {
     if (rnp == 0 || argc < rnp || g_promote_mode) other = 1;
     Scope *bs = comp_scope_of(c, blk);
     for (int k = 0; k < rnp; k++) {
-      const char *p = nt_str(nt, reqs[k], "name");
-      if (!p || nt_kind(nt, reqs[k]) != NK_RequiredParameterNode) continue;
+      const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
+      if (!p || (!numbered && nt_kind(nt, reqs[k]) != NK_RequiredParameterNode)) continue;
       TyKind at = other ? TY_POLY : infer_type(c, argv[k]);
       if (at == TY_UNKNOWN) continue;
       if (!ty_is_int_or_float(at)) at = TY_POLY;

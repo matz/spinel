@@ -28,3 +28,8 @@ r = []
 p e { "aé\xffb".send(:each_codepoint) { |c| r << c } }, e { "aé\xffb".each_codepoint { |c| r << c } }, r
 n = 0
 p e { "é\xe3\x81".codepoints { n += 1 } }, n, e { "aé\xff".codepoints }
+# A boxed String with a broken sequence: the valid prefix's turns, then the error, with a parameter or none.
+bx = ["a\xffb", 1].first
+r = []
+n = 0
+p e { bx.each_codepoint { |c| r << c } }, r, e { bx.each_codepoint { n += 1 } }, n

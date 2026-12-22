@@ -1,0 +1,18 @@
+"AB"
+"too many options"
+"invalid option"
+"option :fold only allowed for downcasing"
+"ab"
+"invalid option"
+"ABI"
+"ab"
+"a"
+["a"]
+"a"
+"b"
+[:k2, "ab"]
+[:k2, "a"]
+[:m, "ab"]
+[:m, "a"]
+"abb"
+"ab"

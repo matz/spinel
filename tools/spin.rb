@@ -1052,9 +1052,12 @@ def git_fetch(name, url, ref, want_sha)
   if want_sha != ""
     # materialize the exact pinned/selected commit: fetch it directly
     # (works on file:// and GitHub); a server refusing SHA fetches falls
-    # back to the full clone + checkout below.
+    # back to the full clone + checkout below. The fetch needs a repository in
+    # the commit's object format; a git before 2.29 has no --object-format.
+    fmt = want_sha.length == 64 ? "sha256" : "sha1"
     cloned = system("mkdir -p " + tmp) &&
-             system("git -C " + tmp + " init -q 2>/dev/null") &&
+             (system("git -C " + tmp + " init -q --object-format=" + fmt + " 2>/dev/null") ||
+              system("git -C " + tmp + " init -q 2>/dev/null")) &&
              system("git -C " + tmp + " fetch -q --depth 1 " + url + " " + want_sha + " 2>/dev/null") &&
              system("git -C " + tmp + " checkout -q FETCH_HEAD 2>/dev/null")
     system("rm -rf " + tmp) unless cloned
@@ -2728,6 +2731,8 @@ RB
   File.write(File.join(name, "ext", name, "extconf.rb"), <<RB)
 require "mkmf"
 $INCFLAGS << " -I$(srcdir)"
+# What spinel compiles its own output with: every NULL test kept
+append_cflags("-fno-delete-null-pointer-checks")
 create_makefile("#{name}/#{name}")
 RB
   File.write(File.join(name, "test", "differential.rb"), <<RB)
@@ -2834,7 +2839,7 @@ def cmd_ext_test(root)
   Dir.mkdir(pkg_dir) unless File.exist?(pkg_dir)
   soflags = sh_read("uname -s").strip == "Darwin" ? "-bundle -Wl,-undefined,dynamic_lookup" : "-shared"
   cc = ENV["CC"].to_s == "" ? "cc" : ENV["CC"]
-  cmd = cc + " " + soflags + " -fPIC -O2 -Wno-all" +
+  cmd = cc + " " + soflags + " -fPIC -O2 -Wno-all -fno-delete-null-pointer-checks" +
         " -I" + rh + " -I" + ra + " -I" + extdir +
         " " + Dir.glob(File.join(extdir, "*.c")).join(" ") +
         " -lm -o " + File.join(pkg_dir, pkg + "." + dlext)

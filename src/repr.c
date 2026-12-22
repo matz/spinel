@@ -513,11 +513,13 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
       return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form_ctx(c, a1a[1], ctx));
     }
-    /* a receiver that stayed poly: the dispatch answers an oint when a
+    /* a receiver that stayed poly (or a rescued value, boxed for an attribute
+       of its class's): the dispatch answers an oint when a
        target can answer nil (the analysis's dispatch set) -- except on the
        safe-navigation re-entry (g_sn_skip), where the analysis mark belongs
        to the `&.` as a whole and the inner emitter's own form decides */
-    if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt))) && ctx.sn_skip != node) {
+    if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt)) ||
+         (rt == TY_EXCEPTION && exc_attr_written((Compiler *)c, nm, an2))) && ctx.sn_skip != node) {
       /* in the call's own builtin arm (a dispatch re-entering it with
          g_poly_builtin_arm) the program's methods of the name are no
          targets: the builtin's own answer, which the arm lifts to the
@@ -553,7 +555,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
         const char *rn = comp_resolve_cm_alias_at(c, sgc, nm, NULL);
         if (!rn) rn = nm;
         if (comp_is_sg_reader(sgi, rn) && comp_is_sg_civ(sgi, rn)) {
-          char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", rn);
+          const char *ivb = ivar_name_of(rn);
           int iv = comp_ivar_index(sgi, ivb);
           return iv >= 0 && civ_is_oint(c, sgc, iv);
         }

@@ -276,7 +276,7 @@ typedef enum {
   /* IO's own methods, class-side rows (codegen_call_io.c) */
   BOPE_IO_FOR_FD,         /* IO.for_fd / IO.new(fd [, mode] [, autoclose:]) */
   BOPE_IO_SELECT,         /* IO.select(read [, write [, error [, timeout]]]) */
-  BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst) */
+  BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst [, length [, offset]]) */
   BOPE_IO_SYSOPEN,        /* IO.sysopen(path [, mode [, perm]]) */
   BOPE_IO_SET_WINSIZE,    /* IO#winsize= (io/console) with an Integer Array */
   /* Class.new / Module.new the call plan answers (cplan_class_new, codegen_call_class.c) */
@@ -739,8 +739,10 @@ TyKind bop_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKind arg_
 #define BOPX_BOXED_USE 4 /* an index query of a typed Array or a String Range in a program
                            that reads an Integer with a call nil answers
                            otherwise -- `& | ^`, `method`, ...
-                           (an_int_nil_sensitive_use): it answers boxed, as it
-                           did before it answered the oint */
+                           (an_int_nil_sensitive_use), unless an `||` replaces
+                           its nil in a declared Integer return
+                           (an_index_nil_replaced): it answers boxed, as
+                           it did before it answered the oint */
 
 /* The BOPF_BOXED row of kind rt for `name`, or NULL. */
 const BuiltinOp *bop_find_boxed(TyKind rt, const char *name, int argc, int has_block);

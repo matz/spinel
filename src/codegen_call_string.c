@@ -303,7 +303,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     emit_oint_expr(c, recv, rt, &rb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), tr, rb.p ? rb.p : "0");
-    view_bind_temp_o(recv, tr);
+    view_bind_temp_form(recv, tr, 1);
   }
   else {
     emit_expr(c, recv, &rb);
@@ -996,8 +996,7 @@ no_gsub_enum:
               else {
                 int t = ++g_tmp;
                 buf_printf(b, "({ const char *_t%d = ", t); emit_str_expr_nilable(c, argv[0], b);
-                buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d ? sp_re_match(%s, _t%d) >= 0"
-                              " : sp_re_case_eq(%s, sp_box_nil()); })", t, t, rp.p, t, rp.p);
+                buf_printf(b, "; SP_GC_ROOT(_t%d); sp_re_case_eq_cstr(%s, _t%d); })", t, rp.p, t);
               }
               free(rp.p); return 1;
             }
@@ -1158,6 +1157,13 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     /* (a boxed one may be a name or an index: the run time tells) */
     if (lmat == TY_POLY) {
+      buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
+    /* (an operand of another kind is converted only after a match exists, as
+       CRuby's: Regexp.last_match(Object.new) is nil with no last match, and
+       the TypeError after one; the boxed read asks in that order) */
+    if (lmat != TY_INT) {
       buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }

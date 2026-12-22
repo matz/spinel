@@ -265,6 +265,29 @@ int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* A typed Hash call x with one key whose receiver the nil fact says may be
+   nil: CRuby evaluates the receiver, then the key, then raises
+   NoMethodError for nil under the name as written. Opens `({ `, holds the
+   receiver in _t<th>, which it answers, and the key, written by key_fn, in
+   _t<*tk>, then tests the receiver; the caller writes the call on the two
+   temps and closes with `; })`. -1 where the receiver is never nil (or is
+   read as tested, or under a safe navigation): the call as it was. */
+static const char *hash_written_name(Compiler *c, const BopCtx *x) {
+  const char *w = x->id >= 0 ? nt_str(c->nt, x->id, "written_name") : NULL;   /* (member? read as include?) */
+  return w ? w : x->name;
+}
+static int hash_nil_key_open(Compiler *c, const BopCtx *x, int key, int boxed_key, int *tk, Buf *b) {
+  if (recv_never_nil(c, x->recv) || nt_safe_nav(c->nt, x->id) || view_nil_tested(c, x->recv)) return -1;
+  buf_puts(b, "({ ");
+  int th = hold_operand(c, x->recv, x->rt, 0, ++g_tmp, subtree_may_allocate(c, key), " ", b);
+  *tk = ++g_tmp;
+  buf_printf(b, "__auto_type _t%d = ", *tk);
+  if (boxed_key) emit_boxed(c, key, b);
+  else emit_hash_key_o(c, key, ty_hash_key(x->rt), b);
+  buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", th, hash_written_name(c, x));
+  return th;
+}
+
 /* h[key]: the variant's getter, or the hash's default for a key of a kind
    the table cannot hold */
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
@@ -297,6 +320,8 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
     int rd = typed_elem_read_open(rt, x->id, b);
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), t); emit_expr(c, recv, b); buf_puts(b, "; ");
     buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); ");  /* the key still evaluates */
+    if (!recv_never_nil(c, recv) && !nt_safe_nav(c->nt, x->id) && !view_nil_tested(c, recv))
+      buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", t, x->name);
     if (vt == TY_INT) { oint_open(c, x->id, TY_INT, b); buf_printf(b, "({ %s _d%d = _t%d; (_d%d && !_d%d->default_nil) ? sp_oint_of(_d%d->default_v) : sp_oint_nil(); }); })", c_type_name(rt), t, t, t, t, t); oint_close(c, x->id, b); }
     /* absent means the hash's default, which is nil unless one was
        given -- not the empty string (#3790) */
@@ -305,9 +330,11 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
     if (rd) buf_puts(b, ")");
     return 1;
   }
+  int tk = -1, th = hash_nil_key_open(c, x, argv[0], rt == TY_POLY_POLY_HASH, &tk, b);
   if (rt == TY_POLY_POLY_HASH) {
     buf_printf(b, "sp_%sHash_get(", hn);
-    emit_expr(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    if (th >= 0) buf_printf(b, "_t%d, _t%d)", th, tk);
+    else { emit_expr(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
   }
   else {
     /* an int-valued hash answers a miss as nil beside the value (oget);
@@ -317,10 +344,12 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
     if (oint) oint_open(c, x->id, TY_INT, b);
     int rd = typed_elem_read_open(rt, x->id, b);
     buf_printf(b, "sp_%sHash_%s%s%s(", hn, oint ? "oget" : "get", hash_okey_sfx(c, argv[0], ty_hash_key(rt)), typed_elem_store_sfx(rt));
-    emit_expr(c, recv, b); buf_puts(b, ", "); emit_hash_key_o(c, argv[0], ty_hash_key(rt), b); buf_puts(b, ")");
+    if (th >= 0) buf_printf(b, "_t%d, _t%d)", th, tk);
+    else { emit_expr(c, recv, b); buf_puts(b, ", "); emit_hash_key_o(c, argv[0], ty_hash_key(rt), b); buf_puts(b, ")"); }
     if (rd) buf_puts(b, ")");
     if (oint) oint_close(c, x->id, b);
   }
+  if (th >= 0) buf_puts(b, "; })");
   return 1;
 }
 
@@ -340,8 +369,18 @@ int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (hash_bigint_key(c, argv[0], hash_kt)) {
+    int tk = -1, th = hash_nil_key_open(c, x, argv[0], 0, &tk, b);
     buf_printf(b, "sp_%sHash_has_key_okey(", hn);
-    emit_expr(c, recv, b); buf_puts(b, ", "); emit_hash_key_o(c, argv[0], hash_kt, b); buf_puts(b, ")");
+    if (th >= 0) buf_printf(b, "_t%d, _t%d); })", th, tk);
+    else { emit_expr(c, recv, b); buf_puts(b, ", "); emit_hash_key_o(c, argv[0], hash_kt, b); buf_puts(b, ")"); }
+    return 1;
+  }
+  /* (the plain key, held as emit_hash_key writes it, under the same test as hash_nil_key_open) */
+  if (!recv_never_nil(c, recv) && !nt_safe_nav(c->nt, x->id) && !view_nil_tested(c, recv)) {
+    buf_puts(b, "({ ");
+    int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, argv[0]), " ", b), tk = ++g_tmp;
+    buf_printf(b, "__auto_type _t%d = ", tk); emit_hash_key(c, argv[0], hash_kt, b);
+    buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); sp_%sHash_has_key(_t%d, _t%d); })", th, hash_written_name(c, x), hn, th, tk);
     return 1;
   }
   buf_printf(b, "sp_%sHash_has_key(", hn);
@@ -358,11 +397,21 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  /* (nil has no key: a receiver read from a variable is tested first, and the value still runs ahead of
+     the NoMethodError, as CRuby evaluates it before the call) */
+  NodeKind rk = nt_kind(c->nt, recv);
+  int guard = (rk == NK_InstanceVariableReadNode || rk == NK_LocalVariableReadNode || rk == NK_GlobalVariableReadNode ||
+               rk == NK_ClassVariableReadNode) &&
+              !recv_never_nil(c, recv) && !nt_safe_nav(c->nt, x->id) && !view_nil_tested(c, recv);
+  if (guard) {
+    buf_puts(b, "({ if (SP_UNLIKELY(!("); emit_expr(c, recv, b); buf_puts(b, "))) { (void)(");
+    emit_expr_for_effect(c, argv[0], b); buf_printf(b, "); sp_nil_recv(\"%s\"); } ", x->name);
+  }
   if (rt == TY_SYM_POLY_HASH) {
     buf_puts(b, "sp_SymPolyHash_key(");
     emit_expr(c, recv, b); buf_puts(b, ", ");
     emit_boxed(c, argv[0], b);
-    buf_puts(b, ")");
+    buf_puts(b, guard ? "); })" : ")");
     return 1;
   }
   int tp = ++g_tmp, tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
@@ -376,6 +425,7 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, " sp_PolyArray *_pr = (sp_PolyArray *)_t%d->data[_t%d].v.p;", tp, ti);
   buf_printf(b, " if (sp_poly_rb_equal(_pr->data[1], _t%d)) { _t%d = _pr->data[0]; break; } }", tv, tr);
   buf_printf(b, " _t%d; })", tr);
+  if (guard) buf_puts(b, "; })");
   return 1;
 }
 
@@ -932,6 +982,8 @@ int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk,
   g_pre = saved;
   if (boxed) *boxed = tb;
   buf_drain_to(&value, b);
+  /* (nil has no delete: NoMethodError once the key has run, ahead of the frozen test) */
+  if (!recv_never_nil(c, recv)) buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"delete\")", th);
   buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s)", th, th, hash_box_cls(rt));
   return th;
 }
@@ -1490,8 +1542,8 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* a member writer `o.k = v` on such a value (ostruct_boxed_member_write):
      the value, as an assignment answers it */
   if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && ostruct_boxed_member_write(c, id)) {
-    char mem[256];
-    if (setter_base_name(name, mem, sizeof mem)) {
+    const char *mem = NULL;
+    if ((mem = setter_base(name)) != NULL) {
       int tv = ++g_tmp, tk = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
       emit_root_boxed_node(c, argv[0], tk, " ", b);
@@ -1560,8 +1612,8 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     /* a member writer `o.k = v` (parsed as name "k=") */
     if (argc == 1 && name_is_plain_setter(name)) {
-      char mem[256];
-      if (setter_base_name(name, mem, sizeof mem)) {
+      const char *mem = NULL;
+      if ((mem = setter_base(name)) != NULL) {
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _v%d = ", tv); emit_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_v%d); sp_OpenStruct_set(", tv); emit_expr(c, recv, b);

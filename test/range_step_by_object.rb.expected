@@ -1,0 +1,22 @@
+Enumerator
+nil
+TypeError: Bar can't be coerced into Integer
+TypeError: Bar can't be coerced into Integer
+TypeError: Bar can't be coerced into Integer
+TypeError: Qux can't be coerced into Integer
+TypeError: Qux can't be coerced into Integer
+TypeError: Bar can't be coerced into Float
+[1]
+TypeError: Bar can't be coerced into Integer
+[1, 4, 7]
+[1, 4, 7, 10]
+[1, 4, 7]
+[2, 8, 14, 20]
+[]
+[1]
+[]
+1 4 7 10 1..10
+7
+TypeError: 0 can't be coerced into Bar
+TypeError: 0 can't be coerced into Baz
+TypeError: String can't be coerced into Integer

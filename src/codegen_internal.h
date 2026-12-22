@@ -203,6 +203,9 @@ int strbuf_slot_has(Compiler *c, int recv);
    b, whatever their length; with b NULL the answer alone */
 int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b);
 int holder_static_handle_buf(Compiler *c, int node, Buf *b);
+/* The checked slot for an instance variable operator assignment, used
+   both for the store and for the value captured immediately after it. */
+void emit_ivar_operator_slot(Compiler *c, int id, HolderRef *h, Buf *b);
 void emit_strbuf_param_bind_h(Compiler *c, const LocalVar *pv, TyKind want, int want_h, const char *src, Buf *b);
 void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const char *src, Buf *b);
 /* `REF ||= v` / `REF &&= v` on a shared-handle String slot (codegen_expr.c) */
@@ -1217,6 +1220,7 @@ typedef struct {
   int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
+  int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
@@ -1504,7 +1508,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
-                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap);
+                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, const char **wbase);
 /* empty_lit >= 0 names an empty `[]` / `{}` or bare Array.new / Hash.new
    (an_bare_empty_container): each attr arm whose field is a typed container
    builds it at the field's kind, stores it, and sets _t<src_tv> to it. */
@@ -1621,7 +1625,7 @@ int hold_string_handle(Compiler *c, int node, Buf *b);
 int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int root);
 /* hold_operand_pre using the node's Repr directly (preserving RK_OPT / RK_BOXED). */
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
-/* hold_operand_pre_repr and bind the temp to `node` (view_bind_temp_o for RK_OPT). */
+/* hold_operand_pre_repr and bind the temp to `node` (optional for RK_OPT). */
 int hold_and_bind_pre(Compiler *c, int node, int root);
 /* Parameter dependencies or observable effects require ordered bindings. */
 int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);
@@ -1636,8 +1640,11 @@ int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
+/* An inlined call owns its match frame. If an argument can write the
+   caller's match registers, push the frame after the arguments run. */
+typedef struct { int tag, block, deferred; } InlineMatchFrame;
 void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
-                             const ArgLayout *L, int tag, int saved_nren,
+                             const ArgLayout *L, InlineMatchFrame frame, int saved_nren,
                              int din, Buf *b, const InlineBlockCtx *caller_bc);
 /* A splat operand whose static type is nil or a scalar: Ruby spreads nil to
    nothing and any of the others to itself. */
@@ -1838,17 +1845,16 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
 /* A parameter a closure captures is a heap cell: the `lv_<uniq>` a call
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
-void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
-void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame);
-void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
+                                     int blk, const int *argv, int argc);
+void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din);
 /* The `$~` frame of the spliced method literal block `blk` was passed to, as
    its tag + 1 (0: the method has none, so the block already runs in its
    caller's registers) */
 int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
-/* a deferred frame emit_inline_bind_params pushes once the arguments have run (-3 for none) */
-extern int g_bind_frame_blk;
-int subtree_performs_match(Compiler *c, int id);
+int subtree_reads_match_regs(Compiler *c, int id);
+int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);
@@ -2065,6 +2071,10 @@ int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
    native-argument check so both agree on which objects may cross. The call
    plan answers it (cplan_implied_target) at the call the operand op is
    passed to (ic_operand_host). */
+/* a copy hook that takes `*` alone, and the Array it is handed the original in */
+int init_copy_takes_star(const Scope *m);
+void init_copy_star_arg(const char *boxed, char *out, size_t n);
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 /* A String comparison's operand: the shape test both the type rules and the
    arms ask, the conversion emitted on a spilled temp, and the prologue the
@@ -2769,6 +2779,9 @@ void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b);
    binding reading the values -- a block's defaults -- and so can change what
    a read among them reads. */
 void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b);
+/* A yield's values ahead of the block's `$~` frame: where one matches or reads the registers, those that do
+   something or read them run first, and so does each ahead of one that does something */
+void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b);
 /* emit_args_before, where a lone Range literal argument runs its ends
    into temps and stays a literal over them, for the arms that read a
    literal's ends: a `&.` call's value arm. Elsewhere, and beside other
@@ -2889,6 +2902,7 @@ const struct BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt);
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);   /* analyze_infer.c */
 TyKind reduce_empty_seed_kind(Compiler *c, int id);   /* analyze_infer_recv.c: an empty `[]` reduce seed's Array kind */
 int an_user_defines_method(Compiler *c, const char *name);
+int oa_name_may_be_removed(Compiler *c, const char *sn);
 int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
@@ -2910,6 +2924,7 @@ int is_blk_param_call(Compiler *c, int node, int mi);
 int is_yield_or_blk_param_call(Compiler *c, int node);
 int ie_block_body(Compiler *c, int blk);
 int sclass_value_call(Compiler *c, int id);
+void refuse_sclass_reflect_call(Compiler *c, int id);
 int scope_body_last(Compiler *c, int mi);
 int yield_in_result_position(Compiler *c, int id);
 int str_in(const char *s, const char *const *set);
@@ -2972,6 +2987,7 @@ int program_has_blank_slate(Compiler *c);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */
+void emit_attr_switch_key(Compiler *c, int tv, const char *attr, int frz, Buf *b);   /* codegen_call.c: ... and a rescued value's, for a write of attr (frz: a frozen one's raises) */
 int user_init_copy_off_at(Compiler *c, int id, int k, int clone);   /* codegen.c: the copy hook the boxed dup runs for k is not the one call id has */
 int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box, const char *orig_ptr, Buf *b);   /* codegen.c: that one's call */
 void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, const char *vfmt, ...) __attribute__((format(printf, 5, 6)));   /* codegen.c: the test that the boxed value named by the printf-formatted C text is a String, a String subclass with its own `name` left to the class switch */
@@ -2985,6 +3001,7 @@ int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_includes_module(Compiler *c, int cid, int mod);
 int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
+int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
@@ -3282,7 +3299,7 @@ int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name);
 int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* As view_bind, to the temp _t<t> that the binder assigned the node's value
    (or a conversion of it) before any read of the binding: the slot records
-   ARGOV_RAN. view_bind_temp_o is view_bind_o's form, and
+   ARGOV_RAN. view_bind_temp_form records whether it carries a nil bit.
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
    temp (sp_strbuf_read, sp_unbox_class). */
 int view_bind_temp(int node, int t);
@@ -3292,7 +3309,7 @@ ViewMark view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
 /* One group per call. Start with NULL and unwind to the call's view_mark. */
 typedef struct BoxedTemps BoxedTemps;
 void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
-int view_bind_temp_o(int node, int t);
+int view_bind_temp_form(int node, int t, int optional);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
 /* Newest binding of this exact node, or -1. Valid until the view changes. */
@@ -3846,6 +3863,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
 /* Kernel's output function call id as a statement: recv is its receiver as emitted, -1 for a bare call or a send
    whose target is Kernel's function (emit_kernel_fn, cplan_send_kernel_fn); 0 for any other receiver */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
+int output_tail_drops_block(Compiler *c, int id);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
 int kernel_loop_body(Compiler *c, int id, int blk);   /* Kernel#loop's block body; refuses a `&x` left as written */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);
@@ -4274,6 +4292,9 @@ void emit_elem_store_value(Compiler *c, const char *k, int node, Buf *b);
 void emit_method_ret_ctype(Compiler *c, const Scope *s, Buf *b);
 const char *method_ret_zero(Compiler *c, const Scope *s);
 void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b);
+/* The value of `call`, a call of the proc-form clone pf a yielding method's unspliced call runs, as call id is read
+   (codegen_call_class.c) */
+void emit_pf_call_value(Compiler *c, int id, const Scope *pf, const char *call, Buf *b);
 const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 

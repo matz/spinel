@@ -62,6 +62,20 @@ static void method_param_add(void *data, const char *kind, const char *name) {
   method_param_add_n(&m->entries, &m->n, &m->cap, kind, name, name ? strlen(name) : 0);
 }
 
+/* Is parameter `name` of pn one the `...` rewrite added (fwd_gen)? */
+static int fwd_generated_param(const NodeTable *nt, int pn, const char *name, size_t len) {
+  static const char *const KINDS[] = { "requireds", "posts" };
+  for (int k = 0; k < 2 && pn >= 0; k++) {
+    int n = 0; const int *ps = nt_arr(nt, pn, KINDS[k], &n);
+    for (int i = 0; i < n; i++) {
+      const char *pnm = nt_int(nt, ps[i], "fwd_gen", 0) ? nt_str(nt, ps[i], "name") : NULL;
+      if (pnm && strlen(pnm) == len && !strncmp(pnm, name, len)) return 1;
+    }
+  }
+  return 0;
+}
+
+static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap);
 static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   const NodeTable *nt = c->nt;
   MethodParams m = {0};
@@ -73,6 +87,22 @@ static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
     for (int i = 0; i < count; i++) method_param_add(&m, ca < 0 ? "rest" : "req", NULL);
   }
   else an_each_parameter(nt, pn4, 1, method_param_add, &m);
+  /* (a define_method block whose keywords its body binds from a **rest of its own, dm_block_keywords_to_rest:
+     the keywords as written stand where that rest does) */
+  const char *sig = nt_str(nt, pn4, "dm_kw_sig");
+  if (sig) {
+    MethodParam *v = NULL;
+    int n = 0, cap = 0;
+    for (int i = 0; i < m.n; i++) {
+      MethodParam *e = &m.entries[i];
+      if (sp_streq(e->kind, "keyrest") && e->name && e->len == 6 && !strncmp(e->name, "__dmkw", 6))
+        method_params_parse(sig, &v, &n, &cap);
+      else method_param_add_n(&v, &n, &cap, e->kind, e->name, e->len);
+    }
+    free(m.entries);
+    *out = v;
+    return n;
+  }
   *out = m.entries;
   return m.n;
 }
@@ -165,6 +195,24 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
   }
   if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
     for (int i = 0; i < c->scopes[mi].nparams; i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
+    *out = v;
+    return n;
+  }
+  /* a `...` def the compiler rewrote (fwd_params): CRuby's list, the leading parameters then `*`, `**`, `&`,
+     whatever the rewrite made of the rest */
+  if (dn >= 0 && nt_int(c->nt, dn, "fwd_params", 0)) {
+    MethodParam *w = NULL;
+    int wn = method_params_of(c, scope_params_node(c, mi), &w);
+    for (int i = 0; i < wn; i++) {
+      const char *k = w[i].kind;
+      if (!strcmp(k, "rest") || !strcmp(k, "keyrest") || !strcmp(k, "block")) continue;
+      if (w[i].name && fwd_generated_param(c->nt, scope_params_node(c, mi), w[i].name, w[i].len)) continue;
+      method_param_add_n(&v, &n, &cap, k, w[i].name, w[i].len);
+    }
+    free(w);
+    method_param_add_n(&v, &n, &cap, "rest", "*", 1);
+    method_param_add_n(&v, &n, &cap, "keyrest", "**", 2);
+    method_param_add_n(&v, &n, &cap, "block", "&", 1);
     *out = v;
     return n;
   }
@@ -277,7 +325,7 @@ static const char *method_desc_inspect_name(Compiler *c, int ci) {
    copy of (CRuby renders a class-side alias of a replaced body with the
    owner after the receiver's class) */
 static int alias_orig_replaced(Compiler *c, const Scope *m, int owner, const char *orig) {
-  int cur = orig ? call_target(c, -1, owner, orig, m->is_cmethod ? CT_CMETHOD : 0, NULL) : -1;
+  int cur = orig ? cplan_method_target(c, -1, owner, orig, m->is_cmethod ? CT_CMETHOD : 0, NULL) : -1;
   return cur >= 0 && c->scopes[cur].def_node != m->def_node;
 }
 
@@ -740,7 +788,7 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
     if (!sp_streq(el, fb))
       for (int k = 0; k < c->nclasses; k++) {
         if (!c->classes[k].instantiated || !an_class_includes_enumerable(c, k) ||
-            call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+            cplan_has_method(c, -1, k, sym, 0)) continue;
         emit_bam_cls_test(c, tbr, k, b); buf_puts(b, " ? ");
         emit_str_literal(b, el);
         buf_puts(b, " : ");
@@ -1015,7 +1063,7 @@ static const char *capture_priv_lookup_cls(Compiler *c, int recv, const char *sy
   TyKind t = repr_as_ty(c, recv);
   int k = ty_is_object(t) ? ty_object_class(t) : -1;
   if (k < 0 || k >= c->nclasses || class_builtin_parent(c, k) != -116 || singleton_visible_ci(c, k) != k ||
-      call_target(c, -1, k, sym, 0, NULL) >= 0) return *shown = NULL;
+      cplan_has_method(c, -1, k, sym, 0)) return *shown = NULL;
   *shown = method_desc_class_name(c, k);
   return "Object";
 }
@@ -1077,7 +1125,7 @@ static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what,
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (!ci->name || comp_class_is_module(c, ci) || class_builtin_parent(c, k) != -116 || singleton_visible_ci(c, k) != k ||
-        call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+        cplan_has_method(c, -1, k, sym, 0)) continue;
     if (ci->is_builtin_const) continue;
     emit_bam_cls_test(c, tbr, k, b); buf_puts(b, " ? ");
     emit_priv_value(c, ov, method_desc_class_name(c, k), sym, what, b);
@@ -2424,7 +2472,7 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
   buf_printf(b, "sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : _t%d->self_kind == SP_BM_SELF_CLASS ? sp_box_class(sp_bm_self_class(_t%d)) : sp_box_nil(); sp_Class _o%d = SP_CLASS_NIL; if (_t%d.tag == SP_TAG_CLASS) { switch (sp_unbox_class(_t%d).cls_id) {", tv, tr, tr, tr, tr, to, tv, tv);
   for (int k = 0; k < c->nclasses; k++) {
     if (comp_class_is_module(c, &c->classes[k])) continue;
-    int mi = call_target(c, mn, k, sym, CT_CMETHOD | CT_CAPTURE, NULL);
+    int mi = cplan_method_target(c, mn, k, sym, CT_CMETHOD | CT_CAPTURE, NULL);
     if (mi < 0) continue;
     buf_printf(b, " case %d: _o%d = ", k, to);
     emit_method_owner_class(c, mn, mi, 0, b);
@@ -2598,7 +2646,9 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Does a Method looked up on mrecv keep mrecv's value, which the program may
-   rebind (a local's or an ivar's) before #receiver asks? A bound lookup
+   rebind (a local's or an ivar's) before #receiver asks, or which a literal
+   makes anew each time it runs (`[0].method(:push)`, whose receiver is the
+   Array the pushes went to, no fresh `[0]`)? A bound lookup
    keeps an object, a String, an Array or a Hash by its pointer, an Integer,
    a true or false and a Symbol by value and a boxed receiver in its holder
    (emit_method_obj_target), and a class value by sp_bm_set_self_class
@@ -2606,7 +2656,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
    none. */
 static int method_keeps_receiver(Compiler *c, int mrecv) {
   NodeKind k = nt_kind(c->nt, mrecv);
-  if (!nt_is_lvar_or_ivar_read_kind(k)) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(k) && k != NK_ArrayNode && k != NK_HashNode && k != NK_StringNode) return 0;
   Repr r = repr_of(c, mrecv);
   TyKind t = r.as_ty;
   if (r.kind == RK_STRUCT) return t == TY_CLASS;
@@ -2833,6 +2883,9 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
         NodeKind kk = nt_kind(c->nt, kws[i]);
         if (kk == NK_RequiredKeywordParameterNode) has_req_kw = 1;
       }
+      /* (the keywords a define_method block's body binds: dm_block_keywords_to_rest) */
+      const char *sig = nt_str(c->nt, pn, "dm_kw_sig");
+      if (sig && strstr(sig, "keyreq:")) has_req_kw = 1;
       int kwrp = nt_ref(c->nt, pn, "keyword_rest");
       if (kwrp >= 0) {
         NodeKind kk = nt_kind(c->nt, kwrp);
@@ -2955,7 +3008,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         if (!so) emit_gc_root_tmp(c, at, ta, g_pre);
         buf_puts(g_pre, "\n");
         free(av.p);
-        if (so) view_bind_temp_o(argv[0], ta); else view_bind_temp(argv[0], ta);
+        view_bind_temp_form(argv[0], ta, so);
       }
       /* a nil-valued one runs once for its effect; both arms read nil */
       else if (subtree_has_side_effect(c, argv[0]) && (ty_is_nil_or_void(at)) &&
@@ -4564,7 +4617,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       emit_capture_source(c, id, bsym, tbr, b);
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
       emit_boxed_public_capture_closed(c, id, bsym, tbr, b);
-      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION)) emit_capture_guard(c, id, mi, bsym, tbr, b);
+      /* (the test of the name a boxed receiver takes: the wrapper took the receiver boxed when it was made, so a
+         receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
+         too, as the wrapper's plan says it may lack the name; left untested, `o.method(:foo)` of a foo nothing
+         defines answered a Method) */
+      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
+        emit_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
@@ -4898,6 +4956,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           /* (an object's singleton class is named by the object, as CRuby names it: ClassInfo.is_singleton_of) */
           buf_puts(b, sing ? "' for class '#<Class:#<%s:0x%016llx>>'\", " : "' for class '%s'\", ");
           if (nrt == TY_BOOL) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ") ? \"TrueClass\" : \"FalseClass\""); }
+          /* (an anonymous class is named by its display, `#<Class:0x...>`, as CRuby names it, not the compiler's own
+             name for it: the constant it is assigned to later, if any, is known only at run time) */
+          else if (!sing && ty_is_object(nrt) && comp_class_anonymous(c, singleton_visible_ci(c, ty_object_class(nrt))))
+            buf_printf(b, "sp_class_display((sp_Class){%d})", singleton_visible_ci(c, ty_object_class(nrt)));
           else buf_printf(b, "\"%s\"", shown);
           if (sing) { buf_puts(b, ", (unsigned long long)(uintptr_t)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
           buf_puts(b, ")), 0)");
@@ -5241,7 +5303,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
     for (int j = 0; j < nd; j++) under |= ds[j] != cls0;
     for (int j = -1; (under || may_nil) && cls0 >= 0 && !cplan_rt_family(c, cls0) && sym && j < nd && !any; j++) {
       int k = j < 0 ? cls0 : ds[j], vis = cplan_method_vis(c, id, k, sym, 0, NULL);
-      any = (vis == SP_VIS_PRIVATE || vis == SP_VIS_PROTECTED) && call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0;
+      any = (vis == SP_VIS_PRIVATE || vis == SP_VIS_PROTECTED) && cplan_has_method(c, id, k, sym, CT_CAPTURE);
     }
     if (any) {
       size_t at = b->len;
@@ -5262,7 +5324,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
         int k = j < 0 ? cls0 : ds[j];
         if (j >= 0 && k == cls0) continue;
         int vis = cplan_method_vis(c, id, k, sym, 0, NULL);
-        if ((vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) || call_target(c, id, k, sym, CT_CAPTURE, NULL) < 0) { all = 0; continue; }
+        if ((vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) || !cplan_has_method(c, id, k, sym, CT_CAPTURE)) { all = 0; continue; }
         buf_printf(b, " case %d: sp_exc_stage_name(", k);
         emit_str_literal(b, sym);
         buf_puts(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '\" \"");
@@ -5490,7 +5552,7 @@ static void emit_boxed_method_original_name(Compiler *c, int id, int recv, Buf *
           dup = c->classes[a2].alias_new[j2] && sp_streq(c->classes[a2].alias_new[j2], an);
       if (dup) continue;
       for (int k = 0; k < c->nclasses; k++) {
-        int mi = call_target(c, -1, k, an, 0, NULL);
+        int mi = cplan_method_target(c, -1, k, an, 0, NULL);
         const char *dnm = mi >= 0 ? method_def_name(c, mi) : NULL;
         if (!dnm || sp_streq(dnm, an)) continue;
         buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && strcmp(_t%d->name, ", tr, tr, k, tm);
@@ -5630,7 +5692,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
        dispatch's class-value arm answers) */
     int has_user_arity = 0;
     for (int _k = 0; _k < c->nclasses && !has_user_arity; _k++)
-      if (call_answers(c, -1, _k, name, 0, NULL) || call_target(c, id, _k, name, CT_CMETHOD, NULL) >= 0)
+      if (call_answers(c, -1, _k, name, 0, NULL) || cplan_has_method(c, id, _k, name, CT_CMETHOD))
         has_user_arity = 1;
     if (!has_user_arity) {
       /* the site may be typed boxed (a C extension's stub answers a box):
@@ -5682,7 +5744,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       (g_cg.fn.cls_tag_skip == id || !cls_value_sg_accessor_named(c, name, argc))) {
     int has_user_call = 0;
     for (int _k = 0; _k < c->nclasses && !has_user_call; _k++) {
-      int umi = call_target(c, id, _k, name, CT_OWN, NULL);
+      int umi = cplan_method_target(c, id, _k, name, CT_OWN, NULL);
       int cmi = g_cg.fn.cls_tag_skip != id ? cplan_cmethod_arm(c, id, _k, name, NULL, NULL, NULL) : -1;
       if ((umi >= 0 && (is_aref0 || argc >= c->scopes[umi].nrequired)) ||
           (cmi >= 0 && (is_aref0 || argc >= c->scopes[cmi].nrequired)) ||

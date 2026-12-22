@@ -322,9 +322,9 @@ static inline int sp_gc_is_non_hdr_marker(unsigned char pm) {
   return pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_FROZEN ||
          pm == SP_STR_MARKER_HEAP || pm == SP_STR_MARKER_STATIC_HDR || pm == SP_STR_MARKER_HEAP_FROZEN;
 }
-static inline void sp_gc_wb(void *obj) {
+static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #ifdef SP_GC_NONE
-  (void)obj;   /* no collection reads the remembered set (#10699) */
+  (void)obj; (void)may_be_null;   /* no collection reads the remembered set (#10699) */
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
@@ -338,7 +338,7 @@ static inline void sp_gc_wb(void *obj) {
        to touch anyway, so the call is paid only by a store that actually
        records something. The tag byte says whether there is a header at all
        (the same protocol sp_gc_wb_slow and sp_gc_mark read). */
-    if (!obj) return;
+    if (may_be_null && !obj) return;
     if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
     const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
     if (!h->old || h->dirty) return;
@@ -346,6 +346,13 @@ static inline void sp_gc_wb(void *obj) {
   }
 #endif
 }
+static inline void sp_gc_wb(void *obj) { sp_gc_wb_test(obj, 1); }
+/* The barrier of a store the program has just made through `obj`
+   (`o->f = v; sp_gc_wb_stored(o)`, codegen.c): the store has read through
+   it, so it is not NULL. The generated C keeps every NULL test
+   (-fno-delete-null-pointer-checks), and this one was what gcc used to drop
+   after the store: 3% of the instructions of an allocation-heavy program. */
+static inline void sp_gc_wb_stored(void *obj) { sp_gc_wb_test(obj, 0); }
 /* --gc=none: the store itself, with no barrier around it. */
 #ifdef SP_GC_NONE
 #undef SP_WBO
@@ -690,6 +697,9 @@ extern double sp_gc_ph_mk_roots, sp_gc_ph_mk_fibers,
 extern int sp_gc_ph_on;
 #endif
 void sp_gc_collect(void);
+/* (a collection and the runtime's locks count themselves in it: a
+   fault there is not raised as a call on nil, sp_fiber.c) */
+extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
@@ -812,6 +822,11 @@ extern sp_sym (*sp_sym_intern_n_fn)(const char *, size_t);  /* counted symbol in
    static first index, which is never freed. */
 #ifdef SP_THREADS
 #include <pthread.h>
+/* A runtime lock is held in a region a fault is not raised out of: the jump
+   would leave the lock held (sp_sig_fault_unsafe, sp_fiber.c). The runtime's
+   own locks are taken through these. */
+static inline int sp_mutex_rt_lock(pthread_mutex_t *m) { sp_sig_fault_unsafe++; return pthread_mutex_lock(m); }
+static inline int sp_mutex_rt_unlock(pthread_mutex_t *m) { int r = pthread_mutex_unlock(m); sp_sig_fault_unsafe--; return r; }
 #endif
 typedef struct sp_DsymTab {
   const char *const *names;

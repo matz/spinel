@@ -1,0 +1,18 @@
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+["s", "ym", "sy", nil]
+["s", "tr", "st", nil]
+[1, [2, 3], [1, 2], TypeError]
+[nil, ArgumentError, nil, nil]
+[0, 3, NoMethodError, TypeError]
+undefined method '[]' for an instance of Rational
+undefined method '[]' for an instance of Range

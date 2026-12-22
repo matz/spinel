@@ -1,0 +1,58 @@
+nil: unit Float, unit Float
+0: unit Float, unit Float
+-3: unit Float, unit Float
+5: Integer, Integer
+1: Integer, Integer
+0.0: unit Float, unit Float
+-1.5: unit Float, unit Float
+NaN: Errno::EDOM: Numerical argument out of domain, Errno::EDOM: Numerical argument out of domain
+Infinity: Errno::EDOM: Numerical argument out of domain, Errno::EDOM: Numerical argument out of domain
+-Infinity: Errno::EDOM: Numerical argument out of domain, Errno::EDOM: Numerical argument out of domain
+1..3: Integer, Integer
+3..1: unit Float, unit Float
+1...1: unit Float, unit Float
+2..2: Integer, Integer
+2.0..3.0: Float, Float
+2.0..1.0: unit Float, unit Float
+1.0...1.0: unit Float, unit Float
+1..: Errno::EDOM: Numerical argument out of domain, Errno::EDOM: Numerical argument out of domain
+1.0..: Errno::EDOM: Numerical argument out of domain, Errno::EDOM: Numerical argument out of domain
+"x": ArgumentError: invalid argument - x, ArgumentError: invalid argument - x
+:a: ArgumentError: invalid argument - a, ArgumentError: invalid argument - a
+[1]: ArgumentError: invalid argument - [1], ArgumentError: invalid argument - [1]
+true: ArgumentError: invalid argument - true, ArgumentError: invalid argument - true
+false: ArgumentError: invalid argument - false, ArgumentError: invalid argument - false
+C: Integer, Integer
+1180591620717411303424: Integer, Integer
+-1180591620717411303424: unit Float, unit Float
+(3/2): Integer, Integer
+(-1/1): unit Float, unit Float
+(1267650600228229401496703205376/1): Integer, Integer
+(-1267650600228229401496703205376/3): unit Float, unit Float
+(3+0i): Integer, Integer
+(1.0e+30+0i): Integer, Integer
+(-1.0e+30+0i): unit Float, unit Float
+(3+1i): RangeError: can't convert 3+1i into Integer, RangeError: can't convert 3+1i into Integer
+"a".."b": ArgumentError: invalid argument - a..b, ArgumentError: invalid argument - a..b
+2..2.5: Float, Float
+"Integer"
+"unit Float"
+"unit Float"
+"unit Float"
+"Integer"
+"unit Float"
+"unit Float"
+"Float"
+"Integer"
+"ArgumentError: invalid argument - x"
+"Integer"
+"Integer"
+true
+true
+true
+Integer
+"unit Float"
+Integer
+"unit Float"
+"own 6"
+"String"

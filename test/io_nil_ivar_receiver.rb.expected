@@ -1,0 +1,12 @@
+put_line: private method 'puts' called for nil
+write_x: undefined method 'write' for nil
+print_x: private method 'print' called for nil
+flush_it: undefined method 'flush' for nil
+closed: undefined method 'closed?' for nil
+append: undefined method '<<' for nil
+number: undefined method 'fileno' for nil
+""
+line
+1
+closed: closed stream
+closed: closed stream

@@ -267,7 +267,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
                  : g_cg.self.emitting_class_id >= 0 ? g_cg.self.emitting_class_id
                  : cs->class_id;
         if (cn && dcid >= 0) {
-          int mi = call_target(c, expr, dcid, cn, 0, NULL);
+          int mi = cplan_method_target(c, expr, dcid, cn, 0, NULL);
           if (mi >= 0) t = c->scopes[mi].ret;
         }
       }
@@ -2229,7 +2229,7 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
-  if (is_rational_class_name(nm) && argc == 1 && recv < 0 && call_target(c, id, -1, nm, CT_TOP, NULL) < 0 &&
+  if (is_rational_class_name(nm) && argc == 1 && recv < 0 && !cplan_has_method(c, id, -1, nm, CT_TOP) &&
       repr_as_ty(c, argv[0]) == TY_STRING) {
     buf_puts(b, "sp_str_to_r_strict_v("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
     return 1;
@@ -2512,11 +2512,6 @@ static void emit_engine_const_str(Compiler *c, const char *var, const char *lit,
 /* Use the statement's checked operator in every context. Capture its
    result before a sibling expression can overwrite the same slot. */
 static void emit_ivar_operator_value(Compiler *c, int id, Buf *b) {
-  HolderRef h;
-  if (!holder_of_node(c, id, &h)) {
-    unsupported(c, id, "ivar operator assignment without a slot");
-    return;
-  }
   Buf *out = g_pre ? g_pre : b;
   int indent = g_pre ? g_indent : 0;
   if (!g_pre) buf_puts(b, "({\n");
@@ -2524,7 +2519,8 @@ static void emit_ivar_operator_value(Compiler *c, int id, Buf *b) {
   int t = ++g_tmp;
   emit_indent(out, indent);
   buf_printf(out, "__auto_type _t%d = ", t);
-  holder_slot_buf(c, &h, out);
+  HolderRef h;
+  emit_ivar_operator_slot(c, id, &h, out);
   if (h.cls_slot && h.idx >= 0 && civ_is_oint(c, h.cid, h.idx)) buf_puts(out, ".v");
   buf_puts(out, "; ");
   emit_gc_root_tmp_refs_h(c, h.r.as_ty, h.r.handle, t, out);
@@ -4385,8 +4381,8 @@ static int defined_super_reaches(Compiler *c, int sup) {
                         class_def_super(c->nt, ri->def_node) < 0);
     return plain ? 0 : -1;
   }
-  char base[256];
-  int setter = setter_base_name(u, base, sizeof base);
+  const char *base = NULL;
+  int setter = (base = setter_base(u)) != NULL;
   /* an ancestor that undefs the name ahead of any definition: the super
      reaches nothing (`undef :test` in the superclass) */
   if (p >= 0 && cplan_undefined(c, p, 0, u)) return 0;
@@ -4876,7 +4872,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
         cplan_presence_list_free(&pl);
         return 1;
       }
-      if (cn && call_target(c, v, -1, cn, CT_TOP, NULL) >= 0) res = "method";
+      if (cn && cplan_has_method(c, v, -1, cn, CT_TOP)) res = "method";
       /* an implicit-self call inside a class resolves through the
          enclosing class's method chain (readers included) */
       else if (cn && comp_scope_of(c, id) && comp_scope_of(c, id)->class_id >= 0 &&
@@ -7366,17 +7362,20 @@ static void emit_guarded_string_assign(Compiler *c, int v, TyKind rt, int tc, Bu
 }
 
 static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKind rt,
-                                    int ta, int tb, int tc, const IndexWriteKey *key, Buf *b) {
+                                    int ta, int tc, const IndexWriteKey *key, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   TyKind vt = ty_hash_val(rt);
+  int numeric = oint_kind(vt), handle = typed_elem_is_handle(rt);
+  /* (nil has no []: NoMethodError once the key has run, before the read) */
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv >= 0 && !recv_never_nil(c, rv) && !nt_safe_nav(c->nt, id) && !view_nil_tested(c, rv))
+    buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"[]\");", ta);
   if (vt == TY_POLY) {
-    buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, _t%d);", tc, hn, ta, tb);
+    buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, %s);", tc, hn, ta, key->read);
     buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or ? "!" : "", tc);
     emit_guarded_poly_slot_assign(c, v, tc, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set(_t%d, _t%d, _t%d); } _t%d; })", hn, ta, tb, tc, tc);
   }
-  else if (oint_kind(vt)) {
+  else if (numeric) {
     /* an Integer or Float slot is read with its nil (a miss, a nil
        default) and tested on it; the store takes the plain value (a nil
        value widened the hash to poly), and the expression answers the
@@ -7387,22 +7386,16 @@ static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKin
       emit_expr(c, v, &rvb);
       cg_pre_restore(svp);
       buf_drain_to(&vpre, b);
-      buf_printf(b, "_t%d = %s(%s);", tc, oint_of(vt), (rvb.p && rvb.p[0]) ? rvb.p : "0");
+      buf_printf(b, "_t%d = %s(%s)", tc, oint_of(vt), (rvb.p && rvb.p[0]) ? rvb.p : "0");
       free(rvb.p); }
-    buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d.v); } ", hn, ta, key->store, tc);
-    if (repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tc);
-    else buf_printf(b, "%s(_t%d); })", oint_arg(vt), tc);
   }
-  else if (typed_elem_is_handle(rt)) {
+  else if (handle) {
     /* a String value is the handle the Hash holds (elem_held): the slot
        is read as that handle, a miss takes the value's (emit_typed_elem_hold),
        which the Hash stores, and the expression answers its bytes */
     buf_printf(b, "sp_String *_t%d = sp_%sHash_get%s%s(_t%d, %s);", tc, hn, key->suffix, typed_elem_store_sfx(rt), ta, key->read);
     buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
     emit_guarded_string_assign(c, v, rt, tc, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } sp_strbuf_read(_t%d); })", hn, typed_elem_store_sfx(rt), ta, key->store, tc, tc);
   }
   else {
     buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_bytes_type_name(vt), tc, hn, key->suffix, ta, key->read);
@@ -7410,9 +7403,16 @@ static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKin
     emit_slot_nil_test(c, vt, tc, is_or, b);
     buf_puts(b, ") { ");
     emit_guarded_slot_assign(c, v, tc, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d); } _t%d; })", hn, ta, key->store, tc, tc);
   }
+  /* All four reads reach the same guarded store. Check frozen state
+     after the RHS, then return the slot in the consumer's form. */
+  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); ", ta, ta, hash_box_cls(rt));
+  emit_hash_entry(b, rt, "set");
+  buf_printf(b, "(_t%d, %s, _t%d%s); } ", ta, key->store, tc, numeric ? ".v" : "");
+  if (numeric && !repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(vt), tc);
+  else if (handle) buf_printf(b, "sp_strbuf_read(_t%d)", tc);
+  else buf_printf(b, "_t%d", tc);
+  buf_puts(b, "; })");
 }
 
 /* Boxed Array elements and dynamically typed receivers differ only in
@@ -7452,14 +7452,15 @@ static void emit_index_logical_value(Compiler *c, int id, int is_or, Buf *b) {
       buf_printf(b, "%s _t%d = sp_%sArray_oget(_t%d, _t%d);", oint_ctype(et), tc, k, ta, tb);
       buf_printf(b, " if (%s_t%d.nil) { ", is_or ? "" : "!", tc);
       emit_guarded_oint_slot_assign(c, v, et, tc, b);
-      buf_printf(b, "; sp_%sArray_oset(_t%d, _t%d, _t%d); } _t%d%s; })", k, ta, tb, tc, tc, repr_opt_producer(c, id) ? "" : ".v");
+      buf_puts(b, "; "); emit_array_entry(b, k, "oset");
+      buf_printf(b, "(_t%d, _t%d, _t%d); } _t%d%s; })", ta, tb, tc, tc, repr_opt_producer(c, id) ? "" : ".v");
     }
   }
   else if (ty_is_hash(rt)) {
     if (!ty_hash_cname(rt)) { unsupported(c, id, "index-or/and-write (expr, unknown hash)"); return; }
     IndexWriteKey key;
     emit_index_write_operands(c, id, recv, idx, v, rt, ta, tb, &key, b);
-    emit_logical_hash_value(c, id, v, is_or, rt, ta, tb, tc, &key, b);
+    emit_logical_hash_value(c, id, v, is_or, rt, ta, tc, &key, b);
   }
   else if (rt == TY_POLY) {
     TyKind kt = repr_as_ty(c, idx);
@@ -7535,7 +7536,7 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       int t = ++g_tmp;
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(vt), t, vb.p ? vb.p : "");
-      view_bind_temp_o(v, t);
+      view_bind_temp_form(v, t, 1);
       free(vb.p);
       continue;
     }

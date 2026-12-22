@@ -2184,7 +2184,10 @@ int an_re_has_captures(const char *src) {
    pattern every write to the local in the read's scope assigns, or -1. A
    local is its scope's, so two methods' `r` are two locals (they were
    resolved by name, and the second method matched with the first's
-   pattern), and a local written twice (`r = /a/ ... r = /b/`, or again in
+   pattern). Each write must be a statement of the scope's own body, and the
+   read come after the first: one under a condition, in a loop, a block or a
+   rescue may not have run, and the local is nil until one has (`re = /a/ if
+   flag` read where flag is false). A local written twice (`r = /a/ ... r = /b/`, or again in
    a block) holds whichever write ran last, which no one literal names. A
    parameter holds its caller's. Only looks: inference (an_regex_lit_src)
    and codegen (re_lit_node) both ask it, so a type rule and the emit arm
@@ -2195,7 +2198,8 @@ int an_regex_local_lit(Compiler *c, int read) {
   Scope *sc = nm ? comp_scope_of(c, read) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param) return -1;
-  int found = -1;
+  const int *par = nt_parents((NodeTable *)nt);
+  int found = -1, first = -1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (!nt_is_lvar_write_kind(kk)) continue;
@@ -2203,13 +2207,21 @@ int an_regex_local_lit(Compiler *c, int read) {
     if (!kn || !sp_streq(kn, nm) || comp_scope_of(c, k) != sc) continue;
     int v = kk == NK_LocalVariableWriteNode ? nt_ref(nt, k, "value") : -1;
     if (v < 0 || nt_kind(nt, v) != NK_RegularExpressionNode) return -1;
+    int up = par[k], owner = up >= 0 ? par[up] : -1;
+    NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
+    if (up < 0 || nt_kind(nt, up) != NK_StatementsNode ||
+        !(ok == NK_DefNode || ok == NK_ProgramNode || ok == NK_BlockNode || ok == NK_LambdaNode ||
+          ok == NK_ClassNode || ok == NK_ModuleNode || ok == NK_SingletonClassNode) ||
+        comp_scope_of(c, up) != sc)
+      return -1;
+    if (first < 0) first = k;
     if (found >= 0 &&
         (nt_regexp_opts(nt, v) != nt_regexp_opts(nt, found) ||
          !sp_streq(nt_str(nt, v, "unescaped"), nt_str(nt, found, "unescaped"))))
       return -1;
     if (found < 0) found = v;
   }
-  return found;
+  return found >= 0 && read > first ? found : -1;
 }
 /* The source text of the regex literal behind `nid`, or NULL when the pattern
    is only known at run time (an interpolated literal, a `Regexp.new(s)` call,
@@ -4851,7 +4863,7 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
     const char *kn = kk == NK_SymbolNode ? nt_str(nt, keynode, "value")
                                                  : nt_str(nt, keynode, "content");
     if (!kn) return -1;
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
+    const char *ivn = ivar_name_of(kn);
     int iv = comp_member_index(sc, ivn);
     return iv;  /* ivar order == member order */
   }
@@ -8721,11 +8733,9 @@ int bam_struct_member(Compiler *c, int mi) {
   const char *sym = dn >= 0 ? nt_str(nt, dn, "bam_sym") : NULL, *own;
   if (!sym || !nt_int(nt, dn, "bam_accessor", 0) || nt_int(nt, dn, "bam_src", -1) >= 0) return 0;
   int ci = bam_owner(c, mi, &own);
-  char base[256], ivn[258];
   if (ci < 0 || !c->classes[ci].is_struct) return 0;
-  if (!setter_base_name(sym, base, sizeof base)) snprintf(base, sizeof base, "%s", sym);
-  snprintf(ivn, sizeof ivn, "@%s", base);
-  return comp_member_index(&c->classes[ci], ivn) >= 0;
+  const char *base = setter_base(sym);
+  return comp_member_index(&c->classes[ci], ivar_name_of(base ? base : sym)) >= 0;
 }
 
 /* The kind of builtin's Method wrapper scope mi is (desugar_builtin_method_obj
@@ -9680,7 +9690,8 @@ int toplevel_include_object_eligible(Compiler *c, int st) {
       if (tio_body_has_ivar(nt, class_def_body(nt, m))) return 0;
       found = 1;
     }
-    if (!found) return 0;
+    /* (a core module by its name, Comparable, as `class Object; include Comparable; end` takes it) */
+    if (!found && !(ak == NK_ConstantReadNode && is_builtin_module_name(mk))) return 0;
   }
   if (ct_method_defined(nt, "included") || ct_method_defined(nt, "append_features")) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, cn) {
@@ -12521,8 +12532,8 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   int mut_method_obj = -1;
-  char base_buf[256];
-  const char *base = setter_base_name(m, base_buf, sizeof base_buf) ? base_buf : NULL;
+  const char *base_buf = NULL;
+  const char *base = (base_buf = setter_base(m)) != NULL ? base_buf : NULL;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn) continue;

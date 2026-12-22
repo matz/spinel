@@ -1087,15 +1087,11 @@ static int sd_call(Compiler *c, int id) {
   }
   /* an attribute reader or writer of an instance variable */
   { size_t l = strlen(callee);
-    char iv[300];
-    if (l > 1 && callee[l - 1] == '=' && l < sizeof iv - 2) {
-      snprintf(iv, sizeof iv, "@%.*s", (int)(l - 1), callee);
-      if (am) sd_or(&g_sd.vars, iv, am);
+    if (l > 1 && callee[l - 1] == '=') {
+      if (am) sd_or(&g_sd.vars, ivar_name_of(name_keep(callee, l - 1)), am);
     }
-    else if (l < sizeof iv - 2 && !argc) {
-      snprintf(iv, sizeof iv, "@%s", callee);
-      mask |= sd_get(&g_sd.vars, iv);
-    } }
+    else if (!argc) mask |= sd_get(&g_sd.vars, ivar_name_of(callee));
+  }
   /* a Struct or Data member is the argument its object is made from */
   if (sp_streq(callee, "new") || sp_streq(callee, "[]")) mask |= am;
   if (!sd_safe_name(callee)) {
@@ -1114,11 +1110,11 @@ static int sd_call(Compiler *c, int id) {
     int bv = sd_tm(c, blk);
     { int bb = nt_ref(nt, blk, "body"); if (bb >= 0) mask |= sd_breaks(c, bb); }
     /* the block's value is the call's where the method is no def of the
-       program with a body the pass reads (then, catch, Array.new, fetch,
+       program with a body the pass reads, or is one that yields (then, catch, Array.new, fetch,
        sum, ...), except for the builtins whose result is not it */
-    int own = 0;
-    for (int si = an_scopes_named_first(c, callee); si >= 1 && !own; si = an_scopes_named_next(c, callee, si))
-      if (c->scopes[si].def_node >= 0) own = 1;
+    int own = 0, yd = 0;
+    for (int si = an_scopes_named_first(c, callee); si >= 1; si = an_scopes_named_next(c, callee, si))
+      if (c->scopes[si].def_node >= 0) { if (c->scopes[si].yields) yd = 1; else own = 1; }
     static const char *const noflow[] = {
       "each", "each_with_index", "each_pair", "each_key", "each_value", "each_char", "each_line", "each_byte",
       "times", "upto", "downto", "step", "tap", "loop", "any?", "all?", "none?", "one?", "count", "find_index",
@@ -1126,7 +1122,7 @@ static int sd_call(Compiler *c, int id) {
       "define_method", "define_singleton_method", "at_exit", "lambda", "proc", NULL };
     int nf = 0;
     for (int i = 0; noflow[i] && !nf; i++) nf = sp_streq(callee, noflow[i]);
-    if (!own && !nf) mask |= bv;
+    if (yd || (!own && !nf)) mask |= bv;
   }
   /* the object an each_with_object or an inject with a start value answers */
   if (argc >= 1 && (sp_streq(callee, "each_with_object") || sp_streq(callee, "inject") || sp_streq(callee, "reduce"))) mask |= am_each[0];
@@ -1325,7 +1321,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
   TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
-    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt; s->ret_rbs_type_nilable = ret_nilable != 0;
     /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
        carries nil as NULL, so the seed has to record it or the implicit
        nil arm returns the empty string instead (#4250). */
@@ -2162,8 +2158,8 @@ void apply_inline_rbs(Compiler *c) {
           const char *sym = nt_str(nt, av[j], "value");
           if (nt_kind(nt, av[j]) != NK_SymbolNode || !sym) continue;
           nsym++;
-          char ivn[300];
-          snprintf(ivn, sizeof ivn, "@%s", sym);
+          const char *ivn = NULL;
+          ivn = ivar_name_of(sym);
           if (!inline_pin_agrees(c, NULL, ci, ivn, ivt, NULL, where, 0)) continue;
           seed_class_ivar(c, ci, ivn, ivt);
           inline_pin_record(c, NULL, ci, ivn, ivt, NULL, where, head);
@@ -3125,10 +3121,9 @@ static void strict_rbs_check_ivars(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver");
       if (!nm || recv < 0) continue;
       int an; const int *argv = nt_call_args(nt, id, &an);
-      char base[256];
-      if (an == 1 && argv && setter_base_name(nm, base, sizeof base)) {
-        char ivn[sizeof base + 1];
-        snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *base = NULL;
+      if (an == 1 && argv && (base = setter_base(nm))) {
+        const char *ivn = ivar_name_of(base);
         int cid = -1, wside = 0;   /* (wside: the writer's variable is an instance's, or the class object's) */
         TyKind rt = infer_type(c, recv);
         if (ty_is_object(rt)) {
@@ -3606,9 +3601,10 @@ static void seed_dyn_writer_arm(Compiler *c, int id, const char *name) {
     cid = sc && !sc->is_cmethod ? sc->class_id : -1;
   }
   if (cid < 0 || cid >= c->nclasses) return;
-  char base[208], iv[212];
+  const char *iv = NULL;
+  char base[208];
   snprintf(base, sizeof base, "%.*s", (int)(ln - 1), name);
-  snprintf(iv, sizeof iv, "@%s", base);
+  iv = ivar_name_of(base);
   ClassInfo *ci = &c->classes[cid];
   int ix = class_ivar_pinned(ci, iv) ? comp_ivar_index(ci, iv) : -1;
   if (ix < 0) return;

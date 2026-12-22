@@ -559,6 +559,10 @@ compiles it against the `lib/` headers (`sp_runtime.h` and friends) and
 links `libspinel_rt.a` (the out-of-line runtime: bigint, regexp, GC,
 fiber, I/O); `--gc-sections` then drops whatever the program doesn't
 use. No CRuby and no `spinel` binary are needed on the target machine.
+Compile the `.c` with the `cflag` lines `spinel app.rb --print-build`
+reports, among them `-ffp-contract=off` and
+`-fno-delete-null-pointer-checks`: without the second, gcc can take a
+nil receiver for a set one after a read it dropped.
 
 The runtime is POSIX-flavoured and targets POSIX platforms:
 

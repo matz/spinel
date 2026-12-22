@@ -1,0 +1,136 @@
+[:a, "a"]
+[:b, "q"]
+[:c, "b"]
+[:d, [1, "n"]]
+[:e, "q"]
+[:f, "b"]
+[:g, "b"]
+[:h, "a"]
+[:i, "a"]
+["m", NilClass]
+["m", NilClass]
+["vm", NilClass]
+[{a: "m"}, NilClass]
+[["m", "mn"], NilClass]
+[{k: "n"}, NilClass]
+["m", NilClass]
+["mn", NilClass]
+["m", NilClass]
+["m", NilClass]
+["m", NilClass]
+["m", "x"]
+["m", "n"]
+["vm", "x"]
+[{a: "m"}, "x"]
+["m", "mn"]
+[{k: "n"}, "x"]
+["m", "x"]
+["mn", "x"]
+["m", "n"]
+["m", "x"]
+["m", "x"]
+["m", "x", true]
+["m", "x", true]
+["vm", "x", true]
+[{a: "m"}, "x", true]
+[["m", "mn"], "x", true]
+[{k: "n"}, "x", true]
+["m", "x", true]
+["mn", "x", true]
+["m", "x", true]
+["m", "x", true]
+["m", "x", true]
+"x"
+["g", "b", NilClass]
+["j", "b", NilClass]
+["t", 0, NilClass]
+["t", 1, NilClass]
+["l"]
+[1, ["p"]]
+[1, "f", nil]
+["f", 1, "h"]
+["l", nil, nil]
+["l", nil, nil]
+["p", nil, nil]
+[1, 2, "u"]
+true
+[[1, 2], "u"]
+true
+[{k: 1, j: "u"}]
+true
+[{"s" => 1, j: "u"}]
+true
+["va", "u"]
+true
+[1, "u", 4]
+true
+[1, [2, "u"]]
+[[1, 2], ["u"]]
+[{k: 1, j: "u"}, []]
+[{"s" => 1, j: "u"}, []]
+["va", ["u"]]
+[1, ["u", 4]]
+[[1, 2, "u"], "x"]
+[[[1, 2], "u"], "x"]
+[[{k: 1, j: "u"}], "x"]
+[[{"s" => 1, j: "u"}], "x"]
+[["va", "u"], "x"]
+[[1, "u", 4], "x"]
+[[1, 2, "u"], {}, "x"]
+[[[1, 2], "u"], {}, "x"]
+[[], {k: 1, j: "u"}, "x"]
+[[], {"s" => 1, j: "u"}, "x"]
+[["va", "u"], {}, "x"]
+[[1, "u", 4], {}, "x"]
+[{k: 1, j: 0}]
+true
+["va", 0]
+true
+[1, 2, 0]
+true
+[{k: 1, j: 0}, []]
+["va", [0]]
+[1, [2, 0]]
+[[{k: 1, j: 0}], "x"]
+[["va", 0], "x"]
+[[1, 2, 0], "x"]
+"x"
+{k: 1, j: "u"}
+true
+{"s" => "t", j: "u"}
+true
+{"s" => 1, 2 => :c, j: "u"}
+true
+nil
+{"s" => "t", "z" => "w"}
+{}
+["x", {k: 1, j: "u"}]
+["x", {"s" => "t", j: "u"}]
+["x", {"s" => 1, 2 => :c, j: "u"}]
+nil
+{"s" => "t", "z" => "w"}
+{}
+{k: 1, j: "u"}
+"x"
+{"s" => "t", j: "u"}
+"x"
+{"s" => 1, 2 => :c, j: "u"}
+"x"
+nil
+{"s" => "t", "z" => "w"}
+{}
+"a"
+"a"
+"a"
+"a"
+"i"
+1
+"z"
+"no implicit conversion of Class into Hash"
+"no implicit conversion of Module into Hash"
+"no implicit conversion of Integer into Hash"
+"no implicit conversion of String into Hash"
+{j: "u"}
+true
+{a: 1, j: "u"}
+true

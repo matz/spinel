@@ -48,6 +48,7 @@ src/analyze_pass.c infer_block_params_call_arms comp_name_responders which class
 src/analyze_scope.c cm_call_names which classes answer the name
 src/analyze_scope.c poly_recv_defines which classes answer the name
 src/analyze_util.c send_blind_recv_owns comp_name_responders which classes answer the name
+src/codegen_call.c case_name_left_builtin comp_method_in_chain whether String, Symbol or Object define the name at all, not which method a call runs
 src/codegen_call.c emit_poly_dispatch_key_pick which exception classes answer the name
 src/codegen_stmt.c masgn_writer_overridden which subclasses override the writer
 src/compiler.c cc_build which classes answer the name
@@ -89,7 +90,7 @@ src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level
 src/codegen_call.c user_defines_or_reads a name's presence
-src/codegen_call_object.c sn_builtin_reopened_defines a name's presence in a reopened builtin
+src/call_plan.c cplan_builtin_reopened_defines a name's presence in a reopened builtin
 src/codegen_call_operator.c kind_query_overridden a name's presence
 src/codegen_call_recv.c poly_class_defines a name's presence
 src/codegen_poly_plan.c recv_user_cdefines a name's presence as a class method
@@ -234,10 +235,8 @@ src/analyze_scope.c ensure_module_attr_defs an extended module's accessor's own 
 src/analyze_scope.c mf_copy_entries a module_function accessor copy checks for an existing instance def of the name
 src/analyze_scope.c extend_class_with an extended module's method's own name
 src/analyze_scope.c include_module_methods an included module's method's own name
-src/analyze_scope.c include_shadow_copy an included module's method's own name
 src/analyze_scope.c inherit_members a member's own name
 src/analyze_scope.c process_prepend_body a prepended module's method's own name
-src/analyze_scope.c register_include_attrs an alias's original name
 src/analyze_scope.c resolve_inherited_aliases an alias's original name
 src/analyze_scope.c resolve_parents a scope's own name
 src/analyze_scope.c settle_mixin_aliases an alias's name

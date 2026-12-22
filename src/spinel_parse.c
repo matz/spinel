@@ -2799,6 +2799,8 @@ static int flatten_node(const pm_node_t *node) {
     R("receiver", n->receiver);
     R("arguments", n->arguments);
     R("block", n->block);
+    /* (an `&value` block: a later rewrite may leave a BlockNode in its place) */
+    if (n->block && PM_NODE_TYPE(n->block) == PM_BLOCK_ARGUMENT_NODE) I("block_arg", 1);
     emit_call_flags(id, node);
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
@@ -3944,6 +3946,10 @@ int g_require_unread = 0;
 static int sp_has_non_boot_feature = 0;
 int sp_requires_non_boot_feature(void) {
   return sp_has_non_boot_feature;
+}
+static int sp_has_fileless_feature = 0;
+int sp_requires_fileless_feature(void) {
+  return sp_has_fileless_feature;
 }
 
 /* Note a single live flattened node of a non-builtin graph file for
@@ -8456,6 +8462,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   memset(&g, 0, sizeof g);
   g_require_unread = 0;
   sp_has_non_boot_feature = 0;
+  sp_has_fileless_feature = 0;
   sp_lib_dir(argv0, g.lib_dir, sizeof g.lib_dir);
   sp_graph_builtin_names(g.lib_dir);
   out_nt = nt_new_table();
@@ -8525,7 +8532,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
   if (ok) {
     sp_load_order_export(&g);
-    sp_has_non_boot_feature = g.has_native_or_core;
+    sp_has_non_boot_feature = sp_has_fileless_feature = g.has_native_or_core;
     for (int f = 1; f < g.nfile && !sp_has_non_boot_feature; f++)
       if (!(*sp_load_flags(&g, f) & (SP_FILE_BOOT | SP_FILE_BUILTIN)))
         sp_has_non_boot_feature = 1;

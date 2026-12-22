@@ -1275,12 +1275,12 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       /* (a class never instantiated holds no value here: the boxed dispatch
          makes it no arm, and leaves the call to this one) */
       if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-      if (call_target(c, id, k, name, 0, NULL) >= 0 ||
+      if (cplan_has_method(c, id, k, name, 0) ||
           call_attr_target(c, id, k, name, CT_ATTR, NULL))
         iocand = 1;
       /* an attr writer answers `x.sync = v` as a reader answers `x.sync` */
-      char base[256];
-      if (setter_base_name(name, base, sizeof base) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL)) iocand = 1;
+      const char *base = NULL;
+      if ((base = setter_base(name)) != NULL && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL)) iocand = 1;
     }
     if (iocand) return 0;
 
@@ -2077,6 +2077,17 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     emit_expr(c, recv, &rb);
     io_hold_effectful_recv(c, name, recv, argc, &rb);
     if (!argc && sp_streq(name, "size")) guard_io_builtin_recv(c, id, name, 0, &rb);
+    /* (nil has none of an IO's methods but Object's and Kernel's private ones: a receiver the nil fact says may
+       be nil raises the NoMethodError a call on nil does, where the runtime reads the NULL as a closed stream) */
+    if (!recv_never_nil(c, recv) && !nt_safe_nav(nt, id) && !view_nil_tested(c, recv) &&
+        core_method_vis("NilClass", name, 1, NULL) != 1) {
+      int t = ++g_tmp;
+      Buf nb = {0};
+      buf_printf(&nb, "({ sp_File *_t%d = %s; if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); _t%d; })",
+                 t, rb.p ? rb.p : "NULL", t, name, t);
+      free(rb.p);
+      rb = nb;
+    }
     r = rb.p ? rb.p : "NULL";
     /* f.chown(uid, gid): fchown(2) of the descriptor; a nil id leaves it
        unchanged and the instance form evaluates to 0, not the path count (#3104) */
@@ -2812,6 +2823,27 @@ static int copy_stream_end_boxed(Compiler *c, int node) {
   return t == TY_NIL || ty_boxable(t);
 }
 
+static void emit_copy_stream_range(Compiler *c, int argc, const int *argv, Buf *b) {
+  int args[4], sio = comp_core_class(c, CORE_STRINGIO);
+  buf_puts(b, "({ ");
+  for (int i = 0; i < argc; i++) {
+    if (i < 2 && !copy_stream_end_boxed(c, argv[i]) && !node_is_stringio(c, argv[i])
+        && repr_as_ty(c, argv[i]) != TY_IO) {
+      args[i] = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = sp_box_str_new(", args[i]);
+      emit_path_expr(c, argv[i], b);
+      buf_printf(b, "); SP_GC_ROOT_RBVAL(_t%d); ", args[i]);
+    } else {
+      args[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    }
+  }
+  buf_printf(b, "sp_io_copy_stream_range(_t%d, _t%d, _t%d, ", args[0], args[1], args[2]);
+  if (argc == 4) buf_printf(b, "_t%d", args[3]);
+  else buf_puts(b, "sp_box_nil()");
+  if (sio >= 0) buf_printf(b, ", %d, sp_StringIO_read_opt, sp_StringIO_write); })", sio);
+  else buf_puts(b, ", -1, NULL, NULL); })");
+}
+
 /* IO.copy_stream(src, dst): read the whole source, write it to the dest,
    returning the byte count. sp_io_copy_stream takes two path strings, so
    a StringIO (#3216) or an IO/socket (#3217, an sp_File*) endpoint passed
@@ -2821,6 +2853,7 @@ static int copy_stream_end_boxed(Compiler *c, int node) {
 int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  if (argc > 2) { emit_copy_stream_range(c, argc, argv, b); return 1; }
   int a0_sio = node_is_stringio(c, argv[0]), a0_io = repr_as_ty(c, argv[0]) == TY_IO;
   int a1_sio = node_is_stringio(c, argv[1]), a1_io = repr_as_ty(c, argv[1]) == TY_IO;
   int a0_poly = copy_stream_end_boxed(c, argv[0]);

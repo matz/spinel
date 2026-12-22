@@ -931,6 +931,7 @@ void ver_chain_free(Compiler *c);
 void new_inits_free(Compiler *c);
 void new_sites_free(Compiler *c);
 void attr_facts_free(Compiler *c);
+void exc_writers_free(Compiler *c);
 /* the method call id reaches when it can reach only main's own method of
    name, -1 for none (a call on main where main's method is defined) */
 int ct_main_target(Compiler *c, int id, const char *name);
@@ -1290,6 +1291,10 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
 int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml);
+/* A reopened Object#dup can reach a copy hook through an indirect name
+   or through a receiver whose settled class can include cls. */
+int cplan_copy_called_by_name(Compiler *c);
+int cplan_copy_may_reach_class(Compiler *c, int cls);
 /* Callable copy hook, including the proc form when the hook can yield.
    Pass NULL for a path that calls initialize_copy directly. */
 int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls);
@@ -1709,7 +1714,7 @@ int cplan_cbody_direct(Compiler *c, int id);
 int cplan_recv_user_defines(Compiler *c, const char *name);
 /* Can a boxed setter in value position use the synthesized writer switch?
    On success, base holds the attribute name without the trailing equals. */
-int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap);
+int cplan_boxed_writer(Compiler *c, int id, const char *name, const char **base);
 /* Conservative guards before choosing a boxed builtin. A class method
    may answer even when a literal block rules out the class-tag switch. */
 int cplan_any_cmethod_at(Compiler *c, int id, const char *name);
@@ -1779,6 +1784,10 @@ typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
+int exc_subclass_writes(Compiler *c, const char *name);
+int exc_attr_written(Compiler *c, const char *name, int argc);
+const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
+int exc_class_writes(Compiler *c, int k, const char *base);
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
@@ -2074,12 +2083,15 @@ typedef struct {
                                call (ELAB_GAIN_*, elab_class_unsettled),
                                which an emitter reading it cannot answer from */
   unsigned char untold;     /* a class-value trial arm's: its class's method
-                               list reads what a mixin that may not have run
-                               changes (cpoly_cls_value_untold); where the
-                               emission drops the arm, it raises
-                               NotImplementedError for that class */
+                               list reads what the record leaves unsettled
+                               before the call (cpoly_cls_value_untold:
+                               CU_MIXIN, a mixin that may not have run;
+                               CU_DEF, any other change); where the emission
+                               drops the arm, it raises NotImplementedError
+                               for that class */
   int mi;               /* the user method scope, or -1 */
 } PolyArm;
+enum { CU_MIXIN = 1, CU_DEF = 2 };   /* PolyArm.untold */
 
 /* the switch's `default:` arm (any receiver no class arm took) */
 #define PA_KEY_DEFAULT 0x7fff
@@ -3087,6 +3099,23 @@ int cplan_bare_kernel(Compiler *c, int id);
    A caller switches on the answer. */
 typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+/* Does a bare output call `id` (puts, print, p, pp, printf, warn, putc) reach
+   Kernel rather than a method on self's chain, an undef, a top-level def, or
+   an Object/main mixin? */
+int cplan_kernel_output_reaches(Compiler *c, int id, const char *name, int iec, int emc);
+/* Is Kernel function call `id` (with receiver `recv`) unshadowed by self's
+   chain, an undef, or a block-carrying top-level def? */
+int cplan_kernel_fn_unshadowed(Compiler *c, int id, int recv, int iec, int emc);
+/* Scope index of the top-level def that bare blockless non-yielding call `id`
+   dispatches to directly (unshadowed by self's chain, an undef, or a root-
+   override subclass switch), or -1. Sets *ecls_out to the effective enclosing
+   class id when non-NULL and a def is returned. */
+int cplan_bare_top_def(Compiler *c, int id, int iec, int emc, int *ecls_out);
+/* Does a bare call of `snm` inside singleton class body `sclass_node` reach a
+   program method (top-level def, Object/Kernel/Module/Class/BasicObject
+   reopening or mixin, or singleton def/extend/define_singleton_method inside
+   the body)? */
+int cplan_sclass_body_reaches_user(Compiler *c, int sclass_node, const char *snm);
 /* Does the self the code names own receiverless call id (cplan_bare_owned of
    cplan_bare_self_at), a method of the program's on its chain? That chain sits
    ABOVE Kernel in the ancestry, so its member wins and Kernel's arm must stand
@@ -3294,7 +3323,7 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
    chooses between them at run time, which the call's emitter calls (an
    accessor no def follows has no method: its calls take the slot). */
 enum { CP_SG_NONE, CP_SG_SLOT, CP_SG_METHOD, CP_SG_UNTOLD };
-int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap);
+int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, const char **slot);
 /* Is singleton method `name` on class ci absent at call site id because of a
    class-side `remove_method` (1) or `undef_method` (2), or present/unknown (0)? */
 int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own);
@@ -3820,6 +3849,10 @@ int cplan_const_has_custom_eqq(Compiler *c, int const_node);
    For receiverless calls inside an instance method, sets *self_cls_out to
    the enclosing class id when non-NULL and returning non-zero. */
 int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out);
+/* Does `[]` on an Array reach a method of the program's? Only one in the
+   chain of the program's own reopening of Array can be: a `[]` another class
+   defines (a Grid's) is never what an Array receiver calls. */
+int cplan_array_index_is_own(Compiler *c);
 /* How a NameError or NoMethodError of call id names self, into buf:
    "class U" or "module M" in a class or module body and "main" at the top
    level (the record's self where the call runs, elab_self_at), else "an
@@ -4016,5 +4049,9 @@ int cplan_zip_hash_arm_builtin(Compiler *c);
    program method for a boxed/non-Array receiver; for a typed Array, a
    non-builtin method on Array's chain. */
 int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name);
+/* Does any reopened builtin class or builtin method host define `nm` (method
+   or attr_reader in its chain)? Used to prove a side-effect-free call on a
+   builtin receiver cannot run user code. */
+int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
 
 #endif

@@ -2798,6 +2798,12 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           emit_gc_root_tmp_h(c, decl_type, vheld, tv, b); buf_puts(b, " ");
         }
         if (sblk >= 0) { emit_block_arg_check_staged(c, id, b); buf_puts(b, " "); }
+        /* (nil has no []=: NoMethodError once the key and the value have run) */
+        if (!recv_never_nil(c, recv)) {
+          const char *wn = nt_str(c->nt, id, "written_name");
+          buf_puts(b, "if (SP_UNLIKELY(!"); emit_node_or_tmp(c, recv, tr, b);
+          buf_printf(b, ")) sp_nil_recv(\"%s\"); ", wn && sp_streq(wn, "store") ? "store" : "[]=");
+        }
         buf_puts(b, "if (sp_gc_is_frozen("); emit_node_or_tmp(c, recv, tr, b);
         buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_node_or_tmp(c, recv, tr, b); buf_printf(b, ", %s); ", hash_box_cls(rt));
         buf_printf(b, "sp_%sHash_%s%s(", hn, voset || vboxo ? "oset" : "set", voset || vboxo ? "" : typed_elem_store_sfx(rt));
@@ -3159,7 +3165,7 @@ int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int stat
   if (converts) {
     buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", tr, tr, tr);
     Buf index; memset(&index, 0, sizeof index);
-    int bind = optional ? view_bind_temp_o(idx, ti) : view_bind_temp(idx, ti);
+    int bind = view_bind_temp_form(idx, ti, optional);
     emit_int_expr(c, idx, &index);
     view_unbind(bind);
     ti = ++g_tmp;

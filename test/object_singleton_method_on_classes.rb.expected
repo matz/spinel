@@ -1,0 +1,16 @@
+[:obj, [:module_mm, String, "String"]]
+[:obj, [:module_mm, Object, "Object"]]
+[:obj, [:module_mm, Foo, "Foo"]]
+[:obj, [:module_mm, Sub, "Sub"]]
+[:objc, [:class_cc, Object]]
+[:objc, [:class_cc, Foo]]
+Foo
+Sub
+String
+2
+2
+NoMethodError
+[:module_mm, Mo, "Mo"]
+[:bo, [:module_mm, BasicObject, "BasicObject"]]
+[:obj, [:bo, [:module_mm, Object, "Object"]]]
+[:obj, [:bo, [:module_mm, Foo, "Foo"]]]

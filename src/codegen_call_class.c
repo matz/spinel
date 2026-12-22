@@ -712,8 +712,8 @@ static int builtin_ancestor_holders(Compiler *c, int k, const char *qm, const ch
   int n = 0;
   if (!kn || !c->classes[k].is_builtin_const || c->classes[k].enclosing_class >= 0) return 0;
   if (!sp_streq(kn, "Comparable") && !sp_streq(kn, "Numeric") && !sp_streq(kn, "Enumerable")) return 0;
-  char wbase[256]; wbase[0] = '\0';
-  int is_wr = setter_base_name(qm, wbase, sizeof wbase);
+  const char *wbase = setter_base(qm);
+  int is_wr = wbase != NULL;
   for (unsigned r = 0; r < sizeof rows / sizeof *rows; r++) {
     const char *chain[3] = { rows[r].cls, rows[r].mid, rows[r].mod };
     /* (a builtin method of the class or a builtin ancestor answers first,
@@ -780,8 +780,8 @@ static int emit_boxed_responds_builtin_absent(Compiler *c, int recv, const char 
    -1 when an undef on Object hides it */
 static int root_method_vis(Compiler *c, int id, const char *qm) {
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-  char wbase[256];
-  int is_wr = setter_base_name(qm, wbase, sizeof wbase);
+  const char *wbase = NULL;
+  int is_wr = (wbase = setter_base(qm)) != NULL;
   for (int i = 0; roots[i] >= 0; i++) {
     int k = comp_core_class(c, roots[i]);
     /* (-1: an undef on Object hides the lower roots' method) */
@@ -4693,13 +4693,13 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
   int moving = comp_scope_moving();
   int kept = moving ? -1 : cls_sg_accessor_any_kept(name);
   if (kept >= 0) return kept;
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = setter_base(name);
+  int setter = base != NULL;
   int ans = 0;
   for (int k = 0; k < c->nclasses && !ans; k++) {
     if (is_builtin_reopen(c->classes[k].name)) continue;
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
-    if (setter ? comp_sg_writer_reached(c, k, name, base, sizeof base) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
+    if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
       ans = 1;
   }
   if (!moving) cls_sg_accessor_any_keep(name, ans);
@@ -4709,8 +4709,8 @@ int cls_value_sg_accessor_any(Compiler *c, const char *name) {
    exact argument count `argc`? */
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
   if (!name) return 0;
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int setter = (base = setter_base(name)) != NULL;
   if (setter ? argc != 1 : argc != 0) return 0;
   return cls_value_sg_accessor_any(c, name);
 }
@@ -4730,8 +4730,8 @@ int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *a
 }
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b) {
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = setter_base(name);
+  int setter = base != NULL;
   int expected = setter ? 1 : 0;
   if (!cls_value_sg_accessor_any(c, name)) return 0;
   if (!cls_sg_args_ok(c->nt, name, argc, argv)) return 0;
@@ -4748,7 +4748,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
     /* an alias (`alias_method :lvl=, :level=`) reaches the accessor it names */
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
     if (!rn) rn = name;
-    if (setter ? !comp_sg_writer_reached(c, k, name, base, sizeof base) : !comp_is_sg_reader(cls, rn)) continue;
+    if (setter ? !comp_sg_writer_reached(c, k, name, &base) : !comp_is_sg_reader(cls, rn)) continue;
     if (cplan_sg_accessor_gone_at(c, id, k, name)) continue;
     char tkn[24], key[64]; snprintf(tkn, sizeof tkn, "_t%d", tk);
     buf_printf(b, "%sif (%s == %d) { ", first ? "" : "else ", class_value_key(c, -1, tkn, key, sizeof key), k);
@@ -4807,11 +4807,11 @@ static int emit_cls_value_sg_accessor(Compiler *c, int id, int recv, const char 
    earlier. */
 int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name) {
   if (!name || is_builtin_reopen(c->classes[k].name)) return 0;
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = setter_base(name);
+  int setter = base != NULL;
   const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
   if (!rn) rn = name;
-  if (setter ? !comp_sg_writer_reached(c, k, name, base, sizeof base) : !comp_is_sg_reader(&c->classes[k], rn))
+  if (setter ? !comp_sg_writer_reached(c, k, name, &base) : !comp_is_sg_reader(&c->classes[k], rn))
     return 0;
   if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
   /* where a later def replaces the accessor, the plan's answer: the slot
@@ -4836,8 +4836,8 @@ int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name) {
 }
 int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc) {
   if (!name) return 0;
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int setter = (base = setter_base(name)) != NULL;
   if (setter ? argc != 1 : argc != 0) return 0;
   return cls_sg_accessor_owns(c, call, k, name);
 }
@@ -4845,8 +4845,8 @@ int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int ar
 /* See codegen_call_arms.h. Each arm reads, or writes and reads, the class's
    own slot, boxed, as `Name.label` does. */
 void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int argc, const int *argv, int tv, Buf *b) {
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = setter_base(name);
+  int setter = base != NULL;
   int expected = setter ? 1 : 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!cls_sg_accessor_owns(c, id, k, name)) continue;
@@ -4874,7 +4874,7 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
       emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b);
       buf_puts(b, "; ");
       /* the slot the writer reached, through an alias (`other=` for `label=`) */
-      comp_sg_writer_reached(c, k, name, base, sizeof base);
+      comp_sg_writer_reached(c, k, name, &base);
     }
     sg_slot_boxed(c, k, setter ? base : (rn ? rn : name), b);
     buf_puts(b, "; }) : ");
@@ -4885,13 +4885,13 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
 void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b) {
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = setter_base(name);
+  int setter = base != NULL;
   int expected = setter ? 1 : 0;
   ClassInfo *cls = &c->classes[k];
   const char *rn = NULL;
   if (setter) {
-    comp_sg_writer_reached(c, k, name, base, sizeof base);
+    comp_sg_writer_reached(c, k, name, &base);
     rn = base;
   } else {
     rn = comp_resolve_cm_alias_at(c, k, name, NULL);
@@ -4927,7 +4927,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       else emit_boxed_repr(c, repr_rendered(c, at, ah), src, b);
       buf_puts(b, "; ");
     } else {
-      char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *ivn = ivar_name_of(base);
       HolderRef h;
       int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
       TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
@@ -4998,8 +4998,8 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
    own slot into the dispatch's boxed result `_t<tr>`. 1 when any. */
 static int emit_cls_value_sg_arms(Compiler *c, int id, const char *name, int argc, const int *argv,
                                   int tr, Buf *b) {
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base), any = 0;
+  const char *base = setter_base(name);
+  int setter = base != NULL, any = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!cplan_cls_own_sg_answers(c, id, k, name, argc)) continue;
     ClassInfo *cls = &c->classes[k];

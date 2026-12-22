@@ -654,8 +654,7 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
   /* a singleton reader or writer of the named class (`class << self; attr_reader`, singleton_class.attr_*, its
      ancestors' included, an alias of one resolved, one an alias shadows not): no scope the plan finds, and it
      answers ahead of the top level's def */
-  char slot[256];
-  if (own && cplan_sg_accessor(c, id, ci, name, slot, sizeof slot) != CP_SG_NONE) return 1;
+  if (own && cplan_sg_accessor(c, id, ci, name, NULL) != CP_SG_NONE) return 1;
   /* a Struct or Data class's own singleton answers its builtins (members,
      keyword_init?) ahead of Object's and Kernel's methods */
   int rci = recv >= 0 ? record_recv_class(c, recv) : -1;
@@ -3636,8 +3635,8 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     }
     if (class_is_exc_subclass(c, cid)) cplan_exc_reopen(c, id, name, p);
     /* (an attribute of the class or a Struct's member answers its name first) */
-    char abase[256];
-    int attr_answers = reader || (p->mi < 0 && setter_base_name(name, abase, sizeof abase) &&
+    const char *abase = NULL;
+    int attr_answers = reader || (p->mi < 0 && (abase = setter_base(name)) != NULL &&
                                   call_attr_target(c, -1, cid, abase, CT_WRITER, NULL));
     if (p->mi < 0 && !attr_answers) {
       cplan_root_reopen(c, id, name, cplan_builtin_name_of(c, cid), CORE_OBJECT, p);
@@ -5479,9 +5478,9 @@ int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name
     if (at >= 0 && at != oc && vis != SP_VIS_PUBLIC) closed_below_obj = 1;
   }
   if (ver_scope_faced(c, t) && !(closed_below_obj && oc >= 0 && c->scopes[t].class_id == oc)) return 1;
-  char base[256];
+  const char *base = NULL;
   int own_attr = ml.kind == ML_ATTR ||
-                 (cls >= 0 && setter_base_name(name, base, sizeof base) &&
+                 (cls >= 0 && (base = setter_base(name)) != NULL &&
                   call_attr_target(c, -1, cls, base, CT_ATTR | CT_WRITER, NULL));
   if (t < 0 && !own_attr && !closed_below_obj && oc >= 0 && cls != oc && (cls < 0 || !class_is_blank_slate(c, cls)) &&
       ver_scope_faced(c, call_target(c, id, oc, name, 0, NULL)))
@@ -6070,8 +6069,8 @@ static int ct_accessor_class(Compiler *c, int cls, const char *name) {
    or Data.define gave it, which no attr_* call versions; asked where the
    record has no version of the name; -1 for none) */
 static int ct_struct_member(Compiler *c, int cls, const char *name) {
-  char base[256];
-  int wr = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int wr = (base = setter_base(name)) != NULL;
   for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
     const ClassInfo *ci = &c->classes[k];
     if (!ci->is_struct && (wr || !ci->is_data)) continue;
@@ -7543,13 +7542,13 @@ static int cps_key_callbacks_run_code(Compiler *c, int tgt, TyKind rt, const int
 int cplan_target_writer_switch(Compiler *c, int tgt, int cid, const char *nm) {
   if (c->classes[cid].is_native_class || c->classes[cid].c_struct) return 0;
   if (cplan_overridden(c, cid, nm, 0)) return 1;
-  char base[256];
+  const char *base = NULL;
   /* (the writer the target makes on its receiver: the implied call of its
      row; or, where the class's chain has no such writer, one only a class
      below has: the switch's default raises the NoMethodError the class's
      own raises. A writer the chain has that the call cannot take, a
      private one, keeps its store.) */
-  if (!setter_base_name(nm, base, sizeof base)) return 0;
+  if (!(base = setter_base(nm))) return 0;
   if (cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0 &&
       call_attr_target(c, tgt, cid, base, CT_ATTR | CT_WRITER, NULL)) return 0;
   int nd = 0;
@@ -8559,16 +8558,16 @@ int cplan_sg_accessor_gone_at(Compiler *c, int id, int ci, const char *name) {
   return gone;
 }
 /* See call_plan.h. */
-int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap) {
+int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, const char **slot) {
   if (sg_accessor_shadowed(c, id, ci, name)) return CP_SG_NONE;
   if (cplan_sg_accessor_gone_at(c, id, ci, name)) return CP_SG_NONE;
   if (name_is_plain_setter(name)) {
-    if (!comp_sg_writer_reached(c, ci, name, slot, cap)) return CP_SG_NONE;
+    if (!comp_sg_writer_reached(c, ci, name, slot)) return CP_SG_NONE;
   }
   else {
     const char *rn = comp_resolve_cm_alias_at(c, ci, name, NULL);
     if (!comp_is_sg_reader(&c->classes[ci], rn ? rn : name)) return CP_SG_NONE;
-    snprintf(slot, cap, "%s", rn ? rn : name);
+    if (slot) *slot = rn ? rn : name;
   }
   /* the slot where the call runs the accessor's own version, and where the
      record tells no version (master's answer: the table's would be the
@@ -8595,10 +8594,9 @@ int cplan_sg_version(Compiler *c, int id, int ci, const char *name) {
 }
 /* See call_plan.h. */
 int cplan_sg_slot_call(Compiler *c, int id, int ci, const char *name, int mi) {
-  char slot[256];
   if (mi < 0 || !c->scopes[mi].attr_version || !c->scopes[mi].is_cmethod) return 0;
   const char *nm = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
-  return nm && name && sp_streq(nm, name) && cplan_sg_accessor(c, id, ci, name, slot, sizeof slot) == CP_SG_SLOT;
+  return nm && name && sp_streq(nm, name) && cplan_sg_accessor(c, id, ci, name, NULL) == CP_SG_SLOT;
 }
 /* See call_plan.h. */
 int cplan_cmethod_later(Compiler *c, int id, int cls, const char *name) {
@@ -14096,8 +14094,7 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
     int sl = 0, sw = elab_word_singleton(c, id, &sl);
     if (sw >= 0 && sl == 1 && sw == vcid) cm = 1;
   }
-  char wb[256]; wb[0] = '\0';
-  setter_base_name(mn, wb, sizeof wb);
+  const char *wb = setter_base(mn);
   /* a module function a class body's word made is one method that serves both sides, the class method's (mf_mark) */
   int mf = -1;
   if (!cm && mod && !mfw) mf = call_target(c, id, vcid, mn, CT_CMETHOD | CT_NOFACE, NULL);
@@ -14105,7 +14102,7 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
               (cm ? call_target(c, id, vcid, mn, CT_CMETHOD | CT_NOFACE, NULL) >= 0 || cplan_class_builtin_has(c, vcid, mn)
                   : call_target(c, id, vcid, mn, CT_NOFACE, NULL) >= 0 ||
                         call_attr_target(c, id, vcid, mn, CT_ATTR, NULL) ||
-                        (wb[0] && call_attr_target(c, id, vcid, wb, CT_ATTR | CT_WRITER, NULL)) ||
+                        (wb && call_attr_target(c, id, vcid, wb, CT_ATTR | CT_WRITER, NULL)) ||
                         (builtin && class_builtin_has_method(c, vcid, mn)) ||
                         /* (a reopened Kernel's def, which desugar_kernel_reopen hoists out of Kernel's body) */
                         (vcid >= 0 && vcid == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, mn)));
@@ -14334,12 +14331,12 @@ int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodL
   /* an attr reader or writer declared below any def of the name binds its
      `__bind x`, a method of the class that declares it
      (desugar_bind_attr_helpers) */
-  char base[256];
+  const char *base = NULL;
   int hmi = cplan_bind_attr_helper(c, ci, sym, &hml);
   if (hmi < 0) return mi;
   int hdc = hml.def_class;
   MethodLookup aml = { .def_class = -1 };
-  int wr = setter_base_name(sym, base, sizeof base);
+  int wr = (base = setter_base(sym)) != NULL;
   call_target(c, -1, ci, wr ? base : sym, wr ? CT_WRITER : 0, &aml);
   if (aml.kind == ML_ATTR && (mi < 0 || (hdc == mdc ? ml->kind == ML_ENTRY : is_descendant(c, hdc, mdc)))) {
     *ml = hml;
@@ -18339,8 +18336,8 @@ int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int
   /* (a class that declares no singleton accessor answers by none: asked of every class at every
      site, so the cheap test comes first) */
   if (!c->classes[k].nsg_readers && !c->classes[k].nsg_writers) return 0;
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int setter = (base = setter_base(name)) != NULL;
   if (setter ? argc != 1 : argc != 0) return 0;
   ClassInfo *cls = &c->classes[k];
   if (is_builtin_reopen(cls->name)) return 0;
@@ -19367,8 +19364,10 @@ int cplan_recv_user_defines(Compiler *c, const char *name) {
 /* An instance method takes the general dispatch. A class method only
    does so where the receiver can hold a Class that answers (#15993).
    Native setters can share the synthesized writer switch. */
-int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap) {
-  return setter_base_name(name, base, cap) && comp_name_writer_any(c, base) && !recv_user_defines_at(c, id, name);
+int cplan_boxed_writer(Compiler *c, int id, const char *name, const char **base) {
+  const char *b = setter_base(name);
+  if (base) *base = b;
+  return b && comp_name_writer_any(c, b) && !recv_user_defines_at(c, id, name);
 }
 
 /* Unlike cplan_boxed_cmethod this asks about a possible method, not
@@ -19464,8 +19463,8 @@ CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id) {
   /* A synthesized writer returns its argument even for public_send.
      Its representation can change after inference (integer promotion),
      and an already boxed argument leaves no builtin type to restore. */
-  char base[256];
-  if (setter_base_name(view_call_name(c, id), base, sizeof base) &&
+  const char *base = setter_base(view_call_name(c, id));
+  if (base &&
       nt_ref(c->nt, id, "block") < 0 && call_plain_argc(c, id) == 1 && comp_name_writer_any(c, base))
     return (CplanTagFallback){ CP_TAG_WRITER, TY_POLY };
   TyKind bt = c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
@@ -22023,8 +22022,8 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
   const char *hc = nt_kind(nt, host) == NK_BlockNode ? nt_str(nt, comp_parent_map(c)[host], "name") : NULL;
   if (sg && (is_define_method_name(hc) || is_define_singleton_method_name(hc))) return "a define_method's or a define_singleton_method's block makes it";
   if (rm || um) {
-    char base[256];
-    int wr = setter_base_name(nm, base, sizeof base);
+    const char *base = setter_base(nm);
+    int wr = base != NULL;
     for (int ti = 0; ti < nts; ti++) {
       int tc = ts[ti];
       ElabVersion vs[VER_MAX_ARMS];
@@ -22033,7 +22032,7 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
       if (nv < 0) return "the method's version history exceeds the version cell limit";
       int tc_obj_ok = tc == cls ? obj_builtin_ok : cplan_object_builtin_body_ok(c, id, tc, sg, nm, rm, um);
       if (sg) {
-        if ((wr ? comp_sg_writer_reached(c, tc, nm, base, sizeof base) : comp_is_sg_reader(&c->classes[tc], nm)) &&
+        if ((wr ? comp_sg_writer_reached(c, tc, nm, &base) : comp_is_sg_reader(&c->classes[tc], nm)) &&
             !elab_attr_replaced(c, tc, 1, nm))
           return "it names a class-side attr_* accessor without a method scope";
         if (cm_builtin_answers(c, tc, nm) || other_answers(c, tc, 1, nm, 0, 0))
@@ -23456,13 +23455,13 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   int nks = cpoly_arm_classes(c, id, name, ks);
   /* a class whose writer is an attr writer takes the field-write arm the
      dispatch writes after the user arms: no user arm for it */
-  char wbase[256];
+  const char *wbase = NULL;
   /* (as the dispatch reads the result: a call typed as no value answers boxed) */
   TyKind wret = repr_poly_result_slot(is_scalar_ret(ret) ? ret : TY_POLY);
   /* (the value's kind as the emitter's temp holds it: the gate answers alike on both sides) */
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, wret,
                                       pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
-                                      is_setter_val, wbase, sizeof wbase);
+                                      is_setter_val, &wbase);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
     if (attr_wr && cplan_boxed_writer_attr_wins(c, id, k, wbase)) continue;
@@ -24783,8 +24782,8 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   /* (a `name=` a subclass's public generated writer answers, where the
      class answers none: the re-entry asks comp_subclass_answers, which
      counts that writer) */
-  char wb[256];
-  if (setter_base_name(name, wb, sizeof wb) && comp_subclass_answers(c, bcid, name))
+  const char *wb = NULL;
+  if ((wb = setter_base(name)) != NULL && comp_subclass_answers(c, bcid, name))
     cpoly_family(&sp, &cap, PB_SUBDISPATCH);
   return cpoly_keep(c, sp);
 }
@@ -25101,9 +25100,9 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
   int at = -1;
   cplan_method_vis(c, call, k, name, 0, &at);
   if (at >= 0 && at != oc) return 1;
-  char base[256];
+  const char *base = NULL;
   return call_attr_target(c, -1, k, name, CT_ATTR, NULL) ||
-         (setter_base_name(name, base, sizeof base) && call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL)) ||
+         ((base = setter_base(name)) != NULL && call_attr_target(c, -1, k, base, CT_ATTR | CT_WRITER, NULL)) ||
          cplan_mm_may_answer(c, call, k);
 }
 /* See call_plan.h. */
@@ -27728,16 +27727,9 @@ static int send_definition(Compiler *c, int cls, const char *name, int singleton
   int mi = call_target(c, -1, cls, name, CT_CAPTURE | (singleton ? CT_CMETHOD : CT_NOFACE), &ml);
   int writer = 0;
   if (!singleton) {
-    char *ivar = NULL;
-    if (name_is_plain_setter(name)) {
-      size_t len = strlen(name);
-      ivar = sp_xmalloc(len + 1);
-      ivar[0] = '@';
-      setter_base_name(name, ivar + 1, len);
-      writer = ivar_name_ok(ivar);
-    }
-    call_target(c, -1, cls, writer ? ivar + 1 : name, CT_ATTR | (writer ? CT_WRITER : 0), &attr);
-    free(ivar);
+    const char *wb = setter_base(name);
+    writer = wb && ivar_name_ok(ivar_name_of(wb));
+    call_target(c, -1, cls, writer ? wb : name, CT_ATTR | (writer ? CT_WRITER : 0), &attr);
   }
   if (attr.kind == ML_ATTR && attr.def_class >= 0 &&
       (mi < 0 || (attr.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, attr.def_class, ml.def_class)))) {
@@ -28540,8 +28532,8 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
         (tab && other_mixins_answer(c, k, sg, name, certain))) return 1;
   }
   if (sg) return elab_record_cmethod(c, cls, name);
-  char wb[256];
-  int w = setter_base_name(name, wb, sizeof wb);
+  const char *wb = NULL;
+  int w = (wb = setter_base(name)) != NULL;
   for (int k = cls; k >= 0; k = other_super(c, k)) {
     int has = w ? comp_is_writer(&c->classes[k], wb) : comp_is_reader(&c->classes[k], comp_resolve_alias(c, k, name));
     if (has && ((certain && own_reader && !w && k == cls) || c->classes[k].is_struct || c->classes[k].is_data)) return 1;
@@ -33087,12 +33079,11 @@ static int class_or_module_reopen_mixes(Compiler *c, int m, int only_module) {
 
 /* Can a class or module value answer vnm below Object? */
 int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const char *vnm, int any_class, int cls) {
-  char slot[256];
-  if (cls >= 0 && cplan_sg_accessor(c, id, cls, vnm, slot, sizeof slot) != CP_SG_NONE) return 1;
+  if (cls >= 0 && cplan_sg_accessor(c, id, cls, vnm, NULL) != CP_SG_NONE) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     if (k == oci) continue;
     if (any_class && (call_target(c, id, k, vnm, CT_CMETHOD, NULL) >= 0 ||
-                      cplan_sg_accessor(c, id, k, vnm, slot, sizeof slot) != CP_SG_NONE)) return 1;
+                      cplan_sg_accessor(c, id, k, vnm, NULL) != CP_SG_NONE)) return 1;
     const char *kn = c->classes[k].name;
     int class_reopen = kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module"));
     if ((comp_class_is_module(c, &c->classes[k]) || class_reopen) &&
@@ -33495,8 +33486,8 @@ int cplan_builtin_ancestor_def_ran(Compiler *c, int id, int k, const char *qm) {
 
 /* Does class or module k's chain hold an attr reader or writer of qm? */
 static int builtin_ancestor_accessor(Compiler *c, int k, const char *qm) {
-  char wbase[256]; wbase[0] = '\0';
-  int is_wr = setter_base_name(qm, wbase, sizeof wbase);
+  const char *wbase = setter_base(qm);
+  int is_wr = wbase != NULL;
   return call_attr_target(c, -1, k, qm, CT_ATTR, NULL) || (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL));
 }
 

@@ -2093,8 +2093,8 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
       }
     }
     /* an attr writer: its ivar */
-    char base[256];
-    if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && setter_base_name(cn, base, sizeof base)) {
+    const char *base = NULL;
+    if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && (base = setter_base(cn)) != NULL) {
       MethodLookup wml = { .def_class = -1 };
       int dc = -1;
       if (call_attr_target(c, -1, ty_object_class(comp_ntype(c, r)), base, CT_WRITER, &wml) &&

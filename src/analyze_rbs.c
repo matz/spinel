@@ -3125,10 +3125,9 @@ static void strict_rbs_check_ivars(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver");
       if (!nm || recv < 0) continue;
       int an; const int *argv = nt_call_args(nt, id, &an);
-      char base[256];
-      if (an == 1 && argv && setter_base_name(nm, base, sizeof base)) {
-        char ivn[sizeof base + 1];
-        snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *base = NULL;
+      if (an == 1 && argv && (base = setter_base(nm))) {
+        const char *ivn = ivar_name_of(base);
         int cid = -1, wside = 0;   /* (wside: the writer's variable is an instance's, or the class object's) */
         TyKind rt = infer_type(c, recv);
         if (ty_is_object(rt)) {

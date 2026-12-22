@@ -3587,7 +3587,9 @@ int        attr_decl_call(Compiler *c, int id);
 enum { VIS_DECL_NIL = 1, VIS_DECL_SYM, VIS_DECL_STR, VIS_DECL_ARRAY, VIS_DECL_SELF };
 int        vis_decl_call(Compiler *c, int id);
 int        vis_decl_class(Compiler *c, int id);   /* the class such a word acts on (a class body's, or a method body's word's), -1 for none */
-int        setter_base_name(const char *name, char *out, size_t cap);
+const char *name_keep(const char *s, size_t len);   /* one kept copy of each spelling, any length */
+const char *setter_base(const char *name);          /* "x=" -> "x", kept; NULL for no plain setter */
+const char *ivar_name_of(const char *name);         /* "x" -> "@x", kept */
 char      *name_dup(const char *name);
 char      *setter_name_of(const char *attr);
 /* NULL for a non-setter. Free the result if it differs from scratch. */
@@ -3712,7 +3714,7 @@ const BuiltinOp *comp_super_kernel_row(Compiler *c, const Scope *s, const char *
    underlying method/attr name. Returns `name` unchanged if not aliased. */
 const char *comp_resolve_alias(Compiler *c, int class_id, const char *name);
 const char *comp_resolve_cm_alias_at(Compiler *c, int class_id, const char *name, int *start_cls);
-int comp_sg_writer_reached(Compiler *c, int k, const char *name, char *base, size_t cap);
+int comp_sg_writer_reached(Compiler *c, int k, const char *name, const char **base);
 /* Does class d declare the `class << self` accessor `name` (`x`, or `x=`)
    itself, rather than inherit it? */
 int comp_sg_accessor_own(Compiler *c, int d, const char *name);

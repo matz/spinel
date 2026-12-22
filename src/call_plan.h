@@ -1704,7 +1704,7 @@ int cplan_cbody_direct(Compiler *c, int id);
 int cplan_recv_user_defines(Compiler *c, const char *name);
 /* Can a boxed setter in value position use the synthesized writer switch?
    On success, base holds the attribute name without the trailing equals. */
-int cplan_boxed_writer(Compiler *c, int id, const char *name, char *base, size_t cap);
+int cplan_boxed_writer(Compiler *c, int id, const char *name, const char **base);
 /* Conservative guards before choosing a boxed builtin. A class method
    may answer even when a literal block rules out the class-tag switch. */
 int cplan_any_cmethod_at(Compiler *c, int id, const char *name);
@@ -3278,7 +3278,7 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
    chooses between them at run time, which the call's emitter calls (an
    accessor no def follows has no method: its calls take the slot). */
 enum { CP_SG_NONE, CP_SG_SLOT, CP_SG_METHOD, CP_SG_UNTOLD };
-int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, char *slot, size_t cap);
+int cplan_sg_accessor(Compiler *c, int id, int ci, const char *name, const char **slot);
 /* Is singleton method `name` on class ci absent at call site id because of a
    class-side `remove_method` (1) or `undef_method` (2), or present/unknown (0)? */
 int cplan_sg_cm_absent_at(Compiler *c, int id, int ci, const char *name, int own);

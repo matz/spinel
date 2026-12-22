@@ -4982,8 +4982,9 @@ static int masgn_attr_take(Compiler *c, int tgt, TyKind elem) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, tgt, "name");
   int recv = nt_ref(nt, tgt, "receiver");
-  char base[256], ivn[258];
-  if (!nm || recv < 0 || !setter_base_name(nm, base, sizeof base)) return 0;
+  const char *base = NULL;
+  char ivn[258];
+  if (!nm || recv < 0 || !(base = setter_base(nm))) return 0;
   snprintf(ivn, sizeof ivn, "@%s", base);
   TyKind rt = infer_type(c, recv);
   int changed = 0, only = ty_is_object(rt) ? ty_object_class(rt) : -1;
@@ -14836,8 +14837,8 @@ static int ivar_write_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl)
     return sl->n = 1;
   }
   if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode) return 0;
-  char base[256];
-  if (!nm || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) return 0;
+  const char *base = NULL;
+  if (!nm || !name_is_plain_setter(nm) || !(base = setter_base(nm))) return 0;
   return ivar_attr_call_slots(c, v, sc, base, CT_WRITER, ivn, sl);
 }
 /* The classes whose ivar the value `v` is the Array of, read
@@ -26144,8 +26145,8 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
    class/module/def bodies and nested self-rebinding blocks. */
 static int ie_class_answers_bare(Compiler *c, int root, const char *nm, int rci) {
   if (!nm) return 0;
-  char base[256] = "";
-  int is_w = setter_base_name(nm, base, sizeof base);
+  const char *base = NULL;
+  int is_w = (base = setter_base(nm)) != NULL;
   if (rci >= 0 && rci < c->nclasses) {
     if (call_target(c, root, rci, nm, CT_CMETHOD, NULL) >= 0) return 1;
     ClassInfo *ci = &c->classes[rci];

@@ -4948,11 +4948,11 @@ static TyKind kconv_hash_kind(Compiler *c, int id, int arg) {
    alias table maps a renamed accessor onto it (#3776) */
 static int sg_accessor_type(Compiler *c, int id, int ci, const char *name, TyKind *out) {
   ClassInfo *cls = &c->classes[ci];
-  char rn[256];
-  if (cplan_sg_accessor(c, id, ci, name, rn, sizeof rn) != CP_SG_SLOT) return 0;
+  const char *rn = NULL;
+  if (cplan_sg_accessor(c, id, ci, name, &rn) != CP_SG_SLOT) return 0;
   *out = TY_POLY;
   if (comp_is_sg_civ(cls, rn)) {
-    char ivn[sizeof rn + 1]; snprintf(ivn, sizeof ivn, "@%s", rn);
+    const char *ivn = ivar_name_of(rn);
     int ivi = comp_ivar_index(cls, ivn);
     if (ivi >= 0 && cls->ivar_types[ivi] != TY_UNKNOWN) *out = ivar_value_ty(cls, ivi);
   }
@@ -6054,8 +6054,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
      slot (emit_boxed_writer_arms beside the method arms) */
   if (found && !an_builtin_only && argc == 1 && name_is_plain_setter(name) &&
       !call_is_setter_assign(nt, id) && nt_ref(nt, id, "block") < 0) {
-    char wb[256];
-    if (setter_base_name(name, wb, sizeof wb))
+    const char *wb = NULL;
+    if ((wb = setter_base(name)) != NULL)
       for (int k = 0; k < c->nclasses; k++)
         if (comp_is_writer(&c->classes[k], wb) && call_target(c, id, k, name, 0, NULL) < 0) { *out = TY_POLY; return 1; }
   }
@@ -6709,10 +6709,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       /* and its priority, stop?, wakeup, run and writers, where no class of
          the program has the method (a class method too); beside a program's
          attr writer the value is the writer arms' own */
-      char thwb[64];
+      const char *thwb = NULL;
       if (nt_ref(nt, id, "block") < 0 && boxed_thread_method_fn(name, argc) && !nt_argv_has_splat(nt, argv, argc) &&
           !cplan_boxed_own_arm(c, name, argc) && !comp_name_answered(c, name, 1) &&
-          !(argc == 1 && setter_base_name(name, thwb, sizeof thwb) && comp_name_writer_any(c, thwb))) {
+          !(argc == 1 && (thwb = setter_base(name)) != NULL && comp_name_writer_any(c, thwb))) {
         *out = an_poly_concrete(c, id, name, sp_streq(name, "priority") ? TY_INT : sp_streq(name, "stop?") ? TY_BOOL : TY_POLY);
         return 1;
       }
@@ -6882,8 +6882,8 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
          NoMethodError the dispatch raises. */
       if (argc == 1 && name_is_plain_setter(name) && nt_ref(nt, id, "block") < 0) {
         int has_def = 0, has_user_def = 0, has_writer = 0;
-        char sbase[256];
-        int has_base = setter_base_name(name, sbase, sizeof sbase);
+        const char *sbase = setter_base(name);
+        int has_base = sbase != NULL;
         int any_writer = has_base && comp_name_writer_any(c, sbase);
         int nm = -1;
         const int *resp = comp_name_responders_nodep(c, name, 0, &nm);
@@ -8850,8 +8850,8 @@ static void sga_index(Compiler *c) {
 /* May some class have a `class << self` accessor `name` (`x`, or `x=`)?
    0 when no class holds the name, nor an alias that may stand for one. */
 int cls_sg_accessor_name_held(Compiler *c, const char *name) {
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int setter = (base = setter_base(name)) != NULL;
   sga_index(c);
   return anh_has(&g_sga_names, setter ? base : name) || anh_has(&g_sga_aliases, name);
 }
@@ -8873,8 +8873,8 @@ void cls_sg_accessor_any_keep(const char *name, int ans) {
 /* Does some class have a `class << self` accessor `name` (`x`, or `x=` with
    one argument)? */
 static int cls_value_sg_accessor_any(Compiler *c, const char *name, int argc) {
-  char base[256];
-  int setter = setter_base_name(name, base, sizeof base);
+  const char *base = setter_base(name);
+  int setter = base != NULL;
   if (setter ? argc != 1 : argc != 0) return 0;
   /* no class holds the name, nor an alias that may stand for one */
   sga_index(c);
@@ -8885,7 +8885,7 @@ static int cls_value_sg_accessor_any(Compiler *c, const char *name, int argc) {
   for (int k = 0; k < c->nclasses && !ans; k++) {
     if (is_builtin_reopen(c->classes[k].name)) continue;
     const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
-    if (setter ? comp_sg_writer_reached(c, k, name, base, sizeof base) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
+    if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
       ans = 1;
   }
   anh_add(&g_sga_asked, name); e = anh_find(&g_sga_asked, name);

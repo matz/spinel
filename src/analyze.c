@@ -22200,8 +22200,9 @@ static void bw_graph_build(Compiler *c, BwGraph *g, int query) {
       bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, lit)), av[1]);
       continue;
     }
-    char base[256], ivb[300];
-    if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) continue;
+    const char *base = NULL;
+    char ivb[300];
+    if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !(base = setter_base(nm))) continue;
     snprintf(ivb, sizeof ivb, "@%s", base);
     int dst = bw_ivar_dst(g, bw_ivar_name_id(g, ivb));
     if (dst == -2) continue;
@@ -22351,10 +22352,11 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
       if (k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         int an; const int *av = nt_call_args(nt, id, &an);
-        char base[256], ivb[300];
+        const char *base = NULL;
+        char ivb[300];
         const char *wiv = NULL;
         if (cn && av && an == 2 && is_ivar_set_name(cn)) wiv = an_literal_name(nt, av[0]);
-        else if (cn && av && an == 1 && !is_aref_name(cn) && name_is_plain_setter(cn) && setter_base_name(cn, base, sizeof base) &&
+        else if (cn && av && an == 1 && !is_aref_name(cn) && name_is_plain_setter(cn) && (base = setter_base(cn)) != NULL &&
                  snprintf(ivb, sizeof ivb, "@%s", base) < (int)sizeof ivb)
           wiv = ivb;
         int gi = wiv ? bw_ivar_name_id(g, wiv) : -1;
@@ -26042,14 +26044,8 @@ static void oa_kill_iv_writers(Compiler *c, OAS *sl, int n, const ANameHash *ivn
     NT_FOREACH_KIND(nt, ty_k, id) {
       const char *nm = ty_k == NK_SymbolNode ? nt_str(nt, id, "value") : nt_str(nt, id, "name");
       if (!nm) continue;
-      char attr[300];
-      if (trim) {
-        if (!setter_base_name(nm, attr, sizeof attr)) continue;
-      }
-      else {
-        if (strlen(nm) >= sizeof attr) continue;
-        strcpy(attr, nm);
-      }
+      const char *attr = trim ? setter_base(nm) : nm;
+      if (!attr) continue;
       if (!anh_has(ivnames, attr)) continue;
       int rcls = -1;
       if (ty_k != NK_SymbolNode) {
@@ -40215,13 +40211,12 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
           const char *wn = nt_str(nt, t, "name");
           size_t wl = wn ? strlen(wn) : 0;
           TyKind rt = trc >= 0 ? infer_type(c, trc) : TY_UNKNOWN;
-          if (!ty_is_object(rt) || wl < 2 || wl > 255) continue;
+          if (!ty_is_object(rt) || wl < 2) continue;
           int cid = ty_object_class(rt);
-          char base[256];
-          if (!setter_base_name(wn, base, sizeof base)) memcpy(base, wn, wl + 1);
+          const char *base = setter_base(wn);
+          if (!base) base = wn;
           if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-            char ivb[300];
-            snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+            const char *ivb = ivar_name_of(comp_resolve_alias(c, cid, base));
             ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
             iv = comp_ivar_index(ci, ivb);
           }
@@ -40246,15 +40241,14 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
     if (recv < 0 || an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
     const char *wn = nt_str(nt, av[0], "value");
-    char base[256];
-    if (!setter_base_name(wn, base, sizeof base)) continue;
+    const char *base = setter_base(wn);
+    if (!base) continue;
     TyKind rt = infer_type(c, recv);
     if (!ty_is_object(rt)) continue;
     int cid = ty_object_class(rt);
     ClassInfo *ci = NULL; int iv = -1;
     if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-      char ivb[300];
-      snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+      const char *ivb = ivar_name_of(comp_resolve_alias(c, cid, base));
       ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
       iv = comp_ivar_index(ci, ivb);
     }
@@ -40267,10 +40261,10 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *wn = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    char base[256];
+    const char *base = NULL;
     /* a writer called by name (`o.send(:x=, v)` desugars to it) as well
        as the assignment syntax; the comparison operators are no writers */
-    if (recv < 0 || !setter_base_name(wn, base, sizeof base)) continue;
+    if (recv < 0 || !(base = setter_base(wn))) continue;
     int ca = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
@@ -40282,8 +40276,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
       if (ty_is_object(rt) && cid != ty_object_class(rt)) break;
       ClassInfo *ci = NULL; int iv = -1;
       if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-        char ivb[300];
-        snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+        const char *ivb = ivar_name_of(comp_resolve_alias(c, cid, base));
         ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
         iv = comp_ivar_index(ci, ivb);
       }

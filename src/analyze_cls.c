@@ -1264,11 +1264,10 @@ static int cf_sg_access(CF *f, int v, int k, const char *nm, const int *argv, in
     if (v >= 0) cf_flow(f, cf_entry(f, -(k + 2), ivn), v);
     return 1;
   }
-  char base[256];
-  if (setter_base_name(nm, base, sizeof base)) {
+  const char *base = setter_base(nm);
+  if (base) {
     if (!comp_is_sg_writer(ci, base)) return 0;
-    char wivn[sizeof base + 1];
-    snprintf(wivn, sizeof wivn, "@%s", base);
+    const char *wivn = ivar_name_of(base);
     int e = cf_entry(f, -(k + 2), wivn);
     for (int a = 0; a < argc; a++) { cf_flow(f, argv[a], e); if (v >= 0) cf_flow(f, argv[a], v); }
     return 1;
@@ -1335,8 +1334,8 @@ static CFByName *cf_byname(CF *f, const char *name) {
     e->k_mi = sp_xmalloc(sizeof(int) * ncl);
     if (!elab_ver) e->k_cm = sp_xmalloc(sizeof(int) * ncl);
   }
-  char base[256];
-  int is_w = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int is_w = (base = setter_base(name)) != NULL;
   int is_aref = is_aref_name(name);
   /* (per class, whether its chain may answer the name as a method, 1, or a class method, 2: comp_chain_classes,
      every class where it cannot tell. A class that may not is not asked, as each name asked both of every class
@@ -4238,8 +4237,9 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
   Compiler *c = f->c;
   const ClsSet *s = &f->pool[pidx];
   int builtin = 0;
-  char base[256] = "";
-  int is_w = setter_base_name(nm, base, sizeof base);
+  const char *base = setter_base(nm);
+  int is_w = base != NULL;
+  if (!base) base = "";
   int scalar_ans = cf_plain_builtin_call(f, argv, argc, blk) && cf_scalar_answer(nm);
   /* a method many of the classes answer with is bound once (a receiver
      that may be any of hundreds of classes, a protocol method's parameter) */
@@ -4396,7 +4396,7 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
       continue;
     }
     if (is_w && (!k_flags || (k_flags[k] & 4)) && comp_writer_in_chain(c, k, base, NULL)) {
-      char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *ivn = ivar_name_of(base);
       for (int a = 0; a < argc; a++) { cf_flow(f, argv[a], cf_entry(f, f->fam[k], ivn)); cf_flow(f, argv[a], v); }
       continue;
     }
@@ -5346,7 +5346,7 @@ static void cf_call(CF *f, int v) {
     if (nc >= 0 && exc_ctor_class(c, v, nc)) { nm = "new"; cf_exc_ctor_kw(f, argv, argc); }
   }
   /* (an assignment's value is its right side, not what the setter answers) */
-  { char sb[256]; if (setter_base_name(nm, sb, sizeof sb) || is_index_assign(nm)) cf_add_set(f, v, cf_bk_any(f)); }
+  { const char *sb = NULL; if ((sb = setter_base(nm)) != NULL || is_index_assign(nm)) cf_add_set(f, v, cf_bk_any(f)); }
   cf_scal_bind(f, v, nm, r, argv, argc, blk);
   cf_anon_struct_value(f, v);
   /* a Class.new or Module.new the plan answers (cplan_class_new): its site
@@ -8169,8 +8169,8 @@ static int cfj_chain_own(Compiler *c, int join, int dc, const char *name) {
    define_method's, an accessor an undef hides -- is no entry of the
    chain's, and is taken as an attribute's for the arity check.) */
 static int cfj_chain_find(Compiler *c, int join, const char *name, int *attr) {
-  char base[256];
-  int wr = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int wr = (base = setter_base(name)) != NULL;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, join, wr ? base : name, wr ? CT_WRITER : 0, &ml);
   int at = mi < 0 && ml.kind == ML_ATTR;
@@ -8486,8 +8486,8 @@ static int cfj_class_answers(Compiler *c, int call, int k, const char *name) {
   int at = -1;
   if (k < 0 || k >= c->nclasses || cplan_method_vis(c, call, k, name, 0, &at) != SP_VIS_PUBLIC) return 0;
   /* (a writer `v=` is asked as v's, as the plan finds an attr_writer's) */
-  char base[256];
-  int wr = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  int wr = (base = setter_base(name)) != NULL;
   return cfj_own_method(c, call_target(c, call, k, wr ? base : name, wr ? CT_WRITER : 0, &ml), &ml);
 }
 /* is fact s a set of the program's classes alone (no Class object, no builtin)? */

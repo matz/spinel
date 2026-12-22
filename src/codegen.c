@@ -385,13 +385,12 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     /* ...and, in a chunked loop, its writer storing a value of the
        variable's own scalar type: the store an instance variable write is
        (`obj.levar = (obj.levar ^ i) + 1` on a Struct) */
-    char base[256];
-    if (stores && an == 1 && recv >= 0 && ty_is_object(rt) && setter_base_name(nm, base, sizeof base)) {
+    const char *base = NULL;
+    if (stores && an == 1 && recv >= 0 && ty_is_object(rt) && (base = setter_base(nm))) {
       int cid = ty_object_class(rt);
       int cnt; poll_names_of(c, nm, &cnt);
       if (cnt || cid < 0 || cid >= c->nclasses || !comp_is_writer(&c->classes[cid], base)) return 0;
-      char ivn[sizeof base + 1];
-      snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *ivn = ivar_name_of(base);
       HolderRef h;
       return holder_ivar_named(c, cid, ivn, IVS_INST | IVS_CLASS, &h) &&
              poll_scalar_ty(h.r.as_ty) && h.r.as_ty == comp_ntype_settled(c, av[0]);
@@ -626,8 +625,9 @@ static int nc_call(Compiler *c, int n) {
     if (cid < 0 || cid >= c->nclasses) return 0;
     ClassInfo *ci = &c->classes[cid];
     if (an == 0 && comp_is_reader(ci, nm)) return 1;
-    char base[256], ivn[260];
-    if (an == 1 && setter_base_name(nm, base, sizeof base) && comp_is_writer(ci, base)) {
+    const char *base = NULL;
+    char ivn[260];
+    if (an == 1 && (base = setter_base(nm)) != NULL && comp_is_writer(ci, base)) {
       snprintf(ivn, sizeof ivn, "@%s", base);
       return nc_same_slot(c, nc_ivar_type(c, cid, ivn), comp_ntype_settled(c, av[0]));
     }

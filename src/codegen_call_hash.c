@@ -1490,8 +1490,8 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   /* a member writer `o.k = v` on such a value (ostruct_boxed_member_write):
      the value, as an assignment answers it */
   if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && ostruct_boxed_member_write(c, id)) {
-    char mem[256];
-    if (setter_base_name(name, mem, sizeof mem)) {
+    const char *mem = NULL;
+    if ((mem = setter_base(name)) != NULL) {
       int tv = ++g_tmp, tk = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
       emit_root_boxed_node(c, argv[0], tk, " ", b);
@@ -1560,8 +1560,8 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     /* a member writer `o.k = v` (parsed as name "k=") */
     if (argc == 1 && name_is_plain_setter(name)) {
-      char mem[256];
-      if (setter_base_name(name, mem, sizeof mem)) {
+      const char *mem = NULL;
+      if ((mem = setter_base(name)) != NULL) {
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _v%d = ", tv); emit_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_v%d); sp_OpenStruct_set(", tv); emit_expr(c, recv, b);

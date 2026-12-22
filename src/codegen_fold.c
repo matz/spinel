@@ -14873,8 +14873,8 @@ static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, 
 /* Does a descendant of cid answer `name` through an attr reader or writer,
    which has no scope to be an arm of its own? */
 static int dispatch_accessor_answers(Compiler *c, int call, int cid, const char *name) {
-  char wbase[256];
-  int is_wr = setter_base_name(name, wbase, sizeof wbase);
+  const char *wbase = NULL;
+  int is_wr = (wbase = setter_base(name)) != NULL;
   for (int k = 0; k < c->nclasses; k++) {
     if (!is_descendant(c, k, cid) || dispatch_arm_scope(c, call_target(c, call, k, name, 0, NULL)) >= 0) continue;
     if (call_attr_target(c, -1, k, name, CT_ATTR, NULL) || (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL))) return 1;

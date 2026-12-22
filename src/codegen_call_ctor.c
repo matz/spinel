@@ -1126,8 +1126,8 @@ int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int a
    `attr_accessor :pos`, a Struct member)? Writers are kept under the base
    name, which the arm's method and reader test does not ask. */
 int attr_writer_named(Compiler *c, int id, int cls, const char *name) {
-  char base[256];
-  if (!setter_base_name(name, base, sizeof base)) return 0;
+  const char *base = NULL;
+  if (!(base = setter_base(name))) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if ((cls < 0 || k == cls) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL)) return 1;
   return 0;

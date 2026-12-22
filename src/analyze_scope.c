@@ -6464,9 +6464,9 @@ void register_attr_versions(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (a[i].scope) continue;
     int w = a[i].kind == LR_WRITER, e = c->nscopes;
-    char base[256], ivname[260];
-    if (w ? !setter_base_name(a[i].name, base, sizeof base) : snprintf(base, sizeof base, "%s", a[i].name) >= (int)sizeof base) continue;
-    snprintf(ivname, sizeof ivname, "@%s", base);
+    const char *base = w ? setter_base(a[i].name) : a[i].name;
+    if (!base) continue;
+    const char *ivname = ivar_name_of(base);
     if (comp_member_index(&c->classes[a[i].cls], ivname) >= 0) continue;   /* (a Struct's or a Data's member) */
     int def = attr_as_def(nt, a[i].node, base, w);
     if (def < 0) continue;
@@ -7148,10 +7148,9 @@ static void mf_copy_entries(Compiler *c) {
         if (e < 0) {
           NodeTable *nt = (NodeTable *)c->nt;
           int w = orig.kind == LR_WRITER;
-          char base[256], ivname[260];
-          if (w ? setter_base_name(orig.name, base, sizeof base)
-                : snprintf(base, sizeof base, "%s", orig.name) < (int)sizeof base) {
-            snprintf(ivname, sizeof ivname, "@%s", base);
+          const char *base = w ? setter_base(orig.name) : orig.name;
+          if (base) {
+            const char *ivname = ivar_name_of(base);
             int loc = orig.node >= 0 ? orig.node
                     : (c->classes[orig.cls].def_node >= 0 ? c->classes[orig.cls].def_node : 0);
             int def = attr_as_def(nt, loc, base, w);
@@ -7377,8 +7376,8 @@ static const LrDef *alias_accessor_version(Compiler *c, const ElabEntry *e) {
 static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at, int accessor) {
   NodeTable *nt = (NodeTable *)c->nt;
   int s = c->nscopes;
-  char base[256], ivname[260];
-  if (w ? !setter_base_name(e->target, base, sizeof base) : snprintf(base, sizeof base, "%s", e->target) >= (int)sizeof base) return 0;
+  const char *base = w ? setter_base(e->target) : e->target;
+  if (!base) return 0;
   int def = attr_as_def(nt, at, base, w);
   if (def < 0) return 0;
   if (e->sg) nt_node_set_ref(nt, def, "receiver", nt_new_node(nt, "SelfNode"));
@@ -7389,7 +7388,7 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   if (!accessor) nt_node_set_int(nt, def, "member_alias", 1);
   c->scopes[s].accessor_of = accessor;
   comp_scope_set_name(c, s, sp_xstrdup(e->name), 1);
-  snprintf(ivname, sizeof ivname, "@%s", base);
+  const char *ivname = ivar_name_of(base);
   comp_ivar_intern(&c->classes[e->cls], ivname, e->sg ? IVS_CLASS : IVS_INST);
   /* (a class side's: the method's `@x` is the class-level ivar, which the reader then reads too, register_attrs) */
   if (e->sg && !comp_is_sg_civ(&c->classes[e->cls], base)) comp_add_sg_civ(&c->classes[e->cls], base);
@@ -7536,19 +7535,19 @@ void register_aliases(Compiler *c) {
    alias is bound once the classes have their parents
    (register_alias_methods). */
 static int alias_writer_unresolved(Compiler *c, const ElabEntry *e) {
-  char base[256];
+  const char *base = NULL;
   const LrDef *d = NULL;
   LoadPoint p;
-  if (e->kind != LR_ALIAS || !e->target || e->sg || e->cls < 0 || !setter_base_name(e->target, base, sizeof base)) return 0;
+  if (e->kind != LR_ALIAS || !e->target || e->sg || e->cls < 0 || !(base = setter_base(e->target))) return 0;
   p = elab_point_of(c, e->node);
   return p.region < 0 || (elab_method_at(c, e->cls, e->target, 0, p, &d) != ELAB_YES && !d);
 }
 
 /* ...and does the class's chain give it a Struct or Data member's writer? */
 static int alias_of_member_writer(Compiler *c, const ElabEntry *e) {
-  char base[256];
+  const char *base = NULL;
   int dc = -1;
-  return setter_base_name(e->target, base, sizeof base) && comp_writer_in_chain(c, e->cls, base, &dc) && dc >= 0 &&
+  return (base = setter_base(e->target)) != NULL && comp_writer_in_chain(c, e->cls, base, &dc) && dc >= 0 &&
          (c->classes[dc].is_struct || c->classes[dc].is_data);
 }
 
@@ -11405,8 +11404,9 @@ static int class_declares_member(Compiler *c, int ci, const char *name) {
   /* (`class K < Struct.new(:a)` holds the members here, which are the anonymous superclass's: a module beats them) */
   int dn = cls->def_node;
   if (dn >= 0 && class_def_is_class(c->nt, dn) && class_def_is_record_call(c->nt, class_def_super(c->nt, dn))) return 0;
-  char base[256], iv[260];
-  int writer = setter_base_name(name, base, sizeof base);
+  const char *base = NULL;
+  char iv[260];
+  int writer = (base = setter_base(name)) != NULL;
   if (writer && cls->is_data) return 0;
   snprintf(iv, sizeof iv, "@%s", writer ? base : name);
   return comp_member_index(cls, iv) >= 0 && (cls->parent < 0 || comp_member_index(&c->classes[cls->parent], iv) < 0) &&
@@ -12987,10 +12987,9 @@ void rewrite_attr_supers(Compiler *c) {
     if (comp_class_is_module(c, cls)) continue;
     if (comp_prep_chain_target(c, s->class_id, s->name)) continue;
     const char *uname = comp_scope_user_name(s);
-    char base[256];
     int is_write = name_is_plain_setter(uname);
-    if (is_write) { if (!setter_base_name(uname, base, sizeof base)) continue; }
-    else if (snprintf(base, sizeof base, "%s", uname) >= (int)sizeof base) continue;
+    const char *base = is_write ? setter_base(uname) : uname;
+    if (!base) continue;
     /* the value a writer's super passes: the one explicit argument, or the
        method's one plain positional parameter for a bare super */
     int val = -1;
@@ -13022,8 +13021,7 @@ void rewrite_attr_supers(Compiler *c) {
     /* (a prepended module's copy reaches the class's own accessor first) */
     if (!(s->is_prepend_copy && class_own_attr_live(c, s->class_id, uname, base, is_write)) &&
         !super_lands_on_attr(c, id, s->class_id, base, is_write)) continue;
-    char ivn[260];
-    snprintf(ivn, sizeof ivn, "@%s", base);
+    const char *ivn = ivar_name_of(base);
     int line = (int)nt_int(nt, id, "node_line", 0);
     int file = (int)nt_int(nt, id, "node_file", 0);
     if (fwd_name) {
@@ -13068,8 +13066,8 @@ void rewrite_self_attr_empty_writes(Compiler *c) {
     if (nt_ref(nt, id, "block") >= 0) continue;
     if (nt_safe_nav(nt, id)) continue;
     const char *name = nt_str(nt, id, "name");
-    char base[256];
-    if (!name || !name_is_plain_setter(name) || !setter_base_name(name, base, sizeof base)) continue;
+    const char *base = NULL;
+    if (!name || !name_is_plain_setter(name) || !(base = setter_base(name))) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 1) continue;
     NodeKind vk = nt_kind(nt, av[0]);
@@ -14474,8 +14472,9 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
       if (sp_streq(nm, "new")) continue;
       /* a `class << self` accessor's @ivar is per class too (`self.x = v`) */
       if (def_cls >= 0 && def_cls < c->nclasses) {
-        char base[256];
-        if (setter_base_name(nm, base, sizeof base) || snprintf(base, sizeof base, "%s", nm) < (int)sizeof base) {
+        const char *base = setter_base(nm);
+        if (!base) base = nm;
+        {
           ClassInfo *dc = &c->classes[def_cls];
           if (comp_is_sg_reader(dc, base) || comp_is_sg_writer(dc, base)) return 1;   /* sg_ or civ_, per class */
         }
@@ -19064,10 +19063,10 @@ int infer_ivar_types(Compiler *c) {
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
-          char sb[256];
+          const char *sb = NULL;
           keep = sp_streq(cn, "instance_variable_set") || is_store_alias(cn) ||
                  is_hash_merge_bang(cn) || sp_streq(cn, "replace") ||
-                 (nt_ref(nt, id, "receiver") >= 0 && setter_base_name(cn, sb, sizeof sb));
+                 (nt_ref(nt, id, "receiver") >= 0 && (sb = setter_base(cn)) != NULL);
         }
       }
       if (!keep) continue;
@@ -19354,13 +19353,12 @@ int infer_ivar_types(Compiler *c) {
       /* attr-writer assignment: obj.x = v  (CallNode "x=") */
       const char *nm = nt_str(nt, id, "name");
       int recv = nt_ref(nt, id, "receiver");
-      char base[256];
-      if (!nm || recv < 0 || !setter_base_name(nm, base, sizeof base)) continue;
+      const char *base = NULL;
+      if (!nm || recv < 0 || !(base = setter_base(nm))) continue;
       int an; const int *argv = nt_call_args(nt, id, &an);
       if (an < 1) continue;
       TyKind vt = infer_type(c, argv[0]);
-      char ivname[sizeof base + 1];
-      snprintf(ivname, sizeof ivname, "@%s", base);
+      const char *ivname = ivar_name_of(base);
       int sgc = sg_writer_class(c, id, recv);
       if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
         ClassInfo *ci = &c->classes[sgc];
@@ -19374,11 +19372,11 @@ int infer_ivar_types(Compiler *c) {
       TyKind rt = infer_type(c, recv);
       if (rt == TY_POLY || rt == TY_CLASS) {
         for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
-          char wbase[256];
-          if (!comp_sg_writer_reached(c, ci2, nm, wbase, sizeof wbase)) continue;
+          const char *wbase = NULL;
+          if (!comp_sg_writer_reached(c, ci2, nm, &wbase)) continue;
           ClassInfo *wci = &c->classes[ci2];
           if (!comp_is_sg_civ(wci, wbase)) continue;
-          char wivn[sizeof wbase + 1]; snprintf(wivn, sizeof wivn, "@%s", wbase);
+          const char *wivn = ivar_name_of(wbase);
           int wiv = comp_ivar_index(wci, wivn);
           if (wiv < 0 || class_ivar_pin_holds(c, wci, wivn, vt)) continue;
           if (vt == TY_NIL) { nil_write_note(&nilw, ci2, wci->ivars[wiv]); continue; }

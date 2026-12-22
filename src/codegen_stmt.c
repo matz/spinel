@@ -16395,7 +16395,7 @@ static int writer_arm_of(Compiler *c, int bw_site, int k, const char *base, TyKi
 }
 
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
-                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap) {
+                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, const char **wbase_out) {
   int wr_kw = argc == 1 && pos_argc == 0 && kwh >= 0;
   /* the result is the value: boxed, or the value's own scalar kind (a
      computed send of one known name with an Integer, `public_send("#{n}=",
@@ -16410,8 +16410,9 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
   int wr_splat = splat_a == 0 && pos_argc == 1 && kwh < 0 && ret == TY_POLY;
   if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || (splat_a >= 0 && !wr_splat) || !(kwh < 0 || wr_kw) ||
       !ret_fits || nt_ref(c->nt, id, "block") >= 0 || !name_is_plain_setter(name) ||
-      !setter_base_name(name, wbase, cap))
+      !(*wbase_out = setter_base(name)))
     return 0;
+  const char *wbase = *wbase_out;
   for (int k = 0; k < c->nclasses; k++)
     if (comp_is_writer(&c->classes[k], wbase)) return 1;
   return 0;
@@ -16976,8 +16977,9 @@ static int masgn_writer_takes_nil(Compiler *c, int tgt) {
   if (comp_native_method_find(c, crc, nm, 1, 0) >= 0) return 0;
   /* (no writer: the store is method_missing's call, whose argument is boxed) */
   if (masgn_ev_is_mm(nt, tgt)) return 1;
-  char base[256], ivn[260];
-  if (!setter_base_name(nm, base, sizeof base)) return 1;
+  const char *base = NULL;
+  char ivn[260];
+  if (!(base = setter_base(nm))) return 1;
   snprintf(ivn, sizeof ivn, "@%s", base);
   MethodLookup wml = { .def_class = -1 };
   call_target(c, -1, crc, base, CT_WRITER, &wml);
@@ -17178,8 +17180,9 @@ static TyKind masgn_attr_slot_type(Compiler *c, int tgt) {
   int recv = nt_ref(nt, tgt, "receiver");
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
   const char *name = nt_str(nt, tgt, "name");
-  char base[256], ivn[260];
-  if (!ty_is_object(rt) || !setter_base_name(name, base, sizeof base)) return TY_UNKNOWN;
+  const char *base = NULL;
+  char ivn[260];
+  if (!ty_is_object(rt) || !(base = setter_base(name))) return TY_UNKNOWN;
   int cls = ty_object_class(rt);
   MethodLookup writer = { .def_class = -1 };
   if (call_target(c, tgt, cls, base, CT_WRITER, &writer) >= 0 || writer.kind != ML_ATTR)
@@ -17211,9 +17214,9 @@ static int masgn_writer_arms_take_poly(Compiler *c, int tgt) {
   TyKind crt = crecv >= 0 ? repr_as_ty(c, crecv) : TY_UNKNOWN;
   const char *tnm = crecv >= 0 ? nt_str(nt, tgt, "name") : NULL;
   if (!ty_is_object(crt) || !cplan_target_writer_switch(c, tgt, ty_object_class(crt), tnm)) return 1;
-  char base[256];
+  const char *base = NULL;
   int cls = ty_object_class(crt), nd = 0;
-  if (!setter_base_name(tnm, base, sizeof base)) return 0;
+  if (!(base = setter_base(tnm))) return 0;
   const int *ds = comp_descendants(c, cls, &nd);
   WriterArm wa;
   for (int d = -1; d < nd; d++) if (!writer_arm_of(c, -1, d < 0 ? cls : ds[d], base, TY_POLY_ARRAY, 0, &wa)) return 0;
@@ -20282,8 +20285,8 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
     if (recv >= 0 && name_is_plain_setter(nm) && !nt_safe_nav(nt, id)) {
       TyKind rt = repr_of(c, recv).as_ty;
       if (ty_is_object(rt)) {
-        char base[256];
-        if (setter_base_name(nm, base, sizeof base)) {
+        const char *base = setter_base(nm);
+        if (base) {
           int args = nt_ref(nt, id, "arguments");
           int an = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
           /* attr writer -> field write, UNLESS an explicit `def x=` overrides
@@ -20309,7 +20312,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
             if (an >= 1) emit_protected_self_closed_ahead(c, id, b, indent);
             if (an >= 1) {
               int rc = ty_object_class(rt);
-              char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);
+              const char *ivn = ivar_name_of(base);
               MethodLookup wml = { .def_class = -1 };
               call_target(c, -1, rc, base, CT_WRITER, &wml);
               int defc = wml.kind == ML_ATTR ? wml.def_class : -1;
@@ -20467,8 +20470,8 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       /* poly receiver: switch on cls_id and store into each candidate
          class's ivar, converting the rhs to that ivar's slot type. */
       else if (rt == TY_POLY) {
-        char base[256];
-        if (setter_base_name(nm, base, sizeof base)) {
+        const char *base = setter_base(nm);
+        if (base) {
           int an; const int *argv = nt_call_args(nt, id, &an);
           int ncand = 0;
           for (int k = 0; k < c->nclasses; k++)

@@ -7,8 +7,8 @@ newlib branch of `src/main.c`'s build lines, so a maintainer can remove it
 cheaply if it stands in the way of a POSIX change.
 
 ```sh
-spinel --cc=$CC kernel.rb -c --ext-init kernel_init --ext-entry Kernel.run -o kernel.c
-FLAGS=$(spinel --cc=$CC kernel.rb --print-build | sed -n 's/^cflag //p; s/^define //p; s/^include /-I/p')
+spinel --cc="$CC" kernel.rb -c --ext-init kernel_init --ext-entry Kernel.run -o kernel.c
+FLAGS=$(spinel --cc="$CC" kernel.rb --print-build | sed -n 's/^cflag //p; s/^define //p; s/^include /-I/p')
 $CC -c $FLAGS -Ilib/regexp/shim $BOARD_FLAGS -O2 -ffunction-sections -fdata-sections \
     your_board.c kernel.c lib/*.c lib/regexp/*.c
 mkdir -p nosys
@@ -32,7 +32,7 @@ sources together into its firmware with the board's own cross compiler.
   (`--specs=rdimon.specs`).
 - A Spinel checkout: the runtime sources (`lib/*.c`, `lib/regexp/*.c`) are
   compiled from its `lib/`, as `make install` does not copy them.
-- `--cc=$CC` on both `spinel` runs. Spinel takes the Integer width from
+- `--cc="$CC"` on both `spinel` runs (quoted, for a `$CC` with flags). Spinel takes the Integer width from
   that compiler, and the flags below from that compiler's newlib.
 - The `cflag`, `define` and `include` lines of `--print-build` on the
   generated C, the runtime sources, `lib/newlib/sp_newlib.c` and the
@@ -76,7 +76,7 @@ gem compiles the generated C, and a binding that defines its methods with
 mruby's C API, with the lines of `--print-build`.
 
 ```ruby
-lines = `spinel --cc=#{spec.cc.command} #{dir}/calc.rb --print-build`
+lines = `spinel --cc="#{spec.cc.command}" #{dir}/calc.rb --print-build`
 spec.cc.include_paths.concat(lines.scan(/^include (.+)$/).flatten)
 spec.cc.flags.concat(lines.scan(/^cflag (.+)$/).flatten)
 spec.cc.defines.concat(lines.scan(/^define -D(.+)$/).flatten)
@@ -107,7 +107,7 @@ require_relative "lib_b"
 ```
 
 ```sh
-spinel --cc=$CC firmware.rb -c --ext-init Init_firmware --ext-entry LibA.twice,LibB.label -o firmware.c
+spinel --cc="$CC" firmware.rb -c --ext-init Init_firmware --ext-entry LibA.twice,LibB.label -o firmware.c
 ```
 
 The firmware then has one runtime and one `Init_firmware`. An entry's C
@@ -146,7 +146,9 @@ defines, or, for four calls, an inline definition (see below). Where the
 environment's header is missing, or defines none of its own constants, the
 `lib/newlib` header defines them and its calls fail.
 Every call is a function, so a board's C++ file or a struct member with the
-name of one is untouched.
+name of one is untouched; under picolibc, `getline`, `getdelim`, and
+`getc_unlocked` and `putc_unlocked` where it has neither, are macros (see
+below).
 
 On a bare toolchain, that is sockets, `poll`, `mmap`, `ucontext`, `ioctl`
 and `termios`. Without `mmap` the slab allocator is off and every block is
@@ -171,8 +173,10 @@ runtime calls, such as `getline` and `lstat`. `lib/newlib/sp_newlib.c`
 defines each one the runtime reaches as a weak function: it fails with
 `ENOSYS`, or answers as a board with no processes, users or signals does
 (`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline` and
-`lstat` call newlib's `__getline` and `stat` (picolibc has `getline` of
-its own).
+`lstat` call newlib's `__getline` and `stat`. Under picolibc, `getline`
+and `getdelim` name an inline reader of `lib/newlib/stdio.h` instead of
+picolibc's, which answers 0 rather than -1 at the end of the stream and can
+write a line's NUL one byte past its buffer.
 
 Four calls are inline functions of the `lib/newlib` header that declares
 them, where the environment does not declare them, so they need no archive:

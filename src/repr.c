@@ -1109,6 +1109,7 @@ int repr_native_call_handle(Compiler *c, int v) {
       !repr_boxed_call_no_user_arm(c, v))
     return repr_target_answers_handle(c, reopen.mi, t);
   if (!ty_is_string(t)) return 0;
+  if (k == NK_CallNode && call_is_cmethod_class_name(c, v)) return 0;
   if (k == NK_CallNode) {
     if (cplan_builtin_handle_row(c, v)) return 1;
     if (repr_env_string_handle(c, v) || strbuf_io_outbuf(c, v) >= 0) return 1;

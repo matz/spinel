@@ -20986,7 +20986,10 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_IO_ITER: {
     if (block < 0 || nt_kind(nt, block) != NK_BlockArgumentNode) break;
     TyKind rt = repr_as_ty(c, recv);
-    if (rt == TY_STRING && op != CRCS_IO_ITER && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
+    /* (each_codepoint is IO's too; on a String, where a send's retarget keeps
+       its name past the desugar to codepoints, it is codepoints') */
+    if (rt == TY_STRING && (op != CRCS_IO_ITER || sp_streq(name, "each_codepoint")) &&
+        cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
       if (op != CRCS_STR_LINE_ITER || string_line_args(c, argc, argv))
         why = "a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line";
     } else if (rt == TY_IO && (op == CRCS_IO_ITER || op == CRCS_STR_IO_UNIT_ITER || sp_streq(name, "each_line")) &&

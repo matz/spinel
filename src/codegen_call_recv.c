@@ -17248,7 +17248,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       else {
         snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", ta, ta, th);
-        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", ta, ta, ti, th, ti);
+        /* (sp_codepoints_walk_at raises at a broken sequence's mark, after the valid prefix's turns) */
+        snprintf(elem, sizeof elem, "(_t%d ? sp_codepoints_walk_at(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", ta, ta, ti, th, ti);
       }
       if (an_program_makes_io(c)) {
         int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
@@ -17287,6 +17288,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         else
           buf_printf(b, " sp_int lv_%s = %s;", ebpn, elem);
       }
+      /* (with no parameter the element is still read: a broken sequence raises before its turn) */
+      else if (!bytes) buf_printf(b, " (void)%s;", elem);
       emit_iter_step_lead(c, ebody, ebn, b, 0);
       buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
       *out = 1; return 1;

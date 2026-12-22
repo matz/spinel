@@ -1956,7 +1956,7 @@ gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	  done; \
 	else echo "gc-stress-test: FAIL (host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	printf '%s\n' $(GC_STRESS_TESTS) | \
-	  xargs -P $(NPROC) -n 1 sh tools/gc_stress_one.sh $(SPINEL) $(SPINEL_TIMEOUT) > "$$tmp/runs" 2>&1 || ok=0; \
+	  SPINEL_TEST_CC='$(SPINEL_TEST_CC)' xargs -P $(NPROC) -n 1 sh tools/gc_stress_one.sh $(SPINEL) $(SPINEL_TIMEOUT) > "$$tmp/runs" 2>&1 || ok=0; \
 	cat "$$tmp/runs"; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "gc-stress-test: pass"; else exit 1; fi

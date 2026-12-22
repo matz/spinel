@@ -10704,6 +10704,27 @@ int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned
   if (!is_new_name(name)) return call_target(c, id, ci, name, CT_CMETHOD | flags, NULL);
   return (flags & CT_OWN) && call_target(c, -1, ci, name, CT_CMETHOD | CT_OWN, NULL) < 0 ? -1 : cplan_user_new(c, id, ci);
 }
+/* `name`, or self.name / self.to_s / self.inspect, in a class method body
+   with no class method of that name: codegen answers the class's name as
+   bytes (sp_class_name_or_nil, or a literal), never a String handle, even
+   where the plan took the call for a dispatch over the program's own
+   instance methods of that name (an implicit self typed as a boxed value). */
+int call_is_cmethod_class_name(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  nt_call_args(nt, id, &argc);
+  if (!name || argc != 0) return 0;
+  if (recv < 0 ? !is_class_name_name(name) :
+      !(is_name_reader(name) && nt_kind(nt, recv) == NK_SelfNode &&
+        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))   /* a singleton class's is its own */
+    return 0;
+  Scope *encl = comp_scope_of(c, id);
+  return encl && encl->is_cmethod && encl->class_id >= 0 &&
+         cplan_cmethod_target(c, id, encl->class_id, name, 0) < 0;
+}
+
 /* See call_plan.h. */
 int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml) {
   return call_target(c, id, cls, name, flags, ml);

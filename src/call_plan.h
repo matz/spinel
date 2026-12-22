@@ -3828,6 +3828,8 @@ int cplan_class_value_allocate(Compiler *c, int id);
    class's own method, for a `new` too: one a superclass or an alias
    defines is not its own) added to its side. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags);
+/* Does the builtin class name reader answer this call in a class method? */
+int call_is_cmethod_class_name(Compiler *c, int id);
 /* The method scope call `id` reaches for `name` on class `cls` under the
    lookup `flags` (0 for the instance chain, CT_OWN for cls's own table,
    CT_CMETHOD for the class side, CT_TOP for top-level defs, CT_INCLUDED

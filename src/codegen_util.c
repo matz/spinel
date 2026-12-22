@@ -230,7 +230,7 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (add && inf->via == UC_INST && inf->mi >= 0 && comp_scope_copied_away(c, inf->mi) &&
       inf->owner_ci >= 0 && owner_ci >= 0 && is_descendant(c, owner_ci, inf->owner_ci)) {
     const char *cnm = nt_str(c->nt, id, "name");
-    int tmi = cnm ? call_target(c, id, owner_ci, cnm, 0, NULL) : -1;
+    int tmi = cnm ? cplan_method_target(c, id, owner_ci, cnm, 0, NULL) : -1;
     if (tmi == mi || (tmi >= 0 && c->scopes[mi].is_proc_form && scope_proc_form_of(c, tmi) == mi)) {
       o->flags |= UO_MATCH; return;
     }
@@ -247,7 +247,7 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
     if (yv < 0) ccls = g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : g_cg.self.emitting_class_id;
     else if (sp_yield_site_type(c, yv, &sk) && ty_is_object(sk)) ccls = ty_object_class(sk);
     const char *cnm = nt_str(c->nt, id, "name");
-    if (ccls >= 0 && cnm && call_target(c, id, ccls, cnm, 0, NULL) == mi) {
+    if (ccls >= 0 && cnm && cplan_method_target(c, id, ccls, cnm, 0, NULL) == mi) {
       o->flags |= UO_MATCH; return;
     }
   }
@@ -1096,7 +1096,7 @@ int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, v
     int recv = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
-    int mi = cls >= 0 && nm && depth < 3 ? call_target(c, id, cls, nm, 0, NULL) : -1;
+    int mi = cls >= 0 && nm && depth < 3 ? cplan_method_target(c, id, cls, nm, 0, NULL) : -1;
     if (mi < 0 || c->scopes[mi].def_node < 0 || dispatch_impl_count(c, id, cls, nm) != 1) return 1;
     /* the body, and the parameters' defaults, which run in the callee for
        an argument the call leaves out (`def nxt(step = set(6))`) */
@@ -3851,7 +3851,7 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
            program's NoMethodError: that refusal is a spinel gap, and saying
            "undefined method 'send'" pointed at the wrong thing (#4850) */
         if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_native_class &&
-            call_target(c, id, cid, mname, 0, NULL) < 0 &&
+            !cplan_has_method(c, id, cid, mname, 0) &&
             !builtin_object_method_known(mname)) {
           const char *cn = class_ruby_name(c, cid);
           snprintf(msg, cap, "undefined method '%s' for an instance of %s (NoMethodError)", mname, cn ? cn : "Object");
@@ -5384,7 +5384,7 @@ static int plain_int_op(Compiler *c, int id, const char *nm) {
     if (!strcmp(nm, plain_int_ops[i])) {
       /* a program that reopens Integer with the operator owns its answer */
       int ci = comp_core_class(c, CORE_INTEGER);
-      return ci < 0 || call_target(c, id, ci, nm, 0, NULL) < 0;
+      return ci < 0 || !cplan_has_method(c, id, ci, nm, 0);
     }
   return 0;
 }
@@ -5476,12 +5476,12 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
       const char *cn = rk == TY_STRING ? "String" : ty_is_array(rk) ? "Array" : ty_is_hash(rk) ? "Hash" : NULL;
       if (!cn) return VO_STOP_0;
       int ci = comp_builtin_class_named(c, cn);
-      return (ci < 0 || call_target(c, n, ci, nm, 0, NULL) < 0) ? VO_STOP_1 : VO_STOP_0;
+      return (ci < 0 || !cplan_has_method(c, n, ci, nm, 0)) ? VO_STOP_1 : VO_STOP_0;
     }
     if (repr_as_ty(c, recv) != TY_INT) return VO_STOP_0;
     if (argc == 0 && (!strcmp(nm, "~") || !strcmp(nm, "-@") || !strcmp(nm, "+@"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
+      if (ci >= 0 && cplan_has_method(c, n, ci, nm, 0)) return VO_STOP_0;
       /* ~ of any word is a number; + and - hand a nil operand's word on
          (+nil raises in CRuby, and in a C int is the identity), so they
          are plain when their operand is */
@@ -5492,7 +5492,7 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
     if (argc == 0 && (!strcmp(nm, "to_i") || !strcmp(nm, "to_int") || !strcmp(nm, "abs") ||
                       !strcmp(nm, "succ") || !strcmp(nm, "pred"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
+      if (ci >= 0 && cplan_has_method(c, n, ci, nm, 0)) return VO_STOP_0;
       return (nm[0] == 't' ? vo_walk_node(w, recv, depth + 1) : 1) ? VO_STOP_1 : VO_STOP_0;
     }
     return (plain_int_op(c, n, nm) && argc == 1 && repr_as_ty(c, argv[0]) == TY_INT) ? VO_STOP_1 : VO_STOP_0;
@@ -5781,7 +5781,7 @@ static int overridden_below(Compiler *c, int id, int mi, const char *nm) {
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (ci == owner || !is_descendant(c, ci, owner)) continue;
     MethodLookup ml = { .def_class = -1 };
-    int m = call_target(c, id, ci, nm, 0, &ml);
+    int m = cplan_method_target(c, id, ci, nm, 0, &ml);
     if (m >= 0 && m != mi) return 1;
   }
   return 0;
@@ -5813,7 +5813,7 @@ int call_never_returns(Compiler *c, int id) {
   else {
     Repr rr = repr_of(c, recv);
     TyKind rt = rr.as_ty;
-    if (ty_is_object(rt)) mi = call_target(c, id, ty_object_class(rt), nm, 0, NULL);
+    if (ty_is_object(rt)) mi = cplan_method_target(c, id, ty_object_class(rt), nm, 0, NULL);
     else if (rr.kind == RK_BOXED) {
       /* a boxed receiver dispatches to whichever class defines the name;
          every one of them must raise (a builtin answering it would have
@@ -5821,7 +5821,7 @@ int call_never_returns(Compiler *c, int id) {
       int any = 0;
       for (int ci = 0; ci < c->nclasses; ci++) {
         MethodLookup ml = { .def_class = -1 };
-        int m = call_target(c, id, ci, nm, 0, &ml);
+        int m = cplan_method_target(c, id, ci, nm, 0, &ml);
         /* a method nothing reaches is no arm of the dispatch: the call's
            type left it out too (#10636) */
         if (m < 0 || ml.def_class != ci || !c->scopes[m].reachable) continue;
@@ -5854,7 +5854,7 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
   int any = 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
     MethodLookup ml = { .def_class = -1 };
-    int m = call_target(c, id, ci, nm, 0, &ml);
+    int m = cplan_method_target(c, id, ci, nm, 0, &ml);
     if (m < 0 || ml.def_class != ci || !c->scopes[m].reachable) continue;
     if (c->scopes[m].yields || !method_is_void(&c->scopes[m])) return 0;
     any = 1;
@@ -6683,7 +6683,7 @@ int exc_has_nonstring_msg_override(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
     for (int k = 0; k < 2; k++) {
-      int mi = call_target(c, -1, i, k ? "to_s" : "message", 0, NULL);
+      int mi = cplan_method_target(c, -1, i, k ? "to_s" : "message", 0, NULL);
       if (mi < 0) continue;
       TyKind rk = (TyKind)c->scopes[mi].ret;
       if (rk != TY_STRING && rk != TY_UNKNOWN) return 1;
@@ -7401,20 +7401,12 @@ int expr_is_held_ref(Compiler *c, int node) {
    index have run, such a read allocates nothing and calls nothing of the
    program's, so what it read is still held where it ends. `recv[i]` is an
    element read only while the program gives Array no `[]` of its own
-   (array_index_is_own): that one is what the call reaches, and its answer
+   (cplan_array_index_is_own): that one is what the call reaches, and its answer
    is a call's result. An index that only reads leaves any receiver's Array
    where it was; one that runs code does too if the receiver is a variable
    that code cannot give another Array (read_rebound_by, which does not
    look at a constant). */
 static int read_is_held(Compiler *c, int node);
-/* Does `[]` on an Array reach a method of the program's? Only one in the
-   chain of the program's own reopening of Array can be: a `[]` another class
-   defines (a Grid's) is never what an Array receiver calls. */
-static int array_index_is_own(Compiler *c) {
-  int ci = comp_core_class(c, CORE_ARRAY);
-  return ci >= 0 && (comp_method_in_chain(c, ci, "[]", NULL) >= 0 ||
-                     comp_reader_in_chain(c, ci, "[]", NULL));
-}
 /* one statement, a held read of type t */
 static int arm_is_held(Compiler *c, int stmts, TyKind t) {
   int n = 0;
@@ -7468,7 +7460,7 @@ static int read_is_held(Compiler *c, int node) {
     int ac; const int *av = nt_call_args(nt, node, &ac);
     if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
         !(ty_is_array(repr_as_ty(c, recv)) || ty_is_obj_array(repr_as_ty(c, recv))) ||
-        repr_as_ty(c, av[0]) != TY_INT || array_index_is_own(c))
+        repr_as_ty(c, av[0]) != TY_INT || cplan_array_index_is_own(c))
       return 0;
     if (subtree_is_pure_read(c, av[0])) return 1;
     recv = nt_paren_single(c->nt, recv);
@@ -7523,7 +7515,7 @@ int bsub_op_call(Compiler *c, int id, const char *name) {
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0 || !c->classes[k].instantiated) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, id, k, name, 0, &ml) < 0) continue;
+    if (cplan_method_target(c, id, k, name, 0, &ml) < 0) continue;
     /* (a method of the builtin's reopen is the builtin's, which the helper runs) */
     int ro = comp_arysub_reopen(c, k);
     if (ro < 0 || ml.def_class != ro) return 1;
@@ -8945,7 +8937,7 @@ TyKind cg_natural_type(Compiler *c, int id) {
 int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm) {
   for (int k = 0; k < c->nclasses; k++) {
     if (k != cid && !is_descendant(c, k, cid)) continue;
-    int smi = call_target(c, call, k, nm, CT_CMETHOD, NULL);
+    int smi = cplan_method_target(c, call, k, nm, CT_CMETHOD, NULL);
     if (smi < 0) continue;
     Scope *ss = &c->scopes[smi];
     if (method_is_void(ss) || ss->ret == TY_NIL || method_ret_is_oint(ss)) return 1;

@@ -2478,6 +2478,18 @@ int text_diverges(const char *txt) {
          strncmp(p, "sp_throw(", 9) == 0 || strncmp(p, "sp_throw_boxed(", 15) == 0;
 }
 
+/* May a class value answer a #to_str the program defines, which no conversion of an operand calls: a class method, or
+   a method of a class every class value is an instance of? */
+static int class_value_may_to_str(Compiler *c) {
+  static const char *const over[] = { "Class", "Module", "Object", "Kernel", "BasicObject", NULL };
+  for (int s = an_scopes_named_first(c, "to_str"); s >= 0; s = an_scopes_named_next(c, "to_str", s)) {
+    const Scope *m = &c->scopes[s];
+    if (m->is_cmethod || m->class_id < 0) return 1;
+    const char *cn = c->classes[m->class_id].name;
+    for (int i = 0; cn && over[i]; i++) if (sp_streq(cn, over[i])) return 1;
+  }
+  return 0;
+}
 static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
   /* a handle-backed String value (a literal or a constant a shared
      container keeps) is read here as its
@@ -2532,6 +2544,12 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
     int t = ++g_tmp;
     if (strict) buf_printf(b, "sp_poly_arg_str_chk(%s)", txt);
     else buf_printf(b, "({ sp_RbVal _t%d = %s; _t%d.tag == SP_TAG_NIL ? (const char *)NULL : sp_poly_arg_str(_t%d); })", t, txt, t, t);
+  }
+  /* (a class or a module is no String: CRuby's TypeError, where the operand is read) */
+  else if (store_value_kind(c, node) == TY_CLASS && !class_value_may_to_str(c)) {
+    buf_puts(b, "({ sp_raise_no_str_conversion(");
+    emit_boxed_text(c, TY_CLASS, txt, b);
+    buf_puts(b, "); (const char *)NULL; })");
   }
   else
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);

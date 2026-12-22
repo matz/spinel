@@ -22482,6 +22482,12 @@ int desugar_blockless_enum_chain(Compiler *c) {
   return changed;
 }
 
+/* Is call id a site copy's call (`__enum_m(recv, args)`, desugar_builtin_enum_calls), the receiver its first argument? */
+static int fwd_enum_copy_call(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  return nm && !strncmp(nm, "__enum_", 7) && nt_ref(nt, id, "receiver") < 0;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -22529,8 +22535,30 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (ex >= 0 && ((nt_kind(nt, ex) == NK_LocalVariableReadNode && !g_infer_optimistic) ||
                     nt_kind(nt, ex) == NK_NilNode) &&
         infer_type(c, ex) == TY_NIL &&
-        (nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop"))) {
+        (nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop") || fwd_enum_copy_call(nt, id))) {
       nt_node_set_ref(nt, id, "block", -1);
+      /* (an Enumerator's block call was put behind its to_a hop, a snapshot of the walk: the call that has no block
+         left answers the Enumerator over the receiver's each, as the blockless call written so does, and takes
+         its receiver back) */
+      int hop = nt_ref(nt, id, "receiver");
+      if (hop >= 0 && nt_kind(nt, hop) == NK_CallNode && nt_name_is(nt, hop, SYM_TO_A) && nt_ref(nt, hop, "arguments") < 0 &&
+          nt_ref(nt, hop, "block") < 0 && (nt_str(nt, hop, "enum_hop") || nt_int(nt, hop, "made_to_a", 0)) &&
+          nt_ref(nt, hop, "receiver") >= 0 && infer_type(c, nt_ref(nt, hop, "receiver")) == TY_ENUMERATOR)
+        nt_node_set_ref(nt, id, "receiver", nt_ref(nt, hop, "receiver"));
+      /* (a copy's call, `__enum_m(recv, args)`: the receiver is its first argument, behind the same hop) */
+      if (nt_ref(nt, id, "receiver") < 0 && fwd_enum_copy_call(nt, id)) {
+        int cargs = nt_ref(nt, id, "arguments"), cn = 0;
+        const int *cv = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &cn) : NULL;
+        int chop = cn > 0 ? cv[0] : -1;
+        if (chop >= 0 && nt_kind(nt, chop) == NK_CallNode && nt_name_is(nt, chop, SYM_TO_A) && nt_ref(nt, chop, "arguments") < 0 &&
+            nt_ref(nt, chop, "block") < 0 && (nt_str(nt, chop, "enum_hop") || nt_int(nt, chop, "made_to_a", 0)) &&
+            nt_ref(nt, chop, "receiver") >= 0 && infer_type(c, nt_ref(nt, chop, "receiver")) == TY_ENUMERATOR) {
+          int fixed[16];
+          for (int k = 0; k < cn && k < 16; k++) fixed[k] = cv[k];
+          fixed[0] = nt_ref(nt, chop, "receiver");
+          if (cn <= 16) nt_node_set_arr(nt, cargs, "arguments", fixed, cn);
+        }
+      }
       changed = 1;
       continue;
     }

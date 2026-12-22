@@ -3615,7 +3615,7 @@ ARR_BOX_SEED_DAG_LIMIT ?= 2.2
 # compiled to C at N=2 and N=4. Without VoWalk memoization in
 # nullable_int_elem_expr, revisiting each callee per path explodes by 16^N
 # across the depth cap; with vo_walk_run the ratio stays linear.
-NULLABLE_ELEM_DAG_LIMIT ?= 2.5
+NULLABLE_ELEM_DAG_LIMIT ?= 2.3
 # A chain of N methods, each answering one of sixteen calls of the one below,
 # down to an Integer Array literal pushed with a String
 # (test/scale/src_walk_dag.sh), compiled to C at N=2 and N=4. Without VoMemo

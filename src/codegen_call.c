@@ -13656,6 +13656,10 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         }
       }
       int nt_tmp = 0;
+      /* (a node the program's == makes boxed, where no instance of that class is made and the test is the
+         builtin's: its answer boxed) */
+      int nil_boxed = repr_of(c, id).kind == RK_BOXED;
+      if (nil_boxed) buf_puts(b, "sp_box_bool(");
       if (r_niltyped) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
       }
@@ -13695,6 +13699,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         buf_puts(b, "; (void)("); emit_expr_for_effect(c, argv[0], b);
         buf_printf(b, "); _t%d; })", nt_tmp);
       }
+      if (nil_boxed) buf_puts(b, ")");
       return 1;
     }
     equality_skip_nil:;

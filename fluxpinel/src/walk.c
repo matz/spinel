@@ -883,6 +883,11 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
        method of its original name. */
     const char *name = sp_sym_to_s(m->builtin != FX_NO_SYM ? m->builtin : m->name);
     sp_RbVal out;
+    /* an alias of the builtin const_added runs no hook */
+    if (self.tag == SP_TAG_CLASS && !strcmp(name, "const_added")) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      return sp_box_nil();
+    }
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
@@ -2335,6 +2340,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return sp_box_nil();
   }
   if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;
+  /* the builtin const_added does nothing, with a block or with none */
+  if (f->self.tag == SP_TAG_CLASS && !strcmp(name, "const_added")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    return sp_box_nil();
+  }
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
@@ -2430,8 +2440,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
       ((!strcmp(name, "inherited") && !fx_class_value(f->self)->is_module) || !strcmp(name, "included") ||
        !strcmp(name, "extended") ||
-       !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
-       !strcmp(name, "const_added")))
+       !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added")))
     return sp_box_nil();
   /* the hooks of BasicObject for a singleton method do the same on any
      receiver, but from a method that the program gives to BasicObject
@@ -3569,6 +3578,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);
     k = fx_class_new(fx_name_dup(full), is_module, super, scope);
     fx_const_set(scope, name, fx_class_box(k));
+    fx_const_added(scope, name, fx_class_box(k));
     /* the hook of the superclass: inherited(subclass), before the body */
     FxMethod *hook = super ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
     if (hook) {
@@ -3656,7 +3666,15 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
    NameError for it. */
 static sp_RbVal fx_op(sp_RbVal cur, pm_constant_id_t op, sp_RbVal v);
 
-static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n) {
+/* CRuby makes the value of a constant shareable; here it is frozen (the
+   elements of a container stay as they are: a program with no Ractor
+   shares nothing). */
+static SP_NOINLINE void fx_make_shareable(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  fx_send(v, "freeze", 0, NULL);
+}
+
+static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n, int share) {
   SP_GC_SAVE();
   const pm_node_t *path = NULL, *value;
   pm_constant_id_t id = 0, op = 0;
@@ -3714,7 +3732,35 @@ static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n) {
   sp_RbVal v = fx_eval(f, value);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   if (kind == 0) v = fx_op(cur, op, v);
+  /* (CRuby leaves the result of an operator write as it is) */
+  if (share && kind != 0) fx_make_shareable(v);
   fx_const_set(scope, name, v);
+  fx_const_added(scope, name, v);
+  return v;
+}
+
+/* A constant write. With share, under `# shareable_constant_value:`, the
+   value is frozen before the store, so const_added sees it frozen. */
+static sp_RbVal fx_const_write(FxFrame *f, const pm_node_t *n, int share) {
+  FxClass *scope = f->cref;
+  sp_sym name;
+  const pm_node_t *value;
+  if (PM_NODE_TYPE_P(n, PM_CONSTANT_WRITE_NODE)) {
+    const pm_constant_write_node_t *w = (const pm_constant_write_node_t *)n;
+    name = fx_sym(w->name);
+    value = w->value;
+  } else if (PM_NODE_TYPE_P(n, PM_CONSTANT_PATH_WRITE_NODE)) {
+    const pm_constant_path_write_node_t *w = (const pm_constant_path_write_node_t *)n;
+    fx_const_target(f, (const pm_node_t *)w->target, &scope, &name);
+    value = w->value;
+  } else {
+    return fx_const_logic_write(f, n, share);
+  }
+  sp_RbVal v = fx_eval(f, value);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  if (share) fx_make_shareable(v);
+  fx_const_set(scope, name, v);
+  fx_const_added(scope, name, v);
   return v;
 }
 
@@ -3857,7 +3903,7 @@ static sp_RbVal fx_mw_array(sp_RbVal v) {
   return sp_box_poly_array(a);
 }
 
-static void fx_mw_split(FxFrame *f, const pm_node_list_t *lefts, const pm_node_t *rest,
+static void fx_mw_split(FxFrame *f, const pm_node_t *n, const pm_node_list_t *lefts, const pm_node_t *rest,
                           const pm_node_list_t *rights, sp_RbVal arr, sp_PolyArray *pre, sp_int *pi);
 
 /* Writes v to the target t, with what fx_mw_prepare kept for it. */
@@ -3878,14 +3924,19 @@ static void fx_mw_assign(FxFrame *f, const pm_node_t *t, sp_RbVal v, sp_PolyArra
   case PM_GLOBAL_VARIABLE_TARGET_NODE:
     fx_gvar_set(sp_sym_to_s(fx_sym(((const pm_global_variable_target_node_t *)t)->name)), v);
     return;
-  case PM_CONSTANT_TARGET_NODE:
-    fx_const_set(f->cref, fx_sym(((const pm_constant_target_node_t *)t)->name), v);
+  case PM_CONSTANT_TARGET_NODE: {
+    sp_sym sym = fx_sym(((const pm_constant_target_node_t *)t)->name);
+    fx_const_set(f->cref, sym, v);
+    fx_const_added(f->cref, sym, v);
     return;
+  }
   case PM_CONSTANT_PATH_TARGET_NODE: {
     sp_RbVal sv = pre->data[(*pi)++];
     FxClass *scope = sv.tag == SP_TAG_NIL ? L.object : fx_class_value(sv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(sv)));
-    fx_const_set(scope, fx_sym(((const pm_constant_path_target_node_t *)t)->name), v);
+    sp_sym sym = fx_sym(((const pm_constant_path_target_node_t *)t)->name);
+    fx_const_set(scope, sym, v);
+    fx_const_added(scope, sym, v);
     return;
   }
   case PM_CALL_TARGET_NODE: {
@@ -3904,7 +3955,7 @@ static void fx_mw_assign(FxFrame *f, const pm_node_t *t, sp_RbVal v, sp_PolyArra
   }
   case PM_MULTI_TARGET_NODE: {
     const pm_multi_target_node_t *mt = (const pm_multi_target_node_t *)t;
-    fx_mw_split(f, &mt->lefts, mt->rest, &mt->rights, fx_mw_array(v), pre, pi);
+    fx_mw_split(f, t, &mt->lefts, mt->rest, &mt->rights, fx_mw_array(v), pre, pi);
     return;
   }
   default:
@@ -3912,11 +3963,71 @@ static void fx_mw_assign(FxFrame *f, const pm_node_t *t, sp_RbVal v, sp_PolyArra
   }
 }
 
+/* What the writes of some targets can do to the array they read: store a
+   constant, whose const_added can change it, and run code of the program,
+   which can define that hook on the way. A nested target runs code only
+   for a value with a to_ary, which the values tell (FX_MW_NEST). */
+#define FX_MW_READY 1   /* the record of the node has the answer */
+#define FX_MW_CONST 2
+#define FX_MW_CODE  4
+#define FX_MW_NEST  8
+
+static int fx_mw_list_kinds(const pm_node_list_t *lefts, const pm_node_t *rest, const pm_node_list_t *rights);
+
+static int fx_mw_kinds(const pm_node_t *t) {
+  switch (PM_NODE_TYPE(t)) {
+  case PM_LOCAL_VARIABLE_TARGET_NODE:
+  case PM_INSTANCE_VARIABLE_TARGET_NODE:
+  case PM_CLASS_VARIABLE_TARGET_NODE:
+    return 0;
+  case PM_CONSTANT_TARGET_NODE:
+  case PM_CONSTANT_PATH_TARGET_NODE:
+    return FX_MW_CONST;
+  case PM_SPLAT_NODE: {
+    const pm_node_t *e = ((const pm_splat_node_t *)t)->expression;
+    return e ? fx_mw_kinds(e) : 0;
+  }
+  case PM_MULTI_TARGET_NODE: {
+    const pm_multi_target_node_t *mt = (const pm_multi_target_node_t *)t;
+    int kinds = fx_mw_list_kinds(&mt->lefts, mt->rest, &mt->rights);
+    /* (the values of a target nested twice are not looked at) */
+    return kinds | (kinds & FX_MW_NEST ? FX_MW_CODE : FX_MW_NEST);
+  }
+  default:
+    return FX_MW_CODE;
+  }
+}
+
+static int fx_mw_list_kinds(const pm_node_list_t *lefts, const pm_node_t *rest, const pm_node_list_t *rights) {
+  int kinds = rest ? fx_mw_kinds(rest) : 0;
+  for (size_t i = 0; i < lefts->size; i++) kinds |= fx_mw_kinds(lefts->nodes[i]);
+  for (size_t i = 0; i < rights->size; i++) kinds |= fx_mw_kinds(rights->nodes[i]);
+  return kinds;
+}
+
+/* arr, or a copy of it where a const_added can change it: the later
+   targets take the elements it had, as in CRuby. */
+static SP_NOINLINE sp_RbVal fx_mw_elements(int kinds, sp_RbVal arr) {
+  sp_int len = sp_poly_length(arr);
+  int copy = fx_const_added_seen || (kinds & FX_MW_CODE);
+  if (!copy && (kinds & FX_MW_NEST))
+    for (sp_int i = 0; i < len && !copy; i++) copy = fx_is_fx_object(sp_poly_arr_get(arr, i));
+  if (!copy) return arr;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (sp_int i = 0; i < len; i++) sp_PolyArray_push(a, sp_poly_arr_get(arr, i));
+  return sp_box_poly_array(a);
+}
+
 /* The targets take the elements of arr: the lefts from the start, the
    rights from the end, and a splat the rest. */
-static void fx_mw_split(FxFrame *f, const pm_node_list_t *lefts, const pm_node_t *rest,
+static void fx_mw_split(FxFrame *f, const pm_node_t *n, const pm_node_list_t *lefts, const pm_node_t *rest,
                           const pm_node_list_t *rights, sp_RbVal arr, sp_PolyArray *pre, sp_int *pi) {
   SP_GC_ROOT_RBVAL(arr);
+  uint8_t *kinds = &fx_side(n)->mw;
+  if (!*kinds) *kinds = (uint8_t)(FX_MW_READY | fx_mw_list_kinds(lefts, rest, rights));
+  if ((*kinds & FX_MW_CONST) && (fx_const_added_seen || (*kinds & (FX_MW_CODE | FX_MW_NEST))))
+    arr = fx_mw_elements(*kinds, arr);
   sp_int len = sp_poly_length(arr), nl = (sp_int)lefts->size, nr = (sp_int)rights->size;
   for (sp_int i = 0; i < nl && L.ctl == FX_CTL_NONE; i++)
     fx_mw_assign(f, lefts->nodes[i], i < len ? sp_poly_arr_get(arr, i) : sp_box_nil(), pre, pi);
@@ -3942,7 +4053,7 @@ static sp_RbVal fx_multi_write(FxFrame *f, const pm_multi_write_node_t *w) {
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   sp_int pi = 0;
-  fx_mw_split(f, &w->lefts, w->rest, &w->rights, fx_mw_array(v), pre, &pi);
+  fx_mw_split(f, (const pm_node_t *)w, &w->lefts, w->rest, &w->rights, fx_mw_array(v), pre, &pi);
   return v;
 }
 
@@ -4709,14 +4820,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     fx_gvar_alias(fx_sym(fx_gvar_node_name(a->new_name)), sp_sym_to_s(fx_sym(fx_gvar_node_name(a->old_name))));
     return sp_box_nil();
   }
-  /* `# shareable_constant_value:` wraps each constant write: the value is
-     frozen, as CRuby makes it shareable (the elements of a container stay
-     as they are: a program with no Ractor shares nothing) */
-  case PM_SHAREABLE_CONSTANT_NODE: {
-    sp_RbVal v = fx_eval(f, ((const pm_shareable_constant_node_t *)n)->write);
-    SP_GC_ROOT_RBVAL(v);
-    return fx_send(v, "freeze", 0, NULL);
-  }
+  /* `# shareable_constant_value:` wraps each constant write */
+  case PM_SHAREABLE_CONSTANT_NODE:
+    return fx_const_write(f, ((const pm_shareable_constant_node_t *)n)->write, 1);
   case PM_UNDEF_NODE: {
     const pm_undef_node_t *u = (const pm_undef_node_t *)n;
     int sing = 0;
@@ -4786,30 +4892,15 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_CONSTANT_READ_NODE:
   case PM_CONSTANT_PATH_NODE:
     return fx_const_read(f, n);
-  case PM_CONSTANT_WRITE_NODE: {
-    const pm_constant_write_node_t *w = (const pm_constant_write_node_t *)n;
-    sp_RbVal v = fx_eval(f, w->value);
-    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    fx_const_set(f->cref, fx_sym(w->name), v);
-    return v;
-  }
-  case PM_CONSTANT_PATH_WRITE_NODE: {
-    const pm_constant_path_write_node_t *w = (const pm_constant_path_write_node_t *)n;
-    FxClass *scope;
-    sp_sym name;
-    fx_const_target(f, (const pm_node_t *)w->target, &scope, &name);
-    sp_RbVal v = fx_eval(f, w->value);
-    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    fx_const_set(scope, name, v);
-    return v;
-  }
+  case PM_CONSTANT_WRITE_NODE:
+  case PM_CONSTANT_PATH_WRITE_NODE:
   case PM_CONSTANT_OPERATOR_WRITE_NODE:
   case PM_CONSTANT_OR_WRITE_NODE:
   case PM_CONSTANT_AND_WRITE_NODE:
   case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE:
   case PM_CONSTANT_PATH_OR_WRITE_NODE:
   case PM_CONSTANT_PATH_AND_WRITE_NODE:
-    return fx_const_logic_write(f, n);
+    return fx_const_write(f, n, 0);
   case PM_CLASS_VARIABLE_READ_NODE:
     return fx_cvar_get(fx_cvar_base(f), fx_sym(((const pm_class_variable_read_node_t *)n)->name));
   case PM_CLASS_VARIABLE_WRITE_NODE: {

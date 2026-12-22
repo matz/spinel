@@ -34,6 +34,9 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
 
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
+  static sp_sym const_added = -1;
+  if (const_added < 0) const_added = sp_sym_intern("const_added");
+  if (m->name == const_added) fx_const_added_seen = 1;
   for (int i = 0; i < t->n; i++)
     if (t->items[i]->name == m->name) { t->items[i] = m; return; }
   if (t->n == t->cap) {
@@ -206,11 +209,15 @@ static int fx_basic_private(const char *name);
 static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   FxMethod *m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
   const char *n = sp_sym_to_s(name);
+  /* (every class and module has Module#const_added as a singleton method,
+     unless Class or Module undefines it) */
+  int hidden = 0;
+  if (!m && singleton && !strcmp(n, "const_added")) fx_const_added_hook(k, &hidden);
   /* a module has no Object among its ancestors, so only its own ancestors answer for a name */
   /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
   const int missing = k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
                     : !m && (fx_undef_in(k, name, singleton) ||
-                             ((singleton || fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
+                             ((singleton ? strcmp(n, "const_added") != 0 || hidden : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
   if (missing)
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module ? "module" : "class", k->name));
@@ -1591,6 +1598,9 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     /* a builtin class's own native method comes before modules included in
        that class (or later ancestors), unless overridden in the class's table */
     if (!c->attached && fx_builtin_own_has(e->mod, name)) return NULL;
+    /* (const_added is private in Module, and comes before Object too) */
+    if (c->attached && !fx_entry_meta(e) && e->mod == fx_builtin("Module") && !strcmp(sp_sym_to_s(name), "const_added"))
+      return NULL;
     /* a class method: after the singleton classes, a builtin method of
        Class or Module comes before a method that the program gives to
        a later class (Object#inspect is after Module#inspect) */
@@ -1728,12 +1738,53 @@ static const char *fx_const_full(const FxClass *scope, sp_sym name) {
   return scope == L.object ? sp_sym_to_s(name) : sp_sprintf("%s::%s", scope->name, sp_sym_to_s(name));
 }
 
+/* The const_added of c: a method of the program on the singleton class of
+   c, on a module or a superclass of it, or on Class or Module (for example
+   Module.prepend). NULL with *undef when an undef hides it. */
+static FxMethod *fx_const_added_hook(FxClass *c, int *undef) {
+  sp_sym sym = sp_sym_intern("const_added");
+  FxMethod *hook = fx_find_smethod(c, sym);
+  *undef = !hook && fx_undef_in(c, sym, 1);
+  if (hook || *undef) return hook;
+  /* up to Module, whose builtin comes before Object, Kernel and BasicObject */
+  const FxClass *module = fx_builtin("Module");
+  for (const FxEntry *e = fx_builtin(c->is_module ? "Module" : "Class")->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    hook = fx_table_get(&e->mod->methods, sym);
+    if (hook) {
+      *undef = hook->kind == FX_M_UNDEF;
+      return *undef ? NULL : hook;
+    }
+    if (e->mod == module) break;
+  }
+  return NULL;
+}
+
+/* Module#const_added(name): fires after a constant or autoload is set on c
+   from Ruby code. An undefined one is a missing method, as for a call. v is
+   the value written, which the hook can take out of the constant. */
+static SP_NOINLINE void fx_const_added_call(FxClass *c, sp_sym name, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  int undef;
+  FxMethod *hook = fx_const_added_hook(c, &undef);
+  sp_RbVal arg = sp_box_sym(name);
+  if (hook) {
+    fx_invoke(hook, fx_class_box(c), 1, &arg);
+  } else if (undef) {
+    sp_RbVal r = fx_class_box(c), out;
+    SP_GC_ROOT_RBVAL(r);
+    if (!fx_method_missing(r, "const_added", 1, &arg, NULL, FX_MISS_METHOD, &out))
+      fx_no_method_args(r, "const_added", 1, &arg, FX_MISS_METHOD);
+  }
+}
+
 /* autoload(name, path): the first read of the constant loads the file, as
    a require of path does, and the file defines the constant. A constant
-   that is defined already keeps its value. */
-static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
+   that is defined already keeps its value. Answers 1 when an autoload was
+   registered or updated, 0 when the constant was already defined. */
+static int fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   FxConst *k = fx_const_own(c, name);
-  if (k && !k->autoload) return;
+  if (k && !k->autoload) return 0;
   if (!k) k = fx_const_add(c, name, sp_box_nil());
   else if (!k->loading) k->priv = 0;   /* a second autoload call makes the entry public */
   free((char *)k->autoload);
@@ -1741,6 +1792,7 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   k->internal = 0;
   sp_StrArray *feats = sp_get_loaded_features();   /* (a frozen list is no place to look: the rebuild of CRuby's index raises) */
   k->provided = feats && !feats->frozen && fx_autoload_provided(path);
+  return 1;
 }
 
 static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
@@ -4926,8 +4978,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (argc == 2 && !strcmp(name, "const_set")) {
     const char *cn = fx_name_arg(argv[0]);
     if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
-    fx_const_set(kc, sp_sym_intern(cn), argv[1]);
-    *out = argv[1];
+    sp_sym sym = sp_sym_intern(cn);
+    sp_RbVal val = argv[1];
+    fx_const_set(kc, sym, val);
+    fx_const_added(kc, sym, val);
+    *out = val;
     return 1;
   }
   /* const_defined?(name, inherit = true): without inherit, the own
@@ -5040,7 +5095,15 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                                            argv[1].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[1])));
     const char *path = sp_poly_recv_s(argv[1], name);
     if (!path[0]) sp_raise_cls("ArgumentError", "empty feature name");
-    fx_autoload_set(kc, sp_sym_intern(cn), path);
+    sp_sym sym = sp_sym_intern(cn);
+    if (fx_autoload_set(kc, sym, path)) fx_const_added(kc, sym, sp_box_nil());
+    *out = sp_box_nil();
+    return 1;
+  }
+  /* the builtin const_added, where the program has none to run */
+  int hidden;
+  if (!strcmp(name, "const_added") && !fx_const_added_hook(kc, &hidden) && !hidden) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     *out = sp_box_nil();
     return 1;
   }

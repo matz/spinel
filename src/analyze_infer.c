@@ -13855,12 +13855,10 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
    value and the last statement of a rescue or ensure frame. Each diverging yield walked
    the whole table for each of them, every round, and #6185's argument walk
    asked call_may_reach_user_method of every call on the way, so the
-   typing grew with yields times nodes. One pass per round lists, for each
-   yield, the nodes that hold it in one of those places, through the value
-   arms value_arm_is follows; the arm then checks only those. The list is
-   rebuilt per fixpoint iteration and when the table grows, like the
-   receiver set above, and each node on it is checked as the walk did, so
-   one that no longer holds the yield answers no. */
+   typing grew with yields times nodes. Built bottom-up from NK_YieldNode via
+   comp_parent_map (falling back to a full scan on DAG-shared nodes) and
+   stamped purely on NodeTable syntax state (separating transient probe states),
+   each node on a yield's list is still checked as the walk did. */
 enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN };
 static const NodeKind yu_write_kinds[] = {
   NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode,
@@ -13873,8 +13871,9 @@ static const NodeKind yu_write_kinds[] = {
   NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode };
 static int *g_yu_head, *g_yu_next, *g_yu_node;
 static unsigned char *g_yu_kind;
-static int g_yu_n, g_yu_cap, g_yu_cnt = -1;
-static unsigned g_yu_gen;
+static int g_yu_n, g_yu_cap, g_yu_hcap, g_yu_cnt = -1, g_yu_has_yield, g_yu_probe;
+static unsigned g_yu_ver;
+static unsigned long g_yu_edits;
 static const NodeTable *g_yu_nt;
 static void yu_add(int y, int w, int kind) {
   if (g_yu_n == g_yu_cap) {
@@ -13887,7 +13886,8 @@ static void yu_add(int y, int w, int kind) {
   g_yu_next[g_yu_n] = g_yu_head[y]; g_yu_head[y] = g_yu_n++;
 }
 /* Lists `w` for each yield y that value_arm_is(nt, v, y) answers yes for,
-   down the same arms. */
+   down the same arms (fallback when the parent map cannot uniquely follow a
+   DAG-shared node). */
 typedef struct { const NodeTable *nt; int w, kind; } YuCollect;
 static int yu_collect_leaf(const VpLeaf *lf, void *ud) {
   const YuCollect *y = ud;
@@ -13899,59 +13899,170 @@ static void yu_collect(const NodeTable *nt, int v, int w, int kind) {
   YuCollect y = { nt, w, kind };
   for_each_value_position(nt, v, YU_ARMS, yu_collect_leaf, &y);
 }
-/* The first entry for yield `y` (follow g_yu_next), -1 for none. */
+static void yu_build_full(Compiler *c, const NodeTable *nt) {
+  for (int wk = 0; wk < (int)(sizeof yu_write_kinds / sizeof yu_write_kinds[0]); wk++)
+    NT_FOREACH_KIND(nt, yu_write_kinds[wk], w) yu_collect(nt, nt_ref(nt, w, "value"), w, YU_WRITE);
+  NT_FOREACH_KIND(nt, NK_ArrayNode, w) {
+    int en = 0; const int *ev = nt_arr(nt, w, "elements", &en);
+    for (int e = 0; e < en; e++) yu_collect(nt, ev[e], w, YU_ELEMENT);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    int r = nt_ref(nt, w, "receiver");
+    if (r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode) yu_add(r, w, YU_RECEIVER);
+    int bk = nt_ref(nt, w, "block");
+    if (bk >= 0 && bk < nt->count && nt_kind(nt, bk) == NK_BlockNode)
+      yu_collect(nt, nt_ref(nt, bk, "body"), w, YU_BLOCK);
+    int an = nt_ref(nt, w, "arguments");
+    if (an < 0) continue;
+    int ac = 0; const int *av = nt_arr(nt, an, "arguments", &ac);
+    for (int e = 0; e < ac; e++) yu_collect(nt, av[e], w, YU_ARGUMENT);
+  }
+  NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
+    yu_collect(nt, nt_ref(nt, w, "expression"), w, YU_FRAME);
+  NT_FOREACH_KIND(nt, NK_ReturnNode, w) {
+    int ac; const int *av = nt_call_args(nt, w, &ac);
+    if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
+  }
+  /* (and the value a method falls off its end with, where that is no lone yield, which each call site types
+     itself: an arm of a conditional, `def t = (yield if c)`) */
+  NT_FOREACH_KIND(nt, NK_DefNode, w) {
+    int b = nt_ref(nt, w, "body"), last = b;
+    if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) {
+      int bn = 0; const int *bs = nt_arr(nt, b, "body", &bn);
+      last = bn > 0 ? bs[bn - 1] : -1;
+    }
+    if (last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0)
+      continue;
+    yu_collect(nt, last, w, YU_RETURN);
+  }
+  NT_FOREACH_KIND(nt, NK_BeginNode, w) {
+    int st = nt_ref(nt, w, "statements");
+    if (st < 0) continue;
+    int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
+    if (bs && bn > 0 && bs[bn - 1] >= 0 && bs[bn - 1] < nt->count &&
+        nt_kind(nt, bs[bn - 1]) == NK_YieldNode) yu_add(bs[bn - 1], w, YU_FRAME);
+  }
+}
+/* Build yield_uses bottom-up from each NK_YieldNode via comp_parent_map so the
+   cost scales with yields rather than all writes/calls/arrays in the program.
+   Returns 0 if any visited node is DAG-shared (par_nref > 1) or cyclic so the
+   caller falls back to yu_build_full. */
+static int yu_build_bottom_up(Compiler *c, const NodeTable *nt, const int *ys, int ny) {
+  const int *par = comp_parent_map(c);
+  if (!par || !nt->par_nref) return 0;
+  for (int yi = 0; yi < ny; yi++) {
+    int y = ys[yi];
+    if (y < 0 || y >= nt->count || y >= nt->par_cap || nt->par_nref[y] > 1) return 0;
+    /* Direct-only uses of the yield itself (CallNode receiver, BeginNode body tail). */
+    int p0 = par[y];
+    if (p0 >= 0) {
+      NodeKind pk0 = nt_kind(nt, p0);
+      if (pk0 == NK_CallNode && nt_ref(nt, p0, "receiver") == y) {
+        yu_add(y, p0, YU_RECEIVER);
+      } else if (pk0 == NK_StatementsNode) {
+        int bn0 = 0; const int *bs0 = nt_arr(nt, p0, "body", &bn0);
+        if (bs0 && bn0 > 0 && bs0[bn0 - 1] == y) {
+          if (p0 >= nt->par_cap || nt->par_nref[p0] > 1) return 0;
+          int gp0 = par[p0];
+          if (gp0 >= 0 && nt_kind(nt, gp0) == NK_BeginNode && nt_ref(nt, gp0, "statements") == p0)
+            yu_add(y, gp0, YU_FRAME);
+        }
+      }
+    }
+    /* Climb YU_ARMS value edges to find enclosing writes, array elements,
+       call args/blocks, rescue-modifier frames, returns, and def tails. */
+    int cur = y;
+    long budget = nt->count;
+    for (;;) {
+      if (--budget < 0) return 0;
+      if (cur < 0 || cur >= nt->count || cur >= nt->par_cap || nt->par_nref[cur] > 1) return 0;
+      int p = par[cur];
+      if (p < 0) break;
+      NodeKind pk = nt_kind(nt, p);
+      if (nt_is_var_write_kind(pk)) {
+        if (nt_ref(nt, p, "value") == cur) yu_add(y, p, YU_WRITE);
+        break;
+      }
+      if (pk == NK_ArrayNode) {
+        int en = 0; const int *ev = nt_arr(nt, p, "elements", &en);
+        for (int e = 0; e < en; e++) if (ev[e] == cur) { yu_add(y, p, YU_ELEMENT); break; }
+        break;
+      }
+      if (pk == NK_BlockNode) {
+        if (nt_ref(nt, p, "body") == cur) {
+          if (p >= nt->par_cap || nt->par_nref[p] > 1) return 0;
+          int call = par[p];
+          if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p)
+            yu_add(y, call, YU_BLOCK);
+        }
+        break;
+      }
+      if (pk == NK_ArgumentsNode) {
+        if (p >= nt->par_cap || nt->par_nref[p] > 1) return 0;
+        int gp = par[p];
+        if (gp >= 0) {
+          NodeKind gpk = nt_kind(nt, gp);
+          if (gpk == NK_CallNode && nt_ref(nt, gp, "arguments") == p) {
+            int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
+            for (int e = 0; e < ac; e++) if (av[e] == cur) { yu_add(y, gp, YU_ARGUMENT); break; }
+          } else if (gpk == NK_ReturnNode && nt_ref(nt, gp, "arguments") == p) {
+            int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
+            if (ac == 1 && av[0] == cur) yu_add(y, gp, YU_RETURN);
+          }
+        }
+        break;
+      }
+      if (pk == NK_DefNode) {
+        if (nt_ref(nt, p, "body") == cur) {
+          int last = cur;
+          if (nt_kind(nt, cur) == NK_StatementsNode) {
+            int bn = 0; const int *bs = nt_arr(nt, cur, "body", &bn);
+            last = bn > 0 ? bs[bn - 1] : -1;
+          }
+          if (last >= 0 && last < nt->count && nt_kind(nt, last) != NK_YieldNode &&
+              block_given_tail_then_last(c, last) < 0)
+            yu_add(y, p, YU_RETURN);
+        }
+        break;
+      }
+      if (pk == NK_RescueModifierNode && nt_ref(nt, p, "expression") == cur)
+        yu_add(y, p, YU_FRAME);
+      if (!vp_is_value_edge(nt, p, cur, YU_ARMS)) break;
+      cur = p;
+    }
+  }
+  return 1;
+}
+/* The first entry for yield `y` (follow g_yu_next), -1 for none.
+   Stamped purely on NodeTable syntax state (not g_narrow_gen), separating
+   transient probe states so balanced probes never collide with real edits. */
 static int yield_uses(Compiler *c, int y) {
   const NodeTable *nt = c->nt;
-  if (g_yu_gen != g_narrow_gen || g_yu_nt != nt || g_yu_cnt != nt->count) {
-    free(g_yu_head);
-    g_yu_head = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    for (int i = 0; i < nt->count; i++) g_yu_head[i] = -1;
+  int in_probe = an_nt_in_probe();
+  unsigned long edits = in_probe ? nt->edits : an_nt_net_edits(nt);
+  if (g_yu_nt != nt || g_yu_cnt != nt->count || g_yu_ver != nt->version ||
+      g_yu_edits != edits || g_yu_probe != in_probe) {
+    int ny = 0;
+    const int *ys = nt_nodes_of_kind(nt, NK_YieldNode, &ny);
     g_yu_n = 0;
-    for (int wk = 0; wk < (int)(sizeof yu_write_kinds / sizeof yu_write_kinds[0]); wk++)
-      NT_FOREACH_KIND(nt, yu_write_kinds[wk], w) yu_collect(nt, nt_ref(nt, w, "value"), w, YU_WRITE);
-    NT_FOREACH_KIND(nt, NK_ArrayNode, w) {
-      int en = 0; const int *ev = nt_arr(nt, w, "elements", &en);
-      for (int e = 0; e < en; e++) yu_collect(nt, ev[e], w, YU_ELEMENT);
-    }
-    NT_FOREACH_KIND(nt, NK_CallNode, w) {
-      int r = nt_ref(nt, w, "receiver");
-      if (r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode) yu_add(r, w, YU_RECEIVER);
-      int bk = nt_ref(nt, w, "block");
-      if (bk >= 0 && bk < nt->count && nt_kind(nt, bk) == NK_BlockNode)
-        yu_collect(nt, nt_ref(nt, bk, "body"), w, YU_BLOCK);
-      int an = nt_ref(nt, w, "arguments");
-      if (an < 0) continue;
-      int ac = 0; const int *av = nt_arr(nt, an, "arguments", &ac);
-      for (int e = 0; e < ac; e++) yu_collect(nt, av[e], w, YU_ARGUMENT);
-    }
-    NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
-      yu_collect(nt, nt_ref(nt, w, "expression"), w, YU_FRAME);
-    NT_FOREACH_KIND(nt, NK_ReturnNode, w) {
-      int ac; const int *av = nt_call_args(nt, w, &ac);
-      if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
-    }
-    /* (and the value a method falls off its end with, where that is no lone yield, which each call site types
-       itself: an arm of a conditional, `def t = (yield if c)`) */
-    NT_FOREACH_KIND(nt, NK_DefNode, w) {
-      int b = nt_ref(nt, w, "body"), last = b;
-      if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) {
-        int bn = 0; const int *bs = nt_arr(nt, b, "body", &bn);
-        last = bn > 0 ? bs[bn - 1] : -1;
+    g_yu_has_yield = ny > 0;
+    if (ny > 0) {
+      if (nt->count > g_yu_hcap) {
+        free(g_yu_head);
+        g_yu_head = sp_xmalloc(sizeof(int) * (size_t)nt->count);
+        g_yu_hcap = nt->count;
       }
-      if (last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0)
-        continue;
-      yu_collect(nt, last, w, YU_RETURN);
+      memset(g_yu_head, -1, sizeof(int) * (size_t)nt->count);
+      if (!yu_build_bottom_up(c, nt, ys, ny)) {
+        g_yu_n = 0;
+        memset(g_yu_head, -1, sizeof(int) * (size_t)nt->count);
+        yu_build_full(c, nt);
+      }
     }
-    NT_FOREACH_KIND(nt, NK_BeginNode, w) {
-      int st = nt_ref(nt, w, "statements");
-      if (st < 0) continue;
-      int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
-      if (bs && bn > 0 && bs[bn - 1] >= 0 && bs[bn - 1] < nt->count &&
-          nt_kind(nt, bs[bn - 1]) == NK_YieldNode) yu_add(bs[bn - 1], w, YU_FRAME);
-    }
-    g_yu_gen = g_narrow_gen; g_yu_nt = nt; g_yu_cnt = nt->count;
+    g_yu_nt = nt; g_yu_cnt = nt->count; g_yu_ver = nt->version;
+    g_yu_edits = edits; g_yu_probe = in_probe;
   }
-  return y >= 0 && y < g_yu_cnt ? g_yu_head[y] : -1;
+  return g_yu_has_yield && y >= 0 && y < g_yu_cnt ? g_yu_head[y] : -1;
 }
 
 /* Whether a branch node produces no value: a statement list that ends in a
@@ -14622,9 +14733,28 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
      method_call_ret and must keep its concrete first-site type. */
   {
     int dv = -1;   /* yield_value_diverges, asked once a use could take it */
+    /* Snapshot id's use list before iterating: nested infer_type / probe calls
+       in the loop body can rebuild g_yu_* in place. */
+    typedef struct { int node; unsigned char kind; } YuSnap;
+    YuSnap snap_s[16], *snap = snap_s;
+    int nsnap = 0, scap = 16;
     for (int u = yield_uses(c, id); u >= 0; u = g_yu_next[u]) {
-      int w = g_yu_node[u];
-      switch (g_yu_kind[u]) {
+      if (nsnap == scap) {
+        int ncap = scap * 2;
+        if (snap == snap_s) {
+          snap = sp_xmalloc(sizeof(YuSnap) * (size_t)ncap);
+          memcpy(snap, snap_s, sizeof(YuSnap) * (size_t)nsnap);
+        } else {
+          snap = sp_xrealloc(snap, sizeof(YuSnap) * (size_t)ncap);
+        }
+        scap = ncap;
+      }
+      snap[nsnap++] = (YuSnap){ g_yu_node[u], g_yu_kind[u] };
+    }
+    int poly = 0;
+    for (int si = 0; si < nsnap && !poly; si++) {
+      int w = snap[si].node;
+      switch (snap[si].kind) {
       case YU_WRITE:
         /* An instance, global or class variable written from the yield, or
            from a conditional one of whose arms is the yield (`@y =
@@ -14632,14 +14762,14 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            local: the variable takes one type, the first site's, and the
            other site's value was emitted into it (`@y = yield(x)` with a
            String block, then an Integer one, stopped the build). */
-        if (value_arm_is(nt, nt_ref(nt, w, "value"), id)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+        if (value_arm_is(nt, nt_ref(nt, w, "value"), id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       case YU_ELEMENT: {
         /* An array literal's element likewise: `[yield(x)]` built its
            array from the first site's element type. */
         int en = 0; const int *ev = nt_arr(nt, w, "elements", &en);
         for (int e = 0; e < en; e++)
-          if (value_arm_is(nt, ev[e], id)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+          if (value_arm_is(nt, ev[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
       case YU_ARGUMENT: {
@@ -14662,14 +14792,14 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         const int *av = nt_arr(nt, an, "arguments", &ac);
         if (wn && sp_streq(wn, "merge") && recv >= 0 && ac == 1 &&
             ty_is_hash(infer_type(c, recv)) && value_arm_is(nt, av[0], id) &&
-            yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+            yvd_once(c, ymi, &dv)) { poly = 1; break; }
         /* `p yield` / `pp yield` answers its one argument: a slot typed
            from the first site's block took the other site's value converted */
         if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && nt_ref(nt, w, "block") < 0 &&
-            yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+            yvd_once(c, ymi, &dv)) { poly = 1; break; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)
-          if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+          if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
       case YU_BLOCK: {
@@ -14679,9 +14809,9 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            with an Integer block at one site and a String one at another
            emitted the String into an sp_int. Poly boxes each site's. */
         const char *wn = nt_str(nt, w, "name");
-        if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+        if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         if (wn && ((sp_streq(wn, "synchronize") && nt_ref(nt, w, "receiver") >= 0) || file_open_answer_block(c, w) >= 0))
-          { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+          { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
       case YU_RECEIVER: {
@@ -14702,7 +14832,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         if (nt_ref(nt, w, "block") >= 0) {
           const char *tn = nt_str(nt, w, "name");
           if (tn && (is_tap_name(tn) || is_then_alias(tn)) && nt_kind(nt, nt_ref(nt, w, "block")) == NK_BlockNode &&
-              yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+              yvd_once(c, ymi, &dv)) { poly = 1; break; }
           break;
         }
         const char *op = nt_str(nt, w, "name");
@@ -14710,7 +14840,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         if (an >= 0) nt_arr(nt, an, "arguments", &ac);
         if (ac == 1 && op && (sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") ||
                               sp_streq(op, "/") || sp_streq(op, "%")))
-          { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+          { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         /* A builtin whose result follows the receiver's kind (yield.abs,
            yield.first, yield.dup): the same mismatch, the slot typed from
            the first site's receiver and the other site's concrete result
@@ -14721,7 +14851,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            emit its concrete value into the poly slot unboxed, which turned
            a wrong value into C that does not compile when this arm widened
            every method. */
-        if (yvd_once(c, ymi, &dv) && yield_recv_builtin_every_site(c, w)) { *out = TY_POLY; return 1; }
+        if (yvd_once(c, ymi, &dv) && yield_recv_builtin_every_site(c, w)) { poly = 1; break; }
         break;
       }
       case YU_RETURN:
@@ -14729,7 +14859,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            first site's block value, and a call whose block answers another
            type read its result from it (a nil block at one site gave nil
            at another). */
-        if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+        if (yvd_once(c, ymi, &dv)) poly = 1;
         break;
       case YU_FRAME: {
         /* A yield whose value leaves through an ENSURE frame is in the
@@ -14749,18 +14879,20 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         /* A modifier holds its try value in the same kind of result slot. */
         if (nt_kind(nt, w) == NK_RescueModifierNode) {
           if (value_arm_is(nt, nt_ref(nt, w, "expression"), id) && yvd_once(c, ymi, &dv))
-            { *out = TY_POLY; return 1; }
+            { poly = 1; break; }
           break;
         }
         if (nt_ref(nt, w, "ensure_clause") < 0 && nt_ref(nt, w, "rescue_clause") < 0) break;
         int st = nt_ref(nt, w, "statements");
         if (st < 0) break;
         int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
-        if (bs && bn > 0 && bs[bn - 1] == id) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }
+        if (bs && bn > 0 && bs[bn - 1] == id) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
       }
     }
+    if (snap != snap_s) free(snap);
+    if (poly) { *out = TY_POLY; return 1; }
   }
   { *out = yield_value_type(c, ymi); if (*out == TY_UNKNOWN) *out = yield_value_type_via_super(c, ymi); return 1; }
   return 0;
@@ -17569,7 +17701,8 @@ void analyze_infer_caches_free(const Compiler *c) {
   if (g_yu_nt == c->nt) {
     free(g_yu_head); free(g_yu_next); free(g_yu_node); free(g_yu_kind);
     g_yu_head = g_yu_next = g_yu_node = NULL; g_yu_kind = NULL;
-    g_yu_n = g_yu_cap = 0; g_yu_cnt = -1; g_yu_gen = 0; g_yu_nt = NULL;
+    g_yu_n = g_yu_cap = g_yu_hcap = 0; g_yu_cnt = -1; g_yu_has_yield = 0; g_yu_probe = 0;
+    g_yu_ver = 0; g_yu_edits = 0; g_yu_nt = NULL;
   }
   free(g_rat_boxed); g_rat_boxed = NULL; g_rat_boxed_cap = 0;
 }

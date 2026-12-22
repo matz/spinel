@@ -593,6 +593,44 @@ def check_hand(nodes)
   (up_labels & by_rule).each { |k| errors << "#{k}: marked `up: #{nodes[k][:up]}`, but vp_up_hand has a `case NK_#{k}:`" }
   (up_labels - hand).each { |k| errors << "#{k}: vp_up_hand has `case NK_#{k}:`, which is not a `hand` entry" }
   errors << "vp_up_hand repeats a case label" if up_labels.size != up_labels.uniq.size
+  # fast-path switches in src/value_pos.c must stay in lockstep with value_edges.yml:
+  # vp_is_active_kind lists every wrapper, branch, and non-write hand kind (plus vp_write_kind),
+  # and vp_one's wrappers-only fast loop lists every ungated wrapper and up: climb jump kind.
+  active_text = function_code(code, "vp_is_active_kind")
+  if active_text.empty?
+    errors << "src/value_pos.c has no vp_is_active_kind fast-path helper"
+  else
+    active_labels = active_text.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
+    active_expected = nodes.select { |_, e| e[:role] && e[:up] != "write" }.keys
+    (active_expected - active_labels).each { |k| errors << "#{k}: active role `#{nodes[k][:role]}`, but vp_is_active_kind has no `case NK_#{k}:`" }
+    (active_labels - active_expected).each { |k| errors << "#{k}: vp_is_active_kind has `case NK_#{k}:`, which is not a non-write active entry" }
+    errors << "vp_is_active_kind repeats a case label" if active_labels.size != active_labels.uniq.size
+    errors << "vp_is_active_kind must delegate VP_WRITES to vp_write_kind" unless active_text.include?("vp_write_kind(")
+  end
+  one_text = function_code(code, "vp_one")
+  if one_text.empty?
+    errors << "src/value_pos.c has no vp_one"
+  else
+    one_labels = one_text.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
+    one_expected = nodes.select { |_, e| (e[:role] == "wrapper" && e[:gate].nil?) || (e[:role] == "hand" && e[:up] == "climb") }.keys
+    (one_expected - one_labels).each { |k| errors << "#{k}: ungated wrapper or jump, but vp_one fast path has no `case NK_#{k}:`" }
+    (one_labels - one_expected).each { |k| errors << "#{k}: vp_one fast path has `case NK_#{k}:`, which is not an ungated wrapper or `up: climb` entry" }
+    errors << "vp_one fast path repeats a case label" if one_labels.size != one_labels.uniq.size
+    # vp_one's shapes == 0 loop assumes every branch and every non-write, non-climb
+    # hand kind is gated by a VPS_* bit (so shapes == 0 leaves them as leaves).
+    nodes.each do |k, e|
+      if e[:role] == "branch" && e[:gate].nil?
+        errors << "#{k}: role `branch` has no `gate:`, which vp_one's shapes == 0 fast path assumes"
+      end
+    end
+    up_hand_text = up_hand_code(code)
+    (hand - by_rule).each do |k|
+      arm = up_hand_text[/\bcase\s+NK_#{Regexp.escape(k)}\s*:(.*?)(?=\bcase\s+NK_|\bdefault\s*:|\z)/m, 1]
+      if arm.nil? || !arm.include?("shapes & VPS_")
+        errors << "#{k}: role `hand` arm in vp_up_hand must gate on `shapes & VPS_` (assumed by vp_one's shapes == 0 fast path)"
+      end
+    end
+  end
   errors
 end
 

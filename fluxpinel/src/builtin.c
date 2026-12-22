@@ -807,7 +807,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* the String-separator form, as codegen emits it (codegen_call_recv.c) */
     if (fx_is_string(r) && fx_is_string(a) && !strcmp(name, "split")) {
       sp_StrArray *parts = sp_str_split_drop_trailing(sp_poly_recv_s(r, name), sp_poly_recv_s(a, name));
-      *out = sp_box_nullable_obj((void *)parts, SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj((void *)parts, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     return 0;

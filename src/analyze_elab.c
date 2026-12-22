@@ -15853,6 +15853,23 @@ static int lr_vv_builtin(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
 }
+/* Object's private top-level def wins over an include that runs later.
+   With no other version in either spelling of Object's table, no call
+   can see that include's method, even one before the def runs. */
+static int lr_main_def_hides_include(Compiler *c, int cls, const char *name, const LrMixin *m) {
+  if (m->kind != LR_INCLUDE || !lr_chain_is_object(c, cls, 0) || m->unplaced) return 0;
+  const LrHist *h = lr_hist(c->lrec, LR_MAIN, 0, name, 0);
+  if (!h || h->n != 1 || lr_kernel_only(c, h)) return 0;
+  const LrHist *t = lr_table_twin(c, h);
+  if (t && lr_first_version(t)) return 0;
+  const LrDef *d = &h->v[0];
+  return d->kind == LR_DEF && !d->body && !d->unplaced && !elab_point_may(c, d->node) &&
+         elab_order(c, d->node, m->node) == PROG_BEFORE;
+}
+static int lr_vv_hidden_include(void *ud, int cls, const LrMixin *m) {
+  LrVers_ *v = ud;
+  return lr_main_def_hides_include(v->c, cls, v->name, m);
+}
 static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap,
                                const LoadPoint *capture, ElabCaptureIncludes *includes) {
   LrVers_ v = { c, name, out, 0, cap, 0, capture, includes };
@@ -15863,7 +15880,10 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the
      includes of both behind it: Object's step, asked of either) */
-  if (!sg && lr_object_table(c, cls)) return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
+  if (!sg && lr_object_table(c, cls)) {
+    if (!capture && name && lr_hist(c->lrec, LR_MAIN, 0, name, 0)) w.skip = lr_vv_hidden_include;
+    return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
+  }
   v.from_class = 1;
   return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
 }
@@ -17342,6 +17362,7 @@ static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, Loa
   return held;
 }
 static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, const char *name, const LrMixin *m) {
+  if (cls == LR_MAIN && !sg && lr_main_def_hides_include(c, k, name, m)) return 1;
   return !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) &&
          (held || lr_own_holds_from(c, cls, sg, name, elab_point_of(c, m->node)));
 }

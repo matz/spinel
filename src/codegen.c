@@ -7682,7 +7682,7 @@ static int gc_elide_call_ok(Compiler *c, const char *id, size_t n, const char *l
     "sp_IntArray_length", "sp_PolyArray_length",
     /* the write barrier touches the remembered set and nothing else: it cannot
        allocate, and it cannot reach Ruby code */
-    "sp_gc_wb", "SP_WBO",
+    "sp_gc_wb", "sp_gc_wb_stored", "SP_WBO",
     /* a branch hint; and a call on nil, a raise that leaves the local's live
        range for good */
     "SP_UNLIKELY", "SP_LIKELY", "sp_nil_recv_raise", "sp_nil_recv_raise_args",
@@ -9585,7 +9585,7 @@ static void wb_put_stores_barriered(Compiler *c, int hc, Buf *ins, const Buf *b,
     }
     size_t e = k < to ? k : to;
     buf_putn(ins, b->p + seg, e - seg);
-    if (wb_seg_needs_barrier(c, hc, b, seg, e)) buf_printf(ins, ", sp_gc_wb((void *)_wb%d)", wid);
+    if (wb_seg_needs_barrier(c, hc, b, seg, e)) buf_printf(ins, ", sp_gc_wb_stored((void *)_wb%d)", wid);
     if (end) break;
     buf_putn(ins, ",", 1);
     seg = k + 1;
@@ -9909,7 +9909,7 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
       /* A statement expression's last statement is its value, and this store
          can be one (`({ ...; o->f = v; })`). Keep the assigned value as the
          block's value so a consumer still reads it. */
-      buf_printf(&ins, " sp_gc_wb((void *)_wb%d); }", wid);
+      buf_printf(&ins, " sp_gc_wb_stored((void *)_wb%d); }", wid);
       size_t grew2 = ins.len - (stmt_end + 1 - st);
       size_t tail2 = b->len - (stmt_end + 1);
       for (size_t g = 0; g < grew2; g++) buf_putn(b, "\0", 1);
@@ -9963,7 +9963,7 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
         buf_putn(&ins, b->p + q + 1, se - (q + 1));
         buf_printf(&ins, "); _wb%d->", wid);
         buf_putn(&ins, b->p + f, e - f);
-        buf_printf(&ins, " = _wv%d; sp_gc_wb((void *)_wb%d); _wv%d; })", wid, wid, wid);
+        buf_printf(&ins, " = _wv%d; sp_gc_wb_stored((void *)_wb%d); _wv%d; })", wid, wid, wid);
         size_t old_len = se - st;
         if (ins.len > old_len) { size_t grow = ins.len - old_len; for (size_t g = 0; g < grow; g++) buf_putn(b, "\0", 1); }
         size_t tail = b->len - se - (ins.len > old_len ? ins.len - old_len : 0);

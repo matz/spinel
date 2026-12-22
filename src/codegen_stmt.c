@@ -20715,7 +20715,11 @@ static int slot_typed_constructor(Compiler *c, int v) {
   if (nt_ref(nt, v, "hash_capacity") >= 0) return 0;
   int hr = nt_ref(nt, v, "receiver");
   if (hr < 0 || !nt_is_const_ref_kind(nt_kind(nt, hr)) || const_path_is_private(c, hr)) return 0;
+  /* the class named as itself: an alias's read may raise NameError first */
+  const char *rn = nt_kind(nt, hr) == NK_ConstantReadNode ? nt_str(nt, hr, "name") : NULL;
+  if (!rn || !(sp_streq(rn, "Hash") || sp_streq(rn, "Array"))) return 0;
   if (!cplan_builtin_new_fast(c, v, hr) || cplan_const_user(c, v, hr, 0).mi >= 0) return 0;
+  if (cplan_cmethod_undef_at(c, v, const_node_class_index(c, hr), "new")) return 0;
   if (an_empty_container_kind(c, v) == 1) return 1;
   if (const_recv_core_class(c, hr) != CORE_HASH) return 0;
   int ac; const int *av = nt_call_args(nt, v, &ac);

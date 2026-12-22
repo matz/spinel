@@ -1177,6 +1177,14 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (!reduce_tail_from_acc(c, rbb[rbn - 1], accp, it) &&
               infer_type(c, rbb[rbn - 1]) == TY_POLY)
             it = TY_POLY;
+          /* ...and so does a body answering a Hash of another kind than a
+             Hash seed (a method merging into the seed it takes boxed, or
+             the seed's own merge of other keys, answers the general Hash):
+             the seed's slot cannot hold it */
+          else if (ty_is_hash(it)) {
+            TyKind tt = infer_type(c, rbb[rbn - 1]);
+            if (ty_is_hash(tt) && tt != it) it = TY_POLY;
+          }
         }
         { *out = it; return 1; }
       }

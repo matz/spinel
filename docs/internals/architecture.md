@@ -24,7 +24,7 @@ Three rules follow from it:
 | A change answers...                                                                                               | Layer                                              | Entry points                                                                                                                                                | The old way, in a diff                                                                                                                                                                                                                                                                                                 |
 | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | what a builtin call answers, its arity, its block form, how it is emitted                                         | builtin-op rows                                    | `builtin_ops.c:bop_find`, `bop_find_arg`, `bop_result_args`; inference `analyze_infer.c:an_bop_find`, `an_bop_result`; emission `codegen_ops.c`; Kernel's hand-lowered functions are rows of a second table, `bop_kernel_fn_named`, `bop_kernel_fn` (it joins `bop_rows` when the dispatch default renders it), rendered by `codegen_ops.c:emit_kernel_fn` at stages 0-4 of the emission chain (arms, flow, raise, Complex/Rational, require)             | an `sp_streq(name, ...)` arm in inference or an emitter that a row could state; inference computing a result beside the row it found                                                                                                                                                                                   |
-| what a builtin does with the Strings it is handed                                                                 | builtin-op share rows                              | `builtin_ops.c:bop_share` (`BSH_*`)                                                                                                                         | a name test for a builtin's keep-or-answer contract inside a walk                                                                                                                                                                                                                                                      |
+| which of its values a builtin call answers, and where its arguments end up                                        | builtin-op share rows                              | `builtin_ops.c:bop_share` (`BSH_*`)                                                                                                                         | a name test for a builtin's keep-or-answer contract inside a walk                                                                                                                                                                                                                                                      |
 | whether a builtin call may answer nil, keeps nil elements, or runs a runtime callback                             | builtin-op nil metadata                            | `builtin_ops.c:bop_nil_kind`, `bop_elem_nil_kind`, `bop_runtime_callback` (`BOPF_MAY_NIL`, `BOPF_TAKEN_NIL`, `BOPF_KEEP_ELEMS`, `BOPF_ELEM_NIL`)             | a hardcoded method-name list in `analyze_nil.c` for nullable builtin calls, Array element-nilness propagation, or unseen runtime callbacks                                                                                                                                                                             |
 | which user method a call reaches, its refusal, its poly dispatch, its nil test                                    | the call plan                                      | `call_plan.c:cplan_user`, `cplan_user_in`, `cplan_refuse`, `cplan_poly_arms`, `cplan_targets`, `cplan_nil`; `codegen_util.c:refuse_from_plan`               | a read of the method tables (`comp_method_in_chain`, `comp_reader_in_chain` and the like) outside `call_target` in a pass or an emitter; method-chain resolution or rebuilt dispatch arms in an emitter; a refusal keyed on a name alone; a nil test written by an emitter                                             |
 | where a definition, constant write, class body or require stands in load order, and whether it has run at a point | the load record                                    | `analyze_elab.c:elab_point_of`, `elab_order`, `elab_const_at`, `elab_written_before`, `elab_method_at`                                                      | an order read from node ids; a walk over every write of a name to decide whether one ran first; a write in a branch taken as sure; `ELAB_UNKNOWN` read as no                                                                                                                                                           |
@@ -174,6 +174,11 @@ A String result stays in a rooted handle slot through `ensure`, then the
 Array takes the same handle whether the block ends normally or uses `next`.
 Array element stores hold the receiver, index, and value before a checked
 index conversion. The frozen check precedes that conversion.
+A String bang looks up the method as written. Once the builtin wins,
+a scoped view supplies its plain transform and any substitution match
+state for typed, boxed and discarded results. Reopening `String#upcase`
+does not change `upcase!`. A definition of `upcase!` known to be live
+at the call takes precedence even when the caller ignores the result.
 The capitalization routines return an empty operand's byte view. Boxing
 that result preserves the original empty String and its encoding.
 The ENV read paths that return a String default or a missing-key block's
@@ -234,6 +239,10 @@ operand view across the block and returns it through the physical result
 slot, including a String handle slot. Builtin rows identify self answers;
 the subclass adapter retains the original object when its builtin reads
 String bytes. A block break keeps its own boxed result outside that adapter.
+Iterator emission chooses the loop independently of the method name.
+Hash `find_all` filters an Array of pairs. A boxed String arm can walk
+`each_grapheme_cluster` directly. Neither temporarily changes the call
+to the name of a different method.
 A keyword loop in value position supplies its own result slot. A nested
 statement loop evaluates its break value without writing the enclosing slot.
 A for loop evaluates its collection before entering its own control context.
@@ -311,6 +320,29 @@ StringIO retains its backing String. A read into a supplied buffer
 retains the converted destination through length conversion and
 publishes its bytes and encoding on that object.
 
+For a constant read with a fallback, resolve each key to a slot with
+`holder_const_slot`. Emission can select between two distinct slots
+directly when their declared types and stored representations match.
+This applies to a top-level fallback, a conditional include and a
+conditional assignment in an included module. For a bare read after a
+conditional mixin, the load record supplies the later key. Pruning keeps
+both slots live. The slot reader checks the actual ancestry for both
+value and handle reads, leaving the node's constant identity intact.
+
+For a write through a constant alias, look up the alias slot and the
+resolved target slot with `holder_const_slot`. If the alias slot has a
+presence flag and the target slot is missing or different, check that
+flag before evaluating the right-hand side.
+
+An included module can assign a constant conditionally ahead of a
+superclass that always defines it. For two compatible holders, bare
+reads, qualified reads and `const_get` select the holder before borrowing
+a String's bytes. A caller that needs the handle gets the selected
+object. A fixed include uses the constant lookup order. For a late
+include or prepend the ancestry walk stops at the fallback class.
+Finding the module farther up the chain would incorrectly let an
+inherited include override the class's own constant.
+
 The load record's rows are described in [load-model.md](load-model.md):
 what the record holds, what its answers mean, and what keeps it cheap for
 a pass that edits the tree.
@@ -328,9 +360,39 @@ Reads of the second kind are many today and go as the plan and the rows
 take over each emitter. A read stays only where the type is itself the
 data, such as a class name in a diagnostic.
 
+For value comparisons, the call plan selects ordinary equality,
+inequality or strict member equality. It checks singleton overrides and
+Comparable before choosing the Struct whose members to compare. For a
+boxed receiver compared with nil, it selects a nil test, a program
+object hook or the numeric hook that also handles objects. The renderer
+uses that choice once, including when the argument has side effects.
+
+For a direct call to a reopened numeric comparison, a receiver that
+can be nil retains its nil flag until dispatch. When the method returns
+a boolean or a boxed value, the plan can select the builtin NilClass
+comparison for the nil branch. The emitter holds the receiver and then
+the argument once, so nested comparisons grow linearly. Keyword
+arguments run in source order before binding. When the call uses
+a proc form, both branches take the call site's representation.
+
 Native integer Range predicates hold the receiver as a value and use the
 runtime comparisons that also serve boxed Ranges. Constructing the boxed
 argument cannot collect the receiver.
+
+A bare `raise` uses the runtime's innermost handled exception. An
+`ensure` that runs while unwinding may have a different exception
+from the surrounding rescue. The emitter does not save a separate
+class or message for the lexical rescue clause.
+
+A `redo` or `retry` target records its label and the depths of the
+exception, rescue and ensure stacks. Only the rescue clauses install
+their begin's retry target. A nested begin's body can still retry the
+enclosing rescue. The jump runs intervening ensure clauses in order
+and leaves the target begin's own ensure for its eventual exit.
+A dynamic rescue class expression counts as a handled exception scope
+while it runs. A restart unwinds that scope before polling for signals.
+A throw or block break evaluates its value with the current exception
+still live. Its landing restores the saved handler depth.
 
 ## Views
 
@@ -346,6 +408,20 @@ a node) and `view_push_arm` (a dispatch arm's context) record the previous
 answer and install the new one; `view_pop` restores it. Everything that
 reads the node in between (`comp_ntype`, `repr_of`, `emit_expr`) sees the
 view, and nothing outside it does.
+
+When a comparison delegates to `==`, `view_push_target` selects that
+method for the nested call. A delegate keeps the original dispatch,
+including any subclass overrides. A replacement such as Hash's `<=>`
+asks for the version of `==` live at that call. Dispatch reads
+`view_call_name`. The original operator stays on the node, including
+when a refusal unwinds the view.
+
+A program method named `at` can keep analysis from lowering Array's
+`at` to `[]`. The builtin arm then delegates to `[]` under the same
+call view. The written name still identifies the user method and the
+error for a receiver without `at`. After the boxed receiver check,
+Array takes exactly one integer index. A Range cannot select a slice
+and an unrelated user `[]` cannot intercept the read.
 
 They are one stack rather than ad hoc overrides because each of these went
 wrong by hand:

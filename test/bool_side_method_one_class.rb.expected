@@ -1,0 +1,9 @@
+"value false"
+1
+:s
+[1]
+"undefined method 'default' for true"
+"undefined method 'num' for true"
+"value false"
+"undefined method 'ary' for false"
+[1]

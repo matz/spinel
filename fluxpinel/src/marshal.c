@@ -58,27 +58,41 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   FxClass *c = fx_class_by_id(cls_id);
   if (!c || c->native) return 0;
   if (c->anon) sp_raise_cls("TypeError", sp_sprintf("can't dump anonymous class %s", c->name));
+  sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c)
+                                    ? (fx_is_array_class(c) ? SP_BUILTIN_POLY_ARRAY
+                                       : fx_is_hash_class(c) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF)
+                                    : cls_id);
+  SP_GC_ROOT_RBVAL(self);
+  int has_md = 0;
+  FX_HOOKED(has_md = sp_poly_truthy(fx_respond_to(self, sp_box_sym(sp_sym_intern("marshal_dump")), sp_box_bool(1))));
+  if (has_md) {
+    sp_RbVal data = sp_box_nil();
+    SP_GC_ROOT_RBVAL(data);
+    FX_HOOKED(data = fx_send_v(self, "marshal_dump", 0, NULL, NULL, 0, NULL));
+    if (fx_class_of(data) == c)
+      sp_raise_cls("RuntimeError", sp_sprintf("%s#marshal_dump returned same class instance", c->name));
+    sp_mar_b(b, 'U');
+    sp_mar_sym(b, c->name);
+    sp_mar_w(b, data);
+    return 1;
+  }
   const FxClass *rk = fx_record_of(c);
   if (rk) {
     /* a Struct or Data: `S`, the class, and the name and value of each member */
-    sp_RbVal v = sp_box_obj(p, cls_id);
-    SP_GC_ROOT_RBVAL(v);
     sp_mar_b(b, 'S');
     sp_mar_sym(b, c->name);
     sp_mar_long(b, rk->nmembers);
     for (int i = 0; i < rk->nmembers; i++) {
       sp_mar_sym(b, sp_sym_to_s(rk->members[i]));
-      sp_mar_w(b, fx_rec_get(v, rk, i));
+      sp_mar_w(b, fx_rec_get(self, rk, i));
     }
     return 1;
   }
   if (fx_is_bsub_class(c)) {
-    sp_RbVal v = sp_box_obj(p, fx_is_array_class(c) ? SP_BUILTIN_POLY_ARRAY
-                               : fx_is_hash_class(c) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF);
-    const FxSubTail *t = fx_bsub_tail(v);
+    const FxSubTail *t = fx_bsub_tail(self);
     const FxObject *h = t && fx_is_fx_object(t->ivars) ? (const FxObject *)t->ivars.v.p : NULL;
     long n = h ? fx_marshal_nivars(c, h) : 0;
-    sp_mar_w_bsub(b, c->name, v, n);
+    sp_mar_w_bsub(b, c->name, self, n);
     if (n) fx_marshal_ivars(b, c, h, n);
     return 1;
   }
@@ -140,6 +154,33 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
   return into;
 }
 
+/* Custom marshal_load (`U`): into nil allocates an instance of the named
+   class and verifies it responds to marshal_load; into an instance invokes
+   marshal_load(data). */
+static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal data) {
+  SP_GC_ROOT_RBVAL(into);
+  SP_GC_ROOT_RBVAL(data);
+  if (into.tag == SP_TAG_NIL) {
+    FxClass *k;
+    FX_HOOKED(k = fx_class_named(name));
+    if (!k) FX_HOOKED(k = fx_builtin(name));
+    if (!k) sp_raise_cls("ArgumentError", sp_sprintf("undefined class/module %s", name));
+    if (k->is_module) sp_raise_cls("ArgumentError", sp_sprintf("%s does not refer to class", name));
+    if (k != L.object && (k->cls_id < FX_CLS_BASE || k->native || fx_is_exc_class(k)))
+      sp_raise_cls("ArgumentError", "unsupported user class in Marshal.load");
+    sp_RbVal v = sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    FX_HOOKED(v = fx_is_bsub_class(k) ? fx_bsub_new(k) : fx_new_object(k));
+    int has_ml = 0;
+    FX_HOOKED(has_ml = sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("marshal_load")), sp_box_bool(1))));
+    if (!has_ml)
+      sp_raise_cls("TypeError", sp_sprintf("instance of %s needs to have method 'marshal_load'", k->name));
+    return v;
+  }
+  FX_HOOKED(fx_send_v(into, "marshal_load", 1, &data, NULL, 0, NULL));
+  return into;
+}
+
 /* Fills the vtable of the serializer: the slots that the kernel did not
    fill take the wrappers of the runtime, and the object slots are those
    above, which chain to the kernel. */
@@ -159,6 +200,7 @@ static void fx_marshal_init(void) {
   sp_marshal_v.records = 1;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;
   sp_marshal_v.obj_load = fx_marshal_obj_load;
+  sp_marshal_v.user_load = fx_marshal_user_load;
 }
 
 /* Whether v is the keyword Hash of the call. */

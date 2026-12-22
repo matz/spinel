@@ -323,7 +323,7 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
   buf_printf(b, ", %s, %s)", hl, od);
 }
 
-static int exc_poly_acc_known(const char *m) {
+static int exc_poly_acc_known(Compiler *c, const char *m) {
   static const char *const T[] = {
     "message", "result", "errno", "error_code", "line", "column",
     "source_encoding_name", "destination_encoding_name", "source_encoding", "destination_encoding",
@@ -332,6 +332,7 @@ static int exc_poly_acc_known(const char *m) {
     "backtrace", "cause", "full_message", "detailed_message", NULL
   };
   if (!m) return 0;
+  if (exc_own_acc(c, m)) return 1;
   for (int i = 0; T[i]; i++) if (sp_streq(T[i], m)) return 1;
   return 0;
 }
@@ -508,7 +509,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
          stays empty), and held as the shared handle a variable carries; any other value through its #to_s, nil
          being no message */
       Buf mh; memset(&mh, 0, sizeof mh);
-      int hm = sm && exc_msg_handle(c, argv[0], &mh);
+      /* (any String message, `(a; s)` too, is held as its object: exc_msg_hold) */
+      int mk = -1, hm = sm && exc_msg_hold(c, argv[0], b, &mh, &mk);
       buf_puts(b, "sp_box_obj(");
       if (hm) buf_puts(b, "sp_exc_attach_msg(");
       if (sm) {
@@ -517,7 +519,9 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       } else buf_printf(b, "sp_exc_exception_poly((sp_Exception *)_t%d.v.p, _t%d", t, ta);
       buf_puts(b, ")");
       if (hm) buf_printf(b, ", %s)", mh.p);
-      buf_printf(b, ", _t%d.cls_id); })", t);
+      buf_printf(b, ", _t%d.cls_id)", t);
+      if (hm) exc_msg_release(b, mk);
+      buf_puts(b, "; })");
       free(mh.p);
       return 1;
     }
@@ -528,7 +532,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      (#3120, #3122). That dispatch's builtin default arm, for a receiver
      none of those classes own, lands here too. */
   if (argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (exc_poly_acc_known(name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
+      (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
       repr_as_ty(c, recv) == TY_POLY) {
     int pu = user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name);
     if (!pu || g_arm.builtin_arm) {
@@ -1172,15 +1176,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "); SP_GC_ROOT(_t%d); ", tcz);
       g_cg.fn.raise_cz = tcz;
     }
-    if (ac == 0) {
-      /* a bare re-raise keeps the handled exception's own cause (#3745) */
-      if (g_cg.fn.rescue_cls) buf_printf(b, "(sp_reraise_current = 1, sp_raise_cls(%s, %s))", g_cg.fn.rescue_cls, g_cg.fn.rescue_msg);
-      /* outside a rescue the exception in flight is still re-raised: an ensure
-         reached while unwinding carries one (#8374). Without one the message
-         is "" (#3711). */
-      else buf_puts(b, "(sp_cur_handled() ? sp_raise_exc((volatile sp_Exception *)sp_cur_handled())"
-                       " : sp_raise(sp_exc_no_msg))");
-    }
+    if (ac == 0) buf_puts(b, "sp_raise_bare()");
     else if (ac == 1 && nt_type(nt, av[0]) &&
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0]) &&

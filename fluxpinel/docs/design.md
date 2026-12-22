@@ -2497,9 +2497,10 @@ where an Integer goes. A host build is different. The mode is a macro of
 `spinel_rt.h`, and Fluxpinel and the kernel are one TU, so they have one
 mode (`HOST_INT_OVERFLOW`). The C code of the kernel also has the shape
 of its mode: in raise mode, a local of spinel is a machine integer with no
-room for a Bignum. The default there is raise, the default of spinel.
-A binary of `xpin build` is a host build in promote mode
-(section 3.3.15).
+room for a Bignum. The default there is promote. A binary of `xpin build`
+is a host build in promote mode (section 3.3.15), and `make test-host`
+runs the tests in that mode. `make host HOST_INT_OVERFLOW=RAISE` gives a
+host build in raise mode, the default of spinel.
 
 ### 4.4 A defect only Fluxpinel reaches
 
@@ -2822,9 +2823,10 @@ These facts apply to spinel commit `ffac8340d`.
   is the answer of CRuby with frozen literals. Fluxpinel freezes each
   literal too. One text has one String: the String of a literal is the one
   that `String#-@` answers for its text (`fx_frozen_literal`). A file with
-  `# frozen_string_literal: false` has frozen literals too, as spinel
-  ignores the comment. With `--disable=frozen-string-literal`, the comment
-  of each file decides, as in `ruby`.
+  `# frozen_string_literal: false` keeps mutable literals, as in `ruby`.
+  spinel ignores the comment and freezes the literals of the file too.
+  With `--disable=frozen-string-literal`, the comment of each file
+  decides, as in `ruby`.
 - A literal with a `#{}` is a new mutable String at each run, as in spinel.
   Thus `"a" "#{'b'}"` is mutable, where CRuby freezes it. The String of a
   literal, and of `-s`, takes no singleton class (`class << "s"` raises
@@ -2931,8 +2933,8 @@ A script does not replace a method that AOT code calls directly (section
      of CRuby 4.1 keeps the lines of its input (`RubyVM.keep_script_lines`)
      for error_highlight to mark them; Fluxpinel has no RubyVM, and marks
      an error in a file (`fx_mark_text`), as CRuby does without the lines.
-   - `10 ** 30` is a RangeError in the IRB of a host build, which is in
-     raise mode as its kernel (section 4.3).
+   - `10 ** 30` is a RangeError in the IRB of a host build in raise mode
+     (`HOST_INT_OVERFLOW=RAISE`, section 4.3).
 
 ### 9.4 The builtin layer
 

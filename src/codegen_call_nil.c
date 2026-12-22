@@ -191,9 +191,14 @@ int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out) {
   return ivar_nil_guard_policy(c, id, recv_out);
 }
 /* The release build's policy for ivar call id, whoever tests it */
+static int ivar_nil_guard_policy_of(Compiler *c, int id, int recv, int *recv_out);
 int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out) {
+  return ivar_nil_guard_policy_of(c, id, nt_ref(c->nt, id, "receiver"), recv_out);
+}
+/* (recv: the ivar read the call's receiver ends in, the receiver itself or the
+   last statement of a parenthesized one, `(f; @c)[k] = v`) */
+static int ivar_nil_guard_policy_of(Compiler *c, int id, int recv, int *recv_out) {
   const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_InstanceVariableReadNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   /* (a method nil answers itself, CRuby's nil.public_methods: `__id__`
@@ -731,6 +736,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     if (t >= 0 && !ko) buf_puts(b, *lead ? "" : " ");
     else {
       t = ++g_tmp;
+      if (!hstr) one_face_clear(t);
       /* (one representation: a String operand beside a later argument that
          runs is rendered and held as its handle, and read from it where the
          arms use it: its bytes held as they came were a view of the payload
@@ -1588,5 +1594,23 @@ int nil_recv_guard(Compiler *c, int id, int *recv_out) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm || nil_answers_call(nm)) return 0;
   if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) return ivar_nil_recv_guard(c, id, recv_out);
+  /* (a receiver of statements in parentheses that ends in such an ivar read, `(f; @c)[k] = v`: the whole
+     receiver, which the guard reads once into a temp, nil_guard_reads_once) */
+  if (nt_kind(nt, recv) == NK_ParenthesesNode && nt_paren_single(nt, recv) == recv) {
+    int pb = nt_ref(nt, recv, "body"), pn = 0;
+    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    int last = pn > 0 ? ps[pn - 1] : -1;
+    if (last < 0 || nt_kind(nt, last) != NK_InstanceVariableReadNode) return 0;
+    if (cplan_nil(c, id) == CN_RAISE || view_nil_tested(c, last)) return 0;
+    int iv = -1;
+    if (!ivar_nil_guard_policy_of(c, id, last, &iv)) return 0;
+    *recv_out = recv;
+    return 1;
+  }
   return 0;
+}
+/* Is receiver grecv a guard reads once into a temp (a call's result, or statements in parentheses), not again */
+int nil_guard_reads_once(const NodeTable *nt, int grecv) {
+  int r = nt_paren_single(nt, grecv);
+  return nt_kind(nt, r) == NK_CallNode || nt_kind(nt, r) == NK_ParenthesesNode;
 }

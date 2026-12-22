@@ -1153,6 +1153,7 @@ static sp_RbVal fx_require_lib(const char *name) {
   if (fx_lib_in(name, builtin)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
+    fx_methods_gen++;
     /* rbconfig and rubygems: CRuby has RbConfig and Gem before the program,
        so a require answers false, and the autoloads of fx_global_init
        define them at the first read. With --disable-gems it has neither,
@@ -1206,45 +1207,24 @@ static int fx_autoload_provided(const char *path) {
     size_t n = strlen(path);
     const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
     SP_GC_ROOT_STR(file);
-    if (feats && fx_feature_listed(feats, file)) {
-      fx_feats_seen(feats);
-      return 1;
-    }
-    char *real = fx_real_path(file);
-    if (!real) return 0;
-    int found = fx_source_held(real) || (feats && fx_feature_listed(feats, real));
-    free(real);
-    return found;
+    if (feats) fx_feats_seen(feats);
+    /* the path as it is written: a ".." or a symlink in it is no feature that a require listed */
+    return feats && fx_feature_listed(feats, file);
   }
   if (feats) fx_feats_seen(feats);
   size_t nl = strlen(path);
   int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
-  int selected = 0;
   sp_StrArray *lp = sp_get_load_path();
   for (sp_int i = 0; lp && i < lp->len; i++) {
     const char *dir = sp_StrArray_get(lp, i);
     if (!dir) continue;
-    const char *cand = sp_sprintf("%s/%s%s", dir, path, rb ? "" : ".rb");
-    SP_GC_ROOT_STR(cand);
-    if (feats && fx_feature_listed(feats, cand)) return 1;
+    /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
     char *rd = fx_real_path(dir);
-    if (rd) {
-      const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
-      SP_GC_ROOT_STR(feat);
-      free(rd);
-      if (feats && fx_feature_listed(feats, feat)) return 1;
-    }
-    /* the file that require selects, the first directory that has it, is
-       provided when its source ran, by whatever path (a symlink); a source
-       that ran as the file of a later directory is no feature of this one */
-    if (selected) continue;
-    char *real = fx_real_path(cand);
-    if (real) {
-      selected = 1;
-      int found = fx_source_held(real) || (feats && fx_feature_listed(feats, real));
-      free(real);
-      if (found) return 1;
-    }
+    if (!rd) continue;
+    const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
+    SP_GC_ROOT_STR(feat);
+    free(rd);
+    if (feats && fx_feature_listed(feats, feat)) return 1;
   }
   return 0;
 }

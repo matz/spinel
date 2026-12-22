@@ -5442,6 +5442,17 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
 }
+/* find(ifnone)'s Enumerator: a new one over what the receiver's each
+   answered, from its start and with no size. The answered one may be an
+   object the program holds, so it is left as it is. */
+sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (!e) return e;
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->frozen = FALSE; d->size_nil = TRUE; d->cursor = 0; d->peeked = FALSE;
+  d->fib = NULL; d->gen_finished = FALSE; d->gen_result = sp_box_nil();
+  d->feed = sp_box_nil(); d->has_feed = FALSE;
+  return d;
+}
 /* Public dup clears frozen state; internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an arithmetic sequence has no allocator in CRuby: its dup raises */
@@ -7323,7 +7334,7 @@ sp_RbVal sp_env_shift(void) {
   size_t n = eq ? (size_t)(eq - ent) : strlen(ent);
   char *k = sp_str_alloc(n);
   memcpy(k, ent, n); k[n] = 0;
-  ((unsigned char *)k)[-1] = 0xfa;
+  ((unsigned char *)k)[-1] = SP_STR_MARKER_HEAP_FROZEN;
   SP_GC_ROOT_STR(k);
   const char *v = sp_env_str(eq ? eq + 1 : "");
   SP_GC_ROOT_STR(v);
@@ -7457,13 +7468,13 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
   }
   {
     unsigned char m = ((const unsigned char *)s)[-1];
-    if (m == 0xfe || m == 0xfd) {
+    if (m == SP_STR_MARKER_HEAP || m == SP_STR_MARKER_PAYLOAD) {
       sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
       ((char *)s)[i] = (char)(v & 0xff);
       sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
       /* clear the 7-bit answer and invalidate cached char count/validity
          (an invalid byte changes both) */
-      if (m == 0xfd) {
+      if (m == SP_STR_MARKER_PAYLOAD) {
         sp_str_fd_publish_flags(h, 0);
       } else {
         sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
@@ -7935,7 +7946,7 @@ sp_StrArray *sp_get_ARGV(void) {
     for (sp_int i = 0; i < sp_argv.len; i++) {
       /* frozen, as CRuby's are, and collectible like ENV's copies (sp_env_str) */
       unsigned char *m = (unsigned char *)sp_argv.data[i] - 1;
-      if (*m == 0xfe) *m = 0xfa;
+      if (*m == SP_STR_MARKER_HEAP) *m = SP_STR_MARKER_HEAP_FROZEN;
       sp_StrArray_push_e(sp_argv_array_cache, sp_String_new_shared(sp_argv.data[i]));
     }
   }
@@ -8524,6 +8535,9 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
   SP_GC_ROOT_RBVAL(src);
   sp_StrRange r = *(sp_StrRange *)src.v.p;
   SP_GC_ROOT_SRANGE(r);
+  /* a bare step of a beginless Range: CRuby's ArgumentError at the call
+     (a bounded or endless one steps by 1) */
+  if (!written && !r.first) sp_raise_cls("ArgumentError", "step is required for non-numeric ranges");
 #if INTPTR_MAX > 0x7fffffff
   /* CRuby walks a String Range by succ only for a Fixnum step; any other
      Integer is added to the String (or Symbol), which has no such + */
@@ -9399,15 +9413,51 @@ sp_RbVal sp_complex_abs2_v(sp_Complex a) {
   if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
   return sp_box_float(v);
 }
-unsigned char sp_class_frozen_map[4096];
 unsigned char *(*sp_rtclass_frozen_fn)(sp_int id);
 sp_int (*sp_obj_rtclass_fn)(sp_RbVal v);
-/* (the pointer is published by another thread's first sp_rtclass_new) */
+
+/* Keep the common case direct. Builtins have negative ids and singleton
+   classes occupy separate ranges. Key the remaining slots by the full id
+   so a large program class can neither alias a builtin nor lose a freeze.
+   Entries only ever become frozen and live for the process. */
+static unsigned char sp_frozen_classes[4096];
+typedef struct sp_FrozenClass {
+  sp_int id;
+  struct sp_FrozenClass *next;
+} sp_FrozenClass;
+static sp_FrozenClass *sp_frozen_extra[256];
+
+static sp_bool sp_class_freeze_state(sp_int id, int set) {
+  if (id == SP_CLASS_NIL_ID || id == SP_CLASS_BY_NAME) return 0;
+  unsigned char *slot = NULL;
+  if (id >= 0 && id < (sp_int)sizeof sp_frozen_classes) slot = &sp_frozen_classes[id];
+  else if (sp_rtclass_id_p(id)) {
+    unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
+    if (rf) slot = rf(id);
+  }
+  if (slot) {
+    if (set) SP_ATOMIC_STORE(slot, 1, __ATOMIC_RELEASE);
+    return SP_ATOMIC_LOAD(slot, __ATOMIC_ACQUIRE);
+  }
+  sp_FrozenClass **bucket = &sp_frozen_extra[id & 255];
+  sp_FrozenClass *head = SP_ATOMIC_LOAD(bucket, __ATOMIC_ACQUIRE);
+  for (;;) {
+    for (sp_FrozenClass *p = head; p; p = p->next) if (p->id == id) return 1;
+    if (!set) return 0;
+    sp_FrozenClass *entry = malloc(sizeof *entry);
+    if (!entry) sp_oom_die();
+    *entry = (sp_FrozenClass){ id, head };
+    if (SP_ATOMIC_CAS(bucket, &head, entry, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    free(entry);
+  }
+}
 void sp_class_freeze_id(sp_int cls_id) {
-  unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
-  if (rf && sp_rtclass_id_p(cls_id)) { *rf(cls_id) = 1; return; }
-  sp_int ix = cls_id >= 0 ? cls_id : (3900 - cls_id);
-  if (ix >= 0 && ix < 4096) sp_class_frozen_map[ix] = 1;
+  sp_class_freeze_state(cls_id, 1);
+}
+sp_bool sp_class_frozen_id(sp_int cls_id) {
+  /* Freezing a class freezes its singleton class too, in that direction only. */
+  return sp_class_freeze_state(cls_id, 0) ||
+         (sp_sclass_id_p(cls_id) && sp_class_freeze_state(sp_sclass_base_id(cls_id), 0));
 }
 #ifdef SP_THREADS
 #include <pthread.h>
@@ -9441,12 +9491,6 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
     return slot;
   }
   return k.cls_id < 0 && k.cls_id > -nb ? -k.cls_id : 0;
-}
-sp_bool sp_class_frozen_id(sp_int cls_id) {
-  unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
-  if (rf && sp_rtclass_id_p(cls_id)) return (sp_bool)*rf(cls_id);
-  sp_int ix = cls_id >= 0 ? cls_id : (3900 - cls_id);
-  return (ix >= 0 && ix < 4096) ? (sp_bool)sp_class_frozen_map[ix] : 0;
 }
 
 /* ---- Round helpers / typed-array frozen-check / IO.pipe / sysopen --
@@ -11069,3 +11113,180 @@ void sp_mark_rt_roots(void) {
   if (_sp_proc_poly_wide) sp_gc_mark(_sp_proc_poly_wide);
 #undef SP_RT_PHASE
 }
+
+/* The run-time half of a unit's symbol table (sp_DsymTab, lib/sp_gc.h). The
+   generated TU owns the table, finds a static name itself and hands a miss
+   here; every program compiled its own copy of this code before, whether it
+   minted a Symbol or not.
+
+   A full pool moves to a heap block twice the size: answering an existing id
+   for a new name made two Symbols one. The block it leaves is kept: a Thread
+   that read the pool's address before the move still finds its Symbol's name
+   there, and the heap blocks left behind sum to less than the one in use.
+
+   The pool is found by name through the index, whose slot is published by a
+   release store of its index word, after its hash is written; a 32-bit word,
+   which a 32-bit target stores atomically without libatomic. The index is
+   kept at most half full; when an entry would pass that, a new index twice
+   the size is built from the old one and its address stored in the table.
+   The mask travels inside the block, so a reader that loads the address has
+   the mask that goes with it. With Threads the block left behind is kept, as
+   the pool's are: a reader may still be probing it, and finding nothing there
+   sends it to the locked add, which looks again in the current index.
+
+   With Threads an add takes the table's lock: two workers that made a new
+   Symbol at once both stored it in the same slot. Nothing allocates and
+   nothing polls a safepoint while it is held, so a collection never waits on
+   a worker that waits for the lock. A lookup takes no lock: it loads the
+   index's address, then each slot it probes. An entry is stored in the pool,
+   and the count that covers it, before its slot is published, so a reader
+   that sees the slot sees the pool block holding the entry. */
+#ifdef SP_THREADS
+#define SP_DSYM_LD(p) SP_ATOMIC_LOAD(p, __ATOMIC_ACQUIRE)
+#define SP_DSYM_ST(p, v) SP_ATOMIC_STORE(p, v, __ATOMIC_RELEASE)
+#define SP_DSYM_OOM(t) do { pthread_mutex_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
+#else
+#define SP_DSYM_LD(p) (*(p))
+#define SP_DSYM_ST(p, v) ((void)(*(p) = (v)))
+#define SP_DSYM_OOM(t) sp_raise_cls("NoMemoryError", "failed to grow the symbol table")
+#endif
+
+static SP_NOINLINE SP_COLD void sp_dsym_syms_grow(sp_DsymTab *t) {
+  int nc = t->cap > 0 ? t->cap * 2 : 64;
+  const char **np = (const char **)malloc(sizeof(*np) * (size_t)nc);
+  if (!np) SP_DSYM_OOM(t);
+  memcpy(np, t->syms, sizeof(*np) * (size_t)t->n);
+  SP_DSYM_ST(&t->syms, np);
+  t->cap = nc;
+}
+
+static SP_NOINLINE SP_COLD void sp_dsym_ix_grow(sp_DsymTab *t) {
+  uint32_t *o = t->ix;
+  uint32_t om = o[0], nm = om * 2u + 1u;
+  uint32_t *nx = (uint32_t *)calloc(1u + 2u * ((size_t)nm + 1u), sizeof(uint32_t));
+  if (!nx) SP_DSYM_OOM(t);
+  nx[0] = nm;
+  for (uint32_t i = 0; i <= om; i++) {
+    uint32_t d = o[1 + 2 * i];
+    if (d) {
+      uint32_t hh = o[2 + 2 * i], j = hh & nm;
+      while (nx[1 + 2 * j]) j = (j + 1) & nm;
+      nx[2 + 2 * j] = hh;
+      nx[1 + 2 * j] = d;
+    }
+  }
+  SP_DSYM_ST(&t->ix, nx);
+#ifndef SP_THREADS
+  if (o != t->ix0) free(o);
+#endif
+}
+
+/* Called with the lock held (or without Threads): the index it writes is the
+   current one, and only a writer stores into it. */
+static void sp_dsym_ix_put(sp_DsymTab *t, int id, uint32_t h) {
+  uint32_t *ix = t->ix;
+  uint32_t m = ix[0], i = h & m;
+  while (ix[1 + 2 * i]) i = (i + 1) & m;
+  ix[2 + 2 * i] = h;
+  SP_DSYM_ST(&ix[1 + 2 * i], (uint32_t)(id + 1));
+}
+
+/* The pool index of the name s[0,n) whose hash is h, or -1. */
+static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  uint32_t *ix = SP_DSYM_LD(&t->ix);
+  uint32_t m = ix[0], i = h & m;
+  for (;;) {
+    uint32_t d = SP_DSYM_LD(&ix[1 + 2 * i]);
+    if (!d) return -1;
+    if (ix[2 + 2 * i] == h) {
+      int id = (int)d - 1;
+      const char *c = SP_DSYM_LD(&t->syms)[id];
+      if (sp_str_byte_len(c) == n && memcmp(c, s, n) == 0) return id;
+    }
+    i = (i + 1) & m;
+  }
+}
+
+/* A miss copies the name into the pool. A copy made by sp_str_alloc can
+   collect the String being copied when nothing else holds it
+   (`(a + b).to_sym`), and the name cannot be named as a root: it may be a
+   bare C literal, and a root's mark reads the byte in front of its string.
+   So the pool's String is allocated by sp_str_alloc_nogc, which is for a
+   pointer that cannot be rooted. With Threads it is made before the lock is
+   taken, and under the lock the current index is searched again: another
+   Thread may have made the same name meanwhile, and one name is one Symbol.
+   The index grows before the entry is stored, so a failed growth leaves no
+   entry the index cannot find. */
+#ifdef SP_THREADS
+static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  char *e = sp_str_alloc_nogc(n);
+  if (n) memcpy(e, s, n);
+  pthread_mutex_lock(&t->mu);
+  int f = sp_dsym_find(t, e, n, h);
+  if (f >= 0) { pthread_mutex_unlock(&t->mu); return f; }
+  if (t->n >= t->cap) sp_dsym_syms_grow(t);
+  if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
+  int id = t->n;
+  t->syms[id] = e;
+  SP_ATOMIC_STORE(&t->n, id + 1, __ATOMIC_RELEASE);
+  sp_dsym_ix_put(t, id, h);
+  pthread_mutex_unlock(&t->mu);
+  return id;
+}
+#else
+static inline int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  if (t->n >= t->cap) sp_dsym_syms_grow(t);
+  if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
+  char *d = sp_str_alloc_nogc(n);
+  if (n) memcpy(d, s, n);
+  int id = t->n++;
+  t->syms[id] = d;
+  sp_dsym_ix_put(t, id, h);
+  return id;
+}
+#endif
+
+/* The symbol hash: FNV-1a over the name's bytes, then a short avalanche so
+   the low bits a table mask keeps depend on every byte ("a1".."a2000" differ
+   only at the end). The compiler lays a unit's static table out with its own
+   copy (src/codegen.c's sym_hash_n), so the two must stay identical. */
+static inline uint32_t sp_dsym_hash(const char *s, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
+  h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
+  return h;
+}
+
+/* Byte-exact interning: a name may hold a NUL, which strcmp cannot see past.
+   The stored entries carry their length (a 0xf1 struct entry in its header,
+   a 0xff literal through strlen, a dyn entry through its heap header), so
+   sp_str_byte_len answers for all three. It is asked only of a candidate
+   whose hash matched. A static slot holds the name's hash in its high half
+   and its id + 1 in its low half (0 is empty); the compiler laid the table
+   out at most half full, so every probe ends at an empty slot. */
+sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
+  uint32_t h = sp_dsym_hash(s, n);
+  if (t->htab) {
+    uint32_t m = t->hmask, i = h & m;
+    uint64_t e;
+    while ((e = t->htab[i]) != 0) {
+      if ((uint32_t)(e >> 32) == h) {
+        int id = (int)(uint32_t)e - 1;
+        const char *c = t->names[id];
+        if (sp_str_byte_len(c) == n && memcmp(c, s, n) == 0) return (sp_sym)id;
+      }
+      i = (i + 1) & m;
+    }
+  }
+  int f = sp_dsym_find(t, s, n, h);
+  return (sp_sym)(t->base + (f >= 0 ? f : sp_dsym_add(t, s, n, h)));
+}
+
+/* The pool's names are byte views (sp_str_alloc_nogc) only the table holds:
+   the unit's root marker marks them through here. */
+void sp_dsym_mark(sp_DsymTab *t) {
+  for (int i = 0; i < t->n; i++) sp_mark_string(t->syms[i]);
+}
+#undef SP_DSYM_LD
+#undef SP_DSYM_ST
+#undef SP_DSYM_OOM

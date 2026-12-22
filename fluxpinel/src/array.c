@@ -254,7 +254,11 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (FX_IS("max")) { *out = sp_poly_arr_max_n(r, sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("sample")) { *out = sp_poly_arr_sample_n(r, sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("sum")) { *out = sp_poly_sum_seed(r, a); return 1; }
-    if (FX_IS("replace")) { *out = sp_poly_replace_any(r, a); return 1; }
+    if (FX_IS("replace") || FX_IS("initialize_copy")) {
+      /* (the receiver as the argument: its elements, which replace would clear first) */
+      *out = sp_poly_replace_any(r, a.tag == SP_TAG_OBJ && r.tag == SP_TAG_OBJ && a.v.p == r.v.p ? sp_poly_dup(a, 0) : a);
+      return 1;
+    }
     if (FX_IS("intersect?")) {
       sp_PolyArray *b = sp_poly_set_operand(a);
       SP_GC_ROOT(b);
@@ -616,6 +620,62 @@ static sp_RbVal fx_hook_class_to_str(sp_Class c, int *found) {
   return r;
 }
 
+/* The answer of a class's <=> as sort reads it (rb_cmpint): nil stays nil, an Integer or a Bignum by its sign, any
+   other value by its > 0 and < 0 (a Float, a Rational; a NaN is 0), which raises for a value with no such order. */
+static sp_RbVal fx_class_cmp_int(sp_RbVal c) {
+  if (c.tag == SP_TAG_NIL) return c;
+  if (c.tag == SP_TAG_INT) return sp_box_int((c.v.i > 0) - (c.v.i < 0));
+  if (c.tag == SP_TAG_BIGINT) return sp_box_int(sp_bigint_sign((sp_Bigint *)c.v.p));
+  SP_GC_ROOT_RBVAL(c);
+  sp_RbVal zero = sp_box_int(0);
+  if (sp_poly_truthy(fx_send(c, ">", 1, &zero))) return sp_box_int(1);
+  if (sp_poly_truthy(fx_send(c, "<", 1, &zero))) return sp_box_int(-1);
+  return sp_box_int(0);
+}
+
+/* Class or Module comparison (sp_class_cmp_fn): a singleton <=> of the class
+   or module comes first, then a reopened Class/Module#<=>, then Module#<=>
+   (subclass and ancestor ordering). A <=> that an undef removed is sent as a
+   call: NoMethodError, or the method_missing of the class. */
+static sp_RbVal fx_hook_class_cmp_u(sp_RbVal a, sp_RbVal b) {
+  FxClass *ka = fx_class_value(a);
+  if (!ka) return sp_box_nil();
+  sp_sym cmp = sp_sym_intern("<=>");
+  FxMethod *m = fx_find_smethod(ka, cmp);
+  int undef = 0;
+  if (!m) {
+    undef = fx_undef_in(ka, cmp, 1);
+    if (!undef) {
+      m = fx_find_method(fx_lookup_class(a), cmp);
+      undef = !m && fx_undef_in(fx_lookup_class(a), cmp, 0);
+    }
+  }
+  if (m || undef) {
+    SP_GC_ROOT_RBVAL(a);
+    SP_GC_ROOT_RBVAL(b);
+    return fx_class_cmp_int(m ? fx_invoke(m, a, 1, &b) : fx_send(a, "<=>", 1, &b));
+  }
+  FxClass *kb = fx_class_value(b);
+  if (!kb) return sp_box_nil();
+  if (ka == kb) return sp_box_int(0);
+  if (fx_class_inherits(ka, kb)) return sp_box_int(-1);
+  if (fx_class_inherits(kb, ka)) return sp_box_int(1);
+  return sp_box_nil();
+}
+
+static sp_RbVal fx_hook_class_cmp(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_CLASS && fx_kernel_cls(a.cls_id) &&
+      (b.tag != SP_TAG_CLASS || fx_kernel_cls(b.cls_id) || b.cls_id < 0) &&
+      fx_kernel_hooks.class_cmp) {
+    sp_RbVal r = fx_kernel_hooks.class_cmp(a, b);
+    SP_GC_ROOT_RBVAL(r);
+    return fx_class_cmp_int(r);
+  }
+  sp_RbVal r;
+  FX_HOOKED(r = fx_hook_class_cmp_u(a, b));
+  return r;
+}
+
 /* to_path, for a path argument (sp_poly_arg_path): NULL for a class with
    no to_path, which then takes to_str. */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
@@ -676,6 +736,7 @@ static void fx_array_init(void) {
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_class_user_to_str_fn = fx_hook_class_to_str;
+  sp_class_cmp_fn = fx_hook_class_cmp;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;
 }

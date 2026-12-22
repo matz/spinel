@@ -130,6 +130,7 @@ void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 #include "sp_strlist.h"
 typedef SpNameList ANameSet;
 #define QC_MAXDEPTH 8
+#define QC_SEGW 256   /* a constant path segment's bytes: a name of SP_NAME_MAX and more */
 /* salt: leading underscores of the qualified name, for a class whose plain
    qualified name is one the program's own class already has. head: the
    name of the parent a compact header names and the passes cannot place,
@@ -162,6 +163,8 @@ enum { ENE_NONE, ENE_EMPTY, ENE_ARGERR, ENE_EACH, ENE_GEN, ENE_LAZY };
 int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg);
 typedef enum { RS_WALK, RS_ENDPOINTS, RS_GUARD } RangeSumRoute;
 int an_guard_range_each(Compiler *c, int id, int recv);
+/* recv holds a class value (a class, or a Struct.new / Data.define / Class.new answer through a constant or local): its `<<` is no push */
+int an_holds_class_value(Compiler *c, int recv);
 int an_range_uses_each(Compiler *c, int id, const char *name);
 RangeSumRoute an_range_sum_route(Compiler *c, int id);
 int enum_no_each_call_class(Compiler *c, int id);   /* analyze_desugar.c: the no-each Enumerable class call id is on, or -1 */   /* builtin_names.c: the other forms on a class with no each */
@@ -315,6 +318,7 @@ int an_calls_named_any(Compiler *c, const char *const *names, int n0, int **out)
 int an_calls_named_if(Compiler *c, int (*pred)(const char *), int n0, int **out);
 /* The same for the calls passed a block argument (`&x`). */
 int an_calls_with_block_arg(Compiler *c, int n0, int **out);
+const int *an_instance_lookup_prelude(Compiler *c, int site, int *count);
 /* The local variable writes named `name`, ascending, the same way. */
 int an_local_writes_named_first(Compiler *c, const char *name);
 int an_local_writes_named_next(int id);
@@ -369,6 +373,7 @@ TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et);   /* .
 int scope_body_value(Compiler *c, int mi);
 /* The block can run in a custom new, its initialize, or both. */
 int an_new_block_target(Compiler *c, int id, int *several);
+int an_def_value_only(const NodeTable *nt, int def);   /* body and defaults run no user code or ivar reads */
 int scope_calls_super(Compiler *c, int s);   /* analyze.c */
 /* The expressions whose value method scope mi answers (its body's and each
    `return`'s; see analyze_pass.c). Answers the count, or -1. */
@@ -641,6 +646,9 @@ void elab_walk_rest(Compiler *c, int id, ElabPos pos);
 void elab_walk_site(Compiler *c, int id, const ElabPos *pos);
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos);
 int elab_header_clash(Compiler *c, int node, int *value);
+/* ...the earlier `class` header of the same class that has surely run before class header `node` (the class
+   it reopens), -1 for none */
+int elab_header_prior_class(Compiler *c, int node);
 /* ...a definition of the header's constant that may have run before it (a write under a condition) and holds a
    literal value, which the header cannot reopen where it has run: its node, -1 for none */
 int elab_header_value_may(Compiler *c, int node);
@@ -741,10 +749,10 @@ void class_unpin_ivar(ClassInfo *ci, const char *name);
 /* 1 if a seed still pins the slot against a value of type `vt`; a Hash
    keyed by boxed values reaching a Hash the seed keys by one class drops
    the seed (see seed_form_gives_way in analyze.c) */
-int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt);
-int param_seed_holds(LocalVar *lv, TyKind at);
+int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt);
+int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at);
 int param_seed_takes_bigint(LocalVar *lv, TyKind at);
-int ret_seed_holds(Scope *s, TyKind r);
+int ret_seed_holds(Compiler *c, Scope *s, TyKind r);
 /* A version a later definition replaces, which a version entry may still run, whose
    body answers, at any value it can return, a type its return seed cannot hold: the seed is dropped there.
    The signature describes the method its class ends with. */
@@ -1143,6 +1151,7 @@ int desugar_index_assign_user_recv(Compiler *c);
 int desugar_index_assign_value(Compiler *c);
 int desugar_io_console_modes(Compiler *c);
 int desugar_io_nonblock_block(Compiler *c);
+int desugar_blockless_tap(Compiler *c);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
@@ -1180,6 +1189,7 @@ int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
+int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
@@ -1204,6 +1214,8 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
 int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int count, int loop,
                                    const char *const *leaves, int n);   /* a const_set loop's names are given a value elsewhere (analyze_ct.c) */
 int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, const char *cls, const char *meth);   /* the program changes cls#meth (analyze_ct.c) */
+void ct_table_each_memo_reset(void);
+int ct_table_each_changed_now(NodeTable *nt, const char *cls, const char *meth);   /* the same of the whole table, kept as a step appends nodes */
 int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call);   /* a call in a loop the walk may run (analyze_ct.c) */
 int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* nothing reads the value of `id` (analyze_ct.c) */
 
@@ -1497,7 +1509,9 @@ int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int desugar_called_class_lambda(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
+int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 int desugar_vis_word_args(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
@@ -1557,7 +1571,7 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
-int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int string_name);
+int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 /* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
@@ -1620,6 +1634,8 @@ int desugar_ostruct_member_shadow(Compiler *c);
 int desugar_ostruct_boxed_writer(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
+int desugar_set_subclass_compat(Compiler *c, HostStep *h);
+int desugar_mixin_args_split(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);
@@ -1695,7 +1711,9 @@ int desugar_builtin_ivars(Compiler *c);
 int desugar_builtin_ivars_subclasses(Compiler *c);
 int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m = @x } -> instance_variable_get(:@x) */
 int desugar_send_aliases(Compiler *c);
+int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
+int desugar_sclass_cond_builtin_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);
 void elab_prov_free_leaves(void);
@@ -1861,7 +1879,7 @@ enum { IE_RSELF_BOXED = 1, IE_RSELF_INHERITED };
 /* Is the node in an instance_eval/exec block whose receiver this round has not typed yet? */
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);
-int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor);
+int qc_read_chain(const NodeTable *nt, int node, char (*chain)[QC_SEGW], int *abs_anchor);
 void qualify_colliding_reads(Compiler *c);
 int qualify_reads_pending(void);
 void scope_read_keys_from(Compiler *c);
@@ -1870,7 +1888,8 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
-void refuse_overtaken_class_vars(Compiler *c);
+void mark_overtaken_class_vars(Compiler *c);
+void refine_literal_target_raises(Compiler *c);
 void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
@@ -1885,6 +1904,7 @@ void *ffi_grow(void *p, int n, int *cap, int init, size_t sz);
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
 int exc_um_only_acc(const char *name);
+int exc_own_acc(Compiler *c, const char *name);
 const char *exc_gated_acc_fn(const char *name);
 int exc_um_reentered(int id);
 int an_exc_um_reentry(int id);
@@ -1979,6 +1999,10 @@ void detect_bigint_loop_vars(Compiler *c);
 void propagate_bigint_cascade(Compiler *c);
 int cmp_int_asc(const void *a, const void *b);
 int an_alias_first(Compiler *c, const char *nm);
+/* Does anything under node `id` read the local `nm` (a read or an
+   op-write of it, or a bare `super`, which passes the parameters)? A
+   nested def or class is another scope; a block is searched. */
+int an_tree_reads_local(const NodeTable *nt, int id, const char *nm);
 int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
 void mp_add(MpIx *ix, const char *k, int sc, int id);
 const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);
@@ -1999,5 +2023,6 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
+extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
 #endif

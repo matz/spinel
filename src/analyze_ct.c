@@ -788,6 +788,48 @@ int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, con
   return ct_core_method_changed(nt, parent, count, &ran, 1);
 }
 
+/* ct_table_each_changed of the whole table, asked again as a step splices
+   code in: the answer is kept, and the nodes appended since it was taken are
+   looked at alone. Only one that may change a method (a def or alias of the
+   name, a singleton class, a call that names or changes methods, a refine)
+   asks the whole table again: a scan of the table per graft grows as the
+   square of the grafts. */
+typedef struct { const NodeTable *nt; const char *cls, *meth; int count, ans; } CtEachMemo;
+static int ct_new_node_may_change(const NodeTable *nt, int id, const char *meth) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SingletonClassNode) return 1;
+  if (k == NK_DefNode) return ct_eq(nt_str(nt, id, "name"), meth);
+  if (k == NK_AliasMethodNode) return ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth);
+  if (k != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  return nm && (is_method_naming_call(nm) || is_core_change_call(nm) || is_refine_name(nm));
+}
+static CtEachMemo ct_each_memo[8];
+static int ct_each_nmemo;
+/* (each program's analysis starts with none kept: a table freed and another made at its address is another) */
+void ct_table_each_memo_reset(void) { ct_each_nmemo = 0; }
+int ct_table_each_changed_now(NodeTable *nt, const char *cls, const char *meth) {
+  CtEachMemo *memo = ct_each_memo;
+  int nmemo = ct_each_nmemo;
+  CtEachMemo *m = NULL;
+  for (int i = 0; i < nmemo && !m; i++)
+    if (memo[i].nt == nt && ct_eq(memo[i].cls, cls) && ct_eq(memo[i].meth, meth)) m = &memo[i];
+  if (m && m->count <= nt->count && !m->ans) {
+    int id = m->count;
+    while (id < nt->count && !ct_new_node_may_change(nt, id, meth)) id++;
+    m->count = id;
+    if (id == nt->count) return 0;
+  }
+  else if (m && m->count == nt->count) return m->ans;
+  if (!m) {
+    m = &memo[nmemo < 8 ? ct_each_nmemo++ : 0];
+    m->nt = nt; m->cls = cls; m->meth = meth;
+  }
+  m->ans = ct_table_each_changed(nt, nt_parents(nt), nt->count, cls, meth);
+  m->count = nt->count;
+  return m->ans;
+}
+
 /* Does the program define a method `meth` anywhere, on any receiver: a def,
    an alias, or a definer call that names it or names a method the scan
    can't read (ct_call_names), directly or through a send. Asked of the methods
@@ -1288,10 +1330,14 @@ struct CtMacroFacts {
 /* The nodes [0, count) of the walk's map that write, target, read or
    define a constant (a class or module header) or call const_set, by leaf
    name: a hash of the names, each with its node ids; the const_set calls
-   of a name the scan can't spell kept apart. */
+   of a name the scan can't spell kept apart, and so the sends of a name it
+   can't spell that the load record reads as running only the program's
+   methods (elab_send_names_nothing): through the run-time send's
+   const_get such a send hands out any constant's object. */
 struct CtConstIdx {
   const char **name; int **ids; int *nid, *cid; int cap, used;
   int *unsp; int nunsp, cunsp;
+  int *hand; int nhand, chand;
 };
 static unsigned ct_idx_hash(const char *s) { return sp_strhash(s); }
 static int ct_idx_slot(CtConstIdx *x, const char *leaf, int add) {
@@ -1325,6 +1371,10 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
       leaf = nt_str(nt, nt_ref(nt, id, "target"), "name"); break;
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
+      if (cn && is_send_family(cn) && elab_send_names_nothing(nt, id)) {
+        ct_idx_push(&x->hand, &x->nhand, &x->chand, id);
+        continue;
+      }
       if (!cn || !is_const_set_name(cn)) break;
       int an; const int *av = nt_call_args(nt, id, &an);
       leaf = an ? ct_lit_name(nt, av[0]) : NULL;
@@ -1356,10 +1406,11 @@ static const int *ct_const_idx_ids(CtConstIdx *x, const char *leaf, int *n) {
   return k >= 0 ? x->ids[k] : NULL;
 }
 static const int *ct_const_idx_unspelled(CtConstIdx *x, int *n) { *n = x->nunsp; return x->unsp; }
+static const int *ct_const_idx_hands(CtConstIdx *x, int *n) { *n = x->nhand; return x->hand; }
 static void ct_const_idx_free(CtConstIdx *x) {
   if (!x) return;
   for (int i = 0; i < x->cap; i++) free(x->ids[i]);
-  free(x->name); free(x->ids); free(x->nid); free(x->cid); free(x->unsp); free(x);
+  free(x->name); free(x->ids); free(x->nid); free(x->cid); free(x->unsp); free(x->hand); free(x);
 }
 
 static void ct_ivs_free(CtIvs *s) {
@@ -1419,6 +1470,9 @@ typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth; } C
 static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h);
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
+static int ct_macro_sends_computed(void *host, int stmt) {
+  return elab_stmt_sends_computed(((CtMacroHost *)host)->c, stmt);
+}
 static int ct_macro_core(void *host, const char *meth) {
   CtMacroHost *m = host;
   return elab_method_at(m->c, m->cls, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_held(m->c, meth, m->cls);
@@ -1554,10 +1608,18 @@ static int ct_const_use(const NodeTable *nt, const int *parent, int count, int i
 }
 /* is write `w` the one write of its constant's leaf name among the uses
    that may run before the call, and no other use one that may change the
-   object (ct_const_use)? */
+   object (ct_const_use)? A mutable object (`mutable`: an unfrozen Array,
+   Hash or String, or one that holds such) no send of a name the
+   source can't spell that may run before the call may hand out
+   (ct_const_idx_hands): its const_get gives the object to code that
+   changes it, which no use of the name shows. */
 static int ct_const_only_read(const NodeTable *nt, const int *parent, int count, const char *name, const char *cls, int w,
-                              int containers, int str, const CtLoopAt *at) {
+                              int containers, int str, int mutable, const CtLoopAt *at) {
   int m = 0, writes = 0, mine = 0;
+  if (mutable) {
+    const int *hs = ct_const_idx_hands(at->idx, &m);
+    for (int k = 0; k < m; k++) if (!ct_runs_after(nt, parent, at, hs[k])) return 0;
+  }
   const int *ids = ct_const_idx_ids(at->idx, name, &m);
   for (int k = 0; k < m; k++) {
     if (ct_runs_after(nt, parent, at, ids[k])) continue;
@@ -1603,7 +1665,9 @@ static int ct_macro_const(void *host, int node, Mv *out) {
   if (!f->cidx) f->cidx = ct_const_idx(nt, f->count);
   CtLoopAt at = { c, m->cls, m->p, f->cidx };
   if (!ct_const_only_read(nt, f->parent, f->count, name, ct_const_cls(v.mv), w,
-                          (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && mv_holds_mutable(v.mv), v.mv.k == MV_STR, &at))
+                          (v.mv.k == MV_ARR || v.mv.k == MV_HASH) && mv_holds_mutable(v.mv), v.mv.k == MV_STR,
+                          ((v.mv.k == MV_ARR || v.mv.k == MV_HASH || v.mv.k == MV_STR) && !v.mv.frozen) ||
+                          mv_holds_mutable(v.mv), &at))
     return 0;
   *out = v.mv;
   return 1;
@@ -2562,6 +2626,22 @@ static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e,
   return 0;
 }
 
+/* Did the run take the value of one of self's instance variables (CtEnv.ivar_used)
+   after a statement left as written that may write any of them through a
+   send of a computed name (or a const_set's code the run does not know)?
+   The run forgets the variables such a statement is seen to write, and
+   that send names none (the objects the run holds go stale after it:
+   ct_residual_opaque, which a value read before it escapes). Asked of the statement alone:
+   the macro itself may read the variable (`"#{name}_#{@s}"`), with no call
+   of a program's method after the statement. */
+static int ct_ivar_outrun(Compiler *c, const CtEnv *e) {
+  for (int f = 0; f < e->ivar_used && f < e->nfx; f++)
+    if ((e->fx[f].k == CT_FX_RESIDUAL && elab_stmt_sends_computed(c, e->fx[f].site)) ||
+        (e->fx[f].k == CT_FX_CONST_SET && e->fx[f].vcode && elab_stmt_sends_computed(c, e->fx[f].vcode - 1)))
+      return 1;
+  return 0;
+}
+
 /* Is effect f's statement the value of the macro call: its frame's last
    statement, in a frame whose call is its caller's last, up to the first */
 static int ct_fx_answers(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
@@ -3408,6 +3488,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   CtMacroHost mh = { c, cls, p, h, 0 };
   CtEnv e; memset(&e, 0, sizeof e);
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;
+  e.self_sends_computed = ct_macro_sends_computed;
   e.host = &mh;
   /* self's state as the class's statements before the call leave it */
   CtIvs st;
@@ -3439,7 +3520,8 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     }
-  if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn);
+  if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
+               !ct_ivar_outrun(c, &e);
   /* the code each effect carries must run where the call stands; a local
      a promoted local's value reads may need promoting too */
   CtBind b = { nt, &e, 0, 0, 0, 0, 0, -1, NULL, NULL, 0, 0, c, call };

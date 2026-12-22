@@ -41,7 +41,7 @@ const char *sp_re_startup_err = NULL;
    these entries live only inside the published snapshot. */
 void sp_re_push_match_roots(void) {
 #define SP_RE_PUSH_LIVE(addr) do { const char *_s = *(addr); \
-    if (_s && ((unsigned char)_s[-1] | 0x04) == 0xfe) _sp_gc_root_push((void **)(addr)); } while (0)
+    if (_s && ((unsigned char)_s[-1] | 0x04) == SP_STR_MARKER_HEAP) _sp_gc_root_push((void **)(addr)); } while (0)
   SP_RE_PUSH_LIVE(&sp_re_last_str);
   for (int i = 0; i < 10; i++) SP_RE_PUSH_LIVE(&sp_re_captures[i]);
   SP_RE_PUSH_LIVE(&sp_re_match_str);
@@ -1289,7 +1289,7 @@ sp_StrArray *sp_re_scan(mrb_regexp_pattern *pat, const char *str) {
 static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
                                     sp_String *h, const char *str,
                                     const int *caps, int n) {
-  sp_str_hdr *hd = (((unsigned char)str[-1] == 0xfd) && !sp_str_fd_owner_frozen(str))
+  sp_str_hdr *hd = (((unsigned char)str[-1] == SP_STR_MARKER_PAYLOAD) && !sp_str_fd_owner_frozen(str))
                    ? (sp_str_hdr *)sp_fd_base(str) : NULL;
   const char *snap = str;
   if (hd) {

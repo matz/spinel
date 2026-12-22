@@ -1442,6 +1442,16 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else if (scalar_res) buf_printf(b, "_t%d", tres);
       else if (ie_call_repr.kind == RK_BOXED && (ty_is_nil_or_void(body_ty))) buf_puts(b, "sp_box_nil()");
+      /* a block whose last statement returns never answers here: the call
+         ends the method, and the value the C still wants after it is the
+         call's own type's (the receiver did not build where the method
+         answers another kind: `def m(b) = b.instance_exec { return 7 }`) */
+      else if (ie_bn > 0 && nt_kind(nt, ie_bb[ie_bn - 1]) == NK_ReturnNode) {
+        TyKind ct = repr_as_ty(c, id);
+        if (ct == rtype) buf_printf(b, "_t%d", tr);
+        else if (ty_is_nil_or_void(ct) || ct == TY_UNKNOWN) buf_puts(b, "0");
+        else emit_ie_param_default(c, ct, b);
+      }
       else buf_printf(b, "_t%d", tr);  /* statement use: value is the receiver */
       return 1;
     }
@@ -2750,9 +2760,7 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   /* The condition path also reads scalar and nullable answers by their truth. */
   int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
                                               mi, c->scopes[mi].ret, -1));
-  int target = view_push_target(c, id, "==");
-  emit_cond(c, id, b);
-  view_pop(c, target);
+  emit_as_equality(c, id, 1, b);
   view_pop(c, ret);
   buf_puts(b, ")");
   return 1;
@@ -2988,9 +2996,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(ert), "==="))) {
         if (emit_case_eq_identity(c, id, erecv, b)) return 1;
         if (emit_delegated_equality(c, id, 0, b)) return 1;
-        int target = view_push_target(c, id, "==");
-        emit_cond(c, id, b);
-        view_pop(c, target);
+        emit_as_equality(c, id, 1, b);
         return 1;
       }
     }
@@ -3390,7 +3396,16 @@ static void emit_bivar_name(Compiler *c, int arg, Buf *b) {
   }
   int tn = ++g_tmp;
   buf_puts(b, "({ "); tn = hold_operand(c, arg, TY_POLY, 1, tn, 1, " ", b);
-  buf_printf(b, "sp_ivar_name_check(_t%d); sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn);
+  buf_printf(b, "sp_sym_intern(sp_ivar_name_check(_t%d)); })", tn);
+}
+
+/* Both arguments have run. Validate the held name once and publish its
+   ID before either the map store or the frozen receiver's exception. */
+static void emit_bivar_set_name(Compiler *c, int id, int arg, int tn, const char *key, Buf *b) {
+  buf_printf(b, "sp_sym %s = sp_sym_intern(sp_ivar_name_check(_t%d)); ", key, tn);
+  NodeKind k = nt_kind(c->nt, arg);
+  if (k == NK_StringNode) emit_ivar_set_id(c, id, b);
+  else if (k != NK_SymbolNode) emit_computed_ivar_ids(c, key, b);
 }
 
 /* An ivar access the runtime's map answers (sp_bivar_*): the receiver, the
@@ -3403,15 +3418,21 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, x->recv, TY_POLY, 1, tv, 1, " ", b);
   if (op == 'l') { buf_printf(b, "sp_bivar_list(_t%d); })", tv); return 1; }
-  buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
-  if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
   char res[48];
   if (op == 's') {
-    buf_printf(b, "sp_RbVal _v%d = ", tv); emit_boxed(c, argv[1], b);
-    buf_printf(b, "; sp_bivar_set(_t%d, _k%d, _v%d); ", tv, tv, tv);
-    snprintf(res, sizeof res, "_v%d", tv);
+    int tn = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    int val = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    char key[32];
+    snprintf(key, sizeof key, "_k%d", tv);
+    emit_bivar_set_name(c, id, argv[0], tn, key, b);
+    buf_printf(b, "sp_bivar_set(_t%d, %s, _t%d); ", tv, key, val);
+    snprintf(res, sizeof res, "_t%d", val);
   }
-  else snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+  else {
+    buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
+    if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
+    snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+  }
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_text(c, rp.as_ty, res, b);
   else buf_puts(b, res);
@@ -3469,9 +3490,15 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
   }
-  if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
+  if (tn >= 0 && is_set) {
+    char syv[32];
+    snprintf(syv, sizeof syv, "_sy%d", tn);
+    emit_bivar_set_name(c, id, argv[0], tn, syv, b);
+  }
+  else if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
   /* a literal name that is no ivar name is NameError before anything else */
   if (argc >= 1 && sym && !ivar_name_ok(sym)) { emit_ivar_name_error(c, b, sym, argv[0]); buf_puts(b, "; "); }
+  if (is_set && sym) emit_ivar_set_id(c, id, b);
   /* the prefix is rooted: the receiver's inspect allocates before the
      message is built, and a collection there freed it */
   if (is_set)
@@ -3801,13 +3828,39 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   else buf_printf(b, "_t%d; })", tv);
 }
 
+static void emit_ivar_id_cell(Compiler *c, const LocalVar *g, Buf *b) {
+  buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "gv_%s = sp_box_int(1LL); " : "gv_%s = 1LL; ", g->name);
+}
+
+/* CRuby interns a valid name after evaluating both arguments, before
+   checking whether the receiver accepts the write. */
+void emit_ivar_set_id(Compiler *c, int id, Buf *b) {
+  const LocalVar *g = cplan_ivar_id_write(c, id);
+  if (g) emit_ivar_id_cell(c, g, b);
+}
+
+/* Compare the validated name without interning the other candidates. */
+void emit_computed_ivar_ids(Compiler *c, const char *syv, Buf *b) {
+  int cursor = 0;
+  const char *name;
+  const LocalVar *g;
+  while ((g = cplan_next_computed_ivar_id(c, &cursor, &name))) {
+    buf_printf(b, "if (!strcmp(sp_sym_to_s(%s), \"", syv);
+    emit_c_escaped_n(b, name, strlen(name));
+    buf_puts(b, "\")) ");
+    emit_ivar_id_cell(c, g, b);
+  }
+}
+
 static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid, Buf *b) {
   const char *dn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   int td = ++g_tmp;
   buf_puts(b, "({ "); td = hold_operand(c, recv, TY_POLY, 1, td, 1, " ", b);
   buf_puts(b, "(void)(");
   emit_boxed(c, value, b);
-  buf_printf(b, "); sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); ", td, dn);
+  buf_puts(b, "); ");
+  emit_ivar_set_id(c, id, b);
+  buf_printf(b, "sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); ", td, dn);
   Repr rp = repr_of(c, id);
   TyKind rt9 = rp.as_ty;
   buf_printf(b, "%s; })", rp.kind == RK_BOXED || rp.kind == RK_NONE ? "sp_box_nil()" : default_value(rt9));
@@ -3873,6 +3926,7 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   snprintf(obj, sizeof obj, "_t%d", tr);
   snprintf(val, sizeof val, "_t%d", tv);
   emit_gc_root_var_h(c, mt, mt_h, val, b);
+  emit_ivar_set_id(c, id, b);
   emit_frozen_obj_guard(c, cid, obj, b);
   char mk[300];
   const char *mark = ivar_set_mark(c, cid, sym, obj, "->", mk, sizeof mk);
@@ -3980,37 +4034,11 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
       int mt_h = repr_storage_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
       if (is_set) {
-        if (mt_h || ivar_set_kind(c, cid, sym) == 3) {
+        /* A frozen check and ID publication both need the value held
+           before the store. Share reflection's operand ordering. */
+        if (mt_h || ivar_set_kind(c, cid, sym) == 3 || (!is_val && c->classes[cid].freeze_observed) ||
+            cplan_ivar_id_write(c, id)) {
           emit_reflect_ivar_set(c, id, recv, argv[1], cid, sym, mt, is_val, ptr_self, b);
-          return 1;
-        }
-        /* the write is a mutation like any other: a frozen receiver raises
-           FrozenError rather than taking it (#3872) */
-        if (!is_val && c->classes[cid].freeze_observed) {
-          int tf9 = ++g_tmp;
-          buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tf9);
-          emit_ivar_set_recv(c, recv, cid, tf9, recv_lvalue, b);
-          char selft[32]; snprintf(selft, sizeof selft, "_t%d", tf9);
-          emit_frozen_obj_guard(c, cid, selft, b);
-          if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
-            char objp[40]; snprintf(objp, sizeof objp, "_t%d->", tf9);
-            buf_printf(b, "%siv_%s = ", objp, iv_c(c->classes[cid].ivars[mi] + 1));
-            emit_ivar_value_nilbit(c, cid, mi, objp, argv[1], b);
-            emit_nilbit_store_answer(c, id, cid, mi, objp, b);
-            return 1;
-          }
-          /* the value is built before the store: the barrier the
-             write-barrier pass puts on the store goes ahead of it, and a
-             collection the value's allocation runs would clear that record
-             before the young value lands in the old holder */
-          int tv9 = ++g_tmp;
-          buf_printf(b, "__typeof__(_t%d->iv_%s) _t%d = ", tf9, iv_c(sym + 1), tv9);
-          if (mt == TY_POLY) emit_boxed(c, argv[1], b);
-          else if (nt_kind(nt, argv[1]) == NK_NilNode && nil_value(mt)) buf_puts(b, nil_value(mt));
-          else if (emit_array_into_poly_slot(c, mt, argv[1], b)) { }
-          else emit_coerce(c, argv[1], mt, CO_HOLD, "an instance variable write", b);
-          buf_printf(b, "; _t%d->iv_%s = _t%d; ", tf9, iv_c(sym + 1), tv9);
-          buf_puts(b, "})");
           return 1;
         }
         if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi) && (!is_val || ptr_self)) {
@@ -4113,7 +4141,9 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         char val[24]; snprintf(val, sizeof val, "_t%d", ts);
         buf_puts(b, "({ "); int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
         buf_printf(b, "sp_RbVal %s = ", val); emit_boxed(c, argv[1], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", val, tr, sym, val);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); ", val);
+        emit_ivar_set_id(c, id, b);
+        buf_printf(b, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", tr, sym, val);
         if (rp.kind == RK_BOXED || rp.kind == RK_NONE) buf_puts(b, val);
         else if (oint_kind(rp.as_ty)) { oint_open(c, id, rp.as_ty, b); buf_printf(b, "%s(%s)", oint_unbox(rp.as_ty), val); oint_close(c, id, b); }
         else emit_unbox_text(c, rp.as_ty, val, b);

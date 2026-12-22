@@ -132,7 +132,7 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
        most; nil when a length asks for bytes after the end, as a read of
        an open File answers. A read with a length is bytes, as CRuby's. */
     sp_oint n = argc >= 2 ? sp_poly_arg_perm(argv[1]) : sp_oint_nil();
-    sp_int off = argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0;
+    sp_int off = (argc == 3 && argv[2].tag != SP_TAG_NIL) ? sp_poly_arg_int_chk(argv[2]) : 0;
     if (!n.nil && n.v < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n.v));
     if (off < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative offset %lld given", (long long)off));
     size_t at = (size_t)off < elen ? (size_t)off : elen, rest = elen - at;
@@ -143,8 +143,9 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
     FX_UNLOCKED_ROOT(s = sp_file_read(path), SP_GC_ROOT_STR(s));   /* an open of a FIFO waits */
   } else {
     sp_oint n = sp_poly_arg_perm(argv[1]);
-    sp_int at = argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0;
-    FX_UNLOCKED_ROOT(s = argc == 3 ? sp_file_read_at_o(path, n, at) : sp_file_read_o(path, n), SP_GC_ROOT_STR(s));
+    int has_off = argc == 3 && argv[2].tag != SP_TAG_NIL;
+    sp_int at = has_off ? sp_poly_arg_int_chk(argv[2]) : 0;
+    FX_UNLOCKED_ROOT(s = has_off ? sp_file_read_at_o(path, n, at) : sp_file_read_o(path, n), SP_GC_ROOT_STR(s));
   }
   return sp_box_str_new(bin ? sp_str_as_binary(s) : s);
 }
@@ -1367,8 +1368,10 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!strcmp(k->name, "File") && FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
   if (!strcmp(k->name, "IO")) {
     if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
-    /* IO.foreach reads a path, as File.foreach does */
+    /* IO.foreach, read, binread, readlines, write, binwrite: File inherits these from IO */
     if (FX_IS("foreach")) return blk && fx_file_foreach(argc, argv, blk, out);
+    if (!blk && (FX_IS("read") || FX_IS("binread") || FX_IS("readlines") || FX_IS("write") || FX_IS("binwrite")))
+      return fx_file_fn(name, argc, argv, out);
     if (FX_IS("popen") && argc >= 1) return fx_io_popen(argc, argv, blk, out);
     /* IO.console (io/console): the terminal of the process, /dev/tty opened
        once for reading and writing and answered each time, as CRuby does;

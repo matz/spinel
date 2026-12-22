@@ -102,7 +102,7 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
       fx_define_method(k, fx_method_new(FX_M_WRITER, sp_sym_intern(sp_sprintf("%s=", sp_sym_to_s(members[i]))),
                                             NULL, members[i], k), 0);
   }
-  if (blk) fx_yield_under(blk, fx_class_box(k), k, 0, NULL);
+  if (blk) fx_yield_under(blk, kv, k, 1, &kv);
   return k;
 }
 
@@ -461,8 +461,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       if (!blk) { sp_PolyPolyHash_set(h, sp_box_sym(rk->members[i]), v); continue; }
       sp_RbVal pair = fx_y2(blk, sp_box_sym(rk->members[i]), v);
       FX_STOP();
-      if (!fx_is_array(pair) || sp_poly_length(pair) != 2)
-        sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(pair)));
+      pair = fx_to_h_pair(pair, -1);
       sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
     }
     *out = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);

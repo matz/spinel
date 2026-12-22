@@ -154,8 +154,29 @@ static void fx_sched_end(void) {
 }
 
 /* The exception object that Fiber#raise and Thread#raise inject: no
-   argument, a message, a class with an optional message, or an object. */
+   argument, a message, a class with an optional message, or an object,
+   plus an optional cause: keyword argument. */
 static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
+  int has_cause = 0;
+  sp_RbVal cause = sp_box_nil();
+  SP_GC_ROOT_RBVAL(cause);
+  sp_RbVal rest = sp_box_nil();
+  SP_GC_ROOT_RBVAL(rest);
+  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash) {
+    sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+    sp_RbVal key = sp_box_sym(sp_sym_intern("cause"));
+    if (kw && sp_PolyPolyHash_has_key(kw, key)) {
+      cause = sp_PolyPolyHash_get(kw, key);
+      has_cause = 1;
+      /* the other keywords are one Hash argument, as CRuby passes them */
+      sp_PolyPolyHash *others = sp_PolyPolyHash_dup(kw);
+      rest = sp_box_obj(others, SP_BUILTIN_POLY_POLY_HASH);
+      sp_PolyPolyHash_delete(others, key);
+      if (others->len == 0) argc--;
+      else argv[argc - 1] = rest;
+    }
+    if (has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
+  }
   sp_RbVal e;
   if (argc == 0) {
     sp_RbVal m = fx_new_string((const uint8_t *)"unhandled exception", 19);
@@ -169,7 +190,15 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     e = argv[0];
   }
   if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception class/object expected");
-  return (sp_Exception *)e.v.p;
+  void *cz = NULL;
+  if (has_cause) {
+    if (cause.tag != SP_TAG_NIL && !fx_is_exc(cause)) sp_raise_cls("TypeError", "exception object expected");
+    cz = cause.tag == SP_TAG_NIL ? NULL : cause.v.p;
+  }
+  SP_GC_ROOT(cz);
+  sp_Exception *ex = (sp_Exception *)e.v.p;
+  SP_GC_ROOT(ex);
+  return sp_exc_prepare_cause(ex->cls_name, sp_exc_message(ex), ex, has_cause, cz);
 }
 
 /* The block of C that to_enum's method yields to: each value goes to the
@@ -418,6 +447,8 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     }
     return 0;
   }
+  if (!strcmp(cn, "Thread") && FX_IS("each_caller_location"))
+    return fx_each_caller_location(argc, argv, blk, out);
   /* the main thread exists once the scheduler runs */
   if (!strncmp(cn, "Thread", 6)) fx_sched_start();
   if (!strcmp(cn, "Thread")) {

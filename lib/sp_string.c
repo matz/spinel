@@ -187,7 +187,7 @@ const char*sp_sym_to_s_frozen(sp_sym id){
   o->h.next=(sp_str_hdr*)&sp_sym_str_tag;
   o->h.size=(uint32_t)(n+1)|(ascii7?SP_STR_SIZE_ASCII7:0u)|(sp_str_is_binary(nm)?SP_STR_SIZE_BINARY:0u);
   o->h.len=(uint32_t)n;o->h.hash=0;
-  o->m=0xf1;memcpy(o->d,nm,n);o->d[n]=0;
+  o->m=SP_STR_MARKER_FROZEN;memcpy(o->d,nm,n);o->d[n]=0;
   SP_HEAP_LOCK();
   if(id>=sp_sym_str_cap){
     sp_int nc=sp_sym_str_cap?sp_sym_str_cap:64;
@@ -244,15 +244,15 @@ const char *sp_hash_key_from_str(const char *data) {
   uint32_t gen1 = 0;
   if (data && sp_str_has_hdr(data)) {
     m = sp_str_marker_load(data);
-    if (m != 0xf9 && (m != 0xfd || sp_str_fd_hash_kept(data))) {
+    if (m != SP_STR_MARKER_RETIRED && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_hash_kept(data))) {
       sh = ((const sp_str_hdr *)(data - 1)) - 1;
-      if (m == 0xfd) gen1 = sp_str_fd_gen(sh);
+      if (m == SP_STR_MARKER_PAYLOAD) gen1 = sp_str_fd_gen(sh);
 #ifdef SP_THREADS
       /* a 0xfe source has no generation counter and its writers update
          the size/length before zeroing the hash, so no stability check
          can tell a raced carry from a clean one: carry only from
          markers that cannot be written (0xf1/0xfa/0xfb, frozen 0xfd) */
-      if (m == 0xfe) sh = NULL;
+      if (m == SP_STR_MARKER_HEAP) sh = NULL;
 #endif
     }
   }
@@ -260,13 +260,13 @@ const char *sp_hash_key_from_str(const char *data) {
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
-      sp_str_is_binary(data) == bin && (m != 0xfd || sp_str_fd_gen(sh) == gen1)) {
+      sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1)) {
     if (len == 0 || sp_str_is_ascii7(data)) sp_fd_mark_ascii7(h);
     if (sp_str_fd_hash_kept(h->data)) {
       uint64_t hv1 = sp_str_hash_word_load(sh);
       if (hv1 && memcmp(data, h->data, len) == 0 &&
           sp_str_hash_word_load(sh) == hv1 && sh->len == len &&
-          sp_str_is_binary(data) == bin && (m != 0xfd || sp_str_fd_gen(sh) == gen1) &&
+          sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1) &&
           sp_str_marker_load(data) == m)
         sp_str_hash_word_store((sp_str_hdr *)sp_fd_base(h->data), hv1);
     }
@@ -285,7 +285,7 @@ SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c) {
   sp_str_hdr *h = (sp_str_hdr *)(void *)(r + 1);
   char *data = (char *)(h + 1) + 1;
   h->next = (sp_str_hdr *)(void *)r; h->len = c != 0;
-  data[-1] = (char)0xfd; data[0] = (char)c;
+  data[-1] = (char)SP_STR_MARKER_PAYLOAD; data[0] = (char)c;
   r->data = data; r->len = c != 0; r->cap = CAP;
   if (c < 0x80) h->size = SP_STR_SIZE_ASCII7;
   else sp_str_lcache_drop(data);
@@ -294,7 +294,7 @@ SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c) {
 
 SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   if (!s) return NULL;
-  if (((const unsigned char *)s)[-1] == 0xfd) {
+  if (((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(s))->next;
     if (o) return o;
   }
@@ -307,4 +307,133 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   if (a7) sp_fd_mark_ascii7(r);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
+}
+
+/* The table of spinel_rt.h's String#-@ and #dedup (sp_fstr_table). Allocate
+   the copy outside the heap lock and check for a peer's insertion when
+   taking the lock again. */
+void sp_fstr_mark(sp_fstr_table *t) {
+  /* (read once: a mark adds no entry, and t could alias what it writes) */
+  const char **tab = t->tab;
+  size_t cap = t->cap;
+  for (size_t i = 0; i < cap; i++) sp_mark_string(tab[i]);
+}
+static const char *sp_fstr_lookup_as(sp_fstr_table *t, const char *s, int ascii_name) {  /* caller holds the heap lock */
+  if (!t->cap) return NULL;
+  size_t mask = t->cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
+  while (t->tab[idx]) {
+    /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
+       String's -@ is no UTF-8 one of the same bytes */
+    if (sp_str_eq(t->tab[idx], s) && sp_str_is_binary(t->tab[idx]) == sp_str_is_binary(s) &&
+        sp_str_ascii_name(t->tab[idx]) == ascii_name)
+      return t->tab[idx];
+    idx = (idx + 1) & mask;
+  }
+  return NULL;
+}
+static const char *sp_fstr_lookup(sp_fstr_table *t, const char *s) {
+  return sp_fstr_lookup_as(t, s, sp_str_ascii_name(s));
+}
+static void sp_fstr_insert(sp_fstr_table *t, const char *f) {  /* caller holds the heap lock */
+  if (t->cap == 0 || t->len * 2 >= t->cap) {
+    size_t nc = t->cap ? t->cap * 2 : 64;
+    const char **ntab = (const char **)calloc(nc, sizeof(const char *));
+    if (!ntab) sp_oom_die();
+    for (size_t i = 0; i < t->cap; i++) {
+      const char *k = t->tab[i];
+      if (!k) continue;
+      size_t idx = (size_t)(sp_str_hash(k) & (nc - 1));
+      while (ntab[idx]) idx = (idx + 1) & (nc - 1);
+      ntab[idx] = k;
+    }
+    free(t->tab); t->tab = ntab; t->cap = nc;
+  }
+  size_t mask = t->cap - 1, idx = (size_t)(sp_str_hash(f) & mask);
+  while (t->tab[idx]) idx = (idx + 1) & mask;
+  t->tab[idx] = f; t->len++;
+}
+/* The unit's frozen literals enter on its first request; every request
+   tests for them, so the test is inline and the walk is not. */
+static SP_NOINLINE void sp_fzl_intern_all(sp_fstr_table *t, const char *const **lits) {
+  for (const char *const *p = *lits; *p; p++)
+    if (!sp_fstr_lookup(t, *p)) sp_fstr_insert(t, *p);
+  *lits = NULL;
+}
+static inline void sp_fzl_intern(sp_fstr_table *t, const char *const **lits) {  /* caller holds the heap lock */
+  if (SP_UNLIKELY(*lits != NULL)) sp_fzl_intern_all(t, lits);
+}
+const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup_as(t, s, ascii_name);
+  SP_HEAP_UNLOCK();
+  if (hit) return hit;
+  SP_GC_ROOT_STR(s);
+  sp_String *copy = sp_String_freeze(sp_String_new_unfrozen(s));
+  copy->ascii_name = ascii_name;
+  SP_GC_ROOT(copy);
+  const char *f = sp_String_cstr(copy);
+  SP_HEAP_LOCK();
+  const char *hit2 = sp_fstr_lookup(t, f);  /* another thread may have won the race */
+  if (hit2) { SP_HEAP_UNLOCK(); return hit2; }
+  sp_fstr_insert(t, f);
+  SP_HEAP_UNLOCK();
+  return f;
+}
+const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const char *f) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup(t, f);
+  if (!hit) { sp_fstr_insert(t, f); hit = f; }
+  SP_HEAP_UNLOCK();
+  return hit;
+}
+
+/* The entry of s's bytes and encoding, or NULL: a query that enters only
+   the unit's frozen literals, under the heap lock. */
+const char *sp_fstr_find(sp_fstr_table *t, const char *const **lits, const char *s) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup(t, s);
+  SP_HEAP_UNLOCK();
+  return hit;
+}
+
+/* spinel_rt.h's Symbol name cache (sp_sym_name_cache). */
+sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id) {
+  /* Even counted static spellings must enter the encoding-aware
+     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
+  if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
+  SP_HEAP_LOCK();
+  sp_String *hit = id < c->cap ? c->tab[id] : NULL;
+  SP_HEAP_UNLOCK();
+  if (hit) return hit;
+  const char *nm = sp_sym_to_s_frozen(id);
+  /* The symbol table already caches by id. Do not populate the static
+     address cache for every symbol in the program. */
+  sp_String *f = sp_String_new_shared(sp_fstr_dedup(t, lits, nm, sp_str_ascii_only(nm)));
+  SP_GC_ROOT(f);
+  SP_HEAP_LOCK();
+  if (id >= c->cap) {
+    sp_int nc = c->cap ? c->cap : 64;
+    while (nc <= id) nc *= 2;
+    sp_String **nt = (sp_String **)realloc(c->tab, sizeof *nt * (size_t)nc);
+    if (!nt) {
+      SP_HEAP_UNLOCK();
+      sp_raise_cls("NoMemoryError", "failed to grow the Symbol name cache");
+      return NULL;
+    }
+    for (sp_int i = c->cap; i < nc; i++) nt[i] = NULL;
+    c->tab = nt; c->cap = nc;
+  }
+  if (c->tab[id]) f = c->tab[id];   /* another thread's first */
+  else c->tab[id] = f;
+  SP_HEAP_UNLOCK();
+  return f;
+}
+void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
+  sp_String **tab = c->tab;
+  sp_int cap = c->cap;
+  for (sp_int i = 0; i < cap; i++)
+    if (tab[i]) sp_gc_mark(tab[i]);
 }

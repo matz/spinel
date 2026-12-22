@@ -44,6 +44,8 @@ static const FxRespondRow *fx_rs_row(const char *name) {
   return NULL;
 }
 
+static int fx_rs_has_row(const char *name) { return fx_rs_row(name) != NULL; }
+
 static int fx_rs_in(const char *const *list, const char *mn) {
   int n = 0;
   while (list[n]) n++;
@@ -124,6 +126,23 @@ static int fx_rs_own_of(const char *cls, const char *mn) {
   return row && fx_rs_has(row->inst, row->feat_inst, mn);
 }
 
+/* Whether the specific feature that supplies a feat_inst method of cls is loaded. */
+static int fx_rs_feat_loaded(const char *cls, const char *mn) {
+  if (!strcmp(cls, "IO")) return fx_console_loaded;
+  if (!strcmp(cls, "Time")) {
+    if (!strcmp(mn, "to_date") || !strcmp(mn, "to_datetime") || !strcmp(mn, "to_time"))
+      return fx_feature_required("date");
+    return fx_feature_required("time");
+  }
+  return fx_feature_loaded;
+}
+
+/* Like fx_rs_own_of, but gates feat_inst methods on their specific feature. */
+static int fx_rs_own_bound_of(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && (fx_rs_in(row->inst, mn) || (fx_rs_feat_loaded(cls, mn) && fx_rs_in(row->feat_inst, mn)));
+}
+
 /* The class or module that owns the instance method mn of the builtin
    class cls in CRuby, by name: cls, or the first ancestor whose row has
    the method; Kernel for a private method of Kernel; cls when no row
@@ -148,6 +167,13 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn) {
   return cls;
 }
 
+/* The class of the superclass chain of cls whose singleton table has mn, or NULL when none has it. */
+static const char *fx_rs_sing_owner_name(const char *cls, const char *mn) {
+  for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_has(row->sing, row->feat_sing, mn)) return row->name;
+  return NULL;
+}
+
 /* The same, for the builtin class of r. */
 static int fx_rs_own(sp_RbVal r, const char *mn) {
   return fx_rs_own_of(sp_poly_class_name(r), mn);
@@ -165,9 +191,11 @@ static int fx_rs_singleton(const char *cls, const char *mn) {
   return fx_rs_instance(module ? "Module" : "Class", mn);
 }
 
-/* The nearest builtin class of c: c, or a superclass. */
+/* The nearest builtin class of c: c, or a superclass. A native class with
+   a row in the table (Thread::Backtrace::Location, Binding) counts as its
+   own builtin class. */
 static const FxClass *fx_rs_builtin_of(const FxClass *c) {
-  while (c && c->cls_id >= 0) c = c->super;
+  while (c && c->cls_id >= 0 && !(c->native && fx_rs_row(c->name))) c = c->super;
   return c;
 }
 
@@ -179,7 +207,7 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   /* a builtin class of the runtime has a negative id; a class of the
      kernel (0 and up) or of the walker (FX_CLS_BASE and up) has methods of
      its own, which the caller looks up first, and a builtin superclass */
-  if (k->cls_id < 0) {
+  if (k->cls_id < 0 || (k->native && fx_rs_row(k->name))) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return -1;
     if (!inherit) return fx_rs_has(row->inst, row->feat_inst, mn);
@@ -200,7 +228,7 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
 /* Whether the instances of k have the private method mn as a builtin
    method of CRuby, as fx_rs_defined does for a public one. */
 static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit) {
-  if (k->cls_id < 0) {
+  if (k->cls_id < 0 || (k->native && fx_rs_row(k->name))) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return 0;
     if (!inherit) return fx_rs_in(row->priv, mn);

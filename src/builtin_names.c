@@ -200,7 +200,7 @@ static void bn_trait_init(void) {
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
     "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
-    "__enum_count_int", "__enum_named", "__enum_each_answer");
+    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
     "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject", "sort",
@@ -404,7 +404,7 @@ static void bn_trait_init(void) {
   BN_ADD(BN_P_IS_COUNT_ALIAS, "length", "size", "count");
   BN_ADD(BN_P_IS_EACH_WALK, "each", "each_entry", "reverse_each");
   BN_ADD(BN_P_IS_ELEMENT_PICK, "first", "last", "sample");
-  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_each_answer");
+  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
   BN_ADD(BN_P_IS_EQUALITY_NAME, "equal?", "eql?", "==");
   BN_ADD(BN_P_IS_EXTREMA_FAMILY, "min", "max", "minmax");
   BN_ADD(BN_P_IS_FALLBACK_BLOCK_CALL, "fetch", "delete", "fetch_values");
@@ -540,6 +540,8 @@ int is_async_code_entry(const char *recv, const char *n) {
   return sp_streq(recv, "Fiber") && sp_streq(n, "new");
 }
 
+int is_find_all_name(const char *n) { return n && sp_streq(n, "find_all"); }
+
 /* Enumerator.new: its block is the Enumerator's generator, which hands its
    values out through the yielder and whose own value is thrown away */
 int is_enumerator_generator(const char *recv, const char *n) {
@@ -623,9 +625,13 @@ int is_poly_object_surface_name(const char *n) {
   return is_identity_value_name(n) || sp_streq(n, "instance_variables");
 }
 
+int is_str_statement_transform(const char *n) {
+  return is_substitution_bang(n) || (n && (sp_streq(n, "tr!") || sp_streq(n, "delete!")));
+}
+
 /* Fixed arity of a boxed String reader's builtin fallback in a general send. */
 int string_boxed_reader_arity(const char *n) {
-  if (is_len_alias(n) || sp_streq(n, "empty?")) return 0;
+  if (is_len_alias(n) || sp_streq(n, "upcase") || sp_streq(n, "empty?")) return 0;
   if (is_spaceship_name(n) || sp_streq(n, "unpack1")) return 1;
   return -1;
 }
@@ -3394,6 +3400,8 @@ static const LowerRow lower_rows[] = {
   { LR_STR_STOP, "first", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_first", "builtins/enumerator" },
   { LR_STR_STOP, "first", LR_RECV_CALL, "each_char", NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
+    "__strw_chars_first_n", "builtins/enumerator" },
+  { LR_STR_STOP, "take", LR_RECV_CALL, "each_char", NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_first_n", "builtins/enumerator" },
   { LR_STR_STOP, "take_while", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_take_while", "builtins/enumerator" },

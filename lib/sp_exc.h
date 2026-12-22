@@ -75,6 +75,8 @@ typedef struct sp_Exception_s {
                                  keeps it (packages/backtrace_locations);
                                  valid when has_bt_locs */
   sp_bool has_bt_locs;
+  sp_bool cause_nil;           /* an injected raise said `cause: nil`: a rescue it passes into
+                                 gives it none */
   void *bt_frames;            /* a debug build's rescued exception: the return
                                  addresses of its raise (an sp_IntArray), which
                                  its backtrace is made of when it is first
@@ -277,6 +279,7 @@ sp_RbVal sp_exc_errno_acc(sp_Exception *e);   /* SystemCallError#errno */
 sp_RbVal sp_exc_error_code_acc(sp_Exception *e);   /* Socket::ResolutionError#error_code */
 /* The name is a static method name from the generated program. */
 SP_NORETURN void sp_raise_remove_absent(sp_int cls, int sg, const char *name, const char *owner, int string_name);
+SP_NORETURN void sp_raise_lookup_absent(sp_RbVal recv, const char *name, int string_name, const char *kind, const char *owner);
 SP_NORETURN void sp_raise_undef_absent(sp_RbVal recv, const char *name, const char *kind, const char *owner);
 SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
 sp_RbVal sp_exc_parse_line_acc(sp_Exception *e);     /* JSON::ParserError#line */
@@ -297,6 +300,13 @@ const char *sp_syserr_text(int has_num, sp_int num, const char *func, const char
 void sp_exc_syserr_init(sp_Exception *e);   /* #errno from the class's Errno ancestor */
 sp_int sp_errno_num(const char *cls);   /* Errno::ENOENT::Errno; -1 for a name outside Errno:: */
 const char *sp_exc_parent_of_name(const char *cls);
+/* The builtin classes' printed names by id (lib/sp_builtin_classes.h), which
+   the generated sp_class_to_s answers a builtin id with, sp_str_empty for an
+   id that has none; and the id a printed name belongs to, SP_CLASS_NIL_ID for
+   none. Compiled once here rather than in every program. */
+const char *sp_builtin_class_to_s(sp_int id);
+sp_int sp_builtin_id_of_name(const char *n);
+int sp_builtin_class_is_module(sp_Class c);   /* a builtin module, by id or by name */
 /* FNV-1a over a class name, for the name-keyed tables of the exception
    hierarchy. src/codegen.c fills the slots of the generated
    sp_user_exc_parent with the same function: change both together. */

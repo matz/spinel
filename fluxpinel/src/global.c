@@ -44,6 +44,7 @@ static const char *fx_gvar_canon(const char *name) {
 static void fx_gvar_alias(sp_sym from, const char *old) {
   const char *to = fx_gvar_canon(old);
   if (!strcmp(sp_sym_to_s(from), to)) return;
+  fx_gvar_alias_gen++;
   for (int i = 0; i < L.nglobals; i++)
     if (L.globals[i].name == from) { L.globals[i] = L.globals[--L.nglobals]; break; }
   for (int i = 0; i < L.ngvar_aliases; i++)
@@ -358,12 +359,14 @@ static void fx_builtin_consts(void) {
     { "CREAT", O_CREAT }, { "EXCL", O_EXCL }, { "TRUNC", O_TRUNC },
     { "APPEND", O_APPEND }, { "NONBLOCK", O_NONBLOCK }, { "NOFOLLOW", O_NOFOLLOW },
     { "NOCTTY", O_NOCTTY }, { "SYNC", O_SYNC }, { "DSYNC", O_DSYNC }, { "BINARY", 0 },
+    { "SHARE_DELETE", 0 },
     { "LOCK_SH", LOCK_SH }, { "LOCK_EX", LOCK_EX }, { "LOCK_UN", LOCK_UN }, { "LOCK_NB", LOCK_NB },
     { "FNM_NOESCAPE", SP_FNM_NOESCAPE }, { "FNM_PATHNAME", SP_FNM_PATHNAME },
     { "FNM_DOTMATCH", SP_FNM_DOTMATCH }, { "FNM_CASEFOLD", SP_FNM_CASEFOLD },
     { "FNM_EXTGLOB", SP_FNM_EXTGLOB }, { "FNM_SYSCASE", 0 }, { "FNM_SHORTNAME", 0 },
   };
   FxClass *fconst = fx_builtin("File::Constants");
+  fx_const_set(fconst, sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
   for (size_t i = 0; i < sizeof file_ints / sizeof file_ints[0]; i++)
     fx_const_set(fconst, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
 
@@ -463,10 +466,10 @@ static sp_File *fx_hook_to_io(sp_RbVal v) {
 
 /* IO.select and Kernel#select(read, write = nil, error = nil, timeout =
    nil), as codegen emits the boxed form (emit_io_select): each set nil or
-   an Array, the timeout nil (no limit) or an interval. The interval reads
-   as sp_io_wait_interval reads it, so a negative one is ArgumentError, as
-   in CRuby, and does not mean "no limit". Answers [readers, writers,
-   errors], or nil at the timeout. */
+   an Array, the timeout nil (no limit), Float::INFINITY (no limit), or an
+   interval. The interval reads through sp_io_select_interval, so a negative
+   value raises ArgumentError and NaN raises RangeError. Returns
+   [readers, writers, errors], or nil at the timeout. */
 static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   sp_PolyArray *sets[3] = { NULL, NULL, NULL };
   for (int k = 0; k < 3 && k < argc; k++) {
@@ -478,7 +481,7 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   SP_GC_ROOT(sets[0]);
   SP_GC_ROOT(sets[1]);
   SP_GC_ROOT(sets[2]);
-  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(argv[3]);
+  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_select_interval(argv[3]);
   sp_RbVal r;
   FX_UNLOCKED_ROOT(r = sp_io_select(sets[0], sets[1], sets[2], timeout), SP_GC_ROOT_RBVAL(r));
   return r;

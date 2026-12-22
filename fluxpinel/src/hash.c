@@ -83,8 +83,8 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
     if (argc == 1 && fx_is_hash(argv[0])) {
-      sp_PolyPolyHash *o = (sp_PolyPolyHash *)argv[0].v.p;
-      if (argv[0].cls_id != SP_BUILTIN_POLY_POLY_HASH) fx_gap("Hash[] of a typed Hash");
+      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(argv[0]);
+      SP_GC_ROOT(o);
       for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
     } else if (argc == 1 && fx_is_array(argv[0])) {
       sp_int n = sp_poly_length(argv[0]);
@@ -134,17 +134,33 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 }
 
 /* The Hash that the argument v of merge stands for: v itself, or the Hash
-   that to_hash of an object of the program returns. NULL when v has no
+   that to_hash of an object, a class or a module of the program returns, its method or one that
+   method_missing answers. NULL when v has no
    to_hash, or when the to_hash leaves a control flow pending (L.ctl), which
    the caller then lets go; TypeError when to_hash returns another class.
    to_hash is found as a call finds it, so an Array subclass or a singleton
    method has one, and a private one counts. */
 static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
   sp_PolyPolyHash *x = sp_poly_as_poly_poly_hash(v);
-  FxMethod *m = x || v.tag != SP_TAG_OBJ ? NULL : fx_find_method(fx_lookup_class(v), sp_sym_intern("to_hash"));
-  if (!m) return x;
-  sp_RbVal c = fx_invoke(m, v, 0, NULL);
-  if (L.ctl != FX_CTL_NONE) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  /* a respond_to? of the program that says no to to_hash: no conversion */
+  int conv = !x && (v.tag == SP_TAG_OBJ || v.tag == SP_TAG_CLASS);   /* a class or a module converts too */
+  FxMethod *rt = conv ? fx_find_hook(v, "respond_to?") : NULL;
+  if (rt) {
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern("to_hash")), sp_box_bool(1) };
+    sp_RbVal yes = fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args);
+    if (L.ctl != FX_CTL_NONE || !sp_poly_truthy(yes)) return NULL;
+  }
+  FxMethod *m = conv ? fx_find_hook(v, "to_hash") : NULL;
+  sp_RbVal c;
+  if (m) {
+    c = fx_invoke(m, v, 0, NULL);
+    if (L.ctl != FX_CTL_NONE) return NULL;
+  } else if (!conv || !fx_try_convert_missing(v, "to_hash", &c)) {
+    return x;
+  } else if (L.ctl != FX_CTL_NONE) {
+    return NULL;
+  }
   x = sp_poly_as_poly_poly_hash(c);
   if (!x)
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)", sp_poly_class_name(v),
@@ -199,8 +215,12 @@ static sp_bool fx_value_eql(sp_RbVal x, sp_RbVal y) {
   if (x.tag == SP_TAG_OBJ && y.tag == SP_TAG_OBJ && x.v.p && x.v.p == y.v.p) return TRUE;
   SP_GC_ROOT_RBVAL(x);
   SP_GC_ROOT_RBVAL(y);
-  if (x.tag == SP_TAG_OBJ && x.v.p && fx_find_method(fx_lookup_class(x), sp_sym_intern("eql?")))
-    return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+  if (x.tag == SP_TAG_OBJ && x.v.p) {
+    sp_sym eq = sp_sym_intern("eql?");
+    const FxClass *xk = fx_lookup_class(x);
+    /* (a class that undefines eql? sends it too: NoMethodError, or its method_missing) */
+    if (fx_find_method(xk, eq) || fx_undef_in(xk, eq, 0)) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+  }
   int ax = x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id);
   int ay = y.tag == SP_TAG_OBJ && y.v.p && sp_poly_is_array_kind(y.cls_id);
   if (ax && ay) {
@@ -486,7 +506,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   /* replace(other): the entries of other, and its default */
-  if (argc == 1 && !blk && FX_IS("replace")) {
+  if (argc == 1 && !blk && (FX_IS("replace") || FX_IS("initialize_copy"))) {
     fx_hash_mut(r, name);
     sp_PolyPolyHash *x = fx_hash_arg(argv[0]);
     if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
@@ -543,9 +563,11 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   /* a <= b: every entry of a is in b with an == value */
   if (argc == 1 && (FX_IS("<=") || FX_IS("<") || FX_IS(">=") || FX_IS(">"))) {
-    sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(argv[0]);
+    sp_PolyPolyHash *o = fx_hash_arg(argv[0]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
     SP_GC_ROOT(o);
+    h = sp_poly_as_poly_poly_hash(r);   /* (a to_hash can write the receiver; a typed one was read as a copy) */
     sp_PolyPolyHash *small = name[0] == '<' ? h : o, *big = name[0] == '<' ? o : h;
     int sub = small->len <= big->len && (name[1] == '=' || small->len < big->len);
     for (sp_int i = 0; sub && i < SP_HLEN(small); i++) {
@@ -573,6 +595,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("except") || FX_IS("slice")) {
     sp_PolyPolyHash *o = FX_IS("slice") ? sp_PolyPolyHash_new() : fx_hash_dup(h);
     SP_GC_ROOT(o);
+    if (name[0] == 's') o->ident = h->ident;
     for (int i = 0; i < argc; i++) {
       if (name[0] == 'e') sp_PolyPolyHash_delete(o, argv[i]);
       else if (sp_PolyPolyHash_has_key(h, argv[i])) sp_PolyPolyHash_set(o, argv[i], sp_PolyPolyHash_get(h, argv[i]));
@@ -805,9 +828,7 @@ static int fx_array_hash(sp_RbVal r, const char *name, int argc, sp_RbVal *out) 
       sp_PolyPolyHash_set(h, e, sp_box_int(c.tag == SP_TAG_INT ? c.v.i + 1 : 1));
       continue;
     }
-    if (!fx_is_array(e) || sp_poly_length(e) != 2)
-      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", sp_poly_class_name(e),
-                                           (long long)i));
+    e = fx_to_h_pair(e, i);
     sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
   }
   *out = fx_hash_box(h);

@@ -1112,7 +1112,7 @@ static SP_O0_INLINE const char *sp_str_frozen_name(const char *s) {
   static SP_TLS const char **src = NULL, **frz = NULL;
   static SP_TLS int n = 0, cap = 0;
   if (!s) return NULL;
-  if (((const unsigned char *)s)[-1] != 0xff)
+  if (((const unsigned char *)s)[-1] != SP_STR_MARKER_STATIC)
     return sp_str_dedup_as(s, sp_str_ascii_only(s));
   for (int i = 0; i < n; i++) if (src[i] == s) return frz[i];
   if (n == cap) {
@@ -1132,19 +1132,19 @@ static inline const char *sp_str_freeze_val(const char *s) {
   if (!s) return s;
   if (sp_str_is_locked(s)) sp_raise_locked_str();
   unsigned char m = ((const unsigned char *)s)[-1];
-  if (m == 0xfe) {
+  if (m == SP_STR_MARKER_HEAP) {
     /* a frozen heap string is immortal, as a literal is: the sweep is told */
-    ((unsigned char *)s)[-1] = 0xf1;
+    ((unsigned char *)s)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(s);
     return s;
   }
-  if (m == 0xff || m == 0xf1 || m != 0xfd) {
+  if (m == SP_STR_MARKER_STATIC || m == SP_STR_MARKER_FROZEN || m != SP_STR_MARKER_PAYLOAD) {
     /* rodata literal or already frozen: copy to heap and freeze */
     if (sp_str_is_frozen_val(s)) return s;  /* already heap-frozen */
     size_t n = strlen(s);
     char *r = sp_str_alloc(n);
     memcpy(r, s, n);
-    ((unsigned char *)r)[-1] = 0xf1;
+    ((unsigned char *)r)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(r);
     return r;
   }
@@ -1152,75 +1152,16 @@ static inline const char *sp_str_freeze_val(const char *s) {
 }
 /* String#-@ and #dedup share one frozen String per bytes and encoding.
    The table holds each payload with its owner and is walked from the
-   generated unit's roots. Allocate the copy outside the heap lock and
-   check for a peer's insertion when taking the lock again. */
-static const char **sp_fstr_tab = NULL;
-static size_t sp_fstr_cap = 0, sp_fstr_len = 0;
-static SP_O0_INLINE void sp_mark_fstrings(void) {
-  for (size_t i = 0; i < sp_fstr_cap; i++) sp_mark_string(sp_fstr_tab[i]);
-}
-static const char *sp_fstr_lookup_as(const char *s, int ascii_name) {  /* caller holds the heap lock */
-  if (!sp_fstr_cap) return NULL;
-  size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
-  while (sp_fstr_tab[idx]) {
-    /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
-       String's -@ is no UTF-8 one of the same bytes */
-    if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s) &&
-        sp_str_ascii_name(sp_fstr_tab[idx]) == ascii_name)
-      return sp_fstr_tab[idx];
-    idx = (idx + 1) & mask;
-  }
-  return NULL;
-}
-static SP_O0_INLINE const char *sp_fstr_lookup(const char *s) {
-  return sp_fstr_lookup_as(s, sp_str_ascii_name(s));
-}
-static SP_O0_INLINE void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
-  if (sp_fstr_cap == 0 || sp_fstr_len * 2 >= sp_fstr_cap) {
-    size_t nc = sp_fstr_cap ? sp_fstr_cap * 2 : 64;
-    const char **ntab = (const char **)calloc(nc, sizeof(const char *));
-    if (!ntab) sp_oom_die();
-    for (size_t i = 0; i < sp_fstr_cap; i++) {
-      const char *k = sp_fstr_tab[i];
-      if (!k) continue;
-      size_t idx = (size_t)(sp_str_hash(k) & (nc - 1));
-      while (ntab[idx]) idx = (idx + 1) & (nc - 1);
-      ntab[idx] = k;
-    }
-    free(sp_fstr_tab); sp_fstr_tab = ntab; sp_fstr_cap = nc;
-  }
-  size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(f) & mask);
-  while (sp_fstr_tab[idx]) idx = (idx + 1) & mask;
-  sp_fstr_tab[idx] = f; sp_fstr_len++;
-}
-/* A generated unit with frozen literals completes this tentative
-   definition after including the runtime. Otherwise it defaults to NULL.
-   The first intern request (including boxed unary minus) seeds the table
-   under the heap lock. */
+   generated unit's roots; it is the unit's own, its frozen literals its
+   first entries, and lib/sp_string.c compiles the code that keeps it. A
+   generated unit with frozen literals completes the tentative definition
+   of sp_fzl_lits after including the runtime. Otherwise it defaults to
+   NULL. The first intern request (including boxed unary minus) seeds the
+   table under the heap lock. */
+static sp_fstr_table sp_fstr_tab;
 static const char *const *sp_fzl_lits;
-static SP_O0_INLINE void sp_fzl_intern(void) {
-  if (SP_LIKELY(!sp_fzl_lits)) return;
-  for (const char *const *p = sp_fzl_lits; *p; p++)
-    if (!sp_fstr_lookup(*p)) sp_fstr_insert(*p);
-  sp_fzl_lits = NULL;
-}
 static const char *sp_str_dedup_as(const char *s, int ascii_name) {
-  SP_HEAP_LOCK();
-  sp_fzl_intern();
-  const char *hit = sp_fstr_lookup_as(s, ascii_name);
-  SP_HEAP_UNLOCK();
-  if (hit) return hit;
-  SP_GC_ROOT_STR(s);
-  sp_String *copy = sp_String_freeze(sp_String_new_unfrozen(s));
-  copy->ascii_name = ascii_name;
-  SP_GC_ROOT(copy);
-  const char *f = sp_String_cstr(copy);
-  SP_HEAP_LOCK();
-  const char *hit2 = sp_fstr_lookup(f);  /* another thread may have won the race */
-  if (hit2) { SP_HEAP_UNLOCK(); return hit2; }
-  sp_fstr_insert(f);
-  SP_HEAP_UNLOCK();
-  return f;
+  return sp_fstr_dedup(&sp_fstr_tab, &sp_fzl_lits, s, ascii_name);
 }
 static SP_O0_INLINE const char *sp_str_dedup(const char *s) {
   return sp_str_dedup_as(s, sp_str_ascii_name(s));
@@ -1237,59 +1178,21 @@ static inline const char *sp_str_uminus_val(const char *s) {
   SP_GC_ROOT_STR(s);
   owner = sp_String_new_shared(s);
   SP_GC_ROOT(owner);
-  s = sp_String_cstr(owner);
-  SP_HEAP_LOCK();
-  sp_fzl_intern();
-  const char *hit = sp_fstr_lookup(s);
-  if (!hit) { sp_fstr_insert(s); hit = s; }
-  SP_HEAP_UNLOCK();
-  return hit;
+  return sp_fstr_intern(&sp_fstr_tab, &sp_fzl_lits, sp_String_cstr(owner));
 }
 /* Typed Symbol#name keeps one frozen String per Symbol. The generated
-   unit owns this cache; the bytes reader preserves its canonical handle's
-   counted payload. Native and boxed names share this owner. */
-static sp_String **sp_sym_name_tab = NULL;
-static sp_int sp_sym_name_cap = 0;
+   unit owns this cache, as its Symbol ids are its own; lib/sp_string.c
+   compiles the code that fills it. The bytes reader preserves its
+   canonical handle's counted payload. Native and boxed names share this
+   owner. */
+static sp_sym_name_cache sp_sym_name_tab;
 static SP_O0_INLINE SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
 {
-  /* Even counted static spellings must enter the encoding-aware
-     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
-  if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
-  SP_HEAP_LOCK();
-  sp_String *hit = id < sp_sym_name_cap ? sp_sym_name_tab[id] : NULL;
-  SP_HEAP_UNLOCK();
-  if (hit) return hit;
-  const char *nm = sp_sym_to_s_frozen(id);
-  /* The symbol table already caches by id. Do not populate the static
-     address cache for every symbol in the program. */
-  sp_String *f = sp_String_new_shared(sp_str_dedup_as(nm, sp_str_ascii_only(nm)));
-  SP_GC_ROOT(f);
-  SP_HEAP_LOCK();
-  if (id >= sp_sym_name_cap) {
-    sp_int nc = sp_sym_name_cap ? sp_sym_name_cap : 64;
-    while (nc <= id) nc *= 2;
-    sp_String **t = (sp_String **)realloc(sp_sym_name_tab, sizeof *t * (size_t)nc);
-    if (!t) {
-      SP_HEAP_UNLOCK();
-      sp_raise_cls("NoMemoryError", "failed to grow the Symbol name cache");
-      return NULL;
-    }
-    for (sp_int i = sp_sym_name_cap; i < nc; i++) t[i] = NULL;
-    sp_sym_name_tab = t; sp_sym_name_cap = nc;
-  }
-  if (sp_sym_name_tab[id]) f = sp_sym_name_tab[id];   /* another thread's first */
-  else sp_sym_name_tab[id] = f;
-  SP_HEAP_UNLOCK();
-  return f;
+  return sp_sym_name_handle_in(&sp_sym_name_tab, &sp_fstr_tab, &sp_fzl_lits, id);
 }
 static SP_O0_INLINE SP_UNUSED const char *sp_sym_name_str(sp_sym id)
 {
   return sp_String_cstr(sp_sym_name_handle(id));
-}
-static SP_O0_INLINE void sp_mark_sym_names(void)
-{
-  for (sp_int i = 0; i < sp_sym_name_cap; i++)
-    if (sp_sym_name_tab[i]) sp_gc_mark(sp_sym_name_tab[i]);
 }
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 /* The cold extension runtime reads this unit's canonical Symbol name. */
@@ -1538,21 +1441,13 @@ static inline sp_RbVal sp_env_box_read(sp_RbVal v) {
   return v;
 }
 
-/* Mark active in-flight exception messages. Most raises pass string
-   literals (rodata, marker byte ≠ 0xfe → no-op for sp_mark_string),
-   but raises that build messages dynamically via sp_sprintf (e.g.
-   sp_str_to_i_strict's `"invalid value for Integer(): \"%s\""`)
-   hand a heap-allocated string to sp_raise_cls. Without marking, a
-   GC cycle between the raise and the rescue handler reading the
-   message would sweep the message and leave sp_exc_msg[i] dangling.
-   The helper itself is defined further down (after sp_exc_msg /
-   sp_exc_top are declared); only the prototype lives here. */
-static void sp_mark_in_flight_exceptions(void);
-/* Mark the current fiber's in-flight proc-return values; defined with the
-   proc-return machinery (sp_proc_home) further down. */
-static void sp_mark_proc_homes(void);
-/* Mark in-flight valued-break values; defined with the sp_brk machinery. */
-static void sp_mark_brk_vals(void);
+/* The in-flight exception state, the proc-return homes and the break and
+   throw values are marked by lib/sp_exc.c: it owns what they walk, and a
+   marker here was compiled into every program. The at_exit hooks are the
+   TU's own (the table is static below). */
+void sp_mark_in_flight_exceptions(void);   /* lib/sp_exc.c */
+void sp_mark_proc_homes(void);   /* lib/sp_exc.c */
+void sp_mark_brk_vals(void);   /* lib/sp_exc.c */
 /* Mark the registered at_exit hooks; defined with the hook table further down. */
 static void sp_mark_at_exit_hooks(void);
 
@@ -1601,9 +1496,9 @@ SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
      than in every program */
   sp_mark_rt_roots();
   SP_GLB_PHASE("globals:fstrings");
-  sp_mark_fstrings();
+  sp_fstr_mark(&sp_fstr_tab);
   SP_GLB_PHASE("globals:symbol-names");
-  sp_mark_sym_names();
+  sp_sym_name_cache_mark(&sp_sym_name_tab);
   SP_GLB_PHASE("globals:exceptions");
   sp_mark_in_flight_exceptions();
   SP_GLB_PHASE("globals:proc-homes");
@@ -1986,6 +1881,18 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
   if (sp_class_sclass_p(c))
     sp_raise_cls("NotImplementedError", "spinel: the ancestry of a singleton class is not modeled");
 }
+/* The superclass of a builtin class, by its id or its name; nil for
+   BasicObject's and Object for an id it does not know (lib/sp_poly_cold.c).
+   The generated class-chain walks step through it past a program's classes. */
+sp_Class sp_builtin_superclass(sp_Class c);
+/* The builtin class of a boxed runtime value (SP_TAG_OBJ, a negative
+   cls_id other than a Method's), for the generated sp_poly_get_class
+   (lib/sp_poly_cold.c). */
+sp_Class sp_poly_builtin_class(sp_RbVal v);
+/* The ancestors walk past a program's classes, from builtin class cur,
+   handing each ancestor to the program's step (lib/sp_poly_cold.c). */
+int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal));
 /* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
    a strcmp. Out of line, it is compiled once per program instead of at each
    of the dozens of places sp_class_eq inlines into (the ancestors walk behind
@@ -2008,6 +1915,15 @@ static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
   if (!a.name && !b.name) return a.cls_id == b.cls_id;
 #endif
   return sp_class_eq_by_name(a, b);
+}
+/* The id sp_class_eq compares a class with no name by, against a builtin's
+   (whose own id is its own): a reopening's is the builtin's. */
+static inline sp_int sp_class_eq_id(sp_int id) {
+#ifdef SP_TU_REOPENS_BUILTIN_CLASS
+  return sp_reopened_builtin_id(id);
+#else
+  return id;
+#endif
 }
 const char *sp_poly_to_s(sp_RbVal v);   /* defined below; used by the user-object arm */
 struct sp_OpenStruct_s;
@@ -2721,8 +2637,49 @@ sp_bool sp_poly_has_binop(sp_RbVal recv, const char *op);
    so a fold whose accumulator widened to poly still reaches Money#+ (#2886). */
 /* Method/UnboundMethod #inspect/#to_s: the compile-time rendering stamped on
    the object at construction; a target-unknown Method falls back to the name. */
+/* The rendering of Method#unbind of a Method whose compile-time rendering is
+   `#<Method: Recv(Owner)#name(...)>`, `#<Method: Owner#name(...)>` or the
+   singleton form `Recv(Owner).name(...)`: `#<UnboundMethod: Owner#name(...)>`,
+   and `#<UnboundMethod: #<Class:Owner>#name(...)>` for a singleton method.
+   The text is read from the name: the separator is the first `#name(` or
+   `.name(`, so an operator name (`<=>`, `<`, `<<`) is not scanned for. The
+   owner is the last parenthesized class of what precedes it; a
+   keyword_init Struct class owner is written as Class#inspect writes it. */
+static const char *sp_method_unbound_desc(const char *d, const char *name, sp_Class owner) {
+  static const char pre[] = "#<Method: ";
+  const size_t pl = sizeof pre - 1, nl = name ? strlen(name) : 0;
+  const char *p = d + pl, *sep = NULL;
+  if (!nl) return d;
+  for (const char *e = p; *e && !sep; e++)
+    if ((*e == '#' || *e == '.') && e > p && strncmp(e + 1, name, nl) == 0 && e[1 + nl] == '(') sep = e;
+  if (!sep) return d;
+  const char *own = p;
+  size_t ol = (size_t)(sep - p);
+  if (ol > 0 && sep[-1] == ')') {
+    int dd = 0;
+    const char *q = sep - 1;
+    for (; q > p; q--) {
+      if (*q == ')') dd++;
+      else if (*q == '(' && --dd == 0) break;
+    }
+    if (q > p && strncmp(q, "(keyword_init: true)", (size_t)(sep - q)) != 0) {
+      own = q + 1;
+      ol = (size_t)(sep - 1 - own);
+    }
+  }
+  if (*sep == '.') return sp_sprintf("#<UnboundMethod: #<Class:%.*s>#%s", (int)ol, own, sep + 1);
+  /* (a keyword_init Struct class owner: its Class#inspect carries the suffix) */
+  const char *oi = !sp_class_nil_p(owner) && sp_class_inspect_name_fn ? sp_class_inspect_name_fn(owner) : NULL;
+  if (oi && strncmp(oi, own, ol) == 0 && strcmp(oi + ol, "(keyword_init: true)") == 0)
+    return sp_sprintf("#<UnboundMethod: %s%s", oi, sep);
+  return sp_sprintf("#<UnboundMethod: %.*s%s", (int)ol, own, sep);
+}
 static SP_O0_INLINE const char *sp_method_desc_cstr(sp_BoundMethod *m) {
   if (!m) return SPL("#<Method>");
+  if (m->desc && m->unbound && strncmp(m->desc, "#<Method: ", 10) == 0) {
+    m->desc = sp_method_unbound_desc(m->desc, m->name, m->owner);
+    sp_gc_wb(m);
+  }
   if (m->desc) return m->desc;
   if (sp_bm_desc_fn) return sp_bm_desc_fn(m);
   return sp_sprintf("#<Method: %s>", m->name ? m->name : "?");
@@ -3305,6 +3262,11 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
 static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_str_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_String_cstr_nil(sp_poly_arg_str_obj(v));
   return sp_poly_to_s(v);
+}
+sp_RbVal sp_rbs_str_arg_obj(sp_RbVal v);
+static SP_INLINE sp_RbVal sp_rbs_str_arg(sp_RbVal v) {
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) return sp_rbs_str_arg_obj(v);
+  return v;
 }
 static SP_INLINE const char *sp_poly_arg_str(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
@@ -6090,11 +6052,37 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* A stepped Range materialized into an Array ((..10).step(2).to_a): its
+   walk starts from the begin, nil for a beginless one, CRuby's TypeError
+   (a Float walk converts it first). The step has been read by then. */
+static SP_O0_INLINE SP_UNUSED void sp_range_step_beg_chk(int nobeg, int flt) {
+  if (nobeg) sp_raise_cls("TypeError", flt ? "no implicit conversion to float from nil" : "nil can't be coerced into Integer");
+}
+/* Integer#[]'s typed Range argument: CRuby reads each bound by to_int, so
+   an infinite Float bound is its FloatDomainError (`1[3..Float::INFINITY]`),
+   where an Array's reader raises RangeError; sp_range_ix otherwise. */
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_range(sp_Range r) {
+  if (r.fe && !isfinite(r.fend)) sp_float_to_i_checked_slow(r.fend);
+  return sp_range_ix(r);
+}
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_frange(sp_FloatRange f) {
+  if (!(f.omitted & SP_FRANGE_NO_BEGIN) && !isfinite(f.first)) sp_float_to_i_checked_slow(f.first);
+  if (!(f.omitted & SP_FRANGE_NO_END) && !isfinite(f.last)) sp_float_to_i_checked_slow(f.last);
+  return sp_frange_ix(f);
+}
 /* Integer#[] with its one argument boxed: a Range is the bit field above,
    anything else the single bit index (sp_poly_bit_index_arg). The bit index
    took every boxed argument before, and a Range raised its TypeError. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_int_aref_poly(sp_int n, sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) {
+    /* CRuby reads the Range's bounds by to_int: an infinite or NaN Float
+       bound is its FloatDomainError (`1[3..Float::INFINITY]`), where the
+       Array readers' NUM2LONG is a RangeError */
+    sp_RbVal lo = sp_poly_range_begin_v(v), hi = sp_poly_range_end_v(v);
+    if (lo.tag == SP_TAG_FLT && !isfinite(lo.v.f)) sp_float_to_i_checked_slow(lo.v.f);
+    if (hi.tag == SP_TAG_FLT && !isfinite(hi.v.f)) sp_float_to_i_checked_slow(hi.v.f);
+    return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  }
   return sp_int_bit(n, sp_poly_bit_index_arg(v));
 }
 const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a);
@@ -8669,6 +8657,9 @@ int sp_exc_protect(void (*fn)(void *), void *ctx);   /* lib/sp_exc.c */
    is inspected: an inspect that raises and rescues takes none of it. */
 SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key);
 SP_NORETURN void sp_raise_key_not_found(sp_RbVal key);
+/* ...with the key's whole inspect (ENV.fetch, Thread#fetch): Hash#fetch's
+   cuts it short */
+SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key);
 /* Array#join for a mixed-element (poly) array: to_s each element via
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
@@ -9141,6 +9132,9 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    the [member, value] pairs Struct#to_h yields, where the value's own map
    yields its values; anything else is walked as it is. */
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
+/* `x.to_h { ... }` on a boxed value: the block runs on each element (a Hash's and a Struct's key and value as two
+   values), and each answer is checked as it comes, with Array#to_h's message for an Array and Enumerable's else */
+sp_RbVal sp_poly_to_h_blk(sp_RbVal v, struct sp_Proc *blk);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
 /* Hash#slice probes with the supplied key. Only an ordinary Hash can
    snapshot a mutable String before the probe. An identity Hash must
@@ -9905,7 +9899,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVa
   if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
-  sp_raise_key_not_found(key);
+  sp_raise_key_not_found_whole(key);
   return sp_box_nil();
 }
 /* Integer-returning counterpart of sp_poly_index_poly for `poly[int]` where
@@ -9995,6 +9989,9 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
     /* (a Queue refuses to freeze, as the typed call raises: CRuby's
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
+    /* (a Regexp is the regexp engine's own allocation, with no GC header to
+       mark, and frozen already, as the typed Regexp#frozen? answers) */
+    if (v.cls_id == SP_BUILTIN_REGEX) return v;
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10022,6 +10019,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the
@@ -10132,17 +10131,20 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 void sp_bivar_inspect_at(sp_String *s, const void *obj, sp_int pos, int sep);
 void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos);
-/* A name on a builtin value (a boxed receiver the map holds) cannot be set on
-   or removed from a frozen one: FrozenError. A class value keeps its ivars
-   elsewhere and is not checked. */
-SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
-  if (sp_poly_frozen(o) && o.tag != SP_TAG_CLASS) {
+/* Reflective writes to class slots and builtin map entries report
+   the same frozen receiver, before changing either store. */
+SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
+  if (sp_poly_frozen(o)) {
     /* rooted: the receiver's inspect allocates before the message is built */
     SP_GC_ROOT_RBVAL(o);
     const char *what = sp_str_concat((&("\xff" "can't modify frozen ")[1]), sp_poly_class_name(o));
     SP_GC_ROOT_STR(what);
     sp_raise_frozen_obj(o, what);
   }
+}
+/* A class checks before dispatching to its declared slot or the map. */
+SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
+  if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   sp_bivar_frozen_check(o);
@@ -10483,6 +10485,8 @@ sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val);
    boxed element accessors. */
 void sp_poly_shuffle_bang_r(sp_RbVal a, sp_Random *g);
 static SP_O0_INLINE sp_RbVal sp_poly_shuffle_r(sp_RbVal a, sp_Random *g) {
+  /* (g may be a Random the call's own argument made: the copy allocates) */
+  SP_GC_ROOT(g);
   sp_RbVal cp = sp_poly_dup(a, 0); SP_GC_ROOT_RBVAL(cp);
   sp_poly_shuffle_bang_r(cp, g);
   return cp;
@@ -10721,13 +10725,14 @@ static inline int sp_ivar_sort(int *ix, sp_ivrank *rk, int n) {
 }
 /* Builtin values have no ivar slots, but reflection still validates a
    dynamic name before answering nil/false or raising for a frozen set. */
-static SP_O0_INLINE void sp_ivar_name_check(sp_RbVal value) {
+static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   SP_GC_ROOT_RBVAL(value);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) ||
       sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
+  return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a
    Symbol or String indexes, as CRuby's rb_struct_pos takes one: converted
@@ -11410,6 +11415,19 @@ static SP_O0_INLINE double sp_io_wait_interval(sp_RbVal value) {
   if (isinf(seconds)) sp_raise_cls("RangeError", "Inf out of Time range");
   return seconds;
 }
+static SP_O0_INLINE double sp_io_select_timeout(double seconds) {
+  if (seconds < 0.0)
+    sp_raise_cls("ArgumentError", "time interval must not be negative");
+  if (isnan(seconds)) sp_raise_cls("RangeError", "NaN out of Time range");
+  if (isinf(seconds)) return -1.0;
+  return seconds;
+}
+static SP_O0_INLINE double sp_io_select_interval(sp_RbVal value) {
+  /* an Integer past the C long is a RangeError, as CRuby's conversion to a long; it must not reach the infinity
+     that stands for no timeout */
+  if (value.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_io_select_timeout(sp_poly_time_interval(value));
+}
 static SP_O0_INLINE sp_File *sp_io_wait_timeout(sp_File *f, sp_RbVal value, sp_int kind) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(value);
   SP_IO_OPEN(f);
@@ -11808,9 +11826,6 @@ extern SP_TLS void *sp_pending_cause;
    body takes it as its cause, the way a raise inside a rescue takes $! (#3745). */
 extern SP_TLS void *sp_inflight_cause;
 static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
-/* A bare `raise` re-raises the handled exception itself, keeping the cause it
-   already carries rather than becoming its own cause (#3745). */
-extern SP_TLS int sp_reraise_current;
 /* An exception passing on (a rescue that does not match it, a modifier
    rescue that catches StandardError only): sp_raise_cls raises it again from
    the landing, and snapshotting the stack there replaced the frames below
@@ -11886,9 +11901,9 @@ int sp_cext_handled_push(void *e) {
 }
 void sp_cext_handled_restore(int mark) { sp_rescue_sp = mark; }
 #endif
-/* SP_CLEANUP target: an ensure body that pushed the exception in flight
-   as $! gives the handler stack back however it is left */
-static inline void sp_rescue_sp_restore(int *p) { sp_rescue_sp = *p; }
+/* An exit can already have popped surrounding rescue handlers.
+   Drop only the exception this scope pushed for $!. */
+static inline void sp_rescue_pop_if_pushed(int *pushed) { if (*pushed) sp_rescue_sp--; }
 /* The exception an ensure catches to raise again once its body has run. A
    String raise carries no object until a rescue makes one, and the cause it
    was raised with (an explicit `cause:`, or the one in flight) waits in
@@ -11942,29 +11957,10 @@ static SP_O0_INLINE sp_StrArray *sp_backtrace_captured(void) {
 /* A rescue's exception takes the backtrace of the raise it lands from, unless
    it has one: the frames a --debug build captured, or in a release build the
    raise point's frame alone, kept as the site and made into its backtrace
-   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it */
-static SP_O0_INLINE void sp_exc_take_backtrace(sp_Exception *e) {
-  /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
-     it by set_backtrace is raised as a copy, sp_raise_exc) */
-  if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
-#if SP_BT_AVAILABLE
-  /* (a debug build's: the frames, kept as they are and named when the
-     backtrace is read, sp_exc_backtrace: naming them starts atos or
-     addr2line, which a rescue that never reads it waited for) */
-  if (sp_bt_enabled) {
-    SP_GC_ROOT(e);
-    sp_IntArray *f = sp_IntArray_new_cap(sp_bt_n > 0 ? sp_bt_n : 1);
-    for (int i = 0; i < sp_bt_n; i++) f->data[i] = (sp_int)(uintptr_t)sp_bt_buf[i];
-    f->len = sp_bt_n;
-    /* the barrier after the allocation */
-    sp_gc_wb((void *)e);
-    e->bt_frames = f;
-    e->raise_site = &sp_raise_site_none;   /* (a raise's frames) */
-    return;
-  }
-#endif
-  e->raise_site = sp_raise_last_site ? sp_raise_last_site : &sp_raise_site_none;
-}
+   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it.
+   Out of line (lib/sp_exc.c): inlined, it was compiled into every rescue site
+   and into sp_at_exit_begin, ~670 RTL lines of every program. */
+void sp_exc_take_backtrace(sp_Exception *e);   /* lib/sp_exc.c */
 
 /* The current stack, captured now (for Kernel#caller). */
 static SP_O0_INLINE sp_StrArray *sp_caller_now(void) {
@@ -12028,6 +12024,22 @@ extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the schedu
 extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
+/* A dynamic rescue operand can run another rescue using this same
+   exception slot. Keep the original on the handled stack as $! while
+   the operand runs, including its cause and raise site. */
+static inline sp_Exception *sp_exc_match_begin(const char *cls, const char *msg) {
+  sp_Exception *e = sp_exc_ending_obj(cls, msg, sp_exc_obj[sp_exc_top], sp_pending_cause);
+  sp_rescue_push(e);
+  sp_pending_cause = NULL;
+  sp_exc_take_backtrace(e);
+  return e;
+}
+static inline void sp_exc_match_end(sp_Exception *e, const char *cls, const char *msg) {
+  sp_exc_obj[sp_exc_top] = e;
+  sp_exc_cls[sp_exc_top] = cls;
+  sp_exc_msg[sp_exc_top] = msg;
+  sp_last_exc_cls = cls;
+}
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
 /* Print an uncaught exception in CRuby's tail format. Factored out because two
    places print it now: the end of sp_raise_cls, and a hook whose own exception
@@ -12044,6 +12056,7 @@ static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery be
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
 sp_Proc *sp_poly_hash_to_proc(sp_RbVal h);
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
+sp_Proc *sp_default_proc_chk(sp_Proc *p);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
    block is decided at run time (`m(&(cond ? nil : pr))`) writes exactly that.
@@ -12265,29 +12278,7 @@ extern void sp_re_set_error_handler(void (*fn)(const char *msg));
    clears its own here, and a worker that parks for another's collection
    clears its own when it publishes (sp_publish_worker_roots), since only the
    owner may write its thread-local window. */
-static SP_O0_INLINE void sp_exc_clear_above_window(void) {
-  for (int i = sp_exc_top + 1; i < SP_EXC_STACK_MAX; i++) {
-    sp_exc_obj[i] = NULL;
-    sp_exc_msg[i] = NULL;
-  }
-}
-static SP_O0_INLINE void sp_mark_in_flight_exceptions(void) {
-  /* <=: a rescue arm pops its frame (sp_exc_top--) BEFORE materializing the
-     exception from the popped slot, and that materialization allocates -- the
-     just-consumed message/object at [sp_exc_top] must survive it. */
-  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
-    sp_mark_string(sp_exc_msg[i]);
-    if (sp_exc_obj[i]) sp_gc_mark(sp_exc_obj[i]);  /* carried subclass object + its ivars */
-  }
-  sp_exc_clear_above_window();
-  if (sp_pending_exc_obj) sp_gc_mark(sp_pending_exc_obj);
-  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
-  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
-  for (int i = 0; i < sp_rescue_sp; i++)
-    if (sp_exc_handling[i]) sp_gc_mark(sp_exc_handling[i]);  /* handled exceptions */
-  if (sp_at_exit_errinfo) sp_gc_mark(sp_at_exit_errinfo);
-}
-
+void sp_exc_clear_above_window(void);   /* lib/sp_exc.c */
 /* sp_Exception: first-class exception object. cls_name is a pointer
    to the per-class const string literal emitted by codegen
    (sp_class_names[] entry; not GC-managed). msg is GC-managed
@@ -12366,6 +12357,16 @@ static SP_O0_INLINE void sp_raise_exc(volatile sp_Exception *ve) {
   /* a message never given is the class name, as #message answers it */
   sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
 }
+/* An ensure may be unwinding a different exception from the one
+   caught by the surrounding rescue. Raise the active object, including
+   the ordinary copy rules for a frozen exception with a backtrace. */
+static SP_NORETURN SP_COLD SP_UNUSED void sp_raise_bare(void) {
+  sp_Exception *e = sp_cur_handled();
+  if (!e) sp_raise_cls("RuntimeError", sp_exc_no_msg);
+  sp_raise_exc(e);
+  SP_UNREACHABLE();
+}
+
 /* A dispatcher's raise of NoMethodError for a call that finds no method,
    out of line so the call that does not raise carries nothing for it: the
    error names the method and holds the receiver and the call's arguments,
@@ -12886,26 +12887,6 @@ static SP_O0_INLINE SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value = the valued break (#3024) */
   sp_raise_cls("LocalJumpError", "break from proc-closure");
 }
-/* GC: the in-flight break values -- ensures between the throw and the landing
-   can allocate and collect. Called from sp_re_mark_globals. */
-static SP_O0_INLINE void sp_mark_brk_vals(void) {
-  for (int i = 0; i < sp_brk_top; i++) sp_mark_rbval(sp_brk_val[i]);
-  /* in-flight catch/throw values: same throw-to-landing lifetime story
-     (slots are nil-initialized at catch entry, so every entry is valid) */
-  for (int i = 0; i < sp_catch_top; i++) sp_mark_rbval(sp_catch_val[i]);
-  /* cause chain in flight between a raise and its handler */
-  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
-  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
-  if (sp_explicit_cause) sp_gc_mark(sp_explicit_cause);
-  /* introspection values staged between a raise and its handler */
-  if (sp_pending_exc_flags & 1) sp_mark_rbval(sp_pending_exc_recv);
-  if (sp_pending_exc_flags & 2) sp_mark_rbval(sp_pending_exc_key);
-  if (sp_pending_exc_flags & 4) sp_mark_rbval(sp_pending_exc_val);
-  /* installed Signal.trap proc handlers stay live */
-  for (int si = 0; si < SP_SIG_MAX; si++)
-    if (sp_trap_proc[si]) sp_gc_mark(sp_trap_proc[si]);
-}
-
 /* ---- non-lambda proc `return` (non-local return to the home method) -------
    A non-lambda proc's `return` returns from the method that created the proc.
    The home method declares a `sp_proc_home` node on its own C stack and links it
@@ -12962,13 +12943,6 @@ static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
    `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
    it itself. */
 static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
-/* GC: mark the current fiber's chain of in-flight return values (suspended fibers
-   are handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
-   is delivered, so this is cheap and safe when no return is in flight. */
-static SP_O0_INLINE void sp_mark_proc_homes(void) {
-  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
-}
-
 #ifdef SP_THREADS
 /* Stop-the-world support: push this worker's per-worker in-flight GC roots --
    pending exception objects and proc-return home values, both thread-local --
@@ -13093,6 +13067,16 @@ void *sp_exc_cur_obj(void)       { return sp_exc_top > 0 ? sp_exc_obj[sp_exc_top
 /* Re-raise a fiber's unhandled exception in the resumer's context (the fiber
    trampoline caught it on the fiber's stack, then returned cooperatively). */
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);   /* lib/sp_exc.c */
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
+sp_Exception *sp_exc_prepare_cause(const char *cls, const char *msg, void *obj, int has_cause, void *cause);
+static SP_O0_INLINE void *sp_exc_check_cause_val(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_OBJ && v.v.p &&
+      (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)))
+    return v.v.p;
+  sp_raise_cls("TypeError", "exception object expected");
+  return NULL;
+}
 
 
 /* File metadata predicates (sp_file_directory/file/exist/delete) moved to
@@ -13861,6 +13845,7 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut);
    replacement */
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
+const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once);
 /* A key or value the typed original has no representation for: the
    sibling of sp_raise_writeback_kind for a hash. */
 SP_NORETURN SP_COLD void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into);
@@ -15506,6 +15491,22 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
 }
 
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth);
+/* What chunk does with an element, given the key its block answers (CRuby's
+   chunk_ii): nil and :_separator drop the element and end the run, :_alone
+   makes a run of the one element, and any other Symbol beginning with an
+   underscore is reserved. */
+typedef enum { SP_CHUNK_KEY, SP_CHUNK_DROP, SP_CHUNK_ALONE } sp_ChunkKeyRole;
+static inline sp_ChunkKeyRole sp_chunk_key_role(sp_RbVal key) {
+  if (key.tag == SP_TAG_NIL) return SP_CHUNK_DROP;
+  if (key.tag != SP_TAG_SYM) return SP_CHUNK_KEY;
+  sp_sym id = (sp_sym)key.v.i;
+  const char *name = sp_sym_to_s(id);
+  if (!name || name[0] != '_') return SP_CHUNK_KEY;
+  /* By id, not by spelling: :"_alone\0x" is reserved too. */
+  if (id == sp_sym_intern("_separator")) return SP_CHUNK_DROP;
+  if (id == sp_sym_intern("_alone")) return SP_CHUNK_ALONE;
+  sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
+}
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
 /* any?, all? and none? test what the block answers, or, given no block
    (a send handing on a method's `&b` that holds nil), the item itself */
@@ -16171,7 +16172,7 @@ SP_NO_POLY_FALLBACK sp_sym sp_sym_intern_n(const char *s, size_t n) { (void)s; (
    other cases; at -Oz that call and the adoption were not inlined, and an
    interpolated String paid both calls (#10651) */
 static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfe) {
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_HEAP) {
     sp_str_hdr *h = ((sp_str_hdr *)(void *)(s - 1)) - 1;
     sp_String *o = (sp_String *)(void *)h->next;
     if (o && (const char *)(o + 1) == (const char *)h) {
@@ -16180,7 +16181,7 @@ static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const 
 #ifdef SP_THREADS
       SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
 #endif
-      ((unsigned char *)s)[-1] = 0xfd;
+      ((unsigned char *)s)[-1] = SP_STR_MARKER_PAYLOAD;
       return o;
     }
   }
@@ -16196,7 +16197,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfd && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
@@ -16207,7 +16208,7 @@ static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) 
    (the receiver, as CRuby's mutator answers); other bytes were a String no
    one holds, and the new bytes are the answer (emit_str_mut_writeback) */
 static inline const char *sp_strface_write_through(const char *recv, const char *nb) {
-  if (recv && nb && ((const unsigned char *)recv)[-1] == 0xfd) {
+  if (recv && nb && ((const unsigned char *)recv)[-1] == SP_STR_MARKER_PAYLOAD) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(recv))->next;
     if (o) { SP_GC_ROOT_STR(nb); sp_String_set_bin_enc(o, nb); return o->data; }
   }

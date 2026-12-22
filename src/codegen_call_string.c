@@ -1303,13 +1303,13 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-enum { SBI_NONE = 0, SBI_LINE, SBI_CHAR, SBI_BYTE, SBI_CODEPOINT };
+enum { SBI_NONE = 0, SBI_LINE, SBI_CHAR, SBI_CLUSTER, SBI_BYTE, SBI_CODEPOINT };
 
 static int lookup_str_block_iter(const char *name) {
   static const NameOpRow rows[] = {
     { "each_line", SBI_LINE }, { "lines", SBI_LINE }, { "each_char", SBI_CHAR },
     { "chars", SBI_CHAR }, { "each_byte", SBI_BYTE }, { "bytes", SBI_BYTE },
-    { "codepoints", SBI_CODEPOINT },
+    { "codepoints", SBI_CODEPOINT }, { "each_grapheme_cluster", SBI_CLUSTER },
   };
   return lookup_name_op(rows, sizeof(rows) / sizeof(rows[0]), name);
 }
@@ -1389,7 +1389,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     int is_cp = sbi == SBI_CODEPOINT;
     /* grapheme_clusters and each_grapheme_cluster walk clusters, in their
        own name */
-    int graph = sbi == SBI_CHAR && node_is_grapheme(nt, id);
+    int graph = sbi == SBI_CLUSTER || (sbi == SBI_CHAR && node_is_grapheme(nt, id));
     const char *nm_ech = graph ? nt_str(nt, id, "written_name") : name;
     if (!nm_ech) nm_ech = name;
     Scope *cs_ech = p0 ? comp_scope_of(c, id) : NULL;

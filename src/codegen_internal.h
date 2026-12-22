@@ -59,10 +59,8 @@ static inline void emit_indent(Buf *b, int n) {
 /* A String's grapheme_clusters or each_grapheme_cluster, which the analysis
    renames to chars or each_char and marks (demr_rewrite_grapheme): the
    emission is the characters' with the cluster helpers in their place. */
-extern int g_grapheme_call;
 static inline int node_is_grapheme(const NodeTable *nt, int id) {
   if (id < 0) return 0;
-  if (id == g_grapheme_call) return 1;
   const char *wn = nt_str(nt, id, "written_name"), *nm = nt_str(nt, id, "name");
   return wn && nm && ((sp_streq(wn, "grapheme_clusters") && sp_streq(nm, "chars")) ||
                       (sp_streq(wn, "each_grapheme_cluster") && sp_streq(nm, "each_char")));
@@ -142,13 +140,23 @@ const char *raise_fn(const char *fn);
 /* Inlining a yielding method: method-local names are renamed (to avoid
    clashing with the call site's locals), and yield emits the active
    block's body. g_block_id is the current BlockNode for yield (-1 if
-   none). The rename map holds only the inlined method's locals. */
+   none). The table grows as entries are pushed (ren_push), so no entry is
+   ever refused. MAX_RENAME is no bound of the table's: it is the budget of
+   a splice, past which a yielding method's splice (emit_inline_call_x) runs
+   the method's written proc form instead; one with no written clone to run
+   splices anyway. A construction into a yielding initialize has no other
+   code to run and always splices. (The super splice still declines past it,
+   to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
+/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
+   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+#define ORDERED_BIND_MAX 64
 typedef struct {
-  Buf from[MAX_RENAME];
-  Buf to[MAX_RENAME];
-  int n;
+  Buf *from;
+  Buf *to;
+  int n, cap;
 } CgRenames;
+void ren_reserve(int need);
 extern CgRenames g_ren;
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Entries copied aside while the table is cut back below them. */
@@ -349,6 +357,8 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 #define ONE_SA_GE ("_e")
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
+/* temp t is declared again in another form: a rewound g_tmp (a trial emission) hands out a number whose mark is stale */
+void one_face_clear(int t);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
 static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
@@ -459,6 +469,9 @@ typedef struct {
    and temporary travel together across nested dispatches and rollback. */
 typedef struct { int call, tmp; } CgCtorBlock;
 
+/* A redo or retry returns to the frame depths at its label. */
+typedef struct { int label, exc_base, rescue_base, ensure_base; } CgRestart;
+
 typedef struct {
   TyKind        ret_type;
   int           ret_handle;
@@ -493,9 +506,7 @@ typedef struct {
   int           rescue_save_depth;
   int           ensure_depth;
   int           redo_depth;
-  const char   *rescue_cls;
-  const char   *rescue_msg;
-  const char   *retry_label;
+  CgRestart     retry;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
   int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
@@ -615,7 +626,9 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
    MAX_ARG_OVERRIDE and falls back when there is none; the table always
    holds that many past its fill (argov_reserve). */
 #define MAX_ARG_OVERRIDE 64
-#define ARGOV_TEXT_LEN 160
+/* (room for a text naming two locals of SP_NAME_MAX characters, with their
+   prefixes and a call around them) */
+#define ARGOV_TEXT_LEN 640
 /* Per slot: ARGOV_OINT, the bound text is an oint (view_bind_o); ARGOV_RAN,
    it is a temp the binder assigned before the binding is read
    (view_bind_temp; view_ran_first asks it); ARGOV_HELD, that temp is rooted
@@ -915,21 +928,18 @@ extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codeg
    read of a nested block run on a receiver of its own class (ie_class_of),
    which reads that object's slot. */
 int ie_nil_ivar_read(Compiler *c, int node);
-/* While emitting a rescue handler: the C var names holding the caught
-   exception's class/message, so a bare `raise` can re-raise. */
-/* When inside a rescue handler that can `retry`, holds the goto label for the
-   retry target (just before `sp_exc_top++`). NULL otherwise. */
 /* Redo label stack: each enclosing loop that contains a `redo` pushes a fresh
    C label id; a RedoNode emits `goto _redo_<top>` to re-run the current
    iteration without re-testing the guard or advancing the iterator.
    `pending` is a redo label the next emit_stmts of a block body places after
    its setup (0 when none is pending); `owner` is the body each label serves. */
 typedef struct {
-  int stack[64];
+  CgRestart stack[64];
   int owner[64];
   int pending;
 } CgRedoState;
 extern CgRedoState g_redo;
+CgRestart restart_target(int label);
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
 int block_of_body(Compiler *c, int body);
@@ -1043,39 +1053,31 @@ void emit_line_directive(Compiler *c, int id, Buf *b);
    g_ret_type at the store site therefore asked the wrong function whether to
    box, and a String went into an sp_RbVal slot unboxed. */
 typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int retv_h; int rescue_base; int catches;
-                 int has_redo;
+                 int has_redo, has_retry;
                  int retv_o;   /* the frame's slot holds its nil beside the value (sp_oint) */
                  const char *pr_label;
                  size_t ret_pos;   /* where to declare slots for spliced blocks */
                  struct EnsureTarget *targets; } EnsureCtx;
-void emit_redo_region_open(Buf *b, int label, int indent);
-void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
+void emit_restart_region_open(Buf *b, int label, int indent);
+void emit_restart_region_close(Buf *b, const EnsureCtx *region, int indent);
 
-/* One entry per rescue body currently being emitted. exc_base records
-   g_exc_frame_depth at that body's entry so a non-local exit can tell which
-   rescue bodies it crosses (those with exc_base >= the exit's frame base) and
-   pop their sp_exc_handling entries (sp_rescue_sp). */
-typedef struct { int exc_base; } RescueSave;
 typedef struct {
-  EnsureCtx  ensure[MAX_ENSURE_DEPTH];
-  RescueSave rescue_save[MAX_ENSURE_DEPTH];
+  EnsureCtx ensure[MAX_ENSURE_DEPTH];
 } CgEnsureStacks;
 extern CgEnsureStacks g_eh;
-/* Emit the pop that leaves the exception frames above pop_base AND pops the
-   sp_rescue_sp handler for each rescue body crossed. Replaces the bare
-   `sp_exc_top -= N;` emission at every non-local-exit site. When guard != NULL
-   (deferred return), both are wrapped in `if (guard) { ... }`. Returns 1 if it
-   emitted anything. */
+void emit_jump_handler_save(Buf *b, int indent, int t);
+void emit_jump_handler_restore(Buf *b, int indent, int t);
 void emit_rescue_pops_to(Buf *b, int rescue_base);
-/* A retry's pops back to the body of the begin it restarts (codegen_stmt.c) */
-void emit_retry_unwind(Buf *b);
+/* Unwind the rescue frames and jump back to the begin that retry restarts. */
+void emit_retry_jump(Compiler *c, int id, Buf *b);
 /* The pops of a deferred return handed on to an enclosing ensure (codegen_stmt.c) */
 void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
 void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
-int emit_frame_unwind(Buf *b, int pop_base, const char *guard);
-int rescues_crossed(int pop_base);
+/* Unwind to the target's independent exception and handled depths.
+   A deferred return supplies its guard. Returns 1 if any pops were emitted. */
+int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard);
 
 /* First-class Proc support and out-of-line poly dispatch functions:
    definitions accumulate in g_pbuf.procs / g_pbuf.pd_defs and prototypes in
@@ -1184,13 +1186,6 @@ static inline void cg_prog_flags_reset(void) {
   g_cgp.tu_poly_values = 1;
 }
 
-/* A sub! / gsub! beside which, or in whose receiver, argument or block, a
-   sub of another call may run (sub_bang_reenters): the bang arm names its
-   call here. Its plain form enters the runtime through the `_own` wrapper,
-   and a block form (emit_gsub_block_expr) answers with the C local that
-   says whether its loop found a match. */
-typedef struct { int id, tm, chk_id, tsb, tob, tsml; } CgSubBang;
-extern CgSubBang g_sub_bang;
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
    function encloses): one that sets a trap runs the trap's proc there
@@ -1300,7 +1295,7 @@ int reopened_builtin_chain_id(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
-void const_read_name(Compiler *c, int id, char *out, size_t cap);   /* the name CRuby shows for the constant node id reads */
+const char *const_read_name(Compiler *c, int id, SpName *out);   /* the name CRuby shows for the constant node id reads */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
@@ -1512,6 +1507,7 @@ void emit_args_run(Compiler *c, const int *argv, int argc);
 /* A positional list ending in a KeywordHashNode before &expr. The
    initializer can read the operands or the literal itself. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block);
 void emit_held_keyword_hash(Compiler *c, int id, int block);
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
 /* The bare temp an argument that ran first is held in, -1 when it is not one. */
@@ -1662,6 +1658,9 @@ void emit_opw_okey_read(const char *t, Buf *b);
 int hash_nil_key_stored(Compiler *c, int key, TyKind kt);
 const char *conv_wrong_cls_name(TyKind t);
 const char *conv_cls_name_of(Compiler *c, TyKind t);
+/* conv_cls_name_of of a node's settled kind, or the class of an unsettled `[]` / `{}` / `Array.new` / `Hash.new`;
+   NULL for a boxed or unsettled value */
+const char *conv_cls_name_of_node(Compiler *c, int node);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
 void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b);
@@ -1698,6 +1697,7 @@ void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, i
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
+void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.
@@ -1778,6 +1778,11 @@ void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm);
 const char *past_open_parens(const char *s);
+/* The ParenthesesNode whose emission just ended in a raise helper's call
+   (`(f; zz)`, emit_paren_value), or -1: its text leads with the first
+   statement, so the scalar slots' raise test (coerce_const_raise) asks by
+   node */
+extern int g_paren_raised_node;
 int text_diverges(const char *txt);
 int inlined_local_needs_volatile(Compiler *c, LocalVar *lv);
 void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, int din);
@@ -2187,7 +2192,9 @@ typedef struct { int view, inl, in_pre; size_t at; Buf own; Buf *sv_pre; } Const
 int const_recv_hold_open(Compiler *c, int id, Buf *b, ConstHold *h, int inline_only);
 void const_recv_hold_close(Compiler *c, ConstHold *h, Buf *b);
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail);
+int emit_const_get_mixin(Compiler *c, int id, int k, const char *nm, const LocalVar *lv, Buf *b);
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b);
 const char *ffi_c_type(const char *spec);
 /* Map an FFI type spec string to the C type used in extern prototypes.
    Uses standard C types to avoid conflicting with system headers. */
@@ -2233,6 +2240,7 @@ void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
 int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads a gvdef_<g> flag */
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
+int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b);
 int cvar_may_be_unset(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
@@ -2242,6 +2250,7 @@ int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out);
 /* the same for any receiver the call guards: an ivar as above, or a param or
    local that can hold nil (codegen_call.c) */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
+int nil_guard_reads_once(const NodeTable *nt, int grecv);
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b);
 void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent);
 int emit_fold_recv_hold(Compiler *c, int id, int recv, Buf *b);
@@ -2414,6 +2423,7 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
 int comp_obj_deconstruct_pm(Compiler *c);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
+#define MC_MAX 240   /* mc's longest result, the same way */
 /* A method scope is shadowed (and must not be emitted) when a later
    scope redefines the same (class, name, is_cmethod) -- a reopened class
    where the last definition wins, matching comp_method_in_class. A top-level
@@ -2475,6 +2485,7 @@ int enum_walk_result_pending(void);
 int iter_value_answers_recv(Compiler *c, int id);
 int iter_fwd_proc_to_driver(Compiler *c, int id);
 int fwd_typed_ary_to_driver(Compiler *c, int id);
+void emit_fwd_proc_nil_check(int proc, const char *name, Buf *b);
 int sn_guard_pending(Compiler *c, int id);
 int emit_takewhile_with_index(Compiler *c, int id, Buf *b);
 int emit_transform_hash_expr(Compiler *c, int id, Buf *b);
@@ -2603,6 +2614,8 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
 /* 1 when a parameter default reads an earlier parameter: it must be evaluated
    with that parameter bound (see emit_args_filled). */
 int default_refs_earlier_param(Compiler *c, Scope *m);
+/* Does parameter i's default read (or write) a parameter before it? */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i);
 int opt_before_required(Compiler *c, Scope *m);
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread);
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap);
@@ -3081,8 +3094,11 @@ int view_push_conversion(Compiler *c, int node, const void *plan);
 const void *view_conversion(Compiler *c, int *node);
 /* A mark for view_unwind, including the fallback's later argument bindings. */
 ViewMark io_builtin_view_open(Compiler *c, int node);
-/* The effective method for this call emission; the node keeps its own name. */
-int view_push_target(Compiler *c, int node, const char *name);
+/* A delegate keeps the dispatch selected for the original call. A
+   replacement also asks for the method version live at this site. */
+typedef enum { TARGET_DELEGATE, TARGET_REPLACE } ViewTarget;
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind);
+const char *view_target(Compiler *c, int node, int replacement_only);
 const char *view_call_name(Compiler *c, int node);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
@@ -3090,9 +3106,17 @@ const char *view_call_name(Compiler *c, int node);
 int view_push_class_is(Compiler *c, int node, int ci);
 int view_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
-/* A call re-entered after its enclosing emitter tested the receiver. */
-int view_push_call_nil_tested(Compiler *c, int id);
-int view_call_nil_tested(Compiler *c, int id);
+/* A String bang's builtin transform borrows its wrapper's receiver.
+   A substitution block publishes its own match temp back to that wrapper. */
+typedef struct {
+  char plain[64];
+  int nil_tested, own_match, matched;
+  int handle, bytes, length;
+} StrTransform;
+int view_push_str_transform(Compiler *c, int id, StrTransform *t);
+StrTransform *view_str_transform(const Compiler *c, int id);
+int view_own_match(const Compiler *c, int id);
+void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b);
 /* an element write whose index the header cache's joint guard tested
    (view_range_tested answers RANGE_TESTED_INDEX, or 0), and with
    RANGE_TESTED_OPND its right-hand side's nil too */
@@ -3100,13 +3124,12 @@ enum { RANGE_TESTED_INDEX = 1, RANGE_TESTED_OPND = 2 };
 int view_push_range_tested(Compiler *c, int id, int tested);
 int view_range_tested(Compiler *c, int id);
 void view_nil_test_written(Compiler *c, int recv);   /* the guard of emit_nil_target_own's arm wrote its test */
+void emit_as_equality(Compiler *c, int id, int condition, Buf *b);
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
 int view_depth(void);
-/* view_depth() less the call-nil-tested marks (view_push_call_nil_tested) on
-   calls other than id: such a mark is read for its own call alone
-   (view_call_nil_tested), so it changes nothing asked of id */
+/* A transform changes the call itself, not its operands. */
 int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
@@ -3148,7 +3171,7 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
@@ -3165,6 +3188,8 @@ int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
+/* The builtin index read already guarded for #at or an endpoint query. */
+int view_push_at_checked(int id);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);
@@ -3211,6 +3236,8 @@ void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
+/* Newest binding of this exact node, or -1. Valid until the view changes. */
+int view_slot_for(int node);
 /* Visible binding of an expression or its parenthesized value. */
 int view_value_slot(Compiler *c, int v);
 /* The bindings of method m's own nodes, out of sight while the copy of m's
@@ -3362,6 +3389,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_method_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b);
@@ -3561,6 +3589,7 @@ int str_each_recv_shares(Compiler *c, int recv);
 int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
+void refuse_top_def_on_other_self(Compiler *c, int id, const char *name);
 /* The raise of a receiverless call on an object self that an undef stops:
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self
    as it runs, after the arguments. */
@@ -3592,6 +3621,7 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b);
 void emit_slot_nil_test(Compiler *c, TyKind t, int tmp, int want_nil, Buf *b);
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b);
 int exc_um_only_acc(const char *name);
+int exc_own_acc(Compiler *c, const char *name);
 int exc_um_reentered(int id);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_has_boxed_bound(Compiler *c, int range);
@@ -3639,6 +3669,8 @@ int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the n
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int arg, int value, Buf *b);
+void emit_computed_ivar_ids(Compiler *c, const char *syv, Buf *b);
+void emit_ivar_set_id(Compiler *c, int id, Buf *b);
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b);
 const char *case_map_suffix(Compiler *c, int argc, const int *argv);
@@ -3736,6 +3768,8 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
 int emit_inline_expr(Compiler *c, int id, Buf *b);
+void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const char *local,
+                               const char *bytes, Buf *b);
 void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local, const char *element, Buf *b);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
@@ -3790,7 +3824,6 @@ void emit_iter_step_lead(Compiler *c, int body, int n, Buf *b, int indent);   /*
 void emit_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
 void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent);
 void emit_spliced_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
-void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar);
 void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar);
 void emit_with_prelude(Compiler *c, int id, Buf *b, int indent, void (*inner)(Compiler *, int, Buf *, int));
 void emit_stmt(Compiler *c, int id, Buf *b, int indent);
@@ -3844,7 +3877,7 @@ void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term
 int emit_bv_root_h(Compiler *c, int body, TyKind t, int handle, int tmp, Buf *b);
 int emit_bv_root(Compiler *c, int body, TyKind t, int tmp, Buf *b);
 void emit_srange_marks(Compiler *c, const char *ref, Buf *b);
-int emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent);
+int emit_srange_walk_open(Compiler *c, int recv, int stride, int is_step, char *elem, size_t elemcap, Buf *b, int indent);
 int srange_member_hop(Compiler *c, int n);
 /* The receiver a blockless Enumerator maker boxes as its source: the Integer Range behind its to_a hop, else the receiver (codegen_call.c) */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b);
@@ -3928,6 +3961,8 @@ int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
 int emit_unresolved_into(Compiler *c, int node, Repr dest, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
 int call_answers_no_value(Compiler *c, int node);
+/* `(a; f)` of no type whose tail f answers nothing (call_answers_no_value, boxed_dispatch_no_value) */
+int paren_tail_answers_no_value(Compiler *c, int node);
 int untyped_cond_node(Compiler *c, int node);   /* an if / unless / `||` / `&&` of no type, held boxed */
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 void emit_int_divisor(Compiler *c, int node, Buf *b);

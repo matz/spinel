@@ -5771,15 +5771,24 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_PolyArray_push(pair, ai);
   return sp_box_poly_array(pair);
 }
+/* Forked acceptors share the listener flags but have separate locks.
+   Restoring blocking mode after a try can strand another process in
+   accept(2). Leave the listener non-blocking, as CRuby does. */
+static int sp_sock_try_accept(int lfd) {
+  sp_io_nb_lock();
+  int fd = sp_net_set_nonblock(lfd) < 0 ? -1 : sp_net_accept_nb(lfd);
+  int e = errno;
+  sp_io_nb_unlock();
+  errno = e;
+  return fd;
+}
+
 /* accept_nonblock -> the new handle, or nil / the :wait_readable marker. */
 sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
-  extern int sp_net_accept_nb(int sfd);
   sp_sock_nb_prepare(f, "accept_nonblock");
   int lfd = sp_io_fd_use(f);
-  int saved = sp_io_nb_begin(lfd);
-  int fd = sp_net_accept_nb(lfd);
+  int fd = sp_sock_try_accept(lfd);
   int e = errno;
-  sp_io_nb_end(lfd, saved);
   sp_io_fd_unuse(f);
   /* the signals recorded meanwhile run now, with the lock given back: the
      accepted socket is a handle first, so a raise from them leaves no
@@ -6303,25 +6312,14 @@ sp_oint sp_sock_connect_nb_sa(sp_File *f, const char *sa, sp_int salen, sp_bool 
    it. */
 sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   extern int sp_net_accept_unless(int sfd, const unsigned char *cancel);
-  extern int sp_net_accept_nb(int sfd);
-  extern int sp_net_set_nonblock(int fd);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
                  sp_sprintf("undefined method 'accept' for an instance of %s", sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   {
-    /* the listen fd stays non-blocking, as the threaded sp_net_accept_unless
-       leaves it: an O_NONBLOCK set and cleared around one try would race
-       another thread waiting in that accept. The set and the try hold the
-       writer lock (sp_io_nb_lock), so an accept_nonblock's sp_io_nb_end, which
-       puts back the flags it read before the set, cannot leave the try's
-       accept(2) waiting on a blocking descriptor. */
     int lfd = fileno(sp_io_use(f));
-    sp_io_nb_lock();
-    sp_net_set_nonblock(lfd);
-    int fd = sp_net_accept_nb(lfd);
+    int fd = sp_sock_try_accept(lfd);
     int e = errno;
-    sp_io_nb_unlock();
     sp_io_unuse(f);
     if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
     errno = e;
@@ -6747,7 +6745,6 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
   fflush(f->fp);
-  fflush(other->fp);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
   /* and the other's side, as CRuby's reopen takes its mode: STDIN moved
      onto a file open for writing writes to it. A socket's stream reads and
@@ -6757,10 +6754,30 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   if (ofl < 0) ofl = O_RDWR;
   if (nfl < 0) nfl = O_RDWR;
   sp_io_std_side_check(f, ofl, nfl);
-  if ((ofl & O_ACCMODE) != (nfl & O_ACCMODE))
-    sp_io_stream_reside(f, "/dev/null", sp_io_fdopen_mode(nfl), -1, fileno(other->fp), other->path ? other->path : "");
-  else if (dup2(fileno(other->fp), fileno(f->fp)) < 0)
-    sp_file_raise_errno("reopen", other->path ? other->path : "");
+  /* the other's descriptor is read under a use of it (sp_io_hold): a close
+     from another thread meanwhile would leave its number closed, or given
+     to the next open. A close that came first is the IOError of one before
+     the reopen. A change of side takes a copy of it, so the use ends before
+     the wait for this handle's uses (sp_io_stream_reside), which the
+     other's close then cannot reach */
+  const char *opath = other->path ? other->path : "";
+  FILE *ofp = sp_io_hold(other);
+  if (!ofp) sp_raise_cls("IOError", "stream closed in another thread");
+  /* (its buffered output too: unheld, the stream could be one a close had
+     already released, sp_io_retire; flushed after the side check, which
+     raises with no use taken, as CRuby's flushes after its own) */
+  fflush(ofp);
+  if ((ofl & O_ACCMODE) != (nfl & O_ACCMODE)) {
+    int take = dup(fileno(ofp)), e = errno;
+    sp_io_release(other);
+    if (take < 0) { errno = e; sp_file_raise_errno("reopen", opath); }
+    { int fdf = fcntl(take, F_GETFD); if (fdf >= 0) fcntl(take, F_SETFD, fdf | FD_CLOEXEC); }
+    sp_io_stream_reside(f, "/dev/null", sp_io_fdopen_mode(nfl), take, take, opath);
+  } else {
+    int r = dup2(fileno(ofp), fileno(f->fp)), e = errno;
+    sp_io_release(other);
+    if (r < 0) { errno = e; sp_file_raise_errno("reopen", opath); }
+  }
   sp_io_stdout_rebuffer(f, was_tty);
   if (f->own_buf || other->own_buf) sp_io_own_buf_reopened(f);
   sp_io_write_state_reopened(f);   /* the new descriptor is asked again */
@@ -7122,7 +7139,8 @@ static int sp_io_stream_take_fd(sp_File *f, int fd) {
 /* A change of the side of an open stream wants a FILE of that mode under
    the same number, which freopen alone makes, for a standard stream too:
    onto path, or onto take's open file when take is a descriptor, which the
-   number then shares. fd, when one, is closed on every way out. A reader
+   number then shares. fd, when one, is closed on every way out, after take
+   is taken: fd may be take, a descriptor of the caller's own. A reader
    parked on the number is readied before, as a close readies it
    (sp_sched_ev_forget), and again after, for one that parked again
    meanwhile. Should freopen fail all the same, the stream is gone with it,
@@ -7166,8 +7184,8 @@ static FILE *sp_io_stream_reside(sp_File *f, const char *path, const char *sm, i
   sp_fiber_undefer_inject();
   FILE *nf = freopen(path, sm, f->fp);
   int e = errno;
-  if (fd >= 0) close(fd);
   if (nf && take >= 0 && dup2(take, fileno(nf)) < 0) { e = errno; fclose(nf); nf = NULL; }
+  if (fd >= 0) close(fd);
   unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED), nu;
   if (!nf) {
     SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);

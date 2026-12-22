@@ -52,7 +52,9 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   SP_GC_ROOT(s);
   char plain[32];
   snprintf(plain, sizeof plain, "%.*s", (int)strlen(name) - 1, name);
-  sp_RbVal t = fx_send(r, plain, argc, argv);
+  /* the builtin plain form, not a send: a singleton method of the plain name does not change the bang's result */
+  sp_RbVal t;
+  if (!fx_builtin_call_1(r, plain, argc, argv, NULL, &t)) t = fx_send(r, plain, argc, argv);
   SP_GC_ROOT_RBVAL(t);
   const char *ts = sp_poly_recv_s(t, name);
   int changed = !sp_str_eq(s, ts);
@@ -259,6 +261,33 @@ static sp_RbVal fx_byteindex_re(sp_RbVal r, const char *name, int argc, sp_RbVal
   return o.nil ? sp_box_nil() : sp_box_int(o.v);
 }
 
+/* strip, lstrip and rstrip with selector arguments (Ruby 4.0): the
+   generated table handles the zero-argument whitespace form. Unused blocks
+   are ignored, as in CRuby. */
+static int fx_str_strip_sets(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (argc < 1 || !(FX_IS("strip") || FX_IS("lstrip") || FX_IS("rstrip"))) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_StrArray *sa = sp_StrArray_new();
+  SP_GC_ROOT(sa);
+  for (int i = 0; i < argc; i++) fx_strs_push(sa, sp_poly_arg_str_chk(argv[i]));
+  const char *s = sp_poly_recv_s(r, name);
+  SP_GC_ROOT_STR(s);
+  const char *sbuf[16];
+  void *hsets = NULL;
+  SP_GC_ROOT(hsets);
+  const char **sets = sbuf;
+  if (argc > 16) {
+    hsets = sp_gc_alloc(sizeof(const char *) * (size_t)argc, NULL, NULL);
+    sets = (const char **)hsets;
+  }
+  for (int i = 0; i < argc; i++) sets[i] = SP_SEB(sa->data[i]);
+  const char *res = FX_IS("lstrip") ? sp_str_lstrip_n(s, sets, argc)
+                  : FX_IS("rstrip") ? sp_str_rstrip_n(s, sets, argc)
+                                    : sp_str_strip_n(s, sets, argc);
+  *out = sp_box_str_new(res);
+  return 1;
+}
+
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
@@ -266,6 +295,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if ((FX_IS("index") || FX_IS("rindex") || FX_IS("byteindex") || FX_IS("byterindex")) && (argc < 1 || argc > 2))
     fx_arity_error(argc, 1, 1, 0);
   if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
+  if (fx_str_strip_sets(r, name, argc, argv, out)) return 1;
   if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;
@@ -362,9 +392,10 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("dup")) { *out = sp_poly_dup(r, 0); return 1; }
     if (FX_IS("to_str")) { *out = r; return 1; }
     if (FX_IS("clone")) { *out = sp_poly_dup(r, 1); return 1; }
-    /* -s: s itself when frozen, else a frozen copy */
+    /* -s: deduplicate plain Strings even when frozen (matching CRuby 3+);
+       a frozen subclass or singleton-extended String keeps its own object. */
     if (FX_IS("-@") || FX_IS("dedup")) {
-      *out = sp_poly_frozen(r) ? r : sp_poly_neg_chk(r);
+      *out = (sp_poly_frozen(r) && (r.cls_id != SP_BUILTIN_STRBUF || fx_singleton_of(r, 0))) ? r : sp_poly_neg_chk(r);
       return 1;
     }
     if (FX_IS("freeze")) { *out = sp_poly_freeze(r); return 1; }
@@ -460,7 +491,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
-    if (FX_IS("replace")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
+    if (FX_IS("replace") || FX_IS("initialize_copy")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
     if (FX_IS("force_encoding")) {
       /* a frozen String raises before a bad argument does, as in
          emit_strbuf_force_encoding_mode */

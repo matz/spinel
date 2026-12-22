@@ -54,8 +54,11 @@ module FFI
     native_func :type_size,    [:int],                 :int,     "sp_ffi_type_size"
     native_func :type_align,   [:int],                 :int,     "sp_ffi_type_align"
     native_func :cif_new,      [:int, :int, :int, :int], :int,   "sp_ffi_cif_new"
-    native_func :call,         [:int, :int, :int, :int], :void,  "sp_ffi_call"
-    native_func :call_blocking, [:int, :int, :int, :int], :void, "sp_ffi_call_blocking"
+    native_func :call,         [:int, :int, :int, :int], :int,   "sp_ffi_call"
+    native_func :call_blocking, [:int, :int, :int, :int], :int, "sp_ffi_call_blocking"
+    native_func :lock,         [],                     :void,    "sp_ffi_lock"
+    native_func :unlock,       [],                     :void,    "sp_ffi_unlock"
+    native_func :note_raised,  [:int],                 :void,    "sp_ffi_note_raised"
     native_func :ret_int,      [:int, :int],           :int,     "sp_ffi_ret_int"
     native_func :put_ret_int,  [:int, :int, :int],     :void,    "sp_ffi_put_ret_int"
     native_func :note_fp,      [:string, :string, :int], :void,  "sp_ffi_note_fp"
@@ -70,9 +73,9 @@ module FFI
   module NativeCallback
     ffi_source <<~C
       #include <stdint.h>
-      void sp_ffi_set_dispatcher(void (*)(int64_t, int64_t, int64_t));
+      void sp_ffi_set_dispatcher(void (*)(int64_t, int64_t, int64_t, int64_t));
     C
-    ffi_callback :dispatch_fn, [:long, :long, :long], :void
+    ffi_callback :dispatch_fn, [:long, :long, :long, :long], :void
     ffi_func :sp_ffi_set_dispatcher, [:dispatch_fn], :void
   end
 
@@ -924,7 +927,7 @@ module FFI
             # one closure per callback type and proc: a proc passed again
             # (a comparator in a loop) reuses it
             key = "#{object_id}:#{v.object_id}"
-            f = (FFI::CALLBACK_FUNCTIONS[key] ||= Function.new(self, v))
+            f = FFI.callback_function(key, self, v)
             keep << f if keep   # CALLBACK_FUNCTIONS holds it for good anyway
             f.address
           else FFI.pointer_address(v, keep)
@@ -962,19 +965,72 @@ module FFI
   VARIADIC_CIFS = {}
   def self.variadic_cif(ret, types, nfixed)
     key = "#{ret.object_id}:#{nfixed}:#{types.map(&:object_id).join(",")}"
-    VARIADIC_CIFS[key] ||= build_cif(ret, types, nfixed)
+    Native.lock
+    cif = VARIADIC_CIFS[key]
+    Native.unlock
+    return cif if cif
+    cif = build_cif(ret, types, nfixed)
+    Native.lock
+    VARIADIC_CIFS[key] = cif
+    Native.unlock
+    cif
   end
 
   # The closures made so far, by id: C calls come back through `dispatch`.
   # A closure lives as long as the program -- C may keep a callback past the
   # call that passed it -- so a proc passed as a callback gets one, reused.
+  # Threads run at once, so the tables are read and written between Native.lock
+  # and Native.unlock: one lookup, append or store, with no loop, no block and
+  # no call of a method in it (sp_ffi_lock). A Mutex would make every program
+  # that requires this file a threaded one.
   CLOSURES = []
   CALLBACK_FUNCTIONS = {}
 
-  def self.dispatch(id, args, ret)
+  def self.add_closure(f)
+    Native.lock
+    CLOSURES << f
+    id = CLOSURES.size - 1
+    Native.unlock
+    id
+  end
+
+  # The closure made for a proc under `key`; of two threads that make one at
+  # the same moment, both answers work, and one is kept for the next call.
+  def self.callback_function(key, type, prc)
+    Native.lock
+    f = CALLBACK_FUNCTIONS[key]
+    Native.unlock
+    return f if f
+    f = Function.new(type, prc)
+    Native.lock
+    CALLBACK_FUNCTIONS[key] = f
+    Native.unlock
+    f
+  end
+
+  # A callback that raises answers zero, and C runs on to its end: the
+  # exception is held, and the foreign call raises it as it returns
+  # (__raise_held), as the gem does. Raised in the callback, it jumped over C's
+  # frames, and C never finished what it was doing. A callback in no such call
+  # (C called through a pointer: `call` is 0) raises where it is.
+  def self.dispatch(id, args, ret, call)
+    Native.lock
     f = CLOSURES[id]
-    f.__dispatch_closure(args, ret)
+    Native.unlock
+    begin
+      f.__dispatch_closure(args, ret)
+    rescue Exception => e
+      raise if call == 0
+      Thread.current[:__ffi_raised] = e
+      Native.note_raised(call)
+    end
     nil
+  end
+
+  def self.__raise_held
+    e = Thread.current[:__ffi_raised]
+    Thread.current[:__ffi_raised] = nil
+    raise e
   end
 
   NativeCallback.sp_ffi_set_dispatcher(FFI.method(:dispatch))
@@ -1014,8 +1070,7 @@ module FFI
       @keep_result = []
       if tgt.is_a?(Proc) || tgt.is_a?(Method)
         @proc = tgt
-        id = CLOSURES.size
-        CLOSURES << self
+        id = FFI.add_closure(self)
         code = Native.closure_new(@function_type.cif, id)
         raise SignatureError, "could not create a closure" if code == 0
         super(code)
@@ -1120,11 +1175,8 @@ module FFI
       Native.put_int(av + i * 8, Type::K_PTR, slot)
       i += 1
     end
-    if blocking
-      Native.call_blocking(cif, fn, av, rv)
-    else
-      Native.call(cif, fn, av, rv)
-    end
+    raised = blocking ? Native.call_blocking(cif, fn, av, rv) : Native.call(cif, fn, av, rv)
+    __raise_held if raised != 0
     result = rtype.void? ? nil : rtype.read_return(rv)
     keep.clear
     buf_s = nil

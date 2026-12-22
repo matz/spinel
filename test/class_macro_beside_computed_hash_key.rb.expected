@@ -1,0 +1,7 @@
+/tmp
+3
+{path: :string, size: :integer}
+{}
+{}
+[2]
+{}

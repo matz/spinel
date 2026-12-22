@@ -154,7 +154,15 @@ static void emit_bsearch_param(Compiler *c, int block, const char *bp, const cha
   if (live) {
     if (slot.kind == RK_OPT)
       buf_printf(g_pre, "lv_%s = %s(sp_poly_arr_get(_t%d, _t%d));\n", bp, oint_unbox(slot.as_ty), trecv, tmid);
-    else buf_printf(g_pre, "lv_%s = sp_poly_arr_get(_t%d, _t%d);\n", bp, trecv, tmid);
+    else {
+      /* (a slot of the element's own type, a String's where the Array holds Strings here: the element unboxed) */
+      char src[96];
+      Buf u = {0};
+      snprintf(src, sizeof src, "sp_poly_arr_get(_t%d, _t%d)", trecv, tmid);
+      emit_unbox_repr(c, slot, src, &u);
+      buf_printf(g_pre, "lv_%s = %s;\n", bp, u.p ? u.p : src);
+      free(u.p);
+    }
     return;
   }
   if (slot.kind == RK_OPT) {
@@ -809,12 +817,15 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
     return ok;
   }
   if (rt == TY_POLY_ARRAY) {
+    /* (the receiver is rooted while the argument runs: a fresh receiver, `Gem.path | [d]`, is nobody's root
+       between its evaluation and the call, and the argument or its boxing allocates) */
     if (is_set_op(name) && argc == 1 && (a0r.elem == TY_POLY || a0r.untyped)) {
       const char *fn = fn_of_named_setop(name);
-      buf_printf(b, "sp_PolyArray_%s(", fn);
-      emit_expr(c, recv, b); buf_puts(b, ", ");
+      int tl = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, tl, "", b);
+      buf_printf(b, " sp_PolyArray_%s(_t%d, ", fn, tl);
       if (a0r.untyped) buf_puts(b, "NULL"); else emit_expr(c, argv[0], b);
-      buf_puts(b, ")"); return 1;
+      buf_puts(b, "); })"); return 1;
     }
     /* poly-array set-op with a typed-array argument (different element type):
        box the argument to a poly array, then run the poly op. */
@@ -823,17 +834,19 @@ int emit_op_array_setop(Compiler *c, const BopCtx *x, Buf *b) {
       const char *fn = fn_of_named_setop(name);
       const char *conv = a0r.elem == TY_INT ? "sp_IntArray_to_poly" :
                          a0r.elem == TY_STRING ? "sp_StrArray_to_poly_fmt" : "sp_FloatArray_to_poly";
-      buf_printf(b, "sp_PolyArray_%s(", fn);
-      emit_expr(c, recv, b); buf_printf(b, ", %s(", conv); emit_expr(c, argv[0], b);
-      buf_puts(b, "))"); return 1;
+      int tl = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, tl, "", b);
+      buf_printf(b, " sp_PolyArray_%s(_t%d, %s(", fn, tl, conv); emit_expr(c, argv[0], b);
+      buf_puts(b, ")); })"); return 1;
     }
     /* poly-array receiver, POLY argument: same run-time coercion (#3475) */
     if (is_set_op(name) && argc == 1 &&
         a0r.kind == RK_BOXED) {
       const char *fn = fn_of_named_setop(name);
-      buf_printf(b, "sp_PolyArray_%s(", fn);
-      emit_expr(c, recv, b); buf_puts(b, ", sp_poly_set_operand(");
-      emit_expr(c, argv[0], b); buf_puts(b, "))"); return 1;
+      int tl = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, tl, "", b);
+      buf_printf(b, " sp_PolyArray_%s(_t%d, sp_poly_set_operand(", fn, tl);
+      emit_expr(c, argv[0], b); buf_puts(b, ")); })"); return 1;
     }
     /* variadic named set ops on a poly array: fold over each argument */
     if ((is_named_set_operator(name)) && argc >= 2) {
@@ -3581,7 +3594,7 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   int an; const int *av = nt_call_args(nt, id, &an);
   int want = 0;
   for (int i = 0; i < an; i++) want |= comp_ty_ary_root(c, repr_of(c, av[i]).as_ty) >= 0;
-  int ary_args = want && comp_arysub_args_viewed(c, id, rt);
+  int ary_args = want && comp_arysub_args_viewed(c, id, rt, view_call_name(c, id));
   int rng_args = !ary_args && want && comp_rangesub_args_viewed(c, id, rt0);
   if (ary_args || rng_args) {
     int last_sub = -1;

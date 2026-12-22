@@ -1075,6 +1075,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rblk = nt_ref(nt, id, "block");
         int rbody = rblk >= 0 ? nt_ref(nt, rblk, "body") : -1;
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
+        /* (an Array or Hash seed beside a `next` of another kind: `next 1..2 if c; m.push(v)`) */
+        if (rbn > 0 && fold_container_next_other_kind(c, rbody, it)) it = TY_POLY;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
           /* (with every value a `next` hands back: `next "s" if c; a + 1`) */
           TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
@@ -1530,7 +1532,7 @@ static int arysub_arg_pins_push(Compiler *c, int id, TyKind rt) {
   int np = 0;
   /* a Range subclass instance a builtin's call takes is its Range, boxed
      (comp_rangesub_args_viewed) */
-  if (!comp_arysub_args_viewed(c, id, rt)) {
+  if (!comp_arysub_args_viewed(c, id, rt, nt_str(c->nt, id, "name"))) {
     if (!comp_rangesub_args_viewed(c, id, rt)) return 0;
     for (int i = 0; i < an && np < 8; i++) {
       if (an_face_pinned(av[i]) || !comp_ty_is_rangesub(c, infer_type(c, av[i]))) continue;
@@ -1647,6 +1649,16 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        The emitter routes the same shape through the poly dispatch. A builtin's own call (builtin_only) answers
        for every class below. */
     if (cplan_subclass_dispatch(c, id, cid, name)) {
+      /* a top-level def the chain of cid reaches only at Object, which a
+         descendant overrides: the switch on the receiver's class, the def its
+         default, answers any of their returns (cplan_recv_root_override).
+         Not a writer's: its call answers the argument, as
+         an_subclass_dispatch_ret leaves it */
+      const CallPlan rp = is_writer_name(name) ? (CallPlan){ .mi = -1 } : cplan_user_fresh(c, id);
+      if (cplan_plan_root_switch(c, &rp, cid)) {
+        *out = dispatch_ret_over(c, cid, name, 0, rp.mi, an_user_call(c, id, rp.mi, UC_INST, cid), id);
+        return 1;
+      }
       /* Runtime-name send arms on boxed self may include classes the descendant plan excludes. */
       if (g_plan_check && !nt_int(nt, id, "dyn_arm", 0)) {
         const CallPlan p = cplan_user_fresh(c, id);
@@ -1884,7 +1896,8 @@ int poly_blockless_enum_name(const char *name) {
 int poly_blockless_walk_enum_name(const char *name) {
   return sp_streq(name, "sort_by") || sp_streq(name, "group_by") || sp_streq(name, "min_by") ||
          sp_streq(name, "max_by") || sp_streq(name, "minmax_by") || sp_streq(name, "partition") ||
-         sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") || sp_streq(name, "filter_map");
+         sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") || sp_streq(name, "filter_map") ||
+         sp_streq(name, "find_index");
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */
@@ -1998,9 +2011,30 @@ static int poly_boxed_own_or_cmethod(Compiler *c, int id, const char *name, int 
   return comp_poly_arm_reader_any(c, name, argc) || an_any_class_cmethod_at(c, id, name);
 }
 
+/* The one top-level `def self.name` (main's singleton method), none of a
+   program class's instance methods of the name beside it: -1 when not so. */
+int an_main_singleton_only(Compiler *c, const char *name) {
+  if (!name) return -1;
+  int mi = -1;
+  /* (the scopes of the name, from the index by name: a walk of every scope per ask grew with the square of
+     the methods a class-body macro defines, test/scale/class_macros.sh) */
+  int ns = 0, *named = comp_scopes_named(c, name, &ns);
+  for (int k = 0; k < ns; k++) {
+    int s = named[k];
+    const Scope *ts = &c->scopes[s];
+    if (!ts->name || ts->def_node < 0 || ts->is_proc_form || ts->replaced || !sp_streq(ts->name, name)) continue;
+    if (!ts->is_cmethod) { mi = -1; break; }
+    if (ts->class_id >= 0) continue;
+    if (mi >= 0) { mi = -1; break; }
+    mi = s;
+  }
+  free(named);
+  return mi;
+}
+
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   { const char *nm0 = nt_str(c->nt, id, "name");
-    if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject"))) { *out = TY_POLY; return 1; } }
+    if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject") || sp_streq(nm0, "__to_h_blk"))) { *out = TY_POLY; return 1; } }
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -2011,6 +2045,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   int has_blk = nt_ref(nt, id, "block") >= 0;
   (void)argv; (void)recv; (void)nt;
   if (!name) return 0;
+  /* main's singleton method on a value that may be main (`o = self` at the
+     top level): main answers it, boxed (emit_main_singleton_on_value) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk && nt_kind(nt, recv) != NK_SelfNode &&
+      an_main_singleton_only(c, name) >= 0) {
+    *out = TY_POLY;
+    return 1;
+  }
   /* The builtin display answers a String. When dispatch can reach an
      override, its native box carries whatever that method answers. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && is_text_conversion(name) &&
@@ -2465,7 +2506,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        is_enc_error_reader(name) ||
        sp_streq(name, "key") || sp_streq(name, "receiver") ||
        sp_streq(name, "backtrace") || sp_streq(name, "cause") ||
-       sp_streq(name, "full_message") || sp_streq(name, "detailed_message") ||
+       sp_streq(name, "full_message") || sp_streq(name, "detailed_message") || exc_own_acc(c, name) ||
        (an_exc_um_reentry(id) && exc_um_only_acc(name))))
     { *out = (sp_streq(name, "message") && !exc_has_nonstring_msg_override(c)) ||
              is_exception_full_message(name) ? TY_STRING : TY_POLY;

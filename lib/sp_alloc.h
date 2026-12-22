@@ -45,7 +45,7 @@ extern const char *const sp_str_frozen_false;
    it, as CRuby answers a new String at each to_s. */
 extern const sp_str_hdr sp_sym_str_tag;
 static inline int sp_str_is_sym_name(const char *s) {
-  return s && ((const unsigned char *)s)[-1] == 0xf1 &&
+  return s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_FROZEN &&
          (((const sp_str_hdr *)(s - 1)) - 1)->next == &sp_sym_str_tag;
 }
 /* a nullable string (NULL) as the empty string, the standard C spelling of
@@ -115,7 +115,7 @@ static inline unsigned sp_str_lcache_slot(const char *s) {
    0xfb is 0xff plus a header: it joins the "has a header" group below and
    stays OUT of the "is a mutable heap string" group used by setbyte and append_grow. */
 static inline int sp_str_marker_has_hdr(unsigned char m) {
-  return m == 0xfe || m == 0xfd || m == 0xf1 || m == 0xfb || m == 0xfa || m == 0xf9;
+  return m == SP_STR_MARKER_HEAP || m == SP_STR_MARKER_PAYLOAD || m == SP_STR_MARKER_FROZEN || m == SP_STR_MARKER_STATIC_HDR || m == SP_STR_MARKER_HEAP_FROZEN || m == SP_STR_MARKER_RETIRED;
 }
 static inline int sp_str_has_hdr(const char *s) {
   return sp_str_marker_has_hdr(((const unsigned char *)s)[-1]);
@@ -228,7 +228,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
   h->len = (uint32_t)len;
   h->hash = 0;
   char *body = (char *)(h + 1);
-  body[0] = (char)0xfe;
+  body[0] = (char)SP_STR_MARKER_HEAP;
   body[1 + len] = 0;
   r->data = body + 1; r->len = (int64_t)len; r->cap = (int64_t)len; r->binary = 0;
   r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0;
@@ -242,7 +242,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
    to the handle it was born in says so; sp_str_born_owner then answers no
    handle, and the mark masks it (SP_STR_BORN_LINK). */
 static inline const char *sp_str_retained(const char *s) {
-  if (s && (((const unsigned char *)s)[-1] | 0x04) == 0xfe) {
+  if (s && (((const unsigned char *)s)[-1] | 0x04) == SP_STR_MARKER_HEAP) {
     sp_str_hdr *h = ((sp_str_hdr *)(void *)(s - 1)) - 1;
     char *o = (char *)SP_STR_BORN_LINK(h);
     if (o && o + sizeof(struct sp_String_s) == (char *)h) h->next = (sp_str_hdr *)(void *)((uintptr_t)o | SP_STR_BORN_KEPT);
@@ -398,8 +398,8 @@ static inline void sp_str_mark_binary(char *s) {
   sp_str_hdr_size_or(h, SP_STR_SIZE_BINARY);
   /* the BINARY tag feeds the hash of a non-ASCII String; a retired
      view (0xf9) keeps its mark generation in the hash word instead */
-  if (((const unsigned char *)s)[-1] != 0xf9) sp_str_hash_word_store(h, 0);
-  if (((const unsigned char *)s)[-1] == 0xfd) sp_str_fd_gen_bump(h);
+  if (((const unsigned char *)s)[-1] != SP_STR_MARKER_RETIRED) sp_str_hash_word_store(h, 0);
+  if (((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD) sp_str_fd_gen_bump(h);
 }
 /* For a fixed-width String, read the byte length and the flags from
    one header. The encoding flag tells a character slice which bytes to
@@ -430,8 +430,8 @@ static inline const char *sp_str_as_text(const char *s) {
   if (s && sp_str_has_hdr(s)) {
     sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
     sp_str_hdr_size_and(h, ~SP_STR_SIZE_BINARY);
-    if (((const unsigned char *)s)[-1] != 0xf9) sp_str_hash_word_store(h, 0);
-    if (((const unsigned char *)s)[-1] == 0xfd) sp_str_fd_gen_bump(h);
+    if (((const unsigned char *)s)[-1] != SP_STR_MARKER_RETIRED) sp_str_hash_word_store(h, 0);
+    if (((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD) sp_str_fd_gen_bump(h);
   }
   return s;
 }
@@ -447,9 +447,9 @@ static inline void sp_str_mark_ascii7(const char *s) {
      the bit from the start. Non-ASCII literals are left unmarked. The test, the
      marker and the link sp_String_of_literal reads, also passes over a
      frozen slab String whose stale link is odd: that one is walked again. */
-  if (mk == 0xf1 && ((uintptr_t)h->next & 1)) return;
+  if (mk == SP_STR_MARKER_FROZEN && ((uintptr_t)h->next & 1)) return;
 #ifdef SP_THREADS
-  if (mk == 0xfd) {
+  if (mk == SP_STR_MARKER_PAYLOAD) {
     uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
     for (;;) {
       /* An externally writable 0xfd payload can be mutated directly via
@@ -463,7 +463,7 @@ static inline void sp_str_mark_ascii7(const char *s) {
 #else
   uint32_t sz = sp_str_hdr_size_load(h);
   if (sz & SP_STR_SIZE_ASCII7) return;
-  if (mk == 0xfd && (sz & SP_STR_SIZE_EXT_WRITABLE)) return;
+  if (mk == SP_STR_MARKER_PAYLOAD && (sz & SP_STR_SIZE_EXT_WRITABLE)) return;
   h->size |= SP_STR_SIZE_ASCII7;
 #endif
 }
@@ -481,11 +481,11 @@ static inline size_t sp_str_byte_len(const char *s) {
 static inline void sp_str_set_len(char *s, size_t len) {
   if (!s) return;
   unsigned char marker = ((unsigned char *)s)[-1];
-  if (marker == 0xfe || marker == 0xfd || marker == 0xf1 || marker == 0xfb || marker == 0xfa) {
+  if (marker == SP_STR_MARKER_HEAP || marker == SP_STR_MARKER_PAYLOAD || marker == SP_STR_MARKER_FROZEN || marker == SP_STR_MARKER_STATIC_HDR || marker == SP_STR_MARKER_HEAP_FROZEN) {
     sp_str_hdr *hd = ((sp_str_hdr *)(s - 1)) - 1;
     hd->len = (uint32_t)len;
     sp_str_hash_word_store(hd, 0);  /* length change implies content change: invalidate cached hash */
-    if (marker == 0xfd) {
+    if (marker == SP_STR_MARKER_PAYLOAD) {
       sp_str_fd_publish_flags(hd, 0);
     } else if (sp_str_hdr_size_load(hd) & SP_STR_SIZE_ASCII7) {
       sp_str_hdr_size_and(hd, ~SP_STR_SIZE_ASCII7);   /* ...and the verified-7-bit answer */
@@ -549,7 +549,7 @@ static inline const char *sp_str_dup_external(const char *s) {
 /* ENV copies are frozen but remain collectible, like frozen Hash keys. */
 static inline const char *sp_env_str(const char *s) {
   char *r = (char *)sp_str_dup_external(s);
-  if (r) ((unsigned char *)r)[-1] = 0xfa;
+  if (r) ((unsigned char *)r)[-1] = SP_STR_MARKER_HEAP_FROZEN;
   return r;
 }
 
@@ -1105,7 +1105,7 @@ static inline sp_bool sp_str_fd_owner_frozen(const char *s) {
 /* The handle that owns a String's own bytes (marker 0xfd, whose header
    names it), or NULL for any other bytes or a payload nothing owns. */
 static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
-  if (!s || ((const unsigned char *)s)[-1] != 0xfd) return NULL;
+  if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_PAYLOAD) return NULL;
   return (struct sp_String_s *)(void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
 }
 /* 0xf1 = heap string frozen by an explicit .freeze call.
@@ -1118,9 +1118,9 @@ static inline sp_bool sp_str_is_frozen_val(const char *s) {
   if (!s) return TRUE;
   unsigned char m = ((const unsigned char *)s)[-1];
   /* One test for 0xf1, 0xfa and 0xfd, using bits of m - 0xf1. */
-  unsigned d = (unsigned)m - 0xf1u;
+  unsigned d = (unsigned)m - SP_STR_MARKER_FROZEN;
   if (d > 12u || !((0x1201u >> d) & 1u)) return FALSE;
-  if (SP_UNLIKELY(m == 0xfd)) return sp_str_fd_owner_frozen(s);
+  if (SP_UNLIKELY(m == SP_STR_MARKER_PAYLOAD)) return sp_str_fd_owner_frozen(s);
   return TRUE;
 }
 static inline sp_bool sp_str_is_locked(const char *s) {
@@ -1139,7 +1139,7 @@ static inline void sp_str_check_mutable(const char *s) {
    given then. Any other bytes are kept as they are. */
 const char *sp_str_keep_copy(const char *s);
 static inline const char *sp_str_keep(const char *s) {
-  return s && ((const unsigned char *)s)[-1] == 0xfd && !sp_str_fd_owner_frozen(s) ? sp_str_keep_copy(s) : sp_str_retained(s);
+  return s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_fd_owner_frozen(s) ? sp_str_keep_copy(s) : sp_str_retained(s);
 }
 /* A String key as a Hash stores it: an unfrozen String is copied into a frozen
    handle, so a later `<<` or setbyte on the caller's string cannot move the key
@@ -1170,8 +1170,8 @@ static inline const char *sp_str_frozen_snapshot(const char *s) {
   if (!s) return s;
   if (sp_str_is_frozen_val(s)) {
     unsigned char m = sp_str_marker_load(s);
-    if (m == 0xf9) return sp_hash_key_from_str(s);
-    if (m == 0xfd) {
+    if (m == SP_STR_MARKER_RETIRED) return sp_hash_key_from_str(s);
+    if (m == SP_STR_MARKER_PAYLOAD) {
       const struct sp_String_s *o = sp_str_fd_owner(s);
       if (!o || o->data != s) return sp_hash_key_from_str(s);
     }
@@ -1478,10 +1478,8 @@ sp_RbVal sp_box_sockopt(sp_SockOpt *v);
 void sp_addrinfo_scan(void *p);
 sp_RbVal sp_box_openstruct(sp_OpenStruct *o);
 
-/* ---- class-frozen bitmap (Class#freeze / #frozen?): state stays
-   per-process like sp_argv, extern instead of spinel_rt.h-static. ---- */
-#include "sp_rtclass.h"   /* classes made at run time: their ids and records */
-extern unsigned char sp_class_frozen_map[4096];   /* one definition: lib/sp_cold.c */
+/* Class#freeze and #frozen? share process-wide state by class id. */
+#include "sp_rtclass.h"
 void sp_class_freeze_id(sp_int cls_id);
 sp_bool sp_class_frozen_id(sp_int cls_id);
 /* The slot a builtin class value's class-level instance variables live in

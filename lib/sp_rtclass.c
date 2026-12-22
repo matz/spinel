@@ -27,7 +27,7 @@ static unsigned char *sp_rtclass_frozen_flag(sp_int id) { return &sp_rtclass_at(
 static const char *sp_rtclass_text(const char *fmt, int is_module, const void *p) {
   char *m = (char *)malloc(48);
   if (!m) return NULL;
-  m[0] = (char)0xff;
+  m[0] = (char)SP_STR_MARKER_STATIC;
   snprintf(m + 1, 47, fmt, is_module ? "Module" : "Class", (unsigned long long)(uintptr_t)p);
   return m + 1;
 }

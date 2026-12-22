@@ -506,6 +506,8 @@ static int emit_time_civil_fields(Compiler *c, const int *argv, int argc, int is
     emit_time_civil_zoned(c, (int *)argv, 6, argv[6], ts, b);
     return 1;
   }
+  int ttm = 0;
+  const char *usec_fn = NULL;
   if (argc == 7 && is_new) buf_puts(b, "sp_time_new_off(");
 else if (argc == 7) {
     /* a Rational subsecond (usec) has no int64 slot; route it through the
@@ -513,9 +515,11 @@ else if (argc == 7) {
     Repr utr = repr_of(c, argv[6]);
     TyKind ut = utr.as_ty;
     /* a boxed one is any real number, read through the same float helper */
-    buf_printf(b, "%s(sp_time_new%s(",
-               (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec",
-               is_utc ? "_utc" : "");
+    usec_fn = (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec";
+    /* (the Time is held rooted while the subsecond, which may allocate --
+       a Rational, a box -- is made) */
+    ttm = ++g_tmp;
+    buf_printf(b, "({ sp_Time *_t%d = sp_time_new%s(", ttm, is_utc ? "_utc" : "");
   }
 else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   for (int i = 0; i < 6; i++) {
@@ -536,12 +540,14 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
     else buf_puts(b, (i == 1 || i == 2) ? "1" : "0");
   }
   if (argc == 7) {
-    buf_puts(b, is_new ? ", " : "), ");
+    if (is_new) buf_puts(b, ", ");
+    else buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d, ", ttm, usec_fn, ttm);
     /* a Float, Rational or boxed count of microseconds is taken exactly
        (sp_time_with_usec_v) */
     TyKind u6 = repr_as_ty(c, argv[6]);
     if (repr_of(c, argv[6]).kind == RK_BOXED || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
+    if (!is_new) { buf_puts(b, "); })"); return 1; }
   }
   buf_puts(b, ")");
   return 1;
@@ -654,7 +660,7 @@ void ctor_arm_arg(Compiler *c, Scope *is, int j, const char *val, int pd_uid,
                          Buf *pdpre, Buf *args) {
   const char *pn = is && is->pnames ? is->pnames[j] : NULL;
   LocalVar *pv = pn ? scope_local(is, pn) : NULL;
-  if (!pd_uid || !pn || g_ren.n >= MAX_RENAME) {
+  if (!pd_uid || !pn) {
     buf_puts(args, val);
     return;
   }
@@ -3147,9 +3153,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       held_splat = emit_new_rest(c, spl, kw_hash >= 0 || nt_call_has_block_arg(nt, id), b);
       view_bind_typed_temp(c, spl, held_splat, TY_POLY_ARRAY);
     }
-    int n = 0;
-    const int *el = kw_hash >= 0 ? nt_arr(nt, kw_hash, "elements", &n) : NULL;
-    for (int j = 0; j < n; j++) emit_kw_arg_first(c, el[j], j + 1 < n || nt_call_has_block_arg(nt, id));
+    if (kw_hash >= 0) emit_keyword_operands(c, kw_hash, nt_call_has_block_arg(nt, id));
   }
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   cg_pre_leave(pre);
@@ -6267,7 +6271,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   CgFnState saved = g_cg.fn;
   CgLoopState loop = g_cg.loop;
   CgEnsureStacks outer;
-  if (g_cg.fn.ensure_depth || g_cg.fn.rescue_save_depth) outer = g_eh;
+  if (g_cg.fn.ensure_depth) outer = g_eh;
   g_cg.loop = (CgLoopState){ .brk_skip_id = -1, .brk_call = -1 };
   g_cg.fn.fn_pr_label = g_cg.fn.method_pr_label = NULL;
   g_cg.fn.fn_pr_var = g_cg.fn.method_pr_var = NULL;
@@ -6281,7 +6285,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   ahead_body_leave(c);
   g_cg.fn = saved;
   g_cg.loop = loop;
-  if (g_cg.fn.ensure_depth || g_cg.fn.rescue_save_depth) g_eh = outer;
+  if (g_cg.fn.ensure_depth) g_eh = outer;
   cg_pre_leave(sv_pre); g_cg.self.self = sv_self;
   buf_puts(pb, "}\n");
   buf_drain_to(&dproc_buf, &g_pbuf.procs);

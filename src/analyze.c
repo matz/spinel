@@ -7952,7 +7952,9 @@ static void transform_bang_splice(Compiler *c, int id, int late) {
      (`(a; h.transform_values!(&b))`). Both calls below name the
      receiver node, and a later pass that moved the call into the
      parentheses made the inner call's receiver hold the outer call */
-  while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id)) {
+  /* (not a dynamic send's arm: its receiver is the send's, which every arm
+     shares and the send evaluates once, ahead of the arm it picks) */
+  while (nt_kind(nt, recv) == NK_ParenthesesNode && !nt_safe_nav(nt, id) && !nt_int(nt, id, "dyn_arm", 0)) {
     int pb = nt_ref(nt, recv, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
     if (pn < 1) break;

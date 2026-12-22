@@ -1469,6 +1469,7 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
      arm above notes the same thing about nil: a missing method, not a bit
      field.) */
   if (a.tag != SP_TAG_OBJ) sp_raise_poly_nomethod("[]", a);
+  sp_poly_index_chk(a);
   /* MatchData#[start, length]: an Array of groups, as the typed form
      answers; the default below answered nil */
   if (a.cls_id == SP_BUILTIN_MATCHDATA && a.v.p) {
@@ -5492,7 +5493,7 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
   /* the proof behind this read is "a poly array or nil", and nil's `[]` is
      NoMethodError, not a miss (#4485) */
-  sp_poly_coll_chk(a, "[]");
+  sp_poly_index_chk(a);
   if (a.tag != SP_TAG_OBJ || !a.v.p) return sp_box_nil();
   if (!sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
   sp_int n = sp_poly_arr_len(a);
@@ -5502,16 +5503,13 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 }
 
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
-  /* nor does a bare Object.new or BasicObject.new: the NoMethodError naming
+  /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the index, where the read answered nil (here, out of the hot path, as the
      emitter's guard ahead of each read cost optcarrot's pixel loops) */
   if (sp_poly_plain_obj_misses(a, "[]")) {
     sp_RbVal x = sp_box_int(i);
     sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 1, &x));
   }
-  /* a Range has no #[]: it read as an empty collection's nil */
-  if (a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE || a.cls_id == SP_BUILTIN_STR_RANGE))
-    sp_raise_poly_nomethod("[]", a);
   /* MatchData#[i]: the group, nil where it did not match */
   if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_MATCHDATA) {
     const char *g = sp_MatchData_aref((sp_MatchData *)a.v.p, i);
@@ -5619,7 +5617,7 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   }
   /* nil, a Float and a boolean have no `[]` at all; only the Integer and
      String arms above are scalar receivers with one (#4485) */
-  sp_poly_coll_chk(a, "[]");
+  sp_poly_index_chk(a);
   return sp_poly_arr_get(a, i);
 }
 
@@ -8619,7 +8617,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
   if (sp_poly_is_call_aref(v)) return sp_poly_call_aref(v, sp_box_sym(key));
-  sp_poly_coll_chk(v, "[]");
+  sp_poly_index_chk(v);
   if (v.tag != SP_TAG_OBJ) {
     /* A Symbol is no index of a String, nor of a Symbol, whose [] is its
        String's: CRuby's TypeError, where the read answered nil. */
@@ -8772,7 +8770,7 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
     SP_GC_ROOT_RBVAL(v);
     return sp_poly_call_aref(v, sp_box_str_new(key));
   }
-  sp_poly_coll_chk(v, "[]");
+  sp_poly_index_chk(v);
   if (v.tag != SP_TAG_OBJ) return sp_box_nil();
   switch (v.cls_id) {
     case SP_BUILTIN_CURRY: {

@@ -2497,40 +2497,6 @@ static void ffi_arg_hold(Buf *call, size_t at, Buf *pre, int tb, int ai) {
   free(arg.p);
 }
 
-/* Does call `call`, `obj.x = v` (receiver class arc, writer base name
-   `x`), reach the field of an attr writer, rather than an explicit `def x=` at an
-   equal-or-more-derived class? The class that defines the writer in *defc,
-   or -1 for the receiver's own. CRuby: attr_accessor defines an ordinary
-   writer method. Both as the plan answers the call: the writer where an
-   attr_writer of the name has run at it, the def it binds. */
-static int attr_writer_field(Compiler *c, int call, int arc, const char *base, const char *name, int *defc) {
-  MethodLookup ml = { .def_class = -1 }, wml = { .def_class = -1 };
-  int awins = call_attr_target(c, call, arc, base, CT_ATTR | CT_WRITER, &wml);
-  *defc = awins ? wml.def_class : -1;
-  if (awins && cplan_method_target(c, call, arc, name, 0, &ml) >= 0) {
-    for (int k = arc; k >= 0; k = c->classes[k].parent) {
-      if (k == ml.def_class) { awins = 0; break; }
-      if (k == *defc) { awins = 1; break; }
-    }
-  }
-  return awins;
-}
-
-/* The classes that define call `call`'s writer wn (`x=`, base name base)
-   themselves, as a boxed receiver's dispatch reaches them: their count, and for the last
-   one its explicit `def x=` in *mi, or -1 and its class in *cls for an attr
-   writer or a Struct member. */
-static int boxed_writer_defs(Compiler *c, int call, const char *wn, const char *base, int *mi, int *cls) {
-  int found = 0;
-  *mi = -1; *cls = -1;
-  for (int k = 0; k < c->nclasses; k++) {
-    int m = call_target(c, call, k, wn, CT_OWN, NULL), dc;
-    if (m >= 0) { found++; *mi = m; *cls = k; }
-    else if (attr_writer_field(c, call, k, base, wn, &dc) && (dc < 0 || dc == k)) { found++; *mi = -1; *cls = k; }
-  }
-  return found;
-}
-
 /* The ivar slot of an attribute assignment `obj.x = v` of one plain value
    that an attr writer makes: its holder in *out, or 0 for any other call.
    The assignment's value is v itself (the slot's String too:
@@ -2554,13 +2520,13 @@ int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
      writer or a Struct member, the slot is that class's */
   if ((ty_is_untyped(rt))) {
     int wmi, wcls;
-    if (boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
+    if (cplan_boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
     snprintf(ivn, sizeof ivn, "@%s", base);
     return holder_ivar_named(c, wcls, ivn, IVS_INST | IVS_CLASS, out);
   }
   if (!ty_is_object(rt)) return 0;
   int defc;
-  if (!attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
+  if (!cplan_attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
   snprintf(ivn, sizeof ivn, "@%s", base);
   return holder_ivar_named(c, defc < 0 ? ty_object_class(rt) : defc, ivn, IVS_INST | IVS_CLASS, out);
 }
@@ -2626,14 +2592,9 @@ int user_assign_handle(Compiler *c, int id) {
     if (wl < 2 || wl - 1 >= sizeof base) return 0;
     memcpy(base, wn, wl - 1);
     base[wl - 1] = '\0';
-    int found = boxed_writer_defs(c, id, wn, base, &mi, &wcls);
+    int found = cplan_boxed_writer_defs(c, id, wn, base, &mi, &wcls);
     if (found == 0 || (found == 1 && mi < 0)) return 0;
-    for (int k = 0; k < c->nclasses; k++) {
-      int m = call_target(c, id, k, wn, CT_OWN, NULL);
-      const Scope *w = m >= 0 ? &c->scopes[m] : NULL;
-      if (w && !(w->nparams == 1 && w->rest_idx < 0 && w->kwrest_idx < 0 && !w->blk_param)) return 0;
-    }
-    return 1;
+    return cplan_boxed_writer_plain_one_param(c, id, wn);
   }
   if (!ty_is_object(rty)) return 0;
   const CallPlan p = cplan_user(c, id);
@@ -3643,7 +3604,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (base) {
         int _arc = ty_object_class(_art), _adefc = -1;
         /* An explicit writer or subclass dispatch takes priority over a field store. */
-        int _awins = attr_writer_field(c, id, _arc, base, name, &_adefc);
+        int _awins = cplan_attr_writer_field(c, id, _arc, base, name, &_adefc);
         if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
         int owner = _adefc < 0 ? _arc : _adefc;
         HolderRef _ah;

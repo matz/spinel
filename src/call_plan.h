@@ -2300,6 +2300,27 @@ typedef struct {
 } CplanCondWrite;
 int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan);
 
+/* Does call `call`, `obj.x = v` (receiver class arc, writer base name `x`,
+   setter name `x=`), reach an attr writer field rather than an explicit
+   `def x=` at an equal-or-more-derived class? Sets *defc to the writer's
+   defining class, or -1 for the receiver's own. */
+int cplan_attr_writer_field(Compiler *c, int call, int arc, const char *base, const char *name, int *defc);
+/* Count classes defining call `call`'s writer `wn` (`x=`, base name `base`)
+   themselves; sets *mi to the last explicit `def x=` (-1 for attr writer /
+   Struct member) and *cls to its class. */
+int cplan_boxed_writer_defs(Compiler *c, int call, const char *wn, const char *base, int *mi, int *cls);
+/* True when every explicit `def x=` (`wn`) at call `call` takes exactly one
+   plain positional parameter (no rest, kwrest, or block parameter). */
+int cplan_boxed_writer_plain_one_param(Compiler *c, int call, const char *wn);
+/* Writer `base=` that a boxed receiver of class k reaches at `call` (-1 for
+   no site): sets *mi to the explicit `def base=` (-1 if none) and *def_class
+   to the defining class. Returns 1 if an attr writer wins, 0 if an explicit
+   def wins, -1 if k has no writer of the name. */
+int cplan_boxed_writer_of(Compiler *c, int call, int k, const char *base, int *mi, int *def_class);
+/* True when an attr writer for `base=` answers class k at call `site`
+   (wrapping cplan_boxed_writer_of with site's method-table frame). */
+int cplan_boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base);
+
 /* Is OWNER, a protected method's class, a proper descendant of call id's caller (a method of an instance, an explicit
    receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
    told), whose method_missing takes the refused call. */

@@ -23465,7 +23465,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
                                       is_setter_val, wbase, sizeof wbase);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
-    if (attr_wr && boxed_writer_attr_wins(c, id, k, wbase)) continue;
+    if (attr_wr && cplan_boxed_writer_attr_wins(c, id, k, wbase)) continue;
     if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
       cpoly_add(p, &cap, PA_STRUCT_SET, k, -1, ret, PC_SAME);
       continue;
@@ -32899,6 +32899,68 @@ int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWr
   }
   return plan->missing_writer || p.reader >= 0 || p.writer >= 0 || plan->read_vis != SP_VIS_PUBLIC ||
          plan->write_vis != SP_VIS_PUBLIC || plan->read_guard >= 0 || plan->write_guard >= 0;
+}
+
+int cplan_attr_writer_field(Compiler *c, int call, int arc, const char *base, const char *name, int *defc) {
+  MethodLookup ml = { .def_class = -1 }, wml = { .def_class = -1 };
+  int awins = call_attr_target(c, call, arc, base, CT_ATTR | CT_WRITER, &wml);
+  if (defc) *defc = awins ? wml.def_class : -1;
+  int dc = awins ? wml.def_class : -1;
+  if (awins && cplan_method_target(c, call, arc, name, 0, &ml) >= 0) {
+    for (int k = arc; k >= 0; k = c->classes[k].parent) {
+      if (k == ml.def_class) { awins = 0; break; }
+      if (k == dc) { awins = 1; break; }
+    }
+  }
+  return awins;
+}
+
+int cplan_boxed_writer_defs(Compiler *c, int call, const char *wn, const char *base, int *mi, int *cls) {
+  int found = 0;
+  if (mi) *mi = -1;
+  if (cls) *cls = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    int m = call_target(c, call, k, wn, CT_OWN, NULL), dc;
+    if (m >= 0) { found++; if (mi) *mi = m; if (cls) *cls = k; }
+    else if (cplan_attr_writer_field(c, call, k, base, wn, &dc) && (dc < 0 || dc == k)) {
+      found++; if (mi) *mi = -1; if (cls) *cls = k;
+    }
+  }
+  return found;
+}
+
+int cplan_boxed_writer_plain_one_param(Compiler *c, int call, const char *wn) {
+  for (int k = 0; k < c->nclasses; k++) {
+    int m = call_target(c, call, k, wn, CT_OWN, NULL);
+    const Scope *w = m >= 0 ? &c->scopes[m] : NULL;
+    if (w && !(w->nparams == 1 && w->rest_idx < 0 && w->kwrest_idx < 0 && !w->blk_param)) return 0;
+  }
+  return 1;
+}
+
+int cplan_boxed_writer_of(Compiler *c, int call, int k, const char *base, int *mi, int *def_class) {
+  MethodLookup wml = { .def_class = -1 };
+  int kmi = call_target(c, call, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
+  int attr = wml.kind == ML_ATTR;
+  if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) {
+    /* (the def never runs: the chain's attribute writer, asked of the plan) */
+    MethodLookup al = { .def_class = -1 };
+    call_target(c, call, k, base, CT_WRITER | CT_ATTR, &al);
+    attr = al.kind == ML_ATTR;
+    if (attr) wmdc = al.def_class;
+    if (!attr) kmi = -1;
+  }
+  if (mi) *mi = kmi;
+  if (def_class) *def_class = wmdc;
+  return kmi < 0 && !attr ? -1 : attr;
+}
+
+int cplan_boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base) {
+  int mi, dc;
+  MtabMark was = mtab_frame_keep(c, site);   /* (the method table's reads are the call's) */
+  int r = cplan_boxed_writer_of(c, site, k, base, &mi, &dc) == 1;
+  mtab_unwind(c, was);
+  return r;
 }
 
 

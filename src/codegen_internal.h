@@ -1495,14 +1495,11 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    (masgn_el_fresh_array), which an arm whose parameter or field is the
    general Array takes lifted to one; such an arm sets the boxed temp
    _t<back_tv> (-1 for none) to what it stored. */
-/* Does class k's writer `base=` resolve to an attr writer, the field write
-   emit_boxed_writer_arms_h gives it an arm for (codegen_stmt.c)? */
-int boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base);
 /* Does a dispatch over the classes of the writer `name` (a computed send's
    `x=` with one value) give the classes with an attr writer `base=` their
    field-write arms (emit_boxed_writer_arms_h)? base is written to wbase. The
    switch's user arms (and the plan's) leave out the classes where
-   boxed_writer_attr_wins. ret is the call's result type, val_ty the
+   cplan_boxed_writer_attr_wins. ret is the call's result type, val_ty the
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,

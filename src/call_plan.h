@@ -4023,5 +4023,9 @@ int cplan_zip_hash_arm_builtin(Compiler *c);
    program method for a boxed/non-Array receiver; for a typed Array, a
    non-builtin method on Array's chain. */
 int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name);
+/* Does any reopened builtin class or builtin method host define `nm` (method
+   or attr_reader in its chain)? Used to prove a side-effect-free call on a
+   builtin receiver cannot run user code. */
+int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
 
 #endif

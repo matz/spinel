@@ -89,7 +89,7 @@ src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level
 src/codegen_call.c user_defines_or_reads a name's presence
-src/codegen_call_object.c sn_builtin_reopened_defines a name's presence in a reopened builtin
+src/call_plan.c cplan_builtin_reopened_defines a name's presence in a reopened builtin
 src/codegen_call_operator.c kind_query_overridden a name's presence
 src/codegen_call_recv.c poly_class_defines a name's presence
 src/codegen_poly_plan.c recv_user_cdefines a name's presence as a class method

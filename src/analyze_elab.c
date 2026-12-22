@@ -19450,8 +19450,11 @@ static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int
   }
   for (int si = 0; (kinds & (ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED) & ~un) && si < c->nscopes; si++) {
     const Scope *sc = &c->scopes[si];
-    /* (a method the compiler synthesizes, name_is_synth_method, is no method a listing holds: no reflection's to settle) */
-    if (sc->class_id < 0 || sc->is_cmethod || !sc->name || name_is_synth_method(c, sc->name)) continue;
+    /* (a method the compiler synthesizes, name_is_synth_method, is no method a listing holds: no reflection's to settle;
+       nor is a version entry, ENTRY_DISPATCH, which forwards to the versions the histories hold under the method's
+       name, but no lookup by name answers: its def, one a pass made, has no point) */
+    if (sc->class_id < 0 || sc->is_cmethod || !sc->name || name_is_synth_method(c, sc->name) || sc->entry == ENTRY_DISPATCH)
+      continue;
     int core = lr_core_owner(c, sc->class_id), own = sc->class_id == cls ? (lr_scope_mixed_in(sc) ? 2 : 1) : 0;
     for (int o = 0; o < n && !own; o++) own = owners[o] == sc->class_id ? 2 : 0;
     if (core) un |= ELAB_GAIN_INHERITED;

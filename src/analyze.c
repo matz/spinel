@@ -33821,9 +33821,7 @@ static int poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
   for (int k = 0; k < pe->ncl; k++) {
     int ci = pe->cls[k];
     if (cls_fact_excludes(c, rcv, ci)) continue;
-    char ivb[300];
-    snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, ci, cn));
-    int iv = comp_ivar_index(&c->classes[ci], ivb);
+    int iv = comp_attr_ivar_index(&c->classes[ci], comp_resolve_alias(c, ci, cn));
     if (iv >= 0 && (c->classes[ci].ivar_types[iv] == TY_INT ||
                     c->classes[ci].ivar_types[iv] == TY_FLOAT)) return 1;
     /* a boxed one (every Integer slot under --int-overflow=promote) starts
@@ -35803,12 +35801,10 @@ static int cvar_slot(Compiler *c, int id, ClassInfo **cio) {
    generated constructor and accessors read and write rather than an ivar
    node or an attr_reader: -1 when the chain has no such member. */
 static int struct_member_slot(Compiler *c, int cid, const char *name, ClassInfo **out) {
-  char ivb[300];
   if (!name) return -1;
-  snprintf(ivb, sizeof ivb, "@%s", name);
   for (; cid >= 0 && cid < c->nclasses; cid = c->classes[cid].parent) {
     if (!c->classes[cid].is_struct) continue;
-    int iv = comp_ivar_index(&c->classes[cid], ivb);
+    int iv = comp_attr_ivar_index(&c->classes[cid], name);
     if (iv >= 0) { *out = &c->classes[cid]; return iv; }
   }
   return -1;
@@ -38340,8 +38336,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       MethodLookup rml = { .def_class = -1 };
       if (scid >= 0 && call_attr_target(c, -1, scid, cn, 0, &rml)) {
         int k = rml.def_class >= 0 ? rml.def_class : scid;
-        char ivb[300];
-        snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, scid, cn));
+        SP_NAME(ivbn);
+        const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, scid, cn));
         int iv = comp_ivar_index(&c->classes[k], ivb);
         TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
         if ((ty_is_int_or_float(ivt)) && c->classes[k].ivar_nullable_int[iv]) return 1;

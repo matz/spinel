@@ -33366,7 +33366,18 @@ int make_yield_proc_forms(Compiler *c) {
     dst->pf_source = s + 1;
     dst->pf_blk_cell_only = !keep_clone;
     src->pf_clone = di + 1;
+    int ns0 = c->nscopes;
     walk_scope(c, nb, di, dst->class_id);
+    /* A def in the body is the source's: its version is the source def's, which the record knows and the cell writes
+       the clone copies tell. The clone's copy of it is no method of the name, or it would be the class's last
+       definition and stand in front of the source's whether or not either has run. */
+    for (int k = ns0; k < c->nscopes; k++) {
+      Scope *ns = &c->scopes[k];
+      if (!ns->name || ns->def_node < 0 || nt_kind(nt, ns->def_node) != NK_DefNode || strchr(ns->name, '#')) continue;
+      char *hid = sp_xmalloc(strlen(ns->name) + 7);
+      sprintf(hid, "%s#pfdef", ns->name);
+      comp_scope_set_name(c, k, hid, 1);
+    }
     /* The defaults are the clone's own too: one reading an earlier parameter
        is typed against the clone's, which arrive boxed, where sharing the
        original's nodes read them as the original's sp_int. */

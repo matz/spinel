@@ -20091,7 +20091,6 @@ static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
   return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
 }
 static int oa_branches_all_valued(const NodeTable *nt, int v);
-static int oa_only_value(const NodeTable *nt, int v, int id);
 static int oa_local_slot(Compiler *c, OaCtx *ctx, int id);
 static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id);
 static int oa_call_value_dropped(Compiler *c, const int *par, struct OaSpelled *named, int v, int depth);
@@ -20150,8 +20149,6 @@ static int oa_stmt_value_ok(Compiler *c, const OaCtx *ctx, int st, int id) {
     if (s >= 0 && s < c->nscopes && c->scopes[s].def_node == up.parent) {
       if (scope_is_initialize(&c->scopes[s]) && !c->scopes[s].init_value) return 1;
       if (up.node == st && up.branches == 0 && ctx->return_slot && ctx->return_slot[s]) return 1;
-      /* `(table if f)`: nil beside it, so the method hands the one table on by reference */
-      if (!nt_subtree_has_kind(nt, up.parent, NK_ReturnNode) && oa_only_value(nt, up.node, id)) return 1;
     }
     return 0;
   }
@@ -23132,19 +23129,6 @@ static int oa_unvalued_leaf(const VpLeaf *leaf, void *ud) {
   const NodeTable *nt = ud;
   return leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP ||
          (leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_NilNode);
-}
-
-typedef struct { const NodeTable *nt; int id; } OaOnly;
-static int oa_other_leaf(const VpLeaf *leaf, void *ud) {
-  const OaOnly *o = ud;
-  return leaf->kind == VPK_GAVE_UP ||
-         (leaf->kind == VPK_EXPR && leaf->node != o->id && nt_kind(o->nt, leaf->node) != NK_NilNode);
-}
-
-/* Is `id` the one value v can have besides nil? */
-static int oa_only_value(const NodeTable *nt, int v, int id) {
-  OaOnly o = { nt, id };
-  return v >= 0 && !for_each_value_position(nt, v, VPS_ALL, oa_other_leaf, &o);
 }
 
 /* Does every branch of `if` value v end in a value other than nil? (A nil one leaves the slot boxed, taking the branch by reference, #4486.)

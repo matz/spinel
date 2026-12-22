@@ -28,7 +28,7 @@ cd "$ROOT" || exit 2
 # obj_each_gen_text (its `__to_enum_each`)
 # and an_phase_procs, for every class an `__enum_to_a` call may reach (its `each` and `__enum_to_a`), whose call is a
 # synthesized node that names no method of the program's. The singleton-override readers (sg_delegate_scope,
-# sg_override_ret and emit_method's early-call arm): the delegate they build answers a call that runs on an object
+# sg_override_ret, sg_override_nullable_rets and emit_method's early-call arm): the delegate they build answers a call that runs on an object
 # without the override (a dup, or the object before its def ran), after any later redefinition of the parent's method, so
 # no point of the load is that call's own; the table's method is the answer until the entries of step 4.
 # The stream writer's reader (widen_stream_writer_params): the write of an object stored into
@@ -108,6 +108,7 @@ src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
+src/analyze.c:sg_override_nullable_rets
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze.c:oa_copy_name

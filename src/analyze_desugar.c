@@ -30856,6 +30856,146 @@ static int cdef_alias_snapshot(Compiler *c, const CondDef *g0, const CondDef *g,
   nt_node_set_ref(nt, al, "statements", ast_stmts(nt, body, nb));
   return 1;
 }
+/* An alias of initialize after a lone def of it under a run-time condition, in the same class body and outside the
+   branch (`if c then def initialize(v = 0) ... end end; alias reset initialize`): CRuby's alias takes the def where
+   the branch ran, and the initialize the class had before it where it did not. The def stays the load record's (what
+   `new` runs); the branch marks that it ran, the alias copies the def under a name of its own, and its name becomes a
+   dispatcher on the mark as the alias saw it: the copy, or else BasicObject#initialize (nil, and no argument). Only
+   for a class with no superclass written whose initialize no module or other form can supply: elsewhere the
+   initialize the class had before is not known here, and the alias is left as it was. 1 when lowered. */
+static int cdef_init_alias_parent_basic(Compiler *c, const NodeTable *nt, const CondDef *g0) {
+  if (g0->cm || g0->cls < 0 || class_def_is_module(nt, g0->cls) || class_def_super(nt, g0->cls) >= 0) return 0;
+  const char *key = class_def_key(c, g0->cls);
+  if (!key) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    /* (no other body of the class names a superclass) */
+    if ((k == NK_ClassNode) && id != g0->cls) {
+      const char *ik = class_def_key(c, id);
+      if (ik && sp_streq(ik, key) && nt_ref(nt, id, "superclass") >= 0) return 0;
+    }
+    /* (no module defines initialize, and no form but a def makes it) */
+    if (k == NK_DefNode && id != g0->def && sp_streq(nt_str(nt, id, "name"), "initialize")) {
+      for (int m = 0; m < nt->count; m++)
+        if (nt_kind(nt, m) == NK_ModuleNode && nt_subtree_contains(nt, m, id)) return 0;
+    }
+    if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "define_method") &&
+        cdef_call_names(nt, id, "initialize"))
+      return 0;
+    int nw = -1;
+    if (cdef_alias(nt, id, &nw) >= 0 && nw >= 0 && cdef_lit(nt, nw) && sp_streq(cdef_lit(nt, nw), "initialize")) return 0;
+  }
+  return 1;
+}
+static void cdef_init_alias_lower(Compiler *c, CondDef *v, const CondDef *g0, int i0, int jend) {
+  static int serial;
+  NodeTable *nt = (NodeTable *)c->nt;
+  char ran[48];
+  int made = 0;
+  snprintf(ran, sizeof ran, "$__init_ran%d", ++serial);
+  for (int a = i0 + 1; a < jend; a++) {
+    int nw, od = v[a].al >= 0 ? cdef_alias(nt, v[a].al, &nw) : -1;
+    int own = v[a].cm == g0->cm && !strcmp(v[a].path, g0->path);
+    if (v[a].lf >= 0 && cdef_may_bind(nt, v[a].lf, "initialize", own, g0->cm)) break;
+    if (od < 0 || !own) continue;
+    const char *nn = cdef_lit(nt, nw), *on = cdef_lit(nt, od);
+    if (!nn || !on || sp_streq(nn, "initialize")) break;
+    if (!sp_streq(on, "initialize") || v[a].st != g0->tst || (g0->br >= 0 && nt_subtree_contains(nt, g0->br, v[a].al))) continue;
+    /* (asked once there is such an alias: the walk reads the whole tree) */
+    if (!made && !cdef_init_alias_parent_basic(c, nt, g0)) return;
+    int al = v[a].al;
+    char copy[96], snap[48];
+    snprintf(copy, sizeof copy, "initialize#__alias%d_%d", serial, made + 1);
+    snprintf(snap, sizeof snap, "$__init_alias%d_%d", serial, made + 1);
+    /* the def's copy, under its own name; its __method__ stays initialize */
+    int cp = nt_clone_subtree(nt, g0->def);
+    nt_node_set_str(nt, cp, "name", copy);
+    nt_node_set_int(nt, cp, "disp_made", 1);
+    cdef_method_name(nt, nt_ref(nt, cp, "parameters"), "initialize");
+    cdef_method_name(nt, nt_ref(nt, cp, "body"), "initialize");
+    /* the mark as the alias sees it */
+    int w = fwd_new_node_like(nt, al, "GlobalVariableWriteNode"), rd = fwd_new_node_like(nt, al, "GlobalVariableReadNode");
+    nt_node_set_str(nt, rd, "name", ran);
+    nt_node_set_str(nt, w, "name", snap);
+    nt_node_set_int(nt, w, "disp_made", 1);
+    nt_node_set_ref(nt, w, "value", rd);
+    DispArm arm = { snap, 1, copy, 0, 0 };
+    int els = disp_when_fixed_arity(c, nt_new_node(nt, "NilNode"), 0, 0);
+    int def = disp_def_build(nt, g0->def, nn, 0, -1, 1, &arm, 1, els);
+    /* (both private, as initialize and the alias of it are) */
+    int s1 = ast_sym(nt, nn), s2 = ast_sym(nt, copy), syms[2] = { s1, s2 };
+    int pv = ast_call_args(nt, -1, "private", syms, 2);
+    int body[4] = { cp, w, def, pv };
+    nt_node_reset(nt, al, "BeginNode");
+    nt_node_set_ref(nt, al, "statements", ast_stmts(nt, body, 4));
+    made++;
+  }
+  if (!made) return;
+  int wk = fwd_new_node_like(nt, g0->def, "GlobalVariableWriteNode");
+  nt_node_set_str(nt, wk, "name", ran);
+  nt_node_set_int(nt, wk, "disp_made", 1);
+  nt_node_set_ref(nt, wk, "value", nt_new_int(nt, 1));
+  cdef_insert_ran(nt, g0->st, g0->def, wk, "initialize");
+}
+/* A visibility word of a class or module body (`module_function :m`,
+   `private :m`, ...) whose first name is that of a lone def under a
+   run-time condition: m is the program's only def of the name, so where
+   its branch has not run CRuby's word finds no method and raises
+   NameError. Each such word gets that test in front of it (sels[j] the
+   cell the def's branch writes), whose ancestry the record answers after
+   it as before. One walk of the class bodies, for every lone name. */
+static void cdef_lone_word_checks(Compiler *c, char *const *lone, char (*sels)[64], int nlone) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const words[] = { "module_function", "private", "public", "protected", NULL };
+  int n0 = nt->count;
+  for (int dn = 0; dn < n0; dn++) {
+    NodeKind dk = nt_kind(nt, dn);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode) continue;
+    int body = class_def_body(nt, dn), bn = 0;
+    if (body < 0) continue;
+    const int *b0 = nt_arr(nt, body, "body", &bn);
+    if (bn <= 0) continue;
+    int *b = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(b, b0, sizeof(int) * (size_t)bn);
+    int *nb = NULL, m = 0, any = 0;
+    for (int i = 0; i < bn; i++) {
+      int s = b[i], hit = -1;
+      const char *wn = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "block") < 0
+                     ? nt_str(nt, s, "name") : NULL;
+      int is_word = 0;
+      for (int w = 0; wn && words[w] && !is_word; w++) is_word = sp_streq(wn, words[w]);
+      if (is_word) {
+        int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+        NodeKind ak = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+        const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                        ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+        for (int j = 0; q && j < nlone && hit < 0; j++) if (sp_streq(q, lone[j])) hit = j;
+      }
+      if (hit >= 0) {
+        if (!nb) { nb = sp_xmalloc(sizeof(int) * (size_t)bn * 2); memcpy(nb, b, sizeof(int) * (size_t)i); m = i; }
+        DispArm arm = { sels[hit], 1, NULL, 0, -1 };
+        /* (the name the class has where the word runs, which a path written in front of it may not spell) */
+        int owner = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "inspect", -1);
+        nt_mark_builtin_call(nt, owner);
+        int args[] = { fwd_new_node_like(nt, s, "SelfNode"), ast_str(nt, lone[hit]),
+                       ast_str(nt, dk == NK_ModuleNode ? "module" : "class"), owner };
+        int fail = ast_call_args(nt, -1, "__word_missing", args, 4);
+        nt_mark_builtin_call(nt, fail);
+        int unl = fwd_new_node_like(nt, s, "UnlessNode"), ust = fwd_new_node_like(nt, s, "StatementsNode");
+        nt_node_set_arr(nt, ust, "body", &fail, 1);
+        nt_node_set_ref(nt, unl, "predicate", disp_cell_any(nt, &arm, 1));
+        nt_node_set_ref(nt, unl, "statements", ust);
+        nb[m++] = unl;
+        any = 1;
+      }
+      if (nb) nb[m++] = s;
+    }
+    if (any) nt_node_set_arr(nt, body, "body", nb, m);
+    free(nb);
+    free(b);
+  }
+}
+
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;
@@ -30863,6 +31003,7 @@ int desugar_conditional_defs(Compiler *c) {
   CondDef *v = cg->v;
   int serial = 0, groups = 0;
   char **lone = NULL;   /* the names a single def under a run-time condition defines */
+  char (*lsel)[64] = NULL;   /* (and the cell each one's branch writes) */
   int nlone = 0;
   for (int gx = 0; gx < cg->ngrp; gx++) {
     CdefGroup *r = &cg->grp[gx];
@@ -30883,6 +31024,7 @@ int desugar_conditional_defs(Compiler *c) {
        the branch did not run (ver_named_else). Such a lone def under an
        `if` of its body is marked cond_lone (cdef_form_groups) */
     if (r->left) {
+      if (ng == 1 && sp_streq(base, "initialize")) cdef_init_alias_lower(c, v, &g[0], gi[0], jend);
       /* a module's own append_features (prepend_features, extend_object) under a run-time condition, none of whose defs calls super: each def marks
          that it ran, which the includes of the module test (cdef_feature_includes) */
       if (!bad && g[0].cm && g[0].cls >= 0 && class_def_is_module(nt, g[0].cls) && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object"))) {
@@ -30907,6 +31049,8 @@ int desugar_conditional_defs(Compiler *c) {
     if (bad || (ng >= 2 && same)) continue;
     if (ng == 1) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
+      lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
+      lsel[nlone][0] = '\0';
       lone[nlone++] = sp_xstrdup(base);
     }
     char msg[512], sel[64];
@@ -30916,6 +31060,7 @@ int desugar_conditional_defs(Compiler *c) {
                                class_def_is_module(nt, g[0].cls) ? "module" : "class", cn);
     else snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", base, cn);
     snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
+    if (ng == 1 && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);
     if (!arm || !nm) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -31044,8 +31189,14 @@ int desugar_conditional_defs(Compiler *c) {
   cdef_free_groups(cg);
   c->cond_groups = NULL;
   if (nlone) cdef_refuse_reflection(nt, (const char *const *)lone, nlone);
+  /* (a class method's lone def keeps no instance method of its name: its words are left as they were) */
+  int nw = 0;
+  for (int i = 0; i < nlone; i++)
+    if (lsel[i][0]) { char *t = lone[nw]; lone[nw] = lone[i]; lone[i] = t; memcpy(lsel[nw], lsel[i], sizeof lsel[i]); nw++; }
+  if (nw) cdef_lone_word_checks(c, lone, lsel, nw);
   for (int i = 0; i < nlone; i++) free(lone[i]);
   free(lone);
+  free(lsel);
   comp_grow_node_arrays(c);
   return groups > 0;
 }

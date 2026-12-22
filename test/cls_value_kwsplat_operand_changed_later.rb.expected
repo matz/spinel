@@ -1,0 +1,11 @@
+[7, {x: 1, z: {}}]
+[:c, 7, {x: 1, z: {}}]
+[7, {x: 1, y: 2, z: 2}]
+[1, {"s" => 1, z: {}}]
+[:c, 0, {a: 1, b: 2, w: {}}]
+[0, {k: 1, z: {}}]
+[0, {z: nil}]
+[1, {c: 1, z: {c: 2}}]
+TypeError: no implicit conversion of Integer into Hash
+[:c, 1, {q: 1, w: 1}]
+[0, {x: 1, c: 1}]

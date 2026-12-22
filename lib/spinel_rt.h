@@ -1734,11 +1734,7 @@ extern SP_TLS const mrb_regexp_pattern *sp_re_last_pat;
 sp_bool sp_re_casefold_p(void *pat);
 uint32_t sp_re_raw_flags(void *pat);
 uint32_t sp_re_opts_to_flags(sp_int o);
-#ifdef SPINEL_EXT_HOST
-sp_RbVal sp_box_proc(void *p);
-#else
-sp_RbVal sp_box_proc(void *p)        { return sp_box_obj(p, SP_BUILTIN_PROC); }
-#endif
+sp_RbVal sp_box_proc(void *p);   /* lib/sp_proc.c */
 
 /* CRuby-compatible Array#index / #rindex / #find_index: returns
    sp_RbVal (nil tag for not-found, int tag with the position when
@@ -14908,10 +14904,13 @@ static SP_UNUSED sp_RbVal sp_rbs_need_cls_nn(sp_RbVal v, int cls, const char *wa
   return v;
 }
 
-#ifdef SPINEL_EXT_HOST
-sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);
+/* Defined in lib/sp_proc.c, for the archive's callers and wherever a unit does
+   not inline it; the body here is that one, kept so that `pr.call(x)` still
+   inlines into the program (SP_ARCHIVE_INLINE writes out no copy). */
+#if !defined(SPINEL_EXT_HOST) && SP_HAVE_ARCHIVE_INLINE
+SP_ARCHIVE_INLINE sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
 #else
-sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);
 #endif
 /* Enumerator#each on Array#bsearch runs the saved search with the consumer's
    block as its predicate, returning the selected element (or nil). */

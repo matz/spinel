@@ -1338,3 +1338,20 @@ static void fx_require_exact(const char *path) {
 }
 
 #undef FX_IS
+
+/* Whether the class or module k is one of a package of spinel or of lib/
+   of Fluxpinel: a native class, or one with a method from those files. */
+static int fx_library_class(const FxClass *k) {
+  if (k->native) return 1;
+  const FxMethodTable *tables[] = { &k->methods, &k->smethods };
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  for (int t = 0; t < 2; t++)
+    for (int i = 0; i < tables[t]->n; i++) {
+      const FxMethod *m = tables[t]->items[i];
+      if (m->kind != FX_M_DEF || !m->def) continue;
+      const char *path = fx_source_of(&m->def->base)->real;
+      for (int d = 0; path && d < 3; d++)
+        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+    }
+  return 0;
+}

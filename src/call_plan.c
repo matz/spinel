@@ -9161,7 +9161,7 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   if (rn && (nt_int(nt, id, "public_capture", 0) || is_public_method_lookup(rn)) &&
       !sp_streq(rn, "public_instance_method")) {
     const char *qm = method_sym_arg(c, id);
-    if (!qm || !elab_method_body_word(c, qm, 0)) return;
+    if (!qm || !(elab_method_body_word(c, qm, 0) || elab_method_vis_gated(c, qm))) return;
     int ci = capture_inst_recv_class(c, id, NULL);
     if (ci >= 0) fn(c, id, qm, ci, 0, arg);
     else {
@@ -9486,7 +9486,7 @@ static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup 
   /* (a module's own where the table answers, its versions more than one: their cells all the same, pres_module_cells) */
   int mod_cells = !sg && pres_module_cells(c, id, e, ml, cls, name);
   if (koc < 0 && ((ml->kind != ML_METHOD && !(ml->kind == ML_TABLE && mod_cells)) || e < 0)) return 0;
-  if ((!mod_cells && !elab_method_body_word(c, name, sg)) ||
+  if ((!mod_cells && !elab_method_body_word(c, name, sg) && (sg || !elab_method_vis_gated(c, name))) ||
       (koc < 0 && elab_method_vis_at(c, cls, name, sg, elab_point_of(c, id)) >= 0))
     return 0;
   int vcls = koc >= 0 ? koc : cls;
@@ -10519,6 +10519,37 @@ int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned
 /* See call_plan.h. */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   return call_target(c, id, cls, name, flags, NULL) >= 0;
+}
+/* See call_plan.h. */
+int cplan_class_or_sub_defines(Compiler *c, int id, int rcls, const char *name) {
+  if (call_target(c, id, rcls, name, 0, NULL) >= 0) return 1;
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (ci != rcls && is_descendant(c, ci, rcls) &&
+        call_target(c, id, ci, name, 0, NULL) >= 0)
+      return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_const_has_custom_eqq(Compiler *c, int const_node) {
+  int ck = const_node_class_index(c, const_node);
+  return ck >= 0 && call_target(c, const_node, ck, "===", CT_CMETHOD, NULL) >= 0;
+}
+/* See call_plan.h. */
+int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out) {
+  if (nt_ref(c->nt, id, "block") < 0) return 0;
+  if (recv >= 0) {
+    TyKind rt = repr_as_ty(c, recv);
+    if (ty_is_object(rt))
+      return comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), name, 0, NULL));
+    return 0;
+  }
+  Scope *trs = comp_scope_of(c, id);
+  if (trs && trs->class_id >= 0 && !trs->is_cmethod) {
+    int tk = comp_trampoline_kind(c, call_target(c, id, trs->class_id, name, 0, NULL));
+    if (tk && self_cls_out) *self_cls_out = trs->class_id;
+    return tk;
+  }
+  return 0;
 }
 /* Is call id a `new` (or a record class's `[]`) on a record class whose
    target the record cannot place (user_new_at)? The class is the
@@ -15414,8 +15445,10 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
   if (sym && ci < 0 && !sg) ci = capture_inst_recv_class(c, id, &may_nil);
   /* A conditional visibility change on the lookup class may leave
      the final table different from the state at the lookup. Require
-     the same run-time evidence as a public_method capture. */
-  int gated = instance && mi >= 0 && ci >= 0 && elab_method_vis_gated(c, sym);
+     the same run-time evidence as a public_method capture (for a
+     public_method itself, a class body's conditional word: a method
+     body's is asked below as before). */
+  int gated = mi >= 0 && ci >= 0 && (instance || !elab_method_body_word(c, sym, 0)) && elab_method_vis_gated(c, sym);
   if (sym && !sg && (gated || elab_method_body_word(c, sym, 0))) {
     int nd = 0;
     const int *ds = ci >= 0 ? comp_descendants(c, ci, &nd) : NULL;
@@ -18453,7 +18486,7 @@ int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **
     if (!comp_cv_arm_class(c, k)) continue;
     /* (a candidate that yields, takes a block, or has a rest the arm cannot pack has no arm the
        switch can build: it vetoes the switch, as one the call gets wrong in arity does not) */
-    if (ks->yields || (ks->blk_param && ks->blk_param[0]) || (ks->rest_idx >= 0 && !rest_packable_arm(c, (Scope *)ks))) veto = 1;
+    if (ks->yields || (ks->blk_param && ks->blk_param[0]) || (ks->rest_idx >= 0 && !cls_switch_rest_arm(c, (Scope *)ks))) veto = 1;
     /* (a class no reached code names, and no named class descends from, is no class value: its
        singleton copy is not compiled, so an arm calling it would dangle; a method copied into
        each class a value can hold is not emitted itself) */
@@ -25606,6 +25639,30 @@ CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name) {
   else if (k == comp_core_class(c, CORE_KERNEL)) r.owner = CNL_KERNEL;
   else if (k == comp_core_class(c, CORE_BASIC_OBJECT)) r.owner = CNL_BASIC_OBJECT;
   return r;
+}
+
+int cplan_class_answers_name(Compiler *c, int call, int k, const char *name) {
+  if (!name) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  if (call_target(c, call, k, name, 0, NULL) >= 0) return 1;
+  if (call_answers(c, -1, k, name, 0, &ml)) return 1;
+  int builtin = 0;
+  const char *tn = comp_resolve_alias_ex(c, k, name, NULL, &builtin);
+  return !builtin && !sp_streq(tn, name) &&
+         (call_target(c, call, k, tn, 0, NULL) >= 0 || call_answers(c, -1, k, tn, 0, &ml));
+}
+
+int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *name, int *nilcls) {
+  CplanNilLookup nl = cplan_nil_lookup(c, id, name);
+  int is_nilcls = nl.owner == CNL_NILCLASS;
+  if (nilcls) *nilcls = is_nilcls;
+  int nmi = (is_nilcls || nl.owner == CNL_OBJECT) ? nl.mi : -1;
+  if (nmi < 0) return -1;
+  /* the number's own, Numeric's, or none (Object's through the fallback) */
+  int own = call_target(c, id, comp_core_class(c, rt == TY_FLOAT ? CORE_FLOAT : CORE_INTEGER), name, 0, NULL);
+  if (own < 0) own = call_target(c, id, comp_core_class(c, CORE_NUMERIC), name, 0, NULL);
+  if (own == nmi || (own < 0 && !is_nilcls)) return -1;
+  return nmi;
 }
 
 /* nil's answer to respond_to?(name) by a method of the program's: the

@@ -2208,17 +2208,11 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
   }
   for (size_t i = 0; i < ps->posts.size; i++)
     sp_PolyArray_push(out, *fx_local(f, n, ((const pm_required_parameter_node_t *)ps->posts.nodes[i])->name, 0));
-  /* the keywords, with their current values, then **rest */
+  /* **rest, then the keywords with their current values, which replace its
+     entries, as CRuby orders them */
   if (!ps->keywords.size && !kr) return NULL;
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
-  for (size_t i = 0; i < ps->keywords.size; i++) {
-    const pm_node_t *p = ps->keywords.nodes[i];
-    pm_constant_id_t name = PM_NODE_TYPE_P(p, PM_REQUIRED_KEYWORD_PARAMETER_NODE)
-                              ? ((const pm_required_keyword_parameter_node_t *)p)->name
-                              : ((const pm_optional_keyword_parameter_node_t *)p)->name;
-    sp_PolyPolyHash_set(h, sp_box_sym(fx_sym(name)), *fx_local(f, n, name, 0));
-  }
   sp_RbVal kwrest = sp_box_nil();
   if (fwd) kwrest = f->anon[1];
   else if (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE)) {
@@ -2227,6 +2221,13 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
   }
   sp_PolyPolyHash *r = kwrest.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kwrest);
   for (sp_int i = 0; r && i < SP_HLEN(r); i++) sp_PolyPolyHash_set(h, r->keys[r->order[i]], r->vals[r->order[i]]);
+  for (size_t i = 0; i < ps->keywords.size; i++) {
+    const pm_node_t *p = ps->keywords.nodes[i];
+    pm_constant_id_t name = PM_NODE_TYPE_P(p, PM_REQUIRED_KEYWORD_PARAMETER_NODE)
+                              ? ((const pm_required_keyword_parameter_node_t *)p)->name
+                              : ((const pm_optional_keyword_parameter_node_t *)p)->name;
+    sp_PolyPolyHash_set(h, sp_box_sym(fx_sym(name)), *fx_local(f, n, name, 0));
+  }
   if (h->len == 0) return NULL;
   sp_PolyArray_push(out, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
   return h;
@@ -2234,6 +2235,30 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
 
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder);
+
+/* The builtin method_missing: the error of the method that was missing. */
+static __attribute__((noreturn)) void fx_super_of_hook(sp_RbVal self, int argc, sp_RbVal *argv, int why) {
+  if (!argc) sp_raise_cls("ArgumentError", "no method name given");
+  if (argv[0].tag != SP_TAG_SYM)
+    sp_raise_cls("ArgumentError", sp_sprintf("method name must be a Symbol but %s is given", sp_poly_class_name(argv[0])));
+  fx_no_method_args(self, sp_sym_to_s((sp_sym)argv[0].v.i), argc - 1, argv + 1, why);
+}
+
+/* A super that finds no method: method_missing, or a NoMethodError. A
+   super from the method_missing hook does not call the hook again. */
+static sp_RbVal fx_super_missing(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  sp_RbVal out;
+  if (!strcmp(name, "method_missing")) fx_super_of_hook(self, argc, argv, FX_MISS_SUPER);
+  if (fx_method_missing(self, name, argc, argv, blk, FX_MISS_SUPER, &out)) return out;
+  fx_trace_missing("super#", name, argc);
+  fx_no_super(self, name, argc, argv);
+}
+
+/* Whether CRuby has a builtin method of name for a super in f. */
+static int fx_super_has(const FxFrame *f, const char *name) {
+  const FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
+  return fx_super_has_builtin(sk ? fx_meta_of((FxClass *)sk) : fx_lookup_class(f->self), f->method, f->entry, f->gen, name);
+}
 
 /* super, and super with no arguments, which passes the parameters. Both
    pass the block of the method, unless the super has its own. */
@@ -2280,8 +2305,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      neither */
   if (at) {
     const char *undef = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
-    fx_trace_missing("super#", undef, argc);
-    fx_no_super(f->self, undef, argc, argv);
+    return fx_super_missing(f->self, undef, argc, argv, blk);
   }
   /* the builtin method of the name the method was written with, as the
      search above: an alias goes on to its first name */
@@ -2289,8 +2313,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
-  if (!strcmp(name, "method_missing") && argc >= 1 && argv[0].tag == SP_TAG_SYM)
-    fx_no_method_args(f->self, sp_sym_to_s((sp_sym)argv[0].v.i), argc - 1, argv + 1, L.mm_why);
+  if (!strcmp(name, "method_missing")) fx_super_of_hook(f->self, argc, argv, L.mm_why);
+  /* an instance of BasicObject with no builtin method of the name above:
+     the defaults of Object are not its own */
+  if (fx_is_fx_object(f->self) && !fx_is_a(f->self, L.object) && !fx_super_has(f, name))
+    return fx_super_missing(f->self, name, argc, argv, blk);
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
   /* the builtin instance_variables_to_inspect: nil, each variable */
   if (!strcmp(name, "instance_variables_to_inspect") && argc == 0) return sp_box_nil();
@@ -2318,12 +2345,17 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (rk && !data_enum_to_h && (!fx_record_enum(name) || !strcmp(name, "select") || !strcmp(name, "filter")) &&
         fx_record_core(f->self, name, argc, argv, blk, &out))
       return out;
+    /* Object#hash, by identity (a call by name would find the hash of the program again) */
+    if (!rk && !strcmp(name, "hash") && fx_kernel_after(fx_lookup_class(f->self), m)) {
+      if (argc) fx_arity_error(argc, 0, 0, 0);
+      return sp_box_int(fx_identity_hash(f->self));
+    }
     /* a method of Enumerable, over the each of the object */
     if (fx_enum_core(f->self, name, argc, argv, blk, &out)) return out;
     /* (a record whose class has no each of the program: the members) */
     if (rk && !data_enum_to_h && fx_record_core(f->self, name, argc, argv, blk, &out)) return out;
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
-    if (blk) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+    if (blk && fx_super_has(f, name)) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
     /* the builtin operator reads the values: on the instance it would run
@@ -2352,7 +2384,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     }
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
-  } else if (blk) {
+  } else if (blk && fx_super_has(f, name)) {
     /* the method that CRuby finds is not a builtin one that Fluxpinel
        knows (a method of a module that a singleton class includes) */
     fx_gap(sp_sprintf("super with a block to the builtin %s", name));
@@ -2403,8 +2435,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
-  fx_trace_missing("super#", name, argc);
-  fx_no_super(f->self, name, argc, argv);
+  if (fx_super_has(f, name)) {
+    /* a builtin method that Fluxpinel lacks */
+    fx_trace_missing("super#", name, argc);
+    fx_no_super(f->self, name, argc, argv);
+  }
+  L.kwhash = kw;
+  return fx_super_missing(f->self, name, argc, argv, blk);
 }
 
 /* ---- control flow ---- */

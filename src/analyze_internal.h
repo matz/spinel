@@ -832,6 +832,7 @@ int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a valu
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
 int rest_packable_arm(Compiler *c, Scope *s);                    /* codegen_fold.c */
+int cls_switch_rest_arm(Compiler *c, Scope *s);                  /* codegen_fold.c */
 int class_is_comparable(Compiler *c, int cid);                   /* codegen_call.c */
 /* More codegen-side helpers the analyzer calls (declared here so no analyzer
    TU calls one undeclared, as with unsupported_feature above; codegen_internal.h

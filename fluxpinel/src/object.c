@@ -1096,6 +1096,10 @@ static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *na
   if (why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED)
     sp_raise_cls("NoMethodError", sp_sprintf("%s method '%s' called for %s",
                                              why == FX_MISS_PRIVATE ? "private" : "protected", name, on));
+  if (why == FX_MISS_SUPER) {
+    sp_exc_stage_name(name);
+    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, on));
+  }
   sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for %s", name, on));
 }
 
@@ -1112,13 +1116,7 @@ static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const cha
 /* The NoMethodError of a super that finds no method, with the name, the
    arguments and the receiver. */
 static __attribute__((noreturn)) void fx_no_super(sp_RbVal self, const char *name, int argc, sp_RbVal *argv) {
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  sp_exc_stage_key(sp_box_poly_array(a));
-  sp_exc_stage_recv(self);
-  sp_exc_stage_name(name);
-  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, fx_recv_words(self)));
+  fx_no_method_args(self, name, argc, argv, FX_MISS_SUPER);
 }
 
 /* Whether name is a method of Object or Kernel in CRuby. Such a call does
@@ -1220,8 +1218,9 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
                                int why, sp_RbVal *out) {
   if (fx_ffi_attached_call(r, name, argc, argv, blk, out)) return 1;
   int refused = why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED;
-  /* (a method of Object that the class undefined is missing too) */
-  FxMethod *m = !refused && fx_object_method_name(name) && !fx_undef_hides(r, sp_sym_intern(name)) ? NULL : fx_find_hook(r, "method_missing");
+  /* (a method of Object that the class undefined, or that a BasicObject lacks, is missing too) */
+  int object = fx_object_method_name(name) && !fx_basic_only(r, name) && !fx_undef_hides(r, sp_sym_intern(name));
+  FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
   sp_PolyArray *a = sp_PolyArray_new();
@@ -1525,6 +1524,30 @@ static int fx_entry_of(const FxEntry *e, const FxClass *from, int single) {
   return single ? e->mod->attached == from : e->mod == from;
 }
 
+/* The first entry that a super from m searches, as fx_find_super tells. */
+static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen) {
+  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
+  /* a class method of from is at the entry of the singleton class of from */
+  int single = m->single;
+  const FxEntry *e = at ? at : c->chain;
+  int alias = at && !fx_entry_of(at, from, single);
+  if (alias && at->is_origin) {
+    /* the entry before the prepended modules, whose origin is at */
+    for (const FxEntry *h = c->chain; h; h = fx_entry_up(h))
+      if (h->origin == at && h != at) { e = h; break; }
+  }
+  while (e && (!fx_entry_of(e, from, single) || e->born > gen)) e = fx_entry_up(e);
+  /* an owner that is not after the entry of the alias: the first entry of
+     the owner, as for a call */
+  if (!e && alias)
+    for (e = c->chain; e && (!fx_entry_of(e, from, single) || e->born > gen);) e = fx_entry_up(e);
+  if (!e) return NULL;
+  /* the methods of a class that prepends a module are at its origin */
+  e = e->origin;
+  if (!m->owner->refined) e = fx_entry_up(e);
+  return e;
+}
+
 /* The method that super calls from m, for a receiver of class c. The
    search goes on after the entry of the method in the ancestors:
 
@@ -1545,25 +1568,7 @@ static int fx_entry_of(const FxEntry *e, const FxClass *from, int single) {
    entry of the answer. */
 static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
-  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
-  /* a class method of from is at the entry of the singleton class of from */
-  int single = m->single;
-  const FxEntry *e = at ? at : c->chain;
-  int alias = at && !fx_entry_of(at, from, single);
-  if (alias && at->is_origin) {
-    /* the entry before the prepended modules, whose origin is at */
-    for (const FxEntry *h = c->chain; h; h = fx_entry_up(h))
-      if (h->origin == at && h != at) { e = h; break; }
-  }
-  while (e && (!fx_entry_of(e, from, single) || e->born > gen)) e = fx_entry_up(e);
-  /* an owner that is not after the entry of the alias: the first entry of
-     the owner, as for a call */
-  if (!e && alias)
-    for (e = c->chain; e && (!fx_entry_of(e, from, single) || e->born > gen);) e = fx_entry_up(e);
-  if (!e) return NULL;
-  /* the methods of a class that prepends a module are at its origin */
-  e = e->origin;
-  if (!m->owner->refined) e = fx_entry_up(e);
+  const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
      define_method go on to the original name, as in CRuby */
   sp_sym name = m->orig != FX_NO_SYM ? m->orig : m->name;
@@ -1608,6 +1613,21 @@ static int fx_basic_only(sp_RbVal r, const char *name) {
   if (!fx_is_fx_object(r) || fx_is_a(r, L.object)) return 0;
   for (int i = 0; basic[i]; i++) if (!strcmp(name, basic[i])) return 0;
   return 1;
+}
+
+/* Whether the builtin Kernel is after the module of m in the ancestors c:
+   the builtin methods of Kernel are then above m. A refinement is above
+   the class that it refines. */
+static int fx_kernel_after(const FxClass *c, const FxMethod *m) {
+  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
+  int past = 0;
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    int own = fx_entry_of(e, from, m->single);
+    if ((past || (own && m->owner->refined)) && e->mod->cls_id < 0 && !strcmp(e->mod->name, "Kernel")) return 1;
+    past |= own;
+  }
+  return 0;
 }
 
 /* ---- constants ---- */

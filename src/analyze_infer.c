@@ -4403,9 +4403,7 @@ static int an_to_a_result_returned(Compiler *c, int id) {
    section had thought to ask; the rest had not, which is why the answer
    depended on which name you picked. Ask once, on the way out. */
 static TyKind an_reader_ret(Compiler *c, int k, int rdcls, const char *name) {
-  char ivn[256];
-  snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, k, name));
-  int iv = comp_ivar_index(&c->classes[rdcls], ivn);
+  int iv = comp_attr_ivar_index(&c->classes[rdcls], comp_resolve_alias(c, k, name));
   TyKind r = iv >= 0 ? ivar_value_ty(&c->classes[rdcls], iv) : TY_UNKNOWN;
   return r == TY_POLY && (is_len_alias(name) || sp_streq(name, "to_i")) ? TY_UNKNOWN : r;
 }
@@ -9102,8 +9100,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         int k = ccs[ki].cls;
         if (!comp_cv_arm_class(c, k) || cplan_before_record_alias(c, id, k, name)) continue;
         int kmi = cplan_cand_target(c, id, name, &ccs[ki], CT_CMETHOD);   /* (the method its arm calls) */
-        /* A candidate that yields, takes a block, or has a rest param has no
-           arm the emitter can build, so it kills the whole dispatch. A
+        /* A candidate that yields, takes a block, or has a rest whose array
+           the arm cannot hold (cls_switch_rest_arm) has no arm the emitter
+           can build, so it kills the whole dispatch. A
            candidate with the WRONG ARITY does not: this call cannot reach it,
            so it neither contributes a return type nor vetoes the others
            (#4129), unless no candidate can take the call: every arm then
@@ -9112,13 +9111,14 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
            A candidate taking a block (a yielding one through its
            proc form) is reached by the poly receiver's class-tag dispatch
            instead, which answers poly. */
-        if ((c->scopes[kmi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[kmi])) &&
+        if ((c->scopes[kmi].rest_idx < 0 || cls_switch_rest_arm(c, &c->scopes[kmi])) &&
             (c->scopes[kmi].yields || (c->scopes[kmi].blk_param && c->scopes[kmi].blk_param[0]))) {
           if (cplan_cls_arm_takes(c, id, kmi, argc, splat)) nblk++;
           continue;
         }
-        /* a *rest the emitter packs is an arm like any other */
-        int rest_ok = rest_packable_arm(c, &c->scopes[kmi]);
+        /* a *rest the emitter packs is an arm like any other, keywords
+           beside it too: the arm binds them as a direct call does */
+        int rest_ok = cls_switch_rest_arm(c, &c->scopes[kmi]);
         if ((c->scopes[kmi].rest_idx >= 0 && !rest_ok) || c->scopes[kmi].yields ||
             (c->scopes[kmi].blk_param && c->scopes[kmi].blk_param[0])) { nc = 0; nblk = 0; nwrong = 0; break; }
         TyKind kr = (TyKind)c->scopes[kmi].ret;
@@ -9689,10 +9689,8 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
         if (call_attr_target(c, -1, self->class_id, name, 0, &rml2)) {
           rdcls2 = rml2.def_class;
           const char *rname2 = comp_resolve_alias(c, self->class_id, name);
-          char ivn[256];
-          snprintf(ivn, sizeof ivn, "@%s", rname2);
           ClassInfo *rci2 = (rdcls2 >= 0 && rdcls2 < c->nclasses) ? &c->classes[rdcls2] : &c->classes[self->class_id];
-          int iv = comp_ivar_index(rci2, ivn);
+          int iv = comp_attr_ivar_index(rci2, rname2);
           if (iv >= 0) {
             /* a def in a subclass overrides the reader for that subclass */
             TyKind rt2 = ivar_value_ty(rci2, iv);

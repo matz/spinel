@@ -1118,19 +1118,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         is_descendant(c, g_cg.self.emitting_class_id, ie_self_cls))
       ie_self_cls = g_cg.self.emitting_class_id;
   }
-  if (!ie_direct && recv >= 0 && nt_ref(nt, id, "block") >= 0 && ty_is_object(repr_as_ty(c, recv)))
-    ie_tramp = comp_trampoline_kind(c, call_target(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0, NULL));
-  /* a RECEIVERLESS call to a trampoline method inside an instance method:
-     self is the receiver (`go { ... }` where `def go(&b) = instance_exec(&b)`).
-     Without this the call lowers to the real method, whose body is the
-     unreachable stub, and the literal block is silently dropped. */
-  if (!ie_direct && !ie_tramp && recv < 0 && nt_ref(nt, id, "block") >= 0) {
-    Scope *trs = comp_scope_of(c, id);
-    if (trs && trs->class_id >= 0 && !trs->is_cmethod) {
-      ie_tramp = comp_trampoline_kind(c, call_target(c, id, trs->class_id, name, 0, NULL));
-      if (ie_tramp) ie_self_cls = trs->class_id;
-    }
-  }
+  if (!ie_direct)
+    ie_tramp = cplan_ie_trampoline(c, id, recv, name, &ie_self_cls);
   if (ie_direct || ie_tramp) {
     int blk = nt_ref(nt, id, "block");
     /* the block forwarded is the enclosing method's own, whose sites' blocks
@@ -1167,7 +1156,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     TyKind rtype = ie_self_cls >= 0 ? ty_object(ie_self_cls) : repr_as_ty(c, recv);
     if (blk >= 0 && ty_is_object(rtype) &&
-        (ie_tramp || call_target(c, id, ty_object_class(rtype), name, 0, NULL) < 0)) {
+        (ie_tramp || !cplan_has_method(c, id, ty_object_class(rtype), name, 0))) {
       int blk_body = nt_ref(nt, blk, "body");
       int ie_bn = 0; const int *ie_bb = blk_body >= 0 ? nt_arr(nt, blk_body, "body", &ie_bn) : NULL;
       int cls_id = ty_object_class(rtype);
@@ -2074,7 +2063,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      here */
   if (recv >= 0 && (is_then_alias(name)) &&
       !(ty_is_object(repr_as_ty(c, recv)) &&
-        call_target(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0, NULL) >= 0) &&
+        cplan_has_method(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0)) &&
       !(repr_as_ty(c, recv) == TY_POLY && !g_arm.builtin_arm && user_defines_or_reads(c, name))) {
     int blk = nt_ref(nt, id, "block");
     /* with NO block, an enumerator of one element -- the receiver (#4028),
@@ -2866,7 +2855,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int ic_c; const int *ic_v = nt_call_args(nt, id, &ic_c);
     if (ic_r >= 0 && ic_n && is_initialize_copy_name(ic_n) && ic_c == 1 &&
         ty_is_object(repr_as_ty(c, ic_r)) &&
-        call_target(c, id, ty_object_class(repr_as_ty(c, ic_r)), "initialize_copy", CT_METHODS, NULL) < 0) {
+        !cplan_has_method(c, id, ty_object_class(repr_as_ty(c, ic_r)), "initialize_copy", CT_METHODS)) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, ic_v[0], b); buf_puts(b, "), ");
       emit_expr(c, ic_r, b); buf_puts(b, ")");
       return 1;

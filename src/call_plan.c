@@ -9626,7 +9626,10 @@ static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const 
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
   return presence_target_cells(c, id, e, &ml, cls, 0, name, mask, (side & CT_OWN) != 0, out);
 }
-/* See call_plan.h. */
+/* See call_plan.h. (A gap left as it is: `o.method(:m)` that runs before the class's own def of m, after an include
+   of a module whose m the class meets only from the include on (elab_version_mixed_at), captures the own def, not
+   the module's m, and before the include as well, where CRuby raises NameError: the capture's cells are the own
+   def's alone.) */
 int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out) {
   return sg ? cplan_cmethod_presence(c, id, cls, name, mask, 0, out)
             : presence_cells_at(c, id, cls, 0, name, mask, out);
@@ -28118,7 +28121,11 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
     if (e != to[k] && face && ver_face_closes(af[k])) vis[k] = (VerArmVis){ 0, 0 };
     to[k] = e;
   }
-  /* (the method behind them all a layer too: its entry, pos_entry) */
+  /* (the method behind them all a layer too: its entry, pos_entry. A gap left as it is: where that method is the
+     class's own def, which runs after the prepend and after a call of the name, the else arm runs it whether or
+     not it has run. `class E; def ask = pk; end; E.new.ask; class E; prepend P; end; class E; def pk = :own; end`
+     answers :own for the first call, where CRuby raises NoMethodError, and a super in P's pk between the prepend
+     and the def reaches :own, where CRuby finds no super method: the else arm reads no version cell of it) */
   int behind_e = pos_entry(c, NULL, to[n - 1], ar, af[n - 1]);
   if (behind_e != to[n - 1] && ver_face_closes(af[n - 1])) else_vis = 0;
   /* (where a word a body runs sets the visibility of the method behind them all, `private_class_method` in a

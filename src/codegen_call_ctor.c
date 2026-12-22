@@ -788,8 +788,9 @@ static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, cons
 int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *argv) {
   return ctor_arm_incompat_as(c, is, L, argv, 0);
 }
-/* upcast: an object of a subclass fits a parameter of its ancestor's class, as a layout from the call's own
-   nodes passes it (the hoisted arms' unbox reads the boxed object by the parameter's exact class) */
+/* The layout from the call's nodes can upcast. For hoisted boxes the
+   checked pointer unbox also accepts descendants (sp_poly_unbox_cls_slow).
+   A value object instead needs its own layout. */
 static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast) {
   for (int j = 0; is && argv && j < is->nparams; j++) {
     if (L->from[j] != ARG_NODE) continue;
@@ -808,7 +809,8 @@ static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, cons
       ReprKind pk = repr_of_slot(c, cp).kind;
       if (pk == RK_OPT || (pk == RK_PTR && (!ty_is_object(ptc) || cp->obj_nilable))) continue;
     }
-    if (upcast && ty_is_object(ptc) && ty_is_object(atc) &&
+    if (ty_is_object(ptc) && ty_is_object(atc) &&
+        (upcast || (!comp_ty_value_obj(c, ptc) && !comp_ty_value_obj(c, atc))) &&
         is_descendant(c, ty_object_class(atc), ty_object_class(ptc))) continue;
     if (!ty_is_untyped(ptc) && !ty_is_untyped(atc) && ptc != atc)
       return 1;

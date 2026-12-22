@@ -488,6 +488,25 @@ static int cc_is_clang(const char *cc_cmd) {
   return answer;
 }
 
+/* gcc 11 or 12, whose scalar replacement of aggregates (-ftree-sra) loses a boxed value in some generated
+   programs: `[*x]` answered [] for [1], with no warning. gcc 9 and 13 and clang answer right. (-dumpversion
+   runs no compiler proper: "11", "12.4.0"; clang answers it with a number of its own.) */
+static int cc_sra_loses_values(const char *cc_cmd) {
+  static int answer = -1;
+  if (answer >= 0) return answer;
+  answer = 0;
+  char q[1024];
+  snprintf(q, sizeof q, "%s -dumpversion 2>/dev/null", cc_cmd);
+  FILE *fp = popen(q, "r");
+  if (fp) {
+    char line[64] = {0};
+    int major = fgets(line, sizeof line, fp) ? atoi(line) : 0;
+    pclose(fp);
+    if (major == 11 || major == 12) answer = !cc_is_clang(cc_cmd);
+  }
+  return answer;
+}
+
 static void usage(void) {
   fprintf(stderr,
     "Spinel AOT Compiler\n\n"
@@ -1786,6 +1805,10 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      test harness the same, and --print-build reports it as a cflag. */
   s_add(cmd, "-fno-delete-null-pointer-checks ");
   bi_put(bi, "cflag", "-fno-delete-null-pointer-checks");
+  if (cc_sra_loses_values(o->cc_cmd)) {
+    s_add(cmd, "-fno-tree-sra ");
+    bi_put(bi, "cflag", "-fno-tree-sra");
+  }
   /* Functions and loop heads on a cache line. A hot loop's speed otherwise
      depends on where the linker happened to put it, which moves with any
      unrelated change to the program: optcarrot swung ~5% between builds of

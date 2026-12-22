@@ -7383,6 +7383,10 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
    among it -- runs in the arm, not before the switch. */
 static void emit_sibling_cmethod_call(Compiler *c, int id, Scope *encl, int smi, int cls, int owner, int arm, Buf *b) {
   const NodeTable *nt = c->nt;
+  /* a yielding method the call did not splice (its `&b` is a cell, a block of the body capturing it): the
+     proc-form clone, which takes the block as its last parameter, is the function there is */
+  int pfi = c->scopes[smi].yields ? scope_unspliced_fn(c, smi) : -1;
+  if (pfi >= 0) smi = pfi;
   Scope *ms = &c->scopes[smi];
   if (g_plan_check) ucall_observe(c, id, smi, owner, 0);
   Buf cb = {0}, apre = {0};

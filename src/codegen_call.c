@@ -23222,8 +23222,7 @@ static int plain_block_pass_is_plain(const NodeTable *nt, int e) {
    or `&`, and a read or a call of a name is what a `&` parameter's name
    may be on. The one string it writes on a node that stands is a call's
    name, between two spellings of a builtin and back after the re-entry:
-   `slice` and `[]`, `[]` and `new`, `find_all` and `select`, and
-   `each_grapheme_cluster` and `each_char`. The arguments and the block it
+   `slice` and `[]`, and `[]` and `new`. The arguments and the block it
    swaps are a setter's and those of a splatted
    universal_object_method; the receiver, a `slice!`'s. None of these is a
    node or a name the walks read, so the table's `version`, which each such

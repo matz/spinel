@@ -540,6 +540,8 @@ int is_async_code_entry(const char *recv, const char *n) {
   return sp_streq(recv, "Fiber") && sp_streq(n, "new");
 }
 
+int is_find_all_name(const char *n) { return n && sp_streq(n, "find_all"); }
+
 /* Enumerator.new: its block is the Enumerator's generator, which hands its
    values out through the yielder and whose own value is thrown away */
 int is_enumerator_generator(const char *recv, const char *n) {

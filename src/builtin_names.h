@@ -215,6 +215,7 @@ int visibility_of_name(const char *n);    /* module_function public private prot
 static inline int is_select_bang(const char *n) { return bn_has(n, BN_SELECT_BANG); }    /* select! filter! keep_if reject! delete_if: the in-place filters */
 static inline int is_each_name(const char *n) { return n && sp_streq(n, "each"); } /* each */
 static inline int is_each_entry(const char *n) { return n && sp_streq(n, "each_entry"); } /* each_entry */
+int is_find_all_name(const char *n); /* find_all selects elements even on a Hash */
 static inline int is_find_index(const char *n) { return n && sp_streq(n, "find_index"); } /* find_index */
 static inline int is_range_member_walk(const char *n) { return bn_has(n, BN_P_IS_RANGE_MEMBER_WALK); } /* each each_entry step: a Range's block walks of its members */
 static inline int is_stop_walk(const char *n) { return bn_has(n, BN_STOP_WALK); } /* find detect take_while find_index each_with_index any? all? none? one?: walks that stop at the block's answer */

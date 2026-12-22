@@ -9448,6 +9448,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   /* (each_entry walks as each does, and inspects under its own name) */
   if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
+  /* a program object (a Struct, a Set) inspects as itself, not as its members */
+  if (sp_poly_is_user_obj(v)) sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   return sp_enum_src_size(e, v);
 }
 
@@ -20914,7 +20916,11 @@ sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_fi
     sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
   /* a user object with no #each answers the NoMethodError of the call (it
      enumerated as an empty one); one with an #each is walked once, here */
-  if (v.cls_id >= 0) return sp_Enumerator_new_from(sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0)));
+  if (v.cls_id >= 0) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_Enumerator *e = sp_Enumerator_new_from(sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0)));
+    return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
+  }
   if (hash_filter && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_pairs_new(v);
   return sp_Enumerator_new_from(v);
 }

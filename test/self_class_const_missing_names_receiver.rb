@@ -1,5 +1,6 @@
-# `self.class::T` and `self::T` with T bound nowhere raise NameError naming
-# the class the lookup ran on, not the one the method is defined in
+# `self.class::T` and `self::T` with T found nowhere raise NameError naming
+# the class the lookup ran on, not the one the method is defined in, by the
+# builtin display (a class's own inspect is not called)
 class ScmPipe
   def t = self.class::T
   def self.st = self::T
@@ -10,7 +11,7 @@ module ScmMod
 end
 
 def scm_try
-  yield
+  p yield
 rescue NameError => e
   p [e.message.sub(/0x\h+/, "XX"), e.name]
 end
@@ -24,29 +25,34 @@ scm_try { k.st }
 ScmLate = k
 scm_try { k.new.t }
 
-# a name bound by a multiple assignment, read by const_get, or held by a
-# builtin ancestor is found as before; a class-level inspect is not called
-class ScmMulti
-  SCM_A, SCM_B = 42, 43
-  def self.a = self::SCM_A
-end
-p ScmMulti.a
-class ScmGet
-  def self.path = self::String
-  def self.get = const_get(:String)
-end
-p ScmGet.get
-module ScmMath
-  include Math
-  def self.pi = self::PI
-end
-p ScmMath.pi.round(2)
 class ScmInspect
   def self.inspect = raise("inspect called")
   def self.t = self::SCM_NONE
 end
-begin
-  ScmInspect.t
-rescue NameError => e
-  p [e.class, e.name]
+class ScmInspectChild < ScmInspect; end
+scm_try { ScmInspectChild.t }
+
+# names the lookup does find are read as before
+class ScmMulti
+  SCM_A, SCM_B = 42, 43
+  def self.a = self::SCM_A
 end
+scm_try { ScmMulti.a }
+class ScmGet
+  def self.path = self::String
+  def self.get = const_get(:String)
+end
+scm_try { ScmGet.get }
+module ScmMath
+  include Math
+  def self.pi = self::PI.round(2)
+end
+scm_try { ScmMath.pi }
+module ScmIncM
+  include Math
+end
+class ScmViaM
+  include ScmIncM
+  def self.pi = self::PI.round(2)
+end
+scm_try { ScmViaM.pi }

@@ -489,22 +489,25 @@ static int cc_is_clang(const char *cc_cmd) {
 }
 
 /* gcc 11 or 12, whose scalar replacement of aggregates (-ftree-sra) loses a boxed value in some generated
-   programs: `[*x]` answered [] for [1], with no warning. gcc 9 and 13 and clang answer right. (-dumpversion
-   runs no compiler proper: "11", "12.4.0"; clang answers it with a number of its own.) */
+   programs: `[*x]` answered [] for [1], with no warning. gcc 9 and 13 and clang answer right.
+   cc_gnuc: __GNUC__ as probe_target_platform read it, 0 for a compiler that is not gcc, -1 where it did not
+   ask (the plain `cc`): then -dumpversion, which runs no compiler proper ("11", "12.4.0"; clang answers a
+   number of its own). */
+static int cc_gnuc = -1;
 static int cc_sra_loses_values(const char *cc_cmd) {
-  static int answer = -1;
-  if (answer >= 0) return answer;
-  answer = 0;
-  char q[1024];
-  snprintf(q, sizeof q, "%s -dumpversion 2>/dev/null", cc_cmd);
-  FILE *fp = popen(q, "r");
-  if (fp) {
-    char line[64] = {0};
-    int major = fgets(line, sizeof line, fp) ? atoi(line) : 0;
-    pclose(fp);
-    if (major == 11 || major == 12) answer = !cc_is_clang(cc_cmd);
+  if (cc_gnuc < 0) {
+    cc_gnuc = 0;
+    char q[1024];
+    snprintf(q, sizeof q, "%s -dumpversion 2>/dev/null", cc_cmd);
+    FILE *fp = popen(q, "r");
+    if (fp) {
+      char line[64] = {0};
+      if (fgets(line, sizeof line, fp)) cc_gnuc = atoi(line);
+      pclose(fp);
+    }
+    if ((cc_gnuc == 11 || cc_gnuc == 12) && cc_is_clang(cc_cmd)) cc_gnuc = 0;
   }
-  return answer;
+  return cc_gnuc == 11 || cc_gnuc == 12;
 }
 
 static void usage(void) {
@@ -1196,11 +1199,13 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int probed = 0;
     if (fp) {
       char line[512];
-      int hosted = 0, newlib = 0;
+      int hosted = 0, newlib = 0, gnuc = 0, clang = 0;
       while (fgets(line, sizeof line, fp)) {
         probed = 1;
         if (!hosted && cc_os_predefine(line)) hosted = 1;
         if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
+        if (!strncmp(line, "#define __GNUC__ ", 17)) gnuc = atoi(line + 17);
+        else if (!strncmp(line, "#define __clang__ ", 18)) clang = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -1216,6 +1221,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
+      if (probed) cc_gnuc = clang ? 0 : gnuc;
       int status = pclose(fp);
       *cc_excludes_newlib = status == 0 && hosted && !newlib;
     }

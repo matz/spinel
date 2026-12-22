@@ -267,7 +267,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
                  : g_cg.self.emitting_class_id >= 0 ? g_cg.self.emitting_class_id
                  : cs->class_id;
         if (cn && dcid >= 0) {
-          int mi = call_target(c, expr, dcid, cn, 0, NULL);
+          int mi = cplan_method_target(c, expr, dcid, cn, 0, NULL);
           if (mi >= 0) t = c->scopes[mi].ret;
         }
       }
@@ -2229,7 +2229,7 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
-  if (is_rational_class_name(nm) && argc == 1 && recv < 0 && call_target(c, id, -1, nm, CT_TOP, NULL) < 0 &&
+  if (is_rational_class_name(nm) && argc == 1 && recv < 0 && !cplan_has_method(c, id, -1, nm, CT_TOP) &&
       repr_as_ty(c, argv[0]) == TY_STRING) {
     buf_puts(b, "sp_str_to_r_strict_v("); emit_str_expr(c, argv[0], b); buf_puts(b, ")");
     return 1;
@@ -4872,7 +4872,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
         cplan_presence_list_free(&pl);
         return 1;
       }
-      if (cn && call_target(c, v, -1, cn, CT_TOP, NULL) >= 0) res = "method";
+      if (cn && cplan_has_method(c, v, -1, cn, CT_TOP)) res = "method";
       /* an implicit-self call inside a class resolves through the
          enclosing class's method chain (readers included) */
       else if (cn && comp_scope_of(c, id) && comp_scope_of(c, id)->class_id >= 0 &&

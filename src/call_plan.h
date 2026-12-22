@@ -3830,6 +3830,8 @@ int cplan_class_value_allocate(Compiler *c, int id);
    class's own method, for a `new` too: one a superclass or an alias
    defines is not its own) added to its side. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags);
+/* Does the builtin class name reader answer this call in a class method? */
+int call_is_cmethod_class_name(Compiler *c, int id);
 /* The method scope call `id` reaches for `name` on class `cls` under the
    lookup `flags` (0 for the instance chain, CT_OWN for cls's own table,
    CT_CMETHOD for the class side, CT_TOP for top-level defs, CT_INCLUDED
@@ -3851,6 +3853,10 @@ int cplan_const_has_custom_eqq(Compiler *c, int const_node);
    For receiverless calls inside an instance method, sets *self_cls_out to
    the enclosing class id when non-NULL and returning non-zero. */
 int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out);
+/* Does `[]` on an Array reach a method of the program's? Only one in the
+   chain of the program's own reopening of Array can be: a `[]` another class
+   defines (a Grid's) is never what an Array receiver calls. */
+int cplan_array_index_is_own(Compiler *c);
 /* How a NameError or NoMethodError of call id names self, into buf:
    "class U" or "module M" in a class or module body and "main" at the top
    level (the record's self where the call runs, elab_self_at), else "an

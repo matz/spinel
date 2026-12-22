@@ -211,6 +211,8 @@ void prog_settle_files(Compiler *c);
    reaches it? */
 int prog_node_in_dropped_file(Compiler *c, int node);
 int prog_is_top_scope(const Compiler *c, const Scope *s);
+int an_own_dsm_on_main(Compiler *c);   /* a define_singleton_method of the program's own that answers on main (analyze_scope.c) */
+int an_dsm_call_runs_own_on_main(Compiler *c, int id);   /* a top-level define_singleton_method call that runs it */
 int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
 int prog_root_stmts(const Compiler *c, int i);
@@ -518,6 +520,9 @@ int elab_name_body_held(Compiler *c, const char *name, int cls);
    extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
    tell, or for p with no point */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Has the load record recorded any LR_UNDEF entry for method `name`? O(1) presence filter so undef-only
+   queries skip LoadPoint / chain work when `name` is never undefined in the program. */
+int elab_name_has_undef(const Compiler *c, const char *name);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
 int elab_stmt_sends_computed(Compiler *c, int stmt);   /* ...reach a send of a computed name, which may write any variable */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
@@ -1198,6 +1203,8 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
    one the record does not hold, a mixin's module is not known, or past
    cap. */
 typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
+/* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
+int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
 /* Instance versions reachable at a capture from this point on. A
    builtin mixin already answering the name ends the search. For one

@@ -2646,7 +2646,9 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Does a Method looked up on mrecv keep mrecv's value, which the program may
-   rebind (a local's or an ivar's) before #receiver asks? A bound lookup
+   rebind (a local's or an ivar's) before #receiver asks, or which a literal
+   makes anew each time it runs (`[0].method(:push)`, whose receiver is the
+   Array the pushes went to, no fresh `[0]`)? A bound lookup
    keeps an object, a String, an Array or a Hash by its pointer, an Integer,
    a true or false and a Symbol by value and a boxed receiver in its holder
    (emit_method_obj_target), and a class value by sp_bm_set_self_class
@@ -2654,7 +2656,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
    none. */
 static int method_keeps_receiver(Compiler *c, int mrecv) {
   NodeKind k = nt_kind(c->nt, mrecv);
-  if (!nt_is_lvar_or_ivar_read_kind(k)) return 0;
+  if (!nt_is_lvar_or_ivar_read_kind(k) && k != NK_ArrayNode && k != NK_HashNode && k != NK_StringNode) return 0;
   Repr r = repr_of(c, mrecv);
   TyKind t = r.as_ty;
   if (r.kind == RK_STRUCT) return t == TY_CLASS;

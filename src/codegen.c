@@ -1504,10 +1504,12 @@ void conv_hold_end(int tmp) {
 static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, int nil_w, Buf *b);
 static void emit_obj_conv_call(Compiler *c, int node, TyKind t, int def, int mi, const char *conv, int nil_w, Buf *b) {
   int tmp;
-  /* an Integer answer needs no root, so #to_int renders inline -- still a
-     conversion for the operand-order gate's count */
-  if (sp_streq(conv, "to_int")) g_conv.emitted++;
-  Buf *hb = sp_streq(conv, "to_int") ? NULL : conv_hold_begin(b, &tmp);
+  /* an Integer or a Float answer needs no root (and is no String to hold),
+     so #to_int and #to_f render inline -- still a conversion for the
+     operand-order gate's count */
+  int number = sp_streq(conv, "to_int") || sp_streq(conv, "to_f");
+  if (number) g_conv.emitted++;
+  Buf *hb = number ? NULL : conv_hold_begin(b, &tmp);
   if (!hb) { emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, b); return; }
   emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, hb);
   conv_hold_end(tmp);
@@ -1553,8 +1555,12 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   if (mi_c >= 0 && c->scopes[mi_c].ret == TY_POLY)
     unbox = sp_streq(conv, "to_int") ? "sp_poly_arg_int_chk("
           : sp_streq(conv, "to_str") ? "sp_obj_to_str_answer("
+          : sp_streq(conv, "to_f") ? "sp_obj_to_f_answer("
           : NULL;  /* #to_path is wrapped by its own site, not here */
-  if (unbox && sp_streq(conv, "to_str")) {
+  /* (a #to_f whose answer can be nil answers its ofloat, judged the same way) */
+  else if (mi_c >= 0 && sp_streq(conv, "to_f") && c->scopes[mi_c].ret == TY_FLOAT && method_ret_is_oint(&c->scopes[mi_c]))
+    unbox = "sp_obj_to_of_answer(";
+  if (unbox && (sp_streq(conv, "to_str") || sp_streq(conv, "to_f"))) {
     const char *rn = ty_is_object(t) ? class_ruby_name(c, ty_object_class(t)) : NULL;
     snprintf(str_tail, sizeof str_tail, ", \"%s\")", rn ? rn : "Object");
     tail = str_tail;
@@ -1583,6 +1589,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   TyKind conv_ret = mi_c >= 0 ? (TyKind)c->scopes[mi_c].ret : TY_UNKNOWN;
   int to_int = sp_streq(conv, "to_int");
   const char *nil_ans = to_int ? NULL
+                      : sp_streq(conv, "to_f") ? "(sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"), 0.0)"
                       : unbox || conv_ret == TY_STRING ? "(const char *)0"
                       : conv_ret == TY_POLY ? "sp_box_nil()" : NULL;
   int may_nil = !comp_ty_value_obj(c, t) && (to_int || nil_ans) && nil_fact_node(c, node);
@@ -2138,7 +2145,7 @@ void emit_int_expr_offt(Compiler *c, int node, Buf *b) {
    double and stop the C build (Math.sqrt(obj), Float#rationalize("x")). */
 /* Is class `cid` a Numeric of the program's own (`class D < Numeric`, or
    under one)? rb_to_float converts those through their #to_f. */
-static int class_is_user_numeric(Compiler *c, int cid) {
+int class_is_user_numeric(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   for (int k = cid, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++) {
     int sup = class_def_super(nt, c->classes[k].def_node);
@@ -2166,7 +2173,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
      rb_to_float asks it to (BigDecimal into Math.sqrt) */
   if (ty_is_object(t) && ty_object_class(t) >= 0 && ty_object_class(t) < c->nclasses &&
       class_is_user_numeric(c, ty_object_class(t)) &&
-      comp_method_in_chain(c, ty_object_class(t), "to_f", NULL) >= 0 &&
+      cplan_implied_target(c, ic_operand_host(c, node), node, ty_object_class(t), "to_f", 0, NULL) >= 0 &&
       emit_obj_conv(c, node, "to_f", TY_FLOAT, "Float", 0, b))
     return;
   const char *cn = conv_cls_name_of(c, t);
@@ -2937,7 +2944,8 @@ void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Bu
                                "(method_missing is not dispatched); see docs/limitations.md");
   if (no_value) buf_puts(b, "((void)(");
   emit(c, id, b);
-  if (no_value) buf_puts(b, "), (const char *)0)");
+  /* The reader of a native String handle supplies its own byte conversion. */
+  if (no_value) buf_puts(b, native_handle_wanted(c, id) ? "), (sp_String *)0)" : "), (const char *)0)");
 }
 
 static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const char *txt, Buf *b);
@@ -4380,7 +4388,8 @@ static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
    a fill -- its address handed to a callee, an alias of it, a declaration
    of another `_cell_x` -- or a setjmp in the method whose landing goes on
    to run the body (a rescue's: the longjmp would land with `_cell_x` as
-   setjmp saw it) makes the cell on entry instead, as before.
+   setjmp saw it) makes the cell on entry instead, as before -- the
+   setjmp only when the C uses `_cell_x` past its declaration.
 
    A method inlined into the def (a yielding builtin's copy spliced at a
    block call, a user method that yields) declares its locals in the def's
@@ -4538,7 +4547,7 @@ static void cdefer_finish_seq(Buf *b, size_t from, const char *only, int keep_pe
        statement it is in, and whether that is nested in an expression */
     typedef struct { size_t s0, s1, ar; int stmt, nested, is_fill; } Use;
     Use *use = NULL; int nuse = 0, capuse = 0;
-    int bad = sj;
+    int bad = 0;
     int pd = 0, str = 0, chr = 0, cmt = 0, stmt = 0;   /* open parentheses, outside literals and comments */
     /* `_cell_x = (T *)sp_gc_alloc(...)`, a block's local made afresh for a
        run of the block: the form above roots `_cellh_x`, not `_cell_x`, so
@@ -4611,6 +4620,10 @@ static void cdefer_finish_seq(Buf *b, size_t from, const char *only, int keep_pe
       for (int g = 0; g < nuse; g++)
         if (g != f && use[g].stmt == use[f].stmt && !(use[g].is_fill && use[g].nested)) { bad = 1; break; }
     }
+    /* A setjmp whose landing runs on makes on entry a cell the C reads, writes or hands
+       to a closure; one it never uses past its declaration (an inlined arm that is not
+       emitted) has nothing a longjmp could land on, and is left to go unmade. */
+    if (sj && nuse) bad = 1;
     if (!decl_end) bad = 0, nuse = 0;   /* (not this method's: nothing to place) */
     if (bad && decl_end)
       for (int r = nrea - 1; r >= 0; r--) {
@@ -5004,7 +5017,7 @@ static void cdefer_finish(Buf *b, size_t from) {
     size_t decl_end = 0;
     typedef struct { size_t s0, s1, ar; int stmt, nested, is_fill; } Use;
     Use *use = NULL; int nuse = 0, capuse = 0;
-    int bad = sj;
+    int bad = 0;
     size_t *rea = NULL; int nrea = 0, caprea = 0;
     int shd = -1, prevg = -1;
     int cnt = 0, first = 0;
@@ -5078,6 +5091,10 @@ static void cdefer_finish(Buf *b, size_t from) {
       for (int g = 0; g < nuse; g++)
         if (g != f && use[g].stmt == use[f].stmt && !(use[g].is_fill && use[g].nested)) { bad = 1; break; }
     }
+    /* A setjmp whose landing runs on makes on entry a cell the C reads, writes or hands
+       to a closure; one it never uses past its declaration (an inlined arm that is not
+       emitted) has nothing a longjmp could land on, and is left to go unmade. */
+    if (sj && nuse) bad = 1;
     if (!decl_end) bad = 0, nuse = 0;   /* (not this method's: nothing to place) */
     if (bad && decl_end)
       for (int r = nrea - 1; r >= 0; r--) {
@@ -22805,7 +22822,14 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     free(pre.p); free(args.p);
   }
   buf_puts(b, "    default: break;\n");
-  buf_puts(b, "  }\n  *comparable = FALSE; return 0;\n}\n");
+  buf_puts(b, "  }\n");
+  /* (no `<=>` of the class's own: Object's, 0 for the same object, which a
+     class below BasicObject has none of) */
+  int blank = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k)) { buf_printf(b, "%s a.cls_id == %d", blank ? " ||" : "  if (a.tag == SP_TAG_OBJ && (", k); blank = 1; }
+  if (blank) buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
+  buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p; return 0;\n}\n");
 }
 
 /* Does class k have a synthesized singleton subclass (an instance of k given
@@ -24243,6 +24267,21 @@ static int program_has_exc_mod_match(Compiler *c) {
         (c->n_prepend_cells && module_has_guarded_mixin(c, i))) return 1;
   return 0;
 }
+/* May ffi_source fragment `src` put code in the program's TU: a `{` (a
+   function, a struct, an initializer) or an #include of a header other
+   than <stdint.h>, <stddef.h> and <stdbool.h>, which may define inline
+   functions. A fragment of declarations only, as the bundled packages'
+   are, does not. */
+static int ffi_source_may_define(const char *src) {
+  if (strchr(src, '{')) return 1;
+  for (const char *p = src; (p = strstr(p, "include")); p += 7) {
+    const char *h = p + 7;
+    while (*h == ' ' || *h == '\t') h++;
+    if (strncmp(h, "<stdint.h>", 10) && strncmp(h, "<stddef.h>", 10) && strncmp(h, "<stdbool.h>", 11)) return 1;
+  }
+  return 0;
+}
+
 static void emit_regex_section(Compiler *c, Buf *b) {
   for (int i = 0; i < g_re.count; i++) {
     size_t slen = strlen(g_re.src[i]);
@@ -24450,6 +24489,17 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
   buf_puts(b, "  sp_stack_overflow_raise_fn = sp_raise_stack_overflow;\n");
+  /* A release build's call on nil that faulted on NULL raises NoMethodError
+     from the same handler (sp_fiber_null_fault_here). A --debug build tests the
+     receiver ahead of the call and names the method, so it leaves a fault a
+     fault. Nor does a program with an ffi_source fragment that may carry
+     code (ffi_source_may_define): its C shares this TU's text with the
+     program's, where the handler cannot tell them apart, and a fault in C
+     from outside stays the crash it is. */
+  int ffi_code = 0;
+  for (int si = 0; si < c->n_ffi_sources && !ffi_code; si++)
+    ffi_code = ffi_source_may_define(c->ffi_sources[si].val);
+  if (!g_debug && !ffi_code) buf_puts(b, "  sp_sig_null_raise_fn = sp_raise_null_fault;\n");
   buf_puts(b, "  sp_stack_guard_init();\n");
   if (g_cgp.has_user_cmp)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n");

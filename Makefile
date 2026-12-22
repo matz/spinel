@@ -952,6 +952,13 @@ SP_BIGINT_NONE_OBJ = lib/sp_bigint_none.o
 $(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) $< -o $@
 
+# The markers around spinel's own code and the C from outside the program,
+# which src/main.c and RUN_ONE_TEST link in a fixed order (see the comment
+# in lib/textmark/sp_fiber_text_end.c).
+SP_TEXT_MARK_OBJS = lib/sp_fiber_ext_begin.o lib/sp_fiber_ext_end.o lib/sp_fiber_text_end.o
+$(SP_TEXT_MARK_OBJS): lib/%.o: lib/textmark/%.c
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) $< -o $@
+
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
 # $(7)=optional shared regexp objects
@@ -1142,7 +1149,7 @@ include mk/wasm.mk
 include mk/newlib.mk
 include mk/emscripten.mk
 
-regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
+regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_TEXT_MARK_OBJS) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -1636,6 +1643,19 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/ sp_weighted\(sp_FloatArray \* lv_a\) \{ *$$/,/^}/' "$$tmp/ewde.c" > "$$tmp/ewde_w.c"; \
 	grep -qE 'lv_s \+= ' "$$tmp/ewde_w.c" && \
 	! grep -qE '_cell[vh]?__y[0-9]+_recv|qeach_with_index_[0-9]+_y\b|SP_GC_ROOT_RBVAL' "$$tmp/ewde_w.c" || { echo "infer-test: FAIL (the block form of each_with_index declares and roots the locals of the Enumerator arm it leaves out)"; ok=0; }; \
+	$(SPINEL) test/each_with_index_dead_cell_rescue.rb -c --no-line-map -o "$$tmp/ewdr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (each_with_index_dead_cell_rescue: -c)"; ok=0; }; \
+	for f in w_rescue w_ensure w_catch w_loop w_sync w_before; do \
+	  awk "/^static [^(]* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/ewdr.c" > "$$tmp/ewdr_f.c"; \
+	  grep -qE 'lv_s \+= ' "$$tmp/ewdr_f.c" && \
+	  ! grep -qE '_cell[vh]?__y[0-9]+_recv' "$$tmp/ewdr_f.c" || { echo "infer-test: FAIL (each_with_index in $$f, beside a setjmp, makes the cell of the Enumerator arm it leaves out: cdefer_finish)"; ok=0; }; \
+	done; \
+	for f in kept kept_inside; do \
+	  awk "/^static [^(]* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/ewdr.c" > "$$tmp/ewdr_k.c"; \
+	  for v in s a; do \
+	    awk -v v="$$v" 'index($$0, "_cell_" v " = _cellh_" v " = (") && /sp_gc_alloc\(/ && !index($$0, "if (!_cellh_") && !sj { m = 1 } /setjmp\(/ { sj = 1 } END { exit !(m && sj) }' "$$tmp/ewdr_k.c" || \
+	      { echo "infer-test: FAIL (each_with_index_dead_cell_rescue: $$v, which a lambda in $$f takes under a rescue, is no longer made on entry ahead of the setjmp)"; ok=0; }; \
+	  done; \
+	done; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \
@@ -1990,6 +2010,9 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/array_index_answer_never_nil_builtin_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_builtin_recv: a bit operation on a builtin's never-nil Integer answer boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	$(SPINEL) test/array_index_answer_never_nil_method_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_recv: a bit operation on a method's never-nil answer boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	$(SPINEL) test/array_index_answer_never_nil_method_tail_return.rb --strict-rbs -c --no-line-map -o "$$tmp/aint.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_tail_return: a bit operation on a method's never-nil tail return boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
+	{ $(SPINEL) test/array_index_answer_or_default.rb --strict-rbs -c --no-line-map -o "$$tmp/aino.c" >/dev/null 2>&1 && ! grep -q 'sp_poly_truthy(_t' "$$tmp/aino.c"; } || { echo "infer-test: FAIL (array_index_answer_or_default: an index answer whose nil an || replaces was boxed for a bit operation elsewhere)"; ok=0; }; \
+	{ $(SPINEL) test/array_index_answer_bitwise_or_nil.rb --strict-rbs -o "$$tmp/aion" >/dev/null 2>&1 && "$$tmp/aion" 2>/dev/null | cmp -s - test/array_index_answer_bitwise_or_nil.rb.expected; } || { echo "infer-test: FAIL (array_index_answer_bitwise_or_nil: under --strict-rbs, a nil beside an index answer's || default was not dispatched as nil by a bit operation)"; ok=0; }; \
+	if $(SPINEL) test/array_index_answer_or_default_nilable.rb --strict-rbs -o "$$tmp/aionn" >/dev/null 2>"$$tmp/aionn.err"; then "$$tmp/aionn" 2>/dev/null | cmp -s - test/array_index_answer_or_default_nilable.rb.expected; else grep -q 'strict-rbs: inline RBS annotation contradicted: pick is declared' "$$tmp/aionn.err"; fi || { echo "infer-test: FAIL (array_index_answer_or_default_nilable: under --strict-rbs, a method declared Integer? was neither refused for its boxed answer nor was its nil dispatched as nil by a bit operation)"; ok=0; }; \
 	else echo "infer-test: renarrow_param_fed_return, renarrow_store_fed_site_floor skipped (no rbs parser)"; fi; \
 	for t in rbs_seed_param_shares_caller_array; do \
 	  rm -rf "$$tmp/rtsig" && mkdir -p "$$tmp/rtsig" && $(SPINEL) test/infer/$$t.rb --emit-rbs -o "$$tmp/rtsig/$$t.rbs" >/dev/null 2>&1 && \
@@ -4919,6 +4942,7 @@ install: all bin/spin noexc-runtimes
 	fi
 	install -m 644 lib/libspinel_rt.a    $(SPNLDIR)/lib/
 	install -m 644 lib/sp_bigint_none.o $(SPNLDIR)/lib/
+	install -m 644 $(SP_TEXT_MARK_OBJS) $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_mt.a $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_nogc.a lib/libspinel_rt_mt_nogc.a $(SPNLDIR)/lib/
 	install -m 644 $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SPNLDIR)/lib/

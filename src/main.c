@@ -488,6 +488,25 @@ static int cc_is_clang(const char *cc_cmd) {
   return answer;
 }
 
+/* gcc 11 or 12, whose scalar replacement of aggregates (-ftree-sra) loses a boxed value in some generated
+   programs: `[*x]` answered [] for [1], with no warning. gcc 9 and 13 and clang answer right. (-dumpversion
+   runs no compiler proper: "11", "12.4.0"; clang answers it with a number of its own.) */
+static int cc_sra_loses_values(const char *cc_cmd) {
+  static int answer = -1;
+  if (answer >= 0) return answer;
+  answer = 0;
+  char q[1024];
+  snprintf(q, sizeof q, "%s -dumpversion 2>/dev/null", cc_cmd);
+  FILE *fp = popen(q, "r");
+  if (fp) {
+    char line[64] = {0};
+    int major = fgets(line, sizeof line, fp) ? atoi(line) : 0;
+    pclose(fp);
+    if (major == 11 || major == 12) answer = !cc_is_clang(cc_cmd);
+  }
+  return answer;
+}
+
 static void usage(void) {
   fprintf(stderr,
     "Spinel AOT Compiler\n\n"
@@ -697,6 +716,20 @@ static const char *runtime_archive(const char *csrc, int threads, int wasi, int 
   }
   if (*gc_none) return threads ? "libspinel_rt_mt_nogc.a" : "libspinel_rt_nogc.a";
   return threads ? "libspinel_rt_mt.a" : "libspinel_rt.a";
+}
+
+/* One of the markers that bound spinel's own code in the link (the order
+   is in lib/textmark/sp_fiber_text_end.c): lib/<name>.o as a link input,
+   when the install has it. The fault handler converts nothing in a
+   program linked without all three. Not in the build report: a pack
+   travels sources, and these have none of a package's. */
+static void link_text_mark(Str *cmd, const char *lib_dir, const char *name, int on) {
+  if (!on) return;
+  char p[4096], q[4200];
+  snprintf(p, sizeof p, "%s%c%s.o", lib_dir, PATH_SEP, name);
+  if (access(p, F_OK) != 0) return;
+  snprintf(q, sizeof q, "\"%s\" ", p);
+  s_add(cmd, q);
 }
 
 static void runtime_includes(Str *cmd, Str *bi, const char *lib_dir, int uses_cext) {
@@ -1786,6 +1819,10 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      test harness the same, and --print-build reports it as a cflag. */
   s_add(cmd, "-fno-delete-null-pointer-checks ");
   bi_put(bi, "cflag", "-fno-delete-null-pointer-checks");
+  if (cc_sra_loses_values(o->cc_cmd)) {
+    s_add(cmd, "-fno-tree-sra ");
+    bi_put(bi, "cflag", "-fno-tree-sra");
+  }
   /* Functions and loop heads on a cache line. A hot loop's speed otherwise
      depends on where the linker happened to put it, which moves with any
      unrelated change to the program: optcarrot swung ~5% between builds of
@@ -1937,6 +1974,14 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   s_add_arg(cmd, c_path);
   *cc_src_end = cmd->p ? strlen(cmd->p) : 0;
   bi_put(bi, "source", c_path);
+  /* the markers around spinel's own code: native ELF and Mach-O hosts. A
+     32-bit spinel's -m32 (cc_width_flag) is its own width, which its
+     runtime archive and the markers beside it were built for. */
+  int text_marks = !o->target_wasi && !o->target_em && !cc_newlib;
+#if defined(_WIN32)
+  text_marks = 0;
+#endif
+  link_text_mark(cmd, lib_dir, "sp_fiber_ext_begin", text_marks);
   /* --link objects/archives sit between the generated TU and the runtime
      archive: they reference sp_ runtime symbols, and ld resolves left to
      right. --link -l flags go after -lm below, where DSOs belong. */
@@ -2031,6 +2076,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     }
     free(toks);
   }
+  link_text_mark(cmd, lib_dir, "sp_fiber_ext_end", text_marks);
   /* --no-bigint: the bigint entry points, each raising, ahead of the archive,
      so its sp_bigint.o (the arbitrary-precision code the runtime's Bignum
      branches name) stays out of the link (lib/nobigint/sp_bigint_none.c) */
@@ -2041,6 +2087,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   }
   snprintf(tmp, sizeof tmp, "\"%s%c%s\" ", lib_dir, PATH_SEP, rt_lib); s_add(cmd, tmp);
   { char rtp[4096]; snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib); bi_put(bi, "runtime", rtp); }
+  link_text_mark(cmd, lib_dir, "sp_fiber_text_end", text_marks);
   /* -lm AFTER the archive: ld processes inputs left to right and (with the
      GNU default --as-needed) drops a DSO no preceding input references.
      sp_format.o pulls in sqrt/sin/cos, so libm must follow libspinel_rt.a. */

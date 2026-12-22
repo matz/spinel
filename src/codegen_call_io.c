@@ -1275,7 +1275,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       /* (a class never instantiated holds no value here: the boxed dispatch
          makes it no arm, and leaves the call to this one) */
       if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-      if (call_target(c, id, k, name, 0, NULL) >= 0 ||
+      if (cplan_has_method(c, id, k, name, 0) ||
           call_attr_target(c, id, k, name, CT_ATTR, NULL))
         iocand = 1;
       /* an attr writer answers `x.sync = v` as a reader answers `x.sync` */

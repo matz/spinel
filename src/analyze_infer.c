@@ -4966,7 +4966,15 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int has_base, int
        when to_int answers something else (rb_convert_to_integer). Under
        --int-overflow=promote an Integer answer is typed boxed, and the box
        may hold a Bignum, so the call's answer stays boxed. */
-    if (c->scopes[mi].ret == TY_INT) break;
+    if (c->scopes[mi].ret == TY_INT) {
+      /* ...unless to_int raises or answers nil, which a typed Integer does
+         not rule out: CRuby then asks to_i, so a to_i that may answer a
+         Bignum makes the answer boxed, which holds either */
+      int ti = k == 0 ? cplan_implied_target(c, id, arg, ty_object_class(at), "to_i", 0, NULL) : -1;
+      if (ti >= 0 && conv_takes_no_args(c, ti) && !c->scopes[ti].yields &&
+          (c->scopes[ti].ret == TY_BIGINT || c->scopes[ti].ret == TY_POLY)) return TY_POLY;
+      break;
+    }
     if (g_promote_mode && c->scopes[mi].ret == TY_POLY) return TY_POLY;
   }
   return TY_INT;
@@ -5773,7 +5781,8 @@ static int an_int_nil_sensitive_static(Compiler *c) {
    program's on Integer under a name nil answers -- by the types inference
    has so far? (A bit operation whose receiver ibx_never_nil proves never
    nil does not count.) Then a typed Array's index query answers boxed
-   (BOPX_BOXED_USE), as it did before it answered an Integer that may be
+   (BOPX_BOXED_USE, save one whose nil an `||` replaces in
+   a declared Integer return, an_index_nil_replaced), as it did before it answered an Integer that may be
    nil: a nil answer can reach such a call through any parameter, ivar,
    local or element, and the box dispatches it as nil, where an Integer
    result had no room for nil's false or true. Boxing those calls wherever
@@ -5825,10 +5834,48 @@ static int an_int_nil_sensitive_use(Compiler *c) {
   return 0;
 }
 
+/* Is node v the value of a method whose return --strict-rbs holds to a plain
+   Integer (not `Integer?`, whose nil a caller may read): its body's value, or
+   a `return`'s that leaves it? */
+static int an_is_strict_int_return(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (!g_opt_strict_rbs) return 0;
+  const Scope *m = comp_scope_of(c, v);
+  if (!m || m->def_node < 0 || nt_kind(nt, m->def_node) != NK_DefNode ||
+      m->ret_rbs_type != TY_INT || m->ret_rbs_type_nilable) return 0;
+  VpUp up;
+  VpUpKind k = vp_climb(nt, comp_parent_map(c), v, VPS_ALL | VP_FOLLOW_RETURN, &up);
+  if (k == VPU_JUMP) return vp_jump_leaves(nt, nt_ref(nt, m->def_node, "body"), up.parent);
+  return k == VPU_ENDED && vp_up_def(nt, &up) == m->def_node;
+}
+/* Is index query id the left of an `||` that gives an Integer literal for
+   its nil, `a.index(v) || -1`, `a.index(v) || b.index(v) || 0`, as the value
+   of a method --strict-rbs holds to Integer? Its answer needs no box
+   (BOPX_BOXED_USE): the nil never leaves the `||`, and the method answers an
+   Integer to every caller, so none takes the box from it. Anywhere else the
+   box also types the slot the `||` lands in (a local, an ivar, an undeclared
+   return), where a nil from another write is dispatched by it, `x = nil;
+   x = a.index(v) || -1 if f; x | 1`; and without --strict-rbs a signature
+   the body's box contradicts gives way to it. */
+static int an_index_nil_replaced(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!g_opt_strict_rbs) return 0;
+  const int *par = comp_parent_map(c);
+  VpUp up;
+  for (int n = id; vp_climb(nt, par, n, VPS_NONE, &up) == VPU_ENDED && nt_kind(nt, up.parent) == NK_OrNode; n = up.parent) {
+    int d = -1;
+    if (up.node == nt_ref(nt, up.parent, "left") &&
+        vp_one(nt, nt_ref(nt, up.parent, "right"), VPS_NONE, &d) == VP1_NODE &&
+        nt_kind(nt, d) == NK_IntegerNode && !nt_str(nt, d, "bigval"))
+      return an_is_strict_int_return(c, up.parent);
+  }
+  return 0;
+}
+
 int an_bop_facts(Compiler *c, const BuiltinOp *op, int id) {
   return (g_promote_mode ? BOPX_PROMOTE : 0) |
          (op->result == BOPR_ARRAY_TUPLES && an_blockless_tuples_kept(c, id) ? BOPX_KEPT : 0) |
-         (op->result == BOPR_ARRAY_INDEX && an_int_nil_sensitive_use(c) ? BOPX_BOXED_USE : 0);
+         (op->result == BOPR_ARRAY_INDEX && an_int_nil_sensitive_use(c) && !an_index_nil_replaced(c, id) ? BOPX_BOXED_USE : 0);
 }
 
 /* Does the program give a builtin class or module (String, Comparable,
@@ -12952,6 +12999,9 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
     int bcls = biec >= 0 ? biec : bsc ? bsc->class_id : -1;
     /* (self's chain owns the name ahead of Object, as the codegen twin asks it: cplan_bare_owned) */
     int shadowed = cplan_bare_owned(c, id, cplan_bare_self_at(c, id, biec, -1));
+    /* Module#name precedes Object's def even when their return types differ. */
+    if (biec < 0 && is_class_name_name(name) && call_is_cmethod_class_name(c, id))
+      return *out = TY_STRING, 1;
     /* A callee that yields carries a block parameter in its C signature,
        which the arm below is what establishes: answering here left the call
        site and the definition disagreeing about the signature. */
@@ -15719,6 +15769,17 @@ static int range_end_nonnum_leaf(const VpLeaf *lf, void *ud) {
   case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode: case NK_SymbolNode:
   case NK_ArrayNode: case NK_HashNode: case NK_RegularExpressionNode:
     r->hit = 1; return 1;
+  case NK_CallNode: {
+    /* (`Object.new`, `BasicObject.new`: never a number, so a Range of it
+       is a Range of objects in promote mode too) */
+    const char *nm = nt_str(r->nt, lf->node, "name");
+    int recv = nt_ref(r->nt, lf->node, "receiver");
+    if (nm && sp_streq(nm, "new") && recv >= 0 && nt_kind(r->nt, recv) == NK_ConstantReadNode) {
+      const char *cn = nt_str(r->nt, recv, "name");
+      if (cn && (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject"))) { r->hit = 1; return 1; }
+    }
+    return 0;
+  }
   default: return 0;
   }
 }

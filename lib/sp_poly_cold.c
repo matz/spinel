@@ -4911,6 +4911,13 @@ SP_COLD sp_RbVal sp_poly_arr_get_typed(sp_RbVal a, sp_int i) { a = sp_arr_res(a)
   }
 }
 
+/* The value a respond_to? of a method a reopening of builtin class cls adds asks: nil, which answers no such
+   method, where v is a cls and the reopening has not run yet (its mark unset); v otherwise. */
+sp_RbVal sp_reopen_ahead(sp_RbVal v, const char *cls, sp_RbVal mark) {
+  if (!sp_poly_truthy(mark) && sp_poly_kind_of_builtin(v, cls)) return sp_box_nil();
+  return v;
+}
+
 /* The super of a mixin feature hook (append_features, prepend_features) whose parameter the hook may have
    written: 1 where it still holds the class or module the mixin was given, which then mixes in. A class or
    module other than that one raises NotImplementedError (the hook was expanded for its includer alone); any
@@ -5469,10 +5476,17 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
     return i >= 0 && i < items->len
            ? sp_enum_step_item(sp_poly_yields_pair(a), items->data[i]) : sp_box_nil();
   switch (a.cls_id) {
-    case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY:
+    case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_SYM_ARRAY:
     case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:
       return sp_poly_arr_get(a, i);
-    case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)a.v.p; return sp_box_int(r->first + i); }
+    case SP_BUILTIN_RANGE: {
+      /* (only an endless Range's walk leaves the word; this file has no overflow mode, so the item is
+         CRuby's Bignum in each) */
+      sp_int first = ((sp_Range *)a.v.p)->first, item;
+      if (SP_UNLIKELY(sp_int_add_overflow_p(first, i, &item)))
+        return sp_box_bigint(sp_bigint_add(sp_bigint_new_int(first), sp_bigint_new_int(i)));
+      return sp_box_int(item);
+    }
     case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
     case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:
     case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_INT_INT_HASH:
@@ -7242,6 +7256,18 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
   sp_RunKind kind = SP_RUN_CHUNK;
   while (kind > SP_RUN_CHUNK_WHILE && strcmp(kinds[kind], meth) != 0) kind--;
   sp_poly_iter_check(source, meth);
+  /* the walk reads an Array, an Integer Range of step 1 (a downto Range
+     steps down, and the element read counts up) or an Enumerator live; any
+     other receiver (a Hash, whose indexed read would skip an entry when the
+     block deletes one before it, a String, Float, Time or object Range, an
+     object with its own each, a Struct) is read into its items here, as a
+     materialized run is, and one with no each raises NoMethodError (a Range
+     that cannot iterate raises its TypeError) */
+  sp_RbVal live = sp_arr_res(source);
+  if (!(live.tag == SP_TAG_OBJ && live.v.p &&
+        (sp_poly_is_array_kind(live.cls_id) || live.cls_id == SP_BUILTIN_ENUMERATOR ||
+         (live.cls_id == SP_BUILTIN_RANGE && sp_range_step(*(sp_Range *)live.v.p) == 1))))
+    source = sp_box_poly_array(sp_poly_arr_recv(source, meth));
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
   *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
                            .source = source, .predicate = predicate, .kind = kind};
@@ -12986,6 +13012,28 @@ static sp_int sp_class_value_new_int_arg(sp_RbVal v) {
    a Symbol end's name is a frozen copy of the spelling the generated unit's
    hook reads (sp_sym_to_s_new), not the header's interned handle, whose
    table is the generated unit's own state */
+/* Two program objects, or true and false, as a Range's ends: whether they
+   compare. Object's <=> is 0 for the same object; a class with its own is
+   asked even then. */
+sp_bool sp_range_obj_ends_ok(sp_RbVal f, sp_RbVal l) {
+  if (f.tag == SP_TAG_BOOL || l.tag == SP_TAG_BOOL) return f.tag == l.tag && f.v.b == l.v.b;
+  /* (an end of a blank-slate class without <=> has nothing to compare
+     with, even itself: CRuby's NoMethodError for the call) */
+  if (sp_blank_slate_fn && f.tag == SP_TAG_OBJ && f.cls_id >= 0 && sp_blank_slate_fn(f.cls_id, "<=>"))
+    sp_raise_nomethod(sp_nomethod_msg("<=>", f));
+  /* (the same object is its own equal, unless its own <=> may say
+     otherwise: a Hash's or an Array's, or a program subclass's of a
+     builtin, `class R < Array; def <=>(o) = nil; end`, which the
+     comparison below dispatches) */
+  if (f.v.p == l.v.p && (f.cls_id < 0 || !sp_obj_cmp_hook) &&
+      !(f.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(f.cls_id) || sp_poly_is_array_kind(f.cls_id) ||
+                                (sp_bsub_cls_fn && sp_bsub_cls_fn(f) >= 0))))
+    return TRUE;
+  /* (by <=>, a Hash's or an Array's own: sp_orange_cmp) */
+  sp_bool ok = FALSE;
+  sp_orange_cmp(f, l, &ok);
+  return ok;
+}
 static sp_RbVal sp_cold_range_new(sp_RbVal f, sp_RbVal l, sp_int x) {
   int fn = f.tag == SP_TAG_NIL, ln = l.tag == SP_TAG_NIL;
   int fs = sp_rbval_is_string(f), ls = sp_rbval_is_string(l);
@@ -13004,9 +13052,20 @@ static sp_RbVal sp_cold_range_new(sp_RbVal f, sp_RbVal l, sp_int x) {
   if ((ft || lt) && (ft || fn) && (lt || ln))
     return sp_box_trange(sp_trange_new(ft ? (sp_Time *)f.v.p : NULL, lt ? (sp_Time *)l.v.p : NULL, x));
   if (ft || lt) sp_raise_cls("ArgumentError", "bad value for range");
-  int fo = (f.tag == SP_TAG_OBJ && f.cls_id >= 0) || f.tag == SP_TAG_BOOL, lo = (l.tag == SP_TAG_OBJ && l.cls_id >= 0) || l.tag == SP_TAG_BOOL;
+  int fo = (f.tag == SP_TAG_OBJ && (f.cls_id >= 0 || f.cls_id == SP_BUILTIN_OBJECT)) || f.tag == SP_TAG_BOOL;
+  int lo = (l.tag == SP_TAG_OBJ && (l.cls_id >= 0 || l.cls_id == SP_BUILTIN_OBJECT)) || l.tag == SP_TAG_BOOL;
   if ((fo || lo) && (fo || fn) && (lo || ln)) {
-    if (fo && lo) { sp_bool ok = FALSE; if (f.tag == SP_TAG_BOOL || l.tag == SP_TAG_BOOL) ok = f.tag == l.tag && f.v.b == l.v.b; else sp_poly_cmp(f, l, &ok); if (!ok) sp_raise_cls("ArgumentError", "bad value for range"); }
+    if (fo && lo) { if (!sp_range_obj_ends_ok(f, l)) sp_raise_cls("ArgumentError", "bad value for range"); }
+    return sp_box_orange(sp_orange_new(f, l, x));
+  }
+  /* a program object (or true/false) at one end and a number, a Symbol or
+     such at the other: CRuby's Range takes them when `<=>` compares them
+     (an object's own <=> with an Integer), else "bad value for range"; the
+     Integer representation below would have read the object as 0 */
+  if (fo || lo) {
+    sp_bool ok = FALSE;
+    if (f.tag != SP_TAG_BOOL && l.tag != SP_TAG_BOOL) sp_poly_cmp(f, l, &ok);
+    if (!ok) sp_raise_cls("ArgumentError", "bad value for range");
     return sp_box_orange(sp_orange_new(f, l, x));
   }
   if (f.tag == SP_TAG_FLT || (fn && l.tag == SP_TAG_FLT))
@@ -24669,6 +24728,15 @@ sp_RbVal sp_poly_pow_m(sp_RbVal a, sp_RbVal b, int ov) {
       return sp_box_complex(sp_complex_pow_c(ca, sp_poly_as_complex(b)));
     if (b.tag == SP_TAG_FLT)
       return sp_box_complex(sp_complex_pow_f(ca, b.v.f));
+  }
+  /* 0 ** a negative Rational is CRuby's ZeroDivisionError, as 0 ** -1 is
+     (0 ** -0.5 is Infinity, a Float's) */
+  if (sp_poly_is_rational(b) && ((a.tag == SP_TAG_INT && a.v.i == 0) || (sp_poly_is_rational(a) && sp_poly_as_rational(a).num == 0))) {
+    if (sp_poly_as_rational(b).num < 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    /* ...and 0 ** a positive Rational is the exact (0/1), as CRuby's
+       Rational#** answers for a zero base and an exact exponent; the Float
+       power below answered 0.0 */
+    return sp_box_rational(sp_rational_new(0, 1));
   }
   if ((b.tag == SP_TAG_FLT || sp_poly_is_rat_kind(b)) && sp_poly_tower_p(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX)) {
     sp_float dx = sp_poly_to_f_with_rational(a), dy = sp_poly_to_f_with_rational(b);

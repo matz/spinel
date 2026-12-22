@@ -177,6 +177,7 @@ int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);   /
 int builtin_cmethod_known_any(const char *name);
 int builtin_cmethod_name_any(const char *name);
 int builtin_instance_method_known(const char *cls, const char *m);   /* builtin_names.c */
+int prog_code_runs_before(const NodeTable *nt, int st);   /* analyze_desugar.c: may code run ahead of statement st */
 int builtin_super_cmethod_known(const char *cls, const char *name);
 int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);

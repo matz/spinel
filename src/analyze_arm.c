@@ -266,6 +266,9 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
       !reduce_tail_from_acc(c, tail, p0_orig, acc_ty) &&
       repr_of(c, tail).kind == RK_BOXED)
     acc_ty = TY_POLY;
+  /* (and a Hash of another kind than a Hash seed, as the inference has it) */
+  if (ty_is_hash(acc_ty) && init >= 0 && ty_is_hash(repr_as_ty(c, tail)) && repr_as_ty(c, tail) != acc_ty)
+    acc_ty = TY_POLY;
   int bacc = 0;
   if (acc_ty == TY_STRING && init >= 0 && p0_orig) {
     Scope *hsc = comp_scope_of(c, block);

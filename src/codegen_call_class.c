@@ -8156,27 +8156,6 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* `name`, or self.name / self.to_s / self.inspect, in a class method body
-   with no class method of that name: codegen answers the class's name as
-   bytes (sp_class_name_or_nil, or a literal), never a String handle, even
-   where the plan took the call for a dispatch over the program's own
-   instance methods of that name (an implicit self typed as a boxed value). */
-int call_is_cmethod_class_name(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  call_args(nt, id, &argc);
-  if (!name || argc != 0) return 0;
-  if (recv < 0 ? !is_class_name_name(name) :
-      !(is_name_reader(name) && nt_kind(nt, recv) == NK_SelfNode &&
-        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))   /* a singleton class's is its own */
-    return 0;
-  Scope *encl = comp_scope_of(c, id);
-  return encl && encl->is_cmethod && encl->class_id >= 0 &&
-         cplan_cmethod_target(c, id, encl->class_id, name, 0) < 0;
-}
-
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 /* A call a visibility cell guards (CallPlan.vis_cell): main's def, which the lookup binds where
    its visibility only the run tells, runs unless the cell holds private, where the call

@@ -4389,13 +4389,47 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
    TypeError "not a real" otherwise, once both are evaluated. The float casts
    of the plain arms met the struct and the C did not build. Declines (0)
    when no argument is statically a Complex. */
+/* A part of statically known class that is read as a Float: a Float, or a
+   Numeric of the program's own, converted by its #to_f. */
+static int complex_part_is_user_numeric(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  return repr_of(c, node).kind != RK_BOXED && ty_is_object(t) && ty_object_class(t) >= 0 &&
+         ty_object_class(t) < c->nclasses && class_is_user_numeric(c, ty_object_class(t));
+}
+static int complex_part_is_f(Compiler *c, int node) {
+  return repr_as_ty(c, node) == TY_FLOAT || complex_part_is_user_numeric(c, node);
+}
 /* (an argument of those: a boxed one checked to be a number) */
 static void emit_complex_real_coerce(Compiler *c, int node, Buf *b) {
+  if (complex_part_is_user_numeric(c, node)) {
+    buf_puts(b, "sp_complex_new("); emit_float_expr(c, node, b); buf_puts(b, ", 0, SP_CPLX_RE_F)");
+    return;
+  }
   if (repr_of(c, node).kind == RK_BOXED && repr_as_ty(c, node) != TY_COMPLEX) {
     buf_puts(b, "sp_poly_complex_real_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
     return;
   }
   emit_complex_coerce(c, node, b);
+}
+/* Complex.polar / .rect given a value that is no number and no boxed one
+   (a Symbol, a String, nil, an Array): CRuby's TypeError "not a real",
+   once the arguments ran. A boxed argument is checked at run time
+   (sp_poly_complex_real_arg); a number is the caller's. */
+static int emit_complex_not_real(Compiler *c, const int *argv, int argc, Buf *b) {
+  int bad = 0;
+  for (int k = 0; k < argc && k < 2; k++) {
+    TyKind t = repr_as_ty(c, argv[k]);
+    if (repr_of(c, argv[k]).kind == RK_BOXED) continue;
+    if (t == TY_INT || t == TY_FLOAT || t == TY_RATIONAL || t == TY_COMPLEX || t == TY_BIGINT || t == TY_UNKNOWN) continue;
+    /* (a Numeric of the program's own converts by its #to_f) */
+    if (complex_part_is_user_numeric(c, argv[k])) continue;
+    bad = 1;
+  }
+  if (!bad) return 0;
+  buf_puts(b, "({ ");
+  for (int k = 0; k < argc; k++) { emit_expr_for_effect(c, argv[k], b); buf_puts(b, "; "); }
+  buf_puts(b, "sp_raise_cls(\"TypeError\", \"not a real\"); sp_complex_new(0, 0, 0); })");
+  return 1;
 }
 static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int polar, Buf *b) {
   int any = 0, boxed = 0;
@@ -4404,7 +4438,7 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
     /* (a boxed one may be a Complex: its kind is the run time's) */
     if (t == TY_COMPLEX) any = 1;
     else if (repr_of(c, argv[k]).kind == RK_BOXED) boxed = 1;
-    else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL) return 0;
+    else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL && !complex_part_is_user_numeric(c, argv[k])) return 0;
   }
   if (argc == 1 && boxed) any = 1;
   /* Complex.polar(m, a) with a boxed part and no Complex written: each part
@@ -4419,7 +4453,7 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
       buf_puts(b, "sp_poly_complex_real_f("); emit_boxed(c, argv[1], b); buf_puts(b, ")");
     }
     else emit_float_expr(c, argv[1], b);
-    if (repr_of(c, argv[0]).kind == RK_BOXED)
+    if (repr_of(c, argv[0]).kind == RK_BOXED || complex_part_is_user_numeric(c, argv[0]))
       buf_printf(b, "; sp_complex_polar(sp_poly_complex_real_f(_t%d), _t%d, sp_poly_real_is_f(_t%d)); })", tm, tg, tm);
     else
       buf_printf(b, "; sp_complex_polar(sp_poly_to_f(_t%d), _t%d, %d); })", tm, tg,
@@ -7126,26 +7160,30 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     /* Complex.polar(magnitude, angle) */
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") && sp_streq(name, "polar") && argc >= 1) {
+      if (emit_complex_not_real(c, argv, argc, b)) return 1;
       if (emit_complex_real_args(c, argv, argc, 1, b)) return 1;
       buf_puts(b, "sp_complex_polar(");
       emit_float_expr(c, argv[0], b);
       buf_puts(b, ", ");
       if (argc >= 2) emit_float_expr(c, argv[1], b);
       else buf_puts(b, "0");
-      buf_printf(b, ", %d)", repr_as_ty(c, argv[0]) == TY_FLOAT ? 1 : 0);
+      buf_printf(b, ", %d)", complex_part_is_f(c, argv[0]));
       return 1;
     }
     /* Complex.rect(re[, im]) / .rectangular: the component-pair constructor. */
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") &&
         (is_rectangular_alias(name)) && argc >= 1 && argc <= 2) {
+      if (emit_complex_not_real(c, argv, argc, b)) return 1;
       if (emit_complex_real_args(c, argv, argc, 0, b)) return 1;
-      int fl = (repr_as_ty(c, argv[0]) == TY_FLOAT ? 1 : 0) |
-               (argc == 2 && repr_as_ty(c, argv[1]) == TY_FLOAT ? 2 : 0);
+      int fl = (complex_part_is_f(c, argv[0]) ? 1 : 0) |
+               (argc == 2 && complex_part_is_f(c, argv[1]) ? 2 : 0);
       buf_puts(b, "sp_complex_new((sp_float)(");
-      emit_complex_component(c, argv[0], b);
+      if (complex_part_is_user_numeric(c, argv[0])) emit_float_expr(c, argv[0], b);
+      else emit_complex_component(c, argv[0], b);
       buf_puts(b, "), (sp_float)(");
-      if (argc == 2) emit_complex_component(c, argv[1], b);
+      if (argc == 2 && complex_part_is_user_numeric(c, argv[1])) emit_float_expr(c, argv[1], b);
+      else if (argc == 2) emit_complex_component(c, argv[1], b);
       else buf_puts(b, "0");
       buf_printf(b, "), %d)", fl);
       return 1;

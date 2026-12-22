@@ -15640,6 +15640,9 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         comp_ivar_intern(&c->classes[ci], ivname, IVS_INST);
         comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
       }
+      /* (its aliases too, as methods of the module: an entry of the class's
+         alias table would answer behind the class's own method) */
+      ensure_module_alias_defs(c, mod_id);
       /* Transplant each instance method of the module into class ci. */
       int snap = c->nscopes;
       int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));

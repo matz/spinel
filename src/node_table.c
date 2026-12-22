@@ -370,7 +370,7 @@ SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len) {
   return (SpSymId)nid;
 }
 
-static SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len) {
+SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len) {
   if (!nt || !nt->syms || !s) return SP_SYM_NONE;
   const struct NtSymTable *t = nt->syms;
   unsigned h = sp_strnhash(s, (unsigned)len);

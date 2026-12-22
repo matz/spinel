@@ -693,6 +693,7 @@ _Static_assert(SYM__COUNT <= 256, "well-known symbols fit in NtSymTable.seen_wk[
 NodeTable *nt_new_table(void);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
+SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }

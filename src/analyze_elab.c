@@ -14909,10 +14909,7 @@ static int lr_builtin_mod_id(int id) {
 }
 /* ...the name of the builtin mixin module (Comparable, Enumerable, Kernel, Math) of that id; NULL for any other */
 static const char *lr_builtin_mixin_name(int id) {
-  if (id >= LR_MAIN) return NULL;
-  for (int k = 0; builtin_class_at(k); k++)
-    if (builtin_class_at(k)->id == id) return builtin_mixin_module_id(builtin_class_at(k)->name) ? builtin_class_at(k)->name : NULL;
-  return NULL;
+  return builtin_mixin_module_name(id);
 }
 /* Does builtin mixin module bn (lr_builtin_mixin_name), one the program does not reopen, lack method `name`: CRuby's
    core gives it none of that name, so it holds no version of it, and a mixin of it moves no call of the name */
@@ -21407,11 +21404,8 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
   for (;; depth++) {
     if (depth > lr_chain_bound(c)) { o = ELAB_UNKNOWN; break; }
     if (cls < LR_MAIN) {
-      o = ELAB_UNKNOWN;
-      for (int i = 0; builtin_class_at(i); i++) {
-        const BuiltinClass *b = builtin_class_at(i);
-        if (b->id == cls && builtin_mixin_module_id(b->name)) { o = is_constless_builtin_name(b->name) ? ELAB_NO : ELAB_UNKNOWN; break; }
-      }
+      const char *bn = builtin_mixin_module_name(cls);
+      o = bn && is_constless_builtin_name(bn) ? ELAB_NO : ELAB_UNKNOWN;
       break;
     }
     const LrChain *ch = lr_chain_at(c, cls, 0, p, late);

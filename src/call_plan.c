@@ -25642,6 +25642,30 @@ CplanNilLookup cplan_nil_lookup(Compiler *c, int call, const char *name) {
   return r;
 }
 
+int cplan_class_answers_name(Compiler *c, int call, int k, const char *name) {
+  if (!name) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  if (call_target(c, call, k, name, 0, NULL) >= 0) return 1;
+  if (call_answers(c, -1, k, name, 0, &ml)) return 1;
+  int builtin = 0;
+  const char *tn = comp_resolve_alias_ex(c, k, name, NULL, &builtin);
+  return !builtin && !sp_streq(tn, name) &&
+         (call_target(c, call, k, tn, 0, NULL) >= 0 || call_answers(c, -1, k, tn, 0, &ml));
+}
+
+int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *name, int *nilcls) {
+  CplanNilLookup nl = cplan_nil_lookup(c, id, name);
+  int is_nilcls = nl.owner == CNL_NILCLASS;
+  if (nilcls) *nilcls = is_nilcls;
+  int nmi = (is_nilcls || nl.owner == CNL_OBJECT) ? nl.mi : -1;
+  if (nmi < 0) return -1;
+  /* the number's own, Numeric's, or none (Object's through the fallback) */
+  int own = call_target(c, id, comp_core_class(c, rt == TY_FLOAT ? CORE_FLOAT : CORE_INTEGER), name, 0, NULL);
+  if (own < 0) own = call_target(c, id, comp_core_class(c, CORE_NUMERIC), name, 0, NULL);
+  if (own == nmi || (own < 0 && !is_nilcls)) return -1;
+  return nmi;
+}
+
 /* nil's answer to respond_to?(name) by a method of the program's: the
    first of NilClass, Object (a top-level def is a private Object method
    until a word at the call makes it public),

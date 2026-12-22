@@ -10409,7 +10409,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
       !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
-  if ((sp_streq(name, "between?") || sp_streq(name, "clamp")) && argc == 2 && ty_is_hash(rt) && cplan_hash_comparable(c))
+  if ((sp_streq(name, "between?") ? argc == 2 : sp_streq(name, "clamp") && (argc == 1 || argc == 2)) && ty_is_hash(rt) &&
+      cplan_hash_comparable(c))
     { *out = name[0] == 'b' ? TY_BOOL : TY_POLY; return 1; }
   /* int & | ^ a Bignum operand promotes (#2422). `&` too: a negative receiver
      is sign-extended forever, so `-1 & 0xFFFFFFFFFFFFFFFF` IS that mask. */
@@ -15972,6 +15973,9 @@ TyKind infer_uncached(Compiler *c, int id) {
          (sp_range_new_box), where the Integer representation read them
          as 0 and 1; true beside false is its ArgumentError. */
       if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
+      /* ({a: 1}..h), ([1]..[2]): a Range of Hashes or Arrays, a Range of
+         objects too (sp_range_new_box), whose ends must compare */
+      if (ty_is_hash(lt) || ty_is_hash(ht) || ty_is_array(lt) || ty_is_array(ht)) return TY_POLY;
       if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
           (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
            range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&

@@ -13,6 +13,7 @@
 #include "value_pos.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
+static void emit_poly_clamp1(Compiler *c, int recv, int arg, Buf *b);
 static void emit_poly_clamp2(Compiler *c, int recv, int lo, int hi, Buf *b);
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
@@ -12784,10 +12785,11 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
   }
 
-  if (recv >= 0 && ty_is_hash(rt) && sp_streq(name, "clamp") && argc == 2 && cplan_hash_comparable(c) &&
+  if (recv >= 0 && ty_is_hash(rt) && sp_streq(name, "clamp") && (argc == 1 || argc == 2) && cplan_hash_comparable(c) &&
       !user_defines_or_reads(c, name)) {
     Buf cb = {0};
-    emit_poly_clamp2(c, recv, argv[0], argv[1], &cb);
+    if (argc == 1) emit_poly_clamp1(c, recv, argv[0], &cb);
+    else emit_poly_clamp2(c, recv, argv[0], argv[1], &cb);
     if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
     else emit_unbox_text(c, repr_as_ty(c, id), cb.p, b);
     free(cb.p);

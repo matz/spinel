@@ -15474,10 +15474,16 @@ sp_bool sp_orange_cover(const sp_ObjRange *r, sp_RbVal v) {
   return sp_orange_le(v, r->last, (int)r->excl);
 }
 
+static int sp_orange_end_container(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id));
+}
 sp_bool sp_orange_include(const sp_ObjRange *r, sp_RbVal v) {
   SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(v);
   int fo = r->first.tag == SP_TAG_OBJ && r->first.cls_id >= 0;
   int lo = r->last.tag == SP_TAG_OBJ && r->last.cls_id >= 0;
+  /* a Hash or an Array has no succ: include? is Enumerable's, whose walk cannot start */
+  if (!fo && !lo && (sp_orange_end_container(r->first) || sp_orange_end_container(r->last)))
+    sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", sp_poly_class_name(r->first)));
   if ((!fo && !lo) || sp_orange_end_linear(r->first) || sp_orange_end_linear(r->last) ||
       sp_orange_end_to_int(r->first) || sp_orange_end_to_int(r->last))
     return !(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover(r, v);
@@ -20796,7 +20802,7 @@ int sp_srange_empty_region(sp_srange_end_t b, sp_srange_end_t e, int excl) {
   return excl ? c >= 0 : c > 0;
 }
 int sp_orange_le(sp_RbVal a, sp_RbVal b, int strict) {
-  sp_bool ok = FALSE; sp_int c = sp_poly_cmp(a, b, &ok);
+  sp_bool ok = FALSE; sp_int c = sp_orange_cmp(a, b, &ok);
   return ok && (strict ? c < 0 : c <= 0);
 }
 sp_RbVal sp_orange_walk_start(const sp_ObjRange *r) {

@@ -4229,6 +4229,17 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_range_initialize_poly(sp_RbVal r, int 
   p->unfrozen = 0;
   return sp_box_nil();
 }
+static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b);
+/* A Range of objects compares its ends and its members by <=>: a Hash's or an Array's own (a Hash's is
+   Object's, 0 for an equal Hash, unless the program gives it one), else sp_poly_cmp's */
+static SP_O0_INLINE SP_UNUSED sp_int sp_orange_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
+  if (a.tag == SP_TAG_OBJ && a.v.p && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id))) {
+    sp_oint c = sp_poly_spaceship(a, b);
+    *ok = !c.nil;
+    return c.v;
+  }
+  return sp_poly_cmp(a, b, ok);
+}
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x) {
   int fn = f.tag == SP_TAG_NIL, ln = l.tag == SP_TAG_NIL;
   int fs = sp_rbval_is_string(f), ls = sp_rbval_is_string(l);
@@ -4250,11 +4261,19 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, 
       return sp_box_trange(sp_trange_new(ft ? (sp_Time *)f.v.p : NULL, lt ? (sp_Time *)l.v.p : NULL, x));
     if (ft || lt) sp_raise_cls("ArgumentError", "bad value for range");
     /* (a plain Object too, which compares with nothing but itself, and so
-       do true and false) */
-    int fo = (f.tag == SP_TAG_OBJ && (f.cls_id >= 0 || f.cls_id == SP_BUILTIN_OBJECT)) || f.tag == SP_TAG_BOOL;
-    int lo = (l.tag == SP_TAG_OBJ && (l.cls_id >= 0 || l.cls_id == SP_BUILTIN_OBJECT)) || l.tag == SP_TAG_BOOL;
+       do true and false; a Hash or an Array compares by its <=>) */
+    int fc = f.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(f.cls_id) || sp_poly_is_array_kind(f.cls_id));
+    int lc = l.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(l.cls_id) || sp_poly_is_array_kind(l.cls_id));
+    /* (and anything beside a Hash or an Array, whose <=> decides) */
+    int fo = (f.tag == SP_TAG_OBJ && (f.cls_id >= 0 || f.cls_id == SP_BUILTIN_OBJECT)) || f.tag == SP_TAG_BOOL || fc || (lc && !fn);
+    int lo = (l.tag == SP_TAG_OBJ && (l.cls_id >= 0 || l.cls_id == SP_BUILTIN_OBJECT)) || l.tag == SP_TAG_BOOL || lc || (fc && !ln);
     if ((fo || lo) && (fo || fn) && (lo || ln)) {
-      if (fo && lo) { sp_bool ok = FALSE; if (f.tag == SP_TAG_BOOL || l.tag == SP_TAG_BOOL) ok = f.tag == l.tag && f.v.b == l.v.b; else sp_poly_cmp(f, l, &ok); if (!ok) sp_raise_cls("ArgumentError", "bad value for range"); }
+      if (fo && lo) {
+        sp_bool ok = FALSE;
+        if (f.tag == SP_TAG_BOOL || l.tag == SP_TAG_BOOL) ok = f.tag == l.tag && f.v.b == l.v.b;
+        else sp_orange_cmp(f, l, &ok);
+        if (!ok) sp_raise_cls("ArgumentError", "bad value for range");
+      }
       return sp_box_orange(sp_orange_new(f, l, x));
     }
   }

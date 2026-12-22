@@ -51221,6 +51221,67 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* `v.methods(false)` (or `methods(nil)`) is `v.singleton_methods(false)` for every receiver: CRuby's
+   Kernel#methods with a false argument answers the singleton list itself. A receiver whose class the run gives (a
+   Class value that may be nil) had the singleton list's arms and not this form's, and the call raised
+   NoMethodError. Not in a program that defines either name, whose own method a call may reach. */
+static int own_methods_name(const char *v) {
+  return !v || sp_streq(v, "methods") || sp_streq(v, "singleton_methods");
+}
+int desugar_own_methods_list_gate(Compiler *c, LowerCtx *lc) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (own_methods_name(nt_str(nt, d, "name"))) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    if (own_methods_name(nn >= 0 ? nt_str(nt, nn, "value") : NULL)) return 0;
+  }
+  /* (nor where either name is written as a Symbol or String: `private :methods`, `undef methods`, a send by it) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) {
+    const char *v = nt_str(nt, s, "value");
+    if (v && own_methods_name(v)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, s) {
+    const char *v = nt_str(nt, s, "content");
+    if (v && own_methods_name(v)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (!cn) continue;
+    if (sp_streq(cn, "methods")) any = 1;
+    if (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method") && !sp_streq(cn, "attr_reader") &&
+        !sp_streq(cn, "attr_accessor"))
+      continue;
+    int an; const int *av = nt_call_args(nt, k, &an);
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (own_methods_name(v)) return 0;
+      if (!sp_streq(cn, "attr_reader") && !sp_streq(cn, "attr_accessor")) break;
+    }
+  }
+  return any;
+}
+int desugar_own_methods_list_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, "methods") || nt_ref(nt, id, "block") >= 0) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac == 1 && (nt_kind(nt, av[0]) == NK_FalseNode || nt_kind(nt, av[0]) == NK_NilNode);
+}
+int desugar_own_methods_list_at(Compiler *c, LowerCtx *lc, int id) {
+  if (!desugar_own_methods_list_left(c, lc, id)) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  /* (`nil`, the same falsy flag, as the false the singleton list's forms take) */
+  if (nt_kind(nt, av[0]) == NK_NilNode) nt_node_reset_keep_loc(nt, av[0], "FalseNode");
+  nt_node_set_str(nt, id, "name", "singleton_methods");
+  return 1;
+}
+
 /* `Struct.send(:new, :a)`, `Data.public_send(:define, :x)`: a class
    maker reached through a literal-name send. The send is retargeted onto
    the direct call only inside the fixpoint, after the passes that register
@@ -52322,6 +52383,7 @@ static void an_phase_desugar_register(Compiler *c) {
      hide the expression from every shape check below */
   lower_run(c, &lc, LW_PAREN_BLOCK_ARG);
   lower_run(c, &lc, LW_PAREN_OPERANDS);
+  lower_run(c, &lc, LW_OWN_METHODS_LIST);          /* v.methods(false) -> v.singleton_methods(false) */
   lower_run(c, &lc, LW_SEND_CLASS_MAKERS);
   lower_run(c, &lc, LW_CLASS_VALUE_RECORD_BUILDERS);   /* v.define(:a) -> v.equal?(Data) ? Data.define(:a) : v.define(:a) */
   lower_run(c, &lc, LW_BODY_MIXIN_EACH);           /* LIST.each { |m| include m } in a class body -> include A; include B */

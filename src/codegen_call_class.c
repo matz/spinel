@@ -3201,7 +3201,15 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             continue;
           }
           if (ffi_spec_is_str(spec)) {
-            if (at == TY_POLY) {
+            const char *bad = ty_is_array(at) || ty_is_hash(at) || ty_is_int_or_float(at) ? builtin_class_of_type(at) : NULL;
+            if (bad) {
+              /* An Array or a number is no C string: the ffi gem raises
+                 TypeError (in a branch the types say is dead, the value
+                 still has to be well-typed C) */
+              buf_puts(&call_buf, "((void)("); emit_expr_for_effect(c, argv[ai], &call_buf);
+              buf_printf(&call_buf, "), sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"), (const char *)0)", bad);
+            }
+            else if (at == TY_POLY) {
               /* a boxed String may be a shared handle (a mutable String boxed
                  as SP_BUILTIN_STRBUF), whose .v.s is the handle, not the
                  bytes; nil is FFI's NULL, anything else a TypeError (#5679) */

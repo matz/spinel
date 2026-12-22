@@ -6483,7 +6483,14 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
     ndflt = ndptr;
   }
   int module = cn && is_builtin_module_name(cn);
-  if (cn && (module || builtin_class_id(cn) != 0)) {
+  /* Proc.new has an allocator but takes its body from the block: without
+     one (a literal or a `&x`, which emit_call_proc_literal_arms serves)
+     CRuby's ArgumentError, its arguments run first */
+  if (cn && sp_streq(cn, "Proc")) {
+    if (argc) emit_args_run(c, argv, argc);
+    buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), %s)", ndflt);
+  }
+  else if (cn && (module || builtin_class_id(cn) != 0)) {
     if (argc) emit_args_run(c, argv, argc);
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for %s %s\"), %s)",
                module ? "module" : "class", cn, ndflt);

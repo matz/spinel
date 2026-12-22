@@ -37,17 +37,19 @@ sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
 /* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file
    and line of the block or lambda it was built from (sp_proc_at), a
    Symbol's to_proc its name; one with neither (a Method's to_proc, a
-   curry) prints the address alone */
+   curry) prints the address alone. The String is BINARY, as CRuby's
+   rb_block_to_s builds it. */
+static const char *sp_proc_inspect_bin(const char *s) { sp_str_mark_binary((char *)s); return s; }
 const char *sp_proc_inspect(sp_Proc *p) {SP_GC_ROOT(p);
   if (!p) return SPL("nil");
   /* (a Symbol's to_proc: its name, line -1, `#<Proc:0x...(&:upcase) (lambda)>`) */
   if (p->src_file && p->src_line < 0)
-    return sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file));
+    return sp_proc_inspect_bin(sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file)));
   if (p->src_file && !(p->cap_scan == sp_method_proc_scan && p->cap))
-    return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
-                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line);
-  return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
-                    (unsigned long long)(uintptr_t)p);
+    return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
+                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line));
+  return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
+                    (unsigned long long)(uintptr_t)p));
 }
 /* A curried Proc keeps its target's lambda-ness (#3052), as Proc#inspect
    shows it */

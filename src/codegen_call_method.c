@@ -6022,15 +6022,24 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           return 1;
         }
         if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }
+        /* a Method or a curry converts as `&m` does, to the lambda its
+           to_proc answers (a fresh literal here yielded to no block: nil) */
+        if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_METHOD) {
+          buf_puts(b, "sp_method_to_proc("); emit_expr(c, _fwd, b); buf_puts(b, ")"); return 1;
+        }
+        if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_CURRY) {
+          buf_puts(b, "sp_curry_to_proc("); emit_expr(c, _fwd, b); buf_puts(b, ")"); return 1;
+        }
         /* a boxed one (the block argument's conversion, __blk_conv, of a
-           value that may be no Proc): the Proc it holds, as it is, and nil's
+           value that may be no Proc): the Proc it holds, as it is, a
+           Method's or a curry's Proc (sp_poly_to_proc), and nil's
            ArgumentError */
         if (_fwd >= 0 && repr_of(c, _fwd).kind == RK_BOXED) {
           int tp = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, _fwd, b);
-          buf_printf(b, "; if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && _t%d.cls_id == SP_BUILTIN_PROC))"
+          buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL)"
                         " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
-                        " (sp_Proc *)_t%d.v.p; })", tp, tp, tp, tp);
+                        " sp_poly_to_proc(_t%d); })", tp, tp);
           return 1;
         }
         if (g_cg.yield.block_id >= 0) { emit_proc_literal(c, g_cg.yield.block_id, b); return 1; }

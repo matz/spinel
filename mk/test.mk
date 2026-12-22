@@ -380,7 +380,7 @@ TEST_PCH_OPT := $(if $(filter-out -O% -Wno-% -ffp-contract=off -g -g0 -g1 -g2 -g
 # inputs can share a header, even if the driver accepts other spellings.
 TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
   -g | -g[0-3] | -D?* | -U?* | -std=* | -Wall | -Wextra | -Werror | -Werror=* | -Wno-* | \
-  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -Ilib/win32 | \
+  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -fno-tree-sra | -Ilib/win32 | \
   -m32 | -msse2 | -mfpmath=* | -mcmodel=*
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \

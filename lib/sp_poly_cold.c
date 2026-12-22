@@ -22320,8 +22320,11 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal p = sp_poly_pair_to_ary(r); SP_GC_ROOT_RBVAL(p);
     if (p.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(p.cls_id)) {
+      /* (an Array's message names the class; the others name nil and the booleans as values) */
       if (ary) sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", sp_poly_class_name(p), (long long)i));
-      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(p)));
+      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)",
+                                           p.tag == SP_TAG_NIL ? "nil" : p.tag == SP_TAG_BOOL ? (p.v.b ? "true" : "false")
+                                                                                               : sp_poly_class_name(p)));
     }
     sp_int n = sp_poly_length(p);
     if (n != 2) {

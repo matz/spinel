@@ -400,7 +400,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   if (src_is_range) {
     if (endless) buf_puts(&lenb, "INTPTR_MAX");
     else if (range_lit) { buf_puts(&lenb, "("); emit_int_expr(c, hi, &lenb); buf_puts(&lenb, " - "); emit_int_expr(c, lo, &lenb); buf_printf(&lenb, " + %d)", 1 - excl); }
-    else buf_printf(&lenb, "(_t%d.last - _t%d.first + 1 - (sp_int)_t%d.excl)", trange, trange, trange);
+    else buf_printf(&lenb, "(_t%d.noend ? (sp_int)INTPTR_MAX : _t%d.last - _t%d.first + 1 - (sp_int)_t%d.excl)", trange, trange, trange, trange);
   }
   else {
     buf_puts(&lenb, "sp_poly_length("); emit_boxed(c, lazy_src, &lenb); buf_puts(&lenb, ")");
@@ -423,7 +423,10 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "; _t%d = _t%d > _n ? _t%d - _n : 0; }\n", tsz, tsz, tsz);
     }
   }
-  buf_printf(b, "_t%d", tsz);
+  /* (a Range value that may be endless answers Infinity when it is, boxed) */
+  if (trange >= 0 && !has_take && repr_of(c, id).kind == RK_BOXED)
+    buf_printf(b, "(_t%d.noend ? sp_box_float(SP_FLT(1.0)/SP_FLT(0.0)) : sp_box_int(_t%d))", trange, tsz);
+  else buf_printf(b, "_t%d", tsz);
   return 1;
 }
 

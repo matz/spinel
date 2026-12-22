@@ -12,6 +12,9 @@ gem "ffi"
 # with this gem.
 gem "terminal-table"
 
+# test/targets/kramdown is a target program of make measure too.
+gem "kramdown"
+
 # test/irb.rb runs the IRB of CRuby with the prism of this version: the
 # version of the prism of spinel (PRISM_VERSION of its Makefile), which
 # Fluxpinel runs. IRB indents a line by what prism answers, and the prism

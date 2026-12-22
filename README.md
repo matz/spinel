@@ -170,7 +170,8 @@ make fluxpinel                      # build the interpreter (needs ruby and libf
 ```
 
 `make` does not build the interpreter. Without it, the two commands print
-one line that names `make fluxpinel`.
+one line that names `make fluxpinel`. The interpreter builds from a git
+checkout; the source archive of a release does not contain it yet.
 
 ### RBS type signatures
 

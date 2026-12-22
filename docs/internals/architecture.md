@@ -239,6 +239,10 @@ operand view across the block and returns it through the physical result
 slot, including a String handle slot. Builtin rows identify self answers;
 the subclass adapter retains the original object when its builtin reads
 String bytes. A block break keeps its own boxed result outside that adapter.
+Iterator emission chooses the loop independently of the method name.
+Hash `find_all` filters an Array of pairs. A boxed String arm can walk
+`each_grapheme_cluster` directly. Neither temporarily changes the call
+to the name of a different method.
 A keyword loop in value position supplies its own result slot. A nested
 statement loop evaluates its break value without writing the enclosing slot.
 A for loop evaluates its collection before entering its own control context.
@@ -320,12 +324,24 @@ For a constant read with a fallback, resolve each key to a slot with
 `holder_const_slot`. Emission can select between two distinct slots
 directly when their declared types and stored representations match.
 This applies to a top-level fallback, a conditional include and a
-conditional assignment in an included module.
+conditional assignment in an included module. For a bare read after a
+conditional mixin, the load record supplies the later key. Pruning keeps
+both slots live. The slot reader checks the actual ancestry for both
+value and handle reads, leaving the node's constant identity intact.
 
 For a write through a constant alias, look up the alias slot and the
 resolved target slot with `holder_const_slot`. If the alias slot has a
 presence flag and the target slot is missing or different, check that
 flag before evaluating the right-hand side.
+
+An included module can assign a constant conditionally ahead of a
+superclass that always defines it. For two compatible holders, bare
+reads, qualified reads and `const_get` select the holder before borrowing
+a String's bytes. A caller that needs the handle gets the selected
+object. A fixed include uses the constant lookup order. For a late
+include or prepend the ancestry walk stops at the fallback class.
+Finding the module farther up the chain would incorrectly let an
+inherited include override the class's own constant.
 
 The load record's rows are described in [load-model.md](load-model.md):
 what the record holds, what its answers mean, and what keeps it cheap for

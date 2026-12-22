@@ -514,7 +514,7 @@ static int module_sure_has_const(Compiler *c, int m, const char *nm) {
   return r;
 }
 /* See compiler.h. */
-int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey) {
+int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey, int *fallback) {
   *mkey = NULL;
   if (k < 0 || k >= c->nclasses || !nm || strstr(nm, "::") || c->classes[k].is_builtin_const || c->classes[k].is_native_class)
     return -1;
@@ -541,6 +541,7 @@ int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const cha
     }
     if (sure) {
       if (here || mod < 0) return -1;
+      *fallback = j;
       *mkey = key;
       return mod;
     }
@@ -1117,6 +1118,9 @@ int class_is_builtin_or_standin(Compiler *c, int ci) {
 int const_alias_reads_as_class(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
+  /* A conditional mixin can supply a different class on each run.
+     Keep the Class value in its slot until the ancestry is known. */
+  if (nt_int(nt, id, "cmx_mod", 0)) return 0;
   const char *key = const_key_at(c, id);
   if (!key || comp_class_c_name_exists(c, key)) return 0;
   const char *real = resolve_class_alias(c, key);
@@ -2520,23 +2524,49 @@ static int cn_collect(Compiler *c, const char *const *names, int (*pred)(const c
    the table changes as the call names are */
 static int *g_ba_ids, g_ba_n, g_ba_cnt = -1;
 static unsigned g_ba_ver;
+static unsigned long g_ba_edits;
 static const NodeTable *g_ba_nt;
 int an_calls_with_block_arg(Compiler *c, int n0, int **out) {
   const NodeTable *nt = c->nt;
-  if (g_ba_nt != nt || g_ba_ver != nt->version || g_ba_cnt != nt->count) {
+  unsigned long edits = nt->edits - nt->int_edits;
+  if (g_ba_nt != nt || g_ba_ver != nt->version || g_ba_cnt != nt->count || g_ba_edits != edits) {
     g_ba_n = 0;
     int cap = 64;
     free(g_ba_ids);
     g_ba_ids = sp_xmalloc(sizeof(int) * (size_t)cap);
-    for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
-      if (nt_call_block_arg(nt, id) < 0) continue;
-      if (g_ba_n == cap) {
-        cap *= 2;
-        g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
+    const int *par = nt_parents((NodeTable *)nt);
+    int multi = !par || !nt->par_nref;
+    if (!multi) {
+      NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
+        if (ba >= nt->par_cap || nt->par_nref[ba] > 1) { multi = 1; break; }
+        int id = par[ba];
+        if (id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") == ba) {
+          if (g_ba_n == cap) {
+            cap *= 2;
+            g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
+          }
+          g_ba_ids[g_ba_n++] = id;
+        }
       }
-      g_ba_ids[g_ba_n++] = id;
+      if (!multi && g_ba_n > 1) {
+        qsort(g_ba_ids, (size_t)g_ba_n, sizeof(int), an_int_cmp);
+        int u = 0;
+        for (int i = 0; i < g_ba_n; i++) if (u == 0 || g_ba_ids[u - 1] != g_ba_ids[i]) g_ba_ids[u++] = g_ba_ids[i];
+        g_ba_n = u;
+      }
     }
-    g_ba_nt = nt; g_ba_ver = nt->version; g_ba_cnt = nt->count;
+    if (multi) {
+      g_ba_n = 0;
+      for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+        if (nt_call_block_arg(nt, id) < 0) continue;
+        if (g_ba_n == cap) {
+          cap *= 2;
+          g_ba_ids = sp_xrealloc(g_ba_ids, sizeof(int) * (size_t)cap);
+        }
+        g_ba_ids[g_ba_n++] = id;
+      }
+    }
+    g_ba_nt = nt; g_ba_ver = nt->version; g_ba_cnt = nt->count; g_ba_edits = edits;
   }
   int m = 0;
   while (m < g_ba_n && g_ba_ids[m] < n0) m++;
@@ -3122,6 +3152,29 @@ int lazy_stage_name(const char *nm) {
 }
 
 static int chain_is_lazy_valued_1(Compiler *c, int node);
+/* Does a class of the program define a `lazy` that call may reach: then the call's value is whatever that method
+   answers, which no Enumerator::Lazy is known to be (a user's `def lazy = @memo ||= {}`) */
+static int lazy_name_is_programs(Compiler *c, int call) {
+  int any = 0;
+  for (int ci = 0; ci < c->nclasses && !any; ci++)
+    if (call_target(c, call, ci, "lazy", CT_OWN, NULL) >= 0) any = 1;
+  if (!any) return 0;
+  /* (a receiver of one class: whether its own lookup reaches the program's; any other receiver may be one) */
+  int recv = nt_ref(c->nt, call, "receiver");
+  TyKind t = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if (ty_is_object(t)) {
+    int cid = ty_object_class(t);
+    return cid < 0 || cid >= c->nclasses || call_target(c, call, cid, "lazy", 0, NULL) >= 0;
+  }
+  if (ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE) {
+    /* (a builtin's lazy, unless the program reopens that builtin with its own) */
+    const char *bn = ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : "Range";
+    int bc = comp_builtin_class_named(c, bn);
+    return bc >= 0 && bc < c->nclasses && call_target(c, call, bc, "lazy", 0, NULL) >= 0;
+  }
+  /* (a boxed receiver may be one of the program's; one not typed yet is asked again once it is) */
+  return t == TY_POLY;
+}
 /* lazy_alias_chain resolves an alias by calling back in here, so the hop bound
    inside has to span the RECURSION and not just one call's own walk: on a
    self-referential write (`s = s.take(n)`) the two alternate, every new frame
@@ -3163,7 +3216,7 @@ static int chain_is_lazy_valued_1(Compiler *c, int node) {
     }
     if (nt_kind(nt, cur) != NK_CallNode) return 0;
     const char *nm = nt_str(nt, cur, "name");
-    if (nm && sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) return 1;
+    if (nm && sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) return !lazy_name_is_programs(c, cur);
     cur = nt_ref(nt, cur, "receiver");
   }
   return 0;
@@ -8084,6 +8137,8 @@ int method_obj_target_mi(Compiler *c, int node) {
   int mi = method_obj_lookup(c, node, NULL, NULL);
   /* a lowering's own helper is no method a Method can name */
   if (comp_scope_is_private_helper(c, mi)) return -1;
+  /* Looking up a block wrapper by name would keep only the final def. */
+  if (mi >= 0 && c->scopes[mi].entry && nt_name_is(c->nt, node, SYM_SUPER_METHOD)) return mi;
   int pf = scope_proc_form_of(c, mi);
   return pf >= 0 ? pf : mi;
 }
@@ -8123,9 +8178,11 @@ int method_obj_self_family(Compiler *c, int node, int **cls_out, int **mi_out) {
     if (k == sk || !is_descendant(c, k, sk)) continue;
     const ClassInfo *di = &c->classes[k];
     if (comp_class_is_module(c, di) || di->is_value_type) continue;
-    /* (an accessor or a version entry of a subclass keeps the capture's own path) */
-    if (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0) continue;
-    int pf = scope_proc_form_of(c, arms[i].mi), ami = pf >= 0 ? pf : arms[i].mi;
+    /* The capture can bind a different definition of an override on
+       each run. Its entry selects the version before the Method escapes. */
+    int entry = arms[i].kind == CP_CARM_ENTRY && cplan_versioned_capture(c, arms[i].mi);
+    if ((!entry && arms[i].kind != CP_CARM_METHOD) || arms[i].mi < 0) continue;
+    int pf = entry ? -1 : scope_proc_form_of(c, arms[i].mi), ami = pf >= 0 ? pf : arms[i].mi;
     if (ami == base || comp_scope_is_private_helper(c, ami)) continue;
     /* (an override an included or prepended module copies in keeps the capture's own path: its function takes
        the includer as self, which a bind of the Method to an object of another class would not hand it) */
@@ -8540,18 +8597,32 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
   int base = parent ? method_recv_node(c, nt_ref(nt, site, "receiver")) : site;
   int *cls, *mis, n = method_obj_self_family(c, base, &cls, &mis);
   free(cls);
-  int cap = n, kept = 0;
-  *out = mis;
+  int cap = 0, kept = 0;
+  *out = NULL;
   for (int i = 0; i < n; i++) {
     int mi = parent ? cplan_super_method_target(c, mis[i]) : mis[i];
-    if (mi >= 0) mis[kept++] = mi;
+    if (mi < 0) continue;
+    /* A versioned override stores its selected function. Inference and
+       bind_call must see that same set of functions after unbind. */
+    if (c->scopes[mi].entry && cplan_versioned_capture(c, mi)) {
+      int to[2 * (VER_MAX_ARMS + 1)], count = cplan_method_held(c, mi, site, to);
+      for (int j = 0; j < count; j++) mrn_push(out, &kept, &cap, to[j]);
+    }
+    else mrn_push(out, &kept, &cap, mi);
   }
+  free(mis);
   for (int id = an_calls_named_first(c, "super_method"); id >= 0; id = an_calls_named_next(id)) {
     if (method_expr_kind(c, nt_ref(nt, id, "receiver")) != MK_UNTOLD) continue;
     int mi = method_obj_target_mi(c, site);
     if (mi >= 0 && c->scopes[mi].class_id >= 0) {
-      int sup = cplan_super_method_target(c, mi);
-      if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+      int *parents;
+      int np = cplan_capture_parents(c, mi, &parents);
+      for (int i = 0; i < np; i++) mrn_push(out, &kept, &cap, parents[i]);
+      free(parents);
+      if (!np) {
+        int sup = cplan_super_method_target(c, mi);
+        if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+      }
     }
     break;
   }
@@ -11014,7 +11085,7 @@ void analyze_util_caches_free(const Compiler *c) {
   }
   if (g_ba_nt == c->nt) {
     free(g_ba_ids); g_ba_ids = NULL;
-    g_ba_n = 0; g_ba_cnt = -1; g_ba_ver = 0; g_ba_nt = NULL;
+    g_ba_n = 0; g_ba_cnt = -1; g_ba_ver = 0; g_ba_edits = 0; g_ba_nt = NULL;
   }
   if (g_lw_nt == c->nt) {
     anh_free(&g_lw_names); memset(&g_lw_names, 0, sizeof g_lw_names);

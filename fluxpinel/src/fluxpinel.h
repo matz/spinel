@@ -45,6 +45,10 @@ typedef struct FxNest {
   const struct FxNest *outer;   /* NULL: the top level is around */
 } FxNest;
 
+/* No symbol, in a field that holds one or none. The id 0 is a symbol: in
+   the host build it is the first one of the kernel, often a method name. */
+#define FX_NO_SYM ((sp_sym)-1)
+
 typedef struct {
   sp_sym name;
   FxMethodKind kind;
@@ -64,9 +68,9 @@ typedef struct {
   int argc;                   /* FX_M_EXTM: the arity of the row of the table */
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
-                                 (an alias of one); 0 for the method of its own name */
+                                 (an alias of one); FX_NO_SYM for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
-                                 (Method#original_name); 0 for a method of its own name */
+                                 (Method#original_name); FX_NO_SYM for a method of its own name */
   unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
                                  definition (an alias, a module_function copy); NULL for another kind */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
@@ -98,6 +102,8 @@ typedef struct {
                              and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
+  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
+  int priv;               /* private_constant */
 } FxConst;
 
 /* One place in the ancestors of a class or a module. The entries of a
@@ -815,20 +821,24 @@ static void fx_require_exact(const char *path);
 
 /* responds.c */
 static int fx_rs_responds(sp_RbVal r, const char *mn);
+static int fx_rs_has_row(const char *name);
 static int fx_rs_singleton(const char *cls, const char *mn);
 static int fx_rs_known(sp_RbVal r, const char *mn);
 static int fx_rs_lacks(sp_RbVal r, const char *mn);
 static int fx_rs_errno_name(const char *name);
 static void fx_rs_errno_names_push(sp_PolyArray *a);
 static int fx_rs_own(sp_RbVal r, const char *mn);
+static sp_RbVal fx_to_h_pair(sp_RbVal pair, sp_int idx);
 static int fx_rs_own_of(const char *cls, const char *mn);
 static int fx_rs_own_bound_of(const char *cls, const char *mn);
 static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b);
 static int fx_rs_own_private_of(const char *cls, const char *mn);
 static const char *fx_rs_owner(const char *cls, const char *mn);
 static const char *fx_rs_sing_owner(const char *cls, const char *mn);
+static const char *fx_rs_sing_owner_name(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);
 static void fx_bt_builtin_exit(int *d);
+static int fx_rs_has_row(const char *name);
 static int fx_rs_instance(const char *cls, const char *mn);
 static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_private(const char *cls, const char *mn);
@@ -870,6 +880,8 @@ static int fx_is_proc(sp_RbVal v);
 static int fx_is_range(sp_RbVal v);
 static int fx_is_hash(sp_RbVal v);
 static sp_RbVal fx_clone_kwargs(sp_RbVal h);
+static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp_RbVal kw);
+static int fx_class_copyable(const FxClass *k);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
@@ -958,6 +970,9 @@ static sp_RbVal fx_bsub_like(sp_RbVal v);
 static FxClass *fx_singleton_of(sp_RbVal v, int create);
 static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst);
 static int fx_undef_hit(const FxClass *k, sp_sym name);
+static void fx_set_subclass_compat(FxClass *c);
+static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out);
+static void fx_include_module(FxClass *k, FxClass *m);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);
@@ -1020,4 +1035,5 @@ static int fx_r2k_used;
 /* array.c */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name);
 
+static int fx_proc_arity(const FxBlock *b);
 #endif

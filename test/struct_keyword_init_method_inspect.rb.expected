@@ -1,0 +1,10 @@
+#<Method: KS(keyword_init: true)(K)#x()>
+K(keyword_init: true)
+#<UnboundMethod: K(keyword_init: true)#x()>
+K(keyword_init: true)
+#<UnboundMethod: K(keyword_init: true)#x()>
+#<Method: K(keyword_init: true)#x()>
+K(keyword_init: true)
+#<Method: K(keyword_init: true)#x=(_)>
+#<Method: DS(D)#y()>
+D

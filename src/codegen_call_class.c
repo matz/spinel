@@ -2065,39 +2065,17 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           buf_puts(b, "))");
           return 1;
         }
-        /* (one an included module assigns under a condition, ahead of a holder up the ancestry that has it for sure:
-           the holder's where the module's is not assigned) */
-        const LocalVar *cg_sure = NULL, *cg_fl = cg_inherit && cgv && const_has_flag(cgv) && cg_mm < 0
-                                                ? const_flagged_mixin_pair(c, cg_rk, cg_qm, &cg_sure) : NULL;
-        if (cg_fl == cgv && cg_sure && !cgh.r.handle) {
-          buf_printf(b, "(cst_%s__set ? cst_%s : cst_%s)", cgv->name, cgv->name, cg_sure->name);
-          if (cg_guard) buf_puts(b, ")");
-          return 1;
+        if (!(cg_inherit && cgv && cg_mm < 0 && emit_const_get_mixin(c, id, cg_rk, cg_qm, cgv, b))) {
+          int flagged = const_has_flag(cgv);
+          if (flagged) {
+            const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
+            buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
+                       cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+          }
+          if (cgv && cgh.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", cg_key);
+          else buf_printf(b, "cst_%s", cg_key);
+          if (flagged) buf_puts(b, ")");
         }
-        if (const_has_flag(cgv)) {
-          /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
-          const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-          buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
-                     cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
-        }
-        /* a constant holding the shared handle reads as a ConstantReadNode
-           of it does (emit_constant_expr): the String, or the handle where
-           the read is marked for it */
-        /* (an NM a superclass holds, behind an include that may not run whose module holds one too: the
-           module's where the run says the include ran) */
-        int amm = -1;
-        const char *amk = NULL;
-        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk)) {
-          Buf cref = {0};
-          buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
-          if (cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
-          else buf_puts(b, cref.p);
-          free(cref.p);
-        }
-        else if (cgv && cgh.r.handle && !native_handle_wanted(c, id))
-          str_read_named_handle(b, "cst_", cg_key);
-        else buf_printf(b, "cst_%s", cg_key);
-        if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");
         return 1;
@@ -3750,7 +3728,7 @@ void struct_nil_fill_stmts(Compiler *c, int ci, int given, const char *obj, Buf 
   ClassInfo *k = &c->classes[ci];
   if (!k->is_struct) return;
   for (int m = given < 0 ? 0 : given; m < k->nmembers; m++) {
-    char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", k->readers[m]);
+    char mvn[300]; snprintf(mvn, sizeof mvn, "%s", k->ivars[m]);   /* (a subclass of a Struct class has no readers of its own) */
     HolderRef mh;
     if (!holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) || mh.r.kind != RK_OPT) continue;
     char set[160]; ivar_nilbit_set(c, ci, mh.idx, obj, set, sizeof set);
@@ -3872,7 +3850,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
     int mvi = -1;
     /* a generated member constructor takes the member's own slot type */
     if (gen_ctor || c->classes[ci].is_struct) {
-      char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
+      char mvn[300]; snprintf(mvn, sizeof mvn, "%s", c->classes[ci].ivars[j]);
       HolderRef mh;
       mvi = holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) ? mh.idx : -1;
       if (mvi >= 0 && mh.r.as_ty != TY_UNKNOWN) {
@@ -3884,7 +3862,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
       char probe[420];
       snprintf(probe, sizeof probe,
                "sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_kwf)",
-               atmp[0], c->classes[ci].readers[j]);
+               atmp[0], c->classes[ci].ivars[j] + 1);
       buf_puts(&ab, "({ sp_bool _kwf; sp_RbVal _kwv = ");
       buf_puts(&ab, probe);
       buf_puts(&ab, "; (void)_kwf; ");
@@ -5243,8 +5221,13 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
                   : (aty2_k == NK_StringNode) ? nt_str(nt, argv[0], "content") : NULL;
   NodeKind rty2_k = nt_kind(nt, recv);
   int ccid = nt_is_const_ref_kind(rty2_k) ? const_node_class_index(c, recv) : -1;
+  /* (a class-tag arm's: a set, a get or a defined? reads what the run
+     declared before only where an ancestor's tables hold the name, below; a
+     variable no ancestor can hold is the class's own, set in it, and read
+     through the flag the run sets with it) */
+  int arm_set = (is_cvar_set_name(name) && argc == 2) || ((is_cvar_get_name(name) || is_cvar_defined_name(name)) && argc == 1);
   if (cvn && cvn[0] == '@' && cvn[1] == '@' && ccid < 0)
-    ccid = view_class_is(c, recv, ELAB_GAIN_CVARS);   /* a class-tag arm's */
+    ccid = view_class_is(c, recv, arm_set ? ELAB_READ_SETTLED : ELAB_GAIN_CVARS);
   /* a name written out that is no class variable name (`:"@@x-y"`, `:x`):
      CRuby's NameError when the call runs, its receiver the class and its
      name the text, valued as the call's dead tail (the name's C identifier
@@ -5263,6 +5246,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (cvn && ccid >= 0) {
     int rcid = ccid;   /* the receiver, which the NameError names */
     ccid = comp_cvar_owner(c, ccid, cvn);
+    if (arm_set && ccid != rcid) view_class_is(c, recv, ELAB_GAIN_CVARS);
     HolderRef ch;
     int cvi = holder_cvar(c, ccid, cvn, &ch) ? ch.idx : -1;
     /* (a module the class only extends lends its variables to the copies of

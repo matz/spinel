@@ -201,6 +201,69 @@ SP_BUILTIN_CLASSES(X)
 #undef X
 #define SP_EXC_IX(id) (-(id) - SP_EXC_ID_LO)
 #define SP_EXC_IX_OK(id) ((id) <= -SP_EXC_ID_LO && SP_EXC_IX(id) < SP_EXC_ID_SPAN)
+/* The name each builtin class id prints as, by the same ids: its row's, and
+   for an id two rows share the later row's, the qualified form CRuby's #name
+   answers (Thread::Mutex, not Mutex). C gives a later designated initializer
+   of an element precedence over an earlier one, which picks that row; a row
+   with no id writes the spare last element. A literal with its marker byte
+   (SPL), as the collector expects of a name a root holds. */
+#define SP_BUILTIN_CLASS_FLAGS
+#include "sp_builtin_classes.h"
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winitializer-overrides"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+#endif
+static const char *const sp_bcls_id_name[SP_EXC_ID_SPAN + 1] = {
+#define X(k, nm, id, flags) [(id) ? SP_EXC_IX(id) : SP_EXC_ID_SPAN] = (id) ? SPL(nm) : NULL,
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+/* 1 for the id of a builtin module (BC_MODULE, the compiler's flag: see
+   sp_builtin_classes.h), by the same ids; any other row writes the spare
+   last element */
+static const unsigned char sp_bcls_id_module[SP_EXC_ID_SPAN + 1] = {
+#define X(k, nm, id, flags) [(id) && ((flags) & BC_MODULE) ? SP_EXC_IX(id) : SP_EXC_ID_SPAN] = 1,
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+/* by row: 1 for a builtin module with no id, which a class value carries by name */
+static const unsigned char sp_bcls_row_module[] = {
+#define X(k, nm, id, flags) !(id) && ((flags) & BC_MODULE),
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+const char *sp_builtin_class_to_s(sp_int id) {
+  const char *n = SP_EXC_IX_OK(id) ? sp_bcls_id_name[SP_EXC_IX(id)] : NULL;
+  return n ? n : sp_str_empty;
+}
+/* The id whose printed name is n (sp_builtin_class_to_s), SP_CLASS_NIL_ID for
+   none: Thread::Mutex has one, Mutex none. The rows' names differ, so the
+   row named n is the only candidate. */
+sp_int sp_builtin_id_of_name(const char *n) {
+  if (!n || !n[0]) return SP_CLASS_NIL_ID;
+  int id = sp_builtin_class_id_of(n);
+  return SP_EXC_IX_OK(id) && sp_bcls_id_name[SP_EXC_IX(id)] && !strcmp(sp_bcls_id_name[SP_EXC_IX(id)], n)
+         ? id : SP_CLASS_NIL_ID;
+}
+/* Is c a builtin module (Comparable, Kernel, Math, ...), by its id or, for
+   a module with none (GC, Process, ObjectSpace), by the name it carries?
+   The generated sp_class_is_module_val answers the program's own classes and
+   asks this for the rest. */
+int sp_builtin_class_is_module(sp_Class c) {
+  if (SP_EXC_IX_OK(c.cls_id) && sp_bcls_id_module[SP_EXC_IX(c.cls_id)]) return 1;
+  if (c.cls_id < 0 && c.name)
+    for (int i = 0; i < SP_BCLS_NROWS; i++)
+      if (sp_bcls_row_module[i] && !strcmp(c.name, SP_BCLS_NAME(i))) return 1;
+  return 0;
+}
 static short sp_exc_parent_id[SP_EXC_ID_SPAN];
 /* The kept name (sp_exc_class_name) of each builtin exception class, by the
    same ids, filled on first use: a class name question about a builtin
@@ -2692,8 +2755,61 @@ void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
 #endif
   memcpy(sp_exc_stack[sp_exc_top], b, sizeof(jmp_buf)); sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; }
+/* The object a message-only or class-only raise delivers, built here so it can take a cause: the program's
+   #initialize runs, as it does for a raise that makes its object later (sp_raise_cls). */
+static sp_Exception *sp_exc_new_for_raise(const char *cls, const char *msg) {
+  if (sp_user_exc_reinit_fn && msg && !sp_exc_cls_matches(cls, "NameError") && !sp_exc_cls_matches(cls, "KeyError")) {
+    void *made = sp_user_exc_reinit_fn(cls, msg, NULL);
+    if (made) return (sp_Exception *)made;
+  }
+  return sp_exc_new_for_catch(cls, msg);
+}
+
+sp_Exception *sp_exc_prepare_cause(const char *cls, const char *msg, void *obj, int has_cause, void *cause) {
+  SP_GC_ROOT_STR(msg);
+  SP_GC_ROOT(obj);
+  SP_GC_ROOT(cause);
+  if (!has_cause) {
+    void *h = sp_cur_handled();
+    if (!h) return (sp_Exception *)obj;
+    sp_Exception *e = obj ? (sp_Exception *)obj : sp_exc_new_for_raise(cls, msg);
+    SP_GC_ROOT(e);
+    if (!e->cause && h != (void *)e && !sp_exc_cause_chain_reaches((sp_Exception *)h, e)) {
+      if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+      sp_gc_wb(e);
+      e->cause = (sp_Exception *)h;
+    }
+    return e;
+  }
+  sp_Exception *e = obj ? (sp_Exception *)obj : sp_exc_new_for_raise(cls, msg);
+  SP_GC_ROOT(e);
+  /* (an exception named as its own cause is injected with none, as `cause: nil` is) */
+  if (cause && cause != (void *)e) {
+    if (sp_exc_cause_chain_reaches((sp_Exception *)cause, e))
+      sp_raise_cls("ArgumentError", "circular causes");
+    if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+    sp_gc_wb(e);
+    e->cause = (sp_Exception *)cause;
+  } else {
+    if (e->cause) {
+      if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+      sp_gc_wb(e);
+      e->cause = NULL;
+    }
+    e->cause_nil = 1;
+  }
+  return e;
+}
+
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj) {
-  if (obj) sp_pending_exc_obj = obj;
+  if (obj) {
+    sp_pending_exc_obj = obj;
+    /* (an exception that has no cause takes the one of the rescue it passes into, unless it was given none) */
+    if (((sp_Exception *)obj)->cause || ((sp_Exception *)obj)->cause_nil) {
+      sp_explicit_cause = ((sp_Exception *)obj)->cause;
+      sp_explicit_cause_set = 1;
+    }
+  }
   /* the message a raise left in the handler stack, or one the program
      handed Fiber#raise / Thread#raise: a String with a marker byte. A
      frozen one (a literal's, sp_exc_msg_plain) is handed on counted, so
@@ -2702,6 +2818,11 @@ void sp_fiber_reraise(const char *cls, const char *msg, void *obj) {
       (((const unsigned char *)msg)[-1] == SP_STR_MARKER_HEAP_FROZEN))
     msg = sp_exc_msg_counted_frozen(msg, sp_str_byte_len(msg));
   sp_raise_cls(cls, msg);
+}
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj) {
+  sp_explicit_cause = obj ? ((sp_Exception *)obj)->cause : NULL;
+  sp_explicit_cause_set = 1;
+  sp_fiber_reraise(cls, msg, obj);
 }
 int sp_exc_protect(void (*fn)(void *), void *ctx) {
   int catch_top = sp_catch_top, brk_top = sp_brk_top;

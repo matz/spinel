@@ -20242,7 +20242,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
   if (emit_nil_target_stmt(c, id, b, indent)) return 1;
   { int grecv = -1;
     if (id != g_cg.fn.ivar_nil_guarded_id && nil_recv_guard(c, id, &grecv) &&
-        nt_kind(nt, nt_paren_single(c->nt, grecv)) == NK_CallNode) {
+        nil_guard_reads_once(c->nt, grecv)) {
       /* a call's result: read once into a rooted temp the statement reads */
       int tg = ++g_tmp;
       Buf rb; memset(&rb, 0, sizeof rb);
@@ -20467,6 +20467,9 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                  boxed nil, as the poly receiver's dispatch below holds it */
               int nil_rhs = (ty_is_nil_or_void(at));
               if (nil_rhs) at = TY_POLY;
+              /* (so is one of no type, a call no class answers that raises: held boxed) */
+              int untyped_rhs = at == TY_UNKNOWN;
+              if (untyped_rhs) at = TY_POLY;
               int tp = ++g_tmp, tval = ++g_tmp;
               emit_indent(b, indent);
               Buf rv = {0}, valb = {0}, *sv_pre = g_pre;
@@ -20481,6 +20484,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
               free(rv.p);
               g_pre = b;
               if (nil_rhs) buf_puts(&valb, "sp_box_nil()");
+              else if (untyped_rhs) emit_boxed(c, argv[0], &valb);
               else emit_expr(c, argv[0], &valb);
               g_pre = sv_pre;
               emit_ctype(c, at, b); buf_printf(b, " _t%d = %s;", tval, valb.p ? valb.p : "0");
@@ -22064,6 +22068,15 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           emit_poly_unboxed(c, val, rhst, op_assign_int_conv(TY_INT, op), b);
           buf_puts(b, "))); break; }\n");
         }
+        else if (ty_is_array(ivt) || ivt == TY_POLY_ARRAY) {
+          /* an Array slot: the Array's own operator, as the typed receiver's arm takes it */
+          char aref[320]; snprintf(aref, sizeof aref, "_o->iv_%s", iv_c(rn));
+          if (!emit_array_op_assign(c, aref, ivt, op, val, b)) {
+            unplaced = 1;
+            buf_printf(b, "sp_raise_poly_nomethod(\"%s=\", _t%d); ", attr, trecv);
+          }
+          emit_indent(b, indent + 1); buf_puts(b, "break; }\n");
+        }
         else {
           char lval[320]; snprintf(lval, sizeof lval, "_o->iv_%s", iv_c(rn));
           char ont[200], ocl[200];
@@ -23555,6 +23568,14 @@ static int yield_block_value_void(Compiler *c) {
   if (g_cg.yield.block_id < 0 || g_cg.yield.proc_ref) return 0;
   int bb = nt_ref(c->nt, g_cg.yield.block_id, "body");
   int bn = 0; const int *bd = bb >= 0 ? nt_arr(c->nt, bb, "body", &bn) : NULL;
+  /* (the block's value a begin with no rescue or else hands on: its own statements' last) */
+  for (int d = 0; bn > 0 && d < 8; d++) {
+    int lb = bd[bn - 1];
+    if (nt_kind(c->nt, lb) != NK_BeginNode || nt_ref(c->nt, lb, "rescue_clause") >= 0 ||
+        nt_ref(c->nt, lb, "else_clause") >= 0) break;
+    int st = nt_ref(c->nt, lb, "statements");
+    bn = 0; bd = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? nt_arr(c->nt, st, "body", &bn) : NULL;
+  }
   return bn > 0 && nt_kind(c->nt, bd[bn - 1]) == NK_CallNode &&
          /* (or a call no class answers, which raises before it hands one) */
          ty_is_nil_void_or_unknown(repr_of(c, bd[bn - 1]).as_ty) &&
@@ -23618,6 +23639,16 @@ static void buf_emit_res_zero_tail(Compiler *c, Buf *b) {
   else buf_printf(b, ", (__typeof__(%s))0)", g_cg.fn.res.var);
 }
 
+/* Parentheses whose last statement is a call or a constant read, `(f; o.nope)`:
+   the tail is that statement's value, which a raise the call folds into
+   types as the raise helper does, as the bare call's does */
+static int paren_tail_diverging_kind(Compiler *c, int id) {
+  if (nt_kind(c->nt, id) != NK_ParenthesesNode) return 0;
+  int tail = -1;
+  if (vp_one(c->nt, id, VPS_NONE | VP_PARENS_ONLY, &tail) != VP1_NODE || tail == id || tail < 0) return 0;
+  NodeKind tk = nt_kind(c->nt, tail);
+  return tk == NK_CallNode || tk == NK_ConstantReadNode || tk == NK_ConstantPathNode;
+}
 void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -24341,7 +24372,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   else if (g_cg.fn.res.var && !g_cg.fn.res.poly &&
            !(ty_is_object(vty) && ty_is_object(g_cg.fn.res.ty) && repr_store_fits(c, vty, g_cg.fn.res.ty)) &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
-            k == NK_ConstantPathNode ||
+            k == NK_ConstantPathNode || paren_tail_diverging_kind(c, id) ||
             (k == NK_LocalVariableReadNode && g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&
              /* (or of kinds no assignment joins, the call without a block answering an Integer and the
                 block's value a String: result_kinds_apart) */

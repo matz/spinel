@@ -691,10 +691,22 @@ enum {
 _Static_assert(SYM__COUNT <= 256, "well-known symbols fit in NtSymTable.seen_wk[4]");
 
 NodeTable *nt_new_table(void);
+/* A local's name as the compiler holds it: the name as written up to NT_NAME_BOUND bytes, a longer one its first
+   bytes and a hash of the whole (the same text always the same name, two texts never one), so every C name made
+   of it fits the emitters' buffers. nt_name_written answers the text written for a held name. */
+#define NT_NAME_BOUND 64
+const char *nt_name_bounded(const char *s, size_t len, size_t *olen);
+const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
+}
+/* A name held across edits that add or reset nodes, whatever its length: the
+   text of its interned symbol, which the table neither moves nor frees. (A
+   copy into a fixed buffer cut a long method name short.) */
+static inline const char *nt_name_hold(NodeTable *nt, const char *s) {
+  return s ? nt_sym_cstr(nt, nt_sym_intern(nt, s, strlen(s))) : NULL;
 }
 static inline size_t nt_sym_len(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_len[sym] : 0;

@@ -3,9 +3,6 @@
 
 #include "codegen_internal.h"
 
-/* The call a boxed receiver's each_grapheme_cluster arm emits under the
-   name each_char (node_is_grapheme) */
-int g_grapheme_call = -1;
 #include "codegen_call_arms.h"
 #include "codegen_poly.h"
 #include "repr.h"
@@ -3165,8 +3162,13 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
        `{ next 5 if c; obj.missing }`, and the C did not compile. */
     int tl3 = bd3[bn3 - 1];
     TyKind tlt3 = repr_as_ty(c, tl3);
+    /* (so does a parenthesized sequence of no type ending in one: `(a; obj.missing)`) */
+    int tl3v = tl3;
+    if (nt_kind(nt, tl3) == NK_ParenthesesNode && (vp_one(nt, tl3, VPS_NONE, &tl3v) != VP1_NODE ||
+                                                   !ty_is_unknown_or_void(repr_as_ty(c, tl3v))))
+      tl3v = tl3;
     int void_tail = (ty_is_unknown_or_void(tlt3)) &&
-                    nt_kind(nt, tl3) == NK_CallNode && nt_ref(nt, tl3, "receiver") >= 0;
+                    nt_kind(nt, tl3v) == NK_CallNode && nt_ref(nt, tl3v, "receiver") >= 0;
     /* nor does a tail whose value, like every `next`'s, is nil: the carrier
        is opaque, and an inlined method's own result slot (sp_RbVal when its
        body holds a bare `return`) did not fit the sp_int carrier */
@@ -3628,8 +3630,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
 enum {
   PSI_CALL_RECV = 1 << 0,
   PSI_STR_ITER  = 1 << 1,
-  PSI_IO_ITER   = 1 << 2,
-  PSI_GRAPHEME  = 1 << 3
+  PSI_IO_ITER   = 1 << 2
 };
 
 static uint8_t poly_stream_iter_flags(const char *s) {
@@ -3637,7 +3638,7 @@ static uint8_t poly_stream_iter_flags(const char *s) {
     {"each_char",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
     {"each_byte",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
     {"each_line",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
-    {"each_grapheme_cluster", 0, PSI_CALL_RECV | PSI_STR_ITER | PSI_GRAPHEME},
+    {"each_grapheme_cluster", 0, PSI_CALL_RECV | PSI_STR_ITER},
     {"each_codepoint",        0, PSI_STR_ITER},
   };
   const IterNameRow *r = ITER_ROW_FIND(T, s);
@@ -3935,16 +3936,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     if (str_iter) {
       ViewMark vm = view_bind_typed_temp(c, recv, ts, TY_STRING);
       view_push_gap_watch(id, &str_gap);
-      /* analysis renames a String's each_grapheme_cluster to each_char (the
-         two agree over the text spinel carries); this receiver was not a
-         String then, so the arm takes the same spelling for its emission */
-      int graph = (psi & PSI_GRAPHEME) != 0;
-      char *sv_nm = graph ? nt_node_swap_str((NodeTable *)nt, id, "name", "each_char") : NULL;
-      int sv_graph = g_grapheme_call;
-      if (graph) g_grapheme_call = id;
       emit_stmt(c, id, &ab, indent + 2);
-      g_grapheme_call = sv_graph;
-      if (graph) nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
       view_unwind(vm);
     }
     if (io_iter) {
@@ -5746,9 +5738,11 @@ static void emit_transform_entry(Compiler *c, int block, const char *table, int 
    receiver takes that path. _t<th> is whether the receiver is a builtin
    Hash, read once before the loop so the other receivers' walk tests only
    it. Parameters past the second bind nil, as a splat of the pair does. */
-static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti, int th, int tk, Buf *b, int indent) {
+static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti, int th, int tk, int half, Buf *b, int indent) {
   Scope *bs = comp_scope_of(c, block);
   int npp = 0; while (block_param_name(c, block, npp)) npp++;
+  /* (each_key / each_value, half 0 / 1: the one parameter takes that half of the entry, or a non-pair element itself) */
+  if (half >= 0) npp = 1;
   int tv = ++g_tmp;
   emit_indent(b, indent + 1);
   buf_printf(b, "if (_t%d) {\n", th);
@@ -5765,7 +5759,7 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
     TyKind pt = plv ? plv->type : TY_POLY;
     emit_indent(b, indent + 2);
     if (pj < 2) {
-      char src[32]; snprintf(src, sizeof src, "_t%d", pj == 0 ? tk : tv);
+      char src[32]; snprintf(src, sizeof src, "_t%d", (half >= 0 ? half : pj) == 0 ? tk : tv);
       emit_block_param_from_boxed(c, rename_local(pnj), pt, src, b);
     }
     else {
@@ -5779,7 +5773,20 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
   int telem = ++g_tmp;
   emit_indent(b, indent + 2);
   buf_printf(b, "sp_RbVal _t%d = sp_poly_each_elem(_t%d, _t%d);\n", telem, ta, ti);
-  emit_poly_auto_splat(c, block, telem, b, indent + 1);
+  if (half >= 0) {
+    const char *p0 = block_param_name(c, block, 0);
+    LocalVar *plv = bs && p0 ? scope_local(bs, p0) : NULL;
+    TyKind pt = plv && plv->type != TY_UNKNOWN ? plv->type : TY_POLY;
+    emit_indent(b, indent + 2);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_poly_arr_get(_t%d, %d);\n",
+               telem, telem, telem, telem, half);
+    if (plv) {
+      char src[32]; snprintf(src, sizeof src, "_t%d", telem);
+      emit_indent(b, indent + 2);
+      emit_block_param_from_boxed(c, rename_local(p0), pt, src, b);
+    }
+  }
+  else emit_poly_auto_splat(c, block, telem, b, indent + 1);
   emit_indent(b, indent + 1); buf_puts(b, "}\n");
 }
 
@@ -6009,7 +6016,8 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        statement, and the block gets nil. */
     /* (so has a call of a method with no value, `throw` or `exit` at its
        end: its text is a void C call, call_answers_no_value) */
-    int no_value = ty_is_nil_or_void(et) || call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
+    int no_value = ty_is_nil_or_void(et) || call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv) ||
+                   paren_tail_answers_no_value(c, recv);
     if (et == TY_UNKNOWN || no_value) et = TY_POLY;
     Scope *tsc = p0_orig ? comp_scope_of(c, block) : NULL;
     LocalVar *tlv0 = (tsc && p0_orig) ? scope_local(tsc, p0_orig) : NULL;
@@ -7484,6 +7492,26 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
 
 /* A native walk keeps a generator's feed and takes each_with_object's
    pair as one item. The proc path would spread the pair into two args. */
+/* The proc of block, which a collector's each calls with each item
+   (sp_enum_collector_each), into pb. A block shaped to take a step's
+   values as one Array (enum_hop_yield_view's "args" view: `|*r|`, or the
+   gathering parameter of a Symbol's block) takes them as the rest they
+   were, gathered from the proc's arguments, where its one parameter read
+   the item as that Array. */
+static void emit_collector_proc(Compiler *c, int block, Buf *pb) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rv = (int)nt_int(nt, block, "spa_restv", 0) - 1;
+  int bp = rv >= 0 ? nt_ref(nt, block, "parameters") : -1;
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int nr = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &nr) : NULL;
+  if (nr != 1 || nt_ref(nt, pn, "rest") >= 0) { emit_proc_literal(c, block, pb); return; }
+  int req = rq[0];
+  nt_node_set_arr(nt, pn, "requireds", NULL, 0);
+  nt_node_set_ref(nt, pn, "rest", rv);
+  emit_proc_literal(c, block, pb);
+  nt_node_set_ref(nt, pn, "rest", -1);
+  nt_node_set_arr(nt, pn, "requireds", &req, 1);
+}
 static void emit_collector_test(Buf *b, int op, int walk) {
   buf_printf(b, "if (_t%d != -1", op);
   if (walk) buf_printf(b, " && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP", op, op);
@@ -7830,7 +7858,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     int coll = an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
     if (coll) {
       int top = ++g_tmp, tproc = ++g_tmp;
-      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+      Buf pb; memset(&pb, 0, sizeof pb); emit_collector_proc(c, block, &pb);
       emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
       emit_indent(b, indent);
       emit_collector_test(b, top, memo_walk);
@@ -7887,7 +7915,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
     int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
     int thash = 0, titer = 0, walk_key = 0;
-    if (!is_ewi && npp_poly >= 2 && !gather && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) {
+    /* (and each_key / each_value of one parameter: a block that deletes the entry it is given walks on
+       through the rest, as the typed walk does) */
+    if (!is_ewi && !gather && ((npp_poly >= 2 && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) ||
+                               (npp_poly == 1 && pv_half >= 0 && !tpair && !block_lone_rest(c, block)))) {
       thash = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", thash, ta, ta);
@@ -7984,7 +8015,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       }
     }
     else if (thash) {
-      emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, b, indent);
+      emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, pv_half, b, indent);
       emit_transform_entry(c, block, NULL, ta, ti, b, indent + 1);
     }
     else if (npp_poly >= 2 && !gather) {
@@ -8660,7 +8691,7 @@ int is_enum_stream_walk(Compiler *c, int id) {
    needs to keep the item and memo together. Both use the else arm. */
 static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf *b, int indent) {
   int top = ++g_tmp, tproc = ++g_tmp;
-  Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+  Buf pb; memset(&pb, 0, sizeof pb); emit_collector_proc(c, block, &pb);
   emit_indent(b, indent);
   buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
   emit_indent(b, indent);

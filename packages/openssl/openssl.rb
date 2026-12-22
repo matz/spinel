@@ -495,21 +495,27 @@ module OpenSSL
         t += "d:#{SSLContext.c_int_arg(SSLContext.integer_arg(@verify_depth))}\n" unless @verify_depth.nil?
         t += "f:#{SSLContext.string_arg(@ca_file).unpack1("H*")}\n" unless @ca_file.nil?
         t += "p:#{SSLContext.string_arg(@ca_path).unpack1("H*")}\n" unless @ca_path.nil?
-        unless @session_id_context.nil?
-          id = OpenSSL.send(:comparison_string, @session_id_context)
-          if id.bytesize > 32
-            raise SSLError, "SSL_CTX_set_session_id_context: ssl session id context too long"
-          end
-          t += "i:#{id.unpack1("H*")}\n"
-        end
+        t += "i:#{session_id_bytes.unpack1("H*")}\n" unless @session_id_context.nil?
         t
       end
+
+      # Not CRuby's: the session id context as the C takes it, at most 32
+      # bytes, as SSL_CTX_set_session_id_context checks.
+      def session_id_bytes
+        id = OpenSSL.send(:comparison_string, @session_id_context)
+        if id.bytesize > 32
+          raise SSLError, "SSL_CTX_set_session_id_context: ssl session id context too long"
+        end
+        id
+      end
+      private :session_id_bytes
 
       # CRuby's: SSLSocket.new calls it. The context is frozen from the first
       # call on, which returns true; a later call returns nil.
       def setup
         return nil if frozen?
         freeze
+        session_id_bytes unless @session_id_context.nil?
         true
       end
 

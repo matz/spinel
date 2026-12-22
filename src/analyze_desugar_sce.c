@@ -1401,7 +1401,168 @@ static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
   *n = ix.n;
   return ix.ids;
 }
-static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *par, int blk, const char *own) {
+/* May a method the program defines under name m run on a constant's Array or Hash, or on a class: one of a module
+   (which may be mixed in), of Object, of a block's class, of the file's top level, or a singleton one of an object?
+   One a class of the program's own defines (`def self.m` and `class << self` too) does not. With cls, m is called
+   on a class, which finds a singleton method of its own or of a class above it. */
+static int dmu_def_reaches(const NodeTable *nt, const int *par, const char *m, int cls) {
+  static const char *const OWN[] = { "Array", "Hash", "Object", "BasicObject", "Class", "Module", NULL };
+  static const NodeKind K[] = { NK_DefNode, NK_AliasMethodNode, NK_CallNode };
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, K[q], d) {
+      const char *dn = NULL;
+      int an = 0;
+      if (K[q] == NK_DefNode) dn = nt_str(nt, d, "name");
+      else if (K[q] == NK_AliasMethodNode) dn = sce_lit_name(nt, nt_ref(nt, d, "new_name"));
+      else {
+        /* (any call the name is spelled to: define_method, alias_method, a send of either, def_delegator) */
+        const int *av = nt_call_args(nt, d, &an);
+        for (int i = 0; i < an && !dn; i++) { const char *w = sce_lit_name(nt, av[i]); if (w && sp_streq(w, m)) dn = w; }
+        if (dn && nt_name_is(nt, d, SYM_RESPOND_TO_P)) dn = NULL;
+      }
+      if (!dn || !sp_streq(dn, m)) continue;
+      /* (`Array.define_method(:m)`, as `def ARR.m`: on another object, wherever it is written) */
+      int on = K[q] == NK_AliasMethodNode ? -1 : nt_ref(nt, d, "receiver"), own = 0;
+      if (on >= 0 && nt_kind(nt, on) != NK_SelfNode) return 1;
+      for (int a = par[d]; a >= 0 && !own; a = par[a]) {
+        NodeKind k = nt_kind(nt, a);
+        if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, a, "expression")) == NK_SelfNode) { on = a; continue; }
+        if (k == NK_ModuleNode && on >= 0) own = 1;
+        else if (k == NK_ModuleNode || nt_is_block_kind(k) || k == NK_SingletonClassNode) return 1;
+        else if (k == NK_ClassNode) {
+          int cp = nt_ref(nt, a, "constant_path");
+          const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+          if (!cn || (on < 0 ? str_in(cn, OWN) : cls)) return 1;
+          own = 1;
+        }
+      }
+      if (!own) return 1;
+    }
+  return 0;
+}
+/* Does the program read what a NameError holds (`e.receiver`, `e.args`, a send of either name, Symbol or String
+   spelled, or of a name it computes)? A call of a name the receiver does not have hands the receiver and the
+   arguments on that way. */
+static int dmu_error_read(const NodeTable *nt) {
+  static const char *const R[] = { "receiver", "args", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    if (str_in(m, R)) return 1;
+    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (an < 1 || !sce_lit_name(nt, av[0])) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (str_in(nt_str(nt, id, "value"), R)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, id) if (str_in(nt_str(nt, id, "content"), R)) return 1;
+  return 0;
+}
+/* Does a call of m on a constant's Array or Hash leave it as it is and hand it to no one: a question of the
+   builtin's, or a name neither has (`new`, `json_create`: NoMethodError) where no one reads the error's receiver? */
+static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
+  static const char *const Q[] = { "is_a?", "kind_of?", "instance_of?", "respond_to?", "nil?", "frozen?", "!", "class",
+    "object_id", "<", "<=", ">", ">=", NULL };
+  if (!m) return 0;
+  if (!str_in(m, Q) && (core_method_vis("Array", m, 1, NULL) || core_method_vis("Hash", m, 1, NULL) || dmu_error_read(nt)))
+    return 0;
+  return !dmu_def_reaches(nt, par, m, 0) && !dmu_def_reaches(nt, par, "method_missing", 0) &&
+         !dmu_def_reaches(nt, par, "respond_to_missing?", 0);
+}
+/* the def, class, module or file whose locals node id names: one a def's receiver, a class's path or superclass, or
+   a `class <<`'s object reads is the frame's around it */
+static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
+  int a = par[id];
+  for (int from = id; a >= 0 && par[a] >= 0; from = a, a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode ? nt_ref(nt, a, "receiver") != from
+                        : (k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) && nt_ref(nt, a, "body") == from) break;
+  }
+  return a;
+}
+static int dmu_answer_kept(const NodeTable *nt, const int *par, int id, int depth);
+/* the locals dmu_answer_kept_at may still follow: a chain of copies fans out (`b = a; c = b`), and past the bound
+   the answer counts as kept */
+static int dmu_local_budget;
+/* May local v of frame hand on the object it holds? */
+static int dmu_local_kept(const NodeTable *nt, const int *par, int frame, const char *v, int depth) {
+  if (--dmu_local_budget < 0) return 1;
+  /* (`v <<= x` and its kin call v's own method; a bare super hands every parameter on) */
+  static const NodeKind W[] = { NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode };
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, W[q], w)
+      if (sp_streq(nt_str(nt, w, "name"), v) && dmu_local_frame(nt, par, w) == frame) return 1;
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, z) if (dmu_local_frame(nt, par, z) == frame) return 1;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+    if (sp_streq(nt_str(nt, r, "name"), v) && dmu_local_frame(nt, par, r) == frame && dmu_answer_kept(nt, par, r, depth + 1))
+      return 1;
+  return 0;
+}
+/* May argument id of call hand its object on? Not where the call is one of a class's (`Struct.create(id)`) whose
+   every def of the name, in the program, takes it as a required parameter that is not kept (none: the call raises). */
+static int dmu_arg_kept(const NodeTable *nt, const int *par, int call, int id, int depth) {
+  const char *m = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver"), an = 0, at = -1;
+  const char *cn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  if (!m || !cn || !core_class_ancestors(cn) || core_method_name_any(m) || builtin_cmethod_name_any(m)) return 1;
+  static const NodeKind W[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+    NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+  for (int q = 0; q < 5; q++) NT_FOREACH_KIND(nt, W[q], w) if (sp_streq(nt_str(nt, w, "name"), cn)) return 1;
+  const int *av = nt_call_args(nt, call, &an);
+  for (int i = 0; i < an && at < 0; i++) {
+    if (nt_kind(nt, av[i]) == NK_SplatNode) return 1;
+    if (av[i] == id) at = i;
+  }
+  if (at < 0 || dmu_def_reaches(nt, par, "method_missing", 1) || dmu_error_read(nt)) return 1;
+  /* (the name given a method by a word: an alias, a define_method, a delegator) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, w) if (sp_streq(nt_str(nt, w, "value"), m)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, w) if (sp_streq(nt_str(nt, w, "content"), m)) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), m)) continue;
+    int ps = nt_ref(nt, d, "parameters"), rn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+    const char *v = at < rn && nt_kind(nt, rq[at]) == NK_RequiredParameterNode ? nt_str(nt, rq[at], "name") : NULL;
+    if (!v || dmu_local_kept(nt, par, d, v, depth)) return 1;
+  }
+  return 0;
+}
+/* May the value of expression id, which may be the object a constant holds, be changed or handed on to code that
+   changes it? Not where it is thrown away, tested, or asked what a class is asked (dmu_asks_only), itself or by
+   every read of the local it is kept in. */
+static int dmu_answer_kept(const NodeTable *nt, const int *par, int id, int depth) {
+  for (int p; depth < 8; id = p) {
+    p = par[id];
+    if (p < 0) return 1;
+    switch (nt_kind(nt, p)) {
+    case NK_StatementsNode: {
+      int n = 0; const int *b = nt_arr(nt, p, "body", &n);
+      if (n > 0 && b[n - 1] != id) return 0;
+      break;
+    }
+    case NK_ProgramNode: return 0;
+    case NK_BeginNode: case NK_ParenthesesNode: case NK_ElseNode: case NK_RescueNode: case NK_OrNode: break;
+    case NK_AndNode: if (nt_ref(nt, p, "left") == id) return 0; break;
+    case NK_IfNode: case NK_UnlessNode: if (nt_ref(nt, p, "predicate") == id) return 0; break;
+    case NK_LocalVariableWriteNode: {
+      const char *v = nt_str(nt, p, "name");
+      if (!v || dmu_local_kept(nt, par, dmu_local_frame(nt, par, p), v, depth)) return 1;
+      break;
+    }
+    case NK_CallNode: return nt_ref(nt, p, "receiver") != id || !dmu_asks_only(nt, par, nt_str(nt, p, "name"));
+    case NK_ArgumentsNode:
+      return par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode || dmu_arg_kept(nt, par, par[p], id, depth);
+    default: return 1;
+    }
+  }
+  return 1;
+}
+static int dmu_answer_kept_at(const NodeTable *nt, const int *par, int id) {
+  dmu_local_budget = 64;
+  return dmu_answer_kept(nt, par, id, 0);
+}
+/* Does the program reach constant cn by reflection, to write it or to change the Array or Hash it holds? A
+   const_get writes nothing: one of any name matters where its answer may be changed (dmu_answer_kept), and none
+   does where the table is frozen, of leaf literals. */
+static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *par, int blk, const char *own, int frozen) {
   size_t cl = strlen(cn);
   int nr = 0;
   const int *rc = dmu_reflect_calls(nt, &nr);
@@ -1419,6 +1580,11 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *p
     }
     if (!nm || !str_in(nm, DMU_REFLECT)) continue;
     if (an < 1) continue;
+    /* (one the program defines, on any class, may do more: `def self.const_get(n) = super.clear`, a
+       define_singleton_method) */
+    if (sp_streq(nm, "const_get") && (frozen || (!attr_name_defined(nt, "const_get") && !dmu_def_reaches(nt, par, "const_get", 1) &&
+                                              !dmu_answer_kept_at(nt, par, id))))
+      continue;
     NodeKind k = nt_kind(nt, av[0]);
     const char *an0 = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
     if (!an0 && own && (sp_streq(nm, "const_set") || sp_streq(nm, "remove_const")) && nt_ref(nt, id, "receiver") < 0 &&
@@ -1432,7 +1598,7 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *p
 static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_of, int n0, int body, const char *cn, int w,
                              int skip, int frozen, const int *par, int blk, const char *own) {
   if (!x->head) dmu_consts_build(nt, n0, x);
-  if (dmu_const_reflected(nt, cn, par, blk, own)) return 0;
+  if (dmu_const_reflected(nt, cn, par, blk, own, frozen)) return 0;
   unsigned h = sp_strhash(cn);
   for (int id = x->head[h & (unsigned)(x->nb - 1)]; id >= 0; id = x->next[id]) {
     if (x->hv[id] != h) continue;
@@ -2564,7 +2730,7 @@ static int dmu_tuple_const_ok(Compiler *c, DmuConsts *dc, DmuWide *wx, const int
   const int *par = comp_parent_map(c);
   if (depth > 4) return 0;
   if (!dc->head) dmu_consts_build(nt, n0, dc);
-  if (dmu_const_reflected(nt, cn, par, blk, own)) return 0;
+  if (dmu_const_reflected(nt, cn, par, blk, own, 0)) return 0;
   /* (the write's own value, the table, thrown away: `x = (T = [[..]])` hands it on) */
   if (!dmu_dropped(c, w, 0)) return 0;
   int wbody = par[w];
@@ -4034,7 +4200,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
       for (int m = 0; var && MORE[m]; m++) { int on = 0; (void)nt_arr(nt, inner, MORE[m], &on); if (on) var = NULL; }
       if (var && (nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0 || nt_ref(nt, inner, "block") >= 0)) var = NULL;
       /* (the each that runs the block is the builtin Array's) */
-      if (var && ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "each")) var = NULL;
+      if (var && ct_table_each_changed_now(nt, "Array", "each")) var = NULL;
       int sn = 0; const int *ss = bbody >= 0 && nt_kind(nt, bbody) == NK_StatementsNode ? nt_arr(nt, bbody, "body", &sn) : NULL;
       int estr = sn == 1 ? sce_eval_string(nt, ss[0]) : -1;
       /* (and the text of an element is the builtin conversion's) */
@@ -4053,7 +4219,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         dmu_wide_free(&wx);
         int tv = w >= 0 && !sce_write_aliased(nt, w) ? dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen) : -1;
         if (tv >= 0 && nt_kind(nt, tv) == NK_ArrayNode &&
-            (frozen ? !ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "freeze")
+            (frozen ? !ct_table_each_changed_now(nt, "Array", "freeze")
                     : sce_const_unmutated(nt, &f->consts, cname, 0, 1) && !sce_const_list_escapes(nt, cname)))
           ne = sce_array_elems(nt, tv, &elems);
       }

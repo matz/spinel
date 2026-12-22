@@ -215,6 +215,7 @@ int visibility_of_name(const char *n);    /* module_function public private prot
 static inline int is_select_bang(const char *n) { return bn_has(n, BN_SELECT_BANG); }    /* select! filter! keep_if reject! delete_if: the in-place filters */
 static inline int is_each_name(const char *n) { return n && sp_streq(n, "each"); } /* each */
 static inline int is_each_entry(const char *n) { return n && sp_streq(n, "each_entry"); } /* each_entry */
+int is_find_all_name(const char *n); /* find_all selects elements even on a Hash */
 static inline int is_find_index(const char *n) { return n && sp_streq(n, "find_index"); } /* find_index */
 static inline int is_range_member_walk(const char *n) { return bn_has(n, BN_P_IS_RANGE_MEMBER_WALK); } /* each each_entry step: a Range's block walks of its members */
 static inline int is_stop_walk(const char *n) { return bn_has(n, BN_STOP_WALK); } /* find detect take_while find_index each_with_index any? all? none? one?: walks that stop at the block's answer */
@@ -1050,9 +1051,9 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
    a class whose own `new`, given keywords, builds the value from them itself
    and runs no initialize, a program's or its own (String's: `String.new("ab",
    capacity: 10)`); its subclasses' `new` runs it. */
-enum { BC_CLASS = 1, BC_MODULE = 2, BC_EXCEPTION = 4, BC_SOCKET = 8, BC_PLAIN = 16, BC_SG_BOOT = 32, BC_OSTRUCT = 64,
-       BC_TAGGED = 128, BC_EMPTY_NEW = 256, BC_NEW_KEYWORDS = 512, BC_INIT_NO_KEYWORDS = 1024,
-       BC_KEYWORDS_NEW_OWN = 2048, BC_MONITOR = 4096 };
+/* (the values are with the list, which the runtime reads BC_MODULE from) */
+#define SP_BUILTIN_CLASS_FLAGS
+#include "../lib/sp_builtin_classes.h"
 typedef struct { const char *name; int id; unsigned flags; } BuiltinClass;
 const BuiltinClass *builtin_class_at(int i);   /* the i-th row, NULL past the last */
 int is_native_class_name(const char *n);       /* any row: a class Spinel has without a library */

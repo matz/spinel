@@ -1559,6 +1559,7 @@ typedef struct {
   struct IvarWalkMemo *ivar_walk_memo;   /* per class ivar, the source walk's answers from a read, kept while no fact moves (analyze_pass.c, ivar_src_walk), made on first ask */
   struct SlotWriteIndex *slot_write_index;   /* each named slot's writes, by family and name (analyze_pass.c, slot_writes_each), made on first ask */
   struct ContainerMemo *container_memo;   /* container_literals' answers, kept while what they rest on stands (analyze_pass.c, container_kept), made on first ask */
+  struct PsbIndex *psb_idx;   /* cached iterator-param, mutation, and untraced-ivar indexes for psb_collect (analyze.c) */
   struct {
     unsigned char *flags;
     int *reopen, nreopen, nclasses;
@@ -2083,6 +2084,7 @@ typedef struct {
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
   int lazy_hoist_n;
+  int has_capture_definitions;   /* captured definitions identified across installations */
   int has_cm_builtin_alias;   /* check singleton aliases of builtin methods and record constructors */
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */
@@ -2752,8 +2754,8 @@ void why_value(SlotWhy *w, int node, int other, TyKind prev, TyKind then);
 int ty_degraded(TyKind t);   /* poly, or a container of poly */
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);
-/* The name the program wrote for the slot lv, a parameter's (scope_add_param) */
-static inline const char *lv_wname(const LocalVar *lv) { return lv->wname ? lv->wname : lv->name; }
+/* The name the program wrote for the slot lv, a parameter's (scope_add_param), a long one whole (nt_name_written) */
+static inline const char *lv_wname(const LocalVar *lv) { return nt_name_written(lv->wname ? lv->wname : lv->name); }
 void lv_set_wname(LocalVar *lv, const char *wname);
 const char *scope_local_wname(Compiler *c, int scope_idx, const LocalVar *lv);
 void local_names_check(Compiler *c);   /* --plan-check: slot-named nodes carry their written name */
@@ -2853,15 +2855,9 @@ int class_lacks_const(Compiler *c, int k, const char *nm);
    sure ancestry holds none; -1 for none or several (analyze_util.c) */
 int class_const_by_may_mixin(Compiler *c, int k, const char *nm);
 /* ...where a superclass of k's holds nm for sure: the one include or prepend that may not run, of k's or of a class
-   between k and that superclass, whose module holds nm ahead of it (its constant's key in *mkey); -1 for none or
+   between k and that superclass, whose module holds nm ahead of it (its key in *mkey, that class in *fallback); -1 for none or
    several (analyze_util.c) */
-int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey);
-/* ...that module's slot (its class in *mm, its key in *mk) where it is held as lv, the one the lookup without it
-   finds, is: a read chooses between the two by the run (codegen_util.c); NULL for none */
-const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk);
-/* K::NM where an included module ahead of NM's sure holder assigns NM under a condition: that module's slot, the
-   sure holder's in *sure (NULL for none such) */
-const LocalVar *const_flagged_mixin_pair(Compiler *c, int k, const char *nm, const LocalVar **sure);
+int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey, int *fallback);
 /* analyze_util.c: does class k or one above it reach the runtime's exception class nm (a module that includes
    Errno reaches Errno::ENOENT), its qualified name in out (when not NULL) */
 int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on);
@@ -3415,6 +3411,7 @@ void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the class
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
 void container_memo_free(Compiler *c);   /* analyze_pass.c: container_literals' kept answers */
+void an_psb_idx_free(Compiler *c);       /* analyze.c: psb_collect's cached indexes */
 void slot_write_index_free(Compiler *c);   /* analyze_pass.c: each named slot's writes */
 void cplan_memo_free(Compiler *c);   /* call_plan.c: the plans kept per node and the storage the plans handed out point into */
 /* Is class k one the fact bounds: a class the program defines, whose
@@ -3545,6 +3542,7 @@ int        comp_plain_class(Compiler *c, int cid);    /* only Object's and Kerne
 int        comp_chain_includes_core(Compiler *c, int cid, const char *mod);   /* builtin module mod is among the class's ancestors */
 int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's parent is Math or a program class that includes it */
 TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm);   /* analyze_infer.c: Float::INFINITY, Process::WNOHANG; TY_UNKNOWN for none */
+const char *builtin_scoped_const_name_at(int i);   /* the i-th name builtin_scoped_const_type knows, of any builtin; NULL past the last */
 int        builtin_io_par(Compiler *c, int par_id);   /* analyze_infer.c: the IO or File a constant reference has as its name is the builtin, -1 for the name alone */
 int        const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const char *nm, int rk);   /* analyze_infer.c: const_get(name, false), and nil for a program class, IO and File */
 int        builtin_io_const_own(Compiler *c, int recv, const char *nm);   /* analyze_infer.c: IO's SEEK_* and event masks, File's separators */
@@ -3620,6 +3618,8 @@ void comp_scope_note_name(Compiler *c, int s);
    (NULL for none): read from the scopes entered by name (smx), for a pass that asked every scope of the program
    its name per call. */
 int *comp_scopes_user_named(Compiler *c, const char *name, int *n);
+/* ...the same of the scopes whose own name (Scope.name) is name */
+int *comp_scopes_named(Compiler *c, const char *name, int *n);
 /* Has scope mi's method another body a call bound to it can reach: a scope other than mi (and the program's
    scope 0) of its name and side on its class, or on a class that descends from it (is_descendant)? Read from
    the scopes filed by name (smx), and by name and class where no class inherits from mi's. */
@@ -3645,6 +3645,17 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_def_ruby_name(const Compiler *c, int def_node);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
+/* The defining scope of a versioned capture, shared by a method and
+   its copies. Zero for an ordinary capture. */
+static inline int comp_capture_def_scope(const Compiler *c, int mi) {
+  int dn = c->has_capture_definitions && mi >= 0 ? c->scopes[mi].def_node : -1;
+  if (dn < 0) return 0;
+  if (c->scopes[mi].shadow == SHADOW_INC) {
+    int inc = nt_int(c->nt, dn, "capture_inc_scope", 0);
+    if (inc) return inc;
+  }
+  return nt_int(c->nt, dn, "capture_def_scope", 0);
+}
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */

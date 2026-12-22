@@ -362,6 +362,15 @@ static int fx_brat_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
    The argument converts as to_int does. Answers 1 and sets *out when it
    handles the call. */
 static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  /* Integer.try_convert(v): an Integer as it is, the to_int of a Float, a Rational or a Complex, else the to_int of the program */
+  if (k->cls_id < 0 && !strcmp(k->name, "Integer") && FX_IS("try_convert")) {
+    if (argc == 1 && (argv[0].tag == SP_TAG_FLT || sp_poly_is_rational(argv[0]) ||
+                      (argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_COMPLEX))) {
+      *out = fx_send(argv[0], "to_int", 0, NULL);
+      return 1;
+    }
+    return fx_try_convert_call(argc, argv, "to_int", "Integer", fx_is_integer, out);
+  }
   if (k->cls_id >= 0 || strcmp(k->name, "Integer") || argc != 1 || !FX_IS("sqrt")) return 0;
   sp_RbVal v = argv[0];
   if (v.tag != SP_TAG_BIGINT) {
@@ -1147,6 +1156,8 @@ static sp_RbVal fx_strsub_guard_step(void *ctx, int argc, sp_RbVal *argv) {
   return r;
 }
 
+static int fx_object_fallback_ok(sp_RbVal recv, const char *name);
+
 static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                sp_RbVal *out);
 
@@ -1254,7 +1265,8 @@ static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
     "start_with?", "end_with?",
     "push", "append", "unshift", "prepend", "concat", "slice", "[]", "clear", "replace", "eql?", "equal?",
     "to_a", "entries", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
-    "downcase!", "capitalize!", "swapcase!", "casecmp", "casecmp?", "size", "length", NULL
+    "downcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "casecmp", "casecmp?", "size",
+    "length", NULL
   };
   static const char *const with_arg[] = { "count", "index", "find_index", "rindex", NULL };
   (void)recv;
@@ -1472,15 +1484,12 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
        goes on as for a call with no block (a top-level def, else
        NoMethodError) */
     if (!fx_rs_known(recv, name)) return 0;
-    /* a method of Object (a top-level def) on a class of the program that
-       no builtin of Class has: fx_send_v finds it after this call, unless
-       Class or the receiver has undefined the name */
-    if (recv.tag == SP_TAG_CLASS && fx_class_value(recv)->cls_id >= FX_CLS_BASE && !fx_rs_responds(recv, name) &&
-        fx_table_get(&L.object->methods, fx_name_sym(name))) {
-      if (fx_undef_hides(recv, fx_name_sym(name)) || fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0))
-        fx_no_method(recv, name, FX_MISS_METHOD);
+    /* a method of Object (a top-level def) that no builtin of the receiver
+       has: fx_send_v finds it after this call, unless the receiver or its
+       class has undefined the name */
+    if (fx_object_fallback_ok(recv, name) &&
+        fx_table_get(&L.object->methods, fx_name_sym(name)))
       return 0;
-    }
     /* a private method of Kernel that the receiver has no public method
        for: the caller knows whether the call can reach it (fx_send_v) */
     if (fx_kernel_private(name) && fx_rs_lacks(recv, name)) return 0;
@@ -1699,6 +1708,20 @@ static int fx_builtin_module_name(sp_RbVal r, const char *name) {
   return 0;
 }
 
+/* Whether a method of Object (a top-level def) can answer name on recv
+   after the builtin methods: not on a program object (which fx_find_method
+   already looked up), not when recv has a builtin method of the name in
+   CRuby (or is a builtin class with no responds row), and not for a method
+   of Kernel, Comparable or Enumerable that Fluxpinel may lack. */
+static int fx_object_fallback_ok(sp_RbVal recv, const char *name) {
+  if (fx_is_fx_object(recv) || fx_builtin_module_name(recv, name)) return 0;
+  if (recv.tag == SP_TAG_CLASS) {
+    FxClass *rc = fx_class_value(recv);
+    if (rc && rc->cls_id < FX_CLS_BASE && (!fx_rs_has_row(rc->name) || fx_rs_responds(recv, name))) return 0;
+  }
+  return !fx_rs_responds(recv, name);
+}
+
 /* Why a call with check (fx_send_v) cannot reach m, or 0 when it can. */
 static int fx_vis_denied(const FxMethod *m, int check, const sp_RbVal *caller) {
   if (!check || m->vis == FX_VIS_PUBLIC) return 0;
@@ -1855,9 +1878,12 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   /* a method of Object (a top-level def) after the builtin methods of
      the receiver, which come first in its ancestors; a builtin class can
      have a class method of the name that Fluxpinel lacks (Time.at) */
-  FxClass *rc = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : NULL;
-  if (!fx_is_fx_object(recv) && !(rc && rc->cls_id < FX_CLS_BASE) && !fx_builtin_module_name(recv, name) &&
-      (m = fx_table_get(&L.object->methods, fx_name_sym(name)))) {
+  if (fx_object_fallback_ok(recv, name) &&
+      (m = fx_table_get(&L.object->methods, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
+    if (recv.tag == SP_TAG_CLASS && fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0)) {
+      if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
+      fx_no_method(recv, name, FX_MISS_METHOD);
+    }
     int why = fx_vis_denied(m, check, caller);
     if (why) return fx_denied(recv, name, argc, argv, blk, why);
     return fx_invoke_b(m, recv, argc, argv, blk);

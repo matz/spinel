@@ -2983,11 +2983,9 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         free(srefW2.p);
       }
       else if (emit_strbuf_write_handle(c, v, b)) { }
-      else {
-        buf_puts(b, "sp_strface_h_bytes(");
-        emit_str_expr(c, v, b);
-        buf_puts(b, ")");
-      }
+      /* (anything else as the statement form stores it: a method's nil is
+         the slot's nil, where the bytes' conversion raised TypeError) */
+      else emit_str_form_handle(c, v, b);
       char mk3[300];
       const char *m3 = ivar_write_mark(c, id, mk3, sizeof mk3);
       buf_printf(b, "; %s%ssp_strbuf_read(%s); })", m3 ? m3 : "", m3 ? " " : "", ref2e);
@@ -3794,30 +3792,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     LocalVar *raw_cv = holder_of_node(c, id, &ch) ? ch.lv : NULL;
     LocalVar *cv = raw_cv;
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
-    /* a constant holding the shared handle (#6765) */
-    if (cv && !slot && ch.r.handle) {
-      emit_const_read_open(c, id, cv, b);
-      /* A read during the constant's own Class.new init raises. */
-      if (cv->init_guarded) {
-        Buf ref = {0};
-        buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), cst_%s) : cst_%s)",
-                   nm, nm, nm, nm);
-        str_read_handle(b, ref.p);
-        free(ref.p);
-      } else str_read_named_handle(b, "cst_", nm);
-      emit_const_read_close(c, id, cv, b);
-      return 1;
-    }
     if (cv && cv->type != TY_UNKNOWN) {
-      if (cv->init_guarded) {
-        /* a read during the const's own Class.new init raises NameError */
-        emit_const_read_open(c, id, cv, b);
-        buf_printf(b, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\","
-                      " \"uninitialized constant %s\"), %scst_%s) : %scst_%s)",
-                   nm, nm, slot ? "&" : "", nm, slot ? "&" : "", nm);
-        emit_const_read_close(c, id, cv, b);
-      }
-      else emit_const_slot_read(c, id, cv, nm, slot, 1, b);
+      emit_const_slot_read(c, id, cv, nm, slot, 1, b);
       return 1;
     }
     /* `include Math` exposes the module's bare constants (#2600) */
@@ -4108,13 +4084,6 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       else buf_puts(b, sref);
       return 1;
     }
-    /* a constant holding the shared handle (#6765) */
-    if (cpcv && !slot && cph.r.handle) {
-      emit_const_read_open(c, id, cpcv, b);
-      str_read_named_handle(b, "cst_", nm);
-      emit_const_read_close(c, id, cpcv, b);
-      return 1;
-    }
     if (cpcv && cpcv->type != TY_UNKNOWN) { emit_const_slot_read(c, id, cpcv, nm, slot, 1, b); return 1; }
     if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
     if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
@@ -4205,13 +4174,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
         if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) {
           LocalVar *ov = &c->consts[oc];
-          if (!slot && repr_of_slot(c, ov).handle) {
-            /* (a constant holding the shared handle, as the keyed read's arm above reads one) */
-            emit_const_read_open(c, id, ov, b);
-            str_read_named_handle(b, "cst_", ov->name);
-            emit_const_read_close(c, id, ov, b);
-          }
-          else emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
+          emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
           return 1;
         }
       }
@@ -4331,52 +4294,8 @@ void emit_const_lookup_failure(Compiler *c, int id, Buf *b) {
   free(pre.p);
 }
 
-static int emit_constant_expr_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot);
 static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot) {
   if (!nt_kind_is_constant(nt_kind(nt, id))) return 0;
-  /* A constant a conditional include or prepend brings (`include M if
-     flag`, elab_const_keys's cmx_mod): read where the run made the class
-     hold the module, CRuby's NameError where it did not */
-  int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
-  if (!slot && cmod >= 0 && ccls >= 0 && cmod < c->nclasses && ccls < c->nclasses) {
-    /* (a constant of the name later in the lookup, cmx_alt: where the class
-       does not hold the module, the read is that one's, of the same type) */
-    int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
-    if (alt >= 0) {
-      int own = nt_const_id(nt, id);
-      const LocalVar *la = comp_const_at(c, id);
-      nt_const_id_set((NodeTable *)nt, id, alt);
-      const LocalVar *lb = comp_const_at(c, id);
-      Buf vb = {0};
-      int ok = la && lb && la != lb && la->type == lb->type;
-      if (ok) emit_constant_expr_plain(c, id, &vb, nt, ty_k, slot);
-      nt_const_id_set((NodeTable *)nt, id, own);
-      if (ok) {
-        Buf va = {0};
-        int r = emit_constant_expr_plain(c, id, &va, nt, ty_k, slot);
-        buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (%s) : (%s))", ccls, cmod,
-                   va.p ? va.p : "0", vb.p ? vb.p : "0");
-        free(va.p); free(vb.p);
-        return r;
-      }
-      free(vb.p);
-    }
-    const char *cn = class_ruby_name(c, ccls), *nm = nt_str(nt, id, "name");
-    buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", ccls, cmod);
-    emit_c_escaped(b, cn ? cn : "");
-    buf_puts(b, "::");
-    emit_c_escaped(b, nm ? nm : "");
-    buf_puts(b, "\"), 0)), ");
-    Buf v = {0};
-    int r = emit_constant_expr_plain(c, id, &v, nt, ty_k, slot);
-    buf_puts(b, v.p ? v.p : "0");
-    buf_puts(b, ")");
-    free(v.p);
-    return r;
-  }
-  return emit_constant_expr_plain(c, id, b, nt, ty_k, slot);
-}
-static int emit_constant_expr_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot) {
   int par = nt_kind(nt, id) == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
   int dynamic = nt_kind(nt, par) == NK_ConstantReadNode && an_const_read_is_value(c, par);
   Buf pre = {0};
@@ -7088,6 +7007,10 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
+/* The parentheses whose emission last ended in a raise helper's call
+   (emit_paren_tail), or -1: see codegen_internal.h */
+int g_paren_raised_node = -1;
+static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
    copies, the sequence may need a box even when this tail is concrete. */
 static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
@@ -7101,8 +7024,16 @@ static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
       return TY_POLY;
     }
   }
-  if (result.opt_producer) emit_oint_expr(c, tail, result.as_ty, b);
-  else emit_expr(c, tail, b);
+  /* (one whose emission leads with a raise helper, every one SP_NORETURN,
+     is noted: a scalar slot the sequence feeds takes its own zero for it,
+     as it does for the bare call's, coerce_const_raise) */
+  Buf tx = {0};
+  if (result.opt_producer) emit_oint_expr(c, tail, result.as_ty, &tx);
+  else emit_expr(c, tail, &tx);
+  const char *txt = tx.p ? tx.p : "";
+  if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0) g_paren_tail_raised = 1;
+  buf_puts(b, txt);
+  free(tx.p);
   return t;
 }
 
@@ -7137,10 +7068,13 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   if (!n) { buf_puts(b, "sp_box_nil()"); return; }
   int tail = stmts[n - 1];
   Repr result = repr_of(c, id);
+  g_paren_tail_raised = 0;
+  g_paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
     emit_paren_tail(c, result, tail, b);
     buf_puts(b, ")");
+    if (g_paren_tail_raised) g_paren_raised_node = id;
     return;
   }
 
@@ -7149,6 +7083,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, value = {0};
   Buf *save = cg_pre_capture(&pre);
   TyKind t = emit_paren_tail(c, result, tail, &value);
+  int raised = g_paren_tail_raised;
   cg_pre_restore(save);
   if (g_pre && prelude_is_held_decls(pre.p)) buf_drain_to(&pre, g_pre);
   int hoist = g_pre && pre.len;
@@ -7160,6 +7095,8 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   if (hoist) emit_paren_result(c, tail, result, t, text, b);
   else buf_printf(b, "%s; })", text);
   free(value.p);
+  /* (the leading statements may hold parentheses of their own) */
+  g_paren_raised_node = raised && !hoist ? id : -1;
 }
 
 static int g_ie_rself_raw;
@@ -7759,7 +7696,7 @@ static void emit_match_write_value(Compiler *c, int id, Buf *b) {
     if (one_h) buf_printf(b, " = sp_strface_h_bytes(sp_re_named_capture(%s, ", re_pat_name(reidx));
     else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(%s, ", re_pat_name(reidx));
     else buf_printf(b, " = sp_re_named_capture(%s, ", re_pat_name(reidx));
-    emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
+    emit_str_literal(b, nt_name_written(nt_wname(nt, tv[ti])));   /* the group is named as the program wrote it */
     buf_puts(b, one_h || boxed ? ")); " : "); ");
   }
   buf_printf(b, "_t%d; })", t);

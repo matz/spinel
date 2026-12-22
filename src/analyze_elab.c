@@ -12710,6 +12710,116 @@ int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint
   return 0;
 }
 
+/* Does argument a of a word that changes methods name `name`: 1 when it does, 2 when its names are not read for certain (a
+   splat, a variable, a call but an attr_* or a define_method), else 0 */
+static int lr_arg_names(const NodeTable *nt, int a, const char *name) {
+  NodeKind k = nt_kind(nt, a);
+  const char *nm = k == NK_DefNode ? nt_str(nt, a, "name") : vis_arg_name(nt, a);
+  if (nm) return sp_streq(nm, name);
+  int n = 0, r = 0;
+  if (k == NK_ArrayNode) {
+    const int *ev = nt_arr(nt, a, "elements", &n);
+    for (int i = 0; i < n && r < 2; i++) { int e = lr_arg_names(nt, ev[i], name); if (e > r) r = e; }
+    return r;
+  }
+  const char *cn = k == NK_CallNode && nt_ref(nt, a, "receiver") < 0 ? nt_str(nt, a, "name") : NULL;
+  int rd = cn && is_attr_decl_reader(cn), wr = cn && is_attr_decl_writer(cn);
+  if (!rd && !wr && !is_define_method_name(cn)) return 2;
+  const int *av = nt_call_args(nt, a, &n);
+  for (int i = 0; i < n && (i == 0 || rd || wr); i++) {
+    const char *an = vis_arg_name(nt, av[i]);
+    size_t l = an ? strlen(an) : 0;
+    if (!an) return 2;
+    if ((!wr || rd) && sp_streq(an, name)) r = 1;
+    if (wr && !strncmp(name, an, l) && sp_streq(name + l, "=")) r = 1;
+  }
+  return r;
+}
+static int lr_word_defines_new(const char *nm) { return is_alias_method_name(nm) || is_define_method_name(nm); }
+static int lr_word_changes(const char *nm) {
+  return visibility_of_name(nm) || is_undef_method_name(nm) || is_remove_method_name(nm) || lr_word_defines_new(nm);
+}
+static int lr_word_or_send(const char *nm) { return lr_word_changes(nm) || is_send_family(nm) || is_method_object_maker(nm); }
+/* May the receiver of call id be a class or a module: none, self, one, or a value whose class is not known? */
+int elab_recv_may_be_class(Compiler *c, int id) {
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(c->nt, rv))) return 1;
+  TyKind t = infer_type(c, rv);
+  return t == TY_CLASS || t == TY_POLY || ty_is_unknown_or_void(t);
+}
+/* May a visibility word, an undef, a remove_method, an alias or a define_method the record holds no entry of for `name`
+   change it: one whose names are not read for certain, one a later pass gave the name (a literal splat, expanded), a
+   send of a word only the run knows, unless its names are read and are others, or a Method of a word
+   (`method(:private)`), whose calls name what the run has? A send or a Method that does so only where its receiver is a
+   class is listed in *cond: the receiver's type moves in inference with no edit of the tree. */
+static int lr_word_unheld(Compiler *c, const char *name, const LrVers *x, int **cond, int *ncond) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  int *ids = NULL, may = 0, nc = 0, n = an_calls_named_if(c, lr_word_or_send, nt->count, &ids);
+  for (int k = 0; k < n && !may; k++) {
+    int used = 0, ac = 0, held = 0, names = 0;
+    const char *nm = call_sent_name(nt, ids[k], &used);
+    const int *av = nt_call_args(nt, ids[k], &ac);
+    if (is_method_object_maker(nm)) {
+      const char *mn = used < ac ? vis_arg_name(nt, av[used]) : NULL;
+      if (used < ac && !mn) ids[nc++] = ids[k];
+      else if (used < ac && lr_word_changes(mn)) may = 1;
+      continue;
+    }
+    if (nm ? !lr_word_changes(nm) : ac == 0) continue;
+    if (!nm && (ac == used || nt_kind(nt, av[used - 1]) == NK_SplatNode)) names = 2;   /* (a section, or names too) */
+    for (int i = used; i < ac && names < 2; i++) {
+      int e = lr_arg_names(nt, av[i], name);
+      if (e > names) names = e;
+      if (nm && lr_word_defines_new(nm)) break;   /* (the new name alone) */
+    }
+    for (int i = x ? x->first : -1; names == 1 && i >= 0 && !held; i = r->hist[i].nlink)
+      for (int j = 0; j < r->hist[i].n && !held; j++) held = r->hist[i].v[j].node == ids[k];
+    if (names == 2 || (names == 1 && !held)) {
+      if (nm) may = 1;
+      else ids[nc++] = ids[k];
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) if (lr_arg_names(nt, nt_ref(nt, id, "new_name"), name) == 2) may = 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int un = 0;
+    const int *uv = nt_arr(nt, id, "names", &un);
+    for (int i = 0; i < un; i++) if (lr_arg_names(nt, uv[i], name) == 2) may = 1;
+  }
+  if (may || !nc) { free(ids); ids = NULL; nc = 0; }
+  *cond = ids; *ncond = nc;
+  return may;
+}
+/* See analyze.h. */
+int elab_name_restricted(Compiler *c, const char *name, int **cond, int *ncond) {
+  LoadRecord *r = c->lrec;
+  *cond = NULL; *ncond = 0;
+  if (elab_method_vis_unplaced(c, name)) return ELAB_RESTRICTED;
+  const LrVers *x = lr_vers(r, name);
+  if (lr_word_unheld(c, name, x, cond, ncond)) return ELAB_RESTRICTED;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *d = &r->hist[i].v[j];
+      if ((d->kind != LR_WRITER && d->kind != LR_DEF) || d->vis != SP_VIS_PUBLIC) return ELAB_RESTRICTED_SOME;
+    }
+  return 0;
+}
+/* May a visibility word, an undef or a remove_method the record holds change instance method name of class cls, of a
+   class above or below it or of a module, or a definition of it there be other than a public writer's or def's? */
+int elab_method_restricted(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = lr_vers(r, name);
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    int a = r->hist[i].a;
+    if (a >= 0 && a < c->nclasses && !comp_class_is_module(c, &c->classes[a]) && !is_descendant(c, a, cls) && !is_descendant(c, cls, a)) continue;
+    for (int j = 0; j < r->hist[i].n; j++) {
+      const LrDef *d = &r->hist[i].v[j];
+      if ((d->kind != LR_WRITER && d->kind != LR_DEF) || d->vis != SP_VIS_PUBLIC) return 1;
+    }
+  }
+  return 0;
+}
+
 static int lr_refl_has(char *const *l, int n, const char *name) {
   return n && bsearch(&name, l, (size_t)n, sizeof *l, lr_name_cmp);
 }
@@ -19900,6 +20010,41 @@ int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const Ela
   if (bl >= w->to.seq) bl = w->to.seq - 1;
   if (p0.seq < bl) p0.seq = bl;
   return lr_search_found(c, cls, sg, name, -1, p0, 0, 0, NULL, 0, &unsure, 0) == ELAB_NO;
+}
+/* Is statement n of a class body a def, or an attr_* of literal names, an include or a visibility word on constants and
+   literal names, which runs no code of the program's? */
+static int lr_plain_decl(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, n) == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && !lr_class_hook(c, "method_added", 1);
+  const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 ? nt_str(nt, n, "name") : NULL;
+  int ac = 0, mix = nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend"));
+  if (!nm || !(mix || is_attr_decl_reader(nm) || is_attr_decl_writer(nm) || visibility_of_name(nm))) return 0;
+  if (mix ? lr_class_hook(c, "included", 0) || lr_class_hook(c, "prepended", 0) || lr_class_hook(c, "append_features", 0) ||
+            lr_class_hook(c, "prepend_features", 0) : lr_class_hook(c, "method_added", 1)) return 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (mix ? k != NK_ConstantReadNode && k != NK_ConstantPathNode : !vis_arg_name(nt, av[i]) && k != NK_DefNode && !lr_plain_decl(c, av[i])) return 0;
+  }
+  return 1;
+}
+/* See analyze.h. */
+int elab_instance_has(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || cls < 0) return 0;
+  int unsure = 0, from = lr_live_from(c, cls, 0, 0);
+  const LrClass *kc = lr_class(r, cls);
+  int head = kc && kc->nopen ? kc->open[0].node : -1;
+  /* (from the header, where a class only the run knows is made an instance of: no instance is made in the declarations
+     its first body starts with) */
+  if (head >= 0 && nt_kind(c->nt, head) == NK_ClassNode && elab_point_of(c, head).region == 0 && elab_point_of(c, head).seq == from &&
+      !lr_class_hook(c, "inherited", 1)) {
+    int bn = nt_ref(c->nt, head, "body"), n = 0;
+    const int *st = bn >= 0 ? nt_arr(c->nt, bn, "body", &n) : NULL;
+    for (int i = 0; i < n && lr_plain_decl(c, st[i]) && elab_point_of(c, st[i]).region == 0; i++) from = elab_point_of(c, st[i]).seq + 1;
+  }
+  if (from >= r->rend[0]) from = r->rend[0] - 1;
+  return from >= 0 && lr_search_found(c, cls, 0, name, -1, (LoadPoint){ 0, from, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;
 }
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);

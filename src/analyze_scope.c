@@ -1540,7 +1540,7 @@ static int collect_compiler_state(Compiler *c, int id, int class_id) {
   for (int a = 0; a < an; a++) {
     const char *fname = nt_str(nt, argv[a], "value");
     if (!fname) continue;
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", fname);
+    const char *ivn = ivar_name_of(fname);
     int iv = comp_ivar_intern(ci, ivn, IVS_INST);
     ivar_set_type(ci, iv, cs_field_type(kind));
     if (ci->ncs >= ci->ccs) {
@@ -5049,7 +5049,7 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
       for (int e = 0; e < en; e++) {
         const char *sm = syms[e];
         if (!sm) continue;
-        char siv[256]; snprintf(siv, sizeof siv, "@%s", sm);
+        const char *siv = ivar_name_of(sm);
         comp_member_intern(cls, siv);
         comp_add_reader(cls, sm);
         if (!cls->is_data) comp_add_writer(cls, sm);
@@ -5070,7 +5070,7 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
       unsupported_feature(c, val, cls->is_data
         ? "Data.define with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols"
         : "Struct.new with a member name known only at run time (an argument the compiler cannot compute): write the names, or a constant of literal symbols");
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", m);
+    const char *ivn = ivar_name_of(m);
     comp_member_intern(cls, ivn);
     comp_add_reader(cls, m);
     /* a Data member is read-only: no `x=` to call, answer or list */
@@ -5673,14 +5673,14 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
     ClassInfo *mod = &c->classes[mod_ci];
     ClassInfo *dst = &c->classes[newci];
     for (int r = 0; r < mod->nreaders; r++) {
-      char ivname[256];
-      snprintf(ivname, sizeof ivname, "@%s", mod->readers[r]);
+      const char *ivname = NULL;
+      ivname = ivar_name_of(mod->readers[r]);
       comp_ivar_intern(dst, ivname, IVS_INST);
       comp_add_reader(dst, mod->readers[r]);
     }
     for (int w = 0; w < mod->nwriters; w++) {
-      char ivname[256];
-      snprintf(ivname, sizeof ivname, "@%s", mod->writers[w]);
+      const char *ivname = NULL;
+      ivname = ivar_name_of(mod->writers[w]);
       comp_ivar_intern(dst, ivname, IVS_INST);
       comp_add_writer(dst, mod->writers[w]);
     }
@@ -6604,8 +6604,8 @@ void register_sg_civ_after_extends(Compiler *c) {
     ClassInfo *k = &c->classes[i];
     for (int j = 0; j < k->nsg_readers + k->nsg_writers; j++) {
       const char *base = j < k->nsg_readers ? k->sg_readers[j] : k->sg_writers[j - k->nsg_readers];
-      char ivname[260];
-      snprintf(ivname, sizeof ivname, "@%s", base);
+      const char *ivname = NULL;
+      ivname = ivar_name_of(base);
       if (comp_is_sg_civ(k, base)) continue;
       /* (also a class method an ancestor defines, which the class runs on itself: `1.times { attr_accessor :x }`
          in the parent's `class << self` makes `def self.x = @x` there, and a bare `x` in the parent's class method
@@ -7584,8 +7584,8 @@ static int alias_of_member_reader(Compiler *c, const ElabEntry *e) {
   if (e->kind != LR_ALIAS || !e->target || e->sg || e->cls < 0 || name_is_plain_setter(e->target)) return 0;
   LoadPoint p = elab_point_of(c, e->node);
   if (p.region >= 0 && (elab_method_at(c, e->cls, e->target, 0, p, &d) == ELAB_YES || d)) return 0;
-  char iv[260];
-  snprintf(iv, sizeof iv, "@%s", e->target);
+  const char *iv = NULL;
+  iv = ivar_name_of(e->target);
   for (int k = e->cls, g = 0; k >= 0 && g < c->nclasses; k = c->classes[k].parent, g++) {
     if ((c->classes[k].is_struct || c->classes[k].is_data) && comp_member_index(&c->classes[k], iv) >= 0) return 1;
     if (k == c->classes[k].parent) break;
@@ -10639,8 +10639,8 @@ void resolve_parents(Compiler *c) {
         else comp_add_sg_writer(&c->classes[i], base);
         if (!own) comp_add_sg_inh(&c->classes[i], base);
         if (comp_is_sg_civ(&c->classes[i], base)) continue;
-        char ivname[256];
-        snprintf(ivname, sizeof ivname, "@%s", base);
+        const char *ivname = NULL;
+        ivname = ivar_name_of(base);
         /* the subclass's own body assigning `@x` sets what the inherited
            reader answers through it */
         if (body_assigns_civ(c, i, ivname)) { comp_add_sg_civ(&c->classes[i], base); continue; }
@@ -11410,10 +11410,10 @@ static int class_declares_member(Compiler *c, int ci, const char *name) {
   int dn = cls->def_node;
   if (dn >= 0 && class_def_is_class(c->nt, dn) && class_def_is_record_call(c->nt, class_def_super(c->nt, dn))) return 0;
   const char *base = NULL;
-  char iv[260];
+  const char *iv = NULL;
   int writer = (base = setter_base(name)) != NULL;
   if (writer && cls->is_data) return 0;
-  snprintf(iv, sizeof iv, "@%s", writer ? base : name);
+  iv = ivar_name_of(writer ? base : name);
   return comp_member_index(cls, iv) >= 0 && (cls->parent < 0 || comp_member_index(&c->classes[cls->parent], iv) < 0) &&
          !elab_removes_name(c, ci, name) && !class_removes_unread(c, ci);
 }
@@ -12856,14 +12856,14 @@ void register_include_attrs(Compiler *c) {
       if (mi < 0 || mi >= c->nclasses || mi == ci) continue;
       ClassInfo *mod = &c->classes[mi];
       for (int r = 0; r < mod->nreaders; r++) {
-        char ivname[256];
-        snprintf(ivname, sizeof ivname, "@%s", mod->readers[r]);
+        const char *ivname = NULL;
+        ivname = ivar_name_of(mod->readers[r]);
         comp_ivar_intern(cls, ivname, IVS_INST);
         comp_add_reader(cls, mod->readers[r]);
       }
       for (int w = 0; w < mod->nwriters; w++) {
-        char ivname[256];
-        snprintf(ivname, sizeof ivname, "@%s", mod->writers[w]);
+        const char *ivname = NULL;
+        ivname = ivar_name_of(mod->writers[w]);
         comp_ivar_intern(cls, ivname, IVS_INST);
         comp_add_writer(cls, mod->writers[w]);
       }
@@ -12956,8 +12956,8 @@ static int super_lands_on_attr(Compiler *c, int id, int ci, const char *base, in
 static int class_own_attr_live(Compiler *c, int ci, const char *uname, const char *base, int want_write) {
   ClassInfo *k = &c->classes[ci];
   if (k->is_struct && !(want_write && k->is_data) && !(k->parent >= 0 && c->classes[k->parent].is_struct)) {
-    char iv[260];
-    snprintf(iv, sizeof iv, "@%s", base);
+    const char *iv = NULL;
+    iv = ivar_name_of(base);
     if (comp_member_index(k, iv) >= 0) return !elab_inst_attr_replaced(c, ci, uname);
   }
   int n = 0;
@@ -13092,8 +13092,8 @@ void rewrite_self_attr_empty_writes(Compiler *c) {
     for (int k = 0; k < c->nclasses && !over; k++)
       if (k != ci && is_descendant(c, k, ci) && call_target(c, id, k, name, CT_OWN, NULL) >= 0) over = 1;
     if (over) continue;
-    char ivn[260];
-    snprintf(ivn, sizeof ivn, "@%s", base);
+    const char *ivn = NULL;
+    ivn = ivar_name_of(base);
     int val = av[0];
     int line = (int)nt_int(nt, id, "node_line", 0);
     int file = (int)nt_int(nt, id, "node_file", 0);
@@ -13546,9 +13546,10 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       /* method-body extend with no class method behind it, or an inherited one that reads class-level @ivars
          (which are ci's when it runs with self ci): a super stand-in so the guard entry's else arm raises
          NoMethodError / calls method_missing / runs the inherited method until the body runs */
-      char uname[256], ivar[260];
+      const char *ivar = NULL;
+      char uname[256];
       snprintf(uname, sizeof uname, "%s", src->name);
-      snprintf(ivar, sizeof ivar, "@%s", uname);
+      ivar = ivar_name_of(uname);
       int reader = comp_is_sg_reader(&c->classes[ci], uname) && comp_is_sg_civ(&c->classes[ci], uname);
       behind_mi = cmethod_super_behind(c, ci, uname, src->def_node, reader ? ivar : NULL);
       /* (its super runs a parent's method with self ci, whose class-level @ivars are ci's: a copy of that method
@@ -15770,8 +15771,8 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
       }
       /* its readers answer in front of the class's own, as its methods do */
       for (int r = 0; r < c->classes[mod_id].nreaders; r++) {
-        char ivname[256];
-        snprintf(ivname, sizeof ivname, "@%s", c->classes[mod_id].readers[r]);
+        const char *ivname = NULL;
+        ivname = ivar_name_of(c->classes[mod_id].readers[r]);
         comp_ivar_intern(&c->classes[ci], ivname, IVS_INST);
         comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
       }

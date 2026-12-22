@@ -28431,9 +28431,9 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     return bare ? disp_when_fixed_arity(c, call, ar, str_reader && ar > 0) : call;
   }
   case VK_IVAR: {
-    char iv[256];
+    const char *iv = NULL;
     int rd = nt_new_node(nt, "InstanceVariableReadNode");
-    snprintf(iv, sizeof iv, "@%s", name);
+    iv = ivar_name_of(name);
     nt_node_set_str(nt, rd, "name", iv);
     return rd;
   }
@@ -34190,8 +34190,8 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls) {
   int d = rl.def_class;
   if (d < 0) return -1;
   const char *rn = comp_resolve_alias(c, k, "hash");
-  char ivn[256];
-  snprintf(ivn, sizeof ivn, "@%s", rn);
+  const char *ivn = NULL;
+  ivn = ivar_name_of(rn);
   int ivx = comp_ivar_index(&c->classes[d], ivn);
   if (ivx < 0) return -1;
   TyKind ivt = c->classes[d].ivar_types[ivx];

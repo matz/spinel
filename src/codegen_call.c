@@ -29140,7 +29140,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
     /* a slot that holds its nil beside the Integer (an sp_oint) read where
        the plain Integer goes: the value, nil being CRuby's TypeError there,
        as the other oint reads into a plain slot are */
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+    const char *ivn = ivar_name_of(rn);
     HolderRef h;
     int ivx = holder_ivar_named(c, ci, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
     int plain = ivx >= 0 && civ_is_oint(c, ci, ivx) && id >= 0 && !repr_opt_producer(c, id);

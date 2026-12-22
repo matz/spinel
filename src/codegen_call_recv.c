@@ -10789,7 +10789,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
   const char *kind = "missing";
   for (int j = 0; j < m->nparams; j++) {
     const char *pn = m->pnames[j];
-    char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+    const char *ivn = ivar_name_of(pn);
     if ((m->pdefault && m->pdefault[j] >= 0) || comp_member_index(sc, ivn) >= 0 || kwh_lookup(nt, kwh, pn) >= 0) continue;
     if (ds) unsupported_feature(c, id, "Data#with with a `**hash` and a required keyword no member names");
     char iv[300]; kw_key_inspect(pn, 1, iv, sizeof iv);
@@ -10809,7 +10809,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
       int is_sym = kk == NK_SymbolNode;
       const char *kn = is_sym ? nt_str(nt, key, "value") : kk == NK_StringNode ? nt_str(nt, key, "content") : NULL;
       if (!kn) unsupported_feature(c, id, "Data#with with a computed key on a Data with an initialize of its own");
-      char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", kn);
+      const char *ivn = ivar_name_of(kn);
       if (is_sym && (callee_param_is_declared_kwarg(c, m, kn) || comp_member_index(sc, ivn) >= 0)) continue;
       int dup = 0;
       for (int e2 = 0; e2 < e && !dup; e2++) {
@@ -10961,7 +10961,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     if (given >= 0) {
       buf_printf(b, " _t%d = _t%d;", aj, th[given]);
     } else {
-      char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+      const char *ivn = ivar_name_of(pn);
       int i = comp_member_index(sc, ivn);
       if (i < 0 && default_refs_earlier_param(c, m))
         unsupported_feature(c, id, "Data#with on a Data whose initialize has a keyword default that reads another parameter");
@@ -11492,7 +11492,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     { *out = 1; return 1; }
   }
   if (is_len_alias(name) && argc == 0 && !sc->is_data) {
-    char szn[272]; snprintf(szn, sizeof szn, "@%s", name);
+    const char *szn = ivar_name_of(name);
     if (!holder_ivar_slot(c, sc->idx, szn, IVS_INST, NULL)) {
       Buf rb = expr_buf(c, recv);
       buf_printf(b, "((void)(%s), %dLL)", rb.p ? rb.p : "0", sc->nmembers);
@@ -11517,7 +11517,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       /* as CRuby: more keys than members is {}, and the first key naming no
          member ends the hash there -- it is not an error (#2974) */
       for (int e = 0; ok && en <= sc->nmembers && e < en; e++) {
-        char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nt_str(nt, els[e], "value"));
+        const char *ivn = ivar_name_of(nt_str(nt, els[e], "value"));
         int mi2 = comp_member_index(sc, ivn);
         if (nkey >= 64) { ok = 0; break; }
         if (mi2 < 0) break;
@@ -11625,8 +11625,8 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       for (int e = 0; e < en; e++) {
         int key = nt_ref(nt, els[e], "key");
         const char *kn = nt_str(nt, key, "value");
-        char ivn[256];
-        snprintf(ivn, sizeof ivn, "@%s", kn);
+        const char *ivn = NULL;
+        ivn = ivar_name_of(kn);
         if (comp_member_index(sc, ivn) >= 0) continue;
         int dup = 0;
         for (int e2 = 0; e2 < e && !dup; e2++) dup = sp_streq(nt_str(nt, nt_ref(nt, els[e2], "key"), "value"), kn);
@@ -11979,7 +11979,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       const char *kv = kk == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                                                    : nt_str(nt, argv[0], "content");
       if (kv) {
-        char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kv);
+        const char *ivn = ivar_name_of(kv);
         mi = comp_member_index(sc, ivn);
       }
     }
@@ -16497,7 +16497,7 @@ static int aref_arg_mistyped(Compiler *c, int ci, const int *argv, int argc) {
      from this call's arguments, which needs the classes the boxed receiver may hold) */
   if (cplan_hook_target(c, -1, ci, "initialize", NULL) >= 0) return 0;
   for (int j = 0; j < argc && j < k->nreaders; j++) {
-    char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", k->readers[j]);
+    const char *mvn = ivar_name_of(k->readers[j]);
     HolderRef mh;
     TyKind pt = holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) && mh.r.as_ty != TY_UNKNOWN ? mh.r.as_ty : TY_POLY;
     TyKind at = repr_as_ty(c, argv[j]);
@@ -18078,8 +18078,8 @@ void emit_class_ivar_by_name(Compiler *c, int tv, const char *syv, char op, cons
       int ns = r ? ci->nsg_writers : ci->nsg_readers;
       char **ss = r ? ci->sg_writers : ci->sg_readers;
       for (int j = 0; j < ns; j++) {
-        char iv[256];
-        snprintf(iv, sizeof iv, "@%s", ss[j]);
+        const char *iv = NULL;
+        iv = ivar_name_of(ss[j]);
         emit_class_ivar_by_name_one(c, tv, syv, op, bst, iv, &seen, &any, b);
       }
     }

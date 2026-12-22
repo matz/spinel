@@ -9938,13 +9938,13 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     }
     if (is_len_alias(name) && argc == 0) {
       /* a member of that name wins: its generated reader is the method */
-      char szn[272]; snprintf(szn, sizeof szn, "@%s", name);
+      const char *szn = ivar_name_of(name);
       if (comp_inst_ivar_index(sc, szn) < 0) { *out = TY_INT; return 1; }
     }
     if (sp_streq(name, "values_at")) { *out = TY_POLY_ARRAY; return 1; }   /* no keys selects nothing */
     if (sp_streq(name, "hash") && argc == 0) {
       /* a member of that name wins, like size/length above (#4190) */
-      char hn2[272]; snprintf(hn2, sizeof hn2, "@%s", name);
+      const char *hn2 = ivar_name_of(name);
       if (comp_inst_ivar_index(sc, hn2) < 0) { *out = TY_INT; return 1; }
     }
     if (sp_streq(name, "deconstruct_keys") && argc == 1) {

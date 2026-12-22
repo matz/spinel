@@ -50431,8 +50431,8 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
     int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? (s ? s->class_id : -1) : ty_is_object(rt) ? ty_object_class(rt) : -1;
     MethodLookup ml = { .def_class = -1 };
     if (cn && cls >= 0 && call_attr_target(c, n, cls, cn, 0, &ml)) {
-      char ivn[128];
-      snprintf(ivn, sizeof ivn, "@%s", cn);
+      const char *ivn = NULL;
+      ivn = ivar_name_of(cn);
       if (nil_split_ivar_may_nil(c, cls, ivn, depth)) return 1;
     }
     /* a reader the program writes out, `def wr = @wr`, of the class or of a subclass that overrides it
@@ -54667,9 +54667,10 @@ static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd) {
   for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode || !nt_str(nt, av[i], "value")) return 0;
   long long line = nt_int(nt, call, "node_line", 0);
   for (int i = 0; i < ac; i++) {
-    char base[240], ivn[256], wn[256];
+    const char *ivn = NULL;
+    char base[240], wn[256];
     snprintf(base, sizeof base, "%s", nt_str(nt, av[i], "value"));
-    snprintf(ivn, sizeof ivn, "@%s", base);
+    ivn = ivar_name_of(base);
     snprintf(wn, sizeof wn, "%s=", base);
     if (reader) {
       int rd = fwd_new_node_like(nt, call, "InstanceVariableReadNode");
@@ -54850,9 +54851,9 @@ static int biv_attr_kept(NodeTable *nt, int call, const BivNames *kept) {
   if (!nm || !(is_attr_reader_family(nm) || is_attr_writer_family(nm))) return 0;
   int ac; const int *av = nt_call_args(nt, call, &ac);
   for (int i = 0; i < ac; i++) {
-    char ivn[256];
+    const char *ivn = NULL;
     if (nt_kind(nt, av[i]) != NK_SymbolNode || !nt_str(nt, av[i], "value")) continue;
-    snprintf(ivn, sizeof ivn, "@%s", nt_str(nt, av[i], "value"));
+    ivn = ivar_name_of(nt_str(nt, av[i], "value"));
     if (biv_names_has(kept, ivn)) return 1;
   }
   return 0;
@@ -55129,8 +55130,8 @@ static void smiv_members(Compiler *c, int call, BivNames *out) {
   const char *nm[256];
   int n = struct_member_names(c, call, nm, 256);
   for (int i = 0; i < n; i++) {
-    char ivb[256];
-    snprintf(ivb, sizeof ivb, "@%s", nm[i]);
+    const char *ivb = NULL;
+    ivb = ivar_name_of(nm[i]);
     biv_names_add(out, ivb);
   }
 }
@@ -55892,10 +55893,7 @@ static const char *rdw_reader_ivar(Compiler *c, int call, int cls, int cmeth, co
   int mi = call_target(c, call, cls, mname, cmeth ? CT_CMETHOD : 0, &ml);
   if (mi < 0) {
     if (cmeth || ml.kind != ML_ATTR) return NULL;
-    static char ivb[128];
-    if (strlen(mname) >= sizeof ivb - 2) return NULL;
-    ivb[0] = '@'; strcpy(ivb + 1, mname);
-    return ivb;
+    return ivar_name_of(mname);
   }
   Scope *m = &c->scopes[mi];
   if (m->class_id != cls && !is_descendant(c, cls, m->class_id)) return NULL;
@@ -57551,7 +57549,7 @@ int desugar_sclass_readers_through_class(Compiler *c) {
       if (!ok || !used) { xc_push(&nb, &nbn, st); continue; }
       long long line = nt_int(nt, st, "node_line", 0);
       for (int j = 0; j < nsyms && ok; j++) {
-        char iv[300]; snprintf(iv, sizeof iv, "@%s", syms[j]);
+        const char *iv = ivar_name_of(syms[j]);
         int rd = nt_new_node(nt, "InstanceVariableReadNode"); if (rd < 0) { ok = 0; break; }
         nt_node_set_str(nt, rd, "name", iv);
         int d = ma_def(nt, syms[j], 0, 0, rd, line); if (d < 0) { ok = 0; break; }

@@ -2511,7 +2511,8 @@ int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
     return 0;
   TyKind rt = repr_as_ty(c, recv);
   size_t ln = strlen(name);
-  char base[256], ivn[258];
+  const char *ivn = NULL;
+  char base[256];
   if (ln - 1 >= sizeof base) return 0;
   memcpy(base, name, ln - 1);
   base[ln - 1] = '\0';
@@ -2521,13 +2522,13 @@ int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
   if ((ty_is_untyped(rt))) {
     int wmi, wcls;
     if (cplan_boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
-    snprintf(ivn, sizeof ivn, "@%s", base);
+    ivn = ivar_name_of(base);
     return holder_ivar_named(c, wcls, ivn, IVS_INST | IVS_CLASS, out);
   }
   if (!ty_is_object(rt)) return 0;
   int defc;
   if (!cplan_attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
-  snprintf(ivn, sizeof ivn, "@%s", base);
+  ivn = ivar_name_of(base);
   return holder_ivar_named(c, defc < 0 ? ty_object_class(rt) : defc, ivn, IVS_INST | IVS_CLASS, out);
 }
 
@@ -2550,7 +2551,8 @@ int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
   const char *attr = nt_str(nt, id, "name");
   if ((k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) || recv < 0 || !attr || nt_ref(nt, id, "value") < 0) return 0;
   TyKind rt = repr_as_ty(c, recv);
-  char wn[300], ivn[300];
+  const char *ivn = NULL;
+  char wn[300];
   if (!ty_is_object(rt) || (size_t)snprintf(wn, sizeof wn, "%s=", attr) >= sizeof wn) return 0;
   int rc = ty_object_class(rt);
   if (!call_attr_target(c, -1, rc, attr, 0, NULL) || !call_attr_target(c, -1, rc, attr, CT_WRITER, NULL))
@@ -2558,7 +2560,7 @@ int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
   if (!nt_ignore_visibility(nt, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
                                         method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
     return 0;
-  snprintf(ivn, sizeof ivn, "@%s", attr);
+  ivn = ivar_name_of(attr);
   return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
 }
 
@@ -4663,8 +4665,9 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
   if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
-  char ivn[256], ref[600];
-  snprintf(ivn, sizeof ivn, "@%s", base);
+  const char *ivn = NULL;
+  char ref[600];
+  ivn = ivar_name_of(base);
   snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
   HolderRef h;
   int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;

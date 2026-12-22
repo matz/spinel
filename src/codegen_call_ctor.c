@@ -3493,7 +3493,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
 
 /* The type of the member slot `@name` of class `k`, TY_POLY when untyped. */
 static TyKind struct_member_slot_type(ClassInfo *k, const char *name) {
-  char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", name);
+  const char *mvn = ivar_name_of(name);
   int mvi = comp_member_index(k, mvn);
   return (mvi >= 0 && k->ivar_types[mvi] != TY_UNKNOWN) ? k->ivar_types[mvi] : TY_POLY;
 }
@@ -3695,7 +3695,7 @@ static int struct_kw_binds_late(Compiler *c, ClassInfo *cls, int kwh) {
     int key = nt_ref(nt, el[e], "key");
     if (nt_kind(nt, key) != NK_SymbolNode) return 1;
     const char *kn = nt_str(nt, key, "value");
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
+    const char *ivn = ivar_name_of(kn);
     if (comp_member_index(cls, ivn) < 0) continue;
     for (int e2 = e + 1; e2 < n; e2++) {
       int k2 = nt_ref(nt, el[e2], "key");
@@ -3898,7 +3898,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
       /* (a key with a NUL byte, `"a\0": 1`, is no member's name) */
       size_t klen = nt_str_len(nt, key, "value");
       int nul = strlen(kn) != klen;
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
+      const char *ivn = ivar_name_of(kn);
       if (!nul && comp_member_index(cls, ivn) >= 0) continue;
       int seen = 0;
       for (int e2 = e + 1; e2 < nke && !seen; e2++) {

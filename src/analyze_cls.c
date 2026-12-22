@@ -1258,9 +1258,9 @@ static int cf_ivar_els(CF *f, int v, const char *name, int *out, int max) {
    `@name` (an over-approximation where the accessor's storage is its own) */
 static int cf_sg_access(CF *f, int v, int k, const char *nm, const int *argv, int argc) {
   ClassInfo *ci = &f->c->classes[k];
-  char ivn[256];
+  const char *ivn = NULL;
   if (argc == 0 && comp_is_sg_reader(ci, nm)) {
-    snprintf(ivn, sizeof ivn, "@%s", nm);
+    ivn = ivar_name_of(nm);
     if (v >= 0) cf_flow(f, cf_entry(f, -(k + 2), ivn), v);
     return 1;
   }
@@ -2667,7 +2667,7 @@ static int cf_data_hub(CF *f, int k) {
   f->data_hub[k] = h;
   ClassInfo *ci = &f->c->classes[k];
   for (int r = 0; r < ci->nreaders; r++) {
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", ci->readers[r]);
+    const char *ivn = ivar_name_of(ci->readers[r]);
     cf_flow(f, cf_entry(f, f->fam[k], ivn), h);
   }
   return h;
@@ -3586,7 +3586,7 @@ static int cf_user_target(CF *f, int v, int mi, const int *argv, int argc, int b
 
 /* member name's element in the Struct or Data x */
 static int cf_member_el(CF *f, int x, const char *name) {
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", name);
+  const char *ivn = ivar_name_of(name);
   return cf_entry(f, f->fam[x], ivn);
 }
 /* the arguments the builtin initialize of a Struct or Data x stores: the
@@ -4116,7 +4116,7 @@ static void cf_call_every(CF *f, int v, int recv_el, const char *nm, const char 
       int mi = call_target(c, v, k, nm, 0, &ml);
       if (mi >= 0) { if (!CF_UT_E(mi)) builtin = 1; continue; }
       if (ml.kind == ML_ATTR) continue;
-      char ivn[258]; snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *ivn = ivar_name_of(base);
       for (int a = 0; a < argc; a++) { cf_flow(f, argv[a], cf_entry(f, f->fam[k], ivn)); cf_flow(f, argv[a], v); }
     }
   }
@@ -4681,14 +4681,11 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
        was half of a Rails application's class walk) */
     int nk = 0; const int *ks = comp_name_reader_owners(c, nm, &nk);
     /* ("@name" formatted once: only an alias names another ivar) */
-    char ivs[256] = "";
+    const char *ivs = NULL;
     for (int i = 0; i < nk; i++) {
       int k = ks[i];
       const char *rn = comp_resolve_alias(c, k, nm);
-      char ivn[256];
-      const char *ivp = ivs;
-      if (rn != nm) { snprintf(ivn, sizeof ivn, "@%s", rn); ivp = ivn; }
-      else if (!ivs[0]) snprintf(ivs, sizeof ivs, "@%s", nm);
+      const char *ivp = rn != nm ? ivar_name_of(rn) : ivs ? ivs : (ivs = ivar_name_of(nm));
       cf_flow(f, cf_entry(f, f->fam[k], ivp), v);
     }
   }
@@ -4697,7 +4694,7 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   for (int i = 0; i < b->n; i++) { cf_bind_args(f, b->mi[i], argv, argc); cf_bind_block(f, b->mi[i], blk); }
   for (int i = 0; i < b->ncm; i++) { cf_bind_args(f, b->cmi[i], argv, argc); cf_bind_block(f, b->cmi[i], blk); }
   if (b->nwr) {
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%.*s", (int)strlen(nm) - 1, nm);
+    const char *ivn = ivar_name_of(name_keep(nm, strlen(nm) - 1));
     for (int i = 0; i < b->nwr; i++)
       for (int a = 0; a < argc; a++) cf_flow(f, argv[a], cf_entry(f, f->fam[b->wr[i]], ivn));
   }
@@ -4770,8 +4767,8 @@ static void cf_send_writers(CF *f, int v, int r, const int *argv, int argc) {
     if (!in) in = cls_set_has(s, k);
     for (int x = in ? k : -1; x >= 0; x = c->classes[x].parent)
       for (int w = 0; w < c->classes[x].nwriters; w++) {
-        char ivn[256];
-        snprintf(ivn, sizeof ivn, "@%s", c->classes[x].writers[w]);
+        const char *ivn = NULL;
+        ivn = ivar_name_of(c->classes[x].writers[w]);
         int ie = cf_entry(f, f->fam[k], ivn);
         /* (a writer takes one argument: a send's value, unless a splat or a
            keyword hash hands it another) */
@@ -5061,7 +5058,7 @@ static void cf_byname_values(CF *f, const char *nm, int v, int readers, int blk)
   for (int i = 0; i < nrd; i++) {
     int k = rd[i];
     if (f->c->classes[k].is_native_class) continue;
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(f->c, k, nm));
+    const char *ivn = ivar_name_of(comp_resolve_alias(f->c, k, nm));
     cf_flow(f, cf_entry(f, f->fam[k], ivn), v);
   }
 }
@@ -5511,7 +5508,7 @@ static void cf_call(CF *f, int v) {
             continue;
           }
           if (ml.kind == ML_ATTR) {
-            char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, i, nm));
+            const char *ivn = ivar_name_of(comp_resolve_alias(c, i, nm));
             cf_flow(f, cf_entry(f, f->fam[i], ivn), v);
             /* (in an exec block the reader is the rebound self's, as an ivar read there is) */
             if (cf_ivars_reflected(f, i) || (cf_owner_block(f, v, 0) >= 0 && cf_in_exec_block(f, v))) cf_all(f, v);

@@ -7027,10 +7027,13 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
 /* ct_implied_at's entry where the record cannot order the versions the call's window meets (ELAB_SPAN_ANY: a class
    body in a loop or a block reopens the class), as the explicit call of the name takes it (call_target, its flags
    cf): only where no call of the name may run before its first version (the late bit, 2) and no method body makes
-   one, so that a version is live at every state of the call; into *vi and *m, 1 where taken */
+   one, so that a version is live at every state of the call; for a conversion, whose entry answers a state that
+   holds none as the conversion does with no method (VF_IMPLIED), wherever the call takes one; into *vi and *m, 1
+   where taken */
 static int ct_implied_any_entry(Compiler *c, int id, int cls, const char *name, int sg, unsigned cf, MethodLookup *m, int *vi) {
-  int first = 0, body = 0, late = 0;
-  if (cls < 0 || c->classes[cls].is_singleton_of || (ver_chain_count(c, cls, sg, name, &first, &body, &late), body || late == 2)) return 0;
+  int first = 0, body = 0, late = 0, conv = !sg && nt_implied_conversion(name);
+  if (cls < 0 || c->classes[cls].is_singleton_of || (!conv && (ver_chain_count(c, cls, sg, name, &first, &body, &late), body || late == 2)))
+    return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, cls, name, cf, &ml);
   if (ml.kind != ML_ENTRY || mi < 0) return 0;
@@ -8124,7 +8127,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (sg && n == 1 && !ds[0] && !late && !m.w.never && class_chain_has_cm_rm_undef(c, rcls)) none = 1;
     /* (a method body's version may not be made yet; nor one the window opens
        on behind a part the record cannot place, elab_span_may_lack) */
-    if (n == ELAB_SPAN_ANY) none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
+    if (n == ELAB_SPAN_ANY) {
+      none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
+      met = 1;   /* (a window whose versions the record cannot order meets one) */
+    }
     if (n == 1 && ds[0]) vi = ct_def_version(c, rcls, name, sg, d = ds[0], &dc);
   }
   ElabVersion cvs[VER_MAX_ARMS];

@@ -13018,10 +13018,13 @@ static int lr_super_may_reach(Compiler *c, const Scope *site, const LrHist *y) {
 }
 /* Does a call at node id run on history y before its first version that surely runs, its window *w opened the first
    time it is asked (*win: -1 not yet, 0 none, 1 open)? 1 where it does, 0 where it does not or the record places no
-   such version, -1 where the call has no window */
-static int lr_call_before(Compiler *c, const LrHist *y, int id, int *win, ElabWindow *w) {
+   such version, -1 where the call has no window. With conv, an implied conversion's: one on an object of a class
+   whose body may not have run as far as a def that elab_def_with_class does not prove made with the class (a
+   hook of the program's, a statement or a raise ahead of it) may find the class without the def */
+static int lr_call_before(Compiler *c, const LrHist *y, int id, int conv, int *win, ElabWindow *w) {
   const LrDef *fv = lr_first_version(y);
-  int may_lack = lr_version_may_lack(c, y, fv);
+  int may_lack = lr_version_may_lack(c, y, fv) ||
+                 (conv && fv && fv->may && fv->kind == LR_DEF && !fv->body && !fv->unplaced && !elab_def_with_class(c, fv->node));
   const LrDef *sv = may_lack ? lr_first_sure_version(c, y) : fv;
   LoadPoint q = sv ? elab_point_of(c, sv->node) : (LoadPoint){ -1, -1, -1 };
   if (!may_lack && q.region < 0) return 0;
@@ -13097,7 +13100,7 @@ static void lr_late_make(Compiler *c) {
             if (ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) continue;
           }
         }
-        int before = lr_call_before(c, y, id, &win, &w);
+        int before = lr_call_before(c, y, id, 0, &win, &w);
         if (before < 0) break;
         if (before) {
           y->late = x->late = 2;
@@ -13127,7 +13130,7 @@ static void lr_late_make(Compiler *c) {
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1) continue;
-        int before = lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, &win, &w);
+        int before = lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, 1, &win, &w);
         if (before < 0) break;
         if (before) { y->late = x->late = 2; x->pend--; }
       }

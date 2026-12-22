@@ -18169,7 +18169,7 @@ static int pivs_callable_lit(Compiler *c, int v) {
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
   if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && ac == 0)
-    return r < 0 ? is_proc_constructor(un) : is_proc_new(rn, un);
+    return r < 0 ? is_proc_constructor(un) && is_proc_literal(c, v) : is_proc_new(rn, un);
   Scope *s = un && r < 0 && b < 0 && ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && is_method_ref_name(un)
              ? comp_scope_of(c, v) : NULL;
   /* (the top-level def the capture meets: main's Method of it) */

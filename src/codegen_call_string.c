@@ -1024,16 +1024,18 @@ no_gsub_enum:
             /* `re !~ x` is !(re =~ x): nil does not match, and a poly operand
                is checked as =~ checks it -- a String is matched, nil answers
                true, anything else raises =~'s TypeError */
+            /* (a pattern a local holds is NULL while the local is nil, whose
+               !~ is true: sp_re_nomatch) */
             if (argc == 1) {
               if (a0 == TY_STRING) {
-                buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_expr(c, argv[0], b); buf_puts(b, ") < 0)");
+                buf_printf(b, "sp_re_nomatch(%s, ", rp.p); emit_expr(c, argv[0], b); buf_puts(b, ")");
               }
               else if (a0 == TY_NIL) {
                 buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_re_clear_last_match(), (sp_bool)1)");
               }
               else {
                 /* a nil subject (NULL) does not match: true */
-                buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ") < 0)");
+                buf_printf(b, "sp_re_nomatch(%s, ", rp.p); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");
               }
               free(rp.p); return 1;
             }

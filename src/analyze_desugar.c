@@ -53295,6 +53295,13 @@ static int mo_reopen_first(const NodeTable *nt, int m, int hooks) {
   free(s.seen);
   return ok;
 }
+/* May code run ahead of top-level statement (or statement of a top-level class body) st in the load order: is
+   some statement ahead of it other than the forms mo_reopen_first lists? 1 too where st is not found. Read from
+   the program's text; process_include_body asks it of an include in Object. */
+static int mo_program_hooks(const NodeTable *nt);
+int prog_code_runs_before(const NodeTable *nt, int st) {
+  return !mo_reopen_first(nt, st, mo_program_hooks(nt));
+}
 static int mo_inert_body_stmt(const NodeTable *nt, int st, int hooks) {
   MoInert t = { nt, hooks, NULL, -1, 0 };
   return mo_inert_stmt(&t, st, 0);

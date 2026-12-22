@@ -1681,11 +1681,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (... into a builtin from calls of different arities compiled)"; ok=0; \
 	else grep -q "forwarded into a builtin method, from calls that do not all pass the same number" "$$tmp/fb.out" || \
 	  { echo "reject-test: FAIL (... into a builtin rejected without saying why)"; sed -n 1,5p "$$tmp/fb.out"; ok=0; }; fi; \
-	t=test/reject/class_then_module.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/m.c" >"$$tmp/m.out" 2>&1; then \
-	  echo "reject-test: FAIL (#4309: a constant declared class and then module compiled)"; ok=0; \
-	else grep -q "Thing is not a module" "$$tmp/m.out" || \
-	  { echo "reject-test: FAIL (#4309: rejected without saying why)"; sed -n 1,5p "$$tmp/m.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-builtin-module: ' test/reject/*.rb); do \
 	  why=$$(sed -n 's/^# spinel: reject-builtin-module: //p' "$$t"); \
 	  if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/bm.c" >"$$tmp/bm.out" 2>&1; then \
@@ -1712,11 +1707,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL ($$t compiled: two classes share an internal name)"; ok=0; \
 	else grep -q "takes the internal name X__Foo" "$$tmp/q.out" || \
 	  { echo "reject-test: FAIL ($$t rejected without saying why)"; sed -n 1,5p "$$tmp/q.out"; ok=0; }; fi; \
-	t=test/reject/superclass_mismatch.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.out" 2>&1; then \
-	  echo "reject-test: FAIL (#4309: a class reopened with another superclass compiled)"; ok=0; \
-	else grep -q "superclass mismatch for class Thing" "$$tmp/s.out" || \
-	  { echo "reject-test: FAIL (#4309: rejected without saying why)"; sed -n 1,5p "$$tmp/s.out"; ok=0; }; fi; \
 	for t in $(patsubst test/reject/%.rb,%,$(shell grep -l '^\# spinel: reject-constant-kind$$' test/reject/*.rb)); do \
 	  if $(SPINEL) "test/reject/$$t.rb" -c --no-line-map -o "$$tmp/$$t.c" >"$$tmp/$$t.out" 2>&1; then \
 	    echo "reject-test: FAIL (#4318: $$t compiled)"; ok=0; \

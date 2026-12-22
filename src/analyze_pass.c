@@ -34175,13 +34175,167 @@ int backprop_hash_return_types(Compiler *c) {
   return changed;
 }
 
-/* infer_return_types' per-pass tables, which irt_scope reads */
+/* Sparse map from ReturnNode id -> narrowed TyKind (keeping highest IfNode id
+   on collisions to match ascending NK_IfNode scan order) and sparse set of
+   block_given?-guarded ReturnNode ids. Both stay on the stack up to IRT_SMALL
+   entries and promote to power-of-2 open-addressed hash tables above that,
+   avoiding O(nt->count) allocations on every infer_return_types round. */
+enum { IRT_SMALL = 16 };
 typedef struct {
-  TyKind *ret_acc; char *has_ret; char *ret_empty;
-  int *ret_head, *ret_next;
-  TyKind *ret_narrow;
+  int n, cap;
+  int ids_s[IRT_SMALL], ifn_s[IRT_SMALL];
+  TyKind ty_s[IRT_SMALL];
+  int *ht_id, *ht_ifn;   /* cap slots (power of 2); ht_id[slot] == -1: empty */
+  TyKind *ht_ty;
+} IrtNarrow;
+typedef struct {
+  int n, cap, ht_cap;
+  int ids_s[IRT_SMALL];
+  int *ids;              /* dense list of distinct ids (ids_s while cap == IRT_SMALL) */
+  int *ht;               /* NULL while n <= IRT_SMALL; else ht_cap slots, -1 = empty */
+} IrtIdSet;
+
+static inline unsigned irt_id_hash(int id) {
+  unsigned u = (unsigned)id * 2654435761u;
+  return u ^ (u >> 16);
+}
+static void irt_narrow_ht_put(int *ht_id, int *ht_ifn, TyKind *ht_ty, int cap, int rn, int ifn, TyKind ty, int *n) {
+  unsigned mask = (unsigned)(cap - 1);
+  unsigned slot = irt_id_hash(rn) & mask;
+  for (;;) {
+    int cur = ht_id[slot];
+    if (cur < 0) { ht_id[slot] = rn; ht_ifn[slot] = ifn; ht_ty[slot] = ty; (*n)++; return; }
+    if (cur == rn) { if (ifn >= ht_ifn[slot]) { ht_ifn[slot] = ifn; ht_ty[slot] = ty; } return; }
+    slot = (slot + 1u) & mask;
+  }
+}
+static void irt_narrow_grow(IrtNarrow *m, int ncap) {
+  int *nid = sp_xmalloc(sizeof(int) * (size_t)ncap);
+  int *nifn = sp_xmalloc(sizeof(int) * (size_t)ncap);
+  TyKind *nty = sp_xmalloc(sizeof(TyKind) * (size_t)ncap);
+  for (int i = 0; i < ncap; i++) nid[i] = -1;
+  int nn = 0;
+  if (m->ht_id) {
+    for (int i = 0; i < m->cap; i++)
+      if (m->ht_id[i] >= 0) irt_narrow_ht_put(nid, nifn, nty, ncap, m->ht_id[i], m->ht_ifn[i], m->ht_ty[i], &nn);
+    free(m->ht_id); free(m->ht_ifn); free(m->ht_ty);
+  } else {
+    for (int i = 0; i < m->n; i++)
+      irt_narrow_ht_put(nid, nifn, nty, ncap, m->ids_s[i], m->ifn_s[i], m->ty_s[i], &nn);
+  }
+  m->ht_id = nid; m->ht_ifn = nifn; m->ht_ty = nty; m->cap = ncap; m->n = nn;
+}
+static void irt_narrow_set(IrtNarrow *m, int rn, int ifn, TyKind ty) {
+  if (rn < 0) return;
+  if (!m->ht_id) {
+    for (int i = 0; i < m->n; i++) {
+      if (m->ids_s[i] == rn) {
+        if (ifn >= m->ifn_s[i]) { m->ifn_s[i] = ifn; m->ty_s[i] = ty; }
+        return;
+      }
+    }
+    if (m->n < IRT_SMALL) {
+      m->ids_s[m->n] = rn; m->ifn_s[m->n] = ifn; m->ty_s[m->n] = ty; m->n++;
+      return;
+    }
+    irt_narrow_grow(m, 64);
+  } else if ((m->n + 1) * 2 >= m->cap) {
+    irt_narrow_grow(m, m->cap * 2);
+  }
+  irt_narrow_ht_put(m->ht_id, m->ht_ifn, m->ht_ty, m->cap, rn, ifn, ty, &m->n);
+}
+static TyKind irt_narrow_get(const IrtNarrow *m, int rn) {
+  if (rn < 0 || m->n == 0) return TY_UNKNOWN;
+  if (!m->ht_id) {
+    for (int i = 0; i < m->n; i++) if (m->ids_s[i] == rn) return m->ty_s[i];
+    return TY_UNKNOWN;
+  }
+  unsigned mask = (unsigned)(m->cap - 1);
+  unsigned slot = irt_id_hash(rn) & mask;
+  for (;;) {
+    int cur = m->ht_id[slot];
+    if (cur < 0) return TY_UNKNOWN;
+    if (cur == rn) return m->ht_ty[slot];
+    slot = (slot + 1u) & mask;
+  }
+}
+static void irt_narrow_clear(IrtNarrow *m) {
+  if (m->ht_id) for (int i = 0; i < m->cap; i++) m->ht_id[i] = -1;
+  m->n = 0;
+}
+static void irt_narrow_free(IrtNarrow *m) {
+  free(m->ht_id); free(m->ht_ifn); free(m->ht_ty);
+}
+
+static int irt_idset_has(const IrtIdSet *s, int id) {
+  if (id < 0 || s->n == 0) return 0;
+  if (!s->ht) {
+    for (int i = 0; i < s->n; i++) if (s->ids[i] == id) return 1;
+    return 0;
+  }
+  unsigned mask = (unsigned)(s->ht_cap - 1);
+  unsigned slot = irt_id_hash(id) & mask;
+  for (;;) {
+    int cur = s->ht[slot];
+    if (cur < 0) return 0;
+    if (cur == id) return 1;
+    slot = (slot + 1u) & mask;
+  }
+}
+static void irt_idset_ht_rebuild(IrtIdSet *s, int ncap) {
+  int *ht = sp_xmalloc(sizeof(int) * (size_t)ncap);
+  for (int i = 0; i < ncap; i++) ht[i] = -1;
+  unsigned mask = (unsigned)(ncap - 1);
+  for (int i = 0; i < s->n; i++) {
+    int id = s->ids[i];
+    unsigned slot = irt_id_hash(id) & mask;
+    while (ht[slot] >= 0) slot = (slot + 1u) & mask;
+    ht[slot] = id;
+  }
+  free(s->ht);
+  s->ht = ht; s->ht_cap = ncap;
+}
+static void irt_idset_add(IrtIdSet *s, int id) {
+  if (id < 0 || irt_idset_has(s, id)) return;
+  if (!s->ids) { s->ids = s->ids_s; s->cap = IRT_SMALL; }
+  if (s->n == s->cap) {
+    int ncap = s->cap * 2;
+    if (s->ids == s->ids_s) {
+      int *buf = sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(buf, s->ids_s, sizeof(int) * (size_t)s->n);
+      s->ids = buf;
+    } else {
+      s->ids = sp_xrealloc(s->ids, sizeof(int) * (size_t)ncap);
+    }
+    s->cap = ncap;
+  }
+  s->ids[s->n++] = id;
+  if (s->ht) {
+    if (s->n * 2 >= s->ht_cap) { irt_idset_ht_rebuild(s, s->ht_cap * 2); return; }
+    unsigned mask = (unsigned)(s->ht_cap - 1);
+    unsigned slot = irt_id_hash(id) & mask;
+    while (s->ht[slot] >= 0) slot = (slot + 1u) & mask;
+    s->ht[slot] = id;
+  } else if (s->n > IRT_SMALL) {
+    irt_idset_ht_rebuild(s, 64);
+  }
+}
+static void irt_idset_free(IrtIdSet *s) {
+  if (s->ids && s->ids != s->ids_s) free(s->ids);
+  free(s->ht);
+}
+
+/* infer_return_types' per-pass state, which irt_scope reads */
+typedef struct {
+  TyKind ret_acc;
+  char has_ret, ret_empty;
+  IrtNarrow narrow;
+  IrtIdSet noblk;
   char *moved;            /* per scope: the pass changed its value */
 } IrtCtx;
+static int irt_is_noblk_ret(const IrtCtx *x, const Scope *sc, int id) {
+  return sc->yields && irt_idset_has(&x->noblk, id);
+}
 static int irt_settle_callers(Compiler *c, IrtCtx *x);
 
 typedef struct {
@@ -34219,9 +34373,11 @@ static TyKind irt_hash_value(Compiler *c, int node, TyKind inferred) {
 static TyKind irt_returns_hash(Compiler *c, int s, const IrtCtx *x, int *boxed) {
   TyKind r = TY_UNKNOWN;
   *boxed = 0;
-  if (!x->ret_head || !x->ret_next) return x->ret_acc[s];
-  for (int id = x->ret_head[s]; id >= 0; id = x->ret_next[id]) {
-    TyKind rt = (x->ret_narrow && x->ret_narrow[id]) ? x->ret_narrow[id] : return_node_type(c, id);
+  const Scope *sc = &c->scopes[s];
+  for (int id = comp_ret_first(c, s); id >= 0; id = comp_ret_next(c, id)) {
+    if (irt_is_noblk_ret(x, sc, id)) continue;
+    TyKind nr = irt_narrow_get(&x->narrow, id);
+    TyKind rt = nr ? nr : return_node_type(c, id);
     rt = irt_hash_value(c, return_value_node(c, id), rt);
     if (rt == TY_POLY_POLY_HASH) *boxed = 1;
     if (rt != TY_NIL) r = ty_unify(r, rt);
@@ -34557,9 +34713,8 @@ static TyKind dsm_memo_ret(Compiler *c, int s, TyKind r) {
 }
 static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   const NodeTable *nt = c->nt;
-  TyKind *ret_acc = x->ret_acc; char *has_ret = x->has_ret; char *ret_empty = x->ret_empty;
-  int *ret_head = x->ret_head, *ret_next = x->ret_next;
-  (void)ret_empty; (void)ret_next;
+  TyKind ret_acc = x->ret_acc;
+  char has_ret = x->has_ret, ret_empty = x->ret_empty;
   int ch = 0;
   Scope *sc = &c->scopes[s];
   if (!sc->ret_range && sc->name && scope_value_may_be_range(c, s)) { sc->ret_range = 1; comp_touch_scope(sc->idx); ch = 1; }
@@ -34584,7 +34739,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
        method answers decide the form, `return params` beside a last nil) */
     if (hbr == TY_NIL) hbr = TY_UNKNOWN;
     int boxed = 0;
-    if (has_ret && has_ret[s]) hbr = ty_unify(hbr, irt_returns_hash(c, s, x, &boxed));
+    if (has_ret) hbr = ty_unify(hbr, irt_returns_hash(c, s, x, &boxed));
     if (boxed) hbr = TY_POLY_POLY_HASH;   /* an explicit return with boxed keys */
   }
   /* an Array seed whose body, or an explicit return, answers a box that may
@@ -34596,7 +34751,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   else if (sc->ret_rbs_seeded && ty_is_array(sc->ret) && sc->ret != TY_POLY_ARRAY) {
     int last = scope_body_last(c, s);
     int other = last >= 0 && arr_box_other_form(c, last, sc->ret);
-    for (int r = has_ret && has_ret[s] ? ret_head[s] : -1; r >= 0 && !other; r = ret_next[r]) {
+    for (int r = has_ret ? comp_ret_first(c, s) : -1; r >= 0 && !other; r = comp_ret_next(c, r)) {
+      if (irt_is_noblk_ret(x, sc, r)) continue;
       int rn; const int *rv = nt_call_args(nt, r, &rn);
       if (rn == 1) other = arr_box_other_form(c, rv[0], sc->ret);
     }
@@ -34607,7 +34763,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      ret_seed_holds drops the seed and the return answers the box */
   else if (sc->ret_rbs_seeded && (sc->ret == TY_INT || sc->ret == TY_BIGINT)) {   /* (or the Bignum slot the seed took) */
     TyKind br = sc->body >= 0 ? infer_type(c, sc->body) : TY_UNKNOWN;
-    if (has_ret && has_ret[s]) br = ty_unify(br, ret_acc[s]);
+    if (has_ret) br = ty_unify(br, ret_acc);
     if (br == TY_POLY) hbr = TY_POLY;
   }
   if (replaced_ret_seed_gives_way(c, s)) ch = 1;
@@ -34623,7 +34779,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
        program worse than not declaring it at all (#3518). */
     else if (sc->ret == TY_INT) {
       TyKind br = sc->body >= 0 ? infer_type(c, sc->body) : TY_UNKNOWN;
-      if (has_ret && has_ret[s]) br = ty_unify(br, ret_acc[s]);
+      if (has_ret) br = ty_unify(br, ret_acc);
       if (br == TY_BIGINT) { scope_set_ret(sc, TY_BIGINT); ch = 1; }
     }
     return ch;
@@ -34654,8 +34810,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
        ret_oa_pin says above). */
     if (sc->lowered_ret_open && sc->body >= 0) {
       TyKind br = infer_type(c, sc->body);
-      if (has_ret && has_ret[s] && !ty_is_unknown_or_void(ret_acc[s]))
-        br = ty_is_unknown_or_void(br) ? ret_acc[s] : ty_unify(br, ret_acc[s]);
+      if (has_ret && !ty_is_unknown_or_void(ret_acc))
+        br = ty_is_unknown_or_void(br) ? ret_acc : ty_unify(br, ret_acc);
       if (!ty_is_unknown_or_void(br) && !(ty_is_array(sc->ret) && ty_is_array(br))) {
         TyKind w = sc->lowered_ret_open == 2 || ty_is_unknown_or_void(sc->ret) ? br : ty_unify(sc->ret, br);
         sc->lowered_ret_open = 1;
@@ -34675,7 +34831,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      method instead of nil-widening it to poly. A breaking or finite loop
      still contributes its nil fall-through, as CRuby does. */
   int tail_unreachable = 0;
-  if (!empty_body && has_ret && has_ret[s] &&
+  if (!empty_body && has_ret &&
       nt_kind(nt, sc->body) == NK_StatementsNode) {
     int bn2 = 0; const int *bb2 = nt_arr(nt, sc->body, "body", &bn2);
     if (bn2 > 0) {
@@ -34693,11 +34849,11 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     }
   }
   TyKind r = empty_body ? TY_NIL
-           : tail_unreachable ? ret_acc[s]
+           : tail_unreachable ? ret_acc
            : infer_type(c, sc->body);
   /* a bare `Array.new` tail returns the poly array a marked `[]` tail
      does (mark_empty_literal_tails) */
-  if (r == TY_UNKNOWN && !empty_body && !(has_ret && has_ret[s]) &&
+  if (r == TY_UNKNOWN && !empty_body && !has_ret &&
       an_empty_container_kind(c, sc->body) == 1)
     r = TY_POLY_ARRAY;
   /* A yielding method whose body ends in `if block_given? ... else ... end`
@@ -34723,27 +34879,27 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
          local only widens from there */
       if (!(tn3 > 0 && nt_kind(nt, tb3[tn3 - 1]) == NK_YieldNode)) {
         TyKind bt = tn3 > 0 ? infer_type(c, tb3[tn3 - 1]) : TY_NIL;
-        r = bt != TY_UNKNOWN && has_ret && has_ret[s] ? ty_unify(bt, ret_acc[s]) : bt;
+        r = bt != TY_UNKNOWN && has_ret ? ty_unify(bt, ret_acc) : bt;
         goto ret_decided;
       }
     }
   }
   /* explicit returns within this scope (collected above) */
-  if (!tail_unreachable && has_ret && has_ret[s]) {
+  if (!tail_unreachable && has_ret) {
     /* An empty `[]` / `{}` value is still untyped, and the unify took the
        other values' type for it: `return 1 if b; {}` returned the hash
        pointer through an sp_int. Beside a value of another kind it is a
        container all the same, so the method boxes (the if/else rule). */
     int tk = empty_body ? 0 : an_empty_container_kind(c, sc->body);
-    if (r == TY_UNKNOWN && an_empty_container_disagrees(tk, ret_acc[s])) r = TY_POLY;
-    r = ty_unify(r, ret_acc[s]);
+    if (r == TY_UNKNOWN && an_empty_container_disagrees(tk, ret_acc)) r = TY_POLY;
+    r = ty_unify(r, ret_acc);
     /* ...and where nothing else settles a type (`return [] if d == 0;
        m(d - 1) + [d]`, whose tail waits on the method's own value), once
        the rounds are no longer optimistic the empty literal is the value,
        as it is for an if/else arm (an_empty_arm_join): left UNKNOWN the
        method became a void C function and the recursive call answered
        nil. Only one kind of empty literal, and a tail that is not one. */
-    int ek = ret_empty ? ret_empty[s] : 0;
+    int ek = ret_empty;
     if (r == TY_UNKNOWN && !g_infer_optimistic && !tk && (ek == 1 || ek == 2))
       r = ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
     /* ...and beside nil (`return [] if c; nil`) the value is that container
@@ -34752,9 +34908,9 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     if (r == TY_NIL && !tk && (ek == 1 || ek == 2))
       r = ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
   }
-  if (has_ret && has_ret[s] && ret_empty && ret_empty[s] &&
-      (an_empty_container_disagrees(ret_empty[s] & 1, r) ||
-       an_empty_container_disagrees(ret_empty[s] & 2, r)))
+  if (has_ret && ret_empty &&
+      (an_empty_container_disagrees(ret_empty & 1, r) ||
+       an_empty_container_disagrees(ret_empty & 2, r)))
     r = TY_POLY;
   ret_decided:
   r = sg_override_ret(c, sc, r);
@@ -34828,8 +34984,9 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
       int node = -1, other = -1; TyKind then = TY_UNKNOWN;
       int tail = (!empty_body && !tail_unreachable && sc->body >= 0) ? sc->body : -1;
       if (ty_degraded(comp_ntype_settled(c, tail))) { node = tail; then = comp_ntype_settled(c, tail); }
-      else if (ret_head && ret_next) {
-        for (int rid = ret_head[s]; rid >= 0; rid = ret_next[rid]) {
+      else {
+        for (int rid = comp_ret_first(c, s); rid >= 0; rid = comp_ret_next(c, rid)) {
+          if (irt_is_noblk_ret(x, sc, rid)) continue;
           TyKind rt = return_node_type(c, rid);
           if (ty_degraded(rt)) { node = return_value_node(c, rid); then = rt; break; }
         }
@@ -34842,14 +34999,14 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
            String"; String and its mutable refinement are one kind). */
         TyKind tt = comp_ntype_settled(c, tail);
         if (tt != TY_UNKNOWN) { node = tail; then = tt; }
-        if (ret_head)
-          for (int rid = ret_head[s]; rid >= 0; rid = ret_next[rid]) {
-            TyKind rt = return_node_type(c, rid);
-            if (rt == TY_UNKNOWN) continue;
-            if (node < 0) { node = return_value_node(c, rid); then = rt; continue; }
-            int same = rt == then || ((ty_is_string(rt)) && (ty_is_string(then)));
-            if (!same) { other = return_value_node(c, rid); break; }
-          }
+        for (int rid = comp_ret_first(c, s); rid >= 0; rid = comp_ret_next(c, rid)) {
+          if (irt_is_noblk_ret(x, sc, rid)) continue;
+          TyKind rt = return_node_type(c, rid);
+          if (rt == TY_UNKNOWN) continue;
+          if (node < 0) { node = return_value_node(c, rid); then = rt; continue; }
+          int same = rt == then || ((ty_is_string(rt)) && (ty_is_string(then)));
+          if (!same) { other = return_value_node(c, rid); break; }
+        }
         if (node < 0) { node = tail; then = r; }
       }
       sc->ret_why.node = node; sc->ret_why.other = other; sc->ret_why.prev = sc->ret;
@@ -34878,38 +35035,64 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
       int bn = 0; const int *bb = nt_arr(nt, sc->body, "body", &bn);
       if (bn > 0) pr = proc_ret_of(c, bb[bn - 1]);
     }
-    if (ret_head && ret_next) {
-      for (int id = ret_head[s]; id >= 0; id = ret_next[id]) {
-        int a = nt_ref(nt, id, "arguments"); int an = 0;
-        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-        if (an > 0) pr = ty_unify(pr == TY_UNKNOWN ? TY_UNKNOWN : pr, proc_ret_of(c, av[0]));
-      }
-    }
-    else for (int id = 0; id < nt->count; id++) {
-      NodeKind k = nt_kind(nt, id);
-      if (k == NK_ReturnNode && comp_scope_of(c, id) == sc) {
-        int a = nt_ref(nt, id, "arguments"); int an = 0;
-        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-        if (an > 0) pr = ty_unify(pr == TY_UNKNOWN ? TY_UNKNOWN : pr, proc_ret_of(c, av[0]));
-      }
+    for (int id = comp_ret_first(c, s); id >= 0; id = comp_ret_next(c, id)) {
+      if (irt_is_noblk_ret(x, sc, id)) continue;
+      int a = nt_ref(nt, id, "arguments"); int an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (an > 0) pr = ty_unify(pr == TY_UNKNOWN ? TY_UNKNOWN : pr, proc_ret_of(c, av[0]));
     }
     if (pr != TY_UNKNOWN && sc->ret_proc_ret != (int)pr) { scope_set_ret_proc_ret(sc, (int)pr); ch = 1; }
   }
   return ch;
 }
 
-/* Scope s's explicit returns typed again (the pass collected them before
-   any method's value moved): ret_acc and has_ret from its own return list */
+/* Scope s's explicit returns typed on demand (inside the skip-step recorder
+   so skipped scopes pay nothing for return_node_type): fills x->ret_acc,
+   x->has_ret, and x->ret_empty from scope s's non-noblk ReturnNodes. */
 static void irt_explicit_returns(Compiler *c, int s, IrtCtx *x) {
-  if (!x->ret_head || !x->ret_next) return;
-  x->has_ret[s] = 0;
-  for (int id = x->ret_head[s]; id >= 0; id = x->ret_next[id]) {
-    TyKind rt = (x->ret_narrow && x->ret_narrow[id]) ? x->ret_narrow[id] : return_node_type(c, id);
-    x->ret_acc[s] = x->has_ret[s] ? ty_unify(x->ret_acc[s], rt) : rt;
-    x->has_ret[s] = 1;
-    if (rt == TY_UNKNOWN && x->ret_empty)
-      x->ret_empty[s] |= (char)an_empty_container_kind(c, return_value_node(c, id));
+  x->ret_acc = TY_UNKNOWN;
+  x->has_ret = 0;
+  x->ret_empty = 0;
+  const Scope *sc = &c->scopes[s];
+  for (int id = comp_ret_first(c, s); id >= 0; id = comp_ret_next(c, id)) {
+    if (irt_is_noblk_ret(x, sc, id)) continue;
+    TyKind nr = irt_narrow_get(&x->narrow, id);
+    TyKind rt = nr ? nr : return_node_type(c, id);
+    x->ret_acc = x->has_ret ? ty_unify(x->ret_acc, rt) : rt;
+    x->has_ret = 1;
+    if (rt == TY_UNKNOWN)
+      x->ret_empty |= (char)an_empty_container_kind(c, return_value_node(c, id));
   }
+}
+
+static const char *irt_sc_call_name(const Compiler *c, int s) {
+  if (s <= 0 || s >= c->nscopes) return NULL;
+  /* Calls bound to a type clone still spell the source method's name. */
+  int source = c->scopes[s].ts_source;
+  return c->scopes[source ? source - 1 : s].name;
+}
+
+typedef struct {
+  ANameHash names;
+  char *gqueued;
+  int *gl;
+  int gcap, gn;
+} IrtNameQueue;
+static void irt_nq_push(Compiler *c, IrtNameQueue *q, const char *sn) {
+  if (!sn || an_calls_named_first(c, sn) < 0) return;
+  int g = anh_find(&q->names, sn);
+  if (g < 0) {
+    g = q->names.n;
+    anh_add(&q->names, sn);
+    if (g >= q->gcap) {
+      int ncap = q->gcap ? q->gcap * 2 : 32;
+      q->gqueued = sp_xrealloc(q->gqueued, (size_t)ncap);
+      q->gl = sp_xrealloc(q->gl, sizeof(int) * (size_t)ncap);
+      q->gcap = ncap;
+    }
+    q->gqueued[g] = 0;
+  }
+  if (!q->gqueued[g]) { q->gqueued[g] = 1; q->gl[q->gn++] = g; }
 }
 
 /* The value of a method that ends in a call is its callee's, and the pass
@@ -34919,74 +35102,33 @@ static void irt_explicit_returns(Compiler *c, int s, IrtCtx *x) {
    re-walks the whole program: a 1,200-method chain took 1,203 rounds and
    6 s. Here a method whose value changed has its callers derived again
    at once, from a worklist, so the chain settles in the pass. The callers
-   are found by name (the scopes whose calls, blocks included, use the
-   changed method's name), which over-approximates a dispatch; a
-   caller derived again only reaches the answer a later round would have.
-   Bounded so an oscillation is left to the fixpoint. */
+   are found on demand through the call-name index (an_calls_named_first/next),
+   which over-approximates a dispatch without rebuilding a whole-program call
+   table on every round; a caller derived again only reaches the answer a later
+   round would have. Bounded so an oscillation is left to the fixpoint. */
 static int irt_settle_callers(Compiler *c, IrtCtx *x) {
-  const NodeTable *nt = c->nt;
   int ns = c->nscopes, changed = 0;
   if (ns < 2) return 0;
   /* nothing moved (a settled round): no caller to derive again */
   int any = 0;
   for (int s = 1; s < ns && !any; s++) any = x->moved[s];
   if (!any) return 0;
-  /* The callers by called NAME: one group per distinct name a call uses,
-     holding the scopes that make such a call, each once. A method moving
-     queues its name's group, so the cost is linear in the calls and the
-     scopes however many classes define the name (a name in N classes called
-     from M sites is one group of at most M scopes, not N x M edges). Built
-     only in a pass where a value moved: one walk of the calls, as the pass
-     itself walks the program. */
-  int ncall = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) ncall++;
-  int nb = ncall > 0 ? ncall : 1;
-  int *bhead = sp_xmalloc(sizeof(int) * (size_t)nb);          /* bucket -> group */
-  const char **gname = sp_xmalloc(sizeof(char *) * (size_t)nb);
-  int *gnext = sp_xmalloc(sizeof(int) * (size_t)nb);          /* group chain in its bucket */
-  int *gfirst = sp_xmalloc(sizeof(int) * (size_t)nb);         /* group -> its first member */
-  int *mscope = sp_xmalloc(sizeof(int) * (size_t)nb), *mnext = sp_xmalloc(sizeof(int) * (size_t)nb);
-  int *last = sp_xmalloc(sizeof(int) * (size_t)nb);           /* group -> its last member's scope */
-  for (int b = 0; b < nb; b++) bhead[b] = -1;
-  int ng = 0, nm = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nmv = nt_str(nt, id, "name");
-    int caller = c->nscope[id];
-    if (!nmv || caller < 1 || caller >= ns) continue;
-    unsigned b = sp_strhash(nmv) % (unsigned)nb;
-    int g = bhead[b];
-    while (g >= 0 && !sp_streq(gname[g], nmv)) g = gnext[g];
-    if (g < 0) { g = ng++; gname[g] = nmv; gnext[g] = bhead[b]; bhead[b] = g; gfirst[g] = -1; last[g] = -1; }
-    if (last[g] == caller) continue;   /* calls of one scope are mostly adjacent */
-    last[g] = caller;
-    mscope[nm] = caller; mnext[nm] = gfirst[g]; gfirst[g] = nm; nm++;
-  }
-  /* a scope's group, through its name */
-  int *sgroup = sp_xmalloc(sizeof(int) * (size_t)ns);
-  for (int s = 0; s < ns; s++) {
-    sgroup[s] = -1;
-    /* Calls bound to a type clone still spell the source method's name. */
-    int source = c->scopes[s].ts_source;
-    const char *sn = c->scopes[source ? source - 1 : s].name;
-    if (!sn || s == 0) continue;
-    int g = bhead[sp_strhash(sn) % (unsigned)nb];
-    while (g >= 0 && !sp_streq(gname[g], sn)) g = gnext[g];
-    sgroup[s] = g;
-  }
-  /* two worklists: the name groups a moved method queued, and the scopes
-     their callers are; a scope or a group is queued at most once at a time */
-  int *wl = sp_xmalloc(sizeof(int) * (size_t)ns), *gl = sp_xmalloc(sizeof(int) * (size_t)(ng > 0 ? ng : 1));
-  char *queued = sp_xcalloc((size_t)ns, 1), *gqueued = sp_xcalloc((size_t)(ng > 0 ? ng : 1), 1);
-  int wn = 0, gn = 0;
+  IrtNameQueue nq = {0};
+  int *wl = sp_xmalloc(sizeof(int) * (size_t)ns);
+  char *queued = sp_xcalloc((size_t)ns, 1);
+  int wn = 0;
   for (int s = 1; s < ns; s++)
-    if (x->moved[s] && sgroup[s] >= 0 && !gqueued[sgroup[s]]) { gqueued[sgroup[s]] = 1; gl[gn++] = sgroup[s]; }
+    if (x->moved[s]) irt_nq_push(c, &nq, irt_sc_call_name(c, s));
   long budget = 4L * ns + 64;
   for (;;) {
-    while (gn > 0) {
-      int g = gl[--gn];
-      gqueued[g] = 0;
-      for (int m = gfirst[g]; m >= 0; m = mnext[m])
-        if (!queued[mscope[m]]) { queued[mscope[m]] = 1; wl[wn++] = mscope[m]; }
+    while (nq.gn > 0) {
+      int g = nq.gl[--nq.gn];
+      nq.gqueued[g] = 0;
+      for (int id = an_calls_named_first(c, nq.names.key[g]); id >= 0; id = an_calls_named_next(id)) {
+        int caller = (c->nscope && id >= 0 && id < c->node_cap) ? c->nscope[id] : -1;
+        if (caller < 1 || caller >= ns) continue;
+        if (!queued[caller]) { queued[caller] = 1; wl[wn++] = caller; }
+      }
     }
     if (wn == 0 || budget-- <= 0) break;
     int s = wl[--wn];
@@ -34994,12 +35136,11 @@ static int irt_settle_callers(Compiler *c, IrtCtx *x) {
     irt_explicit_returns(c, s, x);
     TyKind before = c->scopes[s].ret;
     changed |= irt_scope(c, s, x);
-    if (c->scopes[s].ret != before && sgroup[s] >= 0 && !gqueued[sgroup[s]]) {
-      gqueued[sgroup[s]] = 1; gl[gn++] = sgroup[s];
-    }
+    if (c->scopes[s].ret != before) irt_nq_push(c, &nq, irt_sc_call_name(c, s));
   }
-  free(bhead); free(gname); free(gnext); free(gfirst); free(mscope); free(mnext); free(last);
-  free(sgroup); free(wl); free(gl); free(queued); free(gqueued);
+  anh_free(&nq.names);
+  free(nq.gqueued); free(nq.gl);
+  free(wl); free(queued);
   return changed;
 }
 
@@ -35049,44 +35190,49 @@ int isa_guard_class(Compiler *c, int id, int *ret) {
 /* A scope whose return irt_scope derived again to no change, with nothing it
    read moved since, would be derived to no change again: skip it. What it
    read is the owners its inferences and lookups noted (an imemo step record,
-   the scope's own slots first), its entries in the pass's return tables, the
-   node table and the modes the derivation reads. Only a run that moved no
-   owner at all and answered no change is kept, so the state it saw is the
-   state it left. SPINEL_SKIP_CHECK=1 derives a skipped scope anyway and
-   aborts if that moves anything; SPINEL_IRT_SKIP=0 skips nothing. */
+   covering both lazy irt_explicit_returns and irt_scope), its entries in the
+   pass's narrow/noblk tables (hashed by irt_narrow_sig), the node table and
+   the modes the derivation reads. Only a run that moved no owner at all and
+   answered no change is kept, so the state it saw is the state it left.
+   SPINEL_SKIP_CHECK=1 derives a skipped scope anyway and aborts if that moves
+   anything; SPINEL_IRT_SKIP=0 skips nothing. */
 typedef struct {
-  unsigned long at, key;
-  TyKind acc;
-  unsigned long narrow, self;
-  char has, empty, valid;
+  unsigned long at;
+  uint64_t key, narrow, self;
+  char valid;
   int n;
   int *dep;
 } IrtStamp;
 static IrtStamp *g_irt_st;
 static int g_irt_cap;
-static unsigned long irt_mix(unsigned long h, unsigned long v) { return (h ^ v) * 1099511628211UL; }
-static unsigned long irt_skip_key(Compiler *c) {
+static uint64_t irt_mix(uint64_t h, uint64_t v) {
+  h = (h ^ v) * UINT64_C(1099511628211);
+  return h ^ (h >> 33);
+}
+static uint64_t irt_skip_key(Compiler *c) {
   const NodeTable *nt = c->nt;
-  unsigned long h = 1469598103934665603UL;
-  h = irt_mix(h, (unsigned long)(uintptr_t)nt);
-  h = irt_mix(h, (unsigned long)nt->count); h = irt_mix(h, nt->version); h = irt_mix(h, an_nt_net_edits(nt));
-  h = irt_mix(h, (unsigned long)c->nscopes); h = irt_mix(h, (unsigned long)c->nclasses);
-  h = irt_mix(h, c->scope_edit_gen); h = irt_mix(h, comp_scope_index_gen()); h = irt_mix(h, comp_table_gen);
-  h = irt_mix(h, comp_vis_gen); h = irt_mix(h, comp_instantiated_gen);
-  h = irt_mix(h, (unsigned long)g_infer_optimistic);
-  h = irt_mix(h, (unsigned long)c->an.ret_no_new_poly); h = irt_mix(h, (unsigned long)c->an.infer_ignore_brk);
-  h = irt_mix(h, (unsigned long)c->an.final_bind_pass);
+  uint64_t h = UINT64_C(14695981039346656037);
+  h = irt_mix(h, (uint64_t)(uintptr_t)nt);
+  h = irt_mix(h, (uint64_t)(unsigned)nt->count); h = irt_mix(h, (uint64_t)nt->version); h = irt_mix(h, (uint64_t)an_nt_net_edits(nt));
+  h = irt_mix(h, (uint64_t)(unsigned)c->nscopes); h = irt_mix(h, (uint64_t)(unsigned)c->nclasses);
+  h = irt_mix(h, (uint64_t)c->scope_edit_gen); h = irt_mix(h, (uint64_t)comp_scope_index_gen()); h = irt_mix(h, (uint64_t)comp_table_gen);
+  h = irt_mix(h, (uint64_t)comp_vis_gen); h = irt_mix(h, (uint64_t)comp_instantiated_gen);
+  h = irt_mix(h, (uint64_t)(unsigned)g_infer_optimistic);
+  h = irt_mix(h, (uint64_t)(unsigned)c->an.ret_no_new_poly); h = irt_mix(h, (uint64_t)(unsigned)c->an.infer_ignore_brk);
+  h = irt_mix(h, (uint64_t)(unsigned)c->an.final_bind_pass);
   /* (the modes ret_seed_holds and the inferences read) */
-  h = irt_mix(h, (unsigned long)c->an.seed_box_settled); h = irt_mix(h, (unsigned long)g_infer_write_round);
-  h = irt_mix(h, (unsigned long)g_enum_late); h = irt_mix(h, (unsigned long)(an_ie_class_id + 1));
-  h = irt_mix(h, (unsigned long)g_scopes_settled); h = irt_mix(h, (unsigned long)c->range_unheld);
+  h = irt_mix(h, (uint64_t)(unsigned)c->an.seed_box_settled); h = irt_mix(h, (uint64_t)(unsigned)g_infer_write_round);
+  h = irt_mix(h, (uint64_t)(unsigned)g_enum_late); h = irt_mix(h, (uint64_t)(unsigned)(an_ie_class_id + 1));
+  h = irt_mix(h, (uint64_t)(unsigned)g_scopes_settled); h = irt_mix(h, (uint64_t)(unsigned)c->range_unheld);
   return h;
 }
-static unsigned long irt_narrow_sig(const IrtCtx *x, int s) {
-  unsigned long h = 7;
-  if (x->ret_head && x->ret_next && x->has_ret && x->has_ret[s])
-    for (int r = x->ret_head[s]; r >= 0; r = x->ret_next[r])
-      h = irt_mix(irt_mix(h, (unsigned long)r), x->ret_narrow ? (unsigned long)x->ret_narrow[r] : 0);
+static uint64_t irt_narrow_sig(Compiler *c, const IrtCtx *x, int s) {
+  uint64_t h = 7;
+  const Scope *sc = &c->scopes[s];
+  for (int r = comp_ret_first(c, s); r >= 0; r = comp_ret_next(c, r)) {
+    if (irt_is_noblk_ret(x, sc, r)) continue;
+    h = irt_mix(irt_mix(h, (uint64_t)(unsigned)r), (uint64_t)(unsigned)irt_narrow_get(&x->narrow, r));
+  }
   return h;
 }
 /* the scope a run left is the one it found, but for what its readers keep
@@ -35105,15 +35251,21 @@ static int irt_scope_kept(const Scope *was, const Scope *now) {
 }
 /* the scope's own fields, the ones irt_scope reads that no setter counts
    (its seeds, pins and marks) among them */
-static unsigned long irt_scope_sig(const Scope *s) {
+static uint64_t irt_scope_sig(const Scope *s) {
   Scope a;
   irt_scope_plain(&a, s);
   const unsigned char *p = (const unsigned char *)&a;
-  unsigned long h = 1469598103934665603UL;
-  for (size_t i = 0; i < sizeof a; i++) h = (h ^ p[i]) * 1099511628211UL;
+  uint64_t h = UINT64_C(14695981039346656037);
+  size_t i = 0;
+  for (; i + sizeof(uint64_t) <= sizeof a; i += sizeof(uint64_t)) {
+    uint64_t w;
+    memcpy(&w, p + i, sizeof w);
+    h = irt_mix(h, w);
+  }
+  for (; i < sizeof a; i++) h = irt_mix(h, (uint64_t)p[i]);
   return h;
 }
-static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
+static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, uint64_t key) {
   static int on = -1, check = 0;
   if (on < 0) {
     const char *e = getenv("SPINEL_IRT_SKIP");
@@ -35121,7 +35273,7 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
     e = getenv("SPINEL_SKIP_CHECK");
     check = e && e[0] && e[0] != '0';
   }
-  if (!on) return irt_scope(c, s, x);
+  if (!on) { irt_explicit_returns(c, s, x); return irt_scope(c, s, x); }
   /* (another compilation's, or edit counts begun again: none stands) */
   static const Compiler *kc;
   static unsigned long k_edits;
@@ -35138,11 +35290,9 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
     g_irt_cap = ncap;
   }
   IrtStamp *st = &g_irt_st[s];
-  TyKind acc = x->has_ret && x->has_ret[s] && x->ret_acc ? x->ret_acc[s] : TY_UNKNOWN;
-  char has = x->has_ret ? x->has_ret[s] : 0, empty = x->ret_empty ? x->ret_empty[s] : 0;
-  unsigned long narrow = irt_narrow_sig(x, s);
-  int same = st->valid && st->key == key && st->acc == acc && st->has == has && st->empty == empty &&
-             st->narrow == narrow && imemo_owners_stand(st->dep, st->n, st->at) && st->self == irt_scope_sig(&c->scopes[s]);
+  uint64_t narrow = irt_narrow_sig(c, x, s);
+  int same = st->valid && st->key == key && st->narrow == narrow &&
+             imemo_owners_stand(st->dep, st->n, st->at) && st->self == irt_scope_sig(&c->scopes[s]);
   if (same && !check) return 0;
   /* (the scope as it was: a run that left a field of it changed without an
      owner's move, a mark of its own, is no quiet one) */
@@ -35150,6 +35300,7 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
   memcpy(&snap, &c->scopes[s], sizeof snap);
   unsigned long at = comp_ty_edits, moves = comp_owner_moves;
   int rec = imemo_step_open(s);
+  irt_explicit_returns(c, s, x);
   int ch = irt_scope(c, s, x);
   static int dep[IMEMO_STEP_DEPS];
   int n = imemo_step_close(rec, dep);
@@ -35160,9 +35311,9 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
             ch ? "changed it" : comp_owner_moves != moves ? "moved an owner" : "changed a field of the scope");
     abort();
   }
-  st->valid = quiet && n >= 0;
+  st->valid = (char)(quiet && n >= 0);
   if (st->valid) {
-    st->at = at; st->key = key; st->acc = acc; st->has = has; st->empty = empty; st->narrow = narrow;
+    st->at = at; st->key = key; st->narrow = narrow;
     st->self = irt_scope_sig(&c->scopes[s]);
     st->n = n;
     st->dep = sp_xrealloc(st->dep, sizeof(int) * (size_t)(n + 1));
@@ -35170,115 +35321,191 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, unsigned long key) {
   }
   return ch;
 }
+
+static void irt_collect_noblk_cond(Compiler *c, int id, IrtIdSet *noblk) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "subsequent") >= 0) return;   /* an else arm: not a plain guard */
+  /* only a guard at the method's top level stops every blockless call:
+     one under `if x.nil?` lets the call with an x run on to the body,
+     and typed as the guard's nil it printed nil for a found index
+     (#5097). A nested guard's return is an ordinary return, and so is
+     one after an early return, which the blockless call can answer
+     instead. */
+  Scope *gs = comp_scope_of(c, id);
+  int gn = 0; const int *gb = gs && gs->body >= 0 ? nt_arr(nt, gs->body, "body", &gn) : NULL;
+  int top = 0;
+  for (int k = 0; k < gn && !top; k++) top = gb[k] == id;
+  if (!top) return;
+  int stm = nt_ref(nt, id, "statements");
+  int sn = 0; const int *sb = stm >= 0 ? nt_arr(nt, stm, "body", &sn) : NULL;
+  for (int k = 0; k < sn; k++)
+    if (nt_kind(nt, sb[k]) == NK_ReturnNode && !return_before(c, (int)(gs - c->scopes), sb[k]))
+      irt_idset_add(noblk, sb[k]);
+}
+
+/* True when node n appears directly in some StatementsNode's body. Uses the
+   parent map directly when n has at most one parent slot; falls back to a lazy
+   StatementsNode scan only for DAG-shared nodes (par_nref > 1). */
+static int irt_in_stmt_pos(Compiler *c, int n, char **stmt_pos_p) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || n >= nt->count) return 0;
+  const int *par = comp_parent_map(c);
+  if (par && nt->par_nref && n < nt->par_cap && nt->par_nref[n] <= 1) {
+    int p = par[n];
+    if (p < 0 || nt_kind(nt, p) != NK_StatementsNode) return 0;
+    int bn = 0; const int *bb = nt_arr(nt, p, "body", &bn);
+    for (int k = 0; k < bn; k++) if (bb[k] == n) return 1;
+    return 0;
+  }
+  if (!*stmt_pos_p) {
+    char *sp = (char *)calloc((size_t)nt->count, 1);
+    if (!sp) return 1;
+    NT_FOREACH_KIND(nt, NK_StatementsNode, sn) {
+      int bn = 0; const int *bb = nt_arr(nt, sn, "body", &bn);
+      for (int k = 0; k < bn; k++) if (bb[k] >= 0 && bb[k] < nt->count) sp[bb[k]] = 1;
+    }
+    *stmt_pos_p = sp;
+  }
+  return (*stmt_pos_p)[n];
+}
+
 int infer_return_types(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   int ns = c->nscopes;
-  /* Accumulate each scope's explicit-return type in a single node pass.
-     The naive form rescanned every node for every scope (O(scopes*nodes));
-     on a large input that dominates. Group ReturnNodes by their owning scope
-     once instead. */
-  TyKind *ret_acc = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)ns);
-  char *has_ret = (char *)sp_xcalloc((size_t)ns, 1);
-  /* per scope, the kinds (an_empty_container_kind bits) of the empty `[]` /
-     `{}` its explicit returns answer: untyped, they vanish from ret_acc */
-  char *ret_empty = (char *)sp_xcalloc((size_t)(ns > 0 ? ns : 1), 1);
-  /* Also chain each scope's ReturnNodes (ret_head[scope] -> id -> ret_next[id]),
-     so the proc-return block below walks a scope's returns instead of rescanning
-     every node per proc-returning scope. */
-  int *ret_head = (int *)malloc((size_t)(ns > 0 ? ns : 1) * sizeof(int));
-  int *ret_next = (int *)sp_xmalloc((size_t)(nt->count > 0 ? nt->count : 1) * sizeof(int));
-  if (ret_head) for (int i = 0; i < ns; i++) ret_head[i] = -1;
+  (void)comp_ret_first(c, 0);   /* ensure per-scope ReturnNode index is current */
+  char *moved = sp_xcalloc((size_t)(ns > 0 ? ns : 1), 1);
+  IrtCtx x = {0};
+  x.moved = moved;
+
   /* `return v if v.is_a?(K)` with a user class K: that return can only ever
      yield a K, so type it K instead of v's (wider) static type. Without this
      a String-typed param made the method String|K, and dispatching a user
      method named after a builtin (URI#join) on the union collapsed to the
-     builtin String signature (#3259). */
-  TyKind *ret_narrow = (TyKind *)calloc((size_t)(nt->count > 0 ? nt->count : 1), sizeof(TyKind));
-  if (ret_narrow)
-    NT_FOREACH_KIND(nt, NK_IfNode, id) {
-      int rn = -1, kcid = isa_guard_class(c, id, &rn);
-      if (kcid >= 0) ret_narrow[rn] = ty_object(kcid);
+     builtin String signature (#3259). Drive from the kind-query calls via
+     an_calls_named_first and the parent map instead of scanning all IfNodes. */
+  {
+    const int *par = comp_parent_map(c);
+    int need_full = !par || !nt->par_nref;
+    static const char *const kq[3] = { "is_a?", "kind_of?", "instance_of?" };
+    for (int qi = 0; qi < 3 && !need_full; qi++) {
+      for (int pred = an_calls_named_first(c, kq[qi]); pred >= 0; pred = an_calls_named_next(pred)) {
+        if (pred >= nt->count || pred >= nt->par_cap || nt->par_nref[pred] > 1) { need_full = 1; break; }
+        int ifn = par[pred];
+        if (ifn < 0 || nt_kind(nt, ifn) != NK_IfNode || nt_ref(nt, ifn, "predicate") != pred) continue;
+        int rn = -1, kcid = isa_guard_class(c, ifn, &rn);
+        if (kcid >= 0) irt_narrow_set(&x.narrow, rn, ifn, ty_object(kcid));
+      }
     }
-  if (ret_acc && has_ret) {
-    /* `return x unless block_given?` (or `if !block_given?`) in a yielding
-       method: the return a BLOCKLESS call answers. Its type is kept apart
-       (Scope.ret_noblock) so the call with a block, which the inliner
-       specializes with the guard folded away, reads the body proper: the
-       union of an Enumerator with the memo `each_with_object` answers was
-       neither. The guarded returns are found from their guard, since a
-       return node does not know its parent. */
-    unsigned char *noblk = NULL;
-    if (an_calls_named_first(c, "block_given?") >= 0) {
-      noblk = (unsigned char *)sp_xcalloc((size_t)(nt->count ? nt->count : 1), 1);
-      static const NodeKind cond_kinds[2] = { NK_UnlessNode, NK_IfNode };
-      for (int ck = 0; noblk && ck < 2; ck++) {
-        NT_FOREACH_KIND(nt, cond_kinds[ck], id) {
-          NodeKind gk = cond_kinds[ck];
-          int pred = nt_ref(nt, id, "predicate");
-          if (pred < 0) continue;
-          int bg = -1;
-          if (gk == NK_UnlessNode) bg = pred;
-          else if (nt_kind(nt, pred) == NK_CallNode && nt_name_is(nt, pred, SYM_NOT_OP)) bg = nt_ref(nt, pred, "receiver");
-          if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || nt_ref(nt, bg, "receiver") >= 0) continue;
-          const char *bn = nt_str(nt, bg, "name");
-          if (!bn || !sp_streq(bn, "block_given?")) continue;
-          if (nt_ref(nt, id, "subsequent") >= 0) continue;   /* an else arm: not a plain guard */
-          /* only a guard at the method's top level stops every blockless call:
-             one under `if x.nil?` lets the call with an x run on to the body,
-             and typed as the guard's nil it printed nil for a found index
-             (#5097). A nested guard's return is an ordinary return, and so is
-             one after an early return, which the blockless call can answer
-             instead. */
-          Scope *gs = comp_scope_of(c, id);
-          int gn = 0; const int *gb = gs && gs->body >= 0 ? nt_arr(nt, gs->body, "body", &gn) : NULL;
-          int top = 0;
-          for (int k = 0; k < gn && !top; k++) top = gb[k] == id;
-          if (!top) continue;
-          int stm = nt_ref(nt, id, "statements");
-          int sn = 0; const int *sb = stm >= 0 ? nt_arr(nt, stm, "body", &sn) : NULL;
-          for (int k = 0; k < sn; k++)
-            if (nt_kind(nt, sb[k]) == NK_ReturnNode && !return_before(c, (int)(gs - c->scopes), sb[k])) noblk[sb[k]] = 1;
+    if (need_full) {
+      irt_narrow_clear(&x.narrow);
+      NT_FOREACH_KIND(nt, NK_IfNode, id) {
+        int rn = -1, kcid = isa_guard_class(c, id, &rn);
+        if (kcid >= 0) irt_narrow_set(&x.narrow, rn, id, ty_object(kcid));
+      }
+    }
+  }
+
+  /* `return x unless block_given?` (or `if !block_given?`) in a yielding
+     method: the return a BLOCKLESS call answers. Its type is kept apart
+     (Scope.ret_noblock) so the call with a block, which the inliner
+     specializes with the guard folded away, reads the body proper: the
+     union of an Enumerator with the memo `each_with_object` answers was
+     neither. Drive from `block_given?` calls via the parent map rather than
+     scanning every UnlessNode and IfNode on every round. */
+  {
+    int bg0 = an_calls_named_first(c, "block_given?");
+    if (bg0 >= 0) {
+      const int *par = comp_parent_map(c);
+      int need_full = !par || !nt->par_nref;
+      for (int bg = bg0; bg >= 0 && !need_full; bg = an_calls_named_next(bg)) {
+        if (nt_ref(nt, bg, "receiver") >= 0) continue;
+        if (bg >= nt->count || bg >= nt->par_cap || nt->par_nref[bg] > 1) { need_full = 1; break; }
+        int p = par[bg];
+        if (p < 0) continue;
+        NodeKind pk = nt_kind(nt, p);
+        if (pk == NK_UnlessNode && nt_ref(nt, p, "predicate") == bg) {
+          irt_collect_noblk_cond(c, p, &x.noblk);
+        } else if (pk == NK_CallNode && nt_name_is(nt, p, SYM_NOT_OP) && nt_ref(nt, p, "receiver") == bg) {
+          if (p >= nt->count || p >= nt->par_cap || nt->par_nref[p] > 1) { need_full = 1; break; }
+          int gp = par[p];
+          if (gp >= 0 && nt_kind(nt, gp) == NK_IfNode && nt_ref(nt, gp, "predicate") == p)
+            irt_collect_noblk_cond(c, gp, &x.noblk);
+        }
+      }
+      if (need_full) {
+        static const NodeKind cond_kinds[2] = { NK_UnlessNode, NK_IfNode };
+        for (int ck = 0; ck < 2; ck++) {
+          NT_FOREACH_KIND(nt, cond_kinds[ck], id) {
+            NodeKind gk = cond_kinds[ck];
+            int pred = nt_ref(nt, id, "predicate");
+            if (pred < 0) continue;
+            int bg = -1;
+            if (gk == NK_UnlessNode) bg = pred;
+            else if (nt_kind(nt, pred) == NK_CallNode && nt_name_is(nt, pred, SYM_NOT_OP)) bg = nt_ref(nt, pred, "receiver");
+            if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || nt_ref(nt, bg, "receiver") >= 0) continue;
+            const char *bn = nt_str(nt, bg, "name");
+            if (!bn || !sp_streq(bn, "block_given?")) continue;
+            irt_collect_noblk_cond(c, id, &x.noblk);
+          }
         }
       }
     }
+    /* Compute each yielding scope's blockless guard return type once before
+       updating Scope.ret_noblock so unchanged scopes are not touched twice
+       (reset to TY_UNKNOWN then restored) on every round. Index by scope id
+       so methods without guards do not linearly scan guarded scopes. */
+    TyKind *nb_ty = NULL;
+    unsigned char *nb_has = NULL;
+    if (x.noblk.n > 0) {
+      nb_ty = sp_xmalloc(sizeof(TyKind) * (size_t)ns);
+      nb_has = sp_xcalloc((size_t)ns, 1);
+      for (int i = 0; i < x.noblk.n; i++) {
+        int id = x.noblk.ids[i];
+        Scope *rs = comp_scope_of(c, id);
+        if (!rs || !rs->yields) continue;
+        int si = (int)(rs - c->scopes);
+        if (si < 0 || si >= ns) continue;
+        TyKind nr = irt_narrow_get(&x.narrow, id);
+        TyKind rt = nr ? nr : return_node_type(c, id);
+        if (!nb_has[si]) { nb_has[si] = 1; nb_ty[si] = rt; }
+        else nb_ty[si] = nb_ty[si] == TY_UNKNOWN ? rt : ty_unify(nb_ty[si], rt);
+      }
+    }
     for (int s = 1; s < ns; s++) {
+      Scope *sc = &c->scopes[s];
+      int has = nb_has && sc->yields && nb_has[s];
+      if (!has && sc->ret_noblock == TY_UNKNOWN) continue;
       /* A tail conditional re-derives its blockless value in irt_scope.
          Keep that fact available to callers visited before the callee.
          Shared String storage needs it during late inference; leave the
          default build's return convergence unchanged. */
-      if (c->scopes[s].yields &&
-          block_given_tail_then_last(c, scope_body_last(c, s)) >= 0) continue;
-      scope_set_ret_noblock(&c->scopes[s], TY_UNKNOWN);
-    }
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      Scope *rs = comp_scope_of(c, id);
-      if (!rs) continue;
-      int si = (int)(rs - c->scopes);
-      if (si < 0 || si >= ns) continue;
-      TyKind rt = (ret_narrow && ret_narrow[id]) ? ret_narrow[id] : return_node_type(c, id);
-      if (noblk && noblk[id] && rs->yields) {
-        scope_set_ret_noblock(rs, rs->ret_noblock == TY_UNKNOWN ? rt : ty_unify(rs->ret_noblock, rt));
+      if (sc->yields && block_given_tail_then_last(c, scope_body_last(c, s)) >= 0) {
+        if (has) {
+          TyKind cur = sc->ret_noblock;
+          scope_set_ret_noblock(sc, cur == TY_UNKNOWN ? nb_ty[s] : ty_unify(cur, nb_ty[s]));
+        }
         continue;
       }
-      ret_acc[si] = has_ret[si] ? ty_unify(ret_acc[si], rt) : rt;
-      has_ret[si] = 1;
-      if (rt == TY_UNKNOWN && ret_empty)
-        ret_empty[si] |= (char)an_empty_container_kind(c, return_value_node(c, id));
-      if (ret_head && ret_next) { ret_next[id] = ret_head[si]; ret_head[si] = id; }
+      scope_set_ret_noblock(sc, has ? nb_ty[s] : TY_UNKNOWN);
     }
-    free(noblk);
+    if (nb_has && nb_has[0]) {
+      TyKind cur = c->scopes[0].ret_noblock;
+      scope_set_ret_noblock(&c->scopes[0], cur == TY_UNKNOWN ? nb_ty[0] : ty_unify(cur, nb_ty[0]));
+    }
+    free(nb_ty);
+    free(nb_has);
   }
-  /* implicit return: the body's value */
-  char *moved = sp_xcalloc((size_t)(ns > 0 ? ns : 1), 1);
-  IrtCtx x = { ret_acc, has_ret, ret_empty, ret_head, ret_next, ret_narrow, moved };
-  unsigned long irt_key = irt_skip_key(c);
+
+  /* implicit and explicit returns per scope (explicit returns computed lazily
+     inside irt_scope_or_skip so skipped scopes pay nothing for them) */
+  uint64_t irt_key = irt_skip_key(c);
   for (int s = 1; s < c->nscopes; s++) {
     TyKind before = c->scopes[s].ret;
     changed |= irt_scope_or_skip(c, s, &x, irt_key);
     if (c->scopes[s].ret != before) moved[s] = 1;
   }
-  if (ret_acc && has_ret) changed |= irt_settle_callers(c, &x);
+  changed |= irt_settle_callers(c, &x);
   free(moved);
 
   /* An abstract base method (`def self.table_name; raise; end`) infers a void
@@ -35337,22 +35564,11 @@ int infer_return_types(Compiler *c) {
       if (!sc->name || (!ty_is_unknown_or_void(sc->ret))) continue;
       if (sc->ret_specialized || sc->ret_rbs_seeded || sc->cs_synth) continue;
       if (sc->ret_oa_pin != TY_UNKNOWN) continue;
+      if (an_calls_named_first(c, sc->name) < 0) continue;
       if (!scope_tail_unresolved_call(c, s)) continue;
-      if (!stmt_pos) {
-        stmt_pos = (char *)calloc((size_t)c->nt->count, 1);
-        if (!stmt_pos) break;
-        NT_FOREACH_KIND(c->nt, NK_StatementsNode, n) {
-          int bn2 = 0; const int *bb2 = nt_arr(c->nt, n, "body", &bn2);
-          for (int k = 0; k < bn2; k++) if (bb2[k] >= 0) stmt_pos[bb2[k]] = 1;
-        }
-      }
       int value_used = 0;
-      for (int n = 0; n < c->nt->count && !value_used; n++) {
-        if (stmt_pos[n]) continue;
-        NodeKind nk = nt_kind(c->nt, n);
-        if (nk != NK_CallNode) continue;
-        const char *nnm = nt_str(c->nt, n, "name");
-        if (nnm && sp_streq(nnm, sc->name)) value_used = 1;
+      for (int n = an_calls_named_first(c, sc->name); n >= 0 && !value_used; n = an_calls_named_next(n)) {
+        if (!irt_in_stmt_pos(c, n, &stmt_pos)) value_used = 1;
       }
       /* Only when it moves. This assigned and reported unconditionally, so a
          return already settled on POLY answered "changed" every round and the
@@ -35373,7 +35589,8 @@ int infer_return_types(Compiler *c) {
     else sc->ret_oa_pin = TY_UNKNOWN;
   }
 
-  free(ret_acc); free(has_ret); free(ret_empty); free(ret_head); free(ret_next); free(ret_narrow);
+  irt_narrow_free(&x.narrow);
+  irt_idset_free(&x.noblk);
   return changed;
 }
 

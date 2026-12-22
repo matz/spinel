@@ -12999,6 +12999,9 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
     int bcls = biec >= 0 ? biec : bsc ? bsc->class_id : -1;
     /* (self's chain owns the name ahead of Object, as the codegen twin asks it: cplan_bare_owned) */
     int shadowed = cplan_bare_owned(c, id, cplan_bare_self_at(c, id, biec, -1));
+    /* Module#name precedes Object's def even when their return types differ. */
+    if (biec < 0 && is_class_name_name(name) && call_is_cmethod_class_name(c, id))
+      return *out = TY_STRING, 1;
     /* A callee that yields carries a block parameter in its C signature,
        which the arm below is what establishes: answering here left the call
        site and the definition disagreeing about the signature. */

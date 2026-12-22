@@ -34424,12 +34424,41 @@ int block_next_value_nullable(Compiler *c, int blk) {
 static int block_jumps_nil(Compiler *c, int blk) {
   return block_next_value_nullable(c, blk) || block_jump_kind_nil(c, blk, NK_BreakNode);
 }
+/* The `return` nodes of def `def`, as block_jumps_d finds them, into a grown
+   *out the caller frees; how many, or -1 when the body is too deep to walk.
+   A walk asks them at every call of the method, so each def's body is gone
+   over once while the tree stands. */
+static struct { const NodeTable *nt; int count, cap; unsigned version; unsigned long edits; int **v, *n; } dret;
+static int def_returns(const NodeTable *nt, int def, int **out) {
+  unsigned long edits = nt->edits - nt->int_edits;
+  *out = NULL;
+  if (dret.nt != nt || dret.count != nt->count || dret.version != nt->version || dret.edits != edits) {
+    for (int i = 0; i < dret.cap; i++) free(dret.v[i]);
+    free(dret.v); free(dret.n);
+    dret.cap = nt->count;
+    dret.v = sp_xcalloc((size_t)(dret.cap ? dret.cap : 1), sizeof *dret.v);
+    dret.n = sp_xcalloc((size_t)(dret.cap ? dret.cap : 1), sizeof *dret.n);   /* (0: not asked yet, else the count + 2) */
+    dret.nt = nt; dret.count = nt->count; dret.version = nt->version; dret.edits = edits;
+  }
+  if (!dret.n[def]) {
+    int n = 0, cap = 0;
+    int deep = block_jumps_d(nt, nt_ref(nt, def, "body"), NK_ReturnNode, &dret.v[def], &n, &cap, 0) < 0;
+    dret.n[def] = (deep ? -1 : n) + 2;
+  }
+  int n = dret.n[def] - 2;
+  if (n > 0) {
+    *out = sp_xmalloc(sizeof **out * (size_t)n);
+    memcpy(*out, dret.v[def], sizeof **out * (size_t)n);
+  }
+  return n;
+}
 /* Each value a jump of kind k out of block blk hands on is the array's */
 static int elem_slots_jumps(Compiler *c, int blk, NodeKind k, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
-  int *jv = NULL, n = 0, cap = 0, r = 0;
-  int bb = nt_ref(nt, blk, "body");
-  if (block_jumps_d(nt, bb, k, &jv, &n, &cap, 0) < 0) r |= fn(c, NULL, ELEM_SLOT_UNKNOWN, 1, ud);
+  int *jv = NULL, n = 0, cap = 0, r = 0, deep;
+  if (k == NK_ReturnNode && nt_kind(nt, blk) == NK_DefNode) deep = (n = def_returns(nt, blk, &jv)) < 0;
+  else deep = block_jumps_d(nt, nt_ref(nt, blk, "body"), k, &jv, &n, &cap, 0) < 0;
+  if (deep) r |= fn(c, NULL, ELEM_SLOT_UNKNOWN, 1, ud);
   for (int i = 0; i < n; i++) r |= elem_slots_d(c, jv[i], tail, depth + 1, fn, ud);
   free(jv);
   return r;
@@ -34781,8 +34810,8 @@ static int nullable_elem_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, vo
 /* Can the Array method `mi` answers, at its tail or a `return`, hold a nil? */
 static int method_elem_nilable(Compiler *c, VoWalk *w, int mi, int depth) {
   if (vo_walk_node(w, scope_body_last(c, mi), depth + 1)) return 1;
-  int def = c->scopes[mi].def_node, n = 0, cap = 0, r = 0, *jv = NULL;
-  if (def >= 0) r = block_jumps_d(c->nt, nt_ref(c->nt, def, "body"), NK_ReturnNode, &jv, &n, &cap, 0) < 0;
+  int def = c->scopes[mi].def_node, *jv = NULL;
+  int n = def >= 0 ? def_returns(c->nt, def, &jv) : 0, r = n < 0;
   for (int i = 0; i < n && !r; i++) r = vo_walk_node(w, jv[i], depth + 1);
   free(jv);
   return r;

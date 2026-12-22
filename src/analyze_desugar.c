@@ -50840,7 +50840,9 @@ int desugar_nil_count_arg(Compiler *c) {
     TyKind at = ak == NK_NilNode ? TY_NIL : infer_type(c, arg);
     int asked = 0;
     if (at != TY_NIL) {
-      if (at == TY_INT ? !nil_count_may_be_nil(c, arg) : at != TY_POLY) continue;
+      /* (a value of no type yet the code may give a nil, as an attribute
+         nothing writes: `a.max(cfg.n)`, asked as an Integer that may be one) */
+      if (at == TY_INT || at == TY_UNKNOWN ? !nil_count_may_be_nil(c, arg) : at != TY_POLY) continue;
       asked = 1;
     }
     else if (ak != NK_NilNode && ak != NK_LocalVariableReadNode) asked = 1;

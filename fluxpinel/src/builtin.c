@@ -1401,13 +1401,17 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     *out = obj;
     return 1;
   }
-  if (!blk && argc == 0 && fx_bsub_tail(recv)) {
-    if (!strcmp(name, "dup") || !strcmp(name, "clone")) { *out = fx_bsub_copy(recv, name[0] == 'c'); return 1; }
-    if (!strcmp(name, "to_h") && fx_hashsub_of(recv)) {
+  if (!blk && fx_bsub_tail(recv)) {
+    int ckw = argc == 1 && fx_timesub_of(recv) && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
+    if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
+      *out = fx_bsub_copy_kw(recv, name[0] == 'c', ckw ? argv[0] : sp_box_nil());
+      return 1;
+    }
+    if (argc == 0 && !strcmp(name, "to_h") && fx_hashsub_of(recv)) {
       *out = fx_hash_box(fx_hash_dup((sp_PolyPolyHash *)recv.v.p));
       return 1;
     }
-    if (!strcmp(name, "to_a") && fx_arysub_of(recv)) {
+    if (argc == 0 && !strcmp(name, "to_a") && fx_arysub_of(recv)) {
       SP_GC_ROOT_RBVAL(recv);
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
@@ -1525,6 +1529,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     if (fx_block_unused(recv, name, argc)) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   }
+  if (fx_timesub_of(recv) && !fx_timesub_of(recv)->inited && fx_rs_own_of("Time", name))
+    fx_timesub_check(recv);
   /* the core methods and the helpers call one sp_poly_* function of the
      runtime, as a wrapper does: no shadow (fx_trace_shadow) */
   if (fx_core(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
@@ -1898,6 +1904,15 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   /* fork { }: the self of any method of the program (an instance, a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);
+  if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize")) {
+    fx_timesub_init(recv, argc, argv, blk);
+    return recv;
+  }
+  if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize_copy")) {
+    if (argc != 1) fx_arity_error(argc, 1, 1, 0);
+    fx_timesub_copy_init(recv, argv[0]);
+    return recv;
+  }
   /* a send reaches it: obj.send(:puts, "x"). A builtin class with a public
      method of the name that Fluxpinel lacks keeps its gap. */
   if (!check && !blk && fx_kernel_private(name) && (plain || !fx_builtin_responds(recv, name))) {
@@ -2176,6 +2191,7 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     return 1;
   }
   if (!strcmp(name, "Float") && argc == 1) {
+    fx_timesub_check(argv[0]);
     *out = sp_box_float(sp_poly_Float(argv[0]));
     return 1;
   }
@@ -2192,6 +2208,7 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   if (!strcmp(name, "String") && argc == 1) { *out = fx_kernel_String(argv[0]); return 1; }
   /* Rational(a), Rational(a, b) and exception: false */
   if (!strcmp(name, "Rational") && argc >= 1 && argc <= 3) {
+    fx_timesub_check(argv[0]);
     int raise = 1;
     if (fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
       raise = fx_kw_exception(argv[argc - 1]);

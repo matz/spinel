@@ -936,6 +936,13 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
+/* the hash of an instance of a Time subclass by the class's own hash: TRUE
+   with it in *h, FALSE where the instant decides. Raises for an uninitialized
+   instance. NULL in a program with no such class. */
+extern sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h);
+/* raises where one of two boxed Times being compared is an uninitialized
+   instance of a subclass. NULL in a program with no such class. */
+extern void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b);
 /* is program class cls_id a blank slate (class X < BasicObject) that lacks
    method m: Object's universal names are not its (generated
    sp_blank_slate_rt). NULL in a program with no such class. */

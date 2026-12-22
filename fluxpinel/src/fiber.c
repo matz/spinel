@@ -853,6 +853,8 @@ static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
     *out = sp_box_int(0);
     return 1;
   }
+  if (fx_timesub_of(argv[0]))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", fx_class_of(argv[0])->name));
   sp_float s = sp_poly_to_f(argv[0]);
   if (s < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
   FX_UNLOCKED(sp_sleep(s));

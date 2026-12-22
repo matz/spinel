@@ -905,6 +905,7 @@ static int fx_dir_glob(const char *name, int argc, sp_RbVal *argv, const FxBlock
 /* A time of File.utime: a Time's seconds and nanoseconds, or a number of
    seconds (a Float or a Rational carries a fraction). */
 static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec) {
+  fx_timesub_check(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) {
     const sp_Time *t = (const sp_Time *)v.v.p;
     *nsec = t->tv_nsec;

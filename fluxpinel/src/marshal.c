@@ -16,6 +16,24 @@
 
 static sp_marshal_vt fx_marshal_kernel;   /* the vtable of the kernel, or zero */
 
+/* In-progress Time-subclass records during Marshal.dump: a Time takes its
+   link id only after its ivars, so a recursive reference through its own
+   ivars would otherwise re-enter obj_dump without hitting sp_mar_written. */
+typedef struct FxMarActive {
+  const sp_mar_buf *b;
+  const void *p;
+  struct FxMarActive *prev;
+} FxMarActive;
+
+static SP_TLS FxMarActive *fx_mar_active;
+
+/* _dump and _load are not run for a class of the program: of a subclass of
+   Time, whose own record is _dump's, the plain form would be the wrong data. */
+static void fx_marshal_time_hooks(const FxClass *k) {
+  if (fx_find_method(k, sp_sym_intern("_dump")) || fx_find_smethod(k, sp_sym_intern("_load")))
+    fx_gap(sp_sprintf("Marshal of %s, a Time subclass with _dump or _load", k->name));
+}
+
 /* The slots of the ivars of an object of the program: o->iv, which has a
    slot for each ivar that a write made, as instance_variables lists, the
    slots a remove_instance_variable took aside. */
@@ -58,10 +76,7 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   FxClass *c = fx_class_by_id(cls_id);
   if (!c || c->native) return 0;
   if (c->anon) sp_raise_cls("TypeError", sp_sprintf("can't dump anonymous class %s", c->name));
-  sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c)
-                                    ? (fx_is_array_class(c) ? SP_BUILTIN_POLY_ARRAY
-                                       : fx_is_hash_class(c) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF)
-                                    : cls_id);
+  sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c) ? fx_bsub_cls_id(c) : cls_id);
   SP_GC_ROOT_RBVAL(self);
   int has_md = 0;
   FX_HOOKED(has_md = sp_poly_truthy(fx_respond_to(self, sp_box_sym(sp_sym_intern("marshal_dump")), sp_box_bool(1))));
@@ -71,11 +86,14 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     FX_HOOKED(data = fx_send_v(self, "marshal_dump", 0, NULL, NULL, 0, NULL));
     if (fx_class_of(data) == c)
       sp_raise_cls("RuntimeError", sp_sprintf("%s#marshal_dump returned same class instance", c->name));
+    /* a Time takes its link id after its own record; a `U` record takes it here */
+    if (fx_timesub_of(self)) sp_mar_remember(b, p);
     sp_mar_b(b, 'U');
     sp_mar_sym(b, c->name);
     sp_mar_w(b, data);
     return 1;
   }
+  if (fx_timesub_of(self)) fx_marshal_time_hooks(c);
   const FxClass *rk = fx_record_of(c);
   if (rk) {
     /* a Struct or Data: `S`, the class, and the name and value of each member */
@@ -92,8 +110,38 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     const FxSubTail *t = fx_bsub_tail(self);
     const FxObject *h = t && fx_is_fx_object(t->ivars) ? (const FxObject *)t->ivars.v.p : NULL;
     long n = h ? fx_marshal_nivars(c, h) : 0;
+    if (fx_timesub_of(self)) {
+      fx_timesub_check(self);
+      for (FxMarActive *a = fx_mar_active; a; a = a->prev)
+        if (a->b == b && a->p == p) sp_raise_cls("RuntimeError", "can't dump recursive object using _dump()");
+      sp_mar_w_bsub(b, c->name, self, n);
+      if (n) {
+        FxMarActive *volatile prev = fx_mar_active;
+        FxMarActive act = { b, p, prev };
+        int nroots = sp_gc_nroots;
+        jmp_buf jb;
+        if (setjmp(jb) == 0) {
+          sp_exc_arm(jb);
+          fx_mar_active = &act;
+          fx_marshal_ivars(b, c, h, n);
+          sp_exc_disarm();
+          fx_mar_active = prev;
+        } else {
+          const char *ecls = sp_exc_cur_cls(), *emsg = sp_exc_cur_msg();
+          void *eobj = sp_exc_cur_obj();
+          sp_exc_disarm();
+          sp_gc_nroots = nroots;
+          fx_mar_active = prev;
+          if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+          sp_fiber_reraise(ecls, emsg, eobj);
+        }
+      }
+      sp_mar_w_bsub_end(b, self);
+      return 1;
+    }
     sp_mar_w_bsub(b, c->name, self, n);
     if (n) fx_marshal_ivars(b, c, h, n);
+    sp_mar_w_bsub_end(b, self);
     return 1;
   }
   const FxObject *o = (const FxObject *)p;
@@ -124,8 +172,10 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
       *ok = 0;
       return sp_box_nil();
     }
+    if (fx_is_time_class(k)) FX_HOOKED(fx_marshal_time_hooks(k));
     sp_RbVal v;
     FX_HOOKED(v = fx_is_bsub_class(k) ? fx_bsub_new(k) : fx_new_object(k));
+    if (fx_timesub_of(v)) fx_timesub_of(v)->inited = 1;
     return v;
   }
   if (!fx_is_fx_object(into) && !fx_bsub_tail(into)) {

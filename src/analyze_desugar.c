@@ -18507,7 +18507,9 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
    (`self.class.memo ||= v` in a module the classes include), or a builtin
    without the reader, which raises CRuby's NoMethodError, has no pairing in
    the emitter either and takes the same two calls. So does nil, once the
-   types are settled: it may widen to an object before. A user-object
+   types are settled: it may widen to an object before. So does, then, a
+   receiver no value reaches (`x = []; x[0].a.b ||= 1` where a only raises):
+   the read raises, or never runs. A user-object
    receiver keeps the emitter's own pairing. */
 int desugar_call_or_write_reopen(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -18523,7 +18525,7 @@ int desugar_call_or_write_reopen(Compiler *c, int settled) {
     /* (under defined? nothing runs: the operator write stays, "assignment") */
     if (recv < 0 || !attr || val < 0 || defined_operand(nt, id)) continue;
     TyKind rt = infer_type(c, recv);
-    if (settled ? ty_is_unknown_or_void(rt) : ty_is_nil_void_or_unknown(rt)) continue;
+    if (!settled && ty_is_nil_void_or_unknown(rt)) continue;
     free(wname);
     wname = setter_name_of(attr);
     /* an object of a native class (or a subclass's) that binds both halves,

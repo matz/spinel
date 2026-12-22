@@ -6471,7 +6471,7 @@ static int instance_removal_before(Compiler *c, int site, int cls, const char *n
   return kind;
 }
 int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
-  if (site < 0 || !cplan_chain_undef(c, cls, name)) return 0;
+  if (site < 0 || !elab_name_has_undef(c, name) || !cplan_chain_undef(c, cls, name)) return 0;
   return instance_removal_before(c, site, cls, name, 0) == LR_UNDEF;
 }
 int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name) {
@@ -10937,6 +10937,7 @@ static int ct_on_main(Compiler *c, int id, const char *name) {
    places before the call (cplan_undef_before). The same stop where a module main extends or Object includes or prepends
    holds the undef (the main-chain fact's EMC_STOP), in a top-level def's call too. */
 static int ct_main_stopped(Compiler *c, int id, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
   const LrDef *d = NULL;
   int stop = 0;
   if (ct_runs_on_main(c, id)) {
@@ -10970,6 +10971,7 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
    the plan puts the call behind the undef's cell (ver_main_undef_guards).
    Not a call an entry's arm pins. */
 static int ct_main_builtin_undef(Compiler *c, int id, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
   const LrDef *d = NULL;
   unsigned f = CT_TOP;
   mtab_enter(c);   /* (the plan's own reads: main's lookup tail and the table's lookup of the name, as ct_main_stopped's) */
@@ -14073,7 +14075,7 @@ static int cm_builtin_answers(Compiler *c, int ci, const char *name) {
 /* See call_plan.h. */
 int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
   /* (a call that runs after its point, in a lazy block or one the record keeps, may meet a later def: ct_meet_how) */
-  if (id < 0 || ci < 0 || ci >= c->nclasses || !name || ct_meet_after(c, id)) return 0;
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !name || !elab_name_has_undef(c, name) || ct_meet_after(c, id)) return 0;
   int framed = elab_plan_enter(c, id);
   LoadPoint p = elab_point_of(c, id);
   int st = !elab_in_unplaced_block(c, id) && elab_cmethod_stops_at(c, ci, name, p);

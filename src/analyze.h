@@ -520,6 +520,9 @@ int elab_name_body_held(Compiler *c, const char *name, int cls);
    extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
    tell, or for p with no point */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Has the load record recorded any LR_UNDEF entry for method `name`? O(1) presence filter so undef-only
+   queries skip LoadPoint / chain work when `name` is never undefined in the program. */
+int elab_name_has_undef(const Compiler *c, const char *name);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
 int elab_stmt_sends_computed(Compiler *c, int stmt);   /* ...reach a send of a computed name, which may write any variable */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */

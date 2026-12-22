@@ -5376,8 +5376,9 @@ sp_StrArray *sp_dir_entries_enc(const char *path, int children, sp_RbVal enc) {S
 
 /* ---- Signal trap machinery + Enumerator cursor/generator ops moved from
    spinel_rt.h ----
-   Only tiny TU-defined helpers are linked from here (sp_proc_call, the boxed
-   proc constructor, the trap state, the proc argument/return slots): the heavy
+   Only tiny TU-defined helpers are linked from here (the trap state, the
+   proc argument/return slots; sp_proc_call and the boxed proc constructor
+   are lib/sp_proc.c's): the heavy
    poly/hash/render helpers (sp_enum_items_from, sp_poly_each_elem, ...) stay
    `static` in the generated TU so -O1 still prunes them from programs that
    never use them -- de-externing those measurably bloats every test compile. */

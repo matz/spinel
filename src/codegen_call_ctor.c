@@ -5089,7 +5089,8 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
   return 1;
 }
 
-/* Is call id's `&` argument a value typed nil (`&(log(x); nil)`)? It
+/* Is call id's `&` argument a value typed nil (`&(log(x); nil)`), or a call
+   that never returns (typed void, `&stop` of a def that always raises)? It
    passes no block: Array.new builds as with none, and a count is checked
    as the bare call's (arity_call_block); the operand still runs, after the
    arguments (emit_array_new_blk_effect, emit_builtin_arity_guard). The
@@ -5099,7 +5100,7 @@ int block_arg_typed_nil(Compiler *c, int id) {
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk, "expression");
-  return fe >= 0 && repr_as_ty(c, fe) == TY_NIL;
+  return fe >= 0 && ty_is_nil_or_void(repr_as_ty(c, fe));
 }
 /* Does that nil-typed `&` operand of call id run anything at the arm:
    code bound as written, or a check that does not go ahead of the call

@@ -4215,6 +4215,9 @@ void emit_elem_store_value(Compiler *c, const char *k, int node, Buf *b);
 void emit_method_ret_ctype(Compiler *c, const Scope *s, Buf *b);
 const char *method_ret_zero(Compiler *c, const Scope *s);
 void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b);
+/* The value of `call`, a call of the proc-form clone pf a yielding method's unspliced call runs, as call id is read
+   (codegen_call_class.c) */
+void emit_pf_call_value(Compiler *c, int id, const Scope *pf, const char *call, Buf *b);
 const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 

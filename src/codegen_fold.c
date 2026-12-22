@@ -247,6 +247,26 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     mi = pl.send_fallback >= 0 ? pl.send_fallback : pl.mi;
     if (g_plan_check) cplan_served("emit_method_call");
   }
+  /* a yielding method the call did not splice (its `&b` is a cell, a block of the body capturing it): the
+     proc-form clone, which takes the block as its last parameter, is the function there is */
+  int pfi = mi >= 0 && c->scopes[mi].yields ? scope_unspliced_fn(c, mi) : -1;
+  if (pfi >= 0 && pfi != mi) {
+    Buf cb = {0};
+    mi = pfi;
+    Scope *ks = &c->scopes[mi];
+    nd_callee(c, id, mi, -1, 0);
+    buf_printf(&cb, "%s(", mc_method(c, ks));
+    emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), "", &cb);
+    if (ks->nparams > 0) buf_puts(&cb, ", ");
+    int blk_node = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+    const char *fwd = forwarded_real_proc(nt_ref(nt, id, "block"), blk_node);
+    if (blk_node >= 0) buf_printf(&cb, "_t%d", hoist_block_proc(c, blk_node));
+    else buf_puts(&cb, fwd ? fwd : "NULL");
+    buf_puts(&cb, ")");
+    emit_pf_call_value(c, id, ks, cb.p, b);
+    free(cb.p);
+    return;
+  }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   /* a top-level alias reaches the target's one function: hand it the spelled
      name for __callee__ (#3729) */

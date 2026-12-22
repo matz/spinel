@@ -33231,7 +33231,11 @@ int make_yield_proc_forms(Compiler *c) {
        too, which the table's last one is not) */
     int top_bound = s < n0 && top_recv[s];
     if (src->class_id < 0) {
-      if (src->is_cmethod || !src->name || !(top_bound || pf_method_obj(c, src->name))) continue;
+      /* (or for a `&b` a block of the body reads, blk_captured below: a call cannot splice it) */
+      if (src->is_cmethod || !src->name ||
+          !(top_bound || pf_method_obj(c, src->name) ||
+            (src->blk_param && src->blk_param[0] && src->body >= 0 && pf_block_reads_name(nt, src->body, src->blk_param, 0))))
+        continue;
     }
     /* a by-value or Struct constructor is built by its own emitter, which
        does not run the clone (ctor_init_proc_form) */

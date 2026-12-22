@@ -11473,6 +11473,556 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   return class_value_escapes(c, cid);
 }
 
+/* Is the Class value of class `cid` sealed: can it reach nothing but the
+   places that only build or inspect it? The class-fact walk, which runs
+   before the types settle, binds an initialize to a dynamic `new`'s
+   arguments only for a class that is not (dynamic_new_may_reach_untyped).
+   Deny-first: a value of the class must be met only where it is allowed,
+   and anything not shown safe unseals it.
+
+   Where a value of a class is made: a constant naming it, `self` in its
+   class body, and `self` in a class method of it or of an ancestor (which
+   also makes a descendant), and an anonymous builder's call
+   (`Class.new(...)` not written to a constant). A call of a reader that
+   answers a class from something else (scv_producers: `x.class`,
+   `superclass`, `owner`, `const_get`...) makes a value of any class.
+
+   Where a value may stand (scv_pos_safe): the receiver of `new`,
+   `allocate`, a call that only inspects it (scv_inspect) or of a reader
+   (whose own answer is asked again), and for a value of a known class, of
+   a class method of the program's (whose `self` is asked); an argument of a
+   comparison or type test the program does not define (scv_arg); `K::X`, a
+   superclass, a `when`, `rescue` or pattern, `defined?`, an interpolation,
+   and a statement whose value is dropped. A class-level scope's call
+   without a receiver passes `self` too: only declarations, Kernel functions
+   and class methods of the program's are allowed there (scv_implicit_ok).
+
+   And the program must call no method by a name it does not spell: no
+   send, method maker, alias or const_get with a computed name, no string
+   eval, no load by a name read at run time (`Marshal.load`), no hook
+   handed a class (`inherited`, `included`...), and no Symbol or String
+   naming a reader, a name-taker (`send(:const_get, :K)`) or the class
+   itself. */
+static const char *const scv_producers[] = {
+  "class", "singleton_class", "superclass", "ancestors", "included_modules", "attached_object", "owner",
+  "receiver", "const_get", "nesting", "subclasses", "descendants", "defined_class", "each_object",
+  "_id2ref", NULL };
+/* the readers that answer one class or module; the others (ancestors,
+   subclasses, owner's Method...) answer an Array or any object, whose own
+   `first`, `[]` or `each` hands a class on */
+static const char *const scv_class_answers[] = {
+  "class", "singleton_class", "superclass", "attached_object", "const_get", NULL };
+static const char *const scv_name_takers[] = {
+  "send", "__send__", "public_send", "method", "public_method", "singleton_method", "instance_method",
+  "public_instance_method", "define_method", "define_singleton_method", "alias_method", "const_get",
+  "const_source_location", "eval", "instance_eval", "class_eval", "module_eval", NULL };
+static const char *const scv_evals[] = { "eval", "instance_eval", "class_eval", "module_eval", NULL };
+static const char *const scv_hooks[] = {
+  "inherited", "included", "extended", "prepended", "method_added", "singleton_method_added",
+  "const_missing", "const_added", "method_removed", "method_undefined", NULL };
+static const char *const scv_inspect[] = {
+  "new", "allocate", "name", "to_s", "inspect", "hash", "object_id", "==", "!=", "===", "eql?", "equal?",
+  "<", "<=", ">", ">=", "<=>", "!", "is_a?", "kind_of?", "instance_of?", "frozen?", "nil?",
+  "include?", "method_defined?", "public_method_defined?", "private_method_defined?",
+  "protected_method_defined?", "instance_methods", "public_instance_methods", "private_instance_methods",
+  "const_defined?", "class_variable_defined?", "instance_variable_defined?", NULL };
+/* (no `==`, `===`, `<=>`, `include?`...: a builtin's comparison calls back
+   into the program's `==`, `<=>`, a Proc's or Method's body) */
+static const char *const scv_arg[] = { "is_a?", "kind_of?", "instance_of?", "equal?", NULL };
+static const char *const scv_implicit_ok[] = {
+  "attr_reader", "attr_writer", "attr_accessor", "attr", "include", "prepend", "private", "public",
+  "protected", "module_function", "private_constant", "public_constant", "private_class_method",
+  "public_class_method", "remove_method", "undef_method", "require", "require_relative", "puts",
+  "print", "p", "pp", "raise", "fail", "format", "sprintf", "printf", "loop", "lambda", "proc", "rand",
+  "srand", "sleep", "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex", "warn",
+  "abort", "exit", "at_exit", "block_given?", "catch", "throw", NULL };
+
+typedef struct {
+  Compiler *c;
+  const NodeTable *nt;
+  const int *parent;
+  const char **core_names;   /* names a method of Object, Module, Class, Kernel, a module or the top level has */
+  int ncore;
+  char *unseal;
+  int all;
+  int core_mixin;   /* a module is included, prepended or extended into Object, Module, Class, Kernel or the top level */
+  const char **given;   /* names define_method, define_singleton_method, alias_method or alias give anywhere */
+  int ngiven;
+} Scv;
+
+/* The node that holds the scope `u` is in: a def, class, module, singleton
+   class body or the program (a block is no scope here: its self is its
+   holder's). */
+static int scv_holder(const Scv *s, int u) {
+  for (int p = s->parent[u], guard = s->nt->count; p >= 0 && guard > 0; p = s->parent[p], guard--) {
+    NodeKind k = nt_kind(s->nt, p);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode)
+      return p;
+  }
+  return -1;
+}
+/* A def's self is a class: `def self.x`, `def K.x`, or a def in a
+   singleton class body. */
+static int scv_def_is_cmethod(const Scv *s, int d) {
+  if (nt_ref(s->nt, d, "receiver") >= 0) return 1;
+  int h = scv_holder(s, d);
+  return h >= 0 && nt_kind(s->nt, h) == NK_SingletonClassNode;
+}
+/* The class whose body holds node `h` (a class node, or what a singleton
+   class body or a def sits in): -1 when it is no class of the program's. */
+static int scv_body_class(const Scv *s, int h) {
+  if (h < 0) return -1;
+  NodeKind k = nt_kind(s->nt, h);
+  if (k == NK_ClassNode) return elab_header_class(s->c, h, NULL, NULL);
+  return -1;
+}
+/* The class (and its descendants) a class method's self is; -2 when it is
+   a module's (its self is that module, no class), -1 when the method is not
+   one of a known class's or module's. */
+static int scv_owner_of(const Scv *s, int h, int e) {
+  if (e >= 0 && nt_kind(s->nt, e) == NK_SelfNode) {
+    if (h >= 0 && nt_kind(s->nt, h) == NK_ModuleNode) return -2;
+    return scv_body_class(s, h);
+  }
+  if (e >= 0 && nt_is_const_ref_kind(nt_kind(s->nt, e))) {
+    int ci = const_node_class_index(s->c, e);
+    if (ci >= 0 && comp_class_is_module(s->c, &s->c->classes[ci])) return -2;
+    return ci;
+  }
+  return -1;
+}
+static int scv_cmethod_class(const Scv *s, int d) {
+  int rc = nt_ref(s->nt, d, "receiver");
+  int h = scv_holder(s, d);
+  if (rc >= 0) return scv_owner_of(s, h, rc);
+  if (h >= 0 && nt_kind(s->nt, h) == NK_SingletonClassNode)
+    return scv_owner_of(s, scv_holder(s, h), nt_ref(s->nt, h, "expression"));
+  return -1;
+}
+/* Is `h` a scope whose methods a Class value can call: the top level,
+   Kernel, the body of Object, BasicObject, Module or Class, or any module
+   when the program mixes one into those (core_mixin)? A module mixed into
+   one class by `extend` unseals that class where it is called. */
+static int scv_core_holder(const Scv *s, int h) {
+  if (h < 0) return 1;
+  NodeKind k = nt_kind(s->nt, h);
+  if (k == NK_ProgramNode) return 1;
+  if (k == NK_ModuleNode) {
+    if (s->core_mixin) return 1;
+    int ci = elab_header_class(s->c, h, NULL, NULL);
+    const char *cn = ci >= 0 ? s->c->classes[ci].name : NULL;
+    return !cn || sp_streq(cn, "Kernel");
+  }
+  if (k == NK_ClassNode) {
+    int ci = elab_header_class(s->c, h, NULL, NULL);
+    const char *cn = ci >= 0 ? s->c->classes[ci].name : NULL;
+    return !cn || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Module") ||
+           sp_streq(cn, "Class");
+  }
+  return k != NK_SingletonClassNode;
+}
+static int scv_core_has(const Scv *s, const char *nm) {
+  for (int i = 0; i < s->ncore; i++) if (sp_streq(s->core_names[i], nm)) return 1;
+  return 0;
+}
+static int scv_given(const Scv *s, const char *nm) {
+  for (int i = 0; i < s->ngiven; i++) if (sp_streq(s->given[i], nm)) return 1;
+  return 0;
+}
+/* Does the program define a method of this name anywhere (either side)? */
+static int scv_user_has(const Scv *s, const char *nm) {
+  if (scv_given(s, nm)) return 1;
+  NT_FOREACH_KIND(s->nt, NK_DefNode, d) {
+    const char *dn = nt_str(s->nt, d, "name");
+    if (dn && sp_streq(dn, nm)) return 1;
+  }
+  return scv_core_has(s, nm);
+}
+/* Does a class answer this name only with a class method of the
+   program's (whose self is asked): one is defined, no method a Class value
+   reaches (scv_core_holder) has the name, and no builtin of Class, Module,
+   Object or Kernel does, which a class without the def runs instead? */
+static int scv_only_cmethods(const Scv *s, const char *nm) {
+  if (class_object_answers_builtin(nm, 0) || is_object_method_name(nm) || scv_core_has(s, nm) || scv_given(s, nm) ||
+      scv_core_has(s, "method_missing"))
+    return 0;
+  NT_FOREACH_KIND(s->nt, NK_DefNode, d) {
+    const char *dn = nt_str(s->nt, d, "name");
+    if (dn && sp_streq(dn, nm) && scv_def_is_cmethod(s, d)) return 1;
+  }
+  return 0;
+}
+static int scv_lit(const NodeTable *nt, int a, const char **out) {
+  NodeKind k = a >= 0 ? nt_kind(nt, a) : NK_NONE;
+  *out = k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+  return *out != NULL;
+}
+
+/* May a value of a class (cid >= 0; any class: -1) or an answer holding
+   classes (-3: an Array of them, any object) stand at `u`? */
+static int scv_pos_safe(const Scv *s, int u, int cid) {
+  const NodeTable *nt = s->nt;
+  for (int guard = 0; guard < 64; guard++) {
+    int p = s->parent[u];
+    if (p < 0) return 0;
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ParenthesesNode) { u = p; continue; }
+    if (pk == NK_StatementsNode) {
+      int n = 0; const int *b = nt_arr(nt, p, "body", &n);
+      if (n > 0 && b[n - 1] != u) return 1;   /* its value is dropped */
+      int q = s->parent[p];
+      NodeKind qk = q >= 0 ? nt_kind(nt, q) : NK_NONE;
+      if (qk == NK_ProgramNode) return 1;
+      if (qk == NK_EmbeddedStatementsNode) return !scv_core_has(s, "to_s");
+      if (qk == NK_ParenthesesNode || qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode ||
+          (qk == NK_BeginNode && nt_ref(nt, q, "rescue_clause") < 0 && nt_ref(nt, q, "ensure_clause") < 0)) {
+        u = q; continue;
+      }
+      return 0;
+    }
+    if (pk == NK_ConstantPathNode) return nt_ref(nt, p, "parent") == u;
+    if (pk == NK_ClassNode) return nt_ref(nt, p, "superclass") == u || nt_ref(nt, p, "constant_path") == u;
+    if (pk == NK_ModuleNode) return nt_ref(nt, p, "constant_path") == u;
+    if (pk == NK_RescueNode || pk == NK_WhenNode || pk == NK_DefinedNode || pk == NK_InNode ||
+        pk == NK_ArrayPatternNode || pk == NK_HashPatternNode || pk == NK_FindPatternNode ||
+        pk == NK_AlternationPatternNode || pk == NK_PinnedExpressionNode)
+      return (pk != NK_RescueNode || nt_ref(nt, p, "reference") != u) && !scv_core_has(s, "===") && !scv_given(s, "===");
+    if (pk == NK_CapturePatternNode) return nt_ref(nt, p, "value") == u;
+    if (pk == NK_CallNode) {
+      if (nt_ref(nt, p, "receiver") != u) return 0;   /* a block or something else */
+      const char *n = nt_str(nt, p, "name");
+      if (!n) return 0;
+      if (str_in(n, scv_producers)) return 1;      /* its answer is asked as a value of any class */
+      if (str_in(n, scv_inspect))
+        return !scv_core_has(s, n) && !scv_given(s, n) &&
+               (!sp_streq(n, "!=") || (!scv_core_has(s, "==") && !scv_given(s, "==")));
+      return cid != -3 && scv_only_cmethods(s, n);
+    }
+    if (pk == NK_ArgumentsNode) {
+      int call = s->parent[p];
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+      const char *n = nt_str(nt, call, "name");
+      if (!n) return 0;
+      if (str_in(n, scv_arg))
+        return !scv_user_has(s, n) && !scv_user_has(s, "method_missing") && !scv_user_has(s, "respond_to_missing?");
+      return 0;   /* (`raise K, x` builds K with x where no walk binds it) */
+    }
+    return 0;
+  }
+  return 0;
+}
+
+/* The name of a builder's receiver: `Class`, `::Class` */
+static const char *scv_builder_recv(const NodeTable *nt, int rc) {
+  if (rc < 0) return NULL;
+  NodeKind k = nt_kind(nt, rc);
+  if (k == NK_ConstantReadNode) return nt_str(nt, rc, "name");
+  if (k == NK_ConstantPathNode && nt_ref(nt, rc, "parent") < 0) return nt_str(nt, rc, "name");
+  return NULL;
+}
+/* Is `u` inside the block of a class builder (`Class.new(B) do ... end`,
+   `Struct.new(:a) do`, `Data.define do`, `Module.new do`), whose self is the
+   class it makes, before its scope's holder? 1 with *cls that class (-1 when
+   it is no class of the program's), 0 when not. */
+static int scv_builder_block(const Scv *s, int u, int *cls) {
+  const NodeTable *nt = s->nt;
+  for (int ch = u, p = s->parent[u], guard = nt->count; p >= 0 && guard > 0; ch = p, p = s->parent[p], guard--) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ProgramNode)
+      return 0;
+    if (k != NK_CallNode || nt_ref(nt, p, "block") != ch || nt_kind(nt, ch) != NK_BlockNode) continue;
+    const char *rn = scv_builder_recv(nt, nt_ref(nt, p, "receiver"));
+    const char *mn = nt_str(nt, p, "name");
+    if (!rn || !mn || !((sp_streq(mn, "new") && (sp_streq(rn, "Class") || sp_streq(rn, "Struct") || sp_streq(rn, "Module"))) ||
+                        (sp_streq(mn, "define") && sp_streq(rn, "Data"))))
+      continue;
+    *cls = -1;
+    for (int d = 0; d < s->c->nclasses; d++) {
+      int w = s->c->classes[d].def_node;
+      if (w >= 0 && (w == p || nt_ref(nt, w, "value") == p)) { *cls = d; break; }
+    }
+    if (*cls >= 0 && comp_class_is_module(s->c, &s->c->classes[*cls])) *cls = -2;
+    return 1;
+  }
+  return 0;
+}
+
+static void scv_unseal_from(Scv *s, int cid) {
+  if (cid < 0) { s->all = 1; return; }
+  for (int d = 0; d < s->c->nclasses; d++)
+    if (d == cid || is_descendant(s->c, d, cid)) s->unseal[d] = 1;
+}
+
+static struct { const NodeTable *nt; int count, n; unsigned ver; char *unseal; } scv_cache = { NULL, -1, -1, 0, NULL };
+
+static int class_value_sealed(Compiler *c, int cid) {
+  const NodeTable *nt = c->nt;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  if (scv_cache.unseal && scv_cache.nt == nt && scv_cache.count == nt->count && scv_cache.ver == nt->version &&
+      scv_cache.n == c->nclasses)
+    return !scv_cache.unseal[cid];
+  free(scv_cache.unseal);
+  scv_cache.unseal = NULL;
+  size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
+  Scv s = { c, nt, NULL, NULL, 0, NULL, 0, 0, NULL, 0 };
+  int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
+  int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
+  char *seen = (char *)sp_xcalloc(nn, 1);
+  s.unseal = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  s.core_names = (const char **)sp_xmalloc(sizeof(char *) * nn);
+  s.given = (const char **)sp_xmalloc(sizeof(char *) * nn);
+  if (!parent || !stack || !seen || !s.unseal || !s.core_names || !s.given) {
+    free(parent); free(stack); free(seen); free(s.unseal); free(s.core_names); free(s.given); return 0;
+  }
+  /* the parent each node has in the tree hanging from the files' roots (a
+     node a rewrite unwrapped keeps a parent that leads nowhere) */
+  for (size_t u = 0; u < nn; u++) parent[u] = -1;
+  int sp = 0;
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int rt = nt_root(nt, r);
+    if (rt >= 0 && rt < nt->count && !seen[rt]) { stack[sp++] = rt; seen[rt] = 1; }
+  }
+  while (sp > 0) {
+    int u = stack[--sp];
+    int nr = nt_num_refs(nt, u);
+    for (int i = 0; i < nr; i++) {
+      int ch = nt_ref_at(nt, u, i);
+      if (ch < 0 || ch >= nt->count || seen[ch]) continue;
+      seen[ch] = 1; parent[ch] = u; stack[sp++] = ch;
+    }
+    int na = nt_num_arrs(nt, u);
+    for (int i = 0; i < na; i++) {
+      int n = 0; const int *ids = nt_arr_at(nt, u, i, &n);
+      for (int j = 0; j < n; j++) {
+        int ch = ids[j];
+        if (ch < 0 || ch >= nt->count || seen[ch]) continue;
+        seen[ch] = 1; parent[ch] = u; stack[sp++] = ch;
+      }
+    }
+  }
+  free(stack);
+  s.parent = parent;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    const char *mn = nt_str(nt, u, "name");
+    if (!seen[u] || !mn || !(sp_streq(mn, "include") || sp_streq(mn, "prepend") || sp_streq(mn, "extend"))) continue;
+    int rc = nt_ref(nt, u, "receiver");
+    if (rc < 0) {
+      int h = scv_holder(&s, u);
+      NodeKind hk = h >= 0 ? nt_kind(nt, h) : NK_NONE;
+      if (hk == NK_ModuleNode) {   /* (Kernel's own) */
+        int ci = elab_header_class(c, h, NULL, NULL);
+        if (ci < 0 || sp_streq(c->classes[ci].name, "Kernel")) s.core_mixin = 1;
+      }
+      else if (hk != NK_DefNode && hk != NK_SingletonClassNode && scv_core_holder(&s, h)) s.core_mixin = 1;
+    }
+    else {
+      const char *rn = nt_kind(nt, rc) == NK_ConstantReadNode ? nt_str(nt, rc, "name") : NULL;
+      if (!rn || sp_streq(rn, "Object") || sp_streq(rn, "Module") || sp_streq(rn, "Class") || sp_streq(rn, "Kernel") ||
+          sp_streq(rn, "BasicObject")) s.core_mixin = 1;
+    }
+  }
+  /* the names a Class value can reach a method of the program's by:
+     instance defs of the top level, a module, Object, BasicObject, Module
+     or Class, and aliases or define_methods made there */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && seen[d] && !scv_def_is_cmethod(&s, d) && scv_core_holder(&s, scv_holder(&s, d))) s.core_names[s.ncore++] = dn;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
+    const char *an;
+    if (!seen[d] || !scv_lit(nt, nt_ref(nt, d, "new_name"), &an)) continue;
+    s.given[s.ngiven++] = an;
+    if (scv_core_holder(&s, scv_holder(&s, d))) s.core_names[s.ncore++] = an;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    const char *mn = nt_str(nt, d, "name"), *an;
+    if (!seen[d] || !mn || !(sp_streq(mn, "define_method") || sp_streq(mn, "define_singleton_method") ||
+                             sp_streq(mn, "alias_method")))
+      continue;
+    int nargs = 0; const int *args = nt_call_args(nt, d, &nargs);
+    if (nargs < 1 || !scv_lit(nt, args[0], &an)) continue;   /* (a computed name unseals every class below) */
+    s.given[s.ngiven++] = an;
+    int drc = nt_ref(nt, d, "receiver");
+    const char *drn = drc >= 0 && nt_kind(nt, drc) == NK_ConstantReadNode ? nt_str(nt, drc, "name") : NULL;
+    if (sp_streq(mn, "define_singleton_method")) continue;
+    if ((drc < 0 && scv_core_holder(&s, scv_holder(&s, d))) ||
+        (drn && (sp_streq(drn, "Object") || sp_streq(drn, "Module") || sp_streq(drn, "Class") || sp_streq(drn, "Kernel") ||
+                 sp_streq(drn, "BasicObject"))))
+      s.core_names[s.ncore++] = an;
+  }
+  for (int u = 0; u < nt->count && !s.all; u++) {
+    if (!seen[u]) continue;
+    NodeKind k = nt_kind(nt, u);
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *lit = NULL;
+      scv_lit(nt, u, &lit);
+      if (!lit || !lit[0]) continue;
+      if (str_in(lit, scv_producers) || str_in(lit, scv_name_takers) || str_in(lit, scv_hooks)) { s.all = 1; break; }
+      const char *leaf = strrchr(lit, ':');
+      leaf = leaf ? leaf + 1 : lit;
+      for (int d = 0; d < c->nclasses; d++) {
+        const char *dn = c->classes[d].name, *dl = dn;
+        for (const char *q = dn ? strstr(dn, "__") : NULL; q; q = strstr(q + 1, "__")) if (q[2]) dl = q + 2;
+        if (dn && (sp_streq(dn, leaf) || sp_streq(dl, leaf))) s.unseal[d] = 1;
+      }
+      continue;
+    }
+    if (k == NK_InterpolatedSymbolNode || k == NK_XStringNode || k == NK_InterpolatedXStringNode) { s.all = 1; break; }
+    if (k == NK_DefNode) {
+      const char *dn = nt_str(nt, u, "name");
+      if (dn && str_in(dn, scv_hooks)) { s.all = 1; break; }
+      continue;
+    }
+    if (k == NK_AliasMethodNode) {
+      const char *an;
+      if (!scv_lit(nt, nt_ref(nt, u, "old_name"), &an)) { s.all = 1; break; }
+      continue;
+    }
+    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      int ci = const_node_class_index(c, u);
+      if (ci < 0 || s.unseal[ci]) continue;
+      int p = parent[u];
+      NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+      if ((pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode || pk == NK_ConstantPathAndWriteNode ||
+           pk == NK_ConstantPathOperatorWriteNode) && nt_ref(nt, p, "target") == u) continue;
+      if (!scv_pos_safe(&s, u, ci)) scv_unseal_from(&s, ci);   /* (`K.extend(M)` gives K's subclasses M too) */
+      continue;
+    }
+    if (k == NK_SelfNode) {
+      int bc;
+      if (scv_builder_block(&s, u, &bc)) {
+        if (bc != -2 && !scv_pos_safe(&s, u, bc)) scv_unseal_from(&s, bc);
+        continue;
+      }
+      int h = scv_holder(&s, u);
+      NodeKind hk = h >= 0 ? nt_kind(nt, h) : NK_NONE;
+      int ci;
+      if (hk == NK_ClassNode) {
+        ci = scv_body_class(&s, h);
+        if (ci < 0) { if (!scv_pos_safe(&s, u, -1)) s.all = 1; continue; }
+        if (!scv_pos_safe(&s, u, ci)) scv_unseal_from(&s, ci);
+        continue;
+      }
+      if (hk == NK_SingletonClassNode) { if (!scv_pos_safe(&s, u, -1)) s.all = 1; continue; }
+      if (hk == NK_DefNode && scv_def_is_cmethod(&s, h)) {
+        ci = scv_cmethod_class(&s, h);
+        if (ci != -2 && !scv_pos_safe(&s, u, ci)) scv_unseal_from(&s, ci);
+      }
+      continue;   /* an instance, main, or a module */
+    }
+    if (k != NK_CallNode) continue;
+    const char *un = nt_str(nt, u, "name");
+    if (!un) continue;
+    int an = 0; const int *av = nt_call_args(nt, u, &an);
+    int rc = nt_ref(nt, u, "receiver");
+    /* a name read at run time */
+    if (str_in(un, scv_name_takers) && !str_in(un, scv_evals) && an > 0) {
+      const char *lit;
+      if (!scv_lit(nt, av[0], &lit)) { s.all = 1; break; }
+    }
+    if (str_in(un, scv_evals) && an > 0) { s.all = 1; break; }
+    if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode && (sp_streq(un, "load") || sp_streq(un, "restore") ||
+        sp_streq(un, "unsafe_load") || sp_streq(un, "load_file") || sp_streq(un, "unsafe_load_file"))) {
+      const char *rn = nt_str(nt, rc, "name");
+      if (rn && (sp_streq(rn, "Marshal") || sp_streq(rn, "YAML") || sp_streq(rn, "Psych") || sp_streq(rn, "JSON"))) { s.all = 1; break; }
+    }
+    if (str_in(un, scv_producers)) {
+      if (sp_streq(un, "each_object") || sp_streq(un, "_id2ref") ||
+          !scv_pos_safe(&s, u, str_in(un, scv_class_answers) ? -1 : -3)) { s.all = 1; break; }
+      continue;
+    }
+    /* a builder handed a block made elsewhere (`Class.new(&blk)`): its self is not seen */
+    if (rc >= 0 && scv_builder_recv(nt, rc)) {
+      int blk = nt_ref(nt, u, "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) { s.all = 1; break; }
+    }
+    /* an anonymous builder's class not written to a constant */
+    if ((sp_streq(un, "new") || sp_streq(un, "define")) && rc >= 0) {
+      for (int d = 0; d < c->nclasses; d++) {
+        int w = c->classes[d].def_node;
+        if (w == u && !scv_pos_safe(&s, u, d)) s.unseal[d] = 1;
+      }
+    }
+    /* a call without a receiver in a class-level scope passes self on */
+    /* (`class << K; include R; end` gives K R's methods as class methods,
+       whose self is not asked) */
+    if (rc < 0 && (sp_streq(un, "include") || sp_streq(un, "prepend") || sp_streq(un, "extend"))) {
+      int h = scv_holder(&s, u);
+      if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) { s.all = 1; break; }
+    }
+    if (rc < 0 && ((!str_in(un, scv_implicit_ok) && !str_in(un, scv_inspect) && !scv_only_cmethods(&s, un)) ||
+                   scv_core_has(&s, un))) {
+      int bc;
+      if (scv_builder_block(&s, u, &bc)) {
+        if (bc == -2) continue;
+        if (bc < 0) { s.all = 1; break; }
+        scv_unseal_from(&s, bc);
+        continue;
+      }
+      int h = scv_holder(&s, u);
+      NodeKind hk = h >= 0 ? nt_kind(nt, h) : NK_NONE;
+      if (hk == NK_ClassNode) {
+        int ci = scv_body_class(&s, h);
+        if (ci < 0) { s.all = 1; break; }
+        scv_unseal_from(&s, ci);   /* (a bare `extend M` gives the subclasses M too) */
+      }
+      else if (hk == NK_SingletonClassNode) { s.all = 1; break; }
+      else if (hk == NK_DefNode && scv_def_is_cmethod(&s, h)) {
+        int ci = scv_cmethod_class(&s, h);
+        if (ci == -2) continue;   /* a module's self */
+        if (ci < 0) { s.all = 1; break; }
+        scv_unseal_from(&s, ci);
+      }
+    }
+  }
+  if (s.all) memset(s.unseal, 1, (size_t)c->nclasses);
+  free(parent); free(seen); free(s.core_names); free(s.given);
+  scv_cache.nt = nt; scv_cache.count = nt->count; scv_cache.ver = nt->version; scv_cache.n = c->nclasses;
+  scv_cache.unseal = s.unseal;
+  return !s.unseal[cid];
+}
+
+/* dynamic_new_may_reach for the class-fact walk, which runs before the
+   fixpoint: a class is reached unless its Class value is sealed
+   (class_value_sealed), as is each subclass's, which runs the initialize it
+   inherits, and this call's receiver is not one that makes it (`self`, a
+   receiver left out, a reader's answer, a constant naming it or a
+   subclass). Every class is reached
+   where the codegen keeps every arm: a call whose arguments a splat, a
+   keyword hash or a block argument hands on (codegen_call_ctor's "a splat
+   binds every class"). */
+int dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid) {
+  const NodeTable *nt = c->nt;
+  if (call_id < 0 || nt_kind(nt, call_id) != NK_CallNode) return 1;
+  int an = 0; const int *av = nt_call_args(nt, call_id, &an);
+  for (int q = 0; q < an; q++) {
+    NodeKind ak = nt_kind(nt, av[q]);
+    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode ||
+        ak == NK_KeywordHashNode) return 1;
+  }
+  int blk = nt_ref(nt, call_id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 1;
+  if (!class_value_sealed(c, cid)) return 1;
+  /* (a subclass built here runs the initialize it inherits, cid's) */
+  for (int d = 0; d < c->nclasses; d++)
+    if (d != cid && is_descendant(c, d, cid) && !class_value_sealed(c, d)) return 1;
+  int rc = nt_ref(nt, call_id, "receiver");
+  while (rc >= 0 && nt_kind(nt, rc) == NK_ParenthesesNode) {
+    int b = nt_ref(nt, rc, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    rc = st && n > 0 ? st[n - 1] : b;
+  }
+  if (rc < 0) return 1;
+  NodeKind rk = nt_kind(nt, rc);
+  if (rk == NK_SelfNode) return 1;
+  if (nt_is_const_ref_kind(rk)) {
+    int k = const_node_class_index(c, rc);
+    return k == cid || (k >= 0 && is_descendant(c, k, cid));
+  }
+  if (rk == NK_CallNode && str_in(nt_str(nt, rc, "name"), scv_producers)) return 1;
+  return 0;
+}
+
 /* `klass.new(a, b)` on a Class value the analysis cannot pin, or a
    `klass[a, b]` that builds a Struct or Data class as `new` does
    (cplan_as_new): the codegen switch has an arm for every class whose

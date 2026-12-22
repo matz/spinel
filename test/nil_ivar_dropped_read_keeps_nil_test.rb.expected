@@ -1,11 +1,11 @@
-true
-2
-true
-nil
-true
-2
-true
-nil
+nil_after: nil
+cond_after: nil
+local_after: nil
+value_after: nil
+nil_after: nil
+cond_after: nil
+local_after: nil
+value_after: nil
 false
 1
 false

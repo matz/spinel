@@ -13000,21 +13000,34 @@ static int desugar_hash_block_arg(Compiler *c) {
    block argument it is the Symbol itself that is passed (`&expr`), which
    desugar_poly_symbol_block_arg binds. A literal `:m.to_proc` keeps its own
    lowerings. */
+static int psb_parent_block_arg(NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return -1;
+  const int *par = nt_parents(nt);
+  int p = par ? par[id] : -1;
+  if (p >= 0 && nt_kind(nt, p) == NK_BlockArgumentNode && nt_ref(nt, p, "expression") == id) return p;
+  if (nt->par_nref && id < nt->par_cap && nt->par_nref[id] <= 1) return -1;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
+    if (nt_ref(nt, ba, "expression") == id) return ba;
+  return -1;
+}
+
 static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_LocalVariableReadNode || ek == NK_SymbolNode || nt_safe_nav(nt, id) ||
       infer_type(c, ex) != TY_SYMBOL) return 0;
   int block_arg = 0;
-  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
-    if (nt_ref(nt, ba, "expression") == id) {
-      /* A watched conversion must still publish its ID after evaluating
-         the receiver. Keep that binding inside the block argument. */
-      if (nt_int(nt, id, "method_id_cell", 0)) { block_arg = 1; break; }
+  int ba = psb_parent_block_arg(nt, id);
+  if (ba >= 0) {
+    /* A watched conversion must still publish its ID after evaluating
+       the receiver. Keep that binding inside the block argument. */
+    if (nt_int(nt, id, "method_id_cell", 0)) block_arg = 1;
+    else {
       nt_node_set_ref(nt, ba, "expression", ex);
       nt_node_set_int(nt, id, "stp_detached", 1);
       return 1;
     }
+  }
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
   char vn[48];
@@ -13060,8 +13073,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
   if (ek == NK_SymbolNode || nt_safe_nav(nt, id) || nt_int(nt, id, "stp_poly_else", 0) ||
       nt_int(nt, id, "dyn_arm", 0) || infer_type(c, ex) != TY_POLY) return 0;
-  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
-    if (nt_ref(nt, ba, "expression") == id) return 0;   /* (`&expr.to_proc`: the block argument's) */
+  if (psb_parent_block_arg(nt, id) >= 0) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
   int may_sym = psb_may_be_symbol(c, ex);
@@ -13223,11 +13235,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     if (nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
     /* (a boxed local a Symbol may be among the values of, `&t.to_proc`, is `&t` too: the block argument converts
        its value once, a Symbol, a Proc, a Method or an object with to_proc alike, as the call would) */
-    if (is_toproc && infer_type(c, ex) == TY_POLY && psb_may_be_symbol(c, ex)) {
-      int ba_of = -1;
-      NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
-        if (nt_ref(nt, ba, "expression") == id) { ba_of = ba; break; }
-      if (ba_of >= 0) {
+    if (is_toproc && infer_type(c, ex) == TY_POLY) {
+      int ba_of = psb_parent_block_arg(nt, id);
+      if (ba_of >= 0 && psb_may_be_symbol(c, ex)) {
         nt_node_set_ref(nt, ba_of, "expression", ex);
         nt_node_set_int(nt, id, "stp_detached", 1);
         changed = 1;
@@ -13240,9 +13250,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
        is typed from what the call yields. As a lambda's, it was boxed, and
        a name computed at run time reached no builtin's method on it. */
     if (is_toproc) {
-      int ba_of = -1;
-      NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
-        if (nt_ref(nt, ba, "expression") == id) { ba_of = ba; break; }
+      int ba_of = psb_parent_block_arg(nt, id);
       if (ba_of >= 0) {
         nt_node_set_ref(nt, ba_of, "expression", ex);
         /* (the call is out of the tree now: a later round's walk of the
@@ -45421,11 +45429,45 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    the record a certain call's parameter is cut at, and so do the
    literals found there (nvguess) in v. hash: a Hash literal reaches it. */
 typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
-/* mv: the containers psb_mutations followed in this query, each with the
-   shallowest depth it was followed at, apart on a guess (spec) or not */
-typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
-typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int spec_call; int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy; int nvguess; int hash;
-                 PsbSymMut mv[PSB_PARAMS]; int nmv; } PsbSyms;
+typedef struct {
+  const char *v[2 * PSB_MAX]; int n; int dyn;
+  PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess;
+  int spec; int spec_call;
+  int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy;
+  int nvguess; int hash;
+  VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
+} PsbSyms;
+
+static void psb_syms_init(PsbSyms *s) {
+  s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0;
+  vo_memo_init_collect(&s->memo);
+}
+static void psb_syms_free(PsbSyms *s) {
+  vo_memo_free(&s->memo);
+}
+static inline int psb_visit_mode(const PsbSyms *s, int elems) {
+  return (s->spec > 0 ? (int)(((unsigned)(s->spec_call + 2)) << 1) : 0) | (elems & 1);
+}
+static inline int psb_node_scope(const Compiler *c, int id) {
+  if (id < 0 || id >= c->nt->count || !c->nscope || c->nscopes <= 0) return -1;
+  if (id >= c->node_cap) return 0;
+  int si = c->nscope[id];
+  return si >= 0 && si < c->nscopes ? si : -1;
+}
+static inline void psb_vec_push(int **arr, int *n, int *cap, int *sbuf, int v) {
+  if (*n == *cap) {
+    int ncap = *cap > 0 ? *cap * 2 : 16;
+    if (*arr == sbuf) {
+      int *p = sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(p, sbuf, sizeof(int) * (size_t)(*n));
+      *arr = p;
+    }
+    else *arr = sp_xrealloc(*arr, sizeof(int) * (size_t)ncap);
+    *cap = ncap;
+  }
+  (*arr)[(*n)++] = v;
+}
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -45461,52 +45503,201 @@ static int psb_arm(const VpLeaf *leaf, void *ud) {
   if (leaf->kind == VPK_EXPR) psb_collect(a->c, leaf->node, a->elems, a->s, a->depth + 1);
   return 0;
 }
-/* The first parameter of every iterator block in the program (`syms.each
-   { |s| ... }`: the block's scope, the parameter's name, the receiver),
-   read off the table once and kept while the table stands. psb_collect
-   asked for them by walking every call of the program for each local read
-   it followed, at every depth of its recursion; an application whose
-   boxed block arguments reached many reads spent 35 minutes of each
-   round in the walks, and the index answers the same calls. */
-typedef struct { int scope; const char *name; int recv; } PsbIterParam;
-static PsbIterParam *g_pip;
-static int g_pip_n, g_pip_cap;
-static int g_pip_count = -1;
-static unsigned long g_pip_edits;
-static void psb_iter_params(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  if (g_pip_count == nt->count && g_pip_edits == nt->edits + nt->version) return;
-  g_pip_count = nt->count; g_pip_edits = nt->edits + nt->version;
-  g_pip_n = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    const char *cn = nt_str(nt, call, "name");
-    int blk = nt_ref(nt, call, "block"), recv = nt_ref(nt, call, "receiver");
-    char nb[64];
-    /* a call desugar_builtin_enum_calls moved onto its builtin's copy,
-       `__enum_each_with_index__N(recv, ...)`, by the name it had */
-    if (cn && recv < 0 && strncmp(cn, "__enum_", 7) == 0) {
-      const char *sep = strstr(cn + 7, "__");
-      int an; const int *av = nt_call_args(nt, call, &an);
-      if (!sep || an < 1 || (size_t)(sep - cn - 7) >= sizeof nb) continue;
-      memcpy(nb, cn + 7, (size_t)(sep - cn - 7)); nb[sep - cn - 7] = 0;
-      cn = nb; recv = av[0];
-    }
-    if (!cn || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-    if (!sp_streq(cn, "each") && !is_map_alias(cn) &&
-        !sp_streq(cn, "flat_map") && !sp_streq(cn, "each_with_index") && !sp_streq(cn, "select") &&
-        !sp_streq(cn, "filter") && !sp_streq(cn, "reject") && !sp_streq(cn, "find") &&
-        !sp_streq(cn, "each_with_object"))
-      continue;
-    int bp = nt_ref(nt, blk, "parameters");
-    int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
-    int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-    if (rn < 1 || !nt_str(nt, rq[0], "name")) continue;
-    SP_VEC_ENSURE(g_pip, g_pip_cap, g_pip_n + 1, 256);
-    g_pip[g_pip_n].scope = c->nscope[rq[0]];
-    g_pip[g_pip_n].name = nt_str(nt, rq[0], "name");
-    g_pip[g_pip_n].recv = recv;
-    g_pip_n++;
+/* Per-Compiler cached indexes for psb_collect, rebuilt once per AST/scope
+   shape and freed in comp_free:
+   - pip: iterator first-block-params sorted by (scope, name, call) for O(log n)
+     lookup on local reads (replaces global g_pip + linear scan).
+   - pmu: container mutation calls sorted by (recv_kind, name, call) for O(log n)
+     lookup in psb_mutations (replaces global g_pmu).
+   - untraced_ivars / untraced_attrs / any_dyn_ivar_set: precomputed sets from
+     InstanceVariableTargetNode, instance_variable_set, attr_accessor, and
+     attr_writer (replaces full-AST CallNode/TargetNode scans in psb_ivar_untraced). */
+typedef struct { int scope; const char *name; int call; int recv; } PsbIterParam;
+typedef struct { int kind; const char *name; int call; } PsbMut;
+struct PsbIndex {
+  const NodeTable *nt;
+  NtStamp st;
+  int count;
+  unsigned long edits;
+  int nscopes, nclasses;
+  unsigned scope_edit_gen;
+  unsigned nscope_rewrites;
+  unsigned scope_index_gen;
+  PsbIterParam *pip;
+  int pip_n, pip_cap;
+  PsbMut *pmu;
+  int pmu_n, pmu_cap;
+  int pmu_built;
+  int untraced_built;
+  int any_dyn_ivar_set;
+  ANameHash untraced_ivars;   /* "@x" from InstanceVariableTargetNode / instance_variable_set */
+  ANameHash untraced_attrs;   /* "x" from attr_accessor / attr_writer */
+};
+
+static int psb_pip_cmp(const void *a, const void *b) {
+  const PsbIterParam *x = a, *y = b;
+  if (x->scope != y->scope) return x->scope < y->scope ? -1 : 1;
+  int r = strcmp(x->name, y->name);
+  if (r) return r;
+  return x->call < y->call ? -1 : x->call > y->call;
+}
+static int psb_mut_cmp(const void *a, const void *b) {
+  const PsbMut *x = a, *y = b;
+  if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
+  int r = strcmp(x->name, y->name);
+  if (r) return r;
+  return x->call < y->call ? -1 : x->call > y->call;
+}
+/* (a mutation's receiver through parentheses: their last statement, `(nil; b).fill { :pred }`) */
+static int psb_recv_tail(const NodeTable *nt, int rv) {
+  for (int hop = 0; rv >= 0 && nt_kind(nt, rv) == NK_ParenthesesNode && hop < 16; hop++) {
+    int body = nt_ref(nt, rv, "body"), cnt = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+    rv = cnt > 0 ? st[cnt - 1] : -1;
   }
+  return rv;
+}
+static void psb_idx_clear(struct PsbIndex *ix) {
+  if (!ix) return;
+  free(ix->pip);
+  free(ix->pmu);
+  anh_free(&ix->untraced_ivars);
+  anh_free(&ix->untraced_attrs);
+  memset(ix, 0, sizeof *ix);
+}
+void an_psb_idx_free(Compiler *c) {
+  if (!c || !c->psb_idx) return;
+  psb_idx_clear(c->psb_idx);
+  free(c->psb_idx);
+  c->psb_idx = NULL;
+}
+static void psb_pip_add(Compiler *c, struct PsbIndex *ix, int call, int blk) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_str(nt, call, "name");
+  int recv = nt_ref(nt, call, "receiver");
+  char nb[64];
+  /* a call desugar_builtin_enum_calls moved onto its builtin's copy,
+     `__enum_each_with_index__N(recv, ...)`, by the name it had */
+  if (cn && recv < 0 && strncmp(cn, "__enum_", 7) == 0) {
+    const char *sep = strstr(cn + 7, "__");
+    int an; const int *av = nt_call_args(nt, call, &an);
+    if (!sep || an < 1 || (size_t)(sep - cn - 7) >= sizeof nb) return;
+    memcpy(nb, cn + 7, (size_t)(sep - cn - 7)); nb[sep - cn - 7] = 0;
+    cn = nb; recv = av[0];
+  }
+  if (!cn || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode) return;
+  if (!sp_streq(cn, "each") && !is_map_alias(cn) &&
+      !sp_streq(cn, "flat_map") && !sp_streq(cn, "each_with_index") && !sp_streq(cn, "select") &&
+      !sp_streq(cn, "filter") && !sp_streq(cn, "reject") && !sp_streq(cn, "find") &&
+      !sp_streq(cn, "each_with_object"))
+    return;
+  int bp = nt_ref(nt, blk, "parameters");
+  int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+  int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  if (rn < 1 || !nt_str(nt, rq[0], "name")) return;
+  int rsc = psb_node_scope(c, rq[0]);
+  if (rsc < 0) return;
+  SP_VEC_ENSURE(ix->pip, ix->pip_cap, ix->pip_n + 1, 256);
+  ix->pip[ix->pip_n++] = (PsbIterParam){ rsc, nt_str(nt, rq[0], "name"), call, recv };
+}
+static struct PsbIndex *psb_idx(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  struct PsbIndex *ix = c->psb_idx;
+  unsigned long edits = nt->edits - nt->int_edits;
+  unsigned sigen = comp_scope_index_gen();
+  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st, 0) &&
+      ix->count == nt->count && ix->edits == edits &&
+      ix->nscopes == c->nscopes && ix->nclasses == c->nclasses &&
+      ix->scope_edit_gen == c->scope_edit_gen &&
+      ix->nscope_rewrites == c->nscope_rewrites &&
+      ix->scope_index_gen == sigen)
+    return ix;
+  if (!ix) ix = c->psb_idx = sp_xcalloc(1, sizeof *ix);
+  else psb_idx_clear(ix);
+  ix->nt = nt;
+  ix->st = nt_stamp(nt);
+  ix->count = nt->count;
+  ix->edits = edits;
+  ix->nscopes = c->nscopes;
+  ix->nclasses = c->nclasses;
+  ix->scope_edit_gen = c->scope_edit_gen;
+  ix->nscope_rewrites = c->nscope_rewrites;
+  ix->scope_index_gen = sigen;
+  const int *par = nt_parents((NodeTable *)nt);
+  int multi = !par || !nt->par_nref;
+  if (!multi) {
+    NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
+      if (blk >= nt->par_cap || nt->par_nref[blk] > 1) { multi = 1; break; }
+      int call = par[blk];
+      if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == blk)
+        psb_pip_add(c, ix, call, blk);
+    }
+  }
+  if (multi) {
+    ix->pip_n = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, call)
+      psb_pip_add(c, ix, call, nt_ref(nt, call, "block"));
+  }
+  if (ix->pip_n > 1) qsort(ix->pip, (size_t)ix->pip_n, sizeof *ix->pip, psb_pip_cmp);
+  return ix;
+}
+static struct PsbIndex *psb_mutation_calls(Compiler *c) {
+  struct PsbIndex *ix = psb_idx(c);
+  if (ix->pmu_built) return ix;
+  ix->pmu_built = 1;
+  const NodeTable *nt = c->nt;
+  static const char *const names[] = { "[]=", "store", "fill", "<<", "push", "append", "unshift", "prepend", "insert",
+                                       "concat", "replace", "merge!", "update" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+    for (int call = an_calls_named_first(c, names[i]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      const char *cn = nt_str(nt, call, "name");
+      if (!cn || !sp_streq(cn, names[i])) continue;
+      int rv = psb_recv_tail(nt, nt_ref(nt, call, "receiver"));
+      NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
+      if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
+      const char *rn = nt_str(nt, rv, "name");
+      if (!rn) continue;
+      SP_VEC_ENSURE(ix->pmu, ix->pmu_cap, ix->pmu_n + 1, 256);
+      ix->pmu[ix->pmu_n++] = (PsbMut){ (int)rk, rn, call };
+    }
+  if (ix->pmu_n > 1) qsort(ix->pmu, (size_t)ix->pmu_n, sizeof *ix->pmu, psb_mut_cmp);
+  return ix;
+}
+static struct PsbIndex *psb_untraced_index(Compiler *c) {
+  struct PsbIndex *ix = psb_idx(c);
+  if (ix->untraced_built) return ix;
+  ix->untraced_built = 1;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableTargetNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && !anh_has(&ix->untraced_ivars, wn)) anh_add(&ix->untraced_ivars, wn);
+  }
+  for (int call = an_calls_named_first(c, "instance_variable_set"); call >= 0; call = an_calls_named_next(call)) {
+    if (nt_kind(nt, call) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, call, "name");
+    if (!nm || !sp_streq(nm, "instance_variable_set")) continue;
+    int ac = 0; const int *av = call_args(nt, call, &ac);
+    int kk = ac > 0 ? (int)nt_kind(nt, av[0]) : -1;
+    const char *an = kk == NK_SymbolNode || kk == NK_StringNode ? nt_str(nt, av[0], "value") : NULL;
+    if (!an) ix->any_dyn_ivar_set = 1;
+    else if (!anh_has(&ix->untraced_ivars, an)) anh_add(&ix->untraced_ivars, an);
+  }
+  static const char *const attr_names[2] = { "attr_accessor", "attr_writer" };
+  for (int ai = 0; ai < 2; ai++) {
+    for (int call = an_calls_named_first(c, attr_names[ai]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      const char *nm = nt_str(nt, call, "name");
+      if (!nm || !sp_streq(nm, attr_names[ai])) continue;
+      int ac = 0; const int *av = call_args(nt, call, &ac);
+      for (int k = 0; k < ac; k++) {
+        int kk = (int)nt_kind(nt, av[k]);
+        const char *an = kk == NK_SymbolNode || kk == NK_StringNode ? nt_str(nt, av[k], "value") : NULL;
+        if (an && !anh_has(&ix->untraced_attrs, an)) anh_add(&ix->untraced_attrs, an);
+      }
+    }
+  }
+  return ix;
 }
 /* Can the `new` at call pass its arguments to an initialize of class cls? Not on a constant that names a builtin
    class (`Struct.new(:a)`) or a class of the program that is neither cls nor under it, nor on the self of a class
@@ -45607,7 +45798,7 @@ static void psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, Psb
 }
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
-  int si = c->nscope[node];
+  int si = psb_node_scope(c, node);
   if (si < 0 || si >= c->nscopes) return;
   const Scope *sc = &c->scopes[si];
   if (!sc->name || sc->def_node < 0) return;
@@ -45654,17 +45845,15 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   int shared = dsend_builtin_name(c, sc->name);
   int is_init = sp_streq(sc->name, "initialize");   /* (what `new` passes) */
   /* Not every call of the program: the calls of the two names, merged in node order as the walk took them */
-  int na = 0, nb = 0, cap = 0, *calls = NULL;
-  for (int k = an_calls_named_first(c, sc->name); k >= 0; k = an_calls_named_next(k)) {
-    SP_VEC_ENSURE(calls, cap, na + 1, 64);
-    calls[na++] = k;
-  }
+  int cbuf[64], *calls = cbuf, nc = 0, nb = 0, cap = 64;
+  for (int k = an_calls_named_first(c, sc->name); k >= 0; k = an_calls_named_next(k))
+    psb_vec_push(&calls, &nc, &cap, cbuf, k);
   for (int k = is_init ? an_calls_named_first(c, "new") : -1; k >= 0; k = an_calls_named_next(k)) {
-    SP_VEC_ENSURE(calls, cap, na + nb + 1, 64);
-    calls[na + nb++] = k;
+    psb_vec_push(&calls, &nc, &cap, cbuf, k);
+    nb++;
   }
-  if (nb) qsort(calls, (size_t)(na + nb), sizeof *calls, psb_int_cmp);
-  for (int ci = 0; ci < na + nb; ci++) {
+  if (nb) qsort(calls, (size_t)nc, sizeof *calls, psb_int_cmp);
+  for (int ci = 0; ci < nc; ci++) {
     int call = calls[ci];
     const char *cnm = nt_str(nt, call, "name");
     if (nt_kind(nt, call) != NK_CallNode) continue;
@@ -45691,88 +45880,34 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     s->spec -= on_guess;
     s->spec_call = outer_call;
   }
-  free(calls);
-}
-/* The Symbols the program puts into a container (`@h[k] = v`, `list << v`, `h.merge!(other)`) beyond the writes
-   psb_collect follows: the values of the calls that change it, where the container is the instance variable `vn`
-   of class `key` or the local `vn` of scope `key`. */
-/* Not every call of the program per read: the calls of the names below on a local or an ivar, read off once per table,
-   sorted by the receiver's kind and name and then by node, so a read finds its own calls by a binary search, in the
-   order a walk of every call met them. Each read had walked every such call of the program, so a walk that reached
-   many reads took the reads times the calls. */
-typedef struct { int kind; const char *name; int call; } PsbMut;
-static PsbMut *g_pmu; static int g_pmu_n, g_pmu_cap, g_pmu_count = -1;
-static const NodeTable *g_pmu_nt; static unsigned g_pmu_ver; static unsigned long g_pmu_edits;
-static int psb_mut_cmp(const void *a, const void *b) {
-  const PsbMut *x = a, *y = b;
-  if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
-  int r = strcmp(x->name, y->name);
-  if (r) return r;
-  return x->call < y->call ? -1 : x->call > y->call;
-}
-/* (a mutation's receiver through parentheses: their last statement, `(nil; b).fill { :pred }`) */
-static int psb_recv_tail(const NodeTable *nt, int rv) {
-  for (int hop = 0; rv >= 0 && nt_kind(nt, rv) == NK_ParenthesesNode && hop < 16; hop++) {
-    int body = nt_ref(nt, rv, "body"), cnt = 0;
-    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
-    rv = cnt > 0 ? st[cnt - 1] : -1;
-  }
-  return rv;
-}
-static void psb_mutation_calls(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  if (g_pmu_nt == nt && g_pmu_ver == nt->version && g_pmu_count == nt->count && g_pmu_edits == nt->edits) return;
-  g_pmu_nt = nt; g_pmu_ver = nt->version; g_pmu_count = nt->count; g_pmu_edits = nt->edits;
-  g_pmu_n = 0;
-  static const char *const names[] = { "[]=", "store", "fill", "<<", "push", "append", "unshift", "prepend", "insert",
-                                       "concat", "replace", "merge!", "update" };
-  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
-    for (int call = an_calls_named_first(c, names[i]); call >= 0; call = an_calls_named_next(call)) {
-      int rv = psb_recv_tail(nt, nt_ref(nt, call, "receiver"));
-      NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
-      if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
-      const char *rn = nt_str(nt, rv, "name");
-      if (!rn) continue;
-      SP_VEC_ENSURE(g_pmu, g_pmu_cap, g_pmu_n + 1, 256);
-      g_pmu[g_pmu_n++] = (PsbMut){ (int)rk, rn, call };
-    }
-  qsort(g_pmu, (size_t)g_pmu_n, sizeof *g_pmu, psb_mut_cmp);
+  if (calls != cbuf) free(calls);
 }
 static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, int by_class, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   /* (a container its own stores reach again, `h[:cycle] = h`, is followed
      once at each depth no shallower than one it was followed at: a deeper
      visit finds a part of what that one found) */
-  int spec = s->spec > 0, m = 0;
-  for (; m < s->nmv; m++) {
-    PsbSymMut *e = &s->mv[m];
-    if (e->kind == recv_kind && e->key == key && e->by_class == by_class && e->spec == spec && sp_streq(e->vn, vn)) break;
-  }
-  if (m < s->nmv) {
-    if (s->mv[m].depth <= depth) return;
-    s->mv[m].depth = depth;
-  } else if (s->nmv < PSB_PARAMS) s->mv[s->nmv++] = (PsbSymMut){ recv_kind, vn, key, by_class, spec, depth };
-  /* (a full table is followed unrecorded, as before there was one: stopping there loses
-     the Symbols the rest of the walk would find) */
-  psb_mutation_calls(c);
-  int lo = 0, hi = g_pmu_n;
+  if (vo_seen(&s->memo, (VoKey){ VOK_ELEM, by_class ? -(key + 2) : key, psb_visit_mode(s, 0), vn }, depth)) return;
+  struct PsbIndex *ix = psb_mutation_calls(c);
+  int lo = 0, hi = ix->pmu_n;
   while (lo < hi) {
     int mid = lo + (hi - lo) / 2;
-    if (g_pmu[mid].kind < recv_kind || (g_pmu[mid].kind == recv_kind && strcmp(g_pmu[mid].name, vn) < 0)) lo = mid + 1;
+    if (ix->pmu[mid].kind < recv_kind || (ix->pmu[mid].kind == recv_kind && strcmp(ix->pmu[mid].name, vn) < 0)) lo = mid + 1;
     else hi = mid;
   }
   int n = 0;
-  while (lo + n < g_pmu_n && g_pmu[lo + n].kind == recv_kind && sp_streq(g_pmu[lo + n].name, vn)) n++;
+  while (lo + n < ix->pmu_n && ix->pmu[lo + n].kind == recv_kind && sp_streq(ix->pmu[lo + n].name, vn)) n++;
   if (!n) return;
-  int *calls = sp_xmalloc(sizeof *calls * (size_t)n);
-  for (int ci = 0; ci < n; ci++) calls[ci] = g_pmu[lo + ci].call;   /* (psb_collect may ask again and rebuild the list) */
+  int cbuf[16];
+  int *calls = n <= 16 ? cbuf : sp_xmalloc(sizeof *calls * (size_t)n);
+  for (int ci = 0; ci < n; ci++) calls[ci] = ix->pmu[lo + ci].call;   /* (snapshot in case psb_idx rebuilds) */
   for (int ci = 0; ci < n; ci++) {
     int call = calls[ci];
     int rv = psb_recv_tail(nt, nt_ref(nt, call, "receiver"));
     if (rv < 0 || (int)nt_kind(nt, rv) != recv_kind) continue;
     const char *rn = nt_str(nt, rv, "name");
     if (!rn || !sp_streq(rn, vn)) continue;
-    int cs = c->nscope[call];
+    int cs = psb_node_scope(c, call);
     if (cs < 0 || cs >= c->nscopes || (by_class ? c->scopes[cs].class_id != key : cs != key)) continue;
     const char *nm = nt_str(nt, call, "name");
     if (!nm) continue;
@@ -45792,7 +45927,7 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
       for (int k = 0; k < ac; k++) psb_collect(c, av[k], 1, s, depth + 1);
     }
   }
-  free(calls);
+  if (calls != cbuf) free(calls);
 }
 
 /* An instance variable is written where psb_collect does not look: another class's methods, an attribute writer,
@@ -45800,37 +45935,19 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
 static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   const NodeTable *nt = c->nt;
   const char *bare = vn[0] == '@' ? vn + 1 : vn;
-  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+  struct PsbIndex *ix = psb_untraced_index(c);
+  if (ix->any_dyn_ivar_set || anh_has(&ix->untraced_ivars, vn) || anh_has(&ix->untraced_attrs, bare)) return 1;
+  for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
+    int w = ivw_shared_node(r);
+    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
     const char *wn = nt_str(nt, w, "name");
-    int ws = c->nscope[w];
+    int ws = psb_node_scope(c, w);
     int wc = ws >= 0 && ws < c->nscopes ? c->scopes[ws].class_id : -1;
     if (!wn || !sp_streq(wn, vn) || wc < 0 || wc == cls) continue;
     int related = 0;
     for (int k = wc, n = 0; k >= 0 && n < 64 && !related; k = c->classes[k].parent, n++) related = k == cls;
     for (int k = cls, n = 0; k >= 0 && n < 64 && !related; k = c->classes[k].parent, n++) related = k == wc;
     if (related) return 1;
-  }
-  NT_FOREACH_KIND(nt, NK_InstanceVariableTargetNode, w) {
-    const char *wn = nt_str(nt, w, "name");
-    if (wn && sp_streq(wn, vn)) return 1;
-  }
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    const char *nm = nt_str(nt, call, "name");
-    if (!nm) continue;
-    if (sp_streq(nm, "instance_variable_set")) {
-      int ac = 0; const int *av = call_args(nt, call, &ac);
-      int kk = ac > 0 ? (int)nt_kind(nt, av[0]) : -1;
-      const char *an = kk == NK_SymbolNode || kk == NK_StringNode ? nt_str(nt, av[0], "value") : NULL;
-      if (!an || sp_streq(an, vn)) return 1;
-      continue;
-    }
-    if (!sp_streq(nm, "attr_accessor") && !sp_streq(nm, "attr_writer")) continue;
-    int ac = 0; const int *av = call_args(nt, call, &ac);
-    for (int k = 0; k < ac; k++) {
-      int kk = (int)nt_kind(nt, av[k]);
-      const char *an = kk == NK_SymbolNode || kk == NK_StringNode ? nt_str(nt, av[k], "value") : NULL;
-      if (an && sp_streq(an, bare)) return 1;
-    }
   }
   return 0;
 }
@@ -45839,19 +45956,28 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
    initialize, whose parameter is what `new` passes), and any Symbol where something else writes it */
 static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
+  if (vo_seen(&s->memo, (VoKey){ VOK_IVAR, cls, psb_visit_mode(s, elems), vn }, depth)) return;
   if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
   psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
-  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+  int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
+  for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
+    int w = ivw_shared_node(r);
+    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
     const char *wn = nt_str(nt, w, "name");
-    int ws = c->nscope[w];
-    if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
-      psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+    int ws = psb_node_scope(c, w);
+    if (!wn || !sp_streq(wn, vn) || ws < 0 || ws >= c->nscopes || c->scopes[ws].class_id != cls) continue;
+    psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
   }
+  if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+  for (int i = 0; i < nw; i++)
+    psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
+  if (ws_arr != wbuf) free(ws_arr);
 }
 
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return;
+  if (vo_seen(&s->memo, vo_key_node_sub(node, psb_visit_mode(s, elems)), depth)) return;
   switch (nt_kind(nt, node)) {
   case NK_SymbolNode:
     if (!elems) psb_add(s, nt_str(nt, node, "value"));
@@ -45900,7 +46026,9 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     int outer_call = s->spec_call;
     if (on_guess) s->spec_call = node;
     s->spec += on_guess;
+    int mmode = psb_visit_mode(s, elems);
     for (int t = 0; t < ntg; t++) {
+      if (vo_seen(&s->memo, (VoKey){ VOK_METHOD, tg[t], mmode, NULL }, depth)) continue;
       int lv[64], nl = method_value_leaves_or_nil(c, tg[t], lv, 64);
       for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
     }
@@ -45916,19 +46044,40 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
   }
   case NK_LocalVariableReadNode: {
     const char *vn = nt_str(nt, node, "name");
-    for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (!vn) return;
+    int si = psb_node_scope(c, node);
+    if (si < 0 || si >= c->nscopes) return;
+    if (vo_seen(&s->memo, (VoKey){ VOK_LOCAL, si, psb_visit_mode(s, elems), vn }, depth)) return;
+    int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
+    for (int w = comp_lvw_first_sc(c, si, vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || psb_node_scope(c, w) != si) continue;
       const char *wn = nt_str(nt, w, "name");
-      if (vn && wn && sp_streq(wn, vn) && c->nscope[w] == c->nscope[node])
-        psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+      if (!wn || !sp_streq(wn, vn)) continue;
+      psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
     }
+    if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+    for (int i = 0; i < nw; i++)
+      psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
+    if (ws_arr != wbuf) free(ws_arr);
     /* the first parameter of an iterator's block holds an element of its
        receiver: `syms.each { |s| m(&s) }` */
-    if (!vn) return;
-    psb_mutations(c, NK_LocalVariableReadNode, vn, c->nscope[node], 0, s, depth);
-    psb_iter_params(c);
-    { int sc = c->nscope[node];
-      for (int i = 0; i < g_pip_n; i++)
-        if (g_pip[i].scope == sc && sp_streq(g_pip[i].name, vn)) psb_collect(c, g_pip[i].recv, 1, s, depth + 1); }
+    psb_mutations(c, NK_LocalVariableReadNode, vn, si, 0, s, depth);
+    { struct PsbIndex *ix = psb_idx(c);
+      int lo = 0, hi = ix->pip_n;
+      while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
+        else hi = mid;
+      }
+      int np = 0;
+      while (lo + np < ix->pip_n && ix->pip[lo + np].scope == si && sp_streq(ix->pip[lo + np].name, vn)) np++;
+      if (np > 0) {
+        int rbuf[16];
+        int *recvs = np <= 16 ? rbuf : sp_xmalloc(sizeof(int) * (size_t)np);
+        for (int i = 0; i < np; i++) recvs[i] = ix->pip[lo + i].recv;
+        for (int i = 0; i < np; i++) psb_collect(c, recvs[i], 1, s, depth + 1);
+        if (recvs != rbuf) free(recvs);
+      } }
     psb_param_args(c, node, vn, elems, s, depth);
     return;
   }
@@ -45936,17 +46085,26 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     /* an instance variable holds what the class's methods write to it (`@h = h` of an initialize, whose
        parameter is what `new` passes) */
     const char *vn = nt_str(nt, node, "name");
-    int si = c->nscope[node], cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
+    int si = psb_node_scope(c, node), cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
     if (!vn || cls < 0) return;
     psb_collect_ivar(c, vn, cls, elems, s, depth);
     return;
   }
   case NK_ConstantReadNode: {
     const char *cn = nt_str(nt, node, "name");
-    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    if (!cn) return;
+    if (vo_seen(&s->memo, (VoKey){ VOK_CONST, 0, psb_visit_mode(s, elems), cn }, depth)) return;
+    int wbuf[16], *ws_arr = wbuf, nw = 0, wcap = 16;
+    for (int w = const_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) {
+      if (nt_kind(nt, w) != NK_ConstantWriteNode) continue;
       const char *wn = const_key_at(c, w);
-      if (cn && wn && sp_streq(wn, cn)) psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+      if (!wn || !sp_streq(wn, cn)) continue;
+      psb_vec_push(&ws_arr, &nw, &wcap, wbuf, w);
     }
+    if (nw > 1) qsort(ws_arr, (size_t)nw, sizeof *ws_arr, psb_int_cmp);
+    for (int i = 0; i < nw; i++)
+      psb_collect(c, nt_ref(nt, ws_arr[i], "value"), elems, s, depth + 1);
+    if (ws_arr != wbuf) free(ws_arr);
     return;
   }
   case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode:
@@ -45966,15 +46124,21 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
    where only literals were found (no Symbol made at run time), 1 where one
    may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+  PsbSyms syms;
+  psb_syms_init(&syms);
   psb_collect(c, node, 0, &syms, 0);
-  return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
+  int r = syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
+  psb_syms_free(&syms);
+  return r;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+  PsbSyms syms;
+  psb_syms_init(&syms);
   psb_collect(c, node, 0, &syms, 0);
-  return syms.hash;
+  int r = syms.hash;
+  psb_syms_free(&syms);
+  return r;
 }
 
 static int psb_local(NodeTable *nt, const char *type, const char *name) {
@@ -46098,16 +46262,17 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+    PsbSyms syms;
+    psb_syms_init(&syms);
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
     if (et != TY_POLY) syms.dyn = 0;
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
-    if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) continue;
+    if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }
     Scope *sc = comp_scope_of(c, id);
-    if (!sc) continue;
+    if (!sc) { psb_syms_free(&syms); continue; }
     int first = nt->count;
     int nv = k == NK_CallNode || k == NK_SuperNode ? sym_block_values(c, id) : 0;
     /* over a call that passes its block several values a value that is only
@@ -46213,7 +46378,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     nt_node_set_ref(nt, ba, "expression", psb_local(nt, "LocalVariableReadNode", passed));
     nt_node_set_int(nt, ba, "psb_done", 1);
     int nc = bo_shallow_copy(nt, id);
-    if (nc < 0) continue;
+    if (nc < 0) { psb_syms_free(&syms); continue; }
     stm[ns++] = nc;
     int stmts = ast_stmts(nt, stm, ns);
     /* the node keeps its id, line and file: the parentheses */
@@ -46222,6 +46387,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     comp_stamp_scope_from(c, first, id);
     lv_set_type(scope_local_intern(sc, vn), syms.n > 0 || syms.dyn ? TY_POLY : TY_SYMBOL);
     if (syms.n > 0 || syms.dyn) lv_set_type(scope_local_intern(sc, bn), TY_POLY);
+    psb_syms_free(&syms);
     changed = 1;
   }
   free(calls);
@@ -60505,5 +60671,4 @@ void analyze_caches_free(Compiler *c) {
   free(wnh_bodies); wnh_bodies = NULL; wnh_n = wnh_cap = 0;
   mrr_writes_free();
   mrr_memo_reset();
-  free(g_pip); g_pip = NULL; g_pip_n = g_pip_cap = 0; g_pip_count = -1;
 }

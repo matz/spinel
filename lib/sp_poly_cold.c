@@ -704,6 +704,7 @@ sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 sp_user_aset_fn sp_user_aset_hook_lib;
 sp_orange_walk_fn sp_orange_walk_lib;   /* the generated unit's Range walk (SP_ORANGE_WALK) */
+sp_RbVal (*sp_poly_add_hook_lib)(sp_RbVal a, sp_RbVal b);   /* the generated unit's sp_poly_add */
 static sp_PolyArray *sp_orange_walk_checked(const sp_ObjRange *r) {
   if (r->first.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (r->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot convert endless range to an array");
@@ -1120,8 +1121,7 @@ static const char *sp_nomethod_user_class_name(sp_Class c) {
   /* (whether this fiber is asking, a mark on the fiber: another fiber the
      method yields to asks for its own errors, and a fiber dropped while
      suspended in it takes its mark with it) */
-  static SP_TLS unsigned char main_asking;
-  unsigned char *asking = sp_fiber_current ? &sp_fiber_current->asking_name : &main_asking;
+  unsigned char *asking = sp_fiber_current ? &sp_fiber_current->asking_name : &sp_main_asking_name;
   /* (no room left for the protected call: the display form, before any state is touched) */
   if (!sp_class_user_name_fn || *asking || sp_exc_top + 1 >= SP_EXC_STACK_MAX) return NULL;
   struct sp_nomethod_name n = { c, 0, sp_box_nil() };
@@ -7448,12 +7448,12 @@ static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_
         if (!q->excl) { *out = q->cur; return SP_ENUM_RUN_YIELD; }
         goto done;
       }
-      if (q->dir != sp_aseq_r_less(q->beg, sp_poly_add(q->beg, s))) goto done;
+      if (q->dir != sp_aseq_r_less(q->beg, sp_poly_add_hook_lib(q->beg, s))) goto done;
     }
   }
   if (q->index == 3) goto done;
   if (q->index == 2) {
-    sp_RbVal next = sp_poly_add(q->cur, s);
+    sp_RbVal next = sp_poly_add_hook_lib(q->cur, s);
     sp_gc_wb(q);
     q->cur = next;
   }

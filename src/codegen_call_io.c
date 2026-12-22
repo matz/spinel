@@ -2077,6 +2077,17 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     emit_expr(c, recv, &rb);
     io_hold_effectful_recv(c, name, recv, argc, &rb);
     if (!argc && sp_streq(name, "size")) guard_io_builtin_recv(c, id, name, 0, &rb);
+    /* (nil has none of an IO's methods but Object's and Kernel's private ones: a receiver the nil fact says may
+       be nil raises the NoMethodError a call on nil does, where the runtime reads the NULL as a closed stream) */
+    if (!recv_never_nil(c, recv) && !nt_safe_nav(nt, id) && !view_nil_tested(c, recv) &&
+        core_method_vis("NilClass", name, 1, NULL) != 1) {
+      int t = ++g_tmp;
+      Buf nb = {0};
+      buf_printf(&nb, "({ sp_File *_t%d = %s; if (SP_UNLIKELY(!_t%d)) sp_nil_recv_raise(\"%s\"); _t%d; })",
+                 t, rb.p ? rb.p : "NULL", t, name, t);
+      free(rb.p);
+      rb = nb;
+    }
     r = rb.p ? rb.p : "NULL";
     /* f.chown(uid, gid): fchown(2) of the descriptor; a nil id leaves it
        unchanged and the instance form evaluates to 0, not the path count (#3104) */

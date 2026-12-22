@@ -40560,6 +40560,13 @@ int desugar_object_method_aliases(Compiler *c) {
       snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
       int fd = alias_forwarder_like(nt, s, nwc, odc, argc);
       if (fd < 0) continue;
+      /* (none of these methods takes a block, and the builtin's call is
+         served only as it is written without one: `frozen?(&b)` was not) */
+      {
+        int fb = nt_ref(nt, fd, "body"), fbn = 0, ps = nt_ref(nt, fd, "parameters");
+        const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
+        if (fbn == 1 && ps >= 0) { nt_node_set_ref(nt, fbb[0], "block", -1); nt_node_set_ref(nt, ps, "block", -1); }
+      }
       /* (an operator's call has self for its receiver: `self == a0`) */
       if (!isalpha((unsigned char)odc[0]) && odc[0] != '_') {
         int fb = nt_ref(nt, fd, "body"), fbn = 0;

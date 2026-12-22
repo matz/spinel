@@ -24551,19 +24551,22 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
   if (framed) elab_plan_leave(c);
   return 1;
 }
-/* Is class k's arm of call id's class-value switch one whose method list (an instance_methods name) reads what a
-   mixin that may not have run changes: gains the record leaves unsettled before the call (un, elab_class_unsettled),
-   of what the list reads (its own class's for `(false)` or `(nil)`, the chain's otherwise), on a chain with an
-   include or prepend that may not have run (elab_chain_may_mixin)? The emitters answer the list as of the load's end,
-   which holds the mixin's methods whether or not it ran: the list is not told for that class. A receiver that names
-   its class (cplan_class_receiver: a constant, a class body's self) is no value, with no switch */
+/* Is class k's arm of call id's class-value switch one whose method list (an instance_methods name) reads what the
+   record leaves unsettled before the call (un, elab_class_unsettled): of what the list reads, its own class's for
+   `(false)` or `(nil)`, the chain's otherwise? The emitters answer the list as of the load's end, which holds every
+   method whether or not its def, or a mixin bringing it, ran before the call: the list is not told for that class.
+   CU_MIXIN where the chain has an include or prepend that may not have run (elab_chain_may_mixin), CU_DEF for any
+   other change, 0 where the list is told. Every class answers the name, so a NoMethodError would be no answer for
+   it either. A receiver that names its class (cplan_class_receiver: a constant, a class body's self) is no value,
+   with no switch */
 static int cpoly_cls_value_untold(Compiler *c, int id, const char *name, int k, unsigned un) {
   int recv = nt_ref(c->nt, id, "receiver"), argc = 0;
   if (!is_instance_method_list(name) || cplan_class_receiver(c, recv, 0) >= 0) return 0;
   const int *argv = call_args(c->nt, id, &argc);
   NodeKind ak = argc == 1 ? nt_kind(c->nt, argv[0]) : NK_TrueNode;
   unsigned reads = ak == NK_FalseNode || ak == NK_NilNode ? ELAB_GAIN_METHODS : ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED;
-  return (un & reads) && elab_chain_may_mixin(c, k, NULL, 0);
+  if (!(un & reads)) return 0;
+  return elab_chain_may_mixin(c, k, NULL, 0) ? CU_MIXIN : CU_DEF;
 }
 /* The class-value trial arms of call id's class-tag switch into p: a Class
    value the receiver can hold (as far as the walk or class facts bound them)

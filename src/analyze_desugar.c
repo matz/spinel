@@ -60425,6 +60425,25 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
 static int plain_begin_unwrap(NodeTable *nt, int body);
 static int plain_begin_unwrap_decls(NodeTable *nt, int body, int dropped);
 static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped);
+/* ...and one in a module's body that holds a bare module_function
+   (`begin module_function end`): the word applies to the defs after it in
+   the body, which the passes read from the body's own statements */
+static int plain_begin_holds_bare_mf(const NodeTable *nt, int body) {
+  int bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (nt_kind(nt, bb[i]) != NK_BeginNode || nt_ref(nt, bb[i], "rescue_clause") >= 0 ||
+        nt_ref(nt, bb[i], "else_clause") >= 0 || nt_ref(nt, bb[i], "ensure_clause") >= 0)
+      continue;
+    int s = nt_ref(nt, bb[i], "statements"), sn = 0;
+    const int *ss = s >= 0 && nt_kind(nt, s) == NK_StatementsNode ? nt_arr(nt, s, "body", &sn) : NULL;
+    for (int j = 0; j < sn; j++)
+      if (nt_kind(nt, ss[j]) == NK_CallNode && nt_ref(nt, ss[j], "receiver") < 0 &&
+          nt_name_is(nt, ss[j], SYM_MODULE_FUNCTION) && nt_ref(nt, ss[j], "arguments") < 0)
+        return 1;
+  }
+  return 0;
+}
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -60435,7 +60454,10 @@ int desugar_sclass_plain_begin(Compiler *c) {
   for (int pass = 0; pass < 2; pass++)
     NT_FOREACH_KIND(nt, pass ? NK_ModuleNode : NK_ClassNode, d) {
       const char *mn = pass ? class_def_bare_name(nt, d) : NULL;
-      if (mn && is_builtin_module_name(mn)) { changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body")); continue; }
+      if ((mn && is_builtin_module_name(mn)) || (pass && plain_begin_holds_bare_mf(nt, nt_ref(nt, d, "body")))) {
+        changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+        continue;
+      }
       changed |= plain_begin_unwrap_decls(nt, nt_ref(nt, d, "body"), an_node_dropped(c, d));
     }
   /* `class << self; include M if c; end` in a class or module body: the include's effect on the singleton class is

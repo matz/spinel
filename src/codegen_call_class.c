@@ -5659,6 +5659,53 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
   return 0;
 }
 
+/* See codegen_call_arms.h. */
+int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
+                                    const char *inherit, Buf *b) {
+  int vm = method_list_vis_mask(name), ci = s->class_id, nd = 0;
+  int pub = (vm >> SP_VIS_PUBLIC) & 1, prot = (vm >> SP_VIS_PROTECTED) & 1, priv = (vm >> SP_VIS_PRIVATE) & 1;
+  int mod = comp_class_is_module(c, &c->classes[ci]), dyn = !mod && cmethod_takes_self_cls(c, s);
+  int own = !sp_streq(inherit, "1"), all = !sp_streq(inherit, "0");
+  const int *ds = dyn ? comp_descendants(c, ci, &nd) : NULL;
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    if (mod ? !cplan_module_listable(c, k, NULL) : all && !an_object_methods_listable(c, id, k, name)) return 0;
+    /* (an own name whose history the run decides: no cell reads it here) */
+    OwnListVersioned ver = { c, k, 0 };
+    if (own) cplan_list_candidates(c, k, CT_OWN, own_list_versioned_note, &ver);
+    if (ver.any) return 0;
+  }
+  int rt = ++g_tmp;
+  buf_printf(b, "({ sp_PolyArray *_t%d = NULL; ", rt);
+  if (dyn) { buf_puts(b, "switch ("); emit_class_value_key(c, -1, cls, b); buf_puts(b, ") {"); }
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    if (dyn) buf_printf(b, " case %d:", k);
+    buf_printf(b, " _t%d = ", rt);
+    if (own && all) buf_printf(b, "(%s) ? ", inherit);
+    if (all) {
+      ReflNames r = {0};
+      refl_at(&r, id, k, 0);
+      refl_inherited_list(c, k, vm, &r);
+      refl_emit_sym_array(c, k, &r, b);
+      refl_free(&r);
+    }
+    if (own && all) buf_puts(b, " : ");
+    if (own) {
+      ReflNames r = {0};
+      refl_at(&r, id, k, CT_OWN);
+      if (mod) refl_module_own_methods(c, k, pub, prot, priv, &r);
+      else refl_own_instance_methods(c, k, pub, prot, priv, 0, &r);
+      refl_emit_sym_array(c, k, &r, b);
+      refl_free(&r);
+    }
+    buf_puts(b, dyn ? "; break;" : ";");
+  }
+  if (dyn) buf_puts(b, " default: break; }");
+  buf_printf(b, " _t%d ? _t%d : sp_PolyArray_new(); })", rt, rt);
+  return 1;
+}
+
 /* `recv.class` (call id): the receiver's class value, compile-time for the
    types that know it, a builtin's as emit_builtin_class_value writes it; 0
    when the receiver's class answers the call itself (a user `def class`, a

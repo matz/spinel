@@ -22009,7 +22009,7 @@ static void emit_super_core_hook(Compiler *c, int id, Buf *b) {
   if (explicit) buf_puts(b, "; })");
 }
 
-/* Class#subclasses, Class#superclass and Module#ancestors all inspect the
+/* Class#subclasses, Class#superclass, Module#ancestors and Module#included_modules all inspect the
    receiving class after evaluating the arguments and checking the count. */
 static void emit_super_class_relation(Compiler *c, int id, Scope *s, BsuperArm arm, Buf *b) {
   int ta = arm == BSUP_SUBCLASSES ? ++g_tmp : -1;
@@ -22035,13 +22035,46 @@ static void emit_super_class_relation(Compiler *c, int id, Scope *s, BsuperArm a
     if (sr.kind == RK_BOXED) buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
     else buf_printf(b, " _t%d; })", ta);
   }
-  else if (arm == BSUP_ANCESTORS)
-    buf_printf(b, "; %s(sp_class_ancestors(_t%d)); })", sr.kind == RK_BOXED ? "sp_box_poly_array" : "", tc);
+  else if (arm == BSUP_ANCESTORS || arm == BSUP_INCLUDED_MODULES)
+    buf_printf(b, "; %s(sp_class_%s(_t%d)); })", sr.kind == RK_BOXED ? "sp_box_poly_array" : "",
+               arm == BSUP_ANCESTORS ? "ancestors" : "included_modules", tc);
   else {
     buf_printf(b, "; %s(", sr.kind == RK_BOXED ? "sp_box_class" : "");
     emit_cv_canon(c, b, "_t%d.cls_id>=0?sp_class_superclass(_t%d):sp_builtin_superclass(_t%d)", tc, tc, tc);
     buf_puts(b, "); })");
   }
+}
+
+/* Module#instance_methods or a kin at the end of a class method's chain: the list of the class the method runs on,
+   inherited or own as the argument's truth says (none is true); 0, emitting nothing, where that list is not known
+   ahead of time (emit_super_instance_method_list) */
+static int emit_super_class_method_list(Compiler *c, int id, Scope *s, const char *uname, Buf *b) {
+  int sargs = nt_kind(c->nt, id) == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1, san = 0;
+  const int *sav = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &san) : NULL;
+  Buf gb = {0}, ab = {0}, eb = {0}, lb = {0};
+  int ga = emit_super_gathered_args(c, id, s, 1, &gb), ta = ++g_tmp;
+  NodeKind k0 = san == 1 && ga < 0 ? nt_kind(c->nt, sav[0]) : NK_NONE;
+  char flag[64];
+  if (ga < 0 && (sargs >= 0 ? san == 0 || k0 == NK_TrueNode : s->nparams == 0)) snprintf(flag, sizeof flag, "1");
+  else if (k0 == NK_FalseNode || k0 == NK_NilNode) snprintf(flag, sizeof flag, "0");
+  else {
+    if (ga >= 0) buf_printf(&ab, "_t%d->len < 1 ? sp_box_bool(1) : ", ga);
+    emit_super_class_ivar_arg(c, id, s, ga, sargs, sav, 0, &ab);
+    snprintf(flag, sizeof flag, "sp_poly_truthy(_a%d)", ta);
+  }
+  char cls[128];
+  if (cmethod_takes_self_cls(c, s)) snprintf(cls, sizeof cls, "%s", cmethod_cls_token(c, s));
+  else snprintf(cls, sizeof cls, "((sp_Class){%d, NULL})", s->class_id);
+  if (!emit_super_instance_method_list(c, id, s, uname, cls, flag, &lb)) {
+    free(gb.p); free(ab.p); free(lb.p);
+    return 0;
+  }
+  if (ga == -1) emit_super_blockarg_effect(c, id, &eb);
+  buf_printf(b, "({ %s", gb.p ? gb.p : "");
+  if (ab.p) buf_printf(b, "sp_RbVal _a%d = %s; ", ta, ab.p);
+  buf_printf(b, "%s%s(%s); })", eb.p ? eb.p : "", repr_of(c, id).kind == RK_BOXED ? "sp_box_poly_array" : "", lb.p);
+  free(gb.p); free(ab.p); free(eb.p); free(lb.p);
+  return 1;
 }
 
 /* Module#name, #to_s or #inspect at the end of a class method's chain: the builtin's text of the class the method
@@ -22059,6 +22092,22 @@ static void emit_super_class_text(Compiler *c, int id, Scope *s, const char *una
   if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_STRING, rb.p, b);
   else buf_puts(b, rb.p);
   free(rb.p);
+}
+
+/* A class method's super from a Class or Module reflection (instance_methods and its kin, included_modules) that
+   reaches the builtin where no arm answers it (emit_super_class_method_list: a list with a name whose definitions the
+   run decides, or an inherited one of a class whose chain holds a builtin class): refused, where CRuby runs the
+   builtin. A call on a known class runs the method (cplan_own_class_reflection), except one whose body only hands its
+   parameters to super, which the builtin answers. */
+static int emit_super_class_reflection_gap(Compiler *c, int id, const Scope *st, const char *uname, Buf *b) {
+  const char *own = NULL;
+  if (!cplan_class_reflection_name(uname) || send_def_just_supers(c, (int)(st - c->scopes)) ||
+      core_method_vis("Module", uname, 1, &own) <= 0)
+    return 0;
+  char what[200];
+  snprintf(what, sizeof what, "super from class method `%s` into the builtin %s#%s", uname, own ? own : "Module", uname);
+  emit_super_unsupported(c, id, what, "the class's list is not known ahead of time", b);
+  return 1;
 }
 
 static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *st,
@@ -22086,7 +22135,7 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
   }
   if (barm == BSUP_CORE_HOOK) { emit_super_core_hook(c, id, b); return; }
   if (barm == BSUP_CLASS_TEXT) { emit_super_class_text(c, id, s, uname, b); return; }
-  if (barm == BSUP_SUBCLASSES || barm == BSUP_SUPERCLASS || barm == BSUP_ANCESTORS) {
+  if (barm == BSUP_SUBCLASSES || barm == BSUP_SUPERCLASS || barm == BSUP_ANCESTORS || barm == BSUP_INCLUDED_MODULES) {
     emit_super_class_relation(c, id, s, barm, b);
     return;
   }
@@ -22105,6 +22154,8 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
   /* a class's own const_missing at the end of the chain: Module#const_missing, CRuby's NameError for
      the name, with the class as its receiver ("uninitialized constant K::NAME", NAME alone for Object) */
   if (sp_streq(uname, "const_missing") && emit_super_const_missing(c, id, s, b)) return;
+  if (barm == BSUP_INSTANCE_METHODS && emit_super_class_method_list(c, id, s, uname, b)) return;
+  if (emit_super_class_reflection_gap(c, id, st, uname, b)) return;
   /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
      (a subclass's call; a spliced body's call site holds it), its message built when it is read
      (sp_super_nomethod_text). A method_missing's super is BasicObject#method_missing, whose message names the

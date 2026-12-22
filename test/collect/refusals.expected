@@ -1614,6 +1614,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_method_send_of_a_parameter_name_miscalled.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty49
 == test/reject/class_method_send_of_a_parameter_name_miscalled.rb [promote] rc=1
 spinel: test/reject/class_method_send_of_a_parameter_name_miscalled.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty49
+== test/reject/class_method_super_into_reflection_builtin.rb [default] rc=1
+spinel: test/reject/class_method_super_into_reflection_builtin.rb:6: super from class method `instance_methods` into the builtin Module#instance_methods is not supported: the class's list is not known ahead of time
+spinel: 1 refusal, nothing written
+== test/reject/class_method_super_into_reflection_builtin.rb [promote] rc=1
+spinel: test/reject/class_method_super_into_reflection_builtin.rb:6: super from class method `instance_methods` into the builtin Module#instance_methods is not supported: the class's list is not known ahead of time
+spinel: 1 refusal, nothing written
 == test/reject/class_new_basicsocket_builder.rb [default] rc=1
 spinel: test/reject/class_new_basicsocket_builder.rb:4: class Socket < BasicSocket: subclassing BasicSocket is not supported yet (a subclass would answer differently from CRuby); wrap a BasicSocket in an instance variable instead
 == test/reject/class_new_basicsocket_builder.rb [promote] rc=1

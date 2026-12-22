@@ -755,6 +755,9 @@ ClassSuperArm class_super_arm(const char *n) {
     { "instance_variable_set", CSA_IVAR_SET },
     { "instance_variable_defined?", CSA_IVAR_DEFINED_P },
     { "name", CSA_TEXT }, { "to_s", CSA_TEXT }, { "inspect", CSA_TEXT },
+    { "instance_methods", CSA_INSTANCE_METHODS }, { "public_instance_methods", CSA_INSTANCE_METHODS },
+    { "private_instance_methods", CSA_INSTANCE_METHODS }, { "protected_instance_methods", CSA_INSTANCE_METHODS },
+    { "included_modules", CSA_INCLUDED_MODULES },
   };
   if (!n) return CSA_NONE;
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)

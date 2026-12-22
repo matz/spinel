@@ -1595,8 +1595,12 @@ static int block_tail_writes_string_var(Compiler *c, int id) {
    value is not wanted as an oint takes the written number. */
 static int block_tail_writes_oint_var(Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
+  /* (an operator write too, `n += 1`: as statements its value is the
+     variable's oint as well) */
   if (k != NK_LocalVariableWriteNode && k != NK_InstanceVariableWriteNode && k != NK_GlobalVariableWriteNode &&
-      k != NK_ClassVariableWriteNode)
+      k != NK_ClassVariableWriteNode && k != NK_LocalVariableOperatorWriteNode &&
+      k != NK_InstanceVariableOperatorWriteNode && k != NK_GlobalVariableOperatorWriteNode &&
+      k != NK_ClassVariableOperatorWriteNode)
     return 0;
   HolderRef h;
   return holder_of_node(c, id, &h) && h.r.kind == RK_OPT;

@@ -18005,6 +18005,12 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
   /* a callables query keeps the callable literals it reaches (in the
      origins' slots) */
   if (c->pivs->hash_mode == 2 && pivs_callable_lit(c, v)) return pivs_keep_literal(c, v);
+  /* (any other query: a callable literal is a Proc or a Method, a builtin's value that holds no object of the
+     program's, as the literals below are) */
+  if (pivs_callable_lit(c, v)) {
+    pivs_note_builtin(c);
+    return 1;
+  }
   /* (a Hash store's origins: a call or a constant typed a scalar, `Float::NAN`, `0.0 / 0`, holds no Hash and no
      object, as a literal of it does not) */
   if (c->pivs->hash_mode == 1 && (nt_kind(nt, v) == NK_CallNode || nt_is_const_ref_kind(nt_kind(nt, v)))) {

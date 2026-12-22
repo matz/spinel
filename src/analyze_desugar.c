@@ -15825,7 +15825,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int na = -1;
       if (nrest) {
         na = nt_new_node(nt, "ArgumentsNode"); if (na < 0) break;
-        nt_node_set_arr(nt, na, "arguments", rest, nrest);
+        /* (a splat is the arm's own: a later desugar holds its expression in a local, which the other arms' calls
+           would read unwritten) */
+        int *own = sp_xmalloc(sizeof(int) * (size_t)nrest);
+        for (int q = 0; q < nrest; q++) own[q] = nt_kind(nt, rest[q]) == NK_SplatNode && k > 0 && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode ? nt_clone_subtree(nt, rest[q]) : rest[q];
+        nt_node_set_arr(nt, na, "arguments", own, nrest);
+        free(own);
       }
       int call = nt_new_node(nt, "CallNode"); if (call < 0) break;
       /* a Kernel function on self (`m = :format; send(m, ...)`) is the bare
@@ -51075,7 +51080,8 @@ int desugar_missing_method_calls(Compiler *c) {
       if (mk == BA_MM || mk == BA_HELD) nroot = -1;
     }
     int made = r >= 0 && nroot >= 0;
-    int ie_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && !rself && (ie_block_self_class_of(c, id) >= 0 || r >= c->cls_fact_n || made);
+    int ie_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && !rself &&
+                  (ie_block_self_class_of(c, id) >= 0 || r >= c->cls_fact_n || made || !cls_fact_node(c, r));
     /* (a variable-like call's error is NameError's: a method_missing's super into BasicObject's tells it by the reason) */
     /* (so is a rebound self's, whose call the rebinding wrote `self.m` and marked rself_vcall) */
     int vcall_site = ((r < 0 || made) && nt_ref(nt, id, "arguments") < 0 && nt_vcall(nt, id)) ||

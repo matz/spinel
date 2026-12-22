@@ -20229,6 +20229,10 @@ static const char *cplan_binding_what(Compiler *c, int id) {
   if (nt_ref(nt, id, "receiver") >= 0) return NULL;             /* Kernel#binding is receiverless */
   int args = nt_ref(nt, id, "arguments");
   if (args >= 0) { int ac = 0; nt_arr(nt, args, "arguments", &ac); if (ac > 0) return NULL; }
+  /* an arm of a send by a name the run gives: made for any Symbol the program
+     spells, a label `binding:` too, it raises where the run picks it
+     (emit_dynamic_send_arm) */
+  if (nt_int(nt, id, "dyn_arm", 0)) return NULL;
   if (!cplan_reachable(c, id)) return NULL;
   if (cplan_user_names(c, "binding")) return NULL;  /* user-defined */
   return "binding is unsupported (no reified local environment in an "

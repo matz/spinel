@@ -7362,17 +7362,16 @@ static void emit_guarded_string_assign(Compiler *c, int v, TyKind rt, int tc, Bu
 }
 
 static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKind rt,
-                                    int ta, int tb, int tc, const IndexWriteKey *key, Buf *b) {
+                                    int ta, int tc, const IndexWriteKey *key, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   TyKind vt = ty_hash_val(rt);
+  int numeric = oint_kind(vt), handle = typed_elem_is_handle(rt);
   if (vt == TY_POLY) {
-    buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, _t%d);", tc, hn, ta, tb);
+    buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, %s);", tc, hn, ta, key->read);
     buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or ? "!" : "", tc);
     emit_guarded_poly_slot_assign(c, v, tc, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set(_t%d, _t%d, _t%d); } _t%d; })", hn, ta, tb, tc, tc);
   }
-  else if (oint_kind(vt)) {
+  else if (numeric) {
     /* an Integer or Float slot is read with its nil (a miss, a nil
        default) and tested on it; the store takes the plain value (a nil
        value widened the hash to poly), and the expression answers the
@@ -7383,22 +7382,16 @@ static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKin
       emit_expr(c, v, &rvb);
       cg_pre_restore(svp);
       buf_drain_to(&vpre, b);
-      buf_printf(b, "_t%d = %s(%s);", tc, oint_of(vt), (rvb.p && rvb.p[0]) ? rvb.p : "0");
+      buf_printf(b, "_t%d = %s(%s)", tc, oint_of(vt), (rvb.p && rvb.p[0]) ? rvb.p : "0");
       free(rvb.p); }
-    buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d.v); } ", hn, ta, key->store, tc);
-    if (repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tc);
-    else buf_printf(b, "%s(_t%d); })", oint_arg(vt), tc);
   }
-  else if (typed_elem_is_handle(rt)) {
+  else if (handle) {
     /* a String value is the handle the Hash holds (elem_held): the slot
        is read as that handle, a miss takes the value's (emit_typed_elem_hold),
        which the Hash stores, and the expression answers its bytes */
     buf_printf(b, "sp_String *_t%d = sp_%sHash_get%s%s(_t%d, %s);", tc, hn, key->suffix, typed_elem_store_sfx(rt), ta, key->read);
     buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
     emit_guarded_string_assign(c, v, rt, tc, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } sp_strbuf_read(_t%d); })", hn, typed_elem_store_sfx(rt), ta, key->store, tc, tc);
   }
   else {
     buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_bytes_type_name(vt), tc, hn, key->suffix, ta, key->read);
@@ -7406,9 +7399,16 @@ static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKin
     emit_slot_nil_test(c, vt, tc, is_or, b);
     buf_puts(b, ") { ");
     emit_guarded_slot_assign(c, v, tc, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
-    buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d); } _t%d; })", hn, ta, key->store, tc, tc);
   }
+  /* All four reads reach the same guarded store. Check frozen state
+     after the RHS, then return the slot in the consumer's form. */
+  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); ", ta, ta, hash_box_cls(rt));
+  emit_hash_entry(b, rt, "set");
+  buf_printf(b, "(_t%d, %s, _t%d%s); } ", ta, key->store, tc, numeric ? ".v" : "");
+  if (numeric && !repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d)", oint_arg(vt), tc);
+  else if (handle) buf_printf(b, "sp_strbuf_read(_t%d)", tc);
+  else buf_printf(b, "_t%d", tc);
+  buf_puts(b, "; })");
 }
 
 /* Boxed Array elements and dynamically typed receivers differ only in
@@ -7448,14 +7448,15 @@ static void emit_index_logical_value(Compiler *c, int id, int is_or, Buf *b) {
       buf_printf(b, "%s _t%d = sp_%sArray_oget(_t%d, _t%d);", oint_ctype(et), tc, k, ta, tb);
       buf_printf(b, " if (%s_t%d.nil) { ", is_or ? "" : "!", tc);
       emit_guarded_oint_slot_assign(c, v, et, tc, b);
-      buf_printf(b, "; sp_%sArray_oset(_t%d, _t%d, _t%d); } _t%d%s; })", k, ta, tb, tc, tc, repr_opt_producer(c, id) ? "" : ".v");
+      buf_puts(b, "; "); emit_array_entry(b, k, "oset");
+      buf_printf(b, "(_t%d, _t%d, _t%d); } _t%d%s; })", ta, tb, tc, tc, repr_opt_producer(c, id) ? "" : ".v");
     }
   }
   else if (ty_is_hash(rt)) {
     if (!ty_hash_cname(rt)) { unsupported(c, id, "index-or/and-write (expr, unknown hash)"); return; }
     IndexWriteKey key;
     emit_index_write_operands(c, id, recv, idx, v, rt, ta, tb, &key, b);
-    emit_logical_hash_value(c, id, v, is_or, rt, ta, tb, tc, &key, b);
+    emit_logical_hash_value(c, id, v, is_or, rt, ta, tc, &key, b);
   }
   else if (rt == TY_POLY) {
     TyKind kt = repr_as_ty(c, idx);

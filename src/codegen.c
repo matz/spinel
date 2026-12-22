@@ -1504,10 +1504,12 @@ void conv_hold_end(int tmp) {
 static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, int nil_w, Buf *b);
 static void emit_obj_conv_call(Compiler *c, int node, TyKind t, int def, int mi, const char *conv, int nil_w, Buf *b) {
   int tmp;
-  /* an Integer answer needs no root, so #to_int renders inline -- still a
-     conversion for the operand-order gate's count */
-  if (sp_streq(conv, "to_int")) g_conv.emitted++;
-  Buf *hb = sp_streq(conv, "to_int") ? NULL : conv_hold_begin(b, &tmp);
+  /* an Integer or a Float answer needs no root (and is no String to hold),
+     so #to_int and #to_f render inline -- still a conversion for the
+     operand-order gate's count */
+  int number = sp_streq(conv, "to_int") || sp_streq(conv, "to_f");
+  if (number) g_conv.emitted++;
+  Buf *hb = number ? NULL : conv_hold_begin(b, &tmp);
   if (!hb) { emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, b); return; }
   emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, hb);
   conv_hold_end(tmp);
@@ -1553,8 +1555,12 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   if (mi_c >= 0 && c->scopes[mi_c].ret == TY_POLY)
     unbox = sp_streq(conv, "to_int") ? "sp_poly_arg_int_chk("
           : sp_streq(conv, "to_str") ? "sp_obj_to_str_answer("
+          : sp_streq(conv, "to_f") ? "sp_obj_to_f_answer("
           : NULL;  /* #to_path is wrapped by its own site, not here */
-  if (unbox && sp_streq(conv, "to_str")) {
+  /* (a #to_f whose answer can be nil answers its ofloat, judged the same way) */
+  else if (mi_c >= 0 && sp_streq(conv, "to_f") && c->scopes[mi_c].ret == TY_FLOAT && method_ret_is_oint(&c->scopes[mi_c]))
+    unbox = "sp_obj_to_of_answer(";
+  if (unbox && (sp_streq(conv, "to_str") || sp_streq(conv, "to_f"))) {
     const char *rn = ty_is_object(t) ? class_ruby_name(c, ty_object_class(t)) : NULL;
     snprintf(str_tail, sizeof str_tail, ", \"%s\")", rn ? rn : "Object");
     tail = str_tail;
@@ -1583,6 +1589,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   TyKind conv_ret = mi_c >= 0 ? (TyKind)c->scopes[mi_c].ret : TY_UNKNOWN;
   int to_int = sp_streq(conv, "to_int");
   const char *nil_ans = to_int ? NULL
+                      : sp_streq(conv, "to_f") ? "(sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"), 0.0)"
                       : unbox || conv_ret == TY_STRING ? "(const char *)0"
                       : conv_ret == TY_POLY ? "sp_box_nil()" : NULL;
   int may_nil = !comp_ty_value_obj(c, t) && (to_int || nil_ans) && nil_fact_node(c, node);
@@ -2138,7 +2145,7 @@ void emit_int_expr_offt(Compiler *c, int node, Buf *b) {
    double and stop the C build (Math.sqrt(obj), Float#rationalize("x")). */
 /* Is class `cid` a Numeric of the program's own (`class D < Numeric`, or
    under one)? rb_to_float converts those through their #to_f. */
-static int class_is_user_numeric(Compiler *c, int cid) {
+int class_is_user_numeric(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   for (int k = cid, hop = 0; k >= 0 && hop < 64; k = c->classes[k].parent, hop++) {
     int sup = class_def_super(nt, c->classes[k].def_node);
@@ -2166,7 +2173,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
      rb_to_float asks it to (BigDecimal into Math.sqrt) */
   if (ty_is_object(t) && ty_object_class(t) >= 0 && ty_object_class(t) < c->nclasses &&
       class_is_user_numeric(c, ty_object_class(t)) &&
-      comp_method_in_chain(c, ty_object_class(t), "to_f", NULL) >= 0 &&
+      cplan_implied_target(c, ic_operand_host(c, node), node, ty_object_class(t), "to_f", 0, NULL) >= 0 &&
       emit_obj_conv(c, node, "to_f", TY_FLOAT, "Float", 0, b))
     return;
   const char *cn = conv_cls_name_of(c, t);
@@ -22814,7 +22821,14 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     free(pre.p); free(args.p);
   }
   buf_puts(b, "    default: break;\n");
-  buf_puts(b, "  }\n  *comparable = FALSE; return 0;\n}\n");
+  buf_puts(b, "  }\n");
+  /* (no `<=>` of the class's own: Object's, 0 for the same object, which a
+     class below BasicObject has none of) */
+  int blank = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k)) { buf_printf(b, "%s a.cls_id == %d", blank ? " ||" : "  if (a.tag == SP_TAG_OBJ && (", k); blank = 1; }
+  if (blank) buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
+  buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p; return 0;\n}\n");
 }
 
 /* Does class k have a synthesized singleton subclass (an instance of k given

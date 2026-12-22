@@ -687,12 +687,15 @@ test-run: dropped-file-ivar-set-test
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test
 ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
-# With deps in the same invocation, read the source lists again after it
-# has fetched the parser. Without deps the parser stays optional.
-rbs-untyped-hash-alias-test: | $(filter deps,$(MAKECMDGOALS))
-	@if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
-	  $(MAKE) --no-print-directory $@; \
-	else echo "rbs-untyped-hash-alias-test: skipped (vendor/rbs not fetched; run 'make deps')"; fi
+# Only re-read the fetched source lists when this is the sole build goal.
+# A wider build must see the same parser configuration in all its legs.
+ifeq ($(sort $(MAKECMDGOALS)),deps rbs-untyped-hash-alias-test)
+rbs-untyped-hash-alias-test: deps
+	@$(MAKE) --no-print-directory $@
+else
+rbs-untyped-hash-alias-test:
+	@echo "rbs-untyped-hash-alias-test: skipped (parser absent at startup; run 'make deps' separately)"
+endif
 else
 rbs-untyped-hash-alias-test: rbs-seed-extractor $(SP_RT_LIB)
 	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh

@@ -13439,8 +13439,16 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
   int args = nt_ref(c->nt, id, "arguments");
   int same_ok = !comp_ty_value_obj(c, rt) &&
                 ((ty_is_object(at) && !comp_ty_value_obj(c, at)) || at == TY_POLY);
-  Buf selfb = emit_cmp_self(c, recv, rt, NULL);
   int cmi = cplan_implied_target(c, id, recv, ecid, "<=>", 0, NULL);
+  /* a `<=>` that asks == again compares under the recursion guard, both
+     operands boxed (an object that can be the same object only), each
+     evaluated once, ahead */
+  if (same_ok && g_cgp.has_user_cmp && class_obj_cmp_arm_known(ecid) && cmp_body_asks_eq(c, cmi)) {
+    int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, arg);
+    buf_printf(b, "(%ssp_cmp_eq_outer(_t%d, _t%d, sp_obj_cmp_eq_body))", eq ? "" : "!", ta, tb2);
+    return;
+  }
+  Buf selfb = emit_cmp_self(c, recv, rt, NULL);
   /* a Bignum answer is a pointer, which `== 0` would read as NULL */
   int big = cmi >= 0 && c->scopes[cmi].ret == TY_BIGINT;
   if (!same_ok) {
@@ -14310,7 +14318,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
            equal, an incomparable pair is false (never an error) */
         if (user_cmp_needs_check(c, id, recv, ecid)) {
           int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
-          buf_printf(b, "(%ssp_poly_cmp_eq(_t%d, _t%d))", eq ? "" : "!", ta, tb2);
+          int asks = cmp_body_asks_eq(c, cplan_implied_target(c, id, recv, ecid, "<=>", 0, NULL));
+          buf_printf(b, "(%ssp_poly_cmp_eq%s(_t%d, _t%d))", eq ? "" : "!", asks ? "_guarded" : "", ta, tb2);
           return 1;
         }
         emit_cmp_derived_eq(c, id, recv, argv[0], ecid, eq, b);

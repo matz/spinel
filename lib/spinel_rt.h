@@ -6795,6 +6795,18 @@ static inline int sp_numeric_step_up(sp_RbVal unit) {
 /* Comparable#==: identity is equal; a nil `<=>` makes it false, never an
    error (CRuby cmp_equal). */
 static sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) SP_UNUSED;
+/* rb_cmpint for a user `<=>` answer that is no number: nil cannot compare,
+   and any other value orders by its own `> 0`. A String's or a Symbol's is
+   Comparable#>, whose `<=>` with 0 is nil: "comparison of String with 0
+   failed"; true and false have no `>`. Another value is still taken for
+   incomparable. */
+static sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) SP_UNUSED;
+static SP_O0_INLINE sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) {
+  if (sp_rbval_is_string(r) || r.tag == SP_TAG_SYM)
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", r.tag == SP_TAG_SYM ? "Symbol" : "String"));
+  if (r.tag == SP_TAG_BOOL) sp_raise_nomethod(sp_nomethod_msg(">", r));
+  *comparable = FALSE; return 0;
+}
 static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {
   if (a.tag == b.tag && a.v.p == b.v.p) return TRUE;
   sp_bool ok = FALSE; sp_int r = sp_poly_cmp(a, b, &ok);
@@ -12987,6 +12999,58 @@ static SP_O0_INLINE sp_int sp_proc_home_next(void) {
   return sp_proc_home_seq++;
 #endif
 }
+/* Comparable#==, CRuby's cmp_equal, for a class whose `<=>` asks `==`
+   again: the same object is equal without a call; else `body` compares, by
+   `<=>`, under rb_exec_recursive_paired_outer's rule. A `<=>` that asks `==`
+   of the same pair again (`return 0 if self == o`) throws to the outermost
+   `==` of that pair, past the ensure blocks between and no rescue, and that
+   one answers false. Recursing instead overflowed the stack. The guard costs
+   a setjmp, so a class whose `<=>` does not ask `==` compares unguarded. */
+typedef sp_bool (*sp_cmp_eq_fn)(sp_RbVal a, sp_RbVal b);
+static sp_bool sp_cmp_eq_outer(sp_RbVal a, sp_RbVal b, sp_cmp_eq_fn body) SP_UNUSED;
+static sp_bool sp_cmp_eq_outer(sp_RbVal a, sp_RbVal b, sp_cmp_eq_fn body) {
+  if (a.tag == b.tag && a.v.p == b.v.p) return TRUE;
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  const void *kb = (const void *)(uintptr_t)b.v.i;
+  if (sp_poly_recur_seen(SP_POLY_RECUR_CMP_EQ, a.v.p, kb))
+    for (int i = sp_poly_recur_top - 1; i >= 0; i--)
+      if (sp_poly_recur_stack[i].kind == SP_POLY_RECUR_CMP_EQ &&
+          sp_poly_recur_stack[i].a == a.v.p && sp_poly_recur_stack[i].b == kb)
+        sp_throw((const char *)(intptr_t)sp_poly_recur_stack[i].hash_next, 1, sp_box_nil());
+  char token;   /* this call's catch tag: its address */
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_CMP_EQ, a.v.p, kb);
+  sp_poly_recur_stack[mark].hash_next = (sp_int)(intptr_t)&token;
+  sp_catch_check_depth();
+  sp_catch_tag[sp_catch_top] = &token; sp_catch_tag_kind[sp_catch_top] = 1;
+  sp_catch_val[sp_catch_top] = sp_box_nil();
+  sp_catch_exc_top[sp_catch_top] = sp_exc_top;
+  sp_catch_rootmark[sp_catch_top] = sp_gc_nroots;
+  sp_catch_top++;
+  int handlers = sp_rescue_sp; void *cause = sp_inflight_cause;
+  sp_proc_home *ph = sp_proc_ret_head;
+  volatile sp_bool r = FALSE;
+  if (setjmp(sp_catch_stack[sp_catch_top - 1]) == 0) {
+    r = body(a, b);
+    sp_catch_top--;
+  }
+  else {
+    sp_catch_top--;
+    sp_gc_nroots = sp_catch_rootmark[sp_catch_top];
+    sp_proc_ret_head = ph; sp_rescue_sp = handlers; sp_inflight_cause = cause;
+  }
+  sp_poly_recur_pop(mark);
+  return r;
+}
+static sp_bool sp_poly_cmp_eq_body(sp_RbVal a, sp_RbVal b) SP_UNUSED;
+static sp_bool sp_poly_cmp_eq_body(sp_RbVal a, sp_RbVal b) {
+  sp_bool ok = FALSE; sp_int r = sp_poly_cmp(a, b, &ok);
+  return ok && r == 0;
+}
+static sp_bool sp_poly_cmp_eq_guarded(sp_RbVal a, sp_RbVal b) SP_UNUSED;
+static sp_bool sp_poly_cmp_eq_guarded(sp_RbVal a, sp_RbVal b) {
+  return sp_cmp_eq_outer(a, b, sp_poly_cmp_eq_body);
+}
+
 static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) {
     if (h->id == id) {

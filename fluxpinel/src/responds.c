@@ -167,6 +167,13 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn) {
   return cls;
 }
 
+/* The class of the superclass chain of cls whose singleton table has mn, or NULL when none has it. */
+static const char *fx_rs_sing_owner_name(const char *cls, const char *mn) {
+  for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_has(row->sing, row->feat_sing, mn)) return row->name;
+  return NULL;
+}
+
 /* The same, for the builtin class of r. */
 static int fx_rs_own(sp_RbVal r, const char *mn) {
   return fx_rs_own_of(sp_poly_class_name(r), mn);

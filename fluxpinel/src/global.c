@@ -464,10 +464,10 @@ static sp_File *fx_hook_to_io(sp_RbVal v) {
 
 /* IO.select and Kernel#select(read, write = nil, error = nil, timeout =
    nil), as codegen emits the boxed form (emit_io_select): each set nil or
-   an Array, the timeout nil (no limit) or an interval. The interval reads
-   as sp_io_wait_interval reads it, so a negative one is ArgumentError, as
-   in CRuby, and does not mean "no limit". Answers [readers, writers,
-   errors], or nil at the timeout. */
+   an Array, the timeout nil (no limit), Float::INFINITY (no limit), or an
+   interval. The interval reads through sp_io_select_interval, so a negative
+   value raises ArgumentError and NaN raises RangeError. Returns
+   [readers, writers, errors], or nil at the timeout. */
 static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   sp_PolyArray *sets[3] = { NULL, NULL, NULL };
   for (int k = 0; k < 3 && k < argc; k++) {
@@ -479,7 +479,7 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   SP_GC_ROOT(sets[0]);
   SP_GC_ROOT(sets[1]);
   SP_GC_ROOT(sets[2]);
-  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(argv[3]);
+  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_select_interval(argv[3]);
   sp_RbVal r;
   FX_UNLOCKED_ROOT(r = sp_io_select(sets[0], sets[1], sets[2], timeout), SP_GC_ROOT_RBVAL(r));
   return r;

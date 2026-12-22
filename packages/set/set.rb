@@ -501,6 +501,7 @@ class Set
   end
 
   def map
+    return enum_for(:map) { size } unless block_given?
     r = []
     _i = 0
     while _i < @data.size
@@ -730,6 +731,10 @@ class Set
     unless x.is_a?(Enumerable)
       d = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : "an instance of #{x.class}"
       raise NoMethodError.new("undefined method 'to_set' for #{d}", :to_set, receiver: x)
+    end
+    if Range === x
+      raise RangeError, "cannot convert endless range to a set" if x.end.equal?(nil)
+      raise TypeError, "can't iterate from NilClass" if x.begin.equal?(nil)
     end
     new(x, &blk)
   end

@@ -1698,6 +1698,8 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   free((char *)k->autoload);
   k->autoload = strdup(path);
   k->internal = 0;
+  sp_StrArray *feats = sp_get_loaded_features();   /* (a frozen list is no place to look: the rebuild of CRuby's index raises) */
+  k->provided = feats && !feats->frozen && fx_autoload_provided(path);
 }
 
 static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
@@ -1753,6 +1755,21 @@ static void fx_autoload_require(const char *path) {
   fx_send(L.main, "require", 1, &arg);
 }
 
+/* The paths whose file an autoload ran. A module statement on another constant that waits for such a file is no
+   reopening, and CRuby raises NameError for it. */
+static char **fx_autoloaded;
+static int fx_nautoloaded, fx_cautoloaded;
+static int fx_autoloaded_has(const char *path) {
+  for (int i = 0; i < fx_nautoloaded; i++)
+    if (!strcmp(fx_autoloaded[i], path)) return 1;
+  return 0;
+}
+static void fx_autoloaded_add(const char *path) {
+  if (fx_autoloaded_has(path)) return;
+  if (fx_nautoloaded == fx_cautoloaded) fx_autoloaded = realloc(fx_autoloaded, sizeof *fx_autoloaded * (size_t)(fx_cautoloaded = fx_cautoloaded ? fx_cautoloaded * 2 : 8));
+  fx_autoloaded[fx_nautoloaded++] = strdup(path);
+}
+
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   if (!k->internal && fx_autoload_provided(k->autoload)) return NULL;
   /* a copy: the definition of the constant in the file frees k->autoload,
@@ -1771,6 +1788,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     else fx_require_lib(path);
     sp_exc_top--;
     fx_autoload_ran(path);
+    fx_autoloaded_add(path);
     free(path);
   } else {
     FX_TRY_LANDED(depth);
@@ -1778,7 +1796,9 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     if (k) {
       k->loading = 0;
       /* a file that raised leaves the autoload, also where it defined the constant first */
-      if (!k->autoload) *k = (FxConst){ name, sp_box_nil(), path, 0, internal, k->at, priv }, path = NULL;
+      if (!k->autoload)
+        *k = (FxConst){ .name = name, .value = sp_box_nil(), .autoload = path, .internal = internal, .at = k->at,
+                        .provided = k->provided, .priv = priv }, path = NULL;
     }
     free(path);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
@@ -3159,18 +3179,19 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
-  if (!pm && fx_undef_hides(r, s)) return sp_box_bool(0);
-  if (!pm) pm = fx_find_method(fx_lookup_class(r), s);
+  /* an undef of the name hides the builtin answers, and the hook still runs for it, as in CRuby */
+  const int hidden = !pm && fx_undef_hides(r, s);
+  if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
-  if (!yes && !pm)
+  if (!yes && !pm && !hidden)
     yes = fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) ||
           fx_file_responds(r, mn) || fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
-  if (!yes && !pm) {
+  if (!yes && !pm && !hidden) {
     sp_RbVal key;
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
   if (yes) return sp_box_bool(1);
-  if (pm || fx_kernel_private(mn)) return sp_box_bool(sp_poly_truthy(all));
+  if (pm || (!hidden && fx_kernel_private(mn))) return sp_box_bool(sp_poly_truthy(all));
   FxMethod *m = fx_find_hook(r, "respond_to_missing?");
   if (!m) return sp_box_bool(0);
   SP_GC_SAVE();
@@ -4083,6 +4104,14 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 0;
 }
 
+/* The builtin classes whose singleton methods (try_convert, sqrt, exist?) answer the same for a subclass */
+static int fx_inherit_singleton_ok(const char *cls) {
+  static const char *const ok[] = { "Array", "Hash", "IO", "File", "Dir", "Integer", "Random", "Regexp", NULL };
+  for (int i = 0; ok[i]; i++)
+    if (!strcmp(cls, ok[i])) return 1;
+  return 0;
+}
+
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
@@ -4141,6 +4170,18 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (strcmp(name, "include?") && strcmp(name, "<") && strcmp(name, "<=") && strcmp(name, ">") &&
         strcmp(name, ">=") && strcmp(name, "<=>"))
       k = k->attached;
+  }
+  /* a builtin singleton method that a subclass of a builtin class inherits (A.try_convert for class A < Array,
+     B.exist? for class B < File): the builtin class answers the call when its handler takes it, and a call it
+     does not take goes on with the subclass. Only the classes whose results do not depend on the receiver. */
+  if (!meta && k->cls_id >= FX_CLS_BASE && strcmp(name, "new") && strcmp(name, "allocate") && strcmp(name, "[]")) {
+    const FxClass *b = k;
+    while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
+    const char *so = b ? fx_rs_sing_owner_name(b->name, name) : NULL;
+    if (so && fx_inherit_singleton_ok(so)) {
+      sp_RbVal bc = fx_class_box(fx_builtin(so));
+      if (fx_class_core(f, bc, name, argc, argv, blk, out) || fx_builtin_call(bc, name, argc, argv, blk, out)) return 1;
+    }
   }
   /* Class.new, Module.new, Struct.new, Data.define and a record class */
   if (fx_struct_class(f, k, name, argc, argv, blk, out)) return 1;

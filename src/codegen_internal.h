@@ -2187,6 +2187,7 @@ typedef struct { int view, inl, in_pre; size_t at; Buf own; Buf *sv_pre; } Const
 int const_recv_hold_open(Compiler *c, int id, Buf *b, ConstHold *h, int inline_only);
 void const_recv_hold_close(Compiler *c, ConstHold *h, Buf *b);
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail);
+int emit_const_get_mixin(Compiler *c, int id, int k, const char *nm, const LocalVar *lv, Buf *b);
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
 int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b);
 const char *ffi_c_type(const char *spec);

@@ -152,6 +152,9 @@ sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
 #define SP_BM_RET_STRBUF   11
 #define SP_BM_RET_KIND(r)   ((r) & 0xff)
 #define SP_BM_RET_OBJ_OF(cls) (SP_BM_RET_OBJ | ((sp_int)(cls) << 8))
+/* Copies of one Ruby definition can have different callable addresses.
+   Its name and identity are shared by all those captures. */
+typedef struct { int id; const char *name; } sp_MethodDef;
 typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int arity;
   const char *desc;   /* #inspect rendering: a literal, a string formatted at capture, or NULL */
   const char *desc_tpl;   /* a rendering with run-time parts (a Class.new class, a singleton receiver), read through sp_bm_desc_fn */
@@ -162,9 +165,9 @@ typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int 
                          it: CRuby writes a parameter with no name (an
                          accessor's, a builtin's) as `_`, as it writes one
                          named `_`. */
-  sp_int self_kind;  /* SP_BM_SELF_* */
-  sp_int unbound;    /* built by #unbind on a boxed Method: reports UnboundMethod */
-  sp_int recv_bound; /* the target's C ABI takes the bound receiver as its leading
+  unsigned char self_kind;  /* SP_BM_SELF_* */
+  unsigned char unbound;    /* built by #unbind on a boxed Method: reports UnboundMethod */
+  unsigned char recv_bound; /* the target's C ABI takes the bound receiver as its leading
                         argument, so the self-ful cast must be used even when
                         `self` is NULL because the receiver VALUE is zero
                         (Integer 0, false, nil) (#4395). `self != NULL` cannot
@@ -173,6 +176,7 @@ typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int 
                         flag is the bind site's receiver-bound fact. It is
                         independent of legacy_int_abi: an object-bound Method
                         with a non-int return still needs its self slot. */
+  unsigned char from_super;  /* a bound Method reached through super_method */
   sp_int legacy_int_abi; /* whether the target can ride the legacy sp_int-cast poly-call
                             path: 0 declines, 1 callable. A regular method rides when
                             its C return is a box-able kind recorded by legacy_ret
@@ -231,6 +235,7 @@ typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int 
   sp_int proc_params;     /* the rule its proc's #parameters follow,
                              SP_BM_PROC_PARAMS_*: stamped at the bind site
                              (sp_bm_set_proc_params) */
+  const sp_MethodDef *definition; /* static, for a definition with separately compiled copies */
   const char *ident;      /* "Owner#name" of the builtin method a synthesized
                              wrapper stands for, a literal; NULL for any other
                              target. Each `.method(:sym)` on a builtin receiver
@@ -282,7 +287,7 @@ static inline sp_int sp_bm_fn_opaque(sp_int fn) {
   return fn;
 #endif
 }
-static inline sp_BoundMethod *sp_bound_method_new(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity) { sp_BoundMethod *m = (sp_BoundMethod *)sp_gc_alloc(sizeof(sp_BoundMethod), NULL, sp_BoundMethod_scan); m->self = self; m->self_kind = self_kind; m->fn = sp_bm_fn_opaque(fn); m->name = name; m->arity = arity; m->desc = NULL; m->desc_tpl = NULL; m->params = NULL; m->unbound = 0; m->recv_bound = 0; m->legacy_int_abi = 0; m->legacy_sig = NULL; m->legacy_fixed = 0; m->legacy_rest = 0; m->legacy_ret = SP_BM_RET_INT; m->poly_abi = 0; m->poly_fixed = 0; m->thunk = 0; m->thunk_min = 0; m->thunk_max = 0; m->owner = SP_CLASS_NIL; m->src_file = NULL; m->src_line = 0; m->proc_params = SP_BM_PROC_PARAMS_LIST; m->ident = NULL; m->aliases = NULL; m->hkey = 0; m->self_cls = 0; m->held = 0; return m; }
+static inline sp_BoundMethod *sp_bound_method_new(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity) { sp_BoundMethod *m = (sp_BoundMethod *)sp_gc_alloc(sizeof(sp_BoundMethod), NULL, sp_BoundMethod_scan); m->self = self; m->self_kind = self_kind; m->fn = sp_bm_fn_opaque(fn); m->name = name; m->arity = arity; m->desc = NULL; m->desc_tpl = NULL; m->params = NULL; m->unbound = 0; m->recv_bound = 0; m->legacy_int_abi = 0; m->legacy_sig = NULL; m->legacy_fixed = 0; m->legacy_rest = 0; m->legacy_ret = SP_BM_RET_INT; m->poly_abi = 0; m->poly_fixed = 0; m->thunk = 0; m->thunk_min = 0; m->thunk_max = 0; m->owner = SP_CLASS_NIL; m->src_file = NULL; m->src_line = 0; m->proc_params = SP_BM_PROC_PARAMS_LIST; m->definition = NULL; m->from_super = 0; m->ident = NULL; m->aliases = NULL; m->hkey = 0; m->self_cls = 0; m->held = 0; return m; }
 /* Tag a freshly-built Method with whether its target has the legacy sp_int C
    ABI, the per-position type signature, the fixed/rest slot counts, and how
    its sp_int C return boxes. The constructors default to 0 (unsafe), so every
@@ -364,6 +369,10 @@ static inline sp_BoundMethod *sp_bm_set_unbound(sp_BoundMethod *m) { if (m) m->u
 static inline sp_BoundMethod *sp_bm_set_proc_params(sp_BoundMethod *m, sp_int rule) { if (m) m->proc_params = rule; return m; }
 static inline sp_BoundMethod *sp_bm_set_held(sp_BoundMethod *m) { if (m) m->held = 1; return m; }
 static inline sp_BoundMethod *sp_bm_set_self_cls(sp_BoundMethod *m, sp_int cls) { if (m) m->self_cls = cls; return m; }
+static inline sp_BoundMethod *sp_bm_set_definition(const sp_MethodDef *d, int from_super, sp_BoundMethod *m) {
+  if (m) { m->definition = d; m->from_super = from_super; }
+  return m;
+}
 static inline sp_BoundMethod *sp_bm_set_ident(sp_BoundMethod *m, const char *ident) { if (m) m->ident = ident; return m; }
 static inline sp_BoundMethod *sp_bm_set_group(sp_BoundMethod *m, const char *aliases, sp_int hkey) { if (m) { m->aliases = aliases; m->hkey = hkey; } return m; }
 /* The receiver a held Method carries (sp_BoundMethod.held) and whether two
@@ -508,6 +517,8 @@ static inline sp_bool sp_bm_same(const sp_BoundMethod *x, const sp_BoundMethod *
     if (x->self != y->self || x->self_cls != y->self_cls) return 0;
   }
   else if (x->self != y->self) return 0;
+  if (x->definition || y->definition)
+    return x->definition && y->definition && x->definition->id == y->definition->id && x->from_super == y->from_super;
   if (x->ident || y->ident) return x->ident && y->ident && strcmp(x->ident, y->ident) == 0;
   /* a held Method's wrapper is one per `.method(:sym)` site, and a boxed
      receiver's class is only known at run time, so no ident names its method:
@@ -530,6 +541,7 @@ static inline sp_int sp_bm_hash(const sp_BoundMethod *m) {
   /* a held or builtin Method hashes by its receiver alone: equal Methods may be
      held or typed and spell an alias differently, and neither side knows the
      other's name, so a name in the hash would split them */
+  if (m->definition) return (sp_int)(h + (uintptr_t)m->definition->id);
   if (m->ident || m->held) return (sp_int)(h + (uintptr_t)m->hkey);
   const char *k = m->fn == 0 ? m->name : NULL;
   if (k) { for (; *k; k++) h = h * 33 + (unsigned char)*k; }
@@ -624,6 +636,7 @@ static inline sp_BoundMethod *sp_bm_unbind(sp_BoundMethod *m) {
   u->src_file = m->src_file;
   u->src_line = m->src_line;
   u->proc_params = m->proc_params;
+  u->definition = m->definition;
   u->ident = sp_bm_unbind_ident(m); u->aliases = m->aliases; u->hkey = m->hkey;
   u->unbound = 1;
   u->legacy_int_abi = m->legacy_int_abi;

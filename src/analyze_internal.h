@@ -373,6 +373,7 @@ TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et);   /* .
 int scope_body_value(Compiler *c, int mi);
 /* The block can run in a custom new, its initialize, or both. */
 int an_new_block_target(Compiler *c, int id, int *several);
+int an_def_value_only(const NodeTable *nt, int def);   /* body and defaults run no user code or ivar reads */
 int scope_calls_super(Compiler *c, int s);   /* analyze.c */
 /* The expressions whose value method scope mi answers (its body's and each
    `return`'s; see analyze_pass.c). Answers the count, or -1. */
@@ -1629,6 +1630,7 @@ int desugar_ostruct_member_shadow(Compiler *c);
 int desugar_ostruct_boxed_writer(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
+int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);

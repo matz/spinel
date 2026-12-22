@@ -1595,7 +1595,7 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     Scope *m = &c->scopes[mi];
     int takes = m->yields || (m->blk_param && m->blk_param[0]);
     if (takes && quant == 2) return 0;
-    if (takes || quant) owned = 1;
+    if (takes || quant || is_string_index(name)) owned = 1;
   }
   /* (a reopened Array or Hash, or a module it prepends, whose method of the name takes no block: the boxed
      Array's or Hash's answer is that method's, which only the dispatch has an arm for) */
@@ -19497,6 +19497,17 @@ void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *a
   if (boxed) buf_puts(b, ", SP_BUILTIN_ENUMERATOR)");
   buf_puts(b, "; })");
 }
+/* A blockless Enumerable walk on a boxed receiver: the Enumerator's size is the receiver's own size, so an
+   instance of a class of the program that has no size answers nil (Enumerable#map and the others call
+   size only where it exists) */
+static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, Buf *b) {
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_native_class && call_answers(c, id, k, "size", 0, NULL))
+      buf_printf(b, " && _t%d.cls_id != %d", tv, k);
+  buf_printf(b, ") _t%d->size_nil = TRUE; ", te);
+}
+
 
 /* A blockless iterator answers an external Enumerator rather than iterating:
    the wrappers for each, reverse_each, each_with_index, each_index, each_char,
@@ -19576,11 +19587,13 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       repr_of(c, recv).kind == RK_BOXED && repr_as_ty(c, id) == TY_ENUMERATOR &&
       poly_blockless_enum_name(name)) {
-    int te = ++g_tmp;
-    buf_printf(b, "({ sp_Enumerator *_t%d = sp_poly_blockless_enum(", te);
+    int te = ++g_tmp, tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
-    buf_printf(b, ", \"%s\", %d); _t%d->meth = SPL(\"%s\"); _t%d; })",
-               name, is_select_reject(name), te, name, te);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_blockless_enum(_t%d, \"%s\", %d); _t%d->meth = SPL(\"%s\"); ",
+               tv, te, tv, name, is_select_reject(name), te, name);
+    emit_user_nosize_mark(c, id, tv, te, b);
+    buf_printf(b, "_t%d; })", te);
     return 1;
   }
   /* (sort_by, max_by and the other walks: the items under the call's name; a value that is no collection is the
@@ -19588,9 +19601,13 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       repr_of(c, recv).kind == RK_BOXED && repr_as_ty(c, id) == TY_ENUMERATOR &&
       poly_blockless_walk_enum_name(name)) {
-    buf_puts(b, "sp_enum_named(sp_poly_each_enum(");
+    int te = ++g_tmp, tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
-    buf_printf(b, ", \"%s\"), SPL(\"%s\"))", name, name);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_enum_named(sp_poly_each_enum(_t%d, \"%s\"), SPL(\"%s\")); ",
+               tv, te, tv, name, name);
+    emit_user_nosize_mark(c, id, tv, te, b);
+    buf_printf(b, "_t%d; })", te);
     return 1;
   }
   if (recv >= 0 && argc <= sp_streq(name, "find") && nt_ref(nt, id, "block") < 0 &&
@@ -19624,7 +19641,15 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_printf(b, "sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
-      buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); _t%d; })", sp_streq(name, "rindex"), te, lab ? lab : name, te);
+      buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); ", sp_streq(name, "rindex"), te, lab ? lab : name);
+      /* (the member Array of an object of a class with no size: Enumerable's blockless walk has no size) */
+      { const char *rn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+        int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(nt, recv, "receiver") : -1;
+        TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
+        if (ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
+            !call_answers(c, id, ty_object_class(it), "size", 0, NULL))
+          buf_printf(b, "_t%d->size_nil = TRUE; ", te); }
+      buf_printf(b, "_t%d; })", te);
       return 1;
     }
     /* (each_entry walks as each does, under its own #inspect name) */

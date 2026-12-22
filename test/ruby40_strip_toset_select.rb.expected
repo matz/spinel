@@ -1,0 +1,47 @@
+"hello"
+"helloyy"
+"xxhello"
+"  hello  "
+"bchellocb"
+"hello"
+"hello"
+["hello", "hello"]
+["helloyy", "helloyy"]
+["xxhello", "xxhello"]
+[nil, "  hello  "]
+strip_type: TypeError: no implicit conversion of Integer into String
+strip_frozen: FrozenError
+[1, 2, 3]
+[10, 20, 30]
+["a", "b", "c"]
+["A", "B", "C"]
+[:a, :b, :c]
+int_endless: RangeError: cannot convert endless range to a set
+int_beginless: TypeError: can't iterate from NilClass
+nil_nil: RangeError: cannot convert endless range to a set
+flt_finite: TypeError: can't iterate from Float
+flt_endless: RangeError: cannot convert endless range to a set
+flt_beginless: TypeError: can't iterate from NilClass
+str_endless: RangeError: cannot convert endless range to a set
+str_beginless: TypeError: can't iterate from NilClass
+sym_endless: RangeError: cannot convert endless range to a set
+sym_beginless: TypeError: can't iterate from NilClass
+time_endless: RangeError: cannot convert endless range to a set
+typed_int_endless_blk: RangeError: cannot convert endless range to a set
+typed_flt_endless: RangeError: cannot convert endless range to a set
+[1, 0, 0]
+[1, 0, 0]
+select -1: ArgumentError: time interval must not be negative
+select -0.5: ArgumentError: time interval must not be negative
+select -Infinity: ArgumentError: time interval must not be negative
+select NaN: RangeError: NaN out of Time range
+select bad: TypeError: can't convert String into time interval
+select_lit_neg: ArgumentError: time interval must not be negative
+select_lit_nan: RangeError: NaN out of Time range
+bigint select: RangeError: bignum too big to convert into 'long'
+bigint select: RangeError: bignum too big to convert into 'long'
+bigint select: RangeError: bignum too big to convert into 'long'
+bigint local select: bignum too big to convert into 'long'
+select order: ArgumentError [:reads]
+[1, 2]
+1

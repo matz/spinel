@@ -528,6 +528,13 @@ static int emit_literal_minmax(Compiler *c, int id, const char *name, int recv, 
   return 1;
 }
 
+/* Has a value of kind `t` a === of its own, which is not its ==? A Regexp
+   matches, a Range covers, and a Proc or a Method is called. The
+   quantifiers ask that ===, so what no element is == to can still match. */
+static int kind_has_own_eqq(TyKind t) {
+  return t == TY_REGEX || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
+         t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_PROC || t == TY_METHOD || t == TY_CURRY;
+}
 /* value_kind_misses for a needle searched for in the array `recv`: nil is no
    miss where the array can hold nil. */
 static int needle_misses(Compiler *c, int recv, TyKind rt, int node) {
@@ -1309,13 +1316,16 @@ static const char *repl_hash_suffix(Repr hr) {
   if (repr_hash_is(hr, TY_STRING, TY_STRING) || repl_hash_to_s_fn(hr)) return "_str_str_hash";
   /* a boxed one, a Hash or a String only at run time (sp_re_sub_v) */
   if (hr.kind == RK_BOXED) return "_v";
-  return repr_hash_is(hr, TY_POLY, TY_POLY) ? "_poly_hash" : NULL;
+  if (repr_hash_is(hr, TY_POLY, TY_POLY)) return "_poly_hash";
+  /* a Hash of another key type (Symbol or Integer keys): boxed, looked up by the match's String at run time */
+  return hr.key != TY_UNKNOWN ? "_v" : NULL;
 }
 /* The replacement argument of sub/gsub, as that overload takes it */
 static void emit_repl_arg(Compiler *c, int arg, Buf *b) {
   Repr hr = repr_of(c, arg);
   const char *hconv = repl_hash_to_s_fn(hr);
-  if (hr.kind == RK_BOXED && !hconv && !repr_hash_is(hr, TY_STRING, TY_STRING)) { emit_boxed(c, arg, b); return; }
+  if ((hr.kind == RK_BOXED || (hr.key != TY_UNKNOWN && !repr_hash_is(hr, TY_POLY, TY_POLY))) && !hconv &&
+      !repr_hash_is(hr, TY_STRING, TY_STRING)) { emit_boxed(c, arg, b); return; }
   if (hconv) { buf_printf(b, "%s(", hconv); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else if (repl_hash_suffix(hr)) emit_expr(c, arg, b);
   else emit_str_expr(c, arg, b);
@@ -2538,7 +2548,8 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       unsupported_feature(c, id, "a user object defining == compared against a typed Array's elements");
       { *out = 0; return 1; }
     }
-    if (!obj_cmp && needle_misses(c, recv, rt, argv[0])) {
+    int own_eqq = !sp_streq(name, "count") && kind_has_own_eqq(repr_as_ty(c, argv[0]));
+    if (!obj_cmp && !own_eqq && needle_misses(c, recv, rt, argv[0])) {
       /* a value no element can equal: only an empty array is all? of it */
       buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, ");");
       if (sp_streq(name, "all?"))       buf_printf(b, " sp_%sArray_length(_t%d) == 0; })", k, ta);
@@ -2551,11 +2562,13 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
        sp_RbVal into an sp_int for an Integer array (#4835). */
     Repr catr = repr_of(c, argv[0]);
     TyKind cat = catr.as_ty;
-    int cboxed = (catr.kind == RK_BOXED || cat == TY_NIL || obj_cmp);
+    int cboxed = (catr.kind == RK_BOXED || cat == TY_NIL || obj_cmp || own_eqq);
     /* an Integer or Float needle is read as its oint: a nil one counts the
        nil elements */
     int cscalar = !cboxed && elem_nil_sentinel(c, recv, rt);
-    if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
+    /* (rooted where it is boxed for its ===, which may allocate) */
+    if (own_eqq) { buf_puts(b, " "); emit_root_boxed_node(c, argv[0], tv, "", b); }
+    else if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
     else if (cscalar) { buf_printf(b, " %s _t%d = ", oint_ctype(ty_array_elem(rt)), tv); emit_elem_needle(c, rt, argv[0], b); buf_puts(b, ";"); }
     else { emit_ctype(c, ty_array_elem(rt), b);
            buf_printf(b, " _t%d = ", tv);
@@ -2587,7 +2600,8 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
            (counted as misses, so an === that empties the array still
            answers true) */
         int all = sp_streq(name, "all?"), one = sp_streq(name, "one?");
-        buf_printf(b, " if (%ssp_poly_case_eq(_t%d, ", all ? "!" : "", tv);
+        /* (a Regexp's match sets $~, as the literal's arm does) */
+        buf_printf(b, " if (%ssp_poly_case_eq%s(_t%d, ", all ? "!" : "", cat == TY_REGEX ? "_match" : "", tv);
         emit_elem_boxed_text(c, recv, rt, arr, idx, b);
         if (one) buf_printf(b, ") && ++_t%d > 1) break;", tc);
         else     buf_printf(b, ")) { _t%d++; break; }", tc);
@@ -14250,7 +14264,7 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
 
 static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, int argc, const int *argv, TyKind rt, Buf *b) {
-  enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P };
+  enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P, FR_TO_A };
   static const RecvArm frange_arms[] = {
     { "step",         FR_STEP,    0, 1, NULL, 0 },
     { "overlap?",     FR_OVERLAP, 1, 1, NULL, 0 },
@@ -14263,6 +14277,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
     { "kind_of?",     FR_KIND,    1, 1, NULL, 0 },
     { "instance_of?", FR_KIND,    1, 1, NULL, 1 },
     { "equal?",       FR_EQUAL_P, 1, 1, NULL, 0 },
+    { "to_a",         FR_TO_A,    0, 0, NULL, 0 },
   };
   int a0 = argc >= 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
   int tr = ++g_tmp;
@@ -14336,6 +14351,14 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       else { oint_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_frange_max_v(_t%d)", tr); oint_close(c, id, b); buf_puts(b, "; })"); }
       return 1;
     }
+    case FR_TO_A:
+      if (nt_int(nt, id, "to_set", 0)) {
+        buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
+        buf_printf(b, "; if (_t%d.omitted & SP_FRANGE_NO_END) sp_raise_cls(\"RangeError\", \"cannot convert endless range to a set\");"
+                      " sp_frange_iter_raise(_t%d, 1); sp_box_nil(); })", tr, tr);
+        return 1;
+      }
+      break;
     case FR_SIZE:
       /* Range#size counts the integers a range enumerates, so it answers only
          for an Integer begin -- and Infinity when the end is unbounded, which is

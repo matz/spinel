@@ -2562,7 +2562,12 @@ void compute_reachable(Compiler *c, int typed) {
             if (c->scopes[t].reachable && (!cside || c->scopes[t].is_cmethod)) { pf_in_called = 1; break; }
         if (pf_in_called) {
           int prev_qtail = qtail;
-          MARK_NAME(pt);
+          /* A class's include shadow is local to it. The same
+             shadow number and method name can occur in an unrelated
+             class. Module chains can still be copied into other owners. */
+          int t = cside || comp_class_is_module(c, cls) ? -1 : call_target(c, -1, ci, pt, CT_OWN, NULL);
+          if (t >= 0 && c->scopes[t].shadow == SHADOW_INC && !c->scopes[t].replaced) cr_live_reach(&lv, t);
+          else MARK_NAME(pt);
           if (qtail > prev_qtail) { changed = 1;
             while (qhead < qtail) { int s=queue[qhead++]; for(int ni=0;ni<sc_n[s];ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
           }
@@ -5435,8 +5440,13 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
    X.new makes and their subclasses inherit ahead of Struct's */
 static int struct_iter_written(Compiler *c, int ci, const char *name) {
   if (call_target(c, -1, ci, name, CT_OWN | CT_SHARED, NULL) >= 0) return 1;
-  for (int a = c->classes[ci].parent, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++)
-    if (!c->classes[a].is_struct && call_target(c, -1, a, name, CT_OWN | CT_SHARED, NULL) >= 0) return 1;
+  for (int a = c->classes[ci].parent, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) {
+    int mi = call_target(c, -1, a, name, CT_OWN | CT_SHARED, NULL);
+    if (mi < 0) continue;
+    /* (a Struct class above has the iterator Struct's own, made for it, unless it wrote one) */
+    int dn = mi < c->nscopes ? c->scopes[mi].def_node : -1;
+    if (!c->classes[a].is_struct || (dn >= 0 && !nt_str(c->nt, dn, "synth"))) return 1;
+  }
   return 0;
 }
 
@@ -20108,6 +20118,17 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_StatementsNode) {
       if (ctx->flags[id] & OA_VOK_NONRET_TAIL) return 0;
+      /* the last statement in parentheses is their value: where they are
+         an operand, it is used as the parentheses are (`[x] + (list)`
+         passes list's Array on). A method's body or a statement of its own
+         keeps the reading below, which the method's return slot covers. */
+      { int bn = 0; const int *bl = nt_arr(nt, p, "body", &bn);
+        int pp = ctx->par[p];
+        if (bn > 0 && bl[bn - 1] == id && pp >= 0 && pp < ctx->nc && nt_kind(nt, pp) == NK_ParenthesesNode) {
+          int gp = ctx->par[pp];
+          NodeKind gk = gp >= 0 && gp < ctx->nc ? nt_kind(nt, gp) : NK_StatementsNode;
+          if (gk != NK_DefNode && gk != NK_StatementsNode) return oa_is_value_ok(c, ctx, pp);
+        } }
       return oa_stmt_value_ok(c, ctx, p, id);
     }
     if (pk == NK_LocalVariableWriteNode && ctx->has_lv_slot && nt_ref(nt, p, "value") == id) {
@@ -35574,6 +35595,13 @@ static int alloc_defaults_pure(const NodeTable *nt, int dn) {
   return 1;
 }
 
+/* Can retaining a definition add a call to another body, including
+   through an omitted argument? Use the same proof as for fresh objects. */
+int an_def_value_only(const NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body");
+  return alloc_defaults_pure(nt, def) && (body < 0 || alloc_pure_expr(nt, body, NULL, 0));
+}
+
 /* Does the call `nx` on an object of class k just allocated set ivn before
    anything can read it: a send of :initialize whose initialize does, or a
    method of k's whose body starts with a straight line of plain ivar
@@ -45881,15 +45909,18 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     if (!psb_call_may_reach(c, call, sc)) continue;
-    int plain = 1;
-    for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
-    if (!plain) { if (!s->spec) s->dyn = 1; continue; }
-    /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`; a dyn found through one would send every Symbol by name. */
+    /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`, and a lowered dynamic-send arm
+       (`target.configure(*args)` from `target.__send__(m, *args)`) on an untyped receiver counts for every method of the
+       program; a dyn found through one would send every Symbol by name. */
     int rv = nt_ref(nt, call, "receiver");
     int is_new = is_init && sp_streq(cnm, "new"), nk[4];
+    int dyn_arm = (int)nt_int(nt, call, "dyn_arm", 0);
     /* Not every `new`: counting one on a receiver of unknown class as no guess filled the table for net/http beside json (psb_full_table_net_http_json) */
-    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
+    int on_guess = (shared || dyn_arm) && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
                    !(is_new && new_recv_classes(c, rv, nk, 4) > 0);
+    int plain = 1;
+    for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
+    if (!plain) { if (!s->spec && !(dyn_arm && on_guess)) s->dyn = 1; continue; }
     /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program; a `new` stays, as `k.new(:abs)` of a local class is how the Symbol gets there */
     /* Not the call that opened the guess: `r[:upcase]` on a boxed `r` reaches its own Symbol through Outer#[]'s `v` */
     if (on_guess && s->spec && !is_new && call != s->spec_call) continue;
@@ -52150,6 +52181,10 @@ static void an_phase_desugar_register(Compiler *c) {
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_extend_enumerable", desugar_extend_enumerable(c, &hs));
   host_end(c, &hs);
+  /* class A < Set -> include SubclassCompatible in its body */
+  host_begin(&hs, &lc);
+  AN_STEP_V("desugar_set_subclass_compat", desugar_set_subclass_compat(c, &hs));
+  host_end(c, &hs);
   /* include Math in a class body -> private def sqrt(x) = Math.sqrt(x), for a name a call with a receiver reaches */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_include_math_methods", desugar_include_math_methods(c, &hs));
@@ -53405,6 +53440,7 @@ static void an_phase_pre_fixpoint(Compiler *c) {
      grows. This is where comp_method_in_class / comp_cmethod_in_class are
      hottest (called per node, every fixpoint iteration). */
   elab_mark_versions(c);
+  elab_mark_super_captures(c);
   ver_entries_build(c);
   comp_scope_index_set_frozen(1);
 

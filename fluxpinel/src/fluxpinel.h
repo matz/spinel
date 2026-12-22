@@ -98,6 +98,7 @@ typedef struct {
                              and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
+  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
   int priv;               /* private_constant */
 } FxConst;
 
@@ -822,12 +823,14 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn);
 static int fx_rs_errno_name(const char *name);
 static void fx_rs_errno_names_push(sp_PolyArray *a);
 static int fx_rs_own(sp_RbVal r, const char *mn);
+static sp_RbVal fx_to_h_pair(sp_RbVal pair, sp_int idx);
 static int fx_rs_own_of(const char *cls, const char *mn);
 static int fx_rs_own_bound_of(const char *cls, const char *mn);
 static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b);
 static int fx_rs_own_private_of(const char *cls, const char *mn);
 static const char *fx_rs_owner(const char *cls, const char *mn);
 static const char *fx_rs_sing_owner(const char *cls, const char *mn);
+static const char *fx_rs_sing_owner_name(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_has_row(const char *name);

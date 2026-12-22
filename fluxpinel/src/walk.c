@@ -3483,7 +3483,14 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   FxClass *k = NULL;
   /* an autoload constant loads its file first, so that the body reopens
      the class of the file */
+  const FxConst *pre = fx_const_own(scope, name);
+  const int autoloads = pre && pre->autoload && !pre->loading && !pre->provided &&
+                        (!fx_autoload_provided(pre->autoload) || fx_autoloaded_has(pre->autoload));
   FxConst *own = fx_const_find(scope, name, 1);
+  /* a module whose autoload file defines no such constant is no new one, as in CRuby (a class is) */
+  if (autoloads && !own && is_module && !fx_fill)
+    sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s%s%s", scope == L.object ? "" : scope->name,
+                                         scope == L.object ? "" : "::", cname));
   if (own) {
     k = fx_class_value(own->value);
     if (!k || k->is_module != is_module) fx_raise_not_kind(own, cname, is_module);

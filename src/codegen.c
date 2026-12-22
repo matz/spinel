@@ -5364,7 +5364,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans = 1; break; }
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
-        if (nm && sp_streq(nm, "name")) ans = 1;
+        /* A bare method(:m) binds the receiving class just as self.method(:m) does. */
+        if (nm && (sp_streq(nm, "name") || is_bound_method_maker(nm))) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {
@@ -5587,8 +5588,10 @@ void emit_poly_iter_obj_reject_as(Compiler *c, int call, int tv, const char *nam
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || ci->is_native_class || is_builtin_reopen(ci->name)) continue;
     if (!is_plain_builtin_superclass(class_builtin_superclass(c, k))) continue;
-    if (comp_enum_behind(c, k) || call_target(c, call, k, name, 0, NULL) >= 0 ||
-        call_target(c, call, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) continue;
+    /* Enumerable has find_index but no index or rindex */
+    int owns = is_string_index(shown) ? call_target(c, call, k, shown, 0, NULL) >= 0
+                                      : comp_enum_behind(c, k) || call_target(c, call, k, name, 0, NULL) >= 0;
+    if (owns || call_target(c, call, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) continue;
     buf_printf(&arms, " case %d:", k);
   }
   if (arms.p && arms.p[0])
@@ -29522,7 +29525,7 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
     if (has_guard[ci] && !reopened_builtin_chain_id(c, ci)) buf_printf(b, "  case %d: return 1;\n", ci);
   }
   buf_puts(b, "  default: return 0;\n  }\n}\n");
-  buf_printf(b, "static int sp_anc_replay_walk(int site_cls,int raw_cls,sp_Class want,sp_PolyArray *a,int *next_cls){\n"
+  buf_printf(b, "static int sp_anc_replay_walk(int site_cls,int raw_cls,sp_Class want,sp_PolyArray *a,int before,int *next_cls){\n"
                 "  sp_AncVec *st=(sp_AncVec*)malloc(sizeof(sp_AncVec)*%d);\n"
                 "  sp_AncIdx *ib=(sp_AncIdx*)malloc(sizeof(sp_AncIdx)*%d);\n"
                 "  sp_anc_replay_build(st,ib);\n"
@@ -29530,13 +29533,14 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
                 "  while(d>=0&&!sp_anc_drb[d]){\n"
                 "    for(int k=0;k<st[d].n;k++){\n"
                 "      int m=(first&&k==st[d].orig)?raw_cls:st[d].v[k];\n"
+                "      if(before>=0&&m==before){rc=-1;break;}\n"
                 "      if(sp_anc_step_id(a,want,m)){rc=1;break;}\n    }\n"
                 "    first=0;\n"
                 "    if(rc)break;\n"
                 "    if(sp_anc_dmod[d]){last=-1;break;}\n"
                 "    last=sp_anc_dcls[d];\n"
                 "    d=sp_anc_dsup[d];\n  }\n"
-                "  sp_anc_replay_free(st,ib); free(st); free(ib); *next_cls=last; return rc;\n}\n", n_dyn, n_dyn);
+                "  sp_anc_replay_free(st,ib); free(st); free(ib); if(next_cls)*next_cls=last; return rc>0;\n}\n", n_dyn, n_dyn);
   buf_printf(b, "SP_UNUSED static int sp_anc_replay_builtin(int d,int prep,int bid,sp_Class want,sp_PolyArray *a){\n"
                 "  sp_AncVec *st=(sp_AncVec*)malloc(sizeof(sp_AncVec)*%d);\n"
                 "  sp_AncIdx *ib=(sp_AncIdx*)malloc(sizeof(sp_AncIdx)*%d);\n"
@@ -29850,8 +29854,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
       for (int g = 0, ge; g < nmx; g = ge) {
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
+        /* All arguments of one include or prepend share a statement
+           cell. Any one of them can shadow an inherited constant. */
         int prep = mx[g].kind == LR_PREPEND;
-        int cell = elab_mixin_anc_late(c, ci, &mx[g]) ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        int cell = 0;
+        for (int x = g; x < ge; x++) {
+          if (!elab_mixin_anc_late(c, ci, &mx[x])) continue;
+          cell = (int)nt_int(c->nt, mx[x].node, "mixin_anc_cell", 0);
+          break;
+        }
         if ((mx[g].kind == LR_EXTEND || mx[g].kind == LR_SG_PREPEND) && cell) { any_ext_guard = 1; continue; }
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         char guard[64] = "";
@@ -29971,7 +29982,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       emit_class_value_key(c, -1, "cur", b);
       buf_puts(b, ");\n      if(sp_anc_is_dyn(_dk)){\n"
                   "        int _nx=-1;\n"
-                  "        if(sp_anc_replay_walk(_dk,(int)cur.cls_id,want,a,&_nx))return 1;\n"
+                  "        if(sp_anc_replay_walk(_dk,(int)cur.cls_id,want,a,-1,&_nx))return 1;\n"
                   "        if(_nx<0)break;\n"
                   "        sp_Class _nc=sp_class_superclass(((sp_Class){_nx}));\n"
                   "        if(sp_class_eq(_nc,((sp_Class){_nx})))break;\n"
@@ -32001,6 +32012,11 @@ static int class_gen_valeq(Compiler *c, int k) {
    that a later poly dispatch may name (#3399). */
 static void emit_method_prototypes(Compiler *c, Buf *b) {
   for (int s = 1; s < c->nscopes; s++) {
+    if (comp_capture_def_scope(c, s) == s) {
+      buf_printf(b, "static const sp_MethodDef _sp_def_%d = {%d, ", s, s);
+      emit_str_literal(b, comp_scope_def_name(c, &c->scopes[s]));
+      buf_puts(b, "};\n");
+    }
     if (!scope_is_emitted(c, s)) continue;
     emit_method_signature(c, &c->scopes[s], b);
     buf_puts(b, ";\n");

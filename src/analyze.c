@@ -45563,12 +45563,14 @@ typedef struct {
   int spec; int spec_call;
   int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy;
   int nvguess; int hash;
+  /* wide: follow a reader on a boxed receiver or beside a method of the name; widened: one was */
+  int wide; int widened;
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
 } PsbSyms;
 
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
-  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->wide = 0; s->widened = 0;
   vo_memo_init_collect(&s->memo);
 }
 static void psb_syms_free(PsbSyms *s) {
@@ -46165,6 +46167,19 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     }
     s->spec -= on_guess;
     s->spec_call = outer_call;
+    /* a wide query reads an attribute reader of each class a boxed receiver may be, beside the methods of the name
+       too. Not through `&.`, nor while the call's targets are not known: the read would stand for the whole value */
+    if (s->wide && !nt_safe_nav(nt, node) && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0) {
+      TyKind rt = infer_type(c, rv);
+      const ClsSet *cs = ty_is_object(rt) ? NULL : cls_fact_node(c, rv);
+      int k = ty_is_object(rt) ? ty_object_class(rt) : cs && !cs->all ? cls_set_next(cs, -1) : -1;
+      for (; k >= 0 && k < c->nclasses; k = cs ? cls_set_next(cs, k) : -1) {
+        int ix = comp_attr_ivar_index(&c->classes[k], nm);
+        if (ix < 0) continue;
+        if (ntg != 0 || cs) s->widened = 1;
+        psb_collect_ivar(c, c->classes[k].ivars[ix], k, elems, s, depth);
+      }
+    }
     /* an attribute reader (`attr_accessor :h`), which has no def: the instance variable it reads */
     if (ntg == 0 && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0 && ty_is_object(infer_type(c, rv))) {
       int k = ty_object_class(infer_type(c, rv));
@@ -46403,10 +46418,20 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
     PsbSyms syms;
     psb_syms_init(&syms);
+    syms.wide = 1;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
     if (et != TY_POLY) syms.dyn = 0;
+    /* The literals a wide read finds need not be all the Symbols the value holds, so a Symbol-typed value takes
+       the narrow read's. So does a set that needs a send by the run's name: that send reaches every writer, and
+       one site would retype what another has read */
+    if (syms.widened && (et == TY_SYMBOL || syms.dyn)) {
+      psb_syms_free(&syms);
+      psb_syms_init(&syms);
+      psb_collect(c, ex, 0, &syms, 0);
+      if (et != TY_POLY) syms.dyn = 0;
+    }
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
     if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }

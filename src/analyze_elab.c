@@ -25704,26 +25704,6 @@ static int lr_feat_cond_ok(Compiler *c, int s, const char *param) {
   if (nt_kind(nt, sub) == NK_ElseNode) return lr_feat_list_ok(c, nt_ref(nt, sub, "statements"), param);
   return nt_kind(nt, sub) == NK_IfNode && lr_feat_cond_ok(c, sub, param);
 }
-/* A super the splice can stand for: no block, and the hook's own argument
-   passed on (`super(base)` or a bare `super`) */
-static int lr_feat_super_ok(const NodeTable *nt, int s, const char *param) {
-  NodeKind k = nt_kind(nt, s);
-  if (k == NK_ForwardingSuperNode) return nt_ref(nt, s, "block") < 0;
-  if (k != NK_SuperNode) return 0;
-  int ac = 0, an = nt_ref(nt, s, "arguments");
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  return nt_ref(nt, s, "block") < 0 && ac == 1 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode &&
-         nt_str(nt, av[0], "name") && param && sp_streq(nt_str(nt, av[0], "name"), param);
-}
-/* `x = super` with such a super, x not the hook's argument: Module's
-   append_features / prepend_features answer the module, so the splice runs
-   the super as a statement and then writes self to x */
-static int lr_feat_super_write(const NodeTable *nt, int s, const char *param) {
-  if (nt_kind(nt, s) != NK_LocalVariableWriteNode) return 0;
-  const char *nm = nt_str(nt, s, "name");
-  int v = nt_ref(nt, s, "value");
-  return nm && v >= 0 && !(param && sp_streq(nm, param)) && lr_feat_super_ok(nt, v, param);
-}
 static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, s);
@@ -25750,8 +25730,13 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
   /* (`base = base` keeps the value: nothing runs) */
   if (lr_feat_self_write(nt, s, param)) return 1;
   if (c->lrec) c->lrec->feat.anc_dirty = 1;
-  if (k == NK_ForwardingSuperNode || k == NK_SuperNode) return lr_feat_super_ok(nt, s, param);
-  if (lr_feat_super_write(nt, s, param)) return 1;
+  if (k == NK_ForwardingSuperNode) return nt_ref(nt, s, "block") < 0;
+  if (k == NK_SuperNode) {
+    int ac = 0, an = nt_ref(nt, s, "arguments");
+    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    return nt_ref(nt, s, "block") < 0 && ac == 1 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode &&
+           nt_str(nt, av[0], "name") && sp_streq(nt_str(nt, av[0], "name"), param);
+  }
   int prev_const_dirty = c->lrec ? c->lrec->feat.const_dirty : 1;
   if (c->lrec) c->lrec->feat.const_dirty = 1;
   if (c->lrec && !prev_const_dirty && k == NK_CallNode && lr_feat_const_mixin(nt, s, &cnm) >= 0 &&
@@ -25873,20 +25858,9 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
   int n = 0;
   const int *st0 = nt_arr(nt, list, "body", &n);
   if (!n) return;
-  int *st = sp_xmalloc(sizeof(int) * (size_t)n * 2);
-  int changed = 0, m = 0;
-  for (int i = 0; i < n; i++) {
-    int s = st0[i];
-    if (!put && nt_kind(nt, s) == NK_LocalVariableWriteNode && nt_ref(nt, s, "value") >= 0 &&
-        nt_is_super_kind(nt_kind(nt, nt_ref(nt, s, "value")))) {
-      /* (`x = super`, lr_feat_super_write: the super, then `x = self`) */
-      st[m++] = nt_ref(nt, s, "value");
-      nt_node_set_ref(nt, s, "value", lr_made(nt, s, "SelfNode"));
-      changed = 1;
-    }
-    st[m++] = s;
-  }
-  n = m;
+  int *st = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(st, st0, sizeof(int) * (size_t)n);
+  int changed = 0;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, st[i]);
     if (!put && nt_is_super_kind(k)) {

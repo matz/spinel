@@ -13379,6 +13379,7 @@ static void ensure_module_alias_defs(Compiler *c, int mod_id) {
     if (!stmt) continue;
     int cp = nt_clone_subtree(nt, dn);
     if (cp < 0) continue;
+    nt_node_set_int(nt, cp, "alias_src", dn + 1);   /* (alias_src_def) */
     nt_node_set_str(nt, cp, "name", nw);
     static const char *const pos[] = { "node_line", "node_file", "node_col" };
     for (int k = 0; k < 3; k++) nt_node_set_int(nt, cp, pos[k], nt_int(nt, an, pos[k], 0));

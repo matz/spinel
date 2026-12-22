@@ -28006,7 +28006,17 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
      Keep its forwarding form and the caller's block in the entry. */
   if (face)
     ver_wire_face_mm(c, cls, sg, name, to, n, &blk, &spliced, to, vis, n - 1, els < 0 ? else_vis : 0);
-  return ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, to, face ? vis : NULL, n - 1, to[n - 1], els, else_vis);
+  int e = ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, to, face ? vis : NULL, n - 1, to[n - 1], els, else_vis);
+  /* (the entry's #original_name and #source_location are its methods' where each is a module's alias of the one def:
+     alias_src_def) */
+  int of = 0;
+  for (int k = 0; e >= 0 && k < n - (absent != 0); k++) {
+    int src = to[k] >= 0 && c->scopes[to[k]].def_node >= 0 ? (int)nt_int(c->nt, c->scopes[to[k]].def_node, "alias_src", 0) : 0;
+    if (!src || (of && src != of)) { of = 0; break; }
+    of = src;
+  }
+  if (of) nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "alias_src", of);
+  return e;
 }
 static void ver_entry_add(Compiler *c, const char *name, struct VerEntry e) {
   if (!(c->nver_entries & (c->nver_entries - 1))) c->ver_entries = sp_xrealloc(c->ver_entries, sizeof *c->ver_entries * (size_t)(c->nver_entries ? 2 * c->nver_entries : 1));

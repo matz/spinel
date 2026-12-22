@@ -3351,6 +3351,13 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     const char *cn = nt_str(nt, x, "name");
     if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode && cn && sp_streq(cn, "call"))
       n = class_stmts_constants(c, nt_ref(nt, rv, "body"), out, shown, max, n, depth + 1);
+    /* (...as does a literal `proc { }` or `lambda { }` called so) */
+    else if (rv >= 0 && cn && sp_streq(cn, "call") && nt_kind(nt, rv) == NK_CallNode && nt_ref(nt, rv, "receiver") < 0 &&
+             (sp_streq(nt_str(nt, rv, "name"), "lambda") || sp_streq(nt_str(nt, rv, "name"), "proc"))) {
+      int rb = nt_ref(nt, rv, "block");
+      if (rb >= 0 && nt_kind(nt, rb) == NK_BlockNode)
+        n = class_stmts_constants(c, nt_ref(nt, rb, "body"), out, shown, max, n, depth + 1);
+    }
     int blk = nt_ref(nt, x, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
       n = class_stmts_constants(c, nt_ref(nt, blk, "body"), out, shown, max, n, depth + 1);

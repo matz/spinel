@@ -10831,6 +10831,41 @@ static void mark_body_self(const NodeTable *nt, int id, int owner, int *body_sel
    is climbed too: the answer errs on the side of handing a class on. */
 enum { HANDED_CLIMB = VPS_ALL | VP_AND_LEFT | VP_BEGIN_BOTH };
 
+/* Per-call context for class_value_escapes / value_handed_on_d: holds the
+   precomputed parent & local_home arrays, lazy (home, name) index of local
+   reads and compound writes, and per-call memoization of consumes_args /
+   user_compares / reads_locals_unnamed (eliminating file-scope globals and
+   per-query full-AST scans). */
+typedef struct {
+  int home;
+  const char *name;
+  unsigned hash;
+  int head_read;
+  unsigned char has_opw;
+} VhoLocalBucket;
+
+static const char *const vho_compares[] = {
+  "==", "!=", "===", "equal?", "eql?", "<", "<=", ">", ">=", "<=>", "include?", NULL };
+static const char *const vho_consumes_args[] = {
+  "puts", "print", "p", "pp", "warn", "raise", "format", "sprintf", "printf",
+  "is_a?", "kind_of?", "instance_of?", "include", "extend", "prepend",
+  "include?", "==", "!=", "===", "equal?", "eql?", "<", "<=", ">", ">=", "<=>", NULL };
+
+typedef struct {
+  Compiler *c;
+  const NodeTable *nt;
+  const int *parent;
+  const int *home;
+  int is_const;
+  signed char reads_unnamed;   /* -1 = unasked, 0/1 */
+  signed char user_compares;   /* -1 = unasked, 0/1 */
+  signed char consumes_ok[sizeof(vho_consumes_args) / sizeof(vho_consumes_args[0])];
+  int lref_built;
+  VhoLocalBucket *lref_tab;
+  int lref_cap, lref_n;
+  int *read_next;
+} VhoCtx;
+
 /* Is the value of node `u` handed on -- stored, passed, returned -- rather
    than only consumed where it stands? Consumed: the receiver of a call that
    does not hand its receiver on, an interpolated part, the argument of an
@@ -10842,17 +10877,72 @@ enum { HANDED_CLIMB = VPS_ALL | VP_AND_LEFT | VP_BEGIN_BOTH };
    on to the receiver it becomes, as that receiver is no longer one class. A
    local it is written to hands it on where a read of the local does:
    `klass = obj.class` read only in an interpolation is consumed. */
-static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int chosen, int depth);
+static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth);
 
-/* The definition, class body or file `u` is inside: the outermost node a
-   local of it can be read in. */
-static int local_home(const NodeTable *nt, const int *parent, int u) {
-  for (int p = parent[u], guard = nt->count; p >= 0 && guard > 0; p = parent[p], guard--) {
-    NodeKind k = nt_kind(nt, p);
-    if (nt_is_scope_owner_kind(k) ||
-        parent[p] < 0) return p;
+static inline unsigned vho_lref_hash(int home, const char *nm) {
+  return sp_strhash(nm) ^ ((unsigned)home * 2654435761u);
+}
+
+static VhoLocalBucket *vho_lref_slot(VhoCtx *ctx, int home, const char *nm, int create) {
+  unsigned h = vho_lref_hash(home, nm);
+  if (create && ctx->lref_n * 2 >= ctx->lref_cap) {
+    int ocap = ctx->lref_cap;
+    int ncap = ocap ? ocap * 2 : 256;
+    VhoLocalBucket *otab = ctx->lref_tab;
+    VhoLocalBucket *ntab = (VhoLocalBucket *)sp_xcalloc((size_t)ncap, sizeof *ntab);
+    unsigned mask = (unsigned)(ncap - 1);
+    for (int i = 0; i < ocap; i++) {
+      if (!otab[i].name) continue;
+      unsigned j = otab[i].hash & mask;
+      while (ntab[j].name) j = (j + 1) & mask;
+      ntab[j] = otab[i];
+    }
+    free(otab);
+    ctx->lref_tab = ntab;
+    ctx->lref_cap = ncap;
   }
-  return -1;
+  if (!ctx->lref_cap) return NULL;
+  unsigned mask = (unsigned)(ctx->lref_cap - 1), j = h & mask;
+  while (ctx->lref_tab[j].name) {
+    VhoLocalBucket *b = &ctx->lref_tab[j];
+    if (b->hash == h && b->home == home && (b->name == nm || sp_streq(b->name, nm))) return b;
+    j = (j + 1) & mask;
+  }
+  if (!create) return NULL;
+  VhoLocalBucket *b = &ctx->lref_tab[j];
+  b->home = home;
+  b->name = nm;
+  b->hash = h;
+  b->head_read = -1;
+  b->has_opw = 0;
+  ctx->lref_n++;
+  return b;
+}
+
+static void vho_build_local_refs(VhoCtx *ctx) {
+  const NodeTable *nt = ctx->nt;
+  ctx->lref_built = 1;
+  ctx->read_next = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+  static const NodeKind rw[3] = {
+    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  for (int t = 0; t < 3; t++) {
+    NT_FOREACH_KIND(nt, rw[t], x) {
+      if (ctx->parent[x] < 0) continue;
+      int h = ctx->home[x];
+      const char *nm = nt_str(nt, x, "name");
+      if (h < 0 || !nm) continue;
+      vho_lref_slot(ctx, h, nm, 1)->has_opw = 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    if (ctx->parent[r] < 0) continue;
+    int h = ctx->home[r];
+    const char *nm = nt_str(nt, r, "name");
+    if (h < 0 || !nm) continue;
+    VhoLocalBucket *b = vho_lref_slot(ctx, h, nm, 1);
+    ctx->read_next[r] = b->head_read;
+    b->head_read = r;
+  }
 }
 
 /* Is the value a local write `w` stores handed on, through the write's own
@@ -10860,49 +10950,37 @@ static int local_home(const NodeTable *nt, const int *parent, int u) {
    definition count (a block's own local of that name too, which errs on the
    side of handing on); a `||=`, `&&=` or operator write of it is taken as
    handing it on. A read that is a call's receiver hands it on. */
-static int local_write_handed_on(const NodeTable *nt, const int *parent, int w, int chosen, int depth) {
-  if (value_handed_on_d(nt, parent, w, chosen, depth + 1)) return 1;
-  const char *nm = nt_str(nt, w, "name");
-  int home = local_home(nt, parent, w);
+static int local_write_handed_on(VhoCtx *ctx, int w, int chosen, int depth) {
+  if (value_handed_on_d(ctx, w, chosen, depth + 1)) return 1;
+  const char *nm = nt_str(ctx->nt, w, "name");
+  int home = ctx->home[w];
   if (!nm || home < 0) return 1;
-  static const NodeKind rw[3] = {
-    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode};
-  for (int t = 0; t < 3; t++)
-    NT_FOREACH_KIND(nt, rw[t], x) {
-      if (parent[x] >= 0 && sp_streq(nt_str(nt, x, "name"), nm) && local_home(nt, parent, x) == home)
-        return 1;
-    }
-  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
-    if (parent[r] < 0 || !sp_streq(nt_str(nt, r, "name"), nm) || local_home(nt, parent, r) != home)
-      continue;
+  if (!ctx->lref_built) vho_build_local_refs(ctx);
+  const VhoLocalBucket *b = vho_lref_slot(ctx, home, nm, 0);
+  if (!b) return 0;
+  if (b->has_opw) return 1;
+  for (int r = b->head_read; r >= 0; r = ctx->read_next[r]) {
     /* a read is taken as a value chosen for the receiver it becomes: the
        dispatch on `k = self.class; k.mark` reaches the classes that escape */
-    if (value_handed_on_d(nt, parent, r, 1, depth + 1)) return 1;
+    if (value_handed_on_d(ctx, r, 1, depth + 1)) return 1;
   }
   return 0;
 }
 
-static int value_handed_on(const NodeTable *nt, const int *parent, int u) {
-  return value_handed_on_d(nt, parent, u, 0, 0);
+static int value_handed_on(VhoCtx *ctx, int u) {
+  return value_handed_on_d(ctx, u, 0, 0);
 }
 
-/* The compiler class_value_escapes asks for: a name of consumes_args that a
-   method of the program's defines (`def ==(o) = o.new`) may keep or use its
-   argument, so it consumes nothing there. The comparisons call each other
-   (`!=` and `===` call `==`, Comparable's `<` calls `<=>`, Array#include?
-   calls `==`), so a program method of any of them leaves every one of them,
-   and a `case` subject handed to `===`, consuming nothing. */
-static Compiler *vho_c;
-/* set while the value asked about is a class constant: the rules below
-   hand on only those. A `.class` or `self` value keeps the consuming
-   reading -- one of an unknown class handed on is every class escaping. */
-static int vho_const;
-static const char *const vho_compares[] = {
-  "==", "!=", "===", "equal?", "eql?", "<", "<=", ">", ">=", "<=>", "include?", NULL };
-static int vho_user_defines(const char *name) {
+/* A name of vho_consumes_args that a method of the program's defines
+   (`def ==(o) = o.new`) may keep or use its argument, so it consumes nothing
+   there. The comparisons call each other (`!=` and `===` call `==`,
+   Comparable's `<` calls `<=>`, Array#include? calls `==`), so a program
+   method of any of them leaves every one of them, and a `case` subject handed
+   to `===`, consuming nothing. */
+static int vho_user_defines(const VhoCtx *ctx, const char *name) {
   int ncc = 0;
-  comp_cmethod_candidates(vho_c, name, &ncc);
-  return ncc > 0 || an_user_defines_method(vho_c, name);
+  comp_cmethod_candidates(ctx->c, name, &ncc);
+  return ncc > 0 || an_user_defines_method(ctx->c, name);
 }
 /* May a program method of name `name` keep or use its argument? Not where
    each of its defs is an instance `def ==(o)` of one required parameter
@@ -10924,51 +11002,52 @@ static int vho_def_ignores_arg(const NodeTable *nt, const Scope *sc) {
   const char *pnm = nt_str(nt, rv[0], "name");
   return pnm && !an_tree_reads_local(nt, nt_ref(nt, dn, "body"), pnm);
 }
-static int vho_reads_locals_unnamed(const NodeTable *nt) {
+static int vho_reads_locals_unnamed(VhoCtx *ctx) {
+  if (ctx->reads_unnamed >= 0) return ctx->reads_unnamed;
   static const char *const rd[] = { "binding", "local_variables", "eval", "instance_eval", "class_eval",
                                     "module_eval", NULL };
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (str_in(nt_str(nt, id, "name"), rd)) return 1;
-  return 0;
-}
-static int vho_def_may_keep(const char *name) {
-  if (!vho_user_defines(name)) return 0;
-  int ncc = 0;
-  comp_cmethod_candidates(vho_c, name, &ncc);
-  if (ncc > 0 || an_alias_first(vho_c, name) >= 0) return 1;
   int found = 0;
-  for (int i = 0; i < vho_c->nscopes; i++) {
-    const Scope *sc = &vho_c->scopes[i];
+  for (int i = 0; rd[i]; i++)
+    if (an_calls_named_first(ctx->c, rd[i]) >= 0) { found = 1; break; }
+  ctx->reads_unnamed = (signed char)found;
+  return found;
+}
+static int vho_def_may_keep(const VhoCtx *ctx, const char *name) {
+  if (!vho_user_defines(ctx, name)) return 0;
+  int ncc = 0;
+  comp_cmethod_candidates(ctx->c, name, &ncc);
+  if (ncc > 0 || an_alias_first(ctx->c, name) >= 0) return 1;
+  int found = 0;
+  for (int i = 0; i < ctx->c->nscopes; i++) {
+    const Scope *sc = &ctx->c->scopes[i];
     if (!sc->name || !sp_streq(sc->name, name)) continue;
-    if (!vho_def_ignores_arg(vho_c->nt, sc)) return 1;
+    if (!vho_def_ignores_arg(ctx->nt, sc)) return 1;
     found = 1;
   }
   return !found;
 }
-static const NodeTable *vuc_nt; static int vuc_count = -1, vuc_nscopes = -1, vuc_ans;
-static unsigned vuc_ver;
-static int vho_user_compares(void) {
-  if (!vho_c || !vho_const) return 0;
-  const NodeTable *nt = vho_c->nt;
-  if (vuc_nt == nt && vuc_count == nt->count && vuc_ver == nt->version && vuc_nscopes == vho_c->nscopes) return vuc_ans;
+static int vho_user_compares(VhoCtx *ctx) {
+  if (!ctx->c || !ctx->is_const) return 0;
+  if (ctx->user_compares >= 0) return ctx->user_compares;
   int ans = 0, any = 0;
   for (int i = 0; vho_compares[i] && !ans; i++) {
-    if (!vho_user_defines(vho_compares[i])) continue;
+    if (!vho_user_defines(ctx, vho_compares[i])) continue;
     any = 1;
-    ans = vho_def_may_keep(vho_compares[i]);
+    ans = vho_def_may_keep(ctx, vho_compares[i]);
   }
-  if (any && !ans) ans = vho_reads_locals_unnamed(nt);
-  vuc_nt = nt; vuc_count = nt->count; vuc_ver = nt->version; vuc_nscopes = vho_c->nscopes; vuc_ans = ans;
+  if (any && !ans) ans = vho_reads_locals_unnamed(ctx);
+  ctx->user_compares = (signed char)ans;
   return ans;
 }
 /* `x === arg` and a `when x` test call x's own ===: a Proc's or a Method's
    (`->(k) { k.new }`, a constant holding one too) runs code with arg. Only a
    literal's or a class's or module's === (a program `def self.===` makes the
    class escape as its self) is taken as consuming it. */
-static int vho_static_eqq_recv(const NodeTable *nt, int x) {
+static int vho_static_eqq_recv(const VhoCtx *ctx, int x) {
   if (x < 0) return 0;
-  switch (nt_kind(nt, x)) {
+  switch (nt_kind(ctx->nt, x)) {
     case NK_ConstantReadNode: case NK_ConstantPathNode:
-      return vho_c && const_node_class_index(vho_c, x) >= 0;
+      return ctx->c && const_node_class_index(ctx->c, x) >= 0;
     case NK_StringNode: case NK_SymbolNode:
     case NK_IntegerNode: case NK_FloatNode: case NK_RegularExpressionNode: case NK_RangeNode:
     case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
@@ -10978,31 +11057,38 @@ static int vho_static_eqq_recv(const NodeTable *nt, int x) {
   }
 }
 /* does every `when` test of case node cs call a constant's or a literal's === */
-static int vho_static_when_tests(const NodeTable *nt, int cs) {
+static int vho_static_when_tests(const VhoCtx *ctx, int cs) {
+  const NodeTable *nt = ctx->nt;
   int nw = 0; const int *ws = nt_arr(nt, cs, "conditions", &nw);
   for (int i = 0; i < nw; i++) {
     if (nt_kind(nt, ws[i]) != NK_WhenNode) return 0;
     int nc = 0; const int *cv = nt_arr(nt, ws[i], "conditions", &nc);
-    for (int j = 0; j < nc; j++) if (!vho_static_eqq_recv(nt, cv[j])) return 0;
+    for (int j = 0; j < nc; j++) if (!vho_static_eqq_recv(ctx, cv[j])) return 0;
   }
   return 1;
 }
-static int consumes_arg_of(const char *name, const char *const *consumes_args) {
-  if (!str_in(name, consumes_args)) return 0;
-  if (!vho_c || !vho_const) return 1;
-  if (str_in(name, vho_compares)) return !vho_user_compares();
-  return !vho_def_may_keep(name) && !(vho_user_defines(name) && vho_reads_locals_unnamed(vho_c->nt));
+static int consumes_arg_of(VhoCtx *ctx, const char *name) {
+  if (!name) return 0;
+  int idx = -1;
+  for (int i = 0; vho_consumes_args[i]; i++)
+    if (sp_streq(name, vho_consumes_args[i])) { idx = i; break; }
+  if (idx < 0) return 0;
+  if (!ctx->c || !ctx->is_const) return 1;
+  if (ctx->consumes_ok[idx]) return ctx->consumes_ok[idx] - 1;
+  int ok = str_in(name, vho_compares)
+             ? !vho_user_compares(ctx)
+             : (!vho_def_may_keep(ctx, name) && !(vho_user_defines(ctx, name) && vho_reads_locals_unnamed(ctx)));
+  ctx->consumes_ok[idx] = (signed char)(ok + 1);
+  return ok;
 }
 
-static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int chosen, int depth) {
+static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth) {
+  const NodeTable *nt = ctx->nt;
+  const int *parent = ctx->parent;
   static const char *const passes_recv[] = {
     "method", "public_method", "send", "public_send", "__send__", "then", "tap",
     "itself", "yield_self", "freeze", "dup", "clone", "instance_exec",
     "instance_eval", "class_exec", "class_eval", "module_eval", NULL };
-  static const char *const consumes_args[] = {
-    "puts", "print", "p", "pp", "warn", "raise", "format", "sprintf", "printf",
-    "is_a?", "kind_of?", "instance_of?", "include", "extend", "prepend",
-    "include?", "==", "!=", "===", "equal?", "eql?", "<", "<=", ">", ">=", "<=>", NULL };
   if (depth > 4) return 1;
   for (long guard = nt->count; guard >= 0; guard--) {
     VpUp up;
@@ -11016,8 +11102,8 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
        consumes it */
     if (pk == NK_EmbeddedStatementsNode) { u = p; continue; }
     /* a condition, a pattern, a `when` or `in` clause's tests */
-    if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && vho_const &&
-        (vho_user_compares() || !vho_static_when_tests(nt, p))) return 1;
+    if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && ctx->is_const &&
+        (vho_user_compares(ctx) || !vho_static_when_tests(ctx, p))) return 1;
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
         pk == NK_WhenNode || pk == NK_InNode)
       return 0;
@@ -11033,7 +11119,7 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
     if (pk == NK_DefNode && nt_ref(nt, p, "receiver") == up.node) return 0;
     /* a local holds it: handed on where the local's reads hand it on */
     if (pk == NK_LocalVariableWriteNode && nt_ref(nt, p, "value") == up.node)
-      return local_write_handed_on(nt, parent, p, chosen, depth);
+      return local_write_handed_on(ctx, p, chosen, depth);
     if (pk == NK_CallNode) {
       if (nt_ref(nt, p, "receiver") == up.node) return chosen || str_in(nt_str(nt, p, "name"), passes_recv);
       return 1;
@@ -11042,19 +11128,30 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
       int call = parent[p];
       /* (`raise K, arg` hands arg to K.exception, the program's initialize
          among them: only the first argument of a raise is consumed) */
-      if (vho_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "raise")) {
+      if (ctx->is_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "raise")) {
         int an = 0; const int *av = nt_arr(nt, p, "arguments", &an);
         if (an > 0 && av[0] != up.node) return 1;
       }
-      if (vho_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "===") &&
-          !vho_static_eqq_recv(nt, nt_ref(nt, call, "receiver"))) return 1;
+      if (ctx->is_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "===") &&
+          !vho_static_eqq_recv(ctx, nt_ref(nt, call, "receiver"))) return 1;
       if (call >= 0 && nt_kind(nt, call) == NK_CallNode &&
-          consumes_arg_of(nt_str(nt, call, "name"), consumes_args)) return 0;
+          consumes_arg_of(ctx, nt_str(nt, call, "name"))) return 0;
       return 1;
     }
     return 1;
   }
   return 1;
+}
+
+static void vho_mark_desc(Compiler *c, char *esc, int cls) {
+  if (cls < 0 || cls >= c->nclasses) return;
+  esc[cls] = 1;
+  int nds = 0;
+  const int *ds = comp_descendants(c, cls, &nds);
+  for (int i = 0; i < nds; i++) {
+    int d = ds[i];
+    if (!c->classes[d].unreferenced) esc[d] = 1;
+  }
 }
 
 /* Can a Class value of class `cid` reach a receiver the analysis cannot pin?
@@ -11063,25 +11160,28 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
    an ancestor. `.class`, `superclass` or `singleton_class` handed on, and
    the reflective readers (`const_get`, `subclasses`, an `inherited` hook),
    are taken to hand out any class. */
-static struct { char *esc; int n, count, round; } cve_cache = { NULL, -1, -1, -1 };
+static struct { char *esc; int n, count, round, used_infer, computing; } cve_cache = { NULL, -1, -1, -1, 0, 0 };
+
+int class_value_escapes_used_infer(void) { return cve_cache.used_infer; }
 
 int class_value_escapes(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || cid >= c->nclasses) return 1;
+  /* Re-entrant call from infer_type while the table is mid-build:
+     answer conservatively so no partially populated cache entry is observed. */
+  if (cve_cache.computing) { infer_memo_recursion_cut(); return 1; }
   /* recomputed once per fixpoint round: the receiver types the `.class`
      narrowing below reads settle as the rounds go */
   if (cve_cache.esc && cve_cache.n == c->nclasses && cve_cache.count == nt->count && cve_cache.round == g_fixpoint_total_rounds)
     return cve_cache.esc[cid];
-  free(cve_cache.esc);
-  char *esc = cve_cache.esc = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  char *esc = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
   int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
+  int *home = (int *)sp_xmalloc(sizeof(int) * nn);
   int *body_self = (int *)sp_xmalloc(sizeof(int) * nn);
-  if (!esc || !parent || !body_self) {
-    free(parent); free(body_self); free(esc); cve_cache.esc = NULL; return 1;
-  }
-  cve_cache.n = c->nclasses; cve_cache.count = nt->count; cve_cache.round = g_fixpoint_total_rounds;
-  for (int u = 0; u < nt->count; u++) parent[u] = body_self[u] = -1;
+  int used_infer = 0;
+  cve_cache.computing = 1;
+  for (int u = 0; u < nt->count; u++) parent[u] = home[u] = body_self[u] = -1;
   {
     const NodeKind bkinds[3] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
     for (int ki = 0; ki < 3; ki++) {
@@ -11099,10 +11199,10 @@ int class_value_escapes(Compiler *c, int cid) {
   /* A node a rewrite unwrapped (`(c ? A : B).new` taking the conditional as
      its receiver) still has the parent it had inside the node left behind,
      which leads nowhere: the tree hanging from the program gives the parent
-     the code has. */
+     the code has. Compute local_home(u) in the same DFS. */
   int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
   char *seen = (char *)sp_xcalloc(nn, 1);
-  if (stack && seen && nt->root_id >= 0 && nt->root_id < nt->count) {
+  if (nt->root_id >= 0 && nt->root_id < nt->count) {
     int sp = 0;
     for (int r = 0; r < nt_nroots(nt); r++) {   /* each file's tree */
       int rt = nt_root(nt, r);
@@ -11110,11 +11210,12 @@ int class_value_escapes(Compiler *c, int cid) {
     }
     while (sp > 0) {
       int u = stack[--sp];
+      int ch_home = (nt_is_scope_owner_kind(nt_kind(nt, u)) || parent[u] < 0) ? u : home[u];
       int nr = nt_num_refs(nt, u);
       for (int i = 0; i < nr; i++) {
         int ch = nt_ref_at(nt, u, i);
         if (ch < 0 || ch >= nt->count || seen[ch]) continue;
-        seen[ch] = 1; parent[ch] = u; stack[sp++] = ch;
+        seen[ch] = 1; parent[ch] = u; home[ch] = ch_home; stack[sp++] = ch;
       }
       int na = nt_num_arrs(nt, u);
       for (int i = 0; i < na; i++) {
@@ -11122,15 +11223,17 @@ int class_value_escapes(Compiler *c, int cid) {
         for (int j = 0; j < n; j++) {
           int ch = ids[j];
           if (ch < 0 || ch >= nt->count || seen[ch]) continue;
-          seen[ch] = 1; parent[ch] = u; stack[sp++] = ch;
+          seen[ch] = 1; parent[ch] = u; home[ch] = ch_home; stack[sp++] = ch;
         }
       }
     }
   }
   free(stack); free(seen);
+  VhoCtx vctx = { .c = c, .nt = nt, .parent = parent, .home = home,
+                  .reads_unnamed = -1, .user_compares = -1 };
   static const char *const reflective[] = {
     "inherited", "const_get", "subclasses", "descendants", "each_object", NULL };
-  int all = 0;
+  int all = 0, all_from_infer = 0;
   for (int u = 0; u < nt->count && !all; u++) {
     NodeKind k = nt_kind(nt, u);
     if (k == NK_CallNode) {
@@ -11166,8 +11269,7 @@ int class_value_escapes(Compiler *c, int cid) {
         if (s && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode) {
           if (s->is_cmethod) {
             if (s->class_id < 0) { all = 1; break; }
-            for (int d = 0; d < c->nclasses; d++)
-              if (d == s->class_id || is_descendant(c, d, s->class_id)) esc[d] = 1;
+            vho_mark_desc(c, esc, s->class_id);
           }
         }
         else {
@@ -11178,8 +11280,7 @@ int class_value_escapes(Compiler *c, int cid) {
             if (pk == NK_ClassNode || pk == NK_ModuleNode) {
               int owner = elab_header_class(c, p, NULL, NULL);
               if (owner < 0) { all = 1; break; }
-              for (int d = 0; d < c->nclasses; d++)
-                if (d == owner || is_descendant(c, d, owner)) esc[d] = 1;
+              vho_mark_desc(c, esc, owner);
               break;
             }
           }
@@ -11201,10 +11302,8 @@ int class_value_escapes(Compiler *c, int cid) {
     }
     else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
     /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
-    vho_c = c;
-    vho_const = k == NK_ConstantReadNode || k == NK_ConstantPathNode;
-    int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(nt, parent, u);
-    vho_c = NULL; vho_const = 0;
+    vctx.is_const = k == NK_ConstantReadNode || k == NK_ConstantPathNode;
+    int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(&vctx, u);
     /* An Object reopening receives its receiver boxed, including a class
        constant consumed directly by the call. Likewise `C.instance_eval` /
        `self.instance_eval` hands the receiver class into its block as `self`. */
@@ -11233,10 +11332,14 @@ int class_value_escapes(Compiler *c, int cid) {
           if (rr >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rr))))
             from = const_node_class_index(c, rr);
         }
-        if (from < 0) { TyKind rt = infer_type(c, rc); if (ty_is_object(rt)) from = ty_object_class(rt); }
+        if (from < 0) {
+          used_infer = 1;
+          TyKind rt = infer_type(c, rc);
+          if (ty_is_object(rt)) from = ty_object_class(rt);
+          else { all = 1; all_from_infer = 1; break; }
+        }
         if (from >= 0) {
-          for (int d = 0; d < c->nclasses; d++)
-            if (d == from || is_descendant(c, d, from)) esc[d] = 1;
+          vho_mark_desc(c, esc, from);
           continue;
         }
       }
@@ -11275,11 +11378,18 @@ int class_value_escapes(Compiler *c, int cid) {
     Scope *s = comp_scope_of(c, u);
     if (!s || !s->is_cmethod) continue;   /* an instance, or main */
     if (s->class_id < 0) { all = 1; break; }
-    for (int d = 0; d < c->nclasses; d++)
-      if (d == s->class_id || is_descendant(c, d, s->class_id)) esc[d] = 1;
+    vho_mark_desc(c, esc, s->class_id);
   }
-  if (all) memset(esc, 1, (size_t)c->nclasses);
-  free(parent); free(body_self);
+  if (all) { memset(esc, 1, (size_t)c->nclasses); if (!all_from_infer) used_infer = 0; }
+  free(cve_cache.esc);
+  cve_cache.esc = esc;
+  cve_cache.n = c->nclasses;
+  cve_cache.count = nt->count;
+  cve_cache.round = g_fixpoint_total_rounds;
+  cve_cache.used_infer = used_infer;
+  cve_cache.computing = 0;
+  free(vctx.lref_tab); free(vctx.read_next);
+  free(parent); free(home); free(body_self);
   return esc[cid];
 }
 
@@ -36636,7 +36746,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   ppl_tab = NULL; ppl_sight = NULL; ppl_cap = ppl_n = 0; ppl_nt = NULL; ppl_ntc = -1;
 
   free(cve_cache.esc);
-  cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1;
+  cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1; cve_cache.used_infer = 0; cve_cache.computing = 0;
 
   free(rcs_cache.set);
   rcs_cache.set = NULL; rcs_cache.call = rcs_cache.n = rcs_cache.count = -1; rcs_cache.ok = 0;

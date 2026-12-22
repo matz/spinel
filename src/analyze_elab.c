@@ -22724,6 +22724,121 @@ static int lr_top_call_of(Compiler *c, const int *par, int call, int recv, int n
   (void)nt_call_args(nt, call, &ac);
   return !ac && lr_top_stmt(nt, par, call) && elab_order(c, call, n) == PROG_BEFORE;
 }
+/* May statement `id` of a file, up to node `stop` in it, load a file other
+   than by being a plain require: a load of its own inside it, a call of a
+   method of the program, whose body may hold one, or a hook of the
+   program's that the form fires? 1, or 0, or 2 where it comes to `stop`
+   first, which counts as come to only once what runs before it writes (an
+   assignment's value, a class's superclass) may not load. */
+static int lr_may_load(Compiler *c, int id, int stop, int depth) {
+  static const char *const by_name[] = { "send", "__send__", "public_send", "call", "eval", "instance_eval", "class_eval",
+                                         "module_eval", "instance_exec", "class_exec", "module_exec", "method", NULL };
+  static const char *const hooks[] = { "initialize", "inherited", "included", "extended", "prepended", NULL };
+  static const char *const adds[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method",
+                                      "define_singleton_method", "alias_method", NULL };
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (id == stop) {
+    int pre = k == NK_ConstantWriteNode ? nt_ref(nt, id, "value") : k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
+    return pre >= 0 && lr_may_load(c, pre, -1, depth + 1) ? 1 : 2;
+  }
+  if (depth > 128) return 1;
+  const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  /* (a method_added hook: what a def, an alias or an attr fires) */
+  if (k == NK_DefNode || k == NK_AliasMethodNode || nm) {
+    int added = k != NK_CallNode;
+    for (int j = 0; nm && adds[j] && !added; j++) added = sp_streq(nm, adds[j]);
+    if (added && (an_user_method_kinds(c, "method_added") || an_user_method_kinds(c, "singleton_method_added"))) return 1;
+  }
+  /* (of a def, only its receiver runs where it stands) */
+  if (k == NK_DefNode) return lr_may_load(c, nt_ref(nt, id, "receiver"), -1, depth + 1);
+  if (k == NK_LambdaNode) return 0;
+  if (k == NK_LoadNode) return 1;
+  if (k == NK_CallNode && (!nm || an_user_method_kinds(c, nm))) return 1;
+  for (int j = 0; nm && by_name[j]; j++) if (sp_streq(nm, by_name[j])) return 1;
+  /* (what a `new`, a mixin or a superclass calls) */
+  if ((nm && (sp_streq(nm, "new") || is_mixin_call(nm))) || (k == NK_ClassNode && nt_ref(nt, id, "superclass") >= 0))
+    for (int j = 0; hooks[j]; j++) if (an_user_method_kinds(c, hooks[j])) return 1;
+  int ch, r;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if ((r = lr_may_load(c, ch, stop, depth + 1))) return r;
+  return 0;
+}
+/* Does a run of file f come to node `to`, a statement of file `tf` or of
+   a class body there, by plain requires, with nothing on the way that may
+   load file `own` or leave a file early? 1 yes, 0 no, 2 where f ends
+   without coming to it. */
+static int lr_load_reaches(Compiler *c, int f, int tf, int to, int own, unsigned char *seen) {
+  const NodeTable *nt = c->nt;
+  int n = 0, st = prog_root_stmts(c, f), r;
+  const int *v = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  if (f == own || seen[f]) return f == own ? 0 : 2;
+  seen[f] = 1;
+  for (int k = 0; k < n; k++) {
+    int t = elab_static_req_target(nt, v[k]);
+    r = t >= 0 ? lr_load_reaches(c, t, tf, to, own, seen)
+        : elab_stmt_has_top_return(nt, v[k], 0) ? 0 : (r = lr_may_load(c, v[k], f == tf ? to : -1, 0)) ? r - 1 : 2;
+    if (r != 2) return r;
+  }
+  return 2;
+}
+/* The class or module body around node n, or -1; *root: the file's root
+   above it, or -1 where n stands under anything but such bodies */
+static int lr_nest_body(Compiler *c, const int *par, int n, int strict, int *root) {
+  for (int p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (nt_is_class_or_mod_kind(k)) return p;
+    if (strict && k != NK_StatementsNode && par[p] >= 0) { *root = -1; return -1; }
+  }
+  *root = n;
+  return -1;
+}
+/* Is constant `name`, as read at node n, surely made by a file that n's own
+   requires ahead of it? Asked where the record being made holds no write of
+   the name yet: the walk takes the files no load places one by one, in the
+   order the parse found them (elab_points_walk), so such a file may be one
+   it has yet to take. */
+static int lr_const_required_ahead(Compiler *c, int n, const char *name) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int nroots = nt_nroots(nt), nest[32], nn = 0, root = -1, own = -1, m = 0, yes = 0;
+  if (nroots < 2) return 0;
+  for (int b = n; (b = lr_nest_body(c, par, b, 0, &root)) >= 0; ) { if (nn == 32) return 0; nest[nn++] = b; }
+  for (int f = 0; f < nroots; f++) if (nt_root(nt, f) == root) own = f;
+  int st = own >= 0 ? prog_root_stmts(c, own) : -1;
+  const int *v = st >= 0 ? nt_arr(nt, st, "body", &m) : NULL;
+  unsigned char *seen = sp_xmalloc((size_t)nroots);
+  for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0 && !yes; i = lr_srcw_next(r, nt, name, i, 0)) {
+    /* its bodies are the outermost of the read's own, by name */
+    int w = r->srcw[i].node, wn[32], nw = 0, tf = -1, same = 1;
+    /* (a header or a plain assignment of the bare name: `Other::Mix = M` writes no Mix of the read's scope) */
+    NodeKind wk = nt_kind(nt, w);
+    int cp = nt_is_class_or_mod_kind(wk) ? nt_ref(nt, w, "constant_path") : -1;
+    if (nt_is_class_or_mod_kind(wk) ? cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode : wk != NK_ConstantWriteNode) continue;
+    root = -1;
+    for (int b = w; nw < 32 && (b = lr_nest_body(c, par, b, 1, &root)) >= 0; ) wn[nw++] = b;
+    for (int f = 0; root >= 0 && f < nroots; f++) if (nt_root(nt, f) == root) tf = f;
+    if (tf < 0 || tf == own || nw > nn) continue;
+    for (int j = 1; j <= nw && same; j++) {
+      int a = nt_ref(nt, wn[nw - j], "constant_path"), b = nt_ref(nt, nest[nn - j], "constant_path");
+      same = a >= 0 && b >= 0 && nt_kind(nt, a) == NK_ConstantReadNode && nt_kind(nt, b) == NK_ConstantReadNode &&
+             sp_streq(nt_str(nt, a, "name"), nt_str(nt, b, "name"));
+    }
+    if (!same) continue;
+    for (int k = 0; k < m && !yes; k++) {
+      int t = elab_static_req_target(nt, v[k]), in = n;
+      while (in >= 0 && in != v[k]) in = par[in];
+      if (in >= 0) break;
+      if (t < 0) continue;
+      memset(seen, 0, (size_t)nroots);
+      yes = lr_load_reaches(c, t, tf, w, own, seen) == 1;
+    }
+  }
+  free(seen);
+  return yes;
+}
 static int lr_const_root_later(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int x = n;
@@ -22761,7 +22876,7 @@ static int lr_const_root_later(Compiler *c, int n) {
       }
     }
   }
-  return lr_const_at(c, x, rn, rp, &rd, LR_KEY_CONST) == ELAB_NO ? x : -1;
+  return lr_const_at(c, x, rn, rp, &rd, LR_KEY_CONST) == ELAB_NO && !lr_const_required_ahead(c, x, rn) ? x : -1;
 }
 /* See analyze.h. */
 int elab_const_names_open(Compiler *c) { return lr_const_names_open(c); }

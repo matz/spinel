@@ -40965,7 +40965,16 @@ static void mark_nullable_int_locals(Compiler *c) {
       int tail = scope_body_last(c, mi);
       /* a body with rescue / else / ensure clauses: any arm's value */
       if (tail < 0 && s->body >= 0 && nt_kind(nt, s->body) == NK_BeginNode) tail = s->body;
-      if (tail >= 0 && nullable_int_value(c, tail)) { s->ret_nullable_int = 1; changed = 1; }
+      if (tail >= 0 && nullable_int_value(c, tail)) { s->ret_nullable_int = 1; changed = 1; continue; }
+      /* A singleton override delegates to its parent on #dup or before the
+         definition runs: if the parent returns a nullable Integer/Float of
+         the same kind, the override must return sp_oint/sp_ofloat too. */
+      if (ty_is_int_or_float(s->ret) && s->class_id >= 0 && !c->classes[s->class_id].is_value_type) {
+        const Scope *ps = sg_override_parent(c, s);
+        if (ps && ps->ret == s->ret && (ps->ret_nullable_int || ps->ret_rbs_nilable)) {
+          s->ret_nullable_int = 1; changed = 1;
+        }
+      }
     }
     /* an explicit `return e` exits the method just as its tail does. Blocks
        share the enclosing method's scope, so a `return` inside one attributes

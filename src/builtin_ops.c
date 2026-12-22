@@ -398,6 +398,9 @@ static const BuiltinOp bop_rows[] = {
     "({ sp_range_min_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_first_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
     "({ sp_range_first_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
+  /* (a define_method block's keywords, bound from its **rest: dm_block_keywords_to_rest) */
+  { BOP_KERNEL, "__kw_verify", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
+    "sp_kwargs_verify_names($b0, $s1, $s2, $i3)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__singleton_alias_missing", 3, 3, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_singleton_alias_absent($i0, $s1, $s2)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
   { BOP_KERNEL, "__remove_missing", 5, 5, BF_NONE, TY_VOID, BOPE_TEMPLATE,

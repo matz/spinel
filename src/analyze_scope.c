@@ -2907,7 +2907,25 @@ static void scope_env_link(Compiler *c, Scope *dm, int host, int blk) {
   const Scope *hs = &c->scopes[host];
   ANameSet names = {0};
   int yields;
-  if (host <= 0 || hs->def_node < 0 || nt_kind(c->nt, hs->def_node) != NK_DefNode) return;
+  /* (and one at the top level or in a class body inside an iterator's block, which closes over that block's
+     locals: each run of the block stores its own environment. A class body's own locals are globals by now,
+     desugar's dmc_walk) */
+  int top = host >= 0 && prog_is_top_scope(c, hs);
+  if (top) {
+    const int *par = comp_parent_map(c);
+    int in_blk = 0, call = par && blk < c->nt->count ? par[blk] : -1;
+    for (int q = call >= 0 ? par[call] : -1; q >= 0 && !in_blk; q = par[q]) {
+      NodeKind qk = nt_kind(c->nt, q);
+      if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode || qk == NK_DefNode) break;
+      if (qk != NK_BlockNode) continue;
+      /* (a class_exec's or instance_exec's block runs as the body it splices into, which no environment reaches) */
+      const char *bn = par[q] >= 0 && nt_kind(c->nt, par[q]) == NK_CallNode ? nt_str(c->nt, par[q], "name") : NULL;
+      if (bn && (is_class_eval_family(bn) || is_instance_eval_family(bn))) break;
+      in_blk = 1;
+    }
+    if (!in_blk) return;
+  }
+  if (!top && (host <= 0 || hs->def_node < 0 || nt_kind(c->nt, hs->def_node) != NK_DefNode)) return;
   an_block_env(c->nt, blk, &names, &yields);
   if (!names.n) { free(names.v); return; }
   dm->env_host = host + 1;
@@ -3138,6 +3156,103 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   nt_rekey_scope(nt, def, blk, def);   /* the block's own variables are the def's: plain names */
   nt_node_reset(nt, blk, "NilNode");
   free(mname);
+}
+
+/* A define_method block that takes keywords and stays a block (one that reads a local of the code around it,
+   which a def would not see, dm_keywords_to_def): its method scope takes positional parameters only, and the call
+   sites bind keywords from a def's parameters, which it has not. Its keywords become a **rest of its own, and the
+   body starts by checking and binding them as the method's arguments would:
+
+     { |x, a:, b: 2, **o| body }  ->  { |x, **__dmkw| __kw_verify(__dmkw, "a b", "a", 0)
+                                                      a = __dmkw[:a]
+                                                      b = __dmkw.key?(:b) ? __dmkw[:b] : 2
+                                                      o = __dmkw.except(:a, :b)
+                                                      body }
+
+   the check raising CRuby's missing and unknown keyword errors (the latter only without a **rest of the block's),
+   ahead of any default. An anonymous `**` or `**nil` is left as it was. */
+static void dm_block_keywords_to_rest(Compiler *c, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bp = nt_ref(nt, blk, "parameters");
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int kn = 0;
+  const int *kw0 = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
+  if (!kn) return;
+  int kwr = nt_ref(nt, ps, "keyword_rest");
+  const char *rest = kwr >= 0 && nt_kind(nt, kwr) == NK_KeywordRestParameterNode ? nt_str(nt, kwr, "name") : NULL;
+  if (kwr >= 0 && !rest) return;
+  int *kws = sp_xmalloc(sizeof(int) * (size_t)kn);
+  memcpy(kws, kw0, sizeof(int) * (size_t)kn);
+  const char *hn = "__dmkw";
+  char allowed[1024] = "", required[1024] = "", sig[1200] = "";
+  int *st = sp_xmalloc(sizeof(int) * (size_t)(kn + 3)), ns = 0, *keys = sp_xmalloc(sizeof(int) * (size_t)kn);
+  for (int i = 0; i < kn; i++) {
+    const char *nm = nt_str(nt, kws[i], "name");
+    if (!nm) { free(kws); free(st); free(keys); return; }
+    size_t al = strlen(allowed), rl = strlen(required);
+    snprintf(allowed + al, sizeof allowed - al, "%s%s", al ? " " : "", nm);
+    if (nt_kind(nt, kws[i]) == NK_RequiredKeywordParameterNode)
+      snprintf(required + rl, sizeof required - rl, "%s%s", rl ? " " : "", nm);
+    size_t gl = strlen(sig);
+    snprintf(sig + gl, sizeof sig - gl, "%s%s:%s", gl ? " " : "",
+             nt_kind(nt, kws[i]) == NK_RequiredKeywordParameterNode ? "keyreq" : "key", nm);
+  }
+  if (rest) { size_t gl = strlen(sig); snprintf(sig + gl, sizeof sig - gl, " keyrest:%s", rest); }
+  int va[4] = { ast_lvar_read(nt, hn), ast_str(nt, allowed), ast_str(nt, required), ast_int(nt, rest ? 0 : 1) };
+  nt_node_set_int(nt, va[0], "depth", 0);
+  int ver = ast_call_args(nt, -1, "__kw_verify", va, 4);
+  nt_mark_builtin_call(nt, ver);
+  st[ns++] = ver;
+  for (int i = 0; i < kn; i++) {
+    const char *nm = nt_str(nt, kws[i], "name");
+    comp_sym_intern(c, nm);
+    keys[i] = ast_sym(nt, nm);
+    int rd = ast_lvar_read(nt, hn);
+    nt_node_set_int(nt, rd, "depth", 0);
+    int get = ast_call_args(nt, rd, "[]", (int[1]){ ast_sym(nt, nm) }, 1);
+    nt_mark_builtin_call(nt, get);
+    int val = get, dv = nt_ref(nt, kws[i], "value");
+    if (nt_kind(nt, kws[i]) == NK_OptionalKeywordParameterNode && dv >= 0) {
+      int rk = ast_lvar_read(nt, hn);
+      nt_node_set_int(nt, rk, "depth", 0);
+      int has = ast_call_args(nt, rk, "key?", (int[1]){ ast_sym(nt, nm) }, 1);
+      nt_mark_builtin_call(nt, has);
+      int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, ifn, "predicate", has);
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &get, 1));
+      nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &dv, 1));
+      nt_node_set_ref(nt, ifn, "subsequent", el);
+      val = ifn;
+    }
+    int wr = ast_lvar_write(nt, nm, val);
+    nt_node_set_int(nt, wr, "depth", 0);
+    st[ns++] = wr;
+  }
+  if (rest) {
+    int rr = ast_lvar_read(nt, hn);
+    nt_node_set_int(nt, rr, "depth", 0);
+    int ex = ast_call_args(nt, rr, "except", keys, kn);
+    nt_mark_builtin_call(nt, ex);
+    int wr = ast_lvar_write(nt, rest, ex);
+    nt_node_set_int(nt, wr, "depth", 0);
+    st[ns++] = wr;
+  }
+  /* the body after the bindings, its value the method's */
+  int body = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(ns + bn + 1)), m = 0;
+  for (int i = 0; i < ns; i++) nb[m++] = st[i];
+  if (bb) for (int i = 0; i < bn; i++) nb[m++] = bb[i];
+  else nb[m++] = body >= 0 ? body : nt_new_node(nt, "NilNode");
+  if (bb) nt_node_set_arr(nt, body, "body", nb, m);
+  else nt_node_set_ref(nt, blk, "body", ast_stmts(nt, nb, m));
+  int kp = nt_new_node(nt, "KeywordRestParameterNode");
+  nt_node_set_str(nt, kp, "name", hn);
+  nt_node_set_arr(nt, ps, "keywords", NULL, 0);
+  nt_node_set_ref(nt, ps, "keyword_rest", kp);
+  nt_node_set_str(nt, ps, "dm_kw_sig", sig);   /* (Method#parameters and #arity read the keywords as written) */
+  free(kws); free(st); free(keys); free(nb);
+  comp_grow_node_arrays(c);
 }
 
 __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkCtx *wp, WalkCtx *kids, int *bblk) {
@@ -3586,6 +3701,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
              the call sites bind them from a DefNode's parameters, which
              this scope has not, so such a block registers its required and
              optional ones only, as before. */
+          dm_block_keywords_to_rest(c, dm_blk);
           int dm_pn = nt_ref(c->nt, dm_blk, "parameters");
           int dm_ps = dm_pn >= 0 && nt_kind(c->nt, dm_pn) == NK_BlockParametersNode
                     ? nt_ref(c->nt, dm_pn, "parameters") : -1;

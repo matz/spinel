@@ -3251,6 +3251,9 @@ int method_scope_arity(Compiler *c, int target, int *out) {
       NodeKind kk = nt_kind(nt, kws[i]);
       if (kk == NK_RequiredKeywordParameterNode) has_req_kw = 1;
     }
+    /* (the keywords a define_method block's body binds: dm_block_keywords_to_rest) */
+    const char *sig = nt_str(nt, pn, "dm_kw_sig");
+    if (sig && strstr(sig, "keyreq:")) has_req_kw = 1;
     int kwrp = nt_ref(nt, pn, "keyword_rest");
     if (kwrp >= 0) {
       NodeKind kk = nt_kind(nt, kwrp);

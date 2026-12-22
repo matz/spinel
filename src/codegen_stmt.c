@@ -20242,7 +20242,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
   if (emit_nil_target_stmt(c, id, b, indent)) return 1;
   { int grecv = -1;
     if (id != g_cg.fn.ivar_nil_guarded_id && nil_recv_guard(c, id, &grecv) &&
-        nt_kind(nt, nt_paren_single(c->nt, grecv)) == NK_CallNode) {
+        nil_guard_reads_once(c->nt, grecv)) {
       /* a call's result: read once into a rooted temp the statement reads */
       int tg = ++g_tmp;
       Buf rb; memset(&rb, 0, sizeof rb);

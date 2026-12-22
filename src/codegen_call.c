@@ -26506,7 +26506,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
   /* (not for a call whose emitter tests its receiver itself: the bang's
      held route, g_ivar_nil_guarded_id) */
   int guard = id != g_cg.fn.ivar_nil_guarded_id && nil_recv_guard(c, id, &grecv);
-  if (guard && nt_kind(c->nt, nt_paren_single(c->nt, grecv)) == NK_CallNode) {
+  if (guard && nil_guard_reads_once(c->nt, grecv)) {
     /* a call's result is read once, into a rooted temp the call reads */
     int tg = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb);

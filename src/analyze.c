@@ -54097,7 +54097,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0;
-  int fp_opt = cmr_opt_begin();
+  int fp_opt = cmr_opt_begin(c);
   for (int iter = 0; iter < rc.cap; iter++) {
     cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
@@ -54674,10 +54674,14 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       /* the type states the last iterations ended in, newest first, for the
          periodic exit below; cyc_left counts the iterations still to run once
          a period is found */
-      int rn_opt = cmr_opt_begin();
+      /* Start optimistic memo reuse on iter 1 after iter 0 re-derives the
+         bulk-reset ivars/locals/returns, avoiding stale iter-0 entries that
+         would force a cmr_opt_exit retry on every renarrow round. */
+      int rn_opt = 0;
       enum { CYC_KEEP = 8 };
       uint64_t cyc_st[CYC_KEEP]; int cyc_wid[CYC_KEEP], cyc_nodes[CYC_KEEP], cyc_n = 0, cyc_p = 0, cyc_left = -1;
       for (int iter = 0; iter < rc.cap; iter++) {
+        if (iter == 1) rn_opt = cmr_opt_begin(c);
         cmr_opt_iter(rn_opt);
         /* Parameters bind from the SETTLED state of the previous iteration,
            before this one's re-clear. Bound after it, a parameter sampled
@@ -56544,7 +56548,7 @@ static void an_phase_method_backstops(Compiler *c) {
        does not. */
     if (widened) {
       AnRoundCap rc = { 128, 0, 0, NULL, 0 };
-      int bs_opt = cmr_opt_begin();
+      int bs_opt = cmr_opt_begin(c);
       for (int iter = 0; iter < rc.cap; iter++) {
         cmr_opt_iter(bs_opt);
         int ch = infer_param_types_settle(c);

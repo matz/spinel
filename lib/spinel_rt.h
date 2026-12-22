@@ -1152,75 +1152,16 @@ static inline const char *sp_str_freeze_val(const char *s) {
 }
 /* String#-@ and #dedup share one frozen String per bytes and encoding.
    The table holds each payload with its owner and is walked from the
-   generated unit's roots. Allocate the copy outside the heap lock and
-   check for a peer's insertion when taking the lock again. */
-static const char **sp_fstr_tab = NULL;
-static size_t sp_fstr_cap = 0, sp_fstr_len = 0;
-static SP_O0_INLINE void sp_mark_fstrings(void) {
-  for (size_t i = 0; i < sp_fstr_cap; i++) sp_mark_string(sp_fstr_tab[i]);
-}
-static const char *sp_fstr_lookup_as(const char *s, int ascii_name) {  /* caller holds the heap lock */
-  if (!sp_fstr_cap) return NULL;
-  size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
-  while (sp_fstr_tab[idx]) {
-    /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
-       String's -@ is no UTF-8 one of the same bytes */
-    if (sp_str_eq(sp_fstr_tab[idx], s) && sp_str_is_binary(sp_fstr_tab[idx]) == sp_str_is_binary(s) &&
-        sp_str_ascii_name(sp_fstr_tab[idx]) == ascii_name)
-      return sp_fstr_tab[idx];
-    idx = (idx + 1) & mask;
-  }
-  return NULL;
-}
-static SP_O0_INLINE const char *sp_fstr_lookup(const char *s) {
-  return sp_fstr_lookup_as(s, sp_str_ascii_name(s));
-}
-static SP_O0_INLINE void sp_fstr_insert(const char *f) {  /* caller holds the heap lock */
-  if (sp_fstr_cap == 0 || sp_fstr_len * 2 >= sp_fstr_cap) {
-    size_t nc = sp_fstr_cap ? sp_fstr_cap * 2 : 64;
-    const char **ntab = (const char **)calloc(nc, sizeof(const char *));
-    if (!ntab) sp_oom_die();
-    for (size_t i = 0; i < sp_fstr_cap; i++) {
-      const char *k = sp_fstr_tab[i];
-      if (!k) continue;
-      size_t idx = (size_t)(sp_str_hash(k) & (nc - 1));
-      while (ntab[idx]) idx = (idx + 1) & (nc - 1);
-      ntab[idx] = k;
-    }
-    free(sp_fstr_tab); sp_fstr_tab = ntab; sp_fstr_cap = nc;
-  }
-  size_t mask = sp_fstr_cap - 1, idx = (size_t)(sp_str_hash(f) & mask);
-  while (sp_fstr_tab[idx]) idx = (idx + 1) & mask;
-  sp_fstr_tab[idx] = f; sp_fstr_len++;
-}
-/* A generated unit with frozen literals completes this tentative
-   definition after including the runtime. Otherwise it defaults to NULL.
-   The first intern request (including boxed unary minus) seeds the table
-   under the heap lock. */
+   generated unit's roots; it is the unit's own, its frozen literals its
+   first entries, and lib/sp_string.c compiles the code that keeps it. A
+   generated unit with frozen literals completes the tentative definition
+   of sp_fzl_lits after including the runtime. Otherwise it defaults to
+   NULL. The first intern request (including boxed unary minus) seeds the
+   table under the heap lock. */
+static sp_fstr_table sp_fstr_tab;
 static const char *const *sp_fzl_lits;
-static SP_O0_INLINE void sp_fzl_intern(void) {
-  if (SP_LIKELY(!sp_fzl_lits)) return;
-  for (const char *const *p = sp_fzl_lits; *p; p++)
-    if (!sp_fstr_lookup(*p)) sp_fstr_insert(*p);
-  sp_fzl_lits = NULL;
-}
 static const char *sp_str_dedup_as(const char *s, int ascii_name) {
-  SP_HEAP_LOCK();
-  sp_fzl_intern();
-  const char *hit = sp_fstr_lookup_as(s, ascii_name);
-  SP_HEAP_UNLOCK();
-  if (hit) return hit;
-  SP_GC_ROOT_STR(s);
-  sp_String *copy = sp_String_freeze(sp_String_new_unfrozen(s));
-  copy->ascii_name = ascii_name;
-  SP_GC_ROOT(copy);
-  const char *f = sp_String_cstr(copy);
-  SP_HEAP_LOCK();
-  const char *hit2 = sp_fstr_lookup(f);  /* another thread may have won the race */
-  if (hit2) { SP_HEAP_UNLOCK(); return hit2; }
-  sp_fstr_insert(f);
-  SP_HEAP_UNLOCK();
-  return f;
+  return sp_fstr_dedup(&sp_fstr_tab, &sp_fzl_lits, s, ascii_name);
 }
 static SP_O0_INLINE const char *sp_str_dedup(const char *s) {
   return sp_str_dedup_as(s, sp_str_ascii_name(s));
@@ -1237,59 +1178,21 @@ static inline const char *sp_str_uminus_val(const char *s) {
   SP_GC_ROOT_STR(s);
   owner = sp_String_new_shared(s);
   SP_GC_ROOT(owner);
-  s = sp_String_cstr(owner);
-  SP_HEAP_LOCK();
-  sp_fzl_intern();
-  const char *hit = sp_fstr_lookup(s);
-  if (!hit) { sp_fstr_insert(s); hit = s; }
-  SP_HEAP_UNLOCK();
-  return hit;
+  return sp_fstr_intern(&sp_fstr_tab, &sp_fzl_lits, sp_String_cstr(owner));
 }
 /* Typed Symbol#name keeps one frozen String per Symbol. The generated
-   unit owns this cache; the bytes reader preserves its canonical handle's
-   counted payload. Native and boxed names share this owner. */
-static sp_String **sp_sym_name_tab = NULL;
-static sp_int sp_sym_name_cap = 0;
+   unit owns this cache, as its Symbol ids are its own; lib/sp_string.c
+   compiles the code that fills it. The bytes reader preserves its
+   canonical handle's counted payload. Native and boxed names share this
+   owner. */
+static sp_sym_name_cache sp_sym_name_tab;
 static SP_O0_INLINE SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
 {
-  /* Even counted static spellings must enter the encoding-aware
-     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
-  if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
-  SP_HEAP_LOCK();
-  sp_String *hit = id < sp_sym_name_cap ? sp_sym_name_tab[id] : NULL;
-  SP_HEAP_UNLOCK();
-  if (hit) return hit;
-  const char *nm = sp_sym_to_s_frozen(id);
-  /* The symbol table already caches by id. Do not populate the static
-     address cache for every symbol in the program. */
-  sp_String *f = sp_String_new_shared(sp_str_dedup_as(nm, sp_str_ascii_only(nm)));
-  SP_GC_ROOT(f);
-  SP_HEAP_LOCK();
-  if (id >= sp_sym_name_cap) {
-    sp_int nc = sp_sym_name_cap ? sp_sym_name_cap : 64;
-    while (nc <= id) nc *= 2;
-    sp_String **t = (sp_String **)realloc(sp_sym_name_tab, sizeof *t * (size_t)nc);
-    if (!t) {
-      SP_HEAP_UNLOCK();
-      sp_raise_cls("NoMemoryError", "failed to grow the Symbol name cache");
-      return NULL;
-    }
-    for (sp_int i = sp_sym_name_cap; i < nc; i++) t[i] = NULL;
-    sp_sym_name_tab = t; sp_sym_name_cap = nc;
-  }
-  if (sp_sym_name_tab[id]) f = sp_sym_name_tab[id];   /* another thread's first */
-  else sp_sym_name_tab[id] = f;
-  SP_HEAP_UNLOCK();
-  return f;
+  return sp_sym_name_handle_in(&sp_sym_name_tab, &sp_fstr_tab, &sp_fzl_lits, id);
 }
 static SP_O0_INLINE SP_UNUSED const char *sp_sym_name_str(sp_sym id)
 {
   return sp_String_cstr(sp_sym_name_handle(id));
-}
-static SP_O0_INLINE void sp_mark_sym_names(void)
-{
-  for (sp_int i = 0; i < sp_sym_name_cap; i++)
-    if (sp_sym_name_tab[i]) sp_gc_mark(sp_sym_name_tab[i]);
 }
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 /* The cold extension runtime reads this unit's canonical Symbol name. */
@@ -1593,9 +1496,9 @@ SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
      than in every program */
   sp_mark_rt_roots();
   SP_GLB_PHASE("globals:fstrings");
-  sp_mark_fstrings();
+  sp_fstr_mark(&sp_fstr_tab);
   SP_GLB_PHASE("globals:symbol-names");
-  sp_mark_sym_names();
+  sp_sym_name_cache_mark(&sp_sym_name_tab);
   SP_GLB_PHASE("globals:exceptions");
   sp_mark_in_flight_exceptions();
   SP_GLB_PHASE("globals:proc-homes");
@@ -1978,6 +1881,18 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
   if (sp_class_sclass_p(c))
     sp_raise_cls("NotImplementedError", "spinel: the ancestry of a singleton class is not modeled");
 }
+/* The superclass of a builtin class, by its id or its name; nil for
+   BasicObject's and Object for an id it does not know (lib/sp_poly_cold.c).
+   The generated class-chain walks step through it past a program's classes. */
+sp_Class sp_builtin_superclass(sp_Class c);
+/* The builtin class of a boxed runtime value (SP_TAG_OBJ, a negative
+   cls_id other than a Method's), for the generated sp_poly_get_class
+   (lib/sp_poly_cold.c). */
+sp_Class sp_poly_builtin_class(sp_RbVal v);
+/* The ancestors walk past a program's classes, from builtin class cur,
+   handing each ancestor to the program's step (lib/sp_poly_cold.c). */
+int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal));
 /* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
    a strcmp. Out of line, it is compiled once per program instead of at each
    of the dozens of places sp_class_eq inlines into (the ancestors walk behind
@@ -2000,6 +1915,15 @@ static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
   if (!a.name && !b.name) return a.cls_id == b.cls_id;
 #endif
   return sp_class_eq_by_name(a, b);
+}
+/* The id sp_class_eq compares a class with no name by, against a builtin's
+   (whose own id is its own): a reopening's is the builtin's. */
+static inline sp_int sp_class_eq_id(sp_int id) {
+#ifdef SP_TU_REOPENS_BUILTIN_CLASS
+  return sp_reopened_builtin_id(id);
+#else
+  return id;
+#endif
 }
 const char *sp_poly_to_s(sp_RbVal v);   /* defined below; used by the user-object arm */
 struct sp_OpenStruct_s;
@@ -10750,7 +10674,7 @@ static SP_O0_INLINE sp_oint sp_poly_str_index_val(sp_RbVal recv, sp_RbVal sub, i
 }
 sp_oint sp_poly_str_index_from_val(sp_RbVal recv, sp_RbVal sub, sp_RbVal offset, int from_end);
 sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x);
-static SP_O0_INLINE sp_int sp_poly_length(sp_RbVal v){ v = sp_arr_res(v);if(v.tag==SP_TAG_OBJ&&v.cls_id==SP_BUILTIN_QUEUE&&v.v.p)return sp_Queue_size((sp_queue*)v.v.p);if(v.tag==SP_TAG_SYM)return sp_sym_name_fn?(sp_int)strlen(sp_sym_name_fn((sp_sym)v.v.i)):0;if(v.tag!=SP_TAG_OBJ)return 0;switch(v.cls_id){case SP_BUILTIN_INT_ARRAY:return sp_IntArray_length((sp_IntArray*)v.v.p);case SP_BUILTIN_FLT_ARRAY:return sp_FloatArray_length((sp_FloatArray*)v.v.p);case SP_BUILTIN_STR_ARRAY:return sp_StrArray_length((sp_StrArray*)v.v.p);case SP_BUILTIN_SYM_ARRAY:return sp_IntArray_length((sp_IntArray*)v.v.p);case SP_BUILTIN_POLY_ARRAY:return sp_PolyArray_length((sp_PolyArray*)v.v.p);case SP_BUILTIN_PTR_ARRAY:return v.v.p?((sp_PtrArray*)v.v.p)->len:0;case SP_BUILTIN_STR_INT_HASH:return sp_StrIntHash_length((sp_StrIntHash*)v.v.p);case SP_BUILTIN_STR_STR_HASH:return sp_StrStrHash_length((sp_StrStrHash*)v.v.p);case SP_BUILTIN_INT_STR_HASH:return sp_IntStrHash_length((sp_IntStrHash*)v.v.p);case SP_BUILTIN_INT_INT_HASH:return sp_IntIntHash_length((sp_IntIntHash*)v.v.p);case SP_BUILTIN_STR_POLY_HASH:return sp_StrPolyHash_length((sp_StrPolyHash*)v.v.p);case SP_BUILTIN_SYM_POLY_HASH:return sp_SymPolyHash_length((sp_SymPolyHash*)v.v.p);case SP_BUILTIN_POLY_POLY_HASH:return sp_PolyPolyHash_length((sp_PolyPolyHash*)v.v.p);
+static SP_O0_INLINE sp_int sp_poly_length(sp_RbVal v){ v = sp_arr_res(v);if(v.tag==SP_TAG_OBJ&&v.cls_id==SP_BUILTIN_QUEUE&&v.v.p)return sp_Queue_size((sp_queue*)v.v.p);if(v.tag==SP_TAG_SYM)return sp_sym_name_fn?(sp_int)sp_str_length(sp_sym_name_fn((sp_sym)v.v.i)):0;if(v.tag!=SP_TAG_OBJ)return 0;switch(v.cls_id){case SP_BUILTIN_INT_ARRAY:return sp_IntArray_length((sp_IntArray*)v.v.p);case SP_BUILTIN_FLT_ARRAY:return sp_FloatArray_length((sp_FloatArray*)v.v.p);case SP_BUILTIN_STR_ARRAY:return sp_StrArray_length((sp_StrArray*)v.v.p);case SP_BUILTIN_SYM_ARRAY:return sp_IntArray_length((sp_IntArray*)v.v.p);case SP_BUILTIN_POLY_ARRAY:return sp_PolyArray_length((sp_PolyArray*)v.v.p);case SP_BUILTIN_PTR_ARRAY:return v.v.p?((sp_PtrArray*)v.v.p)->len:0;case SP_BUILTIN_STR_INT_HASH:return sp_StrIntHash_length((sp_StrIntHash*)v.v.p);case SP_BUILTIN_STR_STR_HASH:return sp_StrStrHash_length((sp_StrStrHash*)v.v.p);case SP_BUILTIN_INT_STR_HASH:return sp_IntStrHash_length((sp_IntStrHash*)v.v.p);case SP_BUILTIN_INT_INT_HASH:return sp_IntIntHash_length((sp_IntIntHash*)v.v.p);case SP_BUILTIN_STR_POLY_HASH:return sp_StrPolyHash_length((sp_StrPolyHash*)v.v.p);case SP_BUILTIN_SYM_POLY_HASH:return sp_SymPolyHash_length((sp_SymPolyHash*)v.v.p);case SP_BUILTIN_POLY_POLY_HASH:return sp_PolyPolyHash_length((sp_PolyPolyHash*)v.v.p);
 /* File#size / File::Stat#size on a boxed handle: the file's byte size via its
    path (a poly-held stat handle's .size read this as container length 0) (#3041) */
 case SP_BUILTIN_IO:{sp_int sp_file_size(const char*);sp_File*_f=(sp_File*)v.v.p;if(_f&&sp_File_path(_f)[0]&&sp_File_path(_f)[0]!='<')return sp_file_size(sp_File_path(_f));return 0;}

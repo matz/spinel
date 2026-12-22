@@ -191,9 +191,11 @@ static int fx_rs_singleton(const char *cls, const char *mn) {
   return fx_rs_instance(module ? "Module" : "Class", mn);
 }
 
-/* The nearest builtin class of c: c, or a superclass. */
+/* The nearest builtin class of c: c, or a superclass. A native class with
+   a row in the table (Thread::Backtrace::Location, Binding) counts as its
+   own builtin class. */
 static const FxClass *fx_rs_builtin_of(const FxClass *c) {
-  while (c && c->cls_id >= 0) c = c->super;
+  while (c && c->cls_id >= 0 && !(c->native && fx_rs_row(c->name))) c = c->super;
   return c;
 }
 
@@ -205,7 +207,7 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   /* a builtin class of the runtime has a negative id; a class of the
      kernel (0 and up) or of the walker (FX_CLS_BASE and up) has methods of
      its own, which the caller looks up first, and a builtin superclass */
-  if (k->cls_id < 0) {
+  if (k->cls_id < 0 || (k->native && fx_rs_row(k->name))) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return -1;
     if (!inherit) return fx_rs_has(row->inst, row->feat_inst, mn);
@@ -226,7 +228,7 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
 /* Whether the instances of k have the private method mn as a builtin
    method of CRuby, as fx_rs_defined does for a public one. */
 static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit) {
-  if (k->cls_id < 0) {
+  if (k->cls_id < 0 || (k->native && fx_rs_row(k->name))) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return 0;
     if (!inherit) return fx_rs_in(row->priv, mn);

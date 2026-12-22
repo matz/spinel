@@ -2088,7 +2088,9 @@ static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name,
   const FxEntry *e = is_meta ? start->chain : fx_anc_first(start);
   for (; e && (!is_meta || fx_entry_meta(e)); e = is_meta ? fx_entry_up(e) : fx_anc_next(e)) {
     if (e->bare) continue;
-    if (e->mod->cls_id < 0 && (fx_rs_own_of(e->mod->name, mn) || fx_rs_own_private_of(e->mod->name, mn))) return e->mod;
+    if ((e->mod->cls_id < 0 || (e->mod->native && fx_rs_has_row(e->mod->name))) &&
+        (fx_rs_own_of(e->mod->name, mn) || fx_rs_own_private_of(e->mod->name, mn)))
+      return e->mod;
     if (e->mod->is_module && e->mod->cls_id < 0 && !strcmp(e->mod->name, "Kernel") &&
         fx_kernel_private(mn) && !fx_basic_private(mn))
       return e->mod;

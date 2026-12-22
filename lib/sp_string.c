@@ -287,3 +287,132 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
 }
+
+/* The table of spinel_rt.h's String#-@ and #dedup (sp_fstr_table). Allocate
+   the copy outside the heap lock and check for a peer's insertion when
+   taking the lock again. */
+void sp_fstr_mark(sp_fstr_table *t) {
+  /* (read once: a mark adds no entry, and t could alias what it writes) */
+  const char **tab = t->tab;
+  size_t cap = t->cap;
+  for (size_t i = 0; i < cap; i++) sp_mark_string(tab[i]);
+}
+static const char *sp_fstr_lookup_as(sp_fstr_table *t, const char *s, int ascii_name) {  /* caller holds the heap lock */
+  if (!t->cap) return NULL;
+  size_t mask = t->cap - 1, idx = (size_t)(sp_str_hash(s) & mask);
+  while (t->tab[idx]) {
+    /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
+       String's -@ is no UTF-8 one of the same bytes */
+    if (sp_str_eq(t->tab[idx], s) && sp_str_is_binary(t->tab[idx]) == sp_str_is_binary(s) &&
+        sp_str_ascii_name(t->tab[idx]) == ascii_name)
+      return t->tab[idx];
+    idx = (idx + 1) & mask;
+  }
+  return NULL;
+}
+static const char *sp_fstr_lookup(sp_fstr_table *t, const char *s) {
+  return sp_fstr_lookup_as(t, s, sp_str_ascii_name(s));
+}
+static void sp_fstr_insert(sp_fstr_table *t, const char *f) {  /* caller holds the heap lock */
+  if (t->cap == 0 || t->len * 2 >= t->cap) {
+    size_t nc = t->cap ? t->cap * 2 : 64;
+    const char **ntab = (const char **)calloc(nc, sizeof(const char *));
+    if (!ntab) sp_oom_die();
+    for (size_t i = 0; i < t->cap; i++) {
+      const char *k = t->tab[i];
+      if (!k) continue;
+      size_t idx = (size_t)(sp_str_hash(k) & (nc - 1));
+      while (ntab[idx]) idx = (idx + 1) & (nc - 1);
+      ntab[idx] = k;
+    }
+    free(t->tab); t->tab = ntab; t->cap = nc;
+  }
+  size_t mask = t->cap - 1, idx = (size_t)(sp_str_hash(f) & mask);
+  while (t->tab[idx]) idx = (idx + 1) & mask;
+  t->tab[idx] = f; t->len++;
+}
+/* The unit's frozen literals enter on its first request; every request
+   tests for them, so the test is inline and the walk is not. */
+static SP_NOINLINE void sp_fzl_intern_all(sp_fstr_table *t, const char *const **lits) {
+  for (const char *const *p = *lits; *p; p++)
+    if (!sp_fstr_lookup(t, *p)) sp_fstr_insert(t, *p);
+  *lits = NULL;
+}
+static inline void sp_fzl_intern(sp_fstr_table *t, const char *const **lits) {  /* caller holds the heap lock */
+  if (SP_UNLIKELY(*lits != NULL)) sp_fzl_intern_all(t, lits);
+}
+const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup_as(t, s, ascii_name);
+  SP_HEAP_UNLOCK();
+  if (hit) return hit;
+  SP_GC_ROOT_STR(s);
+  sp_String *copy = sp_String_freeze(sp_String_new_unfrozen(s));
+  copy->ascii_name = ascii_name;
+  SP_GC_ROOT(copy);
+  const char *f = sp_String_cstr(copy);
+  SP_HEAP_LOCK();
+  const char *hit2 = sp_fstr_lookup(t, f);  /* another thread may have won the race */
+  if (hit2) { SP_HEAP_UNLOCK(); return hit2; }
+  sp_fstr_insert(t, f);
+  SP_HEAP_UNLOCK();
+  return f;
+}
+const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const char *f) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup(t, f);
+  if (!hit) { sp_fstr_insert(t, f); hit = f; }
+  SP_HEAP_UNLOCK();
+  return hit;
+}
+
+/* The entry of s's bytes and encoding, or NULL: a query that enters only
+   the unit's frozen literals, under the heap lock. */
+const char *sp_fstr_find(sp_fstr_table *t, const char *const **lits, const char *s) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup(t, s);
+  SP_HEAP_UNLOCK();
+  return hit;
+}
+
+/* spinel_rt.h's Symbol name cache (sp_sym_name_cache). */
+sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id) {
+  /* Even counted static spellings must enter the encoding-aware
+     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
+  if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
+  SP_HEAP_LOCK();
+  sp_String *hit = id < c->cap ? c->tab[id] : NULL;
+  SP_HEAP_UNLOCK();
+  if (hit) return hit;
+  const char *nm = sp_sym_to_s_frozen(id);
+  /* The symbol table already caches by id. Do not populate the static
+     address cache for every symbol in the program. */
+  sp_String *f = sp_String_new_shared(sp_fstr_dedup(t, lits, nm, sp_str_ascii_only(nm)));
+  SP_GC_ROOT(f);
+  SP_HEAP_LOCK();
+  if (id >= c->cap) {
+    sp_int nc = c->cap ? c->cap : 64;
+    while (nc <= id) nc *= 2;
+    sp_String **nt = (sp_String **)realloc(c->tab, sizeof *nt * (size_t)nc);
+    if (!nt) {
+      SP_HEAP_UNLOCK();
+      sp_raise_cls("NoMemoryError", "failed to grow the Symbol name cache");
+      return NULL;
+    }
+    for (sp_int i = c->cap; i < nc; i++) nt[i] = NULL;
+    c->tab = nt; c->cap = nc;
+  }
+  if (c->tab[id]) f = c->tab[id];   /* another thread's first */
+  else c->tab[id] = f;
+  SP_HEAP_UNLOCK();
+  return f;
+}
+void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
+  sp_String **tab = c->tab;
+  sp_int cap = c->cap;
+  for (sp_int i = 0; i < cap; i++)
+    if (tab[i]) sp_gc_mark(tab[i]);
+}

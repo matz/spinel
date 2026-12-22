@@ -396,17 +396,26 @@ static void sp_ffi_closure_handler(ffi_cif *cif, void *ret, void **args, void *u
 
 /* A C-callable function pointer that, called, dispatches closure `id`. The
    closure lives for the rest of the program unless freed: C may keep the
-   pointer (a registered callback) long after the Ruby call that made it. */
+   pointer (a registered callback) long after the Ruby call that made it.
+
+   One thread at a time, under the tables' lock. libffi (3.5.2 at least)
+   walks the list of its closure segments without the lock of the allocator
+   that adds to it: ffi_prep_closure_loc, missing the closure's segment while
+   another thread's ffi_closure_alloc added one, took the closure for one
+   without a static trampoline and wrote the code into the closure instead.
+   The trampoline ffi_closure_alloc had handed out was left without its
+   target and jumped to address 0 when C called it. */
 sp_int sp_ffi_closure_new(sp_int cif, sp_int id) {
   void *code = NULL;
+  sp_ffi_lock();
   ffi_closure *cl = ffi_closure_alloc(sizeof(ffi_closure), &code);
-  if (!cl) return 0;
-  if (ffi_prep_closure_loc(cl, (ffi_cif *)(intptr_t)cif, sp_ffi_closure_handler,
-                           (void *)(intptr_t)id, code) != FFI_OK) {
+  if (cl && ffi_prep_closure_loc(cl, (ffi_cif *)(intptr_t)cif, sp_ffi_closure_handler,
+                                 (void *)(intptr_t)id, code) != FFI_OK) {
     ffi_closure_free(cl);
-    return 0;
+    cl = NULL;
   }
-  return (sp_int)(intptr_t)code;
+  sp_ffi_unlock();
+  return cl ? (sp_int)(intptr_t)code : 0;
 }
 
 /* Platform facts ffi.rb cannot learn from Ruby alone. */

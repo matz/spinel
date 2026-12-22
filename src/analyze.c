@@ -59767,10 +59767,14 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
   if (promoted->ty)
     for (int id = 0; id < settled.n && id < promoted->n; id++)
       if (ty_is_hash(promoted->ty[id])) settled.ty[id] = promoted->ty[id];
+  /* (a Range end the marks make nilable is an endless Range the size and
+     count calls typed before them did not see: they box now) */
+  int open0 = an_program_makes_open_range(c);
   AN_STEP_V("mark_nullable_int_locals", mark_nullable_int_locals(c));
   sync_captured_nullable(c);
   infer_memo_boundary();
-  if (!an_hash_reshaped(c, &settled, calls)) { free(settled.ty); return; }
+  int opened = !open0 && an_program_makes_open_range(c);
+  if (!opened && !an_hash_reshaped(c, &settled, calls)) { free(settled.ty); return; }
   c->an.ret_no_new_poly = 4;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   for (int iter = 0; iter < rc.cap; iter++) {

@@ -7351,6 +7351,8 @@ static int an_open_range_scan(Compiler *c, int infer) {
    asked of every Range first, so that no depends on no Range left to look at
    but by its nilable ends. */
 int an_program_makes_open_range(Compiler *c) {
+  /* (its answer reads every Range of the program) */
+  imemo_dep_global();
   static int busy;
   if (busy) { infer_memo_recursion_cut(); return 0; }
   an_open_range_sites(c);

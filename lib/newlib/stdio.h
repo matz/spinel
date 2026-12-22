@@ -31,7 +31,11 @@ static inline ssize_t sp_newlib_getdelim(char **line, size_t *cap, int delim, FI
     if (len + 2 > *cap) {
       size_t n = *cap ? *cap * 2 : 128;
       char *p = realloc(*line, n);
-      if (!p) { errno = ENOMEM; return -1; }
+      if (!p) {   /* a read error, as glibc's: File#gets raises it */
+        fp->flags |= __SERR;
+        errno = ENOMEM;
+        return -1;
+      }
       *line = p;
       *cap = n;
     }

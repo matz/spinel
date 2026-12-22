@@ -3953,6 +3953,8 @@ int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
 int emit_unresolved_into(Compiler *c, int node, Repr dest, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);
 int call_answers_no_value(Compiler *c, int node);
+/* `(a; f)` of no type whose tail f answers nothing (call_answers_no_value, boxed_dispatch_no_value) */
+int paren_tail_answers_no_value(Compiler *c, int node);
 int untyped_cond_node(Compiler *c, int node);   /* an if / unless / `||` / `&&` of no type, held boxed */
 void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 void emit_int_divisor(Compiler *c, int node, Buf *b);

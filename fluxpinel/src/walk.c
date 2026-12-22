@@ -881,7 +881,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     /* as super does: an object of the program takes the defaults of
        Object, which do not call the hooks. An alias calls the builtin
        method of its original name. */
-    const char *name = sp_sym_to_s(m->builtin ? m->builtin : m->name);
+    const char *name = sp_sym_to_s(m->builtin != FX_NO_SYM ? m->builtin : m->name);
     sp_RbVal out;
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
@@ -2279,13 +2279,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* an undef at the entry at: no method after it answers, a builtin one
      neither */
   if (at) {
-    const char *undef = sp_sym_to_s(m->orig ? m->orig : m->name);
+    const char *undef = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
     fx_trace_missing("super#", undef, argc);
     fx_no_super(f->self, undef, argc, argv);
   }
   /* the builtin method of the name the method was written with, as the
      search above: an alias goes on to its first name */
-  const char *name = sp_sym_to_s(m->orig ? m->orig : m->name);
+  const char *name = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
@@ -4427,7 +4427,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (at) return NULL;   /* an undef */
     /* the builtin method of the first name of an alias, as the super does;
        a private one counts too */
-    const char *sn = sp_sym_to_s(m->orig ? m->orig : m->name);
+    const char *sn = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
     if (fx_builtin_responds(f->self, sn)) return "super";
     /* a method of a builtin module that the class includes (clamp of
        Comparable, map of Enumerable), or a function of Math */

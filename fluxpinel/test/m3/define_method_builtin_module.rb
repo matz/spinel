@@ -75,8 +75,23 @@ o.define_singleton_method(:rt, Kernel.instance_method(:respond_to?))
 p [:obj_dsm_kernel, o.rt(:to_s)]
 
 c = Class.new
+c.define_singleton_method(:mod_name, Module.instance_method(:name))
 c.define_singleton_method(:rt, Kernel.instance_method(:respond_to?))
-p [:cls_dsm, c.rt(:new)]
+p [:cls_dsm, c.mod_name, c.rt(:new)]
+
+m = Module.new
+m.define_singleton_method(:mod_name, Module.instance_method(:name))
+p [:mod_dsm, m.mod_name]
+
+# An alias of `name`: in the host build `name` is the symbol with the id 0.
+class Module; alias_method :mod_name2, :name; end
+p [:alias_name, String.mod_name2, Module.instance_method(:mod_name2).original_name]
+class OwnName
+  def name = "own"
+  alias_method :nm, :name
+end
+p [:alias_own_name, OwnName.new.nm, OwnName.instance_method(:nm).original_name]
+p [:sym_proc_name, :name.to_proc.parameters, proc(&:name).parameters, :name.to_proc.call(String)]
 
 s = +"hi"
 s.define_singleton_method(:loud, String.instance_method(:upcase))

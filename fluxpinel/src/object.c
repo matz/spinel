@@ -46,7 +46,8 @@ static void fx_table_put(FxMethodTable *t, FxMethod *m) {
 static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node_t *def,
                                    sp_sym ivar, FxClass *owner) {
   FxMethod *m = calloc(1, sizeof *m);
-  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner };
+  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner,
+                   .builtin = FX_NO_SYM, .orig = FX_NO_SYM };
   if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);
   return m;
 }
@@ -187,7 +188,7 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
     c->data_to_h = fx_data_to_h_choice(k, singleton, n);
   }
   c->name = to;
-  c->orig = m && m->orig ? m->orig : from;
+  c->orig = m && m->orig != FX_NO_SYM ? m->orig : from;
   /* the alias is at the entry of the method it copies: a method of a
      module that extends itself is not a class method */
   int single = m ? m->single : singleton != 0;
@@ -1527,7 +1528,7 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
   if (!m->owner->refined) e = fx_entry_up(e);
   /* under the name the method was written with: an alias and a copy of
      define_method go on to the original name, as in CRuby */
-  sp_sym name = m->orig ? m->orig : m->name;
+  sp_sym name = m->orig != FX_NO_SYM ? m->orig : m->name;
   for (; e; e = fx_entry_up(e)) {
     if (e->bare) continue;
     FxMethod *s = fx_table_get(fx_entry_table(e), name);
@@ -3701,7 +3702,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", owner->name));
     }
     c = fx_method_copy(m, m->vis);
-    c->orig = m->orig ? m->orig : m->name;
+    c->orig = m->orig != FX_NO_SYM ? m->orig : m->name;
     /* the copy is a method of k: super goes on from k (fx_find_super), while
        the constants of the body stay those of where it was written */
     if (!c->lexical) c->lexical = m->owner;

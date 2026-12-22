@@ -45,6 +45,10 @@ typedef struct FxNest {
   const struct FxNest *outer;   /* NULL: the top level is around */
 } FxNest;
 
+/* No symbol, in a field that holds one or none. The id 0 is a symbol: in
+   the host build it is the first one of the kernel, often a method name. */
+#define FX_NO_SYM ((sp_sym)-1)
+
 typedef struct {
   sp_sym name;
   FxMethodKind kind;
@@ -64,9 +68,9 @@ typedef struct {
   int argc;                   /* FX_M_EXTM: the arity of the row of the table */
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
-                                 (an alias of one); 0 for the method of its own name */
+                                 (an alias of one); FX_NO_SYM for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
-                                 (Method#original_name); 0 for a method of its own name */
+                                 (Method#original_name); FX_NO_SYM for a method of its own name */
   unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
                                  definition (an alias, a module_function copy); NULL for another kind */
   unsigned char single;       /* a class method of owner: its entry in the ancestors

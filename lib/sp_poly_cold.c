@@ -12428,6 +12428,21 @@ sp_SymPolyHash *sp_poly_as_sym_hash(sp_RbVal v) {
   return NULL;
 }
 
+void sp_core_extend(sp_RbVal v, sp_int num) {
+  v = sp_arr_res(v);
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return;
+  if (sp_poly_frozen(v)) {
+    if (sp_poly_is_hash_kind(v.cls_id)) sp_raise_frozen_hash_at(v.v.p, v.cls_id);
+    sp_raise_frozen_array_v(v);
+  }
+  sp_ivtbl_ext_put(v.v.p, (int)num);
+}
+sp_bool sp_core_extended(sp_RbVal v, sp_int num) {
+  v = sp_arr_res(v);
+  return v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id)) &&
+         sp_ivtbl_ext_get(v.v.p) == (int)num;
+}
+
 sp_RbVal sp_poly_hash_shift(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (sp_gc_is_frozen(v.v.p)) sp_raise_frozen_hash_at(v.v.p, v.cls_id);

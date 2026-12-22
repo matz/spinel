@@ -1423,11 +1423,12 @@ static void sp_fin_after_mark(int full) {
  * registry drops its own. The lock is the finalizer registry's rule: never
  * held across an allocation, so no collection stops a mutator inside it. */
 /* (hid, in a runtime built for C extensions: the table of the names an
-   extension sets without the @, which no Ruby code reads; sp_ivtbl_hidden_put) */
+   extension sets without the @, which no Ruby code reads; sp_ivtbl_hidden_put)
+   (ext: the module a Hash or an Array is extended with, 0 for none; sp_ivtbl_ext_put) */
 #ifdef SP_CEXT
-typedef struct { const void *obj; void *tbl; void *hid; } sp_ivt_ent;
+typedef struct { const void *obj; void *tbl; void *hid; int ext; } sp_ivt_ent;
 #else
-typedef struct { const void *obj; void *tbl; } sp_ivt_ent;
+typedef struct { const void *obj; void *tbl; int ext; } sp_ivt_ent;
 #endif
 static sp_ivt_ent *sp_ivt; static int sp_ivt_cap;   /* and sp_ivt_n, declared above sp_gc_verify_gen_run */
 static int *sp_ivt_ix; static int sp_ivt_icap;   /* entry index + 1; 0 empty; icap a power of two */
@@ -1515,6 +1516,21 @@ void sp_ivtbl_put(const void *obj, void *tbl) {
   if (!obj) return;
   SP_IVT_LOCK();
   sp_ivt_entry(obj)->tbl = tbl;
+  SP_IVT_UNLOCK();
+}
+
+int sp_ivtbl_ext_get(const void *obj) {
+  int ext = 0;
+  SP_IVT_LOCK();
+  if (sp_ivt_n && obj) { int s = sp_ivt_slot(obj); if (sp_ivt_ix[s]) ext = sp_ivt[sp_ivt_ix[s] - 1].ext; }
+  SP_IVT_UNLOCK();
+  return ext;
+}
+
+void sp_ivtbl_ext_put(const void *obj, int ext) {
+  if (!obj) return;
+  SP_IVT_LOCK();
+  sp_ivt_entry(obj)->ext = ext;
   SP_IVT_UNLOCK();
 }
 

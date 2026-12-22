@@ -52597,6 +52597,8 @@ static void an_phase_desugar_register(Compiler *c) {
      reference is written */
   AN_STEP_V("refuse_unreachable_bare_constants", refuse_unreachable_bare_constants(c));
 
+  AN_STEP_V("desugar_core_extend", desugar_core_extend(c));   /* {}.extend(M) -> a mark, and h.foo -> __core_extended(h, 1) ? h.__cx1_foo : h.foo where h may be that Hash */
+
   /* the parentheses around a block argument, a receiver or a bound value
      hide the expression from every shape check below */
   lower_run(c, &lc, LW_PAREN_BLOCK_ARG);

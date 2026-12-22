@@ -769,6 +769,10 @@ void *sp_ivtbl_get(const void *obj);
 void sp_ivtbl_tables_lock(void);
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
+/* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same
+   entry: a dup is another object and has none, and the mark goes with the object (sp_core_extend) */
+int sp_ivtbl_ext_get(const void *obj);
+void sp_ivtbl_ext_put(const void *obj, int ext);
 #ifdef SP_CEXT
 /* The same for the names a C extension sets without the @ (rb_iv_set(obj,
    "-x", v)), in a table of their own no Ruby code reads (lib/sp_poly_cold.c) */

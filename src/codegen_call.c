@@ -3904,7 +3904,7 @@ int diagnose_unsupported_call(Compiler *c, int id) {
   char why_buf[512];
   const char *why = cplan_feature_why(c, id, &stop, why_buf, sizeof why_buf);
   if (why && g_plan_check && !g_unsup.probe) fprintf(stderr, "plan-check: cplan-fallback: refuse-limit node %d\n", id);
-  if (why) unsupported_feature(c, id, why);
+  if (why) unsupported_feature(c, cplan_refused_at(c, id), why);
   int recv = stop ? -1 : nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode)
     diagnose_unsupported_call(c, recv);

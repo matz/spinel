@@ -3592,6 +3592,7 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     scope = fx_class_value(pv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
+  fx_const_check_private(scope, name);
   if (!fx_const_path(scope, name, &v)) fx_const_missing(scope, name);
   return v;
 }
@@ -3645,7 +3646,9 @@ static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n) {
   if (path) {
     fx_const_target(f, path, &scope, &name);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    hit = fx_const_path(scope, name, &cur);
+    /* ||= takes a private constant as undefined, as its defined? does */
+    if (kind != 1) fx_const_check_private(scope, name);
+    hit = !fx_const_private(scope, name) && fx_const_path(scope, name, &cur);
   } else {
     scope = f->cref, name = fx_sym(id);
     hit = fx_const_lookup_frame(f, name, &cur);
@@ -4368,6 +4371,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     }
     sp_RbVal v;
     sp_sym name = fx_sym(p->name);
+    if (fx_const_private(scope, name)) return NULL;
     if (scope == L.object) return fx_const_scoped_peek(L.object, name, &v) ? "constant" : NULL;
     /* A::X looks in A and its ancestors, but not in Object, as CRuby's
        rb_const_defined_from; a builtin class also has its nested ones */

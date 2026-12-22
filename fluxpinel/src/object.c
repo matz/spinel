@@ -770,6 +770,7 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
 static FxClass *fx_class_new(const char *name, int is_module, FxClass *super, FxClass *lexical) {
   FxClass *c = fx_class_alloc(FX_CLS_BASE + L.nclasses, name, is_module, super, lexical);
   fx_push_class(&L.classes, &L.nclasses, &L.classes_cap, c);
+  fx_set_subclass_compat(c);
   return c;
 }
 
@@ -1634,7 +1635,8 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
   }
   FxConst *k = fx_const_own(c, name);
   if (k) {
-    /* the definition that an autoload waited for */
+    /* the definition that an autoload waited for; one that comes from outside the autoload is public */
+    if (k->autoload && !k->loading) k->priv = 0;
     free((char *)k->autoload);
     k->autoload = NULL;
     /* a constant stays the runtime's only when its own file defines it (fx_raise_not_kind) */
@@ -1659,6 +1661,7 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   FxConst *k = fx_const_own(c, name);
   if (k && !k->autoload) return;
   if (!k) k = fx_const_add(c, name, sp_box_nil());
+  else if (!k->loading) k->priv = 0;   /* a second autoload call makes the entry public */
   free((char *)k->autoload);
   k->autoload = strdup(path);
   k->internal = 0;
@@ -1721,8 +1724,8 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   if (!k->internal && fx_autoload_provided(k->autoload)) return NULL;
   /* a copy: the definition of the constant in the file frees k->autoload,
      and the require reads the path after the file ran */
-  char *const path = strdup(k->autoload);
-  const int internal = k->internal;
+  char *path = strdup(k->autoload);
+  const int internal = k->internal, priv = k->priv;
   k->loading = 1;
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
@@ -1738,13 +1741,19 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     free(path);
   } else {
     FX_TRY_LANDED(depth);
-    free(path);
     k = fx_const_own(c, name);
-    if (k) k->loading = 0;
+    if (k) {
+      k->loading = 0;
+      /* a file that raised leaves the autoload, also where it defined the constant first */
+      if (!k->autoload) *k = (FxConst){ name, sp_box_nil(), path, 0, internal, k->at, priv }, path = NULL;
+    }
+    free(path);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
   }
   k = fx_const_own(c, name);   /* the file may have grown the table */
+  /* the constant stays private whatever its file did to the visibility */
+  if (k && priv) k->priv = 1;
   if (!k || !k->autoload) return k;
   free((char *)k->autoload);
   memmove(k, k + 1, sizeof *k * (size_t)(&c->consts[c->nconsts] - (k + 1)));
@@ -1767,6 +1776,16 @@ static FxConst *fx_const_find(const FxClass *c, sp_sym name, int load) {
   if (k->loading) return NULL;
   if (!load && fx_autoload_provided(k->autoload)) return NULL;
   return load ? fx_const_load((FxClass *)c, name, k) : k;
+}
+
+/* A direct subclass of Set includes Set::SubclassCompatible, as CRuby's does (the package defines the module) */
+static void fx_set_subclass_compat(FxClass *c) {
+  FxClass *s = c->super;
+  if (c->is_module || !s || !s->name || strcmp(s->name, "Set") || !s->super || s->nconsts == 0) return;
+  FxConst *k = fx_const_own(s, sp_sym_intern("SubclassCompatible"));
+  if (!k || k->autoload || k->value.tag != SP_TAG_CLASS) return;
+  FxClass *m = fx_class_value(k->value);
+  if (m && m->is_module) fx_include_module(c, m);
 }
 
 /* ---- class variables ---- */
@@ -1918,6 +1937,25 @@ static int fx_const_scoped_peek(const FxClass *scope, sp_sym name, sp_RbVal *out
    has. */
 static int fx_const_path(const FxClass *scope, sp_sym name, sp_RbVal *out) {
   return fx_const_in(scope, name, out, scope == L.object, 1);
+}
+
+/* The module of the private constant that a path (A::B) reaches, else NULL.
+   const_get and const_defined? take no notice of private_constant. */
+static const FxClass *fx_const_private(const FxClass *scope, sp_sym name) {
+  for (const FxEntry *e = fx_anc_first(scope); e && (scope == L.object || e->mod != L.object); e = fx_anc_next(e)) {
+    const FxConst *k = fx_const_own(e->mod, name);
+    if (k) return k->priv ? e->mod : NULL;
+  }
+  return NULL;
+}
+
+static void fx_const_check_private(const FxClass *scope, sp_sym name) {
+  const FxClass *owner = fx_const_private(scope, name);
+  if (!owner) return;
+  sp_exc_stage_recv(fx_class_box((FxClass *)owner));
+  sp_exc_stage_name(sp_sym_to_s(name));
+  sp_raise_cls("NameError", sp_sprintf("private constant %s referenced",
+                                       owner == L.object ? sp_sprintf("Object::%s", sp_sym_to_s(name)) : fx_const_full(owner, name)));
 }
 
 /* The own constant of scope for const_get(name, false): a constant of the
@@ -3951,6 +3989,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (!blk && fx_complex_class(k, name, argc, argv, out)) return 1;
   /* Encoding.find, Encoding.list, ... */
   if (!blk && fx_encoding_class(k, name, argc, argv, out)) return 1;
+  if (fx_location_class(k, name, out)) return 1;
   /* Integer.sqrt */
   if (!blk && fx_integer_class(k, name, argc, argv, out)) return 1;
   if (!blk && fx_symbol_class(k, name, argc, out)) return 1;
@@ -4303,8 +4342,24 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = cm ? r : fx_vis_answer(argc, argv);
     return 1;
   }
-  /* constants have no visibility here: these answer as CRuby does */
   if (!strcmp(name, "private_constant") || !strcmp(name, "public_constant")) {
+    if (kc->frozen) fx_raise_frozen(r);
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal n = argv[i];
+      if (n.tag != SP_TAG_SYM && !fx_is_string(n)) {
+        n = fx_try_convert_by(n, "to_str", "String", fx_is_string);
+        if (n.tag == SP_TAG_NIL)
+          sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(argv[i])));
+      }
+      sp_sym s = sp_sym_intern(fx_name_arg(n));
+      FxConst *c = fx_const_own(kc, s);
+      if (c) c->priv = name[1] == 'r';
+      else if (kc != L.object || !fx_builtin(sp_sym_to_s(s))) {
+        sp_exc_stage_recv(r);
+        sp_exc_stage_name(sp_sym_to_s(s));
+        sp_raise_cls("NameError", sp_sprintf("constant %s not defined", fx_const_full(kc, s)));
+      }
+    }
     *out = r;
     return 1;
   }
@@ -4430,7 +4485,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
          e = inherit ? fx_anc_next(e) : NULL) {
       const FxClass *c = e->mod;
       for (int j = 0; j < c->nconsts; j++) {
-        if (c->consts[j].loading) continue;
+        if (c->consts[j].loading || c->consts[j].priv) continue;
         fx_names_push(a, c->consts[j].name);
       }
       /* the builtin classes and modules, which Object answers by name

@@ -26562,6 +26562,10 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
        (!sg && (vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
         !builtin_instance_name_known(name)) ||
+       /* (Object's chain, a top-level def's where a mixin of Object has the name too (ct_top_chain), for a name no
+          builtin answers: past its versions, what main's chain finds, none) */
+       (!sg && rcls >= 0 && rcls == comp_core_class(c, CORE_OBJECT) && !builtin_object_method_known(name) &&
+        !builtin_instance_name_known(name) && !bop_kernel_answers(name, -1, 0)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(c, NULL, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm);
   /* (on a reopened builtin's instance side, a method the builtin itself
@@ -28737,16 +28741,22 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   ElabVersion cv[VER_MAX_ARMS];
   int par = comp_super_parent(c, cls, sg), st, last = -1, nc = elab_chain_versions(c, cls, sg, name, cv, VER_MAX_ARMS);
   for (int j = 0; j < nc; j++) if (cv[j].hist == hist) last = j;
+  /* (a version past the last one's history that no call on the chain meets, as ver_entry_make leaves it out of the
+     arms (ver_always_shadowed, ver_copy_unmet: a mixin's included after a top-level def of the name), is not one
+     the lookup finds where none of the arms has run) */
+  int farther = 0;
+  for (int j = last + 1; j < nc; j++)
+    farther |= last < 0 || !(ver_always_shadowed(c, cv, nc, j) || ver_copy_unmet(c, &cv[j], cls, sg, name));
   /* a class's or module's hook (included, inherited, method_added,
      singleton_method_added and the like) with no version run, and none of
      the program's above it, is the core's no-op, behind a later class's
      history on the chain, a super of the program that reaches it too (the
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
-  if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
+  if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return farther ? VK_KEEP : VK_NOOP;
   /* (the copy hook, initialize_copy, with no version run: Kernel's, which does nothing a copy shows) */
-  if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
-  if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, last < nc - 1);
+  if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return farther ? VK_KEEP : VK_NOOP;
+  if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, farther);
   for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0) {
     /* (a module's copy has the visibility the module's own table gives it) */
@@ -28757,7 +28767,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
     return sc >= 0 && sv == vis ? VK_SUPER : VK_KEEP;
   }
   if (!sg && cls >= 0 && ar >= -1 && (is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) return VK_TEXT;
-  if (is_method_missing_method(name) && last >= nc - 1 && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
+  if (is_method_missing_method(name) && !farther && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
   if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name) ||
@@ -28777,7 +28787,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
      with no version run, the builtin's own, #11819) */
   if (!sg && cls >= 0 && ar >= 0 && ver_builtin_instance_answers(c, cls, name, ar)) return VK_BUILTIN;
   /* (...and Object's own, public, past the farthest history: with no version run, the builtin's on self) */
-  if (!sg && cls >= 0 && ar >= 0 && last >= nc - 1 && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
+  if (!sg && cls >= 0 && ar >= 0 && !farther && ver_object_builtin_answers(c, cls, name, ar, blk)) return VK_BUILTIN;
   /* (an accessor's history, ver_cond_accessor: the class's own reader is one of its versions; a late one's too, asked
      with no named asks by ver_late_make, elab_hist_cond_accessor) */
   int acc = q ? q->acc : elab_hist_cond_accessor(c, hist);
@@ -28790,7 +28800,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
     if (rd && rdc >= 0 && elab_inst_attr_late(c, rdc, name)) rd = 0;
     if (rd) return pv == vis ? VK_IVAR : VK_KEEP;
   }
-  if (last < nc - 1) return VK_KEEP;
+  if (farther) return VK_KEEP;
   /* (method_missing where the calls run: there at some and not at
      others, the history keeps its handling unless method_missing itself is
      versioned and handles both states; at none, NoMethodError) */

@@ -27226,6 +27226,13 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
   cplan_check_missing(c, id, mi, dispatch_cid, name, 0, "implicit-self");
   if (mi >= 0) {
     if (emit_reopen_own_call(c, id, dispatch_cid, b)) return 1;
+    /* (a version entry's arm on a top-level def, found past the class's
+       chain in Object where a mixin supplies the name too: its function
+       takes no self, and it has no class for the dispatch to cast to) */
+    if (c->scopes[mi].class_id < 0 && !c->scopes[mi].yields && pl.dispatch < CP_SWITCH) {
+      emit_method_call_mi(c, id, mi, b);
+      return 1;
+    }
     if (self->is_cmethod)
       emit_dispatch(c, dispatch_cid, name, g_cg.self.self, nt_ref(nt, id, "arguments"),
                     nt_ref(nt, id, "block"), b);

@@ -9362,6 +9362,7 @@ static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
   return sclass && conds > 0;
 }
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
+static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p);
 static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Both an early visibility word and the settled history need to
    distinguish an original constructor from a user-defined []. */
@@ -9664,6 +9665,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         continue;
       }
       if (!k) { foreign_all = 0; continue; }
+      /* (a statement of a block the body's class keeps, `included do include B end`: it runs on the includer) */
+      if (!sg && !nested && cls >= 0 && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node))) { foreign_all = 0; continue; }
       k->mix = lr_grow(k->mix, &k->cmix, k->nmix, sizeof *k->mix);
       x->r->hgen++;
       LrStmt f;
@@ -25351,6 +25354,11 @@ static int lr_feat_mod_const_may_change(Compiler *c, int mod, const int *deps, i
         return 1;
       }
       if (oi < 2 && lr_feat_uncalled_hook_call_safe(c, par, cl, base_disjoint, deps, dn, p)) continue;
+      /* (`x.singleton_class.prepend M`: a singleton class's ancestors are not mod's constant lookup) */
+      if (oi < 2 && rc >= 0 && nt_kind(nt, rc) == NK_CallNode && nt_str(nt, rc, "name") &&
+          sp_streq(nt_str(nt, rc, "name"), "singleton_class") && nt_ref(nt, rc, "arguments") < 0 && nt_ref(nt, rc, "block") < 0 &&
+          !elab_names_method(c, "singleton_class"))
+        continue;
       if (oi == 2 && lr_cmod_const_set_uncalled(c, par, cl, p)) continue;
       if (rc < 0 || nt_kind(nt, rc) == NK_SelfNode) {
         if (lr_feat_self_not_mod(c, par, cl, mod, &p)) continue;

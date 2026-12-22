@@ -2798,6 +2798,12 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           emit_gc_root_tmp_h(c, decl_type, vheld, tv, b); buf_puts(b, " ");
         }
         if (sblk >= 0) { emit_block_arg_check_staged(c, id, b); buf_puts(b, " "); }
+        /* (nil has no []=: NoMethodError once the key and the value have run) */
+        if (!recv_never_nil(c, recv)) {
+          const char *wn = nt_str(c->nt, id, "written_name");
+          buf_puts(b, "if (SP_UNLIKELY(!"); emit_node_or_tmp(c, recv, tr, b);
+          buf_printf(b, ")) sp_nil_recv(\"%s\"); ", wn && sp_streq(wn, "store") ? "store" : "[]=");
+        }
         buf_puts(b, "if (sp_gc_is_frozen("); emit_node_or_tmp(c, recv, tr, b);
         buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_node_or_tmp(c, recv, tr, b); buf_printf(b, ", %s); ", hash_box_cls(rt));
         buf_printf(b, "sp_%sHash_%s%s(", hn, voset || vboxo ? "oset" : "set", voset || vboxo ? "" : typed_elem_store_sfx(rt));

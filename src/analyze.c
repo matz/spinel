@@ -15895,6 +15895,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             !an_builtin_reopen_answers(c, id, "member?", mrc, mrt, 0)) {
           /* (member? is a method of its own, which a reopening's include? does not answer: the builtin's alone) */
           int own = an_builtin_reopen_answers(c, id, "include?", mrc, mrt, 0);
+          if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", "member?");   /* (a nil receiver's NoMethodError names it) */
           nt_node_set_str(nt, id, "name", "include?");
           if (own) nt_mark_builtin_call(nt, id);
           *changed = 1;

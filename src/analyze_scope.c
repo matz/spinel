@@ -10930,6 +10930,23 @@ static int module_aliases_name(const ClassInfo *mod, const char *m) {
   return 0;
 }
 
+/* ...or does mod, or a module it includes? (seen: the modules asked, each once however many include it) */
+static int mixin_aliases_in(Compiler *c, int mod, const char *m, unsigned char *seen) {
+  if (mod < 0 || seen[mod]) return 0;
+  seen[mod] = 1;
+  const ClassInfo *mi = &c->classes[mod];
+  if (module_aliases_name(mi, m)) return 1;
+  for (int i = 0; i < mi->nincluded_mods; i++)
+    if (mixin_aliases_in(c, mi->included_mods[i], m, seen)) return 1;
+  return 0;
+}
+static int mixin_aliases_name(Compiler *c, int mod, const char *m) {
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  int found = mixin_aliases_in(c, mod, m, seen);
+  free(seen);
+  return found;
+}
+
 /* Does class cls alias its instance method m? Then an include keeps a copy
    of the module's m under a shadow name where the class defines m too: the
    alias may name the module's (settle_mixin_aliases). With from, only an
@@ -11347,6 +11364,63 @@ static int mixin_cell_set_before(Compiler *c, int cell, int stmt) {
   if (at < 0 || stmt < 0 || elab_point_may(c, at) || elab_point_partial(c, at)) return 0;
   return elab_cmp(elab_point_of(c, at), elab_point_of(c, stmt)) == PROG_BEFORE;
 }
+/* May the body at node remove a method it does not name as the record reads it: a remove_method or undef_method
+   of a name that is no literal, one sent, or a send of a computed name? */
+static int body_removes_unread(const NodeTable *nt, int node) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 0;
+  int later = -1;   /* (a define_method's block, which runs only when its method is called) */
+  if (nt_kind(nt, node) == NK_UndefNode) {
+    int un = 0;
+    const int *uv = nt_arr(nt, node, "names", &un);
+    for (int i = 0; i < un; i++)
+      if (nt_kind(nt, uv[i]) != NK_SymbolNode) return 1;
+  }
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *cn = nt_str(nt, node, "name");
+    int ac = 0, sent = cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"));
+    const int *av = nt_call_args(nt, node, &ac);
+    if (sent) {
+      cn = ac > 0 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : ac > 0 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (ac > 0 && !cn) return 1;
+    }
+    if (is_define_method_name(cn) || is_define_singleton_method_name(cn)) later = nt_ref(nt, node, "block");
+    if (cn && (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method"))) {
+      if (sent) return 1;
+      for (int i = 0; i < ac; i++)
+        if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return 1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != later && body_removes_unread(nt, ch)) return 1;
+  return 0;
+}
+
+/* (in any of its bodies: each member may be the one removed) */
+static int class_removes_unread(Compiler *c, int ci) {
+  int n = 0;
+  const LrOpen *o = elab_class_bodies(c, ci, &n);
+  for (int i = 0; i < n; i++)
+    if (body_removes_unread(c->nt, o[i].body)) return 1;
+  return 0;
+}
+
+/* Does class ci declare `name` as a Struct or Data member of its own, not one it inherits? A Data member has no
+   writer. The accessor is the class's own method, ahead of a module's. */
+static int class_declares_member(Compiler *c, int ci, const char *name) {
+  ClassInfo *cls = &c->classes[ci];
+  if (!cls->is_struct && !cls->is_data) return 0;
+  /* (`class K < Struct.new(:a)` holds the members here, which are the anonymous superclass's: a module beats them) */
+  int dn = cls->def_node;
+  if (dn >= 0 && class_def_is_class(c->nt, dn) && class_def_is_record_call(c->nt, class_def_super(c->nt, dn))) return 0;
+  char base[256], iv[260];
+  int writer = setter_base_name(name, base, sizeof base);
+  if (writer && cls->is_data) return 0;
+  snprintf(iv, sizeof iv, "@%s", writer ? base : name);
+  return comp_member_index(cls, iv) >= 0 && (cls->parent < 0 || comp_member_index(&c->classes[cls->parent], iv) < 0) &&
+         !elab_removes_name(c, ci, name) && !class_removes_unread(c, ci);
+}
+
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -11452,6 +11526,11 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     /* (a method the class has no def of its own of, where the include adds nothing for it) */
     if ((own < 0 || c->scopes[own].is_include_copy) && !src->is_cmethod && !src->shadow && mixin_already_brought(c, ci, mod_id, LR_INCLUDE, NULL, 0, src, stmt)) {
       if (!src->is_module_function) src->is_transplanted_source = 1;
+      continue;
+    }
+    if (own < 0 && !src->shadow && !src->is_cmethod && !src->is_module_function && class_declares_member(c, ci, src->name) &&
+        !mixin_aliases_name(c, mod_id, src->name)) {
+      src->is_transplanted_source = 1;
       continue;
     }
     /* (a module function's instance side too: the include's cell guards its copy as an instance method's) */

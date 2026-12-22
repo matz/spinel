@@ -29658,6 +29658,24 @@ int elab_declares_accessor(Compiler *c, int cls, const char *name) {
   return accessor;
 }
 
+static int is_block_definer(const char *n) { return n && (is_define_method_name(n) || is_define_singleton_method_name(n)); }
+/* Is node in the block of a define_method or define_singleton_method, which runs only when the method is called? */
+static int lr_in_defined_block(Compiler *c, int node) {
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int p = node >= 0 && node < n ? par[node] : -1; p >= 0 && p < n && !nt_is_module_body_kind(nt_kind(c->nt, p)); p = par[p])
+    if (nt_kind(c->nt, p) == NK_BlockNode && par[p] >= 0 && is_block_definer(lr_block_call_name(c->nt, par[p]))) return 1;
+  return 0;
+}
+int elab_removes_name(Compiler *c, int cls, const char *name) {
+  const LrHist *h = c->lrec && c->lrec->recorded ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  /* (one in a method's body is no removal of the class body's: a method that runs one is refused) */
+  for (int i = 0; h && i < h->n; i++)
+    if ((h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) && elab_body_def(c, h->v[i].node) < 0 &&
+        !lr_in_defined_block(c, h->v[i].node)) return 1;
+  return 0;
+}
+
 int elab_mixin_module(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0) return m->mod;
   NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;

@@ -1126,18 +1126,9 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   /* Tail output calls bypass emit_call_stmt_fast_path. Under
      --defer-refusals their refusal still belongs at the call. */
   refuse_prepass_at_emit(c, id);
-  /* a user method shadows the builtin: the enclosing class's own chain first
-     (it sits above Kernel), then an explicit undef on that chain, then the
-     top-level table (Object) */
-  if (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
-  if (cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
-  if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
-  /* (a module main extends, or Object includes or prepends, answers it at the call: the main-chain fact) */
-  if (!cplan_builtin_call(c, id)) {
-    int st = cplan_main_chain_step(c, id, name);
-    /* (or an undef on Object's chain stops it: no builtin answers, the call raises) */
-    if (st > EMC_CORE || st == EMC_STOP) return 0;
-  }
+  /* a user method shadows the builtin: enclosing chain, undef, top-level def,
+     or Object/main mixin (cplan_kernel_output_reaches) */
+  if (!cplan_kernel_output_reaches(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
   refuse_unredirected_output(c, id);
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
@@ -22540,36 +22531,6 @@ static void emit_sclass_refusal_or_defer(Compiler *c, int st, const char *why, B
   }
   defer_done(c, &dm);
 }
-/* Does a bare call of `snm` inside singleton class body `sclass_node` reach a
-   program method? Self there is the singleton class (an instance of Class), so
-   lookup checks top-level defs (Object), then Class -> Module -> Object ->
-   Kernel -> BasicObject (and modules mixed into them), plus any singleton
-   definition on the singleton class itself -- not unrelated classes' methods
-   of the same name. */
-static int sclass_body_reaches_user_method(Compiler *c, int sclass_node, const char *snm) {
-  if (!snm) return 0;
-  if (call_target(c, -1, -1, snm, CT_TOP, NULL) >= 0 || comp_object_include_method(c, snm) >= 0) return 1;
-  static const int cores[] = { CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
-  for (int i = 0; i < 5; i++) {
-    int ci = comp_core_class(c, cores[i]);
-    if (ci >= 0 && call_target(c, -1, ci, snm, 0, NULL) >= 0) return 1;
-  }
-  int body = nt_ref(c->nt, sclass_node, "body"), sn = 0;
-  const int *ss = body >= 0 ? nt_arr(c->nt, body, "body", &sn) : NULL;
-  for (int i = 0; i < sn; i++) {
-    NodeKind k = nt_kind(c->nt, ss[i]);
-    if (k == NK_DefNode && nt_ref(c->nt, ss[i], "receiver") >= 0) {
-      const char *dn = nt_str(c->nt, ss[i], "name");
-      if (dn && sp_streq(dn, snm)) return 1;
-    }
-    if (k == NK_CallNode && nt_ref(c->nt, ss[i], "receiver") < 0) {
-      const char *cn = nt_str(c->nt, ss[i], "name");
-      if (cn && (is_extend_name(cn) || is_define_singleton_method_name(cn))) return 1;
-    }
-  }
-  return 0;
-}
-
 static void emit_discarded_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   emit_indent(b, indent);
   Repr r = repr_of(c, id);
@@ -22952,7 +22913,7 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
                that class at run time */
             if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
                 class_eval_block(nt, stmts[k]) >= 0) continue;
-            if (!is_class_body_acting_name(snm) || sclass_body_reaches_user_method(c, id, snm)) {
+            if (!is_class_body_acting_name(snm) || cplan_sclass_body_reaches_user(c, id, snm)) {
               /* (in the words of a documented limit of the name, where it has one) */
               char msg[512];
               int stop = 0;

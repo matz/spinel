@@ -7086,6 +7086,10 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
+/* The parentheses whose emission last ended in a raise helper's call
+   (emit_paren_tail), or -1: see codegen_internal.h */
+int g_paren_raised_node = -1;
+static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
    copies, the sequence may need a box even when this tail is concrete. */
 static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
@@ -7099,8 +7103,16 @@ static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
       return TY_POLY;
     }
   }
-  if (result.opt_producer) emit_oint_expr(c, tail, result.as_ty, b);
-  else emit_expr(c, tail, b);
+  /* (one whose emission leads with a raise helper, every one SP_NORETURN,
+     is noted: a scalar slot the sequence feeds takes its own zero for it,
+     as it does for the bare call's, coerce_const_raise) */
+  Buf tx = {0};
+  if (result.opt_producer) emit_oint_expr(c, tail, result.as_ty, &tx);
+  else emit_expr(c, tail, &tx);
+  const char *txt = tx.p ? tx.p : "";
+  if (strncmp(past_open_parens(txt), "sp_raise_", 9) == 0) g_paren_tail_raised = 1;
+  buf_puts(b, txt);
+  free(tx.p);
   return t;
 }
 
@@ -7135,10 +7147,13 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   if (!n) { buf_puts(b, "sp_box_nil()"); return; }
   int tail = stmts[n - 1];
   Repr result = repr_of(c, id);
+  g_paren_tail_raised = 0;
+  g_paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
     emit_paren_tail(c, result, tail, b);
     buf_puts(b, ")");
+    if (g_paren_tail_raised) g_paren_raised_node = id;
     return;
   }
 
@@ -7147,6 +7162,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, value = {0};
   Buf *save = cg_pre_capture(&pre);
   TyKind t = emit_paren_tail(c, result, tail, &value);
+  int raised = g_paren_tail_raised;
   cg_pre_restore(save);
   if (g_pre && prelude_is_held_decls(pre.p)) buf_drain_to(&pre, g_pre);
   int hoist = g_pre && pre.len;
@@ -7158,6 +7174,8 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   if (hoist) emit_paren_result(c, tail, result, t, text, b);
   else buf_printf(b, "%s; })", text);
   free(value.p);
+  /* (the leading statements may hold parentheses of their own) */
+  g_paren_raised_node = raised && !hoist ? id : -1;
 }
 
 static int g_ie_rself_raw;

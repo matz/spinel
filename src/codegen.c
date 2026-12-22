@@ -1315,7 +1315,13 @@ void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char
    emitters keep the raise, void the struct, and yield a typed zero -- dead
    code, the raise fires first. Text-matched on the gate's own token, like
    emit_str_expr's sp_raise_nomethod coerce (the node stays TY_UNKNOWN). */
-static int coerce_const_raise(const char *txt, const char *zero, Buf *b) {
+static int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
+  /* (parentheses that end in one, `(f; zz)`, whose text leads with their
+     first statement: emit_paren_value notes them) */
+  if (node >= 0 && node == g_paren_raised_node) {
+    buf_printf(b, "((void)(%s), %s)", txt, zero);
+    return 1;
+  }
   /* Anything that DIVERGES: every sp_raise_ helper is SP_NORETURN, so an
      operand whose emission leads with one never yields its value -- discard
      it and answer the slot's own zero, keeping the call for its raise. The
@@ -1940,7 +1946,7 @@ static void emit_int_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      checked, or its view as the Integer it unboxed */
   else if (unboxed || (store_value_kind(c, node) == TY_POLY && repr_as_ty(c, node) == TY_INT))
     buf_puts(b, tmp.p ? tmp.p : "0");
-  else if (!coerce_const_raise(tmp.p ? tmp.p : "", "0", b))
+  else if (!coerce_const_raise(tmp.p ? tmp.p : "", "0", b, node))
     emit_coerce_text(c, node, store_value_kind(c, node), TY_INT, CO_CONVERT, tmp.p ? tmp.p : "",
                      "an Integer operand", b);
   free(tmp.p);
@@ -2178,7 +2184,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
   }
   Buf tmp; memset(&tmp, 0, sizeof tmp);
   emit_expr(c, node, &tmp);
-  if (!coerce_const_raise(tmp.p ? tmp.p : "", "SP_FLT(0.0)", b)) {
+  if (!coerce_const_raise(tmp.p ? tmp.p : "", "SP_FLT(0.0)", b, node)) {
     buf_puts(b, "(sp_float)(");
     emit_coerce_text(c, node, store_value_kind(c, node), TY_FLOAT, CO_CONVERT, tmp.p ? tmp.p : "",
                      "a Float operand", b);
@@ -2232,7 +2238,7 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b) {
 void emit_scalar_operand(Compiler *c, int node, const char *zero, Buf *b) {
   Buf tmp; memset(&tmp, 0, sizeof tmp);
   emit_expr(c, node, &tmp);
-  if (!coerce_const_raise(tmp.p ? tmp.p : "", zero, b)) buf_puts(b, tmp.p ? tmp.p : "");
+  if (!coerce_const_raise(tmp.p ? tmp.p : "", zero, b, node)) buf_puts(b, tmp.p ? tmp.p : "");
   free(tmp.p);
 }
 

@@ -678,8 +678,13 @@ test-run: main-split-required-return-test
 # A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test
-rbs-untyped-hash-alias-test: $(SPINEL)
+ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
+rbs-untyped-hash-alias-test:
+	@echo "rbs-untyped-hash-alias-test: skipped (vendor/rbs not fetched; run 'make deps')"
+else
+rbs-untyped-hash-alias-test: rbs-seed-extractor $(SP_RT_LIB)
 	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh
+endif
 
 test-run: rbs-untyped-hash-alias-test
 

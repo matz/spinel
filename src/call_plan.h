@@ -112,6 +112,8 @@ typedef enum {
   BSUP_ANCESTORS,     /* Module#ancestors */
   BSUP_SUPERCLASS,    /* Class#superclass */
   BSUP_CLASS_TEXT,    /* Module#name, #to_s, #inspect */
+  BSUP_INSTANCE_METHODS, /* Module#instance_methods and its public_, private_ and protected_ kin */
+  BSUP_INCLUDED_MODULES, /* Module#included_modules */
   BSUP_INCLUDE_P,     /* Module#include? */
   BSUP_IVAR_GET,      /* Object#instance_variable_get on a class/module */
   BSUP_IVAR_SET,      /* Object#instance_variable_set on a class/module */
@@ -3606,7 +3608,8 @@ void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, 
    protected forms) listable ahead of time: the module and the modules it includes are defined by `module` bodies
    and mix in nothing but each other through statements of the body itself, no two of them that are not one
    another's ancestor define, undefine or give a visibility to the same name, and the module has no class-level method
-   of `name` of its own or from a module it extends? Then each name's answer is the nearest module's. */
+   of `name` of its own or from a module it extends (name NULL: the builtin's own list, which a super of the module's
+   own class-level method reaches)? Then each name's answer is the nearest module's. */
 int cplan_module_listable(Compiler *c, int m, const char *name);
 /* The names of module m's instance-method list, each with the visibility its answer gives it (SP_VIS_*, -1 for a
    name the nearest answering module undefines, which hides it); with own, the names m itself answers for: its own

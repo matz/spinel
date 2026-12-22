@@ -15425,7 +15425,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_HASH: return TY_INT;
   case BSUP_COMP_BETWEEN: return TY_BOOL;
   case BSUP_COMP_CLAMP: return TY_POLY;
-  case BSUP_SUBCLASSES: case BSUP_ANCESTORS: return TY_POLY_ARRAY;
+  case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
   case BSUP_STRUCT_EQ: return TY_BOOL;
@@ -15437,7 +15437,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     if (!s->is_cmethod) return TY_UNKNOWN;
     switch (class_super_arm(uname)) {
     case CSA_SUPERCLASS: return TY_CLASS;
-    case CSA_SUBCLASSES: case CSA_ANCESTORS: return TY_POLY_ARRAY;
+    case CSA_SUBCLASSES: case CSA_ANCESTORS: case CSA_INSTANCE_METHODS: case CSA_INCLUDED_MODULES: return TY_POLY_ARRAY;
     case CSA_INCLUDE_P: case CSA_IVAR_DEFINED_P: return TY_BOOL;
     case CSA_IVAR_GET: case CSA_IVAR_SET: return TY_POLY;
     case CSA_TEXT: return TY_STRING;

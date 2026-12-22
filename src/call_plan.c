@@ -2502,6 +2502,8 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   case CSA_ANCESTORS: return BSUP_ANCESTORS;
   case CSA_SUPERCLASS: return BSUP_SUPERCLASS;
   case CSA_TEXT: return BSUP_CLASS_TEXT;
+  case CSA_INSTANCE_METHODS: return BSUP_INSTANCE_METHODS;
+  case CSA_INCLUDED_MODULES: return BSUP_INCLUDED_MODULES;
   case CSA_INCLUDE_P: return BSUP_INCLUDE_P;
   case CSA_IVAR_GET: return BSUP_IVAR_GET;
   case CSA_IVAR_SET: return BSUP_IVAR_SET;
@@ -11931,8 +11933,8 @@ static int module_listable(Compiler *c, int m, const char *name, int *mods, unsi
   const NodeTable *nt = c->nt;
   if (m < 0 || m >= c->nclasses) return 0;
   ClassInfo *mc = &c->classes[m];
-  if (comp_cmethod_in_chain(c, m, name, NULL) >= 0) return 0;
-  for (int e = 0; e < mc->nextended_mods; e++)
+  if (name && comp_cmethod_in_chain(c, m, name, NULL) >= 0) return 0;
+  for (int e = 0; name && e < mc->nextended_mods; e++)
     if (comp_method_in_class(c, mc->extended_mods[e], name) >= 0) return 0;
   /* Each module enters the worklist once. A repeated path, including
      a cycle, still makes the order ambiguous. */

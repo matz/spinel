@@ -436,6 +436,13 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b);
 int refl_names_may_list(Compiler *c, const ReflNames *r);
 void refl_at(ReflNames *r, int id, int cls, unsigned side);
 void refl_free(ReflNames *r);
+/* Module#instance_methods or a kin of it (name) at the end of class method s's super chain (super id): the list of
+   the receiving class the sp_Class text cls holds, its inherited one where the C truth inherit holds and its own
+   where it does not ("1" or "0" where the super's argument fixes it), as an sp_PolyArray. The classes s may run on
+   are its own and, where it takes its receiving class, those below it. 0, emitting nothing, where a class's list is
+   not known ahead of time. */
+int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
+                                    const char *inherit, Buf *b);
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);

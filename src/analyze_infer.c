@@ -11288,6 +11288,13 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
       if (body >= 0) {
         int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
         if (bn > 0) result = infer_type(c, bb[bn - 1]);
+        /* a yield there whose blocks answer different kinds: the one slot
+           serves them all, boxed (as a forwarded block's value, below) */
+        int yn = bn > 0 ? nt_paren_single(nt, bb[bn - 1]) : -1;
+        if (yn >= 0 && nt_kind(nt, yn) == NK_YieldNode) {
+          Scope *ys = comp_scope_of(c, yn);
+          if (ys && yield_value_diverges(c, (int)(ys - c->scopes))) result = TY_POLY;
+        }
       }
       const char *tag = NULL;
       int tac; const int *tav = nt_call_args(nt, id, &tac);

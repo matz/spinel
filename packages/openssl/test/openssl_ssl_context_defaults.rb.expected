@@ -1,0 +1,91 @@
+0
+false
+1
+true
+"0"
+TypeError: no implicit conversion of String into Integer
+false
+"0"
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of String into Integer
+"none"
+TypeError: no implicit conversion of String into Integer
+false
+"none"
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of String into Integer
+false
+TypeError: no implicit conversion of false into Integer
+false
+false
+TypeError: no implicit conversion of false into Integer
+TypeError: no implicit conversion of false into Integer
+true
+TypeError: no implicit conversion of true into Integer
+false
+true
+TypeError: no implicit conversion of true into Integer
+TypeError: no implicit conversion of true into Integer
+:x
+TypeError: no implicit conversion of Symbol into Integer
+false
+:x
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion of Symbol into Integer
+nil
+ok
+true
+nil
+ok
+ok
+0
+ok
+true
+0
+ok
+ok
+1.0
+ok
+true
+1.0
+ok
+ok
+RangeError: integer 4294967296 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+RangeError: integer 2147483648 too big to convert to 'int'
+RangeError: integer -2147483649 too small to convert to 'int'
+RangeError: bignum too big to convert into 'long'
+RangeError: float 1e+30 out of range of integer
+RangeError: float NaN out of range of integer
+RangeError: float Inf out of range of integer
+ok
+ok
+ok
+ok
+TypeError
+nil
+RangeError
+nil
+0
+wrong argument type nil (expected OpenSSL/SSL/CTX)
+wrong argument type Integer (expected OpenSSL/SSL/CTX)
+wrong argument type String (expected OpenSSL/SSL/CTX)
+ok
+RangeError: integer 4294967296 too big to convert to 'int'
+TypeError: no implicit conversion of Loose into Integer
+1
+true
+can't convert Wordy to Integer (Wordy#to_int gives String)
+undefined method 'initialize_copy' for an instance of OpenSSL::SSL::SSLContext
+undefined method 'initialize_copy' for an instance of OpenSSL::SSL::SSLContext
+undefined method 'initialize_copy' for an instance of OpenSSL::SSL::SSLContext
+undefined method 'initialize_copy' for an instance of CopyContext
+undefined method 'initialize_copy' for an instance of CopyContext
+undefined method 'initialize_copy' for an instance of CopyContext
+1
+true
+nil
+no implicit conversion of String into Integer
+false
+true
+nil

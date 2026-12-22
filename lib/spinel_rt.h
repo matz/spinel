@@ -13722,6 +13722,7 @@ sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm);
    and a Struct/Data answers its member table, nil an empty Hash. Anything
    else raises the NoMethodError the dispatch would have raised (#4170). */
 sp_RbVal sp_poly_to_h_val(sp_RbVal v);
+sp_RbVal sp_poly_to_h_pairs_val(sp_RbVal v);
 /* Hash#merge on a poly hash (a hash read out of a container, any variant):
    fold both operands' pairs into a general PolyPoly hash, the receiver first
    then the argument overriding (#3162). */

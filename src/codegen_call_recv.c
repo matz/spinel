@@ -1763,7 +1763,9 @@ static int emit_scalar_array_conversion(Compiler *c, int id, int recv, TyKind rt
       !sp_streq(name, "to_h") || argc != 0 || nt_ref(c->nt, id, "block") >= 0 ||
       an_user_recv_defines_method(c, "to_h"))
     return 0;
-  buf_puts(b, "((sp_PolyPolyHash *)sp_poly_to_h_val(");
+  /* (the pairs a Hash's, a Range's or an Enumerator's block form mapped are
+     refused with Enumerable#to_h's words, NT_PF_TO_H_PAIRS) */
+  buf_printf(b, "((sp_PolyPolyHash *)%s(", nt_pass_flag(c->nt, id, NT_PF_TO_H_PAIRS) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
   emit_boxed(c, recv, b); buf_puts(b, ").v.p)");
   return 1;
 }
@@ -2139,7 +2141,18 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this
        same emitter but is laxer, so it opts out. */
-    if (!nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS))
+    if (nt_pass_flag(nt, id, NT_PF_TO_H_PAIRS))
+    /* a Hash's, a Range's or an Enumerator's block form: Enumerable#to_h's
+       words, which name no index and say nil, true and false as themselves */
+    buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
+                  " sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong element type %%s (expected array)\","
+                  " sp_convert_src_name(_t%d)));"
+                  " { sp_int _n%d = sp_poly_arr_len(_t%d);"
+                  " if (_n%d != 2) sp_raise_cls(\"ArgumentError\","
+                  " sp_sprintf(\"element has wrong array length (expected 2, was %%lld)\","
+                  " (long long)_n%d)); }",
+               tp, tp, tp, tp, tp, tp, tp);
+    else if (!nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS))
     buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
                   " sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong element type %%s at %%lld (expected array)\","
                   " sp_poly_class_name(_t%d), (long long)_t%d));"

@@ -165,13 +165,25 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
       g_cgp.needs_proc_poly_argslot = 1;
       buf_puts(&g_pbuf.proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
     }
-    const char *kexpr = hdp_v == 0 ? "(sp_sym)sp_poly_to_i(_sp_proc_poly_args[1])" : "_sp_proc_poly_args[1]";
+    /* the key is the second argument; a call with fewer gives the general
+       hash's proc a nil key, as CRuby's proc call does (`default_proc.call(7)`
+       runs the block with a nil key), where the call answered nil without
+       running it. A Symbol-keyed table has no nil key to give: its proc
+       still waits for both. */
+    const char *kexpr = hdp_v == 0 ? "(sp_sym)sp_poly_to_i(_sp_proc_poly_args[1])"
+                                   : "(argc >= 2 ? _sp_proc_poly_args[1] : sp_box_nil())";
+    const char *kcond = hdp_v == 0 ? " && argc >= 2" : "";
     buf_printf(&g_pbuf.procs,
       "static sp_int _hdp_tramp_%s(void *cap, sp_int argc, sp_int *args) {\n"
       "  sp_%sHash *src = (sp_%sHash *)cap; (void)args;\n"
-      "  sp_%sHash *h = (argc >= 1 && _sp_proc_poly_args[0].tag == SP_TAG_OBJ)"
-      " ? (sp_%sHash *)_sp_proc_poly_args[0].v.p : src;\n"
-      "  _sp_proc_poly_ret = (src && src->dproc && argc >= 2)"
+      /* (the first argument stands in for the hash only where it is one of
+         this table's own kind: a Hash of another variant, or any other
+         object, read as this table crashed the block's writes. Otherwise
+         the block gets a fresh empty table of the kind, so one call's
+         writes are not the next one's) */
+      "  sp_%sHash *h = (argc >= 1 && _sp_proc_poly_args[0].tag == SP_TAG_OBJ && _sp_proc_poly_args[0].cls_id == %s)"
+      " ? (sp_%sHash *)_sp_proc_poly_args[0].v.p : sp_%sHash_new();\n"
+      "  _sp_proc_poly_ret = (src && src->dproc%s)"
       " ? src->dproc(h, %s, src->dproc_self) : sp_box_nil();\n"
       "  return 0;\n}\n"
       /* the Proc keeps the default proc it was read with: a shell holding
@@ -184,7 +196,7 @@ int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b) {
       "  sp_%sHash *snap = sp_%sHash_new(); SP_GC_ROOT(snap);\n"
       "  snap->dproc = h->dproc; snap->dproc_self = h->dproc_self;\n"
       "  return sp_proc_new_meta((void *)_hdp_tramp_%s, snap, sp_bm_cap_scan, 2, FALSE, 0, NULL, NULL);\n}\n",
-      hnn, hnn, hnn, hnn, hnn, kexpr, hnn, hnn, hash_proc_callback(rt), hnn, hnn, hnn);
+      hnn, hnn, hnn, hnn, hash_box_cls(rt), hnn, hnn, kcond, kexpr, hnn, hnn, hash_proc_callback(rt), hnn, hnn, hnn);
   }
   buf_printf(b, "_hdp_%s(", hnn);
   emit_expr(c, recv, b);
@@ -690,6 +702,8 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
     int th = ++g_tmp;
     buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyPolyHash", recv, th, " ", b);
+    /* (frozen is checked before the argument's to_hash runs, as CRuby's replace modifies-checks first) */
+    if (!keep_default) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, SP_BUILTIN_POLY_POLY_HASH); ", th, th);
     buf_printf(b, "(void)%s(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", op, th);
     if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
     else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
@@ -710,6 +724,38 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); (void)%s(sp_box_obj(_t%d, %s), ", th, op, th, hash_box_cls(rt));
     emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d); _t%d; })", keys, th);
+    free(cv.p);
+    return 1;
+  }
+  /* a receiver that is no slot (a literal, a call's answer) with a Hash of
+     another variant, or a value of another kind: the slot that would have
+     widened does not exist, so the run time writes the other's entries,
+     default and default proc into the receiver as it is, and refuses a
+     value that is no Hash, where the call was staged NoMethodError. The
+     answer is of the kind the analyzer gave the call: the receiver where
+     it kept its variant, otherwise the general hash read from the
+     receiver as it now stands. A literal receiver is nothing else holds:
+     it is read as the general hash first, so keys of any kind fit it. */
+  if (ty_is_hash(rt) && !keep_default) {
+    TyKind res = repr_as_ty(c, x->id);
+    int lit = res == TY_POLY_POLY_HASH && nt_kind(c->nt, recv) == NK_HashNode;
+    int th = ++g_tmp;
+    if (lit) {
+      buf_printf(b, "({ sp_PolyPolyHash *_t%d = sp_poly_as_pp_hash(sp_box_obj(", th); emit_expr(c, recv, b);
+      buf_printf(b, ", %s), \"replace\"); SP_GC_ROOT(_t%d); sp_RbVal _r%d = sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", hash_box_cls(rt), th, th, th);
+    } else {
+      buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
+      /* (frozen is checked before the argument's to_hash runs, as the same-variant arm does) */
+      buf_printf(b, "; SP_GC_ROOT(_t%d); if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);"
+                    " sp_RbVal _r%d = sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, th, hash_box_cls(rt), th, th, hash_box_cls(rt));
+    }
+    if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
+    else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
+    else emit_boxed(c, argv[0], b);
+    buf_printf(b, ", 0); SP_GC_ROOT_RBVAL(_r%d); ", th);
+    if (lit || res == rt) buf_printf(b, "_t%d; })", th);
+    else if (res == TY_POLY_POLY_HASH) buf_printf(b, "sp_poly_as_pp_hash(_r%d, \"replace\"); })", th);
+    else buf_printf(b, "_r%d; })", th);
     free(cv.p);
     return 1;
   }

@@ -677,16 +677,6 @@ static void sched_preempt(int w, sp_thread *r) {
     pthread_kill(g_wslot[w].tid, g_preempt_sig);
 #endif
 }
-static int sp_native_preempting(int wid) {
-#ifdef __APPLE__
-  (void)wid;
-  return 0;   /* no signal is sent here (#9484), so there is none to wait out */
-#else
-  if (wid < 0 || wid >= SP_MAX_WORKERS) return 0;
-  sp_thread *r = SP_ATOMIC_LOAD(&g_wslot[wid].cur, __ATOMIC_ACQUIRE);
-  return r && SP_ATOMIC_LOAD(&r->preempt_request, __ATOMIC_SEQ_CST);
-#endif
-}
 /* The preemption signal lands on the target worker's own stack. Re-assert the
    flag so the worker sees it even if it was about to clear the lock-free read;
    the actual yield happens cooperatively at the next safepoint poll (kept minimal
@@ -901,7 +891,7 @@ static int sched_may_need_unplace(int wid);
    g_stw_active, all sequentially consistent, so one of the two sees the
    other. The lock is taken when a collection is up, when a queued thread may
    need handing off, or when a preemption is under way. */
-static int sp_native_preempting(int wid);   /* below: needs the worker slots */
+static int sp_native_preempting(int wid);   /* below: needs g_main_thread */
 static void sp_native_enter_fast(int wid) {
   sp_stw_publish_locked();   /* touches this worker's and this fiber's data only */
   if (wid >= 0 && wid < SP_MAX_WORKERS) sp_out_record(wid, SP_OUT_NATIVE);
@@ -1243,6 +1233,19 @@ typedef struct { sp_static_gc_hdr guard; sp_thread t; } sp_main_thread_box;
 _Static_assert(offsetof(sp_main_thread_box, t) == sizeof(sp_gc_hdr), "padding before the main thread");
 static sp_main_thread_box g_main_thread_box = { .guard = SP_STATIC_GC_HDR_INIT };
 #define g_main_thread (g_main_thread_box.t)   /* the main thread: runs on root, fiber == NULL */
+#ifdef SP_THREADS
+static int sp_native_preempting(int wid) {
+#ifdef __APPLE__
+  (void)wid;
+  return 0;   /* no signal is sent here (#9484), so there is none to wait out */
+#else
+  if (wid < 0 || wid >= SP_MAX_WORKERS) return 0;
+  sp_thread *r = SP_ATOMIC_LOAD(&g_wslot[wid].cur, __ATOMIC_ACQUIRE);
+  if (!r && wid == 0) r = &g_main_thread;   /* main's own code: cur is NULL */
+  return r && SP_ATOMIC_LOAD(&r->preempt_request, __ATOMIC_SEQ_CST);
+#endif
+}
+#endif
 static SP_TLS sp_thread *g_current = NULL;   /* per-worker: the green thread this worker runs now */
 /* Run queues (design 3.1). A worker requeues a thread it just ran onto its OWN
    local queue (g_lrq[wid]) so a yielding thread reruns on the same worker (warm
@@ -4314,7 +4317,8 @@ static void *sp_sysmon_main(void *arg) {
           g_npreempt++;
           sp_recompute_safepoint_flag();
 #ifndef __APPLE__
-          pthread_kill(g_wslot[0].tid, g_preempt_sig);   /* see sched_preempt */
+          if (!sp_native_blocking(0))
+            pthread_kill(g_wslot[0].tid, g_preempt_sig);   /* see sched_preempt */
 #endif
           main_since = 0.0;
         }

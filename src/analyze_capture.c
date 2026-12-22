@@ -448,7 +448,7 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
   switch (infer_type(c, recv)) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
-    case TY_ENUMERATOR: return 1;
+    case TY_ENUMERATOR: case TY_POLY: return 1;
     default: return 0;
   }
 }

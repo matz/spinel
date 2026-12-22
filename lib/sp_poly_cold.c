@@ -7154,6 +7154,15 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
   sp_RunKind kind = SP_RUN_CHUNK;
   while (kind > SP_RUN_CHUNK_WHILE && strcmp(kinds[kind], meth) != 0) kind--;
   sp_poly_iter_check(source, meth);
+  /* the walk reads an Array, a Hash, a Range or an Enumerator live; any
+     other receiver (an object with its own each, a Struct) is read into
+     its items here, as a materialized run is, and one with no each raises
+     NoMethodError */
+  sp_RbVal live = sp_arr_res(source);
+  if (!(live.tag == SP_TAG_OBJ && live.v.p &&
+        (sp_poly_is_array_kind(live.cls_id) || sp_poly_is_hash_kind(live.cls_id) ||
+         sp_poly_is_range_kind(live.cls_id) || live.cls_id == SP_BUILTIN_ENUMERATOR)))
+    source = sp_box_poly_array(sp_poly_arr_recv(source, meth));
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
   *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
                            .source = source, .predicate = predicate, .kind = kind};

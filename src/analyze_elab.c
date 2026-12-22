@@ -8082,16 +8082,37 @@ static int lr_made_method_may_take(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* Does the program make a method `name` that may take a call's keywords by
+   anything but a def: an alias or alias_method of the name, a
+   define_method, a class_eval text, or a definition whose name the record
+   cannot read (names_any)? The record's names (lr_names_take) hold a name
+   once for each of these, for each def and for each attr form, whose
+   methods take no keywords, so a name they hold more often than its defs
+   and attrs is made another way too. (Not in them: a Struct's or Data's
+   members, which take none either, and a Forwardable delegator made
+   through a receiver or a send, which Spinel does not make.) A Symbol or
+   String that spells the name and makes nothing (an Array element, a
+   respond_to? argument) does not count. */
+static const void *lr_name_range(const void *v, int n, size_t sz, const char *name, int *k);
+static int lr_made_but_by_def(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  if (r->names_any) return 1;
+  int nn = 0, nd = 0, na = 0;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  lr_name_range(r->accs, r->naccs, sizeof *r->accs, name, &na);
+  return nd + na < nn;
+}
 /* Is Symbol `sym`, whose text is a, the keyword of a call that only binds it
    to a parameter (`expires_in 60, public: true` of `def expires_in(seconds,
    public: false)`)? Then no Symbol is made of it that the program could read
    back and run. So for a call by a name that no core class has for its
-   instances or itself, that the source spells in no Symbol or String but an
-   attribute's, a visibility call's or a presence query's (an alias, a
-   forwarder) and whose every def declares the keyword (those a bare `super`
-   passes it on to among them), in a program where no method_missing and no
-   method a define_method makes (lr_made_method_may_take) may take the call,
-   and that neither calls nor spells `parameters`, whose answer names the
+   instances or itself, of which the program makes methods by defs alone
+   (lr_made_but_by_def: no alias or define_method of it; an attribute takes
+   no keywords) and whose every def declares the keyword (those a bare
+   `super` passes it on to among them), in a program where no method_missing
+   and no method a define_method makes (lr_made_method_may_take) may take the
+   call, and that neither calls nor spells `parameters`, whose answer names the
    keyword too. (Of the names the core lists lack, such as Queue's enq,
    bop_core_name has those the compiler implements.) `bound` keeps the call
    names and keywords that held. */
@@ -8105,7 +8126,7 @@ static int lr_keyword_bound(Compiler *c, const int *par, int sym, const char *a,
   char key[256];
   int kl = snprintf(key, sizeof key, "%s:%s", nm, a), keyed = kl > 0 && kl < (int)sizeof key;
   if (keyed && sp_strset_has(bound, key)) return 1;
-  if (core_method_name_any(nm) || core_class_value_name_any(nm) || bop_core_name(nm) || lr_defines(c->lrec, "method_missing") || elab_name_spelled(c, nm, -1, 2) ||
+  if (core_method_name_any(nm) || core_class_value_name_any(nm) || bop_core_name(nm) || lr_defines(c->lrec, "method_missing") || lr_made_but_by_def(c, nm) ||
       lr_made_method_may_take(c, nm) || lr_made_method_may_take(c, "method_missing")) return 0;
   int n = 0, defs = 0;
   const int *v = nt_nodes_of_kind(nt, NK_DefNode, &n);

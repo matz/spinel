@@ -1096,6 +1096,14 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:22: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:22: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_macro_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1151,6 +1159,14 @@ spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb [promote] rc=1
 spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb [default] rc=1
 spinel: test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

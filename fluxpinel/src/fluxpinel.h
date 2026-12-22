@@ -293,6 +293,7 @@ typedef struct {
   const FxClass *klass;   /* unbound: the class or module that gave it */
   const FxClass *bowner;  /* a builtin method: the owner that the lookup found when the value was made, or NULL */
   int sing;               /* a class method of klass (def self.name): only klass and its subclasses take it */
+  unsigned char waiter_pid; /* unbound Method#unbind of a Process.detach waiter's #pid */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
 } FxMethodValue;
 
@@ -732,6 +733,9 @@ static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static void fx_sched_end(void);
+static void fx_thread_set_waiter(sp_RbVal thr, sp_int pid);
+static int fx_is_waiter_thread(sp_RbVal r);
+static sp_RbVal fx_thread_spawn(const FxBlock *blk);
 static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Process.fork */
 
 /* ffi.c */

@@ -2074,6 +2074,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->name = name;
   mv->klass = k;
   mv->sing = 0;
+  mv->waiter_pid = 0;
   mv->bowner = NULL;
   /* a builtin method keeps the owner that it had when the value was made:
      a module that the class includes later does not take it over */
@@ -2440,6 +2441,8 @@ static int fx_method_value_builtin_arity(const FxMethodValue *mv) {
   const char *mn = sp_sym_to_s(mv->name);
   const FxClass *own = fx_method_value_owner(mv);
   int a;
+  /* (the #pid of a Process.detach waiter takes no argument) */
+  if (!strcmp(mn, "pid") && (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv))) return 0;
   /* (a class method of a builtin class: by the class and its superclasses) */
   if (!mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS)
     for (const FxClass *k = fx_class_value(mv->recv); k; k = k->super)
@@ -2646,6 +2649,9 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (m && m->kind == FX_M_READER) return sp_box_poly_array(a);
+  if (!m && !strcmp(sp_sym_to_s(mv->name), "pid") &&
+      (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv)))
+    return sp_box_poly_array(a);
   fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }
@@ -2775,7 +2781,9 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   if (FX_IS("to_proc")) { *out = sp_box_obj(fx_method_value_block(r)->proc, SP_BUILTIN_PROC); return 1; }
   if (FX_IS("unbind")) {
     *out = fx_method_value_make(sp_box_nil(), mv->m, mv->name, fx_method_value_owner(mv), 1);
-    ((FxMethodValue *)out->v.p)->sing = mv->sing;
+    FxMethodValue *um = (FxMethodValue *)out->v.p;
+    um->sing = mv->sing;
+    um->waiter_pid = !mv->m && !strcmp(sp_sym_to_s(mv->name), "pid") && fx_is_waiter_thread(mv->recv);
     return 1;
   }
   if (FX_IS("arity")) { *out = sp_box_int(fx_method_value_arity(mv)); return 1; }

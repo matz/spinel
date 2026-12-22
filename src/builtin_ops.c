@@ -410,6 +410,10 @@ static const BuiltinOp bop_rows[] = {
   /* (a visibility word's name that is no method where it runs: NameError#name is the Symbol) */
   { BOP_KERNEL, "__word_missing", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_lookup_absent($b0, $s1, 0, $s2, $s3)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
+  /* (a feature hook's super where the hook may have written its parameter: the value is still the one given,
+     else NotImplementedError or TypeError, lr_feat_supers) */
+  { BOP_KERNEL, "__feat_base_same", 3, 3, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
+    "sp_feat_base_same($b0, $b1, $s2)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__env_to_h",  0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_to_h()", 0, 0, BOPF_INTERNAL },  /* the desugared ENV snapshot (#2742) */
   /* (one representation: a String Hash holds the String it is handed, and ENV a frozen copy; ENV itself as a value is a snapshot that copies what is stored into it) */
   { BOP_KERNEL, "__env_value", 0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_value()", 0, 0, BOPF_INTERNAL },

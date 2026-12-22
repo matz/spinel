@@ -4910,6 +4910,25 @@ SP_COLD sp_RbVal sp_poly_arr_get_typed(sp_RbVal a, sp_int i) { a = sp_arr_res(a)
   }
 }
 
+/* The super of a mixin feature hook (append_features, prepend_features) whose parameter the hook may have
+   written: 1 where it still holds the class or module the mixin was given, which then mixes in. A class or
+   module other than that one raises NotImplementedError (the hook was expanded for its includer alone); any
+   other value raises CRuby's TypeError. */
+sp_bool sp_feat_base_same(sp_RbVal base, sp_RbVal given, const char *hook) {
+  if (sp_poly_equal(base, given)) return TRUE;
+  base = sp_arr_res(base);
+  if (base.tag == SP_TAG_CLASS) {
+    const char *cn = sp_class_val_name(base);
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("%s: a super given %s, a class or module other than the one the mixin names, is not supported",
+                            hook, cn ? cn : "an anonymous class"));
+  }
+  const char *nm = base.tag == SP_TAG_NIL ? "nil" : base.tag == SP_TAG_BOOL ? (base.v.b ? "true" : "false")
+                 : sp_poly_class_name(base);
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Class)", nm));
+  return FALSE;
+}
+
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what) {
   SP_GC_ROOT_RBVAL(v);
   what = sp_frozen_what(v, what);

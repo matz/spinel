@@ -11819,26 +11819,19 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
    asks below answer alike (watch_state reads only such a call), so neither
    walks: asked for each statement a macro's run left as written, each
    walked the methods the statement calls and the program's stored and held
-   code again (test/scale/held_code_asks.sh). Kept while the table's shape
-   and names stand. */
+   code again (test/scale/held_code_asks.sh). Read from the index of calls
+   by name, which follows the table's edits (an_calls_named_first). */
 static int lr_any_computed_send(Compiler *c) {
-  static const NodeTable *m_nt;
-  static int m_count = -1, m_ans;
-  static unsigned m_ver;
-  static unsigned long m_edits;
+  static const char *const sends[] = { "send", "__send__", "public_send" };
   const NodeTable *nt = c->nt;
-  unsigned long ed = nt->edits - nt->int_edits;
-  if (m_nt == nt && m_count == nt->count && m_ver == nt->version && m_edits == ed) return m_ans;
-  int ans = 0;
-  for (int n = 0; n < nt->count && !ans; n++) {
-    NT_WORK();
-    if (nt_kind(nt, n) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, n, "name");
-    int used = 0;
-    ans = nm && is_send_family(nm) && !call_sent_name(nt, n, &used);
-  }
-  m_nt = nt; m_count = nt->count; m_ver = nt->version; m_edits = ed; m_ans = ans;
-  return ans;
+  for (size_t k = 0; k < sizeof sends / sizeof *sends; k++)
+    /* (a name the table never interned is no call's: most programs, asked without the index) */
+    for (int n = nt_sym_lookup(nt, sends[k], strlen(sends[k])) ? an_calls_named_first(c, sends[k]) : -1; n >= 0;
+         n = an_calls_named_next(n)) {
+      int used = 0;
+      if (nt_kind(nt, n) == NK_CallNode && !call_sent_name(nt, n, &used)) return 1;
+    }
+  return 0;
 }
 int elab_stmt_sends_computed(Compiler *c, int stmt) {
   LoadRecord *r = c->lrec;

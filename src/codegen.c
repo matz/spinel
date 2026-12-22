@@ -2948,6 +2948,27 @@ int untyped_cond_node(Compiler *c, int node) {
   return ty_is_nil_void_or_unknown(t);
 }
 
+/* A parenthesized sequence with no value of its own whose tail is a call
+   that answers nothing or never returns (`(x; bottom)`): its text is that
+   call's placeholder, which the typed slot does not hold */
+static int paren_value_tail(Compiler *c, int node) {
+  if (node < 0 || nt_kind(c->nt, node) != NK_ParenthesesNode) return -1;
+  if (!ty_is_nil_void_or_unknown(repr_as_ty(c, node))) return -1;
+  int tail = -1;
+  if (vp_one(c->nt, node, VPS_NONE, &tail) != VP1_NODE || tail == node) return -1;
+  return tail;
+}
+static int paren_tail_has_no_value(Compiler *c, int node, TyKind target) {
+  int tail = paren_value_tail(c, node);
+  if (tail < 0) return 0;
+  return call_answers_no_value(c, tail) || (target != TY_POLY && call_never_returns(c, tail));
+}
+/* ...the same for a receiver held for its block (tap, then) */
+int paren_tail_answers_no_value(Compiler *c, int node) {
+  int tail = paren_value_tail(c, node);
+  return tail >= 0 && (call_answers_no_value(c, tail) || boxed_dispatch_no_value(c, tail));
+}
+
 /* The same over the node's emitted text, for a caller that has it already */
 static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const char *txt, Buf *b) {
   TyKind target = dest.as_ty;
@@ -2979,6 +3000,7 @@ static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const cha
      evaluated for that and answers its own type's placeholder, here an
      untyped one's boxed nil, which the slot's type does not hold. */
   else if (target != TY_UNKNOWN && (call_answers_no_value(c, node) ||
+                                    paren_tail_has_no_value(c, node, target) ||
                                     (target != TY_POLY && (call_never_returns(c, node) ||
                                                            boxed_dispatch_no_value(c, nt_paren_single(c->nt, node)))))) {
     buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));

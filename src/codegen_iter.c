@@ -3162,8 +3162,13 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
        `{ next 5 if c; obj.missing }`, and the C did not compile. */
     int tl3 = bd3[bn3 - 1];
     TyKind tlt3 = repr_as_ty(c, tl3);
+    /* (so does a parenthesized sequence of no type ending in one: `(a; obj.missing)`) */
+    int tl3v = tl3;
+    if (nt_kind(nt, tl3) == NK_ParenthesesNode && (vp_one(nt, tl3, VPS_NONE, &tl3v) != VP1_NODE ||
+                                                   !ty_is_unknown_or_void(repr_as_ty(c, tl3v))))
+      tl3v = tl3;
     int void_tail = (ty_is_unknown_or_void(tlt3)) &&
-                    nt_kind(nt, tl3) == NK_CallNode && nt_ref(nt, tl3, "receiver") >= 0;
+                    nt_kind(nt, tl3v) == NK_CallNode && nt_ref(nt, tl3v, "receiver") >= 0;
     /* nor does a tail whose value, like every `next`'s, is nil: the carrier
        is opaque, and an inlined method's own result slot (sp_RbVal when its
        body holds a bare `return`) did not fit the sp_int carrier */
@@ -6011,7 +6016,8 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        statement, and the block gets nil. */
     /* (so has a call of a method with no value, `throw` or `exit` at its
        end: its text is a void C call, call_answers_no_value) */
-    int no_value = ty_is_nil_or_void(et) || call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
+    int no_value = ty_is_nil_or_void(et) || call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv) ||
+                   paren_tail_answers_no_value(c, recv);
     if (et == TY_UNKNOWN || no_value) et = TY_POLY;
     Scope *tsc = p0_orig ? comp_scope_of(c, block) : NULL;
     LocalVar *tlv0 = (tsc && p0_orig) ? scope_local(tsc, p0_orig) : NULL;

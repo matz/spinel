@@ -3243,6 +3243,19 @@ static void strict_rbs_check_calls(Compiler *c) {
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
     int argc; const int *argv = nt_call_args(nt, id, &argc);
+    /* A direct new(*[a, b]) has the same argument layout as new(a, b).
+       Check it at the call even if another, speculative new already widened
+       the initializer. A splat inside the literal still has a dynamic size. */
+    if (argv && argc == 1 && sp_streq(name, "new") && nt_kind(nt, argv[0]) == NK_SplatNode) {
+      int ary = nt_paren_single(nt, nt_ref(nt, argv[0], "expression"));
+      if (ary >= 0 && nt_kind(nt, ary) == NK_ArrayNode) {
+        int n = 0;
+        const int *items = nt_arr(nt, ary, "elements", &n);
+        int i = 0;
+        while (i < n && nt_kind(nt, items[i]) != NK_SplatNode) i++;
+        if (i == n) { argv = items; argc = n; }
+      }
+    }
     if (!argv || (argc > m->nparams && m->rest_idx < 0 && m->kwrest_idx < 0)) continue;
     ArgLayout L;
     call_layout(c, m, argv, argc, &L);

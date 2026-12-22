@@ -3133,10 +3133,15 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  "$$tmp/sdn" > "$$tmp/sdn.out" 2>/dev/null && \
 	  cmp -s "$$tmp/sdn.out" test/rbs-seed/strict_rbs_dynamic_new.expected || { echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new output mismatch)"; ok=0; }; \
 	else echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: --strict-rbs refused a speculative dynamic new)"; sed -n 1,5p "$$tmp/sdn.err"; ok=0; fi; \
-	sed 's/StrictDynNewJob.new(7)/StrictDynNewJob.new("bad")/' test/rbs-seed/strict_rbs_dynamic_new.rb > "$$tmp/direct.rb"; \
-	if $(SPINEL) "$$tmp/direct.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$$tmp/direct.c" > "$$tmp/direct.err" 2>&1 || \
-	   ! grep -q 'parameter id of initialize is declared Integer but this call passes String' "$$tmp/direct.err"; then \
-	  echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: direct contradiction went undiagnosed)"; ok=0; fi; \
+	sed 's/StrictDynNewJob.new(7)/StrictDynNewJob.new(*[7])/' test/rbs-seed/strict_rbs_dynamic_new.rb > "$$tmp/good.rb"; \
+	if ! $(SPINEL) "$$tmp/good.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$$tmp/good.c" > "$$tmp/good.err" 2>&1; then \
+	  echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: valid splat rejected)"; cat "$$tmp/good.err"; ok=0; fi; \
+	for arg in '"bad"' '*["bad"]'; do \
+	  sed "s/StrictDynNewJob.new(7)/StrictDynNewJob.new($$arg)/" test/rbs-seed/strict_rbs_dynamic_new.rb > "$$tmp/direct.rb"; \
+	  if $(SPINEL) "$$tmp/direct.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$$tmp/direct.c" > "$$tmp/direct.err" 2>&1 || \
+	     ! grep -q 'parameter id of initialize is declared Integer but this call passes String' "$$tmp/direct.err"; then \
+	    echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: $$arg went undiagnosed)"; ok=0; fi; \
+	done; \
 	;; \
 	strict_rbs_contradictions) \
 	if $(SPINEL) test/rbs-seed/strict_rbs_contradictions.rb --rbs test/rbs-seed/sig --strict-rbs \

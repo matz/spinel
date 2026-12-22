@@ -1198,7 +1198,16 @@ static sp_RbVal fx_require_lib(const char *name) {
   sp_raise_load_error(name);
 }
 
-/* Whether the file that an autoload names has run: its source is loaded.
+/* Whether a require runs the file of the feature now. */
+static int fx_feature_running(const char *feat) {
+  for (int i = 0; i < L.nsources; i++) {
+    const FxSource *s = L.sources[i];
+    if (s->loaded == 1 && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
+  }
+  return 0;
+}
+
+/* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
 static int fx_autoload_provided(const char *path) {
@@ -1209,7 +1218,7 @@ static int fx_autoload_provided(const char *path) {
     SP_GC_ROOT_STR(file);
     if (feats) fx_feats_seen(feats);
     /* the path as it is written: a ".." or a symlink in it is no feature that a require listed */
-    return feats && fx_feature_listed(feats, file);
+    return (feats && fx_feature_listed(feats, file)) || fx_feature_running(file);
   }
   if (feats) fx_feats_seen(feats);
   size_t nl = strlen(path);
@@ -1224,7 +1233,7 @@ static int fx_autoload_provided(const char *path) {
     const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
     SP_GC_ROOT_STR(feat);
     free(rd);
-    if (feats && fx_feature_listed(feats, feat)) return 1;
+    if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
   return 0;
 }

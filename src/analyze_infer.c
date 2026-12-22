@@ -4914,7 +4914,15 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int has_base, int
        when to_int answers something else (rb_convert_to_integer). Under
        --int-overflow=promote an Integer answer is typed boxed, and the box
        may hold a Bignum, so the call's answer stays boxed. */
-    if (c->scopes[mi].ret == TY_INT) break;
+    if (c->scopes[mi].ret == TY_INT) {
+      /* ...unless to_int raises or answers nil, which a typed Integer does
+         not rule out: CRuby then asks to_i, so a to_i that may answer a
+         Bignum makes the answer boxed, which holds either */
+      int ti = k == 0 ? cplan_implied_target(c, id, arg, ty_object_class(at), "to_i", 0, NULL) : -1;
+      if (ti >= 0 && conv_takes_no_args(c, ti) && !c->scopes[ti].yields &&
+          (c->scopes[ti].ret == TY_BIGINT || c->scopes[ti].ret == TY_POLY)) return TY_POLY;
+      break;
+    }
     if (g_promote_mode && c->scopes[mi].ret == TY_POLY) return TY_POLY;
   }
   return TY_INT;

@@ -4290,6 +4290,10 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (acc_ty == TY_POLY_ARRAY && repr_of(c, init).elem != TY_POLY) {
       buf_puts(b, "sp_poly_to_poly_array("); emit_boxed(c, init, b); buf_puts(b, ")");
     }
+    /* an Integer seed of an accumulator a Bignum write widened (even one
+       that never runs) starts as that Bignum */
+    else if (acc_ty == TY_BIGINT && repr_as_ty(c, init) != TY_BIGINT)
+      emit_coerce(c, init, acc_ty, CO_CONVERT, "the reduce seed", b);
     else emit_expr(c, init, b);
     buf_puts(b, "; "); start = 0;
   }

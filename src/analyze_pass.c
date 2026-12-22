@@ -17395,13 +17395,21 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
   int lv[16];
-  int n = method_value_leaves(c, mi, lv, 16), ch = 0;
+  /* (a nil arm adds no Array: `(self if f)`) */
+  int n = method_value_leaves_or_nil(c, mi, lv, 16), ch = 0;
   /* A value that is one of the method's parameters is, at this call, this
      call's argument for it (`def id(a) = a`), not every caller's. */
   int aargc; const int *aargv = nt_call_args(nt, v, &aargc);
   int boxed_param = 0, tread[16];
+  int recv = nt_ref(nt, v, "receiver");
   for (int i = 0; i < n; i++) {
     tread[i] = -1;
+    /* a boxed `self` it answers is this call's receiver (`c.pres`) */
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !m->is_cmethod &&
+        nt_kind(nt, lv[i]) == NK_SelfNode && infer_type(c, lv[i]) == TY_POLY) {
+      lv[i] = recv; boxed_param = 1;
+      continue;
+    }
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
     if (arg < 0) continue;

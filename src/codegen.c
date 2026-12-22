@@ -4197,13 +4197,15 @@ int args_perform_match(Compiler *c, const int *argv, int argc) {
 /* Whether code under `id` reads the registers -- $~, $1.., $&, $`, $', $+
    or Regexp.last_match -- a nested block's included (a method it defines
    reads its own) */
-static int subtree_reads_match_regs(Compiler *c, int id) {
+int subtree_reads_match_regs(Compiler *c, int id) {
   if (id < 0) return 0;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   if (nt_is_scope_owner_kind(k)) return 0;
   if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode) return 1;
-  if (k == NK_GlobalVariableReadNode) {
+  /* (a proc's binding may be asked for the frame it was made in: records_re_home) */
+  if (g_cgp.records_re_home && (k == NK_BlockNode || k == NK_LambdaNode)) return 1;
+  if (k == NK_GlobalVariableReadNode || (k == NK_GlobalVariableWriteNode && sp_streq(nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "", "$~"))) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && (sp_streq(nm, "$~") || sp_streq(nm, "$&") || sp_streq(nm, "$`") ||
                sp_streq(nm, "$'") || sp_streq(nm, "$+"))) return 1;
@@ -5164,6 +5166,23 @@ static void cdefer_clear(void) {
   g_cdefer_v = NULL; g_cdefer_n = g_cdefer_cap = 0;
 }
 
+/* The literals in a parameter default under `id`: emitted at the call site, where the frame live is not the
+   method's (dflt_home: emit_proc_literal_here) */
+static void mark_default_literals(NodeTable *nt, int id) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LambdaNode || (k == NK_CallNode && nt_ref(nt, id, "block") >= 0)) nt_node_set_int(nt, id, "dflt_home", 1);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) mark_default_literals(nt, ch);
+}
+/* Does method s read the registers? Where a proc's binding may be asked for its frame (records_re_home), a
+   method that makes a proc does, in its body or a parameter default. */
+static int method_reads_match_regs(Compiler *c, Scope *s) {
+  /* (a define_method's body is its block's: s->body) */
+  return subtree_reads_match_regs(c, nt_ref(c->nt, s->def_node, "body")) ||
+         (g_cgp.records_re_home && subtree_reads_match_regs(c, s->body));
+}
+
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b) {
   emit_scope_decls_ends(c, s, b, NULL);
 }
@@ -5184,8 +5203,10 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
      then restore over the block's match. Such a method keeps no frame of
      its own unless it matches. */
   if (s->name && s->def_node >= 0) {
-    int reads = g_cgp.reads_match_regs && subtree_reads_match_regs(c, nt_ref(c->nt, s->def_node, "body"));
-    int fresh = reads && !s->blk_param && !s->yields;
+    int reads = g_cgp.reads_match_regs && method_reads_match_regs(c, s);
+    /* (a proc made here records this frame: in the caller's, `$~ =` on its binding would write the caller's.
+       A block given runs in its own home, recorded on its Proc) */
+    int fresh = reads && (g_cgp.records_re_home || (!s->blk_param && !s->yields));
     if (fresh || scope_performs_match(c, si)) {
       buf_printf(b, "    sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf);\n",
                  fresh ? "sp_re_frame_push_fresh" : "sp_re_frame_push");
@@ -12619,7 +12640,7 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
      this body. Its block is its caller's, and runs in the caller's registers
      where it is spliced (emit_block_invoke_h). */
   if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0) {
-    int reads = subtree_reads_match_regs(c, nt_ref(c->nt, m->def_node, "body"));
+    int reads = method_reads_match_regs(c, m);
     if (reads || scope_performs_match(c, si)) {
       emit_indent(b, din);
       buf_printf(b, "sp_re_frame _sp_rf_y%d SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf_y%d);\n",
@@ -13776,7 +13797,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      whichever method calls it: it records that frame (sp_re_home) and
      switches to it on entry (sp_re_lex_enter), in a program that reads the
      registers at all */
-  int re_lex = g_cgp.reads_match_regs && subtree_touches_match_regs(c, body);
+  int re_lex = g_cgp.reads_match_regs &&
+               (g_cgp.records_re_home || subtree_touches_match_regs(c, body) ||
+                subtree_touches_match_regs(c, proc_params_node(c, create)));
 
   const char *pid = uid_new();
   int ncap = caps.n;
@@ -14110,10 +14133,49 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       emit_proc_self_store(c, &receiver, cv, bs, sv_self);
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_home = %s;\n", cv, in_home_proc ? g_cg.fn.proc_return_home : "_h.id"); }
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_brkhome = %s;\n", cv, brk_home_var); }
-      if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_rehome = sp_re_home();\n", cv); }
+      if (re_lex) {
+        /* (a proc made by `blk.binding.eval("proc { |m| $~ = m }")` runs in the frame blk was made in: blk's) */
+        int ho = nt_ref(nt, create, "rehome_of");
+        const int *par = nt_parents((NodeTable *)nt);
+        /* (only the made proc's own block: a literal receiver hangs under the call too, as its rehome_of) */
+        if (ho < 0 && par[create] >= 0 && nt_ref(nt, par[create], "block") == create)
+          ho = nt_ref(nt, par[create], "rehome_of");
+        if (ho >= 0) {
+          /* (the block is evaluated once; a nil one has no binding) */
+          Buf hb; memset(&hb, 0, sizeof hb);
+          int th = ++g_tmp, boxed = repr_of(c, ho).kind == RK_BOXED;
+          /* (a slot widened after the rewrite holds the Proc or nil boxed) */
+          if (boxed) emit_boxed(c, ho, &hb);
+          else emit_expr(c, ho, &hb);
+          emit_indent(g_pre, g_indent);
+          if (boxed) buf_printf(g_pre, "sp_RbVal _v%d = %s; sp_Proc *_t%d = sp_poly_nil_p(_v%d) ? NULL : (sp_Proc *)_v%d.v.p; SP_GC_ROOT(_t%d);\n", th, hb.p, th, th, th, th);
+          else buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, hb.p, th);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"binding\", sp_box_nil()));\n", th);
+          emit_indent(g_pre, g_indent);
+          /* (a Method's proc has a binding too, of a frame nothing else reads; a Symbol's, a Hash's, a curried or
+             composed one has none) */
+          buf_printf(g_pre, "if (!_t%d->rehome_set && _t%d->cap_scan != sp_method_proc_scan) sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\");\n", th, th);
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "%s->_rehome = _t%d->rehome_set ? _t%d->rehome : sp_re_home_detached(); sp_gc_wb((void *)%s);\n", cv, th, th, cv);
+          free(hb.p);
+        }
+        else {
+          /* (a literal in a parameter default has a frame nothing else reads, in a program that asks for it) */
+          emit_indent(g_pre, g_indent);
+          buf_printf(g_pre, "%s->_rehome = %s();\n", cv,
+                     g_cgp.records_re_home && nt_int(nt, create, "dflt_home", 0) ? "sp_re_home_detached" : "sp_re_home");
+          /* (the box may be new, and its allocation may have promoted the capture) */
+          if (g_cgp.records_re_home) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_gc_wb((void *)%s);\n", cv); }
+        }
+      }
     }
+    /* (a Symbol's Proc and one the compiler wrote for a `&` (no line) are CRuby's C level ones: no frame recorded) */
+    int records = g_cgp.records_re_home && re_lex && g_pre && !symbol && line > 0;
+    if (records) buf_puts(b, "sp_proc_rehome(");
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, %s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                tid, cv, tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) ? "TRUE" : "FALSE", meta.count, meta.args);
+    if (records) buf_printf(b, ", %s->_rehome)", cv);
   }
   if (tramp) buf_puts(b, ")");
   if (fsh >= 0) { buf_puts(b, ", "); emit_boxed(c, fsh, b); buf_puts(b, ")"); }
@@ -27363,6 +27425,7 @@ static void scan_prologue_features(Compiler *c) {
     }
     else if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
+      if (nt_ref(nt, i, "rehome_of") >= 0) g_cgp.records_re_home = 1;
       /* `refine` is dropped rather than emitted (the block's defs are registered
          on the enclosing module), so emit_call never sees it and the failure
          surfaces inside the block instead -- report the refinement itself here,
@@ -27444,6 +27507,8 @@ static void scan_prologue_features(Compiler *c) {
       }
     }
   }
+  for (int i = 0; g_cgp.records_re_home && i < nt->count; i++)
+    if (nt_kind(nt, i) == NK_DefNode) mark_default_literals((NodeTable *)nt, nt_ref(nt, i, "parameters"));
   /* A non-empty symbol table needs the symbol runtime, unless it holds
      nothing but names an FFI directive's arguments spell (the analysis
      interns `ffi_func :f, [:int], :int`'s Symbols too) and no other Symbol

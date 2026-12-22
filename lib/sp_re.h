@@ -250,6 +250,7 @@ void sp_re_frame_pop(sp_re_frame *f);
    the top level), which keeps the frame's registers once it has returned:
    a proc called after runs in those, as CRuby's keeps its home's svar. */
 sp_re_home_box *sp_re_home(void);
+sp_re_home_box *sp_re_home_detached(void);
 void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *home);
 /* A block a method that has a frame of its own runs where it yields (the
    method spliced at its call): the block is its caller's, so it runs in the

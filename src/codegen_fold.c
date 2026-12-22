@@ -11713,6 +11713,44 @@ void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, 
 }
 
 /* See codegen_internal.h. */
+void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int nv = 0; char *ds = NULL;
+  int *vals = source_values(nt, argv, argc, &nv, &ds);
+  /* none matches or reads them: the values run where the binds read them, in the block's frame */
+  int touches = 0, last_effect = -1;
+  for (int i = 0; i < nv; i++) {
+    touches |= subtree_touches_match_regs(c, vals[i]);
+    if (subtree_has_side_effect(c, vals[i])) last_effect = i;
+  }
+  Buf *sv_pre = g_pre; g_pre = b;
+  for (int i = 0; touches && i < nv; i++) {
+    /* a value ahead of one that does something is taken where it stands: a splat's elements and a `**`'s
+       pairs as copies */
+    int held = i < last_effect || value_rebound(c, vals, ds, nv, i, NULL, 0) ||
+               subtree_reads_match_regs(c, vals[i]);
+    emit_arg_first(c, vals[i], held, b);
+    int t = ds[i] == 1 && i < last_effect ? ran_first_temp_of(vals[i]) : -1;
+    if (t >= 0) {
+      TyKind ht = repr_as_ty(c, vals[i]);
+      const char *dup = ht == TY_POLY ? "sp_poly_dup" : ht == TY_SYM_POLY_HASH ? "sp_SymPolyHash_dup" :
+                        ht == TY_STR_POLY_HASH ? "sp_StrPolyHash_dup" : ht == TY_POLY_POLY_HASH ? "sp_PolyPolyHash_dup" :
+                        ht == TY_STR_INT_HASH ? "sp_StrIntHash_dup" : ht == TY_STR_STR_HASH ? "sp_StrStrHash_dup" :
+                        ht == TY_INT_STR_HASH ? "sp_IntStrHash_dup" : ht == TY_INT_INT_HASH ? "sp_IntIntHash_dup" : NULL;
+      if (dup) {
+          emit_indent(g_pre, g_indent);
+          /* (a boxed one is copied where it is a Hash: another value keeps the bind's TypeError) */
+          if (ht == TY_POLY)
+            buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) _t%d = sp_poly_dup(_t%d, 0);\n", t, t, t, t);
+          else buf_printf(g_pre, "_t%d = %s(_t%d);\n", t, dup, t);
+        }
+    }
+  }
+  g_pre = sv_pre;
+  free(vals); free(ds);
+}
+
+/* See codegen_internal.h. */
 void emit_args_before_range_ends(Compiler *c, const int *argv, int argc, Buf *b) {
   int sv = g_arg_range_ends;
   g_arg_range_ends = argc == 1;

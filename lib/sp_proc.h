@@ -23,7 +23,7 @@
 #include "sp_alloc.h"   /* sp_PolyArray, sp_box_sym, sp_box_poly_array, sp_raise_cls */
 #include "sp_string.h"  /* sp_box_str_new */
 
-typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ sp_bool self_set; /* 0: no block of the program made it */ struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */ } sp_Proc;
+typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ sp_bool self_set; /* 0: no block of the program made it */ void *rehome; /* the $~ frame its block was made in (sp_re_home_box; NULL: the top level) */ sp_bool rehome_set; /* rehome is recorded */ struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */ } sp_Proc;
 /* arity: the count this accumulator realizes at -- Proc#curry(n)'s n, else
    the target's required-parameter count (CRuby's min arity, so a variadic
    base realizes on its first call). Carried here so a curry that travels
@@ -73,6 +73,7 @@ static inline sp_Proc *sp_proc_at(sp_Proc *p, const char *file, sp_int line) { i
    answers: only in a program that reads it (proc_binding_selves). A dup or
    clone copies it. (the barrier: boxing the self can collect, and promote
    the proc, ahead of the store) */
+static inline sp_Proc *sp_proc_rehome(sp_Proc *p, void *h) { p->rehome = h; p->rehome_set = 1; return p; }
 static inline sp_Proc *sp_proc_self(sp_Proc *p, sp_RbVal self) { p->self_rb = self; p->self_set = 1; sp_gc_wb((void *)p); return p; }
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *));
 sp_int sp_proc_arity(sp_Proc *p);

@@ -384,6 +384,120 @@ spinel: 1 refusal, nothing written
 == test/reject/bind_call_class_value_block_target.rb [promote] rc=1
 spinel: test/reject/bind_call_class_value_block_target.rb:12: unsupported call: node N (CallNode `bind_call`) recv=CallNode/ty0 argc=1 arg0ty1001
 spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_alias.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_alias.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_alias.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_alias.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_attr.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_attr.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_attr.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_attr.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_block_arg.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_block_arg.rb:3: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_block_arg.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_block_arg.rb:3: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_const_alias.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_const_alias.rb:5: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: test/reject/binding_eval_backref_const_alias.rb:3: warning: uninitialized constant Binding: defined nowhere in the program (raises NameError when reached)
+spinel: test/reject/binding_eval_backref_const_alias.rb:4: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/binding_eval_backref_const_alias.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_const_alias.rb:5: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: test/reject/binding_eval_backref_const_alias.rb:3: warning: uninitialized constant Binding: defined nowhere in the program (raises NameError when reached)
+spinel: test/reject/binding_eval_backref_const_alias.rb:4: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/binding_eval_backref_def_proc.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_def_proc.rb:6: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_def_proc.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_def_proc.rb:6: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_include.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_include.rb:7: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_include.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_include.rb:7: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_nil_binding.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_nil_binding.rb:9: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_nil_binding.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_nil_binding.rb:9: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_own_eval.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_own_eval.rb:6: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_own_eval.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_own_eval.rb:6: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_block.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_passed_block.rb:9: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_block.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_passed_block.rb:9: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_enumerable.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_passed_enumerable.rb:12: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_enumerable.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_passed_enumerable.rb:12: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_enumerator.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_passed_enumerator.rb:8: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_enumerator.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_passed_enumerator.rb:8: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_missing.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_passed_missing.rb:13: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_passed_missing.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_passed_missing.rb:13: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_private.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_private.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_private.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_private.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_private_array.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_private_array.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_private_array.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_private_array.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_private_eval.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_private_eval.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_private_eval.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_private_eval.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_remove_eval.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_remove_eval.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_remove_eval.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_remove_eval.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_undef.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_undef.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_undef.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_undef.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/binding_eval_backref_undef_eval.rb [default] rc=1
+spinel: test/reject/binding_eval_backref_undef_eval.rb:4: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: test/reject/binding_eval_backref_undef_eval.rb:3: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/binding_eval_backref_undef_eval.rb [promote] rc=1
+spinel: test/reject/binding_eval_backref_undef_eval.rb:4: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
+spinel: test/reject/binding_eval_backref_undef_eval.rb:3: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/block_extend_builtin_module.rb [default] rc=1
 spinel: test/reject/block_extend_builtin_module.rb:6: extend of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; extend it unconditionally (see docs/limitations.md)
 == test/reject/block_extend_builtin_module.rb [promote] rc=1

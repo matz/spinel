@@ -10467,6 +10467,220 @@ int desugar_toplevel_instance_exec(Compiler *c) {
   return changed;
 }
 
+/* the name a literal Symbol or String spells, or NULL */
+static const char *binding_eval_lit_name(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  if (k == NK_SymbolNode) return nt_str(nt, a, "value") ? nt_str(nt, a, "value") : nt_str(nt, a, "unescaped");
+  return k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+}
+
+static int binding_eval_name(const char *nm) {
+  return nm && (sp_streq(nm, "proc") || sp_streq(nm, "binding") || sp_streq(nm, "eval"));
+}
+
+/* Is constant n (Proc or Binding) used only to make, test or plainly reopen? Another use may change its methods
+   (a send, class_eval, an include) or hand the class on to code that does. */
+static int binding_eval_const_plain(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par[n];
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (pk == NK_WhenNode) return 1;
+  if (pk == NK_CallNode) {
+    const char *nm = nt_str(nt, p, "name");
+    return nt_ref(nt, p, "receiver") == n && nm && (sp_streq(nm, "new") || sp_streq(nm, "==="));
+  }
+  if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
+    const char *nm = nt_str(nt, par[p], "name");
+    return nm && (sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?"));
+  }
+  if (pk != NK_ClassNode || nt_ref(nt, p, "constant_path") != n || nt_ref(nt, p, "superclass") >= 0) return 0;
+  int body = nt_ref(nt, p, "body"), bn = 0;
+  if (body < 0) return 1;
+  if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *st = nt_arr(nt, body, "body", &bn);
+  for (int i = 0; i < bn; i++)
+    if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) return 0;
+  return 1;
+}
+
+/* May the program give a Proc's or nil's `binding`, Binding#eval, or `proc` in the evaluated String another
+   meaning? It defines or undefines one of the three names, or does more with Proc or Binding than
+   binding_eval_const_plain allows. Then the call keeps its own dispatch. */
+static int binding_eval_redefined(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const definers[] = { "define_method", "define_singleton_method", "alias_method",
+    "undef_method", "remove_method", "attr", "attr_reader", "attr_writer", "attr_accessor", "private", "public",
+    "protected", "module_function", NULL };
+  /* (a def nothing calls is pruned by now; the load record still has it) */
+  if (elab_method_versions(c, "proc") || elab_method_versions(c, "binding") || elab_method_versions(c, "eval")) return 1;
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode) {
+      if (binding_eval_name(nt_str(nt, n, "name")) && !nt_int(nt, n, "node_bi", 0)) return 1;
+    }
+    else if (k == NK_AliasMethodNode) {
+      if (binding_eval_name(binding_eval_lit_name(nt, nt_ref(nt, n, "new_name")))) return 1;
+    }
+    else if (k == NK_UndefNode) {
+      int an = 0; const int *av = nt_arr(nt, n, "names", &an);
+      for (int i = 0; i < an; i++)
+        if (binding_eval_name(binding_eval_lit_name(nt, av[i]))) return 1;
+    }
+    else if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      const char *cn = nt_str(nt, n, "name");
+      if (cn && (sp_streq(cn, "Proc") || sp_streq(cn, "Binding")) && !binding_eval_const_plain(c, n)) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *nm = nt_str(nt, n, "name");
+      if (!nm) continue;
+      int ac = 0, args = nt_ref(nt, n, "arguments"), first = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+      if (is_send_family(nm)) {
+        nm = call_sent_name(nt, n, &first);
+        if (!nm) continue;
+      }
+      int getter = sp_streq(nm, "const_get");
+      if (!getter && !str_in(nm, definers)) continue;
+      for (int i = first; i < ac; i++) {
+        const char *v = binding_eval_lit_name(nt, av[i]);
+        if (getter ? v && (sp_streq(v, "Proc") || sp_streq(v, "Binding")) : binding_eval_name(v)) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* A method that makes a block has a `$~` frame of its own in a program with the setter call (emit_scope_decls_ends),
+   and a block it passes on can then run in that frame where it belongs in its caller's. Which callee runs it where
+   it stands needs the receiver's settled type, so such a program keeps the call's refusal. */
+static int bev_has_literal(const NodeTable *nt, int id) {
+  if (id < 0 || nt_kind(nt, id) == NK_DefNode) return 0;
+  if (nt_kind(nt, id) == NK_BlockNode || nt_kind(nt, id) == NK_LambdaNode) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (bev_has_literal(nt, ch)) return 1;
+  return 0;
+}
+
+/* Does a def named `name`, other than `self`, take a block for a `super` to hand on to? */
+static int bev_super_takes_block(const NodeTable *nt, int self, const char *name) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (d == self || !dn || !name || !sp_streq(dn, name)) continue;
+    int ps = nt_ref(nt, d, "parameters");
+    if ((ps >= 0 && nt_ref(nt, ps, "block") >= 0) || nt_subtree_has_kind(nt, nt_ref(nt, d, "body"), NK_YieldNode))
+      return 1;
+  }
+  return 0;
+}
+
+/* Is `x` a read of the method's block parameter `bp`? */
+static int bev_reads_block(const NodeTable *nt, int x, const char *bp) {
+  const char *nm = x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+  return nm && bp && sp_streq(nm, bp);
+}
+
+static int bev_passes_block(Compiler *c, int id, int def, const char *dname, const char *bp) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) == NK_DefNode) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ForwardingArgumentsNode) return 1;
+  if (k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+    int blk = nt_ref(nt, id, "block"), passed = 0;
+    /* (the block a `&` is rewritten to carries what it forwards) */
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode)
+      passed = nt_ref(nt, blk, "expression") < 0 || bev_reads_block(nt, nt_ref(nt, blk, "expression"), bp);
+    else if (blk >= 0)
+      passed = nt_int(nt, blk, "fwd_yield", 0) || bev_reads_block(nt, nt_ref(nt, blk, "fwd_shape"), bp);
+    if (k == NK_CallNode ? passed : (passed || blk < 0) && bev_super_takes_block(nt, def, dname)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (bev_passes_block(c, ch, def, dname, bp)) return 1;
+  return 0;
+}
+
+/* the name of the `&` parameter of a ParametersNode, or NULL */
+static const char *bev_block_param(const NodeTable *nt, int ps) {
+  if (ps >= 0 && nt_kind(nt, ps) == NK_BlockParametersNode) ps = nt_ref(nt, ps, "parameters");
+  int b = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  return b >= 0 ? nt_str(nt, b, "name") : NULL;
+}
+
+static int binding_eval_block_passed_on(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int body = nt_ref(nt, d, "body"), ps = nt_ref(nt, d, "parameters");
+    const char *dn = nt_str(nt, d, "name");
+    if ((bev_has_literal(nt, body) || bev_has_literal(nt, ps)) && bev_passes_block(c, body, d, dn, bev_block_param(nt, ps))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+        !(is_define_method_name(nm) || is_define_singleton_method_name(nm))) continue;
+    int body = nt_ref(nt, blk, "body");
+    if (bev_has_literal(nt, body) && bev_passes_block(c, body, -1, NULL, bev_block_param(nt, nt_ref(nt, blk, "parameters")))) return 1;
+  }
+  return 0;
+}
+
+/* `blk.binding.eval("proc { |m| $~ = m }")`, which ActiveSupport::SafeBuffer uses so that a block given to gsub
+   sees the match: a Proc that sets $~ in the frame blk was made in. The String is a literal, so the Proc is built
+   where the call is, and its frame is blk's (rehome_of, read where the proc is made). Other eval strings keep
+   their refusal. */
+int desugar_binding_eval_backref(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "binding") < 0) return 0;
+  int changed = 0;
+  int n0 = nt->count;
+  static const char *const calls_of[] = { "eval", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) continue;
+    /* (`b&.binding&.eval` answers nil for a nil b) */
+    if (nt_safe_nav(nt, id) || nt_safe_nav(nt, recv)) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    int blk = nt_ref(nt, recv, "receiver");
+    if (!rnm || !sp_streq(rnm, "binding") || blk < 0 || nt_ref(nt, recv, "arguments") >= 0 ||
+        nt_ref(nt, recv, "block") >= 0) continue;
+    int args = nt_ref(nt, id, "arguments");
+    int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+    if (ac != 1 || !av || nt_kind(nt, av[0]) != NK_StringNode) continue;
+    /* only a Proc's binding: another object's binding or eval is its own method */
+    if (infer_type(c, blk) != TY_PROC || binding_eval_redefined(c) || binding_eval_block_passed_on(c)) continue;
+    const char *txt = nt_str(nt, av[0], "content");
+    if (!txt || strcmp(txt, "proc { |m| $~ = m }") != 0) continue;
+    int sc = c->nscope[id];
+    if (sc < 0 || sc >= c->nscopes) continue;
+    SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
+    /* (the trailing m is the assignment's value) */
+    NodeTable *tmp = sp_parse_snippet_in("proc { |m| $~ = m; m }\n", &sf);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int base = nt->count;
+    int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (d < 0) continue;
+    comp_stamp_new_scope(c, base, sc);
+    nt_node_set_ref(nt, d, "rehome_of", blk);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_str(nt, id, "name", "proc");
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", nt_ref(nt, d, "block"));
+    nt_node_set_ref(nt, id, "rehome_of", blk);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* `binding.local_variable_get(:name)` with a literal symbol naming an in-scope
    local is the idiom for reading a reserved-word parameter (`def f(then:);
    binding.local_variable_get(:then); end`), the only way to reference such a

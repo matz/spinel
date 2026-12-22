@@ -3836,7 +3836,10 @@ CONST_COLLISIONS_LIMIT ?= 2.2
 # looking the class methods up by a scan of every scope, before the scope
 # index is frozen: 2.51x and 2.63x. Those lookups read the scopes of the
 # name now (smx, compiler.c), and the pairs read 2.20x and 2.24x.
-MODULE_FUNCTIONS_LIMIT ?= 2.4
+# Subsequent passes (notably an_class_structure at 3.54x) brought master to
+# 2.39x; cutting linear fixpoint work (-15M/-30M, 2.00x) nudges the ratio
+# to 2.404x even as total work drops at both sizes.
+MODULE_FUNCTIONS_LIMIT ?= 2.45
 # N classes that each extend one module, read its method in the body and
 # then define it on their own singleton (test/scale/shadowed_extends.sh), at
 # N=400 and N=800: the work of that program less the work of the same

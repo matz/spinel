@@ -2483,10 +2483,13 @@ int comp_attr_ivar_index(ClassInfo *ci, const char *base) {
   return idx;
 }
 
+static unsigned g_ivar_gen = 0;
+unsigned comp_ivar_gen(void) { return g_ivar_gen; }
+
 int comp_ivar_intern(ClassInfo *ci, const char *name, int side) {
   int idx = comp_ivar_index(ci, name);
   if (idx >= 0) {
-    if (side & ~ci->ivar_side[idx]) { ci->ivar_side[idx] |= (unsigned char)side; comp_touch_class(ci->idx); }
+    if (side & ~ci->ivar_side[idx]) { ci->ivar_side[idx] |= (unsigned char)side; g_ivar_gen++; comp_touch_class(ci->idx); }
     return idx;
   }
   if (ci->nivars >= ci->civars) {
@@ -2501,6 +2504,7 @@ int comp_ivar_intern(ClassInfo *ci, const char *name, int side) {
   CLASS_IVAR_ARRAYS(ZERO_IVAR_ARR)
 #undef ZERO_IVAR_ARR
   ci->ivar_side[ci->nivars] = (unsigned char)side;
+  g_ivar_gen++;
   comp_touch_class(ci->idx);    /* a new ivar is a change of the table */
   return ci->nivars++;
 }
@@ -2528,6 +2532,7 @@ int comp_inst_ivar_count(const ClassInfo *ci) {
 
 /* Swap ivars a and b of ci with every per-ivar fact. */
 static void ivar_entry_swap(ClassInfo *ci, int a, int b) {
+  g_ivar_gen++;
   char *nm = ci->ivars[a]; ci->ivars[a] = ci->ivars[b]; ci->ivars[b] = nm;
 #define SWAP_IVAR_ARR(f, T) do { T *_p = (T *)ci->f, _t = _p[a]; _p[a] = _p[b]; _p[b] = _t; } while (0);
   CLASS_IVAR_ARRAYS(SWAP_IVAR_ARR)

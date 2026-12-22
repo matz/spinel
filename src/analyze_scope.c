@@ -6482,8 +6482,31 @@ static int body_stmt_assigns_civ(Compiler *c, const NodeTable *nt, int n, const 
   NodeKind k = nt_kind(nt, n);
   if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableTargetNode ||
       k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
-      k == NK_InstanceVariableOperatorWriteNode)
-    return nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivname);
+      k == NK_InstanceVariableOperatorWriteNode) {
+    if (nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivname)) return 1;
+    return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  }
+  /* a write whose value is used, `y = (@x = 9)`, `(@x = 9).tap { }` or
+     `p(@x = 9)`: the write the value holds is the body's */
+  if (k == NK_LocalVariableWriteNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  if (k == NK_ParenthesesNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "body"), ivname);
+  if (k == NK_CallNode) {
+    if (body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "receiver"), ivname)) return 1;
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; av && i < an; i++) if (body_stmt_assigns_civ(c, nt, av[i], ivname)) return 1;
+  }
+  /* ... and the elements such an argument wraps: `foo([@x = 1])`,
+     `foo(k: (@x = 1))`, `foo(*(@x = [1]))` */
+  if (k == NK_ArrayNode || k == NK_KeywordHashNode || k == NK_HashNode) {
+    int m = 0; const int *el = nt_arr(nt, n, "elements", &m);
+    for (int i = 0; i < m; i++) if (body_stmt_assigns_civ(c, nt, el[i], ivname)) return 1;
+    return 0;
+  }
+  if (k == NK_AssocNode)
+    return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "key"), ivname) ||
+           body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  if (k == NK_SplatNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "expression"), ivname);
+  if (k == NK_AssocSplatNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
   /* `@a, @b = 1, 2`: each target, nested ones too */
   if (k == NK_MultiWriteNode || k == NK_MultiTargetNode) {
     static const char *const parts[] = { "lefts", "rights", NULL };

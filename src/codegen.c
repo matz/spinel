@@ -21119,9 +21119,10 @@ static int prog_super_names_class(Compiler *c) {
 }
 
 /* Whether the program has sp_class_user_name: a class method `name` of its own (cls_user_display_mi) that such a
-   message asks */
+   message asks, and that the runtime's NoMethodError texts ask through sp_class_user_name_fn ("undefined method
+   'foo' for an instance of MyClass" for a Class.new class whose name says so, as CRuby asks the class) */
 static int cls_user_name_hook(Compiler *c) {
-  return !g_ext_init_name && prog_has_cls_user_display(c, "name") && prog_super_names_class(c);
+  return !g_ext_init_name && prog_has_cls_user_display(c, "name");
 }
 
 /* sp_super_nomethod_text: the message of such a super, built when it is read (sp_exc_msg_deferred), as CRuby builds
@@ -24420,6 +24421,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");
   if (prog_has_cls_user_display(c, "to_str")) buf_puts(b, "  sp_class_user_to_str_fn = sp_class_user_to_str;\n");
   if (prog_has_cls_user_display(c, "to_hash")) buf_puts(b, "  sp_class_user_to_hash_fn = sp_class_user_to_hash;\n");
+  if (cls_user_name_hook(c)) buf_puts(b, "  sp_class_user_name_fn = sp_class_user_name;\n");
   if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
   if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
   if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");

@@ -2100,6 +2100,20 @@ void compute_reachable(Compiler *c, int typed) {
                    sc->is_ext_method);
     if (is_root) cr_live_reach(&lv, s);
   }
+  /* A class method `name` of a class's or a module's own: a NoMethodError
+     on the class, the module or an instance names it by what that answers
+     (sp_class_user_name_fn), as CRuby's message asks the class, wherever
+     the error is raised; so it is called from no place the program names,
+     and is reached as a root (and the hook is installed, cls_user_name_hook,
+     only where such a def is reached). */
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->is_cmethod || !sc->name || !sp_streq(sc->name, "name") || sc->class_id < 0 || sc->class_id >= c->nclasses ||
+        sc->replaced || sc->entry != ENTRY_NONE || is_builtin_reopen(c->classes[sc->class_id].name))
+      continue;
+    cr_live_call(&lv, sc->class_id, "name");
+    cr_live_reach(&lv, s);
+  }
 
   /* "called_names" tracks every method name reached from any reachable scope.
      Used by alias and prep_to propagation (aliases have no scope of their own). */

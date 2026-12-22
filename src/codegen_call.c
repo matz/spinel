@@ -20222,7 +20222,8 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
                     "(&(\"\\xff\" \"undefined method '%s' for main\")[1])))",
                  vnm, vnm);
     }
-    else if (!at_main && !for_nil && anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
+    else if (!at_main && !for_nil && (comp_class_anonymous(c, vcid) || vrecv < 0 || !vis_recv_class_varies(c, vcid)) &&
+             anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
     /* an object whose class has an instantiated subclass is named by its
        own class, the receiver staged above (sp_nomethod_recv_desc) */
     else if (!at_main && !for_nil && vrecv >= 0 && vis_recv_class_varies(c, vcid)) {
@@ -21026,7 +21027,13 @@ static void emit_gate_msg(Compiler *c, int id, const char *name, const char *tex
     if (hold && !temp) emit_hold_receiver(c, recv, hold, &rb, b);
     buf_puts(b, pre.p);
   }
-  if (text) buf_printf(b, "%s(%s, ", plain ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg", text);
+  /* a class asked for its own name (anon_class_text) is asked once the
+     arguments ran, as CRuby runs them first: its head and class go to the
+     staging call itself, which is handed the arguments evaluated */
+  static const char own[] = "sp_nomethod_own_name_msg(";
+  if (text && plain && !strncmp(text, own, sizeof own - 1) && text[strlen(text) - 1] == ')')
+    buf_printf(b, "sp_stage_recv_args_own_name(%.*s, ", (int)(strlen(text) - sizeof own), text + sizeof own - 1);
+  else if (text) buf_printf(b, "%s(%s, ", plain ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg", text);
   else buf_printf(b, "sp_nomethod_msg%s(\"%s\", ", plain ? "_args" : "", name ? c_lit_text(name) : "?");
   buf_puts(b, rb.p ? rb.p : "sp_box_nil()");
   if (plain) buf_printf(b, ", %s", list.p);
@@ -22643,7 +22650,8 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     return;
   }
   int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
-  int anon = ty_is_object(grt) && comp_class_anonymous(c, ty_object_class(grt)) ? ty_object_class(grt) : -1;
+  int anon = ty_is_object(grt) && (comp_class_anonymous(c, ty_object_class(grt)) ||
+                                   (!repr_dyn_cls(c, grt) && cls_names_itself(c, ty_object_class(grt)))) ? ty_object_class(grt) : -1;
   int dynamic = ty_is_object(grt) && repr_dyn_cls(c, grt) && anon < 0 && plain;
   int boxed = sp_streq(dflt, "sp_box_nil()");
   /* The coercion sites recognize the leading sp_raise_nomethod token. */

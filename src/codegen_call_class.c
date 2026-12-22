@@ -1796,6 +1796,14 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
           return 1;
         }
       }
+      /* a class value: its probe is typed when any class has the method (a
+         class method of one, `def self.m`), so only the run time tells which
+         class the value holds and whether that one has it. Asked by the
+         value's class, as a name read at run time is. */
+      if (recv >= 0 && rt == TY_CLASS && cplan_respond_to_runtime_reaches(c, id, rt)) {
+        emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
+        return 1;
+      }
       /* a class value the probe answers for: nil (the slot's own nil) responds
          to nothing, so the answer is the value's non-nilness */
       if (recv >= 0 && rt == TY_CLASS) {

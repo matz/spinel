@@ -5289,7 +5289,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   /* Share one guarded fallback among arms that test the same class.
      Keep the arms until both the predicate and default emit successfully. */
-  int *mm_left = NULL, nmm_left = 0, mm_pred = -1;
+  int *mm_left = NULL, nmm_left = 0, mm_pred = -1, mm_hold = -1;
   const char *mm_cls = NULL;
   for (int k = 0; k < narm; k++) {
     const char *dn = nt_str(nt, arms[k], "dyn_name");
@@ -5306,6 +5306,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
         if (!mm_left) {
           mm_left = sp_xmalloc((size_t)narm * sizeof(*mm_left));
           mm_pred = arm.predicate;
+          mm_hold = arm.hold;
           mm_cls = arm.cls;
         }
         mm_left[nmm_left++] = arms[k];
@@ -5394,7 +5395,17 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     volatile int g_ok = 0;
     if (mm_ok && !mm_cond.p) {
       ArmProbe gp; arm_probe_begin(c, &gp, &gpre);
-      if (setjmp(g_unsup.recover) == 0) { emit_cond(c, mm_pred, &gc); g_ok = 1; }
+      if (setjmp(g_unsup.recover) == 0) {
+        /* (the receiver the test reads, held ahead of it as the arm held it) */
+        if (mm_hold >= 0) {
+          Buf hb = {0, 0, 0};
+          emit_expr_for_effect(c, mm_hold, &hb);
+          buf_printf(&gpre, "%s; ", hb.p ? hb.p : "(void)0");
+          free(hb.p);
+        }
+        emit_cond(c, mm_pred, &gc);
+        g_ok = 1;
+      }
       else arm_probe_dropped(&gp);
       arm_probe_end(c, &gp, g_ok);
     }

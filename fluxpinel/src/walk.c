@@ -970,9 +970,9 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                                const FxEntry *at, unsigned gen) {
   if (b->cfn) return b->cfn(b->ctx, argc, argv);
   if (!b->node) {
-    if (self) fx_gap("a Symbol block as a class body");
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
-    return fx_send(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1);
+    if (argc == 1) L.kwhash = NULL;
+    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, NULL);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */
   FxFrame *h = b->home;

@@ -1,0 +1,14 @@
+[3, 1]
+[3, 2]
+[3, 1]
+[5, 6]
+[1, 3]
+[1, 9]
+[4, 9]
+[2, 2]
+[[:b, 1], [:a, 3]]
+[[:b, 1], [:a, 3]]
+[[:a, 3], [:b, 1]]
+2
+nil
+ArgumentError: comparison of FalseClass with true failed

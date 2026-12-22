@@ -15679,8 +15679,14 @@ sp_RbVal sp_poly_compact_val(sp_RbVal v) {
   return sp_box_poly_array(sp_poly_compact(v));
 }
 
-/* The answer of a stored find, filter_map, flat_map, partition, group_by,
-   min_by or max_by Enumerator driven by `.with_index { }`, from the elements
+static sp_int sp_enum_with_index_key_cmp(sp_RbVal a, sp_RbVal b) {
+  sp_oint c = sp_sort_key_cmp(a, b);
+  if (c.nil) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed",
+                 sp_poly_class_name(a), sp_poly_cmp_err_repr(b)));
+  return c.v;
+}
+/* The answer of a stored find, find_index, filter_map, flat_map, partition, group_by,
+   min_by, max_by or minmax_by Enumerator driven by `.with_index { }`, from the elements
    the block was given and its answers, as the method with that block
    answers. The block has run for each element. */
 static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items, sp_PolyArray *mapped) {
@@ -15695,12 +15701,32 @@ static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items,
     int want = !strcmp(m, "min_by") ? -1 : 1;
     sp_int best = 0;
     for (sp_int i = 1; i < n; i++) {
-      sp_oint c = sp_sort_key_cmp(mapped->data[i], mapped->data[best]);
-      if (c.nil) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed",
-                     sp_poly_class_name(mapped->data[i]), sp_poly_cmp_err_repr(mapped->data[best])));
-      if (c.v == want) best = i;
+      if (sp_enum_with_index_key_cmp(mapped->data[i], mapped->data[best]) == want) best = i;
     }
     return items->data[best];
+  }
+  if (!strcmp(m, "find_index")) {
+    for (sp_int i = 0; i < n; i++) if (sp_poly_truthy(mapped->data[i])) return sp_box_int(i);
+    return sp_box_nil();
+  }
+  if (!strcmp(m, "minmax_by")) {
+    /* CRuby's walk: two keys meet first, the smaller goes against the min and the larger against the max */
+    sp_int lo = -1, hi = -1;
+    for (sp_int i = 0; i < n; i += 2) {
+      sp_int a = i, z = i + 1 < n ? i + 1 : i;
+      if (z != a) {
+        sp_int c = sp_enum_with_index_key_cmp(mapped->data[a], mapped->data[z]);
+        if (c == 0) z = a;
+        else if (c > 0) { a = z; z = i; }
+      }
+      if (lo < 0) { lo = a; hi = z; continue; }
+      if (sp_enum_with_index_key_cmp(mapped->data[a], mapped->data[lo]) < 0) lo = a;
+      if (sp_enum_with_index_key_cmp(mapped->data[z], mapped->data[hi]) > 0) hi = z;
+    }
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    sp_PolyArray_push(r, lo >= 0 ? items->data[lo] : sp_box_nil());
+    sp_PolyArray_push(r, hi >= 0 ? items->data[hi] : sp_box_nil());
+    return sp_box_poly_array(r);
   }
   if (!strcmp(m, "group_by")) {
     sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
@@ -15861,7 +15887,7 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
     return sp_enum_with_index_by_method(m[0] == 'd' ? "find" : "flat_map", items, mapped);
   if (m && (!strcmp(m, "find") || !strcmp(m, "filter_map") || !strcmp(m, "flat_map") ||
             !strcmp(m, "partition") || !strcmp(m, "group_by") ||
-            !strcmp(m, "min_by") || !strcmp(m, "max_by")))
+            !strcmp(m, "min_by") || !strcmp(m, "max_by") || !strcmp(m, "minmax_by") || !strcmp(m, "find_index")))
     return sp_enum_with_index_by_method(m, items, mapped);
   if (!keep && !drop) return sp_enum_with_index_result(e, mapped);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);

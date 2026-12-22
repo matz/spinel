@@ -6637,7 +6637,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
      one defined only after the call) */
   if (recv >= 0 && sp_streq(name, "members") && argc == 0) {
     int mci = record_recv_class(c, recv);
-    if (mci >= 0 && call_target(c, id, mci, name, CT_CMETHOD, NULL) < 0) {
+    if (mci >= 0 && !cplan_has_method(c, id, mci, name, CT_CMETHOD)) {
       ClassInfo *mcl = &c->classes[mci];
       int rm = ++g_tmp;
       buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", rm, "");
@@ -6673,7 +6673,7 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
      spinel has no separate nil-class answer here, so report false). */
   if (recv >= 0 && sp_streq(name, "keyword_init?") && argc == 0) {
     int kci = record_recv_class(c, recv);
-    if (kci >= 0 && call_target(c, id, kci, name, CT_CMETHOD, NULL) < 0) {
+    if (kci >= 0 && !cplan_has_method(c, id, kci, name, CT_CMETHOD)) {
       int kw = c->classes[kci].kw_init;
       buf_puts(b, kw == 1 ? "sp_box_bool(TRUE)" : kw == -1 ? "sp_box_bool(FALSE)" : "sp_box_nil()");
       return 1;

@@ -496,6 +496,10 @@ typedef struct BuiltinOp {
 static inline int bop_returns_handle(const BuiltinOp *op) {
   return op && (op->flags & BOPF_RET_HANDLE) != 0;
 }
+/* True when row is a zero-argument BOPE_TEMPLATE whose C template uses only
+   $r or only $S (never both, no other placeholders, and $S only on TY_STRING).
+   Sets *uses_handle_out to 1 for $S, 0 for $r. */
+int bop_is_zero_template(const BuiltinOp *row, int *uses_handle_out);
 
 /* A row's recv may name a family of kinds rather than one; a caller looks
    the family up with the family's value. Not a TyKind any value has. */

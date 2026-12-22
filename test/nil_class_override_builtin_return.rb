@@ -32,7 +32,7 @@ class NilClass
   def succ = :nil_succ
   def to_s = 777
   def undump = "nil_undump"
-  def slice(a, b) = "nil_slice"
+  def slice(a, b) = [:nil_slice, a, b]
   def casecmp?(x) = false
   def gcdlcm(x) = [0, 0]
   def hash = "nil_hash"
@@ -215,6 +215,13 @@ def t_param_tr_nil(f, g)
   s.tr(a, "x")
 end
 
+def t_slice_nil_arg(fs, fn)
+  s = fs ? "abc" : nil
+  n = fn ? 1 : nil
+  return s.slice(0, 1) if fs && !fn
+  s.slice(n, 1)
+end
+
 def t_str_disp(f)
   s = f ? "D" : nil
   s.display
@@ -244,6 +251,7 @@ p [:str_succ,   t_str_succ(true),       t_str_succ(false)]
 p [:str_tos,    t_str_tos(true),        t_str_tos(false)]
 p [:undump,     t_undump(true),         t_undump(false)]
 p [:slice,      t_slice(true),          t_slice(false)]
+p [:slice_narg, t_slice_nil_arg(true, true), t_slice_nil_arg(false, true), t_slice_nil_arg(false, false)]
 p [:casecmp,    t_casecmp(true),        t_casecmp(false)]
 p [:gcdlcm,     t_gcdlcm(true),         t_gcdlcm(false)]
 p [:int_hash,   t_int_hash(true).is_a?(Integer), t_int_hash(false)]

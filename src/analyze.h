@@ -1532,6 +1532,8 @@ const char *vis_arg_name(const NodeTable *nt, int arg);   /* a Symbol or String 
 const char *class_def_key(const Compiler *c, int def_node);
 const char *class_def_bare_key(const Compiler *c, int def_node);
 void class_def_set_body(NodeTable *nt, int def_node, int body);   /* its body statements, as a pass rebuilds them */
+/* output call id has no block, or one its value form can drop (analyze_infer.c) */
+int an_output_block_ok(Compiler *c, int id);
 int class_def_body(const NodeTable *nt, int def_node);   /* its body statements, -1 for none */
 int class_def_super(const NodeTable *nt, int def_node);   /* its superclass reference, -1 for none */
 int an_class_parent(Compiler *c, int k);   /* also before resolve_parents */

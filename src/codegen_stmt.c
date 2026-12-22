@@ -1027,6 +1027,15 @@ static int tail_output_has_value(const char *nm) {
 }
 
 static void system_refuse_unsupported(Compiler *c, int id, const int *argv, int argc);
+/* p or pp with a block its value form drops: as the last expression of a block or a method it answers its
+   argument, as without one, where the statement form answers nothing */
+int output_tail_drops_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  return nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") < 0 &&
+         (is_inspect_print(nt_str(nt, id, "name")) || sp_streq(nt_str(nt, id, "name"), "putc")) &&
+         an_output_block_ok(c, id);
+}
+
 /* Hold the Ruby operands before converting the command and its arguments. */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -24091,7 +24100,9 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      or from the arm of a class with an each of its own. */
   int is_tail_fwd_proc = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
                          iter_fwd_proc_to_driver(c, id);
-  if (!is_tail_loop && !is_tail_valued && !is_tail_recv_val && !is_tail_fwd_proc &&
+  /* p, pp and putc with a block their value form drops answer their argument, as without one */
+  int is_tail_output = output_tail_drops_block(c, id);
+  if (!is_tail_loop && !is_tail_valued && !is_tail_recv_val && !is_tail_fwd_proc && !is_tail_output &&
       k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
       !call_breaks(c, id) &&
       emit_iteration_stmt(c, id, b, indent)) {

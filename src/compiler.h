@@ -2430,6 +2430,8 @@ typedef struct {
     int built, n, raw;
     unsigned gen;
   } shadow;
+  /* Monotonic flag set once any top-level singleton scope (class_id<0 && is_cmethod && !is_proc_form) exists. */
+  unsigned char has_main_sg;
   /* Lazy per-scope cache of value-position return leaves (comp_method_leaves,
      analyze_pass.c). Invalidated O(1) via gen bump when AST/scope shape
      changes; each entry also verifies m->body matches. Freed in comp_free. */
@@ -2511,8 +2513,11 @@ void comp_scope_note_name(Compiler *c, int s);
    the scope under its name, comp_scope_note_name) */
 static inline void comp_touch_scope_shape(Compiler *c, int idx) {
   c->scope_edit_gen++;
-  { const char *sn = idx >= 0 && idx < c->nscopes ? c->scopes[idx].name : NULL;
-    if (sn && sn[0] == 'i' && (!strcmp(sn, "instance_eval") || !strcmp(sn, "instance_exec"))) c->scope_ie_gen++; }
+  if (idx >= 0 && idx < c->nscopes) {
+    const Scope *sc = &c->scopes[idx];
+    if (sc->name && sc->name[0] == 'i' && (!strcmp(sc->name, "instance_eval") || !strcmp(sc->name, "instance_exec"))) c->scope_ie_gen++;
+    if (sc->class_id < 0 && sc->is_cmethod && !sc->is_proc_form) c->has_main_sg = 1;
+  }
   if (idx < c->scope_min_dirty) c->scope_min_dirty = idx; comp_touch_scope(idx); comp_scope_note_name(c, idx); }
 /* Rename an existing scope (transferring ownership of `owned_name`; frees the
    previous name when `free_old` is non-zero), bumping scope_name_gen so

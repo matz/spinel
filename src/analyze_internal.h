@@ -487,7 +487,16 @@ typedef struct {
   unsigned char flags;
   TyKind ret;
 } AnPolyRule;
-const AnPolyRule *an_poly_rule_find(Compiler *c, const AnPolyRule *rules, const char *name,
+enum { AN_POLY_TBL_CAP = 128, AN_POLY_TBL_MAX = 64 };
+typedef struct {
+  const AnPolyRule *rules;
+  signed char head[AN_POLY_TBL_CAP];
+  signed char next[AN_POLY_TBL_MAX];
+  unsigned char built;
+} AnPolyRuleTable;
+const AnPolyRule *an_poly_rule_find_h(Compiler *c, AnPolyRuleTable *tbl, const char *name,
+                                      unsigned name_hash, int argc, const int *argv, int has_blk);
+const AnPolyRule *an_poly_rule_find(Compiler *c, AnPolyRuleTable *tbl, const char *name,
                                     int argc, const int *argv, int has_blk);
 /* where the program's own method of a definer's name sits (an_user_method_kinds):
    the self a receiverless call of the name could reach it from */

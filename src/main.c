@@ -1951,9 +1951,10 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   s_add_arg(cmd, c_path);
   *cc_src_end = cmd->p ? strlen(cmd->p) : 0;
   bi_put(bi, "source", c_path);
-  /* the markers around spinel's own code: native ELF and Mach-O hosts, not
-     a cross width (the objects are the host's) */
-  int text_marks = !o->target_wasi && !o->target_em && !cc_newlib && !target_i386 && !(cc_width_flag && *cc_width_flag);
+  /* the markers around spinel's own code: native ELF and Mach-O hosts. A
+     32-bit spinel's -m32 (cc_width_flag) is its own width, which its
+     runtime archive and the markers beside it were built for. */
+  int text_marks = !o->target_wasi && !o->target_em && !cc_newlib;
 #if defined(_WIN32)
   text_marks = 0;
 #endif

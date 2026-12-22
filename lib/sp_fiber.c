@@ -469,7 +469,7 @@ static int sp_fiber_null_ok = 0;
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #endif
-#if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
+#if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
 /* (the C runtime's entry, first in the main text, after the cold, startup
    and hot sections the linker gathers from every input) */
 extern char _start[] __attribute__((weak));
@@ -490,7 +490,7 @@ static void sp_fiber_null_bounds(void) {
 #if defined(__APPLE__) && (defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__))
   unsigned long sz = 0;
   lo = (uintptr_t)getsectiondata(&_mh_execute_header, "__TEXT", "__text", &sz);
-#elif (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
+#elif (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
   lo = (uintptr_t)_start;
 #endif
   uintptr_t xb = sp_fiber_text_marks[0], xe = sp_fiber_text_marks[1], hi = sp_fiber_text_marks[2];
@@ -516,6 +516,10 @@ static uintptr_t sp_fiber_fault_pc(void *uctx) {
   return (uintptr_t)uc->uc_mcontext.mc_rip;
 #elif defined(__FreeBSD__) && defined(__aarch64__)
   return (uintptr_t)uc->uc_mcontext.mc_gpregs.gp_elr;
+#elif defined(__linux__) && defined(__i386__)
+  return (uintptr_t)uc->uc_mcontext.gregs[REG_EIP];
+#elif defined(__FreeBSD__) && defined(__i386__)
+  return (uintptr_t)uc->uc_mcontext.mc_eip;
 #else
   return 0;
 #endif

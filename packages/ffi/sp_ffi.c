@@ -148,11 +148,12 @@ void sp_ffi_write_bytes(sp_int p, const char *s, sp_int off, sp_int n) {
    `n`: the copy read `n` bytes from a one-byte literal. It raises
    NoMemoryError, as CRuby's ffi does for a MemoryPointer it cannot allocate
    and as the runtime's own recoverable allocations do (sp_fiber.c), and keeps
-   the old buffer. */
+   the old buffer. The buffer is per-worker: with one for all of them, two that
+   grew it at once freed the same block. */
 const char *sp_ffi_zero_bytes(sp_int n) {
   if (n < 0) n = 0;
   sp_ffi_check_bin_len(n);
-  static char *zeros = NULL; static sp_int zcap = 0;
+  static SP_TLS char *zeros = NULL; static SP_TLS sp_int zcap = 0;
   if (n > zcap) {
     char *grown = calloc(1, (size_t)n + 1);
     if (!grown) sp_raise_cls("NoMemoryError", "failed to allocate memory");

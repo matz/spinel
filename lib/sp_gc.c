@@ -20,6 +20,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include "sp_marshal.h"   /* sp_marshal_vt -- the instance lives here (always linked) */
+SP_TLS int sp_sig_fault_unsafe = 0;
 void sp_str_lcache_clear(void);   /* lib/sp_alloc.c: this thread's string-length cache */
 /* ---- Globals shared with the generated TU (declared extern in sp_gc.h) ---- */
 SP_TLS void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */

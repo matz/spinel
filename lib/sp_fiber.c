@@ -610,7 +610,6 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
 #endif
 void (*sp_stack_overflow_raise_fn)(void) = 0;
 void (*sp_sig_null_raise_fn)(void) = 0;   /* (see sp_fiber_null_fault_here) */
-SP_TLS int sp_sig_fault_unsafe = 0;
 /* the addresses of the link's three markers (sp_fiber_ext_begin,
    sp_fiber_ext_end, sp_fiber_text_end), each set by its own object's
    constructor: 0 for one the link left out (lib/textmark/) */

@@ -3340,7 +3340,7 @@ typedef struct {
   int table;
   int arm, name_arg, guard, mi;  /* missing arm, symbol operand, guard and shareable method, or -1 */
 } CplanSendFallback;
-typedef struct { int skip, predicate; const char *cls; } CplanSendRoute;
+typedef struct { int skip, predicate, hold; const char *cls; } CplanSendRoute;  /* hold: the write the predicate reads, or -1 */
 CplanSendKind cplan_send_kind(Compiler *c, int id);
 /* block is the operand after resolving forwarding. A literal that
    arrives through &block still belongs to the inlining site. */

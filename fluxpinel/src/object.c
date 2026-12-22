@@ -3641,6 +3641,14 @@ static int fx_has_kernel(const FxClass *k) {
   return 0;
 }
 
+/* Whether the table tells the methods of the native class k: k has a row,
+   or a native superclass of k has one (a subclass of
+   Thread::Backtrace::Location or of Binding). */
+static int fx_native_has_row(const FxClass *k) {
+  for (; k && k->native; k = k->super) if (fx_rs_has_row(k->name)) return 1;
+  return 0;
+}
+
 /* method_defined?(name, inherit = true) and its kin. A method of the
    program answers by its visibility. With no such method, a class of the
    program has the methods of Object and Kernel only; any other builtin
@@ -3663,7 +3671,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
        the methods of the features of the runtime too (tools/responds_gen.rb);
        a miss is no method for a query without private, as CRuby has few
        protected builtin methods */
-    int d = (k->native && !k->native_sub && !fx_rs_has_row(k->name)) ? -1 : fx_rs_defined(k, n, inherit);
+    int d = (k->native && !k->native_sub && !fx_native_has_row(k)) ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
     if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
     /* the private builtin methods of the class and its ancestors, which
@@ -3688,7 +3696,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
 static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
-  if (k->native && !k->native_sub && !fx_rs_has_row(k->name)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
+  if (k->native && !k->native_sub && !fx_native_has_row(k)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);

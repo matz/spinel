@@ -1,0 +1,7 @@
+"NameError: undefined method 'foo' for class '#<Class:0x..>'"
+"NameError: undefined method 'foo' for class '#<Class:0x..>'"
+:bar
+"NameError: undefined method 'foo' for class '#<Class:0x..>'"
+"NameError: undefined method 'foo' for class '#<Class:0x..>'"
+"NameError: undefined method 'foo' for class 'K2'"
+false

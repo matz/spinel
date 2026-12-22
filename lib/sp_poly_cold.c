@@ -23765,7 +23765,9 @@ SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
   const char *cn = sp_poly_class_name(v);
   if (v.tag == SP_TAG_CLASS && cn && strcmp(cn, "Class") == 0)
     return sp_sprintf("undefined method '%s' for class '#<Class:%s>'", m, sp_class_val_display(v));
-  return sp_sprintf("undefined method '%s' for class '%s'", m, cn);
+  /* (an object's class by its display, as CRuby names it: an anonymous class is `#<Class:0x...>`, not the
+     compiler's own name for it) */
+  return sp_sprintf("undefined method '%s' for class '%s'", m, v.tag == SP_TAG_OBJ ? sp_poly_obj_class_display(v) : cn);
 }
 
 sp_bool sp_poly_range_exclude_end_p(sp_RbVal v) {

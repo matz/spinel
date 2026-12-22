@@ -11814,9 +11814,35 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
    that may define without it is no such case: a later macro call of the
    class body is declined for that already (the macro's own run is not:
    a known gap, as before this ask) */
+/* Does the program hold a send of a computed name (a send-family call whose
+   name the source does not spell) anywhere? Where it holds none, the two
+   asks below answer alike (watch_state reads only such a call), so neither
+   walks: asked for each statement a macro's run left as written, each
+   walked the methods the statement calls and the program's stored and held
+   code again (test/scale/held_code_asks.sh). Kept while the table's shape
+   and names stand. */
+static int lr_any_computed_send(Compiler *c) {
+  static const NodeTable *m_nt;
+  static int m_count = -1, m_ans;
+  static unsigned m_ver;
+  static unsigned long m_edits;
+  const NodeTable *nt = c->nt;
+  unsigned long ed = nt->edits - nt->int_edits;
+  if (m_nt == nt && m_count == nt->count && m_ver == nt->version && m_edits == ed) return m_ans;
+  int ans = 0;
+  for (int n = 0; n < nt->count && !ans; n++) {
+    NT_WORK();
+    if (nt_kind(nt, n) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, n, "name");
+    int used = 0;
+    ans = nm && is_send_family(nm) && !call_sent_name(nt, n, &used);
+  }
+  m_nt = nt; m_count = nt->count; m_ver = nt->version; m_edits = ed; m_ans = ans;
+  return ans;
+}
 int elab_stmt_sends_computed(Compiler *c, int stmt) {
   LoadRecord *r = c->lrec;
-  return r && (r->recorded || r->walk) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
+  return r && (r->recorded || r->walk) && lr_any_computed_send(c) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
          !lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 0, 0);
 }
 /* The single def a copy in a body can see. A body called once takes its call's

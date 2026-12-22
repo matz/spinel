@@ -1430,10 +1430,10 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, T
   else {
     if (comp_ntype_settled(c, id) != TY_POLY || !yield_operand(c, av[0]) || !sp_yield_site_type(c, av[0], &at)) return 0;
     if (rt == TY_UNKNOWN) rt = nt_kind(nt, recv) == NK_CallNode ? comp_ntype_settled(c, recv) : repr_as_ty(c, recv);
-    /* a reopened operator answers its method's type at every site */
-    if (!cplan_builtin_call(c, id) && comp_builtin_kind_reopen_mi((Compiler *)c, id, rt, op) >= 0) return 0;
     if (ty_scalar_arith_result(op, rt, at) == TY_UNKNOWN) return 0;
   }
+  /* a reopened operator answers its method's type, not the operands' */
+  if (comp_number_op_reopened((Compiler *)c, id, rt, op)) return 0;
   if (ty_is_string(rt)) {
     if (sp_streq(op, "+") || sp_streq(op, "*") || sp_streq(op, "%")) {
       *out = TY_STRING; return 1;

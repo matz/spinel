@@ -4724,7 +4724,7 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
     const char *op = nt_str(nt, node, "name");
     TyKind at, num;
     if (!yield_recv_chain_kind(c, rhs, bt, &at)) return 0;
-    num = ty_scalar_arith_result(op, rk, at);
+    num = comp_number_op_reopened(c, node, rk, op) ? TY_UNKNOWN : ty_scalar_arith_result(op, rk, at);
     if (num != TY_UNKNOWN) {
       *out = num == TY_INT && g_promote_mode && !sp_streq(op, "%") ? TY_POLY : num;
       return 1;
@@ -14720,6 +14720,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            answers a Float, which took the other site's Integer slot. */
         if (wn && ac == 1 && recv >= 0 && nt_paren_single(nt, av[0]) == id &&
             (is_add_sub_mul(wn) || is_div_or_mod(wn)) &&
+            !comp_number_op_reopened(c, w, comp_ntype(c, recv), wn) &&
             yield_operand_answers_differ(c, ymi, wn, comp_ntype(c, recv))) { *out = TY_POLY; return 1; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)

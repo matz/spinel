@@ -3336,6 +3336,7 @@ int        comp_arysub_builtin(Compiler *c, int cid);
 int        comp_arysub_builtin_name(Compiler *c, int id, int cid, const char *n);
 int        comp_arysub_reopen(Compiler *c, int cid);
 int        comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name);
+int        comp_number_op_reopened(Compiler *c, int id, TyKind t, const char *op);
 int        comp_yield_chain_reopened(Compiler *c, int call);
 /* Record method `name`'s visibility on a class (overwrite-or-append). */
 void       comp_method_vis_set(ClassInfo *ci, const char *name, int kind);

@@ -13726,6 +13726,18 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   /* So is a yield whose block leaves by a jump at this site (`pick { return
      :r }`): its slot is this splice's, typed for this site, where the yield
      is typed for every site of its method (yield_hands_no_value) */
+  /* ...and so is a parenthesized list or a conditional of no type, the arm
+     of a type clone its calls cannot take (each raises NoMethodError, its
+     placeholder a box): it runs for its raise, and the slot takes its nil */
+  { NodeKind tk = nt_kind(c->nt, node);
+    TyKind st = (g_cg.fn.res.var && g_cg.fn.res.ty != TY_UNKNOWN) ? g_cg.fn.res.ty : g_cg.fn.ret_type;
+    if ((tk == NK_ParenthesesNode || tk == NK_IfNode || tk == NK_UnlessNode) && st != TY_UNKNOWN && !ty_is_nil_or_void(st) &&
+        repr_of(c, node).as_ty == TY_UNKNOWN && repr_of(c, node).kind != RK_BOXED) {
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
+      emit_ret_nil(c, st, b);
+      buf_puts(b, ")");
+      return;
+    } }
   if (yield_hands_no_value(c, node)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
     emit_ret_nil(c, (g_cg.fn.res.var && g_cg.fn.res.ty != TY_UNKNOWN) ? g_cg.fn.res.ty : g_cg.fn.ret_type, b);

@@ -22064,6 +22064,15 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           emit_poly_unboxed(c, val, rhst, op_assign_int_conv(TY_INT, op), b);
           buf_puts(b, "))); break; }\n");
         }
+        else if (ty_is_array(ivt) || ivt == TY_POLY_ARRAY) {
+          /* an Array slot: the Array's own operator, as the typed receiver's arm takes it */
+          char aref[320]; snprintf(aref, sizeof aref, "_o->iv_%s", iv_c(rn));
+          if (!emit_array_op_assign(c, aref, ivt, op, val, b)) {
+            unplaced = 1;
+            buf_printf(b, "sp_raise_poly_nomethod(\"%s=\", _t%d); ", attr, trecv);
+          }
+          emit_indent(b, indent + 1); buf_puts(b, "break; }\n");
+        }
         else {
           char lval[320]; snprintf(lval, sizeof lval, "_o->iv_%s", iv_c(rn));
           char ont[200], ocl[200];

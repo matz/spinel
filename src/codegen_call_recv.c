@@ -8154,6 +8154,16 @@ static int str_pattern_always_wrong(Compiler *c, int node) {
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) {
   TyKind t = repr_as_ty(c, sep);
   if (!str_pattern_always_wrong(c, sep) && !ty_is_untyped(t)) {
+    /* (a limit that allocates collects a separator made first: C leaves
+       the operands' order to the compiler, and clang runs them left to
+       right) */
+    if (operand_may_allocate(c, sep) && operand_may_allocate(c, lim)) {
+      int ts = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = ", ts); emit_str_pattern_expr(c, sep, b);
+      buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_str_split_limit(%s, _t%d, ", ts, r, ts);
+      emit_int_expr(c, lim, b); buf_puts(b, "); })");
+      return;
+    }
     buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, sep, b);
     buf_puts(b, ", "); emit_int_expr(c, lim, b); buf_puts(b, ")");
     return;

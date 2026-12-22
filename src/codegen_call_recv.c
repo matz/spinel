@@ -20946,9 +20946,17 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
           buf_printf(b, "({ sp_RbVal _t%d = sp_poly_ary_chk(", tv); emit_expr(c, recv, b);
           buf_printf(b, ", \"pack\", 0); SP_GC_ROOT_RBVAL(_t%d); ", tv);
         }
+        /* (a format that allocates collects a receiver the call made
+           first: C leaves the operands' order to the compiler, and clang
+           runs them left to right) */
+        Buf rb = {0};
+        int hold = !chk && operand_may_allocate(c, argv[0]);
+        int held = hold && hold_recv_open(c, recv, repr_as_ty(c, recv), b, &rb);
         buf_puts(b, "sp_poly_pack(");
         if (chk) buf_printf(b, "_t%d", tv);
+        else if (hold) buf_puts(b, rb.p ? rb.p : "");
         else emit_expr(c, recv, b);
+        free(rb.p);
         buf_puts(b, ", ");
         /* a boxed format unboxes to the const char * slot, and a format of
            another class takes the String slot's conversion, as the typed
@@ -20956,7 +20964,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         if (fmt_t != TY_STRING) emit_str_expr(c, argv[0], b);
         else emit_expr(c, argv[0], b);
         buf_puts(b, ")");
-        if (chk) buf_puts(b, "; })");
+        if (chk || held) buf_puts(b, "; })");
         c->args_in_call = recv;
         return 1;
       }

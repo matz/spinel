@@ -11566,6 +11566,15 @@ static char *pr_writer_base(const char *name) {
   base[strlen(name) - 1] = '\0';
   return base;
 }
+/* A method in `cid`'s chain that reflection must not report: a
+   compiler-synthesized helper, or a generated Struct iterator on a Data
+   class. */
+static int method_hidden_from_reflection(Compiler *c, int cid, const char *m) {
+  if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, cid, m)) return 1;
+  if (class_struct_kind(c, cid) != 2) return 0;
+  int mi = comp_method_in_chain(c, cid, m, NULL);
+  return mi >= 0 && scope_is_struct_synth(c, mi);
+}
 /* Whether the final tables hold name on cls's side as a method of it: the
    method mi the table lookup found, an accessor or an alias; mi is the
    generated iterator of a Struct or a Data class (unless CT_REACH: what a

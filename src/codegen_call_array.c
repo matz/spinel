@@ -2417,7 +2417,7 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
     Buf cb; TyKind mret;
     /* (a reopening's own `<<` is sp_poly_shl's user arm) */
     if (k < 0 || k >= c->nclasses || !c->classes[k].is_native_class || !c->classes[k].instantiated ||
-        call_target(c, id, k, "<<", CT_METHODS, NULL) >= 0)
+        cplan_has_method(c, id, k, "<<", CT_METHODS))
       continue;
     if (ta < 0) { ta = ++g_tmp; tr = ++g_tmp; }
     if (!poly_native_arm_call(c, k, "<<", 1, argv, &ta, &aty, NULL, t, &cb, &mret, NULL)) continue;
@@ -3091,7 +3091,7 @@ int frange_index_view(Compiler *c, int id, ViewMark *save) {
   for (int i = 0; i < n; i++) any |= repr_as_ty(c, argv[i]) == TY_FLOAT_RANGE;
   if (!any) return 0;
   int ci = comp_core_class(c, str ? CORE_STRING : CORE_ARRAY);
-  if (ci >= 0 && call_target(c, id, ci, nm, 0, NULL) >= 0) return 0;
+  if (ci >= 0 && cplan_has_method(c, id, ci, nm, 0)) return 0;
   ViewMark mark = view_mark();
   int held = subtree_is_pure_read(c, recv), done = 0;
   for (int i = 0; i < n; i++) {

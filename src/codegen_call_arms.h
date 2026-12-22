@@ -165,7 +165,6 @@ void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv)
 extern const char *const enumerable_names[];
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
-int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b);

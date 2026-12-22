@@ -35070,3 +35070,12 @@ int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name) {
   return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
          !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
 }
+
+int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = c->classes[k].name;
+    if (!cn || !(is_builtin_reopen(cn) || is_builtin_method_host_name(cn))) continue;
+    if (comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL)) return 1;
+  }
+  return 0;
+}

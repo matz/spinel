@@ -20467,6 +20467,9 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                  boxed nil, as the poly receiver's dispatch below holds it */
               int nil_rhs = (ty_is_nil_or_void(at));
               if (nil_rhs) at = TY_POLY;
+              /* (so is one of no type, a call no class answers that raises: held boxed) */
+              int untyped_rhs = at == TY_UNKNOWN;
+              if (untyped_rhs) at = TY_POLY;
               int tp = ++g_tmp, tval = ++g_tmp;
               emit_indent(b, indent);
               Buf rv = {0}, valb = {0}, *sv_pre = g_pre;
@@ -20481,6 +20484,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
               free(rv.p);
               g_pre = b;
               if (nil_rhs) buf_puts(&valb, "sp_box_nil()");
+              else if (untyped_rhs) emit_boxed(c, argv[0], &valb);
               else emit_expr(c, argv[0], &valb);
               g_pre = sv_pre;
               emit_ctype(c, at, b); buf_printf(b, " _t%d = %s;", tval, valb.p ? valb.p : "0");

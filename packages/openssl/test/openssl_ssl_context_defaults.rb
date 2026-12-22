@@ -1,11 +1,10 @@
-# A fresh SSLContext verifies nothing until set_params or a writer says so, and a verify_mode that is no number
-# raises when the context is set up
+# A verify_mode that is no number raises when the context is set up (a fresh context's own mode, which is not
+# CRuby's, is packages/openssl/test/openssl_ssl_context_verifies_by_default.rb)
 # spinel: int64
 require "openssl"
 require "socket"
 
 c = OpenSSL::SSL::SSLContext.new
-p c.verify_mode, c.verify_hostname
 c.set_params
 p c.verify_mode, c.verify_hostname
 
@@ -65,7 +64,7 @@ end
 end
 
 # an omitted context is a fresh one; an explicit nil, or a value that is no context, is a TypeError
-p OpenSSL::SSL::SSLSocket.new(io).context.verify_mode
+p OpenSSL::SSL::SSLSocket.new(io).context.class
 [nil, 1, "x"].each do |context|
   OpenSSL::SSL::SSLSocket.new(io, context)
   puts "ok"

@@ -114,6 +114,8 @@ end
 
 # once connected: a name with a leading "." is no subdomain pattern
 c = OpenSSL::SSL::SSLContext.new
+c.verify_mode = OpenSSL::SSL::VERIFY_NONE
+c.verify_hostname = false
 tls = OpenSSL::SSL::SSLSocket.new(TCPSocket.new("127.0.0.1", PORT), c)
 tls.connect
 ["turn.jayang-dong.example", ".jayang-dong.example", ".example", "other.example", nil, :localhost, 5].each do |name|

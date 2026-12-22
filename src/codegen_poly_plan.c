@@ -1117,7 +1117,7 @@ static void emit_poly_index_cases(TyKind ret, int tr, int tv, const char *idxref
 static int recv_user_cdefines(Compiler *c, int id, const char *name) {
   if (g_arm.builtin_arm) return 0;
   for (int uk = 0; uk < c->nclasses; uk++)
-    if ((call_target(c, id, uk, name, CT_CMETHOD, NULL) >= 0 ||
+    if ((cplan_has_method(c, id, uk, name, CT_CMETHOD) ||
          cls_sg_accessor_first(c, id, uk, name, 0)) &&
         poly_cls_value_reaches(c, id, uk))
       return 1;
@@ -1312,7 +1312,7 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
        all and became the terminal raise. */
     int is_call = comp_poly_arm_defines(c, k, name) ||
                   (nt_ref(nt, id, "block") >= 0 && c->classes[k].is_native_class &&
-                   call_target(c, id, k, name, 0, NULL) >= 0);
+                   cplan_has_method(c, id, k, name, 0));
     if (is_call || (!c->classes[k].is_native_class && call_attr_target(c, id, k, name, CT_ATTR, NULL))) ncand++;
     /* The root decision counts only the arms the switch below will carry:
        a class no reachable code constructs gets no arm, so it must not
@@ -1389,7 +1389,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
   int done = 0;
   { int obj_cls = comp_core_class(c, CORE_OBJECT);
     MethodLookup ml = { .def_class = -1 };
-    int obj_mi = obj_cls >= 0 ? call_target(c, id, obj_cls, name, 0, &ml) : -1;
+    int obj_mi = obj_cls >= 0 ? cplan_method_target(c, id, obj_cls, name, 0, &ml) : -1;
     int has_target = obj_mi >= 0 && ml.def_class == obj_cls;
     if (!has_target) {
       obj_mi = cplan_root_top_default(c, id, name);
@@ -1528,7 +1528,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
    them)? The dispatch key then keeps a non-object value off it. */
 int poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a) {
   if (argc == 0) {
-    int cls0_mi = c->nclasses > 0 ? call_target(c, call, 0, name, 0, NULL) : -1;
+    int cls0_mi = c->nclasses > 0 ? cplan_method_target(c, call, 0, name, 0, NULL) : -1;
     char cls0_exp[600];
     return ((cls0_mi >= 0 && c->scopes[cls0_mi].nrequired == 0) ||
             /* an arm refusing no arguments raises, and is a `case 0:` all the same */
@@ -1537,7 +1537,7 @@ int poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, in
            c->nclasses > 0 &&
            (c->classes[0].instantiated || class_is_prim_reopen(c, 0));
   }
-  int cls0_mi2 = c->nclasses > 0 ? call_target(c, call, 0, name, 0, NULL) : -1;
+  int cls0_mi2 = c->nclasses > 0 ? cplan_method_target(c, call, 0, name, 0, NULL) : -1;
   int cls0_cand2 = cls0_mi2 >= 0 &&
                    (c->classes[0].instantiated || class_is_prim_reopen(c, 0));
   if (cls0_cand2) {
@@ -1570,7 +1570,7 @@ int poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, in
   for (int ki = 0; ki < npk; ki++) {
     int k = pks[ki];
     if (!call_answers(c, -1, k, name, 0, NULL)) continue;
-    int pmi = call_target(c, call, k, name, 0, NULL);
+    int pmi = cplan_method_target(c, call, k, name, 0, NULL);
     char pexp[600];
     if (pmi < 0) continue;
     int fits = argc == 0 ? c->scopes[pmi].nrequired == 0 || poly_arm_refuses_none(c, pmi, pexp, sizeof pexp)
@@ -1605,7 +1605,7 @@ static int poly_builtin_kind_owns(Compiler *c, int id, int hash, const char *nam
               !comp_ary_is_hash(c, k) == !hash;
     if ((bci < 0 || a != bci) && !sub) continue;
     MethodLookup ml; memset(&ml, 0, sizeof ml); ml.def_class = -1;
-    int mi = call_target(c, id, k, name, 0, &ml);
+    int mi = cplan_method_target(c, id, k, name, 0, &ml);
     if (mi < 0) continue;
     if (bci >= 0 && ml.def_class == bci && scope_calls_super(c, mi)) continue;
     if (k == bci) own |= 1;
@@ -1635,7 +1635,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   int is_class_reflect = ps->class_reflect, is_ostruct = ps->ostruct, is_poly_to_a = ps->poly_to_a;
   int is_io_rewind = ps->io_rewind;
   int sci = comp_core_class(c, CORE_STRING);
-  int str_reopen_owns = sci >= 0 && call_target(c, id, sci, name, 0, NULL) >= 0;
+  int str_reopen_owns = sci >= 0 && cplan_has_method(c, id, sci, name, 0);
   /* When the dispatch result feeds a poly context, tr is sp_RbVal, so the
      length-like answer is boxed */
   /* ...and an oint result slot (plan_slot_oint) takes it lifted */
@@ -1655,7 +1655,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
          count of its own. */
       MethodLookup ml = { .def_class = -1 };
       int sci = comp_core_class(c, CORE_STRING);
-      int str_own = sci >= 0 && call_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci;
+      int str_own = sci >= 0 && cplan_method_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci;
       if (!str_own) {
         buf_puts(b, "if (");
         emit_str_kind_test(c, name, STROWN_PUBLIC, b, "_t%d", tv);
@@ -2075,7 +2075,7 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
         int k = pc[ki].cls;
         /* a reopened builtin (Hash, Array, String...) is never `.new`ed, and its arm runs too */
         if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
-        int mi = zero_arg ? pc[ki].mi : call_target(c, id, k, name, 0, NULL);
+        int mi = zero_arg ? pc[ki].mi : cplan_method_target(c, id, k, name, 0, NULL);
         if (mi < 0) continue;
         Scope *cm = &c->scopes[mi];
         /* a yielding candidate is reachable through its proc form */
@@ -2122,7 +2122,7 @@ int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
      or a member of the name leaves the walk nothing to run) */
   if (cplan_undefined(c, k, 0, "each")) return 0;
   MethodLookup each = { .def_class = -1 };
-  int e = call_target(c, id, k, "each", 0, &each);
+  int e = cplan_method_target(c, id, k, "each", 0, &each);
   if (each.kind == ML_ATTR) return 0;
   return e < 0 || nt_int(c->nt, c->scopes[e].def_node, "node_line", 0) <= 0;
 }
@@ -3045,7 +3045,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
       }
       continue;
     }
-    int mi = call_target(c, id, k, name, 0, NULL);
+    int mi = cplan_method_target(c, id, k, name, 0, NULL);
     /* Include if call supplies all required params (pad defaults / truncate
        extras). A collapsed keyword hash funds one of them: without counting
        it, `r.where(cond: 1)` reaching `def where(condition)` looked like an

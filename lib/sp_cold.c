@@ -3263,7 +3263,9 @@ static int sp_bt_is_runtime(const char *n) {
     "orange_",
     /* the body of a required file's load, below the frame its Kernel
        method keeps (spinel_rt.h, sp_Kernel_require) */
-    "load_file", 0
+    "load_file",
+    /* the at_exit drain (lib/sp_exc.c), below a hook's frame */
+    "at_exit_", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);

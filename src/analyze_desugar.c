@@ -46949,8 +46949,9 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_arr(nt, db, "body", bb, 2);
   }
   else if (raising) {
-    /* raise NameError, "uninitialized constant #{name}::X"; nil -- the
-       class the lookup ran on, as CRuby names it */
+    /* raise NameError, "uninitialized constant #{inspect}::X"; nil -- the
+       class the lookup ran on, as CRuby names it (#<Class:0x...> for one
+       no constant names) */
     int rc = fwd_new_node_like(nt, like, "CallNode");
     int ra = fwd_new_node_like(nt, like, "ArgumentsNode");
     int ne = fwd_new_node_like(nt, like, "ConstantReadNode");
@@ -46961,15 +46962,24 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     int est = fwd_new_node_like(nt, like, "StatementsNode");
     int nm = fwd_new_node_like(nt, like, "CallNode");
     int me = fwd_new_node_like(nt, like, "SelfNode");
-    nt_node_set_str(nt, nm, "name", "name");
+    nt_node_set_str(nt, nm, "name", "inspect");
     nt_node_set_ref(nt, nm, "receiver", me);
     nt_set_ignore_visibility(nt, nm, 1);
     nt_node_set_arr(nt, est, "body", &nm, 1);
     nt_node_set_ref(nt, es, "statements", est);
     int parts[3] = { nt_new_frozen_str_like(nt, like, "uninitialized constant "), es, nt_new_frozen_str_like(nt, like, tail) };
     nt_node_set_arr(nt, msg, "parts", parts, 3);
-    int av[2] = { ne, msg };
-    nt_node_set_arr(nt, ra, "arguments", av, 2);
+    /* (`NameError.new(msg, :X)`: #name is the constant, as CRuby's own raise sets it) */
+    int nw = fwd_new_node_like(nt, like, "CallNode");
+    int na = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int sym = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", cname);
+    int nv[2] = { msg, sym };
+    nt_node_set_arr(nt, na, "arguments", nv, 2);
+    nt_node_set_str(nt, nw, "name", "new");
+    nt_node_set_ref(nt, nw, "receiver", ne);
+    nt_node_set_ref(nt, nw, "arguments", na);
+    nt_node_set_arr(nt, ra, "arguments", &nw, 1);
     nt_node_set_str(nt, rc, "name", "raise");
     nt_node_set_ref(nt, rc, "arguments", ra);
     int nl = fwd_new_node_like(nt, like, "NilNode");
@@ -47110,6 +47120,129 @@ static int scg_named_lookup(const NodeTable *nt, const char *nm, const char *cna
 }
 
 /* Does any class or module body make `cname` a private constant? */
+/* A class-level `def self.NAME` or a `def NAME` of a `class << self` */
+static int scg_def_on_class(const NodeTable *nt, int id, const char *nm) {
+  if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") >= 0)
+    return nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm);
+  if (nt_kind(nt, id) != NK_SingletonClassNode) return 0;
+  int body = nt_ref(nt, id, "body"), bn = 0;
+  const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int k = 0; k < bn; k++)
+    if (nt_kind(nt, bs[k]) == NK_DefNode && nt_str(nt, bs[k], "name") && sp_streq(nt_str(nt, bs[k], "name"), nm)) return 1;
+  return 0;
+}
+
+/* The superclass name of a class the program defines, NULL for none */
+static const char *scg_super_name(const NodeTable *nt, const char *nm, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m) || class_def_super(nt, m) < 0) continue;
+    const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    if (mn && sp_streq(mn, nm)) return scg_const_name(nt, class_def_super(nt, m));
+  }
+  return NULL;
+}
+static int scg_below(const NodeTable *nt, const char *sub, const char *top, int n0) {
+  for (int d = 0; sub && d < 32; d++, sub = scg_super_name(nt, sub, n0))
+    if (sp_streq(sub, top)) return 1;
+  return 0;
+}
+/* A class above or below cls (or cls itself) defines a class-level inspect or
+   name, which the raise would call where CRuby's own message does not */
+static int scg_inspect_overridden_near(const NodeTable *nt, int cls, int n0) {
+  const char *own = scg_const_name(nt, nt_ref(nt, cls, "constant_path"));
+  if (!own) return 1;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m)) continue;
+    const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    int body = class_def_body(nt, m), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    int ov = 0;
+    for (int k = 0; k < bn && !ov; k++)
+      ov = scg_def_on_class(nt, bs[k], "inspect") || scg_def_on_class(nt, bs[k], "name");
+    if (!ov) continue;
+    if (!mn || scg_below(nt, own, mn, n0) || scg_below(nt, mn, own, n0)) return 1;
+  }
+  return 0;
+}
+
+/* The program binds the name nowhere -- no constant write or multiple-assignment
+   target, class or module of it, no const_set naming it -- defines no
+   const_missing to take a miss, and reads it by no const_get, whose reader
+   shares the helper's name */
+static int scg_bound_nowhere(const NodeTable *nt, const char *cname, int n0) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *wn = NULL;
+    if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_get")) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      const char *gn = an >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (an < 1 || !gn || sp_streq(gn, cname)) return 0;   /* (a run-time name may be it) */
+      continue;
+    }
+    if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+        k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode)
+      wn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode) {
+      int t = nt_ref(nt, id, "target");
+      wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
+    }
+    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, id, "constant_path");
+      wn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    }
+    else if (k == NK_DefNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_missing")) return 0;
+    else if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_set")) {
+      int a = nt_ref(nt, id, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (an < 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 0;   /* (a name only the run time knows) */
+      wn = nt_str(nt, av[0], "value");
+    }
+    if (wn && sp_streq(wn, cname)) return 0;
+  }
+  return 1;
+}
+/* The class or module, its superclasses and what each includes or prepends
+   are all the program's own, so no builtin ancestor can hold the name (Math's
+   PI for a module that includes Math) */
+static int scg_ancestry_all_own(const NodeTable *nt, int cls, int n0) {
+  const char *nm = scg_const_name(nt, nt_ref(nt, cls, "constant_path"));
+  for (int depth = 0; nm && depth < 32; depth++) {
+    if (is_builtin_class_name(nm)) return 0;
+    const char *sup = NULL;
+    int seen_def = 0;
+    for (int m = 0; m < n0; m++) {
+      if (!class_def_opens_cref(nt, m)) continue;
+      const char *mn = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+      if (!mn || !sp_streq(mn, nm)) continue;
+      seen_def = 1;
+      if (class_def_is_class(nt, m) && class_def_super(nt, m) >= 0) {
+        sup = scg_const_name(nt, class_def_super(nt, m));
+        if (!sup) return 0;   /* (a superclass that is no plain constant) */
+      }
+      int bn = 0, body = class_def_body(nt, m);
+      const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int k = 0; k < bn; k++) {
+        if (nt_kind(nt, bs[k]) != NK_CallNode || nt_ref(nt, bs[k], "receiver") >= 0) continue;
+        const char *cn = nt_str(nt, bs[k], "name");
+        if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend"))) continue;
+        int an = 0; const int *av = nt_call_args(nt, bs[k], &an);
+        for (int x = 0; x < an; x++) {
+          const char *inc = nt_kind(nt, av[x]) == NK_ConstantReadNode ? nt_str(nt, av[x], "name") : NULL;
+          int own = 0;
+          for (int y = 0; inc && y < n0 && !own; y++)
+            own = class_def_is_module(nt, y) && scg_const_name(nt, nt_ref(nt, y, "constant_path")) &&
+                  sp_streq(scg_const_name(nt, nt_ref(nt, y, "constant_path")), inc);
+          if (!own) return 0;
+        }
+      }
+    }
+    if (!seen_def) return 0;
+    if (sup && (sp_streq(sup, "Object") || sp_streq(sup, "BasicObject"))) return 1;
+    nm = sup;
+  }
+  return 1;
+}
 static int scg_any_privatizes(const NodeTable *nt, const char *cname, int n0) {
   for (int m = 0; m < n0; m++) {
     if (class_def_opens_cref(nt, m) && scg_body_privatizes(nt, m, cname)) return 1;
@@ -47418,7 +47551,11 @@ int desugar_self_const_get(Compiler *c) {
       continue;
     }
     const char *holder = found < 0 ? scg_private_holder(nt, parent, &q, q.grp[owner], cname, seen) : NULL;
-    if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
+    /* (and a name the program binds nowhere raises naming the class the lookup ran on, where a lexical read
+       would name the method's own -- where no builtin ancestor may hold it, and no class-level inspect or name
+       of a class above or below would be called) */
+    if (found > 0 || (!others && found == 0 && !(cpath && scg_bound_nowhere(nt, cname, n0) && scg_ancestry_all_own(nt, owner, n0) &&
+                                                    !scg_inspect_overridden_near(nt, owner, n0)))) scg_add_def(nt, owner, cname, id, mname);
     else scg_add_def_body(nt, owner, cname, id, holder ? 4 : 1, holder, mname);
     if (cpath) {
       int line = (int)nt_int(nt, id, "node_line", 0);

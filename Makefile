@@ -3686,10 +3686,10 @@ FACE_LANDINGS_LIMIT ?= 2.2
 # N=200 and N=800, by the class structure phase's work: before the scope
 # index is frozen each lookup of a call's name up the class's chain scanned
 # every scope (specialize_inherited_cls_new, comp_name_answered): 13.85x at
-# 4x the classes, 3.53x with one walk of the scopes per name for every
-# class (comp_scope_batch_begin). sm_scan counts each scope it reads; the
-# line was timed until it did, and a time ratio moved with the machine's
-# cores and load (#12183).
+# 4x the classes, linear with the incremental (name, class) hash index
+# (smx). smx_scan counts each entry it reads; the line was timed until
+# work counting covered those lookups, and a time ratio moved with the
+# machine's cores and load (#12183).
 INHERITED_CLASS_CALLS_LIMIT ?= 4.4
 # N `x = begin; k; rescue => e; 0; end` in one scope, every arm binding the
 # same name (test/scale/rescue_shared_name.sh), at N=200 and N=800, by the
@@ -4504,7 +4504,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  { echo "scale-test: FAIL (each class a call may land on asked lookups that answer the same for every class: see ct_face_for)"; exit 1; }; \
 	awk -v a="$$iha" -v b="$$ihb" -v lim="$(INHERITED_CLASS_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: inherited class method lookup work at 4x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see comp_scope_batch_begin)"; exit 1; }; \
+	  { echo "scale-test: FAIL (each class-body call scanned every scope per ancestor for its name: see smx_scan)"; exit 1; }; \
 	awk -v a="$$rsna" -v b="$$rsnb" -v lim="$(RESCUE_SHARED_NAME_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: rescue binding work at 4x the arms of one name is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (each rescue arm asked again what its name's arms share, or walked every begin for its own: see type_rescue_bindings)"; exit 1; }; \

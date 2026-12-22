@@ -611,10 +611,6 @@ void refuse_super_init_value(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   static const NodeKind kinds[] = { NK_SuperNode, NK_ForwardingSuperNode };
-  /* (the pass only reads: each super's lookups up its chain, and the
-     top-level defs a super that reaches Object asks about, share one walk of
-     the scopes per name instead of a scan per super) */
-  comp_scope_batch_begin(c);
   for (int k = 0; k < 2; k++) {
     int cnt = 0;
     const int *ids = nt_nodes_of_kind(nt, kinds[k], &cnt);
@@ -626,13 +622,11 @@ void refuse_super_init_value(Compiler *c) {
       if (cplan_super_target(c, v, s0, NULL) < 0) continue;
       if (!par) par = comp_parent_map(c);
       if (!node_value_used_in_body(c, par, v)) continue;
-      comp_scope_batch_end();   /* (a refusal does not come back here) */
       unsupported_feature(c, v, "unsupported value of `super` in initialize: initialize is compiled to "
                                 "return nothing, so the parent's last value is not there to answer "
                                 "(see docs/limitations.md)");
     }
   }
-  comp_scope_batch_end();
 }
 
 /* An explicit call of initialize that binds one of the program's
@@ -15308,10 +15302,6 @@ void specialize_inherited_cls_new(Compiler *c) {
       body_nest[id] = elab_header_class(c, u, NULL, NULL);
     }
   }
-  /* (the lookups below change no scope: they share one walk of the scopes
-     per name asked, a batch made again after each copy, which adds a scope
-     and sets its class) */
-  comp_scope_batch_begin(c);
   for (int id = 0; id < node_count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_CallNode) continue;
@@ -15349,11 +15339,8 @@ void specialize_inherited_cls_new(Compiler *c) {
             if (def_cls == k) continue;
           }
           int has_new = 0;
-          if (cmethod_needs_specialization(c, mi, k, def_cls, &has_new)) {
-            comp_scope_batch_end();
+          if (cmethod_needs_specialization(c, mi, k, def_cls, &has_new))
             specialize_cmethod_for(c, mi, NULL, def_cls, k, 0, -1);
-            comp_scope_batch_begin(c);
-          }
         }
       }
       continue;
@@ -15426,13 +15413,10 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (!cmethod_needs_specialization(c, mi, ci, def_cls, &has_new)) continue;
       /* Clone mi for ci and, transitively, the inherited intermediates it reaches
          (#1451). nscopes growth below stands in for the old did_clone flag. */
-      comp_scope_batch_end();
       if (ext >= 0) cmethod_copy_behind_extend(c, mi, def_cls, ci, c->scopes[ext].name);
       else specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
-      comp_scope_batch_begin(c);
     }
   }
-  comp_scope_batch_end();
   /* A Class value the analysis cannot pin (`CONTAINERS.fetch(ext).open`)
      runs an inherited class method on whichever class it holds, so its bare
      `new` must construct that class. Each class escaping as a value gets its
@@ -15460,7 +15444,6 @@ void specialize_inherited_cls_new(Compiler *c) {
     for (int k = 0; k < cve_n; k++) cve_snap[k] = (char)class_value_escapes(c, k);
     cve_used_infer = class_value_escapes_used_infer();
   }
-  comp_scope_batch_begin(c);   /* (as above: the targets are chosen by lookups alone) */
   for (int mi = 1; mi < snap; mi++) {
     if (!c->scopes[mi].is_cmethod || !c->scopes[mi].name || c->scopes[mi].class_id < 0) continue;
     int def_cls = c->scopes[mi].class_id;
@@ -15482,7 +15465,6 @@ void specialize_inherited_cls_new(Compiler *c) {
       tgt = nt2; tgt[ntgt++] = k;
     }
     if (ntgt > 0 && name_called_on_dynamic_recv(c, mi, tgt, ntgt, node_count, &an, has_ie)) {
-      comp_scope_batch_end();
       int sc_before = c->nscopes;
       for (int t = 0; t < ntgt; t++) specialize_cmethod_for(c, mi, NULL, def_cls, tgt[t], 0, -1);
       if (c->nclasses != cve_n || (cve_used_infer && c->nscopes != sc_before)) {
@@ -15492,11 +15474,9 @@ void specialize_inherited_cls_new(Compiler *c) {
         for (int k = 0; k < cve_n; k++) cve_snap[k] = (char)class_value_escapes(c, k);
         cve_used_infer = cve_n > 0 ? class_value_escapes_used_infer() : 0;
       }
-      comp_scope_batch_begin(c);
     }
     free(tgt);
   }
-  comp_scope_batch_end();
   free(cve_snap);
   /* A host calls an inherited class method on the class value of a class
      --ext-class exports with no call node in the program (sp_ext_send by

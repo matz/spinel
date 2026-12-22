@@ -16368,7 +16368,7 @@ static int writer_arm_of(Compiler *c, int bw_site, int k, const char *base, TyKi
     return !(at != pt && !ty_is_untyped(at) && !ty_is_untyped(pt) &&
              !(ty_is_numeric(at) && ty_is_numeric(pt)));
   }
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", base);
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", base);
   HolderRef h;
   w->iv = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   w->ivt = w->iv >= 0 ? h.r.as_ty : at;
@@ -16389,7 +16389,7 @@ static int writer_arm_of(Compiler *c, int bw_site, int k, const char *base, TyKi
 }
 
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
-                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap) {
+                          int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, SpName *wbase) {
   int wr_kw = argc == 1 && pos_argc == 0 && kwh >= 0;
   /* the result is the value: boxed, or the value's own scalar kind (a
      computed send of one known name with an Integer, `public_send("#{n}=",
@@ -16403,11 +16403,13 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
      its arm finds, after the arm's own count check: boxed) */
   int wr_splat = splat_a == 0 && pos_argc == 1 && kwh < 0 && ret == TY_POLY;
   if (is_setter_val || argc != 1 || !(pos_argc == 1 || wr_kw) || (splat_a >= 0 && !wr_splat) || !(kwh < 0 || wr_kw) ||
-      !ret_fits || nt_ref(c->nt, id, "block") >= 0 || !name_is_plain_setter(name) ||
-      !setter_base_name(name, wbase, cap))
+      !ret_fits || nt_ref(c->nt, id, "block") >= 0 || !name_is_plain_setter(name))
     return 0;
+  /* the writer's base name, whole however long it is: a fixed buffer cut
+     a name of 256 or more characters short, and no class answered it */
+  const char *base = sp_namef(wbase, "%.*s", (int)strlen(name) - 1, name);
   for (int k = 0; k < c->nclasses; k++)
-    if (comp_is_writer(&c->classes[k], wbase)) return 1;
+    if (comp_is_writer(&c->classes[k], base)) return 1;
   return 0;
 }
 
@@ -16537,7 +16539,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
       free(vb.p); free(pre.p); free(args.p);
       continue;
     }
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", base);
+    SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", base);
     int iv = wa.iv;
     TyKind ivt = wa.ivt;
     /* an empty container (empty_lit) built at this field's kind: the arm
@@ -17709,7 +17711,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
        so does one typed as a class a descendant overrides the writer of */
     int vdisp = ty_is_object(crt) && cplan_target_writer_switch(c, tgt, ty_object_class(crt), nm);
     if (crtr.kind == RK_BOXED || vdisp) {
-      char base[256]; snprintf(base, sizeof base, "%.*s", (int)(snl - 1), nm);
+      SP_NAME(basen); const char *base = sp_namef(&basen, "%.*s", (int)(snl - 1), nm);
       TyKind at = val && !ty_is_nil_void_or_unknown(vt) ? vt : TY_POLY;
       /* an element held with its nil beside it (masgn_elem_temp) is
          dispatched boxed as that oint, so a writer sees the nil */
@@ -17806,8 +17808,8 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     }
     else {
       /* attr_writer convention: name matches the backing ivar */
-      char base[256]; snprintf(base, sizeof base, "%.*s", (int)(snl - 1), nm);
-      char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
+      SP_NAME(basen); const char *base = sp_namef(&basen, "%.*s", (int)(snl - 1), nm);
+      SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", base);
       MethodLookup wml = { .def_class = -1 };
       call_target(c, -1, crc, base, CT_WRITER, &wml);
       int wcls, ix = masgn_attr_field(c, crc, ivn, &wml, &wcls);
@@ -20461,8 +20463,9 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       /* poly receiver: switch on cls_id and store into each candidate
          class's ivar, converting the rhs to that ivar's slot type. */
       else if (rt == TY_POLY) {
-        char base[256];
-        if (setter_base_name(nm, base, sizeof base)) {
+        SP_NAME(basen);
+        const char *base = sp_namef(&basen, "%.*s", (int)strlen(nm) - 1, nm);
+        if (base) {
           int an; const int *argv = nt_call_args(nt, id, &an);
           int ncand = 0;
           for (int k = 0; k < c->nclasses; k++)

@@ -27,3 +27,8 @@ p MIN.abs2
 def negated = yield / -1
 p negated { -9223372036854775808 }
 p negated { 0.5 }
+
+# the difference from a block's value past the word, likewise
+def short = 10 - yield
+p short { -9223372036854775808 }
+p short { 0.5 }

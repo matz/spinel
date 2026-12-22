@@ -41,5 +41,3 @@ TypeError: no implicit conversion of Integer into String
 [8, 1, true]
 [1, 2]
 TypeError: no implicit conversion of Integer into Array
-110680464442257309699
-18

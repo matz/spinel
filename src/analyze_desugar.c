@@ -35323,9 +35323,13 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       /* an Array subclass is Enumerable through Array (#7449) */
       /* so is a class with Enumerable behind a superclass or a module, for
          a call the walk serves (desugar_enum_method_recv's
-         enum_stream_builtin_walk) and for the calls in a copy */
+         enum_stream_builtin_walk) and for the calls in a copy; and for an
+         each_with_index with no arguments, which no other route serves there
+         (it answers the receiver, not the collected elements) */
+      int nca = 0; nt_call_args(nt, id, &nca);
       ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0 ||
-            ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0) && comp_enum_reaches(c, ci))) &&
+            ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 ||
+              (sp_streq(name, "each_with_index") && nca == 0)) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
       /* A call on self can lose the outer name before the copy
          reaches each. Leave that lookup to the guarded self call. */

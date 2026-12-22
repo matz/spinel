@@ -6083,6 +6083,10 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
     else {
       ft = all ? yvt_forwarded_value(c, cmi) : yield_value_type(c, cmi);
       if (all) ft = yvt_join(ft, yvt_via_super(c, cmi, 1));
+      /* (a nil block beside a Float one joins to the Float, the nil riding
+         beside the value: the child's blocks still differ, and the one
+         super node that hands them on serves both) */
+      if (all && ft != TY_POLY && ty_is_int_or_float(ft) && yield_value_diverges(c, cmi)) ft = TY_POLY;
       else if (ft == TY_UNKNOWN) ft = yvt_via_super(c, cmi, 0);
     }
     if (ft == TY_VOID) ft = TY_NIL;
@@ -6097,7 +6101,12 @@ TyKind yield_value_type_via_super(Compiler *c, int mi) { return yvt_via_super(c,
    enters it: poly where two of them differ, since the one node that hands it
    on serves them all. */
 TyKind method_block_value(Compiler *c, int mi) {
-  return yvt_join(yvt_forwarded_value(c, mi), yvt_via_super(c, mi, 1));
+  TyKind t = yvt_join(yvt_forwarded_value(c, mi), yvt_via_super(c, mi, 1));
+  /* `{ 2.5 }` and `{ nil }` join to a Float whose nil rides beside it, but
+     the super node's slot is the plain Float: blocks that differ so box it,
+     or the nil was converted to a Float and raised TypeError */
+  if (ty_is_int_or_float(t) && yield_value_diverges(c, mi)) return TY_POLY;
+  return t;
 }
 /* Whether a yield-inlined method's block value type DIVERGES across its call
    sites (one caller's block returns int, another's an object): the shared

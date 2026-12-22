@@ -1134,25 +1134,6 @@ raises NameError as CRuby does, worded "private constant
 Set::RecursionGuard referenced" where CRuby's says "uninitialized constant".
 `Set.constants` still differs from CRuby's, which lists `CoreSet`.
 
-#### A `super` chain whose callers pass differently-typed blocks
-
-A method that yields is inlined at every call site, so it is specialized to
-the block it is given there. A `super` reaching such a parent carries the
-child's own caller block down, and the chain is inlined the same way -- a
-three-link chain, several yields under the super, a class-method `super` and
-`super(args)` all work.
-
-What does not is a chain of three or more links where callers pass blocks
-whose *values* have different types (one returning an Integer, another a
-String or a Float) and the routes meet at the same yielding ancestor: the
-middle links carry a single type, so a site gets the wrong one, and the
-program builds and answers wrong without an error. With `def m = yield +
-yield` in A and `def m = super` in B < A, C < B and D < C, `B.new.m { 1 }`,
-`C.new.m { "s" }` and `D.new.m { 2.5 }` answer `2`, `0` and `5`, where CRuby
-answers `2`, `"ss"` and `5.0`. Two links are fine -- the parent is specialized per
-call site there. Give the ancestor its own parameter, or make the block values
-agree, if a chain that deep needs both.
-
 #### A `nil` read out of an Integer container
 
 A missing key on an Integer-valued Hash, or an out-of-range index on an

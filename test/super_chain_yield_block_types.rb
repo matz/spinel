@@ -62,3 +62,18 @@ end
 p K.new.show { :a }
 p L.new.show { nil }
 p L.new.show { [1] }
+
+# a tail yield given a Float block at one call and a nil block at another
+class M
+  def v = yield
+end
+class N < M
+  def v = super
+end
+class O < N
+  def v = super
+end
+p N.new.v { 2.5 }
+p N.new.v { nil }
+p O.new.v { 3 }
+p O.new.v { nil }

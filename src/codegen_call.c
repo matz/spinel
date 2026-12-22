@@ -20254,6 +20254,34 @@ static int vis_recv_class_varies(Compiler *c, int cid) {
     if (ds[i] != cid && c->classes[ds[i]].instantiated && !c->classes[ds[i]].is_native_class) return 1;
   return 0;
 }
+/* Kernel#initialize_copy (initialize_dup, initialize_clone) sent to a receiver typed true or false, an Integer, a
+   Float or a Symbol, where no class of the program defines its own: the value is frozen, so the call answers the
+   value given itself and raises FrozenError naming it given anything else, as CRuby's does. 1 if emitted. */
+static int emit_immediate_init_copy(Compiler *c, int id, TyKind grt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0 || !nm || argc != 1 || !(grt == TY_BOOL || grt == TY_INT || grt == TY_FLOAT || grt == TY_SYMBOL) ||
+      !(is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) ||
+      !(nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) || nt_ref(nt, id, "block") >= 0 ||
+      nt_kind(nt, argv[0]) == NK_SplatNode ||
+      an_user_defines_method(c, "initialize_copy") || an_user_defines_method(c, nm))
+    return 0;
+  Repr rr = repr_of(c, id);
+  TyKind ret = rr.as_ty;
+  const char *self_v = rr.kind == RK_BOXED || ret == TY_POLY ? "_t%d" : ret != grt ? NULL
+                     : grt == TY_FLOAT ? "_t%d.v.f" : grt == TY_SYMBOL ? "(sp_sym)_t%d.v.i" : "_t%d.v.i";
+  if (!self_v) return 0;
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; if (!sp_poly_equal(_t%d, _t%d)) sp_raise_frozen_obj(_t%d, sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]),"
+                " sp_poly_class_name(_t%d))); ", tr, ta, tr, tr);
+  buf_printf(b, self_v, tr);
+  buf_puts(b, "; })");
+  return 1;
+}
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
@@ -23014,8 +23042,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* (Object#initialize_copy and its kin on a boxed value, one read out of an Array, where no class of the
          program defines its own: an object of the program's answers itself, as the direct call's arm has it
          (emit_call_object_override_arms); any other value misses as before. The receiver runs nothing, so the miss
-         reads it again; the argument runs in either arm, once) */
-      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 && grt == TY_POLY &&
+         reads it again; the argument runs in either arm, once). nil, true, false, a number or a Symbol is frozen:
+         Kernel#initialize_copy answers it given itself, and raises FrozenError naming it for anything else */
+      if (g_gate_raise && emit_immediate_init_copy(c, id, grt, b)) return 1;
+      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 &&
+                  (grt == TY_POLY || grt == TY_NIL) &&
                   (is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) &&
                   sp_streq(dflt, "sp_box_nil()") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
                   !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm);
@@ -23027,6 +23058,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr, tr);
         emit_expr_for_effect(c, argv[0], b);
         buf_printf(b, "), _t%d) : ", tr);
+        int ta = ++g_tmp;
+        buf_printf(b, "(_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_FLT ||"
+                      " _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_BIGINT) ? ({ sp_RbVal _t%d = ", tr, tr, tr, tr, tr, tr, ta);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; if (!sp_poly_equal(_t%d, _t%d)) sp_raise_frozen_obj(_t%d, sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]),"
+                      " sp_poly_class_name(_t%d))); _t%d; }) : ", tr, ta, tr, tr, tr);
         icv = view_bind(recv, "_t%d", tr);
       }
       if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);

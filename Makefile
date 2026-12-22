@@ -952,6 +952,12 @@ SP_BIGINT_NONE_OBJ = lib/sp_bigint_none.o
 $(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) $< -o $@
 
+# The end of spinel's own code in a static link: src/main.c links it right
+# after the runtime archive (see the comment in the source).
+SP_TEXT_END_OBJ = lib/sp_fiber_text_end.o
+$(SP_TEXT_END_OBJ): lib/textmark/sp_fiber_text_end.c
+	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) $< -o $@
+
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
 # $(7)=optional shared regexp objects
@@ -1142,7 +1148,7 @@ include mk/wasm.mk
 include mk/newlib.mk
 include mk/emscripten.mk
 
-regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
+regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_TEXT_END_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -4884,6 +4890,7 @@ install: all bin/spin noexc-runtimes
 	fi
 	install -m 644 lib/libspinel_rt.a    $(SPNLDIR)/lib/
 	install -m 644 lib/sp_bigint_none.o $(SPNLDIR)/lib/
+	install -m 644 lib/sp_fiber_text_end.o $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_mt.a $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_nogc.a lib/libspinel_rt_mt_nogc.a $(SPNLDIR)/lib/
 	install -m 644 $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SPNLDIR)/lib/

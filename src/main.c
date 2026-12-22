@@ -2031,6 +2031,16 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   }
   snprintf(tmp, sizeof tmp, "\"%s%c%s\" ", lib_dir, PATH_SEP, rt_lib); s_add(cmd, tmp);
   { char rtp[4096]; snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib); bi_put(bi, "runtime", rtp); }
+  /* The end of spinel's own code, right after the runtime archive and ahead
+     of libm, libc and the -l libraries (lib/textmark/sp_fiber_text_end.c): in a
+     static link the fault handler raises a fault on nil only below it. ELF
+     hosts only, and not a cross width (the object is the host's); an install
+     without the object links as before. */
+  if (!o->target_wasi && !target_apple && !cc_newlib && !target_i386 && !(cc_width_flag && *cc_width_flag)) {
+    char te[4096];
+    snprintf(te, sizeof te, "%s%csp_fiber_text_end.o", lib_dir, PATH_SEP);
+    if (access(te, F_OK) == 0) { snprintf(tmp, sizeof tmp, "\"%s\" ", te); s_add(cmd, tmp); bi_put(bi, "link", te); }
+  }
   /* -lm AFTER the archive: ld processes inputs left to right and (with the
      GNU default --as-needed) drops a DSO no preceding input references.
      sp_format.o pulls in sqrt/sin/cos, so libm must follow libspinel_rt.a. */

@@ -473,6 +473,11 @@ static int sp_fiber_null_ok = 0;
 #if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
 extern char __executable_start[] __attribute__((weak));
 extern char etext[] __attribute__((weak));
+/* (the C runtime's entry, first in the main text; and the end of spinel's
+   own code, which the driver links right after the runtime archive:
+   lib/textmark/sp_fiber_text_end.c) */
+extern char _start[] __attribute__((weak));
+extern void sp_fiber_text_end(void) __attribute__((weak));
 #endif
 static void sp_fiber_null_bounds(void) {
 #if defined(__APPLE__) && (defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__))
@@ -487,12 +492,26 @@ static void sp_fiber_null_bounds(void) {
     sp_fiber_text_hi = (uintptr_t)etext;
   }
 #endif
-  /* (libc in the same text: a static link. Its malloc and stdio would pass
-     the text test, so convert nothing. On a non-PIE dynamic link malloc's
-     address may be its PLT entry here, which turns conversion off too: the
-     safe side) */
+  /* libc in the same text, a static link: its malloc and stdio would pass
+     the text test. The text is then cut down to spinel's own code, from the
+     C runtime's entry (_start, which the linker puts first in the main
+     text, after the cold, startup and hot sections it gathers from every
+     input, libc's among them) to the marker the driver links right after
+     the runtime archive, ahead of libc. Between them are only the start
+     files' few functions, the program's and the runtime's; the program's
+     and the runtime's cold or startup functions fall below _start, and a
+     fault there stays a crash. Without the marker nothing is converted. On
+     a non-PIE dynamic link malloc's address may be its PLT entry, which
+     takes the same path: the safe side. */
   uintptr_t m = (uintptr_t)(void *)&malloc;
-  sp_fiber_null_ok = sp_fiber_text_lo && !(m >= sp_fiber_text_lo && m < sp_fiber_text_hi);
+  if (sp_fiber_text_lo && m >= sp_fiber_text_lo && m < sp_fiber_text_hi) {
+    sp_fiber_text_lo = sp_fiber_text_hi = 0;
+#if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__))
+    uintptr_t s = (uintptr_t)_start, e = (uintptr_t)(void *)sp_fiber_text_end;
+    if (s && e > s && !(m >= s && m < e)) { sp_fiber_text_lo = s; sp_fiber_text_hi = e; }
+#endif
+  }
+  sp_fiber_null_ok = sp_fiber_text_lo != 0;
 }
 static uintptr_t sp_fiber_fault_pc(void *uctx) {
   if (!uctx) return 0;

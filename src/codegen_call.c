@@ -291,7 +291,6 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   if (mi < 0 || !c->scopes[mi].yields) return 0;
   if (ctor_new_on_cycle(c, id, ci, mi)) return 0;
   Scope *m = &c->scopes[mi];
-  if (g_ren.n + m->nlocals >= MAX_RENAME) return 0;
   for (int i = 0; i < m->nlocals; i++) {
     LocalVar *lv = &m->locals[i];
     if (m->blk_param && lv->name && sp_streq(lv->name, m->blk_param)) continue;
@@ -11537,7 +11536,7 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
       continue;
     }
     const char *pnm = ms->pnames ? ms->pnames[a] : NULL;
-    if (pd_arm && pnm && g_ren.n < MAX_RENAME) {
+    if (pd_arm && pnm) {
       LocalVar *pv = scope_local(ms, pnm);
       TyKind pt = emit_poly_arm_binding_type(c, pv, pre);
       buf_printf(pre, " lv__pd%d_%d = %s; ", pd_uid, a, pa.p ? pa.p : default_value_from_compiler(c, pt));
@@ -11719,10 +11718,13 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
   int nmi = comp_native_method_find_typed(c, nk >= 0 ? nk : k, name, n, 0, atmp_ty);
   if (nmi < 0 || !native_takes(&c->native_methods[nmi], n)) return -1;
   NativeMethod *nmet = &c->native_methods[nmi];
+  const NativeMethod *mre, *mstr;
   for (int ai = 0; ai < nmet->nargs; ai++) {
     const char *spec = nmet->args[ai];
     if (!spec || sp_streq(spec, "any")) continue;
     if (sp_streq(spec, "regexp")) {
+      /* a boxed pattern picks the Regexp or the String binding at run time */
+      if (atmp_ty[ai] == TY_POLY && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
       if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
       continue;
     }
@@ -11763,9 +11765,21 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
     else buf_printf(cb, "sp_poly_arg_str_handle(_t%d))", a);
     return 1;
   }
-  buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
+  /* a boxed pattern: the binding its value takes, as the call on a typed
+     receiver picks it (emit_native_pattern_poly) */
+  const NativeMethod *mre, *mstr;
+  int pair = n == 1 && atmp_ty[0] == TY_POLY && re_lit_index(c, argv[0]) < 0 &&
+             native_pattern_pair(c, nmi, &mre, &mstr);
+  if (pair) {
+    int a = atmp[0];
+    buf_printf(cb, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX)"
+                   " ? %s((%s *)_t%d.v.p, (mrb_regexp_pattern *)_t%d.v.p)"
+                   " : %s((%s *)_t%d.v.p, sp_poly_arg_str_chk(_t%d))",
+               a, a, mre->csym, cs, tv, a, mstr->csym, cs, tv, a);
+  }
+  else buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
   int ok = 1;
-  for (int ai = 0; ai < nmet->nargs && ok; ai++) {
+  for (int ai = 0; ai < nmet->nargs && ok && !pair; ai++) {
     const char *spec = nmet->args[ai];
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[ai]);
     buf_puts(cb, ", ");
@@ -27397,12 +27411,6 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
         unsupported_feature(c, dnode, "a parameter default that assigns a local the method body reads "
                                       "(the default is evaluated at the call site)");
     if (!uid) uid = ++g_tmp;
-    /* past the table's last entry the local is declared as the default
-       spells it, unrenamed */
-    if (g_ren.n >= MAX_RENAME) {
-      emit_inlined_local_decl(c, lv, lv->name, g_pre, g_indent);
-      continue;
-    }
     Buf rn; memset(&rn, 0, sizeof rn);
     buf_printf(&rn, "_dl%d_%s", uid, lv->name);
     emit_inlined_local_decl(c, lv, rn.p, g_pre, g_indent);
@@ -27412,20 +27420,52 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
   return base;
 }
 
-/* Would a parameter rename be needed but impossible to register? A call
-   binding the arguments at the call site (emit_args_filled, and a
-   Method#to_proc trampoline) aliases each parameter to a call-local
-   (`_pd%d_%d` / `_a%d`) and registers the source name in the rename table, so a
-   default that reads an earlier parameter resolves at the call site. A frame
-   with more aliases than the table has entries left would leave a parameter
-   unregistered, the default's reference would emit the undeclared
-   `lv_<name>` (a C build failure), so it is declined. Only a frame that
-   actually aliases parameters -- one whose defaults read an earlier
-   parameter -- is at risk. */
-static int callee_param_rename_overflow(Compiler *c, Scope *tm) {
-  if (!tm || !tm->pnames) return 0;
-  if (!default_refs_earlier_param(c, tm)) return 0;
-  return g_ren.n + tm->nparams > MAX_RENAME;
+/* Would the call bind more parameters in order than the binder holds? A call binding the arguments at the call site
+   (emit_args_filled, emit_bound_method_call's direct form) aliases each parameter to a call-local so a default that
+   reads an earlier parameter resolves there; past ORDERED_BIND_MAX parameters the binder makes no aliases and the
+   default would name the undeclared `lv_<name>` (a C build failure), so it is declined. Only a default that reads an
+   earlier parameter and that this call leaves to run is at risk, by the call's own ArgLayout; a call with a splat, a
+   block argument or `...` is declined whatever it leaves. (A Method#to_proc trampoline binds every parameter itself,
+   at any width.) */
+static int callee_params_past_binder(Compiler *c, int id, Scope *tm) {
+  if (!tm || !tm->pnames || tm->nparams <= ORDERED_BIND_MAX || !default_refs_earlier_param(c, tm)) return 0;
+  const NodeTable *nt = c->nt;
+  int an = 0, argsn = nt_ref(nt, id, "arguments");
+  const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
+  const char *cn = nt_str(nt, id, "name");
+  int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+  const int *argv = av ? av + sh : NULL;
+  int argc = an - sh;
+  for (int i = 0; i < argc; i++) {
+    NodeKind k = nt_kind(nt, argv[i]);
+    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode) return 1;
+  }
+  int kwh = -1, pos_argc = argc;
+  if (argc > 0 && nt_argv_kwh(nt, argv, argc) >= 0) { kwh = argv[argc - 1]; pos_argc = argc - 1; }
+  /* (merged keywords -- a literal key before a `**`, a key given twice -- are bound out of the merged hash, each
+     keyword's default spelled beside the lookup whatever the keys: emit_ds_param_extract) */
+  int merged = kwh >= 0 && kwh_merged(c, tm, kwh);
+  /* (a count the binder knows is wrong raises ArgumentError and spells no default: emit_args_filled_argv's `surely`) */
+  {
+    KwPlan P;
+    kw_plan(c, tm, kwh, &P);
+    char amsg[512];
+    if ((P.role == KWH_REFUSED && P.literal) ||
+        (P.count != KWC_NONEMPTY && arity_count_error(c, tm, pos_argc + P.count, amsg, sizeof amsg)))
+      return 0;
+  }
+  ArgLayout L;
+  arg_layout(c, tm, argv, pos_argc, kwh, 0, &L);
+  int runs = 0;
+  for (int i = 0; i < tm->nparams && !runs; i++) {
+    if (!default_refs_earlier_param_at(c, tm, i)) continue;
+    if (L.from[i] == ARG_DEFAULT || L.from[i] == ARG_ELEM || L.from[i] == ARG_GATHERED) runs = 1;
+    else if (L.from[i] == ARG_BY_NAME && i != tm->kwrest_idx &&
+             (merged || !(kwh >= 0 && tm->pnames[i] && kwh_lookup(nt, kwh, tm->pnames[i]) >= 0)))
+      runs = 1;
+  }
+  arg_layout_free(&L);
+  return runs;
 }
 
 /* Root a codegen temp by name after it has been assigned. Both bound-Method
@@ -27897,8 +27937,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      sp_SymPolyHash* and the callee dereferenced it -- a SIGSEGV. Decline
      it as the rest-tail shapes above are declined. */
   int tramp_declines = mtp_rest_drops_tail || (!bind && (tm->kwrest_idx >= 0 || has_req_kw)) ||
-                       default_writes_body_local(c, tm) ||
-                       callee_param_rename_overflow(c, tm);
+                       default_writes_body_local(c, tm);
   if (boxed_src) {
     /* the thunk converts every parameter from a boxed value; a kind it
        cannot check declines the whole thunk (see thunk_param_ok) */
@@ -27989,7 +28028,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
         buf_printf(pb, "  sp_PolyArray *_a%d = sp_PolyArray_new(); SP_GC_ROOT(_a%d);"
                        " for (sp_int _i = %d; _i < argc%s; _i++)"
                        " sp_PolyArray_push(_a%d, %s);\n", j, j, j, tail, j, ith);
-        if (tm->pnames[k] && g_ren.n < MAX_RENAME) {
+        if (tm->pnames[k]) {
           buf_printf(pb, "  sp_PolyArray *lv__a%d = _a%d;\n", j, j);
           ren_push(tm->pnames[k], "_a%d", j);
         }
@@ -28012,7 +28051,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
             buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"
                                : " sp_SymPolyHash_delete(_a%d, (sp_sym)%d);", j, comp_sym_intern(c, tm->pnames[q]));
         buf_puts(pb, "\n");
-        if (tm->pnames[k] && g_ren.n < MAX_RENAME) {
+        if (tm->pnames[k]) {
           buf_printf(pb, "  %s *lv__a%d = _a%d;\n", hk, j, j);
           ren_push(tm->pnames[k], "_a%d", j);
         }
@@ -28131,7 +28170,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
         emit_named_root_h(c, pt, pt_h, "_a", j, pb);
         buf_puts(pb, "\n");
       }
-      if (tm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (tm->pnames[k]) {
         buf_puts(pb, "  ");
         if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
         buf_printf(pb, " lv__a%d = _a%d;\n", j, j);
@@ -29122,11 +29161,11 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   int tret_h = tm_abi.ret.handle;
   int is_void = tm_abi.ret_void;
   /* A default that WRITES a method-scope local the body READS cannot be
-     answered from the call site (default_writes_body_local), nor one reading
-     a parameter past the rename table's last entry
-     (callee_param_rename_overflow): the direct call refuses both at C compile
-     time; a Method call raises when it runs. */
-  if (default_writes_body_local(c, tm) || callee_param_rename_overflow(c, tm)) {
+     answered from the call site (default_writes_body_local), nor one binding
+     more parameters than the binder holds (callee_params_past_binder): the
+     direct call refuses both at C compile time; a Method call raises when it
+     runs. */
+  if (default_writes_body_local(c, tm) || callee_params_past_binder(c, id, tm)) {
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'call' for an instance of Method\"), %s)",
                (!is_void && tret_h) ? "NULL" : default_value_from_compiler(c, is_void ? repr_as_ty(c, id) : tret));
     return;

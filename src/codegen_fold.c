@@ -12445,7 +12445,7 @@ void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, 
   emit_pd_cell_alias(c, plv, uniq);
   /* Register the rename AFTER emitting temp i so param i+1's default reads
      it (rename_local rewrites the callee param name to the temp). */
-  if (m->pnames[i] && g_ren.n < MAX_RENAME) {
+  if (m->pnames[i]) {
     ren_push(m->pnames[i], "%s", uniq);
   }
   snprintf(name, cap, "lv_%s", uniq);
@@ -12474,16 +12474,19 @@ void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]) {
    (reads or assigns it: `b = (a = 4)`). Ruby evaluates defaults left-to-right in the callee where earlier params are
    already bound; spinel fills defaults at the call site, where those bindings
    are absent, so such a default needs the sibling-binding path below. */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i) {
+  if (!m->pnames || !m->pdefault || m->pdefault[i] < 0) return 0;
+  for (int j = 0; j < i; j++)
+    if (m->pnames[j] && (subtree_reads_local(c->nt, m->pdefault[i], m->pnames[j]) ||
+                         subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
+      return 1;
+  return 0;
+}
+
 int default_refs_earlier_param(Compiler *c, Scope *m) {
-  const NodeTable *nt = c->nt;
   if (!m->pnames) return 0;
-  for (int i = 1; i < m->nparams; i++) {
-    if (!m->pdefault || m->pdefault[i] < 0) continue;
-    for (int j = 0; j < i; j++)
-      if (m->pnames[j] && (subtree_reads_local(nt, m->pdefault[i], m->pnames[j]) ||
-                           subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
-        return 1;
-  }
+  for (int i = 1; i < m->nparams; i++)
+    if (default_refs_earlier_param_at(c, m, i)) return 1;
   return 0;
 }
 
@@ -14381,10 +14384,10 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
      runs code, takes the same path for the order alone
      (call_defaults_ordered). */
   if ((splat_idx < 0 || splat_all) &&
-      m->nparams <= 64 && call_defaults_ordered(c, m, &L)) {
+      m->nparams <= ORDERED_BIND_MAX && call_defaults_ordered(c, m, &L)) {
     int uid = ++g_tmp;
     int ren_base = g_ren.n;
-    char tmpnames[64][64];
+    char tmpnames[ORDERED_BIND_MAX][64];
     for (int i = 0; i < m->nparams; i++) {
       LocalVar *plv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
       TyKind pt = plv ? plv->type : TY_POLY;
@@ -15934,7 +15937,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", atmp[k]);
       }
       atmp_ty[k] = TY_POLY_ARRAY;
-      if (pd_active && pm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (pd_active && pm->pnames[k]) {
         /* a later default reading the rest (`k: r.size`) reads this temp */
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_PolyArray *lv__pd%d_%d = _t%d; (void)lv__pd%d_%d;\n",
@@ -16098,7 +16101,7 @@ else {
           buf_puts(g_pre, "\n");
         }
       }
-      if (pd_active && pm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (pd_active && pm->pnames[k]) {
         /* alias the temp (already rooted) under the rename's spelling, and
            register the rename AFTER it so only a LATER default reads it */
         emit_indent(g_pre, g_indent);

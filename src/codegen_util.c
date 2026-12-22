@@ -1283,8 +1283,21 @@ void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz) {
    fits and no site that cuts g_nren back has anything to free. */
 CgRenames g_ren;
 
+/* Grow the table to hold `need` entries, the new slots empty Bufs. */
+void ren_reserve(int need) {
+  if (need <= g_ren.cap) return;
+  int old = g_ren.cap, cap = old;
+  SP_VEC_ENSURE(g_ren.from, cap, need, 128);
+  cap = old;
+  SP_VEC_ENSURE(g_ren.to, cap, need, 128);
+  memset(g_ren.from + old, 0, sizeof *g_ren.from * (size_t)(cap - old));
+  memset(g_ren.to + old, 0, sizeof *g_ren.to * (size_t)(cap - old));
+  g_ren.cap = cap;
+}
+
 /* Push the entry renaming `from` to the formatted name; returns that name. */
 const char *ren_push(const char *from, const char *to_fmt, ...) {
+  ren_reserve(g_ren.n + 1);
   buf_setf(&g_ren.from[g_ren.n], "%s", from);
   va_list ap; va_start(ap, to_fmt);
   buf_vsetf(&g_ren.to[g_ren.n], to_fmt, ap);
@@ -1311,6 +1324,7 @@ void ren_copy_out(RenCopy *k, int from, int n) {
 }
 /* Write the copied entries back into slots [from, from + k->n). */
 void ren_copy_in(const RenCopy *k, int from) {
+  ren_reserve(from + k->n);
   for (int i = 0; i < k->n; i++) {
     buf_setf(&g_ren.from[from + i], "%s", k->f[i]);
     buf_setf(&g_ren.to[from + i], "%s", k->t[i]);
@@ -7409,6 +7423,7 @@ int bsub_op_call(Compiler *c, int id, const char *name) {
    written (#5117). */
 int proc_form_live(Compiler *c, int s) {
   Scope *pf = &c->scopes[s];
+  if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
   if (si < 0 || c->scopes[si].reachable) return 1;

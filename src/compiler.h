@@ -627,6 +627,14 @@ typedef struct {
   int pf_clone;
   int pf_source;
   int pf_by_name;
+  /* a proc-form clone made only because a block of the body reads the `&b`,
+     of a method no other path reaches the clone of (pf_blk_cell_only_ok):
+     whether that block runs as a proc, and b needs its cell, is known only
+     once the yield lowering and the capture marking have run; pf_unrun is the
+     settled answer (pf_settle_blk_cell_clones): b is no cell, every call
+     splices the source, and nothing runs the clone (proc_form_live) */
+  unsigned char pf_blk_cell_only;
+  unsigned char pf_unrun;
   /* a type clone (make_type_clones): 1 + the method it copies, the copy
      the calls passing one settled argument type bind instead (Compiler
      ts_site); 0 for none */
@@ -2477,6 +2485,13 @@ typedef struct {
   RfEnv *rf_envs;
   int nrf_envs, crf_envs;
 } Compiler;
+/* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
+   begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
+   no longer holds and it runs an iteration afresh. */
+int cmr_opt_begin(void);
+void cmr_opt_iter(int opt);
+int cmr_opt_exit(Compiler *c, int *opt);
+void cmr_opt_end(Compiler *c, int *opt);
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,
    is_prepend_copy, origin_module_ci). Kept apart from the type edits (comp_touch_scope alone), as the position memos
@@ -3448,6 +3463,13 @@ int cls_fact_unbounded(Compiler *c, int node);
    chain's attr form with other parameters; an undef, a mixin), or the
    program reaches objects by reflection */
 int cls_fact_join(Compiler *c, int a, int b);
+/* The nearest class at or above every class of cls[0..n): two or more
+   classes of the program, each a plain object class on a plain chain (no
+   module, Struct, Data, native or value class, reopened builtin or
+   exception class on it). -1 when there is none or a class is not such a
+   class. A declared union of them (`# @rbs @x: A | B`) leaves the slot to
+   inference, which joins it there when its uses allow (cls_fact_join). */
+int cls_family_base(Compiler *c, const int *cls, int n);
 /* Once inference has settled: each node typed as a class a join allowed,
    whose class fact does not show it (an element read back out of an Array,
    what a block takes from one: the facts hold the classes beside the

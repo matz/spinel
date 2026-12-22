@@ -61,14 +61,14 @@ static sp_hdr_char_ent sp_hdr_char_cache[2][256];
    it wrote, and two threads wrote the same table at once. (Filled here
    rather than initialized, which would put them in every binary's data.) */
 SP_CONSTRUCTOR static void sp_char_cache_fill(void) {
-  for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)0xff; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
+  for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)SP_STR_MARKER_STATIC; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
   for (int k = 0; k < 2; k++)
     for (int i = 0; i < 256; i++) {
       sp_hdr_char_cache[k][i].h.next = NULL;
       sp_hdr_char_cache[k][i].h.size = (k ? SP_STR_SIZE_BINARY : 0u) | (i < 0x80 ? SP_STR_SIZE_ASCII7 : 0u);
       sp_hdr_char_cache[k][i].h.len = 1;
       sp_hdr_char_cache[k][i].h.hash = 0;
-      sp_hdr_char_cache[k][i].m = (char)0xfb;
+      sp_hdr_char_cache[k][i].m = (char)SP_STR_MARKER_STATIC_HDR;
       sp_hdr_char_cache[k][i].d[0] = (char)i;
       sp_hdr_char_cache[k][i].d[1] = 0;
     }
@@ -93,13 +93,13 @@ static inline sp_str_scan_snap sp_str_scan_begin(const char *s) {
   if (!s) return sn;
   sn.mk = sp_str_marker_load(s);
 #ifdef SP_THREADS
-  if (sn.mk == 0xfd) {
+  if (sn.mk == SP_STR_MARKER_PAYLOAD) {
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     uint32_t sz = sp_str_hdr_size_load_acq(hd);
     sn.hdr_sz = sz;
     sn.ext_w = (sz & SP_STR_SIZE_EXT_WRITABLE) != 0;
     sn.hdr_tag = sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK);
-  } else if (sn.mk == 0xfe) {
+  } else if (sn.mk == SP_STR_MARKER_HEAP) {
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     sn.mut_ep = SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE);
     sn.hdr_tag = sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY;
@@ -111,10 +111,10 @@ static inline sp_str_scan_snap sp_str_scan_begin(const char *s) {
 static inline void sp_str_scan_commit_ascii7(const char *s, const sp_str_scan_snap *sn, size_t scanned_bl) {
   if (!s || !sp_str_has_hdr(s)) return;
 #ifdef SP_THREADS
-  if (sn->mk == 0xfd) {
+  if (sn->mk == SP_STR_MARKER_PAYLOAD) {
     if (sn->ext_w) return;
     SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
-    if (sp_str_marker_load(s) != 0xfd) return;
+    if (sp_str_marker_load(s) != SP_STR_MARKER_PAYLOAD) return;
     sp_str_hdr *hd = ((sp_str_hdr *)(s - 1)) - 1;
     size_t cur_len = SP_ATOMIC_LOAD(&hd->len, __ATOMIC_RELAXED);
     if (cur_len == SP_STR_LEN_UNSET || cur_len != scanned_bl) return;
@@ -126,7 +126,7 @@ static inline void sp_str_scan_commit_ascii7(const char *s, const sp_str_scan_sn
   /* 0xfe's mutation epoch lives outside hd->size, so no single-word CAS can
      atomically validate it; rely on allocation-time stamping and TLS lcache.
      0xf9 is a retired view. */
-  if (sn->mk == 0xfe || sn->mk == 0xf9) return;
+  if (sn->mk == SP_STR_MARKER_HEAP || sn->mk == SP_STR_MARKER_RETIRED) return;
   sp_str_mark_ascii7(s);
 #else
   (void)sn;
@@ -1046,16 +1046,16 @@ static sp_int sp_str_count_units(const char *s, size_t bl, int check_only, int *
    0xfe checks the read-mostly 0xfe mutation epoch + BINARY bit + byte length. */
 static inline int sp_str_lcache_entry_valid(const struct sp_str_lcache_entry *e, const char *s) {
 #ifdef SP_THREADS
-  if (e->marker == 0xfd) {
-    if (sp_str_marker_load(s) != 0xfd) return 0;
+  if (e->marker == SP_STR_MARKER_PAYLOAD) {
+    if (sp_str_marker_load(s) != SP_STR_MARKER_PAYLOAD) return 0;
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     uint32_t sz = sp_str_hdr_size_load_acq(hd);
     if (sz & SP_STR_SIZE_EXT_WRITABLE) return 0;
     return (sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) == e->hdr_tag;
   }
-  if (e->marker == 0xfe) {
+  if (e->marker == SP_STR_MARKER_HEAP) {
     if (SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) != e->mut_epoch) return 0;
-    if (sp_str_marker_load(s) != 0xfe) return 0;
+    if (sp_str_marker_load(s) != SP_STR_MARKER_HEAP) return 0;
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     return (sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY) == e->hdr_tag &&
            hd->len == e->byte_len;
@@ -1094,7 +1094,7 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
     }
   }
   sp_str_scan_snap sn = sp_str_scan_begin(s);
-  if (sn.mk == 0xf9 || sn.ext_w) cacheable = 0;
+  if (sn.mk == SP_STR_MARKER_RETIRED || sn.ext_w) cacheable = 0;
   size_t bl = sp_str_byte_len(s);
   int ascii, valid;
   sp_int n = sp_str_count_units(s, bl, valid_out != NULL, &ascii, &valid);
@@ -1110,16 +1110,16 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   if (!cacheable) return n;
 #ifdef SP_THREADS
   SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
-  if (sn.mk == 0xfd) {
+  if (sn.mk == SP_STR_MARKER_PAYLOAD) {
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     uint32_t sz = sp_str_hdr_size_load_acq(hd);
-    if (sp_str_marker_load(s) != 0xfd || (sz & SP_STR_SIZE_EXT_WRITABLE) ||
+    if (sp_str_marker_load(s) != SP_STR_MARKER_PAYLOAD || (sz & SP_STR_SIZE_EXT_WRITABLE) ||
         (sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) != sn.hdr_tag ||
         SP_ATOMIC_LOAD(&hd->len, __ATOMIC_RELAXED) != bl) return n;
-  } else if (sn.mk == 0xfe) {
+  } else if (sn.mk == SP_STR_MARKER_HEAP) {
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     if (SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) != sn.mut_ep ||
-        sp_str_marker_load(s) != 0xfe ||
+        sp_str_marker_load(s) != SP_STR_MARKER_HEAP ||
         (sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY) != sn.hdr_tag ||
         hd->len != bl) return n;
   }

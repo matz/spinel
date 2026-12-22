@@ -328,7 +328,7 @@ static void fx_class_set_super(FxClass *c, FxClass *super) {
 static const char *fx_name_dup(const char *s) {
   size_t n = strlen(s);
   char *m = malloc(n + 2);
-  m[0] = (char)0xff;
+  m[0] = (char)SP_STR_MARKER_STATIC;
   memcpy(m + 1, s, n + 1);
   return m + 1;
 }

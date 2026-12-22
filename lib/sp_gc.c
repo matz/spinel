@@ -589,17 +589,17 @@ void sp_gc_mark_str(const char *s) {
 /* Only String views and static byte operands need marker-specific work. */
 static SP_COLD SP_NOINLINE int sp_gc_mark_string_view(void *obj, unsigned char marker) {
   switch (marker) {
-  case 0xfa:
-  case 0xfe:
+  case SP_STR_MARKER_HEAP_FROZEN:
+  case SP_STR_MARKER_HEAP:
     sp_gc_mark_str(obj);
     return 1;
-  case 0xf9:
-  case 0xfd: {
+  case SP_STR_MARKER_RETIRED:
+  case SP_STR_MARKER_PAYLOAD: {
     sp_str_hdr *view = ((sp_str_hdr *)((char *)obj - 1)) - 1;
     /* (a 64-bit field is only 4-aligned in an i386 struct, so its atomic
        store is a libatomic call the runtime does not link: a 32-bit target
        writes it plainly, as the readers in sp_str.h read it) */
-    if (marker == 0xf9) {
+    if (marker == SP_STR_MARKER_RETIRED) {
 #if UINTPTR_MAX > 0xffffffffu
       SP_ATOMIC_STORE(&view->hash, (uint64_t)sp_gc_mark_gen, __ATOMIC_RELAXED);
 #else
@@ -609,9 +609,9 @@ static SP_COLD SP_NOINLINE int sp_gc_mark_string_view(void *obj, unsigned char m
     if (view->next) sp_gc_mark(view->next);
     return 1;
   }
-  case 0xf1:
-  case 0xfb:
-  case 0xff:
+  case SP_STR_MARKER_FROZEN:
+  case SP_STR_MARKER_STATIC_HDR:
+  case SP_STR_MARKER_STATIC:
     return 1;
   default:
     return 0;
@@ -621,7 +621,7 @@ static SP_COLD SP_NOINLINE int sp_gc_mark_string_view(void *obj, unsigned char m
 void sp_gc_mark(void *obj) {
   if (!obj) return;
   unsigned char marker = ((const unsigned char *)obj)[-1];
-  if (SP_UNLIKELY(marker >= 0xf1) && sp_gc_mark_string_view(obj, marker)) return;
+  if (SP_UNLIKELY(marker >= SP_STR_MARKER_FROZEN) && sp_gc_mark_string_view(obj, marker)) return;
   sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
   if (SP_UNLIKELY(sp_gc_mark_special)) {
     if (sp_gc_verify && !sp_gc_obj_registered(h)) sp_gc_verify_fail(obj, h);
@@ -831,7 +831,7 @@ void sp_gc_wb_slow(void *obj) {
   if (!obj) return;
   /* Same tag-byte protocol sp_gc_mark uses: the byte in front says whether
      there is a header to read at all. The root fiber is a static whose guard
-     byte is 0xfd, so reaching past it for `old` walks off the end of a global
+     byte is SP_STATIC_GUARD, so reaching past it for `old` walks off the end of a global
      (ASAN: global-buffer-overflow, and a wandering segfault without it), and a
      literal or a frozen string is not a GC allocation either. */
   if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
@@ -1540,7 +1540,7 @@ void sp_ivtbl_hidden_put(const void *obj, void *tbl) {
 static int sp_ivt_key_live(const void *obj, int full) {
   if ((uintptr_t)obj & 7) return 1;   /* a class's key (sp_bivar_key): no object behind it */
   unsigned char pm = ((const unsigned char *)obj)[-1];
-  if (pm == 0xff || pm == 0xfd || pm == 0xf9 || pm == 0xf1 || pm == 0xfb) return 1;
+  if (pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
   const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
   return full ? h->marked == sp_gc_mark_gen : (h->old || h->marked == sp_gc_mark_gen);
 }
@@ -1618,9 +1618,9 @@ void sp_fd_retire(char *base, size_t bytes) {
   sp_str_hdr *fh = (sp_str_hdr *)base;
   sp_str_hash_word_store(fh, 0);
 #ifdef SP_THREADS
-  SP_ATOMIC_STORE(&base[sizeof(sp_str_hdr)], (char)0xf9, __ATOMIC_RELEASE);
+  SP_ATOMIC_STORE(&base[sizeof(sp_str_hdr)], (char)SP_STR_MARKER_RETIRED, __ATOMIC_RELEASE);
 #else
-  base[sizeof(sp_str_hdr)] = (char)0xf9;
+  base[sizeof(sp_str_hdr)] = (char)SP_STR_MARKER_RETIRED;
 #endif
 #ifndef SP_GC_NONE   /* (--gc=none: no sweep frees it, so no list holds it; #10699) */
   sp_fd_retired_t *r = SP_FD_RETIRED_MINE;

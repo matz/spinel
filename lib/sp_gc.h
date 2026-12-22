@@ -24,6 +24,7 @@
 #define SP_TAG_OBJ 5
 /* Not 0xfd: 0xfd marks a handle payload, which sp_gc_mark follows to its owner. */
 #define SP_STATIC_GUARD 0xff
+_Static_assert(SP_STATIC_GUARD == SP_STR_MARKER_STATIC, "the collector skips a guarded static object as it skips static String bytes");
 /* The main thread and root fiber need the header's frozen bit even though
    the last byte tells the collector to skip them. */
 typedef union { sp_gc_hdr hdr; unsigned char bytes[sizeof(sp_gc_hdr)]; } sp_static_gc_hdr;
@@ -318,8 +319,8 @@ extern void *sp_gc_pinned[SP_GC_PINNED_MAX];
 extern int sp_gc_npinned;
 extern int sp_gc_pin_overflow;
 static inline int sp_gc_is_non_hdr_marker(unsigned char pm) {
-  return pm == 0xfd || pm == 0xf9 || pm == 0xff || pm == 0xf1 ||
-         pm == 0xfe || pm == 0xfb || pm == 0xfa;
+  return pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_FROZEN ||
+         pm == SP_STR_MARKER_HEAP || pm == SP_STR_MARKER_STATIC_HDR || pm == SP_STR_MARKER_HEAP_FROZEN;
 }
 static inline void sp_gc_wb(void *obj) {
 #ifdef SP_GC_NONE
@@ -937,7 +938,7 @@ static inline void sp_mark_string(const char *s) {
   if (!s) return;
   /* 0xfe or 0xfa in one compare: a second branch in this layout-sensitive
      inline costs optcarrot's mark (#1449) */
-  if (((unsigned char)s[-1] | 0x04) == 0xfe) {
+  if (((unsigned char)s[-1] | 0x04) == SP_STR_MARKER_HEAP) {
     sp_gc_mark_str(s);
     return;
   }
@@ -945,17 +946,17 @@ static inline void sp_mark_string(const char *s) {
      in front of it: marking the bytes alone leaves the handle unreferenced,
      and its finalizer frees the bytes this container still points at. The
      payload's `next` field carries that handle (sp_fd_own). */
-  if ((unsigned char)s[-1] == 0xfd) {
+  if ((unsigned char)s[-1] == SP_STR_MARKER_PAYLOAD) {
     void *owner = (void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
     if (owner) sp_gc_mark(owner);
   }
   /* one representation: a String born inside its handle and frozen by
      .freeze (0xf1) lives as the handle's GC object too */
-  else if ((unsigned char)s[-1] == 0xf1) {
+  else if ((unsigned char)s[-1] == SP_STR_MARKER_FROZEN) {
     void *o = SP_STR_BORN_LINK(((const sp_str_hdr *)(s - 1)) - 1);
     if (o && (const char *)o + sizeof(struct sp_String_s) == (const char *)(((const sp_str_hdr *)(s - 1)) - 1)) sp_gc_mark(o);
   }
-  else if ((unsigned char)s[-1] == 0xf9) sp_gc_mark((void *)s);
+  else if ((unsigned char)s[-1] == SP_STR_MARKER_RETIRED) sp_gc_mark((void *)s);
 }
 static inline void sp_mark_rbval(sp_RbVal v) {
   /* A class boxed by name holds its name: a Method's owner is named with a
@@ -976,7 +977,7 @@ static inline void sp_mark_rbval(sp_RbVal v) {
    some live object, marked a cycle longer than needed, which is harmless. */
 static inline void sp_mark_rbval_scratch(sp_RbVal v) {
   const void *h = NULL;
-  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) { if (v.v.s && ((unsigned char)v.v.s[-1] | 0x04) == 0xfe) h = ((const sp_str_hdr *)(v.v.s - 1)) - 1; }
+  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) { if (v.v.s && ((unsigned char)v.v.s[-1] | 0x04) == SP_STR_MARKER_HEAP) h = ((const sp_str_hdr *)(v.v.s - 1)) - 1; }
   else if ((v.tag == SP_TAG_OBJ && v.cls_id != SP_BUILTIN_FOREIGN_PTR && v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_ARGF && v.cls_id != SP_BUILTIN_ENV) || v.tag == SP_TAG_BIGINT) { if (v.v.p) h = (const char *)v.v.p - sizeof(sp_gc_hdr); }
   /* (a String born inside its handle: the handle's GC object is the slot) */
   if (h && v.tag != SP_TAG_OBJ && v.tag != SP_TAG_BIGINT) {

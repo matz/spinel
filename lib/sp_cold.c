@@ -7334,7 +7334,7 @@ sp_RbVal sp_env_shift(void) {
   size_t n = eq ? (size_t)(eq - ent) : strlen(ent);
   char *k = sp_str_alloc(n);
   memcpy(k, ent, n); k[n] = 0;
-  ((unsigned char *)k)[-1] = 0xfa;
+  ((unsigned char *)k)[-1] = SP_STR_MARKER_HEAP_FROZEN;
   SP_GC_ROOT_STR(k);
   const char *v = sp_env_str(eq ? eq + 1 : "");
   SP_GC_ROOT_STR(v);
@@ -7468,13 +7468,13 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
   }
   {
     unsigned char m = ((const unsigned char *)s)[-1];
-    if (m == 0xfe || m == 0xfd) {
+    if (m == SP_STR_MARKER_HEAP || m == SP_STR_MARKER_PAYLOAD) {
       sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
       ((char *)s)[i] = (char)(v & 0xff);
       sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
       /* clear the 7-bit answer and invalidate cached char count/validity
          (an invalid byte changes both) */
-      if (m == 0xfd) {
+      if (m == SP_STR_MARKER_PAYLOAD) {
         sp_str_fd_publish_flags(h, 0);
       } else {
         sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
@@ -7946,7 +7946,7 @@ sp_StrArray *sp_get_ARGV(void) {
     for (sp_int i = 0; i < sp_argv.len; i++) {
       /* frozen, as CRuby's are, and collectible like ENV's copies (sp_env_str) */
       unsigned char *m = (unsigned char *)sp_argv.data[i] - 1;
-      if (*m == 0xfe) *m = 0xfa;
+      if (*m == SP_STR_MARKER_HEAP) *m = SP_STR_MARKER_HEAP_FROZEN;
       sp_StrArray_push_e(sp_argv_array_cache, sp_String_new_shared(sp_argv.data[i]));
     }
   }

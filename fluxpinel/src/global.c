@@ -44,6 +44,7 @@ static const char *fx_gvar_canon(const char *name) {
 static void fx_gvar_alias(sp_sym from, const char *old) {
   const char *to = fx_gvar_canon(old);
   if (!strcmp(sp_sym_to_s(from), to)) return;
+  fx_gvar_alias_gen++;
   for (int i = 0; i < L.nglobals; i++)
     if (L.globals[i].name == from) { L.globals[i] = L.globals[--L.nglobals]; break; }
   for (int i = 0; i < L.ngvar_aliases; i++)

@@ -17301,12 +17301,17 @@ static int lr_chain_on(Compiler *c, int cls, int sg, const struct LrAncK *e, int
    `include M` after it. */
 static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
   ElabVersion vs[16];
-  int n = cls >= 0 ? elab_history_versions(c, cls, sg, name, vs, 16) : -1, held = 0;
-  for (int i = 0; i < n; i++) {
-    if (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 0;
-    if ((vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_COPY) || elab_point_may(c, vs[i].v->node)) continue;
-    LoadPoint q = elab_point_of(c, vs[i].v->node);
-    if (q.region >= 0 && elab_cmp(q, p) == PROG_BEFORE) held = 1;
+  int held = 0;
+  /* (Object's own methods are its history's and main's, a top-level def's: either holds the name for both) */
+  int both = cls >= 0 && !sg && cls == comp_core_class(c, CORE_OBJECT);
+  for (int h = 0; h <= both; h++) {
+    int n = cls >= 0 ? elab_history_versions(c, h ? LR_MAIN : cls, sg, name, vs, 16) : -1;
+    for (int i = 0; i < n; i++) {
+      if (vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 0;
+      if ((vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_COPY) || elab_point_may(c, vs[i].v->node)) continue;
+      LoadPoint q = elab_point_of(c, vs[i].v->node);
+      if (q.region >= 0 && elab_cmp(q, p) == PROG_BEFORE) held = 1;
+    }
   }
   return held;
 }

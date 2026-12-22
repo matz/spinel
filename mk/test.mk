@@ -372,7 +372,7 @@ RBS_SEED_STRICT := -Werror=incompatible-pointer-types
 # corpus, 97% without it).
 CC_VERSION := $(shell $(CC) --version 2>/dev/null)
 CC_KIND := $(if $(findstring clang,$(CC_VERSION)),clang,gcc)
-PCH_FLAGS = $(CFLAGS) $(SP_OV_DEFINE) -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS)
+PCH_FLAGS = $(CFLAGS) $(SP_OV_DEFINE) -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS)
 # The last explicit -O wins among ordinary flags. Leave opaque options
 # (such as compiler response files) to the textual include on an override.
 TEST_PCH_OPT := $(if $(filter-out -O% -Wno-% -ffp-contract=off -g -g0 -g1 -g2 -g3 -D% -U% -I%,$(CFLAGS)),,$(lastword $(filter -O%,$(CFLAGS))))
@@ -380,7 +380,7 @@ TEST_PCH_OPT := $(if $(filter-out -O% -Wno-% -ffp-contract=off -g -g0 -g1 -g2 -g
 # inputs can share a header, even if the driver accepts other spellings.
 TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
   -g | -g[0-3] | -D?* | -U?* | -std=* | -Wall | -Wextra | -Werror | -Werror=* | -Wno-* | \
-  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -Ilib/win32 | \
+  -ffp-contract=* | -fbracket-depth=* | -ffunction-sections | -fdata-sections | -fno-tree-sra | -fno-delete-null-pointer-checks | -Ilib/win32 | \
   -m32 | -msse2 | -mfpmath=* | -mcmodel=*
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \
@@ -412,8 +412,8 @@ test-pch: $(TEST_PCHS)
 # CFLAGS are the user's, and so is any of the variables below when given on
 # the command line or in the environment: the check is skipped then, and the
 # run keeps the textual fallback.
-TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS
-TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS))
+TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS GEN_FLAGS
+TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS))
 .PHONY: test-pch-flags-check
 test-pch-flags-check:
 	@for arg in $(TEST_PCH_CHECKED_FLAGS); do \
@@ -675,11 +675,31 @@ main-split-required-return-test: $(SPINEL)
 
 test-run: main-split-required-return-test
 
+# An instance_variable_set in a file required in a dropped branch gives no
+# class a slot. One of test-run's legs.
+.PHONY: dropped-file-ivar-set-test
+dropped-file-ivar-set-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/dropped_file_ivar_set_test.sh
+
+test-run: dropped-file-ivar-set-test
+
 # A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test
-rbs-untyped-hash-alias-test: $(SPINEL)
+ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
+# Only re-read the fetched source lists when this is the sole build goal.
+# A wider build must see the same parser configuration in all its legs.
+ifeq ($(sort $(MAKECMDGOALS)),deps rbs-untyped-hash-alias-test)
+rbs-untyped-hash-alias-test: deps
+	@$(MAKE) --no-print-directory $@
+else
+rbs-untyped-hash-alias-test:
+	@echo "rbs-untyped-hash-alias-test: skipped (parser absent at startup; run 'make deps' separately)"
+endif
+else
+rbs-untyped-hash-alias-test: rbs-seed-extractor $(SP_RT_LIB)
 	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh
+endif
 
 test-run: rbs-untyped-hash-alias-test
 
@@ -1373,7 +1393,10 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) -g test/debug/ivar_hash_merge_poly_key.rb -o "$$tmp/dbgm" >"$$tmp/dbgm.out" 2>&1 && \
 	  "$$tmp/dbgm" 2>&1 | cmp -s - test/debug/ivar_hash_merge_poly_key.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test went ahead of the merge receiver's hold)"; sed -n 1,3p "$$tmp/dbgm.out"; ok=0; }; \
-	$(SPINEL) -g test/debug/ivar_nil_test_raising_arm.rb -o "$$tmp/dbgr" >"$$tmp/dbgr.out" 2>&1 && \
+	$(SPINEL) -g test/debug/ivar_nil_attr_writer.rb -o "$$tmp/dbgw" >"$$tmp/dbgw.out" 2>&1 && \
+	  "$$tmp/dbgw" 2>&1 | cmp -s - test/debug/ivar_nil_attr_writer.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build stored through an unset ivar's nil on an attribute write: test/debug/ivar_nil_attr_writer.rb)"; sed -n 1,3p "$$tmp/dbgw.out"; ok=0; }; \
+	$(SPINEL) -g test/debug/ivar_nil_test_raising_arm.rb -o "$$tmp/dbgr">"$$tmp/dbgr.out" 2>&1 && \
 	  "$$tmp/dbgr" 2>&1 | cmp -s - test/debug/ivar_nil_test_raising_arm.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/debug/ivar_nil_test_raising_arm.rb)"; sed -n 1,3p "$$tmp/dbgr.out"; ok=0; }; \
 	$(SPINEL) -g test/each_block_value_forwarded_untyped_ivar.rb -o "$$tmp/dbge" >"$$tmp/dbge.out" 2>&1 && \
@@ -3142,6 +3165,24 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  cmp -s "$$tmp/sro.out" test/rbs-seed/strict_rbs_ok.expected || { echo "rbs-seed-test: FAIL (strict_rbs_ok output mismatch)"; diff -u test/rbs-seed/strict_rbs_ok.expected "$$tmp/sro.out" || true; ok=0; }; \
 	else echo "rbs-seed-test: FAIL (strict_rbs_ok: failed under --strict-rbs)"; sed -n 1,10p "$$tmp/sro.err" "$$tmp/sro.cc"; ok=0; fi; \
 	;; \
+	strict_rbs_dynamic_new) \
+	if $(SPINEL) test/rbs-seed/strict_rbs_dynamic_new.rb --rbs test/rbs-seed/sig --strict-rbs \
+	     -o "$$tmp/sdn" >"$$tmp/sdn.err" 2>&1; then \
+	  "$$tmp/sdn" > "$$tmp/sdn.out" 2>/dev/null && \
+	  cmp -s "$$tmp/sdn.out" test/rbs-seed/strict_rbs_dynamic_new.expected || { echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new output mismatch)"; ok=0; }; \
+	else echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: --strict-rbs refused a speculative dynamic new)"; sed -n 1,5p "$$tmp/sdn.err"; ok=0; fi; \
+	for arg in '*[7]' '*[7], up: nil'; do \
+	  sed "s/StrictDynNewJob.new(7)/StrictDynNewJob.new($$arg)/" test/rbs-seed/strict_rbs_dynamic_new.rb > "$$tmp/good.rb"; \
+	  if ! $(SPINEL) "$$tmp/good.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$$tmp/good.c" > "$$tmp/good.err" 2>&1; then \
+	    echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: $$arg rejected)"; cat "$$tmp/good.err"; ok=0; fi; \
+	done; \
+	for arg in '"bad"' '*["bad"]' '*["bad"], up: nil'; do \
+	  sed "s/StrictDynNewJob.new(7)/StrictDynNewJob.new($$arg)/" test/rbs-seed/strict_rbs_dynamic_new.rb > "$$tmp/direct.rb"; \
+	  if $(SPINEL) "$$tmp/direct.rb" --rbs test/rbs-seed/sig --strict-rbs -c -o "$$tmp/direct.c" > "$$tmp/direct.err" 2>&1 || \
+	     ! grep -q 'parameter id of initialize is declared Integer but this call passes String' "$$tmp/direct.err"; then \
+	    echo "rbs-seed-test: FAIL (strict_rbs_dynamic_new: $$arg went undiagnosed)"; ok=0; fi; \
+	done; \
+	;; \
 	strict_rbs_contradictions) \
 	if $(SPINEL) test/rbs-seed/strict_rbs_contradictions.rb --rbs test/rbs-seed/sig --strict-rbs \
 	     -c --no-line-map -o "$$tmp/src.c" >"$$tmp/src.out" 2>&1; then \
@@ -3932,7 +3973,7 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
   done; \
   if [ "$${GATE_CACHE:-1}" != 0 ] && [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
     $(RESULT_LOOKUP) "$$tmpdir/ckey" "$$tmpdir/chit" "$<" "$$cfile" \
-      "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib|$$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
+      "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS) $$pchuse -Ilib|lib/sp_fiber_ext_begin.o $$natobjs lib/sp_fiber_ext_end.o $$rtlib lib/sp_fiber_text_end.o $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
       "$<.expected" "$<.err.expected" "$<.args" "$<.stdin" 2>/dev/null && hit=1; \
     if [ -f "$$tmpdir/ckey" ]; then read -r ckey < "$$tmpdir/ckey"; fi; \
     if [ -n "$$ckey" ] && [ $$hit = 0 ]; then \
@@ -3943,10 +3984,10 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
   if [ $$hit = 1 ]; then \
     :; \
   elif [ -n "$(TEST_SINGLE_INVOKE)" ]; then \
-    $(CC) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib $$cextinc "$$cfile" $$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS) -o "$$bin" 2>>"$$tmpdir/ccerr"; \
+    $(CC) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS) $$pchuse -Ilib $$cextinc "$$cfile" lib/sp_fiber_ext_begin.o $$natobjs lib/sp_fiber_ext_end.o $$rtlib lib/sp_fiber_text_end.o $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS) -o "$$bin" 2>>"$$tmpdir/ccerr"; \
   else \
-    $(CC) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib $$cextinc -c "$$cfile" -o "$$cfile.o" 2>>"$$tmpdir/ccerr" && \
-    $(CC) $(CFLAGS) "$$cfile.o" $$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS) -o "$$bin" 2>>"$$tmpdir/ccerr"; \
+    $(CC) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS) $$pchuse -Ilib $$cextinc -c "$$cfile" -o "$$cfile.o" 2>>"$$tmpdir/ccerr" && \
+    $(CC) $(CFLAGS) "$$cfile.o" lib/sp_fiber_ext_begin.o $$natobjs lib/sp_fiber_ext_end.o $$rtlib lib/sp_fiber_text_end.o $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS) -o "$$bin" 2>>"$$tmpdir/ccerr"; \
   fi; }; \
 built=$$?; \
 if [ $$built -eq 0 ] && [ $$hit = 1 ]; then \
@@ -4018,12 +4059,12 @@ endef
 # Per-package test rules (one pattern rule per bundled package: GNU Make
 # patterns allow a single %, so the package name is fixed per rule).
 define PKG_TEST_RULE
-$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(RESULT_KEY) $$(TEST_RESULT_DIR)
+$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(SP_TEXT_MARK_OBJS) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(RESULT_KEY) $$(TEST_RESULT_DIR)
 	$$(RUN_ONE_TEST)
 endef
 $(foreach d,$(wildcard packages/*/test),$(eval $(call PKG_TEST_RULE,$(patsubst packages/%/test,%,$(d)))))
 
-$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(RESULT_KEY) $(TEST_RESULT_DIR)
+$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_TEXT_MARK_OBJS) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(RESULT_KEY) $(TEST_RESULT_DIR)
 	$(RUN_ONE_TEST)
 
 clean-test-results:
@@ -4120,7 +4161,7 @@ BENCH_RBS_ARGS ?=
 bench-rbs: $(SPINEL) $(SP_RT_LIB) rbs-seed-extractor
 	@ruby tools/rbs_bench.rb $(BENCH_RBS_ARGS)
 
-bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
+bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_TEXT_MARK_OBJS) $(SPINEL_TIMEOUT)
 	@if [ -z "$(TIMEOUT_BIN)" ]; then echo "Note: no 'timeout' command found; running without time limits."; fi
 	@rm -rf build/bench-results; mkdir -p build/bench-results
 	@ls benchmark/*.rb | xargs -P $(BENCH_PJOBS) -n 1 sh -c '\
@@ -4133,8 +4174,8 @@ bench: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	    fi; \
 	  fi; \
 	  if [ -f "$$c" ] \
-	     && $(CC) $(CFLAGS) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) -Ilib -c "$$c" -o "$$o" 2>/dev/null \
-	     && $(CC) $(CFLAGS) "$$o" $$natobjs $$rtlib $(LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $(GC_FLAGS) -o "$$bin" 2>/dev/null; then \
+	     && $(CC) $(CFLAGS) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS) -Ilib -c "$$c" -o "$$o" 2>/dev/null \
+	     && $(CC) $(CFLAGS) "$$o" lib/sp_fiber_ext_begin.o $$natobjs lib/sp_fiber_ext_end.o $$rtlib lib/sp_fiber_text_end.o $(LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $(GC_FLAGS) -o "$$bin" 2>/dev/null; then \
 	    if [ -f "$$f.expected" ]; then cp "$$f.expected" "$$exp" 2>"$$exp.err"; rc=$$?; \
 	    else $(TIMEOUT60) $(REF_RUBY) "$$f" >"$$exp" 2>"$$exp.err"; rc=$$?; \
 	      if [ $$rc -ne 0 ] && [ "$(REF_RUBY)" != "ruby" ]; then $(TIMEOUT60) ruby "$$f" >"$$exp" 2>"$$exp.err"; rc=$$?; fi; \

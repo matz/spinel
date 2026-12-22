@@ -1,0 +1,81 @@
+";"
+"5"
+"'"
+nil
+[ArgumentError, ":col_sep must be 1 or more characters: nil"]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\">"
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:2 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" headers:[\"h1\"]>"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" headers:true>"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" headers:[\"a\"]>"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\">"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" skip_blanks:true liberal_parsing:true headers:true>"
+""
+""
+"\r\n"
+"\r"
+"\r\n"
+"\n"
+"\r\n"
+"\n"
+"foo"
+"1"
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+"\n"
+"\r\n"
+"a"
+"afoo"
+"a1"
+"a,b\n"
+"a,b\n1,2\n"
+"a,b"
+1
+2
+2
+1
+2
+1
+1
+0
+1
+nil
+0
+3
+[0, {"h" => "a"}, 2]
+nil
+["a,b\nc,d\n", 2]
+1
+2
+0
+nil
+nil
+nil
+nil
+nil
+nil
+["\"a,b\",c\nd,e\n", nil, nil]
+["\"a\"\"b\",c\nd,e\n", nil, nil]
+["\"\",c\nd,e\n", nil, nil]
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+["a"]
+["b"]
+nil
+["a"]
+[[["b"]], nil]
+[["a"], ["b"]]
+nil
+[[], nil, "a\nb\nc\n"]
+["a"]
+[["a"], ["b"], ["c"]]
+nil
+[["x", "y"]]
+[[["a"], ["b"]], nil, ""]

@@ -48,7 +48,7 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
   if (e->gen || !(e->has_src || e->source.tag != SP_TAG_NIL)) return r;
   static const char *const by_block[] = { "select", "filter", "find_all", "reject", "map", "collect",
                                           "flat_map", "collect_concat", "filter_map", "sort_by", "min_by",
-                                          "max_by", "group_by", "partition", "find", "detect", "find_index",
+                                          "max_by", "group_by", "partition", "find", "rfind", "detect", "find_index",
                                           "sum", "count", NULL };
   for (int k = 0; e->meth && by_block[k]; k++)
     if (!strcmp(e->meth, by_block[k])) return r;
@@ -479,6 +479,14 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  if (argc <= 1 && ((seq && (FX_IS("find") || FX_IS("detect"))) || (fx_is_array(r) && FX_IS("rfind")))) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal a0 = argc ? argv[0] : sp_box_nil();
+    SP_GC_ROOT_RBVAL(a0);
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), a0 };
+    *out = fx_to_enum(r, argc + 1, args);
+    return 1;
+  }
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyArray *a = fx_seq_array(r);
@@ -574,13 +582,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   int find = FX_IS("find") || FX_IS("detect");
-  if (argc == 0 && (find || FX_IS("find_index") || FX_IS("index"))) {
+  if ((find && argc <= 1) || (argc == 0 && (FX_IS("find_index") || FX_IS("index")))) {
     for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
       y = fx_y1(blk, v);
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
-    *out = sp_box_nil();
+    *out = (find && argc == 1 && argv[0].tag != SP_TAG_NIL) ? fx_send(argv[0], "call", 0, NULL) : sp_box_nil();
     return 1;
   }
   if (argc == 0 && (FX_IS("count") || FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) {
@@ -1138,12 +1146,14 @@ static int fx_range_step(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (ig) {
       if (ig->nobeg) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
       fr = sp_frange_new_o((sp_float)ig->first, ig->noend ? HUGE_VAL : ig->fe ? ig->fend : (sp_float)ig->last,
-                           ig->excl, ig->noend ? SP_FRANGE_NO_END : 0);
+                           ig->excl, ig->noend && !ig->fe ? SP_FRANGE_NO_END : 0);
     } else {
       fr = *(const sp_FloatRange *)r.v.p;
     }
     sp_float unit = n.tag == SP_TAG_FLT ? n.v.f : (sp_float)n.v.i;
-    if (!blk && (fr.omitted & SP_FRANGE_NO_END) && !(fr.omitted & SP_FRANGE_NO_BEGIN)) {
+    /* an infinite stride or a begin that equals the infinite end walks once or not at all, as the count answers */
+    int toward_infinity = isfinite(unit) && fr.first != fr.last && ((unit > 0 && fr.last == HUGE_VAL) || (unit < 0 && fr.last == -HUGE_VAL));
+    if (!blk && !(fr.omitted & SP_FRANGE_NO_BEGIN) && ((fr.omitted & SP_FRANGE_NO_END) || toward_infinity)) {
       *out = sp_range_endless_step_v(sp_box_float(fr.first), n);
       return 1;
     }
@@ -1754,8 +1764,12 @@ static int fx_range_to_set(sp_RbVal r, const char *name, int argc, const FxBlock
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (fx_range_to_set(r, name, argc, blk, out)) return 1;
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } of an Enumerator of to_enum calls the method it names */
+  /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+    return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
@@ -2072,6 +2086,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->name = name;
   mv->klass = k;
   mv->sing = 0;
+  mv->waiter_pid = 0;
   mv->bowner = NULL;
   /* a builtin method keeps the owner that it had when the value was made:
      a module that the class includes later does not take it over */
@@ -2244,7 +2259,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
   SP_GC_ROOT_RBVAL(r);
   /* the identity hash of Object */
   if (argc == 0 && !strcmp(mn, "hash") && fx_object_root(ok) && fx_is_fx_object(r) && r.v.p) {
-    *out = sp_box_int((sp_int)((uintptr_t)r.v.p >> 3));
+    *out = sp_box_int(fx_identity_hash(r));
     return 1;
   }
   /* BasicObject#!= answers the opposite of the == that the receiver has */
@@ -2438,6 +2453,8 @@ static int fx_method_value_builtin_arity(const FxMethodValue *mv) {
   const char *mn = sp_sym_to_s(mv->name);
   const FxClass *own = fx_method_value_owner(mv);
   int a;
+  /* (the #pid of a Process.detach waiter takes no argument) */
+  if (!strcmp(mn, "pid") && (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv))) return 0;
   /* (a class method of a builtin class: by the class and its superclasses) */
   if (!mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS)
     for (const FxClass *k = fx_class_value(mv->recv); k; k = k->super)
@@ -2644,6 +2661,9 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (m && m->kind == FX_M_READER) return sp_box_poly_array(a);
+  if (!m && !strcmp(sp_sym_to_s(mv->name), "pid") &&
+      (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv)))
+    return sp_box_poly_array(a);
   fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }
@@ -2773,7 +2793,9 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   if (FX_IS("to_proc")) { *out = sp_box_obj(fx_method_value_block(r)->proc, SP_BUILTIN_PROC); return 1; }
   if (FX_IS("unbind")) {
     *out = fx_method_value_make(sp_box_nil(), mv->m, mv->name, fx_method_value_owner(mv), 1);
-    ((FxMethodValue *)out->v.p)->sing = mv->sing;
+    FxMethodValue *um = (FxMethodValue *)out->v.p;
+    um->sing = mv->sing;
+    um->waiter_pid = !mv->m && !strcmp(sp_sym_to_s(mv->name), "pid") && fx_is_waiter_thread(mv->recv);
     return 1;
   }
   if (FX_IS("arity")) { *out = sp_box_int(fx_method_value_arity(mv)); return 1; }

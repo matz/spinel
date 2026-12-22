@@ -1,0 +1,30 @@
+"TypeError: callable object is expected"
+"TypeError: callable object is expected"
+"TypeError: callable object is expected"
+"TypeError: callable object is expected"
+"TypeError: callable object is expected"
+"TypeError: callable object is expected"
+"TypeError: callable object is expected"
+"ABAB"
+"ABAB"
+"ABAB"
+"ABAB"
+"ArgumentError: tried to create Proc object without a block"
+"ArgumentError: tried to create Proc object without a block"
+"ArgumentError: tried to create Proc object without a block"
+5
+true
+0
+true
+5
+5
+true
+5
+"ArgumentError: tried to create Proc object without a block"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+"#<Proc:0x.. file:line>"
+"#<Proc:0x.. file:line (lambda)>"

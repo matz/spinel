@@ -398,12 +398,28 @@ static const BuiltinOp bop_rows[] = {
     "({ sp_range_min_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_first_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
     "({ sp_range_first_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
+  /* (a define_method block's keywords, bound from its **rest: dm_block_keywords_to_rest) */
+  { BOP_KERNEL, "__kw_verify", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
+    "sp_kwargs_verify_names($b0, $s1, $s2, $i3)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__singleton_alias_missing", 3, 3, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_singleton_alias_absent($i0, $s1, $s2)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
   { BOP_KERNEL, "__remove_missing", 5, 5, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_remove_absent($i0, $i1, $s2, $s3, !$i4)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
   { BOP_KERNEL, "__undef_missing", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_undef_absent($b0, $s1, $s2, $s3)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
+  /* (a visibility word's name that is no method where it runs: NameError#name is the Symbol) */
+  { BOP_KERNEL, "__word_missing", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
+    "sp_raise_lookup_absent($b0, $s1, 0, $s2, $s3)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
+  /* (the receiver a respond_to? of a reopened guard class's method asks, nil for a value of that class until the
+     reopening's mark is set: desugar_builtin_reopen_methods) */
+  { BOP_KERNEL, "__reopen_ahead", 3, 3, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "sp_reopen_ahead($b0, $s1, $b2)", 0, 0, BOPF_INTERNAL },
+  /* (the reopening's mark where Object's method tests it: a plain read of the Boolean, the branch likely) */
+  { BOP_KERNEL, "__reopen_ran", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "SP_LIKELY(sp_poly_truthy($b0))", 0, 0, BOPF_INTERNAL },
+  /* (a feature hook's super where the hook may have written its parameter: the value is still the one given,
+     else NotImplementedError or TypeError, lr_feat_supers) */
+  { BOP_KERNEL, "__feat_base_same", 3, 3, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
+    "sp_feat_base_same($b0, $b1, $s2)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__env_to_h",  0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_to_h()", 0, 0, BOPF_INTERNAL },  /* the desugared ENV snapshot (#2742) */
   /* (one representation: a String Hash holds the String it is handed, and ENV a frozen copy; ENV itself as a value is a snapshot that copies what is stored into it) */
   { BOP_KERNEL, "__env_value", 0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_value()", 0, 0, BOPF_INTERNAL },
@@ -503,6 +519,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_RANDOM, "state", 0, 0, BF_ANY, TY_INT, BOPE_TEMPLATE, "((sp_int)(($r)->state >> 1))", 0, 0, 0 },
   { TY_RANDOM, "bytes", 1, 1, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_Random_bytes($r, $i0)", BOP_K(TY_INT), 0, 0 },
   { TY_RANDOM, "bytes", 1, 1, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_Random_bytes($h, sp_random_bytes_count($b0))", 0, 0, 0 },
+  /* a positive Integer literal or no argument is rand (desugar_random_number_calls);
+     any other argument decides its answer's kind at run time */
+  { TY_RANDOM, "random_number", 1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_random_number($h, $b0)", 0, 0, 0 },
   /* Preserve the result of the legacy inference for invalid counts too;
      emission's arity guard raises before an operation is selected. */
   { TY_RANDOM, "seed", 0, BOP_ARGC_ANY, BF_ANY, TY_INT, BOPE_NONE, NULL, 0, 0, 0 },
@@ -2749,8 +2768,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "to_c",            0,   0, BF_ANY,      TY_COMPLEX,    BOPE_TEMPLATE, "sp_str_to_c($r)", 0 },
   /* intern and to_sym: sp_sym_intern_n reads a NULL name, so a nil receiver
      raises ahead of it under the name as written (sp_nil_recv_named) */
-  { TY_STRING, "intern",          1, 127, BF_ANY,      TY_UNKNOWN,    BOPE_TEMPLATE, "({ const char *_t$t = sp_nil_recv_named($r, \"intern\"); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },
-  { TY_STRING, "intern",          0,   0, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE, "({ const char *_t$t = sp_nil_recv_named($r, \"intern\"); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },
+  { TY_STRING, "intern",          1, 127, BF_ANY,      TY_UNKNOWN,    BOPE_TEMPLATE, "({ const char *_t$t = sp_str_sym_name_chk(sp_nil_recv_named($r, \"intern\")); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },
+  { TY_STRING, "intern",          0,   0, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE, "({ const char *_t$t = sp_str_sym_name_chk(sp_nil_recv_named($r, \"intern\")); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },
   /* the iterators: blockless with no argument an Enumerator; with a block
      they iterate and answer the receiver */
   { TY_STRING, "each_char",       0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
@@ -2789,7 +2808,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "rjust",           2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_rjust2($r, $i0, $s1)", 0 },
   { TY_STRING, "rjust",           0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },
   { TY_STRING, "*",               0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },
-  { TY_STRING, "to_sym",          0, 127, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE, "({ const char *_t$t = sp_nil_recv_named($r, \"to_sym\"); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },  /* as intern */
+  { TY_STRING, "to_sym",          0, 127, BF_ANY,      TY_SYMBOL,     BOPE_TEMPLATE, "({ const char *_t$t = sp_str_sym_name_chk(sp_nil_recv_named($r, \"to_sym\")); sp_sym_intern_n(_t$t, sp_str_byte_len(_t$t)); })", 0, 0, BOPF_WALKS_RECV },  /* as intern */
   { TY_STRING, "to_s",            0, 127, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ const char *_t$t = $r; _t$t ? _t$t : sp_str_frozen_empty; })", 0, 0, BOPF_SELF_EXACT | BOPF_BOXED },
   { TY_STRING, "to_str",          0, 127, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ const char *_t$t = $r; if (!_t$t) sp_nil_recv(\"to_str\"); _t$t; })", 0, 0, BOPF_SELF_EXACT },
   { TY_STRING, "empty?",          0, 127, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_empty_p($r)", 0, 0, BOPF_NO_RAISE },
@@ -2850,7 +2869,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "unicode_normalized?", 0,   1, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
   { TY_STRING, "each_line",           0,   2, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEYWORDS | BOPF_WALKS_RECV },  /* the walks answer the receiver */
   { TY_STRING, "each_grapheme_cluster", 0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_WALKS_RECV },
-  { TY_STRING, "each_codepoint",      0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_WALKS_RECV },
+  { TY_STRING, "each_codepoint",      0,   0, BF_REQUIRED, TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_WALKS_RECV },
   { TY_STRING, "grapheme_clusters",   0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_WALKS_RECV },
   { TY_STRING, "each_line",           0,   1, BF_NONE,     TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_KEYWORDS | BOPF_WALKS_RECV },  /* blockless: an Enumerator */
   { TY_STRING, "each_grapheme_cluster", 0,   0, BF_NONE,     TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
@@ -2958,6 +2977,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "sort_by",          0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_NONE },
   { BOP_ANY_HASH, "min_by",           0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_NONE },
   { BOP_ANY_HASH, "max_by",           0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_NONE },
+  { BOP_ANY_HASH, "minmax_by",        0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_NONE },
   { BOP_ANY_HASH, "group_by",         0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_NONE },
   { BOP_ANY_HASH, "partition",        0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_NONE },
   { BOP_ANY_HASH, "any?",             0,   1, BF_NONE,     TY_BOOL,        BOPE_NONE },
@@ -3539,6 +3559,21 @@ static int bop_sort_cmp(const void *a, const void *b) {
   return i - j;
 }
 
+int bop_is_zero_template(const BuiltinOp *row, int *uses_handle_out) {
+  if (!row || row->emit != BOPE_TEMPLATE || !row->arg || row->argc_min != 0) return 0;
+  int uses_r = 0, uses_S = 0;
+  for (const char *p = row->arg; *p; p++) {
+    if (*p != '$') continue;
+    if (p[1] == 'r') { uses_r++; p++; }
+    else if (p[1] == 'S') { uses_S++; p++; }
+    else return 0;
+  }
+  if ((uses_r == 0) == (uses_S == 0)) return 0;
+  if (uses_S && (row->recv != TY_STRING || uses_S > 1)) return 0;
+  if (uses_handle_out) *uses_handle_out = (uses_S > 0);
+  return 1;
+}
+
 #ifndef NDEBUG
 /* Two emitting rows of one name in different stages must never both fit a
    call: each would emit it at its own place in the chain, and which one ran
@@ -3561,6 +3596,31 @@ static void bop_check_stages(void) {
     }
   }
 }
+
+/* Verify every BOPE_TEMPLATE row has non-NULL text, uses only placeholders
+   implemented by emit_op_template(), never mixes $r and $S, and restricts $S
+   to TY_STRING rows. */
+static void bop_check_templates(void) {
+  for (int i = 0; i < BOP_NROWS; i++) {
+    const BuiltinOp *r = &bop_rows[i];
+    if (r->emit != BOPE_TEMPLATE) continue;
+    assert(r->arg != NULL);
+    int uses_r = 0, uses_S = 0;
+    for (const char *p = r->arg; *p; p++) {
+      if (*p != '$') continue;
+      char c1 = p[1];
+      assert(c1 != '\0');
+      if (c1 == 'r') { uses_r++; p++; }
+      else if (c1 == 'S') { uses_S++; p++; }
+      else if (strchr("NhgCHAYO<>[]KTRtuvwxyz", c1)) { p++; }
+      else if (strchr("ebfFikcoqsj", c1) && p[2] >= '0' && p[2] <= '9') { p += 2; }
+      else { assert(!"unknown BOPE_TEMPLATE placeholder"); }
+    }
+    assert(!(uses_r && uses_S));
+    assert(!uses_S || r->recv == TY_STRING);
+    (void)uses_r; (void)uses_S;
+  }
+}
 #endif
 
 static void bop_build_index(void) {
@@ -3568,6 +3628,7 @@ static void bop_build_index(void) {
   qsort(bop_index, BOP_NROWS, sizeof bop_index[0], bop_sort_cmp);
 #ifndef NDEBUG
   bop_check_stages();
+  bop_check_templates();
 #endif
   size_t cap = 16;
   while (cap < (size_t)BOP_NROWS * 4) cap <<= 1;
@@ -3640,7 +3701,7 @@ static const BuiltinClassOp bop_class_rows[] = {
   { "IO", { TY_CLASS, "new",         1,   3, BF_ANY, TY_UNKNOWN,    BOPE_IO_FOR_FD, NULL, 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS | BOPF_INFERRED } },
   { "IO", { TY_CLASS, "select",      1,   4, BF_ANY, TY_POLY,       BOPE_IO_SELECT } },
   { "IO", { TY_CLASS, "select",      1, 127, BF_ANY, TY_POLY,       BOPE_NONE } },
-  { "IO", { TY_CLASS, "copy_stream", 2,   2, BF_ANY, TY_INT,        BOPE_IO_COPY_STREAM } },
+  { "IO", { TY_CLASS, "copy_stream", 2,   4, BF_ANY, TY_INT,        BOPE_IO_COPY_STREAM } },
   { "IO", { TY_CLASS, "copy_stream", 0, 127, BF_ANY, TY_INT,        BOPE_NONE } },
   { "IO", { TY_CLASS, "sysopen",     1,   3, BF_ANY, TY_INT,        BOPE_IO_SYSOPEN } },
   { "IO", { TY_CLASS, "sysopen",     0, 127, BF_ANY, TY_INT,        BOPE_NONE } },

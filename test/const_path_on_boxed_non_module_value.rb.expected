@@ -1,0 +1,12 @@
+[NameError, "uninitialized constant String::Y"]
+[TypeError, "\"a\" is not a class/module"]
+[TypeError, "nil is not a class/module"]
+[TypeError, "3 is not a class/module"]
+7
+[TypeError, ":s is not a class/module"]
+[TypeError, "\"a\" is not a class/module"]
+[TypeError, "3 is not a class/module"]
+7
+[TypeError, "\"b\" is not a class/module"]
+7
+nil

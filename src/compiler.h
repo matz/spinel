@@ -27,6 +27,8 @@ extern int g_strict_require;
 extern int g_require_unread;
 /* a feature the program requires that is not a boot library loaded at start */
 int sp_requires_non_boot_feature(void);
+/* ...one the runtime provides with no Ruby file: no node shows its methods */
+int sp_requires_fileless_feature(void);
 int sp_feature_enabled(const char *name);
 int        sp_feature_required(const char *name); /* require was actually written (gate-independent) */
 int        sp_features_required_count(void);
@@ -872,6 +874,9 @@ typedef struct {
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
                           signature, preserved if ret_seed_holds drops the pin
                           or infer_return_types widens it (for --strict-rbs) */
+  unsigned char ret_rbs_type_nilable; /* ret_rbs_type was written nilable
+                          (`Integer?`), kept likewise when the pin is dropped
+                          (ret_rbs_nilable goes with the pin) */
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */
@@ -1177,6 +1182,9 @@ typedef struct {
                           cplan_rt_family) */
   int is_anon_struct;  /* k = Struct.new(:a, :b): synthesized for a local-held
                           anonymous struct class; #inspect omits the name. */
+  int record_call1;    /* + 1: the record call (`Struct.new(:a)`) whose class a header of
+                          the class reopens, the call one branch of a split constant write
+                          (`S = (w = Struct; ...; w).new(:a)` then `class S`); 0 for none */
   int is_singleton_of; /* +1-based parent class index (0 = not one): a
                           synthesized anonymous subclass carrying a constant's
                           / local's singleton methods (def obj.m). It must
@@ -2206,9 +2214,9 @@ typedef struct {
      String history; anyform, 1 where its else arm runs a method or
      the core's no-op, raising nothing of its own, so a variable-like call
      takes it as a call with a receiver does (ver_late_make). Each name
-     is the entry's own copy (ver_entry_add), as in ver_late, ver_memo and
-     the chain counts: a caller may ask with a name it frees itself
-     (desugar_call_op_write's setter name) */
+     is the entry's own copy (ver_entry_add), as in ver_late and the chain
+     counts (ver_memo keys by SpSymId): a caller may ask with a name it
+     frees itself (desugar_call_op_write's setter name) */
   struct VerEntry { char *name; int guard, cls, sg, ar, scope, absent, cells, finds, from, behind, face, vis, anyform, end_arm; } *ver_entries;
   int nver_entries;
   /* by scope, 1 where an entry of that scope has a face (cplan_guarded_call_visibility), read again once the entries
@@ -2274,12 +2282,13 @@ typedef struct {
   struct ConvSites { int *id; int n, upto; } conv_sites;
   struct MainChainMemo *main_chain;   /* the main-chain fact by (name, point or window start, side): call_plan.c, ct_main_chain */
   struct VerChain *ver_chain;   /* how many versions a class's chain holds of a name, by (class, side, name) (call_plan.c, ver_chain_count) */
-  struct ScopesByName *scopes_by_name;   /* the scopes of each name while the scope index is frozen (analyze.c, an_sbn) */
+  struct ScopesByName *scopes_by_name;   /* the scopes of each name, stamped on scope_name_gen (analyze.c, an_sbn) */
   struct NameOwners *name_owners;   /* where a name can be answered, and each class's scopes (compiler.c, name_owners) */
   struct VerHold *ver_hold;   /* the holders of a name worth asking, by name (call_plan.c, ver_holders) */
   struct VerActive *ver_active;   /* active instance-side classes per versioned name for presence readers (call_plan.c) */
   struct NewInits *new_inits;   /* the initialize methods a `new` of a class may run, by class (call_plan.c, cplan_new_initializers) */
   struct AttrFacts *attr_facts;   /* whether a name's only attr_* call on a class chain comes first, by (class, name) (call_plan.c, ct_attr_point) */
+  struct ExcWritersMemo *exc_writers;   /* the exception classes whose writer of an attribute a rescued value's write reaches, by name (call_plan.c) */
   struct NewSites *new_sites;   /* the initialize each `new` site runs, by (site, class, name) (call_plan.c, cplan_hook_target) */
   /* per method scope, made once (call_plan.c, cplan_scope_facts): whether
      it holds a super that reaches no method, and whether a method_missing
@@ -2302,8 +2311,9 @@ typedef struct {
   /* ...by name: ver_ix chains the entries of one (class, side, name, parameter
      count) and ver_names one scope-holding entry of each name (ver_entries_index) */
   int *ver_ix, *ver_ix_next, *ver_names, *ver_names_next;
+  unsigned char *ver_init_cls;
   unsigned ver_ix_nb;
-  int ver_ix_n;   /* nver_entries when ver_ix was built: entries added since are not in it */
+  int ver_ix_n, ver_init_ncls;   /* nver_entries / nclasses when ver_ix was built */
   struct VerPin { int node, scope, vis; } *ver_pins;
   int nver_pins;
   unsigned char *ver_pin_bits;
@@ -2338,11 +2348,14 @@ typedef struct {
      comp_name_is_shadow_copy reads */
   int *shadow_copies, nshadow_copies, cshadow_copies;
   /* the version each call asked on a class runs, once the entries are
-     made (call_plan.c, ct_version): open addressing, name (the memo's own
-     copy) NULL for a free slot; dc the class it answers, -2 for the table's;
-     kind, why, copies and n the rest of its MethodLookup (call_plan.h) */
-  struct VerMemo { char *name; unsigned hash; int id, cls; unsigned flags; int vi, dc; unsigned char kind, why, copies; short n; } *ver_memo;
+     made (call_plan.c, ct_version): open addressing, name_sym (SpSymId from
+     nt->syms, or 0x80000000u | (extra_idx + 1) for rare non-AST names) 0 for
+     a free slot; dc the class it answers, -2 for the table's; kind, why,
+     copies and n the rest of its MethodLookup (call_plan.h) */
+  struct VerMemo { SpSymId name_sym; int id, cls; unsigned flags; int vi, dc; unsigned char kind, why, copies; short n; } *ver_memo;
   int ver_memo_cap, ver_memo_n;
+  char **ver_memo_extra;
+  int ver_memo_extra_n, ver_memo_extra_cap;
   /* the methods a guard entry chooses from for each scope asked once the
      entries are made (call_plan.c, guard_chain): at[mi] - 1 is where in
      `to` their count and then they are, 0 for a scope not asked yet;
@@ -2353,6 +2366,7 @@ typedef struct {
      one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */
   struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; int *at, nat; } cell_writes;
   unsigned scope_edit_gen;   /* (bumped by comp_touch_scope_shape: a scope's shape moved) */
+  unsigned scope_name_gen;   /* (bumped by comp_scope_set_name: an existing scope was renamed) */
   unsigned scope_ie_gen;     /* (...and this one only where the scope is then named instance_eval or instance_exec:
                                 cplan_ie_own_cands' stamp, which a block's or another method's move leaves alone) */
   int scope_min_dirty;       /* lowest scope index touched since last incremental scan */
@@ -2423,6 +2437,8 @@ typedef struct {
     int built, n, raw;
     unsigned gen;
   } shadow;
+  /* Monotonic flag set once any top-level singleton scope (class_id<0 && is_cmethod && !is_proc_form) exists. */
+  unsigned char has_main_sg;
   /* Lazy per-scope cache of value-position return leaves (comp_method_leaves,
      analyze_pass.c). Invalidated O(1) via gen bump when AST/scope shape
      changes; each entry also verifies m->body matches. Freed in comp_free. */
@@ -2490,7 +2506,7 @@ typedef struct {
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
-int cmr_opt_begin(void);
+int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
@@ -2504,9 +2520,21 @@ void comp_scope_note_name(Compiler *c, int s);
    the scope under its name, comp_scope_note_name) */
 static inline void comp_touch_scope_shape(Compiler *c, int idx) {
   c->scope_edit_gen++;
-  { const char *sn = idx >= 0 && idx < c->nscopes ? c->scopes[idx].name : NULL;
-    if (sn && sn[0] == 'i' && (!strcmp(sn, "instance_eval") || !strcmp(sn, "instance_exec"))) c->scope_ie_gen++; }
+  if (idx >= 0 && idx < c->nscopes) {
+    const Scope *sc = &c->scopes[idx];
+    if (sc->name && sc->name[0] == 'i' && (!strcmp(sc->name, "instance_eval") || !strcmp(sc->name, "instance_exec"))) c->scope_ie_gen++;
+    if (sc->class_id < 0 && sc->is_cmethod && !sc->is_proc_form) c->has_main_sg = 1;
+  }
   if (idx < c->scope_min_dirty) c->scope_min_dirty = idx; comp_touch_scope(idx); comp_scope_note_name(c, idx); }
+/* Rename an existing scope (transferring ownership of `owned_name`; frees the
+   previous name when `free_old` is non-zero), bumping scope_name_gen so
+   ScopesByName rebuilds without paying a full rebuild on new scopes. */
+static inline void comp_scope_set_name(Compiler *c, int idx, char *owned_name, int free_old) {
+  if (free_old) free(c->scopes[idx].name);
+  c->scopes[idx].name = owned_name;
+  c->scope_name_gen++;
+  comp_touch_scope_shape(c, idx);
+}
 enum { PRES_UNMARKED = 1, PRES_REMOVED = 2 };
 enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
@@ -2752,6 +2780,10 @@ void why_reset(SlotWhy *w);
    kind before and the kind the value has */
 void why_value(SlotWhy *w, int node, int other, TyKind prev, TyKind then);
 int ty_degraded(TyKind t);   /* poly, or a container of poly */
+/* A send's arms whose classes that miss the name take its method_missing default (dsend_miss_defer): the names, one a
+   line, and the test of the classes, per set of classes */
+#define DSEND_MISS_MAX 4
+extern const char *const dsend_miss_names_key[DSEND_MISS_MAX], *const dsend_miss_test_key[DSEND_MISS_MAX];
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);
 /* The name the program wrote for the slot lv, a parameter's (scope_add_param), a long one whole (nt_name_written) */
@@ -2973,6 +3005,7 @@ int comp_class_kw_init(Compiler *c, int ci);   /* inspects with the keyword_init
 const char *comp_class_inspect_suffix(Compiler *c, int ci, const char *name);   /* a keyword-init Struct class's inspect suffix, else "" */
 const char *comp_class_base_display_fn(Compiler *c);
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm);
+int cls_names_itself(Compiler *c, int k);   /* a class method `name` of its own, which a NoMethodError text asks */
 int cls_reopen_display_mi(Compiler *c, int cls, const char *nm);   /* a builtin class value's: the reopened Class's (cls) or Module's */
 int prog_has_cls_user_display(Compiler *c, const char *nm);
 /* Does the program make a handle of class Socket (Socket.new, .pair,
@@ -2998,6 +3031,8 @@ int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *
 int        class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc, const int *argv);
 /* a Module/Class reopen or an Object class method answers name/to_s/inspect */
 int        dynamic_new_may_reach(Compiler *c, int call_id, int cid);  /* k.new can build cid */
+int        runtime_value_lacks_method(Compiler *c, const char *nm);  /* no runtime value answers nm: a call of it on one raises (analyze_pass.c) */
+int        dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid);  /* may k.new build cid, asked before the types settle: unless cid's Class value is sealed */
 /* Is receiver recv of a `new` one of a known set of values (constants naming a class, a builtin class's, nil, or a
    local every write of which is one) that leaves class cid out? (analyze_pass.c) */
 int        new_recv_excludes_class(Compiler *c, int recv, int cid);
@@ -3091,6 +3126,7 @@ int        const_get_recv_class(Compiler *c, int call, int recv);
 int        const_get_recv_class_for(Compiler *c, int call, int recv, const char *name);   /* ...for a read of leaf name: self in a class method a descendant overrides the leaf in is dynamic (CG_NONE) */
 enum { CS_NONE, CS_SLOT, CS_AMBIG };            /* const_set_slot's answers */
 int        const_set_slot(Compiler *c, int call, const char *n, const char **key);
+int        const_set_owner_to_check(Compiler *c, int call, const char *n, const char *key);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
@@ -3183,12 +3219,6 @@ int        comp_scope_own_class(const Compiler *c, int s, int *is_cmethod);
 void       comp_scope_index_set_frozen(int frozen);
 /* Whether the scope-index is currently frozen (scope shape fixed). */
 int        comp_scope_index_is_frozen(void);
-/* Lookups made between these two, while no scope is added, moved or
-   renamed, share one walk of the scopes per name asked (comp_name_answered's
-   ask of every class's chain). They nest; the batch answers nothing once the
-   scope count, a move or ver_built changes. */
-void       comp_scope_batch_begin(Compiler *c);
-void       comp_scope_batch_end(void);
 /* Generation counter, bumped on every freeze/unfreeze transition. */
 unsigned   comp_scope_index_gen(void);
 /* An alias or a class's parent changed: drops what the chain lookups memoized. */
@@ -3570,7 +3600,9 @@ int        attr_decl_call(Compiler *c, int id);
 enum { VIS_DECL_NIL = 1, VIS_DECL_SYM, VIS_DECL_STR, VIS_DECL_ARRAY, VIS_DECL_SELF };
 int        vis_decl_call(Compiler *c, int id);
 int        vis_decl_class(Compiler *c, int id);   /* the class such a word acts on (a class body's, or a method body's word's), -1 for none */
-int        setter_base_name(const char *name, char *out, size_t cap);
+const char *name_keep(const char *s, size_t len);   /* one kept copy of each spelling, any length */
+const char *setter_base(const char *name);          /* "x=" -> "x", kept; NULL for no plain setter */
+const char *ivar_name_of(const char *name);         /* "x" -> "@x", kept */
 char      *name_dup(const char *name);
 char      *setter_name_of(const char *attr);
 /* NULL for a non-setter. Free the result if it differs from scratch. */
@@ -3695,7 +3727,7 @@ const BuiltinOp *comp_super_kernel_row(Compiler *c, const Scope *s, const char *
    underlying method/attr name. Returns `name` unchanged if not aliased. */
 const char *comp_resolve_alias(Compiler *c, int class_id, const char *name);
 const char *comp_resolve_cm_alias_at(Compiler *c, int class_id, const char *name, int *start_cls);
-int comp_sg_writer_reached(Compiler *c, int k, const char *name, char *base, size_t cap);
+int comp_sg_writer_reached(Compiler *c, int k, const char *name, const char **base);
 /* Does class d declare the `class << self` accessor `name` (`x`, or `x=`)
    itself, rather than inherit it? */
 int comp_sg_accessor_own(Compiler *c, int d, const char *name);

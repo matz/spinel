@@ -165,7 +165,6 @@ void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv)
 extern const char *const enumerable_names[];
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
-int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b);
@@ -404,6 +403,8 @@ static inline int ctor_blk_tmp_of(int id) {
   return g_cg.fn.ctor_block.call == id ? g_cg.fn.ctor_block.tmp : -1;
 }
 int struct_nil_fills(const ClassInfo *k);
+/* The arm of a Class-value `new` for a keyword_init Struct given no argument or a sole one (codegen_call_ctor.c) */
+void emit_struct_kw_init_cv_arm(Compiler *c, int ci, int argc, const int *atmp, int rt2, Buf *b);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
@@ -438,6 +439,13 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b);
 int refl_names_may_list(Compiler *c, const ReflNames *r);
 void refl_at(ReflNames *r, int id, int cls, unsigned side);
 void refl_free(ReflNames *r);
+/* Module#instance_methods or a kin of it (name) at the end of class method s's super chain (super id): the list of
+   the receiving class the sp_Class text cls holds, its inherited one where the C truth inherit holds and its own
+   where it does not ("1" or "0" where the super's argument fixes it), as an sp_PolyArray. The classes s may run on
+   are its own and, where it takes its receiving class, those below it. 0, emitting nothing, where a class's list is
+   not known ahead of time. */
+int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
+                                    const char *inherit, Buf *b);
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);

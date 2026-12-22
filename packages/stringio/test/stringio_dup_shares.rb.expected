@@ -1,0 +1,28 @@
+4
+1
+true
+"def\n"
+8
+2
+"abc\ndef\nXYi"
+0
+7
+"zz"
+"zz"
+[false, false, true]
+[false, true]
+"ab"
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+"\xC3\xA9"
+true
+IOError
+false
+"onetwo\n"
+7
+10
+10
+true
+[FrozenError, "can't modify frozen StringIO: #<StringIO:XX>"]
+[FrozenError, "can't modify frozen StringIO: #<StringIO:XX>"]
+false

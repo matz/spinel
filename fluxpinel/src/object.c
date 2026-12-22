@@ -34,6 +34,9 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
 
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
+  static sp_sym const_added = -1;
+  if (const_added < 0) const_added = sp_sym_intern("const_added");
+  if (m->name == const_added) fx_const_added_seen = 1;
   for (int i = 0; i < t->n; i++)
     if (t->items[i]->name == m->name) { t->items[i] = m; return; }
   if (t->n == t->cap) {
@@ -206,11 +209,15 @@ static int fx_basic_private(const char *name);
 static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   FxMethod *m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
   const char *n = sp_sym_to_s(name);
+  /* (every class and module has Module#const_added as a singleton method,
+     unless Class or Module undefines it) */
+  int hidden = 0;
+  if (!m && singleton && !strcmp(n, "const_added")) fx_const_added_hook(k, &hidden);
   /* a module has no Object among its ancestors, so only its own ancestors answer for a name */
   /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
   const int missing = k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
                     : !m && (fx_undef_in(k, name, singleton) ||
-                             ((singleton || fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
+                             ((singleton ? strcmp(n, "const_added") != 0 || hidden : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
   if (missing)
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module ? "module" : "class", k->name));
@@ -256,6 +263,7 @@ static FxClass *fx_meta_of(FxClass *k);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
+static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   if (!L.nundefs) return 0;
   if (singleton) {
@@ -265,26 +273,23 @@ static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
       if (e->bare) continue;
       const FxMethod *m = fx_table_get(fx_entry_table(e), name);
       if (m) return m->kind == FX_M_UNDEF;
-      if (fx_builtin_module_has(e->mod, name)) return 0;
+      if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 0;
     }
     return 0;
   }
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
     const FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF;
+    /* a builtin definition ahead of an undef entry answers for the name */
+    if (fx_builtin_entry_has(e->mod, name)) return 0;
   }
   return 0;
 }
 
 /* Whether a builtin module among the ancestors of k has name. */
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
-  const char *n = sp_sym_to_s(name);
-  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
-    if (e->mod->cls_id >= 0) continue;
-    if (!strcmp(e->mod->name, "Kernel") ? (fx_kernel_private(n) && !fx_basic_private(n)) || fx_rs_instance("Kernel", n)
-                                        : fx_builtin_module_has(e->mod, name) || fx_builtin_module_private(e->mod, name))
-      return 1;
-  }
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 1;
   return 0;
 }
 
@@ -1096,6 +1101,10 @@ static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *na
   if (why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED)
     sp_raise_cls("NoMethodError", sp_sprintf("%s method '%s' called for %s",
                                              why == FX_MISS_PRIVATE ? "private" : "protected", name, on));
+  if (why == FX_MISS_SUPER) {
+    sp_exc_stage_name(name);
+    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, on));
+  }
   sp_raise_cls("NoMethodError", sp_sprintf("undefined method '%s' for %s", name, on));
 }
 
@@ -1112,13 +1121,7 @@ static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const cha
 /* The NoMethodError of a super that finds no method, with the name, the
    arguments and the receiver. */
 static __attribute__((noreturn)) void fx_no_super(sp_RbVal self, const char *name, int argc, sp_RbVal *argv) {
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  sp_exc_stage_key(sp_box_poly_array(a));
-  sp_exc_stage_recv(self);
-  sp_exc_stage_name(name);
-  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, fx_recv_words(self)));
+  fx_no_method_args(self, name, argc, argv, FX_MISS_SUPER);
 }
 
 /* Whether name is a method of Object or Kernel in CRuby. Such a call does
@@ -1220,8 +1223,9 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
                                int why, sp_RbVal *out) {
   if (fx_ffi_attached_call(r, name, argc, argv, blk, out)) return 1;
   int refused = why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED;
-  /* (a method of Object that the class undefined is missing too) */
-  FxMethod *m = !refused && fx_object_method_name(name) && !fx_undef_hides(r, sp_sym_intern(name)) ? NULL : fx_find_hook(r, "method_missing");
+  /* (a method of Object that the class undefined, or that a BasicObject lacks, is missing too) */
+  int object = fx_object_method_name(name) && !fx_basic_only(r, name) && !fx_undef_hides(r, sp_sym_intern(name));
+  FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
   sp_PolyArray *a = sp_PolyArray_new();
@@ -1415,7 +1419,19 @@ static int fx_method_before(const FxClass *c, const FxMethod *m) {
    method of a module that the class includes: the own methods of a
    builtin class come before its included modules, as in CRuby. */
 static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name) {
-  if (fx_is_fx_object(recv) || !m || !m->owner->is_module) return 0;
+  if (fx_is_fx_object(recv) || !m) return 0;
+  /* A Process.detach waiter's #pid shadows a reopened Thread#pid (as
+     Process::Waiter < Thread does in CRuby), unless the waiter itself has
+     an explicit singleton method or extended module defining #pid. */
+  if (!strcmp(name, "pid") && fx_is_waiter_thread(recv)) {
+    const FxClass *sg = fx_singleton_of(recv, 0);
+    if (!sg) return 1;
+    const FxClass *thr = fx_builtin("Thread");
+    for (const FxEntry *e = fx_anc_first(sg); e && e->mod != thr; e = fx_anc_next(e))
+      if (e->mod == m->owner && !fx_method_before(thr, m)) return 0;
+    return 1;
+  }
+  if (!m->owner->is_module) return 0;
   const FxClass *cls = fx_class_of(recv);
   if (fx_method_before(cls, m)) return 0;
   /* a module extended onto or prepended to recv's singleton class comes before cls */
@@ -1446,6 +1462,16 @@ static int fx_builtin_own_has(const FxClass *k, sp_sym name) {
   if (k->is_module || k->cls_id >= 0) return 0;
   const char *mn = sp_sym_to_s(name);
   return fx_rs_own_bound_of(k->name, mn) || fx_rs_own_private_of(k->name, mn);
+}
+
+/* Whether the entry of mod in a lookup is a builtin definition of name: a
+   method of a builtin module or class, which has no entry in its table. */
+static int fx_builtin_entry_has(const FxClass *mod, sp_sym name) {
+  if (mod->cls_id >= 0) return 0;
+  const char *n = sp_sym_to_s(name);
+  if (!strcmp(mod->name, "Kernel")) return (fx_kernel_private(n) && !fx_basic_private(n)) || fx_rs_instance("Kernel", n);
+  if (mod->is_module) return fx_builtin_module_has(mod, name) || fx_builtin_module_private(mod, name);
+  return fx_builtin_own_has(mod, name);
 }
 
 /* Whether the builtin class k, Class or Module, has the public method name
@@ -1513,6 +1539,30 @@ static int fx_entry_of(const FxEntry *e, const FxClass *from, int single) {
   return single ? e->mod->attached == from : e->mod == from;
 }
 
+/* The first entry that a super from m searches, as fx_find_super tells. */
+static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen) {
+  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
+  /* a class method of from is at the entry of the singleton class of from */
+  int single = m->single;
+  const FxEntry *e = at ? at : c->chain;
+  int alias = at && !fx_entry_of(at, from, single);
+  if (alias && at->is_origin) {
+    /* the entry before the prepended modules, whose origin is at */
+    for (const FxEntry *h = c->chain; h; h = fx_entry_up(h))
+      if (h->origin == at && h != at) { e = h; break; }
+  }
+  while (e && (!fx_entry_of(e, from, single) || e->born > gen)) e = fx_entry_up(e);
+  /* an owner that is not after the entry of the alias: the first entry of
+     the owner, as for a call */
+  if (!e && alias)
+    for (e = c->chain; e && (!fx_entry_of(e, from, single) || e->born > gen);) e = fx_entry_up(e);
+  if (!e) return NULL;
+  /* the methods of a class that prepends a module are at its origin */
+  e = e->origin;
+  if (!m->owner->refined) e = fx_entry_up(e);
+  return e;
+}
+
 /* The method that super calls from m, for a receiver of class c. The
    search goes on after the entry of the method in the ancestors:
 
@@ -1533,25 +1583,7 @@ static int fx_entry_of(const FxEntry *e, const FxClass *from, int single) {
    entry of the answer. */
 static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
-  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
-  /* a class method of from is at the entry of the singleton class of from */
-  int single = m->single;
-  const FxEntry *e = at ? at : c->chain;
-  int alias = at && !fx_entry_of(at, from, single);
-  if (alias && at->is_origin) {
-    /* the entry before the prepended modules, whose origin is at */
-    for (const FxEntry *h = c->chain; h; h = fx_entry_up(h))
-      if (h->origin == at && h != at) { e = h; break; }
-  }
-  while (e && (!fx_entry_of(e, from, single) || e->born > gen)) e = fx_entry_up(e);
-  /* an owner that is not after the entry of the alias: the first entry of
-     the owner, as for a call */
-  if (!e && alias)
-    for (e = c->chain; e && (!fx_entry_of(e, from, single) || e->born > gen);) e = fx_entry_up(e);
-  if (!e) return NULL;
-  /* the methods of a class that prepends a module are at its origin */
-  e = e->origin;
-  if (!m->owner->refined) e = fx_entry_up(e);
+  const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
      define_method go on to the original name, as in CRuby */
   sp_sym name = m->orig != FX_NO_SYM ? m->orig : m->name;
@@ -1566,6 +1598,9 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     /* a builtin class's own native method comes before modules included in
        that class (or later ancestors), unless overridden in the class's table */
     if (!c->attached && fx_builtin_own_has(e->mod, name)) return NULL;
+    /* (const_added is private in Module, and comes before Object too) */
+    if (c->attached && !fx_entry_meta(e) && e->mod == fx_builtin("Module") && !strcmp(sp_sym_to_s(name), "const_added"))
+      return NULL;
     /* a class method: after the singleton classes, a builtin method of
        Class or Module comes before a method that the program gives to
        a later class (Object#inspect is after Module#inspect) */
@@ -1596,6 +1631,21 @@ static int fx_basic_only(sp_RbVal r, const char *name) {
   if (!fx_is_fx_object(r) || fx_is_a(r, L.object)) return 0;
   for (int i = 0; basic[i]; i++) if (!strcmp(name, basic[i])) return 0;
   return 1;
+}
+
+/* Whether the builtin Kernel is after the module of m in the ancestors c:
+   the builtin methods of Kernel are then above m. A refinement is above
+   the class that it refines. */
+static int fx_kernel_after(const FxClass *c, const FxMethod *m) {
+  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
+  int past = 0;
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    int own = fx_entry_of(e, from, m->single);
+    if ((past || (own && m->owner->refined)) && e->mod->cls_id < 0 && !strcmp(e->mod->name, "Kernel")) return 1;
+    past |= own;
+  }
+  return 0;
 }
 
 /* ---- constants ---- */
@@ -1688,12 +1738,53 @@ static const char *fx_const_full(const FxClass *scope, sp_sym name) {
   return scope == L.object ? sp_sym_to_s(name) : sp_sprintf("%s::%s", scope->name, sp_sym_to_s(name));
 }
 
+/* The const_added of c: a method of the program on the singleton class of
+   c, on a module or a superclass of it, or on Class or Module (for example
+   Module.prepend). NULL with *undef when an undef hides it. */
+static FxMethod *fx_const_added_hook(FxClass *c, int *undef) {
+  sp_sym sym = sp_sym_intern("const_added");
+  FxMethod *hook = fx_find_smethod(c, sym);
+  *undef = !hook && fx_undef_in(c, sym, 1);
+  if (hook || *undef) return hook;
+  /* up to Module, whose builtin comes before Object, Kernel and BasicObject */
+  const FxClass *module = fx_builtin("Module");
+  for (const FxEntry *e = fx_builtin(c->is_module ? "Module" : "Class")->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    hook = fx_table_get(&e->mod->methods, sym);
+    if (hook) {
+      *undef = hook->kind == FX_M_UNDEF;
+      return *undef ? NULL : hook;
+    }
+    if (e->mod == module) break;
+  }
+  return NULL;
+}
+
+/* Module#const_added(name): fires after a constant or autoload is set on c
+   from Ruby code. An undefined one is a missing method, as for a call. v is
+   the value written, which the hook can take out of the constant. */
+static SP_NOINLINE void fx_const_added_call(FxClass *c, sp_sym name, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  int undef;
+  FxMethod *hook = fx_const_added_hook(c, &undef);
+  sp_RbVal arg = sp_box_sym(name);
+  if (hook) {
+    fx_invoke(hook, fx_class_box(c), 1, &arg);
+  } else if (undef) {
+    sp_RbVal r = fx_class_box(c), out;
+    SP_GC_ROOT_RBVAL(r);
+    if (!fx_method_missing(r, "const_added", 1, &arg, NULL, FX_MISS_METHOD, &out))
+      fx_no_method_args(r, "const_added", 1, &arg, FX_MISS_METHOD);
+  }
+}
+
 /* autoload(name, path): the first read of the constant loads the file, as
    a require of path does, and the file defines the constant. A constant
-   that is defined already keeps its value. */
-static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
+   that is defined already keeps its value. Answers 1 when an autoload was
+   registered or updated, 0 when the constant was already defined. */
+static int fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   FxConst *k = fx_const_own(c, name);
-  if (k && !k->autoload) return;
+  if (k && !k->autoload) return 0;
   if (!k) k = fx_const_add(c, name, sp_box_nil());
   else if (!k->loading) k->priv = 0;   /* a second autoload call makes the entry public */
   free((char *)k->autoload);
@@ -1701,6 +1792,7 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   k->internal = 0;
   sp_StrArray *feats = sp_get_loaded_features();   /* (a frozen list is no place to look: the rebuild of CRuby's index raises) */
   k->provided = feats && !feats->frozen && fx_autoload_provided(path);
+  return 1;
 }
 
 static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
@@ -2198,26 +2290,39 @@ static FxStrSub *fx_strsub_of(sp_RbVal v) {
   return h->scan == fx_strsub_scan ? (FxStrSub *)v.v.p : NULL;
 }
 
-/* The class and the ivars of an instance of a subclass of Array, Hash or
-   String, or NULL for any other value. */
+static void fx_timesub_scan(void *p) {
+  sp_mark_rbval(((FxTimeSub *)p)->t.ivars);
+}
+
+static FxTimeSub *fx_timesub_of(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_TIME || !v.v.p) return NULL;
+  const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
+  return h->scan == fx_timesub_scan ? (FxTimeSub *)v.v.p : NULL;
+}
+
+/* The class and the ivars of an instance of a subclass of Array, Hash,
+   String or Time, or NULL for any other value. */
 static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   FxArraySub *a = fx_arysub_of(v);
   if (a) return &a->t;
   FxHashSub *h = fx_hashsub_of(v);
   if (h) return &h->t;
   FxStrSub *s = fx_strsub_of(v);
-  return s ? &s->t : NULL;
+  if (s) return &s->t;
+  FxTimeSub *tm = fx_timesub_of(v);
+  return tm ? &tm->t : NULL;
 }
 
-/* The runtime hands a hook an instance of a class under Array, Hash or String
-   boxed under its class (sp_poly_bsub_obj); the value of the program is the
-   box of its handle. Any other value comes back as it was. */
+/* The runtime hands a hook an instance of a class under Array, Hash, String
+   or Time boxed under its class (sp_poly_bsub_obj); the value of the program
+   is the box of its handle. Any other value comes back as it was. */
 static sp_RbVal fx_bsub_unview(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p) return v;
   const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
   if (h->scan == fx_arysub_scan) v.cls_id = SP_BUILTIN_POLY_ARRAY;
   else if (h->scan == fx_hashsub_scan) v.cls_id = SP_BUILTIN_POLY_POLY_HASH;
   else if (h->scan == fx_strsub_scan) v.cls_id = SP_BUILTIN_STRBUF;
+  else if (h->scan == fx_timesub_scan) v.cls_id = SP_BUILTIN_TIME;
   return v;
 }
 
@@ -2281,9 +2386,21 @@ static int fx_is_string_class(const FxClass *k) {
   return b && !strcmp(b->name, "String");
 }
 
-/* Whether an instance of k is its Array, Hash or String (fx_bsub_new). */
+static int fx_is_time_class(const FxClass *k) {
+  const FxClass *b = fx_builtin_base(k);
+  return b && !strcmp(b->name, "Time");
+}
+
+static int fx_bsub_cls_id(const FxClass *k) {
+  return fx_is_array_class(k) ? SP_BUILTIN_POLY_ARRAY
+       : fx_is_hash_class(k) ? SP_BUILTIN_POLY_POLY_HASH
+       : fx_is_string_class(k) ? SP_BUILTIN_STRBUF
+       : SP_BUILTIN_TIME;
+}
+
+/* Whether an instance of k is its Array, Hash, String or Time (fx_bsub_new). */
 static int fx_is_bsub_class(const FxClass *k) {
-  return fx_is_array_class(k) || fx_is_hash_class(k) || fx_is_string_class(k);
+  return fx_is_array_class(k) || fx_is_hash_class(k) || fx_is_string_class(k) || fx_is_time_class(k);
 }
 
 /* A new empty instance of k, a subclass of String, with the finalizer of
@@ -2313,9 +2430,86 @@ static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *
   fx_strsub_fill(v, plain);
 }
 
-/* A new empty instance of k, a subclass of Array, Hash or String. */
+/* A new empty instance of k, a subclass of Time (the epoch, local). */
+static sp_RbVal fx_timesub_new(FxClass *k) {
+  FxTimeSub *s = (FxTimeSub *)sp_gc_alloc(sizeof *s, NULL, fx_timesub_scan);
+  s->t.inst_id = k->inst_id;
+  s->t.ivars = sp_box_nil();
+  sp_Time_init_embedded(&s->tm);
+  s->inited = 0;
+  return sp_box_obj(s, SP_BUILTIN_TIME);
+}
+
+static sp_RbVal fx_timesub_wrap(FxClass *k, const sp_Time *src) {
+  sp_Time copy = *src;
+  sp_RbVal v = fx_timesub_new(k);
+  FxTimeSub *s = (FxTimeSub *)v.v.p;
+  s->tm = copy;
+  s->inited = 1;
+  return v;
+}
+
+static void fx_timesub_check(sp_RbVal v) {
+  const FxTimeSub *sub = fx_timesub_of(v);
+  if (sub && !sub->inited)
+    sp_raise_cls("TypeError", sp_sprintf("uninitialized %s", fx_class_of(v)->name));
+}
+
+/* two Times that the runtime compares itself */
+static void fx_hook_time_cmp_check(sp_RbVal a, sp_RbVal b) {
+  fx_timesub_check(a);
+  fx_timesub_check(b);
+}
+
+/* Time#initialize and #initialize_copy on a frozen instance: TypeError for
+   an uninitialized one, else FrozenError. */
+static void fx_timesub_check_frozen(sp_RbVal v) {
+  if (!sp_gc_is_frozen(v.v.p)) return;
+  fx_timesub_check(v);
+  fx_raise_frozen(v);
+}
+
+static void fx_timesub_copy_init(sp_RbVal dst_v, sp_RbVal src_v) {
+  if (dst_v.v.p == src_v.v.p) return;
+  fx_timesub_check_frozen(dst_v);
+  if (fx_class_of(src_v) != fx_class_of(dst_v))
+    sp_raise_cls("TypeError", "initialize_copy should take same class object");
+  FxTimeSub *dst = (FxTimeSub *)dst_v.v.p;
+  if (dst->inited)
+    sp_raise_cls("TypeError", sp_sprintf("already initialized %s", fx_class_of(dst_v)->name));
+  fx_timesub_check(src_v);
+  dst->tm = *(const sp_Time *)src_v.v.p;
+  dst->inited = 1;
+}
+
+/* Time#initialize on an instance (super in its initialize, or a class
+   with none): native Time construction with the same arguments. */
+static void fx_timesub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  (void)blk;
+  FxTimeSub *s = (FxTimeSub *)v.v.p;
+  if (s->inited && !sp_gc_is_frozen(v.v.p))
+    sp_raise_cls("TypeError", sp_sprintf("already initialized %s", fx_class_of(v)->name));
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal plain = sp_box_nil();
+  if (!fx_time_class(fx_builtin("Time"), "new", argc, argv, &plain)) {
+    if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash)
+      sp_raise_cls("ArgumentError", "unknown keyword");
+    fx_arity_error(argc, 0, 7, 0);
+  }
+  fx_timesub_check_frozen(v);
+  s = (FxTimeSub *)v.v.p;
+  if (s->inited)
+    sp_raise_cls("TypeError", sp_sprintf("already initialized %s", fx_class_of(v)->name));
+  s->tm = *(const sp_Time *)plain.v.p;
+  s->inited = 1;
+}
+
+/* A new empty instance of k, a subclass of Array, Hash, String or Time. */
 static sp_RbVal fx_bsub_new(FxClass *k) {
-  return fx_is_array_class(k) ? fx_arysub_new(k) : fx_is_hash_class(k) ? fx_hashsub_new(k) : fx_strsub_new(k);
+  if (fx_is_array_class(k)) return fx_arysub_new(k);
+  if (fx_is_hash_class(k)) return fx_hashsub_new(k);
+  if (fx_is_string_class(k)) return fx_strsub_new(k);
+  return fx_timesub_new(k);
 }
 
 /* Array#initialize on an instance (super in its initialize, or a class
@@ -2383,9 +2577,12 @@ static sp_RbVal fx_bsub_like(sp_RbVal v) {
   return c;
 }
 
+static sp_RbVal fx_clone_kwargs(sp_RbVal h);
+
 /* dup and clone of an instance: the class, the elements and the ivars. */
-static sp_RbVal fx_bsub_copy(sp_RbVal v, int clone) {
+static sp_RbVal fx_bsub_copy_kw(sp_RbVal v, int clone, sp_RbVal kw) {
   SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(kw);
   sp_RbVal c = fx_bsub_like(v);
   SP_GC_ROOT_RBVAL(c);
   const FxArraySub *s = fx_arysub_of(v);
@@ -2395,10 +2592,30 @@ static sp_RbVal fx_bsub_copy(sp_RbVal v, int clone) {
   } else if (fx_strsub_of(v)) {
     fx_strsub_fill(c, v);
     if (clone && sp_String_is_frozen((sp_String *)v.v.p)) sp_String_freeze((sp_String *)c.v.p);
+  } else if (fx_timesub_of(v)) {
+    sp_RbVal fz = kw.tag != SP_TAG_NIL ? fx_clone_kwargs(kw) : sp_box_nil();
+    if (clone) fx_singleton_copy(v, c);
+    FxClass *lk = fx_lookup_class(c);
+    const char *hook = clone ? "initialize_clone" : "initialize_dup";
+    /* (an undefined hook is sent too: NoMethodError, with no fallback) */
+    if (fx_find_method(lk, sp_sym_intern(hook)) || fx_undef_in(lk, sp_sym_intern(hook), 0)) {
+      sp_RbVal av[2] = { v, kw };
+      if (fz.tag != SP_TAG_NIL) L.kwhash = kw.v.p;
+      fx_send(c, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
+    } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0)) {
+      fx_send(c, "initialize_copy", 1, &v);
+    } else {
+      fx_timesub_copy_init(c, v);
+    }
+    if (clone && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(v.v.p) : fz.v.b)) sp_gc_freeze(c.v.p);
   } else {
     fx_hashsub_fill(c, v);
   }
   return c;
+}
+
+static sp_RbVal fx_bsub_copy(sp_RbVal v, int clone) {
+  return fx_bsub_copy_kw(v, clone, sp_box_nil());
 }
 
 /* The slot cache: one entry for each (class, name) slot. A slot of a class
@@ -2588,6 +2805,7 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
                  sp_sprintf("the interpreter does not write %s of a native %s", sp_sym_to_s(name),
                             sp_poly_class_name(self)));
 #endif
+  if (fx_timesub_of(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
   sp_RbVal h = fx_ivar_holder(self);
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) {
     /* a builtin value: the map of the runtime keeps the ivar, and a
@@ -2644,7 +2862,8 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
   sp_RbVal h = fx_ivar_holder(self);
   FxObject *o = fx_is_fx_object(h) && !fx_is_native_obj(h) ? (FxObject *)h.v.p : NULL;
   /* an immediate value is frozen; a builtin object has no variables */
-  if (fx_is_fx_object(self) ? sp_gc_is_frozen(self.v.p) : self.tag != SP_TAG_OBJ && self.tag != SP_TAG_CLASS)
+  if (fx_is_fx_object(self) || fx_timesub_of(self) ? sp_gc_is_frozen(self.v.p)
+                                                   : self.tag != SP_TAG_OBJ && self.tag != SP_TAG_CLASS)
     fx_raise_frozen(self);
   /* a builtin value: its variable is in the map of the runtime */
   if (fx_ivar_in_map(self, h)) {
@@ -2852,9 +3071,12 @@ static const char *fx_obj_text(int cls_id, void *p, const char *name) {
 static sp_RbVal fx_bsub_text(FxClass *k, void *p, const char *name, int *found) {
   FxMethod *m = fx_find_method(k, sp_sym_intern(name));
   *found = m != NULL;
-  if (!m) return sp_box_nil();
-  sp_RbVal v = sp_box_obj(p, fx_is_array_class(k) ? SP_BUILTIN_POLY_ARRAY
-                             : fx_is_hash_class(k) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF);
+  if (!m) {
+    /* the runtime would print the zero Time of an uninitialized instance */
+    if (fx_is_time_class(k)) fx_timesub_check(sp_box_obj(p, fx_bsub_cls_id(k)));
+    return sp_box_nil();
+  }
+  sp_RbVal v = sp_box_obj(p, fx_bsub_cls_id(k));
   SP_GC_ROOT_RBVAL(v);
   return sp_box_str_new(sp_poly_to_s(fx_invoke(m, v, 0, NULL)));
 }
@@ -2932,8 +3154,7 @@ static const char *fx_obj_to_json(sp_RbVal v, void *w) {
      hands over under the id of its class: the method takes it under the
      id of the builtin, as fx_bsub_text does) */
   if (k && fx_is_fx_object(v) && fx_is_bsub_class(k))
-    v = sp_box_obj(v.v.p, fx_is_array_class(k) ? SP_BUILTIN_POLY_ARRAY
-                          : fx_is_hash_class(k) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF);
+    v = sp_box_obj(v.v.p, fx_bsub_cls_id(k));
   sp_RbVal json, scls;
   if (!fx_const_scoped_peek(L.object, sp_sym_intern("JSON"), &json) || json.tag != SP_TAG_CLASS ||
       !fx_const_scoped_peek(fx_class_value(json), sp_sym_intern("State"), &scls) || scls.tag != SP_TAG_CLASS)
@@ -2979,6 +3200,14 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
   int eq = !strcmp(op, "==");
   if (!(lt || le || gt || ge || eq)) return 0;
   FxClass *comparable = fx_builtin("Comparable");
+  /* an instance of a subclass of Time: its handle, under Time's id */
+  sp_RbVal tu = fx_bsub_unview(a);
+  int tsub = fx_timesub_of(tu) != NULL;
+  if (tsub) {
+    a = tu;
+    b = fx_bsub_unview(b);
+    if (eq && b.tag == a.tag && b.v.p == a.v.p) { *out = sp_box_bool(1); return 1; }
+  }
   /* String#== is its own method: an instance of a subclass of String is
      == by its bytes, whatever <=> the program wrote */
   if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
@@ -2988,7 +3217,8 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
      == of the program that answers true (Comparable#== would come back
      here), else nil */
   int same = a.tag == b.tag && a.v.p == b.v.p;
-  FxMethod *eqm = cmp || same ? NULL : fx_find_method(fx_lookup_class(a), sp_sym_intern("=="));
+  /* (of a subclass of Time: Time#<=>, by the instant, whatever its == is) */
+  FxMethod *eqm = cmp || same || tsub ? NULL : fx_find_method(fx_lookup_class(a), sp_sym_intern("=="));
   if (eqm && sp_poly_truthy(fx_invoke(eqm, a, 1, &b))) same = 1;
   /* a subclass of String compares as String#<=> does */
   int strcmpm = !cmp && fx_is_string_class(fx_lookup_class(a));
@@ -2998,6 +3228,12 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
   const char *sa = strcmpm ? sp_rbval_string_bytes(as) : NULL, *sb = strcmpm && sp_rbval_is_string(b) ? sp_rbval_string_bytes(b) : NULL;
   int strok = sa && sb;
   sp_int strc = strok ? sp_str_cmp_bytes(sa, sb) : 0;
+  if (!cmp && tsub && b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME) {
+    fx_timesub_check(a);
+    fx_timesub_check(b);
+    strok = 1;
+    strc = sp_time_cmp((sp_Time *)a.v.p, (sp_Time *)b.v.p);
+  }
   sp_RbVal c = cmp ? fx_invoke(cmp, a, 1, &b) : strok ? sp_box_int(strc) : same ? sp_box_int(0) : sp_box_nil();
   if (c.tag != SP_TAG_INT) {
     if (eq) { *out = sp_box_bool(0); return 1; }
@@ -3017,6 +3253,12 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
   if (!m && !strcmp(op, "==") && fx_record_of(fx_class_of(a))) {
     *handled = TRUE;
     return fx_send(a, op, 1, &b);
+  }
+  /* (Time#<=> of a subclass that defines none) */
+  if (!m && !strcmp(op, "<=>") && fx_timesub_of(fx_bsub_unview(a))) {
+    sp_RbVal other = fx_bsub_unview(b);
+    *handled = TRUE;
+    return fx_send(fx_bsub_unview(a), op, 1, &other);
   }
   if (!m) {
     /* an Array has no <, <=, > or >= (a Hash has, as subset tests) */
@@ -3041,13 +3283,41 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
   return r;
 }
 
-/* The eql? of an instance of a program's subclass of String, which the
-   runtime asks where it compares two String handles. */
+/* The hash of an instance of a subclass of Time whose class defines or
+   undefines hash, converted as Hash converts what a hash method answers. */
+static sp_int fx_time_user_hash(FxMethod *m, sp_RbVal v) {
+  sp_RbVal h = m ? fx_invoke(m, v, 0, NULL) : fx_send(v, "hash", 0, NULL);
+  if (h.tag == SP_TAG_INT) return h.v.i;
+  if (h.tag == SP_TAG_BIGINT) return sp_rbval_hash_key(h);
+  if (h.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion of nil into Integer");
+  return sp_poly_arg_int_chk(h);
+}
+static sp_bool fx_hook_time_hash(sp_RbVal v, sp_int *h) {
+  if (!fx_timesub_of(v)) return FALSE;
+  FxClass *k = fx_lookup_class(v);
+  FxMethod *m = fx_find_method(k, sp_sym_intern("hash"));
+  /* the instant decides: it has to be there */
+  if (!m && !fx_undef_in(k, sp_sym_intern("hash"), 0)) {
+    fx_timesub_check(v);
+    return FALSE;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  FX_HOOKED(*h = fx_time_user_hash(m, v));
+  return TRUE;
+}
+
+/* The eql? of an instance of a program's subclass of String or Time, which
+   the runtime asks where it compares two String or Time handles. */
 static sp_RbVal fx_hook_eql_user_u(sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
   FxMethod *m = fx_find_method(fx_lookup_class(a), sp_sym_intern("eql?"));
-  if (!m) return sp_box_nil();
+  if (!m) {
+    /* a class that undefines eql? sends it: NoMethodError, or its method_missing */
+    if (!fx_undef_in(fx_lookup_class(a), sp_sym_intern("eql?"), 0)) return sp_box_nil();
+    *handled = TRUE;
+    return fx_send(fx_bsub_unview(a), "eql?", 1, &b);
+  }
   *handled = TRUE;
   return fx_invoke(m, a, 1, &b);
 }
@@ -3148,6 +3418,8 @@ static void fx_object_init(void) {
   fx_mark_hook = fx_hook_mark;
   sp_obj_cls_name_fn = fx_hook_obj_cls_name;
   sp_bsub_cls_fn = fx_hook_bsub_cls;
+  sp_time_hash_fn = fx_hook_time_hash;
+  sp_time_cmp_check_fn = fx_hook_time_cmp_check;
   sp_obj_to_s_fn = fx_hook_obj_to_s;
   sp_obj_to_json_fn = fx_hook_obj_to_json;
   sp_obj_inspect_fn = fx_hook_obj_inspect;
@@ -3267,7 +3539,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
          statics with such a header */
       else if (r.tag == SP_TAG_OBJ && r.v.p &&
                (r.cls_id == SP_BUILTIN_THREAD || r.cls_id == SP_BUILTIN_FIBER || r.cls_id == SP_BUILTIN_MUTEX ||
-                r.cls_id == SP_BUILTIN_CONDVAR || r.cls_id == SP_BUILTIN_METHOD))
+                r.cls_id == SP_BUILTIN_CONDVAR || r.cls_id == SP_BUILTIN_METHOD || r.cls_id == SP_BUILTIN_TIME))
         sp_gc_freeze(r.v.p);
       *out = r;
       return 1;
@@ -3641,6 +3913,14 @@ static int fx_has_kernel(const FxClass *k) {
   return 0;
 }
 
+/* Whether the table tells the methods of the native class k: k has a row,
+   or a native superclass of k has one (a subclass of
+   Thread::Backtrace::Location or of Binding). */
+static int fx_native_has_row(const FxClass *k) {
+  for (; k && k->native; k = k->super) if (fx_rs_has_row(k->name)) return 1;
+  return 0;
+}
+
 /* method_defined?(name, inherit = true) and its kin. A method of the
    program answers by its visibility. With no such method, a class of the
    program has the methods of Object and Kernel only; any other builtin
@@ -3663,7 +3943,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
        the methods of the features of the runtime too (tools/responds_gen.rb);
        a miss is no method for a query without private, as CRuby has few
        protected builtin methods */
-    int d = (k->native && !k->native_sub && !fx_rs_has_row(k->name)) ? -1 : fx_rs_defined(k, n, inherit);
+    int d = (k->native && !k->native_sub && !fx_native_has_row(k)) ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
     if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
     /* the private builtin methods of the class and its ancestors, which
@@ -3688,7 +3968,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
 static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
-  if (k->native && !k->native_sub && !fx_rs_has_row(k->name)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
+  if (k->native && !k->native_sub && !fx_native_has_row(k)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
@@ -4190,6 +4470,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (!meta && k->cls_id >= FX_CLS_BASE && strcmp(name, "new") && strcmp(name, "allocate") && strcmp(name, "[]")) {
     const FxClass *b = k;
     while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
+    /* (the Enumerator of a blockless foreach of File or IO names the receiver) */
+    if (b && !blk && !strcmp(name, "foreach") && (!strcmp(b->name, "File") || !strcmp(b->name, "IO"))) b = NULL;
     const char *so = b ? fx_rs_sing_owner_name(b->name, name) : NULL;
     if (so && fx_inherit_singleton_ok(so)) {
       sp_RbVal bc = fx_class_box(fx_builtin(so));
@@ -4261,6 +4543,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = obj;
     return 1;
   }
+  /* exception(...) of an exception class is new(...) without the new of the program */
+  if (!strcmp(name, "exception") && !k->is_module && !k->singleton && !meta && fx_is_exc_class(k)) {
+    *out = fx_exc_new(k, argc, argv, blk);
+    return 1;
+  }
   if (!strcmp(name, "new") || !strcmp(name, "allocate")) {
     if (k->is_module) return 0;
     if (k->singleton || meta) sp_raise_cls("TypeError", "can't create instance of singleton class");
@@ -4307,7 +4594,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         if (init) fx_invoke_b(init, obj, argc, argv, blk);
         else if (fx_is_array_class(k)) fx_arysub_init(obj, argc, argv, blk);
         else if (fx_is_hash_class(k)) fx_hashsub_init(obj, argc, argv, blk);
-        else fx_strsub_init(obj, argc, argv, blk);
+        else if (fx_is_string_class(k)) fx_strsub_init(obj, argc, argv, blk);
+        else fx_timesub_init(obj, argc, argv, blk);
       }
       *out = obj;
       return 1;
@@ -4690,8 +4978,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (argc == 2 && !strcmp(name, "const_set")) {
     const char *cn = fx_name_arg(argv[0]);
     if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
-    fx_const_set(kc, sp_sym_intern(cn), argv[1]);
-    *out = argv[1];
+    sp_sym sym = sp_sym_intern(cn);
+    sp_RbVal val = argv[1];
+    fx_const_set(kc, sym, val);
+    fx_const_added(kc, sym, val);
+    *out = val;
     return 1;
   }
   /* const_defined?(name, inherit = true): without inherit, the own
@@ -4804,7 +5095,15 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                                            argv[1].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[1])));
     const char *path = sp_poly_recv_s(argv[1], name);
     if (!path[0]) sp_raise_cls("ArgumentError", "empty feature name");
-    fx_autoload_set(kc, sp_sym_intern(cn), path);
+    sp_sym sym = sp_sym_intern(cn);
+    if (fx_autoload_set(kc, sym, path)) fx_const_added(kc, sym, sp_box_nil());
+    *out = sp_box_nil();
+    return 1;
+  }
+  /* the builtin const_added, where the program has none to run */
+  int hidden;
+  if (!strcmp(name, "const_added") && !fx_const_added_hook(kc, &hidden) && !hidden) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     *out = sp_box_nil();
     return 1;
   }

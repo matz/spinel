@@ -18,8 +18,8 @@ const char *sp_sprintf(const char *fmt, ...) SP_PRINTF_FORMAT(1, 2);  /* defined
 #ifdef SP_THREADS
 #include <pthread.h>
 extern pthread_mutex_t sp_heap_lock;
-#define SP_HEAP_LOCK()   pthread_mutex_lock(&sp_heap_lock)
-#define SP_HEAP_UNLOCK() pthread_mutex_unlock(&sp_heap_lock)
+#define SP_HEAP_LOCK()   sp_mutex_rt_lock(&sp_heap_lock)
+#define SP_HEAP_UNLOCK() sp_mutex_rt_unlock(&sp_heap_lock)
 #else
 #define SP_HEAP_LOCK()   ((void)0)
 #define SP_HEAP_UNLOCK() ((void)0)
@@ -976,7 +976,7 @@ static inline const char *sp_env_chk(const char *s, int value) {
 }
 /* Same, but stages the receiver so FrozenError#receiver answers the frozen
    object itself (identity-preserving boxing of the mutation target) (#3002).
-   sp_exc_stage_recv lives in the generated TU; the ctor transfers the staged
+   sp_exc_stage_recv lives in lib/sp_exc.c; the ctor transfers the staged
    value onto the raised exception's xrecv slot. */
 void sp_exc_stage_recv(sp_RbVal v);
 /* LoadError#path, KeyError#key and the other carried values (sp_exc_apply_staged) */

@@ -146,3 +146,55 @@ class DoubleUndefClassToS
   undef_method :to_s
   show("class undef to_s again") { undef_method :to_s; :ok }
 end
+
+# an undef entry behind a builtin definition in lookup order is not found first
+module UndefsMap
+  def map; end
+  undef_method :map
+end
+
+module EnumAheadOfEntry
+  include UndefsMap
+  include Enumerable
+  show("builtin module ahead of an undef entry") { undef_method :map; :ok }
+  show("then undef again") { undef_method :map; :ok }
+end
+
+class ClassEnumAheadOfEntry
+  include UndefsMap
+  include Enumerable
+  show("class, builtin module ahead of an undef entry") { undef_method :map; :ok }
+  show("class, then undef again") { undef_method :map; :ok }
+end
+
+module EntryAheadOfEnum
+  include Enumerable
+  include UndefsMap
+  show("undef entry ahead of a builtin module") { undef_method :map; :ok }
+end
+
+module UndefsSqrtPuts
+  def cos; end
+  def puts; end
+  undef_method :cos, :puts
+end
+
+module MathAheadOfEntry
+  include UndefsSqrtPuts
+  include Math
+  include Kernel
+  show("private builtin ahead of an undef entry") { undef_method :cos; :ok }
+  show("Kernel ahead of an undef entry") { undef_method :puts; :ok }
+end
+
+module UndefsLength
+  def length; end
+  undef_method :length
+end
+
+class Array
+  include UndefsLength
+end
+
+show("builtin class ahead of an undef entry") { Array.send(:undef_method, :length); :ok }
+show("builtin class, then undef again") { Array.send(:undef_method, :length); :ok }

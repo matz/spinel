@@ -837,14 +837,17 @@ static int fx_array_hash(sp_RbVal r, const char *name, int argc, sp_RbVal *out) 
 
 /* ---- user objects as keys ---- */
 
+/* The hash of Object for an object of the program. */
+static sp_int fx_identity_hash(sp_RbVal v) { return (sp_int)(uintptr_t)v.v.p; }
+
 /* A user object hashes by its hash method, else by identity. */
 static sp_int fx_hook_hash(int cls_id, void *p) {
   sp_RbVal obj = sp_box_obj(p, cls_id);
-  if (!fx_is_fx_object(obj)) return (sp_int)(uintptr_t)p;
+  if (!fx_is_fx_object(obj)) return fx_identity_hash(obj);
   SP_GC_ROOT_RBVAL(obj);
   FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("hash"));
   int rec = !m && fx_record_of(fx_class_of(obj));   /* a Struct hashes by its members */
-  if (!m && !rec) return (sp_int)(uintptr_t)p;
+  if (!m && !rec) return fx_identity_hash(obj);
   sp_RbVal h = rec ? fx_send(obj, "hash", 0, NULL) : fx_invoke(m, obj, 0, NULL);
   if (h.tag == SP_TAG_INT) return h.v.i;
   return sp_rbval_hash_key(h);

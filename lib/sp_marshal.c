@@ -325,6 +325,7 @@ static int sp_mar_written(sp_mar_buf *b, void *ptr) {
     if (b->links[slot].ptr == ptr) return 1;
   return 0;
 }
+void sp_mar_remember(sp_mar_buf *b, void *ptr) { sp_mar_seen(b, ptr); }
 /* A Time, as CRuby's _dump writes it: `Iu:Time`, the record of its UTC civil
    fields (sp_time_mar_parts) with the years past them after it, and the
    instance variables beside the record (nano_num, nano_den, submicro,
@@ -737,8 +738,8 @@ typedef struct sp_mar_rd_s {
 static sp_mar_rd *sp_mar_active = NULL;
 #ifdef SP_THREADS
 static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_MAR_LOCK()   pthread_mutex_lock(&sp_mar_lock)
-#define SP_MAR_UNLOCK() pthread_mutex_unlock(&sp_mar_lock)
+#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
+#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
 #else
 #define SP_MAR_LOCK()   ((void)0)
 #define SP_MAR_UNLOCK() ((void)0)

@@ -1,0 +1,21 @@
+default: OpenSSL::SSL::SSLError
+trusted 127.0.0.1: refused
+trusted turn.jayang-dong.example: 200
+none: 200 ok
+"0": TypeError no implicit conversion of String into Integer
+"none": TypeError no implicit conversion of String into Integer
+false: TypeError no implicit conversion of false into Integer
+0.5: OpenSSL::SSL::SSLError
+(1/2): OpenSSL::SSL::SSLError
+0: 200
+0.0: 200
+"turn.jayang-dong.example": yes
+".jayang-dong.example": no
+".example": no
+"other.example": no
+nil: NoMethodError
+:localhost: NoMethodError
+5: NoMethodError
+flip: OpenSSL::SSL::SSLError
+frozen flip: OpenSSL::SSL::SSLError
+frozen flip: OpenSSL::SSL::SSLError

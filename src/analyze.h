@@ -211,6 +211,8 @@ void prog_settle_files(Compiler *c);
    reaches it? */
 int prog_node_in_dropped_file(Compiler *c, int node);
 int prog_is_top_scope(const Compiler *c, const Scope *s);
+int an_own_dsm_on_main(Compiler *c);   /* a define_singleton_method of the program's own that answers on main (analyze_scope.c) */
+int an_dsm_call_runs_own_on_main(Compiler *c, int id);   /* a top-level define_singleton_method call that runs it */
 int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
 int prog_root_stmts(const Compiler *c, int i);
@@ -383,7 +385,7 @@ typedef struct {
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
   unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
-  int capture_scope;   /* Addressable accessor body for instance_method alone. */
+  int capture_scope;   /* Addressable accessor body for instance_method and super_method. */
   int edit_hook;       /* The hook call for a later name of an attr, removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
@@ -518,6 +520,9 @@ int elab_name_body_held(Compiler *c, const char *name, int cls);
    extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
    tell, or for p with no point */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Has the load record recorded any LR_UNDEF entry for method `name`? O(1) presence filter so undef-only
+   queries skip LoadPoint / chain work when `name` is never undefined in the program. */
+int elab_name_has_undef(const Compiler *c, const char *name);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
 int elab_stmt_sends_computed(Compiler *c, int stmt);   /* ...reach a send of a computed name, which may write any variable */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
@@ -732,6 +737,15 @@ int elab_cvar_cref_at(Compiler *c, int node);
 int elab_method_versions(Compiler *c, const char *name);
 /* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
 int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
+int elab_instance_has(Compiler *c, int cls, const char *name);   /* has cls the instance method, for certain, from the first statement an instance of it may exist? */
+/* May a visibility word, an undef or a remove_method change instance method `name`: on every class (ELAB_RESTRICTED), on
+   some, which elab_method_restricted answers by class (ELAB_RESTRICTED_SOME), or on none (0)? *cond (*ncond of them, the
+   caller's to free) lists the calls that do on every class where their receiver may be a class or a module
+   (elab_recv_may_be_class). */
+enum { ELAB_RESTRICTED = 1, ELAB_RESTRICTED_SOME };
+int elab_name_restricted(Compiler *c, const char *name, int **cond, int *ncond);
+int elab_method_restricted(Compiler *c, int cls, const char *name);
+int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
 /* may a call of `name` reach a replaced version: does some class's (or
@@ -797,6 +811,8 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+/* does class cls's own body undef or remove name */
+int elab_removes_name(Compiler *c, int cls, const char *name);
 /* Can a module included or prepended by cls supply name through its chain? */
 int elab_mixin_has_method(Compiler *c, int cls, const char *name);
 /* Include the full superclass chain and implicit Object tail. */
@@ -847,6 +863,7 @@ int elab_method_holder(Compiler *c, const char *name, int i, int *cls, int *sg);
 void elab_mark_versions(Compiler *c);
 /* Record the defining scope shared by copies of a captured definition. */
 void elab_mark_capture_def(Compiler *c, int mi);
+int elab_reads_super_method(Compiler *c);
 void elab_mark_super_captures(Compiler *c);
 int elab_super_include(Compiler *c, int cls, int mod, const char *name);
 /* does node run whenever the body of def node `def` runs: is it inside that
@@ -1186,6 +1203,8 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
    one the record does not hold, a mixin's module is not known, or past
    cap. */
 typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
+/* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
+int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
 /* Instance versions reachable at a capture from this point on. A
    builtin mixin already answering the name ends the search. For one
@@ -1529,6 +1548,8 @@ const char *vis_arg_name(const NodeTable *nt, int arg);   /* a Symbol or String 
 const char *class_def_key(const Compiler *c, int def_node);
 const char *class_def_bare_key(const Compiler *c, int def_node);
 void class_def_set_body(NodeTable *nt, int def_node, int body);   /* its body statements, as a pass rebuilds them */
+/* output call id has no block, or one its value form can drop (analyze_infer.c) */
+int an_output_block_ok(Compiler *c, int id);
 int class_def_body(const NodeTable *nt, int def_node);   /* its body statements, -1 for none */
 int class_def_super(const NodeTable *nt, int def_node);   /* its superclass reference, -1 for none */
 int an_class_parent(Compiler *c, int k);   /* also before resolve_parents */
@@ -2315,6 +2336,7 @@ int an_class_can_be_reached(Compiler *c, int ci);
 /* Can a Class value reach a receiver the analysis cannot pin? Memoized
    alongside dynamic constructor binding; shared with boxed ivar emission. */
 int class_value_escapes(Compiler *c, int cid);
+int class_value_escapes_used_infer(void);
 
 int a_block_is_lifted(Compiler *c, int id);
 int an_adjacent_predicate_mode(Compiler *c, int id);

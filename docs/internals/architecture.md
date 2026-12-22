@@ -70,6 +70,13 @@ nil flag together. Both come from the receiver when changing the keys
 and from the block when changing the values.
 A builtin key transform uses a general Hash when no typed layout holds
 both the new key and the original value.
+For logical assignment, the typed Hash reads the slot in its own form.
+The store uses the shared runtime entry selector after the right operand
+and the frozen check. Array block forms of `uniq` and `uniq!` hold the
+yielded element separately from the block parameter. A block can rebind
+the parameter or replace the Array entry before it returns the key.
+Selection and writeback both preserve the numeric nil flag or String handle.
+
 Hash key insertion consults the runtime String's frozen state. It retains a
 frozen key and makes a frozen key object for an unfrozen input, including a
 static empty or one-character result. The Hash stores the key's byte view.
@@ -310,6 +317,12 @@ selects the builtin display path. Calls that may reach another method
 produce the usual result. A multi-argument append stages its argument
 values before the first write.
 
+An inlined call carries its own `InlineMatchFrame` between local
+declarations and parameter binding. An argument that matches a regular
+expression writes the caller's match registers. The callee saves them
+after the arguments run and before its defaults run. Explicit `super`
+uses the same rule.
+
 Process spawning and the JSON, StringIO and PTY packages read boxed base
 Strings through
 `sp_rbval_is_string` and `sp_rbval_string_bytes`. The byte accessor borrows
@@ -436,9 +449,9 @@ wrong by hand:
 - **An override is invisible.** Every one is on the stack, and `repr_of`
   stays a pure read of it, which `--repr-check` relies on.
 
-So codegen changes how a node reads for one emission only through a view,
-and never writes the node table or the analysis's answers itself. A fact a
-view cannot yet carry gets a new kind of view.
+Use a view when a node needs a different answer during one emission.
+Some older paths still edit and
+restore the node table. Move those edits to views as the paths change.
 
 ## Reading a diff for the old way
 
@@ -463,6 +476,25 @@ already answers, or should:
   pass quadratic in the program (#10422, #10490);
 - a list of names, or a walk over class bodies, collected for a fact the
   load record holds (`elab_names_method`, `elab_defines`, `elab_entries`).
+
+## Measuring remaining emission work
+
+`make arch-kpi-report` shows source counts, their ceilings and the files
+with the most occurrences. Run `make arch-kpi-check` to check the ceilings
+in `tools/arch_kpi.baseline`. Both are standalone checks.
+The following counters cover `src/codegen*.c`.
+
+- `cg_settled` counts direct reads through `comp_ntype_settled`.
+  `cg_repr_as_ty` counts both the cheap `repr_as_ty` projection and reads
+  of the `as_ty` field. Review what the caller does with the type. A
+  diagnostic can need the type itself. An emitter choosing a target
+  needs a plan.
+- `cg_node_create` counts calls that construct, clone or import nodes.
+  `cg_node_mut` counts calls to node editing helpers, including both a
+  swap and its restore. A shared unwind path can restore several swaps.
+
+The counts measure occurrences in the source. A single occurrence can
+run many times or belong to an unused path.
 
 ## The verifiers
 

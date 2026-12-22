@@ -3263,7 +3263,9 @@ static int sp_bt_is_runtime(const char *n) {
     "orange_",
     /* the body of a required file's load, below the frame its Kernel
        method keeps (spinel_rt.h, sp_Kernel_require) */
-    "load_file", 0
+    "load_file",
+    /* the at_exit drain (lib/sp_exc.c), below a hook's frame */
+    "at_exit_", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);
@@ -3539,8 +3541,8 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 /* only the threaded runtime runs Ruby on more than one OS thread; the other
    links no libpthread (a -static link with an older glibc would miss it) */
 static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_BT_LINE_LOCK()   pthread_mutex_lock(&sp_bt_line_lock)
-#define SP_BT_LINE_UNLOCK() pthread_mutex_unlock(&sp_bt_line_lock)
+#define SP_BT_LINE_LOCK()   sp_mutex_rt_lock(&sp_bt_line_lock)
+#define SP_BT_LINE_UNLOCK() sp_mutex_rt_unlock(&sp_bt_line_lock)
 #else
 #define SP_BT_LINE_LOCK()   ((void)0)
 #define SP_BT_LINE_UNLOCK() ((void)0)
@@ -5376,8 +5378,9 @@ sp_StrArray *sp_dir_entries_enc(const char *path, int children, sp_RbVal enc) {S
 
 /* ---- Signal trap machinery + Enumerator cursor/generator ops moved from
    spinel_rt.h ----
-   Only tiny TU-defined helpers are linked from here (sp_proc_call, the boxed
-   proc constructor, the trap state, the proc argument/return slots): the heavy
+   Only tiny TU-defined helpers are linked from here (the trap state, the
+   proc argument/return slots; sp_proc_call and the boxed proc constructor
+   are lib/sp_proc.c's): the heavy
    poly/hash/render helpers (sp_enum_items_from, sp_poly_each_elem, ...) stay
    `static` in the generated TU so -O1 still prunes them from programs that
    never use them -- de-externing those measurably bloats every test compile. */
@@ -5524,7 +5527,7 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
   return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
-               strncmp(m, "cycle(", 6) == 0 || strncmp(m, "combination(", 12) == 0 ||
+               strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
                strncmp(m, "repeated_permutation(", 21) == 0 ||
@@ -5541,7 +5544,12 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
                strcmp(m, "reverse_each") == 0 || strncmp(m, "each_slice(", 11) == 0 ||
                strncmp(m, "each_cons(", 10) == 0);
 }
+/* cycle(n) walks its source n times and answers nil */
+int sp_enum_returns_nil(sp_Enumerator *e) {
+  return e->meth && strncmp(e->meth, "cycle(", 6) == 0;
+}
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -5567,6 +5575,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_G
     return sp_box_poly_array(mapped);
   /* (a sequence's source is not its receiver) */
   if (e->is_aseq) return sp_aseq_receiver(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -7997,8 +8006,8 @@ static const sp_LoadCand *sp_require_cand(const char *base, const sp_LoadCand *c
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_failed_loads_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FAILED_LOADS_LOCK()   pthread_mutex_lock(&sp_failed_loads_lock)
-#define SP_FAILED_LOADS_UNLOCK() pthread_mutex_unlock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_LOCK()   sp_mutex_rt_lock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_UNLOCK() sp_mutex_rt_unlock(&sp_failed_loads_lock)
 #else
 #define SP_FAILED_LOADS_LOCK()   ((void)0)
 #define SP_FAILED_LOADS_UNLOCK() ((void)0)
@@ -9471,7 +9480,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
     sp_int slot = 0;
 #ifdef SP_THREADS
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
+    sp_mutex_rt_lock(&lock);
 #endif
     int i = 0;
     while (i < n && strcmp(names[i], k.name) != 0) i++;
@@ -9486,7 +9495,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
       }
     }
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&lock);
+    sp_mutex_rt_unlock(&lock);
 #endif
     return slot;
   }
@@ -11144,7 +11153,7 @@ void sp_mark_rt_roots(void) {
 #ifdef SP_THREADS
 #define SP_DSYM_LD(p) SP_ATOMIC_LOAD(p, __ATOMIC_ACQUIRE)
 #define SP_DSYM_ST(p, v) SP_ATOMIC_STORE(p, v, __ATOMIC_RELEASE)
-#define SP_DSYM_OOM(t) do { pthread_mutex_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
+#define SP_DSYM_OOM(t) do { sp_mutex_rt_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
 #else
 #define SP_DSYM_LD(p) (*(p))
 #define SP_DSYM_ST(p, v) ((void)(*(p) = (v)))
@@ -11221,16 +11230,16 @@ static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t 
 static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
   char *e = sp_str_alloc_nogc(n);
   if (n) memcpy(e, s, n);
-  pthread_mutex_lock(&t->mu);
+  sp_mutex_rt_lock(&t->mu);
   int f = sp_dsym_find(t, e, n, h);
-  if (f >= 0) { pthread_mutex_unlock(&t->mu); return f; }
+  if (f >= 0) { sp_mutex_rt_unlock(&t->mu); return f; }
   if (t->n >= t->cap) sp_dsym_syms_grow(t);
   if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
   int id = t->n;
   t->syms[id] = e;
   SP_ATOMIC_STORE(&t->n, id + 1, __ATOMIC_RELEASE);
   sp_dsym_ix_put(t, id, h);
-  pthread_mutex_unlock(&t->mu);
+  sp_mutex_rt_unlock(&t->mu);
   return id;
 }
 #else

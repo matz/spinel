@@ -2432,8 +2432,8 @@ void sp_PtrArray_fin(void *p) {
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_fwd_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FWD_LOCK()   pthread_mutex_lock(&sp_fwd_lock)
-#define SP_FWD_UNLOCK() pthread_mutex_unlock(&sp_fwd_lock)
+#define SP_FWD_LOCK()   sp_mutex_rt_lock(&sp_fwd_lock)
+#define SP_FWD_UNLOCK() sp_mutex_rt_unlock(&sp_fwd_lock)
 #else
 #define SP_FWD_LOCK()   ((void)0)
 #define SP_FWD_UNLOCK() ((void)0)

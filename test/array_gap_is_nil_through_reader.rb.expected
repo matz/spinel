@@ -1,0 +1,73 @@
+[1, nil, nil, 5]
+[1, nil, nil, 5]
+[1, nil, nil, 5]
+1
+nil
+nil
+5
+[Integer, NilClass, NilClass, Integer]
+[nil, nil]
+[false, true, true, false]
+nil
+[0, 1]
+[1, nil]
+[2, nil]
+[3, 5]
+202
+[nil, nil, 1, 5]
+[Integer, NilClass, NilClass, Integer]
+[false, true]
+[true, false]
+[Integer, NilClass, NilClass, Integer]
+[Integer, NilClass, NilClass, Integer]
+[Integer, NilClass, NilClass, Integer]
+[Integer, NilClass, NilClass, Integer]
+1
+nil
+nil
+5
+[1.5, nil, nil, 5.0]
+[1.5, nil, nil, 5.0]
+[1.5, nil, nil, 5.0]
+1.5
+nil
+nil
+5.0
+[Float, NilClass, NilClass, Float]
+[nil, nil]
+[false, true, true, false]
+nil
+[0, 1.5]
+[1, nil]
+[2, nil]
+[3, 5.0]
+202
+[nil, nil, 1.5, 5.0]
+[Float, NilClass, NilClass, Float]
+[false, true]
+[true, false]
+[Float, NilClass, NilClass, Float]
+[Float, NilClass, NilClass, Float]
+[Float, NilClass, NilClass, Float]
+[Float, NilClass, NilClass, Float]
+1.5
+nil
+nil
+5.0
+[Integer, NilClass, NilClass, Integer]
+1
+nil
+nil
+5
+[Integer, NilClass, NilClass, Integer]
+[Float, NilClass, NilClass, Float]
+1
+nil
+nil
+5
+nil
+[Integer, NilClass]
+7
+nil
+[Integer, NilClass, NilClass, Integer]
+[Integer, NilClass, NilClass, Integer]

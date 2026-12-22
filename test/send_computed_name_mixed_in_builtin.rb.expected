@@ -20,3 +20,5 @@ undefined method 'grep' for an instance of Ver
 2
 [1, 3]
 3
+"b"
+"c"

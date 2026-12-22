@@ -85,3 +85,8 @@ end
 hd = {a: 1, b: 2, c: 3}
 hd = nil if ARGV.size > 99
 p hd.slice_after { |k, v| hd.delete(:a); true }.to_a
+# a downto Range walks down
+dd = 5.downto(1)
+dd = nil if ARGV.size > 99
+p dd.slice_when { |a, b| b != a - 1 }.to_a
+p dd.chunk_while { |a, b| a.odd? }.to_a

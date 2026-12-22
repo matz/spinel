@@ -425,7 +425,7 @@ struct LoadRecord {
   struct { const NodeTable *nt; int node, cnt, kind; unsigned ver; unsigned long edits; } lrbc;   /* lr_body_call single-entry cache */
   struct { const NodeTable *nt; int cnt, any, nilp; unsigned ver; unsigned long edits; ANameHash runs, defs; char **own; int nown, cown; struct LrSbxCond { const char *iv; int x; } *cond; int ncond, ccond; } sbx;   /* the stored-block index (lr_sbx) */
   struct { const NodeTable *nt; unsigned base_ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
-  struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail, param_writable; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
+  struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail, param_writable, base_check; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
   struct LrFeatDep { int cls, dep, node, append_node; char *iv; unsigned char front, unknown; } *fdep; int nfdep, cfdep;                               /* feature-hook dependency notes (lr_feat_dep_note) */
   struct LrMixHook { int parent, def, mod; } *mhooks; int nmhooks, cmhooks;                                                                            /* spliced non-feature mixin hook chain (lr_fire_mixin) */
   struct {
@@ -25690,6 +25690,19 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
   }
   return 0;
 }
+/* Does node read the hook's parameter outside a super (whose arguments the mixin's copy replaces)? */
+static int lr_feat_param_read_outside_super(const NodeTable *nt, int node, const char *param) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_super_kind(k)) return 0;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (k == NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), param)) return 1;
+  if (k == NK_LocalVariableWriteNode && lr_feat_self_write(nt, node, param)) return 0;   /* (`base = base`) */
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); )
+    if (lr_feat_param_read_outside_super(nt, ch, param)) return 1;
+  return 0;
+}
 static int lr_feat_list_ok(Compiler *c, int list, const char *param);
 static int lr_feat_cond_ok(Compiler *c, int s, const char *param) {
   const NodeTable *nt = c->nt;
@@ -25860,6 +25873,21 @@ static int lr_feat_elim(Compiler *c, int list) {
 /* Each super statement of the cloned body becomes a call the rewrite of
    the body leaves alone (put 0), and then a copy of the mixin `node`,
    which records as Module's own (put 1) */
+/* (with base_check, the copy runs where the parameter still holds the class or module the mixin was given,
+   `given` that one's path: `__feat_base_same(base, Given, hook)`, which raises for any other value) */
+static struct { int on, given; const char *hook; } g_feat_base;
+static int lr_feat_base_guard(NodeTable *nt, int cp, const char *param) {
+  int rd = lr_made(nt, cp, "LocalVariableReadNode");
+  nt_node_set_str(nt, rd, "name", param);
+  int args[3] = { rd, nt_clone_subtree(nt, g_feat_base.given), ast_str(nt, g_feat_base.hook) };
+  int chk = ast_call_args(nt, -1, "__feat_base_same", args, 3);
+  nt_mark_builtin_call(nt, chk);
+  int ifn = lr_made(nt, cp, "IfNode"), st = lr_made(nt, cp, "StatementsNode");
+  nt_node_set_arr(nt, st, "body", &cp, 1);
+  nt_node_set_ref(nt, ifn, "predicate", chk);
+  nt_node_set_ref(nt, ifn, "statements", st);
+  return ifn;
+}
 static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const char *param) {
   if (list < 0) return;
   NodeKind lk = nt_kind(nt, list);
@@ -25899,7 +25927,7 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
       int cp = nt_clone_subtree(nt, node);
       if (cp < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
       nt_node_set_int(nt, cp, "feature_done", 1);
-      st[i] = cp; changed = 1;
+      st[i] = g_feat_base.on ? lr_feat_base_guard(nt, cp, param) : cp; changed = 1;
     }
     /* `x = super`: the super's statement, then its value, Module's answer: the module for append_features and
        prepend_features, the object extended for extend_object (lr_feat_stmt_ok) */
@@ -26518,10 +26546,18 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     r->feat.mod = v->mod; r->feat.cls = target_cls; r->feat.p = p; r->feat.hdr = hdr;
     r->feat.biv = NULL; r->feat.param = param; r->feat.note = node; r->feat.anc_dirty = 0; r->feat.const_dirty = 0;
     r->feat.param_writable = hb >= 0 && param && lr_feat_writes_after_supers(nt, hb, param);
+    r->feat.base_check = 0;
     /* (a super after a write of the parameter mixes the module into the value written, which may be no includer:
-       the hook left unspliced would not run its body at all) */
-    if (hb >= 0 && param && !r->feat.param_writable && lr_feat_stmt_write_then_super(nt, hb, param))
-      unsupported_feature(c, node, "a mixin hook that assigns to its parameter ahead of its super");
+       the hook left unspliced would not run its body at all. An include's or a prepend's hook that reads the
+       parameter only in its supers is spliced with the parameter a local of the includer's body, and each super
+       looks at the value when it runs: the includer itself mixes in, another class or module raises
+       NotImplementedError, anything else CRuby's TypeError, lr_feat_supers) */
+    if (hb >= 0 && param && !r->feat.param_writable && lr_feat_stmt_write_then_super(nt, hb, param)) {
+      if ((sp_streq(v->name, "append_features") || sp_streq(v->name, "prepend_features")) &&
+          !lr_feat_param_read_outside_super(nt, hb, param))
+        r->feat.param_writable = r->feat.base_check = 1;
+      else unsupported_feature(c, node, "a mixin hook that assigns to its parameter ahead of its super");
+    }
     /* (not a method of the name only an instance of a plain class answers, `class Other; def include(m)`: no
        class's self, where the mixin and the copy run, reaches it) */
     if (mn0 != 1 || (!sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES) ||
@@ -26643,7 +26679,22 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   incl_self_ivar_calls(c, nt, clone, &is);
   incl_subst(c, nt, clone, &is, 1);
   if (feat) {
+    /* (the parameter a local of the body, holding the class or module given until the hook writes it) */
+    int bc = r->feat.base_check && param && is.cls_node >= 0 && nt_kind(nt, clone) == NK_StatementsNode;
+    if (bc) {
+      int hn0 = 0; const int *h0 = nt_arr(nt, clone, "body", &hn0);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(hn0 + 1));
+      int w = lr_made(nt, node, "LocalVariableWriteNode");
+      nt_node_set_str(nt, w, "name", param);
+      nt_node_set_ref(nt, w, "value", nt_clone_subtree(nt, is.cls_node));
+      nb[0] = w;
+      if (hn0) memcpy(nb + 1, h0, sizeof(int) * (size_t)hn0);
+      nt_node_set_arr(nt, clone, "body", nb, hn0 + 1);
+      free(nb);
+      g_feat_base.on = 1; g_feat_base.given = is.cls_node; g_feat_base.hook = v->name;
+    }
     lr_feat_supers(nt, clone, node, 1, param);
+    g_feat_base.on = 0;
     lr_feat_blk_put(c, clone);
     nt_node_set_int(nt, node, "feature_def", dn);
     if (hparent >= 0) elab_tag_mixin_hook_frame(nt, clone, hparent);

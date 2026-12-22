@@ -1,0 +1,7 @@
+:kept
+false
+:pre
+TypeError
+"wrong argument type Integer (expected Class)"
+"wrong argument type nil (expected Class)"
+false

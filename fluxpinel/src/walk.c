@@ -2380,6 +2380,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
   }
+  /* the same of a class or a module, for the copy that clone and dup make */
+  if (f->self.tag == SP_TAG_CLASS && argc >= 1 &&
+      (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
+    if (name[12] != 'o' && fx_find_hook(f->self, "initialize_copy"))
+      fx_send(f->self, "initialize_copy", 1, argv);
+    return f->self;
+  }
   /* the hooks of Class and Module do nothing by default: a super from the
      hook of the program answers nil. inherited is a hook of Class, which
      a module does not have. */

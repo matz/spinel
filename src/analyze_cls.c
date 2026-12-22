@@ -7892,6 +7892,18 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   }
   if (f.directed && !f.closed) cf_alias_groups(&f);
   if (f.why) cf_why_report(&f);
+  if (f.want_orig) {
+    int cap = 100000; int *cnt = sp_xcalloc((size_t)cap * 2, sizeof(int));   /* (the seeding's 9000x lines too) */
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0 || f.set[r] != CF_ALL) continue;
+      int o = f.orig[r]; if (o < -cap || o > cap) o = 0;
+      cnt[o + cap]++;
+    }
+    for (int o = 0; o < cap * 2; o++)
+      if (cnt[o]) fprintf(stderr, "cls-flow-why: %s line %d: %d receivers\n", o - cap > 0 ? "every-class rule at" : o - cap < 0 ? "a set past the cap at" : "unknown", o - cap < 0 ? cap - o : o - cap, cnt[o]);
+    free(cnt);
+  }
   /* the pass's own (shared tables live on sh and are freed in cf_shared_free) */
   free(f.uf); free(f.set); free(f.ph); free(f.pool_hash); free(f.umemo);
   for (int i = 0; i < f.site_n; i++) { free(f.site[i].nm); free(f.site[i].argv); }
@@ -7914,18 +7926,6 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   free(f.ent);
   free(f.data_hub); free(f.each_hub); free(f.pool_dh); free(f.pool_eh); free(f.pool_pr); free(f.pool_pr_e);
   if (flow_env) fprintf(stderr, "cls-flow-stats: elements %d objects %d edges %ld pts-adds %ld drain-visits %ld rounds %d\n", f.nel, f.nobj, f.st_edges, f.st_pts, f.st_drain, f.round + 1);
-  if (f.want_orig) {
-    int cap = 100000; int *cnt = sp_xcalloc((size_t)cap * 2, sizeof(int));   /* (the seeding's 9000x lines too) */
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      int r = nt_ref(nt, id, "receiver");
-      if (r < 0 || f.set[r] != CF_ALL) continue;
-      int o = f.orig[r]; if (o < -cap || o > cap) o = 0;
-      cnt[o + cap]++;
-    }
-    for (int o = 0; o < cap * 2; o++)
-      if (cnt[o]) fprintf(stderr, "cls-flow-why: %s line %d: %d receivers\n", o - cap > 0 ? "every-class rule at" : o - cap < 0 ? "a set past the cap at" : "unknown", o - cap < 0 ? cap - o : o - cap, cnt[o]);
-    free(cnt);
-  }
   if (directed) {
     free(f.orig);
     for (int i = 0; i < f.dcap; i++) free(f.succ[i]);

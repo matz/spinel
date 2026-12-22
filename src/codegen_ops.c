@@ -6,6 +6,7 @@
 
 #include <assert.h>
 #include "codegen_internal.h"
+#include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
@@ -900,6 +901,32 @@ int emit_builtin_op_text(Compiler *c, int id, int recv, TyKind rt, const char *n
 int emit_builtin_op_arm_text(Compiler *c, int id, int recv, TyKind rt, const char *name,
                              const char *rtext, int t0, Buf *b) {
   return emit_builtin_op_ex(c, id, recv, rt, name, rtext, t0, 0, 0, b);
+}
+
+/* With no class-side switch, the Class row takes the dispatch's held
+   operands. Only a row asking for a Class reads one out of a box. The
+   boxed Module#include? row must see nil so it can raise TypeError. */
+void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b) {
+  int recv = nt_ref(c->nt, T->id, "receiver"), argc;
+  if (recv < 0) return;
+  const BuiltinOp *op = cplan_builtin_op_row(c, T->id, TY_CLASS, name, 0, &argc);
+  if (!op || op->emit == BOPE_NONE || argc != T->pos_argc) return;
+  char crt[48];
+  snprintf(crt, sizeof crt, "sp_unbox_class(_t%d)", T->tv);
+  BopCtx x = { T->id, recv, argc, TY_CLASS, name, op, crt, T->tv };
+  int mark = g_argov.n;
+  for (int i = 0; i < argc; i++) {
+    BopKinds guard = i == 0 ? op->arg0 : i == 1 ? op->arg1 : 0;
+    if (guard == BOP_K(TY_CLASS) && T->atmp_ty[i] == TY_POLY)
+      view_bind_temp_read(T->argv[i], "sp_unbox_class", T->atmp[i]);
+    else view_bind_temp(T->argv[i], T->atmp[i]);
+  }
+  Buf cb = {0};
+  if (emit_selected_op(c, &x, 0, &cb))
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s;\nelse ", T->tv, T->tr,
+               T->ret == TY_POLY ? "sp_box_bool(" : "", cb.p ? cb.p : "0", T->ret == TY_POLY ? ")" : "");
+  view_unbind(mark);
+  free(cb.p);
 }
 
 /* A row rendered as one arm of a boxed dispatch whose answer is a boxed

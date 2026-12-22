@@ -23014,46 +23014,6 @@ int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *co
   return 1;
 }
 
-/* Does the program dup or clone a value that may be an instance of class k: a call of either name on a receiver typed
-   as k, a class above or below it, or a boxed one? */
-static int copy_may_reach_class(Compiler *c, int k) {
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!is_object_copy(nm)) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-      const Scope *cs = comp_scope_of(c, id);
-      int q = cs ? cs->class_id : -1;
-      if (q < 0 || q == k || is_descendant(c, k, q)) return 1;
-      continue;
-    }
-    TyKind rt = infer_type(c, recv);
-    if (rt == TY_POLY || rt == TY_UNKNOWN) return 1;
-    if (!ty_is_object(rt)) continue;
-    int q = ty_object_class(rt);
-    if (q == k || is_descendant(c, k, q) || is_descendant(c, q, k)) return 1;
-  }
-  return 0;
-}
-/* Can the program call dup or clone by a name the call does not show: a Symbol or String literal of either name
-   (an alias, a send, a method lookup, `&:dup`), or a send with a computed name? */
-static int copy_called_by_name(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  for (int pass = 0; pass < 2; pass++)
-    NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, id) {
-      const char *t = nt_str(nt, id, pass ? "content" : "value");
-      if (is_object_copy(t)) return 1;
-    }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_send_family(nm)) continue;
-    int n = 0;
-    const int *av = nt_call_args(nt, id, &n);
-    if (n < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 1;
-  }
-  return 0;
-}
 /* Does an instance of class k have a copy hook the copy of a boxed value does not run (user_init_copy_scope takes
    no hook with a required parameter after the original)? */
 static int init_copy_hook_unrun(Compiler *c, int k) {
@@ -32346,7 +32306,7 @@ static int reopened_dup_super(Compiler *c) {
 }
 
 static void check_reopened_dup(Compiler *c, int id) {
-  int named = copy_called_by_name(c);
+  int named = cplan_copy_called_by_name(c);
   /* (the copy sp_poly_dup makes has the class of the original, a singleton class's included: a dup would
      answer the singleton methods) */
   if (program_has_singleton_class(c))
@@ -32363,7 +32323,7 @@ static void check_reopened_dup(Compiler *c, int id) {
     /* (a hook that yields is not one sp_poly_dup runs: refused, not skipped) */
     int yields = init_copy_hook_yields(c, k);
     if (!yields && !init_copy_hook_unrun(c, k)) continue;
-    if (!named && !copy_may_reach_class(c, k)) continue;
+    if (!named && !cplan_copy_may_reach_class(c, k)) continue;
     if (yields)
       unsupported_feature(c, id, "super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run");
     unsupported_feature(c, id, "super in a reopened dup is not supported when a class's copy hook takes a required argument: the copy hook would not run");

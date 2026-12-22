@@ -1564,9 +1564,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
          against a non-String: that is an ArgumentError, not a comparison
          against the operand reinterpreted as a char pointer (#3592) */
       NodeKind lk = nt_kind(c->nt, argv[0]);
-      int cls = ty_is_hash(sat) || ty_is_array(sat) || sat == TY_RANGE || lk == NK_ArrayNode || lk == NK_HashNode;
-      if (sat == TY_INT || sat == TY_FLOAT || sat == TY_NIL || sat == TY_BOOL ||
-          sat == TY_SYMBOL || cls) {
+      /* (an immediate is named by its inspect, any other value by its class;
+         a user object and a boxed operand may convert, below) */
+      int imm = sat == TY_INT || sat == TY_FLOAT || sat == TY_NIL || sat == TY_BOOL || sat == TY_SYMBOL;
+      int cls = lk == NK_ArrayNode || lk == NK_HashNode ||
+                (!imm && sat != TY_STRING && sat != TY_POLY && !ty_is_object(sat) && !ty_is_unknown_or_void(sat));
+      if (imm || cls) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
         buf_printf(b, "), sp_raise_cls(\"ArgumentError\", sp_sprintf("
                       "\"comparison of String with %%s failed\", %s(", cls ? "sp_cmperr_desc" : "sp_poly_inspect");

@@ -4851,7 +4851,7 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
     const char *kn = kk == NK_SymbolNode ? nt_str(nt, keynode, "value")
                                                  : nt_str(nt, keynode, "content");
     if (!kn) return -1;
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
+    const char *ivn = ivar_name_of(kn);
     int iv = comp_member_index(sc, ivn);
     return iv;  /* ivar order == member order */
   }
@@ -8721,11 +8721,9 @@ int bam_struct_member(Compiler *c, int mi) {
   const char *sym = dn >= 0 ? nt_str(nt, dn, "bam_sym") : NULL, *own;
   if (!sym || !nt_int(nt, dn, "bam_accessor", 0) || nt_int(nt, dn, "bam_src", -1) >= 0) return 0;
   int ci = bam_owner(c, mi, &own);
-  char base[256], ivn[258];
   if (ci < 0 || !c->classes[ci].is_struct) return 0;
-  if (!setter_base_name(sym, base, sizeof base)) snprintf(base, sizeof base, "%s", sym);
-  snprintf(ivn, sizeof ivn, "@%s", base);
-  return comp_member_index(&c->classes[ci], ivn) >= 0;
+  const char *base = setter_base(sym);
+  return comp_member_index(&c->classes[ci], ivar_name_of(base ? base : sym)) >= 0;
 }
 
 /* The kind of builtin's Method wrapper scope mi is (desugar_builtin_method_obj
@@ -12522,8 +12520,8 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   int mut_method_obj = -1;
-  char base_buf[256];
-  const char *base = setter_base_name(m, base_buf, sizeof base_buf) ? base_buf : NULL;
+  const char *base_buf = NULL;
+  const char *base = (base_buf = setter_base(m)) != NULL ? base_buf : NULL;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn) continue;

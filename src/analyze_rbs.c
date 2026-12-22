@@ -1087,15 +1087,11 @@ static int sd_call(Compiler *c, int id) {
   }
   /* an attribute reader or writer of an instance variable */
   { size_t l = strlen(callee);
-    char iv[300];
-    if (l > 1 && callee[l - 1] == '=' && l < sizeof iv - 2) {
-      snprintf(iv, sizeof iv, "@%.*s", (int)(l - 1), callee);
-      if (am) sd_or(&g_sd.vars, iv, am);
+    if (l > 1 && callee[l - 1] == '=') {
+      if (am) sd_or(&g_sd.vars, ivar_name_of(name_keep(callee, l - 1)), am);
     }
-    else if (l < sizeof iv - 2 && !argc) {
-      snprintf(iv, sizeof iv, "@%s", callee);
-      mask |= sd_get(&g_sd.vars, iv);
-    } }
+    else if (!argc) mask |= sd_get(&g_sd.vars, ivar_name_of(callee));
+  }
   /* a Struct or Data member is the argument its object is made from */
   if (sp_streq(callee, "new") || sp_streq(callee, "[]")) mask |= am;
   if (!sd_safe_name(callee)) {
@@ -2162,8 +2158,8 @@ void apply_inline_rbs(Compiler *c) {
           const char *sym = nt_str(nt, av[j], "value");
           if (nt_kind(nt, av[j]) != NK_SymbolNode || !sym) continue;
           nsym++;
-          char ivn[300];
-          snprintf(ivn, sizeof ivn, "@%s", sym);
+          const char *ivn = NULL;
+          ivn = ivar_name_of(sym);
           if (!inline_pin_agrees(c, NULL, ci, ivn, ivt, NULL, where, 0)) continue;
           seed_class_ivar(c, ci, ivn, ivt);
           inline_pin_record(c, NULL, ci, ivn, ivt, NULL, where, head);
@@ -3125,10 +3121,9 @@ static void strict_rbs_check_ivars(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver");
       if (!nm || recv < 0) continue;
       int an; const int *argv = nt_call_args(nt, id, &an);
-      char base[256];
-      if (an == 1 && argv && setter_base_name(nm, base, sizeof base)) {
-        char ivn[sizeof base + 1];
-        snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *base = NULL;
+      if (an == 1 && argv && (base = setter_base(nm))) {
+        const char *ivn = ivar_name_of(base);
         int cid = -1, wside = 0;   /* (wside: the writer's variable is an instance's, or the class object's) */
         TyKind rt = infer_type(c, recv);
         if (ty_is_object(rt)) {
@@ -3606,9 +3601,10 @@ static void seed_dyn_writer_arm(Compiler *c, int id, const char *name) {
     cid = sc && !sc->is_cmethod ? sc->class_id : -1;
   }
   if (cid < 0 || cid >= c->nclasses) return;
-  char base[208], iv[212];
+  const char *iv = NULL;
+  char base[208];
   snprintf(base, sizeof base, "%.*s", (int)(ln - 1), name);
-  snprintf(iv, sizeof iv, "@%s", base);
+  iv = ivar_name_of(base);
   ClassInfo *ci = &c->classes[cid];
   int ix = class_ivar_pinned(ci, iv) ? comp_ivar_index(ci, iv) : -1;
   if (ix < 0) return;

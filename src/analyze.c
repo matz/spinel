@@ -17706,7 +17706,7 @@ static int desugar_enum_method_recv(Compiler *c) {
          Data.define(:count).new(count: 7).count reads the member (7), never
          Enumerable#count (the member total). Members are not methods in the
          chain (codegen serves them natively), so check them explicitly. */
-      char mn[272]; snprintf(mn, sizeof mn, "@%s", nm);
+      const char *mn = ivar_name_of(nm);
       if (comp_ivar_index(&c->classes[cid], mn) >= 0) continue;
       static const char *const snative[] = {
         "to_a", "values", "to_h", "members", "size", "length",
@@ -20602,12 +20602,7 @@ static const char *an_reader_ivar_name(Compiler *c, int call, const char *mname,
      rule). */
   { MethodLookup ml = { .def_class = -1 };
     if (call_attr_target(c, -1, cls, mname, 0, &ml)) {
-      static char ivb[128];
-      if (strlen(mname) < sizeof ivb - 2) {
-        ivb[0] = '@'; strcpy(ivb + 1, mname);
-        return ivb;
-      }
-      return NULL;
+      return ivar_name_of(mname);
     } }
   int mi = call_target(c, call, cls, mname, 0, NULL);
   if (mi < 0) return NULL;
@@ -20782,16 +20777,13 @@ static void widen_ivars_from_pushed_params(Compiler *c) {
       }
       NodeKind ak = nt_kind(nt, a);
       if (ak == NK_NONE) continue;
-      char ivbuf[128];
       const char *ivn = NULL;
       if (ak == NK_InstanceVariableReadNode) {
         ivn = nt_str(nt, a, "name");             /* already "@name" */
       }
       else if (ak == NK_CallNode && nt_ref(nt, a, "receiver") < 0) {
         const char *cn = nt_str(nt, a, "name");  /* a bare attr_reader call */
-        if (cn && cn[0] != '@' && strlen(cn) < sizeof ivbuf - 1) {
-          ivbuf[0] = '@'; strcpy(ivbuf + 1, cn); ivn = ivbuf;
-        }
+        if (cn && cn[0] != '@') ivn = ivar_name_of(cn);
       }
       if (!ivn) continue;
       int ivi = comp_ivar_index(acls, ivn);
@@ -22201,9 +22193,10 @@ static void bw_graph_build(Compiler *c, BwGraph *g, int query) {
       bw_bind(g, bw_ivar_dst(g, bw_ivar_name_id(g, lit)), av[1]);
       continue;
     }
-    char base[256], ivb[300];
-    if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) continue;
-    snprintf(ivb, sizeof ivb, "@%s", base);
+    const char *base = NULL;
+    const char *ivb = NULL;
+    if (an != 1 || is_aref_name(nm) || !name_is_plain_setter(nm) || !(base = setter_base(nm))) continue;
+    ivb = ivar_name_of(base);
     int dst = bw_ivar_dst(g, bw_ivar_name_id(g, ivb));
     if (dst == -2) continue;
     /* a call the plan binds to one method of the program's: its parameter
@@ -22352,12 +22345,11 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
       if (k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         int an; const int *av = nt_call_args(nt, id, &an);
-        char base[256], ivb[300];
+        const char *base = NULL;
         const char *wiv = NULL;
         if (cn && av && an == 2 && is_ivar_set_name(cn)) wiv = an_literal_name(nt, av[0]);
-        else if (cn && av && an == 1 && !is_aref_name(cn) && name_is_plain_setter(cn) && setter_base_name(cn, base, sizeof base) &&
-                 snprintf(ivb, sizeof ivb, "@%s", base) < (int)sizeof ivb)
-          wiv = ivb;
+        else if (cn && av && an == 1 && !is_aref_name(cn) && name_is_plain_setter(cn) && (base = setter_base(cn)) != NULL)
+          wiv = ivar_name_of(base);
         int gi = wiv ? bw_ivar_name_id(g, wiv) : -1;
         if (gi >= 0 && g->in[gi] && !bw_value_holds_no_array(c, av[an - 1]) && !bw_value_safe(&rd, id)) g->in[gi] = 0;
         /* (and on, as a call of a reader's name) */
@@ -22385,16 +22377,14 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
            the writer's name takes its value unseen */
         const char *rn = nt_str(nt, id, "name");
         if (rn) {
-          char buf[256];
-          snprintf(buf, sizeof buf, "@%s", rn);
-          size_t bl = strlen(buf);
-          if (bl > 1 && buf[bl - 1] == '=') buf[bl - 1] = 0;
-          int gi = bw_ivar_name_id(g, buf);
+          size_t rl = strlen(rn);
+          const char *rb = rl > 0 && rn[rl - 1] == '=' ? name_keep(rn, rl - 1) : rn;
+          int gi = bw_ivar_name_id(g, ivar_name_of(rb));
           if (gi >= 0) g->in[gi] = 0;
-          char wn[260];
-          snprintf(wn, sizeof wn, "%s=", buf + 1);
+          char *wn = setter_name_of(rb);
           for (int mi = 0; mi < c->nscopes; mi++)
             if (c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn)) bw_drop_params(g, mi);
+          free(wn);
         }
         continue;
       }
@@ -22409,8 +22399,7 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
       if (k == NK_InstanceVariableReadNode) gi = bw_ivar_name_id(g, nt_str(nt, id, "name"));
       else if (k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
-        char ivb[300];
-        if (cn && snprintf(ivb, sizeof ivb, "@%s", cn) < (int)sizeof ivb) gi = bw_ivar_name_id(g, ivb);
+        if (cn) gi = bw_ivar_name_id(g, ivar_name_of(cn));
       }
       if (gi >= 0 && g->in[gi] && !bw_value_safe(&rd, id)) g->in[gi] = 0;
     }
@@ -26043,14 +26032,8 @@ static void oa_kill_iv_writers(Compiler *c, OAS *sl, int n, const ANameHash *ivn
     NT_FOREACH_KIND(nt, ty_k, id) {
       const char *nm = ty_k == NK_SymbolNode ? nt_str(nt, id, "value") : nt_str(nt, id, "name");
       if (!nm) continue;
-      char attr[300];
-      if (trim) {
-        if (!setter_base_name(nm, attr, sizeof attr)) continue;
-      }
-      else {
-        if (strlen(nm) >= sizeof attr) continue;
-        strcpy(attr, nm);
-      }
+      const char *attr = trim ? setter_base(nm) : nm;
+      if (!attr) continue;
       if (!anh_has(ivnames, attr)) continue;
       int rcls = -1;
       if (ty_k != NK_SymbolNode) {
@@ -33982,8 +33965,8 @@ static int object_call_ivar(Compiler *c, int call, ClassInfo **out, int *mi) {
     if (siv >= 0 && sci) { *out = sci; return siv; }
     return -1;
   }
-  char ivb[300];
-  snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, nm));
+  const char *ivb = NULL;
+  ivb = ivar_name_of(comp_resolve_alias(c, cid, nm));
   return nullable_elem_ivar_in(c, defc, ivb, out);
 }
 
@@ -37879,7 +37862,7 @@ static int sg_civ_reader_call(Compiler *c, int v) {
   const char *rn = comp_resolve_cm_alias_at(c, ci, nm, NULL);
   if (!rn) rn = nm;
   if (!comp_is_sg_reader(cls, rn) || !comp_is_sg_civ(cls, rn)) return 0;
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+  const char *ivn = ivar_name_of(rn);
   int ivi = comp_ivar_index(cls, ivn);
   return ivi >= 0 && (ty_is_int_or_float(cls->ivar_types[ivi]));
 }
@@ -40001,7 +39984,7 @@ static int mark_with_init_nullable(Compiler *c, int id, ClassInfo *sci, int kwh,
     if (!p || (!ty_is_int_or_float(p->type)) || p->nullable_int ||
         !callee_param_is_declared_kwarg(c, wm, pk) || kwh_lookup(nt, kwh, pk) >= 0 ||
         param_strict(c, wimi, k, NULL, NULL)) continue;
-    char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pk);
+    const char *ivb = ivar_name_of(pk);
     int m = comp_ivar_index(sci, ivb);
     if (m < 0 || m >= sci->nmembers || (!sci->ivar_nullable_int[m] && sci->ivar_types[m] != TY_NIL)) continue;
     p->nullable_int = 1; changed = 1;
@@ -40073,7 +40056,7 @@ static int mark_struct_super_nullable(Compiler *c, int su) {
       if (kv != &one) {
         int key = nt_ref(nt, kv[e], "key");
         if (nt_kind(nt, kv[e]) != NK_AssocNode || key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
-        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", nt_str(nt, key, "value"));
+        const char *ivb = ivar_name_of(nt_str(nt, key, "value"));
         m = comp_ivar_index(sci, ivb);
         v = nt_ref(nt, kv[e], "value");
       }
@@ -40245,13 +40228,12 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
           const char *wn = nt_str(nt, t, "name");
           size_t wl = wn ? strlen(wn) : 0;
           TyKind rt = trc >= 0 ? infer_type(c, trc) : TY_UNKNOWN;
-          if (!ty_is_object(rt) || wl < 2 || wl > 255) continue;
+          if (!ty_is_object(rt) || wl < 2) continue;
           int cid = ty_object_class(rt);
-          char base[256];
-          if (!setter_base_name(wn, base, sizeof base)) memcpy(base, wn, wl + 1);
+          const char *base = setter_base(wn);
+          if (!base) base = wn;
           if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-            char ivb[300];
-            snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+            const char *ivb = ivar_name_of(comp_resolve_alias(c, cid, base));
             ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
             iv = comp_ivar_index(ci, ivb);
           }
@@ -40276,15 +40258,14 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
     if (recv < 0 || an != 2 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
     const char *wn = nt_str(nt, av[0], "value");
-    char base[256];
-    if (!setter_base_name(wn, base, sizeof base)) continue;
+    const char *base = setter_base(wn);
+    if (!base) continue;
     TyKind rt = infer_type(c, recv);
     if (!ty_is_object(rt)) continue;
     int cid = ty_object_class(rt);
     ClassInfo *ci = NULL; int iv = -1;
     if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-      char ivb[300];
-      snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+      const char *ivb = ivar_name_of(comp_resolve_alias(c, cid, base));
       ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
       iv = comp_ivar_index(ci, ivb);
     }
@@ -40297,10 +40278,10 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *wn = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    char base[256];
+    const char *base = NULL;
     /* a writer called by name (`o.send(:x=, v)` desugars to it) as well
        as the assignment syntax; the comparison operators are no writers */
-    if (recv < 0 || !setter_base_name(wn, base, sizeof base)) continue;
+    if (recv < 0 || !(base = setter_base(wn))) continue;
     int ca = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
@@ -40312,8 +40293,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
       if (ty_is_object(rt) && cid != ty_object_class(rt)) break;
       ClassInfo *ci = NULL; int iv = -1;
       if (call_attr_target(c, -1, cid, base, CT_WRITER, &ml)) {
-        char ivb[300];
-        snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, base));
+        const char *ivb = ivar_name_of(comp_resolve_alias(c, cid, base));
         ci = &c->classes[ml.def_class >= 0 ? ml.def_class : cid];
         iv = comp_ivar_index(ci, ivb);
       }
@@ -40338,7 +40318,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
       const char *pn = is->pnames ? is->pnames[pi] : NULL;
       LocalVar *pv = pn ? scope_local(is, pn) : NULL;
       if (!pv || !pv->nullable_int) continue;
-      char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
+      const char *ivb = ivar_name_of(pn);
       int m = comp_ivar_index(sci, ivb);
       if (m < 0 || m >= sci->nmembers) m = pi < sci->nmembers ? pi : -1;
       if (m < 0 || sci->ivar_nullable_int[m]) continue;
@@ -40364,7 +40344,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
           const char *pn = ws->pnames ? ws->pnames[pi] : NULL;
           LocalVar *pv = pn && pi != ws->kwrest_idx ? scope_local(ws, pn) : NULL;
           if (!pv || !pv->nullable_int || !callee_param_is_declared_kwarg(c, ws, pn)) continue;
-          char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", pn);
+          const char *ivb = ivar_name_of(pn);
           int m = comp_ivar_index(sci, ivb);
           if (m < 0 || m >= sci->nmembers || sci->ivar_nullable_int[m]) continue;
           if (!ty_is_int_or_float(sci->ivar_types[m])) continue;
@@ -40406,7 +40386,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
       }
       else {
         const char *mn = kk == NK_SymbolNode ? nt_str(nt, sav[0], "value") : nt_str(nt, sav[0], "content");
-        char ivb[300]; snprintf(ivb, sizeof ivb, "@%s", mn ? mn : "");
+        const char *ivb = ivar_name_of(mn ? mn : "");
         int iv = mn ? comp_ivar_index(sci, ivb) : -1;
         if (iv >= 0 && iv < sci->nmembers) m = iv;
       }
@@ -50468,7 +50448,7 @@ static int bind_helper_def(NodeTable *nt, const char *hn, int at) {
   const char *x = hn + 7;   /* past "__bind " */
   size_t xl = strlen(x);
   int wr = x[xl - 1] == '=';
-  char iv[300]; snprintf(iv, sizeof iv, "@%.*s", (int)(wr ? xl - 1 : xl), x);
+  const char *iv = ivar_name_of(name_keep(x, (size_t)(wr ? xl - 1 : xl)));
   int base = nt->count;
   int st = nt_new_node(nt, "StatementsNode"), def = nt_new_node(nt, "DefNode");
   int val = nt_new_node(nt, wr ? "InstanceVariableWriteNode" : "InstanceVariableReadNode");
@@ -53228,7 +53208,7 @@ static void desugar_struct_builtin_self_recv(Compiler *c) {
     for (int t = 0; native[t]; t++) if (sp_streq(nm, native[t])) { is_native = 1; break; }
     if (!is_native) continue;
     /* a member accessor of that name beats the inherited builtin */
-    char mn[272]; snprintf(mn, sizeof mn, "@%s", nm);
+    const char *mn = ivar_name_of(nm);
     if (comp_ivar_index(&c->classes[s->class_id], mn) >= 0) continue;
     /* a user method of that name is dispatched directly, not as self.builtin */
     if (call_target(c, id, s->class_id, nm, 0, NULL) >= 0) continue;
@@ -57617,7 +57597,7 @@ static void an_phase_proc_returns(Compiler *c) {
           TyKind rt = infer_type(c, recv);
           if (!ty_is_object(rt)) continue;
           int cid = ty_object_class(rt);
-          char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", nm);
+          const char *ivn = ivar_name_of(nm);
           int iv = cid >= 0 && cid < c->nclasses ? comp_ivar_index(&c->classes[cid], ivn) : -1;
           if (iv < 0) continue;
           TyKind cur = c->classes[cid].ivar_types[iv], nw = PW_JOIN(cur, TY_POLY_ARRAY);
@@ -57634,7 +57614,7 @@ static void an_phase_proc_returns(Compiler *c) {
           int aa = nt_ref(nt, id, "arguments"), argc = 0;
           const int *argv = aa >= 0 ? nt_arr(nt, aa, "arguments", &argc) : NULL;
           if (recv < 0 || argc != 1 || infer_type(c, argv[0]) != TY_POLY_ARRAY) continue;
-          char ivn[300]; snprintf(ivn, sizeof ivn, "@%.*s", (int)(nl - 1), nm);
+          const char *ivn = ivar_name_of(name_keep(nm, (size_t)(nl - 1)));
           TyKind rt = infer_type(c, recv);
           for (int k = 0; k < c->nclasses; k++) {
             if (ty_is_object(rt) ? k != ty_object_class(rt) : (!ty_is_untyped(rt))) continue;
@@ -59361,7 +59341,7 @@ static void an_phase_reconcile_check(Compiler *c) {
               MethodLookup pml3 = { .def_class = -1 };
               if (!call_attr_target(c, -1, ci3, vnm, 0, &pml3)) continue;
               int pdc3 = pml3.def_class;
-              char ivn3[300]; snprintf(ivn3, sizeof ivn3, "@%s", comp_resolve_alias(c, pdc3, vnm));
+              const char *ivn3 = ivar_name_of(comp_resolve_alias(c, pdc3, vnm));
               int ix3 = comp_ivar_index(&c->classes[pdc3], ivn3);
               if (ix3 < 0) continue;
               TyKind it3 = c->classes[pdc3].ivar_types[ix3];

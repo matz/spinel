@@ -385,13 +385,12 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     /* ...and, in a chunked loop, its writer storing a value of the
        variable's own scalar type: the store an instance variable write is
        (`obj.levar = (obj.levar ^ i) + 1` on a Struct) */
-    char base[256];
-    if (stores && an == 1 && recv >= 0 && ty_is_object(rt) && setter_base_name(nm, base, sizeof base)) {
+    const char *base = NULL;
+    if (stores && an == 1 && recv >= 0 && ty_is_object(rt) && (base = setter_base(nm))) {
       int cid = ty_object_class(rt);
       int cnt; poll_names_of(c, nm, &cnt);
       if (cnt || cid < 0 || cid >= c->nclasses || !comp_is_writer(&c->classes[cid], base)) return 0;
-      char ivn[sizeof base + 1];
-      snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *ivn = ivar_name_of(base);
       HolderRef h;
       return holder_ivar_named(c, cid, ivn, IVS_INST | IVS_CLASS, &h) &&
              poll_scalar_ty(h.r.as_ty) && h.r.as_ty == comp_ntype_settled(c, av[0]);
@@ -626,9 +625,10 @@ static int nc_call(Compiler *c, int n) {
     if (cid < 0 || cid >= c->nclasses) return 0;
     ClassInfo *ci = &c->classes[cid];
     if (an == 0 && comp_is_reader(ci, nm)) return 1;
-    char base[256], ivn[260];
-    if (an == 1 && setter_base_name(nm, base, sizeof base) && comp_is_writer(ci, base)) {
-      snprintf(ivn, sizeof ivn, "@%s", base);
+    const char *base = NULL;
+    const char *ivn = NULL;
+    if (an == 1 && (base = setter_base(nm)) != NULL && comp_is_writer(ci, base)) {
+      ivn = ivar_name_of(base);
       return nc_same_slot(c, nc_ivar_type(c, cid, ivn), comp_ntype_settled(c, av[0]));
     }
     return 0;
@@ -15422,7 +15422,7 @@ static int class_pooled(Compiler *c, int cid) {
    takes it: a non-String one falls back to the default at interpolation in
    CRuby too, and the direct call goes through the reader arm. */
 static int struct_display_member(Compiler *c, int cid, const char *nm) {
-  char iv[64]; snprintf(iv, sizeof iv, "@%s", nm);
+  const char *iv = ivar_name_of(nm);
   HolderRef h;
   if (!holder_ivar_named(c, cid, iv, IVS_INST | IVS_CLASS, &h) || !ty_is_string(h.r.as_ty)) return -1;
   return call_attr_target(c, -1, cid, nm, 0, NULL) ? h.idx : -1;
@@ -17561,7 +17561,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
       int nmiss_req = 0;
       for (int j = 0; j < m->nparams; j++) {
         const char *pn = m->pnames[j];
-        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+        const char *ivn = ivar_name_of(pn);
         if ((m->pdefault && m->pdefault[j] >= 0) || comp_member_index(ci, ivn) >= 0) continue;
         nmiss_req++;
       }
@@ -17569,7 +17569,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         buf_puts(b, "      { char _mb[512] = \"\"; size_t _ml = 0; int _mc = 0;\n");
         for (int j = 0; j < m->nparams; j++) {
           const char *pn = m->pnames[j];
-          char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+          const char *ivn = ivar_name_of(pn);
           if ((m->pdefault && m->pdefault[j] >= 0) || comp_member_index(ci, ivn) >= 0) continue;
           char ki[300]; kw_key_inspect(pn, 1, ki, sizeof ki);
           buf_printf(b, "        { sp_bool _f = 0; (void)sp_poly_hash_probe(ov, sp_box_sym(sp_sym_intern(\"%s\")), &_f); "
@@ -17624,7 +17624,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
         TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty;
         int pt_h = pr.handle;
-        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+        const char *ivn = ivar_name_of(pn);
         int mi_idx = comp_member_index(ci, ivn);
         buf_puts(b, "      ");
         if (slot_is_oint(p)) buf_puts(b, oint_ctype(pt));
@@ -25655,8 +25655,8 @@ static char *build_rbs_text(Compiler *c) {
       if (own || (!rd && !wr)) continue;
       buf_printf(&b, "  %s self.%s: ", rd && wr ? "attr_accessor" : wr ? "attr_writer" : "attr_reader", an);
       TyKind at = TY_POLY;
-      char ivn[258];
-      snprintf(ivn, sizeof ivn, "@%s", an);
+      const char *ivn = NULL;
+      ivn = ivar_name_of(an);
       HolderRef field;
       if (comp_is_sg_civ(cls, an) && holder_ivar_named(c, ci, ivn, IVS_CLASS, &field) &&
           field.r.as_ty != TY_UNKNOWN) at = field.r.as_ty;
@@ -28860,9 +28860,10 @@ static void ext_emit_attr_rows(Compiler *c, int ci, const char ***names, int *nn
       char **list = w ? ki->writers : ki->readers;
       int n = w ? ki->nwriters : ki->nreaders;
       for (int i = 0; i < n; i++) {
-        char mname[300], ivar[300];
+        const char *ivar = NULL;
+        char mname[300];
         snprintf(mname, sizeof mname, w ? "%s=" : "%s", list[i]);
-        snprintf(ivar, sizeof ivar, "@%s", list[i]);
+        ivar = ivar_name_of(list[i]);
         if (ext_name_taken(*names, *nn, mname)) continue;
         if (comp_method_in_chain(c, ci, mname, NULL) >= 0) continue;   /* a def of the name, exported or not */
         if (comp_method_vis_in_chain(c, ci, mname) != SP_VIS_PUBLIC) continue;

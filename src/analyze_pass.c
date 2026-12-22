@@ -426,8 +426,8 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth, RhawSeen
       Scope *rs = comp_scope_of(c, recv);
       if (rs && rs->class_id >= 0 && !comp_class_is_module(c, &c->classes[rs->class_id])) oci = rs->class_id;
     }
-    char ivn[300];
-    snprintf(ivn, sizeof ivn, "@%s", gname);
+    const char *ivn = NULL;
+    ivn = ivar_name_of(gname);
     /* Drive from the WRITES to `@gname` (the name-keyed index above), not from
        every class crossed with every node: the two loops asked one question --
        is there an array write to the backing ivar in the class that defines
@@ -4392,7 +4392,7 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
     if (k != cid && !is_descendant(c, k, cid)) continue;
     const char *ivs[8];
     int niv = 0, defcls = -1, supered = 0;
-    char rbuf[300];
+    const char *rbuf = NULL;
     /* `def cache = super` hands back whatever the ancestor's getter does:
        follow it up the chain to the method or reader that names the ivar */
     for (int from = k, hop = 0; from >= 0 && hop < 8; hop++) {
@@ -4413,7 +4413,7 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
           niv = getter_exit_ivars(c, mi, ivs, 8);
         }
         else if (ml.kind == ML_ATTR) {
-          snprintf(rbuf, sizeof rbuf, "@%s", comp_resolve_alias(c, from, mname));
+          rbuf = ivar_name_of(comp_resolve_alias(c, from, mname));
           defcls = ml.def_class;
           ivs[0] = rbuf;
           niv = 1;
@@ -4982,9 +4982,10 @@ static int masgn_attr_take(Compiler *c, int tgt, TyKind elem) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, tgt, "name");
   int recv = nt_ref(nt, tgt, "receiver");
-  char base[256], ivn[258];
-  if (!nm || recv < 0 || !setter_base_name(nm, base, sizeof base)) return 0;
-  snprintf(ivn, sizeof ivn, "@%s", base);
+  const char *base = NULL;
+  const char *ivn = NULL;
+  if (!nm || recv < 0 || !(base = setter_base(nm))) return 0;
+  ivn = ivar_name_of(base);
   TyKind rt = infer_type(c, recv);
   int changed = 0, only = ty_is_object(rt) ? ty_object_class(rt) : -1;
   if (rt != TY_POLY && only < 0) return 0;
@@ -8874,7 +8875,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
             for (int k = 0; k < c->nclasses; k++) {
               MethodLookup ml = { .def_class = k };
               const char *ivn = NULL;
-              char rbuf[300];
+              const char *rbuf = NULL;
               int gm = call_target(c, recv, k, mname, 0, &ml), kd = ml.def_class;
               if (gm >= 0) {
                 int last = scope_body_last(c, gm);
@@ -8882,7 +8883,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                 ivn = nt_str(nt, last, "name");
               }
               else if (ml.kind == ML_ATTR) {
-                snprintf(rbuf, sizeof rbuf, "@%s", mname);
+                rbuf = ivar_name_of(mname);
                 ivn = rbuf;
               }
               else continue;
@@ -14833,8 +14834,8 @@ static int struct_aref_member_slot(Compiler *c, int v, const char **ivn) {
   const char *kn = an_literal_name(nt, av[0]);
   int mi = -1;
   if (kn) {
-    char ivb[300];
-    snprintf(ivb, sizeof ivb, "@%s", kn);
+    const char *ivb = NULL;
+    ivb = ivar_name_of(kn);
     mi = comp_member_index(ci, ivb);
   }
   else if (nt_kind(nt, av[0]) == NK_IntegerNode && !nt_str(nt, av[0], "bigval")) {
@@ -14904,8 +14905,7 @@ void ivar_slots_free(IvarSlots *sl) {
    the ivar's name in *ivn, as ivar_src_slots answers for a reader's call. */
 static int ivar_attr_call_slots(Compiler *c, int v, Scope *sc, const char *nm, unsigned fl, const char **ivn,
                                 IvarSlots *sl) {
-  char ivb[300];
-  if (snprintf(ivb, sizeof ivb, "@%s", nm) >= (int)sizeof ivb) return 0;
+  const char *ivb = ivar_name_of(nm);
   int r = nt_ref(c->nt, v, "receiver"), cls = -1, n = 0;
   if (r < 0) cls = sc->is_cmethod ? -1 : sc->class_id;
   else {
@@ -14984,8 +14984,8 @@ static int ivar_write_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl)
     return sl->n = 1;
   }
   if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode) return 0;
-  char base[256];
-  if (!nm || !name_is_plain_setter(nm) || !setter_base_name(nm, base, sizeof base)) return 0;
+  const char *base = NULL;
+  if (!nm || !name_is_plain_setter(nm) || !(base = setter_base(nm))) return 0;
   return ivar_attr_call_slots(c, v, sc, base, CT_WRITER, ivn, sl);
 }
 /* The classes whose ivar the value `v` is the Array of, read
@@ -15871,8 +15871,8 @@ static int src_walk_poly_call(Compiler *c, int v, const char *cn, int apply, Src
     if (pc[i].native) return 0;
     if (pc[i].mi < 0) {
       if (pc[i].rdcls < 0) return 0;
-      char ivbuf[256];
-      snprintf(ivbuf, sizeof ivbuf, "@%s", cn);
+      const char *ivbuf = NULL;
+      ivbuf = ivar_name_of(cn);
       int got = ivar_src_walk(c, v, pc[i].cls, ivbuf, apply, st, depth);
       if (!apply && !got) return 0;
       ch |= got; any = 1;
@@ -22279,7 +22279,7 @@ static int struct_with_super_types_members(Compiler *c) {
           for (int a = 0; a < cls->nmembers; a++) with_super_widen(cls, a, vt, &changed);
         }
         else if (callee_param_is_declared_kwarg(c, s, pn)) {
-          char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", pn);
+          const char *ivn = ivar_name_of(pn);
           with_super_widen(cls, comp_member_index(cls, ivn), p->type, &changed);
         }
       }
@@ -26316,8 +26316,8 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
    class/module/def bodies and nested self-rebinding blocks. */
 static int ie_class_answers_bare(Compiler *c, int root, const char *nm, int rci) {
   if (!nm) return 0;
-  char base[256] = "";
-  int is_w = setter_base_name(nm, base, sizeof base);
+  const char *base = NULL;
+  int is_w = (base = setter_base(nm)) != NULL;
   if (rci >= 0 && rci < c->nclasses) {
     if (call_target(c, root, rci, nm, CT_CMETHOD, NULL) >= 0) return 1;
     ClassInfo *ci = &c->classes[rci];
@@ -31892,8 +31892,8 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
       }
     }
     else return 0;
-    char ivn[300];
-    snprintf(ivn, sizeof ivn, "@%s", an);
+    const char *ivn = NULL;
+    ivn = ivar_name_of(an);
     NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
       Scope *ws = comp_scope_of(c, w);
       const char *wn = nt_str(nt, w, "name");

@@ -14109,8 +14109,8 @@ static int dsend_arity_excludes_in(Compiler *c, const char *name, int argc, Dsen
     defined = 1;
     if (argc >= sc->nrequired && (sc->rest_idx >= 0 || argc <= sc->nparams)) return 0;
   }
-  char wbase[256];
-  int is_w = setter_base_name(name, wbase, sizeof wbase);
+  const char *wbase = NULL;
+  int is_w = (wbase = setter_base(name)) != NULL;
   for (int ci = 0; ci < c->nclasses; ci++) {
     ClassInfo *cl = &c->classes[ci];
     if (comp_is_reader(cl, name)) { defined = 1; if (argc == 0) return 0; }
@@ -14411,8 +14411,8 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
     for (int k = 0; k < ncand; k++) {
       if (anh_has(&defined, cand[k])) score[k] = 2;
       /* the writer table holds the attribute, so `x=` ranks through `x` */
-      { char wbase[256];
-        if (score[k] < 2 && setter_base_name(cand[k], wbase, sizeof wbase) && anh_has(&defined, wbase)) score[k] = 2; }
+      { const char *wbase = NULL;
+        if (score[k] < 2 && (wbase = setter_base(cand[k])) != NULL && anh_has(&defined, wbase)) score[k] = 2; }
       if (score[k] == 2) ndef++;
       if (score[k] < 2 && !((cand[k][0] >= 'a' && cand[k][0] <= 'z') || cand[k][0] == '_')) score[k] = 1;   /* an operator */
       if (score[k] < 1 && anh_has(&called, cand[k])) score[k] = 1;
@@ -18329,8 +18329,8 @@ static int cow_half_differs_below(Compiler *c, int id, int recv, const char *nam
   int bm = call_target(c, id, cid, name, 0, &bl);
   /* (the class answers it: a method, a generated accessor of its chain, or
      a Struct member, whose reader stands for its writer too) */
-  char wb[256];
-  int setter = setter_base_name(name, wb, sizeof wb), rec = 0;
+  const char *wb = NULL;
+  int setter = (wb = setter_base(name)) != NULL, rec = 0;
   for (int a = cid; a >= 0 && !rec; a = c->classes[a].parent) rec = c->classes[a].is_struct;
   int base_answers = bm >= 0 || bl.kind != ML_NONE || call_attr_target(c, id, cid, name, CT_ATTR, NULL) ||
                      (setter && (call_attr_target(c, id, cid, wb, CT_ATTR | CT_WRITER, NULL) ||
@@ -29175,8 +29175,8 @@ static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int n
 /* Does call `id` name `nm` (or, for a writer `nm`, its base) among its
    literal arguments? */
 static int cdef_call_names(const NodeTable *nt, int id, const char *nm) {
-  char base[256];
-  int is_w = setter_base_name(nm, base, sizeof base);
+  const char *base = NULL;
+  int is_w = (base = setter_base(nm)) != NULL;
   int ac; const int *av = nt_call_args(nt, id, &ac);
   for (int i = 0; i < ac; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
@@ -48535,8 +48535,8 @@ static int mm_core_mixin_answers(Compiler *c, int k, const char *nm) {
 }
 static int mm_defines(Compiler *c, int id, int k, const char *nm) {
   if (call_answers(c, id, k, nm, 0, NULL) || mm_core_mixin_answers(c, k, nm)) return 1;
-  char base[256];
-  return setter_base_name(nm, base, sizeof base) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL);
+  const char *base = NULL;
+  return (base = setter_base(nm)) != NULL && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL);
 }
 /* Does class k answer nm without method_missing: a method or an accessor of
    its chain, or a method every object has? roots_none: the caller found that
@@ -48558,8 +48558,8 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
      private one of the name, select) */
   if (mm_core_mixin_answers(c, k, nm)) return 1;
   /* (a writer of an attr_writer or attr_accessor on the chain, at the same visibility) */
-  char base[256];
-  if (setter_base_name(nm, base, sizeof base) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL) &&
+  const char *base = NULL;
+  if ((base = setter_base(nm)) != NULL && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL) &&
       vis == SP_VIS_PUBLIC) return 1;
   /* (a method of the builtin above its chain, String#length of a String subclass, initialize included,
      unless an undef_method of the name stands on the chain: then method_missing takes it) */
@@ -50092,8 +50092,8 @@ static int mm_set_intersects_bits(const ClsSet *s, const unsigned long long *bit
    or its writer for a name's base), on k or a class above it? An accessor is no def scope, which
    comp_cmethod_in_chain alone would miss. */
 static int cmethod_chain_has_accessor(Compiler *c, int k, const char *nm) {
-  char wbase[256]; wbase[0] = '\0';
-  int is_wr = setter_base_name(nm, wbase, sizeof wbase);
+  const char *wbase = setter_base(nm);
+  int is_wr = wbase != NULL;
   for (int cid = k; cid >= 0 && cid < c->nclasses; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
     /* (a reader or a writer declared, not the class ivar's storage mark, which a writer alone sets) */
@@ -50594,8 +50594,8 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
     int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? (s ? s->class_id : -1) : ty_is_object(rt) ? ty_object_class(rt) : -1;
     MethodLookup ml = { .def_class = -1 };
     if (cn && cls >= 0 && call_attr_target(c, n, cls, cn, 0, &ml)) {
-      char ivn[128];
-      snprintf(ivn, sizeof ivn, "@%s", cn);
+      const char *ivn = NULL;
+      ivn = ivar_name_of(cn);
       if (nil_split_ivar_may_nil(c, cls, ivn, depth)) return 1;
     }
     /* a reader the program writes out, `def wr = @wr`, of the class or of a subclass that overrides it
@@ -54833,9 +54833,10 @@ static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd) {
   for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode || !nt_str(nt, av[i], "value")) return 0;
   long long line = nt_int(nt, call, "node_line", 0);
   for (int i = 0; i < ac; i++) {
-    char base[240], ivn[256], wn[256];
+    const char *ivn = NULL;
+    char base[240], wn[256];
     snprintf(base, sizeof base, "%s", nt_str(nt, av[i], "value"));
-    snprintf(ivn, sizeof ivn, "@%s", base);
+    ivn = ivar_name_of(base);
     snprintf(wn, sizeof wn, "%s=", base);
     if (reader) {
       int rd = fwd_new_node_like(nt, call, "InstanceVariableReadNode");
@@ -55016,9 +55017,9 @@ static int biv_attr_kept(NodeTable *nt, int call, const BivNames *kept) {
   if (!nm || !(is_attr_reader_family(nm) || is_attr_writer_family(nm))) return 0;
   int ac; const int *av = nt_call_args(nt, call, &ac);
   for (int i = 0; i < ac; i++) {
-    char ivn[256];
+    const char *ivn = NULL;
     if (nt_kind(nt, av[i]) != NK_SymbolNode || !nt_str(nt, av[i], "value")) continue;
-    snprintf(ivn, sizeof ivn, "@%s", nt_str(nt, av[i], "value"));
+    ivn = ivar_name_of(nt_str(nt, av[i], "value"));
     if (biv_names_has(kept, ivn)) return 1;
   }
   return 0;
@@ -55295,8 +55296,8 @@ static void smiv_members(Compiler *c, int call, BivNames *out) {
   const char *nm[256];
   int n = struct_member_names(c, call, nm, 256);
   for (int i = 0; i < n; i++) {
-    char ivb[256];
-    snprintf(ivb, sizeof ivb, "@%s", nm[i]);
+    const char *ivb = NULL;
+    ivb = ivar_name_of(nm[i]);
     biv_names_add(out, ivb);
   }
 }
@@ -56058,10 +56059,7 @@ static const char *rdw_reader_ivar(Compiler *c, int call, int cls, int cmeth, co
   int mi = call_target(c, call, cls, mname, cmeth ? CT_CMETHOD : 0, &ml);
   if (mi < 0) {
     if (cmeth || ml.kind != ML_ATTR) return NULL;
-    static char ivb[128];
-    if (strlen(mname) >= sizeof ivb - 2) return NULL;
-    ivb[0] = '@'; strcpy(ivb + 1, mname);
-    return ivb;
+    return ivar_name_of(mname);
   }
   Scope *m = &c->scopes[mi];
   if (m->class_id != cls && !is_descendant(c, cls, m->class_id)) return NULL;
@@ -57717,7 +57715,7 @@ int desugar_sclass_readers_through_class(Compiler *c) {
       if (!ok || !used) { xc_push(&nb, &nbn, st); continue; }
       long long line = nt_int(nt, st, "node_line", 0);
       for (int j = 0; j < nsyms && ok; j++) {
-        char iv[300]; snprintf(iv, sizeof iv, "@%s", syms[j]);
+        const char *iv = ivar_name_of(syms[j]);
         int rd = nt_new_node(nt, "InstanceVariableReadNode"); if (rd < 0) { ok = 0; break; }
         nt_node_set_str(nt, rd, "name", iv);
         int d = ma_def(nt, syms[j], 0, 0, rd, line); if (d < 0) { ok = 0; break; }

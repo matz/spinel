@@ -1126,8 +1126,8 @@ int ctor_needs_self_defaults_argv(Compiler *c, int initm, const int *argv, int a
    `attr_accessor :pos`, a Struct member)? Writers are kept under the base
    name, which the arm's method and reader test does not ask. */
 int attr_writer_named(Compiler *c, int id, int cls, const char *name) {
-  char base[256];
-  if (!setter_base_name(name, base, sizeof base)) return 0;
+  const char *base = NULL;
+  if (!(base = setter_base(name))) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if ((cls < 0 || k == cls) && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL)) return 1;
   return 0;
@@ -3493,7 +3493,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
 
 /* The type of the member slot `@name` of class `k`, TY_POLY when untyped. */
 static TyKind struct_member_slot_type(ClassInfo *k, const char *name) {
-  char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", name);
+  const char *mvn = ivar_name_of(name);
   int mvi = comp_member_index(k, mvn);
   return (mvi >= 0 && k->ivar_types[mvi] != TY_UNKNOWN) ? k->ivar_types[mvi] : TY_POLY;
 }
@@ -3695,7 +3695,7 @@ static int struct_kw_binds_late(Compiler *c, ClassInfo *cls, int kwh) {
     int key = nt_ref(nt, el[e], "key");
     if (nt_kind(nt, key) != NK_SymbolNode) return 1;
     const char *kn = nt_str(nt, key, "value");
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
+    const char *ivn = ivar_name_of(kn);
     if (comp_member_index(cls, ivn) < 0) continue;
     for (int e2 = e + 1; e2 < n; e2++) {
       int k2 = nt_ref(nt, el[e2], "key");
@@ -3898,7 +3898,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
       /* (a key with a NUL byte, `"a\0": 1`, is no member's name) */
       size_t klen = nt_str_len(nt, key, "value");
       int nul = strlen(kn) != klen;
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", kn);
+      const char *ivn = ivar_name_of(kn);
       if (!nul && comp_member_index(cls, ivn) >= 0) continue;
       int seen = 0;
       for (int e2 = e + 1; e2 < nke && !seen; e2++) {

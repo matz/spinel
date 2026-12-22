@@ -887,8 +887,8 @@ static int nf_call(NF *f, int v) {
       cls = s && !s->is_cmethod ? s->class_id : -1;
     }
     if (cls >= 0 && call_attr_target(c, -1, cls, nm, 0, NULL)) {
-      char ivn[256];
-      snprintf(ivn, sizeof ivn, "@%s", nm);
+      const char *ivn = NULL;
+      ivn = ivar_name_of(nm);
       return nf_ivar(f, cls, ivn);
     }
   }
@@ -1043,13 +1043,13 @@ static int nf_elem_slot_op(NF *f, int v, int bits) {
   case NK_CallNode: {
     int r = nt_ref(nt, v, "receiver");
     TyKind rt = comp_ntype(c, r);
-    char ivn[256];
+    const char *ivn = NULL;
     MethodLookup rml = { .def_class = -1 };
     if (r < 0 || !ty_is_object(rt) || nt_ref(nt, v, "arguments") >= 0 ||
         !call_attr_target(c, -1, ty_object_class(rt), nm, 0, &rml) || rml.def_class < 0)
       return -1;
     int dc = rml.def_class;
-    snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, ty_object_class(rt), nm));
+    ivn = ivar_name_of(comp_resolve_alias(c, ty_object_class(rt), nm));
     return nf_elem_ivar_op(f, dc, ivn, bits);
   }
   default:
@@ -2093,13 +2093,13 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
       }
     }
     /* an attr writer: its ivar */
-    char base[256];
-    if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && setter_base_name(cn, base, sizeof base)) {
+    const char *base = NULL;
+    if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && (base = setter_base(cn)) != NULL) {
       MethodLookup wml = { .def_class = -1 };
       int dc = -1;
       if (call_attr_target(c, -1, ty_object_class(comp_ntype(c, r)), base, CT_WRITER, &wml) &&
           (dc = wml.def_class) >= 0) {
-        char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
+        const char *ivn = ivar_name_of(base);
         nf_ivar_write(f, dc, ivn, nf_stored(f, av[0], nf_ivar_pin_ty(f, dc, ivn), 1));
         /* the ivar and the written Array are one Array */
         if (nf_elem(f, av[0], 0)) (void)nf_elem_ivar_op(f, dc, ivn, NF_EL_HOLDS);

@@ -4381,8 +4381,8 @@ static int defined_super_reaches(Compiler *c, int sup) {
                         class_def_super(c->nt, ri->def_node) < 0);
     return plain ? 0 : -1;
   }
-  char base[256];
-  int setter = setter_base_name(u, base, sizeof base);
+  const char *base = NULL;
+  int setter = (base = setter_base(u)) != NULL;
   /* an ancestor that undefs the name ahead of any definition: the super
      reaches nothing (`undef :test` in the superclass) */
   if (p >= 0 && cplan_undefined(c, p, 0, u)) return 0;

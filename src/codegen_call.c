@@ -2846,8 +2846,8 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int *csg8 = NULL;
   int sg_has_kw8 = kw && kw->kwh >= 0;
   int sg_given8 = argc + (sg_has_kw8 ? 1 : 0);
-  char sb8[256];
-  int sg_is_set8 = setter_base_name(name, sb8, sizeof sb8);
+  const char *sb8 = NULL;
+  int sg_is_set8 = (sb8 = setter_base(name)) != NULL;
   if ((!sg_is_set8 || sg_given8 != 1 || atmp || (sg_has_kw8 && kw->kwall < 0)) &&
       cls_value_sg_accessor_any(c, name)) {
     csg8 = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
@@ -12552,7 +12552,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          send's arm) where some class defines it: an attr_writer of another
          class answers too, storing the value it answers with (the method
          arms answer their own values over it) */
-      char wbase[256];
+      const char *wbase = NULL;
       /* (keywords alone, `o.send(:x=, **h)`, hand the writer their Hash) */
       int wr_kw = argc == 1 && pos_argc == 0 && kwh >= 0;
       /* An assignment of an empty container (an_bare_empty_container) takes
@@ -12563,7 +12563,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
                      an_bare_empty_container(c, argv[0]);
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
                                           pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
-                                          is_setter_val && !wr_empty, wbase, sizeof wbase);
+                                          is_setter_val && !wr_empty, &wbase);
       int wr_spl = attr_wr && splat_a == 0;
       int wr_src = attr_wr ? (wr_kw || wr_spl ? ++g_tmp : atmp[0]) : -1;
       TyKind wr_ty = wr_kw || wr_spl ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
@@ -16066,8 +16066,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
    `m=` attr writer)? Lets a poly respond_to?(:qm) decide whether a runtime
    cls_id check is needed instead of the union-wide static probe answer. */
 int any_class_defines(Compiler *c, const char *qm) {
-  char wbase[256]; wbase[0] = '\0';
-  int is_wr = setter_base_name(qm, wbase, sizeof wbase);
+  const char *wbase = setter_base(qm);
+  int is_wr = wbase != NULL;
   if (comp_name_answered(c, qm, 0) || comp_name_reader_any(c, qm) || (is_wr && comp_name_writer_any(c, wbase))) return 1;
   for (int k = 0; k < c->nclasses; k++)
     /* a native class's methods are its declared bindings, not scopes:
@@ -20548,8 +20548,8 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
          are checked here, as a method's are */
       /* (and a generated writer, `x=`, by its attribute's name, which a
          send's writer arms store through: emit_boxed_writer_arms) */
-      char wbase[256];
-      if (name_is_plain_setter(vnm) && setter_base_name(vnm, wbase, sizeof wbase)) {
+      const char *wbase = NULL;
+      if (name_is_plain_setter(vnm) && (wbase = setter_base(vnm)) != NULL) {
         /* (a writer an `undef_method` removed is no target, and the switch
            still has its arm: the scan below finds the `undef`) */
         if (!call_attr_target(c, id, k, wbase, CT_ATTR | CT_WRITER, NULL)) {
@@ -20572,8 +20572,8 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
         for (int j = 0; j < uc->naliases && !hit; j++) hit = sp_streq(uc->alias_new[j], vnm);
         if (hit || comp_is_reader(uc, vnm) || call_target(c, id, u, vnm, CT_OWN, NULL) >= 0) break;
         /* (a generated writer declared again below the `undef` is defined) */
-        char ub[256];
-        if (name_is_plain_setter(vnm) && setter_base_name(vnm, ub, sizeof ub) && comp_is_writer(uc, ub)) break;
+        const char *ub = setter_base(vnm);
+        if (ub && comp_is_writer(uc, ub)) break;
       }
       if (undeffed) {
         buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
@@ -29096,14 +29096,14 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
   ClassInfo *cls = &c->classes[ci];
   /* the plan's answer: the slot, or no accessor here, or the def or entry
      the call binds to, which the caller's call emits */
-  char base[256];
-  if (cplan_sg_accessor(c, id, ci, name, base, sizeof base) != CP_SG_SLOT) return 0;
+  const char *base = NULL;
+  if (cplan_sg_accessor(c, id, ci, name, &base) != CP_SG_SLOT) return 0;
   if (name_is_plain_setter(name)) {
     /* setter */
     const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
     const char *fn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : cls->name;
     if (comp_is_sg_civ(cls, base)) {
-      char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *ivn = ivar_name_of(base);
       HolderRef h;
       int ivi = holder_ivar_named(c, ci, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
       TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
@@ -29158,7 +29158,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
     /* a slot that holds its nil beside the Integer (an sp_oint) read where
        the plain Integer goes: the value, nil being CRuby's TypeError there,
        as the other oint reads into a plain slot are */
-    char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+    const char *ivn = ivar_name_of(rn);
     HolderRef h;
     int ivx = holder_ivar_named(c, ci, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
     int plain = ivx >= 0 && civ_is_oint(c, ci, ivx) && id >= 0 && !repr_opt_producer(c, id);

@@ -3813,8 +3813,8 @@ int comp_name_answered(Compiler *c, const char *name, int is_cm) {
 
 /* See compiler.h. */
 int comp_name_answered_any_side(Compiler *c, const char *name) {
-  char wbase[256]; wbase[0] = '\0';
-  int is_wr = setter_base_name(name, wbase, sizeof wbase);
+  const char *wbase = setter_base(name);
+  int is_wr = wbase != NULL;
   if (comp_name_answered(c, name, 0) || comp_name_answered(c, name, 1) || comp_name_reader_any(c, name) ||
       (is_wr && comp_name_writer_any(c, wbase))) return 1;
   for (int k = 0; k < c->nclasses; k++) {
@@ -4044,8 +4044,8 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
   int ro = comp_arysub_reopen(c, cid);
   if (((call_target(c, id, cid, n, 0, &ml) >= 0 && (ro < 0 || ml.def_class != ro)) ||
        call_attr_target(c, id, cid, n, CT_ATTR, NULL)) && !comp_enum_answers_first(c, id, cid, n)) return 0;
-  char base[256];
-  if (setter_base_name(n, base, sizeof base) && call_attr_target(c, id, cid, base, CT_ATTR | CT_WRITER, NULL)) return 0;
+  const char *base = NULL;
+  if ((base = setter_base(n)) != NULL && call_attr_target(c, id, cid, base, CT_ATTR | CT_WRITER, NULL)) return 0;
   /* != is BasicObject's, which calls == and negates it: a class with its
      own == answers != with that == (the call plan's delegate) */
   if (sp_streq(n, "!=")) {
@@ -4410,8 +4410,8 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
           ClassInfo *mc_ = &c->classes[mci];
           /* (an attribute's: a module's method the class holds no copy of, an include that added nothing for it, is
              no answer of the module's) */
-          char base[256];
-          if (!comp_is_reader(mc_, name) && !(setter_base_name(name, base, sizeof base) && comp_is_writer(mc_, base))) continue;
+          const char *base = NULL;
+          if (!comp_is_reader(mc_, name) && !((base = setter_base(name)) != NULL && comp_is_writer(mc_, base))) continue;
           for (int i = 0; i < mc_->nvis; i++)
             if (sp_streq(mc_->vis_names[i], name)) { dc = mci; v = mc_->vis_kinds[i]; break; }
         }
@@ -4902,14 +4902,51 @@ char *setter_base_of(const char *name, char *scratch, size_t cap) {
   base[len - 1] = '\0';
   return base;
 }
-/* The attribute a setter name writes: "x=" -> "x". 0 when the name is not a
-   plain setter or does not fit. */
-int setter_base_name(const char *name, char *out, size_t cap) {
-  if (!name_is_plain_setter(name)) return 0;
-  size_t ln = strlen(name) - 1;
-  if (ln >= cap) return 0;
-  memcpy(out, name, ln); out[ln] = '\0';
-  return 1;
+/* A copy of the len bytes at s, kept for the compiler's run: one copy of each
+   spelling, of any length (no name is cut to a buffer of the caller's) */
+const char *name_keep(const char *s, size_t len) {
+  static struct { char **v; size_t cap, n; } t;
+  uint64_t h = 1469598103934665603ULL;
+  for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)s[i]) * 1099511628211ULL;
+  if (2 * (t.n + 1) > t.cap) {
+    size_t nc = t.cap ? 2 * t.cap : 1024;
+    char **nv = sp_xcalloc(nc, sizeof *nv);
+    for (size_t i = 0; i < t.cap; i++) {
+      if (!t.v[i]) continue;
+      uint64_t g = 1469598103934665603ULL;
+      for (const char *p = t.v[i]; *p; p++) g = (g ^ (unsigned char)*p) * 1099511628211ULL;
+      size_t j = (size_t)g & (nc - 1);
+      while (nv[j]) j = (j + 1) & (nc - 1);
+      nv[j] = t.v[i];
+    }
+    free(t.v);
+    t.v = nv;
+    t.cap = nc;
+  }
+  size_t j = (size_t)h & (t.cap - 1);
+  for (; t.v[j]; j = (j + 1) & (t.cap - 1))
+    if (!strncmp(t.v[j], s, len) && t.v[j][len] == '\0') return t.v[j];
+  char *k = sp_xmalloc(len + 1);
+  memcpy(k, s, len);
+  k[len] = '\0';
+  t.v[j] = k;
+  t.n++;
+  return k;
+}
+/* The attribute a setter name writes, "x=" -> "x", kept (name_keep); NULL
+   when the name is not a plain setter */
+const char *setter_base(const char *name) {
+  return name && name_is_plain_setter(name) ? name_keep(name, strlen(name) - 1) : NULL;
+}
+/* The instance variable of attribute name, "x" -> "@x", kept (name_keep) */
+const char *ivar_name_of(const char *name) {
+  size_t n = strlen(name);
+  char sb[256], *b = n + 2 <= sizeof sb ? sb : sp_xmalloc(n + 2);
+  b[0] = '@';
+  memcpy(b + 1, name, n + 1);
+  const char *k = name_keep(b, n + 1);
+  if (b != sb) free(b);
+  return k;
 }
 void comp_add_undef(ClassInfo *ci, const char *name) {
   comp_vis_gen++;
@@ -5012,9 +5049,10 @@ const char *comp_resolve_cm_alias_at(Compiler *c, int class_id, const char *name
 }
 /* Does class `k` have the `class << self` writer that setter `name` (`x=`,
    or an alias of one) reaches? Its attribute name (`x`) goes to `base`. */
-int comp_sg_writer_reached(Compiler *c, int k, const char *name, char *base, size_t cap) {
-  const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
-  return setter_base_name(rn ? rn : name, base, cap) && comp_is_sg_writer(&c->classes[k], base);
+int comp_sg_writer_reached(Compiler *c, int k, const char *name, const char **base) {
+  const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL), *b = setter_base(rn ? rn : name);
+  if (base) *base = b;
+  return b && comp_is_sg_writer(&c->classes[k], b);
 }
 /* ... and, for the builtin an alias captured (2: a builtin singleton method),
    the name of it, as comp_resolve_alias_ex answers for the instance side */
@@ -5114,15 +5152,14 @@ static const char *resolve_alias_side(Compiler *c, int class_id, const char *nam
 int comp_name_is_sg_alias_only(Compiler *c, int class_id, const char *name) {
   int sg = 0;
   /* a writer is listed by the name it assigns (`x` for `x=`) */
-  char wbase[256] = "";
-  setter_base_name(name, wbase, sizeof wbase);
+  const char *wbase = setter_base(name);
   for (int cid = class_id; cid >= 0 && cid < c->nclasses; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
     for (int i = 0; i < ci->naliases; i++) {
       if (!sp_streq(ci->alias_new[i], name)) continue;
       if (ci->alias_sg && ci->alias_sg[i]) sg = 1; else return 0;
     }
-    if (comp_method_in_class(c, cid, name) >= 0 || comp_is_reader(ci, name) || (wbase[0] && comp_is_writer(ci, wbase)))
+    if (comp_method_in_class(c, cid, name) >= 0 || comp_is_reader(ci, name) || (wbase && comp_is_writer(ci, wbase)))
       return 0;
   }
   return sg;
@@ -5248,8 +5285,8 @@ int comp_native_answer_class(Compiler *c, int cid, const char *name) {
   if (call_target(c, -1, cid, name, CT_METHODS, NULL) >= 0 ||
       call_attr_target(c, -1, cid, name, CT_ATTR, NULL)) return -1;
   /* (nor an attribute writer of the program's) */
-  char base[256];
-  if (setter_base_name(name, base, sizeof base) &&
+  const char *base = NULL;
+  if ((base = setter_base(name)) != NULL &&
       call_attr_target(c, -1, cid, base, CT_ATTR | CT_WRITER, NULL)) return -1;
   return r;
 }
@@ -5417,10 +5454,10 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
      or private one keeps the visibility-checked call; where the class
      answers the name itself, a writer of its chain or a Struct member's,
      the answer is the class's, not a subclass's) */
-  char wbase[256];
+  const char *wbase = NULL;
   /* (the candidate owner of "does a subclass answer name": it reads the chains of the program's classes, no call's) */
   mtab_enter(c);
-  int wr = setter_base_name(name, wbase, sizeof wbase) && !comp_writer_in_chain(c, class_id, wbase, NULL);
+  int wr = (wbase = setter_base(name)) != NULL && !comp_writer_in_chain(c, class_id, wbase, NULL);
   if (wr) {
     MethodLookup own = { .def_class = -1, .kind = ML_NONE };
     wr = call_target(c, -1, class_id, name, 0, &own) < 0 && own.kind == ML_NONE;

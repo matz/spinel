@@ -4765,6 +4765,17 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
   }
 }
 
+/* Kernel's `binding` as an arm of a send by a run-time name: a Binding has no
+   compiled form, so the arm raises where the run picks it. (Given arguments,
+   the arm is CRuby's ArgumentError, as any call of a wrong count.) */
+static int dsend_binding_arm(const NodeTable *nt, int arm) {
+  const char *nm = arm >= 0 ? nt_str(nt, arm, "name") : NULL;
+  return nm && sp_streq(nm, "binding") && nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0 &&
+         nt_ref(nt, arm, "arguments") < 0;
+}
+#define DSEND_BINDING_RAISE \
+  "sp_raise_cls(\"NotImplementedError\", \"spinel: a send of binding by a name the run gives is not supported\");"
+
 /* One arm of a run-time-name send (emit_dynamic_send): the case of the
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
@@ -4788,6 +4799,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     buf_printf(b, "case %d: { %ssp_raise_nomethod(sp_nomethod_msg(\"%s\", %s)); _r%d = sp_box_nil(); break; }\n",
                comp_sym_intern(c, nm), ab.p ? ab.p : "", nm, sb.p ? sb.p : "sp_box_nil()", t);
     free(sb.p); free(ab.p);
+    seen[(*nseen)++] = comp_sym_intern(c, nm);
+    return;
+  }
+  if (!mo && dsend_binding_arm(nt, arm)) {
+    buf_printf(b, "case %d: { " DSEND_BINDING_RAISE " _r%d = sp_box_nil(); break; }\n", comp_sym_intern(c, nm), t);
     seen[(*nseen)++] = comp_sym_intern(c, nm);
     return;
   }
@@ -4852,7 +4868,9 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
       Buf *sv_kpre = g_pre;
       emit_cond(c, kguard, &kcond);
       g_pre = &kapre; emit_boxed(c, arm, &kabody);
-      g_pre = &kepre; emit_boxed(c, kelse, &kebody);
+      g_pre = &kepre;
+      if (dsend_binding_arm(nt, kelse)) { buf_puts(&kepre, DSEND_BINDING_RAISE " "); buf_puts(&kebody, "sp_box_nil()"); }
+      else emit_boxed(c, kelse, &kebody);
       g_pre = sv_kpre;
     }
     else if (self_ret) emit_strbuf_handle_of(c, arm, &body);

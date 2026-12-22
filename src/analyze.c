@@ -43964,7 +43964,6 @@ static int keep_yielder_args(Compiler *c, int id) {
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
-  int kw_from = -1;   /* the first call spread here that still holds a `**` operand */
   for (int id = from; id < count; id++) {
     mtab_pop(c, mt_pass);
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -44190,12 +44189,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     nt_node_set_ref(nt, id, "arguments", na);
     comp_grow_node_arrays(c);
     c->nscope[na] = c->nscope[id];
-    if (kw_from < 0 && nt_argv_kwh(nt, nargs, m) >= 0) kw_from = id;
   }
   mtab_pop(c, mt_pass);
-  /* split_kwsplat_calls left a call with a splat to this pass; spread, it
-     is a call of positionals and a `**` operand, which the split takes */
-  if (kw_from > 0) split_kwsplat_calls(c, kw_from);
 }
 
 /* The names the program gives a method taking no keywords by an alias, a

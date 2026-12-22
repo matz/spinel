@@ -3616,6 +3616,7 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b);
 void emit_slot_nil_test(Compiler *c, TyKind t, int tmp, int want_nil, Buf *b);
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b);
 int exc_um_only_acc(const char *name);
+int exc_own_acc(Compiler *c, const char *name);
 int exc_um_reentered(int id);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_has_boxed_bound(Compiler *c, int range);

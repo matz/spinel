@@ -323,7 +323,7 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
   buf_printf(b, ", %s, %s)", hl, od);
 }
 
-static int exc_poly_acc_known(const char *m) {
+static int exc_poly_acc_known(Compiler *c, const char *m) {
   static const char *const T[] = {
     "message", "result", "errno", "error_code", "line", "column",
     "source_encoding_name", "destination_encoding_name", "source_encoding", "destination_encoding",
@@ -332,6 +332,7 @@ static int exc_poly_acc_known(const char *m) {
     "backtrace", "cause", "full_message", "detailed_message", NULL
   };
   if (!m) return 0;
+  if (exc_own_acc(c, m)) return 1;
   for (int i = 0; T[i]; i++) if (sp_streq(T[i], m)) return 1;
   return 0;
 }
@@ -531,7 +532,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      (#3120, #3122). That dispatch's builtin default arm, for a receiver
      none of those classes own, lands here too. */
   if (argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (exc_poly_acc_known(name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
+      (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
       repr_as_ty(c, recv) == TY_POLY) {
     int pu = user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name);
     if (!pu || g_arm.builtin_arm) {

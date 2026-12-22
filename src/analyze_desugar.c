@@ -36955,6 +36955,16 @@ int desugar_builtin_scalar_defs(Compiler *c) {
     /* (nor a call marked the builtin's own, a dispatch's test of its version cell among them) */
     if (cplan_builtin_call(c, id)) continue;
     const char *cn0 = nt_str(nt, id, "name");
+    /* a send of a literal name (`3.send(:near, 3)`), which desugar_public_send_recv retargets onto the name later and
+       keeps this call's copy: a method the program adds to `module Comparable` is the site's as a written call is */
+    int sent_lit = 0, pub_sent = cn0 && sp_streq(cn0, "public_send");
+    if (cn0 && (sp_streq(cn0, "send") || sp_streq(cn0, "__send__") || sp_streq(cn0, "public_send")) &&
+        nt_ref(nt, id, "receiver") >= 0) {
+      int sa = 0; const int *sv = nt_call_args(nt, id, &sa);
+      NodeKind sk = sa >= 1 ? nt_kind(nt, sv[0]) : NK_NilNode;
+      const char *sn = sk == NK_SymbolNode ? nt_str(nt, sv[0], "value") : sk == NK_StringNode ? nt_str(nt, sv[0], "content") : NULL;
+      if (sn && *sn) { cn0 = sn; sent_lit = 1; }
+    }
     int bx = -1, gd = -1;
     for (int k = 0; k < SP_BX_N && gd < 0; k++) {
       int idx = sp_builtin_extra_name_index(k, cn0);
@@ -36964,6 +36974,26 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         if (sp_streq(odef_name[k][m], cn0) && odef_def[k][m] >= 0) { bx = k; gd = odef_def[k][m]; break; }
     }
     if (gd < 0) continue;
+    /* (a reopening of Integer and a method the program adds to `module Comparable` of the same name: the call
+       also takes a copy of the Comparable one, which desugar_builtin_scalar_calls picks for a receiver that is
+       no Integer, a Float or a Symbol, once its type is known) */
+    int alt_gd = -1, alt_bx = -1;
+    if (bx == SP_BX_INTEGER && cn0) {
+      int ai = sp_builtin_extra_name_index(SP_BX_COMPARABLE, cn0);
+      if (ai >= 0 && gdef[SP_BX_COMPARABLE] && gdef[SP_BX_COMPARABLE][ai] >= 0) alt_gd = gdef[SP_BX_COMPARABLE][ai];
+      for (int m = 0; alt_gd < 0 && m < odef_n[SP_BX_COMPARABLE]; m++)
+        if (sp_streq(odef_name[SP_BX_COMPARABLE][m], cn0) && odef_def[SP_BX_COMPARABLE][m] >= 0) alt_gd = odef_def[SP_BX_COMPARABLE][m];
+      if (alt_gd >= 0 && (nt_int(nt, alt_gd, "bx_prev", 0) > 0 || nt_int(nt, alt_gd, "bx_opaque", 0) || nt_int(nt, alt_gd, "bx_closed", 0)))
+        alt_gd = -1;
+      alt_bx = SP_BX_COMPARABLE;
+      /* (a send takes the Comparable copy first, as below, and Integer's beside it) */
+      if (alt_gd >= 0 && sent_lit && !nt_int(nt, gd, "bx_prev", 0) && !nt_int(nt, gd, "bx_opaque", 0) && !nt_int(nt, gd, "bx_closed", 0)) {
+        int t = gd; gd = alt_gd; alt_gd = t; bx = SP_BX_COMPARABLE; alt_bx = SP_BX_INTEGER;
+      }
+    }
+    /* (public_send of a private or protected method: NoMethodError, as the ordinary call raises) */
+    if (sent_lit && pub_sent && nt_int(nt, gd, "bx_closed", 0)) continue;
+    if (sent_lit && (bx != SP_BX_COMPARABLE || !nt_int(nt, gd, "bx_own", 0) || nt_int(nt, gd, "bx_prev", 0) > 0 || nt_int(nt, gd, "bx_opaque", 0))) continue;
     /* a private or protected method's copy takes no call with an explicit
        receiver other than self (`__self` in a copy); with more than one
        version, the one the call picks answers (desugar_builtin_scalar_calls) */
@@ -37061,6 +37091,22 @@ int desugar_builtin_scalar_defs(Compiler *c) {
     nb[nbn++] = copy;
     }
     free(ord);
+    if (alt_gd >= 0 && last >= 0) {
+      int cbase = nt->count, cp = nt_clone_subtree(nt, alt_gd);
+      if (cp < 0) continue;
+      nt_node_set_int(nt, cp, "bx_def", alt_gd);
+      nt_node_set_int(nt, cp, "bx_in_copy", in_copy);
+      for (int j = cbase; j < nt->count; j++)
+        if (j != cp && nt_kind(nt, j) == NK_CallNode && nt_int(nt, j, "bx_copy", -1) < 0) nt_node_set_int(nt, j, "bx_in_copy", cp);
+      char cn[256];
+      snprintf(cn, sizeof cn, "%s%s__a%s", sp_bx_prefix[alt_bx], cn0, comp_node_tag(c, id));
+      nt_node_set_str(nt, cp, "name", cn);
+      nt_pass_flag_set(nt, cp, NT_PF_PRIVATE_HELPER);
+      nt_node_set_int(nt, id, "bx_cmp_alt", cp);
+      nt_node_set_int(nt, id, "bx_alt_bx", alt_bx);
+      if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
+      nb[nbn++] = cp;
+    }
   }
   free(first); free(site_closure);
   free((void *)A.placed); free((void *)A.pos); free(A.file); free(A.fld);
@@ -37736,6 +37782,17 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     }
     const char *name = nt_str(nt, id, "name");
     TyKind rt = infer_type(c, recv);
+    /* (Integer's copy on a receiver that is no Integer takes the Comparable method's, and a send's Comparable copy
+       on an Integer takes Integer's: desugar_builtin_scalar_defs) */
+    int alt = (int)nt_int(nt, id, "bx_cmp_alt", -1);
+    int intish = rt == TY_INT || rt == TY_BIGINT;
+    if (alt >= 0 && alt < nt->count && rt != TY_POLY && rt != TY_UNKNOWN &&
+        (bx == SP_BX_INTEGER ? !intish : bx == SP_BX_COMPARABLE && intish && nt_int(nt, id, "bx_alt_bx", -1) == SP_BX_INTEGER)) {
+      copy = alt; bx = (int)nt_int(nt, id, "bx_alt_bx", SP_BX_COMPARABLE);
+      nt_node_set_int(nt, id, "bx_copy", copy);
+      nt_node_set_int(nt, id, "bx_container", bx);
+      changed = 1;
+    }
     /* Only a CONCRETE receiver is rewritten (Integer: TY_INT/TY_BIGINT,
        Float: TY_FLOAT, Comparable: as below). A run-time-typed (poly)
        receiver is deliberately left on the existing dispatch (the

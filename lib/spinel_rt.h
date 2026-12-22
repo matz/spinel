@@ -2714,7 +2714,12 @@ static inline const char *sp_strbuf_read_own(sp_String *h) {
    codepoints as they are now, which CRuby walks from a frozen copy */
 static inline sp_IntArray *sp_str_codepoints_walk(sp_String *h) {
   const char *s = sp_String_cstr(h);
-  return sp_str_is_binary(s) || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_all(s);
+  return sp_str_is_binary(s) || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_to_broken(s);
+}
+static inline sp_int sp_codepoints_walk_at(sp_IntArray *a, sp_int i) {
+  sp_int v = sp_IntArray_get(a, i);
+  if (SP_UNLIKELY(v < 0)) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+  return v;
 }
 static inline sp_StrRange sp_srange_need_end(sp_StrRange r, int last) {
   if (last ? !r.last : !r.first)

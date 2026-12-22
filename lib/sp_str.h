@@ -205,6 +205,7 @@ const char *sp_str_crypt(const char *s, const char *salt);
 const char*sp_str_lstrip(const char*s);
 const char*sp_str_rstrip(const char*s);
 const char*sp_str_dup(const char*s);
+void sp_split_limit_chk(sp_int n);
 /* A builtin's answer that is its own String operand, unchanged (a tr with
    nothing to translate, a sub with no match): CRuby answers a new String.
    The operand's bytes may be a handle's own
@@ -281,6 +282,7 @@ sp_int sp_str_count_n(const char*s,const char**chars,sp_int n);
 sp_int sp_str_sum_bits(const char*s,sp_int bits);   /* String#sum(bits=16) */
 sp_IntArray*sp_str_codepoints(const char*s);
 sp_IntArray*sp_str_codepoints_all(const char*s);
+sp_IntArray*sp_str_codepoints_to_broken(const char*s);
 sp_StrArray*sp_str_chars(const char*s);
 sp_StrArray*sp_str_gclusters(const char*s);
 size_t sp_str_gcluster_width(const char*s,size_t blen,size_t at);

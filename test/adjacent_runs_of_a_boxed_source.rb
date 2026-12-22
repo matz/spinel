@@ -80,3 +80,8 @@ begin
 rescue TypeError => e
   p e.message
 end
+# a Hash is read through its pairs, so a block that deletes an entry ahead
+# of the walk does not make it skip the next one
+hd = {a: 1, b: 2, c: 3}
+hd = nil if ARGV.size > 99
+p hd.slice_after { |k, v| hd.delete(:a); true }.to_a

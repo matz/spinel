@@ -76,3 +76,4 @@ nil
 [["a", "b", "c", "d", "e"]]
 [["a", "b", "c"], ["d", "e"]]
 "can't iterate from Float"
+[[[:a, 1]], [[:b, 2]], [[:c, 3]]]

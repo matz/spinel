@@ -5381,7 +5381,7 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
     case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_SYM_ARRAY:
     case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:
       return sp_poly_arr_get(a, i);
-    case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)a.v.p; return sp_box_int(r->first + i); }
+    case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)a.v.p; return SP_POLY_INT_OP(add, r->first, i); }
     case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
     case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:
     case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_INT_INT_HASH:
@@ -7154,14 +7154,15 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
   sp_RunKind kind = SP_RUN_CHUNK;
   while (kind > SP_RUN_CHUNK_WHILE && strcmp(kinds[kind], meth) != 0) kind--;
   sp_poly_iter_check(source, meth);
-  /* the walk reads an Array, a Hash, an Integer Range or an Enumerator
-     live; any other receiver (a String, Float, Time or object Range, an
+  /* the walk reads an Array, an Integer Range or an Enumerator live; any
+     other receiver (a Hash, whose indexed read would skip an entry when the
+     block deletes one before it, a String, Float, Time or object Range, an
      object with its own each, a Struct) is read into its items here, as a
      materialized run is, and one with no each raises NoMethodError (a Range
      that cannot iterate raises its TypeError) */
   sp_RbVal live = sp_arr_res(source);
   if (!(live.tag == SP_TAG_OBJ && live.v.p &&
-        (sp_poly_is_array_kind(live.cls_id) || sp_poly_is_hash_kind(live.cls_id) ||
+        (sp_poly_is_array_kind(live.cls_id) ||
          live.cls_id == SP_BUILTIN_RANGE || live.cls_id == SP_BUILTIN_ENUMERATOR)))
     source = sp_box_poly_array(sp_poly_arr_recv(source, meth));
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);

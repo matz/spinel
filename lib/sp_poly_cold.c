@@ -4759,7 +4759,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   /* If sep is a mutable String handle's payload (0xfd), an element's #to_s /
      #to_str / #to_ary may mutate or grow it in place; track the owning handle
      and refresh length/encoding on each separator append. */
-  sp_String *sep_hdl = (sep && ((const unsigned char *)sep)[-1] == 0xfd)
+  sp_String *sep_hdl = (sep && ((const unsigned char *)sep)[-1] == SP_STR_MARKER_PAYLOAD)
                        ? (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(sep))->next : NULL;
   SP_GC_ROOT(sep_hdl);
   const char *part = NULL;
@@ -9821,8 +9821,8 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   uint32_t gen0 = 0; uint64_t hv0 = 0; int tok = 0;
   if (live) {
     unsigned char m = ((const unsigned char *)cur)[-1];
-    if (m == 0xfd && len > SP_GSUB_WALK_SNAP) { gen0 = sp_str_fd_gen(((sp_str_hdr *)(cur - 1)) - 1); tok = 1; }
-    else if (m == 0xfe && len > SP_GSUB_WALK_SNAP) {
+    if (m == SP_STR_MARKER_PAYLOAD && len > SP_GSUB_WALK_SNAP) { gen0 = sp_str_fd_gen(((sp_str_hdr *)(cur - 1)) - 1); tok = 1; }
+    else if (m == SP_STR_MARKER_HEAP && len > SP_GSUB_WALK_SNAP) {
       sp_str_hdr *hd = ((sp_str_hdr *)(cur - 1)) - 1;
       if (!sp_str_hash_word_load(hd)) { uint64_t hh = sp_str_hash(cur); sp_str_hash_word_store(hd, hh ? hh : 1); }
       hv0 = sp_str_hash_word_load(hd); tok = 2;
@@ -9860,7 +9860,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
       if ((sp_int)sp_str_byte_len(cur2) != len || (cur2 != cur && len > SP_GSUB_WALK_SNAP))
         sp_raise_cls("RuntimeError", "string modified");
       if (tok == 1) {
-        if (((const unsigned char *)cur2)[-1] != 0xfd ||
+        if (((const unsigned char *)cur2)[-1] != SP_STR_MARKER_PAYLOAD ||
             sp_str_fd_gen(((sp_str_hdr *)(cur2 - 1)) - 1) != gen0)
           sp_raise_cls("RuntimeError", "string modified");
       } else if (tok == 2 &&
@@ -9926,7 +9926,7 @@ static const char *sp_enum_gsub_walk_text(sp_GsubWalk *w) {
 static sp_str_hdr *sp_enum_gsub_walk_hdr(sp_GsubWalk *w, const char *cur) {
   if (!w->live || w->len <= SP_GSUB_WALK_SNAP) return NULL;
   unsigned char m = ((const unsigned char *)cur)[-1];
-  return m == 0xfd || m == 0xfe ? ((sp_str_hdr *)(cur - 1)) - 1 : NULL;
+  return m == SP_STR_MARKER_PAYLOAD || m == SP_STR_MARKER_HEAP ? ((sp_str_hdr *)(cur - 1)) - 1 : NULL;
 }
 /* n bytes of the subject s from off, appended to the result. The encodings are compared as an append of s
    compares them (sp_String_append_enc), by s's own mark: s + off has no header to read one from. */
@@ -9973,7 +9973,7 @@ int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
   s = sp_enum_gsub_walk_text(w);
   w->matched = 1; w->st = st; w->en = en;
   sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, s);
-  if (hd && ((const unsigned char *)s)[-1] == 0xfd) { w->hv = sp_str_fd_gen(hd); w->hv_gen = 1; }
+  if (hd && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD) { w->hv = sp_str_fd_gen(hd); w->hv_gen = 1; }
   else if (hd) {
     if (!sp_str_hash_word_load(hd)) { uint64_t h = sp_str_hash(s); sp_str_hash_word_store(hd, h ? h : 1); }
     w->hv = sp_str_hash_word_load(hd); w->hv_gen = 0;
@@ -9996,7 +9996,7 @@ void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v) {
       sp_raise_cls("RuntimeError", "string modified");
     w->ob = cur;
     sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, cur);
-    if (hd && w->hv_gen && ((const unsigned char *)cur)[-1] == 0xfd) {
+    if (hd && w->hv_gen && ((const unsigned char *)cur)[-1] == SP_STR_MARKER_PAYLOAD) {
       if (sp_str_fd_gen(hd) != w->hv) sp_raise_cls("RuntimeError", "string modified");
     } else if (hd && sp_str_hash_word_load(hd) != w->hv) sp_raise_cls("RuntimeError", "string modified");
   }
@@ -10683,6 +10683,13 @@ sp_RbVal sp_poly_splice_range(sp_RbVal recv, sp_Range r, sp_RbVal src) {
     sp_int first, count;
     sp_str_aset_range_span(r, (sp_int)sp_str_length(sp_rbval_string_bytes(recv)), &first, &count);
     return sp_poly_splice(recv, first, count, src);
+  }
+  /* a receiver that is neither a String nor an Array (a Hash, a user
+     object with []=) takes the Range as its key, stored in place */
+  if (!(recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))) {
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(src);
+    (void)sp_poly_set_poly(recv, sp_box_range(r), src);
+    return recv;
   }
   /* frozen precedes range validation (CRuby's modify-check runs first) */
   if (recv.tag == SP_TAG_OBJ && sp_typed_arr_frozen(recv)) sp_raise_frozen_array_v(recv);
@@ -12860,7 +12867,7 @@ sp_StrStrHash *sp_env_update_v_blk(sp_RbVal hv, sp_Proc *p) {
     const char *ov = getenv(sp_env_chk(sp_rbval_string_bytes(k), 0));
     if (ov && p) {
       const char *ovh = sp_str_dup_external(ov);  /* environ may move */
-      ((unsigned char *)ovh)[-1] = 0xfa;
+      ((unsigned char *)ovh)[-1] = SP_STR_MARKER_HEAP_FROZEN;
       SP_GC_ROOT_STR(ovh);
       sp_RbVal old = sp_box_str_new(ovh); SP_GC_ROOT_RBVAL(old);
       _sp_proc_poly_args[0] = k;
@@ -12932,7 +12939,7 @@ void sp_Fiber_storage_replace(sp_Fiber *f, sp_RbVal v) {
 sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v) {
   char *d = s->data;
   sp_int n = s->len, j = i < 0 ? i + n : i;
-  if (SP_LIKELY(((const unsigned char *)d)[-1] == 0xfd && j >= 0 && j < n)) {
+  if (SP_LIKELY(((const unsigned char *)d)[-1] == SP_STR_MARKER_PAYLOAD && j >= 0 && j < n)) {
     sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(d);
     d[j] = (char)(v & 0xff);
     sp_str_hash_word_store(h, 0);
@@ -14798,6 +14805,8 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   SP_POLY_IO_AS_LINES(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_first_box((*(sp_FloatRange *)v.v.p));
+  /* a Range of Times answers its begin, as an Integer Range does */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_first_v((sp_TimeRange *)v.v.p);
   sp_poly_enum_name_chk(v, "first");
   if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM)
     sp_raise_poly_nomethod("first", v);
@@ -14850,6 +14859,8 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
 sp_RbVal sp_poly_last(sp_RbVal v) {
   if (sp_aseq_boxed_p(v)) return sp_aseq_last((sp_Enumerator *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_last((*(sp_FloatRange *)v.v.p));
+  /* a Range of Times answers its end, as sp_poly_first its begin */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_last_v((sp_TimeRange *)v.v.p);
   sp_poly_ary_chk(v, "last", 1);
   /* Range#last is the end, exclusivity untouched: (1...5).last is 5. A
      stepped range's last is the last element it enumerates. Before the
@@ -23394,7 +23405,7 @@ sp_StrStrHash *sp_env_update_h_blk(sp_StrStrHash *h, sp_Proc *p) { SP_GC_ROOT(p)
       const char *ov = getenv(sp_env_chk(k, 0));
       if (ov && p) {
         const char *ovh = sp_str_dup_external(ov);  /* environ may move */
-        ((unsigned char *)ovh)[-1] = 0xfa;
+        ((unsigned char *)ovh)[-1] = SP_STR_MARKER_HEAP_FROZEN;
         SP_GC_ROOT_STR(ovh);
         _sp_proc_poly_args[0] = sp_box_str_new(k);
         _sp_proc_poly_args[1] = sp_box_str_new(ovh);

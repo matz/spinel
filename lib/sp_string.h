@@ -21,7 +21,7 @@ typedef struct sp_String_s sp_String;   /* the struct is in sp_types.h, beside s
 
 /* The handle of a frozen literal's bytes s, or NULL for any other bytes */
 static inline sp_String *sp_String_of_literal(const char *s) {
-  if (!s || ((const unsigned char *)s)[-1] != 0xf1) return NULL;
+  if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_FROZEN) return NULL;
   const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
   /* a slab string's link is never written (its chunk's bitmaps hold what
      the link would): a frozen one keeps its slot's last occupant's first
@@ -60,7 +60,7 @@ static inline char *sp_fd_setup(char *raw){
   sp_str_hdr *h = (sp_str_hdr *)raw;
   h->next = NULL; h->size = 0; h->len = 0; h->hash = 0;
   char *body = (char *)(h + 1);
-  body[0] = (char)0xfd;
+  body[0] = (char)SP_STR_MARKER_PAYLOAD;
   return body + 1;
 }
 static inline void sp_fd_own(sp_String *s){
@@ -409,8 +409,8 @@ static inline sp_String*sp_str_born_owner(const char*s){
 static inline int sp_str_ascii_name(const char *s) {
   if (!s) return 0;
   unsigned char mk = sp_str_marker_load(s);
-  sp_String *owner = mk == 0xfd ? sp_str_fd_owner(s) :
-    (mk == 0xfe || mk == 0xfa || mk == 0xf1) ? sp_str_born_owner(s) : NULL;
+  sp_String *owner = mk == SP_STR_MARKER_PAYLOAD ? sp_str_fd_owner(s) :
+    (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) ? sp_str_born_owner(s) : NULL;
   return owner && owner->ascii_name;
 }
 /* A slot takes such a String: its handle becomes the String, over the bytes
@@ -422,12 +422,12 @@ static inline sp_String*sp_String_adopt(const char*s,sp_String*o){
   unsigned char mk=((const unsigned char*)s)[-1];
   o->len=(int64_t)sp_str_byte_len(s);
   o->binary=(h->size&SP_STR_SIZE_BINARY)!=0;
-  if(mk!=0xfe)sp_String_freeze(o);
+  if(mk!=SP_STR_MARKER_HEAP)sp_String_freeze(o);
   if(o->len==0)h->size|=SP_STR_SIZE_ASCII7;
 #ifdef SP_THREADS
   SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
 #endif
-  ((unsigned char*)s)[-1]=0xfd;
+  ((unsigned char*)s)[-1]=SP_STR_MARKER_PAYLOAD;
   return o;
 }
 /* A static of one byte or none (0xff: the character table s[i] answers
@@ -441,10 +441,10 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s);
 static inline sp_String*sp_String_new_shared(const char*s){
   if(!s)return NULL;
   unsigned char mk=((const unsigned char*)s)[-1];
-  if(mk==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
-  if(mk==0xfe||mk==0xfa){sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);}
-  if(mk==0xff&&(!s[0]||!s[1]))return sp_String_new_static1((unsigned char)s[0]);
-  if(mk==0xf1){sp_String*lh=sp_String_of_literal(s);if(lh)return lh;
+  if(mk==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
+  if(mk==SP_STR_MARKER_HEAP||mk==SP_STR_MARKER_HEAP_FROZEN){sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);}
+  if(mk==SP_STR_MARKER_STATIC&&(!s[0]||!s[1]))return sp_String_new_static1((unsigned char)s[0]);
+  if(mk==SP_STR_MARKER_FROZEN){sp_String*lh=sp_String_of_literal(s);if(lh)return lh;
     /* (a heap String .freeze made 0xf1 is no literal: its handle, when it
        was born in one) */
     sp_String*o=sp_str_born_owner(s);if(o)return sp_String_adopt(s,o);
@@ -456,7 +456,7 @@ static inline sp_String*sp_String_new_shared(const char*s){
    link; any other key (a frozen copy, a static) a new frozen handle over it. */
 static inline sp_String*sp_String_key_handle(const char*k){
   if(!k)return NULL;
-  if(((const unsigned char*)k)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(o)return o;}
+  if(((const unsigned char*)k)[-1]==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(o)return o;}
   return sp_String_new_shared(k);
 }
 /* A Hash#slice argument that may be stored as itself: frozen, and for a
@@ -468,8 +468,8 @@ static inline sp_String*sp_String_key_handle(const char*k){
 static inline sp_bool sp_str_slice_arg_frozen(const char*k){
   if(!k||!sp_str_is_frozen_val(k))return FALSE;
   unsigned char mk=sp_str_marker_load(k);
-  if(mk==0xf9)return FALSE;
-  if(mk==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(!o||o->data!=k)return FALSE;}
+  if(mk==SP_STR_MARKER_RETIRED)return FALSE;
+  if(mk==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(!o||o->data!=k)return FALSE;}
   return TRUE;
 }
 /* sp_String_new_shared for a String no one else holds (a literal's copy, a
@@ -477,10 +477,10 @@ static inline sp_bool sp_str_slice_arg_frozen(const char*k){
    the same length and marks, over a payload inside the object. */
 static inline sp_String*sp_String_new_fresh(const char*s){
   if(!s)return NULL;
-  if(((const unsigned char*)s)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
+  if(((const unsigned char*)s)[-1]==SP_STR_MARKER_PAYLOAD){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(s))->next;if(o)return o;}
   /* one representation: a heap byte string a builtin answered is a temporary
      no other name holds; the handle adopts its bytes (sp_String_new_shared) */
-  if(((const unsigned char*)s)[-1]==0xfe)return sp_String_new_shared(s);
+  if(((const unsigned char*)s)[-1]==SP_STR_MARKER_HEAP)return sp_String_new_shared(s);
   int bin=sp_str_is_binary(s);
   int frozen=sp_str_is_frozen_val(s);
   /* (one representation: a literal's bytes are the literal's own handle) */
@@ -540,7 +540,7 @@ static inline const char *sp_str_apply_encoding(const char *s, int mode) {
     sp_String_force_encoding(owner, mode);
     return s;
   }
-  if (sp_str_marker_load(s) == 0xfe) {
+  if (sp_str_marker_load(s) == SP_STR_MARKER_HEAP) {
     owner = sp_str_born_owner(s);
     if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
   }

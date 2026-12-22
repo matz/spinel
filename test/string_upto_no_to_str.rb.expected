@@ -1,0 +1,5 @@
+before
+no implicit conversion of Nope into String
+can't convert Wrong to String (Wrong#to_str gives Integer)
+no implicit conversion of Nope into String
+after

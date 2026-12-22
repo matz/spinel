@@ -1053,7 +1053,7 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     *out = sp_box_nil();
     return 1;
   }
-  if (FX_IS("stat") && argc == 0) { *out = sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH); return 1; }
+  if (FX_IS("stat") && argc == 0) { *out = fx_box_poly_hash(sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH)); return 1; }
   /* GC.stat(key): the one statistic, ArgumentError for a key not kept */
   if (FX_IS("stat") && argc == 1 && !(fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
     *out = sp_box_int(sp_gc_stat_key(argv[0]));
@@ -1166,7 +1166,7 @@ static int fx_process_class(const FxClass *k, const char *name, int argc, sp_RbV
      runtime, EXIT first as in CRuby; Signal.signame(no): the name, or nil
      for an unknown number */
   if (!strcmp(k->name, "Signal") && FX_IS("list") && argc == 0) {
-    *out = sp_box_obj(sp_signal_list(), SP_BUILTIN_STR_INT_HASH);
+    *out = fx_box_poly_hash(sp_box_obj(sp_signal_list(), SP_BUILTIN_STR_INT_HASH));
     return 1;
   }
   if (!strcmp(k->name, "Signal") && FX_IS("signame") && argc == 1) {

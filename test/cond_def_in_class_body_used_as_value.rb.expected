@@ -1,0 +1,12 @@
+[0]
+2
+nil
+NoMethodError
+[:bar]
+:y
+{k: 1}
+:x
+[2]
+NoMethodError
+[3]
+NoMethodError

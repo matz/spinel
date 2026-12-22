@@ -35,6 +35,16 @@ static void fx_location_init(void) {
   fx_const_set(bt, sp_sym_intern("Location"), fx_class_box(fx_location_cls));
 }
 
+/* A Location is made only by the runtime: new and allocate of it, and of a subclass, refuse */
+static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out) {
+  (void)out;
+  if (!fx_location_cls || (strcmp(name, "new") && strcmp(name, "allocate")) ||
+      !fx_class_inherits((FxClass *)k, fx_location_cls))
+    return 0;
+  if (name[0] == 'n') sp_raise_nomethod(sp_nomethod_msg(name, fx_class_box(k)));
+  sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", k->name));
+}
+
 static int fx_is_location(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && fx_location_cls && v.cls_id == fx_location_cls->inst_id && v.v.p;
 }
@@ -56,6 +66,25 @@ static const char *fx_bt_base_label(const FxTrace *t) {
   }
 }
 
+/* One Location for the trace frame t. */
+static sp_RbVal fx_location_at(const FxTrace *t) {
+  SP_GC_SAVE();
+  const pm_node_t *n = t->at ? t->at : t->body;
+  const char *label = fx_bt_label(t);
+  SP_GC_ROOT_STR(label);
+  const char *base = fx_bt_base_label(t);
+  SP_GC_ROOT_STR(base);
+  FxLocation *l = (FxLocation *)sp_gc_alloc(sizeof *l, NULL, fx_location_scan);
+  l->cls_id = fx_location_cls->inst_id;
+  l->label = label;
+  l->base_label = base;
+  const FxSource *src = n ? fx_source_of(n) : NULL;
+  l->path = src ? src->path : L.path;
+  l->real = src && src->file ? src->real : NULL;
+  l->line = n ? fx_line(n) : 0;
+  return sp_box_obj(l, (int)l->cls_id);
+}
+
 /* Kernel#caller_locations: the Locations of the frames of s below top, the
    innermost first, after the skip innermost ones, at most len of them
    (-1 for all), as fx_bt_build lists their lines. */
@@ -64,25 +93,64 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int d = top - 1 - skip; d >= 0 && (len < 0 || a->len < len); d--) {
-    const FxTrace *t = &s->tr[d];
-    if (fx_bt_unstarted(t)) continue;
-    SP_GC_SAVE();
-    const pm_node_t *n = t->at ? t->at : t->body;
-    const char *label = fx_bt_label(t);
-    SP_GC_ROOT_STR(label);
-    const char *base = fx_bt_base_label(t);
-    SP_GC_ROOT_STR(base);
-    FxLocation *l = (FxLocation *)sp_gc_alloc(sizeof *l, NULL, fx_location_scan);
-    l->cls_id = fx_location_cls->inst_id;
-    l->label = label;
-    l->base_label = base;
-    const FxSource *src = n ? fx_source_of(n) : NULL;
-    l->path = src ? src->path : L.path;
-    l->real = src && src->file ? src->real : NULL;
-    l->line = n ? fx_line(n) : 0;
-    sp_PolyArray_push(a, sp_box_obj(l, (int)l->cls_id));
+    if (fx_bt_unstarted(&s->tr[d])) continue;
+    sp_PolyArray_push(a, fx_location_at(&s->tr[d]));
   }
   return sp_box_poly_array(a);
+}
+
+/* Thread.each_caller_location([start = 1[, length]] | [range]) { |loc| ... }:
+   yields each caller Location lazily, innermost first, and answers nil (or
+   the break value). Accepts the same range/start/length arguments as
+   Kernel#caller_locations and raises LocalJumpError only when a frame is
+   actually yielded without a block, as CRuby does. */
+static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (argc > 2) fx_arity_error(argc, 0, 2, 0);
+  FxFrameStack *s = fx_fs();
+  int top = s->depth;
+  /* direct calls push a builtin trace frame for Thread.each_caller_location;
+     step past it so start=0 is the calling Ruby frame and start=1 its caller */
+  if (top > 0 && s->tr[top - 1].kind == FX_TR_BUILTIN && s->tr[top - 1].bname &&
+      !strcmp(s->tr[top - 1].bname, "each_caller_location"))
+    top--;
+  sp_int start = 1, len = -1;
+  int is_fr = argc == 1 && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_FLOAT_RANGE && argv[0].v.p;
+  if (argc == 1 && (fx_is_range(argv[0]) || is_fr)) {
+    sp_int total = 0;
+    for (int d = top - 1; d >= 0; d--)
+      if (!fx_bt_unstarted(&s->tr[d])) total++;
+    sp_Range rg = is_fr ? sp_frange_ix(*(const sp_FloatRange *)argv[0].v.p)
+                        : sp_range_ix(*(const sp_Range *)argv[0].v.p);
+    const sp_Range *g = &rg;
+    sp_int b = g->nobeg ? 0 : g->first, e = g->noend ? -1 : g->last;
+    if (b < 0) b += total;
+    if (e < 0) e += total;
+    if (g->noend || !g->excl) e++;
+    if (b < 0 || b >= total || e <= b) { *out = sp_box_nil(); return 1; }
+    start = b;
+    len = e - b;
+  } else if (argc >= 1) {
+    start = sp_poly_arg_int_chk(argv[0]);
+    if (start < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%d)", (int)start));
+    if (argc == 2 && argv[1].tag != SP_TAG_NIL) {
+      len = sp_poly_arg_int_chk(argv[1]);
+      if (len < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative size (%d)", (int)len));
+    }
+  }
+  sp_int skipped = 0, yielded = 0;
+  for (int d = top - 1; d >= 0 && (len < 0 || yielded < len); d--) {
+    if (fx_bt_unstarted(&s->tr[d])) continue;
+    if (skipped < start) { skipped++; continue; }
+    if (!blk) sp_raise_cls("LocalJumpError", "no block given");
+    /* re-index s->tr[d] before yielding: the block may grow s->tr */
+    sp_RbVal loc = fx_location_at(&s->tr[d]);
+    SP_GC_ROOT_RBVAL(loc);
+    fx_yield(blk, 1, &loc);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    yielded++;
+  }
+  *out = sp_box_nil();
+  return 1;
 }
 
 static sp_RbVal fx_location_str(const char *s) { return fx_new_string((const uint8_t *)s, strlen(s)); }

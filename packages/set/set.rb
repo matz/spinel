@@ -603,13 +603,17 @@ class Set
     @data.size == n ? nil : self
   end
 
-  def merge(enum)
+  def merge(*enums, **kw)
+    # not **nil, which Fluxpinel does not enforce
+    raise ArgumentError, "no keywords accepted" unless kw.empty?
     check_frozen
     check_iterating("cannot add to set during iteration")
-    Set.check_enum(enum)
-    # materialize first: a Range (or any other Enumerable) reaching this poly
-    # slot does not dispatch #each through it (#3619)
-    Set.elements(enum).each { |x| add(x) }
+    enums.each do |enum|
+      Set.check_enum(enum)
+      # materialize first: a Range (or any other Enumerable) reaching this poly
+      # slot does not dispatch #each through it (#3619)
+      Set.elements(enum).each { |x| add(x) }
+    end
     self
   end
 
@@ -1071,4 +1075,18 @@ class Set
     r
   end
   alias to_s inspect
+
+  # CRuby gives a direct subclass of Set the methods of this module, which print the class's own name
+  # (Fluxpinel includes it into each, fx_class_set_super; a compiled program does not)
+  module SubclassCompatible
+    def inspect
+      mark = RecursionGuard.enter_inspect(self)
+      return "#<#{self.class}: {...}>" if mark < 0
+      r = "#<#{self.class}: {" + @data.map { |x| x.inspect }.join(", ") + "}>"
+      RecursionGuard.leave(mark)
+      r
+    end
+    alias to_s inspect
+  end
+  private_constant :SubclassCompatible
 end

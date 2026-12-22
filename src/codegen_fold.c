@@ -2038,7 +2038,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   if (!name || (!sp_streq(name, "gsub") && !sp_streq(name, "sub"))) return 0;
   int once = sp_streq(name, "sub");
   int recv = nt_ref(nt, id, "receiver");
@@ -2082,7 +2082,8 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* sub! / gsub! asks whether a match was found. The runtime flag cannot say
      it for a block form whose block runs a sub! or gsub! of its own: that
      one clears the flag between this match and the answer. A C local does. */
-  int tsm = g_sub_bang.id == id ? ++g_tmp : 0;
+  StrTransform *transform = view_str_transform(c, id);
+  int tsm = transform && transform->own_match ? ++g_tmp : 0;
   /* a poly value is unboxed through sp_poly_recv_s to the same `const char *`
      the typed String receiver emits directly; one that is no String is
      CRuby's NoMethodError, where its #to_s rendering was substituted */
@@ -2146,24 +2147,24 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tnl, tnd);
   }
-  if (trv && g_sub_bang.chk_id == id) {
+  if (trv && transform && transform->handle) {
     /* Refresh the bang wrapper's modification baseline after pattern evaluation
        (including implicit #to_str conversion in polypat) so pattern-induced
        receiver mutations are part of the pre-loop baseline while mutations
        inside the block still raise RuntimeError("string modified"). */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "_t%d = sp_String_cstr(_t%d); _t%d = sp_str_byte_len(_t%d);\n",
-               g_sub_bang.tob, g_sub_bang.tsb, g_sub_bang.tsml, g_sub_bang.tob);
+               transform->bytes, transform->handle, transform->length, transform->bytes);
   }
   emit_indent(g_pre, g_indent);
   if (trv) {
-    if (g_sub_bang.id == id)
+    if (tsm)
       buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", ts, trv);
     else
       buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", ts, trv);
   }
   else {
-    if (g_sub_bang.id == id)
+    if (tsm)
       buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
     else
       buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
@@ -2286,10 +2287,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tout); emit_str_append_text(c, !st.slot && gvt == TY_STRING ? bb[bn - 1] : -1, g_pre, rf, vb.p ? vb.p : "\"\""); }
   buf_puts(g_pre, ";\n"); free(vb.p);
-  if (!once && g_sub_bang.chk_id == id) {
+  if (!once && transform && transform->handle) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
-               g_sub_bang.tsb, g_sub_bang.tob, g_sub_bang.tsb, g_sub_bang.tsml);
+               transform->handle, transform->bytes, transform->handle, transform->length);
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
@@ -2308,7 +2309,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { _t%d->binary = 1; sp_fd_publish(_t%d); }\n", ts, tout, tout, tout);
   buf_printf(b, "_t%d->data", tout);
-  if (tsm) g_sub_bang.tm = tsm;
+  if (tsm) transform->matched = tsm;
   return 1;
 }
 
@@ -4961,6 +4962,12 @@ static TyKind ewi_block_value_ty(Compiler *c, int block, const int *bb, int bn, 
   return bt;
 }
 
+/* Enumerable#find_all collects matching elements, including the pairs
+   materialized for a Hash. A direct Hash#select has a Hash result. */
+static TyIterShape enumerable_iter_shape(const char *name) {
+  return is_find_all_name(name) ? TY_ITER_SELECT : ty_iter_shape(name);
+}
+
 /* The non-fold terminals over arr.each.with_index / arr.each_with_index:
    map/collect (collect block value), select/filter & reject & to_a/entries
    (collect the [v,i] pair), count, any?/all?/none? (scalar), each (side effect,
@@ -4970,10 +4977,10 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name) return 0;
-  int is_map = is_map_alias(name);
-  int is_sel = sp_streq(name, "select") || sp_streq(name, "filter") ||
-               sp_streq(name, "find_all");
-  int is_rej = sp_streq(name, "reject");
+  TyIterShape shape = enumerable_iter_shape(name);
+  int is_map = shape == TY_ITER_MAP;
+  int is_sel = shape == TY_ITER_SELECT;
+  int is_rej = shape == TY_ITER_REJECT;
   int is_toa = is_to_array_alias(name);
   int is_cnt = sp_streq(name, "count");
   int is_any = sp_streq(name, "any?"), is_all = sp_streq(name, "all?"), is_none = sp_streq(name, "none?");
@@ -6673,7 +6680,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   const char *k = range_recv ? "Int" : array_iter_kind(rt);
   if (!k) return 0;
 
-  TyIterShape shp = ty_iter_shape(name);
+  TyIterShape shp = enumerable_iter_shape(name);
   int is_map = shp == TY_ITER_MAP;
   int is_sel = shp == TY_ITER_SELECT;
   int is_rej = shp == TY_ITER_REJECT;
@@ -6829,7 +6836,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* an element of a pointer array is held by the shadow alone once the
        block takes it out of the array, and the block can allocate */
     if (sp_streq(k, "Ptr") && ty_gc_rootable(c, et_elem)) {
-      char sn[200]; snprintf(sn, sizeof sn, "lv_%s", p0);
+      char sn[SP_NAMES_BUF]; snprintf(sn, sizeof sn, "lv_%s", p0);
       emit_indent(g_pre, innerIndent); emit_gc_root_var(c, et_elem, sn, g_pre); buf_puts(g_pre, "\n");
     }
   }
@@ -12444,7 +12451,7 @@ void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, 
   emit_pd_cell_alias(c, plv, uniq);
   /* Register the rename AFTER emitting temp i so param i+1's default reads
      it (rename_local rewrites the callee param name to the temp). */
-  if (m->pnames[i] && g_ren.n < MAX_RENAME) {
+  if (m->pnames[i]) {
     ren_push(m->pnames[i], "%s", uniq);
   }
   snprintf(name, cap, "lv_%s", uniq);
@@ -12473,16 +12480,19 @@ void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]) {
    (reads or assigns it: `b = (a = 4)`). Ruby evaluates defaults left-to-right in the callee where earlier params are
    already bound; spinel fills defaults at the call site, where those bindings
    are absent, so such a default needs the sibling-binding path below. */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i) {
+  if (!m->pnames || !m->pdefault || m->pdefault[i] < 0) return 0;
+  for (int j = 0; j < i; j++)
+    if (m->pnames[j] && (subtree_reads_local(c->nt, m->pdefault[i], m->pnames[j]) ||
+                         subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
+      return 1;
+  return 0;
+}
+
 int default_refs_earlier_param(Compiler *c, Scope *m) {
-  const NodeTable *nt = c->nt;
   if (!m->pnames) return 0;
-  for (int i = 1; i < m->nparams; i++) {
-    if (!m->pdefault || m->pdefault[i] < 0) continue;
-    for (int j = 0; j < i; j++)
-      if (m->pnames[j] && (subtree_reads_local(nt, m->pdefault[i], m->pnames[j]) ||
-                           subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
-        return 1;
-  }
+  for (int i = 1; i < m->nparams; i++)
+    if (default_refs_earlier_param_at(c, m, i)) return 1;
   return 0;
 }
 
@@ -12832,7 +12842,7 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
   /* (an Enumerable copy's receiver slot is in `given` and in the
      parameters, and out of the count CRuby reports) */
   int rs = arity_recv_slot(c, m);
-  char gs[256];
+  char gs[SP_NAMES_BUF];
   snprintf(gs, sizeof gs, rs ? "(%s) - 1" : "%s", given);
   if (method_is_sym_proc(c, m))
     buf_printf(g_pre, "if ((%s) == 0) sp_raise_cls(\"ArgumentError\", \"no receiver given\");\n", given);
@@ -14380,10 +14390,10 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
      runs code, takes the same path for the order alone
      (call_defaults_ordered). */
   if ((splat_idx < 0 || splat_all) &&
-      m->nparams <= 64 && call_defaults_ordered(c, m, &L)) {
+      m->nparams <= ORDERED_BIND_MAX && call_defaults_ordered(c, m, &L)) {
     int uid = ++g_tmp;
     int ren_base = g_ren.n;
-    char tmpnames[64][64];
+    char tmpnames[ORDERED_BIND_MAX][64];
     for (int i = 0; i < m->nparams; i++) {
       LocalVar *plv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
       TyKind pt = plv ? plv->type : TY_POLY;
@@ -14930,7 +14940,7 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     return;
   }
   const char *cn = c->classes[kd].c_name;
-  char arm_self[160];
+  char arm_self[SP_NAMES_BUF];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
   ArmDflt sv_arm = arm_dflt_enter(arm_self, s);
@@ -15263,7 +15273,7 @@ TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
      override the alias, and comp_method_in_chain would follow the alias to it */
   { const char *al = comp_resolve_alias(c, cid, name);
     if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
-  char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, cid, name));
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", comp_resolve_alias(c, cid, name));
   HolderRef h;
   if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
     return TY_UNKNOWN;
@@ -15933,7 +15943,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", atmp[k]);
       }
       atmp_ty[k] = TY_POLY_ARRAY;
-      if (pd_active && pm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (pd_active && pm->pnames[k]) {
         /* a later default reading the rest (`k: r.size`) reads this temp */
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_PolyArray *lv__pd%d_%d = _t%d; (void)lv__pd%d_%d;\n",
@@ -16097,7 +16107,7 @@ else {
           buf_puts(g_pre, "\n");
         }
       }
-      if (pd_active && pm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (pd_active && pm->pnames[k]) {
         /* alias the temp (already rooted) under the rename's spelling, and
            register the rename AFTER it so only a LATER default reads it */
         emit_indent(g_pre, g_indent);

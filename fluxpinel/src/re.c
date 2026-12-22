@@ -238,7 +238,9 @@ static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w) {
    argument that can be a Regexp (search), a call of the block of the
    method (yields). */
 typedef struct {
-  int hit, search, yields;
+  int hit, search, yields, has_blk_param;
+  pm_constant_id_t blk_param;
+  uint32_t blk_depth;
 } FxReScan;
 
 /* Whether the argument node is a literal that is no Regexp. */
@@ -247,11 +249,16 @@ static int fx_re_plain_literal(const pm_node_t *a) {
          PM_NODE_TYPE_P(a, PM_RANGE_NODE) || PM_NODE_TYPE_P(a, PM_FLOAT_NODE);
 }
 
+static int fx_re_is_match_gvar(const char *name) {
+  const char *g = fx_gvar_canon(name);
+  return !strcmp(g, "$~") || !strcmp(g, "$&") || !strcmp(g, "$`") || !strcmp(g, "$'") || !strcmp(g, "$+");
+}
+
 /* Reads a node of a method body into the FxReScan data. A nested def has
    its own frame. */
 static bool fx_re_visit(const pm_node_t *n, void *data) {
-  static const char *const names[] = { "=~", "!~", "match", "match?", "scan", "gsub", "gsub!", "sub", "sub!",
-                                       "grep", "grep_v", NULL };
+  static const char *const names[] = { "=~", "!~", "match", "match?", "last_match", "scan", "gsub", "gsub!", "sub",
+                                       "sub!", "grep", "grep_v", NULL };
   /* the searches that set the registers for a Regexp alone */
   static const char *const searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "slice", "slice!",
                                           "partition", "rpartition", "start_with?", NULL };
@@ -261,19 +268,80 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
   case PM_MATCH_WRITE_NODE:
+  case PM_NUMBERED_REFERENCE_READ_NODE:
+  case PM_BACK_REFERENCE_READ_NODE:
     sc->hit = 1;
     return false;
+  case PM_GLOBAL_VARIABLE_READ_NODE:
+    if (fx_re_is_match_gvar(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)))) {
+      sc->hit = 1;
+      return false;
+    }
+    return true;
+  case PM_GLOBAL_VARIABLE_WRITE_NODE:
+    if (fx_re_is_match_gvar(sp_sym_to_s(fx_sym(((const pm_global_variable_write_node_t *)n)->name)))) {
+      sc->hit = 1;
+      return false;
+    }
+    return true;
+  case PM_GLOBAL_VARIABLE_OR_WRITE_NODE:
+    if (fx_re_is_match_gvar(sp_sym_to_s(fx_sym(((const pm_global_variable_or_write_node_t *)n)->name)))) {
+      sc->hit = 1;
+      return false;
+    }
+    return true;
+  case PM_GLOBAL_VARIABLE_AND_WRITE_NODE:
+    if (fx_re_is_match_gvar(sp_sym_to_s(fx_sym(((const pm_global_variable_and_write_node_t *)n)->name)))) {
+      sc->hit = 1;
+      return false;
+    }
+    return true;
+  case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE:
+    if (fx_re_is_match_gvar(sp_sym_to_s(fx_sym(((const pm_global_variable_operator_write_node_t *)n)->name)))) {
+      sc->hit = 1;
+      return false;
+    }
+    return true;
+  case PM_GLOBAL_VARIABLE_TARGET_NODE:
+    if (fx_re_is_match_gvar(sp_sym_to_s(fx_sym(((const pm_global_variable_target_node_t *)n)->name)))) {
+      sc->hit = 1;
+      return false;
+    }
+    return true;
   /* a block or a lambda written here keeps its $~ in this method's
      frame, also when it runs after the method returns: a search in it
      counts as a match */
   case PM_BLOCK_NODE:
   case PM_LAMBDA_NODE: {
-    FxReScan in = { 0, 0, 0 };
+    FxReScan in = { 0, 0, 0, sc->has_blk_param, sc->blk_param, sc->blk_depth + 1 };
     pm_visit_child_nodes(n, fx_re_visit, &in);
     if (in.hit || in.search) sc->hit = 1;
     sc->yields |= in.yields;
     return false;
   }
+  case PM_LOCAL_VARIABLE_READ_NODE: {
+    const pm_local_variable_read_node_t *lv = (const pm_local_variable_read_node_t *)n;
+    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+    return true;
+  }
+  case PM_LOCAL_VARIABLE_OR_WRITE_NODE: {
+    const pm_local_variable_or_write_node_t *lv = (const pm_local_variable_or_write_node_t *)n;
+    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+    return true;
+  }
+  case PM_LOCAL_VARIABLE_AND_WRITE_NODE: {
+    const pm_local_variable_and_write_node_t *lv = (const pm_local_variable_and_write_node_t *)n;
+    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+    return true;
+  }
+  case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: {
+    const pm_local_variable_operator_write_node_t *lv = (const pm_local_variable_operator_write_node_t *)n;
+    if (sc->blk_param && lv->name == sc->blk_param && lv->depth == sc->blk_depth) sc->yields = 1;
+    return true;
+  }
+  case PM_BLOCK_ARGUMENT_NODE:
+    if (!((const pm_block_argument_node_t *)n)->expression) sc->yields = 1;
+    return true;
   /* a super gives the block of the method to the method above */
   case PM_YIELD_NODE:
   case PM_SUPER_NODE:
@@ -284,6 +352,7 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
     const char *s = sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name));
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
+    if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;
     /* a search whose first argument is a literal that is no Regexp sets
        nothing: a[0], h[:k], s.index("x"). start_with? takes a Regexp at
        any place. */
@@ -301,22 +370,30 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   }
 }
 
-/* Saves the registers into rf when the method m can match. Answers whether
-   it did; the caller then calls sp_re_frame_pop. A method that can call
-   its block gets no frame for a search alone: the registers that the
-   block sets are those of the caller, and the frame drops them. */
+/* Saves the registers into rf and clears them when the method m can match or
+   read match registers. Answers whether it did; the caller then calls
+   sp_re_frame_pop. A method that can call its block gets no frame for a search
+   alone: the registers that the block sets are those of the caller, and the
+   frame drops them. */
 static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
   FxMethod *w = (FxMethod *)m;
-  if (!w->matches) {
-    FxReScan sc = { 0, 0, 0 };
+  if (!w->matches || w->gvar_gen != fx_gvar_alias_gen) {
+    FxReScan sc = { 0, 0, 0, 0, PM_CONSTANT_ID_UNSET, 0 };
     const pm_parameters_node_t *ps = m->def->parameters;
-    if (ps && (ps->block || (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE))))
-      sc.yields = 1;
+    if (ps) {
+      if (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE)) sc.yields = 1;
+      if (ps->block) {
+        sc.has_blk_param = 1;
+        sc.blk_param = ps->block->name;
+      }
+    }
     if (m->def->body) pm_visit_child_nodes(m->def->body, fx_re_visit, &sc);
+    if (m->def->parameters) pm_visit_child_nodes((const pm_node_t *)m->def->parameters, fx_re_visit, &sc);
+    w->gvar_gen = fx_gvar_alias_gen;
     w->matches = sc.hit || (sc.search && !sc.yields) ? 2 : 1;
   }
   if (w->matches != 2) return 0;
-  sp_re_frame_push(rf);
+  sp_re_frame_push_fresh(rf);
   return 1;
 }
 
@@ -787,8 +864,8 @@ static int fx_re_md_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (FX_IS("named_captures") && argc == 1 && fx_is_kwhash(argv[0])) {
     sp_RbVal key = sp_box_sym(sp_sym_intern("symbolize_names"));
     sp_RbVal sym = fx_send(argv[0], "[]", 1, &key);
-    if (sp_poly_truthy(sym)) *out = sp_box_obj(sp_md_named_captures_sym(m), SP_BUILTIN_SYM_POLY_HASH);
-    else *out = sp_box_obj(sp_md_named_captures(m), SP_BUILTIN_STR_POLY_HASH);
+    if (sp_poly_truthy(sym)) *out = fx_box_poly_hash(sp_box_obj(sp_md_named_captures_sym(m), SP_BUILTIN_SYM_POLY_HASH));
+    else *out = fx_box_poly_hash(sp_box_obj(sp_md_named_captures(m), SP_BUILTIN_STR_POLY_HASH));
     return 1;
   }
   return 0;

@@ -483,7 +483,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
          declares them (codegen_stmt.c): without them the nested ensure's
          epilogue named fields this frame did not have (#7342) */
       buf_printf(b, "int _nxtf%d = 0; (void)_nxtf%d; void *_excobj%d = NULL; ", eid, eid, eid);
-      emit_redo_region_open(b, eid, 0);
+      emit_restart_region_open(b, eid, 0);
       if (g_cg.loop.c_depth > 0) buf_printf(b, "int _brkf%d = 0; (void)_brkf%d; ", eid, eid);
       emit_ensure_push(c, eid, has_retval, b, 0);
       buf_puts(b, "sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; ");
@@ -565,7 +565,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                  eid, eid, eid, eid);
       buf_printf(b, "_ensure%d: ; sp_Mutex_unlock(_t%d); ", eid, mtmp);
       buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); ");
-      emit_redo_region_close(b, &region, 0);
+      emit_restart_region_close(b, &region, 0);
       /* a deferred `next` or `break` a nested ensure handed up, passed on the
          way an ordinary ensure frame passes its own (codegen_stmt.c) */
       if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {

@@ -513,25 +513,31 @@ static int cvar_chain(const Compiler *c, int k, int *out, int cap) {
 typedef struct { int n, *node, *cref; } CvarWrites;
 /* Does class or module k hold a class variable of its own named nm: one of
    its body's or methods' writes makes it, which none of its ancestors holds
-   for that write to reach instead? (As if every write has run) */
+   for that write to reach instead? (As if every write has run, but a module
+   the record knows is mixed in after the write does not take it) */
 static int cvar_own_holder(Compiler *c, const CvarWrites *w, int k, const char *nm) {
-  int anc[256], na = cvar_chain(c, k, anc, 256), mine = 0;
-  for (int a = 0; a < na; a++)
-    for (int i = 0; i < w->n; i++) {
-      if (w->cref[i] != anc[a] || !sp_streq(nt_str(c->nt, w->node[i], "name"), nm)) continue;
-      if (anc[a] != k) return 0;
-      mine = 1;
-    }
-  return mine;
+  int anc[256], na = cvar_chain(c, k, anc, 256);
+  for (int i = 0; i < w->n; i++) {
+    if (w->cref[i] != k || !sp_streq(nt_str(c->nt, w->node[i], "name"), nm)) continue;
+    int taken = 0;
+    for (int a = 0; a < na && !taken; a++)
+      for (int j = 0; j < w->n && !taken; j++)
+        if (anc[a] != k && w->cref[j] == anc[a] && sp_streq(nt_str(c->nt, w->node[j], "name"), nm))
+          taken = !comp_class_is_module(c, &c->classes[anc[a]]) ||
+                  elab_mixed_at(c, k, 0, anc[a], elab_point_of(c, w->node[i])) != ELAB_NO;
+    if (!taken) return 1;
+  }
+  return 0;
 }
 
 /* A class variable whose cref's ancestors hold two of its name (`@@rule` of a
    superclass and of an included module, each written in its own body): CRuby
    raises RuntimeError at the access ("class variable @@rule of Olympians is
-   overtaken by Gods"), where here the access reads one of them, so it is
-   refused */
-void refuse_overtaken_class_vars(Compiler *c) {
-  const NodeTable *nt = c->nt;
+   overtaken by Gods") once both are set. The access is marked with the two
+   holders (cvo_front, cvo_target, each the class id + 1), whose set flags
+   it asks where it runs (emit_cvar_overtaken_check) */
+void mark_overtaken_class_vars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
   /* the cref each `@@x =` and `@@x ||=` writes in */
   CvarWrites w = { 0, NULL, NULL };
   int cap = 0;
@@ -569,10 +575,8 @@ void refuse_overtaken_class_vars(Compiler *c) {
           target = anc[a];
         }
       if (front < 0 || front == target) continue;
-      char msg[512];
-      snprintf(msg, sizeof msg, "class variable %s of %s is overtaken by %s (CRuby raises RuntimeError)",
-               nm, class_ruby_name(c, front), class_ruby_name(c, target));
-      unsupported_feature(c, id, msg);
+      nt_node_set_int(nt, id, "cvo_front", front + 1);
+      nt_node_set_int(nt, id, "cvo_target", target + 1);
     }
   }
   free(w.node); free(w.cref);
@@ -2237,7 +2241,7 @@ static void file_detached(Compiler *c, int n, int ds, int depth) {
 /* The Ruby path a class header's parent PAR is written as (`A::B` for
    `class A::B::C`), into OUT. 0 when it is no plain constant path. */
 static int header_parent_path(const NodeTable *nt, int par, char *out, size_t cap) {
-  char chain[QC_MAXDEPTH + 1][64];
+  char chain[QC_MAXDEPTH + 1][QC_SEGW];
   int abs_anchor = 0, n = qc_read_chain(nt, par, chain, &abs_anchor);
   out[0] = '\0';
   for (int i = 0; i < n; i++) {
@@ -7223,6 +7227,8 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   comp_grow_node_arrays(c);
   walk_scope(c, def, c->nscope[e->node], e->cls);
   if (s >= c->nscopes || c->scopes[s].def_node != def) return 0;
+  /* (a Struct or Data member has no position: its Method's source_location is nil) */
+  if (!accessor) nt_node_set_int(nt, def, "member_alias", 1);
   free(c->scopes[s].name);
   { c->scopes[s].name = sp_xstrdup(e->name); c->scopes[s].accessor_of = accessor; comp_touch_scope_shape(c, c->scopes[s].idx); }
   snprintf(ivname, sizeof ivname, "@%s", base);
@@ -7379,6 +7385,43 @@ static int alias_of_member_writer(Compiler *c, const ElabEntry *e) {
          (c->classes[dc].is_struct || c->classes[dc].is_data);
 }
 
+/* The binding by name that register_aliases made of the alias statement at node: the alias is a method now. */
+static void alias_unregister(ClassInfo *cls, int node) {
+  for (int i = 0; i < cls->naliases; i++) {
+    if (cls->alias_node[i] != node || cls->alias_sg[i]) continue;
+    free(cls->alias_new[i]);
+    free(cls->alias_old[i]);
+    for (int j = i + 1; j < cls->naliases; j++) {
+      cls->alias_new[j - 1] = cls->alias_new[j];
+      cls->alias_old[j - 1] = cls->alias_old[j];
+      cls->alias_cls[j - 1] = cls->alias_cls[j];
+      cls->alias_node[j - 1] = cls->alias_node[j];
+      cls->alias_builtin[j - 1] = cls->alias_builtin[j];
+      cls->alias_sg[j - 1] = cls->alias_sg[j];
+    }
+    cls->naliases--;
+    comp_class_shape_changed();
+    return;
+  }
+}
+
+/* Does instance alias e name the reader of a Struct or Data member that the record has no version of at the alias's
+   point? A method of the ancestor class that reads the member by name (`def e2 = b`) must meet the alias in a
+   subclass, so the alias is a method (alias_accessor_method) as a member writer's is. */
+static int alias_of_member_reader(Compiler *c, const ElabEntry *e) {
+  const LrDef *d = NULL;
+  if (e->kind != LR_ALIAS || !e->target || e->sg || e->cls < 0 || name_is_plain_setter(e->target)) return 0;
+  LoadPoint p = elab_point_of(c, e->node);
+  if (p.region >= 0 && (elab_method_at(c, e->cls, e->target, 0, p, &d) == ELAB_YES || d)) return 0;
+  char iv[260];
+  snprintf(iv, sizeof iv, "@%s", e->target);
+  for (int k = e->cls, g = 0; k >= 0 && g < c->nclasses; k = c->classes[k].parent, g++) {
+    if ((c->classes[k].is_struct || c->classes[k].is_data) && comp_member_index(&c->classes[k], iv) >= 0) return 1;
+    if (k == c->classes[k].parent) break;
+  }
+  return 0;
+}
+
 /* Does a module the chain of the class method hold's class extends define the name hold's super asks for? */
 static int alias_super_in_extended(Compiler *c, int hold) {
   const Scope *hs = &c->scopes[hold];
@@ -7490,6 +7533,13 @@ void register_alias_methods(Compiler *c, int modules) {
   for (int i = 0; i < n; i++) {
     if (string_cls >= 0 && a[i].cls == string_cls && !a[i].sg && a[i].kind == LR_ALIAS &&
         a[i].target && alias_string_reader_scope(c, &a[i])) {
+      copied = 1;
+      continue;
+    }
+    if (src[i] < 0 && !modules && a[i].kind == LR_ALIAS && a[i].target && a[i].cls >= 0 && !alias_replaced_later(a, n, i) &&
+        !comp_class_is_module(c, &c->classes[a[i].cls]) && alias_of_member_reader(c, &a[i]) &&
+        alias_accessor_method(c, &a[i], 0, a[i].node, 0)) {
+      alias_unregister(&c->classes[a[i].cls], a[i].node);
       copied = 1;
       continue;
     }
@@ -9554,6 +9604,8 @@ int infer_global_const_types(Compiler *c) {
       if (rk != NK_ConstantReadNode) continue;
       lv = comp_const_at(c, crecv);
       if (!lv || lv->type != TY_UNKNOWN) continue;
+      /* (a constant holding a class, `Row = Struct.new(:v)` not yet typed: its `<<` is the class's) */
+      if (is_push && an_holds_class_value(c, crecv)) continue;
       int cac; const int *cav = nt_call_args(nt, id, &cac);
       if (cac < (is_iset ? 2 : 1) || !cav) continue;
       /* the stored value is the last argument: `push(v)` / `[]=(i, v)` */
@@ -11159,6 +11211,12 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       }
     }
     if (oc != ci) own = -1;
+    /* (the class's own accessor answers ahead of the module's method, wherever its attr_* stands) */
+    if (own < 0 && !src->shadow && !src->is_cmethod && !src->is_module_function && elab_declares_accessor(c, ci, src->name) &&
+        !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
+      src->is_transplanted_source = 1;
+      continue;
+    }
     if (own < 0 && !src->shadow && ci == comp_core_class(c, CORE_OBJECT)) {
       int top = comp_method_index(c, src->name);
       if (top >= 0 && !c->scopes[top].is_cmethod) own = top;
@@ -16143,19 +16201,26 @@ int infer_cvar_types(Compiler *c, int nil_only) {
     /* a name written out that is no class variable name raises when the
        call runs (cvar_name_ok): it declares nothing */
     if (cvn && !cvar_name_ok(cvn)) continue;
-    if (cci < 0 || !cvn) {
+    /* (a boxed receiver whose class values the walk bounds, `d = c ? X : 5`,
+       declares the variable in each of those classes, which the call's
+       class-tag arms set) */
+    const char *cvals = cci < 0 && cvn && recv >= 0 && comp_ntype(c, recv) == TY_POLY ? poly_recv_class_values(c, id) : NULL;
+    if ((cci < 0 && !cvals) || !cvn) {
       c->cvar_set_unplaced = 1;
       continue;
     }
     if (store_unchanged(c, id)) continue;
-    ClassInfo *scl = &c->classes[comp_cvar_owner(c, cci, cvn)];
-    int idx = comp_cvar_intern(scl, cvn);
-    if (nil_only && scl->cvar_types[idx] != TY_BOOL &&
-        scl->cvar_types[idx] != TY_SYMBOL) continue;
-    TyKind vt = infer_type(c, av[1]);
-    if (vt == TY_NIL || vt == TY_UNKNOWN) continue;
-    TyKind merged = ty_unify(scl->cvar_types[idx], vt);
-    if (merged != scl->cvar_types[idx]) { cvar_set_type(scl, idx, merged); changed = 1; }
+    for (int k = cci >= 0 ? cci : 0; k < (cci >= 0 ? cci + 1 : c->nclasses); k++) {
+      if (cci < 0 && !cvals[k]) continue;
+      ClassInfo *scl = &c->classes[comp_cvar_owner(c, k, cvn)];
+      int idx = comp_cvar_intern(scl, cvn);
+      if (nil_only && scl->cvar_types[idx] != TY_BOOL &&
+          scl->cvar_types[idx] != TY_SYMBOL) continue;
+      TyKind vt = infer_type(c, av[1]);
+      if (vt == TY_NIL || vt == TY_UNKNOWN) continue;
+      TyKind merged = ty_unify(scl->cvar_types[idx], vt);
+      if (merged != scl->cvar_types[idx]) { cvar_set_type(scl, idx, merged); changed = 1; }
+    }
   }
   /* Pass 3: top-level writes (class_id == -1 in scope 0, and not inside any
      class body), and those of a builder's block at the top level, whose
@@ -18891,7 +18956,7 @@ int infer_ivar_types(Compiler *c) {
          it here would replace the narrowed type with something strictly
          worse, and a parameter bound from `@t[k][j]` would take poly for
          good (parameters only widen). */
-      if (!class_ivar_pin_holds(ci, nm, vt) && !ci->ivar_int_table[iv]) {
+      if (!class_ivar_pin_holds(c, ci, nm, vt) && !ci->ivar_int_table[iv]) {
         TyKind merged = ivar_merge_with_write(ci->ivar_types[iv], vt);
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
       }
@@ -18978,7 +19043,7 @@ int infer_ivar_types(Compiler *c) {
       if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
         ClassInfo *ci = &c->classes[sgc];
         int iv = comp_is_sg_civ(ci, base) ? comp_ivar_index(ci, ivname) : -1;
-        if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
+        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
         if (vt == TY_NIL) { nil_write_note(&nilw, sgc, ci->ivars[iv]); continue; }
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
@@ -18993,7 +19058,7 @@ int infer_ivar_types(Compiler *c) {
           if (!comp_is_sg_civ(wci, wbase)) continue;
           char wivn[sizeof wbase + 1]; snprintf(wivn, sizeof wivn, "@%s", wbase);
           int wiv = comp_ivar_index(wci, wivn);
-          if (wiv < 0 || class_ivar_pin_holds(wci, wivn, vt)) continue;
+          if (wiv < 0 || class_ivar_pin_holds(c, wci, wivn, vt)) continue;
           if (vt == TY_NIL) { nil_write_note(&nilw, ci2, wci->ivars[wiv]); continue; }
           TyKind merged = ty_unify(wci->ivar_types[wiv], empty_container_write(c, argv[0], vt, wci->ivar_types[wiv]));
           if (merged != wci->ivar_types[wiv]) { ivar_set_type(wci, wiv, merged); changed = 1; }
@@ -19022,14 +19087,14 @@ int infer_ivar_types(Compiler *c) {
             ClassInfo *dc = &c->classes[ds[q]];
             if (!comp_is_writer(dc, base)) continue;
             int div = comp_ivar_index(dc, ivname);
-            if (div < 0 || class_ivar_pin_holds(dc, ivname, vt)) continue;
+            if (div < 0 || class_ivar_pin_holds(c, dc, ivname, vt)) continue;
             TyKind dm = ty_unify(dc->ivar_types[div], empty_container_write(c, argv[0], vt, dc->ivar_types[div]));
             if (dm != dc->ivar_types[div]) { ivar_set_type(dc, div, dm); changed = 1; }
           }
           continue;
         }
         int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
+        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
       }
@@ -19095,7 +19160,7 @@ int infer_ivar_types(Compiler *c) {
         if (only < 0) continue;
         ClassInfo *ci = &c->classes[only];
         int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
+        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
       }

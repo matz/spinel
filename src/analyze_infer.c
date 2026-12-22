@@ -5885,7 +5885,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     }
     pcs = all; npc = nall;
   }
-  char ivn_same[256] = "";   /* "@name" for a reader under its own name */
+  SP_NAME(ivn_same_n);   /* "@name" for a reader under its own name */
+  const char *ivn_same = NULL;
   /* A call a desugar marked builtin (nt_mark_builtin_call) answers what the
      builtin alone answers, as it is emitted: no class's own method of the
      name is a candidate (a program's `instance_of?` returning a bool typed
@@ -5994,12 +5995,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       /* the "@name" string once per call, not per candidate class: a
          reader shared by K classes formatted it K times per ask
          (rubys in #5035); an alias names another ivar */
-      char ivn[256];
+      SP_NAME(ivn);
       const char *ivp = ivn_same;
-      if (rname != name || !ivn_same[0]) {
-        snprintf(ivn, sizeof ivn, "@%s", rname);
-        if (rname == name) memcpy(ivn_same, ivn, sizeof ivn_same);
-        ivp = ivn;
+      if (rname != name || !ivn_same) {
+        if (rname == name) ivp = ivn_same = sp_namef(&ivn_same_n, "@%s", rname);
+        else ivp = sp_namef(&ivn, "@%s", rname);
       }
       int iv = comp_ivar_index(&c->classes[rdcls], ivp);
       TyKind rt2 = iv >= 0 ? ivar_value_ty(&c->classes[rdcls], iv) : TY_UNKNOWN;
@@ -7884,6 +7884,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
     /* tap runs its block and returns the handle, which codegen emits as the
        typed handle */
     if (sp_streq(name, "tap") && nt_ref(nt, id, "block") >= 0) { *out = TY_IO; return 1; }
+    /* the handle's test for nil, which codegen emits as a bool */
+    if (sp_streq(name, "!") && argc == 0) { *out = TY_BOOL; return 1; }
     { *out = TY_POLY; return 1; }
   }
 
@@ -10223,7 +10225,7 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   /* Klass.instance_method(:m) -> an (unbound) method object; #bind re-binds
      (#2676); bare in a class method, the class's own (method_obj_lookup) */
   if (sp_streq(name, "instance_method") && method_sym_arg(c, id) != NULL &&
-      (method_obj_target_mi(c, id) >= 0 ||
+      (method_obj_target_mi(c, id) >= 0 || cplan_missing_instance_class(c, id) >= 0 ||
        (recv >= 0 && cplan_instance_bind_call(c, id) && cplan_boxed_instance_name(c, id, name, rt, argc)))) {
     /* The immediate receiver is an UnboundMethod even when the class
        switch picks its body. An unrelated bind_call cannot own it. */
@@ -12692,6 +12694,12 @@ static int infer_kernel_stack(Compiler *c, int id, const char *name, int recv, i
 static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int send, int argc,
                                const int *argv, TyKind *out) {
   if (send) recv = -1;
+  /* a bare call the plan gives a top-level def (`def printf(t, &b)`) is the def's, as its emission has it
+     (emit_kernel_fn): infer_user_method_call types it */
+  if (recv < 0 && !send) {
+    CallPlan up = cplan_user_fresh(c, id);
+    if (up.mi >= 0 && up.mi < c->nscopes && c->scopes[up.mi].class_id < 0 && !c->scopes[up.mi].is_cmethod) return 0;
+  }
   if (recv < 0) {
     int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
     TyKind at;
@@ -13327,7 +13335,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
-  if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  if (recv < 0 && argc == 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
   /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
      Enumerator's walk's result, boxed as the receiver is */
   if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
@@ -14496,8 +14504,8 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
       }
     }
     if (qpnm && nm) {
-      char qbuf[160];
-      snprintf(qbuf, sizeof qbuf, "%s::%s", qpnm, nm);
+      SP_NAME(qbufn);
+      const char *qbuf = sp_namef(&qbufn, "%s::%s", qpnm, nm);
       /* id-backed (Math::DomainError) or name-backed: the Errno:: family
          is open, so any Errno::X is an exception Class value */
       if (builtin_class_id(qbuf) != 0 || is_builtin_exception_name(qbuf)) { *out = TY_CLASS; return 1; }

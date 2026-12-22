@@ -365,7 +365,11 @@ RBS_SEED_STRICT := -Werror=incompatible-pointer-types
 # normal textual include if the .gch is unusable. Key the directory on every
 # flag used to build the header. Clang can silently accept a stale PCH built
 # with a different -D, including the overflow mode (#4538). Clang records
-# the header's absolute path in the .gch, so the key also covers $(CURDIR).
+# the header's absolute path in the .gch, so under clang the key also covers
+# $(CURDIR). GCC's .gch does not depend on it, and the key is the PCH
+# directory's name, which is on every test's compile line: with $(CURDIR) in
+# it, no checkout's ccache entries served another checkout (1-4% hits on the
+# corpus, 97% without it).
 CC_VERSION := $(shell $(CC) --version 2>/dev/null)
 CC_KIND := $(if $(findstring clang,$(CC_VERSION)),clang,gcc)
 PCH_FLAGS = $(CFLAGS) $(SP_OV_DEFINE) -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS)
@@ -393,7 +397,7 @@ TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
   for arg in $(PCH_FLAGS); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) printf 1; exit;; esac; \
   done))
-TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) '$(subst ','\'',$(CURDIR))'))
+TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) $(if $(filter clang,$(CC_KIND)),'$(subst ','\'',$(CURDIR))')))
 PCH_ROOT := build/pch/$(CC_KIND)-$(TEST_PCH_KEY)
 TEST_HOST_OS := $(shell uname -s)
 TEST_PCHS := $(if $(TEST_PCH_KEY),$(addsuffix /spinel_rt.h.gch,$(addprefix $(PCH_ROOT)/,plain nopoly novalues reopen)))
@@ -670,6 +674,14 @@ main-split-required-return-test: $(SPINEL)
 	@SPINEL="$(SPINEL)" sh tools/main_split_required_return_test.sh
 
 test-run: main-split-required-return-test
+
+# A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
+# filling. One of test-run's legs.
+.PHONY: rbs-untyped-hash-alias-test
+rbs-untyped-hash-alias-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh
+
+test-run: rbs-untyped-hash-alias-test
 
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
@@ -3080,10 +3092,12 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	done; \
 	;; \
 	implicit_conv_no_method) \
-	if $(SPINEL) test/rbs-seed/implicit_conv_no_method.rb \
-	     -c --no-line-map -o "$$tmp/icnm.c" >"$$tmp/icnm.out" 2>&1; then \
-	  echo "rbs-seed-test: FAIL (an object with no #to_str compiled into a String slot)"; ok=0; \
-	else grep -q "no implicit conversion of Inert into String" "$$tmp/icnm.out" || { echo "rbs-seed-test: FAIL (missing #to_str rejected without saying why)"; sed -n 1,5p "$$tmp/icnm.out"; ok=0; }; fi; \
+	$(SPINEL) test/rbs-seed/implicit_conv_no_method.rb \
+	  -c --no-line-map -o "$$tmp/icnm.c" >"$$tmp/icnm.err" 2>&1; \
+	if $(CC) -O0 -Ilib "$$tmp/icnm.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/icnm" 2>>"$$tmp/icnm.err"; then \
+	  "$$tmp/icnm" > "$$tmp/icnm.out" 2>&1; \
+	  grep -qx '"no implicit conversion of Inert into String"' "$$tmp/icnm.out" || { echo "rbs-seed-test: FAIL (an object with no #to_str in a String slot did not raise CRuby's TypeError)"; sed -n 1,5p "$$tmp/icnm.out"; ok=0; }; \
+	else echo "rbs-seed-test: FAIL (implicit_conv_no_method: C did not compile)"; sed -n 1,5p "$$tmp/icnm.err"; ok=0; fi; \
 	;; \
 	typed_slot_block_key) \
 	if $(SPINEL) test/rbs-seed/typed_slot_block_key.rb \

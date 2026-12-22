@@ -433,7 +433,7 @@ sp_bool sp_exc_cls_unnamed(const char *shown) {
    keeps the handle (msg_h), the payload's owner, beside the copy in msg that
    the text readers take. */
 static inline sp_String *sp_exc_one_owner(const char *m) {
-  if (m && ((const unsigned char *)m)[-1] == 0xfd)
+  if (m && ((const unsigned char *)m)[-1] == SP_STR_MARKER_PAYLOAD)
     return (sp_String *)(void *)((sp_str_hdr *)((char *)m - sizeof(sp_str_hdr) - 1))->next;
   return NULL;
 }
@@ -451,7 +451,7 @@ static const char *sp_exc_msg_copy(const char *m) {
     memcpy(r, m + SP_CMSG_HDR, cn);
     /* a frozen String's message is frozen (0xfa: a frozen heap String that
        is collected) */
-    if (sp_cmsg_frozen(m)) ((unsigned char *)r)[-1] = 0xfa;
+    if (sp_cmsg_frozen(m)) ((unsigned char *)r)[-1] = SP_STR_MARKER_HEAP_FROZEN;
     return sp_str_retained(r);
   }
   size_t n = strlen(m);
@@ -474,7 +474,7 @@ const char *sp_exc_msg_plain(const char *m) {
   if (memchr(m + SP_CMSG_HDR, 0, n)) return m;
   char *r = sp_str_alloc_nogc(n);
   memcpy(r, m + SP_CMSG_HDR, n);
-  ((unsigned char *)r)[-1] = 0xfa;
+  ((unsigned char *)r)[-1] = SP_STR_MARKER_HEAP_FROZEN;
   return r;
 }
 /* A zeroed exception of at least `sz` bytes for the class named cls_name.
@@ -520,7 +520,7 @@ sp_Exception *sp_exc_new_for_catch(const char *cls, const char *msg) {
      A non-counted 0xfe/0xfa heap string from sp_raise_cls is already owned
      and GC-rooted in sp_exc_new_impl, avoiding redundant copies. */
   unsigned char mk = (msg && !sp_exc_msg_empty_given(msg)) ? ((const unsigned char *)msg)[-1] : 0;
-  int already_heap = (mk == 0xfe || mk == 0xfa) && !sp_cmsg_p(msg);
+  int already_heap = (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN) && !sp_cmsg_p(msg);
   sp_String *_one_h = already_heap ? NULL : sp_exc_one_owner(msg);
   SP_GC_ROOT(_one_h);
   if (!already_heap && !sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg))
@@ -579,7 +579,7 @@ void *sp_exc_new_sub_sized(size_t sz, const char *cls_name, const char *msg) {
       e->msg = sp_str_retained(msg);
     } else {
       e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;   /* `raise C, ""` */
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = SP_STR_MARKER_HEAP_FROZEN;   /* `raise C, ""` */
     }
     sp_gc_wb((void *)e);
     sp_exc_one_attach(e, (sp_String *)_one_h);
@@ -676,7 +676,7 @@ static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
       e->msg = sp_str_retained(msg);
     } else {
       e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;   /* `raise C, ""` */
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = SP_STR_MARKER_HEAP_FROZEN;   /* `raise C, ""` */
     }
     sp_gc_wb((void *)e);
     sp_exc_one_attach(e, _one_h);
@@ -829,7 +829,7 @@ void sp_exc_set_msg(sp_Exception *e, const char *msg) {
       e->msg = sp_str_retained(msg);
     } else {
       e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = SP_STR_MARKER_HEAP_FROZEN;
     }
     sp_gc_wb((void *)e);
     sp_exc_one_attach(e, (sp_String *)_one_h);
@@ -851,7 +851,7 @@ sp_Exception *sp_exc_exception(sp_Exception *e, const char *msg) {
       n->msg = sp_str_retained(msg);
     } else {
       n->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)n->msg)[-1] = 0xfa;
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)n->msg)[-1] = SP_STR_MARKER_HEAP_FROZEN;
     }
     sp_gc_wb((void *)n);
   }
@@ -923,7 +923,7 @@ const char *sp_exc_class_name(volatile sp_Exception *ve) {
       if (!copy) {
         size_t len = strlen(name);
         char *m = (char *)malloc(len + 2);
-        if (m) { m[0] = (char)0xff; memcpy(m + 1, name, len + 1); copy = m + 1; made = 1; }
+        if (m) { m[0] = (char)SP_STR_MARKER_STATIC; memcpy(m + 1, name, len + 1); copy = m + 1; made = 1; }
       }
       /* keyed by this address from now on; a heap name's address is no key,
          so a copy made for one is keyed by itself (`raise k` hands it back) */
@@ -1825,7 +1825,6 @@ SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 SP_TLS void *sp_pending_exc_obj = NULL;
 SP_TLS void *sp_pending_cause = NULL;
 SP_TLS void *sp_inflight_cause = NULL;
-SP_TLS int sp_reraise_current = 0;
 SP_TLS int sp_bt_keep = 0;
 SP_TLS void *sp_explicit_cause = NULL;
 SP_TLS int sp_explicit_cause_set = 0;
@@ -2459,27 +2458,21 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   }
   SP_GC_ROOT_STR(msg);
 #if SP_BT_AVAILABLE
-  /* A pass-through, a bare raise, or an ensure resuming its saved exception
+  /* A pass-through or an ensure resuming its saved exception
      keeps the frames of the raise that made it, as CRuby does. */
-  if (sp_bt_enabled && !sp_bt_keep && !sp_reraise_current && !cont) sp_bt_n = sp_bt_capture(sp_bt_buf, 256);
+  if (sp_bt_enabled && !sp_bt_keep && !cont) sp_bt_n = sp_bt_capture(sp_bt_buf, 256);
 #endif
   /* ...and so its raise point's frame: this raise's own (none for a point
      that stores none), recorded just before it is delivered, as a raise
      inside the steps below records its own */
   const sp_raise_site_t *site = sp_raise_site;
-  int site_fresh = !sp_bt_keep && !sp_reraise_current && !cont;
+  int site_fresh = !sp_bt_keep && !cont;
   sp_raise_site = NULL;
   sp_bt_keep = 0;
   /* A real exception supersedes any non-local unwind in flight (e.g. raised from
      inside an `ensure` running during a proc-return / throw): clear the unwind so
      an outer handler treats this as an exception, not a continued unwind. */
   sp_unwind_kind = SP_UNWIND_NONE;
-  /* a bare `raise` inside a rescue re-raises the handled exception itself, so
-     it keeps the cause it already has (#3745) */
-  if (sp_reraise_current) {
-    sp_reraise_current = 0;
-    if (!sp_pending_exc_obj && sp_cur_handled()) sp_pending_exc_obj = sp_cur_handled();
-  }
   /* an object pending here belongs to a raise already made (a re-raise); one
      the steps below make for this raise is this raise's */
   int reinit_fresh = !sp_pending_exc_obj;
@@ -2741,16 +2734,74 @@ void sp_exc_disarm(void)       { if (sp_exc_top > 0) sp_exc_top--; }
 const char *sp_exc_cur_cls(void) { return sp_exc_top > 0 ? sp_exc_cls[sp_exc_top-1] : sp_str_empty; }
 const char *sp_exc_cur_msg(void) { return sp_exc_top > 0 ? sp_exc_msg[sp_exc_top-1] : sp_str_empty; }
 void *sp_exc_cur_obj(void)       { return sp_exc_top > 0 ? sp_exc_obj[sp_exc_top-1] : NULL; }
+/* The object a message-only or class-only raise delivers, built here so it can take a cause: the program's
+   #initialize runs, as it does for a raise that makes its object later (sp_raise_cls). */
+static sp_Exception *sp_exc_new_for_raise(const char *cls, const char *msg) {
+  if (sp_user_exc_reinit_fn && msg && !sp_exc_cls_matches(cls, "NameError") && !sp_exc_cls_matches(cls, "KeyError")) {
+    void *made = sp_user_exc_reinit_fn(cls, msg, NULL);
+    if (made) return (sp_Exception *)made;
+  }
+  return sp_exc_new_for_catch(cls, msg);
+}
+
+sp_Exception *sp_exc_prepare_cause(const char *cls, const char *msg, void *obj, int has_cause, void *cause) {
+  SP_GC_ROOT_STR(msg);
+  SP_GC_ROOT(obj);
+  SP_GC_ROOT(cause);
+  if (!has_cause) {
+    void *h = sp_cur_handled();
+    if (!h) return (sp_Exception *)obj;
+    sp_Exception *e = obj ? (sp_Exception *)obj : sp_exc_new_for_raise(cls, msg);
+    SP_GC_ROOT(e);
+    if (!e->cause && h != (void *)e && !sp_exc_cause_chain_reaches((sp_Exception *)h, e)) {
+      if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+      sp_gc_wb(e);
+      e->cause = (sp_Exception *)h;
+    }
+    return e;
+  }
+  sp_Exception *e = obj ? (sp_Exception *)obj : sp_exc_new_for_raise(cls, msg);
+  SP_GC_ROOT(e);
+  /* (an exception named as its own cause is injected with none, as `cause: nil` is) */
+  if (cause && cause != (void *)e) {
+    if (sp_exc_cause_chain_reaches((sp_Exception *)cause, e))
+      sp_raise_cls("ArgumentError", "circular causes");
+    if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+    sp_gc_wb(e);
+    e->cause = (sp_Exception *)cause;
+  } else {
+    if (e->cause) {
+      if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+      sp_gc_wb(e);
+      e->cause = NULL;
+    }
+    e->cause_nil = 1;
+  }
+  return e;
+}
+
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj) {
-  if (obj) sp_pending_exc_obj = obj;
+  if (obj) {
+    sp_pending_exc_obj = obj;
+    /* (an exception that has no cause takes the one of the rescue it passes into, unless it was given none) */
+    if (((sp_Exception *)obj)->cause || ((sp_Exception *)obj)->cause_nil) {
+      sp_explicit_cause = ((sp_Exception *)obj)->cause;
+      sp_explicit_cause_set = 1;
+    }
+  }
   /* the message a raise left in the handler stack, or one the program
      handed Fiber#raise / Thread#raise: a String with a marker byte. A
      frozen one (a literal's, sp_exc_msg_plain) is handed on counted, so
      the re-raise keeps its mark */
   if (msg && !sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg) &&
-      (((const unsigned char *)msg)[-1] == 0xfa))
+      (((const unsigned char *)msg)[-1] == SP_STR_MARKER_HEAP_FROZEN))
     msg = sp_exc_msg_counted_frozen(msg, sp_str_byte_len(msg));
   sp_raise_cls(cls, msg);
+}
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj) {
+  sp_explicit_cause = obj ? ((sp_Exception *)obj)->cause : NULL;
+  sp_explicit_cause_set = 1;
+  sp_fiber_reraise(cls, msg, obj);
 }
 int sp_exc_protect(void (*fn)(void *), void *ctx) {
   int catch_top = sp_catch_top, brk_top = sp_brk_top;

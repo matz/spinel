@@ -1,0 +1,10 @@
+n: class variable @@n of B is overtaken by A
+a: class variable @@a of B is overtaken by A
+f: class variable @@f of B is overtaken by A
+h: class variable @@h of B is overtaken by A
+n_plus: class variable @@n of B is overtaken by A
+bump: class variable @@n of B is overtaken by A
+push: class variable @@a of B is overtaken by A
+loop_read: class variable @@n of B is overtaken by A
+0
+pick: class variable @@n of B is overtaken by A

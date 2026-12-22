@@ -60,7 +60,7 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     return 0;
   }
   if (argc == 0) {
-    if (FX_IS("to_h")) { *out = sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH); return 1; }
+    if (FX_IS("to_h")) { *out = fx_box_poly_hash(sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH)); return 1; }
     /* each_pair with no block: an Enumerator over the pairs of the table */
     if (FX_IS("each_pair")) {
       sp_RbVal h = sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH);

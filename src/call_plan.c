@@ -2520,6 +2520,9 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
     return -1;
   }
   int mi = cplan_super_chain_mi(c, id, s, par, uname, ml);
+  /* (a guarded copy the chain reaches: its entry for a super, whose miss raises super's own NoMethodError) */
+  int e = mi >= 0 && id >= 0 && c->ver_built ? super_guard_entry(c, id, c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded ? c->scopes[mi].guard_behind : mi) : -1;
+  if (e >= 0) { ml->kind = ML_ENTRY; ml->why = 0; return e; }
   /* no method of the program's answers: the builtin's does, if one, unless the program has a top-level def of the
      name that the lookup could not rule out (below) */
   if (mi < 0) ml->bowner = comp_super_bowner(c, s, uname);
@@ -5413,7 +5416,7 @@ static int guard_chain(Compiler *c, int mi, int *to, DispArm *arm, char sel[][32
    active definition changes at a later reopening. */
 static int super_through_guard(Compiler *c, int t) {
   const Scope *m = &c->scopes[t];
-  if (m->mixin_conditional || (m->mixin_guarded && !comp_guard_named(m))) return 1;
+  if (m->mixin_conditional || m->mixin_guarded) return 1;
   if (!m->shadow_user || m->origin_module_ci || m->mixin_guarded || m->super_behind || m->entry ||
       !ct_version_named(c, m->shadow_user)) return 0;
   /* A prepended module may have several versions even when the class

@@ -12494,6 +12494,18 @@ static int mixin_cond_once_top(Compiler *c, int node, int root) {
   }
   return -1;
 }
+/* Does the class or module statement `node` run once: a statement of the top level, or of a class or module body
+   that does? */
+static int mixin_cond_nested_once(Compiler *c, int node, int root) {
+  const int *par = comp_parent_map(c);
+  for (int n = node, d = 0; n >= 0 && d < 64; n = par[n], d++) {
+    if (par[n] == root) return 1;
+    if (par[n] < 0) return 0;
+    NodeKind k = nt_kind(c->nt, par[n]);
+    if (k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode) return 0;
+  }
+  return 0;
+}
 static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
   int nb = 0, f, rank;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
@@ -12501,7 +12513,7 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
     if (f < 0) return -1;
-    if (comp_parent_map(c)[ob[k].node] == prog_root_stmts(c, f)) return ob[k].node;
+    if (mixin_cond_nested_once(c, ob[k].node, prog_root_stmts(c, f))) return ob[k].node;
     NodeKind wk = nt_kind(c->nt, ob[k].node);
     return c->classes[ci].is_anon_struct && comp_is_local_write(wk) &&
            mixin_cond_once_top(c, ob[k].node, prog_root_stmts(c, f)) >= 0 ? ob[k].node : -1;

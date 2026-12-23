@@ -4273,7 +4273,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
     int ok;
     if (owner->is_module) ok = 1;   /* a method of a module binds to any class, as in CRuby */
     else if (smeth) ok = (singleton || k->singleton) && fx_class_inherits(k, owner);   /* onto the singleton side of its class or a subclass */
-    else ok = singleton ? owner == L.object : fx_class_inherits(k, owner);
+    else ok = singleton ? owner == L.object || fx_class_inherits(fx_meta_of(k), owner) : fx_class_inherits(k, owner);
     if (!ok) {
       if (smeth) sp_raise_cls("TypeError", "can't bind singleton method to a different class");
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", owner->name));

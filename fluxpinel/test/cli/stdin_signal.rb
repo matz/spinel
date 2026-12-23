@@ -15,7 +15,7 @@ def finish(pid)
   status
 end
 
-# the program comes in two parts, and the block runs between them
+# the program comes in two parts: the block writes the first with feed
 def run(first, last)
   in_r, in_w = IO.pipe
   out_r, out_w = IO.pipe
@@ -24,8 +24,7 @@ def run(first, last)
   out_w.close
   err_w.close
   begin
-    in_w.write(first)
-    yield pid, in_r
+    yield pid, in_r, -> { in_w.write(first) }
     # with no reader left, a write to an ended command raises EPIPE
     in_r.close
     in_w.write(last)
@@ -36,10 +35,13 @@ def run(first, last)
   in_r.close
   status = finish(pid)
   p [out_r.read, err_r.read, status.exitstatus, status.termsig]
+ensure
+  [in_r, in_w, out_r, out_w, err_r, err_w].each { |io| io&.close }
 end
 
 def signal(name, first)
-  run(first, "puts 'more'\n") do |pid, _|
+  run(first, "puts 'more'\n") do |pid, _, feed|
+    feed.call
     Process.kill(name, pid)
     sleep 0.3
   end
@@ -50,16 +52,26 @@ signal("INT", "puts 'ran'\n#{FILL}puts 'ha")
 signal("TERM", "puts 'ran'\n#{FILL}")
 signal("WINCH", "puts 'ran'\n#{FILL}")
 
-# a read that would block waits for the rest of the line
-run("puts 'ran'\n#{FILL}puts 'ha", "lf'\n") do |_, in_r|
+# a read that would block waits for the rest of the line. O_NONBLOCK is set
+# after spawn, which clears it, and before the first write, so the read that
+# finds the pipe empty does not block
+run("puts 'ran'\n#{FILL}puts 'ha", "lf'\n") do |_, in_r, feed|
   in_r.fcntl(Fcntl::F_SETFL, in_r.fcntl(Fcntl::F_GETFL) | Fcntl::O_NONBLOCK)
+  feed.call
   sleep 0.3
 end
 
 # a directory, a file open for writing and a closed stdin
-[File.open("."), File.open(File::NULL, "w"), :close].each do |input|
+[".", File::NULL, nil].each do |path|
   err_r, err_w = IO.pipe
-  status = finish(spawn(RbConfig.ruby, "-", in: input, err: err_w))
-  err_w.close
-  p [err_r.read, status.exitstatus, status.termsig]
+  input = path ? File.open(path, path == "." ? "r" : "w") : :close
+  begin
+    status = finish(spawn(RbConfig.ruby, "-", in: input, err: err_w))
+    err_w.close
+    p [err_r.read, status.exitstatus, status.termsig]
+  ensure
+    err_r.close
+    err_w.close
+    input.close if path
+  end
 end

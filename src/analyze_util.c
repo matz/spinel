@@ -8195,8 +8195,9 @@ int name_is_synth_method(Compiler *c, const char *m) {
   }
   /* the class method a run-time site's block statements move to
      (cn_rt_body), known by the mark on its DefNode */
-  for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
-    if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
+  if (sp_streq(m, RT_BODY_METHOD_NAME))
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
   /* the method a hook block's def moves to (desugar_hook_defs), known by the
      mark on its DefNode */
   if (strncmp(m, "__spinel_hd_", 12) == 0)

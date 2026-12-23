@@ -21108,7 +21108,10 @@ void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *s
   cg_pre_leave(saved);
 
   if (pre.len) buf_printf(b, "({ %s", pre.p);
-  if (m->is_proc_form && !(super_from && box) && !read_bytes) emit_reopen_pf_result(c, id, mi, call.p, b);
+  /* (a method no call passes a count it takes has no function: the arity raise in pre is the arm; a proc form is never marked reachable) */
+  if (pre.len && !m->reachable && !m->is_proc_form)
+    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, repr_as_ty(c, id)));
+  else if (m->is_proc_form && !(super_from && box) && !read_bytes) emit_reopen_pf_result(c, id, mi, call.p, b);
   else if (box) emit_boxed_ret_call(c, m, call.p, b);
   else if (read_bytes) buf_printf(b, "sp_strbuf_read(%s)", call.p);
   else buf_puts(b, call.p);

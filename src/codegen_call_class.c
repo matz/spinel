@@ -1345,20 +1345,60 @@ static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *
   emit_str_literal(b, qb);
   buf_puts(b, "), sp_box_nil())");
 }
-/* A reopened method answers only below its defining class. Check the
-   builtin surface as well when no reopening matches. */
-static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, Buf *b) {
+/* A reopened method answers only below its defining class. A program's own
+   exception class with a public method of the name answers too, matched by
+   its name. Check the builtin surface as well when neither matches. */
+static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm, int all, Buf *b) {
   int xn;
   CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
-  if (!xn) return 0;
+  int held = 0;
+  const ExcRespond *er = xn ? cplan_exc_respond(c, id, qm, xr, xn, &held) : NULL;
+  if (!xn || (all >= 0 && !er)) { free(xr); return 0; }
   int xt = ++g_tmp;
   buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
   emit_expr(c, recv, b);
   buf_puts(b, "); ");
+  /* (include_all, where given: a private method of the program's answers to it) */
+  if (all >= 0) { buf_printf(b, "int _ia%d = ", xt); emit_cond(c, all, b); buf_puts(b, "; "); }
   char xcls[64]; snprintf(xcls, sizeof xcls, "(_t%d ? _t%d->cls_name : NULL)", xt, xt);
   int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
+  /* (a reopening that makes the name private or protected shows it to include_all alone, but for a name
+     the builtin class has itself. Where a body that touches the name may run after the query, a query with no
+     second argument reads no visibility) */
+  int tables = held || all >= 0, unlisted = tables && er->arms_priv;
+  if (unlisted) buf_printf(b, "static const char _xv%d[] = {%s}; ", pk, er->arms_priv);
+  Buf shown; memset(&shown, 0, sizeof shown);
+  if (!unlisted) buf_printf(&shown, "_xi%d >= 0", pk);
+  else {
+    buf_printf(&shown, "(_xi%d >= 0 && (", pk);
+    if (all >= 0) buf_printf(&shown, "_ia%d || ", xt);
+    char xv0[32]; snprintf(xv0, sizeof xv0, "_t%d", xt);
+    buf_printf(&shown, "!_xv%d[_xi%d] || (_t%d && sp_poly_responds_builtin(", pk, pk, xt);
+    emit_boxed_text(c, TY_EXCEPTION, xv0, &shown);
+    buf_puts(&shown, ", \"");
+    emit_c_escaped(&shown, qm);
+    buf_puts(&shown, "\"))))");
+  }
   free(xr);
-  buf_printf(b, "(_xi%d >= 0 || (_t%d && sp_poly_responds_builtin(", pk, xt);
+  /* (a class of the program's that makes the name private or undefines it hides the reopening's method) */
+  buf_puts(b, "(");
+  if (tables && er->hidden) {
+    buf_printf(b, "(!(_t%d && sp_str_in_list(_t%d->cls_name, (const char *const[]){", xt, xt);
+    buf_puts(b, er->hidden);
+    buf_printf(b, "NULL})) && %s) || ", shown.p);
+  }
+  else buf_printf(b, "%s || ", shown.p);
+  free(shown.p);
+  /* (the public ones first, then those include_all alone counts) */
+  for (int priv = 0; priv <= (all >= 0); priv++) {
+    if (!er || !er->own[priv]) continue;
+    buf_puts(b, "(");
+    if (priv) buf_printf(b, "_ia%d && ", xt);
+    buf_printf(b, "_t%d && sp_str_in_list(_t%d->cls_name, (const char *const[]){", xt, xt);
+    buf_puts(b, er->own[priv]);
+    buf_puts(b, "NULL})) || ");
+  }
+  buf_printf(b, "(_t%d && sp_poly_responds_builtin(", xt);
   char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
   emit_boxed_text(c, TY_EXCEPTION, xv, b);
   buf_puts(b, ", \"");
@@ -1599,7 +1639,8 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       if (boxed) buf_puts(b, ")");
       return 1;
     }
-    if (qm && recv >= 0 && rt == TY_EXCEPTION && argc == 1 && emit_exc_respond_to(c, recv, qm, b)) return 1;
+    if (qm && recv >= 0 && rt == TY_EXCEPTION && (argc == 1 || argc == 2) &&
+        emit_exc_respond_to(c, id, recv, qm, argc == 2 ? argv[1] : -1, b)) return 1;
     /* true or false where TrueClass or FalseClass defines the name: the
        value picks its class's answer */
     int bta, bfa, bia = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,

@@ -1838,6 +1838,21 @@ int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
 int exc_own_eq_name(Compiler *c, const char *name);
 int exc_own_object_call(Compiler *c, int id, const char *name);
+/* What `e.respond_to?(:name)` on a rescued value asks of the program's classes, by the final tables: the classes as C
+   text (`"A", "B", `), NULL for none. Kept by name. */
+typedef struct {
+  char *arms_priv;   /* for each arm of cplan_exc_arms, 1 where include_all alone counts it; NULL where none is so */
+  char *hidden;      /* the classes that make the name private or undefine it, hiding a reopening's method */
+  char *own[2];      /* the classes that have a method of the name: public, and those include_all alone counts */
+  int from;          /* the first top-level statement whose queries find it so (exc_order_from) */
+} ExcRespond;
+/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
+   builtins/ gives some exceptions. */
+const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held);
+void exc_order_note(Compiler *c);   /* reads the program as written, ahead of each pass */
+void exc_order_free(Compiler *c);
+void exc_responds_free(Compiler *c);
+int cplan_exc_object_reopened(Compiler *c, int id, int k, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
 int exc_attr_written(Compiler *c, const char *name, int argc);
 const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */

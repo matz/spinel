@@ -1956,6 +1956,15 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          subtree, so the result covers them all (a yielding one answers this
          call's block, not its last splice's) */
       *out = dispatch_ret_over(c, cid, name, 0, mi, r, id);
+      /* (an exception reopening's method is picked among the reopenings by the runtime class, which the call
+         answers: boxed where one answers another type, as infer_exception_call has it) */
+      if (cplan_exc_object_reopened(c, id, cid, name)) {
+        int n;
+        CplanExcArm *arms = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+        for (int q = 0; q < n; q++)
+          if (method_call_ret(c, arms[q].mi, id) != *out) { *out = TY_POLY; break; }
+        free(arms);
+      }
       return 1;
     }
     if (is_text_conversion(name)) { *out = TY_STRING; return 1; }

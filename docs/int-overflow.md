@@ -182,8 +182,8 @@ cc app.c -DSP_INT_OVERFLOW_MODE_WRAP -ffp-contract=off -fno-delete-null-pointer-
   -Ilib libspinel_rt.a -lm -o app
 ```
 
-With gcc 11 or 12, add `-fno-tree-sra` as well: their scalar replacement of
-aggregates loses a boxed value in Spinel's C. `spinel app.rb --print-build`
+With gcc 11 or 12, add `-fno-tree-sra -fno-tree-dce` as well: their dead code
+elimination drops a call in Spinel's C that has to run. `spinel app.rb --print-build`
 lists every flag the driver would pass.
 
 ## See also

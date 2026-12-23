@@ -63640,7 +63640,8 @@ static NtWalkAction ceb_scan(const NodeTable *nt, int id, int depth, void *ud) {
       if (sp_streq(cn, s->names[i])) { s->bad = 1; return NT_WALK_STOP; }
     /* (a name defined nowhere: NameError's message names the scope the
        lookup started in) */
-    int known = cn && (builtin_class_id(cn) || is_builtin_module_name(cn));
+    /* (or a value the runtime defines, ARGV, ENV, STDOUT) */
+    int known = cn && (builtin_class_id(cn) || is_builtin_module_name(cn) || is_runtime_const_name(cn));
     for (int i = 0; cn && !known && i < s->ntop; i++) known = sp_streq(cn, s->top[i]);
     if (!known) { s->bad = 1; return NT_WALK_STOP; }
     return NT_WALK_CONTINUE;
@@ -63829,9 +63830,10 @@ int desugar_class_eval_value_hoist(Compiler *c) {
     int body = nt_ref(nt, blk, "body"), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn < 1) continue;
-    int defs = 1;
-    for (int i = 0; i < bn && defs; i++) defs = nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0;
-    if (!defs || !nt_str(nt, bb[bn - 1], "name")) continue;
+    /* (a block whose last statement is a def, whatever runs ahead of it: the statement form takes the block as it
+       takes any, desugar_class_eval_block_stmts) */
+    int last = bb[bn - 1];
+    if (nt_kind(nt, last) != NK_DefNode || nt_ref(nt, last, "receiver") >= 0 || !nt_str(nt, last, "name")) continue;
     if (!par) par = nt_parents(nt);
     if (!par) break;
     /* (the statement it stands in, of a class or module body, or the top level's) */

@@ -5284,7 +5284,11 @@ const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc
    p can answer for a boxed one? The typed call counts the arguments itself. */
 int poly_kind_answers(Compiler *c, const PolyRowKind *p, const char *name) {
   if (p->kind == TY_DIR && !an_program_makes_dir(c)) return 0;
-  return !poly_kind_reads_copy(p->kind, name) && core_method_vis(p->cls, name, 1, NULL) == 1;
+  /* (a method of every object's is served, or refused, for the boxed receiver itself: define_singleton_method) */
+  const char *own = NULL;
+  if (core_method_vis(p->cls, name, 1, &own) != 1 || !own) return 0;
+  if (sp_streq(own, "Kernel") || sp_streq(own, "Object") || sp_streq(own, "BasicObject")) return 0;
+  return !poly_kind_reads_copy(p->kind, name);
 }
 
 /* A boxed value of one of poly_row_kinds answers a name its kind's row states, when no rule

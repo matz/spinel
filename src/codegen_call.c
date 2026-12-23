@@ -26559,8 +26559,36 @@ void emit_call(Compiler *c, int id, Buf *b) {
   class_arg_leave(saved);
 }
 
+/* A marked remove_const (an_const_removals): the value, the flag cleared
+   (the slot keeps the value rooted) */
+static int emit_const_removal(Compiler *c, int id, Buf *b) {
+  int rm = (int)nt_int(c->nt, id, "const_removes", 0);
+  if (!rm) return 0;
+  const LocalVar *lv = &c->consts[rm - 1];
+  int owner = (int)nt_int(c->nt, id, "const_removes_from", 0) - 1;
+  const char *on = owner >= 0 ? class_ruby_name(c, owner) : "Object";
+  const char *leaf = const_key_leaf(lv->name);
+  char msg[400]; snprintf(msg, sizeof msg, "constant %s::%s not defined", on, leaf);
+  buf_puts(b, "(");
+  if (program_freezes_class(c))
+    buf_printf(b, "(void)(sp_class_frozen_id(%d) ? (sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"), 0) : 0), ",
+               owner >= 0 ? owner : builtin_class_id("Object"),
+               owner >= 0 && comp_class_is_module(c, &c->classes[owner]) ? "Module" : "Class", on);
+  buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", (sp_exc_stage_name(", lv->name);
+  emit_str_literal(b, leaf);
+  buf_puts(b, "), ");
+  emit_str_literal(b, msg);
+  buf_printf(b, "))), cst_%s__set = 0, ", lv->name);
+  HolderRef h;
+  if (holder_const(c, -1, lv->name, &h) && h.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", lv->name);
+  else buf_printf(b, "cst_%s", lv->name);
+  buf_puts(b, ")");
+  return 1;
+}
+
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
+  if (emit_const_removal(c, id, b)) return;
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;

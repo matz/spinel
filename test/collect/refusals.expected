@@ -4134,6 +4134,42 @@ spinel: test/reject/reinit_base_typed_receiver.rb:9: a method calls initialize o
 spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_bound_subclass_initialize.rb [promote] rc=1
 spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
+== test/reject/remove_const_computed_name.rb [default] rc=1
+spinel: test/reject/remove_const_computed_name.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_computed_name.rb [promote] rc=1
+spinel: test/reject/remove_const_computed_name.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_in_block.rb [default] rc=1
+spinel: test/reject/remove_const_in_block.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_in_block.rb [promote] rc=1
+spinel: test/reject/remove_const_in_block.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_inherited.rb [default] rc=1
+spinel: test/reject/remove_const_inherited.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_inherited.rb [promote] rc=1
+spinel: test/reject/remove_const_inherited.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_module_keyword.rb [default] rc=1
+spinel: test/reject/remove_const_module_keyword.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_module_keyword.rb [promote] rc=1
+spinel: test/reject/remove_const_module_keyword.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_or_write.rb [default] rc=1
+spinel: test/reject/remove_const_or_write.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_or_write.rb [promote] rc=1
+spinel: test/reject/remove_const_or_write.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_shadowed_name.rb [default] rc=1
+spinel: test/reject/remove_const_shadowed_name.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/remove_const_shadowed_name.rb [promote] rc=1
+spinel: test/reject/remove_const_shadowed_name.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: 1 refusal, nothing written
 == test/reject/remove_runtime_name_builtin_behind.rb [default] rc=1
 spinel: test/reject/remove_runtime_name_builtin_behind.rb:4: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
 == test/reject/remove_runtime_name_builtin_behind.rb [promote] rc=1

@@ -9341,10 +9341,16 @@ static int dedit_plain(Compiler *c, int id) {
          k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_SymbolNode || k == NK_StringNode;
 }
 /* Name argument a as a C string into b: 0 where it is not a Symbol or a String */
+/* The name a Symbol or String literal names: the one the program wrote where the literal now names a Method
+   wrapper (`public_method(:m)` reads `:__bam_<n>`, whose bam_sym is m) */
+static const char *dedit_literal_name(const NodeTable *nt, int a) {
+  const char *w = nt_str(nt, a, "bam_sym");
+  return w ? w : nt_str(nt, a, nt_kind(nt, a) == NK_SymbolNode ? "value" : "content");
+}
 static int dedit_emit_name(Compiler *c, int a, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, a) == NK_SymbolNode || nt_kind(nt, a) == NK_StringNode) {
-    const char *v = nt_str(nt, a, nt_kind(nt, a) == NK_SymbolNode ? "value" : "content");
+    const char *v = dedit_literal_name(nt, a);
     if (!v) return 0;
     buf_puts(b, "\""); emit_c_escaped(b, v); buf_puts(b, "\"");
     return 1;
@@ -9451,7 +9457,7 @@ static int dedit_observer_kind(Compiler *c, int id) {
   /* (a method an edit closed is no public one) */
   /* (a literal public_method is a `method` that captures a public one, desugar_public_method) */
   if ((sp_streq(nm, "public_method") || sp_streq(nm, "public_instance_method") ||
-       (sp_streq(nm, "method") && nt_int(nt, id, "public_capture", 0))) && an == 1 &&
+       ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_int(nt, id, "public_capture", 0))) && an == 1 &&
       (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)))
     return 4;
   return 0;
@@ -9479,13 +9485,13 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, in
   const NodeTable *nt = c->nt;
   const char *cnm = nt_str(nt, id, "name");
   int an; const int *av = nt_call_args(nt, id, &an);
-  int on_class = kind == 2 || (kind == 4 && sp_streq(cnm, "public_instance_method"));
+  int on_class = kind == 2 || (kind == 4 && (sp_streq(cnm, "public_instance_method") || sp_streq(cnm, "instance_method")));
   if (kind == 3) dedit_lister_mask(cnm, &on_class);
   int cell = -2, inh = 1, recv = nt_ref(nt, id, "receiver");
   if (kind != 3) {
     NodeKind ak = nt_kind(nt, av[0]);
     if (ak == NK_SymbolNode || ak == NK_StringNode) {
-      cell = dedit_cell(c, nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"));
+      cell = dedit_cell(c, dedit_literal_name(nt, av[0]));
       /* (a name no guarded method has: an undef of it is refused where it runs) */
       if (cell < 0) { g_de.read[id] = 1; return 0; }
     }

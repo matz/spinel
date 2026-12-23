@@ -1,0 +1,9 @@
+key
+value
+blk
+8
+{7 => 8}
+2
+{1 => 2}
+"no implicit conversion of Integer into Proc"
+{1 => 2}

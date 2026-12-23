@@ -38,3 +38,13 @@ p({ k => :h }[k])
 p({ k => :h }[H.new(1)])
 p({ Pl.new(7) => :pl }[Pl.new(7)])
 p [Pl.new(1), Pl.new(1)].uniq.size
+
+# defaults that read the object
+class Rd
+  attr_accessor :n
+  def initialize(n) = @n = n
+  def hash(s = @n) = s
+  def eql?(o, y = @n) = y == o.n
+end
+p({ Rd.new(1) => :rd }[Rd.new(1)])
+p [Rd.new(1), Rd.new(1), Rd.new(2)].uniq.size

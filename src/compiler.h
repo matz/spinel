@@ -2142,6 +2142,7 @@ typedef struct {
   /* an ivar of a builtin value can be written (desugar_builtin_ivars): a
      reflective read, list or copy of an Array, a Hash or a Random asks the
      runtime's map (sp_bivar_*), and the boxed set gains its builtin arm */
+  int ivar_remove_named_made;   /* codegen wrote sp_ivar_remove_named */
   int bivar_table;
   /* per-arm facts (#7483, analyze_arm.c): a block's body typed under one
      arm's type for its first parameter, recorded once by the analysis */
@@ -2161,6 +2162,8 @@ typedef struct {
     unsigned char *flags;
     int n, cap;
     int any;
+    int removes_any;   /* a remove_instance_variable of a computed name: PRES_REMOVED of every name */
+    int removes_unbounded;   /* one of them has a receiver whose classes can't be bounded */
     int *dyn;
     int ndyn, cdyn;
     int seen;

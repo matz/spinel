@@ -59444,8 +59444,8 @@ static void an_presence_recv(Compiler *c, int id, int how) {
   for (int i = 0; ks && i < n; i++) an_presence_class(c, id, ks[i], how, 0);
   if (how && (!ks || n == 0)) c->pres.list_any = 1;
 }
-/* A boxed removal of a literal name whose receiver's classes cannot be bounded
-   may reach any class that declares the ivar: each keeps its assigned flag
+/* A boxed removal whose receiver's classes cannot be bounded may reach any
+   class that declares the ivar (any ivar, where the name is computed): each keeps its assigned flag
    (is seen), so the removal can take the slot back (emit_poly_ivar_remove). */
 static void an_presence_remove_unbounded(Compiler *c, int id, int r, int a) {
   const NodeTable *nt = c->nt;
@@ -59454,9 +59454,12 @@ static void an_presence_remove_unbounded(Compiler *c, int id, int r, int a) {
   if (rt != TY_POLY && rt != TY_EXCEPTION) return;
   int an = 0; const int *av = nt_arr(nt, a, "arguments", &an);
   NodeKind k0 = an == 1 ? nt_kind(nt, av[0]) : NK_NONE;
-  if (!nt_is_str_or_sym_kind(k0)) return;
+  if (an != 1) return;
   int n = 0; const int *ks = rt == TY_POLY ? poly_recv_classes(c, id, &n) : NULL;
   if (rt == TY_EXCEPTION || (ks && n > 0)) return;
+  /* (a computed name marks every class with an ivar, once after the walk: a pass over the classes at each
+     site grew with sites times classes) */
+  if (!nt_is_str_or_sym_kind(k0)) { c->pres.removes_unbounded = 1; return; }
   const char *sym = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
   for (int k = 0; sym && k < c->nclasses; k++)
     if (comp_inst_ivar_index(&c->classes[k], sym) >= 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
@@ -59511,6 +59514,8 @@ static void an_presence_writes(Compiler *c, int id) {
     }
     else if (is_ivar_remove_name(nm) && (nt_is_str_or_sym_kind(k0)))
       comp_pres_note(c, nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content"), PRES_REMOVED);
+    else if (is_ivar_remove_name(nm) && ac == 1)
+      c->pres.removes_any = 1;
     else if (is_send_family(nm) || is_method_ref_name(nm)) {
       const char *wn = is_send_family(nm) ? call_sent_name(nt, id, NULL) : k0 == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
       if (wn && name_is_plain_setter(wn)) an_presence_note_ivar(c, wn, strlen(wn) - 1, PRES_UNMARKED);
@@ -59794,6 +59799,8 @@ static void an_phase_value_types(Compiler *c) {
     if (nt_kind(c->nt, id) == NK_CallNode) vt_freeze_marks(c, id);
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) != NK_NONE) an_presence_observe(c, id);
+  for (int k = 0; c->pres.removes_unbounded && k < c->nclasses; k++)
+    if (c->classes[k].nivars > 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
   ivar_order_forget(c);
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);

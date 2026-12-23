@@ -18952,6 +18952,57 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
+/* sp_ivar_remove_named(obj, name): each class removes by the name over its
+   own ivars; the other receivers answer as emit_poly_ivar_remove's do.
+   Written once, for the boxed sites of a computed name: a switch at each
+   site grew with sites times classes. */
+static void emit_ivar_remove_named_fn(Compiler *c, int id) {
+  Buf f; memset(&f, 0, sizeof f);
+  int tv = ++g_tmp;
+  char syv[24], out[24];
+  snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
+  buf_printf(&f, "static sp_RbVal sp_ivar_remove_named(sp_RbVal _t%d, sp_sym %s) {\n", tv, syv);
+  buf_printf(&f, "sp_RbVal %s = sp_box_nil(); int _ivf%d = 0; if (_t%d.tag == SP_TAG_OBJ) switch (", out, tv, tv);
+  emit_ivar_switch_key(c, tv, &f);
+  buf_puts(&f, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ck = &c->classes[k];
+    if (!ck->instantiated || ck->is_native_class || is_builtin_reopen(ck->name)) continue;
+    char held[200];
+    snprintf(held, sizeof held, comp_ty_value_obj(c, ty_object(k)) ? "(*(sp_%s *)_t%d.v.p)" : "((sp_%s *)_t%d.v.p)", ck->c_name, tv);
+    buf_printf(&f, "\n case %d: { _ivf%d = 1; ", k, tv);
+    emit_ivar_remove_by_name(c, id, k, held, syv, out, &f);
+    buf_puts(&f, "} break;");
+  }
+  buf_printf(&f, "\n case SP_BUILTIN_OBJECT: _ivf%d = 1; %s = sp_Object_ivar_remove((sp_Object *)_t%d.v.p, %s); break;", tv, out, tv, syv);
+  if (c->bivar_table) buf_printf(&f, " default: if (_t%d.cls_id < 0) { _ivf%d = 1; %s = sp_bivar_remove(_t%d, %s); } break;", tv, tv, out, tv, syv);
+  buf_printf(&f, " } else if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg_args(\"remove_instance_variable\", _t%d, 1, (sp_RbVal[]){sp_box_sym(%s)}));\n", tv, tv, syv);
+  if (c->bivar_table) buf_printf(&f, "else { _ivf%d = 1; %s = sp_bivar_remove(_t%d, %s); }\n", tv, out, tv, syv);
+  buf_printf(&f, "if (!_ivf%d) sp_bivar_frozen_check(_t%d);\n", tv, tv);
+  buf_printf(&f, "if (!_ivf%d) sp_raise_cls(\"NameError\", sp_sprintf(\"instance variable %%s not defined\", sp_sym_to_s(%s)));\n", tv, syv);
+  buf_printf(&f, "return %s;\n}\n", out);
+  buf_puts(&g_pbuf.pd_protos, "static sp_RbVal sp_ivar_remove_named(sp_RbVal, sp_sym);\n");
+  buf_puts(&g_pbuf.pd_defs, f.p);
+  free(f.p);
+  c->ivar_remove_named_made = 1;
+}
+
+/* remove_instance_variable(name) on a boxed receiver, the name read at run
+   time */
+static void emit_poly_ivar_remove_computed(Compiler *c, int id, int recv, TyKind rt, int arg, Buf *b) {
+  if (!c->ivar_remove_named_made) emit_ivar_remove_named_fn(c, id);
+  int tv = ++g_tmp;
+  char out[24];
+  snprintf(out, sizeof out, "_ivr%d", tv);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+  char syv[24]; snprintf(syv, sizeof syv, "_sy%d", tv);
+  emit_ivar_name_check(syv, b);
+  buf_printf(b, "sp_RbVal %s = sp_ivar_remove_named(_t%d, %s); ", out, tv, syv);
+  emit_ivar_reflect_answer(c, id, out, b);
+}
+
 static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, int *out) {
   /* an exception class of the program's that defines the method answers it */
   if (rt == TY_EXCEPTION && exc_class_defines(c, id, name)) return 0;
@@ -19108,6 +19159,14 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       *out = 1; return 1;
     }
     if (sym) { emit_poly_ivar_remove(c, id, recv, rt, sym, b); *out = 1; return 1; }
+  }
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && is_ivar_remove_name(name) && argc == 1 &&
+      nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
+      nt_kind(nt, argv[0]) != NK_SplatNode &&
+      /* (where no method of the program's has the name, no class is asked: each ask walks them) */
+      (!an_user_defines_method(c, name) || (!poly_class_defines(c, name) && poly_ivar_builtin_arm(c, id, name)))) {
+    emit_poly_ivar_remove_computed(c, id, recv, rt, argv[0], b);
+    *out = 1; return 1;
   }
   /* instance_variable_set(:@x, v) on a POLY receiver with a literal name: the
      write twin of the dispatch below. The value is evaluated once, then

@@ -2078,10 +2078,13 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
         int mi = zero_arg ? pc[ki].mi : cplan_method_target(c, id, k, name, 0, NULL);
         if (mi < 0) continue;
         Scope *cm = &c->scopes[mi];
-        /* a yielding candidate is reachable through its proc form */
-        if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) continue;
+        /* a yielding candidate is reachable through its proc form; a reopened builtin's arm calls the proc form
+           it has whether or not reachability has reached it yet (a version entry's, which the guard of a prepend
+           over it makes: emit_poly_user_arm) */
+        int pf_arm = class_is_prim_reopen(c, k) && scope_proc_form_of(c, mi) >= 0;
+        if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi) && !pf_arm) continue;
         if ((cm->blk_param && cm->blk_param[0] && !cm->yields) ||
-            scope_needs_proc_form(c, mi)) {
+            scope_needs_proc_form(c, mi) || pf_arm) {
           /* `&blk` that survived the forwarding resolution names a REAL
              proc (this function's own block param), not a literal to
              materialize: write the proc expression itself. */

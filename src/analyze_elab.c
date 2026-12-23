@@ -23963,6 +23963,26 @@ static const char *lr_feat_lit_name(const NodeTable *nt, int arg) {
    method that is a statement of the module's own body, runs whenever the
    body does, and comes before p. Any other call of the method that may
    reach the module leaves it unknown. */
+/* Is ivar write w in a singleton method (`def self.m`, a statement of a class or module body) of another class or
+   module than module mod, whose self is never mod? (A module's singleton method has that module for self, a
+   class's the class or a subclass, neither of them a module.) */
+static int lr_feat_write_elsewhere(Compiler *c, int mod, int w) {
+  const NodeTable *nt = c->nt;
+  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) || !c->classes[mod].name) return 0;
+  const int *par = comp_parent_map(c);
+  int d = par[w];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_block_kind(k) || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+    d = par[d];
+  }
+  int rv = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
+  if (rv < 0 || nt_kind(nt, rv) != NK_SelfNode) return 0;
+  int st = par[d], body = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
+  if (body < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, body))) return 0;
+  const char *key = class_def_key(c, body);
+  return key && !sp_streq(key, c->classes[mod].name);
+}
 static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, LoadPoint p, int *lit, int *frame) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -23981,7 +24001,7 @@ static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, Load
     NodeKind wk = nt_kind(nt, id);
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, iv)) continue;
-    if (lr_feat_accessor_write(nt, id)) continue;
+    if (lr_feat_accessor_write(nt, id) || lr_feat_write_elsewhere(c, mod, id)) continue;
     if (w >= 0 || wk != NK_InstanceVariableWriteNode) return 0;
     w = id;
   }

@@ -20587,12 +20587,9 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
      box_lift_marked finds the same way */
   if (nt_kind(nt, v) == NK_ParenthesesNode && vp_one(nt, v, VPS_NONE, &v) != VP1_NODE) return 0;
   TyKind vt = infer_type(c, v);
-  /* an empty literal's kind is what its uses store, this one among them,
-     and so is a local's that only empty literals are written */
-  int en = 0;
-  if (nt_kind(nt, v) == NK_ArrayNode && (nt_arr(nt, v, "elements", &en), en == 0)) return 0;
-  if (nt_kind(nt, v) == NK_LocalVariableReadNode &&
-      local_all_writes_empty_array(c, comp_scope_of(c, v), nt_str(nt, v, "name"))) return 0;
+  /* (an empty literal, and a local only empty literals are written, are followed as any other: its own uses gave
+     it its kind, and a store through the box that it cannot hold makes it the general Array, as an Array on a
+     way its own uses do not follow is) */
   NodeKind vk = nt_kind(nt, v);
   int cond = vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode || vk == NK_CaseMatchNode || vk == NK_OrNode ||
              vk == NK_AndNode || vk == NK_BeginNode || vk == NK_RescueModifierNode || vk == NK_ParenthesesNode;

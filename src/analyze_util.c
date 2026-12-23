@@ -6767,11 +6767,11 @@ static int bp_in_present_branch(Compiler *c, int id, int body, const char *xn) {
   }
   return 0;
 }
-/* Is the forward `&xn` of call id, in a method whose block parameter is xn,
-   after a body statement that returns when that block is nil
-   (bp_nil_guard_stmt), or in a branch taken only when it is present
-   (bp_in_present_branch)? The block it forwards is never nil, whatever the
-   calls of the method pass. */
+/* Is the forward `&xn` of call id, in a method whose block parameter is xn
+   and which writes no other value into it, after a body statement that
+   returns when that block is nil (bp_nil_guard_stmt), or in a branch taken
+   only when it is present (bp_in_present_branch)? The block it forwards is
+   never nil, whatever the calls of the method pass. */
 static int fwd_block_guarded(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
@@ -6779,7 +6779,7 @@ static int fwd_block_guarded(Compiler *c, int id) {
   if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
   Scope *s = comp_scope_of(c, id);
   const char *xn = nt_str(nt, ex, "name");
-  if (!s || s->def_node < 0 || !s->blk_param || !xn || !sp_streq(s->blk_param, xn)) return 0;
+  if (!s || s->def_node < 0 || !s->blk_param || !xn || !sp_streq(s->blk_param, xn) || an_block_param_written(c, s, xn)) return 0;
   int body = nt_ref(nt, s->def_node, "body"), n = 0;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   if (!st) return 0;
@@ -7014,7 +7014,8 @@ int an_fwd_block_may_be_nil(Compiler *c, int id) {
      `if (__bam_b)` arm, fwd_non_nil) never answers without one */
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_int(c->nt, blk, "fwd_non_nil", 0))
     return 0;
-  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT);
+  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT) &&
+         !fwd_block_guarded(c, id);
 }
 /* See analyze.h. */
 int an_fwd_block_is_named_param(Compiler *c, int id) {
@@ -7199,10 +7200,6 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
       any = 1;
     }
   return any;
-}
-/* See analyze.h. */
-int an_fwd_block_never_nil(Compiler *c, int id) {
-  return !an_fwd_block_may_be_nil(c, id) || fwd_block_guarded(c, id);
 }
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,

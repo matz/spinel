@@ -1083,6 +1083,19 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
 static int cplan_root_keeps_builtin(Compiler *c, int call, const char *cls, const char *name) {
   return builtin_answers_ahead_of(cls, name, NULL) && cplan_in_closure(c, call, 1);
 }
+/* Is a def of the program's cls's `name` there at every state the call may meet, though the record cannot tell which
+   one: the first of cls's history a def that ran for sure before the call can first run, and every later one a def
+   too, no undef nor removal (a def in a loop's body or a rescue clause that may not run)? The method's entry picks the
+   version by its cells, and the builtin's never answers there. */
+static int cplan_root_defs_cover(Compiler *c, int call, int cls, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  if (n < 1) return 0;
+  for (int k = 0; k < n; k++)
+    if (vs[k].v->kind != LR_DEF || vs[k].v->unplaced) return 0;
+  const LrDef *d0 = vs[0].v;
+  return !d0->may && nt_kind(c->nt, d0->node) == NK_DefNode && elab_def_before_call(c, call, d0->node) == 1;
+}
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
    CORE_NILCLASS) that call `call` runs, on an instance of builtin class cls
    (a program object's: its chain's builtin root; NULL: one the root does not
@@ -1110,9 +1123,11 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
       (comp_scope_is_prelude(c, mi) || cplan_window_version(c, call, c->scopes[mi].class_id, name, 0, 1) < 0)) return;
   /* Where the builtin has the name, the program's def answers only if the
      load record has it live at the call: a def under any condition, one that
-     runs or not, keeps the builtin's. */
+     runs or not, keeps the builtin's, unless a def of the program is there at every state the call may meet
+     (cplan_root_defs_cover). */
   if (mi >= 0 && c->scopes[mi].class_id >= 0 && builtin_answers_ahead_of(cls, name, NULL) &&
-      elab_method_at(c, c->scopes[mi].class_id, name, 0, elab_point_of(c, call), NULL) != ELAB_YES) return;
+      elab_method_at(c, c->scopes[mi].class_id, name, 0, elab_point_of(c, call), NULL) != ELAB_YES &&
+      !cplan_root_defs_cover(c, call, c->scopes[mi].class_id, name)) return;
   /* (Object's lookup also finds its modules' methods and the top level's,
      which a Numeric's or a NilClass's must not stand for) */
   if (mi >= 0 && (root == CORE_OBJECT || c->scopes[mi].class_id == rci)) cplan_set(p, mi, rci, UC_REOPEN, CP_DIRECT);

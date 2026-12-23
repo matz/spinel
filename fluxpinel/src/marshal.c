@@ -249,6 +249,21 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   return 1;
 }
 
+/* The class or module that a name in the stream tells: what the constant of
+   the path holds now, else a builtin one. */
+static FxClass *fx_marshal_class(const char *name) {
+  FxClass *k = fx_class_named(name);
+  if (k && (k->cls_id < FX_CLS_BASE || fx_kernel_cls(k->cls_id))) return k;
+  if (name[0] >= 'A' && name[0] <= 'Z') {
+    sp_sym last;
+    int first;
+    const FxClass *scope = fx_const_walk(L.object, name, 0, 1, 1, &last, &first);
+    sp_RbVal v;
+    if (scope && fx_const_path(scope, last, &v) && fx_class_value(v)) return fx_class_value(v);
+  }
+  return fx_builtin(name);
+}
+
 /* Into nil: a new instance of the class of the program with this name.
    Into an object: its ivars from iv, a boxed Array of name and value
    pairs. A name that no class of the program has goes to the kernel. */
@@ -258,8 +273,7 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
   *ok = 1;
   if (into.tag == SP_TAG_NIL) {
     FxClass *k;
-    FX_HOOKED(k = fx_class_named(name));
-    if (!k) FX_HOOKED(k = fx_builtin(name));
+    FX_HOOKED(k = fx_marshal_class(name));
     if (k && !k->is_module && fx_is_exc_class(k)) {
       sp_RbVal v;
       FX_HOOKED(v = fx_exc_alloc(k));
@@ -318,8 +332,7 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
   SP_GC_ROOT_RBVAL(data);
   if (into.tag == SP_TAG_NIL) {
     FxClass *k;
-    FX_HOOKED(k = fx_class_named(name));
-    if (!k) FX_HOOKED(k = fx_builtin(name));
+    FX_HOOKED(k = fx_marshal_class(name));
     if (!k) sp_raise_cls("ArgumentError", sp_sprintf("undefined class/module %s", name));
     if (k->is_module) sp_raise_cls("ArgumentError", sp_sprintf("%s does not refer to class", name));
     /* CRuby 4.0 loads no exception this way, whether or not it has the method */
@@ -340,6 +353,25 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
   return into;
 }
 
+/* The name of a class or a module that Marshal.dump writes (`c`, `m`):
+   NULL for one with no name of its own, with *shown the text of it. */
+static const char *fx_marshal_cls_name(sp_RbVal v, int *module, const char **shown) {
+  const FxClass *k = fx_class_value(v);
+  if (k->singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
+  *module = k->is_module;
+  *shown = k->name;
+  return k->anon || k->tmpname ? NULL : k->name;
+}
+
+static int fx_marshal_cls_of_name(const char *name, sp_RbVal *cls, int *module) {
+  FxClass *k;
+  FX_HOOKED(k = fx_marshal_class(name));
+  if (!k) return 0;
+  *cls = fx_class_box(k);
+  *module = k->is_module;
+  return 1;
+}
+
 /* Fills the vtable of the serializer: the slots that the kernel did not
    fill take the wrappers of the runtime, and the object slots are those
    above, which chain to the kernel. */
@@ -358,6 +390,8 @@ static void fx_marshal_init(void) {
   if (!sp_marshal_v.raise) sp_marshal_v.raise = sp_marv_raise;
   sp_marshal_v.records = 1;
   sp_marshal_v.exceptions = 1;
+  if (!sp_marshal_v.cls_name) sp_marshal_v.cls_name = fx_marshal_cls_name;
+  if (!sp_marshal_v.cls_of_name) sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;
   sp_marshal_v.obj_load = fx_marshal_obj_load;
   sp_marshal_v.user_load = fx_marshal_user_load;

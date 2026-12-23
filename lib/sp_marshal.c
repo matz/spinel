@@ -1225,7 +1225,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
       int ok = 0;
       sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
-      if (!ok) mar_raise("ArgumentError", "undefined class/module in Marshal.load");
+      if (!ok) mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
       SP_GC_ROOT_RBVAL(v);
       r->objs[id] = v;
       long n = sp_mar_rlong(r);
@@ -1246,7 +1246,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
       int ok = 0;
       sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
-      if (!ok) mar_raise("ArgumentError", "undefined class/module in Marshal.load");
+      if (!ok) mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
       SP_GC_ROOT_RBVAL(v);
       r->objs[id] = v;
       long n = sp_mar_rlong(r);

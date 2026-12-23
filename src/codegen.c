@@ -22769,31 +22769,51 @@ static int embedded_box_id(TyKind t, char *out, size_t n) {
                          snprintf(out, n, "SP_BUILTIN_POLY_ARRAY"); return 1;
   }
 }
-/* Does the program reopen an operator rb_cmpint asks of a `<=>` answer: `>`
-   or `<` of String, Symbol, true, false or a module or class every one has, or
-   String's or Symbol's own `<=>`? sp_cmpint_rest runs the builtin ones, which
-   the boxed operators answer without the program's, so such a program keeps
-   reading a String, Symbol or boolean answer as not comparable. */
-static int prog_reopens_cmpint_op(Compiler *c) {
-  static const char *const owners[] = { "String", "Symbol", "TrueClass", "FalseClass", "Comparable", "Object",
-                                        "Kernel", "BasicObject", NULL };
+/* The `<=>` answers whose own `> 0`, which rb_cmpint asks, is the program's:
+   a String's or a Symbol's by a `>` or `<=>` of its class (Comparable#> asks
+   `<=>`) or by Comparable's `>`; true's or false's by a `>` of its class or of
+   one every object has, which Comparable's hides from the other two. The
+   runtime cannot call that method on a boxed answer, so such an answer alone
+   stays not comparable; sp_cmpint_rest raises the builtin error for the rest.
+   (`<` is asked only once `>` has answered.) */
+enum { CMPINT_STR = 1, CMPINT_SYM = 2, CMPINT_TRUE = 4, CMPINT_FALSE = 8 };
+static int cmpint_reopened(Compiler *c) {
+  static const struct { const char *owner; int answers; } owners[] = {
+    { "String", CMPINT_STR }, { "Symbol", CMPINT_SYM }, { "Comparable", CMPINT_STR | CMPINT_SYM },
+    { "TrueClass", CMPINT_TRUE }, { "FalseClass", CMPINT_FALSE },
+    { "Object", CMPINT_TRUE | CMPINT_FALSE }, { "Kernel", CMPINT_TRUE | CMPINT_FALSE },
+    { "BasicObject", CMPINT_TRUE | CMPINT_FALSE } };
   mtab_enter(c);   /* (a survey of the program's reopenings, no call's own read) */
-  int found = 0;
-  for (int k = 0; !found && k < c->nclasses; k++) {
+  int mask = 0;
+  for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     int own = -1;
-    for (int i = 0; kn && owners[i]; i++) if (sp_streq(kn, owners[i])) { own = i; break; }
+    for (int i = 0; kn && i < (int)(sizeof owners / sizeof *owners); i++)
+      if (sp_streq(kn, owners[i].owner)) { own = i; break; }
     if (own < 0) continue;
-    found = cplan_op_hook(c, k, ">", 1).mi >= 0 || cplan_op_hook(c, k, "<", 1).mi >= 0 ||
-            (own <= 1 && cplan_op_hook(c, k, "<=>", 1).mi >= 0);
+    for (int o = 0; o < (own < 2 ? 2 : 1); o++) {
+      CplanClassHook h = cplan_op_hook(c, k, o ? "<=>" : ">", 1);
+      const char *dn = h.mi >= 0 && h.def_class >= 0 ? c->classes[h.def_class].name : NULL;
+      if (h.mi < 0) continue;
+      if (own < 2 && dn && (sp_streq(dn, "Object") || sp_streq(dn, "Kernel") || sp_streq(dn, "BasicObject"))) continue;
+      mask |= owners[own].answers;
+    }
   }
   mtab_leave(c);
-  return found;
+  return mask;
+}
+/* The end of a `<=>` arm whose boxed answer _r is no number */
+static void emit_cmpint_rest(int reopened, Buf *b) {
+  static const char *const test[] = { "sp_rbval_is_string(_r)", "_r.tag == SP_TAG_SYM",
+                                      "(_r.tag == SP_TAG_BOOL && _r.v.b)", "(_r.tag == SP_TAG_BOOL && !_r.v.b)" };
+  for (int i = 0; i < 4; i++)
+    if (reopened & (1 << i)) buf_printf(b, "      if (%s) { *comparable = FALSE; return 0; }\n", test[i]);
+  buf_puts(b, "      return sp_cmpint_rest(_r, comparable);\n");
 }
 
 static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {\n");
-  int cmpint_raw = !prog_reopens_cmpint_op(c);
+  int reopened = cmpint_reopened(c);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
   buf_puts(b, "  switch (a.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
@@ -23022,13 +23042,14 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "      if (!(%s)) { *comparable = FALSE; return 0; }\n", str_guard);
     if (builds) buf_puts(b, "      SP_GC_ROOT_RBVAL(b);\n");
     if (pre.p && pre.p[0]) buf_printf(b, "      %s\n", pre.p);
-    if (non_numeric && cmpint_raw && (m->ret == TY_STRING || m->ret == TY_SYMBOL || m->ret == TY_BOOL)) {
+    if (non_numeric && (m->ret == TY_STRING || m->ret == TY_SYMBOL || m->ret == TY_BOOL)) {
       /* a String, Symbol, true or false answer is read as rb_cmpint reads
          it (sp_cmpint_rest), boxed (a String one is the method's handle) */
       Buf call = {0}, bx = {0};
       buf_printf(&call, "%s(%s%s)", callee, selfarg, args.p ? args.p : "");
       emit_proc_arg_boxed_h(c, m->ret, m->ret == TY_STRING && repr_method_ret_is_handle(m), call.p, -1, &bx);
-      buf_printf(b, "      return sp_cmpint_rest(%s, comparable);\n", bx.p);
+      buf_printf(b, "      sp_RbVal _r = %s;\n", bx.p);
+      emit_cmpint_rest(reopened, b);
       free(call.p); free(bx.p);
     }
     else if (non_numeric) {
@@ -23079,8 +23100,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, "      if (_r.tag == SP_TAG_BIGINT) { *comparable = TRUE; return sp_bigint_sign((sp_Bigint *)_r.v.p); }\n");
       buf_puts(b, "      if (sp_poly_is_rational(_r) || sp_poly_is_brat(_r)) {"
                   " sp_int _c = sp_poly_cmp(_r, sp_box_int(0), comparable); return (_c > 0) - (_c < 0); }\n");
-      if (cmpint_raw) buf_puts(b, "      return sp_cmpint_rest(_r, comparable);\n");
-      else buf_puts(b, "      *comparable = FALSE; return 0;\n");
+      emit_cmpint_rest(reopened, b);
     }
     buf_puts(b, "    }\n");
     free(pre.p); free(args.p);

@@ -6833,16 +6833,9 @@ static sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) SP_UNUSED;
    incomparable. */
 static sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) SP_UNUSED;
 static SP_O0_INLINE sp_int sp_cmpint_rest(sp_RbVal r, sp_bool *comparable) {
-  /* rb_cmpint asks the answer's own `> 0`, then `< 0`: the boxed operators,
-     which take a reopened String#> or Symbol#< and else raise as CRuby does
-     ("comparison of String with 0 failed", no `>` for true) */
-  if (sp_rbval_is_string(r) || r.tag == SP_TAG_SYM || r.tag == SP_TAG_BOOL) {
-    SP_GC_ROOT_RBVAL(r);
-    *comparable = TRUE;
-    if (sp_poly_gt(r, sp_box_int(0))) return 1;
-    if (sp_poly_lt(r, sp_box_int(0))) return -1;
-    return 0;
-  }
+  if (sp_rbval_is_string(r) || r.tag == SP_TAG_SYM)
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", r.tag == SP_TAG_SYM ? "Symbol" : "String"));
+  if (r.tag == SP_TAG_BOOL) sp_raise_nomethod(sp_nomethod_msg(">", r));
   *comparable = FALSE; return 0;
 }
 static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {

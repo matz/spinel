@@ -9012,10 +9012,22 @@ int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected) {
   return 1;
 }
 
+/* Is call id `v.handle_interrupt(mask) { }` with a literal block: a class
+   method only Thread answers, with a block, whose mask is written as
+   keywords (`Object => :never`). Its arm takes a copy of the block. */
+static int cvb_mask_call(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  const char *nm = nt_str(nt, id, "name");
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nm && sp_streq(nm, "handle_interrupt");
+}
+/* Does call id's block keep it from cvb_split (any block but cvb_mask_call's)? */
+static int cvb_block_kept(const NodeTable *nt, int id) {
+  return nt_ref(nt, id, "block") >= 0 && !cvb_mask_call(nt, id);
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (recv < 0 || cvb_block_kept(nt, id) || nt_safe_nav(nt, id)) return 0;
   /* (a send's arm that picks the object's own method or Kernel's function already, dsend_kernel_short_guard: Kernel's
      module object is one of the others) */
   if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
@@ -9036,7 +9048,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   const char *carg = nt_int(nt, id, "dyn_arm", 0) ? NULL : cvb_const_arg(nt, nm, argc, argv);
   if (rty != TY_POLY && !(cls_typed && (carg || reflect || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
   /* not a keyword hash: its `**h` the boxed dispatch already counts as the run time's arguments */
-  if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0 || bop_class_answers(nm, argc, 0)) return 0;
+  if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || (nt_argv_kwh(nt, argv, argc) >= 0 && !cvb_mask_call(nt, id)) ||
+      bop_class_answers(nm, argc, 0)) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
   /* a Kernel function given fewer arguments than it takes (spawn, exec, load, select, putc with none): its
      arm is CRuby's ArgumentError, written out, as the call would lose its receiver (desugar_kernel_recv)
@@ -9429,7 +9442,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
         }
         continue;
       }
-      if (!cvb_recv_kind(nt_kind(nt, recv)) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+      if (!cvb_recv_kind(nt_kind(nt, recv)) || cvb_block_kept(nt, id) || nt_safe_nav(nt, id)) continue;
       if (nb < 0) {
         nb = cvb_value_builtins(c, cvb_cache.bval, CORE_N);
         for (int bi = 0; bi < nb; bi++) {

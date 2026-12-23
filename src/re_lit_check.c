@@ -69,3 +69,23 @@ const char *sp_re_literal_error(const char *src, int len, int flags) {
   sp_re_set_error_handler(NULL);
   return err;
 }
+
+/* Does literal `src` match str[0, slen)? 1 or 0, as the program's
+   Regexp#match? answers; -1 where the engine gives no answer. */
+int sp_re_literal_match(const char *src, int len, int flags, const char *str, int slen) {
+  volatile int hit = -1;
+  mrb_regexp_pattern *volatile held = NULL;   /* (the engine leaves by the jump at its execution limit) */
+  sp_re_set_error_handler(re_lit_error);
+  if (setjmp(re_lit_jmp) == 0) {
+    mrb_regexp_pattern *pat = re_compile(src, (mrb_int)len, (uint32_t)flags);
+    int cap[64];
+    held = pat;
+    if (pat) {
+      int n = spinel_re_exec(pat, str, (mrb_int)slen, 0, cap, 64, 0);
+      hit = n > 0 ? 1 : n == 0 ? 0 : -1;
+    }
+  }
+  sp_re_set_error_handler(NULL);
+  if (held) re_free(held);
+  return hit;
+}

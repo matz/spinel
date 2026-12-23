@@ -1389,7 +1389,8 @@ struct CtMacroFacts {
   CtRan *ran;
   unsigned char *changed;
   int n, cap;
-  SpStrSet made;
+  ElabMade made;
+  signed char texts;   /* ct_may_write_text's answer: 1 no, 2 yes, 0 until asked */
   /* a macro call left as written whose run the evaluator followed, and
      the instance variables of self it writes when it runs */
   int *scall; CtIvs *sw; int nscall, cscall;
@@ -1548,12 +1549,13 @@ void ct_macro_facts_free(struct CtMacroFacts *f) {
   free(f->scall); free(f->sw);
   ct_ivs_free(&f->c_st); ct_ivs_free(&f->b_st);
   for (int i = 0; i < f->n; i++) { free((char *)f->ran[i].cls); free((char *)f->ran[i].meth); }
+  elab_made_free(&f->made);
   ct_const_idx_free(f->cidx); ct_tab_free(f->tab);
   sp_strset_free_owned(&f->fars); sp_strset_free_owned(&f->spelled); for (int i = 0; i < f->nboth; i++) free((char *)f->both[i]);
   free(f->both);
   for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
   free(f->touch);
-  free(f->ran); free(f->changed); free(f->parent); sp_strset_free_owned(&f->made); free(f);
+  free(f->ran); free(f->changed); free(f->parent); free(f);
 }
 
 /* put name nm in set s, one of f's two, and among both where the other has it */
@@ -1578,7 +1580,7 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
 
 static int ct_ran_changed(Compiler *c, struct CtMacroFacts *f, const CtRan *ran, int n) {
   for (int i = 0; i < n; i++) {
-    if (sp_strset_has(&f->made, ran[i].meth)) return 1;
+    if (elab_made_has(&f->made, ran[i].meth)) return 1;
     int k = 0;
     while (k < f->n && !(sp_streq(f->ran[k].cls, ran[i].cls) && sp_streq(f->ran[k].meth, ran[i].meth))) k++;
     if (k == f->n) {
@@ -1601,7 +1603,7 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
 }
 
 /* the frame the macro runs in: self is class cls at point p */
-typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth; } CtMacroHost;
+typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth, more; } CtMacroHost;
 static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h);
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
@@ -2256,6 +2258,31 @@ static int ct_macro_core(void *host, const char *meth) {
   return elab_method_at(m->c, m->cls, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_held(m->c, meth, m->cls);
 }
 
+/* the side of class own that alias d of name, found at p, is a method of: 1
+   its singleton class's, 0 its instances', -1 not known. (Object's instance
+   methods answer on its singleton side too.) */
+static int ct_alias_side(Compiler *c, int own, const char *name, LoadPoint p, const LrDef *d) {
+  for (int sg = 0; sg < 2; sg++) {
+    const LrDef *e = NULL;
+    if (elab_method_at(c, own, name, sg, p, &e) == ELAB_YES && e && e->owner == own && e->node == d->node) return sg;
+  }
+  return -1;
+}
+
+/* may a singleton method of Object or BasicObject answer name on class cls at
+   p ahead of d, which elab_method_at found? It reads neither: they stand
+   between the class's own chain and the instance methods of Class. */
+static int ct_object_answers(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef *d) {
+  if (elab_has_singleton_method(c, cls, name, p)) return 0;
+  for (int i = 0; i < 2; i++) {
+    int k = comp_core_class(c, i ? CORE_BASIC_OBJECT : CORE_OBJECT);
+    const LrDef *e = NULL;
+    if (k >= 0 && k != cls && (elab_method_at(c, k, name, 1, p, &e) != ELAB_YES || !e || e->node != d->node || elab_name_body_held(c, name, k)))
+      return 1;
+  }
+  return 0;
+}
+
 /* the macro a call of meth on self runs at p: the def of the program's
    it finds, one that always ran there; -1 for none */
 static int ct_macro_def(void *host, const char *meth) {
@@ -2264,7 +2291,21 @@ static int ct_macro_def(void *host, const char *meth) {
   /* (a version a method body makes is in no history while the walk
      records: a body that ran before p may have replaced the def the
      record answers, elab_name_body_held) */
-  if (elab_method_at(m->c, m->cls, meth, 1, m->p, &d) != ELAB_YES || d->kind != LR_DEF || d->may ||
+  int o = elab_method_at(m->c, m->cls, meth, 1, m->p, &d);
+  /* (an alias, `alias cattr_reader mattr_reader`, runs the def its own class found) */
+  const char *name = meth;
+  LoadPoint p = m->p;
+  if (m->more && elab_name_body_any(m->c, meth, m->cls)) return -1;
+  if (o == ELAB_YES && ct_object_answers(m->c, m->cls, name, p, d)) return -1;
+  for (int i = 0; m->more && o == ELAB_YES && d->kind == LR_ALIAS && !d->may && d->target && i < 4; i++) {
+    int own = d->owner, sg = own < 0 ? -1 : ct_alias_side(m->c, own, name, p, d);
+    if (sg < 0 || elab_name_body_any(m->c, d->target, own)) return -1;
+    name = d->target;
+    p = elab_point_of(m->c, d->node);
+    o = elab_method_at(m->c, own, name, sg, p, &d);
+    if (o == ELAB_YES && sg && ct_object_answers(m->c, own, name, p, d)) return -1;
+  }
+  if (o != ELAB_YES || d->kind != LR_DEF || d->may ||
       nt_kind(m->c->nt, d->node) != NK_DefNode || !elab_def_applied(m->c, d->node) || elab_name_body_held(m->c, meth, m->cls))
     return -1;
   return d->node;
@@ -2474,13 +2515,25 @@ typedef struct {
   struct { int fx; const char *as, *bytes; } *guard; int nguard, cguard;
   int blocks;   /* the `&` arguments that pass the call's block (ct_bind_read): one at most */
   int loops;    /* enclosing While / Until / For depth under b->root (ct_bind_read) */
+  int body_scope;   /* enclosing class/module or builder block scope node */
+  char **tmp_as; int ntmp_as;   /* collision-free names for hidden locals 1..ntmp_as */
 } CtBind;
 
-/* is nm a local of some frame of e's, or the name a promoted local is
-   written as */
+static int ct_tmp_read(const CtEnv *e, int tmp);
+static int ct_frame_body_scope(const NodeTable *nt, int frame) {
+  if (frame < 0) return -1;
+  if (nt_str(nt, frame, "locals")) return frame;
+  int val = nt_ref(nt, frame, "value");
+  int blk = val >= 0 ? nt_ref(nt, val, "block") : -1;
+  return blk >= 0 && nt_str(nt, blk, "locals") ? blk : frame;
+}
+/* is nm a local of the enclosing class body, of some frame of e's, the name
+   a promoted local is written as, or a hidden local already chosen */
 static int ct_local_taken(const CtBind *b, const char *nm) {
+  if (b->body_scope >= 0 && nt_scope_slot_of(b->nt, b->body_scope, nm)) return 1;
   for (int f = 0; f < b->e->nframes; f++) if (ct_frame_local(b->e, f, nm)) return 1;
   for (int i = 0; i < b->nprom; i++) if (sp_streq(b->prom[i].as, nm)) return 1;
+  for (int i = 0; i < b->ntmp_as; i++) if (b->tmp_as[i] && sp_streq(b->tmp_as[i], nm)) return 1;
   return 0;
 }
 
@@ -2508,6 +2561,14 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
       top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && sp_streq(b->e->fx[i].name, nm) &&
             nt_kind(b->nt, b->e->fx[i].site) != NK_LocalVariableWriteNode;
   if (!top) return 0;
+  /* (a value written anew at a `<<` is spelled from the run's; and one a class variable shares through its hidden
+     local is that object, which a literal is not) */
+  for (int i = 0; i < b->e->nfx; i++) {
+    const CtFx *f = &b->e->fx[i];
+    if (f->k != CT_FX_LOCAL || f->frame != b->frame || !sp_streq(f->name, nm)) continue;
+    if (ct_tmp_read(b->e, f->val.tmp) || (b->e->more && nt_kind(b->nt, f->site) != NK_LocalVariableWriteNode &&
+                                         (f->val.k != CT_VALUE || !ct_spellable(b->e, NULL, f->val)))) return 0;
+  }
   if (b->nprom == b->cprom) {
     b->cprom = b->cprom ? b->cprom * 2 : 8;
     b->prom = sp_xrealloc(b->prom, sizeof *b->prom * (size_t)b->cprom);
@@ -3320,6 +3381,8 @@ static void ct_bind_free(CtBind *b) {
   for (int i = 0; i < b->nprom; i++) free(b->prom[i].as);
   free(b->prom);
   free(b->guard);
+  for (int i = 0; i < b->ntmp_as; i++) free(b->tmp_as[i]);
+  free(b->tmp_as);
 }
 
 /* the code effect f of the macro becomes, bound: its node (a
@@ -3349,9 +3412,16 @@ static int ct_local_made(const CtBind *b, const CtFx *f) {
   return 1;
 }
 
+/* does a class_variable_set of the run take its value from hidden local tmp */
+static int ct_tmp_read(const CtEnv *e, int tmp) {
+  for (int i = 0; tmp && i < e->nfx; i++) if (e->fx[i].k == CT_FX_CVAR_SET && e->fx[i].val.tmp == tmp) return 1;
+  return 0;
+}
+
 /* is effect f one the call's statements carry: a definition, a residual,
    or the write of a promoted local */
 static int ct_fx_kept(const CtBind *b, const CtFx *f) {
+  if (f->k == CT_FX_CODE) return !f->names || ct_tmp_read(b->e, f->cls);
   return f->k != CT_FX_LOCAL || ct_promoted(b, f->frame, f->name) != NULL;
 }
 
@@ -3382,7 +3452,7 @@ static int ct_name_unasked(void *arg, const char *name) {
 }
 static int ct_name_made(void *arg, const char *name) {
   struct CtMacroFacts *mf = arg;
-  sp_strset_add_copy(&mf->made, name, 64);
+  elab_made_add(&mf->made, name);
   ct_far_add(mf, &mf->spelled, name);
   return 1;
 }
@@ -3399,17 +3469,29 @@ static int ct_name_is(void *arg, const char *name) {
    The record at the macro call's point does not hold them (ct_text_stmts
    parses a text after the run), and the call reaches them. */
 static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e, int *const *tid, const int *tn) {
-  for (int a = 0; a < e->nrelied; a++) {
+  const struct CtMacroFacts *mf = elab_walk_host(c)->ct;
+  static const ElabMade none;
+  ElabMade run = { 0 };   /* (the names of this run's texts) */
+  int redefined = 0, code = 0;
+  for (int f = 0; e->more && f < e->nfx; f++) code |= e->fx[f].k == CT_FX_CODE;
+  for (int f = 0; code && f < e->nfx; f++)
+    for (int i = 0; e->fx[f].k == CT_FX_EVAL && i < tn[f]; i++) {
+      const char *nm = nt_str(nt, tid[f][i], "name");
+      if (nm) elab_made_add(&run, nm);
+    }
+  for (int a = 0; a < e->nrelied && !redefined; a++) {
     const char *meth = e->relied[a].name;
-    for (int f = 0; f < e->relied[a].after; f++) {
+    for (int f = 0; f < e->relied[a].after && !redefined; f++) {
       const CtFx *x = &e->fx[f];
       for (int i = 0; x->k == CT_FX_EVAL && i < tn[f]; i++)
-        if (nt_ref(nt, tid[f][i], "receiver") >= 0 && ct_eq(nt_str(nt, tid[f][i], "name"), meth)) return 1;
-      if (x->sg && !ct_fx_each_name(x, ct_name_is, &meth)) return 1;
-      if (x->k == CT_FX_RESIDUAL && elab_stmt_may_redefine(c, meth, x->site)) return 1;
+        if (nt_ref(nt, tid[f][i], "receiver") >= 0 && ct_eq(nt_str(nt, tid[f][i], "name"), meth)) redefined = 1;
+      if (x->sg && !ct_fx_each_name(x, ct_name_is, &meth)) redefined = 1;
+      if (x->k == CT_FX_RESIDUAL && elab_stmt_may_redefine(c, meth, x->site)) redefined = 1;
+      if (x->k == CT_FX_CODE && elab_code_may_redefine(c, meth, x->block, mf ? &mf->made : &none, &run)) redefined = 1;
     }
   }
-  return 0;
+  elab_made_free(&run);
+  return redefined;
 }
 
 /* Did the run take the value of one of self's instance variables (CtEnv.ivar_used)
@@ -3423,6 +3505,7 @@ static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e,
 static int ct_ivar_outrun(Compiler *c, const CtEnv *e) {
   for (int f = 0; f < e->ivar_used && f < e->nfx; f++)
     if ((e->fx[f].k == CT_FX_RESIDUAL && elab_stmt_sends_computed(c, e->fx[f].site)) ||
+        (e->fx[f].k == CT_FX_CODE && elab_stmt_sends_computed(c, e->fx[f].block)) ||
         (e->fx[f].k == CT_FX_CONST_SET && e->fx[f].vcode && elab_stmt_sends_computed(c, e->fx[f].vcode - 1)))
       return 1;
   return 0;
@@ -3515,8 +3598,112 @@ static int ct_twin(const NodeTable *nt, int a, int b, int want) {
 /* The statement effect f becomes at the call's place: `define_method(:name)
    { block }`, `attr_x(:a, ...)` (in `class << self` for the singleton
    class's), or the residual statement or local write, cloned; each bound */
+static const char *ct_hidden_name(CtBind *b, int tmp) {
+  if (tmp <= 0) return "__ctv0";
+  if (tmp > b->ntmp_as) {
+    int old = b->ntmp_as;
+    b->tmp_as = sp_xrealloc(b->tmp_as, sizeof *b->tmp_as * (size_t)tmp);
+    for (int i = old; i < tmp; i++) b->tmp_as[i] = NULL;
+    b->ntmp_as = tmp;
+  }
+  if (!b->tmp_as[tmp - 1]) {
+    char nm[40];
+    int k = tmp;
+    do { snprintf(nm, sizeof nm, "__ctv%d", k++); } while (ct_local_taken(b, nm));
+    b->tmp_as[tmp - 1] = sp_xstrdup(nm);
+  }
+  return b->tmp_as[tmp - 1];
+}
+static int ct_hidden_local(CtBind *b, const char *type, int call, int tmp) {
+  NodeTable *nt = b->nt;
+  int id = ct_node_at(nt, type, call);
+  nt_node_set_str(nt, id, "name", ct_hidden_name(b, tmp));
+  nt_node_set_int(nt, id, "depth", 0);
+  return id;
+}
+/* `v.nil?` of hidden local tmp */
+static int ct_hidden_nil(CtBind *b, int call, int tmp) {
+  NodeTable *nt = b->nt;
+  int q = ct_node_at(nt, "CallNode", call);
+  nt_node_set_str(nt, q, "name", "nil?");
+  nt_node_set_ref(nt, q, "receiver", ct_hidden_local(b, "LocalVariableReadNode", call, tmp));
+  nt_node_set_ref(nt, q, "arguments", -1);
+  nt_node_set_ref(nt, q, "block", -1);
+  return q;
+}
+/* `@@name = v`, under the condition effect f holds */
+static int ct_cvar_stmt(CtBind *b, int call, const CtFx *f) {
+  NodeTable *nt = b->nt;
+  int w = ct_node_at(nt, "ClassVariableWriteNode", call);
+  nt_node_set_str(nt, w, "name", f->name);
+  nt_node_set_ref(nt, w, "value", f->val.tmp ? ct_hidden_local(b, "LocalVariableReadNode", call, f->val.tmp) : ct_value_node(nt, b->e, f->val));
+  if (f->cond == CT_CV_ALWAYS) return w;
+  int set = -1;
+  if (f->cond != CT_CV_VALUE) {
+    int rd = ct_node_at(nt, "ClassVariableReadNode", call);
+    nt_node_set_str(nt, rd, "name", f->name);
+    set = ct_node_at(nt, "DefinedNode", call);
+    nt_node_set_ref(nt, set, "value", rd);
+  }
+  if (f->cond != CT_CV_UNDEFINED) {
+    int nil = ct_hidden_nil(b, call, f->val.tmp);
+    if (set < 0) set = nil;
+    else {
+      int both = ct_node_at(nt, "AndNode", call);
+      nt_node_set_ref(nt, both, "left", nil);
+      nt_node_set_ref(nt, both, "right", set);
+      set = both;
+    }
+  }
+  int un = ct_node_at(nt, "UnlessNode", call), body = ct_node_at(nt, "StatementsNode", call);
+  nt_node_set_arr(nt, body, "body", &w, 1);
+  nt_node_set_ref(nt, un, "predicate", set);
+  nt_node_set_ref(nt, un, "statements", body);
+  nt_node_set_ref(nt, un, "else_clause", -1);
+  return un;
+}
+/* Code effect f's expression, or -1 where it may not be written into a
+   hidden local where the call stands: it reads or writes a local, leaves
+   its block, defines, or is a block that takes parameters */
+static NtWalkAction ct_code_stays_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_NextNode || k == NK_ReturnNode ||
+      k == NK_RedoNode || k == NK_BreakNode || k == NK_AliasMethodNode || k == NK_UndefNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_SplatNode || k == NK_BlockArgumentNode) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+static int ct_code_expr(NodeTable *nt, const CtFx *f) {
+  int x = f->block;
+  if (nt_kind(nt, x) == NK_BlockNode) {
+    if (nt_ref(nt, x, "parameters") >= 0) return -1;
+    x = nt_ref(nt, x, "body");
+    if (x >= 0 && nt_kind(nt, x) != NK_StatementsNode) return -1;
+    if (x < 0) return -1;
+  }
+  /* (a block's own locals are at depth 0 there too, and would be the splice's) */
+  if (!ct_block_closed(nt, x, 0) || nt_walk_preorder(nt, x, ct_code_stays_cb, NULL) || host_prewalk_shape(nt, &x, 1) >= 0) return -1;
+  return x;
+}
+static int ct_code_stmt(CtBind *b, int call, const CtFx *f) {
+  NodeTable *nt = b->nt;
+  int x = ct_code_expr(nt, f), n = 0;
+  const int *b_arr = nt_kind(nt, x) == NK_StatementsNode ? nt_arr(nt, x, "body", &n) : NULL;
+  int v = nt_clone_subtree(nt, n == 1 ? b_arr[0] : x);
+  if (b_arr && n != 1) {
+    int pr = ct_node_at(nt, "ParenthesesNode", call);
+    nt_node_set_ref(nt, pr, "body", v);
+    v = pr;
+  }
+  int st = ct_hidden_local(b, "LocalVariableWriteNode", call, f->cls);
+  nt_node_set_ref(nt, st, "value", v);
+  return st;
+}
+
 static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f) {
   NodeTable *nt = b->nt;
+  if (f->k == CT_FX_CODE) return ct_code_stmt(b, call, f);
+  if (f->k == CT_FX_CVAR_SET) return ct_cvar_stmt(b, call, f);
   if (f->k == CT_FX_CONST_SET) {
     int w = ct_node_at(nt, "ConstantWriteNode", call), v = f->vcode ? nt_clone_subtree(nt, f->vcode - 1) : ct_value_node(nt, b->e, f->val);
     for (int i = 0; i < f->nfold; i++) {   /* each known send name, as its Symbol */
@@ -3734,13 +3921,38 @@ static char *ct_text_without_remove(Compiler *c, const CtEnv *e, int *const *tid
   nt_free(t);
   return out;
 }
+/* `class_eval("", __FILE__, __LINE__)` where the call stands whose place text effect f takes */
+static int ct_text_site(NodeTable *nt, const CtFx *f) {
+  int av[3] = { ct_node_at(nt, "StringNode", f->block), ct_node_at(nt, "SourceFileNode", f->block), ct_node_at(nt, "SourceLineNode", f->block) };
+  nt_node_set_str(nt, av[0], "content", "");
+  const char *path = nt_file_path(nt, (int)nt_int(nt, f->block, "node_file", 0));
+  if (path) nt_node_set_str(nt, av[1], "content", path);
+  int site = ct_node_at(nt, "CallNode", f->block), args = ct_node_at(nt, "ArgumentsNode", f->block);
+  int given = 0;
+  nt_call_args(nt, f->site, &given);
+  nt_node_set_arr(nt, args, "arguments", av, given < 3 ? 2 : 3);   /* (with no line given, the text's first is 1) */
+  if (given < 3) nt_subtree_blank(nt, av[2]);
+  nt_node_set_str(nt, site, "name", "class_eval");
+  nt_node_set_ref(nt, site, "receiver", -1);
+  nt_node_set_ref(nt, site, "arguments", args);
+  nt_node_set_ref(nt, site, "block", -1);
+  static const char *const tags[] = { "mixin_hook_frame", "feature_parent" };
+  for (int i = 0; i < 2; i++) {
+    long long v = nt_int(nt, f->site, tags[i], -1);
+    if (v >= 0) nt_node_set_int(nt, site, tags[i], v);
+  }
+  return site;
+}
 static int ct_text_stmts(Compiler *c, HostStep *h, int frame, int cls, LoadPoint p, const CtEnv *e, int *const *tid, const int *tn, int fx_idx, int **ids, int *n) {
   NodeTable *nt = (NodeTable *)c->nt;
   const CtFx *f = &e->fx[fx_idx];
   *ids = NULL; *n = 0;
   char *text = ct_text_without_remove(c, e, tid, tn, fx_idx, cls, p);
-  if (!(class_def_is_class(nt, frame) || nt_kind(nt, frame) == NK_ModuleNode) || sce_graft_text(c, h, frame, text ? text : f->name, f->site, p, ids, n) < 0) { free(text); return 0; }
+  int site = f->block >= 0 ? ct_text_site(nt, f) : f->site;
+  int placed = (class_def_is_class(nt, frame) || nt_kind(nt, frame) == NK_ModuleNode) && sce_graft_text(c, h, frame, text ? text : f->name, site, p, ids, n) >= 0;
   free(text);
+  if (site != f->site) nt_subtree_blank(nt, site);
+  if (!placed) return 0;
   int ok = 1, nn = 0;
   for (int i = 0; i < *n && ok; i++) {
     int d = (*ids)[i], rv = nt_ref(nt, d, "receiver");
@@ -4621,7 +4833,7 @@ static int ct_loop_core_changed_at(const CtLoopAt *at, const CtRan *ran, int n) 
   struct CtMacroFacts *f = h ? ct_macro_facts(c, h) : NULL;
   int obj = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < n; i++) {
-    if (f && sp_strset_has(&f->made, ran[i].meth)) return 1;
+    if (f && elab_made_has(&f->made, ran[i].meth)) return 1;
     int k = ran[i].cls ? comp_builtin_class_named(c, ran[i].cls) : -1;
     if (k < 0) k = obj;
     if (k >= 0 && elab_method_at(c, k, ran[i].meth, 0, at->p, NULL) != ELAB_NO) return 1;
@@ -4893,10 +5105,46 @@ static int ct_raise_skips_none(Compiler *c, int call, int raise) {
   return 0;
 }
 
-static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain);
-int ct_macro_form(Compiler *c, int call, int list, int j) { return ct_macro_form_as(c, call, list, j, 0); }
-/* ...with raise_plain, a raise the run reaches does not end it (CtEnv) */
-static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain) {
+static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain, int more);
+/* Can a run give a text, or a class variable by a computed name
+   (ct_more_needed)? Only where the program has a class_eval or module_eval
+   with a positional argument, or class_variable_set, or names one as a send
+   may take it. A grafted text comes from such a call, so it is asked once. */
+static int ct_text_word(const char *s) {
+  return s && (is_class_eval_text_name(s) || sp_streq(s, "class_variable_set"));
+}
+static int ct_may_write_text(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    const char *name = nt_str(nt, n, "name");
+    int argc = 0;
+    if (!ct_text_word(name)) continue;
+    nt_call_args(nt, n, &argc);
+    if (argc > 0 || !is_class_eval_text_name(name)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, n) if (ct_text_word(nt_str(nt, n, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, n) if (ct_text_word(nt_str(nt, n, "content"))) return 1;
+  return 0;
+}
+int ct_macro_form(Compiler *c, int call, int list, int j) {
+  int first = ct_macro_form_as(c, call, list, j, 0, 0);
+  if (first >= 0) return first;
+  /* (no facts: the run did not get as far as making them, nor would the second) */
+  HostStep *h = elab_walk_host(c);
+  struct CtMacroFacts *f = h ? h->ct : NULL;
+  if (f && !f->texts) f->texts = ct_may_write_text(c->nt) ? 2 : 1;
+  if (f && f->texts == 1) return first;
+  return ct_macro_form_as(c, call, list, j, 0, 1);
+}
+/* Does the run that CtEnv.more widened do what the call cannot do when the
+   program runs: a text, or a class variable by a computed name? Another
+   call stays as it is without the second try. */
+static int ct_more_needed(const CtEnv *e) {
+  for (int f = 0; f < e->nfx; f++) if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET) return 1;
+  return 0;
+}
+/* ...with raise_plain, a raise the run reaches does not end it (CtEnv);
+   more: the second try (CtEnv.more) */
+static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_plain, int more) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
   const char *name = nt_str(nt, call, "name");
@@ -4917,8 +5165,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     return -1;
   /* run it: self the class, the parameters the call's values; the macros
      it calls in turn run in frames of their own */
-  CtMacroHost mh = { c, cls, p, h, 0 };
+  CtMacroHost mh = { c, cls, p, h, 0, more };
   CtEnv e; memset(&e, 0, sizeof e);
+  e.more = more;
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
@@ -4940,7 +5189,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int *seed_nw = sp_xmalloc(sizeof(int) * ((size_t)seeded + 1));
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
-  int ran = ct_macro_call(nt, &e, call), ok = ran, defs = 0;
+  int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && ct_more_needed(&e))), defs = 0;
   /* a text effect's statements, grafted now (tid[f], tn[f]): each effect
      carries tn[f] statements, the others one */
   int **tid = sp_xcalloc((size_t)e.nfx + 1, sizeof *tid), *tn = sp_xcalloc((size_t)e.nfx + 1, sizeof *tn);
@@ -4948,8 +5197,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     CtFxKind k = e.fx[f].k;
     tn[f] = k != CT_FX_EVAL;
     if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e, tid, tn, f, &tid[f], &tn[f]);
-    defs += k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET;
-    ok = ok && (k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
+    defs += k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
+    ok = ok && ((k == CT_FX_CVAR_SET && class_def_opens_cref(nt, frame) && !nt_int(nt, frame, "block_made_body", 0)) ||
+                (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     }
@@ -4959,8 +5209,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   /* the code each effect carries must run where the call stands; a local
      a promoted local's value reads may need promoting too */
   CtBind b = { nt, &e, 0, 0, 0, 0, 0, -1, NULL, NULL, 0, 0, c, call };
+  b.body_scope = ct_frame_body_scope(nt, frame);
   for (int f = 0; f < e.nfx && ok; f++)
-    if (e.fx[f].k != CT_FX_LOCAL && e.fx[f].k != CT_FX_ATTR && e.fx[f].k != CT_FX_EVAL &&
+    if (e.fx[f].k != CT_FX_LOCAL && e.fx[f].k != CT_FX_ATTR && e.fx[f].k != CT_FX_EVAL && e.fx[f].k != CT_FX_CODE && e.fx[f].k != CT_FX_CVAR_SET &&
         (e.fx[f].k != CT_FX_CONST_SET || e.fx[f].vcode))
       ok = ct_bind_fx(&b, c, list, &e.fx[f], ct_fx_code(&e.fx[f], nt));
   unsigned char *bound = sp_xcalloc((size_t)e.nfx + 1, 1);
@@ -4986,10 +5237,10 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   if (!ok && e.raised) {   /* (a check that a macro it calls makes, `check(mode)`, may be left as that call) */
     free(seed_nw);
     ct_macro_drop(nt, &b, &e, tid, tn, 0);
-    return ct_macro_form_as(c, call, list, j, 1);
+    return ct_macro_form_as(c, call, list, j, 1, more);
   }
   if (!ok) {
-    if (ran) ct_state_note(c, h, call, &e, seeded, seed_nw);
+    if (ran && !more) ct_state_note(c, h, call, &e, seeded, seed_nw);
     free(seed_nw);
     ct_macro_drop(nt, &b, &e, tid, tn, 0);
     return -1;

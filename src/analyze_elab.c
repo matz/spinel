@@ -275,6 +275,11 @@ struct LoadRecord {
   /* names_any and nanon put aside while lr_opaque_unread asks (names_off), and the other mode's lr_*_defines answers,
      swapped in for the ask: a def's are kept under keys of their own (lr_ask_key) */
   unsigned char names_off, off_at[15];
+  unsigned char names_text_any;   /* ...a class_eval of a text the first step did not read, and names_else_any another cause */
+  unsigned char names_else_any;
+  int code_ask;                   /* the asks elab_code_may_redefine made, and whether one is on: its memo keys */
+  unsigned char code_asking;
+  const ElabMade *more[2];        /* ...and while it is on, the names the walk's macros made, which names does not hold */
   /* ...the blocks of the define_methods whose name the record cannot read,
      each of which defines one method that runs that block: a call of any
      name may run one, and does what its body does (lr_anon_defines) */
@@ -4658,8 +4663,11 @@ int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name),
 static int lr_name_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
+static int lr_more_has(const LoadRecord *r, const char *name) {
+  return (r->more[0] && elab_made_has(r->more[0], name)) || (r->more[1] && elab_made_has(r->more[1], name));
+}
 static void lr_name(LoadRecord *r, const char *name, const char *suffix) {
-  if (!name) { r->names_any = 1; r->names_def_any = 1; return; }
+  if (!name) { r->names_any = r->names_def_any = r->names_else_any = 1; return; }
   r->names = lr_grow(r->names, &r->cnames, r->nnames, sizeof *r->names);
   size_t len = strlen(name) + strlen(suffix) + 1;
   char *d = sp_xmalloc(len);
@@ -4753,7 +4761,7 @@ static void lr_text_name_add(void *ud, const char *name) {
   LoadRecord *r = ud;
   lr_name(r, name, "");
   if (lr_loader_name(name))
-    r->names_any = r->names_def_any = 1;
+    r->names_any = r->names_def_any = r->names_else_any = 1;
 }
 static int lr_text_names(Compiler *c, int n) {
   int np; const int *up = elab_node_parents(c, &np);
@@ -4863,8 +4871,11 @@ static void lr_names_take(Compiler *c) {
       if (text_read) {
       }
       else if (is_code_eval_name(nm) && lr_eval_uncalled(c, n)) dead_evals++;
-      else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
-      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = 1;
+      else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) {
+        r->names_any = r->names_def_any = 1;
+        *(is_class_eval_text_name(nm) ? &r->names_text_any : &r->names_else_any) = 1;
+      }
+      else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = r->names_else_any = 1;
     }
     else if (is_attr_decl_reader(nm) || is_attr_decl_writer(nm))
       for (int i = 0; i < ac; i++) {
@@ -4895,7 +4906,7 @@ static void lr_names_take(Compiler *c) {
     }
   }
   /* (a computed send may reach a method nothing calls by name) */
-  if (dead_evals && r->names_send_any) r->names_any = r->names_def_any = 1;
+  if (dead_evals && r->names_send_any) r->names_any = r->names_def_any = r->names_else_any = 1;
   if (r->nnames > 1) qsort(r->names, (size_t)r->nnames, sizeof *r->names, lr_name_cmp);
   r->cb_made = 0;
   if (r->ndefs > 1) qsort(r->defs, (size_t)r->ndefs, sizeof *r->defs, lr_name_cmp);   /* the name leads an LrSite */
@@ -4915,6 +4926,12 @@ static const void *lr_name_range(const void *v, int n, size_t sz, const char *na
   while (hi + sz < end && lr_name_cmp(hi + sz, &name) == 0) hi += sz;
   *k = (int)((size_t)(hi - lo) / sz) + 1;
   return lo;
+}
+/* how many places define name, those of the names an ask adds (more) included */
+static int lr_name_count(const LoadRecord *r, const char *name) {
+  int nn = 0;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  return nn + lr_more_has(r, name);
 }
 
 int elab_mix_on_singleton(int kind) { return kind == LR_EXTEND || kind == LR_SG_PREPEND; }
@@ -7500,7 +7517,7 @@ static int lr_body_site_on_side(Compiler *c, int n, int cls) {
    the version replaces. Every site of the name (a def, an alias, an attr
    form's reader or writer, a define_method or define_singleton_method)
    that may act on cls's class side is asked, wherever the body runs */
-int elab_name_body_held(Compiler *c, const char *name, int cls) {
+static int lr_name_in_body(Compiler *c, const char *name, int cls, int unheld) {
   LoadRecord *r = c->lrec;
   if (!r || r->recorded || !name) return 0;
   const LrSite *const sv[] = { r->defs, r->als, r->accs, r->dms };
@@ -7510,11 +7527,14 @@ int elab_name_body_held(Compiler *c, const char *name, int cls) {
     const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
     for (int i = 0; i < ns; i++) {
       int n = s[i].node;
-      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) && lr_body_held(c, n) && lr_body_site_on_side(c, n, cls)) return 1;
+      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) && (lr_body_held(c, n) ? lr_body_site_on_side(c, n, cls) : unheld)) return 1;
     }
   }
   return 0;
 }
+int elab_name_body_held(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 0); }
+/* ...or one the record does not hold (`def go; def C.name`), whatever class it is on */
+int elab_name_body_any(Compiler *c, const char *name, int cls) { return lr_name_in_body(c, name, cls, 1); }
 
 /* ...does class-method word id, which takes literal names only, name first one no method or accessor of the
    program's has on either side and no class or module answers as a builtin's (the word on class cls)? It raises
@@ -8120,7 +8140,7 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
   for (int k = 0; k < nns; k++) {
     const char *nm = ns[k];
     int nn = 0, nd = 0, na = 0, nl = 0;
-    lr_name_range(r->names, r->nnames, sizeof *r->names, nm, &nn);
+    nn = lr_name_count(r, nm);
     const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, nm, &nd);
     const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, nm, &nl);
     lr_name_range(r->accs, r->naccs, sizeof *r->accs, nm, &na);
@@ -8397,7 +8417,7 @@ static int lr_made_but_by_def(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
   if (r->names_any) return 1;
   int nn = 0, nd = 0, na = 0;
-  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  nn = lr_name_count(r, name);
   lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   lr_name_range(r->accs, r->naccs, sizeof *r->accs, name, &na);
   return nd + na < nn;
@@ -8748,7 +8768,7 @@ static int lr_symbol_may_answer(Compiler *c, const char *name) {
   if (r->names_any) return 1;
   if (!lr_defines(r, name)) return 0;
   int nn = 0, nd = 0, nl = 0;
-  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  nn = lr_name_count(r, name);
   const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, name, &nl);
   if (nd + nl < nn) return 1;
@@ -9298,13 +9318,15 @@ static int lr_mix_callback(const char *nm) {
     if (sp_streq(nm, lr_mix_hook(kind)) || sp_streq(nm, lr_mix_feat(kind))) return 1;
   return 0;
 }
+static int lr_callback_name(const char *nm) {
+  return !lr_mix_callback(nm) && (method_name_implicitly_invoked(nm) || ic_core_callback(nm, 0));
+}
 /* The names lr_callbacks_define asks: which they are rests on the name
    alone, so they are picked once for each state of names (cb_made) */
 static void lr_callback_names(LoadRecord *r) {
   r->ncb_names = 0;
   for (int i = 0; i < r->nnames; i++)
-    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) && !lr_mix_callback(r->names[i]) &&
-        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0))) {
+    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) && lr_callback_name(r->names[i])) {
       SP_VEC_ENSURE(r->cb_names, r->ccb_names, r->ncb_names + 1, 8);
       r->cb_names[r->ncb_names++] = r->names[i];
     }
@@ -9318,6 +9340,9 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   int o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int i = 0; i < r->ncb_names && o != LR_OPAQUE_DEFINES; i++)
     o = lr_most(o, lr_callee_defines(c, r->cb_names[i], 1, depth));
+  for (int k = 0; k < 2; k++)
+    for (int i = 0; r->more[k] && i < r->more[k]->ncb && o != LR_OPAQUE_DEFINES; i++)
+      o = lr_most(o, lr_callee_defines(c, r->more[k]->cb[i], 1, depth));
   int read = lr_dask_read_end(r, rd0, nd0);
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
@@ -12484,13 +12509,15 @@ static void lr_settle_singleton_entries(Compiler *c) {
 static int lr_between_redefines_as(Compiler *c, const char *name, const int *stmts, int from, int to, int sg, int state, int direct) {
   LoadRecord *r = c->lrec;
   static const char *const pre[3][2] = { { "w:", "d:" }, { "W:", "D:" }, { "S:", "s:" } };
-  size_t n = strlen(name) + 4;
+  size_t n = strlen(name) + 16;
   int may = 0;
+  char ask[12] = "";
+  if (r->code_asking) snprintf(ask, sizeof ask, "%d", r->code_ask);
   for (int k = 0; k < 2; k++) {   /* (the keys an ask that counts a def on a receiver keeps are its own) */
     r->watch_key[k] = sp_xmalloc(n);
-    snprintf(r->watch_key[k], n, "%s%s", pre[state ? 2 : sg != 0][k], name);
+    snprintf(r->watch_key[k], n, "%s%s%s", ask, pre[state ? 2 : sg != 0][k], name);
     r->watch_ahead_key[k] = sp_xmalloc(n);
-    snprintf(r->watch_ahead_key[k], n, "a%s%s", pre[state ? 2 : sg != 0][k], name);
+    snprintf(r->watch_ahead_key[k], n, "a%s%s%s", ask, pre[state ? 2 : sg != 0][k], name);
   }
   r->watch = name;
   lr_ask_reset(r);   /* (the watched name's asks answer otherwise) */
@@ -12520,6 +12547,50 @@ static int lr_between_redefines(Compiler *c, const char *name, const int *stmts,
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
   LoadRecord *r = c->lrec;
   return !r || !(r->recorded || r->walk) || (lr_defines(r, name) && lr_between_redefines_as(c, name, &stmt, 0, 1, 1, 0, 0));
+}
+/* The names class-body macros made: v sorted, each once, and those of them
+   the runtime calls back by itself (lr_callback_name) */
+void elab_made_add(ElabMade *m, const char *name) {
+  if (!name) return;
+  int lo = 0, hi = m->n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2, d = strcmp(m->v[mid], name);
+    if (!d) return;
+    if (d < 0) lo = mid + 1; else hi = mid;
+  }
+  SP_VEC_ENSURE(m->v, m->cap, m->n + 1, 8);
+  memmove(m->v + lo + 1, m->v + lo, sizeof *m->v * (size_t)(m->n - lo));
+  m->v[lo] = sp_xstrdup(name);
+  m->n++;
+  if (!lr_callback_name(name)) return;
+  SP_VEC_ENSURE(m->cb, m->ccb, m->ncb + 1, 8);
+  m->cb[m->ncb++] = m->v[lo];
+}
+int elab_made_has(const ElabMade *m, const char *name) {
+  return m->n > 0 && bsearch(&name, m->v, (size_t)m->n, sizeof *m->v, lr_name_cmp) != NULL;
+}
+void elab_made_free(ElabMade *m) {
+  for (int i = 0; i < m->n; i++) free(m->v[i]);
+  free(m->v); free(m->cb);
+  *m = (ElabMade){ 0 };
+}
+/* ...asked of an argument or a block a class-body macro takes, ahead of a
+   text the macro evaluates. The macro's own class_eval keeps the record from
+   reading the program's names, so each call there may define: but a text is
+   grafted before it runs, or the program is refused, so until then the
+   methods are those the source spells and those of the texts grafted so far
+   (made, and run, this run's own), whose bodies this does not follow */
+int elab_code_may_redefine(Compiler *c, const char *name, int stmt, const ElabMade *made, const ElabMade *run) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->names_any || r->names_else_any) return elab_stmt_may_redefine(c, name, stmt);
+  r->more[0] = made; r->more[1] = run;
+  r->names_any = 0;
+  r->code_asking = 1; r->code_ask++;
+  int may = elab_stmt_may_redefine(c, name, stmt);
+  r->code_asking = 0;
+  r->names_any = 1;
+  r->more[0] = r->more[1] = NULL;
+  return may;
 }
 /* May statement stmt, run, reach a send of a computed name that the record
    takes as one that makes no method (lr_send_runs_methods), which may
@@ -15222,7 +15293,7 @@ static int lr_name_runs_block_now(Compiler *c, const char *name, int self, int o
   const LoadRecord *r = c->lrec;
   int nn = 0, nd = 0, on = 0;
   if (r->names_any || r->nanon) return 0;
-  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  nn = lr_name_count(r, name);
   const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   if (!nd || nd < nn) return 0;
   for (int i = 0; i < nd; i++) {
@@ -22600,7 +22671,7 @@ static int lr_super_uses_block(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
   int nn = 0, nd = 0;
   if (!name || r->names_any || r->nanon || core_method_name_any(name) || lr_named(c, "method_missing")) return 1;
-  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  nn = lr_name_count(r, name);
   const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   if (!nd || nd < nn) return 1;
   for (int i = 0; i < nd; i++)
@@ -22647,7 +22718,7 @@ static int lr_name_drops_block(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
   int nn = 0, nd = 0;
   if (r->names_any || r->nanon) return 0;
-  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  nn = lr_name_count(r, name);
   const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   if (!nd || nd < nn) return 0;
   for (int i = 0; i < nd; i++)
@@ -23105,7 +23176,7 @@ static int lr_named(Compiler *c, const char *name) {
 
 /* ...by that name itself */
 static int lr_defines(const LoadRecord *r, const char *name) {
-  return bsearch(&name, r->names, (size_t)r->nnames, sizeof *r->names, lr_name_cmp) != NULL;
+  return bsearch(&name, r->names, (size_t)r->nnames, sizeof *r->names, lr_name_cmp) != NULL || lr_more_has(r, name);
 }
 int elab_names_method(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
@@ -32766,7 +32837,7 @@ int elab_mixin_block_run(Compiler *c, const LrMixin *m) {
       int found = -1, vis = lr_sg_chain_find(c, self, nm, sp, &dv, &found) == ELAB_YES ? elab_method_vis_at(c, found, nm, 1, sp) : -1;
       if (vis == SP_VIS_PRIVATE || vis == SP_VIS_PROTECTED) return ELAB_MIXBLK_NONE;
     }
-    lr_name_range(r->names, r->nnames, sizeof *r->names, nm, &nn);
+    nn = lr_name_count(r, nm);
     const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, nm, &nd);
     if (!nd || nd < nn) return ELAB_MIXBLK_NONE;
     for (int i = 0; i < nd; i++) {

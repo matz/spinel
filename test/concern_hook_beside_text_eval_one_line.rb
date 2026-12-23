@@ -1,5 +1,4 @@
-# The refusal of concern_unexpanded_hook_block_defines.rb, with the include written on the hook's line: a call
-# that is no statement of the hook's text is not exempt for sharing its line.
+# concern_hook_beside_text_eval.rb, with the include written on the hook's line.
 class Module
   def attr_reader_text(*syms)
     syms.each do |sym|

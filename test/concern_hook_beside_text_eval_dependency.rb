@@ -1,5 +1,5 @@
-# A concern that another module keeps as a dependency is mixed into the class by a copy of `base.include(dep)`:
-# its unexpanded hook loses the included block there too, so the copy is refused.
+# concern_hook_beside_text_eval.rb, for a concern that another module keeps as a
+# dependency, mixed into the class by a copy of `base.include(dep)`.
 class Module
   def attr_reader_text(*syms)
     syms.each do |sym|

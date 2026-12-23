@@ -1,0 +1,6 @@
+:hi
+[:ping, []]
+[:ping, []]
+[:ping, [1]]
+[:ping, []]
+[:ping, ["ab"]]

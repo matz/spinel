@@ -1,6 +1,5 @@
-# A Concern whose append_features cannot be expanded (a dead text eval,
-# named only by a Symbol, may define any name) runs its included block,
-# which defines a method: refused, where it ran nothing and lost the method.
+# A Concern beside a class_eval of a text the program does not spell out: the
+# included block, which defines a method, still runs where the module is mixed in.
 class Module
   def attr_reader_text(*syms)
     syms.each do |sym|

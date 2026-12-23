@@ -117,3 +117,9 @@ begin
 rescue RuntimeError
   p md($~)
 end
+
+# A block that changes the scanned String in place: the last match is searched
+# for in the String as it is then.
+w = +"abcb"; w.scan(/b/) { w.upcase! }; p md($~)
+w = +"abcb"; w.scan(/(b)/) { w.upcase! }; p md($~), $1
+w = +"abcb"; w.scan(/b/) { w.setbyte(0, 122) }; p md($~), $~.pre_match

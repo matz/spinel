@@ -625,7 +625,7 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
      from the top level of the kernel), and takes neither */
   if (main == FX_RUN_MAIN && !toplevel) {
     toplevel = 1;
-    fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, "<main>", 0));
+    fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, NULL, "<main>", 0));
   }
   if (main == FX_RUN_MAIN && fx_before_main) {
     void (*before)(void) = fx_before_main;

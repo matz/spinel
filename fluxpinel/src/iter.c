@@ -2296,7 +2296,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc == 0 && FX_IS("binding")) {
     if (!p->b.node || p->b.cfn || !p->b.home) sp_raise_cls("ArgumentError", "Can't create Binding from C level Proc");
     SP_GC_ROOT_RBVAL(r);
-    *out = fx_binding_new(p->b.home, fx_source_of(p->b.node)->path, fx_line(p->b.node));
+    *out = fx_binding_new(p->b.home, p->b.re_home, fx_source_of(p->b.node)->path, fx_line(p->b.node));
     return 1;
   }
   if (argc == 0 && FX_IS("arity")) { *out = sp_box_int(fx_proc_arity(&p->b)); return 1; }

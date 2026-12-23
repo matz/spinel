@@ -1799,7 +1799,7 @@ static int fx_binding_call(FxFrame *f, const pm_node_t *n, int has_recv, sp_RbVa
   } else if (fx_find_method(fx_lookup_class(f->self), sp_sym_intern(name))) {
     return 0;
   }
-  *out = fx_binding_new(f, fx_source_of(n)->path, fx_line(n));
+  *out = fx_binding_new(f, sp_re_home(), fx_source_of(n)->path, fx_line(n));
   return 1;
 }
 

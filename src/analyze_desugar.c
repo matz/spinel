@@ -32437,6 +32437,51 @@ static int cdef_group_name_alone(const NodeTable *nt, const CondDef *g, int ng, 
   }
   return 1;
 }
+/* Does class body cls hold, as a statement of its own, a def of instance method name, bare or under a visibility
+   word (`private def m`)? */
+static int cdef_body_defines(const NodeTable *nt, int cls, const char *name) {
+  int body = class_def_body(nt, cls), n = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int d = b[i];
+    if (nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0) {
+      const char *w = nt_str(nt, d, "name");
+      int an = 0; const int *av = nt_call_args(nt, d, &an);
+      if (an == 1 && w && (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected"))) d = av[0];
+    }
+    if (nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), name)) return 1;
+  }
+  return 0;
+}
+/* Does a superclass of the class at cls answer instance method name whatever the run does: a class of the program's
+   whose body defines it under no condition (1), or a builtin class, Object at the last, with a method of the
+   name (2)? 0 where none does
+   or the class bodies do not tell (a superclass written as an expression, two that disagree) */
+static int cdef_parent_answers(const NodeTable *nt, int cls, const char *name) {
+  const char *cn = class_def_name(nt, cls);
+  for (int depth = 0; cn && depth < 64; depth++) {
+    const char *sup = NULL;
+    for (int id = 0; id < nt->count; id++) {
+      if (!class_def_is_class(nt, id) || !sp_streq(class_def_name(nt, id), cn)) continue;
+      if (depth && cdef_body_defines(nt, id, name)) return 1;
+      int sc = class_def_super(nt, id);
+      if (sc < 0) continue;
+      const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+      if (!sn || (sup && !sp_streq(sup, sn))) return 0;
+      sup = sn;
+    }
+    if (!sup) {
+      const char *an;
+      if (depth && is_builtin_exception_name(cn) && builtin_owns_instance_method("Exception", name) && !is_initialize_hook_name(name)) return 2;
+      if (depth && is_builtin_class_name(cn))
+        for (int i = 0; (an = builtin_ancestor_at(cn, i)) != NULL; i++)
+          if (builtin_method_known(an, name) && !is_initialize_hook_name(name)) return 2;
+      return is_object_method_name(name) && !is_initialize_hook_name(name) && !sp_streq(cn, "BasicObject") ? 2 : 0;
+    }
+    cn = sup;
+  }
+  return 0;
+}
 /* Is every def of group g (ng of them) under a run-time condition (CondDef.cond)? One that is not defines the name
    whichever way the conditions go */
 static int cdef_group_all_cond(const CondDef *g, int ng) {
@@ -32547,7 +32592,13 @@ int desugar_conditional_defs(Compiler *c) {
        nothing else answers: none of them may have run, where the dispatcher still answers the name. The refusal
        reads the name alone, whatever the question's receiver, so only a name no other def of the program and no
        builtin has: cdef_group_name_alone) */
-    if (ng == 1 || (!cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
+    /* a class whose superclass answers the name: where no arm ran, that method does (a builtin's not for one that
+       takes a block, whose answer beside the arms' would type their yields, nor through the rest of arms of several
+       arities), so a question about the name is true either way */
+    int parent = !g[0].cm && g[0].cls >= 0 && class_def_is_class(nt, g[0].cls) ? cdef_parent_answers(nt, g[0].cls, base) : 0;
+    if (parent == 2 && (blk || ar < 0)) parent = 0;
+    int lone_at = ng == 1 && !parent;
+    if (lone_at || (ng > 1 && !cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
                     cdef_group_name_alone(nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
@@ -32561,7 +32612,7 @@ int desugar_conditional_defs(Compiler *c) {
                                class_def_is_module(nt, g[0].cls) ? "module" : "class", cn);
     else snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", base, cn);
     snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
-    if (ng == 1 && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
+    if (lone_at && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);
     if (!arm || !nm) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -32622,6 +32673,7 @@ int desugar_conditional_defs(Compiler *c) {
     /* (and a class method of a reopened builtin class the builtin has, `def self.new` in `class Thread`: the
        builtin's, on the class) */
     int bcm = g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && (builtin_cmethod_known(cn, base) || sp_streq(base, "new"));
+    if (bclass || bcm || kfn) parent = 0;
     if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       /* (the class side's call names the class, as a call of the builtin written in the program does) */
@@ -32633,7 +32685,7 @@ int desugar_conditional_defs(Compiler *c) {
       nt_mark_builtin_call(nt, els);
       nt_set_kernel_fn_call(nt, els);
     }
-    else if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
+    else if ((g[0].cm && is_module_hook_name(base)) || parent) els = disp_super_call(nt, ar, blk);
     /* (an instance method of a module runs on an object of a class that has it: the message names that object; so
        does one of a class, which runs on its subclasses' objects too, a reopened Numeric's on an Integer) */
     else if (!g[0].cm) {
@@ -32669,7 +32721,7 @@ int desugar_conditional_defs(Compiler *c) {
     nt_node_set_int(nt, def, "cond_lone_disp", 1);
     /* (its else arm raises NoMethodError; a variable-like call's twin raises
        NameError: ver_vcall_twins) */
-    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk)) nt_node_set_int(nt, def, "cond_raise_els", 1);
+    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk) && !parent) nt_node_set_int(nt, def, "cond_raise_els", 1);
     /* the arms in order: the dispatcher links the first, each arm the next
        (the readers of the record walk them, no scan of every def) */
     nt_node_set_int(nt, def, "cond_first_arm", g[0].def);

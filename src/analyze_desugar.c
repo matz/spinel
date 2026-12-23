@@ -30949,13 +30949,17 @@ static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, con
   }
   return 1;
 }
-static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g0, const char *base, int d0) {
+/* Does a method other than the defs of group g (ng of them, g[0] its first) answer base where none of them ran? */
+static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g, int ng, const char *base) {
+  const CondDef *g0 = &g[0];
   /* (cdef_name_inherited's defs, but those another class side holds that no call on g0's class reaches) */
   int other = 0;
-  for (int id = 0; id < nt->count && !other; id++)
-    if (nt_kind(nt, id) == NK_DefNode && id != d0 && sp_streq(nt_str(nt, id, "name"), base) &&
-        !cdef_other_class_side_unreached(c, nt, g0, id))
-      other = 1;
+  for (int id = 0; id < nt->count && !other; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), base)) continue;
+    int arm = 0;
+    for (int k = 0; k < ng && !arm; k++) arm = id == g[k].def;
+    if (!arm && !cdef_other_class_side_unreached(c, nt, g0, id)) other = 1;
+  }
   /* (a module's own mixin hook: Module's answers where the def did not run) */
   if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
     return 1;
@@ -30984,7 +30988,7 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
     used += r->ng;
     const CondDef *g0 = &cg->g[r->off];
     r->left = g0->cls == -2 || (r->ng == 1 && !g0->here);
-    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, r->base, r->d0)) r->left = 2;
+    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
   c->cond_groups = cg;
@@ -31662,13 +31666,20 @@ int desugar_and_or_defs(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* Is every def of group g (ng of them) under a run-time condition (CondDef.cond)? One that is not defines the name
+   whichever way the conditions go */
+static int cdef_group_all_cond(const CondDef *g, int ng) {
+  for (int k = 0; k < ng; k++)
+    if (!g[k].cond) return 0;
+  return 1;
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;
   if (!cg) return 0;   /* (no groups: nothing to lower) */
   CondDef *v = cg->v;
   int serial = 0, groups = 0;
-  char **lone = NULL;   /* the names a single def under a run-time condition defines */
+  char **lone = NULL;   /* the names a single def under a run-time condition defines, or several none of which may run */
   char (*lsel)[64] = NULL;   /* (and the cell each one's branch writes) */
   int nlone = 0;
   for (int gx = 0; gx < cg->ngrp; gx++) {
@@ -31713,7 +31724,9 @@ int desugar_conditional_defs(Compiler *c) {
       continue;
     }
     if (bad || (ng >= 2 && same)) continue;
-    if (ng == 1) {
+    /* (so too several defs, each under a run-time condition and not one of every branch of one chain, of a name
+       nothing else answers: none of them may have run, where the dispatcher still answers the name) */
+    if (ng == 1 || (!cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
       lsel[nlone][0] = '\0';

@@ -22730,8 +22730,15 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
         /* a signature's parameter keeps its type, and still types the
            empty `{}` it is handed */
         changed |= param_seed_takes_bigint(p, at);
+        /* (a keyword a store through it widened takes any Array or Hash argument as the general one, and widens
+           the caller's where it is built, as the positional binding does: the store went into a copy, or raised
+           on the caller's typed one) */
+        if (p->push_widened && p->type == TY_POLY_ARRAY && ty_is_array(at)) at = TY_POLY_ARRAY;
+        if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at)) at = TY_POLY_POLY_HASH;
         if (!param_seed_holds_arg(c, p, val, at)) changed |= slot_take(c, p, at, val);
         changed |= bind_empty_hash_arg(c, p->type, val);
+        if (p->push_widened && p->type == TY_POLY_ARRAY && at == TY_POLY_ARRAY) changed |= widen_arg_array(c, val);
+        if (p->push_widened && p->type == TY_POLY_POLY_HASH && at == TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, val);
       }
     }
   }

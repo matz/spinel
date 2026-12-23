@@ -1,0 +1,5 @@
+[3, :x]
+[4, "s"]
+{a: 2, "k" => 1}
+nil
+#<struct P items=nil>

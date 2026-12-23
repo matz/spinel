@@ -21699,7 +21699,12 @@ static void emit_super_system_init(Compiler *c, int id, Scope *s, int super_exit
   emit_syserr_call(c, id, super_fn, lead, argc, argv, b);
 }
 
-/* The message of an ordinary Exception, attached to the receiver. */
+/* The message of an ordinary Exception, attached to the receiver. The
+   call's value is the receiver, as Exception#initialize answers it: the
+   message's bytes were its value while no caller read it, and an
+   initialize that answers its last value (Scope.init_value, where the
+   program takes a Method of :initialize) returned them from a function
+   whose result is the exception. */
 static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc, const int *argv, Buf *b) {
   if (argc > 0) {
     /* msg is a const char*; a poly message (e.g. an un-instantiated
@@ -21717,7 +21722,7 @@ static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc
       int th = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], th, " ", b);
       buf_printf(b, "sp_poly_length(_t%d) == 0 ? (const char *)NULL : sp_poly_to_s(_t%d); })", th, th);
-      buf_printf(b, ", sp_gc_wb((void *)%s), %s->msg)", g_cg.self.self, g_cg.self.self);
+      buf_printf(b, ", sp_gc_wb((void *)%s), %s)", g_cg.self.self, g_cg.self.self);
       free(mh.p);
       return;
     }
@@ -21734,7 +21739,7 @@ static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc
     buf_printf(b, ", sp_gc_wb((void *)%s)", g_cg.self.self);
     if (hm) buf_printf(b, ", (void)sp_exc_attach_msg((void *)%s, %s)", g_cg.self.self, mh.p);
     free(mh.p);
-    buf_printf(b, ", %s->msg)", g_cg.self.self);
+    buf_printf(b, ", %s)", g_cg.self.self);
     if (hm) exc_msg_release(b, mk);
   }
   else if (nt_kind(c->nt, id) == NK_ForwardingSuperNode && s->nparams > 0) {
@@ -21745,7 +21750,7 @@ static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc
     TyKind pt = (p0 && p0->type != TY_UNKNOWN) ? p0->type : TY_POLY;
     /* recorded, as the explicit super(msg) store above */
     if (pt == TY_POLY)
-      buf_printf(b, "(%s->msg = %s.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(%s), sp_gc_wb((void *)%s), %s->msg)",
+      buf_printf(b, "(%s->msg = %s.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(%s), sp_gc_wb((void *)%s), %s)",
                  g_cg.self.self, rn.p, rn.p, g_cg.self.self, g_cg.self.self);
     /* a parameter whose slot is the rule's shared
        handle (the message is changed in place through another name)
@@ -21757,15 +21762,15 @@ static void emit_super_exception_message(Compiler *c, int id, Scope *s, int argc
       buf_printf(b, "(%s->msg = ", g_cg.self.self);
       str_read_handle(b, rn.p);
       buf_printf(b, ", sp_gc_wb((void *)%s), "
-                    "(void)sp_exc_attach_msg((void *)%s, %s), %s->msg)",
+                    "(void)sp_exc_attach_msg((void *)%s, %s), %s)",
                  g_cg.self.self, g_cg.self.self, rn.p, g_cg.self.self);
     }
     else
-      buf_printf(b, "(%s->msg = %s, sp_gc_wb((void *)%s), %s->msg)", g_cg.self.self, rn.p, g_cg.self.self, g_cg.self.self);
+      buf_printf(b, "(%s->msg = %s, sp_gc_wb((void *)%s), %s)", g_cg.self.self, rn.p, g_cg.self.self, g_cg.self.self);
     free(rn.p);
   }
   else
-    buf_puts(b, "((void)0)");
+    buf_printf(b, "((void)0, %s)", g_cg.self.self);
 }
 
 static void emit_super_exception_init(Compiler *c, int id, Scope *s, Buf *b) {

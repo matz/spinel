@@ -340,8 +340,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     /* a proc's result comes back boxed and is unboxed with its nil */
     if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) {
       /* (a method class Proc holds itself answers in that method's form) */
-      int pci = comp_core_class(c, CORE_PROC);
-      if (pci < 0 || comp_method_in_class(c, pci, nm) < 0) return 1;
+      if (cplan_core_method(c, node, CORE_PROC, nm) < 0) return 1;
     }
     /* `o.instance_eval { ... }` spliced over an object answers its body's
        last expression in that expression's form */

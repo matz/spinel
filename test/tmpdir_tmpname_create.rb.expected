@@ -1,0 +1,22 @@
+string String
+name "preX"
+array "abX.tx"
+parent "some/dir"
+args [[String, nil, {mode: 1}, "d"], true]
+defaults [nil, {}, nil]
+retry [[nil, 1, 2], "xX-2.y"]
+max_try RuntimeError: cannot generate temporary name using 'x' under D
+max_try_calls 2
+other_error Errno::ENOENT: No such file or directory - gone
+empty_parent ArgumentError: empty parent path
+bad_prefix ArgumentError: unexpected prefix: 1
+bad_suffix ArgumentError: unexpected suffix: 2
+exclusive [true, 384]
+false_suffix "xX"
+nil_suffix "xX"
+sym_prefix ArgumentError: unexpected prefix: :x
+sym_suffix ArgumentError: unexpected suffix: :y
+nil_prefix ArgumentError: unexpected prefix: nil
+relative ["d/e", "d/e"]
+max_try_zero RuntimeError: cannot generate temporary name using 'x' under D
+tmpdir true

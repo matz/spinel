@@ -2834,8 +2834,13 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   int blk = fetch_fallback_block(c, id);
   /* a forward of the inlined method's block where its caller gave none is
      no block: an index outside the Array raises, as CRuby's does, where the
-     absent block's nil was answered */
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && resolve_forwarded_block(c, blk) < 0) blk = -1;
+     absent block's nil was answered; a real proc the inline was handed in
+     its place (`af(x, &pr)`, forwarded_real_proc) is called below */
+  const char *fwd_proc = NULL;
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && resolve_forwarded_block(c, blk) < 0) {
+    fwd_proc = forwarded_real_proc(blk, -1);
+    blk = -1;
+  }
   TyKind et = ty_array_elem(rt);
   /* the whole expression's inferred type: poly when the default (or
      block value) type differs from the element type -- box both arms */
@@ -2847,7 +2852,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
      return or a chain is held by nothing else, and an index that
      allocates let a collection hand the array's slot on before the
      length and the element were read. */
-  int held = argc == 1 && blk < 0 && fetch_recv_in_slot(c, recv, argv[0], ra.p);
+  int held = argc == 1 && blk < 0 && !fwd_proc && fetch_recv_in_slot(c, recv, argv[0], ra.p);
   buf_printf(b, "({ sp_%sArray *_t%d = %s;", k, ta, ra.p ? ra.p : "NULL"); free(ra.p);
   if (!held) buf_printf(b, " SP_GC_ROOT(_t%d);", ta);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
@@ -2896,6 +2901,29 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     if (fo) emit_blk_value_as_o(c, blk, et, b);
     else emit_blk_value_as(c, blk, boxed ? TY_POLY : et, one_b && hraw, b);
     buf_puts(b, "; }); })");
+  }
+  else if (fwd_proc) {
+    /* the proc called with the missing index, its answer in the element's
+       form; a nil one (no block after all) leaves the IndexError */
+    int tp = ++g_tmp;
+    Buf pc; memset(&pc, 0, sizeof pc);
+    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"IndexError\","
+                    " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
+                    " (long long)_t%d, (long long)_t%d, (long long)_t%d));"
+                    " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); })",
+               tp, fwd_proc, tp, tp, ti, tn, tn, ti, ti, tp);
+    buf_puts(b, " ");
+    if (boxed) buf_puts(b, pc.p);
+    else if (fo) buf_printf(b, "%s(%s)", et == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint", pc.p);
+    else if (hraw) {
+      buf_puts(b, "sp_String_new_shared(");
+      emit_unbox_text(c, TY_STRING, pc.p, b);
+      buf_puts(b, ")");
+    }
+    else emit_unbox_text(c, et, pc.p, b);
+    free(pc.p);
+    buf_puts(b, "; })");
   }
   else {
     /* CRuby's message names the index and the valid bounds */

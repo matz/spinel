@@ -2001,7 +2001,9 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_puts(b, "sp_float_isqrt("); emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b); buf_puts(b, ")");
       return 1;
     }
-    buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+    if (node_num_own_to_int(c, argv[0])) { buf_puts(b, "sp_int_sqrt_arg("); emit_boxed(c, argv[0], b); }
+    else { buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); }
+    buf_puts(b, ")");
     return 1;
   }
 

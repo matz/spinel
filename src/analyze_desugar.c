@@ -58394,6 +58394,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         nt_node_set_arr(nt, bst, "body", &bel, 1);
         nt_node_set_ref(nt, bif, "predicate", mo_guard_pred(nt, d, g));
         nt_node_set_ref(nt, bif, "statements", bst);
+        nt_node_set_int(nt, bif, "mo_builtin", 1);
         nt_node_set_ref(nt, ifn, "subsequent", bif);
         last = bif;
       }

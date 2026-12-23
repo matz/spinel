@@ -750,6 +750,7 @@ static int emit_int_bit_arms(Compiler *c, int id, const NodeTable *nt, const cha
       buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Bigint", recv, tbl, " ", b);
       buf_printf(b, "int64_t _t%d = ", tbr);
       if (a0r.big) { buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else if (node_may_own_to_int(c, argv[0])) { buf_puts(b, "sp_num_shift_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
       else emit_int_expr(c, argv[0], b);
       buf_printf(b, "; sp_bigint_%s(_t%d, _t%d); })", bo->fn, tbl, tbr);
     }
@@ -860,6 +861,7 @@ static int emit_int_bit_arms(Compiler *c, int id, const NodeTable *nt, const cha
       emit_int_bit_recv(c, recv, rt, rcv_conv, name, b);
       buf_puts(b, ", ");
       if (a0r.kind == RK_BOXED) { buf_puts(b, "sp_poly_bit_operand("); emit_expr(c, argv[0], b); buf_puts(b, ", 1)"); }
+      else if (node_num_own_to_int(c, argv[0])) { buf_puts(b, "sp_poly_bit_operand("); emit_boxed(c, argv[0], b); buf_puts(b, ", 1)"); }
       else if (at0 == TY_FLOAT) { buf_puts(b, "sp_float_to_i_checked("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       /* a Bignum count saturates (sp_bigint_shift_count): every bit leaves */
       else if (repr_of(c, argv[0]).big) { buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }

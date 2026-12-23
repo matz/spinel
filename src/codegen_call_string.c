@@ -1357,9 +1357,9 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       char none_hi[64];
       snprintf(none_hi, sizeof none_hi, "(sp_int)sp_str_length(_t%d)", t);
       buf_printf(b, "); sp_str_sub_range_r(_t%d, ", t);
-      if (lo >= 0) emit_int_expr_bound(c, lo, "0", b); else buf_puts(b, "0");
+      if (lo >= 0) emit_int_range_end(c, lo, hi, "0", b); else buf_puts(b, "0");
       buf_puts(b, ", ");
-      if (hi >= 0) { emit_int_expr_bound(c, hi, none_hi, b); buf_printf(b, ", %d); })", excl); }
+      if (hi >= 0) { emit_int_range_end(c, hi, lo, none_hi, b); buf_printf(b, ", %d); })", excl); }
       else buf_printf(b, "(sp_int)sp_str_length(_t%d), 0); })", t);
       return 1;
     }

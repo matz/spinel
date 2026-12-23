@@ -3308,6 +3308,13 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
 /* A builtin value's conversion (sp_root_conv_fn's which) through the program's method at the roots, its answer in
    *out; 0 where the program has none */
 int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out);
+sp_RbVal sp_poly_own_int_obj(sp_RbVal v);
+sp_int sp_num_shift_arg(sp_RbVal v);
+sp_int sp_int_operand_rest(sp_RbVal v, int shift);
+sp_int sp_poly_range_end_int(sp_RbVal v);
+/* An Integer argument v through the program's #to_int, where v is a Rational or Complex: the tag is tested in place,
+   so a number of another kind makes no call */
+#define SP_OWN_INT(v) do { if (SP_UNLIKELY((v).tag == SP_TAG_OBJ && (v).cls_id < 0)) (v) = sp_poly_own_int_obj(v); } while (0)
 static const char *sp_obj_to_str_answer(sp_RbVal r, const char *cn);
 /* A boxed value entering a `const char *` ARGUMENT slot. sp_poly_to_s cannot
    carry the protocol the way sp_poly_to_i does: its object arm renders through
@@ -5986,8 +5993,12 @@ sp_bool sp_poly_int_bits_test(sp_RbVal v, sp_RbVal m, int which);
    Bignum mask tests in the Bignum, where the word converted to a C long is
    CRuby's RangeError but anybits?/nobits?/allbits? take any Integer. */
 static SP_O0_INLINE SP_UNUSED SP_INLINE sp_bool sp_int_bits_test_arg(sp_int r, sp_RbVal m, int which) {
-  if (m.tag == SP_TAG_BIGINT) return sp_poly_int_bits_test(sp_box_int(r), m, which);
-  sp_int mm = sp_poly_arg_int_chk(m), x = r & mm;
+  if (SP_UNLIKELY(m.tag != SP_TAG_INT)) {
+    SP_OWN_INT(m);
+    if (m.tag == SP_TAG_BIGINT) return sp_poly_int_bits_test(sp_box_int(r), m, which);
+    m = sp_box_int(sp_poly_arg_int_chk(m));
+  }
+  sp_int mm = m.v.i, x = r & mm;
   return which == 0 ? x == mm : which == 1 ? x != 0 : x == 0;
 }
 /* Integer#pow(exp, mod) and Integer.sqrt in a call typed Integer, with the
@@ -6066,6 +6077,8 @@ sp_int sp_poly_bit_index_arg(sp_RbVal v);
    typed Random.new(2**70) does (the PRNG state holds 64 bits of seed); any
    other value converts as an Integer argument does. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_seed_arg(sp_RbVal v) {
+  if (SP_LIKELY(v.tag == SP_TAG_INT)) return v.v.i;
+  SP_OWN_INT(v);
   if (v.tag == SP_TAG_BIGINT && v.v.p) return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
   return sp_poly_to_int_arg(v);
 }
@@ -6862,9 +6875,7 @@ static inline sp_int sp_poly_bit_operand(sp_RbVal v, int shift) {
   if (SP_LIKELY(v.tag == SP_TAG_INT)) return v.v.i;
   if (sp_int_operand_bad(v, shift)) sp_int_operand_fail(v, shift);
   if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
-  /* a Bignum shift count saturates (sp_bigint_shift_count) */
-  if (shift && v.tag == SP_TAG_BIGINT && v.v.p) return sp_bigint_shift_count((sp_Bigint *)v.v.p);
-  return sp_poly_to_i(v);
+  return sp_int_operand_rest(v, shift);
 }
 /* An Integer Range's boxed step: a value that is no number (nil, true, a
    Symbol, a String, a container, a Range) is CRuby's coerce TypeError ("nil

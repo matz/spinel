@@ -1,0 +1,102 @@
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'add' for nil
+NoMethodError: undefined method 'add' for nil
+NoMethodError: undefined method 'each_twice' for nil
+nil
+nil
+NoMethodError: undefined method 'next_pt' for nil
+NoMethodError: undefined method 'next_pt' for nil
+nil
+NoMethodError: undefined method 'tag=' for nil
+nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'num' for nil
+3
+10
+true
+""
+true
+:none
+3
+4
+2
+6
+3
+4
+3
+5
+NoMethodError: undefined method 'x' for nil
+5
+5
+6
+6
+NoMethodError: undefined method 'num' for nil
+3
+10
+false
+"pt"
+false
+4
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'slot' for an instance of NoReader
+NoMethodError: undefined method 'slot=' for an instance of NoReader
+NoMethodError: undefined method 'slot=' for an instance of NoReader
+NoMethodError: undefined method 'sure' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'add' for nil
+NoMethodError: undefined method 'add' for nil
+NoMethodError: undefined method 'each_twice' for nil
+nil
+nil
+NoMethodError: undefined method 'next_pt' for nil
+NoMethodError: undefined method 'next_pt' for nil
+nil
+NoMethodError: undefined method 'tag=' for nil
+nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'num' for nil
+3
+10
+true
+""
+true
+:none
+3
+8
+2
+6
+3
+8
+3
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'next_pt' for nil
+nil
+5
+6
+9
+NoMethodError: undefined method 'num' for nil
+3
+13
+false
+"pt"
+false
+8
+13
+13

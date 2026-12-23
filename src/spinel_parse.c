@@ -3709,8 +3709,9 @@ int sp_features_required_count(void) {
 
 /* Feature search roots from `-I <dir>` (like ruby -I). A plain `require "X"`
    that is not a bundled lib or native feature is looked up here, in order, as
-   <root>/X.rb (CRuby single-file form) or <root>/X/<last>.rb (the colocated
-   directory form, where one feature's sources share a directory). */
+   <root>/X.rb (CRuby single-file form), and then, where no root has that, as
+   <root>/X/<last>.rb (the colocated directory form, where one feature's sources
+   share a directory). */
 static char **sp_feature_roots = NULL;
 static int sp_feature_roots_n = 0;
 static int sp_feature_roots_cap = 0;
@@ -4379,12 +4380,15 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
   if (sp_lib_file(out)) return SP_LIB_LIB;
   /* `-I <dir>` feature roots: <root>/X.rb, else <root>/X/<last>.rb. They
      come before the pre-installed packages, so a project's package of the
-     same name as a bundled one is the one a require reaches (#7207) */
+     same name as a bundled one is the one a require reaches (#7207). Every
+     root is asked for X.rb first: CRuby has no other form. */
   const char *last = strrchr(lib_name, '/');
   last = last ? last + 1 : lib_name;
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s.rb", sp_feature_roots[ri], lib_name);
     if (sp_lib_file(out)) return SP_LIB_ROOT;
+  }
+  for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s/%s.rb", sp_feature_roots[ri], lib_name, last);
     if (sp_lib_file(out)) return SP_LIB_ROOT;
   }

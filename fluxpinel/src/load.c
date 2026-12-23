@@ -473,13 +473,96 @@ static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
   top->block = ctx->block;
 }
 
+/* The parse of an eval, kept for the next eval of the same text: a source
+   lives to the end (methods keep its nodes), so a loop of evals would keep
+   one each. The key is the text, the path, the line and the names of the
+   scopes around the code, which the parse reads. Not kept: code that
+   defines a method or a class (a block runs again as one in a loop does),
+   has a regexp literal with /o, a flip-flop, BEGIN or END, or calls using, and a parse with a warning, which the next one repeats. */
+typedef struct {
+  FxSource *s;
+  char *key;
+  size_t len;
+  uint64_t hash;
+} FxEvalSrc;
+
+static FxEvalSrc *fx_evals;
+static size_t fx_evals_cap, fx_evals_n;
+
+static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
+  int *no = data;
+  switch (PM_NODE_TYPE(n)) {
+  case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE:
+    *no = 1;
+    break;
+  case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+    if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) *no = 1;
+    break;
+  case PM_CALL_NODE:
+    if (!strcmp(sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name)), "using")) *no = 1;
+    break;
+  default:
+    break;
+  }
+  return !*no;
+}
+
+/* The key of an eval in a buffer of its own, *len bytes */
+static char *fx_eval_key(const char *src, size_t srclen, const char *path, int line,
+                         const pm_constant_id_list_t *const *scopes, int n, size_t *len) {
+  size_t plen = strlen(path), words = 3;
+  for (int i = 0; i < n; i++) words += 1 + scopes[i]->size;
+  *len = words * sizeof(uint32_t) + plen + 1 + srclen;
+  char *key = malloc(*len), *at = key;
+  uint32_t w[3] = { (uint32_t)line, (uint32_t)n, (uint32_t)srclen };
+  memcpy(at, w, sizeof w), at += sizeof w;
+  for (int i = 0; i < n; i++) {
+    uint32_t size = (uint32_t)scopes[i]->size;
+    memcpy(at, &size, sizeof size), at += sizeof size;
+    if (size) memcpy(at, scopes[i]->ids, size * sizeof(uint32_t)), at += size * sizeof(uint32_t);
+  }
+  memcpy(at, path, plen + 1), at += plen + 1;
+  memcpy(at, src, srclen);
+  return key;
+}
+
+static uint64_t fx_eval_hash(const char *key, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)key[i]) * 1099511628211ULL;
+  return h;
+}
+
+/* The slot of the key in a table of cap slots: its own, or an empty one */
+static FxEvalSrc *fx_eval_slot(FxEvalSrc *t, size_t cap, const char *key, size_t len, uint64_t hash) {
+  size_t i = hash & (cap - 1);
+  while (t[i].s && (t[i].hash != hash || t[i].len != len || memcmp(t[i].key, key, len))) i = (i + 1) & (cap - 1);
+  return &t[i];
+}
+
+/* Takes key over */
+static void fx_eval_keep(FxSource *s, char *key, size_t len, uint64_t hash) {
+  if (2 * (fx_evals_n + 1) > fx_evals_cap) {
+    size_t cap = fx_evals_cap ? fx_evals_cap * 2 : 64;
+    FxEvalSrc *t = calloc(cap, sizeof *t);
+    for (size_t i = 0; i < fx_evals_cap; i++)
+      if (fx_evals[i].s) *fx_eval_slot(t, cap, fx_evals[i].key, fx_evals[i].len, fx_evals[i].hash) = fx_evals[i];
+    free(fx_evals);
+    fx_evals = t;
+    fx_evals_cap = cap;
+  }
+  *fx_eval_slot(fx_evals, fx_evals_cap, key, len, hash) = (FxEvalSrc){ s, key, len, hash };
+  fx_evals_n++;
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
    and the context are those of the frame ctx. prism gets the names of the
-   frames as the scopes around the code. With kept, the new scope moves to
-   the heap after the run, into *kept, so that a later run under it sees
-   its locals (Binding#eval). */
+   frames as the scopes around the code. With kept, a new scope that has
+   locals moves to the heap after the run, into *kept, so that a later run
+   under it sees them (Binding#eval); with none, *kept is under, and the
+   chain of the scopes does not grow. */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
   int n = 0;
@@ -487,14 +570,28 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   const pm_constant_id_list_t **scopes = malloc(sizeof *scopes * (size_t)n);
   int i = n;
   for (FxFrame *p = under; p; p = p->parent) scopes[--i] = p->names;
-  size_t len = sp_str_byte_len(src);
-  char *buf = malloc(len + 1);
-  memcpy(buf, src, len);
-  buf[len] = 0;
-  FxSource *s;
-  const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, &s);
-  free(scopes);
-  if (err) sp_raise_cls("SyntaxError", err);
+  size_t len = sp_str_byte_len(src), klen;
+  char *key = fx_eval_key(src, len, path, line, scopes, n, &klen);
+  const uint64_t hash = fx_eval_hash(key, klen);
+  FxSource *s = fx_evals_cap ? fx_eval_slot(fx_evals, fx_evals_cap, key, klen, hash)->s : NULL;
+  if (s) {
+    free(scopes);
+    free(key);
+  } else {
+    char *buf = malloc(len + 1);
+    memcpy(buf, src, len);
+    buf[len] = 0;
+    const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, &s);
+    free(scopes);
+    if (err) {
+      free(key);
+      sp_raise_cls("SyntaxError", err);
+    }
+    int no = s->parser.warning_list.size != 0;
+    if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
+    if (no) free(key);
+    else fx_eval_keep(s, key, klen, hash);
+  }
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
@@ -505,7 +602,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
   if (kept) {
     SP_GC_ROOT_RBVAL(v);
-    *kept = fx_frame_heap(&top);
+    *kept = prog->locals.size ? fx_frame_heap(&top) : under;
   }
   return v;
 }

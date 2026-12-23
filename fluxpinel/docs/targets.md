@@ -48,15 +48,6 @@ places:
 - The unicode-display_width gem reads the constants of that file in 3
   places.
 
-Open problem: with the `spinel` of 2026-12-22 (fc782a4d42), the
-interpreter runs all of the app in the `classes` form too.
-
-- Cause: `spinel` refuses the list. It makes 2 classes from the files
-  that open `Unicode::DisplayWidth`, so the name is that of 2 classes
-  (matz/spinel#17584).
-- The output is the same as CRuby. The build takes 32 s, and the
-  binary has 14.5 MB.
-
 Open problem: in the `select` form, the interpreter runs all of the
 app.
 
@@ -76,21 +67,22 @@ app.
   the library.
 - The `per_row_block` query calls a block of the script for each row.
 
-Results (2026-12-20, 563616f729):
+Results (2026-12-23, 1ffdcfe9b5):
 
-| Query           | `cruby`         | `interp`        | `declared`      |
-|-----------------|-----------------|-----------------|-----------------|
-| `errors`        | 2.58 s, 215 MB  | 9.20 s, 595 MB  | 1.40 s, 481 MB  |
-| `per_row_block` | 2.50 s, 208 MB  | 6.71 s, 904 MB  | 4.04 s, 721 MB  |
+| Query           | `cruby`         | `interp`         | `select`        | `declared`      |
+|-----------------|-----------------|------------------|-----------------|-----------------|
+| `errors`        | 2.61 s, 204 MB  | 10.19 s, 547 MB  | 1.44 s, 483 MB  | 1.43 s, 491 MB  |
+| `per_row_block` | 2.48 s, 219 MB  | 7.22 s, 773 MB   | 4.50 s, 742 MB  | 4.68 s, 745 MB  |
 
-The `interp` form and the `declared` form give the same output as
-CRuby.
+Each form gives the same output as CRuby.
 
-Open problem: the binary of the `select` form stops at run time.
+The `select` form needs no declaration of the author. Its build takes
+38 s and gives 4 places to the interpreter:
 
-- The build gives 3 places to the interpreter.
-- Cause: a compiled `instance_eval` does not change the `self` of a
-  block of the interpreter side (`lib/spinel_rt.h`).
+- the `load` of the query script
+- the 2 `define_method` calls of `Query#method_missing`
+- the `send` of `Query#method_missing`, which asks the interpreter for
+  a method that the interpreter defined
 
 Open problem: the memory is 2 to 4 times that of CRuby. There are 2
 causes.

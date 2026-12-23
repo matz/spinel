@@ -99,6 +99,38 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
   return sp_box_poly_array(a);
 }
 
+/* The frames a raise unwinds, copied as they are: the Locations are made of
+   them only when backtrace_locations is read (fx_bt_locations), so a raise
+   makes one object. The copy is boxed to live in the exception. */
+typedef struct {
+  sp_int cls_id;
+  int depth;
+  FxTrace tr[];
+} FxBtFrames;
+
+static sp_RbVal fx_bt_frames(const FxFrameStack *s) {
+  size_t n = sizeof(FxTrace) * (size_t)s->depth;
+  FxBtFrames *f = (FxBtFrames *)sp_gc_alloc(sizeof *f + n, NULL, NULL);
+  f->cls_id = fx_location_cls->inst_id;
+  f->depth = s->depth;
+  if (n) memcpy(f->tr, s->tr, n);
+  return sp_box_obj(f, (int)f->cls_id);
+}
+
+static sp_RbVal fx_bt_locations(sp_Exception *e) {
+  if (!e->has_bt_locs) return sp_box_nil();
+  if (e->bt_locs.tag != SP_TAG_OBJ || e->bt_locs.cls_id == SP_BUILTIN_POLY_ARRAY) return e->bt_locs;
+  SP_GC_SAVE();
+  SP_GC_ROOT(e);
+  FxBtFrames *f = (FxBtFrames *)e->bt_locs.v.p;
+  FxFrameStack s = { 0 };
+  s.tr = f->tr;
+  sp_RbVal a = fx_locations_build(&s, f->depth, 0, -1);
+  sp_gc_wb(e);
+  e->bt_locs = a;
+  return a;
+}
+
 /* Thread.each_caller_location([start = 1[, length]] | [range]) { |loc| ... }:
    yields each caller Location lazily, innermost first, and answers nil (or
    the break value). Accepts the same range/start/length arguments as

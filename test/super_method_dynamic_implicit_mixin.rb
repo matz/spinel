@@ -10,6 +10,10 @@ class Bare < BasicObject
   def sin = :own
 end
 
+# Seeing the same function through a constant class first must
+# preserve the dynamic lookup's check for a builtin parent.
+p WithObject.instance_method(:sin).name
+
 def report_missing_parent(klass)
   p klass if klass.instance_method(:sin).super_method.nil?
 rescue NotImplementedError

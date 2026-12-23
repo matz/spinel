@@ -286,3 +286,65 @@ u4.delete(MutEql.new(99,
     end
   }))
 p [u4.to_a.map { |e| e.id }, adds]
+
+u5 = Set.new([Key.new(1, 7)])
+u5_calls = []
+u5.delete(Key.new(2, 7) { |e|
+  u5_calls << e.id
+  u5.replace([Key.new(2, 999)]) if u5_calls.size == 1
+  false
+})
+p [u5.to_a.map { |e| e.id }, u5_calls]
+
+u6 = Set.new([Key.new(1, 7)])
+u6_calls = []
+u6.delete(Key.new(2, 7) { |e|
+  u6_calls << e.id
+  u6.replace([Key.new(101, 7)]) if u6_calls.size == 1
+  false
+})
+p [u6.to_a.map { |e| e.id }, u6_calls]
+
+class HashOnce
+  attr_reader :calls
+  def initialize(&blk)
+    @calls = 0
+    @blk = blk
+  end
+  def hash
+    @calls += 1
+    raise "second hash" if @calls > 1
+    @blk.call
+    999
+  end
+  def eql?(o)
+    o.equal?(self)
+  end
+end
+
+c_clear = Set.new((1..12).to_a)
+ho = HashOnce.new { c_clear.clear }
+c_clear.delete(ho)
+p [ho.calls, c_clear.size]
+
+class MatchLiteral
+  def initialize(target, &blk)
+    @target = target
+    @blk = blk
+  end
+  def hash
+    @blk.call
+    @target.hash
+  end
+  def eql?(o)
+    o.equal?(@target)
+  end
+end
+
+m_nil = Set.new([nil, false] + (1..10).to_a)
+m_nil.delete(MatchLiteral.new(nil) { m_nil.reset })
+p [m_nil.size, m_nil.include?(nil), consistent(m_nil)]
+
+m_false = Set.new([nil, false] + (1..10).to_a)
+m_false.delete(MatchLiteral.new(false) { m_false.reset })
+p [m_false.size, m_false.include?(false), consistent(m_false)]

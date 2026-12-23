@@ -18,8 +18,8 @@ const char *sp_sprintf(const char *fmt, ...) SP_PRINTF_FORMAT(1, 2);  /* defined
 #ifdef SP_THREADS
 #include <pthread.h>
 extern pthread_mutex_t sp_heap_lock;
-#define SP_HEAP_LOCK()   pthread_mutex_lock(&sp_heap_lock)
-#define SP_HEAP_UNLOCK() pthread_mutex_unlock(&sp_heap_lock)
+#define SP_HEAP_LOCK()   sp_mutex_rt_lock(&sp_heap_lock)
+#define SP_HEAP_UNLOCK() sp_mutex_rt_unlock(&sp_heap_lock)
 #else
 #define SP_HEAP_LOCK()   ((void)0)
 #define SP_HEAP_UNLOCK() ((void)0)
@@ -976,7 +976,7 @@ static inline const char *sp_env_chk(const char *s, int value) {
 }
 /* Same, but stages the receiver so FrozenError#receiver answers the frozen
    object itself (identity-preserving boxing of the mutation target) (#3002).
-   sp_exc_stage_recv lives in the generated TU; the ctor transfers the staged
+   sp_exc_stage_recv lives in lib/sp_exc.c; the ctor transfers the staged
    value onto the raised exception's xrecv slot. */
 void sp_exc_stage_recv(sp_RbVal v);
 /* LoadError#path, KeyError#key and the other carried values (sp_exc_apply_staged) */
@@ -1337,6 +1337,9 @@ static inline sp_RbVal sp_box_range(sp_Range v) {
 }
 static inline const char*sp_encoding_name(sp_Encoding e){return e.name?e.name:sp_str_empty;}
 /* Encoding#inspect: the binary encoding reads "BINARY (ASCII-8BIT)" since Ruby 3.4 */
+/* (CRuby marks an encoding not yet loaded "#<Encoding:Shift_JIS (autoload)>"
+   until it is used; every encoding here is one table row, none loaded later,
+   so no inspect carries the mark) */
 static inline const char*sp_encoding_inspect_name(const char*n){return !strcmp(n,"ASCII-8BIT")?sp_sprintf("#<Encoding:BINARY (ASCII-8BIT)>"):sp_sprintf("#<Encoding:%s>",n);}
 static inline const char*sp_encoding_inspect(sp_Encoding e){return sp_encoding_inspect_name(sp_encoding_name(e));}
 static inline sp_bool sp_encoding_eq(sp_Encoding a,sp_Encoding b){const char*an=sp_encoding_name(a);const char*bn=sp_encoding_name(b);return strcmp(an,bn)==0;}
@@ -1541,7 +1544,7 @@ sp_Bigint *sp_brat_round_b(sp_BigRational *r);
    count for no real gain, so those two stay put instead. */
 sp_RbVal sp_marv_arr_new(void);
 void sp_marv_arr_push(sp_RbVal a, sp_RbVal v);
-sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl);
+sp_RbVal sp_marv_box_complex(sp_RbVal re, sp_RbVal im);
 sp_RbVal sp_marv_box_rational(sp_int n, sp_int d);
 void sp_marv_raise(const char *cls, const char *msg);
 

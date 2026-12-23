@@ -278,3 +278,66 @@ m2.n = m1.n
 replaced_mut = Set.new(hooks(1..24))
 replaced_mut.subtract([Hook.new(1), Hook.new(2) { replaced_mut.replace(other) }] + hooks(3..16))
 p [replaced_mut.size, replaced_mut.to_a.map { |e| e.n }]
+
+arr_clear_set = Set.new([nil] + (1..20).to_a)
+arr_clear = nil
+arr_clear = [Hook.new(99) { arr_clear.clear }] + (100..114).to_a
+arr_clear_set.subtract(arr_clear)
+p [arr_clear_set.include?(nil), arr_clear_set.size]
+
+arr_push_set = Set.new((1..20).to_a)
+arr_push = nil
+arr_push = [Hook.new(99) { arr_push.push(5) }] + (100..114).to_a
+arr_push_set.subtract(arr_push)
+p [arr_push_set.include?(5), arr_push_set.size]
+
+class OverrideProbe
+  def initialize(set)
+    @set = set
+  end
+  def instance_of?(_klass)
+    @set.clear
+    false
+  end
+  def nil?
+    @set.clear
+    false
+  end
+  def equal?(other)
+    @set.clear unless other.equal?(self)
+    super
+  end
+  def hash
+    999
+  end
+  def eql?(o)
+    o.equal?(self)
+  end
+end
+
+probe_set = Set.new((1..20).to_a)
+probe_set.subtract([1, OverrideProbe.new(probe_set)] + (100..113).to_a)
+p [probe_set.size, probe_set.include?(1), probe_set.include?(2), probe_set.to_a.all? { |e| probe_set.include?(e) }]
+
+class SubStrProbe < String
+  def initialize(s, set, log)
+    super(s)
+    @set = set
+    @log = log
+  end
+  def instance_of?(_klass)
+    @log << :instance_of
+    @set.clear
+    true
+  end
+  def hash
+    @log << @set.size
+    super
+  end
+end
+
+sub_log = []
+sub_set = Set.new(("a".."z").to_a)
+sub_probe = SubStrProbe.new("c", sub_set, sub_log)
+sub_set.subtract(["a", "b", sub_probe, "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"])
+p [sub_log, sub_set.size, sub_set.include?("c"), sub_set.to_a.all? { |e| sub_set.include?(e) }]

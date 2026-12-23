@@ -12,6 +12,11 @@
 # mutations, view_push/view_bind overrides, ad-hoc sp_streq(name, ...) chains,
 # codegen unsupported() refusals, and dual-face String macros).
 #
+# Counts are source occurrences. Reading a representation's type or
+# binding an operand can be necessary. Review the decision at the caller.
+# Count both temporary AST edits and their restores, including a common
+# unwind path. The count need not be even.
+#
 # This check measures each KPI outside C comments and string literals and
 # compares it against tools/arch_kpi.baseline:
 # - Any KPI exceeding its baseline fails (exit 1), preventing architectural
@@ -141,6 +146,22 @@ def count_big_functions(stripped, limit = 1000)
   big
 end
 
+# A pure store writes the field. Closing parentheses before the equals
+# sign need care: (r.as_ty) is a target, but *slot(r.as_ty) and
+# *(table + r.as_ty) use the field to compute the address.
+def count_type_projections(src)
+  reads = 0
+  src.scan(/\brepr_as_ty\s*\(|(?:\.|->)\s*as_ty\b(?!\s*=(?!=))/) do
+    field = Regexp.last_match
+    if (store = /\G((?:\s*\))+)\s*=(?!=)/.match(src, field.end(0)))
+      depth = store[1].count(")")
+      next if field.pre_match.match?(/(?:\A|[^\w\s)\]])\s*(?:\(\s*){#{depth}}\w+(?:\s*(?:\.|->)\s*\w+)*\s*\z/)
+    end
+    reads += 1
+  end
+  reads
+end
+
 KPIS = [
   # #7100 Layer 1: Analysis decides, codegen prints
   {
@@ -156,6 +177,38 @@ KPIS = [
     scope: :codegen_c,
     desc: "comp_ntype() reads in codegen bypassing Repr",
     rx: /\bcomp_ntype\s*\(/
+  },
+  {
+    key: "cg_settled",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "comp_ntype_settled() reads in codegen",
+    rx: /\bcomp_ntype_settled\s*\(/
+  },
+  {
+    key: "cg_repr_as_ty",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "storage type reads via repr_as_ty() or the as_ty field",
+    fn: method(:count_type_projections)
+  },
+  {
+    key: "cg_node_create",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "node construction, cloning or import in codegen",
+    rx: /\b(?:ast_\w+|nt_(?:new_(?!table\b)\w+|clone_subtree|import_subtree))\s*\(/
+  },
+  {
+    key: "cg_node_mut",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "node setters, replacements, swaps and restores in codegen",
+    rx: /\bnt_(?:(?:node_)?set_(?!pass\b)\w+|node_(?:swap_str|restore_str|reset(?:_keep_loc)?)|
+             (?:mark|clear)_builtin_call|pass_flag_(?:set|clear)|pass_flags_copy|
+             scope_locals_set|decl_in|local_facts_from|rekey_scope|paren_peel|
+             origin_set|const_id_(?:set|clear)|add_load_cands|note_dropped_target|
+             put_(?!(?:source_file|file(?:_defers|_tier)?)\b)\w+|replace_\w+|copy_(?:refs|arrs|loc)|range_set_excl|str_freeze|subtree_blank|swap_nodes|truncate)\s*\(/x
   },
   {
     key: "cg_node_is_oint",

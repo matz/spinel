@@ -1,0 +1,20 @@
+[:own, :mix, :top, "k NOPE"]
+[:own, :mix, :top, "k NOPE"]
+[:own, :mix, :top, "k NOPE"]
+[:own, "l MX2", :top]
+[:own, :mix, "k NOPE"]
+"k NOPE"
+["hook NOPE"]
+"hook NOPE"
+42
+"k NOPE"
+:own
+nil
+"constant"
+nil
+["k LATE", "k COND"]
+[:late, "k COND"]
+:late
+"k COND"
+"float NOPE"
+15

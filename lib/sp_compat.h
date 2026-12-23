@@ -112,6 +112,19 @@
 #endif
 #define SP_INLINE inline SP_ALWAYS_INLINE
 
+/* A function the runtime archive defines whose body a generated unit keeps for
+   inlining: gnu_inline's `extern inline` hands the body to the optimizer and
+   never writes out a copy, so where the unit does not inline it (at -O0, or
+   where the call is not worth it) the unit calls the archive's one, and a
+   unit that never calls it compiles nothing for it. Without the attribute,
+   SP_HAVE_ARCHIVE_INLINE is 0 and the header leaves the body out. */
+#if SP_HAS_ATTRIBUTE(gnu_inline) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 2))
+# define SP_ARCHIVE_INLINE extern inline __attribute__((gnu_inline))
+# define SP_HAVE_ARCHIVE_INLINE 1
+#else
+# define SP_HAVE_ARCHIVE_INLINE 0
+#endif
+
 #if SP_HAS_ATTRIBUTE(unused) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 0))
 # define SP_UNUSED __attribute__((unused))
 #else

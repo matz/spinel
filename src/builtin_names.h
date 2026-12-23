@@ -63,6 +63,7 @@ enum {
 _Static_assert(BN_TRAIT_COUNT <= 192, "bn trait bitset fits in three uint64_t words");
 BnTraits bn_traits_of(const char *s);
 int bn_has(const char *s, unsigned bit);
+int bn_has_any2(const char *s, unsigned b1, unsigned b2);
 
 static inline int is_zip_name(const char *n) { return n && sp_streq(n, "zip"); }       /* zip: tuple-yielding iteration */
 static inline int is_dig_name(const char *n) { return n && sp_streq(n, "dig"); }       /* dig: a path through containers */
@@ -71,6 +72,7 @@ int is_class_ivar_accessor_name(const char *n);   /* __spinel_civget_x and its k
 static inline int is_call_alias(const char *n) { return bn_has(n, BN_P_IS_CALL_ALIAS); }     /* call () []: a Proc/Method's invocation */
 static inline int is_method_invoke(const char *n) { return is_call_alias(n) || sp_streq(n, "==="); }  /* call () [] ===: Method invocation */
 static inline int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }  /* bind_call: an UnboundMethod bound and called in one */
+static inline int is_method_block_call(const char *n) { return is_method_invoke(n) || is_bind_call(n); }
 static inline int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }  /* bind: an UnboundMethod's Method bound to its argument */
 static inline int is_kind_query(const char *n) { return bn_has(n, BN_P_IS_KIND_QUERY); }     /* is_a? kind_of? instance_of? */
 static inline int is_instance_of_query(const char *n) { return n && sp_streq(n, "instance_of?"); }   /* instance_of? */
@@ -633,7 +635,10 @@ int builtin_owns_public_instance_method(const char *cls, const char *m);   /* cl
 const char *builtin_next_class_answering(int *i, const char *m);   /* the next class of the tables, from table *i, that Spinel has as a value and that answers m ahead of Object */
 int builtin_id_below_object_answers(int id, const char *m);   /* the builtin class with run-time id `id` does */
 int builtin_id_has_instance_method(int id, const char *m);   /* ...or an ancestor of its has m, any visibility, no undefine ahead */
-int builtin_mixin_module_id(const char *n);   /* Comparable Enumerable Kernel Math: its builtin id */
+enum { BUILTIN_MIXIN_MODULE_COUNT = 4 };
+extern const int builtin_mixin_module_ids[BUILTIN_MIXIN_MODULE_COUNT]; /* -114 Comparable, -115 Enumerable, -119 Kernel, -130 Math */
+int builtin_mixin_module_id(const char *n);      /* Comparable Enumerable Kernel Math: its builtin id */
+const char *builtin_mixin_module_name(int id);   /* -114/-115/-119/-130: its name, NULL otherwise */
 static inline int is_include_name(const char *n) { return n && sp_streq(n, "include"); }
 static inline int is_prepend_name(const char *n) { return n && sp_streq(n, "prepend"); }
 static inline int is_load_name(const char *n) { return n && sp_streq(n, "load"); }
@@ -764,12 +769,13 @@ typedef enum {
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
 /* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
-   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, and Module#name,
-   #to_s and #inspect (CSA_TEXT).
+   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, Module#name,
+   #to_s and #inspect (CSA_TEXT), Module#instance_methods and its public_, private_ and protected_ kin
+   (CSA_INSTANCE_METHODS), and Module#included_modules.
    CSA_NONE for any other name. */
 typedef enum {
   CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P,
-  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT
+  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT, CSA_INSTANCE_METHODS, CSA_INCLUDED_MODULES
 } ClassSuperArm;
 ClassSuperArm class_super_arm(const char *n);
 static inline int is_backtick_name(const char *n) { return n && sp_streq(n, "`"); }   /* ` (Kernel#`) */
@@ -915,6 +921,9 @@ int strh_op(const char *n, int argc, int block);
 /* the receiver kind a block-taking iterator name belongs to */
 enum { BITER_NONE, BITER_ARRAY, BITER_INTEGER, BITER_STRING };
 
+/* the k-th encoding name or alias spelled as Encoding's constant, upcased (up) or as written, into out: 1, 0 where
+   that spelling is no constant name, -1 past the last */
+int encoding_const_spelling_at(int k, int up, char *out, size_t n);
 const char *encoding_const_name(const char *nm);  /* Encoding::NM's encoding name, or NULL */
 const char *builtin_operator_delegate(const char *name);
 /* what CRuby answers before it calls the delegate `gone` of operator `name` (BCUT_*) */

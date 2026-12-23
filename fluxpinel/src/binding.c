@@ -16,6 +16,7 @@ typedef struct {
   FxFrame *base;        /* the heap frame of the `binding` call */
   FxFrame *frame;       /* the frame that the next eval runs under: base, or the
                            frame of the last eval or local_variable_set */
+  struct sp_re_home_box *re_home; /* the match registers of the scope ($~), as FxBlock keeps them */
   const char *path;     /* source_location */
   int line;
 } FxBinding;
@@ -26,6 +27,7 @@ static void fx_binding_scan(void *p) {
   FxBinding *b = (FxBinding *)p;
   if (b->base) sp_gc_mark(b->base);
   if (b->frame) sp_gc_mark(b->frame);
+  if (b->re_home) sp_gc_mark(b->re_home);
 }
 
 /* The class Binding: a native class, whose instance is a C struct. */
@@ -39,14 +41,16 @@ static int fx_is_binding(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && fx_binding_cls && v.cls_id == fx_binding_cls->inst_id && v.v.p;
 }
 
-/* Kernel#binding at a call in the frame f, at path:line. */
-static sp_RbVal fx_binding_new(FxFrame *f, const char *path, int line) {
+/* Kernel#binding at a call in the frame f, or Proc#binding of a block written
+   there, at path:line. */
+static sp_RbVal fx_binding_new(FxFrame *f, struct sp_re_home_box *re_home, const char *path, int line) {
   SP_GC_SAVE();
   FxFrame *h = fx_frame_heap(f);
   SP_GC_ROOT(h);
   FxBinding *b = (FxBinding *)sp_gc_alloc(sizeof *b, NULL, fx_binding_scan);
   b->cls_id = fx_binding_cls->inst_id;
   b->base = b->frame = h;
+  b->re_home = re_home;
   b->path = path;
   b->line = line;
   return sp_box_obj(b, (int)b->cls_id);
@@ -98,7 +102,13 @@ static sp_RbVal fx_binding_eval(sp_RbVal bv, const char *src, const char *path, 
   FxBinding *b = (FxBinding *)bv.v.p;
   FxFrame *kept = NULL;
   /* named after the eval call, as CRuby names it, not the binding */
-  sp_RbVal v = fx_eval_in(b->frame, b->base, src, path ? path : fx_eval_source_name_top(), line, &kept);
+  path = path ? path : fx_eval_source_name_top();
+  /* $~ is that of the scope of the binding, as in a block written there (fx_yield_at) */
+  const int lex = sp_re_frame_top || b->re_home;
+  sp_re_frame lf;
+  if (lex) sp_re_lex_enter(&lf, b->re_home);
+  sp_RbVal v = fx_eval_in(b->frame, b->base, src, path, line, &kept);
+  if (lex) sp_re_frame_pop(&lf);
   sp_gc_wb(b);
   b->frame = kept;
   return v;

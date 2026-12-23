@@ -73,9 +73,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   if (nt_is_lvar_kind(ty_k)) aname_add(out, nt_str(c->nt, id, "name"));
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
-  if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
-       (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
+  if (an_reads_implicit_block(c->nt, id)) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
       aname_add(out, ys->blk_param);
@@ -195,8 +193,8 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
-    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
-    if (rt == TY_PROC) return 1;
+    /* Proc and Method calls likewise materialize a forwarded block. */
+    if (rt == TY_PROC || (rt == TY_METHOD && is_method_block_call(nt_str(nt, nid, "name")))) return 1;
   }
   return 0;
 }
@@ -448,7 +446,7 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
   switch (infer_type(c, recv)) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
-    case TY_ENUMERATOR: return 1;
+    case TY_ENUMERATOR: case TY_POLY: return 1;
     default: return 0;
   }
 }
@@ -506,7 +504,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   /* a literal block on a first-class proc's .call is lifted onto the
      _sp_proc_blk side-channel as a real proc (#2648), so its captures need
      cells exactly like any other escaping block */
-  if (recv >= 0 && is_method_invoke(name)) {
+  if (recv >= 0 && is_method_block_call(name)) {
     TyKind rt = infer_type(c, recv);
     if (rt == TY_PROC && is_call_alias(name)) return 1;
     /* Method invocation also materializes its literal block, including when
@@ -517,8 +515,6 @@ int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
-  /* ...as does an UnboundMethod's bind_call, bind(obj).call with the block */
-  if (recv >= 0 && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_METHOD) return 1;
   if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */
@@ -760,8 +756,8 @@ static int a_frame_cells_params(Compiler *c, int q, int is_proc) {
 }
 
 /* every arm counts: the dispatch makes one proc for all of them, so the resolved method ignoring the block proves nothing */
-static int a_dispatch_arm_takes_block(Compiler *c, int cls, const char *name) {
-  if (dispatch_impl_count(c, -1, cls, name) < 2) return 0;
+static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char *name) {
+  if (dispatch_impl_count(c, call, cls, name) < 2) return 0;
   int takes = 0;
   int nr = -1;
   const int *resp = comp_name_responders_nodep(c, name, 0, &nr);
@@ -814,7 +810,7 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
     }
     if (tmi < 0 || tmi == mi) continue;
     Scope *t = &c->scopes[tmi];
-    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, cls, tn)) return 1;
+    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, nid, cls, tn)) return 1;
     if (!t->blk_param) continue;
     if (!t->yields && t->blk_param[0]) return 1;
     if (a_scope_forwards_block_to_poly(c, tmi)) return 1;
@@ -826,6 +822,23 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
 /* Does the program name Dir (a constant read or path ending in Dir)? Only
    then can a boxed value be a Dir, and a boxed one-argument `seek` answer
    the Dir rather than IO#seek's Integer. */
+/* Does the program name LoadError, SyntaxError or ScriptError? Such an
+   exception can be read beside an IO for #path, so a boxed #path is
+   boxed too (LoadError#path answers nil or what the program set). */
+int an_program_names_path_exc(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  memo = 0;
+  for (int id = 0; id < nt->count && !memo; id++) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, id))) continue;
+    const char *nm = key_name(c, id);
+    if (nm && (sp_streq(nm, "LoadError") || sp_streq(nm, "SyntaxError") || sp_streq(nm, "ScriptError"))) memo = 1;
+  }
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 int an_program_makes_dir(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;
@@ -1133,7 +1146,7 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
   if (mi < 0) return 0;
   /* a yielding method a subclass overrides is not spliced: the cls_id switch
      calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, cls, name))
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
     return 1;
   return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi, 0);
 }

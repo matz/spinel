@@ -8,6 +8,7 @@
 #include "implicit_calls.h"
 #include "codegen_call_arms.h"
 #include "method_table_check.h"
+#include "order_plan.h"
 #include <ctype.h>
 
 Buf expr_buf(Compiler *c, int node) {
@@ -230,7 +231,7 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (add && inf->via == UC_INST && inf->mi >= 0 && comp_scope_copied_away(c, inf->mi) &&
       inf->owner_ci >= 0 && owner_ci >= 0 && is_descendant(c, owner_ci, inf->owner_ci)) {
     const char *cnm = nt_str(c->nt, id, "name");
-    int tmi = cnm ? call_target(c, id, owner_ci, cnm, 0, NULL) : -1;
+    int tmi = cnm ? cplan_method_target(c, id, owner_ci, cnm, 0, NULL) : -1;
     if (tmi == mi || (tmi >= 0 && c->scopes[mi].is_proc_form && scope_proc_form_of(c, tmi) == mi)) {
       o->flags |= UO_MATCH; return;
     }
@@ -247,7 +248,7 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
     if (yv < 0) ccls = g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : g_cg.self.emitting_class_id;
     else if (sp_yield_site_type(c, yv, &sk) && ty_is_object(sk)) ccls = ty_object_class(sk);
     const char *cnm = nt_str(c->nt, id, "name");
-    if (ccls >= 0 && cnm && call_target(c, id, ccls, cnm, 0, NULL) == mi) {
+    if (ccls >= 0 && cnm && cplan_method_target(c, id, ccls, cnm, 0, NULL) == mi) {
       o->flags |= UO_MATCH; return;
     }
   }
@@ -1060,6 +1061,57 @@ static NtWalkAction subtree_has_side_effect_cb(const NodeTable *nt, int id, int 
 int subtree_has_side_effect(Compiler *c, int id) {
   return nt_walk_preorder(c->nt, id, subtree_has_side_effect_cb, c);
 }
+/* A value that is no Array or Hash, and whose methods run no code of the
+   program's. */
+static int node_is_plain_scalar(Compiler *c, int id) {
+  TyKind t = repr_as_ty(c, id);
+  return repr_of(c, id).kind != RK_BOXED && ty_runs_no_code(t) && !ty_is_array(t);
+}
+/* A builtin's method, handed only plain values, that leaves every Array and
+   Hash as it is: any on a scalar, a read of an Array of scalars, or a
+   lookup in a Hash with such keys and no default block to run. */
+static int builtin_call_keeps_objects(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || is_send_family(nm)) return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  if (repr_of(c, recv).kind == RK_BOXED) return 0;
+  if (ty_is_hash(rt)) {
+    static const char *const LOOKUP[] = { "fetch", "key?", "has_key?", "include?", "member?", "size", "length", "empty?", "keys", NULL };
+    if (!ty_runs_no_code(ty_hash_key(rt)) ||
+        !(is_aref_name(nm) ? !prog_has_hash_default_block(c) : str_in(nm, LOOKUP))) return 0;
+  }
+  else if (!ty_runs_no_code(rt) || (ty_is_array(rt) && !bop_name_has_reader(nm, BOP_READ_ARRAY_INTACT))) return 0;
+  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 0;
+  int ac;
+  const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++)
+    if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i])) || nt_kind(nt, av[i]) == NK_SplatNode ||
+        !ty_runs_no_code(repr_as_ty(c, av[i]))) return 0;
+  return 1;
+}
+static NtWalkAction subtree_may_change_object_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = ud;
+  NodeKind k = nt_kind(nt, id);
+  /* (a value that ran ahead runs no more, and a lambda's body not yet) */
+  if (k == NK_LambdaNode || view_ran_first(id)) return NT_WALK_SKIP;
+  if (ic_node_may_call_program(c, id)) return NT_WALK_STOP;
+  int own = node_has_side_effect(c, id);
+  if (own <= 0) return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+  if (nt_is_var_write_kind(k)) {
+    /* `x <<= v` appends to the Array x holds */
+    const char *op = nt_str(nt, id, "binary_operator");
+    return op && sp_streq(op, "<<") && !node_is_plain_scalar(c, id) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  }
+  if (k == NK_CallNode && (order_call_runs_no_code(c, id) || builtin_call_keeps_objects(c, id))) return NT_WALK_CONTINUE;
+  return NT_WALK_STOP;
+}
+/* See codegen_internal.h. */
+int subtree_may_change_object(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, subtree_may_change_object_cb, c);
+}
 /* See analyze_internal.h. */
 static NtWalkAction subtree_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
@@ -1096,7 +1148,7 @@ int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, v
     int recv = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
-    int mi = cls >= 0 && nm && depth < 3 ? call_target(c, id, cls, nm, 0, NULL) : -1;
+    int mi = cls >= 0 && nm && depth < 3 ? cplan_method_target(c, id, cls, nm, 0, NULL) : -1;
     if (mi < 0 || c->scopes[mi].def_node < 0 || dispatch_impl_count(c, id, cls, nm) != 1) return 1;
     /* the body, and the parameters' defaults, which run in the callee for
        an argument the call leaves out (`def nxt(step = set(6))`) */
@@ -1387,7 +1439,18 @@ int is_empty_array_lit(const NodeTable *nt, int id) {
   int n = 0; nt_arr(nt, id, "elements", &n);
   return n == 0;
 }
-/* A builtin arithmetic operator whose receiver is a yield: its value is per
+static int arith_op_call(const NodeTable *nt, int id) {
+  const char *op = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return op && (is_add_sub_mul(op) || is_div_or_mod(op));
+}
+/* Whether the site's block decides the type of an operator's operand: a
+   yield (in parentheses or not), a call of the block parameter spliced as
+   one, or an operator on such an operand (`12 - yield + 1`). */
+static int yield_operand(const Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  return k == NK_YieldNode || k == NK_ParenthesesNode || arith_op_call(c->nt, id) || blk_param_call(c, id);
+}
+/* A builtin arithmetic operator with a yield for an operand: its value is per
    call site too. The emitter lowers `yield + yield` from the operands' own
    per-site types (sp_str_plus at a site whose block answers a String, a C
    `+` at a Float one), so the node's cached type, the union over every site,
@@ -1397,39 +1460,45 @@ int is_empty_array_lit(const NodeTable *nt, int id) {
    the cached type. On a String the lowering of `+`, `*` and `%` is a String
    expression whatever the argument: it converts the argument (`* 2.0` takes
    an Integer count), or raises CRuby's TypeError where it cannot (`+ 1`), and
-   String#% formats anything. Under promote, Integer `+ - *` take the boxed promotion path and may answer
-   a Bignum, so they are left alone; Integer `/` and `%` still emit a raw
-   Integer and are answered as one. */
-static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
+   String#% formats anything. Under promote, Integer `+ - * /` take the boxed
+   promotion path and may answer a Bignum, so they are left alone; Integer `%`
+   still emits a raw Integer and is answered as one.
+   With the yield as the right operand only (`12 / yield`), a pair of numbers
+   is answered, and only where the analysis typed the operator boxed: where it
+   kept one site's type, the value goes into a slot of that type.
+   recv_at is the receiver's type at this site, TY_UNKNOWN where it has none
+   of its own. */
+static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, TyKind *out) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *op = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* (or a `blk.call` on the method's own block parameter, spliced as a yield is) */
-  if (!op || recv < 0 || (nt_kind(nt, recv) != NK_YieldNode && !blk_param_call(c, recv))) return 0;
+  if (recv < 0) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   if (ac != 1 || !av) return 0;
-  TyKind rt, at;
-  if (!sp_yield_site_type(c, recv, &rt)) return 0;
-  at = repr_as_ty(c, av[0]);
-  int arith = sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") ||
-              sp_streq(op, "/") || sp_streq(op, "%");
-  if (!arith) return 0;
+  TyKind rt = recv_at, at;
+  if (rt != TY_UNKNOWN && yield_operand(c, recv)) at = repr_as_ty(c, av[0]);
+  else {
+    TyKind own = comp_ntype_settled(c, id);
+    if ((own != TY_POLY && !(g_promote_mode && own == TY_BIGINT)) || !yield_operand(c, av[0]) ||
+        !sp_yield_site_type(c, av[0], &at)) return 0;
+    /* a Bignum at another site, and a boxed Integer under promote at this one */
+    if (own == TY_BIGINT) { if (at == TY_POLY) *out = TY_POLY; return at == TY_POLY; }
+    if (rt == TY_UNKNOWN) rt = nt_kind(nt, recv) == NK_CallNode ? comp_ntype_settled(c, recv) : repr_as_ty(c, recv);
+    if (ty_scalar_arith_result(op, rt, at) == TY_UNKNOWN) return 0;
+  }
+  /* a reopened operator answers its method's type, not the operands' */
+  if (comp_number_op_reopened((Compiler *)c, id, rt, op)) return 0;
   if (ty_is_string(rt)) {
     if (sp_streq(op, "+") || sp_streq(op, "*") || sp_streq(op, "%")) {
       *out = TY_STRING; return 1;
     }
     return 0;
   }
-  if (rt == TY_FLOAT && (ty_is_int_or_float(at))) { *out = TY_FLOAT; return 1; }
-  if (rt == TY_INT && at == TY_FLOAT) { *out = TY_FLOAT; return 1; }
-  if (rt == TY_INT && at == TY_INT) {
-    int promotes = is_add_sub_mul(op);
-    if (g_promote_mode && promotes) return 0;
-    *out = TY_INT; return 1;
-  }
+  TyKind num = ty_scalar_arith_result(op, rt, at);
+  if (num == TY_INT && g_promote_mode && (is_add_sub_mul(op) || sp_streq(op, "/"))) return 0;
+  if (num != TY_UNKNOWN) { *out = num; return 1; }
   /* Array#*: a String argument joins (TY_STRING, same rule as the String
      receiver above); an Integer or Float count repeats, answering the
      receiver's own kind (analyze_infer.c's identical rule for a direct,
@@ -1469,8 +1538,10 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
    which it marks by typing the call poly: where some site's kind is not in
    the table the call keeps one site's type, and answering the other site's
    own kind here sent its value to the raise-tail arm, which dropped it for
-   nil (`-"ab"` at one site, `-5` at another, printed nil for the second). */
-static int yield_builtin_method_site_type(const Compiler *c, int id, TyKind *out) {
+   nil (`-"ab"` at one site, `-5` at another, printed nil for the second).
+   recv_at is the receiver's type at this site where the caller has asked for
+   it, else NULL. */
+static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKind *recv_at, TyKind *out) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *op = nt_str(nt, id, "name");
@@ -1481,8 +1552,9 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, TyKind *out
   if (comp_ntype_settled(c, id) != TY_POLY) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  TyKind rt;
-  if (!sp_yield_site_type(c, recv, &rt)) return 0;
+  TyKind rt = TY_UNKNOWN;
+  if (recv_at) rt = *recv_at; else if (!sp_yield_site_type(c, recv, &rt)) return 0;
+  if (rt == TY_UNKNOWN) return 0;
   /* a site whose class reopens the name: the reopen's return type, for an
      Array or Hash as for a scalar (yield_recv_chain_kind says why) */
   { int rmi = cplan_builtin_call(c, id) ? -1 : comp_builtin_kind_reopen_mi((Compiler *)c, id, rt, op);
@@ -1553,8 +1625,16 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   /* an open type view on the node (a redispatched receiver or boxed-result
      view) is its type, ahead of any yield-site specialization */
   { TyKind vt; if (view_type_top(id, &vt)) { *out = vt; return 1; } }
-  if (ty_k == NK_CallNode && yield_operator_site_type(c, id, out)) return 1;
-  if (ty_k == NK_CallNode && yield_builtin_method_site_type(c, id, out)) return 1;
+  if (arith_op_call(c->nt, id)) {
+    /* the receiver is asked once for both: asked by each, a chain of
+       operators (`yield + yield + ...`) doubles the walk at every link */
+    TyKind recv_at;
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (recv < 0 || !sp_yield_site_type(c, recv, &recv_at)) recv_at = TY_UNKNOWN;
+    if (yield_operator_site_type(c, id, recv_at, out) ||
+        yield_builtin_method_site_type(c, id, &recv_at, out)) return 1;
+  }
+  else if (ty_k == NK_CallNode && yield_builtin_method_site_type(c, id, NULL, out)) return 1;
   if (ty_k != NK_YieldNode &&
       !(ty_k == NK_CallNode && (blk_param_call(c, id) || ie_forwards_block_tail((Compiler *)c, id)))) return 0;
   /* (a call of the block parameter whose own block breaks out of it answers
@@ -3705,8 +3785,9 @@ const char *rename_local(const char *nm) {
    noise when the answer is "this is a documented limit". #2652 / #2667 / #2668 */
 __attribute__((noreturn)) void unsupported_feature(Compiler *c, int id, const char *msg) {
   if (g_unsup.probe) longjmp(g_unsup.recover, 1);
+  /* (the refusal is of node id, as the plan has it; the line printed is the one it is about) */
   refuse_at(c, id);
-  int ln; const char *file = unsup_pos(c, id, &ln);
+  int ln; const char *file = unsup_pos(c, cplan_refused_at(c, id), &ln);
   unsup_leave(file, ln, msg);
 }
 /* unsupported_feature for a check that can go on past a refusal (the
@@ -3747,8 +3828,17 @@ void unsupported_feature_in_place(Compiler *c, int id, const char *msg) {
    display changes. In a program that uses Threads the site's cache is per
    worker, so no two workers read or write it at once. The object obj (C,
    NULL for none) names the class made at run time it was built for
-   (emit_obj_class_id). 0 (nothing appended) for any other class. */
+   (emit_obj_class_id). A class whose own class method `name` answers is
+   named by that, as CRuby's NoMethodError asks the class, a named class too:
+   the answer may change, so it is asked at each raise
+   (sp_nomethod_own_name_msg). 0 (nothing appended) for any other class. */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b) {
+  if (cls_names_itself(c, ci)) {
+    buf_printf(b, "sp_nomethod_own_name_msg(SPL(\"%s\"), sp_box_class((sp_Class){", head);
+    emit_obj_class_id(c, ci, obj, b);
+    buf_puts(b, "}))");
+    return 1;
+  }
   if (!comp_class_anonymous(c, ci)) return 0;
   int t = ++g_tmp;
   /* in a program that uses Threads each worker keeps its own pair (SP_TLS), so
@@ -3842,7 +3932,7 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
            program's NoMethodError: that refusal is a spinel gap, and saying
            "undefined method 'send'" pointed at the wrong thing (#4850) */
         if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_native_class &&
-            call_target(c, id, cid, mname, 0, NULL) < 0 &&
+            !cplan_has_method(c, id, cid, mname, 0) &&
             !builtin_object_method_known(mname)) {
           const char *cn = class_ruby_name(c, cid);
           snprintf(msg, cap, "undefined method '%s' for an instance of %s (NoMethodError)", mname, cn ? cn : "Object");
@@ -4104,13 +4194,16 @@ int const_path_root_call(const NodeTable *nt, int n) {
 void emit_path_root_effect(Compiler *c, int root, Buf *b) {
   buf_puts(b, "(void)(");
   if (repr_as_ty(c, root) == TY_CLASS) emit_expr_for_effect(c, root, b);
-  else {
-    int t = ++g_tmp;
-    buf_printf(b, "{ sp_RbVal _rc%d = ", t);
-    emit_boxed(c, root, b);
-    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); 0; }", t, t);
-  }
+  else emit_boxed_path_parent(c, root, b);
   buf_puts(b, ")");
+}
+/* The class of a constant path's boxed parent: one that holds no class or module raises CRuby's TypeError
+   (`xs[1]::Y` with xs[1] = "a"). An sp_Class expression. */
+void emit_boxed_path_parent(Compiler *c, int par, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _rc%d = ", t);
+  emit_boxed(c, par, b);
+  buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
 }
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */
@@ -4542,6 +4635,11 @@ static void emit_const_mixin_choice(ConstMixinChoice choice, int bytes, Buf *b) 
   }
 }
 
+static const LocalVar *const_mixin_fallback_slot(Compiler *c, int id) {
+  const char *key = elab_const_mixin_fallback(c, id);
+  HolderRef alt;
+  return key && holder_const_slot(c, id, key, &alt) ? alt.lv : NULL;
+}
 /* A held constant's read (holder_slot_buf, a String's handle) that names a constant a conditional include or
    prepend brings (elab_const_keys's cmx_mod, as emit_constant_expr reads it): the module's where the run made
    the class hold it; where it did not, the one later in the lookup (cmx_alt) where that one is held alike, and
@@ -4551,18 +4649,11 @@ int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (!lv || id < 0 || nt_kind(nt, id) != NK_ConstantReadNode || const_has_flag(lv)) return 0;
   int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   if (cmod < 0 || ccls < 0 || cmod >= c->nclasses || ccls >= c->nclasses) return 0;
-  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
-  const LocalVar *lb = NULL;
-  if (alt >= 0) {
-    int own = nt_const_id(nt, id);
-    nt_const_id_set((NodeTable *)nt, id, alt);
-    lb = comp_const_at(c, id);
-    nt_const_id_set((NodeTable *)nt, id, own);
-    if (lb && (lb == lv || const_has_flag(lb) || lb->type != lv->type)) lb = NULL;
-    if (lb) {
-      Repr ra = repr_of_slot(c, lv), rb = repr_of_slot(c, lb);
-      if (ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle || ra.big != rb.big) lb = NULL;
-    }
+  const LocalVar *lb = const_mixin_fallback_slot(c, id);
+  if (lb && (lb == lv || const_has_flag(lb) || lb->type != lv->type)) lb = NULL;
+  if (lb) {
+    Repr ra = repr_of_slot(c, lv), rb = repr_of_slot(c, lb);
+    if (ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle || ra.big != rb.big) lb = NULL;
   }
   if (lb) {
     buf_printf(b, "(*(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? &cst_%s : &cst_%s))", ccls, cmod, lv->name, lb->name);
@@ -4582,11 +4673,6 @@ int emit_const_get_mixin(Compiler *c, int id, int k, const char *nm, const Local
   if (!const_mixin_choice(c, id, k, nm, lv, &choice)) return 0;
   emit_const_mixin_choice(choice, repr_storage_is_handle(lv->type) && !native_handle_wanted(c, id), b);
   return 1;
-}
-static const LocalVar *const_mixin_fallback_slot(Compiler *c, int id) {
-  const char *key = elab_const_mixin_fallback(c, id);
-  HolderRef alt;
-  return key && holder_const_slot(c, id, key, &alt) ? alt.lv : NULL;
 }
 static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   if (own && lv->init_guarded && nt_kind(c->nt, id) == NK_ConstantReadNode) {
@@ -4622,6 +4708,16 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
+    /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
+    if (!alt && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+      const char *bnm = nt_str(nt, id, "name");
+      buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
+      emit_const_slot_value(c, id, lv, key, slot, own, b);
+      buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
+      emit_builtin_class_value(c, bnm, b);
+      buf_puts(b, "))");
+      return;
+    }
     if (alt && const_fallback_matches(c, lv, alt)) {
       buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
       emit_const_slot_value(c, id, lv, key, slot, own, b);
@@ -5372,7 +5468,7 @@ static int plain_int_op(Compiler *c, int id, const char *nm) {
     if (!strcmp(nm, plain_int_ops[i])) {
       /* a program that reopens Integer with the operator owns its answer */
       int ci = comp_core_class(c, CORE_INTEGER);
-      return ci < 0 || call_target(c, id, ci, nm, 0, NULL) < 0;
+      return ci < 0 || !cplan_has_method(c, id, ci, nm, 0);
     }
   return 0;
 }
@@ -5464,12 +5560,12 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
       const char *cn = rk == TY_STRING ? "String" : ty_is_array(rk) ? "Array" : ty_is_hash(rk) ? "Hash" : NULL;
       if (!cn) return VO_STOP_0;
       int ci = comp_builtin_class_named(c, cn);
-      return (ci < 0 || call_target(c, n, ci, nm, 0, NULL) < 0) ? VO_STOP_1 : VO_STOP_0;
+      return (ci < 0 || !cplan_has_method(c, n, ci, nm, 0)) ? VO_STOP_1 : VO_STOP_0;
     }
     if (repr_as_ty(c, recv) != TY_INT) return VO_STOP_0;
     if (argc == 0 && (!strcmp(nm, "~") || !strcmp(nm, "-@") || !strcmp(nm, "+@"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
+      if (ci >= 0 && cplan_has_method(c, n, ci, nm, 0)) return VO_STOP_0;
       /* ~ of any word is a number; + and - hand a nil operand's word on
          (+nil raises in CRuby, and in a C int is the identity), so they
          are plain when their operand is */
@@ -5480,7 +5576,7 @@ static VoAction plain_expr_node(VoWalk *w, int n, int depth, void *ud) {
     if (argc == 0 && (!strcmp(nm, "to_i") || !strcmp(nm, "to_int") || !strcmp(nm, "abs") ||
                       !strcmp(nm, "succ") || !strcmp(nm, "pred"))) {
       int ci = comp_core_class(c, CORE_INTEGER);
-      if (ci >= 0 && call_target(c, n, ci, nm, 0, NULL) >= 0) return VO_STOP_0;
+      if (ci >= 0 && cplan_has_method(c, n, ci, nm, 0)) return VO_STOP_0;
       return (nm[0] == 't' ? vo_walk_node(w, recv, depth + 1) : 1) ? VO_STOP_1 : VO_STOP_0;
     }
     return (plain_int_op(c, n, nm) && argc == 1 && repr_as_ty(c, argv[0]) == TY_INT) ? VO_STOP_1 : VO_STOP_0;
@@ -5769,7 +5865,7 @@ static int overridden_below(Compiler *c, int id, int mi, const char *nm) {
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (ci == owner || !is_descendant(c, ci, owner)) continue;
     MethodLookup ml = { .def_class = -1 };
-    int m = call_target(c, id, ci, nm, 0, &ml);
+    int m = cplan_method_target(c, id, ci, nm, 0, &ml);
     if (m >= 0 && m != mi) return 1;
   }
   return 0;
@@ -5801,7 +5897,7 @@ int call_never_returns(Compiler *c, int id) {
   else {
     Repr rr = repr_of(c, recv);
     TyKind rt = rr.as_ty;
-    if (ty_is_object(rt)) mi = call_target(c, id, ty_object_class(rt), nm, 0, NULL);
+    if (ty_is_object(rt)) mi = cplan_method_target(c, id, ty_object_class(rt), nm, 0, NULL);
     else if (rr.kind == RK_BOXED) {
       /* a boxed receiver dispatches to whichever class defines the name;
          every one of them must raise (a builtin answering it would have
@@ -5809,7 +5905,7 @@ int call_never_returns(Compiler *c, int id) {
       int any = 0;
       for (int ci = 0; ci < c->nclasses; ci++) {
         MethodLookup ml = { .def_class = -1 };
-        int m = call_target(c, id, ci, nm, 0, &ml);
+        int m = cplan_method_target(c, id, ci, nm, 0, &ml);
         /* a method nothing reaches is no arm of the dispatch: the call's
            type left it out too (#10636) */
         if (m < 0 || ml.def_class != ci || !c->scopes[m].reachable) continue;
@@ -5842,7 +5938,7 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
   int any = 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
     MethodLookup ml = { .def_class = -1 };
-    int m = call_target(c, id, ci, nm, 0, &ml);
+    int m = cplan_method_target(c, id, ci, nm, 0, &ml);
     if (m < 0 || ml.def_class != ci || !c->scopes[m].reachable) continue;
     if (c->scopes[m].yields || !method_is_void(&c->scopes[m])) return 0;
     any = 1;
@@ -6671,7 +6767,7 @@ int exc_has_nonstring_msg_override(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
     for (int k = 0; k < 2; k++) {
-      int mi = call_target(c, -1, i, k ? "to_s" : "message", 0, NULL);
+      int mi = cplan_method_target(c, -1, i, k ? "to_s" : "message", 0, NULL);
       if (mi < 0) continue;
       TyKind rk = (TyKind)c->scopes[mi].ret;
       if (rk != TY_STRING && rk != TY_UNKNOWN) return 1;
@@ -7389,20 +7485,12 @@ int expr_is_held_ref(Compiler *c, int node) {
    index have run, such a read allocates nothing and calls nothing of the
    program's, so what it read is still held where it ends. `recv[i]` is an
    element read only while the program gives Array no `[]` of its own
-   (array_index_is_own): that one is what the call reaches, and its answer
+   (cplan_array_index_is_own): that one is what the call reaches, and its answer
    is a call's result. An index that only reads leaves any receiver's Array
    where it was; one that runs code does too if the receiver is a variable
    that code cannot give another Array (read_rebound_by, which does not
    look at a constant). */
 static int read_is_held(Compiler *c, int node);
-/* Does `[]` on an Array reach a method of the program's? Only one in the
-   chain of the program's own reopening of Array can be: a `[]` another class
-   defines (a Grid's) is never what an Array receiver calls. */
-static int array_index_is_own(Compiler *c) {
-  int ci = comp_core_class(c, CORE_ARRAY);
-  return ci >= 0 && (comp_method_in_chain(c, ci, "[]", NULL) >= 0 ||
-                     comp_reader_in_chain(c, ci, "[]", NULL));
-}
 /* one statement, a held read of type t */
 static int arm_is_held(Compiler *c, int stmts, TyKind t) {
   int n = 0;
@@ -7456,7 +7544,7 @@ static int read_is_held(Compiler *c, int node) {
     int ac; const int *av = nt_call_args(nt, node, &ac);
     if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||
         !(ty_is_array(repr_as_ty(c, recv)) || ty_is_obj_array(repr_as_ty(c, recv))) ||
-        repr_as_ty(c, av[0]) != TY_INT || array_index_is_own(c))
+        repr_as_ty(c, av[0]) != TY_INT || cplan_array_index_is_own(c))
       return 0;
     if (subtree_is_pure_read(c, av[0])) return 1;
     recv = nt_paren_single(c->nt, recv);
@@ -7511,7 +7599,7 @@ int bsub_op_call(Compiler *c, int id, const char *name) {
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].ary_root <= 0 || !c->classes[k].instantiated) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, id, k, name, 0, &ml) < 0) continue;
+    if (cplan_method_target(c, id, k, name, 0, &ml) < 0) continue;
     /* (a method of the builtin's reopen is the builtin's, which the helper runs) */
     int ro = comp_arysub_reopen(c, k);
     if (ro < 0 || ml.def_class != ro) return 1;
@@ -8933,7 +9021,7 @@ TyKind cg_natural_type(Compiler *c, int id) {
 int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm) {
   for (int k = 0; k < c->nclasses; k++) {
     if (k != cid && !is_descendant(c, k, cid)) continue;
-    int smi = call_target(c, call, k, nm, CT_CMETHOD, NULL);
+    int smi = cplan_method_target(c, call, k, nm, CT_CMETHOD, NULL);
     if (smi < 0) continue;
     Scope *ss = &c->scopes[smi];
     if (method_is_void(ss) || ss->ret == TY_NIL || method_ret_is_oint(ss)) return 1;
@@ -9230,7 +9318,9 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
      with its nil */
   if (r.kind == RK_BOXED || vt == TY_UNKNOWN) {
     Buf ub; memset(&ub, 0, sizeof ub);
-    emit_expr(c, node, &ub);
+    /* (a yield's node takes its type from any site's block: box what this site's block hands back) */
+    if (k == NK_YieldNode && g_cg.yield.block_id >= 0 && !g_cg.yield.proc_ref) emit_boxed(c, node, &ub);
+    else emit_expr(c, node, &ub);
     const char *ut = ub.p ? ub.p : "sp_box_nil()";
     /* a conditional whose condition folds is its live arm alone; a raise
        there has no box to open, so it runs, and the nil after it is never

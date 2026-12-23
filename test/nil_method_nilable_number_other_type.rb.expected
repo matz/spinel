@@ -1,0 +1,8 @@
+true
+"number"
+:sym
+:sym
+"float"
+4
+0.5
+["number", :sym, "number"]

@@ -45,9 +45,9 @@ typedef struct mrb_state {
    would otherwise hard-exit on internal errors (mini-gmp's zero-
    divisor check, allocation overflow, etc.). The mrb_raise macro
    now dispatches on the symbolic class enum: ZeroDivisionError is
-   routed through sp_bigint_raise_zerodiv (defined non-static in
-   spinel_rt.h, linked from gen.c) so it reaches spinel's longjmp
-   rescue net and is catchable by `rescue ZeroDivisionError`.
+   routed through sp_bigint_raise_zerodiv (defined in sp_bigint.c)
+   so it reaches spinel's longjmp rescue net and is catchable by
+   `rescue ZeroDivisionError`.
    Other classes still hard-exit — they're internal invariants
    (allocation overflow) where graceful handling buys little. */
 extern void sp_bigint_raise_zerodiv(const char *msg);

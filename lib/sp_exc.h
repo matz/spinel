@@ -220,6 +220,7 @@ sp_StrArray *sp_exc_backtrace(sp_Exception *e);
 /* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
    taken by the #set_backtrace it is given to */
 extern SP_TLS int sp_exc_bt_arg_locations;
+extern SP_TLS void *sp_exc_bt_arg_locs;
 
 /* --debug: each line of block code, by the C function it was compiled into,
    with how many blocks deep it is, so a backtrace frame there reads
@@ -299,6 +300,7 @@ int sp_syserr_kind(const char *cls, sp_int *num);   /* where cls stands in the S
 const char *sp_syserr_text(int has_num, sp_int num, const char *func, const char *msg);
 void sp_exc_syserr_init(sp_Exception *e);   /* #errno from the class's Errno ancestor */
 sp_int sp_errno_num(const char *cls);   /* Errno::ENOENT::Errno; -1 for a name outside Errno:: */
+sp_int sp_class_errno_const(sp_Class k, const char *(*to_s)(sp_Class), const int *plain);   /* klass::Errno on a Class value */
 const char *sp_exc_parent_of_name(const char *cls);
 /* The builtin classes' printed names by id (lib/sp_builtin_classes.h), which
    the generated sp_class_to_s answers a builtin id with, sp_str_empty for an

@@ -1,0 +1,7 @@
+append_features A
+Feature
+prepend_features B
+true
+true
+Feature
+true

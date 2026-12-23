@@ -1,0 +1,9 @@
+lazy
+register 2
+other
+RuntimeError: SpmnReg is locked
+locked 2
+other
+RuntimeError: SpmnReg is locked
+false
+added to SpmnInc

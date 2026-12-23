@@ -165,9 +165,9 @@ int view_substitute_temp(int node, int t) {
   return slot;
 }
 int view_bind_temp(int node, int t) { return view_ran(view_substitute_temp(node, t)); }
-int view_bind_temp_o(int node, int t) {
+int view_bind_temp_form(int node, int t, int optional) {
   int slot = view_bind_temp(node, t);
-  g_argov.flag[slot] |= ARGOV_OINT;
+  if (optional) g_argov.flag[slot] |= ARGOV_OINT;
   return slot;
 }
 int view_bind_temp_read(int node, const char *reader, int t) {
@@ -200,7 +200,7 @@ int ran_first_read_handle(int node) {
 void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
 int ran_first_bind_o(int v, int t, int th, int to) {
   argov_reserve();
-  int slot = to ? view_bind_temp_o(v, t) : view_bind_temp(v, t);
+  int slot = view_bind_temp_form(v, t, to);
   g_argov.temps[slot].handle = th;
   return slot;
 }
@@ -280,6 +280,13 @@ void view_hold(int slot) {
 void view_hold_handle(int slot) {
   view_hold(slot);
   if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_HELD)) g_argov.flag[slot] |= ARGOV_HANDLE;
+}
+int view_copied(int node) { return view_latest_has(node, ARGOV_COPIED); }
+void view_mark_copied(int node, int start) {
+  /* An arm must not change what a sibling knows about a temporary
+     from outside the dispatch. Only mark a binding made here. */
+  int slot = view_slot_for(node);
+  if (slot >= start) g_argov.flag[slot] |= ARGOV_COPIED;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
 /* Mark only the visible binding. A writer that resolved a variable's

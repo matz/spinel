@@ -56811,6 +56811,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_BUILDER_BLOCK_PARAM);        /* X = Class.new do |k| -> k = self, ahead of the body's locals */
   lower_run(c, &lc, LW_BODY_LOCAL_SCOPES);          /* a class body local -> a name of its own */
   if (desugar_root_scoped_constants(c)) comp_node_class_invalidate(c);      /* ::Name -> Name (#4801) */
+  if (desugar_once_or_const_writes(c)) comp_node_class_invalidate(c);       /* Impl ||= Base -> Impl = Base */
   lower_run(c, &lc, LW_ERRNO_ALIASES);             /* Errno::EWOULDBLOCK -> Errno::EAGAIN where they share a number */
   desugar_builtin_reopen_named_superclass(c); /* class Rational < Numeric -> class Rational */
   desugar_builtin_reopen_self_class(c);  /* self.class in a reopened Hash -> Hash */

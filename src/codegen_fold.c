@@ -5398,7 +5398,7 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
     Buf src; memset(&src, 0, sizeof src);
     bp_elem_read(c, block, p0_orig, k, trv, ti, &src);
     emit_indent(g_pre, g_indent + 1);
-    if (rr.elem == TY_POLY && !ty_is_untyped(pt)) emit_block_param_from_boxed(c, p0, pt, src.p, g_pre);
+    if (rr.elem == TY_POLY && !ty_is_untyped(pt)) emit_block_param_from_boxed(c, p0, pt, src.p, plv, g_pre);
     /* an object of the narrowed array into a parameter the block's own
        writes left boxed (`i = nil if ...`) is boxed as its class */
     else if (ty_is_obj_array(rt) && pt == TY_POLY) {
@@ -7848,7 +7848,7 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
     TyKind pt = plv ? plv->type : TY_POLY;
     char src[64]; snprintf(src, sizeof src, "sp_poly_each_elem(_t%d, _t%d)", trecv, ti);
     emit_indent(g_pre, bi);
-    emit_block_param_from_boxed(c, p0, pt, src, g_pre);
+    emit_block_param_from_boxed(c, p0, pt, src, plv, g_pre);
   }
   emit_iter_step_lead(c, body, bn - 1, g_pre, bi);
   int sv = g_indent; g_indent = bi;
@@ -8002,7 +8002,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
            undeclared name and the C build failed (#3967). */
         if (plv) {
           emit_indent(g_pre, bodyIndentP);
-          emit_block_param_from_boxed(c, p0, plv->type, src, g_pre);
+          emit_block_param_from_boxed(c, p0, plv->type, src, NULL, g_pre);
         }
       }
     }

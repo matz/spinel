@@ -4793,10 +4793,12 @@ static void emit_block_param_nil(Compiler *c, TyKind pt, Buf *b) {
    or a scalar slot type only -- a value-type element is boxed to poly in its
    container, so emit_unbox_text is never asked for a struct-by-value slot. */
 void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt,
-                                 const char *src, Buf *b) {
+                                 const char *src, const LocalVar *lv, Buf *b) {
   int is_h = (pt == TY_STRING);
   buf_printf(b, "lv_%s = ", pname);
   if (pt == TY_POLY) buf_puts(b, src);
+  /* an Integer or Float slot that holds its nil takes the element with it */
+  else if (lv && oint_kind(pt) && slot_is_oint(lv)) buf_printf(b, "%s(%s)", pt == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint", src);
   else emit_unbox_repr(c, repr_rendered(c, pt, is_h), src, b);
   buf_puts(b, ";\n");
 }
@@ -5619,7 +5621,8 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     /* a parameter the scope holds as the handle over
        a PolyArray of handles (emit_array_filter_loop_handles) is shadowed
        boxed, as a typed one is */
-    int boxed_shadow = handle_param;
+    /* (so is one typed for another receiver of the block: the element here is boxed) */
+    int boxed_shadow = handle_param || (et == TY_POLY && fsaved != TY_POLY && fsaved != TY_UNKNOWN);
     if (ote && fpl && slot_is_oint(fpl))
       buf_printf(b, "%s lv_%s = _t%d;", oint_ctype(et), bp, te);
     else if (ote) {
@@ -5716,7 +5719,7 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
     TyKind pt = plv ? plv->type : TY_POLY;
     char src[64]; snprintf(src, sizeof src, "sp_poly_arr_get(_t%d, %d)", telem, pj);
     emit_indent(b, indent + 2);
-    emit_block_param_from_boxed(c, rename_local(pnj), pt, src, b);
+    emit_block_param_from_boxed(c, rename_local(pnj), pt, src, plv, b);
   }
   emit_indent(b, indent + 1); buf_puts(b, "}\nelse {\n");
   for (int pj = 0; pj < npp; pj++) {
@@ -5727,7 +5730,7 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
     emit_indent(b, indent + 2);
     if (pj == 0) {
       char src[32]; snprintf(src, sizeof src, "_t%d", telem);
-      emit_block_param_from_boxed(c, rename_local(pnj), pt, src, b);
+      emit_block_param_from_boxed(c, rename_local(pnj), pt, src, plv, b);
     }
     else {
       buf_printf(b, "lv_%s = ", rename_local(pnj));
@@ -5782,7 +5785,7 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
     emit_indent(b, indent + 2);
     if (pj < 2) {
       char src[32]; snprintf(src, sizeof src, "_t%d", (half >= 0 ? half : pj) == 0 ? tk : tv);
-      emit_block_param_from_boxed(c, rename_local(pnj), pt, src, b);
+      emit_block_param_from_boxed(c, rename_local(pnj), pt, src, plv, b);
     }
     else {
       buf_printf(b, "lv_%s = ", rename_local(pnj));
@@ -5805,7 +5808,7 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
     if (plv) {
       char src[32]; snprintf(src, sizeof src, "_t%d", telem);
       emit_indent(b, indent + 2);
-      emit_block_param_from_boxed(c, rename_local(p0), pt, src, b);
+      emit_block_param_from_boxed(c, rename_local(p0), pt, src, plv, b);
     }
   }
   else emit_poly_auto_splat(c, block, telem, b, indent + 1);
@@ -6818,7 +6821,7 @@ static void emit_poly_combination_param(Compiler *c, int block, const char *pn,
     buf_printf(b, "lv_%s = (sp_PolyArray *)sp_PolyArray_get(_t%d, _t%d).v.p;\n", pn, tc, ti);
   else if (ty_is_array(pt)) {
     char src[80]; snprintf(src, sizeof src, "sp_PolyArray_get(_t%d, _t%d)", tc, ti);
-    emit_block_param_from_boxed(c, pn, pt, src, b);
+    emit_block_param_from_boxed(c, pn, pt, src, lv, b);
   }
   else buf_printf(b, "lv_%s = sp_PolyArray_get(_t%d, _t%d);\n", pn, tc, ti);
 }
@@ -7201,7 +7204,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
              binding above does (#5521). */
           char src[64]; snprintf(src, sizeof src, "sp_PolyArray_get(_t%d, _t%d)", ta, t);
           emit_indent(b, indent + 1);
-          emit_block_param_from_boxed(c, p0, plv->type, src, b);
+          emit_block_param_from_boxed(c, p0, plv->type, src, plv, b);
         }
       }
     }
@@ -7370,7 +7373,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
            settled as a String handle. Bind the box through its slot. */
         Buf src = {0};
         buf_printf(&src, "sp_PolyArray_get(%s, _t%d)", rb.p, t);
-        emit_block_param_from_boxed(c, p0, TY_STRING, src.p, b);
+        emit_block_param_from_boxed(c, p0, TY_STRING, src.p, NULL, b);
         free(src.p);
       }
       else {
@@ -7492,7 +7495,7 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
     if (lv) {
       char src[32]; snprintf(src, sizeof src, "_t%d", te);
       emit_indent(b, indent + 1);
-      emit_block_param_from_boxed(c, p0, lv->type, src, b);
+      emit_block_param_from_boxed(c, p0, lv->type, src, lv, b);
     }
   }
   emit_loop_body(c, body, b, indent + 1);
@@ -8022,7 +8025,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         TyKind e0t = e0lv->type != TY_UNKNOWN ? e0lv->type : TY_POLY;
         char esrc[64]; snprintf(esrc, sizeof esrc, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
         emit_indent(b, indent + 1);
-        emit_block_param_from_boxed(c, rename_local(e0_orig), e0t, esrc, b);
+        emit_block_param_from_boxed(c, rename_local(e0_orig), e0t, esrc, e0lv, b);
       }
       const char *i1_orig = block_param_name(c, block, 1);
       LocalVar *i1lv = (i1_orig && ews) ? scope_local(ews, i1_orig) : NULL;
@@ -8107,7 +8110,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_indent(b, indent + 1);
       {
         char src[32]; snprintf(src, sizeof src, "_t%d", tel);
-        emit_block_param_from_boxed(c, p0, pvt, src, b);
+        emit_block_param_from_boxed(c, p0, pvt, src, pvl, b);
       }
     }
     else if (p0) {
@@ -8135,7 +8138,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
                                        ta, ti, forwarded_pair);
       else snprintf(src, sizeof src, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
       emit_indent(b, indent + 1);
-      emit_block_param_from_boxed(c, p0, e0t, src, b);
+      emit_block_param_from_boxed(c, p0, e0t, src, e0lv, b);
     }
     /* a paramless block (`each { ... }`) binds nothing; the loop still runs the
        body once per element for its side effect. A walker (a boxed

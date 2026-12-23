@@ -88,6 +88,9 @@ typedef struct {
      a name names, 0 for none */
   const char *(*cls_name)(sp_RbVal cls, int *module, const char **shown);
   int      (*cls_of_name)(const char *name, sp_RbVal *cls, int *module);
+  /* set by a host whose obj_dump writes an exception (SP_BUILTIN_EXCEPTION)
+     with its ivars, or returns 0 to leave it to the runtime */
+  int      exceptions;
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 

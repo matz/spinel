@@ -228,16 +228,21 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc >= 1) fx_exc_set_msg(e, argv[0]);
 }
 
+/* An instance of the exception class k, with no initialize run. */
+static sp_RbVal fx_exc_alloc(FxClass *k) {
+  sp_Exception *e = sp_exc_new(k->name, NULL);
+  /* sp_exc_new marks a receiver and a key as recorded, for a raise of the
+     runtime; an explicit new records neither until its keywords do */
+  e->has_recv = 0;
+  e->has_key = 0;
+  return fx_exc_box(e);
+}
+
 /* k.new(*args) for an exception class k: the program's initialize if it
    has one, else the builtin one. */
 static sp_RbVal fx_exc_new(FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  sp_RbVal v = fx_exc_box(sp_exc_new(k->name, NULL));
+  sp_RbVal v = fx_exc_alloc(k);
   SP_GC_ROOT_RBVAL(v);
-  /* sp_exc_new marks a receiver and a key as recorded, for a raise of the
-     runtime; an explicit new records neither until its keywords do */
-  sp_Exception *e = (sp_Exception *)v.v.p;
-  e->has_recv = 0;
-  e->has_key = 0;
   FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
   if (init) fx_invoke_b(init, v, argc, argv, blk);
   else fx_exc_init(v, argc, argv);

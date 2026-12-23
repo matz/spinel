@@ -20807,8 +20807,33 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
 }
 /* the boxed value _t<tv> is an instance of class k: an Array, Hash, String
    or Time subclass instance is boxed as its builtin (#7449) */
+/* Does every private, protected and public of the program run when its class body does: none in a branch, a block
+   or a method? Where one may not run, the class's table does not tell what is private. Asked once. */
+int vis_words_always_run(Compiler *c) {
+  static const Compiler *seen;
+  static int always;
+  if (seen == c) return always;
+  seen = c; always = 1;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const char *const words[] = { "private", "protected", "public" };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!always || !nm || nt_ref(nt, id, "receiver") >= 0 ||
+        !(sp_streq(nm, words[0]) || sp_streq(nm, words[1]) || sp_streq(nm, words[2]))) continue;
+    for (int p = par[id]; p >= 0 && always; p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      always = k == NK_StatementsNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+               k == NK_ProgramNode;
+    }
+  }
+  return always;
+}
 static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
   if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
+  else if (class_is_exc_subclass(c, k) && vis_words_always_run(c))   /* boxed as the builtin exception: its class is by name */
+    buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : _t%d.cls_id) == %d",
+               tv, tv, tv, tv, k);
   else buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tv, tv, k);
 }
 /* A protected method of class k's chain that call id may reach from a method whose class is a proper ancestor of the

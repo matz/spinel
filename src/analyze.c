@@ -8907,6 +8907,12 @@ static int splat_blk_other_local(Compiler *c, int id, int blk) {
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
          (!an_call_blk_is_own_param(c, id) || an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name")));
 }
+/* `step(*args, &b)`, `upto(*args, &b)`, `downto(*args, &b)`: a walk by the numbers given, b a local? */
+static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
+  int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
+         (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
+}
 static int splat_bam_block(const NodeTable *nt, int blk) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_int(nt, blk, "fwd_non_nil", 0);
 }
@@ -43788,7 +43794,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        (splat_bam_block), which each arm takes (fwd_blk below); another
        block keeps the call whole, for the forwards that split it by the
        block (lower_transform_keys_mapping) */
-    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) &&
+    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) && !splat_counts_block(nt, cnm, blk) &&
               (!string_edit_ignores_block(nt, id, cnm) || splat_blk_other_local(c, id, blk))) ||
              !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
@@ -43868,6 +43874,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
         bn && sp_streq(bn, "__bam_b")) fwd_blk = 1;
   }
+  /* ...and the block step, upto and downto run, read of a local: each arm runs it */
+  if (blk >= 0 && splat_counts_block(nt, cnm, blk)) fwd_blk = 1;
   int dyn_blk = 0;
   if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) {
     /* A dynamic send's arm for a splat_builtin_range name carries the send's
@@ -44758,7 +44766,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
            either: splat_bam_block) */
         ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) &&
           !splat_static_len_known(c, id, argv[sp_at]) && !string_edit_ignores_block(nt, id, cnm) &&
-          !splat_bam_block(nt, nt_ref(nt, id, "block"))) ||
+          !splat_bam_block(nt, nt_ref(nt, id, "block")) && !splat_counts_block(nt, cnm, nt_ref(nt, id, "block"))) ||
          !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;
     /* ...but the name has to BE the builtin. A receiverless call to a
        top-level `def count(*args)` is the user's own variadic method, and

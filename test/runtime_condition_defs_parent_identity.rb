@@ -53,3 +53,44 @@ begin
 rescue NameError => e
   puts e.class, e.message
 end
+
+# the class of the name at the top level is written first
+class Outer
+  def far = :far
+end
+module Z
+  class Outer; end
+  class Kid < Outer
+    def far = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def far = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+    def go = far
+  end
+end
+begin
+  p Z::Kid.new.go
+rescue NameError => e
+  puts e.class, e.message
+end
+
+# a class of the program's named BasicObject is an Object
+module B
+  class BasicObject; end
+  class Kid < BasicObject
+    def frozen? = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def frozen? = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+  end
+end
+p B::Kid.new.frozen?
+
+# a method of a class whose own superclass is written under a path
+module Q
+  class Base; end
+end
+class Mid < Q::Base
+  def near = :near
+end
+class Low < Mid
+  def near = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+  def near = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+end
+p Low.new.near

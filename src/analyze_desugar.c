@@ -32474,47 +32474,59 @@ static int cdef_same_class(const NodeTable *nt, const int *parent, int a, int b)
   }
   return a == b;
 }
+/* The definition a bare constant cn, a superclass of the class written at from, names: that of the innermost body
+   around from that holds one, as CRuby looks it up. -1 where the program defines none there, -2 where the bodies do
+   not tell (one at the top level or none, when a class around from may inherit another; one written under a path) */
+static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from, const char *cn) {
+  int g = 0, others = 0, o = cdef_outer_class(nt, parent, from, &g), nested = o >= 0;
+  int best = -1, bestd = 1 << 30;
+  for (int id = 0; id < nt->count; id++) {
+    if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
+    if (!class_def_bare_name(nt, id)) return -2;
+    int io = cdef_outer_class(nt, parent, id, &g), d = 0, e = o;
+    for (; e >= 0 && !(io >= 0 && cdef_same_class(nt, parent, io, e)); e = cdef_outer_class(nt, parent, e, &g)) d++;
+    if (e < 0 && io >= 0) others = 1;   /* (in a body that is not around from) */
+    else if (d < bestd) best = id, bestd = d;
+  }
+  if (nested && others && (best < 0 || cdef_outer_class(nt, parent, best, &g) < 0)) return -2;
+  return best;
+}
 /* Does a superclass of the class at cls answer instance method name whatever the run does: a class of the program's
    whose body defines it under no condition (1), or a builtin class, Object at the last, with a method of the
    name (2)? 0 where none does or the class bodies do not tell (a superclass written as an expression, two that
-   disagree, two classes of one name) */
+   disagree, one cdef_superclass_def does not tell) */
 static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
   const int *parent = nt_parents(nt);
   const char *cn = class_def_name(nt, cls);
   int from = cls;   /* a definition of the class cn is read from: itself, then the one below it */
   for (int depth = 0; cn && depth < 64; depth++) {
     const char *sup = NULL;
-    int first = depth ? -1 : cls, g = 0;
-    for (int id = 0; id < nt->count; id++) {
-      if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
-      /* two classes of the name, or a module: which one the superclass is takes the constant lookup */
-      if (!class_def_is_class(nt, id) || (first >= 0 && !cdef_same_class(nt, parent, first, id))) return 0;
-      if (first < 0) {
-        /* one written where the class below does not see it by the bare name */
-        int o = cdef_outer_class(nt, parent, id, &g), in = o < 0;
-        for (int e = cdef_outer_class(nt, parent, from, &g); e >= 0 && !in; e = cdef_outer_class(nt, parent, e, &g))
-          in = cdef_same_class(nt, parent, o, e);
-        if (!in || !class_def_bare_name(nt, id)) return 0;
-        first = id;
-      }
+    int first = depth ? cdef_superclass_def(nt, parent, from, cn) : cls, g = 0, defines = 0, untold = 0;
+    if (first == -2 || (first >= 0 && !class_def_is_class(nt, first))) return 0;
+    for (int id = 0; first >= 0 && id < nt->count; id++) {
+      if (!class_def_is_class(nt, id) || !sp_streq(class_def_name(nt, id), cn)) continue;
+      if (id != first && (!class_def_bare_name(nt, id) || !class_def_bare_name(nt, first))) return 0;
+      if (!cdef_same_class(nt, parent, first, id)) continue;
       int guarded = 0;
       for (int o = id; o >= 0; o = cdef_outer_class(nt, parent, o, &guarded)) ;
-      if (depth && !guarded && cdef_body_defines(nt, id, name)) return 1;
+      if (depth && !guarded && cdef_body_defines(nt, id, name)) defines = 1;
       int sc = class_def_super(nt, id);
       if (sc < 0) continue;
       const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
-      if (!sn || (depth && guarded) || (sup && !sp_streq(sup, sn))) return 0;
+      if (!sn || (depth && guarded) || (sup && !sp_streq(sup, sn))) untold = 1;
       sup = sn;
     }
+    if (defines) return 1;
+    if (untold) return 0;
     if (!sup) {
       const char *an;
-      int builtin = depth && (first < 0 || cdef_outer_class(nt, parent, first, &g) < 0);
+      int top = first < 0 || cdef_outer_class(nt, parent, first, &g) < 0, builtin = depth && top;
       if (is_initialize_hook_name(name)) return 0;
       if (builtin && is_builtin_exception_name(cn) && builtin_owns_instance_method("Exception", name)) return 2;
       if (builtin && is_builtin_class_name(cn))
         for (int i = 0; (an = builtin_ancestor_at(cn, i)) != NULL; i++)
           if (builtin_method_known(an, name)) return 2;
-      return is_object_method_name(name) && !sp_streq(cn, "BasicObject") ? 2 : 0;
+      return is_object_method_name(name) && !(top && sp_streq(cn, "BasicObject")) ? 2 : 0;
     }
     if (first >= 0) from = first;
     cn = sup;

@@ -11935,6 +11935,23 @@ static int desugar_missing_method_obj(Compiler *c) {
    concrete placeholder type: every call missing them raises before the body
    runs, so the choice is unobservable; a later legitimate call site simply
    unifies over it. */
+/* Does a call of method mi other than skip hand its parameter i a value by position? */
+static int pad_param_supplied_elsewhere(Compiler *c, int mi, int i, int skip) {
+  const NodeTable *nt = c->nt;
+  const char *name = c->scopes[mi].name;
+  if (!name) return 0;
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
+    if (id == skip || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    if (call_target(c, id, -1, name, CT_TOP, NULL) != mi) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    ArgLayout L;
+    call_layout(c, &c->scopes[mi], av, an, &L);
+    int got = L.from[i] != ARG_DEFAULT && L.from[i] != ARG_BY_NAME;
+    arg_layout_free(&L);
+    if (got) return 1;
+  }
+  return 0;
+}
 static int pad_unsupplied_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -11969,7 +11986,11 @@ static int pad_unsupplied_params(Compiler *c) {
       if (kwh >= 0 && kwh_lookup(nt, kwh, m->pnames[i]) >= 0) continue;  /* supplied by keyword */
       if (m->pnames[i][0] == '_' && m->pnames[i][1] == '_') continue;    /* synthesized */
       LocalVar *lv = scope_local(m, m->pnames[i]);
-      if (lv && lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_INT); changed = 1; }
+      if (!lv || lv->type != TY_UNKNOWN) continue;
+      /* (only where no call supplies it: one that does types it, perhaps later, from a value still untyped now,
+         `keep(a.xs)` of an empty literal, and the placeholder Integer joined in made the Array an Integer one) */
+      if (pad_param_supplied_elsewhere(c, mi, i, id)) continue;
+      lv_set_type(lv, TY_INT); changed = 1;
     }
     arg_layout_free(&L);
   }

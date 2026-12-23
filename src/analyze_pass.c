@@ -20219,9 +20219,8 @@ static int call_kwargs_fit(Compiler *c, Scope *m, int kwh) {
   return 1;
 }
 
-int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
+static int method_takes_args(Compiler *c, Scope *m, const int *av, int n) {
   const NodeTable *nt = c->nt;
-  int n; const int *av = nt_call_args(nt, call_id, &n);
   int pos = 0, splat = 0, kwh = -1;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
@@ -20243,6 +20242,10 @@ int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
   if (kws && !call_kwargs_fit(c, m, kwh)) return 0;
   if (pos >= req && pos <= max) return 1;
   return kwh >= 0 && !kws && pos + 1 >= req && pos + 1 <= max;
+}
+int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
+  int n; const int *av = nt_call_args(c->nt, call_id, &n);
+  return method_takes_args(c, m, av, n);
 }
 
 static int arr_box_other_form(Compiler *c, int v, TyKind seed);
@@ -24466,6 +24469,9 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  /* (`o.instance_eval(&m)` calls the Method with o) */
+  int self = nt_ref(nt, id, "receiver");
+  if (nt_name_is(nt, id, SYM_INSTANCE_EVAL) && self >= 0) argv = &self, argc = 1;
   /* (a keyword hash may hold a boxed value: each target's layout says; a
      typed argument may be of another kind than a target's parameter: see
      below). Each argument up to the first boxed one is inferred, typed or
@@ -24503,7 +24509,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   for (int j = 0; (*ctmi)[j] >= 0; j++) {
     int tmi = (*ctmi)[j];
     Scope *m = &c->scopes[tmi];
-    if (!method_takes_call_args(c, m, id)) continue;
+    if (!method_takes_args(c, m, argv, argc)) continue;
     ArgLayout L;
     call_layout(c, m, argv, argc, &L);
     for (int i = 0; i < m->nparams; i++) {
@@ -25560,8 +25566,9 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       changed |= bind_proc_operation(c, id, recv, name);
     changed |= bind_proc_block_arg(c, id);
     /* `instance_exec(a, b, &obj.method(m))` with m only the run knows: the Method is called with instance_exec's
-       arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation) */
-    if (name && (sp_streq(name, "instance_exec") || sp_streq(name, "class_exec") || sp_streq(name, "module_exec"))) {
+       arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation);
+       instance_eval's receiver does the same */
+    if (name && (is_instance_eval_family(name) || sp_streq(name, "class_exec") || sp_streq(name, "module_exec"))) {
       int ba = nt_ref(nt, id, "block");
       int bx = ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
       TyKind bxt = bx >= 0 ? infer_type(c, bx) : TY_UNKNOWN;

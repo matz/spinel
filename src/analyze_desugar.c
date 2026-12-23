@@ -47549,7 +47549,8 @@ static int cvce_program_makes_classes(Compiler *c) {
    type has settled.
    A Proc handed as `&pr` takes the other names as well, as on self
    (desugar_self_eval_block_args): the analysis runs it on the value at run
-   time (ie_untraced_site). On a value that may be no Module the call
+   time (ie_untraced_site), also where it is boxed, an element of a list of
+   hooks (`hooks.each { |h| k.class_eval(&h) }`). On a value that may be no Module the call
    becomes `(raise NoMethodError unless ::Module === r; r.instance_eval(&pr))`,
    for a receiver and a Proc read from variables, whose reads run nothing
    the test could go ahead of. */
@@ -47557,23 +47558,31 @@ static int cvce_program_makes_classes(Compiler *c) {
    a `def`, an `alias` or an `undef`, which lands elsewhere under
    class_eval than under instance_eval? The blocks a class builder or an
    eval form runs where they stand (`Struct.new do def m ... end`) are not
-   such Procs. */
-static int cvce_proc_may_define(const NodeTable *nt) {
+   such Procs. With strict set, a `new` or `define` counts as a class
+   builder on Class, Module, Struct or Data alone: a method of the program
+   by that name may keep its block. */
+static int cvce_proc_may_define(const NodeTable *nt, int strict) {
   NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (sce_defines(nt, nt_ref(nt, l, "body"))) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int blk = nt_ref(nt, id, "block");
     const char *nm = nt_str(nt, id, "name");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !nm) continue;
-    if (is_new_name(nm) || sp_streq(nm, "define") || is_class_eval_family(nm) || is_instance_eval_family(nm)) continue;
+    int builds = is_new_name(nm) || sp_streq(nm, "define");
+    if (builds && strict) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+      builds = rn && (sp_streq(rn, "Class") || sp_streq(rn, "Module") || sp_streq(rn, "Struct") || sp_streq(rn, "Data"));
+    }
+    if (builds || is_class_eval_family(nm) || is_instance_eval_family(nm)) continue;
     if (sce_defines(nt, nt_ref(nt, blk, "body"))) return 1;
   }
   return 0;
 }
 /* The Procs `&x` may hand on, where x reads the block parameter of the method around call id
    (`def run(bases, &block) ... base.class_eval(&block)`): the literal blocks the program's calls of the method
-   give it. 1 where one of them holds a `def`, an `alias` or an `undef` (sce_defines), or where the blocks are not
-   all such literals (a call that hands on a block of its own, `&b`, or a name a send may call); 0 where none
-   does; -1 where x is no such parameter. */
+   give it. 1 where one of them holds a `def`, an `alias` or an `undef` (sce_defines), or where a call hands on a
+   block of its own (`&b`); 0 where none does; -1 where x is no such parameter; -2 where a send, a Method or an
+   alias may call the method too. */
 static int cvce_param_procs_define(Compiler *c, NodeTable *nt, int id, int x) {
   const char *xn = nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
   if (!xn) return -1;
@@ -47591,24 +47600,39 @@ static int cvce_param_procs_define(Compiler *c, NodeTable *nt, int id, int x) {
   const char *dn = nt_str(nt, d, "name");
   if (!bn || !dn || !sp_streq(bn, xn)) return -1;
   /* (a name a send, a Method or an alias may call: its blocks are not all at the calls of the name) */
-  if (an_calls_named_first(c, "send") >= 0 || an_calls_named_first(c, "__send__") >= 0 ||
-      an_calls_named_first(c, "public_send") >= 0 || an_calls_named_first(c, "method") >= 0 ||
-      an_calls_named_first(c, "alias_method") >= 0)
-    return 1;
   int nal = 0;
   nt_nodes_of_kind(nt, NK_AliasMethodNode, &nal);
-  if (nal > 0) return 1;
+  int unnamed = nal > 0 || an_calls_named_first(c, "send") >= 0 || an_calls_named_first(c, "__send__") >= 0 ||
+      an_calls_named_first(c, "public_send") >= 0 || an_calls_named_first(c, "method") >= 0 ||
+      an_calls_named_first(c, "alias_method") >= 0;
   for (int k = an_calls_named_first(c, dn); k >= 0; k = an_calls_named_next(k)) {
     int kb = nt_ref(nt, k, "block");
     if (kb < 0) continue;
     if (nt_kind(nt, kb) != NK_BlockNode || sce_defines(nt, nt_ref(nt, kb, "body"))) return 1;
   }
+  return unnamed ? -2 : 0;
+}
+/* Is x the block parameter of the method around call id, handed on by a call there that is no class_eval too
+   (`if o.is_a?(Module) then o.class_eval(&pr) else o.instance_eval(&pr) end`)? The blocks run on objects as well,
+   and the site is dispatched by class (ie_untraced_site). */
+static int cvce_param_shared(Compiler *c, NodeTable *nt, int id, int x) {
+  const char *xn = nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+  Scope *sc = comp_scope_of(c, id);
+  if (!xn || !sc || !sc->blk_param || !sp_streq(sc->blk_param, xn)) return 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, b) {
+    int e = nt_ref(nt, b, "expression"), u = nt_parents(nt) ? nt_parents(nt)[b] : -1;
+    if (e == x || e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode || comp_scope_of(c, b) != sc) continue;
+    const char *en = nt_str(nt, e, "name");
+    if (!en || !sp_streq(en, xn)) continue;
+    if (u < 0 || (!nt_name_has(nt, u, BN_CLASS_EVAL_FAMILY) && !nt_int(nt, u, "ie_on_module", 0))) return 1;
+  }
   return 0;
 }
-static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt) {
+static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt, int shared) {
   const char *nm = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
-  if (x < 0 || infer_type(c, x) != TY_PROC) return 0;
+  TyKind xt = x >= 0 ? infer_type(c, x) : TY_UNKNOWN;
+  if (xt != TY_PROC && xt != TY_POLY) return 0;
   if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
   NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
   if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
@@ -47618,6 +47642,7 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
   int call = fwd_new_node_like(nt, id, "CallNode");
   fwd_move_call(c, id, call, "ParenthesesNode");
   nt_node_set_str(nt, call, "name", to);
+  if (!shared) nt_node_set_int(nt, call, "ie_on_module", 1);   /* (the test ahead of it: ie_untraced_site) */
   int body[2] = { g, call };
   nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
@@ -47633,7 +47658,7 @@ static int cvce_cmp_int(const void *a, const void *b) {
 }
 int desugar_class_value_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, proc_defs = -1;
+  int n0 = nt->count, changed = 0, proc_defs[2] = { -1, -1 };
   static const char *const ce_names[4] = { "class_eval", "module_eval", "class_exec", "module_exec" };
   int small[16], *cands = small, nc = 0, cap = 16;
   for (int i = 0; i < 4; i++)
@@ -47673,11 +47698,14 @@ int desugar_class_value_class_eval(Compiler *c) {
       if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
       if (pp > 0) continue;
-      if (pp < 0 && proc_defs < 0) proc_defs = cvce_proc_may_define(nt);
-      if (pp < 0 && proc_defs) continue;
+      int strict = pp == -2 || infer_type(c, nt_ref(nt, blk, "expression")) != TY_PROC;
+      if (pp < 0 && proc_defs[strict] < 0) proc_defs[strict] = cvce_proc_may_define(nt, strict);
+      if (pp < 0 && proc_defs[strict]) continue;
       /* (an exec form's arguments would run after the test) */
       if (rt == TY_POLY && an > 0) continue;
-      changed |= cvce_block_arg(c, nt, id, to, rt);
+      int shared = cvce_param_shared(c, nt, id, nt_ref(nt, blk, "expression"));
+      if (shared && pp == -2) continue;
+      changed |= cvce_block_arg(c, nt, id, to, rt, shared);
       continue;
     }
     int body = nt_ref(nt, blk, "body");

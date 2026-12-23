@@ -15553,9 +15553,59 @@ static void guard_late_super_copy(Compiler *c, int own, int cp, int def) {
   prepend_cell_write(c, def, list, def, cell);
 }
 
+/* Where the walk up the parents' methods that super reaches in turn stands:
+   the class the next search starts above, and the method the last step found
+   with its class (-1 before the first). */
+typedef struct { int from, up, up_cls; } SuperWalk;
+/* The next method of the walk, or -1; *def_cls its class, *chained whether the
+   last method's class keeps it behind that one. */
+static int super_walk_next(Compiler *c, const SuperWalk *w, const char *name, int *def_cls, int *chained) {
+  /* (the copy behind the parent's method there, a module's it extends, comes before its parent's) */
+  const char *next = w->up >= 0 ? cprep_chain_next_name(&c->classes[w->up_cls], c->scopes[w->up].name) : NULL;
+  int pm = next ? comp_cmethod_in_class(c, w->up_cls, next) : -1;
+  *def_cls = w->up_cls;
+  *chained = pm >= 0;
+  if (pm >= 0) return pm;
+  int par = comp_super_parent(c, w->from, 1);
+  MethodLookup ml = { .def_class = -1 };
+  pm = par >= 0 ? call_target(c, -1, par, name, CT_CMETHOD | CT_REACH, &ml) : -1;
+  *def_cls = pm >= 0 ? ml.def_class : -1;
+  return *def_cls >= 0 ? pm : -1;
+}
+/* Go past method pm of class def_cls, which has a super of its own. */
+static void super_walk_past(Compiler *c, SuperWalk *w, int pm, int def_cls, int snap) {
+  /* (a subclass's copy of an inherited method stands for the one written above: the search goes on from there) */
+  for (int o = 1; pm >= snap && !c->scopes[pm].is_extend_copy && o < snap; o++)
+    if (c->scopes[o].def_node == c->scopes[pm].def_node && c->scopes[o].is_cmethod && !c->scopes[o].is_extend_copy) {
+      pm = o;
+      def_cls = c->scopes[o].class_id;
+      break;
+    }
+  w->from = def_cls;
+  w->up = pm;
+  w->up_cls = def_cls;
+}
+/* How many of the parents' methods super reaches in turn from class `from`'s
+   method `name` need a copy for ci: up to the last whose body names a
+   class-level @ivar or calls, on self, a class method ci has its own of (`foo`
+   in A.bar, run by B.bar's super, is B.foo). One between that and ci is copied
+   for its super to go on to the next copy. */
+static int super_cmethods_to_copy(Compiler *c, int from, int ci, const char *name, int snap) {
+  int need = 0;
+  SuperWalk w = { from, -1, -1 };
+  for (int depth = 0; depth < 32; depth++) {
+    int pdef, chained, pm = super_walk_next(c, &w, name, &pdef, &chained);
+    if (pm < 0) break;
+    if (cmethod_reaches_class_ivar(c, pm, pdef, 0) || cmethod_reaches_override(c, pm, ci, pdef, 0)) need = depth + 1;
+    if (!scope_body_has_super(c, pm)) break;
+    super_walk_past(c, &w, pm, pdef, snap);
+  }
+  return need;
+}
 /* A class method `own` that calls super into its parent's method of the
    name: super runs that method with self still own's class, so a
-   class-level @ivar it names is own's class's. The inherited copy above is
+   class-level @ivar it names is own's class's, and a class method it calls on
+   self is own's class's where that has one. The inherited copy above is
    made only for a class that does not define the name; here the parent's
    method is copied into own's class behind a shadow name, and own's super
    reaches the copy (its prepend chain), as extend's copy behind a class's
@@ -15604,6 +15654,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
       behind_of = pm; behind_cls = a;
     }
   }
+  int ncopy = behind_of >= 0 ? 0 : super_cmethods_to_copy(c, from, ci, os->name, snap);
   /* aside while each copy takes the name, then back */
   char *own_name = os->name;
   comp_scope_set_name(c, own, sp_xstrdup("\x01own"), 0);
@@ -15611,7 +15662,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
      reaches it, and a parent's own super reaches the next copy, so every
      method of the chain runs with self ci (Rails' LogSubscriber.attach_to
      supers into Subscriber's, and a subclass's own supers into it). */
-  int cur = own, up = -1, up_cls = -1;
+  int cur = own;
   if (behind_of >= 0) {
     char behind[256];
     snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
@@ -15624,18 +15675,10 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
     comp_scope_set_name(c, own, own_name, 1);
     return;
   }
-  for (int depth = 0; depth < 32; depth++) {
-    /* (the copy behind the parent's method there, a module's it extends, comes before its parent's) */
-    const char *next = up >= 0 ? cprep_chain_next_name(&c->classes[up_cls], up == own ? own_name : c->scopes[up].name) : NULL;
-    int pm = next ? comp_cmethod_in_class(c, up_cls, next) : -1, pdef = up_cls;
-    int chained = pm >= 0;
-    if (!chained) {
-      int par = comp_super_parent(c, from, 1);
-      MethodLookup ml = { .def_class = -1 };
-      pm = par >= 0 ? call_target(c, -1, par, own_name, CT_CMETHOD | CT_REACH, &ml) : -1;
-      pdef = pm >= 0 ? ml.def_class : -1;
-    }
-    if (pm < 0 || pdef < 0 || !cmethod_reaches_class_ivar(c, pm, pdef, 0)) break;
+  SuperWalk w = { from, -1, -1 };
+  for (int depth = 0; depth < ncopy; depth++) {
+    int pdef, chained, pm = super_walk_next(c, &w, own_name, &pdef, &chained);
+    if (pm < 0) break;
     char behind[256];
     snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
     specialize_cmethod_for(c, pm, chained ? behind : NULL, pdef, ci, 0, -1);
@@ -15646,16 +15689,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
     comp_cprep_chain_add(&c->classes[ci], cur == own ? own_name : c->scopes[cur].name, behind);
     if (!scope_body_has_super(c, pm)) break;
     cur = cp;
-    /* (a subclass's copy of an inherited method stands for the one written above: the search goes on from there) */
-    for (int o = 1; pm >= snap && !c->scopes[pm].is_extend_copy && o < snap; o++)
-      if (c->scopes[o].def_node == c->scopes[pm].def_node && c->scopes[o].is_cmethod && !c->scopes[o].is_extend_copy) {
-        pm = o;
-        pdef = c->scopes[o].class_id;
-        break;
-      }
-    from = pdef;
-    up = pm;
-    up_cls = pdef;
+    super_walk_past(c, &w, pm, pdef, snap);
   }
   comp_scope_set_name(c, own, own_name, 1);
 }

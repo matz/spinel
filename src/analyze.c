@@ -33032,14 +33032,14 @@ static int a_block_lifted_by_callee_name(Compiler *c, int id, const char *keeps)
   return a_name_keeps_block(c, nm, keeps, NULL) >= 0;
 }
 
-/* A Thread.new / Fiber.new block in this method whose body yields. Such a body
+/* A Thread.new, Fiber.new or Enumerator.new block in this method whose body yields. Such a body
    is emitted as its own function, so the yield-splice has no block to inline. */
 static int call_yields_inside_lifted_body(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver");
   const char *rn = (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) ? nt_str(nt, r, "name") : NULL;
-  if (nm && sp_streq(nm, "new") && rn && (sp_streq(rn, "Thread") || sp_streq(rn, "Fiber"))) return 1;
+  if (nm && sp_streq(nm, "new") && rn && (sp_streq(rn, "Thread") || sp_streq(rn, "Fiber") || sp_streq(rn, "Enumerator"))) return 1;
   /* The same for a block that becomes a first-class proc because its
      callee keeps a real &blk: the proc's body is its own C function, where
      the enclosing method's block is as out of reach as it is from a

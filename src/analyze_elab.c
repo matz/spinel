@@ -12309,7 +12309,7 @@ int elab_body_self_object(Compiler *c, int node) {
 int elab_body_call_owner(Compiler *c, int call) {
   LoadRecord *r = elab_fresh(c);
   const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
-  if (!par) return 0;
+  if (!par || lr_body_around(c->nt, par, r->n, call) < 0) return 0;
   lr_body_forms(c, par, r->n);
   return call < r->nbown && r->bown[call] == 1;
 }
@@ -12317,7 +12317,7 @@ int elab_body_call_owner(Compiler *c, int call) {
 int elab_body_call_per_class(Compiler *c, int call) {
   LoadRecord *r = elab_fresh(c);
   const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
-  if (!par) return 0;
+  if (!par || lr_body_around(c->nt, par, r->n, call) < 0) return 0;
   lr_body_forms(c, par, r->n);
   return call < r->nbown && r->bown[call] == 2;
 }
@@ -12394,8 +12394,9 @@ int elab_body_word_targets(Compiler *c, int word, int *tgts, int cap, int *sg) {
   int cls = -1, s = 0;
   if (!par || !lr_body_target(c, par, r->n, word, 0, &cls, &s)) return 0;
   if (sg) *sg = s;
-  lr_body_forms(c, par, r->n);
-  if (word >= r->nbown || r->bown[word] != 3) {
+  int multi = lr_body_around(c->nt, par, r->n, word) >= 0 && !lr_word_is_mf(c->nt, word);
+  if (multi) lr_body_forms(c, par, r->n);
+  if (!multi || word >= r->nbown || r->bown[word] != 3) {
     if (cap > 0) tgts[0] = cls;
     return 1;
   }

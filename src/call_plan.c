@@ -9371,10 +9371,16 @@ static void md_query_classes(Compiler *c, int id, int r, const char *rn, const c
 static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   if (presence_word(nt, id)) {
+    int n = elab_word_elems(nt, id), any = 0;
+    for (int k = 0; k < n && !any; k++) {
+      const char *nm = elab_word_elem(nt, id, k, NULL);
+      if (nm && ct_version_named(c, nm)) any = 1;
+    }
+    if (!any) return;
     int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
     int ntgt = word_targets_of(c, id, tgts, c->nclasses + 1);
     for (int t = 0; t < ntgt; t++)
-      for (int k = 0, n = elab_word_elems(nt, id); k < n; k++) {
+      for (int k = 0; k < n; k++) {
         const char *nm = elab_word_elem(nt, id, k, NULL);
         if (nm && ct_version_named(c, nm) && elab_word_elem_cell(c, id, tgts[t], k)) fn(c, id, nm, tgts[t], 0, arg);
       }

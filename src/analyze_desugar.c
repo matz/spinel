@@ -28525,6 +28525,76 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   return 1;
 }
 
+/* `define_method(:m, e.instance_method(:x))`, statement i of a class body, with a receiver e that is no constant
+   (`[self, 1][0]`), in a class with no class of the program above it: e is read once into a local, and where it
+   is owner, the call on owner's constant (dmo_class_bind, which makes m a copy of owner's x); any other value takes
+   the call as it was. 1 where the statement was split */
+static int dmo_computed_recv_split(Compiler *c, LowerCtx *lc, int i, int id, int src) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int owner = lc->owner, body = lc->body;
+  if (!class_def_is_class(nt, owner) || nt_kind(nt, src) != NK_CallNode || nt_ref(nt, src, "block") >= 0) return 0;
+  const char *sm = nt_str(nt, src, "name"), *own = class_def_name(nt, owner);
+  int recv = nt_ref(nt, src, "receiver"), sn = 0, an = 0;
+  const int *sv = nt_call_args(nt, src, &sn), *av = nt_call_args(nt, id, &an);
+  if (!sm || !sp_streq(sm, "instance_method") || !own || recv < 0 || sn != 1 || an != 2 ||
+      nt_kind(nt, sv[0]) != NK_SymbolNode || !sym_or_str_literal(nt, av[0])) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (nt_is_const_ref_kind(rk) || rk == NK_SelfNode || nt_int(nt, id, "dm_recv_split", 0)) return 0;
+  /* (the program's classes owner is, or is under: the ones whose x owner's instances may take) */
+  const char *cand[16];
+  int nc = 0;
+  for (int k = 0; k < nt->count && nc < 16; k++) {
+    const char *dn = class_def_is_class(nt, k) ? class_def_name(nt, k) : NULL;
+    if (!dn || dmo_class_descends(nt, own, dn, 0) != 1) continue;
+    int dup = 0;
+    for (int j = 0; j < nc && !dup; j++) dup = sp_streq(cand[j], dn);
+    if (!dup) cand[nc++] = dn;
+  }
+  /* (one class alone, owner with no class of the program above it: two arms, each a copy of a def of m under a
+     condition, take the last copy whichever arm runs, so a chain of them is left as it was) */
+  if (nc != 1) return 0;
+  char lv[64];
+  snprintf(lv, sizeof lv, "__dm_recv%s", comp_node_tag(c, id));
+  const char *lvn = nt_name_hold(nt, lv), *mn = nt_name_hold(nt, sym_or_str_literal(nt, av[0])),
+             *xn = nt_name_hold(nt, nt_str(nt, sv[0], "value"));
+  int wr = ast_lvar_write(nt, lvn, recv);
+  nt_node_set_int(nt, id, "dm_recv_split", 1);   /* (the else arm's call, split once) */
+  nt_node_set_ref(nt, src, "receiver", ast_lvar_read(nt, lvn));
+  int tail = nt_new_node(nt, "ElseNode"), arms[16];
+  nt_node_set_ref(nt, tail, "statements", ast_stmts(nt, &id, 1));
+  for (int k = nc - 1; k >= 0; k--) {
+    int ka = ast_const_read(nt, cand[k]);
+    int pred = ast_call_args(nt, ast_lvar_read(nt, lvn), "equal?", &ka, 1);
+    nt_mark_builtin_call(nt, pred);
+    int xs = ast_sym(nt, xn);
+    int um = ast_call_args(nt, ast_const_read(nt, cand[k]), "instance_method", &xs, 1);
+    int dv[2] = { ast_sym(nt, mn), um };
+    int dm = ast_call_args(nt, -1, "define_method", dv, 2);
+    int iff = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, iff, "predicate", pred);
+    nt_node_set_ref(nt, iff, "statements", ast_stmts(nt, &dm, 1));
+    nt_node_set_ref(nt, iff, "subsequent", tail);   /* (an elsif chain) */
+    arms[k] = iff;
+    tail = iff;
+  }
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), no = 0;
+  for (int k = 0; k < bn; k++) {
+    if (k == i) { nb[no++] = wr; nb[no++] = tail; }
+    else nb[no++] = bv[k];
+  }
+  nt_node_set_arr(nt, body, "body", nb, no);
+  free(nb);
+  comp_grow_node_arrays(c);
+  /* (each arm's call on its constant, in the arm's statements) */
+  for (int k = 0; k < nc; k++) {
+    LowerCtx in = *lc;
+    in.body = nt_ref(nt, arms[k], "statements");
+    int an2 = 0; const int *as = nt_arr(nt, in.body, "body", &an2);
+    if (an2 == 1) desugar_define_method_proc_arg_at(c, &in, as[0]);
+  }
+  return 1;
+}
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` in a class,
    module or `class << self` body, where <proc> is a Proc literal or a body
    local assigned one once, earlier in the body -> `define_method(:m) { }`
@@ -28650,6 +28720,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
         an_user_defines_method(c, "proc") || an_user_defines_method(c, "lambda")) return 0;
   }
   int in_def = nt_kind(nt, lc->owner) == NK_DefNode;
+  if (!in_def && !other && bv[i] == id && sp_streq(cn, "define_method") && blk < 0 && dmo_computed_recv_split(c, lc, i, id, src)) return 1;
   int bind = in_def ? -1 : dmo_class_bind(nt, lc->owner, cn, src, blk);
   if (bind == 0) return dmo_bind_type_error(nt, id, src);
   if (bind == 2 && bv[i] == id && body == class_def_body(nt, lc->owner) && dmo_section_public(nt, bv, i)) {

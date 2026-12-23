@@ -137,8 +137,18 @@ end
 # With a block, yields the io and returns the block's value; without, acts
 # as .new.
 class StringIO
+  # CRuby 4.0's stringio gem version
+  VERSION = +"3.2.0" # not frozen, as in CRuby
+
   # Enumerable over its lines, which #each yields, as CRuby's StringIO is
   include Enumerable
+
+  # io/console adds IO::generic_readable#getch to StringIO, which is #getc
+  # (no keyword options: CRuby raises ArgumentError for them too). Here it
+  # needs no require "io/console" to be present, where CRuby's needs one.
+  def getch
+    getc
+  end
 
   def self.open(init = nil, mode = nil)
     io = if mode

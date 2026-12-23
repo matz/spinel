@@ -30646,6 +30646,15 @@ static int ivar_inherited_holder(Compiler *c, int a, int b) {
   if (ha.cls_slot || hb.cls_slot || ha.cid < 0 || hb.cid < 0 || ha.cid == hb.cid) return 0;
   return is_descendant(c, ha.cid, hb.cid) || is_descendant(c, hb.cid, ha.cid);
 }
+/* A same-named method on an unrelated class does not intercept a Proc's
+   call. Keep the conservative answer for receivers that may still vary. */
+static int proc_identity_builtin(Compiler *c, int call, int recv, const char *name) {
+  if (!an_user_defines_method(c, name)) return 1;
+  if (comp_ntype(c, recv) != TY_PROC) return 0;
+  CallPlan plan = cplan_user_fresh(c, call);
+  return plan.mi < 0 && plan.dispatch == CP_NONE;
+}
+
 /* The value `x.tap { }` or `x.itself` answers is x itself (the builtins': a program's own tap or itself
    answers what it answers), so a proc literal there is the one handed on */
 static int ple_self_answer(Compiler *c, int x) {
@@ -30654,10 +30663,11 @@ static int ple_self_answer(Compiler *c, int x) {
     const char *nm = nt_str(nt, x, "name");
     int r = nt_ref(nt, x, "receiver"), an = 0;
     (void)nt_call_args(nt, x, &an);
-    if (r < 0 || an != 0 || !nm || an_user_defines_method(c, nm)) break;
+    if (r < 0 || an != 0 || !nm) break;
     int blk = nt_ref(nt, x, "block");
     if (sp_streq(nm, "tap") ? (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
                             : (!sp_streq(nm, "itself") || blk >= 0)) break;
+    if (!proc_identity_builtin(c, x, r, nm)) break;
     x = r;
   }
   return x;
@@ -33100,7 +33110,7 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
            nt_ref(a->c->nt, leaf->node, "block") >= 0 &&
            nt_kind(a->c->nt, nt_ref(a->c->nt, leaf->node, "block")) == NK_BlockNode &&
            nt_ref(a->c->nt, nt_ref(a->c->nt, leaf->node, "block"), "parameters") < 0 &&
-           !an_user_defines_method(a->c, "tap") && a->depth <= 4) {
+           a->depth <= 4 && proc_identity_builtin(a->c, leaf->node, nt_ref(a->c->nt, leaf->node, "receiver"), "tap")) {
     for_each_value_position(a->c->nt, nt_ref(a->c->nt, leaf->node, "receiver"), VPS_ALL, cs_proc_arm, a);
   }
   /* a write that copies another name's proc: the literal is that name's */

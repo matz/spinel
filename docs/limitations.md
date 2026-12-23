@@ -278,7 +278,8 @@ on a constant or in a class body counts K's methods, a list in a class method
 methods of the method's class and of the classes above and below it, and a list
 on a class held in a variable (`klass.public_instance_methods(false)`) counts the
 methods of the program's classes. A
-**computed** name (an interpolation, `to_sym`, a concatenation) sent to a user-class
+**computed** name (an interpolation, `to_sym`, a concatenation, a slice such as
+`n[2..]`, a match's `m[1]` or `$1`) sent to a user-class
 receiver dispatches over everything that class answers -- its methods, readers and
 writers, and the Object methods every instance has -- so the set is complete; sent
 to a receiver typed as a builtin class (a String, an Array, ...) it dispatches over
@@ -304,7 +305,16 @@ the literal arms. An element of a table filled with such names is computed too
 (`M = Hash.new { |h, t| h[t] = :"on_#{t}" }` then `send(M[t])`, or a table a
 `[]=` stores them into). A caller hands a computed name the same way from an
 instance variable a computed name is written into (`@name = name`, then
-`dispatch(@name)`). A **literal** name is fully resolved -- see below.
+`dispatch(@name)`). `x[i]` is read as an element of a table when neither `x` nor
+`i` has a type the compiler knows, and a computed name handed on by a keyword,
+rest or block parameter, a multiple assignment, `||=`, `+=`, a global or class
+variable, or an Array or Hash a call filled (`n.split("_")`) is not followed: such
+a send keeps the literal arms. So does a slice sent to a class, a module, a Proc
+or a Method that a variable holds (`mod.send(n[2..])`), where another computed
+name is refused, one that spreads a list of one element type (`o.send(n[2..], *[1])`)
+or, on an object with attributes, any list, and one on a boxed receiver where a
+class method that does not take the argument count shares its name with a builtin's
+method that does. A **literal** name is fully resolved -- see below.
 `public_send(*args, &blk)` with the name as the first element of a splatted
 variable (activesupport's `Object#try`) dispatches too: the arms take
 `*args.drop(1)`. The send's block -- written at the send or a forwarded `&blk`

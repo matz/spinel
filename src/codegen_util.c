@@ -2819,7 +2819,8 @@ void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
 }
 
 /* CRuby's RuntimeError for an access mark_overtaken_class_vars marked,
-   where both holders of its class variable are set: the condition and the
+   where both holders of its class variable are set (and an include that
+   mixes a module holder in has run, cvar_mixin_cells): the condition and the
    raise, `(<both set> ? (sp_raise_cls(...), 0) : 0)`. Nothing for an
    unmarked node. */
 int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b) {
@@ -2828,10 +2829,19 @@ int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b) {
   const char *nm = nt_str(nt, id, "name");
   if (f < 0 || t < 0 || f >= c->nclasses || t >= c->nclasses || !nm) return 0;
   const char *fn = class_ruby_name(c, f), *tn = class_ruby_name(c, t);
-  buf_printf(b, "((cvar_%s_%s__set && cvar_%s_%s__set) ? (sp_raise_cls(\"RuntimeError\", "
-                "\"class variable %s of %s is overtaken by %s\"), 0) : 0)",
-             c->classes[f].name, nm + 2, c->classes[t].name, nm + 2, nm,
-             fn ? fn : c->classes[f].name, tn ? tn : c->classes[t].name);
+  buf_printf(b, "((cvar_%s_%s__set && cvar_%s_%s__set", c->classes[f].name, nm + 2, c->classes[t].name, nm + 2);
+  /* (and, for a module holder, one of the includes that mix it in has run) */
+  int k = (int)nt_int(nt, id, "cvo_cref", 0) - 1, holders[2] = { f, t };
+  for (int h = 0; h < 2; h++) {
+    int cells[16], nc = cvar_mixin_cells(c, k, holders[h], cells, 16);
+    for (int i = 0; i < nc; i++) {
+      buf_puts(b, i ? " || " : " && (");
+      emit_mixin_cell_test(c, cells[i], b);
+    }
+    if (nc > 0) buf_puts(b, ")");
+  }
+  buf_printf(b, ") ? (sp_raise_cls(\"RuntimeError\", \"class variable %s of %s is overtaken by %s\"), 0) : 0)",
+             nm, fn ? fn : c->classes[f].name, tn ? tn : c->classes[t].name);
   return 1;
 }
 

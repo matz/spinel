@@ -1054,6 +1054,7 @@ void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` *
 /* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
    in module `mod` is gated by method-body `extend` link cells. */
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
+void emit_mixin_cell_test(Compiler *c, int cell, Buf *b);
 typedef struct {
   const char *self, *deref;
   const Scope *scope;
@@ -2333,6 +2334,7 @@ int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b);
+int cvar_mixin_cells(Compiler *c, int k, int mod, int *out, int cap);   /* (analyze_scope.c) */
 int cvar_may_be_unset(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);

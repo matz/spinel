@@ -25,6 +25,7 @@ typedef struct {
   const char *meth;
   int kw;                /* to_enum: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
+  sp_RbVal self;         /* a Fiber: the instance of a subclass of Fiber that holds it, else nil */
   unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
 } FxFiberData;
 
@@ -34,6 +35,7 @@ static void fx_fiber_data_scan(void *p) {
   if (d->args) sp_gc_mark(d->args);
   if (d->size) sp_gc_mark(d->size);
   sp_mark_rbval(d->recv);
+  sp_mark_rbval(d->self);
   if (d->meth) sp_mark_string(d->meth);
 }
 
@@ -56,6 +58,7 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->kind = kind;
   d->recv = sp_box_nil();
   d->meth = NULL;
+  d->self = sp_box_nil();
   d->is_waiter = 0;
   return d;
 }
@@ -604,7 +607,11 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (FX_IS("yield")) { FX_YIELD(*out = sp_Fiber_yield(fx_fiber_pack(argc, argv))); return 1; }
-    if (FX_IS("current") && argc == 0) { *out = sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER); return 1; }
+    if (FX_IS("current") && argc == 0) {
+      const FxFiberData *d = sp_fiber_current->body == fx_fiber_body ? (const FxFiberData *)sp_fiber_current->user_data : NULL;
+      *out = d && d->self.tag != SP_TAG_NIL ? d->self : sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER);
+      return 1;
+    }
     if (FX_IS("[]") && argc == 1 && argv[0].tag == SP_TAG_SYM) {
       *out = sp_Fiber_storage_get(sp_fiber_current, (sp_sym)argv[0].v.i);
       return 1;
@@ -737,12 +744,13 @@ static sp_RbVal fx_thread_spawn(const FxBlock *blk) {
   return out;
 }
 
-/* ---- an instance of a subclass of Thread::Queue or Thread::SizedQueue ---- */
+/* ---- an instance of a subclass of Thread::Queue, Thread::SizedQueue or Fiber ---- */
 
-/* 2 for a subclass of Thread::Queue, 3 for one of Thread::SizedQueue, else 1.
-   The instance is an object of the program that holds a Queue of the runtime
-   in a slot named "queue" (no @, so instance_variables and inspect skip it),
-   and the methods of Queue run on that one. */
+/* 2 for a subclass of Thread::Queue, 3 for one of Thread::SizedQueue, 4 for
+   one of Fiber, else 1. The instance is an object of the program that holds
+   a Queue or a Fiber of the runtime in a slot named "queue" (no @, so
+   instance_variables and inspect skip it), and the methods of Queue or
+   Fiber run on that one. */
 static int fx_queue_kind(FxClass *k) {
   if (k->qkind) return k->qkind;
   int kind = 1;
@@ -750,20 +758,34 @@ static int fx_queue_kind(FxClass *k) {
     if (s->cls_id >= FX_CLS_BASE) continue;
     if (!strcmp(s->name, "Thread::Queue")) kind = 2;
     else if (!strcmp(s->name, "Thread::SizedQueue")) kind = 3;
+    else if (!strcmp(s->name, "Fiber")) kind = 4;
   }
   return k->qkind = kind;
 }
 
 static sp_RbVal fx_queue_inner(sp_RbVal self) {
   sp_sym slot = sp_sym_intern("queue");
-  if (!fx_ivar_defined(self, slot)) fx_queue_init(self, 0, NULL);
+  if (!fx_ivar_defined(self, slot)) {
+    if (fx_queue_kind(fx_class_of(self)) == 4) sp_raise_cls("FiberError", "uninitialized fiber");
+    fx_queue_init(self, 0, NULL, NULL);
+  }
   return fx_ivar_get(self, slot);
 }
 
-/* The initialize of Thread::Queue (an Array of the items) or Thread::SizedQueue
-   (the limit): the Queue of the runtime. */
-static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv) {
+/* The initialize of Thread::Queue (an Array of the items), Thread::SizedQueue
+   (the limit) or Fiber (the block): the Queue or the Fiber of the runtime. */
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(self);
+  if (fx_queue_kind(fx_class_of(self)) == 4) {
+    sp_RbVal in = sp_box_nil();
+    SP_GC_ROOT_RBVAL(in);
+    fx_fiber_class(fx_builtin("Fiber"), "new", argc, argv, blk, &in);
+    FxFiberData *d = (FxFiberData *)((sp_Fiber *)in.v.p)->user_data;
+    sp_gc_wb(d);
+    d->self = self;
+    fx_ivar_set(self, sp_sym_intern("queue"), in);
+    return;
+  }
   int sized = fx_queue_kind(fx_class_of(self)) == 3;
   if (sized && argc == 0) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
   sp_RbVal in = fx_send(fx_class_box(fx_builtin(sized ? "Thread::SizedQueue" : "Thread::Queue")), "new", argc, argv);
@@ -771,8 +793,8 @@ static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv) {
   fx_ivar_set(self, sp_sym_intern("queue"), in);
 }
 
-/* A method of Queue on an instance of such a subclass: the Queue inside
-   answers it, and an answer that is that Queue is the instance. */
+/* A method of Queue or Fiber on an instance of such a subclass: the one
+   inside answers it, and an answer that is that one is the instance. */
 static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out) {
   /* the cached kind of the class of the object, ahead of the name tests */
@@ -780,18 +802,26 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (ck->qkind == 1 || (!ck->qkind && fx_queue_kind(fx_class_by_id(self.cls_id)) == 1)) return 0;
   static const char *const names[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
                                        "size", "length", "num_waiting", "clear", "max", "max=", NULL };
+  int fib = ck->qkind == 4;
   /* a copy of a Queue has no initialize_copy: CRuby's NoMethodError */
   if (!strcmp(name, "dup") || !strcmp(name, "clone")) {
     sp_RbVal st = self;
     fx_no_method_args(st, "initialize_copy", 0, NULL, FX_MISS_METHOD);
   }
   int hit = 0;
-  for (int i = 0; names[i] && !hit; i++) hit = !strcmp(name, names[i]);
+  const char *const *const list = fib ? fx_fibersub_names : names;
+  for (int i = 0; list[i] && !hit; i++) hit = !strcmp(name, list[i]);
   if (!hit) return 0;
   SP_GC_ROOT_RBVAL(self);
   sp_RbVal in = fx_queue_inner(self);
   SP_GC_ROOT_RBVAL(in);
   if (!fx_builtin_call(in, name, argc, argv, blk, out)) return 0;
+  /* "#<Fiber:0x..." under the name of the class of the instance */
+  if (fib && (!strcmp(name, "inspect") || !strcmp(name, "to_s"))) {
+    const char *s = sp_poly_recv_s(*out, name);
+    if (!strncmp(s, "#<Fiber:", 8)) *out = sp_box_str_new(sp_sprintf("#<%s:%s", ck->name, s + 8));
+    return 1;
+  }
   if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
   return 1;
 }

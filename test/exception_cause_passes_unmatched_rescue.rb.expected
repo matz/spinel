@@ -1,0 +1,15 @@
+clause: second <- #<RuntimeError: first>
+clause, runtime raise: invalid value for Integer(): "z" <- #<RuntimeError: first>
+clause, from an ensure: second <- #<RuntimeError: first>
+clause, object: object <- #<RuntimeError: first>
+clause, nil: alone <- nil
+modifier: second <- #<RuntimeError: first>
+modifier value: second <- #<RuntimeError: first>
+operand: second <- #<RuntimeError: first>
+operand, nil: alone <- nil
+nil
+loop: second <- #<RuntimeError: first>
+loop, nil: alone <- nil
+loop value, nil: alone <- nil
+find, nil: alone <- nil
+"16"

@@ -2487,10 +2487,13 @@ static SP_TLS const char *sp_exc_reporting_class;
    from its own rescue (a bare `raise`, `raise e`, or through an ensure), it
    keeps the cause it had instead of becoming its own -- the pending cause is
    that cause, so a rescue that stores the pending cause outright (a modifier
-   rescue) keeps it too. */
-static void *sp_exc_raise_cause(int cont, void *raised) {
+   rescue) keeps it too. An exception passing on (`pass`: no clause of the
+   rescue it landed in matches it) is no new raise: its cause is the one on
+   the object, or the one its raise left pending, nil among them. */
+static void *sp_exc_raise_cause(int cont, int pass, void *raised) {
   if (cont && raised) return ((sp_Exception *)raised)->cause;
   if (sp_explicit_cause_set) return sp_explicit_cause;
+  if (pass) return raised && ((sp_Exception *)raised)->cause ? (void *)((sp_Exception *)raised)->cause : sp_pending_cause;
   void *h = sp_cur_handled();
   if (h) return h == raised ? (void *)((sp_Exception *)raised)->cause : sp_exc_implicit_cause(h, raised);
   return sp_exc_implicit_cause(sp_inflight_cause, raised);
@@ -2584,7 +2587,8 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      that stores none), recorded just before it is delivered, as a raise
      inside the steps below records its own */
   const sp_raise_site_t *site = sp_raise_site;
-  int site_fresh = !sp_bt_keep && !cont;
+  int pass = sp_bt_keep;   /* the exception goes on from a landing (sp_exc_raise_cause) */
+  int site_fresh = !pass && !cont;
   sp_raise_site = NULL;
   sp_bt_keep = 0;
   /* A real exception supersedes any non-local unwind in flight (e.g. raised from
@@ -2688,10 +2692,10 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      uncaught raise in a multi-file program said only what went wrong, never
      where (#3974). Frames are method-granularity, so there is no `:line:`. */
   if (site_fresh) sp_raise_last_site = site;
-  if (SP_EXC_UNWINDS && sp_exc_top > 0) { sp_exc_msg[sp_exc_top-1] = msg; sp_exc_cls[sp_exc_top-1] = cls; void *raised = sp_pending_exc_obj; sp_exc_obj[sp_exc_top-1] = raised; sp_pending_exc_obj = NULL; sp_pending_cause = sp_exc_raise_cause(cont, raised); sp_inflight_cause = NULL; sp_explicit_cause = NULL; sp_explicit_cause_set = 0; sp_last_exc_cls = cls; sp_handler_stacks_unwind(); sp_poly_recur_unwind(); longjmp(sp_exc_stack[sp_exc_top-1], 1); }
+  if (SP_EXC_UNWINDS && sp_exc_top > 0) { sp_exc_msg[sp_exc_top-1] = msg; sp_exc_cls[sp_exc_top-1] = cls; void *raised = sp_pending_exc_obj; sp_exc_obj[sp_exc_top-1] = raised; sp_pending_exc_obj = NULL; sp_pending_cause = sp_exc_raise_cause(cont, pass, raised); sp_inflight_cause = NULL; sp_explicit_cause = NULL; sp_explicit_cause_set = 0; sp_last_exc_cls = cls; sp_handler_stacks_unwind(); sp_poly_recur_unwind(); longjmp(sp_exc_stack[sp_exc_top-1], 1); }
   /* Nothing takes it, so it ends the program, and the at_exit hooks read it as `$!` */
   if (sp_at_exit_armed && strcmp(cls, "FiberKillSignal") != 0) {
-    sp_pending_cause = sp_exc_raise_cause(cont, sp_pending_exc_obj);   /* the marker's, across the allocation */
+    sp_pending_cause = sp_exc_raise_cause(cont, pass, sp_pending_exc_obj);   /* the marker's, across the allocation */
     sp_at_exit_errinfo = sp_exc_ending_obj(cls, msg, sp_pending_exc_obj, sp_pending_cause);
   }
   /* Uncaught SystemExit terminates silently with its status (Kernel#exit).
@@ -2733,7 +2737,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
        rescue was handling, or the one in flight through an ensure), as a
        rescue arm that took it would see it */
     if (!e->cause) {
-      void *c = sp_exc_raise_cause(cont, e);
+      void *c = sp_exc_raise_cause(cont, pass, e);
       if (c && c != (void *)e) { sp_gc_wb((void *)e); e->cause = (sp_Exception *)c; }
     }
     /* (an uncaught raise the program wrote records no key or receiver either, for a reopened #message) */

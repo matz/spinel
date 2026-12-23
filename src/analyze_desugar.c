@@ -30524,6 +30524,13 @@ int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els) {
   nt_node_set_ref(nt, iff, "subsequent", el);
   return iff;
 }
+/* ...and `<pred> && <sel> == val`, an arm's test that asks a cell beside its own (an include's guard) */
+int disp_cell_and(NodeTable *nt, int pred, const char *sel, int val) {
+  int and = nt_new_node(nt, "AndNode");
+  nt_node_set_ref(nt, and, "left", pred);
+  nt_node_set_ref(nt, and, "right", disp_cell_match(nt, sel, val));
+  return and;
+}
 /* ...and `super(<args>)`, the same arguments passed on to the method the
    ancestors answer (the call that built them is left out of the tree);
    `method_missing(:name, <args>)` */

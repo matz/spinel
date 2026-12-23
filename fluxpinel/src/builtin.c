@@ -1253,6 +1253,8 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   int with_object = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && !strcmp(name, "with_object");
   if (!with_object && !fx_enumerable_name(name)) return 0;
   if (fx_is_array(recv)) return 0;
+  /* (an Enumerator of these would be over the Array, not over recv) */
+  if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
   if (fx_is_range(recv)) {
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
   } else if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p) {

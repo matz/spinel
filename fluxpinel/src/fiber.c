@@ -277,21 +277,26 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
 /* (on the heap: a method that binds &b keeps a Proc of this block, which may be called after the call has
    returned) */
 typedef struct {
-  FxProc *blk;   /* the block of with_index */
+  FxProc *blk;   /* the block of with_index or with_object */
   sp_int idx;
+  sp_RbVal memo;
+  int with_memo;
 } FxWithIndexCtx;
 
-static void fx_with_index_scan(void *p) { sp_gc_mark(((FxWithIndexCtx *)p)->blk); }
+static void fx_with_index_scan(void *p) {
+  sp_gc_mark(((FxWithIndexCtx *)p)->blk);
+  sp_mark_rbval(((FxWithIndexCtx *)p)->memo);
+}
 
 static sp_RbVal fx_with_index_step(void *ctx, int argc, sp_RbVal *argv) {
   FxWithIndexCtx *wi = (FxWithIndexCtx *)ctx;
   SP_GC_ROOT(wi);
   sp_RbVal v = fx_fiber_pack(argc, argv);
   SP_GC_ROOT_RBVAL(v);
-  return fx_y2(&wi->blk->b, v, sp_box_int(wi->idx++));
+  return fx_y2(&wi->blk->b, v, wi->with_memo ? wi->memo : sp_box_int(wi->idx++));
 }
 
-static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
+static int fx_toenum_with(sp_RbVal r, sp_int from, const sp_RbVal *memo, const FxBlock *blk, sp_RbVal *out) {
   if (!fx_toenum_data(r)) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal pv = fx_block_proc(blk);
@@ -300,8 +305,32 @@ static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_
   SP_GC_ROOT(wi);
   wi->blk = (FxProc *)pv.v.p;
   wi->idx = from;
+  wi->memo = memo ? *memo : sp_box_nil();
+  wi->with_memo = memo != NULL;
   FxBlock wblk = { .cfn = fx_with_index_step, .ctx = wi };
   return fx_toenum_each(r, &wblk, out);
+}
+
+static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
+  return fx_toenum_with(r, from, NULL, blk, out);
+}
+
+/* Whether d calls a method of fx_blockless_name, directly or through a chain, on a receiver which
+   fx_blockless takes: an each of the program is not passed by */
+static int fx_toenum_blockless(const FxFiberData *d) {
+  while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index") || !strcmp(d->meth, "with_object")))
+    d = fx_toenum_data(d->recv);
+  if (!d || !fx_blockless_name(d->meth) || fx_find_hook(d->recv, d->meth)) return 0;
+  if (!strncmp(d->meth, "transform_", 10)) return fx_is_hash(d->recv);
+  return (fx_is_array(d->recv) || fx_is_hash(d->recv) || fx_is_range(d->recv)) && !fx_find_hook(d->recv, "each");
+}
+
+/* with_object answers the object, and the method still reads what the block answers */
+static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out) {
+  SP_GC_ROOT_RBVAL(memo);
+  if (!fx_toenum_blockless(fx_toenum_data(r)) || !fx_toenum_with(r, 0, &memo, blk, out)) return 0;
+  *out = memo;
+  return 1;
 }
 
 typedef struct {
@@ -464,7 +493,8 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
 /* Enumerator#size of a blockless call: the size of the receiver, or of the Enumerator under a with_index */
 static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
   (void)argc; (void)argv;
-  sp_RbVal r = ((FxFiberData *)cap)->recv, n;
+  const FxFiberData *d = (const FxFiberData *)cap;
+  sp_RbVal r = d->recv, n;
   if (fx_is_range(r)) {
     const sp_Range *g = (const sp_Range *)r.v.p;
     if (g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
@@ -473,7 +503,8 @@ static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
       sp_int c = g->last - g->first + (g->excl ? 0 : 1);
       n = sp_box_int(c > 0 ? c : 0);
     }
-  } else n = fx_send(r, "size", 0, NULL);
+  } else if (fx_is_hash(r) && !strncmp(d->meth, "transform_", 10)) n = sp_box_int(sp_poly_length(r));
+  else n = fx_send(r, "size", 0, NULL);
   sp_proc_ret_set(n);
   return 0;
 }
@@ -499,17 +530,30 @@ static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
   return e;
 }
 
-/* with_index and each_with_index with no block on the Enumerator of an each_with_object, which does not
-   read what the block answers: an Enumerator of that call, so that each with a block answers the object */
-static int fx_memo_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+/* Whether d calls each_with_object or a method of fx_blockless_name, directly or through a chain */
+static int fx_toenum_chained(const FxFiberData *d) {
+  if (fx_toenum_blockless(d)) return 1;
+  while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index"))) d = fx_toenum_data(d->recv);
+  return d && !strcmp(d->meth, "each_with_object");
+}
+
+/* with_index, each_with_index and with_object with no block on such an Enumerator: an Enumerator of that
+   call, so that a block given to it later reaches the method as CRuby's does. with_object is taken only
+   over a method which reads what the block answers */
+static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (!strcmp(name, "with_index") ? argc > 1 || (argc == 1 && argv[0].tag != SP_TAG_INT)
+      : !strcmp(name, "with_object") ? argc != 1
       : strcmp(name, "each_with_index") || argc)
     return 0;
   const FxFiberData *d = fx_toenum_data(r);
-  while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index"))) d = fx_toenum_data(d->recv);
-  if (!d || strcmp(d->meth, "each_with_object")) return 0;
+  if (!fx_toenum_chained(d)) return 0;
+  if (argc && !strcmp(name, "with_object")) {
+    while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
+    if (d) return 0;
+  }
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(args[1]);
   *out = fx_to_enum(r, argc + 1, args);
   fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;

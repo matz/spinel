@@ -13117,6 +13117,30 @@ static const char *rvl_lit(const NodeTable *nt, int n) {
 static int rvl_makes_methods(const char *v) {
   return !v || str_in(v, rvl_all_names) || str_in(v, rvl_binders) || str_in(v, rvl_name_takers) || is_file_load_name(v);
 }
+/* Is constant read k the header of a `module Kernel` that hands the module
+   on to nothing: a body of plain defs and bare visibility words alone,
+   where no `self` is read (Kernel itself, in a body or in a method called on
+   Kernel)? The names it defines are among those the scan collects. */
+static int rvl_kernel_header(const NodeTable *nt, const int *parent, int k) {
+  int m = parent[k];
+  if (m < 0 || nt_kind(nt, m) != NK_ModuleNode || nt_ref(nt, m, "constant_path") != k) return 0;
+  int b = nt_ref(nt, m, "body"), n = 0;
+  if (b >= 0 && nt_kind(nt, b) != NK_StatementsNode) return 0;
+  const int *bv = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int an = 0; const int *av = &bv[i];
+    if (nt_kind(nt, bv[i]) == NK_DefNode) an = 1;
+    else if (nt_kind(nt, bv[i]) == NK_CallNode && nt_ref(nt, bv[i], "receiver") < 0 && nt_ref(nt, bv[i], "block") < 0 &&
+             visibility_of_name(nt_str(nt, bv[i], "name")))
+      av = call_args(nt, bv[i], &an);
+    else return 0;
+    for (int j = 0; j < an; j++)
+      if (nt_kind(nt, av[j]) == NK_DefNode ? nt_ref(nt, av[j], "receiver") >= 0 : !rvl_lit(nt, av[j])) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_SelfNode, s)
+    if (nt_within(parent, s, m)) return 0;
+  return 1;
+}
 static void rvl_scan(Compiler *c) {
   const NodeTable *nt = c->nt;
   sp_strset_clear_owned(&rvl_cache.made);
@@ -13130,7 +13154,7 @@ static void rvl_scan(Compiler *c) {
   char *seen = (char *)sp_xcalloc(nn, 1);
   an_tree_parents(nt, parent, stack, seen);
   free(stack);
-  int all = 0;
+  int all = 0, own_load = 0;   /* own_load: a load was taken as the class's own */
   /* (a native binding's method has no def: `native_method :get_value`,
      `native_func`, `ffi_func`) */
   for (int i = 0; i < c->n_native_methods; i++)
@@ -13166,7 +13190,10 @@ static void rvl_scan(Compiler *c) {
       int lr = nt_ref(nt, u, "receiver");
       NodeKind lk = lr >= 0 ? nt_kind(nt, lr) : NK_NONE;
       const char *ln = lk == NK_ConstantReadNode ? nt_str(nt, lr, "name") : lk == NK_ConstantPathNode ? nt_str(nt, lr, "name") : NULL;
-      if (!ln || sp_streq(ln, "Kernel")) { all = 1; break; }
+      if (!ln || sp_streq(ln, "Kernel")) {
+        if (!elab_not_kernel_load(c, u)) { all = 1; break; }
+        own_load = 1;
+      }
     }
     /* a string eval, a refinement (a block's eval, `instance_eval { }`,
        holds defs the scan sees, in a block) */
@@ -13202,8 +13229,21 @@ static void rvl_scan(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
     const char *v = nt_str(nt, y, "value");
     if (all || !seen[y] || !v) continue;
-    if (str_in(v, rvl_all_names) || str_in(v, rvl_binders) || is_file_load_name(v)) all = 1;
+    if (str_in(v, rvl_all_names) || str_in(v, rvl_binders)) all = 1;
+    else if (is_file_load_name(v)) {
+      if (!elab_not_kernel_load(c, y)) all = 1;
+      else if (parent[y] >= 0 && nt_kind(nt, parent[y]) == NK_AliasMethodNode) own_load = 1;
+    }
   }
+  /* (a call or an alias taken above as the class's own load runs that
+     method, and a `super` in one of the name may run Kernel's) */
+  for (int pass = 0; pass < 2 && own_load && !all; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_ForwardingSuperNode : NK_SuperNode, z) {
+      if (all || !seen[z]) continue;
+      int d = parent[z];
+      while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = parent[d];
+      if (d >= 0 && is_file_load_name(nt_str(nt, d, "name"))) all = 1;
+    }
   /* a feature that names no file (its LoadError), and Kernel handed on as
      a value (`K = Kernel; K.load(path)`) */
   NT_FOREACH_KIND(nt, NK_LoadNode, l)
@@ -13213,7 +13253,7 @@ static void rvl_scan(Compiler *c) {
       const char *kn = nt_str(nt, k, "name");
       if (all || !seen[k] || !kn || !sp_streq(kn, "Kernel")) continue;
       int p = parent[k];
-      if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != k) all = 1;
+      if ((p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != k) && !rvl_kernel_header(nt, parent, k)) all = 1;
     }
   if (sp_strset_has(&rvl_cache.made, METHOD_MISSING_NAME) || sp_strset_has(&rvl_cache.made, RESPOND_TO_MISSING_NAME)) all = 1;
   rvl_cache.all = all;

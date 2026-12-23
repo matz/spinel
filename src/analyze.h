@@ -1333,6 +1333,14 @@ int elab_stamp_same(ElabStamp a, ElabStamp b);
 /* can the program run code the record has not seen: a load whose target
    it could not resolve (a computed path, a load the parse left)? */
 int elab_runs_unseen(Compiler *c);
+/* Does node n, which names load, require, require_relative or autoload,
+   surely not reach Kernel's method of the name nor hand its name on? A call
+   without a receiver or on self that finds its class's own def (the load
+   record's lr_own_file_load), and the Symbol an `alias` in such a class
+   takes as its old name, or a `private` or `private_class_method`, which
+   only hides a method, whose value is dropped. 0 where the record cannot
+   tell. */
+int elab_not_kernel_load(Compiler *c, int n);
 /* does the program define a method by a name the record cannot read (a
    define_method, alias_method or attr_* of a computed name, an eval of a
    String, a send of one of those)? *sends (when given) is set where a send

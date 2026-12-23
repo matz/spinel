@@ -8369,6 +8369,8 @@ static int lr_path_of_program_modules(Compiler *c, int n) {
      reaches none of these forms that makes or mixes in a method, and a
      public of a name it holds runs as Ruby's; one of a spelled name is read
      as before, lr_send_runs_methods) */
+static int lr_body_defines_before(Compiler *c, int cl, int st, int at, const char *nm);
+static int lr_own_def_stays(Compiler *c, const char *nm);
 static int lr_own_file_load(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int used = 0;
@@ -8386,6 +8388,12 @@ static int lr_own_file_load(Compiler *c, int n) {
   }
   if (def < 0 || nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) return 0;
   int st = par[def], cl = st >= 0 ? par[st] : -1;
+  return lr_body_defines_before(c, cl, st, def, nm) && lr_own_def_stays(c, nm);
+}
+/* Is `nm` a method the class statement cl, of a class of the program's,
+   defines itself in its body st ahead of the statement `at`? */
+static int lr_body_defines_before(Compiler *c, int cl, int st, int at, const char *nm) {
+  const NodeTable *nt = c->nt;
   if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || cl < 0 || nt_kind(nt, cl) != NK_ClassNode || nt_ref(nt, cl, "body") != st) return 0;
   /* (a class of the program's: a reopened builtin's instances, Kernel and
      Marshal among Module's, hold a builtin load ahead of it) */
@@ -8395,9 +8403,14 @@ static int lr_own_file_load(Compiler *c, int n) {
   if (!CLASS_REF_IS_PROG(cref) || c->classes[cref].core_slot >= 0) return 0;
   int bn = 0, own = 0;
   const int *bv = nt_arr(nt, st, "body", &bn);
-  for (int i = 0; i < bn && bv[i] != def && !own; i++)
+  for (int i = 0; i < bn && bv[i] != at && !own; i++)
     own = nt_kind(nt, bv[i]) == NK_DefNode && nt_ref(nt, bv[i], "receiver") < 0 && sp_streq(nt_str(nt, bv[i], "name"), nm);
-  if (!own) return 0;
+  return own;
+}
+/* ...and may nothing in the program take that method away or make another
+   of the name unseen (lr_own_file_load's last condition)? */
+static int lr_own_def_stays(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
   int un = 0;
   const int *uv = nt_nodes_of_kind(nt, NK_UndefNode, &un);
   for (int i = 0; i < un; i++) {
@@ -8463,6 +8476,28 @@ static int lr_file_load_of_symbol(Compiler *c, int n);
 static int lr_call_plain(Compiler *c, int n) {
   return lr_marshal_load(c, n) ? 1 :
          lr_private_file_load(c, n) || lr_own_file_load(c, n) || lr_file_load_of_symbol(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
+}
+static int lr_value_dropped(const NodeTable *nt, const int *par, int x);
+/* See analyze.h. */
+int elab_not_kernel_load(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) return lr_own_file_load(c, n);
+  if (nt_kind(nt, n) != NK_SymbolNode) return 0;
+  const int *par = comp_parent_map(c);
+  const char *nm = vis_arg_name(nt, n);
+  int p = par[n];
+  if (!nm || p < 0) return 0;
+  if (nt_kind(nt, p) == NK_AliasMethodNode) {
+    int st = par[p], cl = st >= 0 ? par[st] : -1;
+    return nt_ref(nt, p, "old_name") == n && lr_body_defines_before(c, cl, st, p, nm) && lr_own_def_stays(c, nm);
+  }
+  if (nt_kind(nt, p) == NK_ArrayNode) p = par[p];
+  int cl = p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode ? par[p] : -1;
+  const char *m = cl >= 0 && nt_kind(nt, cl) == NK_CallNode ? nt_str(nt, cl, "name") : NULL;
+  return m && (visibility_of_name(m) == BVIS_PRIVATE || class_method_vis_of_name(m) == BVIS_PRIVATE) &&
+         !elab_names_method(c, m) && lr_value_dropped(nt, par, cl);
 }
 /* May a Symbol answer `name`: does the program make a method of it where a
    Symbol finds one (at the top level, in a module, in Symbol or a builtin

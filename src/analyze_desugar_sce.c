@@ -1443,30 +1443,114 @@ static int dmu_def_reaches(const NodeTable *nt, const int *par, const char *m, i
     }
   return 0;
 }
-/* Does the program read what a NameError holds (`e.receiver`, `e.args`, a send of either name, Symbol or String
-   spelled, or of a name it computes)? A call of a name the receiver does not have hands the receiver and the
-   arguments on that way. */
-static int dmu_error_read(const NodeTable *nt) {
-  static const char *const R[] = { "receiver", "args", NULL };
+static const char *const DMU_ERROR_READS[] = { "receiver", "args", NULL };
+/* Is local v written anywhere inside node n (a block or a def, its parameters' defaults too, or one nested in it)? */
+static int dmu_local_written_in(const NodeTable *nt, const int *par, int n, const char *v) {
+  for (int id = 0; id < nt->count; id++) {
+    if (!nt_is_lvar_write_kind(nt_kind(nt, id)) || !sp_streq(nt_str(nt, id, "name"), v)) continue;
+    for (int a = par[id]; a >= 0; a = par[a]) if (a == n) return 1;
+  }
+  return 0;
+}
+/* Is argument a a name that is neither receiver nor args, spelled by a literal or the parameter of a block that an
+   `each` over an Array of such literals runs (`[:a, :b].each { |n| obj.send(n) }`)? */
+static int dmu_lit_arg_ok(const NodeTable *nt, const int *par, int a) {
+  NodeKind k = nt_kind(nt, a);
+  if (k == NK_SymbolNode || k == NK_StringNode) { const char *w = sce_lit_name(nt, a); return w && !str_in(w, DMU_ERROR_READS); }
+  if (k != NK_LocalVariableReadNode || nt_int(nt, a, "depth", 0) != 0) return 0;
+  const char *v = nt_str(nt, a, "name");
+  int b = par[a];
+  while (b >= 0 && nt_kind(nt, b) != NK_BlockNode && nt_kind(nt, b) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, b)))
+    b = par[b];
+  if (!v || b < 0 || nt_kind(nt, b) != NK_BlockNode || par[b] < 0 || nt_kind(nt, par[b]) != NK_CallNode ||
+      nt_ref(nt, par[b], "block") != b || !nt_name_is(nt, par[b], SYM_EACH))
+    return 0;
+  int bp = nt_ref(nt, b, "parameters");
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  if (rn != 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, rq[0], "name"), v) ||
+      dmu_local_written_in(nt, par, b, v))
+    return 0;
+  int r = nt_ref(nt, par[b], "receiver"), en = 0;
+  const int *ev = r >= 0 && nt_kind(nt, r) == NK_ArrayNode ? nt_arr(nt, r, "elements", &en) : NULL;
+  if (!ev) return 0;
+  for (int i = 0; i < en; i++) {
+    NodeKind ek = nt_kind(nt, ev[i]);
+    const char *w = ek == NK_SymbolNode || ek == NK_StringNode ? sce_lit_name(nt, ev[i]) : NULL;
+    if (!w || str_in(w, DMU_ERROR_READS)) return 0;
+  }
+  return 1;
+}
+/* Does the name a send computes come only from such literals: a required parameter, never written (a default
+   included), of the one def of its name, which every call of that name passes one of (dmu_lit_arg_ok)? No literal
+   spells the def's name, so no send calls it but by that name: one whose name the program computes takes it from
+   literals too, which dmu_error_read asks of each, and a Method of a computed name (`method(n).call`) leaves
+   none of them literal. */
+static int dmu_send_name_literal(const NodeTable *nt, const int *par, int a) {
+  if (nt_kind(nt, a) != NK_LocalVariableReadNode || nt_int(nt, a, "depth", 0) != 0) return 0;
+  const char *v = nt_str(nt, a, "name");
+  int d = par[a];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode && nt_kind(nt, d) != NK_BlockNode && !nt_is_class_or_mod_kind(nt_kind(nt, d)))
+    d = par[d];
+  if (!v || d < 0 || nt_kind(nt, d) != NK_DefNode || dmu_local_written_in(nt, par, d, v)) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  int ps = nt_ref(nt, d, "parameters"), rn = 0, at = -1;
+  const int *rq = ps >= 0 && nt_kind(nt, ps) == NK_ParametersNode ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  for (int i = 0; i < rn; i++)
+    if (nt_kind(nt, rq[i]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[i], "name"), v)) at = i;
+  int on = 0;
+  if (!dn || at < 0 || nt_ref(nt, ps, "rest") >= 0 || (nt_arr(nt, ps, "optionals", &on), on > 0)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, o) if (o != d && sp_streq(nt_str(nt, o, "name"), dn)) return 0;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, w) if (sp_streq(nt_str(nt, w, "value"), dn)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, w) if (sp_streq(nt_str(nt, w, "content"), dn)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, c) {
+    if (!sp_streq(nt_str(nt, c, "name"), dn)) continue;
+    int an = 0; const int *av = nt_call_args(nt, c, &an);
+    if (at >= an || (nt_ref(nt, c, "block") >= 0 && nt_kind(nt, nt_ref(nt, c, "block")) == NK_BlockArgumentNode)) return 0;
+    for (int i = 0; i <= at; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+    if (!dmu_lit_arg_ok(nt, par, av[at])) return 0;
+  }
+  static const char *const M[] = { "method", "public_method", "singleton_method", "instance_method",
+    "public_instance_method", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, c) {
+    if (!str_in(nt_str(nt, c, "name"), M)) continue;
+    int an = 0; const int *av = nt_call_args(nt, c, &an);
+    if (an >= 1 && !sce_lit_name(nt, av[0])) return 0;
+  }
+  return 1;
+}
+static int dmu_answer_kept_at(const NodeTable *nt, const int *par, int id);
+/* Does the program read what a NameError holds and keep it (`e.receiver << x`, `e.args`, a send of either name,
+   Symbol or String spelled, or of a name it computes from anything but literals)? A call of a name the receiver
+   does not have hands the receiver and the arguments on that way. A read only tested or asked
+   (`e.receiver.equal?(recv)`) hands on nothing. */
+static int dmu_error_read(const NodeTable *nt, const int *par) {
+  static const NodeTable *memo_nt; static unsigned memo_ver; static int memo_count = -1, memo, busy;
+  if (busy) return 1;
+  if (memo_nt == nt && memo_ver == nt->version && memo_count == nt->count) return memo;
+  busy = 1;
+  int r = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *m = nt_str(nt, id, "name");
-    if (str_in(m, R)) return 1;
+    if (str_in(m, DMU_ERROR_READS) && dmu_answer_kept_at(nt, par, id)) { r = 1; break; }
     if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
-      if (an < 1 || !sce_lit_name(nt, av[0])) return 1;
+      if (an < 1 || (!sce_lit_name(nt, av[0]) && !dmu_send_name_literal(nt, par, av[0]))) { r = 1; break; }
     }
   }
-  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (str_in(nt_str(nt, id, "value"), R)) return 1;
-  NT_FOREACH_KIND(nt, NK_StringNode, id) if (str_in(nt_str(nt, id, "content"), R)) return 1;
-  return 0;
+  if (!r) NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (str_in(nt_str(nt, id, "value"), DMU_ERROR_READS)) { r = 1; break; }
+  if (!r) NT_FOREACH_KIND(nt, NK_StringNode, id) if (str_in(nt_str(nt, id, "content"), DMU_ERROR_READS)) { r = 1; break; }
+  busy = 0;
+  memo_nt = nt; memo_ver = nt->version; memo_count = nt->count; memo = r;
+  return r;
 }
 /* Does a call of m on a constant's Array or Hash leave it as it is and hand it to no one: a question of the
    builtin's, or a name neither has (`new`, `json_create`: NoMethodError) where no one reads the error's receiver? */
 static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
   static const char *const Q[] = { "is_a?", "kind_of?", "instance_of?", "respond_to?", "nil?", "frozen?", "!", "class",
-    "object_id", "<", "<=", ">", ">=", NULL };
+    "object_id", "equal?", "<", "<=", ">", ">=", NULL };
   if (!m) return 0;
-  if (!str_in(m, Q) && (core_method_vis("Array", m, 1, NULL) || core_method_vis("Hash", m, 1, NULL) || dmu_error_read(nt)))
+  if (!str_in(m, Q) && (core_method_vis("Array", m, 1, NULL) || core_method_vis("Hash", m, 1, NULL) || dmu_error_read(nt, par)))
     return 0;
   return !dmu_def_reaches(nt, par, m, 0) && !dmu_def_reaches(nt, par, "method_missing", 0) &&
          !dmu_def_reaches(nt, par, "respond_to_missing?", 0);
@@ -1515,7 +1599,7 @@ static int dmu_arg_kept(const NodeTable *nt, const int *par, int call, int id, i
     if (nt_kind(nt, av[i]) == NK_SplatNode) return 1;
     if (av[i] == id) at = i;
   }
-  if (at < 0 || dmu_def_reaches(nt, par, "method_missing", 1) || dmu_error_read(nt)) return 1;
+  if (at < 0 || dmu_def_reaches(nt, par, "method_missing", 1) || dmu_error_read(nt, par)) return 1;
   /* (the name given a method by a word: an alias, a define_method, a delegator) */
   NT_FOREACH_KIND(nt, NK_SymbolNode, w) if (sp_streq(nt_str(nt, w, "value"), m)) return 1;
   NT_FOREACH_KIND(nt, NK_StringNode, w) if (sp_streq(nt_str(nt, w, "content"), m)) return 1;
@@ -1559,8 +1643,11 @@ static int dmu_answer_kept(const NodeTable *nt, const int *par, int id, int dept
   return 1;
 }
 static int dmu_answer_kept_at(const NodeTable *nt, const int *par, int id) {
+  int outer = dmu_local_budget;
   dmu_local_budget = 64;
-  return dmu_answer_kept(nt, par, id, 0);
+  int r = dmu_answer_kept(nt, par, id, 0);
+  dmu_local_budget = outer;
+  return r;
 }
 /* Does the program reach constant cn by reflection, to write it or to change the Array or Hash it holds? A
    const_get writes nothing: one of any name matters where its answer may be changed (dmu_answer_kept), and none

@@ -10798,6 +10798,8 @@ static const char *send_split_target(const NodeTable *nt, int id) {
 }
 
 static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
+  /* (a public_method capture's call, made a public_send here, is never the program's own) */
+  if (nt_int(c->nt, id, "method_call", 0) && sp_streq(name, "public_send")) return 0;
   if (nt_int(c->nt, id, "vis_send_source", 0) || send_top_answers(c, id, name)) return 1;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
     Scope *sc = comp_scope_of(c, id);
@@ -21459,6 +21461,8 @@ static int method_call_class_value_lit(Compiler *c, int m, int sym) {
     if (sc->pnames[i] && sp_streq(sc->pnames[i], rn)) param = 1;
   const char *nm = nt_str(nt, sym, "value");
   if (!param || !nm) return 0;
+  /* (a public_method capture keeps its Method capture so capture-time NameError runs ahead of `.call` arguments) */
+  if (nt_int(nt, m, "public_capture", 0)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].is_cmethod && c->scopes[s].name && sp_streq(c->scopes[s].name, nm)) return 1;
   return 0;
@@ -21497,7 +21501,8 @@ int desugar_method_call_runtime_name(Compiler *c) {
     comp_grow_node_arrays(c);
     c->nscope[na] = c->nscope[id];
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, m, "receiver"));
-    nt_node_set_str(nt, id, "name", "send");
+    /* (a public_method reaches only a public one: desugar_public_method) */
+    nt_node_set_str(nt, id, "name", nt_int(nt, m, "public_capture", 0) ? "public_send" : "send");
     nt_node_set_ref(nt, id, "arguments", na);
     nt_node_set_int(nt, id, "method_call", 1);
     changed = 1;

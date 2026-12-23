@@ -1,0 +1,120 @@
+Base
+4
+NoMethodError: private method 'priv' called for class Base
+NoMethodError: protected method 'prot' called for class Base
+NoMethodError: private method 'pcm' called for class Base
+1
+NoMethodError: private method 'ext_priv' called for class Base
+NoMethodError: protected method 'ext_prot' called for class Base
+4
+NoMethodError: private method 'priv' called for class Base
+NoMethodError: protected method 'prot' called for class Base
+NoMethodError: private method 'pcm' called for class Base
+1
+NoMethodError: private method 'ext_priv' called for class Base
+NoMethodError: protected method 'ext_prot' called for class Base
+pub 4 4 [true, true]
+priv NoMethodError: private method 'priv' called for class Base 5 [false, true]
+prot NoMethodError: protected method 'prot' called for class Base 6 [false, true]
+pcm NoMethodError: private method 'pcm' called for class Base 7 [false, true]
+ext_pub 1 1 [true, true]
+ext_priv NoMethodError: private method 'ext_priv' called for class Base 2 [false, true]
+ext_prot NoMethodError: protected method 'ext_prot' called for class Base 3 [false, true]
+NoMethodError: private method 'args' called for class Base
+17
+6
+Sub
+NoMethodError: private method 'pub' called for class Sub
+5
+NoMethodError: protected method 'prot' called for class Sub
+7
+1
+NoMethodError: private method 'ext_priv' called for class Sub
+NoMethodError: protected method 'ext_prot' called for class Sub
+NoMethodError: private method 'pub' called for class Sub
+5
+NoMethodError: protected method 'prot' called for class Sub
+7
+1
+NoMethodError: private method 'ext_priv' called for class Sub
+NoMethodError: protected method 'ext_prot' called for class Sub
+pub NoMethodError: private method 'pub' called for class Sub 4 [false, true]
+priv 5 5 [true, true]
+prot NoMethodError: protected method 'prot' called for class Sub 6 [false, true]
+pcm 7 7 [true, true]
+ext_pub 1 1 [true, true]
+ext_priv NoMethodError: private method 'ext_priv' called for class Sub 2 [false, true]
+ext_prot NoMethodError: protected method 'ext_prot' called for class Sub 3 [false, true]
+NoMethodError: private method 'args' called for class Sub
+17
+6
+NoMethodError: private method 'mod_priv' called for module Mod
+Base
+:args
+[1]
+[Base, :args, [1, {k: 2}]]
+[1, 2]
+[Base, :args, [1, 2]]
+[Base, :args, []]
+[Base, :args, [1, {k: 2}]]
+[Base, :args, [1]]
+NameError: method 'priv' for class '#<Class:Base>' is private
+5
+NameError: method 'prot' for class '#<Class:Base>' is protected
+1
+5
+NameError: method 'args' for class '#<Class:Base>' is private
+2
+NameError: method 'args' for class '#<Class:Base>' is private
+14
+NameError: method 'prot' for class '#<Class:Base>' is protected
+NameError: method 'priv' for class '#<Class:Base>' is private
+5
+[2, 4, 10, 7]
+4
+NoMethodError: private method 'priv' called for class Base
+NoMethodError: private method 'pcm' called for class Base
+NoMethodError: private method 'pub' called for class Sub
+5
+7
+10
+11
+NoMethodError: private method 'pcm' called for an instance of Inst
+13
+13
+13
+"NoMethodError: private method 'word' called for class EarlySub"
+14
+17
+"NoMethodError: private method 'kept' called for class Repeats"
+16
+NoMethodError: private method 'hid' called for class Shows
+NoMethodError: undefined method 'hid' for class Undoes
+[:early, 0]
+"private method 'y' called for class Shut"
+:prep_pub
+"NoMethodError: private method 'pm' called for class PrepPrivHost"
+"NoMethodError: private method 'pm' called for class PrepMissHost"
+:prep_pub
+"NoMethodError: private method 'pm' called for class PrepSub"
+:cond_open
+"NoMethodError: private method 'cv' called for class CondShut"
+:cond_maybe
+[NameError, "method 'cp' for class '#<Class:CapProcBase>' is private", #<Class:CapProcBase>, :cp]
+[:cp, [2], {}, nil]
+[NameError, "undefined method 'cp' for class '#<Class:CapEmpty>'", #<Class:CapEmpty>, :cp]
+[NameError, "undefined method 'cp' for class 'Module'", Module, :cp]
+[:po, 5]
+[NameError, "undefined method 'po' for class '#<Class:CapEmpty>'", #<Class:CapEmpty>, :po]
+[2, 5]
+"NoMethodError: protected method 'pp' called for class PrepProtOverPub"
+"NoMethodError: protected method 'pp' called for class PrepProtSub"
+:prep_prot
+:prep_prot
+"NameError: method 'pp' for class '#<Class:PrepProtOverPub>' is protected"
+"NameError: method 'pp' for class '#<Class:CapEmpty>' is private"
+[:pub_puts, [9]]
+"NameError: method 'puts' for class '#<Class:CapEmpty>' is private"
+[2, 5, 9]
+[7..8, 9..10, "s7", 11..12]
+1

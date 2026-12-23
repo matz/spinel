@@ -4526,6 +4526,12 @@ spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_read.rb [promote] rc=1
 spinel: test/reject/platform_guard_match_state_read.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/public_method_runtime_name_own_public_send.rb [default] rc=1
+spinel: test/reject/public_method_runtime_name_own_public_send.rb:10: a public_method name only the run knows, called on a class value in a program where a class defines its own self.public_send
+spinel: 1 refusal, nothing written
+== test/reject/public_method_runtime_name_own_public_send.rb [promote] rc=1
+spinel: test/reject/public_method_runtime_name_own_public_send.rb:10: a public_method name only the run knows, called on a class value in a program where a class defines its own self.public_send
+spinel: 1 refusal, nothing written
 == test/reject/range_prepended_alias_chain_endpoint_write.rb [default] rc=1
 spinel: test/reject/range_prepended_alias_chain_endpoint_write.rb:17: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
 == test/reject/range_prepended_alias_chain_endpoint_write.rb [promote] rc=1

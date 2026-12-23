@@ -446,7 +446,7 @@ typedef enum { CP_BAM_UNCHECKED, CP_BAM_BUILTIN, CP_BAM_NEVER } CplanBuiltinMiss
 typedef struct { int cls, vis; } CplanCaptureVis;
 typedef struct {
   CplanBuiltinMiss builtin;
-  int *missing, n, class_value;
+  int *missing, n, class_value, class_private;
   CplanCaptureVis *overrides;
   int root_vis, noverrides;
   /* (the classes whose method of the name has cells, a version the run may not have made yet where the capture
@@ -2396,6 +2396,13 @@ int cplan_super_needs_method_missing(Compiler *c, int id);
 int cplan_cmethod_protected_open(Compiler *c, int id, int owner);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
 int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
+/* What the arms of call id on a class value share when they ask whether class method nm is closed to it: may is 0 where
+   none can be; w is the window the call runs over (analyze.h). Asked once for the call */
+struct ClassValueVis;
+void cplan_class_value_vis(Compiler *c, int id, const char *nm, struct ClassValueVis *q);
+/* ...and class k's arm, whose method is mi: the visibility that refuses the call wherever it runs, SP_VIS_PUBLIC where the
+   call reaches the method, or may (a word that stands after a run of the call, or one the record cannot place) */
+int cplan_class_value_closed(Compiler *c, int id, int k, const char *nm, int mi, const struct ClassValueVis *q);
 /* An inherited Class#new on a constant receiver: SP_VIS_PUBLIC when
    admitted, the refusing visibility otherwise, -1 for any other target.
    Ask fresh during rewriting, as for cplan_const_user. */

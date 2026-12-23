@@ -4545,11 +4545,13 @@ static void fx_rescue_bind(FxFrame *f, const pm_node_t *t, sp_RbVal v) {
   if (PM_NODE_TYPE_P(t, PM_LOCAL_VARIABLE_TARGET_NODE)) {
     const pm_local_variable_target_node_t *l = (const pm_local_variable_target_node_t *)t;
     *fx_local(f, t, l->name, l->depth) = v;
-  } else if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
-    fx_ivar_set(f->self, fx_sym(((const pm_instance_variable_target_node_t *)t)->name), v);
-  } else {
-    fx_unsupported(t, "rescue target");
+    return;
   }
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *pre = sp_PolyArray_new();
+  SP_GC_ROOT(pre);
+  sp_int pi = 0;
+  if (fx_mw_prepare(f, t, pre)) fx_mw_assign(f, t, v, pre, &pi);
 }
 
 /* Whether a rescue clause takes the exception ev of class cls. A clause
@@ -4582,7 +4584,10 @@ static sp_RbVal fx_rescue_run(FxFrame *f, const pm_rescue_node_t *r, FxCaught c,
   sp_RbVal ev = fx_exc_box(e);
   SP_GC_ROOT_RBVAL(ev);
   for (; r; r = r->subsequent) {
-    if (!fx_rescue_takes(f, r, c.cls, ev)) continue;
+    sp_rescue_push(e);   /* $! in the classes of the clause and their === */
+    const int takes = fx_rescue_takes(f, r, c.cls, ev);
+    sp_rescue_sp--;
+    if (!takes) continue;
     sp_rescue_push(e);
     if (r->reference) fx_rescue_bind(f, r->reference, ev);
     sp_RbVal v = fx_eval_stmts(f, r->statements);

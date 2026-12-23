@@ -8413,8 +8413,10 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
     if (ek == IWCU_PUSH_SHL || ek == IWCU_PUSH_ARGS) {
       if (ek == IWCU_PUSH_SHL) {
         /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
-           receiver is a shift, so don't promote its slot to an array. */
-        if (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv) ||
+           receiver is a shift, so don't promote its slot to an array -- unless
+           an Array is written it too (`b = [1]; b << b; b = 1 << 70 if c`):
+           there the push is the Array's, at run time, and its value is evidence */
+        if ((recv_has_scalar_numeric_write(c, recv) && !recv_has_array_write(c, recv)) || int_enum_block_param(c, recv) ||
             int_walk_block_param(c, recv) || forwarded_block_param(c, recv)) return 0;
         /* nor, while the fixpoint runs, a local whose writes are all still
            untyped: a String's `<<` too (the second stage still takes it) */

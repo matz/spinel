@@ -26219,7 +26219,9 @@ static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
   /* `(a; b)` answers its last statement; an earlier one's value is dropped */
   if (up.kind == VPU_DROPPED) return !(parent[p] >= 0 && nt_kind(nt, parent[p]) == NK_ParenthesesNode);
   NodeKind pk = nt_kind(nt, p);
-  if (pk == NK_BlockArgumentNode) return 0;
+  /* Only a direct &b is indexed by block_fwd_scope. An expression
+     such as &(log; b) can pass it on without a visible call site. */
+  if (pk == NK_BlockArgumentNode) return n != r;
   if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) {
     const char *nm = nt_str(nt, p, "name");
     /* a call through what an operator answers (`(b || fb).call(v)`) is no
@@ -26866,18 +26868,21 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
     int f = bsi_fnode[bsi_fstart[si] + k];
     const char *fn = nt_str(nt, f, "name");
     int recv = nt_ref(nt, f, "receiver");
-    int t = -1, byname = 0;
+    int t = -1, byname = 0, ci;
     if (recv < 0) t = comp_self_call_mi(c, f, fn);
-    else if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
-      int ci = const_node_class_index(c, recv);
-      if (ci >= 0) t = call_target(c, f, ci, fn, CT_CMETHOD, NULL);
-      if (ci >= 0 && t < 0 && is_new_name(fn)) t = cplan_hook_target(c, f, ci, "initialize", NULL);
+    /* A constant holding a Method is a value receiver too. */
+    else if (nt_is_const_ref_kind(nt_kind(nt, recv)) && (ci = const_node_class_index(c, recv)) >= 0) {
+      t = call_target(c, f, ci, fn, CT_CMETHOD, NULL);
+      if (t < 0 && is_new_name(fn)) t = cplan_hook_target(c, f, ci, "initialize", NULL);
     }
     else {
       TyKind rt = infer_type(c, recv);
       /* a receiver not typed yet says nothing this round: the box a guess
          took would stay for good */
       if (rt == TY_UNKNOWN && g_infer_optimistic) continue;
+      /* A callable hands the block to a captured function as a proc.
+         Its arguments can differ from the forwarding method's yields. */
+      if ((rt == TY_METHOD && is_method_block_call(fn)) || (rt == TY_PROC && is_proc_invoke(fn))) return 1;
       if (ty_is_object(rt)) t = call_target(c, f, ty_object_class(rt), fn, 0, NULL);
       /* a boxed one, or one still untyped, may be any class defining it */
       else byname = ty_is_untyped(rt);
@@ -31429,7 +31434,7 @@ static int proc_value_block_target(Compiler *c, const char *name, int recv, int 
     return -1;
   }
   /* (an UnboundMethod's bind_call is bind(obj).call, block and all) */
-  if (rt != TY_METHOD || !(is_method_invoke(name) || is_bind_call(name))) return -1;
+  if (rt != TY_METHOD || !is_method_block_call(name)) return -1;
   int *mns = NULL, nmn = method_recv_nodes(c, recv, &mns), mi = -1;
   for (int j = 0; j < nmn; j++) {
     int t = method_obj_target_mi(c, mns[j]);

@@ -1086,6 +1086,15 @@ runs. Its own parent lookup skips the other versions on the same owner.
 A loop walking the chain and a Method stored in a container use the same
 plan keyed by the saved function and binding.
 
+For a class method, `unbind.bind_call(klass, ...)` keeps that same
+definition. A fixed target requires proof at the capture site. For a
+version entry, the saved function selects the arm, even if an argument
+changes the live definition. The arguments and block run before the
+owner check. The new class must be the attached class or a subclass.
+The class value supplies `self` in the body and its defaults. When the
+body would need a separate copy for that class, such as for class
+instance variables or a call on `self`, this path declines the binding.
+
 An open history's entry (`ver_named_make`) whose else arm's `super` reaches
 such a layer, where a lone def a later statement makes in a module behind it
 is late, ends where that layer's lookup ends. Its readers read both: a

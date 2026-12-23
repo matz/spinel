@@ -372,6 +372,10 @@ static int fx_marshal_cls_of_name(const char *name, sp_RbVal *cls, int *module) 
   return 1;
 }
 
+static void fx_marshal_kwflag(sp_RbVal h) {
+  if (fx_is_hash(h)) fx_r2k_flag(h);
+}
+
 /* Fills the vtable of the serializer: the slots that the kernel did not
    fill take the wrappers of the runtime, and the object slots are those
    above, which chain to the kernel. */
@@ -392,6 +396,8 @@ static void fx_marshal_init(void) {
   sp_marshal_v.exceptions = 1;
   if (!sp_marshal_v.cls_name) sp_marshal_v.cls_name = fx_marshal_cls_name;
   if (!sp_marshal_v.cls_of_name) sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
+  sp_marshal_v.hash_kwflagged = fx_r2k_flagged;
+  sp_marshal_v.hash_kwflag = fx_marshal_kwflag;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;
   sp_marshal_v.obj_load = fx_marshal_obj_load;
   sp_marshal_v.user_load = fx_marshal_user_load;

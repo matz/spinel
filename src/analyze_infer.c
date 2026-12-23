@@ -12806,7 +12806,8 @@ int an_push_widens_fresh(Compiler *c, int id) {
     for (int k = 0; k < ac; k++) {
       if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
       TyKind at = infer_type(c, av[k]);
-      if (at != TY_STR_ARRAY && at != TY_INT_ARRAY && at != TY_FLOAT_ARRAY && at != TY_POLY_ARRAY) return 0;
+      /* (a boxed argument, an Array or nil, may hold any kind: `a = nil if c` beside `a = [1]`) */
+      if (at != TY_STR_ARRAY && at != TY_INT_ARRAY && at != TY_FLOAT_ARRAY && at != TY_POLY_ARRAY && at != TY_POLY) return 0;
       if (at != rt) other = 1;
     }
     return other;

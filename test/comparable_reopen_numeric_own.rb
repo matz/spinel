@@ -1,3 +1,4 @@
+# spinel: int64
 # A method the program adds to Comparable is behind the ones Integer, Float
 # and Numeric have of their own: only a name none of them has reaches it.
 module Comparable

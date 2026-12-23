@@ -45834,9 +45834,9 @@ static int cn_rt_site(const NodeTable *nt, const int *parent, const int *super_c
 /* Is the Module.new call `id` a module that a method's `class << self` mixes
    in where it is written, `prepend(Module.new do ... end)`, one module for
    every run of the method? Nothing else holds the module, and where its block
-   is only defs and aliases and no method calls super, mixing in a second one
-   answers as the first does. (With a super each run adds a call to the
-   chain, so that one stays a module of its own.) */
+   is only defs and aliases and no method calls super or reads Module.nesting,
+   mixing in a second one answers as the first does. (With a super each run
+   adds a call to the chain, so that one stays a module of its own.) */
 static int cn_sclass_mixin_module(const NodeTable *nt, const int *parent, int id) {
   int blk = nt_ref(nt, id, "block");
   if (nt_ref(nt, id, "arguments") >= 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
@@ -45856,7 +45856,18 @@ static int cn_sclass_mixin_module(const NodeTable *nt, const int *parent, int id
     NodeKind k = nt_kind(nt, bv[i]);
     if (k != NK_AliasMethodNode && !(k == NK_DefNode && nt_ref(nt, bv[i], "receiver") < 0)) return 0;
   }
-  return !nt_subtree_has_kind(nt, body, NK_SuperNode) && !nt_subtree_has_kind(nt, body, NK_ForwardingSuperNode);
+  if (nt_subtree_has_kind(nt, body, NK_SuperNode) || nt_subtree_has_kind(nt, body, NK_ForwardingSuperNode)) return 0;
+  /* (nor one that reads Module.nesting, whose entry for the singleton class
+     a named module would lose) */
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *kn = nt_str(nt, k, "name");
+    int r = nt_ref(nt, k, "receiver");
+    if (!kn || !sp_streq(kn, "nesting") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode ||
+        !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), "Module")) continue;
+    for (int p = k; p >= 0; p = parent[p])
+      if (p == body) return 0;
+  }
+  return 1;
 }
 /* The core class (elab_class_ref_at) each Class.new(super) of the first n
    nodes that may be a run-time site (cn_rt_site_candidate) names as its

@@ -4354,6 +4354,10 @@ spinel: 1 refusal, nothing written
 == test/reject/sclass_prepend_in_method_hook.rb [promote] rc=1
 spinel: test/reject/sclass_prepend_in_method_hook.rb:10: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
 spinel: 1 refusal, nothing written
+== test/reject/sclass_prepend_module_new_nesting.rb [default] rc=1
+spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/sclass_prepend_module_new_nesting.rb [promote] rc=1
+spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

@@ -1,0 +1,65 @@
+str np: private method 'np' called for nil
+str np0: private method 'np0' called for nil
+str nq: protected method 'nq' called for nil
+str none: undefined method 'none' for nil
+str public_send: private method 'np' called for nil
+int np: private method 'np' called for nil
+int nq: protected method 'nq' called for nil
+flo np0: private method 'np0' called for nil
+str pub: [:nil, 3]
+not nil str: undefined method 'np' for an instance of String
+not nil int: undefined method 'nq' for an instance of Integer
+P s0 0: private method 's0' called for an instance of P
+<a><2>P s0 2: private method 's0' called for an instance of P
+<3>P s0 k: private method 's0' called for an instance of P
+inside s0: private method 's0' called for an instance of P
+P s1 0: private method 's1' called for an instance of P
+<a><2>P s1 2: private method 's1' called for an instance of P
+<3>P s1 k: private method 's1' called for an instance of P
+inside s1: private method 's1' called for an instance of P
+P sk 0: private method 'sk' called for an instance of P
+<a><2>P sk 2: private method 'sk' called for an instance of P
+<3>P sk k: private method 'sk' called for an instance of P
+inside sk: private method 'sk' called for an instance of P
+P w 0: private method 'w' called for an instance of P
+<a><2>P w 2: private method 'w' called for an instance of P
+<3>P w k: private method 'w' called for an instance of P
+inside w: private method 'w' called for an instance of P
+P w= 0: private method 'w=' called for an instance of P
+<a><2>P w= 2: private method 'w=' called for an instance of P
+<3>P w= k: private method 'w=' called for an instance of P
+inside w=: private method 'w=' called for an instance of P
+P pr 0: protected method 'pr' called for an instance of P
+<a><2>P pr 2: protected method 'pr' called for an instance of P
+<3>P pr k: protected method 'pr' called for an instance of P
+inside pr: protected method 'pr' called for an instance of P
+P open 0: ArgumentError wrong number of arguments (given 0, expected 1)
+<a><2>P open 2: ArgumentError wrong number of arguments (given 2, expected 1)
+<3>P open k: ArgumentError wrong number of arguments (given 2, expected 1)
+inside open: ArgumentError wrong number of arguments (given 2, expected 1)
+P none 0: undefined method 'none' for an instance of P
+<a><2>P none 2: undefined method 'none' for an instance of P
+<3>P none k: undefined method 'none' for an instance of P
+inside none: undefined method 'none' for an instance of P
+Q s0: private method 's0' called for an instance of Q
+Q s1: ArgumentError wrong number of arguments (given 2, expected 1)
+Q pr: protected method 'pr' called for an instance of Q
+R open: private method 'open' called for an instance of R
+R s1: private method 's1' called for an instance of R
+M s1: [:missing, :s1, [1, 2]]
+M none: [:missing, :none, [1, 2]]
+class cm: private method 'cm' called for class P
+class none: undefined method 'none' for class P
+<xxx>true
+:s1
+["xxx", [2]]
+<xxx>true
+:w
+["xxx", [2]]
+<xxx>true
+:pr
+["xxx", [2]]
+send s0: ArgumentError wrong number of arguments (given 2, expected 0)
+send s1: ArgumentError wrong number of arguments (given 2, expected 1)
+before: ArgumentError wrong number of arguments (given 0, expected 1)
+after: private method 'z' called for an instance of Late

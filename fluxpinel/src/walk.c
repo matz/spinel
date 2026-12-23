@@ -2337,6 +2337,14 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     else if (fx_timesub_of(f->self)) { fx_timesub_init(f->self, argc, argv, blk); return f->self; }
     else if (fx_is_fx_object(f->self) && fx_record_of(fx_class_of(f->self))) fx_record_init(f->self, argc, argv);
     else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv);
+    else if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self)->mod_class && !strcmp(name, "initialize")) {
+      if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+      if (blk) {
+        sp_RbVal cv = f->self;
+        SP_GC_ROOT_RBVAL(cv);
+        fx_yield_under(blk, cv, fx_class_value(cv), 1, &cv);
+      }
+    }
     return sp_box_nil();
   }
   if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;

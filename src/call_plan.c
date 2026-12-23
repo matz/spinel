@@ -34869,8 +34869,9 @@ CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k) {
 CplanClassHook cplan_succ_hook(Compiler *c, int k) {
   CplanClassHook h = hook_target_raw(c, -1, -1, k, "succ", 0);
   if (h.mi < 0) return h;
-  Scope *m = &c->scopes[h.mi];
-  if (m->nparams != 0 || m->rest_idx >= 0) return (CplanClassHook){ -1, -1 };
+  /* (a succ whose parameters all have defaults is called with none, as
+     CRuby's range_each calls it; the dispatch fills them) */
+  if (!conv_takes_no_args(c, h.mi)) return (CplanClassHook){ -1, -1 };
   return h;
 }
 

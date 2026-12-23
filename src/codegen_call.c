@@ -10243,7 +10243,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name) ||
-         (g_spread_blk_arm && poly_recv_iter_name(name))) &&
+         /* A zero-argument spread arm can use the boxed Enumerable driver
+            with the forwarded block, just like a direct call. */
+         (g_spread_blk_arm && (poly_recv_iter_name(name) || poly_enum_op_for(name)))) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
       /* (and a Hash's transforms, whose new Hash goes into a box) */
       !(g_spread_blk_arm && (sp_streq(name, "transform_values") || sp_streq(name, "transform_keys")) && ret == TY_POLY) &&

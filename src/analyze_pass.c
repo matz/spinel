@@ -15533,6 +15533,12 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
       if (an < 1) return;
       r = av[0]; cn = ebuf;
     }
+    /* (a tap's first parameter is its receiver itself: `{a: 1}.tap { |t| u = t; u.merge!("k" => 2) }`, the
+       literal the store goes into, where u's own copy took it and the literal was printed without it) */
+    if (!lowered && cn && is_tap_name(cn) && r >= 0 && at == 0 && sub_at < 0 && cplan_user_fresh(c, call).mi < 0) {
+      container_literals(c, r, out, depth + 1);
+      return;
+    }
     if (!is_container_elem_iter_name(cn) || r < 0) return;
     out->typed = 1;
     TyKind rt = infer_type(c, r);

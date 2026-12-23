@@ -5886,8 +5886,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   TyKind nty = TY_STRING;
   if (def) {
-    buf_printf(b, "{ if (!(_t%d[0] >= 'A' && _t%d[0] <= 'Z')) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); "
-                  "_t%d = 0; } ", t, t, t, tr);
+    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); "
+                  "_t%d = 0; } ", t, t, tr);
     int dpid[2] = { t, ts };
     TyKind dpty[2] = { nty, TY_CLASS };
     if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
@@ -5896,7 +5896,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     free(sv.p);
     return 1;
   }
-  buf_printf(b, "{ if (!(_t%d[0] >= 'A' && _t%d[0] <= 'Z')) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); ", t, t, t);
+  buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); ", t, t);
   /* (a path, "Outer::NOPE", is named as it was written: its first segment
      is read from the top, as the arms read it) */
   buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); ", t, t);
@@ -17150,9 +17150,7 @@ void emit_cmethod_block_arg(Compiler *c, int id, Scope *cm, int blk_tmp, Buf *b)
    name" for these instead of answering false. */
 int const_name_is_wrong(const char *s) {
   if (strstr(s, "::")) return 0;
-  if (!s[0]) return 1;
-  unsigned char c0 = (unsigned char)s[0];
-  if (c0 < 0x80 && !(c0 >= 'A' && c0 <= 'Z')) return 1;
+  if (!const_initial_ok(s)) return 1;
   for (const char *p = s + 1; *p; p++) {
     unsigned char ch = (unsigned char)*p;
     if (ch < 0x80 && !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||

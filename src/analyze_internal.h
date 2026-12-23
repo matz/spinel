@@ -704,6 +704,7 @@ void register_undefs(Compiler *c);
 int class_side_undef(Compiler *c, int id, int cls, const char *name);   /* analyze_scope.c: an undef takes name from cls's class side at call id (1), may (2) */
 void register_removes(Compiler *c);
 int is_c_ident(const char *s);
+int is_c_ident_u8(const char *s);
 void register_globals_consts(Compiler *c);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);

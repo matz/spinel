@@ -1,0 +1,40 @@
+7
+[7, 0]
+"constant"
+7
+7
+7
+7
+true
+"constant"
+[1, 2]
+5
+:o
+3
+3
+"Ärger"
+3
+[:Ö]
+:x
+Ünit
+1
+"Pünkt"
+:hi
+"Klässe"
+9
+7
+true
+8
+true
+"uninitialized constant Names::Ÿÿ"
+false
+"wrong constant name ü"
+"wrong constant name ü"
+"wrong constant name zz"
+"wrong constant name zz"
+"wrong constant name ü"
+"uninitialized constant Names::Ÿÿ"
+false
+"wrong constant name ü"
+"uninitialized constant Names::Ÿÿ"
+nil

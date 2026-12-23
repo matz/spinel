@@ -2573,6 +2573,24 @@ int ivar_name_ok(const char *n) {
   for (p++; *p; p++) if (!(*p == '_' || isalnum(*p) || *p >= 0x80)) return 0;
   return 1;
 }
+/* Does `n` begin as a constant's name does: an ASCII capital, or a non-ASCII
+   capital or titlecase letter (`Ü`)? The rest of the name is not read. */
+int sp_re_char_const_initial(uint32_t cp);   /* lib/regexp/re_spinel.c */
+int const_initial_ok(const char *n) {
+  const unsigned char *p = (const unsigned char *)n;
+  if (!p || !*p) return 0;
+  if (*p < 0x80) return *p >= 'A' && *p <= 'Z';
+  uint32_t cp; int len;
+  if ((*p & 0xE0) == 0xC0)      { cp = *p & 0x1F; len = 2; }
+  else if ((*p & 0xF0) == 0xE0) { cp = *p & 0x0F; len = 3; }
+  else if ((*p & 0xF8) == 0xF0) { cp = *p & 0x07; len = 4; }
+  else return 0;
+  for (int i = 1; i < len; i++) {
+    if ((p[i] & 0xC0) != 0x80) return 0;
+    cp = (cp << 6) | (p[i] & 0x3F);
+  }
+  return sp_re_char_const_initial(cp);
+}
 int ivar_compiler_private(const char *n) {
   return n && n[0] == '@' && (unsigned char)n[1] == SP_IVAR_PRIVATE_MARK;
 }

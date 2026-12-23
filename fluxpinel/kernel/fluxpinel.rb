@@ -37,12 +37,16 @@
 # these calls when the top level or a class body of the kernel makes it.
 # Under CRuby, fluxpinel_cruby.rb gives the same functions.
 
+# load, eval, call, constant and eval_with answer `:runtime`: what the
+# interpreter answers may be an object of the kernel's, which a call of the
+# kernel on it reaches.
+
 module Fluxpinel
-  native_func :load, [:string], :any, "fx_api_load"
-  native_func :eval, [:string], :any, "fx_api_eval"
-  native_func :call, [:any, :string, :any], :any, "fx_api_call"
-  native_func :constant, [:any, :string, :any], :any, "fx_api_constant"
-  native_func :eval_with, [:any, :string, :string, :any, :any, :string, :any], :any, "fx_api_eval_with"
+  native_func :load, [:string], :runtime, "fx_api_load"
+  native_func :eval, [:string], :runtime, "fx_api_eval"
+  native_func :call, [:any, :string, :any], :runtime, "fx_api_call"
+  native_func :constant, [:any, :string, :any], :runtime, "fx_api_constant"
+  native_func :eval_with, [:any, :string, :string, :any, :any, :string, :any], :runtime, "fx_api_eval_with"
   native_func :session, [], :any, "fx_api_session"
   native_func :feed, [:any, :string], :string, "fx_api_feed"
 end

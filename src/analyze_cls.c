@@ -3941,12 +3941,19 @@ static void cf_native_answer(CF *f, int v, int recv_el, int k, const char *nm, i
    `Lib.new(...)`): an ffi_func answers a C value, a builtin (a number, a
    String, a pointer), a native_new an instance of the class, and a name no
    binding takes answers as a Class's method would. Every such call used
-   to answer anything, and the Row it filled held every class (#8837). */
+   to answer anything, and the Row it filled held every class (#8837). A
+   native_func declared `:runtime` (Fluxpinel.eval_with, .call) answers what
+   the runtime may hand back, as a native_method of no type does: an object
+   the program handed it, or one a method of such an object made. */
 static void cf_native_class_answer(CF *f, int v, int x, const char *nm, int argc) {
   Compiler *c = f->c;
   const char *cn = x >= 0 && x < c->nclasses ? c->classes[x].name : NULL;
   for (int i = 0; cn && i < c->n_native_funcs; i++)
-    if (c->native_funcs[i].mod && sp_streq(c->native_funcs[i].mod, cn) && sp_streq(c->native_funcs[i].name, nm)) { cf_add_set(f, v, cf_bv_set(f)); return; }
+    if (c->native_funcs[i].mod && sp_streq(c->native_funcs[i].mod, cn) && sp_streq(c->native_funcs[i].name, nm)) {
+      if (c->native_funcs[i].runtime_ret) cf_native_runtime_value(f, v);
+      else cf_add_set(f, v, cf_bv_set(f));
+      return;
+    }
   if (comp_native_method_find(c, x, nm, argc, 1) >= 0) { cf_add_set(f, v, f->own[x]); return; }
   if (cf_scalar_answer(nm)) { cf_add_set(f, v, cf_bv_set(f)); return; }
   cf_native_runtime_value(f, v);

@@ -1,0 +1,18 @@
+:same
+:same
+[:cmp, String]
+[:cmp, Integer]
+:diff
+[:cmp, Float]
+[:cmp, Symbol]
+[:int]
+[:str]
+:same
+:diff
+:int
+:int
+:cmp
+NoMethodError
+:int
+:int
+:cmp

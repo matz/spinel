@@ -1,0 +1,18 @@
+"#<A: {1, 2, #<A: {...}>}>"
+"#<A: {}>"
+"#<B: {3}>"
+"Set[1]"
+"Set[Set[...]]"
+"D!"
+"#<D: {1}>"
+"E!"
+"#<E: {1}>"
+4
+Set::SubclassCompatible
+Set::SubclassCompatible
+Set
+Set::SubclassCompatible
+[A, Set::SubclassCompatible, Set]
+[B, A, Set::SubclassCompatible, Set]
+#<A: {5}>
+"#<A: {1, \"a\"}>"

@@ -1,0 +1,8 @@
+class DynWriterSeedWidget
+  def label: () -> String
+  def label=: (String value) -> String
+  @label: String
+  def kind: () -> String
+  def check_gadget!: (Hash[Symbol, bool] opts) -> String
+  def go: () -> untyped
+end

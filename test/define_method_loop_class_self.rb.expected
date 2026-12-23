@@ -1,0 +1,34 @@
+"dep s_x"
+"dep s_y"
+"dep s_x="
+true
+false
+:x
+:y
+["p", 1, 2, "Two"]
+["q", 1, 3, "TwoSub"]
+false
+["x0", 0]
+["y1", 1]
+"x"
+"y"
+["s_x", "s_y"]
+private method 's_x' called for class Four
+1
+["v2", 2]
+"later"
+"s_y"
+"inst"
+["s_x", [], nil]
+[1, [2], "S_Y"]
+"i_xi_x"
+"qi_y"
+[:s_x, :s_y]
+-1
+"s_x"
+1
+[:v, 1]
+[:v, 2]
+"Nines_x"
+"NineSubs_x+"
+"NineSubs_x+"

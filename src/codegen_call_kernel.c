@@ -149,10 +149,11 @@ static int emit_p_splat_value(Compiler *c, const char *name, int is_p, int argc,
   if (emit_io_frozen(c))
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
                   "const char *_s%d = %s(_t%d->data[_i%d]); sp_io_stdout_check_frozen(); sp_p_line(_s%d); } %s",
-               t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); " : "");
+               t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); fflush(stdout); " : "");
   else
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
-                  "%s(%s(_t%d->data[_i%d])); } ", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t);
+                  "%s(%s(_t%d->data[_i%d])); } %s", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t,
+               is_p ? "fflush(stdout); " : "");
   buf_printf(b, "_t%d->len == 0 ? sp_box_nil() : _t%d->len == 1 ? _t%d->data[0] : sp_box_poly_array(_t%d); })",
              t, t, t, t);
   return 1;
@@ -1263,7 +1264,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
   const int *argv = call_args(nt, id, &argc);
-  int has_blk = nt_ref(nt, id, "block") >= 0;
+  /* (a block that can't be dropped leaves the call refused) */
+  int has_blk = !(recv < 0 ? an_output_block_ok(c, id) : nt_ref(nt, id, "block") < 0);
   if (recv < 0 && !has_blk) refuse_unredirected_output(c, id);
   if (recv >= 0) return 0;
   uint8_t op = KERNEL_OP_FIND(k_output_ops, name);
@@ -1367,17 +1369,30 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
+      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it):
+         the messages run and nothing renders them, so no to_s does */
+      HolderRef vh;
+      int gated = nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh) &&
+                  (vh.r.as_ty == TY_POLY || vh.r.as_ty == TY_NIL);
       for (int k = 0; k < argc; k++) {
+        if (gated) {
+          int tv = ++g_tmp;
+          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
+          emit_boxed(c, argv[k], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          if (vh.r.as_ty == TY_POLY)
+            buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
+          else buf_printf(b, "(void)_t%d; ", tv);
+          buf_puts(b, "} ");
+          continue;
+        }
         buf_printf(b, "_t%d = sp_str_concat(_t%d, sp_poly_warn_text(", ta, ta);
         emit_boxed(c, argv[k], b);
         buf_puts(b, ")); ");
       }
-      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it),
-         once the messages have run */
-      HolderRef vh;
-      if (nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh)) {
+      if (gated) {
         if (vh.r.as_ty == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
-        else if (vh.r.as_ty == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+        else buf_printf(b, "_t%d = NULL; ", ta);
       }
       buf_printf(b, "_t%d; })", ta);
       return 1;
@@ -1700,9 +1715,15 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
         emit_indent(g_pre, g_indent);
         /* (one representation: in the parameter slot's face) */
-        int clh = repr_of_slot(c, clv).handle;
-        buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
-                   str_handle_face_open(clh), t, str_handle_face_close(clh));
+        Repr crp = repr_of_slot(c, clv);
+        int clh = crp.handle;
+        /* (a slot the body also writes another kind to holds the tag boxed,
+           its handle itself) */
+        if (crp.kind == RK_BOXED)
+          buf_printf(g_pre, "lv_%s = sp_box_obj(_ctagh%d, SP_BUILTIN_STRBUF);\n", rename_local(bp0), t);
+        else
+          buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
+                     str_handle_face_open(clh), t, str_handle_face_close(clh));
       }
     }
     if (tag_kind >= 0) {
@@ -1716,11 +1737,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_exc_top[sp_catch_top] = sp_exc_top;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_rootmark[sp_catch_top] = sp_gc_nroots;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_top++;\n");
-    /* a throw out of an ensure body drops the exception that body had in
-       flight: the landing gives back the one in flight here */
-    int cic = g_cgp.uses_ensure ? ++g_tmp : 0;
-    /* ...and the handler stack, which such a body pushed it on as $! */
-    if (cic) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "void *_cic%d = sp_inflight_cause; int _cicr%d = sp_rescue_sp;\n", cic, cic); }
+    emit_jump_handler_save(g_pre, g_indent, t);
     /* A throw can leave a method with a Proc return home at this same
        exception depth. Restore the chain that was live at catch entry. */
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_proc_home *_cph%d = sp_proc_ret_head;\n", t);
@@ -1773,7 +1790,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_catch_rootmark[sp_catch_top];\n");
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_proc_ret_head = _cph%d;\n", t);
-    if (cic) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_inflight_cause = _cic%d; sp_rescue_sp = _cicr%d;\n", cic, cic); }
+    emit_jump_handler_restore(g_pre, g_indent + 1, t);
     emit_indent(g_pre, g_indent + 1);
     /* a kind with an unbox of its own reads through it (emit_unbox_text): a
        String thrown as a mutable String's box carries the handle, not the
@@ -2437,8 +2454,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (argc >= 2) buf_printf(b, "_t%d", td);
         else
           /* no default: CRuby raises KeyError naming the key. Route it through
-             sp_raise_key_not_found so the key is staged for #key (#3027). */
-          buf_printf(b, "(sp_raise_key_not_found(sp_box_str_new(_t%d)), %s)", tky,
+             sp_raise_key_not_found_whole so the key is staged for #key (#3027);
+             ENV's names the whole key, where Hash#fetch's cuts it short. */
+          buf_printf(b, "(sp_raise_key_not_found_whole(sp_box_str_new(_t%d)), %s)", tky,
                      fhandle ? "(sp_String *)0" : fpoly ? "sp_box_nil()" : "(const char *)0");
         buf_printf(b, "; _t%d; })", tv);
         return 1;

@@ -74,7 +74,7 @@
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
 enum { VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
-       VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
+       VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_STR_TRANSFORM = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_BOXED_TEMPS = -22 };
 static struct { Compiler *c; int id; int kind; int saved; int val; NodeTypeView prior; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
@@ -83,7 +83,7 @@ static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
 
-ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1 };
+ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -165,9 +165,9 @@ int view_substitute_temp(int node, int t) {
   return slot;
 }
 int view_bind_temp(int node, int t) { return view_ran(view_substitute_temp(node, t)); }
-int view_bind_temp_o(int node, int t) {
+int view_bind_temp_form(int node, int t, int optional) {
   int slot = view_bind_temp(node, t);
-  g_argov.flag[slot] |= ARGOV_OINT;
+  if (optional) g_argov.flag[slot] |= ARGOV_OINT;
   return slot;
 }
 int view_bind_temp_read(int node, const char *reader, int t) {
@@ -200,7 +200,7 @@ int ran_first_read_handle(int node) {
 void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
 int ran_first_bind_o(int v, int t, int th, int to) {
   argov_reserve();
-  int slot = to ? view_bind_temp_o(v, t) : view_bind_temp(v, t);
+  int slot = view_bind_temp_form(v, t, to);
   g_argov.temps[slot].handle = th;
   return slot;
 }
@@ -280,6 +280,13 @@ void view_hold(int slot) {
 void view_hold_handle(int slot) {
   view_hold(slot);
   if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_HELD)) g_argov.flag[slot] |= ARGOV_HANDLE;
+}
+int view_copied(int node) { return view_latest_has(node, ARGOV_COPIED); }
+void view_mark_copied(int node, int start) {
+  /* An arm must not change what a sibling knows about a temporary
+     from outside the dispatch. Only mark a binding made here. */
+  int slot = view_slot_for(node);
+  if (slot >= start) g_argov.flag[slot] |= ARGOV_COPIED;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
 /* Mark only the visible binding. A writer that resolved a variable's
@@ -402,6 +409,12 @@ int view_push_masgn_back(const MasgnBack *mb) {
 int view_push_root_arm(int cid) {
   int tok = view_save_arm();
   g_arm.root_arm = cid;
+  return tok;
+}
+
+int view_push_at_checked(int id) {
+  int tok = view_save_arm();
+  g_arm.at_checked = id;
   return tok;
 }
 
@@ -576,17 +589,27 @@ ViewMark io_builtin_view_open(Compiler *c, int node) {
   return mark;
 }
 
-int view_push_target(Compiler *c, int node, const char *name) {
-  int tok = view_open_mark(VK_TARGET, node, 0, name);
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind) {
+  int tok = view_open_mark(VK_TARGET, node, kind, name);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;
 }
-const char *view_call_name(Compiler *c, int node) {
-  for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TARGET && view_stack[i].c == c && view_stack[i].id == node)
+const char *view_target(Compiler *c, int node, int replacement_only) {
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].c != c || view_stack[i].id != node) continue;
+    if (view_stack[i].kind == VK_STR_TRANSFORM)
+      return replacement_only ? NULL : ((const StrTransform *)view_stack[i].pre)->plain;
+    if (view_stack[i].kind == VK_TARGET) {
+      if (replacement_only && view_stack[i].saved != TARGET_REPLACE) return NULL;
       return (const char *)view_stack[i].pre;
-  return nt_str(c->nt, node, "name");
+    }
+  }
+  return NULL;
+}
+const char *view_call_name(Compiler *c, int node) {
+  const char *target = view_target(c, node, 0);
+  return target ? target : nt_str(c->nt, node, "name");
 }
 
 /* A Class-valued receiver known to name class ci for this emission (a
@@ -611,19 +634,23 @@ int view_class_is(Compiler *c, int node, unsigned reads) {
 }
 unsigned view_class_is_read(int tok) { return tok >= 0 && tok < view_sp ? (unsigned)view_stack[tok].val : 0; }
 
-/* A re-entered call whose enclosing emission already tested its receiver.
-   This marks the call, whereas VR_NIL_TESTED marks a receiver value. */
-int view_push_call_nil_tested(Compiler *c, int id) {
-  int tok = view_open_mark(VK_CALL_NIL_TESTED, id, 0, NULL);
+int view_push_str_transform(Compiler *c, int id, StrTransform *t) {
+  int tok = view_open_mark(VK_STR_TRANSFORM, id, 0, t);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;
 }
 
-int view_call_nil_tested(Compiler *c, int id) {
+StrTransform *view_str_transform(const Compiler *c, int id) {
+  if (!view_nodes) return NULL;
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_CALL_NIL_TESTED && view_stack[i].c == c && view_stack[i].id == id) return 1;
-  return 0;
+    if (view_stack[i].kind == VK_STR_TRANSFORM && view_stack[i].c == c && view_stack[i].id == id)
+      return (StrTransform *)view_stack[i].pre;
+  return NULL;
+}
+int view_own_match(const Compiler *c, int id) {
+  const StrTransform *t = view_str_transform(c, id);
+  return t && t->own_match;
 }
 
 /* An element write whose index the enclosing joint guard tested, and with
@@ -888,7 +915,7 @@ int view_depth(void) { return view_nodes; }
 int view_depth_beside(const Compiler *c, int id) {
   int n = view_nodes;
   for (int i = view_sp - 1; i >= 0 && n > 0; i--)
-    if (view_stack[i].kind == VK_CALL_NIL_TESTED && view_stack[i].c == c && view_stack[i].id != id) n--;
+    if (view_stack[i].kind == VK_STR_TRANSFORM && view_stack[i].c == c && view_stack[i].id != id) n--;
   return n;
 }
 

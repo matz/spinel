@@ -636,7 +636,13 @@ plain `gem install` work as for any hand-written extension.
 Layer underneath (any host, not just CRuby): `spinel kernel.rb -c
 --ext-init NAME --ext-entry Mod.m,...` emits a library with a host-callable
 init function and an `.h` contract that states each entry's C signature;
-`spinel --help` lists the flags. `spin ext build` drives exactly this, so
+`spinel --help` lists the flags. The host compiles the C with the `cflag`
+lines `--print-build` reports (`-ffp-contract=off`,
+`-fno-delete-null-pointer-checks`, and with gcc 11 and 12
+`-fno-tree-sra -fno-tree-dce`: their dead code elimination drops a call in
+Spinel's C that has to run).
+The `extconf.rb` that `spin ext new` writes and the build of `spin ext test`
+add the same flags. `spin ext build` drives exactly this, so
 the emitted `ext/<name>/<name>.h` of any scaffolded gem is a worked example
 of the contract.
 

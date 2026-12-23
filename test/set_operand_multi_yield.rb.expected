@@ -1,0 +1,13 @@
+Set[[1, 0], [2, 1]]
+Set[[9, 0], [1, 0], [2, 1]]
+true
+false
+true
+Set[[1, 2], [3, 4], 5]
+false
+Set[3, 1]
+Set[1, 2, 3]
+Set[[:a, 1], [:b, 2]]
+false
+true
+true

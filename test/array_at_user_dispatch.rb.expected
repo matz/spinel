@@ -1,0 +1,30 @@
+0..1
+TypeError
+0..1
+[:class, [0..1]]
+0..1
+[:instance, [0..1]]
+0..1
+:at
+0..1
+:at
+{}
+ArgumentError
+{}
+[:class, []]
+{}
+[:instance, []]
+{}
+:at
+{}
+:at
+{k: 1}
+TypeError
+{k: 1}
+[:class, [{k: 1}]]
+{k: 1}
+[:instance, [{k: 1}]]
+{k: 1}
+:at
+{k: 1}
+:at

@@ -1,0 +1,14 @@
+[["comments", "destroy"], ["tags", "delete_all"], ["notes", nil]]
+"comments destroy"
+"tags delete_all"
+"notes "
+["any", "int", "text"]
+"int"
+"text"
+true
+["any", "integer", "text"]
+[["x_all", "destroy"], ["y_all", "destroy"]]
+["k", nil]
+"k"
+"x_all destroy"
+nil

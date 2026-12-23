@@ -1,0 +1,21 @@
+22
+22
+23
+2
+22
+2
+[22, 2, 13]
+2
+Errno::ENOENT
+true
+false
+true
+"uninitialized constant SystemCallError::Errno"
+"uninitialized constant String::Errno"
+"uninitialized constant Errno::Mine::Errno"
+"uninitialized constant #<Class:0x...>::Errno"
+:Errno
+2
+Errno::Mine
+:Errno
+true

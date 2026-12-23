@@ -1,0 +1,9 @@
+#<UnboundMethod: #<Class:M>#ms(a)>
+#<Method: M.ms(a)>
+#<UnboundMethod: #<Class:C>#cs(a, b=...)>
+#<Method: C.cs(a, b=...)>
+#<UnboundMethod: #<Class:C>#cs(a, b=...)>
+#<Method: D(C).cs(a, b=...)>
+#<UnboundMethod: #<Class:C>#cs(a, b=...)>
+UnboundMethod
+#<Class:C>

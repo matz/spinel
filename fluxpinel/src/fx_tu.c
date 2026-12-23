@@ -31,6 +31,7 @@ static struct {
   sp_RbVal (*obj_inspect)(int cls_id, void *p, int *found);
   int (*class_is_module)(sp_Class c);
   int (*class_kind_of_name)(int cls_id, const char *name);
+  sp_RbVal (*class_cmp)(sp_RbVal a, sp_RbVal b);
   const char *(*exc_parent)(const char *name);
   sp_RbVal (*to_ary)(sp_RbVal v);
   sp_RbVal (*to_a)(sp_RbVal v);
@@ -217,6 +218,10 @@ static void fx_lock_adopt(void) {
    the count stays at zero for a program whose threads wait on their own. */
 static volatile int fx_lock_waiters;
 static double fx_lock_slice_at;
+/* For the watch of a host build (walk.c): main waits for the lock, and how
+   many times a thread that waited has got it */
+static volatile int fx_lock_main_waits;
+static volatile unsigned fx_lock_turns;
 #define FX_LOCK_SLICE_SEC 0.01
 static double fx_mono_now(void) {
   struct timespec ts;
@@ -231,9 +236,13 @@ static void fx_lock(void) {
   if (in_trap) t->in_trap = 0;
   sp_thread *owner = SP_ATOMIC_LOAD(&fx_walker_lock->owner, __ATOMIC_RELAXED);
   int waits = owner && owner != t;
+  int is_main = t == sp_Thread_main();
   if (waits) SP_ATOMIC_FETCH_ADD(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
+  if (waits && is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 1, __ATOMIC_RELEASE);
   sp_Mutex_lock(fx_walker_lock);
+  if (is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 0, __ATOMIC_RELEASE);
   if (waits) {
+    SP_ATOMIC_FETCH_ADD(&fx_lock_turns, 1, __ATOMIC_RELEASE);
     SP_ATOMIC_FETCH_SUB(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
     fx_lock_slice_at = fx_mono_now();   /* the new holder's quantum starts */
   }
@@ -368,6 +377,23 @@ static void fx_mark_globals(void) {
   if (fx_mark_hook) fx_mark_hook();
 }
 
+static sp_RbVal fx_json_new_hash(void) {
+  return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+}
+
+static void fx_json_hash_set(sp_RbVal h, const char *k, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(h);
+  SP_GC_ROOT_STR(k);
+  SP_GC_ROOT_RBVAL(v);
+  if (h.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+    sp_StrPolyHash_set((sp_StrPolyHash *)h.v.p, k, v);
+    return;
+  }
+  sp_RbVal ks = sp_box_str_new(k);
+  SP_GC_ROOT_RBVAL(ks);
+  sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, ks, v);
+}
+
 /* The hooks of the runtime: Fluxpinel keeps those of the kernel and sets
    its own. Only fx_start calls it, so it runs once and no two threads run
    it: a second run would keep the hooks of Fluxpinel as those of the
@@ -381,6 +407,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.obj_inspect = sp_obj_inspect_fn;
   fx_kernel_hooks.class_is_module = sp_class_is_module_fn;
   fx_kernel_hooks.class_kind_of_name = sp_class_kind_of_name_fn;
+  fx_kernel_hooks.class_cmp = sp_class_cmp_fn;
   fx_kernel_hooks.exc_parent = sp_user_exc_parent_fn;
   fx_kernel_hooks.to_ary = sp_obj_to_ary_fn;
   fx_kernel_hooks.to_a = sp_obj_to_a_fn;
@@ -397,6 +424,8 @@ void fx_tu_hooks(void) {
   sp_json_sym_intern_fn = sp_sym_intern;
   sp_sym_intern_n_fn = sp_sym_intern_n;
 #endif
+  sp_json_mk_hash_fn = fx_json_new_hash;
+  sp_json_hash_set_fn = fx_json_hash_set;
   sp_class_name_fn = fx_class_to_s;
   sp_gc_mark_globals_hook = fx_mark_globals;
 }

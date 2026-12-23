@@ -660,3 +660,15 @@ int sp_re_char_alnum(uint32_t cp) {
   return 0;
 #endif
 }
+/* Can the codepoint above ASCII begin a constant's name: an uppercase
+   letter, or a titlecase one, which has a lowercase mapping too (the
+   compiler's question; the runtime asks sp_const_initial_p)? */
+int sp_re_char_const_initial(uint32_t cp) {
+#ifdef RE_UNICODE_CTYPE
+  char buf[MRB_UNI_CASE_MAX_BYTES];
+  return (mrb_re_ctype(cp) & RE_CTYPE_UPPER) || mrb_uni_case_map(MRB_CASE_KIND_LOWER, cp, buf) > 0;
+#else
+  (void)cp;
+  return 0;
+#endif
+}

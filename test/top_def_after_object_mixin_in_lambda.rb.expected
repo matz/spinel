@@ -1,0 +1,8 @@
+:module
+:module
+:module
+:module
+private method 'kb' called for an instance of Integer
+private method 'kb' called for an instance of Integer
+private method 'kb' called for an instance of String
+private method 'kb' called for nil

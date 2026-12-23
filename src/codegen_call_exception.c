@@ -323,15 +323,16 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
   buf_printf(b, ", %s, %s)", hl, od);
 }
 
-static int exc_poly_acc_known(const char *m) {
+static int exc_poly_acc_known(Compiler *c, const char *m) {
   static const char *const T[] = {
     "message", "result", "errno", "error_code", "line", "column",
     "source_encoding_name", "destination_encoding_name", "source_encoding", "destination_encoding",
     "error_char", "error_bytes", "readagain_bytes", "incomplete_input?",
-    "key", "receiver", "args", "private_call?", "signo", "signm",
+    "key", "receiver", "matchee", "args", "private_call?", "signo", "signm",
     "backtrace", "cause", "full_message", "detailed_message", NULL
   };
   if (!m) return 0;
+  if (exc_own_acc(c, m)) return 1;
   for (int i = 0; T[i]; i++) if (sp_streq(T[i], m)) return 1;
   return 0;
 }
@@ -357,6 +358,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* dup/clone copy the whole subclass struct via the GC header size, so
        mutating the copy's ivars leaves the original alone (#2772) */
     if (is_object_copy(name) && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
+      if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), b)) return 1;
       buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc].c_name,
                  is_clone_name(name) ? "clone" : "dup");
       emit_expr(c, recv, b);
@@ -508,7 +510,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
          stays empty), and held as the shared handle a variable carries; any other value through its #to_s, nil
          being no message */
       Buf mh; memset(&mh, 0, sizeof mh);
-      int hm = sm && exc_msg_handle(c, argv[0], &mh);
+      /* (any String message, `(a; s)` too, is held as its object: exc_msg_hold) */
+      int mk = -1, hm = sm && exc_msg_hold(c, argv[0], b, &mh, &mk);
       buf_puts(b, "sp_box_obj(");
       if (hm) buf_puts(b, "sp_exc_attach_msg(");
       if (sm) {
@@ -517,7 +520,9 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       } else buf_printf(b, "sp_exc_exception_poly((sp_Exception *)_t%d.v.p, _t%d", t, ta);
       buf_puts(b, ")");
       if (hm) buf_printf(b, ", %s)", mh.p);
-      buf_printf(b, ", _t%d.cls_id); })", t);
+      buf_printf(b, ", _t%d.cls_id)", t);
+      if (hm) exc_msg_release(b, mk);
+      buf_puts(b, "; })");
       free(mh.p);
       return 1;
     }
@@ -528,7 +533,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      (#3120, #3122). That dispatch's builtin default arm, for a receiver
      none of those classes own, lands here too. */
   if (argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (exc_poly_acc_known(name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
+      (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
       repr_as_ty(c, recv) == TY_POLY) {
     int pu = user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name);
     if (!pu || g_arm.builtin_arm) {
@@ -596,6 +601,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
     emit_expr(c, recv, b);
     buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    int opt = exc_attr_written(c, name, argc) && repr_opt_producer(c, id);   /* (as the call is read, before its receiver is boxed) */
     ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
     int sv_skip = exc_um_skip; exc_um_skip = id;
     /* `e.cause&.m`: the nil test is taken here, and the re-entry is past
@@ -604,8 +610,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     int sn = nt_safe_nav(c->nt, id);
     int sv_sn = g_cg.arm.sn_skip;
     TyKind at = repr_as_ty(c, id);
-    /* an Integer / Float answer is the `&.`'s oint, nil where it stops */
-    int so = sn && oint_kind(at) && repr_opt_producer(c, id);
+    /* an Integer / Float attribute that can be nil, and the `&.`'s answer, is an oint */
+    int so = oint_kind(at) && (sn ? repr_opt_producer(c, id) : opt);
     if (sn) {
       const char *nv = nil_value(at);
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tv, so ? oint_nil(at) : nv ? nv : default_value_from_compiler(c, at));
@@ -1172,15 +1178,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "); SP_GC_ROOT(_t%d); ", tcz);
       g_cg.fn.raise_cz = tcz;
     }
-    if (ac == 0) {
-      /* a bare re-raise keeps the handled exception's own cause (#3745) */
-      if (g_cg.fn.rescue_cls) buf_printf(b, "(sp_reraise_current = 1, sp_raise_cls(%s, %s))", g_cg.fn.rescue_cls, g_cg.fn.rescue_msg);
-      /* outside a rescue the exception in flight is still re-raised: an ensure
-         reached while unwinding carries one (#8374). Without one the message
-         is "" (#3711). */
-      else buf_puts(b, "(sp_cur_handled() ? sp_raise_exc((volatile sp_Exception *)sp_cur_handled())"
-                       " : sp_raise(sp_exc_no_msg))");
-    }
+    if (ac == 0) buf_puts(b, "sp_raise_bare()");
     else if (ac == 1 && nt_type(nt, av[0]) &&
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0]) &&

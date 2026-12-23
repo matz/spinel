@@ -1,0 +1,24 @@
+#<Method: Base#a()>
+#<Method: Base#b=(_)>
+#<Method: Base#total()>
+Base
+Base
+"#<UnboundMethod: Base#a()>"
+#<Method: Sub(Base)#a()>
+#<Method: Sub(Base)#b=(_)>
+#<Method: Sub(Base)#total()>
+Base
+Base
+"#<UnboundMethod: Base#a()>"
+#<Method: Deep(Base)#a()>
+#<Method: Deep(Base)#b=(_)>
+#<Method: Deep(Base)#total()>
+Base
+Base
+"#<UnboundMethod: Base#a()>"
+#<UnboundMethod: Base#b()>
+#<UnboundMethod: Base#a=(_)>
+Base
+#<Method: PairSub(Pair)#x()>
+Pair
+#<Method: Pair#x()>

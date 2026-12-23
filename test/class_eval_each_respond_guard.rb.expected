@@ -1,0 +1,13 @@
+"Hello world"
+String
+"HELLO WORLD"
+"hello worl"
+false
+[:capitalize, :capitalize!, :chomp, :chomp!, :html_unsafe?, :swapcase, :swapcase!]
+false
+true
+"Hello world"
+[]
+[:upcase_x]
+"A"
+false

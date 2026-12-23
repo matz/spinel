@@ -1,0 +1,765 @@
+5
+[50, 51, 0, 97, 98]
+0
+0
+131073
+3
+3
+6
+true
+3
+0
+2
+[0, 97, 98, 116, 101]
+6
+2
+[98, 48]
+8
+cannot specify src_offset for non-IO
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+10
+"abcdefgKLM#"
+10
+"abcdefgstu#"
+11
+"abcdefgKLNO#"
+10
+"abcdefgKLM#"
+10
+"abcdefgstu#"
+11
+"abcdefgKLNO#"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+13
+"abcdefghijKLM#"
+13
+"abcdefghijstu#"
+14
+"abcdefghijKLNO#"
+6
+"34cKLM#hij"
+6
+"34cstu#hij"
+7
+"34cKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+7
+"abcdKLM#ij"
+7
+"abcdstu#ij"
+8
+"abcdKLNO#j"
+5
+"abKLM#ghij"
+5
+"abstu#ghij"
+6
+"abKLNO#hij"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+4
+"aKLM#fghij"
+4
+"astu#fghij"
+5
+"aKLNO#ghij"
+5
+"abKLM#ghij"
+5
+"abstu#ghij"
+6
+"abKLNO#hij"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+10
+"abcdefgKLM#"
+10
+"abcdefgstu#"
+11
+"abcdefgKLNO#"
+10
+"abcdefgKLM#"
+10
+"abcdefgstu#"
+11
+"abcdefgKLNO#"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+13
+"abcdefghijKLM#"
+13
+"abcdefghijstu#"
+14
+"abcdefghijKLNO#"
+6
+"34cKLM#hij"
+6
+"34cstu#hij"
+7
+"34cKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+7
+"abcdKLM#ij"
+7
+"abcdstu#ij"
+8
+"abcdKLNO#j"
+5
+"abKLM#ghij"
+5
+"abstu#ghij"
+6
+"abKLNO#hij"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+4
+"aKLM#fghij"
+4
+"astu#fghij"
+5
+"aKLNO#ghij"
+5
+"abKLM#ghij"
+5
+"abstu#ghij"
+6
+"abKLNO#hij"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+10
+"abcdefgKLM#"
+10
+"abcdefgstu#"
+11
+"abcdefgKLNO#"
+10
+"abcdefgKLM#"
+10
+"abcdefgstu#"
+11
+"abcdefgKLNO#"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+13
+"abcdefghijKLM#"
+13
+"abcdefghijstu#"
+14
+"abcdefghijKLNO#"
+6
+"34cKLM#hij"
+6
+"34cstu#hij"
+7
+"34cKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+7
+"abcdKLM#ij"
+7
+"abcdstu#ij"
+8
+"abcdKLNO#j"
+5
+"abKLM#ghij"
+5
+"abstu#ghij"
+6
+"abKLNO#hij"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+4
+"aKLM#fghij"
+4
+"astu#fghij"
+5
+"aKLNO#ghij"
+5
+"abKLM#ghij"
+5
+"abstu#ghij"
+6
+"abKLNO#hij"
+8
+"abcdeKLM#j"
+8
+"abcdestu#j"
+9
+"abcdeKLNO#"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+6
+"abcKLM#hij"
+6
+"abcstu#hij"
+7
+"abcKLNO#ij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+3
+"KLM#efghij"
+3
+"stu#efghij"
+4
+"KLNO#fghij"
+["ab\n", 3]
+["a", 1]
+["ab\n", "cdef"]
+["a", "b\ncd"]
+["ab\n", "cdefg\n"]
+["a", "b\n"]
+["ab\n", "cde"]
+["a", "b\nc"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["g\nh", 10]
+["g", 8]
+["g\nh", "ijkl"]
+["g", "\nhij"]
+["g\nh", "ijklmn\n"]
+["g", "\n"]
+["g\nh", "ijk"]
+["g", "\nhi"]
+["efg", 8]
+["e", 6]
+["efg", "\nhij"]
+["e", "fg\nh"]
+["efg", "\n"]
+["e", "fg\n"]
+["efg", "\nhi"]
+["e", "fg\n"]
+["", 30]
+["", 30]
+["", nil]
+["", nil]
+["", nil]
+["", nil]
+:eof
+:eof
+["\ncd", 5]
+["\n", 3]
+["\ncd", "efg\n"]
+["\n", "cdef"]
+["\ncd", "efg\n"]
+["\n", "cdefg\n"]
+["\ncd", "efg"]
+["\n", "cde"]
+["fg\n", 9]
+["f", 7]
+["fg\n", "hijk"]
+["f", "g\nhi"]
+["fg\n", "hijklmn\n"]
+["f", "g\n"]
+["fg\n", "hij"]
+["f", "g\nh"]
+["b\nc", 4]
+["b", 2]
+["b\nc", "defg"]
+["b", "\ncde"]
+["b\nc", "defg\n"]
+["b", "\n"]
+["b\nc", "def"]
+["b", "\ncd"]
+["\ncd", 5]
+["\n", 3]
+["\ncd", "efg\n"]
+["\n", "cdef"]
+["\ncd", "efg\n"]
+["\n", "cdefg\n"]
+["\ncd", "efg"]
+["\n", "cde"]
+["fg\n", 9]
+["f", 7]
+["fg\n", "hijk"]
+["f", "g\nhi"]
+["fg\n", "hijklmn\n"]
+["f", "g\n"]
+["fg\n", "hij"]
+["f", "g\nh"]
+["Zb\n", 3]
+["Z", 1]
+["Zb\n", "cdef"]
+["Z", "b\ncd"]
+["Zb\n", "cdefg\n"]
+["Z", "b\n"]
+["Zb\n", "cde"]
+["Z", "b\nc"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["Zab", 2]
+["Z", 0]
+["Zab", "\ncde"]
+["Z", "ab\nc"]
+["Zab", "\n"]
+["Z", "ab\n"]
+["Zab", "\ncd"]
+["Z", "ab\n"]
+["ab\n", 3]
+["a", 1]
+["ab\n", "cdef"]
+["a", "b\ncd"]
+["ab\n", "cdefg\n"]
+["a", "b\n"]
+["ab\n", "cde"]
+["a", "b\nc"]
+["Zcd", 5]
+["Z", 3]
+["Zcd", "efg\n"]
+["Z", "cdef"]
+["Zcd", "efg\n"]
+["Z", "cdefg\n"]
+["Zcd", "efg"]
+["Z", "cde"]
+["ab\n", 3]
+["a", 1]
+["ab\n", "cdef"]
+["a", "b\ncd"]
+["ab\n", "cdefg\n"]
+["a", "b\n"]
+["ab\n", "cde"]
+["a", "b\nc"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["g\nh", 10]
+["g", 8]
+["g\nh", "ijkl"]
+["g", "\nhij"]
+["g\nh", "ijklmn\n"]
+["g", "\n"]
+["g\nh", "ijk"]
+["g", "\nhi"]
+["efg", 8]
+["e", 6]
+["efg", "\nhij"]
+["e", "fg\nh"]
+["efg", "\n"]
+["e", "fg\n"]
+["efg", "\nhi"]
+["e", "fg\n"]
+["", 30]
+["", 30]
+["", nil]
+["", nil]
+["", nil]
+["", nil]
+:eof
+:eof
+["\ncd", 5]
+["\n", 3]
+["\ncd", "efg\n"]
+["\n", "cdef"]
+["\ncd", "efg\n"]
+["\n", "cdefg\n"]
+["\ncd", "efg"]
+["\n", "cde"]
+["fg\n", 9]
+["f", 7]
+["fg\n", "hijk"]
+["f", "g\nhi"]
+["fg\n", "hijklmn\n"]
+["f", "g\n"]
+["fg\n", "hij"]
+["f", "g\nh"]
+["b\nc", 4]
+["b", 2]
+["b\nc", "defg"]
+["b", "\ncde"]
+["b\nc", "defg\n"]
+["b", "\n"]
+["b\nc", "def"]
+["b", "\ncd"]
+["\ncd", 5]
+["\n", 3]
+["\ncd", "efg\n"]
+["\n", "cdef"]
+["\ncd", "efg\n"]
+["\n", "cdefg\n"]
+["\ncd", "efg"]
+["\n", "cde"]
+["fg\n", 9]
+["f", 7]
+["fg\n", "hijk"]
+["f", "g\nhi"]
+["fg\n", "hijklmn\n"]
+["f", "g\n"]
+["fg\n", "hij"]
+["f", "g\nh"]
+["Zb\n", 3]
+["Z", 1]
+["Zb\n", "cdef"]
+["Z", "b\ncd"]
+["Zb\n", "cdefg\n"]
+["Z", "b\n"]
+["Zb\n", "cde"]
+["Z", "b\nc"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["Zab", 2]
+["Z", 0]
+["Zab", "\ncde"]
+["Z", "ab\nc"]
+["Zab", "\n"]
+["Z", "ab\n"]
+["Zab", "\ncd"]
+["Z", "ab\n"]
+["ab\n", 3]
+["a", 1]
+["ab\n", "cdef"]
+["a", "b\ncd"]
+["ab\n", "cdefg\n"]
+["a", "b\n"]
+["ab\n", "cde"]
+["a", "b\nc"]
+["Zcd", 5]
+["Z", 3]
+["Zcd", "efg\n"]
+["Z", "cdef"]
+["Zcd", "efg\n"]
+["Z", "cdefg\n"]
+["Zcd", "efg"]
+["Z", "cde"]
+["ab\n", 3]
+["a", 1]
+["ab\n", "cdef"]
+["a", "b\ncd"]
+["ab\n", "cdefg\n"]
+["a", "b\n"]
+["ab\n", "cde"]
+["a", "b\nc"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["g\nh", 10]
+["g", 8]
+["g\nh", "ijkl"]
+["g", "\nhij"]
+["g\nh", "ijklmn\n"]
+["g", "\n"]
+["g\nh", "ijk"]
+["g", "\nhi"]
+["efg", 8]
+["e", 6]
+["efg", "\nhij"]
+["e", "fg\nh"]
+["efg", "\n"]
+["e", "fg\n"]
+["efg", "\nhi"]
+["e", "fg\n"]
+["", 30]
+["", 30]
+["", nil]
+["", nil]
+["", nil]
+["", nil]
+:eof
+:eof
+["\ncd", 5]
+["\n", 3]
+["\ncd", "efg\n"]
+["\n", "cdef"]
+["\ncd", "efg\n"]
+["\n", "cdefg\n"]
+["\ncd", "efg"]
+["\n", "cde"]
+["fg\n", 9]
+["f", 7]
+["fg\n", "hijk"]
+["f", "g\nhi"]
+["fg\n", "hijklmn\n"]
+["f", "g\n"]
+["fg\n", "hij"]
+["f", "g\nh"]
+["b\nc", 4]
+["b", 2]
+["b\nc", "defg"]
+["b", "\ncde"]
+["b\nc", "defg\n"]
+["b", "\n"]
+["b\nc", "def"]
+["b", "\ncd"]
+["\ncd", 5]
+["\n", 3]
+["\ncd", "efg\n"]
+["\n", "cdef"]
+["\ncd", "efg\n"]
+["\n", "cdefg\n"]
+["\ncd", "efg"]
+["\n", "cde"]
+["fg\n", 9]
+["f", 7]
+["fg\n", "hijk"]
+["f", "g\nhi"]
+["fg\n", "hijklmn\n"]
+["f", "g\n"]
+["fg\n", "hij"]
+["f", "g\nh"]
+["Zb\n", 3]
+["Z", 1]
+["Zb\n", "cdef"]
+["Z", "b\ncd"]
+["Zb\n", "cdefg\n"]
+["Z", "b\n"]
+["Zb\n", "cde"]
+["Z", "b\nc"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["cde", 6]
+["c", 4]
+["cde", "fg\nh"]
+["c", "defg"]
+["cde", "fg\n"]
+["c", "defg\n"]
+["cde", "fg\n"]
+["c", "def"]
+["Zab", 2]
+["Z", 0]
+["Zab", "\ncde"]
+["Z", "ab\nc"]
+["Zab", "\n"]
+["Z", "ab\n"]
+["Zab", "\ncd"]
+["Z", "ab\n"]
+["ab\n", 3]
+["a", 1]
+["ab\n", "cdef"]
+["a", "b\ncd"]
+["ab\n", "cdefg\n"]
+["a", "b\n"]
+["ab\n", "cde"]
+["a", "b\nc"]
+["Zcd", 5]
+["Z", 3]
+["Zcd", "efg\n"]
+["Z", "cdef"]
+["Zcd", "efg\n"]
+["Z", "cdefg\n"]
+["Zcd", "efg"]
+["Z", "cde"]
+"g\nh"
+"cannot specify src_offset for non-IO"
+0

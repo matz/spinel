@@ -202,15 +202,40 @@ static int vp_paren_not_one(const NodeTable *nt, int node) {
   return cnt != 1;
 }
 
-static VpStep vp_step(VpWalk *w, VpItem *cur) {
+/* True when a node of kind k can ever peel, branch, emit VPK_JUMP, or expand
+   under VP_WRITES. Every other kind is an immediate VPK_EXPR leaf at root. */
+static inline int vp_is_active_kind(NodeKind k, unsigned flags) {
+  switch (k) {
+  case NK_ParenthesesNode:
+  case NK_StatementsNode:
+  case NK_ElseNode:
+  case NK_InNode:
+  case NK_IfNode:
+  case NK_UnlessNode:
+  case NK_CaseNode:
+  case NK_CaseMatchNode:
+  case NK_BeginNode:
+  case NK_RescueNode:
+  case NK_RescueModifierNode:
+  case NK_OrNode:
+  case NK_AndNode:
+  case NK_ReturnNode:
+  case NK_NextNode:
+  case NK_BreakNode:
+    return 1;
+  default:
+    return (flags & VP_WRITES) ? vp_write_kind(k) != VPW_NONE : 0;
+  }
+}
+
+static VpStep vp_step(VpWalk *w, VpItem *cur, NodeKind k) {
   const NodeTable *nt = w->nt;
-  if ((w->flags & VP_PARENS_ONLY) &&
-      (nt_kind(nt, cur->node) == NK_ElseNode || nt_kind(nt, cur->node) == NK_InNode))
+  if ((w->flags & VP_PARENS_ONLY) && (k == NK_ElseNode || k == NK_InNode))
     return VPSTEP_LEAF;
-  if ((w->flags & VP_PAREN_ONE) && nt_kind(nt, cur->node) == NK_ParenthesesNode &&
+  if ((w->flags & VP_PAREN_ONE) && k == NK_ParenthesesNode &&
       vp_paren_not_one(nt, cur->node))
     return VPSTEP_LEAF;
-  switch (nt_kind(nt, cur->node)) {
+  switch (k) {
 #include "value_pos_arms.inc"
   /* ---- hand-written arms, one per `role: hand` entry of value_edges.yml ---- */
   case NK_BeginNode:
@@ -226,13 +251,15 @@ static VpStep vp_step(VpWalk *w, VpItem *cur) {
   case NK_BreakNode:
     return vp_jump(w, cur, VP_FOLLOW_BREAK);
   default:
-    switch (vp_write_kind(nt_kind(nt, cur->node))) {
-    case VPW_PLAIN:
-      return vp_write(w, cur);
-    case VPW_LOGICAL:
-      return vp_logical_write(w, cur);
-    default:
-      break;
+    if (w->flags & VP_WRITES) {
+      switch (vp_write_kind(k)) {
+      case VPW_PLAIN:
+        return vp_write(w, cur);
+      case VPW_LOGICAL:
+        return vp_logical_write(w, cur);
+      default:
+        break;
+      }
     }
     break;
   }
@@ -242,8 +269,7 @@ static VpStep vp_step(VpWalk *w, VpItem *cur) {
 /* The operands of `a || b` and `a && b` have just been pushed, the left one
    last: it is the value of `||` only when truthy, and of `&&` (when the left
    side is a position at all) only when falsy. */
-static void vp_mark_left(VpWalk *w, int node) {
-  NodeKind k = nt_kind(w->nt, node);
+static void vp_mark_left(VpWalk *w, NodeKind k) {
   if (k == NK_OrNode) w->items[w->n - 1].reach |= VPR_TRUTHY;
   else if (k == NK_AndNode && (w->flags & VP_AND_LEFT)) w->items[w->n - 1].reach |= VPR_FALSY;
 }
@@ -258,15 +284,16 @@ static int vp_visit(VpWalk *w, VpItem cur) {
       return vp_emit(w, &cur, VPK_GAVE_UP);
     }
     if (w->seen) w->seen[cur.node] = 1;
+    NodeKind k = nt_kind(w->nt, cur.node);
     if ((w->flags & VP_LOGIC_NODES) && (w->shapes & VPS_LOGIC) &&
-        (nt_kind(w->nt, cur.node) == NK_OrNode || nt_kind(w->nt, cur.node) == NK_AndNode) &&
+        (k == NK_OrNode || k == NK_AndNode) &&
         vp_emit(w, &cur, VPK_EXPR))
       return 1;
-    switch (vp_step(w, &cur)) {
+    switch (vp_step(w, &cur, k)) {
     case VPSTEP_PEEL:
       continue;
     case VPSTEP_EXPANDED:
-      vp_mark_left(w, cur.node);
+      vp_mark_left(w, k);
       return 0;
     case VPSTEP_JUMP:
       return vp_emit(w, &cur, VPK_JUMP);
@@ -297,6 +324,10 @@ static int vp_walk(const NodeTable *nt, int root, unsigned flags, VpFn fn, void 
 }
 
 int for_each_value_position(const NodeTable *nt, int root, unsigned flags, VpFn fn, void *ud) {
+  if (root >= 0 && root < nt->count && !vp_is_active_kind(nt_kind(nt, root), flags)) {
+    VpLeaf lf = { root, VPK_EXPR, -1, 0, 0, 0 };
+    return fn(&lf, ud);
+  }
   return vp_walk(nt, root, flags, fn, ud, NULL);
 }
 
@@ -313,10 +344,49 @@ static int vp1_leaf(const VpLeaf *leaf, void *ud) {
 }
 
 Vp1Kind vp_one(const NodeTable *nt, int root, unsigned flags, int *node) {
-  Vp1State o = { 0, 0, 0, -1 };
   *node = -1;
   if (root < 0) return VP1_MANY;
-  for_each_value_position(nt, root, flags, vp1_leaf, &o);
+  unsigned shapes = vp_shapes(flags);
+  if (shapes == 0 && !(flags & (VP_WRITES | VP_FOLLOW_RETURN | VP_FOLLOW_NEXT | VP_FOLLOW_BREAK))) {
+    /* Wrappers-only walk (VPS_NONE, optionally VP_PARENS_ONLY / VP_PAREN_ONE):
+       peel directly without allocating a VpWalk frame or indirect callback. */
+    long budget = nt->count;
+    int cur = root;
+    for (;;) {
+      if (cur < 0) return VP1_NIL;
+      if (--budget < 0) return VP1_MANY;
+      switch (nt_kind(nt, cur)) {
+      case NK_ParenthesesNode:
+        if ((flags & VP_PAREN_ONE) && vp_paren_not_one(nt, cur)) { *node = cur; return VP1_NODE; }
+        cur = nt_ref(nt, cur, "body");
+        continue;
+      case NK_StatementsNode: {
+        int an = 0;
+        const int *av = nt_arr(nt, cur, "body", &an);
+        cur = an > 0 ? av[an - 1] : -1;
+        continue;
+      }
+      case NK_ElseNode:
+      case NK_InNode:
+        if (flags & VP_PARENS_ONLY) { *node = cur; return VP1_NODE; }
+        cur = nt_ref(nt, cur, "statements");
+        continue;
+      case NK_ReturnNode:
+      case NK_NextNode:
+      case NK_BreakNode:
+        return VP1_MANY;
+      default:
+        *node = cur;
+        return VP1_NODE;
+      }
+    }
+  }
+  if (root < nt->count && !vp_is_active_kind(nt_kind(nt, root), flags)) {
+    *node = root;
+    return VP1_NODE;
+  }
+  Vp1State o = { 0, 0, 0, -1 };
+  vp_walk(nt, root, flags, vp1_leaf, &o, NULL);
   if (o.many || !o.seen) return VP1_MANY;
   if (o.nil) return VP1_NIL;
   *node = o.node;
@@ -383,11 +453,11 @@ static int vp_up_hand(const NodeTable *nt, int p, int child, unsigned flags, uns
 }
 
 static int vp_up_edge(const NodeTable *nt, int p, int child, unsigned flags, unsigned shapes) {
-  if ((flags & VP_PARENS_ONLY) &&
-      (nt_kind(nt, p) == NK_ElseNode || nt_kind(nt, p) == NK_InNode)) return VPE_NONE;
-  if ((flags & VP_PAREN_ONE) && nt_kind(nt, p) == NK_ParenthesesNode && vp_paren_not_one(nt, p))
+  NodeKind k = nt_kind(nt, p);
+  if ((flags & VP_PARENS_ONLY) && (k == NK_ElseNode || k == NK_InNode)) return VPE_NONE;
+  if ((flags & VP_PAREN_ONE) && k == NK_ParenthesesNode && vp_paren_not_one(nt, p))
     return VPE_NONE;
-  switch (nt_kind(nt, p)) {
+  switch (k) {
 #include "value_pos_edges.inc"
   default:
     break;
@@ -424,19 +494,20 @@ VpUpKind vp_climb(const NodeTable *nt, const int *par, int node, unsigned flags,
     up->node = cur; up->parent = p; up->branches = branches; up->reach = reach;
     if (p < 0) return up->kind = VPU_ROOT;
     if (--budget < 0) return up->kind = VPU_GAVE_UP;
-    if (nt_kind(nt, p) == NK_ArgumentsNode) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ArgumentsNode) {
       int jump = vp_jump_of(nt, par, p, cur, flags);
       if (jump >= 0) { up->parent = jump; return up->kind = VPU_JUMP; }
       return up->kind = VPU_ENDED;
     }
     int e = vp_up_edge(nt, p, cur, flags, shapes);
     if (e == VPE_NONE)
-      return up->kind = nt_kind(nt, p) == NK_StatementsNode ? VPU_DROPPED : VPU_ENDED;
+      return up->kind = pk == NK_StatementsNode ? VPU_DROPPED : VPU_ENDED;
     if (e == VPE_BRANCH) branches++;
     /* a left operand is the value of `||` when truthy, of `&&` when falsy */
-    if (cur == nt_ref(nt, p, "left")) {
-      if (nt_kind(nt, p) == NK_OrNode) reach |= VPR_TRUTHY;
-      else if (nt_kind(nt, p) == NK_AndNode) reach |= VPR_FALSY;
+    if ((pk == NK_OrNode || pk == NK_AndNode) && cur == nt_ref(nt, p, "left")) {
+      if (pk == NK_OrNode) reach |= VPR_TRUTHY;
+      else reach |= VPR_FALSY;
     }
     cur = p;
   }

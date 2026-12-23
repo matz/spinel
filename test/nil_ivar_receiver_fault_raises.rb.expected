@@ -1,0 +1,10 @@
+[0, NoMethodError, 11, 12, nil]
+[1, NoMethodError, 11, 12, nil]
+[2, NoMethodError, 11, 12, nil]
+[3, NoMethodError, 11, 12, nil]
+[4, NoMethodError, 11, 12, nil]
+[5, NoMethodError, 11, 12, nil]
+6
+"s199"
+[1, 3, 4, 5, 6, 4]
+12

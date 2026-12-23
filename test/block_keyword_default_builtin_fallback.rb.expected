@@ -1,0 +1,70 @@
+hfetch1: [3]
+hfetch2: [2, [3]]
+hfetch3: [[3], {}]
+hdel1: [3]
+hdel2: [2, [3]]
+hdel3: [[3], {}]
+hfv1: [[3]]
+hfv2: [[2, [3]]]
+hfv3: [[[3], {}]]
+hdp1: [3]
+hdp2: [5, [3]]
+hdp3: [[3], {}]
+afetch1: [3]
+afetch2: [5, [3]]
+afetch3: [[3], {}]
+adel1: [3]
+adel2: [2, [3]]
+adel3: [[3], {}]
+aidx1: 0
+aidx2: 1
+aidx3: 0
+afill1: [[3], [3]]
+afill2: [[0, [3]], [1, [3]]]
+afill3: [[[3], {}], [[3], {}]]
+anew1: [[3], [3]]
+anew2: [[0, [3]], [1, [3]]]
+anew3: [[[3], {}], [[3], {}]]
+times1: [[3], [3]]
+times2: [[0, [3]], [1, [3]]]
+times3: [[[3], {}], [[3], {}]]
+upto1: [[3], [3]]
+upto2: [[1, [3]], [2, [3]]]
+upto3: [[[3], {}], [[3], {}]]
+step1: [[3], [3]]
+step2: [[1, [3]], [3, [3]]]
+step3: [[[3], {}], [[3], {}]]
+gsub1: "zb"
+gsub2: "azb"
+gsub3: "z0b"
+each_char1: [[3], [3]]
+each_char2: [["a", [3]], ["b", [3]]]
+each_char3: [[[3], {}], [[3], {}]]
+struct1: [[3], [3]]
+struct2: [[1, [3]], [2, [3]]]
+struct3: [[[3], {}], [[3], {}]]
+each1: [[3], [3]]
+map2: [[1, [3]], [2, [3]]]
+hsel3: {1 => 2}
+heach2: [[[1, 2], [3]]]
+sub1: "zb"
+sub2: "azb"
+gsubb3: "z0b"
+subb1: "aq"
+gsubs1: "zbz"
+scan1: [1, 1]
+sfetch1: "d"
+sfetch2: "9d"
+sdel1: "d"
+ffetch1: 2.5
+hsfetch1: 4
+hsfetch2: ["b", 4]
+hsdel1: 4
+hnfetch1: 4
+hpfetch1: 4
+hpdel2: [:z, 4]
+used: 20
+scan2: [["a", 1], ["b", 1]]
+scan3: [[1, {}], [1, {}]]
+scan4: ["ab", [1, 1]]
+scan5: [1]

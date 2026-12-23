@@ -1,0 +1,4 @@
+undefined method 'rindex' for nil
+undefined method 'rindex' for an instance of Range
+undefined method 'rindex' for an instance of Hash
+2

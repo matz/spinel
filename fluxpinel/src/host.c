@@ -140,8 +140,11 @@ static int fx_extm_scope_live(sp_int scope) {
    the record: another thread of the walker runs while this one leaves the
    kernel. Only the thread of the call writes the record (live). Answers
    the value of the block or of the jump, and the jump in *ctl. */
-static sp_RbVal fx_extm_block_yield(FxExtmBlock *xb, int live, int argc, sp_RbVal *argv, FxCtl *ctl) {
-  sp_RbVal r = fx_yield(&xb->proc->b, argc, argv);
+static sp_RbVal fx_extm_block_yield(FxExtmBlock *xb, int live, int argc, sp_RbVal *argv, const sp_RbVal *self,
+                                    FxCtl *ctl) {
+  /* self: the receiver of a compiled instance_eval or instance_exec, or
+     NULL */
+  sp_RbVal r = self ? fx_yield_instance(&xb->proc->b, self, argc, argv, NULL) : fx_yield(&xb->proc->b, argc, argv);
   *ctl = L.ctl;
   if (L.ctl == FX_CTL_NONE) return r;
   if (live) {
@@ -161,6 +164,10 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_SAVE();
   FxExtmBlock *xb = (FxExtmBlock *)cap;
   SP_GC_ROOT(xb);
+  /* the self that a compiled instance_eval bound (sp_ie_bind): taken
+     first, before anything enters another Proc */
+  const int bound = sp_ie_rself_bound();  sp_RbVal self = sp_ie_rself(sp_box_nil());
+  SP_GC_ROOT_RBVAL(self);
   /* the channel of the arguments serves the next call of a Proc too */
   sp_RbVal argv[SP_PROC_ARG_SLOTS];
   int n = argc > SP_PROC_ARG_SLOTS ? SP_PROC_ARG_SLOTS : (int)argc;
@@ -171,7 +178,7 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
   const int live = fx_extm_scope_live(xb->scope);
   sp_RbVal r = sp_box_nil();
   FxCtl ctl = FX_CTL_NONE;
-  FX_LOCKED(r = fx_extm_block_yield(xb, live, n, argv, &ctl));
+  FX_LOCKED(r = fx_extm_block_yield(xb, live, n, argv, bound ? &self : NULL, &ctl));
   if (ctl == FX_CTL_RETURN && !live) sp_raise_cls("LocalJumpError", "unexpected return");
   /* the runtime raises LocalJumpError (break from proc-closure) for a
      scope that is not live */
@@ -192,7 +199,10 @@ static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, 
   xb->proc = (FxProc *)pv.v.p;
   xb->ctl = FX_CTL_NONE;
   SP_GC_ROOT(xb);
-  sp_RbVal b = sp_box_proc(sp_proc_new((void *)fx_extm_block_fn, xb, sp_bm_cap_scan));
+  sp_Proc *bp = sp_proc_new((void *)fx_extm_block_fn, xb, sp_bm_cap_scan);
+  /* a compiled instance_eval hands its receiver to fx_extm_block_fn */
+  bp->ie_cls = -1;
+  sp_RbVal b = sp_box_proc(bp);
   SP_GC_ROOT_RBVAL(b);
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
@@ -348,6 +358,29 @@ sp_RbVal fx_api_call(sp_RbVal obj, const char *name, sp_RbVal args) {
   sp_RbVal r;
   FX_LOCKED(r = fx_send(obj, name, argc, argv));
   return r;
+}
+
+/* Fluxpinel.defines?(obj, name): the walker runs the method name of obj
+   itself, an object of the kernel: a def or a define_method of code that
+   the walker ran, in a class other than Object, Kernel and BasicObject.
+   A method of the kernel (a row of the table of --ext-class) is none.
+   `xpin compile --select` asks it ahead of a send with a name of the run
+   (lib/fluxpinel/xpin/select/sends.rb): a compiled send does not see such
+   a method. */
+static int fx_api_defines_in(sp_RbVal obj, const char *name) {
+  if (!fx_is_kernel_object(obj)) return 0;
+  const FxMethod *m = fx_find_method(fx_lookup_class(obj), fx_name_sym(name));
+  if (!m || m->kind == FX_M_EXTM || m->kind == FX_M_ENTRY || m->kind == FX_M_BUILTIN) return 0;
+  return m->owner != L.object && strcmp(m->owner->name, "Kernel") && strcmp(m->owner->name, "BasicObject");
+}
+
+sp_bool fx_api_defines(sp_RbVal obj, const char *name) {
+  SP_GC_ROOT_RBVAL(obj);
+  SP_GC_ROOT_STR(name);
+  fx_api_check();
+  int has;
+  FX_LOCKED(has = fx_api_defines_in(obj, name));
+  return has ? TRUE : FALSE;
 }
 
 /* Fluxpinel.constant(mod, name, value): the constant name of the module

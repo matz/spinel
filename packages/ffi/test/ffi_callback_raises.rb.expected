@@ -1,0 +1,18 @@
+every: ArgumentError every
+true
+[0, 1, 2, 3]
+first: returned nil
+one: KeyError one
+after: returned a pointer
+type: TypeError no implicit conversion of String into Integer
+exit: SystemExit exit
+rescued inner
+nested: returned a pointer
+through: RuntimeError deep
+throw: returned 7
+return: returned 9
+clean: returned a pointer
+function: IndexError f3
+[false, "t1", false, "t3"]
+[0, 0, 0, 0, 0, 0, 0, 0]
+true

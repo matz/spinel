@@ -41,7 +41,7 @@ Pl.v: def#15 runs=never def#18 runs=never end=yes
 Pl.bump: def#16 runs=#17 end=yes
 opaque Pl: opaque#17
 versions Iv.v: def#4..#8 seen=unknown, def#8..end seen=def#8; 6 of the name
-versions Gv.v: def#10..#13 seen=unknown, def#13..end seen=def#13; 6 of the name
+versions Gv.v: def#10..#13 seen=def#10, def#13..end seen=def#13; 6 of the name
 versions Pl.v: def#15..#18 seen=def#15, def#18..end seen=def#18 idle; 6 of the name
 post: after #18
 extent def ** line 12: from=never sure=never count=zero kept=no

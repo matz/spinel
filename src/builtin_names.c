@@ -3367,6 +3367,19 @@ static const LowerRow lower_rows[] = {
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "TCPServer", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "TCPSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UDPSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UNIXServer", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UNIXSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
   /* File.foreach(path).first(n): the first n lines, read one at a time */
   { LR_FOREACH_FIRST, "first", LR_RECV_CALL, "foreach", "File", NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS,
     1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, "__sp_foreach_first", "builtins/file_foreach_first" },

@@ -979,6 +979,7 @@ enum {
   LR_KERNEL_GEM,       /* desugar_kernel_gem */
   LR_POPEN_BLOCK,      /* desugar_io_popen_block */
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
+  LR_SOCKET_OPEN_BLOCK,   /* desugar_socket_open */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
   LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */

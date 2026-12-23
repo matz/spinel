@@ -10598,10 +10598,10 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       if (sym && sym[0] == '@') {
         TyKind uni = TY_UNKNOWN;
         for (int ci = 0; ci < c->nclasses; ci++) {
-          if (!c->classes[ci].instantiated && !class_value_escapes(c, ci) &&
-              ci != c->toplevel_class) continue;
           int iv = comp_ivar_index(&c->classes[ci], sym);
           if (iv < 0 || (c->classes[ci].is_struct && iv < c->classes[ci].nmembers)) continue;
+          if (!c->classes[ci].instantiated && ci != c->toplevel_class &&
+              !class_value_escapes(c, ci)) continue;
           TyKind t = ivar_value_ty(&c->classes[ci], iv);
           if (uni == TY_UNKNOWN) uni = t;
           else if (uni != t) { uni = TY_POLY; break; }

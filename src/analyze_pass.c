@@ -12121,94 +12121,315 @@ static void vho_mark_desc(Compiler *c, char *esc, int cls) {
    constant naming it, `self` in its class body or in a class method of it or
    an ancestor. `.class`, `superclass` or `singleton_class` handed on, and
    the reflective readers (`const_get`, `subclasses`, an `inherited` hook),
-   are taken to hand out any class. */
-static struct { char *esc; int n, count, round, used_infer, computing; } cve_cache = { NULL, -1, -1, -1, 0, 0 };
+   are taken to hand out any class.
+   Split into a structural base (rebuilt only when AST/class/scope/table
+   stamps move) and a tiny per-round evaluation of handed-on `.class`
+   receivers and potential Object/Kernel/BasicObject reopen calls. */
+typedef struct { int u, p, bself; } CveReopenCand;
+enum { CVE_STAMP_N = ELAB_REF_MEMO_N + 19 };
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  int frame, valid, all;
+  unsigned long stamp[CVE_STAMP_N];
+  unsigned long gen;
+  char *esc;
+  int *infer_rcs, ninfer, cinfer;
+  CveReopenCand *reopen;
+  int nreopen, creopen;
+} cve_base;
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  char *esc;
+  int frame, round, used_infer, computing;
+  unsigned long base_gen;
+  unsigned long stamp[CVE_STAMP_N];
+} cve_cache = { NULL, NULL, NULL, -1, -1, 0, 0, 0, { 0 } };
 
 int class_value_escapes_used_infer(void) { return cve_cache.used_infer; }
 
-int class_value_escapes(Compiler *c, int cid) {
+static int cve_fill_stamp(Compiler *c, unsigned long s[CVE_STAMP_N], int *out_recorded) {
+  int frame = elab_ref_memo_state(c, s);
+  if (!frame) {
+    ElabStamp est = elab_stamp(c);
+    memset(s, 0, sizeof(unsigned long) * ELAB_REF_MEMO_N);
+    s[0] = elab_hgen(c);
+    s[1] = (unsigned long)elab_map_builds(c);
+    s[2] = (unsigned long)est.rec;
+    s[3] = (unsigned long)est.nhist;
+    s[4] = (unsigned long)est.ncls;
+    s[5] = (unsigned long)est.recorded;
+    s[6] = (unsigned long)est.building;
+    if (out_recorded) *out_recorded = est.recorded != 0;
+  }
+  else if (out_recorded) {
+    *out_recorded = 1;
+  }
   const NodeTable *nt = c->nt;
-  if (cid < 0 || cid >= c->nclasses) return 1;
-  /* Re-entrant call from infer_type while the table is mid-build:
-     answer conservatively so no partially populated cache entry is observed. */
-  if (cve_cache.computing) { infer_memo_recursion_cut(); return 1; }
-  /* recomputed once per fixpoint round: the receiver types the `.class`
-     narrowing below reads settle as the rounds go */
-  if (cve_cache.esc && cve_cache.n == c->nclasses && cve_cache.count == nt->count && cve_cache.round == g_fixpoint_total_rounds)
-    return cve_cache.esc[cid];
-  char *esc = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
-  int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
-  int *home = (int *)sp_xmalloc(sizeof(int) * nn);
-  int *body_self = (int *)sp_xmalloc(sizeof(int) * nn);
-  int used_infer = 0;
-  cve_cache.computing = 1;
-  for (int u = 0; u < nt->count; u++) parent[u] = home[u] = body_self[u] = -1;
-  {
-    const NodeKind bkinds[3] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
-    for (int ki = 0; ki < 3; ki++) {
-      NodeKind k = bkinds[ki];
-      NT_FOREACH_KIND(nt, k, u) {
-        int owner = -2;   /* a singleton class body's self: any class */
-        if (k != NK_SingletonClassNode) {
-          owner = elab_header_class(c, u, NULL, NULL);
-          if (owner < 0) owner = -2;
-        }
-        mark_body_self(nt, nt_ref(nt, u, "body"), owner, body_self, 0);
+  unsigned long *t = s + ELAB_REF_MEMO_N;
+  t[0] = c->repr_sealed ? 0 : nt->version;
+  t[1] = c->repr_sealed ? 0 : nt->edits;
+  t[2] = (unsigned long)nt->count;
+  t[3] = (unsigned long)c->nclasses; t[4] = (unsigned long)c->nscopes;
+  t[5] = c->scope_edit_gen; t[6] = (unsigned long)c->nscope_rewrites;
+  t[7] = comp_class_shape_gen(); t[8] = (unsigned long)c->mixin_gen;
+  t[9] = comp_class_path_gen(); t[10] = comp_scope_index_gen();
+  t[11] = comp_table_gen; t[12] = c->cls_pool_gen;
+  t[13] = (unsigned long)c->nconsts; t[14] = c->node_class_sets;
+  t[15] = c->node_class_gen; t[16] = (unsigned long)c->node_class_ready;
+  t[17] = (unsigned long)c->ntoplevel_includes;
+  t[18] = (unsigned long)an_builtin_only_p();
+  return frame;
+}
+
+/* Collect method and alias names reachable on Object / Kernel / BasicObject
+   (or their ancestors, mixins, or top-level includes). Any call whose name
+   (and orig_name, if any) is absent from this set cannot resolve to a
+   UC_REOPEN on an is_object_root class. */
+static void cve_collect_root_reopen_names(Compiler *c, ANameHash *out) {
+  memset(out, 0, sizeof *out);
+  int nc = c->nclasses;
+  if (nc <= 0) return;
+  char *root_cls = (char *)sp_xcalloc((size_t)nc, 1);
+  int any = 0;
+  for (int k = 0; k < nc; k++) {
+    if ((c->classes[k].name && is_object_root(c->classes[k].name)) || k == c->toplevel_class) {
+      root_cls[k] = 1;
+      any = 1;
+    }
+  }
+  for (int i = 0; i < c->ntoplevel_includes; i++) {
+    int k = c->toplevel_includes[i];
+    if (!c->toplevel_extends[i] && k >= 0 && k < nc && !root_cls[k]) {
+      root_cls[k] = 1;
+      any = 1;
+    }
+  }
+  int grew = any;
+  while (grew) {
+    grew = 0;
+    for (int k = 0; k < nc; k++) {
+      if (!root_cls[k]) continue;
+      const ClassInfo *ci = &c->classes[k];
+      if (ci->parent >= 0 && ci->parent < nc && !root_cls[ci->parent]) { root_cls[ci->parent] = 1; grew = 1; }
+      for (int i = 0; i < ci->nincluded_mods; i++) {
+        int m = ci->included_mods[i];
+        if (m >= 0 && m < nc && !root_cls[m]) { root_cls[m] = 1; grew = 1; }
+      }
+      for (int i = 0; i < ci->nprepended_mods; i++) {
+        int m = ci->prepended_mods[i];
+        if (m >= 0 && m < nc && !root_cls[m]) { root_cls[m] = 1; grew = 1; }
+      }
+      for (int i = 0; i < ci->nextended_mods; i++) {
+        int m = ci->extended_mods[i];
+        if (m >= 0 && m < nc && !root_cls[m]) { root_cls[m] = 1; grew = 1; }
       }
     }
   }
-  /* A node a rewrite unwrapped (`(c ? A : B).new` taking the conditional as
-     its receiver) still has the parent it had inside the node left behind,
-     which leads nowhere: the tree hanging from the program gives the parent
-     the code has. Compute local_home(u) in the same DFS. */
-  int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
-  char *seen = (char *)sp_xcalloc(nn, 1);
-  if (nt->root_id >= 0 && nt->root_id < nt->count) {
-    int sp = 0;
-    for (int r = 0; r < nt_nroots(nt); r++) {   /* each file's tree */
-      int rt = nt_root(nt, r);
-      if (rt >= 0 && rt < nt->count && !seen[rt]) { stack[sp++] = rt; seen[rt] = 1; }
-    }
-    while (sp > 0) {
-      int u = stack[--sp];
-      int ch_home = (nt_is_scope_owner_kind(nt_kind(nt, u)) || parent[u] < 0) ? u : home[u];
-      int nr = nt_num_refs(nt, u);
-      for (int i = 0; i < nr; i++) {
-        int ch = nt_ref_at(nt, u, i);
-        if (ch < 0 || ch >= nt->count || seen[ch]) continue;
-        seen[ch] = 1; parent[ch] = u; home[ch] = ch_home; stack[sp++] = ch;
+  for (int k = 0; k < nc; k++) {
+    if (!root_cls[k]) continue;
+    const ClassInfo *ci = &c->classes[k];
+    for (int a = 0; a < ci->naliases; a++)
+      if (ci->alias_new[a]) anh_add(out, ci->alias_new[a]);
+  }
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id >= 0 && (sc->class_id >= nc || !root_cls[sc->class_id])) continue;
+    if (sc->name) anh_add(out, sc->name);
+    if (sc->shadow_user) anh_add(out, sc->shadow_user);
+  }
+  free(root_cls);
+}
+
+/* Literal symbol/string first argument of a `const_get` call, or NULL. */
+static const char *cve_const_get_lit(const NodeTable *nt, int u) {
+  int an;
+  const int *av = nt_call_args(nt, u, &an);
+  if (an < 1) return NULL;
+  NodeKind ak = nt_kind(nt, av[0]);
+  if (ak == NK_SymbolNode) return nt_str(nt, av[0], "value");
+  if (ak == NK_StringNode) return nt_str(nt, av[0], "content");
+  return NULL;
+}
+
+/* Record the class(es) escaped by node `u` (which is already known to be
+   handed on). When `defer_infer` is non-zero (structural base build),
+   handed-on `.class` receivers that require infer_type are appended to
+   cve_base.infer_rcs instead of invoking infer_type immediately. */
+static void cve_apply_escaped(Compiler *c, const NodeTable *nt, int u, NodeKind k, int bself,
+                              char *esc, int *all, int *all_from_infer, int *used_infer, int defer_infer) {
+  if (k == NK_CallNode) {
+    /* `x.class` handed on names x's class or a subclass of it, when x is
+       known: `Sanitizer.new.class` returned from a method let every class
+       escape, and Campfire's BCrypt::Password took an untyped URL from an
+       unrelated `k.new(url)` (#5271). `K.superclass` names K's ancestors.
+       A receiver of no known class still hands out any class. */
+    const char *un = nt_str(nt, u, "name");
+    int rc = nt_ref(nt, u, "receiver");
+    int from = -1;
+    if (un && rc >= 0 && sp_streq(un, "class")) {
+      if (nt_kind(nt, rc) == NK_CallNode && nt_name_is(nt, rc, SYM_NEW)) {
+        int rr = nt_ref(nt, rc, "receiver");
+        if (rr >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rr))))
+          from = const_node_class_index(c, rr);
       }
-      int na = nt_num_arrs(nt, u);
-      for (int i = 0; i < na; i++) {
-        int n = 0; const int *ids = nt_arr_at(nt, u, i, &n);
-        for (int j = 0; j < n; j++) {
-          int ch = ids[j];
+      if (from < 0) {
+        if (defer_infer) {
+          SP_VEC_ENSURE(cve_base.infer_rcs, cve_base.cinfer, cve_base.ninfer + 1, 16);
+          cve_base.infer_rcs[cve_base.ninfer++] = rc;
+          return;
+        }
+        *used_infer = 1;
+        TyKind rt = infer_type(c, rc);
+        if (ty_is_object(rt)) from = ty_object_class(rt);
+        else { *all = 1; *all_from_infer = 1; return; }
+      }
+      if (from >= 0) {
+        vho_mark_desc(c, esc, from);
+        return;
+      }
+    }
+    else if (un && rc >= 0 && sp_streq(un, "superclass") &&
+             (nt_is_const_ref_kind(nt_kind(nt, rc)))) {
+      int ci = const_node_class_index(c, rc);
+      if (ci >= 0) {
+        for (int a = c->classes[ci].parent; a >= 0; a = c->classes[a].parent) esc[a] = 1;
+        return;
+      }
+    }
+    else if (un && (sp_streq(un, "new") || sp_streq(un, "define"))) {
+      int site_def = elab_builder_site(c, u);
+      int site_ci = site_def >= 0 ? comp_class_of_def(c, site_def) : -1;
+      if (site_ci >= 0) { esc[site_ci] = 1; return; }
+      int found_anon = 0;
+      for (int d = 0; d < c->nclasses; d++) {
+        int w = c->classes[d].def_node;
+        if (w >= 0 && (w == u || nt_ref(nt, w, "value") == u)) {
+          esc[d] = 1;
+          found_anon = 1;
+        }
+      }
+      if (found_anon) return;
+    }
+    *all = 1;
+    return;
+  }
+  if (k != NK_SelfNode) {
+    const char *cn = key_name(c, u);
+    for (int d = 0; cn && d < c->nclasses; d++)
+      if (c->classes[d].name && sp_streq(c->classes[d].name, cn)) esc[d] = 1;
+    return;
+  }
+  if (bself >= 0) { esc[bself] = 1; return; }
+  if (bself == -2) { *all = 1; return; }
+  Scope *s = comp_scope_of(c, u);
+  if (!s || !s->is_cmethod) return;   /* an instance, or main */
+  if (s->class_id < 0) { *all = 1; return; }
+  vho_mark_desc(c, esc, s->class_id);
+}
+
+static int cve_has_unrestricted_reflective(Compiler *c, const NodeTable *nt) {
+  static const char *const always_all[] = { "inherited", "subclasses", "descendants", "each_object", NULL };
+  for (int i = 0; always_all[i]; i++)
+    if (an_calls_named_first(c, always_all[i]) >= 0) return 1;
+  for (int u = an_calls_named_first(c, "const_get"); u >= 0; u = an_calls_named_next(u))
+    if (!cve_const_get_lit(nt, u)) return 1;
+  return 0;
+}
+
+/* Did only lazy memo/map sync counters advance between `a` and `b`
+   (`c->node_class_gen` in `const_node_class_ref`, or `elab_fresh`'s
+   `LoadRecord.builds`/`n`/`ver` when `!r->walk && !r->plan_depth`), with
+   every structural and plan/walk-placement field unchanged? */
+static int cve_stamp_only_lazy_moved(int frame, const unsigned long a[CVE_STAMP_N],
+                                     const unsigned long b[CVE_STAMP_N]) {
+  for (int i = 0; i < CVE_STAMP_N; i++) {
+    if (a[i] == b[i]) continue;
+    if (i == ELAB_REF_MEMO_N + 15) continue;                /* c->node_class_gen */
+    if (frame == 1 && (i == 1 || i == 8)) continue;         /* LoadRecord.builds, n (elab_fresh) */
+    if (!frame && (i == 1 || i == 2)) continue;             /* LoadRecord.builds, ElabStamp.rec (elab_fresh) */
+    return 0;
+  }
+  return 1;
+}
+
+static void cve_build_base(Compiler *c, int *frame_io, int *rec_io, unsigned long cur_stamp[CVE_STAMP_N]) {
+  int f0 = *frame_io, r0 = *rec_io;
+  unsigned long pre_stamp[CVE_STAMP_N];
+  memcpy(pre_stamp, cur_stamp, sizeof pre_stamp);
+  const NodeTable *nt = c->nt;
+  size_t nc_alloc = (size_t)(c->nclasses > 0 ? c->nclasses : 1);
+  char *esc = (char *)sp_xcalloc(nc_alloc, 1);
+  cve_base.ninfer = 0;
+  cve_base.nreopen = 0;
+  int all = cve_has_unrestricted_reflective(c, nt);
+  if (!all) {
+    size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
+    int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
+    int *home = (int *)sp_xmalloc(sizeof(int) * nn);
+    int *body_self = (int *)sp_xmalloc(sizeof(int) * nn);
+    for (int u = 0; u < nt->count; u++) parent[u] = home[u] = body_self[u] = -1;
+    {
+      const NodeKind bkinds[3] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+      for (int ki = 0; ki < 3; ki++) {
+        NodeKind k = bkinds[ki];
+        NT_FOREACH_KIND(nt, k, u) {
+          int owner = -2;   /* a singleton class body's self: any class */
+          if (k != NK_SingletonClassNode) {
+            owner = elab_header_class(c, u, NULL, NULL);
+            if (owner < 0) owner = -2;
+          }
+          mark_body_self(nt, nt_ref(nt, u, "body"), owner, body_self, 0);
+        }
+      }
+    }
+    /* A node a rewrite unwrapped (`(c ? A : B).new` taking the conditional as
+       its receiver) still has the parent it had inside the node left behind,
+       which leads nowhere: the tree hanging from the program gives the parent
+       the code has. Compute local_home(u) in the same DFS. */
+    int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
+    char *seen = (char *)sp_xcalloc(nn, 1);
+    if (nt->root_id >= 0 && nt->root_id < nt->count) {
+      int sp = 0;
+      for (int r = 0; r < nt_nroots(nt); r++) {   /* each file's tree */
+        int rt = nt_root(nt, r);
+        if (rt >= 0 && rt < nt->count && !seen[rt]) { stack[sp++] = rt; seen[rt] = 1; }
+      }
+      while (sp > 0) {
+        int u = stack[--sp];
+        int ch_home = (nt_is_scope_owner_kind(nt_kind(nt, u)) || parent[u] < 0) ? u : home[u];
+        int nr = nt_num_refs(nt, u);
+        for (int i = 0; i < nr; i++) {
+          int ch = nt_ref_at(nt, u, i);
           if (ch < 0 || ch >= nt->count || seen[ch]) continue;
           seen[ch] = 1; parent[ch] = u; home[ch] = ch_home; stack[sp++] = ch;
         }
+        int na = nt_num_arrs(nt, u);
+        for (int i = 0; i < na; i++) {
+          int n = 0; const int *ids = nt_arr_at(nt, u, i, &n);
+          for (int j = 0; j < n; j++) {
+            int ch = ids[j];
+            if (ch < 0 || ch >= nt->count || seen[ch]) continue;
+            seen[ch] = 1; parent[ch] = u; home[ch] = ch_home; stack[sp++] = ch;
+          }
+        }
       }
     }
-  }
-  free(stack); free(seen);
-  VhoCtx vctx = { .c = c, .nt = nt, .parent = parent, .home = home,
-                  .reads_unnamed = -1, .user_compares = -1 };
-  static const char *const reflective[] = {
-    "inherited", "const_get", "subclasses", "descendants", "each_object", NULL };
-  int all = 0, all_from_infer = 0;
-  for (int u = 0; u < nt->count && !all; u++) {
-    NodeKind k = nt_kind(nt, u);
-    if (k == NK_CallNode) {
-      const char *un = nt_str(nt, u, "name");
-      if (!un) continue;
-      char c0 = un[0];
-      if ((c0 == 'c' || c0 == 'i' || c0 == 's' || c0 == 'd' || c0 == 'e') && str_in(un, reflective)) {
-        if (c0 == 'c') {
-          int an; const int *av = nt_call_args(nt, u, &an);
-          NodeKind ak = an >= 1 ? nt_kind(nt, av[0]) : NK_NilNode;
-          const char *lit = NULL;
-          if (an >= 1 && ak == NK_SymbolNode) lit = nt_str(nt, av[0], "value");
-          else if (an >= 1 && ak == NK_StringNode) lit = nt_str(nt, av[0], "content");
+    free(stack); free(seen);
+    ANameHash root_names;
+    cve_collect_root_reopen_names(c, &root_names);
+    VhoCtx vctx = { .c = c, .nt = nt, .parent = parent, .home = home,
+                    .reads_unnamed = -1, .user_compares = -1 };
+    int dummy_from_infer = 0, dummy_used = 0;
+    for (int u = 0; u < nt->count && !all; u++) {
+      NodeKind k = nt_kind(nt, u);
+      if (k == NK_CallNode) {
+        const char *un = nt_str(nt, u, "name");
+        if (!un) continue;
+        char c0 = un[0];
+        if (c0 == 'c' && sp_streq(un, "const_get")) {
+          const char *lit = cve_const_get_lit(nt, u);
           if (lit) {
             const char *leaf = strrchr(lit, ':');
             leaf = leaf ? leaf + 1 : lit;
@@ -12221,138 +12442,206 @@ int class_value_escapes(Compiler *c, int cid) {
             }
             continue;
           }
+          all = 1; break;
         }
-        all = 1; break;
-      }
-      /* Bare `instance_eval` / `instance_exec` inside a class body or class
-         method hands the receiver class into the block as its rebound `self`. */
-      if (is_instance_eval_family(un) && nt_ref(nt, u, "receiver") < 0) {
-        Scope *s = comp_scope_of(c, u);
-        if (s && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode) {
-          if (s->is_cmethod) {
-            if (s->class_id < 0) { all = 1; break; }
-            vho_mark_desc(c, esc, s->class_id);
-          }
-        }
-        else {
-          for (int p = parent[u]; p >= 0; p = parent[p]) {
-            NodeKind pk = nt_kind(nt, p);
-            if (pk == NK_DefNode) break;
-            if (pk == NK_SingletonClassNode) { all = 1; break; }
-            if (pk == NK_ClassNode || pk == NK_ModuleNode) {
-              int owner = elab_header_class(c, p, NULL, NULL);
-              if (owner < 0) { all = 1; break; }
-              vho_mark_desc(c, esc, owner);
-              break;
+        /* Bare `instance_eval` / `instance_exec` inside a class body or class
+           method hands the receiver class into the block as its rebound `self`. */
+        if (is_instance_eval_family(un) && nt_ref(nt, u, "receiver") < 0) {
+          Scope *s = comp_scope_of(c, u);
+          if (s && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode) {
+            if (s->is_cmethod) {
+              if (s->class_id < 0) { all = 1; break; }
+              vho_mark_desc(c, esc, s->class_id);
             }
           }
-          if (all) break;
-        }
-        continue;
-      }
-      int is_new_or_def = (c0 == 'n' && sp_streq(un, "new")) || (c0 == 'd' && sp_streq(un, "define"));
-      int is_cls_q = (c0 == 'c' && sp_streq(un, "class")) ||
-                     (c0 == 's' && (sp_streq(un, "superclass") || sp_streq(un, "singleton_class")));
-      if (!is_new_or_def && !is_cls_q) continue;
-      if (is_new_or_def) {
-        int rc = nt_ref(nt, u, "receiver");
-        const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode ? key_name(c, rc) : NULL;
-        int anon = rn && ((c0 == 'n' && (sp_streq(rn, "Class") || sp_streq(rn, "Struct"))) ||
-                          (c0 == 'd' && sp_streq(rn, "Data")));
-        if (!anon || (parent[u] >= 0 && nt_kind(nt, parent[u]) == NK_ConstantWriteNode)) continue;
-      }
-    }
-    else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
-    /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
-    vctx.is_const = k == NK_ConstantReadNode || k == NK_ConstantPathNode;
-    int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(&vctx, u);
-    /* An Object reopening receives its receiver boxed, including a class
-       constant consumed directly by the call. Likewise `C.instance_eval` /
-       `self.instance_eval` hands the receiver class into its block as `self`. */
-    int p = parent[u];
-    if (!passed && p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == u) {
-      if (nt_name_is2(nt, p, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) passed = 1;
-      else {
-        const CallPlan cp = cplan_user_fresh(c, p);
-        if (cp.mi >= 0 && cp.via == UC_REOPEN && cp.owner_ci >= 0 &&
-            is_object_root(c->classes[cp.owner_ci].name)) passed = 1;
-      }
-    }
-    if (!passed) continue;
-    if (k == NK_CallNode) {
-      /* `x.class` handed on names x's class or a subclass of it, when x is
-         known: `Sanitizer.new.class` returned from a method let every class
-         escape, and Campfire's BCrypt::Password took an untyped URL from an
-         unrelated `k.new(url)` (#5271). `K.superclass` names K's ancestors.
-         A receiver of no known class still hands out any class. */
-      const char *un = nt_str(nt, u, "name");
-      int rc = nt_ref(nt, u, "receiver");
-      int from = -1;
-      if (un && rc >= 0 && sp_streq(un, "class")) {
-        if (nt_kind(nt, rc) == NK_CallNode && nt_name_is(nt, rc, SYM_NEW)) {
-          int rr = nt_ref(nt, rc, "receiver");
-          if (rr >= 0 && (nt_is_const_ref_kind(nt_kind(nt, rr))))
-            from = const_node_class_index(c, rr);
-        }
-        if (from < 0) {
-          used_infer = 1;
-          TyKind rt = infer_type(c, rc);
-          if (ty_is_object(rt)) from = ty_object_class(rt);
-          else { all = 1; all_from_infer = 1; break; }
-        }
-        if (from >= 0) {
-          vho_mark_desc(c, esc, from);
+          else {
+            for (int p = parent[u]; p >= 0; p = parent[p]) {
+              NodeKind pk = nt_kind(nt, p);
+              if (pk == NK_DefNode) break;
+              if (pk == NK_SingletonClassNode) { all = 1; break; }
+              if (pk == NK_ClassNode || pk == NK_ModuleNode) {
+                int owner = elab_header_class(c, p, NULL, NULL);
+                if (owner < 0) { all = 1; break; }
+                vho_mark_desc(c, esc, owner);
+                break;
+              }
+            }
+            if (all) break;
+          }
           continue;
         }
-      }
-      else if (un && rc >= 0 && sp_streq(un, "superclass") &&
-               (nt_is_const_ref_kind(nt_kind(nt, rc)))) {
-        int ci = const_node_class_index(c, rc);
-        if (ci >= 0) {
-          for (int a = c->classes[ci].parent; a >= 0; a = c->classes[a].parent) esc[a] = 1;
-          continue;
+        int is_new_or_def = (c0 == 'n' && sp_streq(un, "new")) || (c0 == 'd' && sp_streq(un, "define"));
+        int is_cls_q = (c0 == 'c' && sp_streq(un, "class")) ||
+                       (c0 == 's' && (sp_streq(un, "superclass") || sp_streq(un, "singleton_class")));
+        if (!is_new_or_def && !is_cls_q) continue;
+        if (is_new_or_def) {
+          int rc = nt_ref(nt, u, "receiver");
+          const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode ? key_name(c, rc) : NULL;
+          int anon = rn && ((c0 == 'n' && (sp_streq(rn, "Class") || sp_streq(rn, "Struct"))) ||
+                            (c0 == 'd' && sp_streq(rn, "Data")));
+          if (!anon || (parent[u] >= 0 && nt_kind(nt, parent[u]) == NK_ConstantWriteNode)) continue;
         }
       }
-      else if (un && (sp_streq(un, "new") || sp_streq(un, "define"))) {
-        int site_def = elab_builder_site(c, u);
-        int site_ci = site_def >= 0 ? comp_class_of_def(c, site_def) : -1;
-        if (site_ci >= 0) { esc[site_ci] = 1; continue; }
-        int found_anon = 0;
-        for (int d = 0; d < c->nclasses; d++) {
-          int w = c->classes[d].def_node;
-          if (w >= 0 && (w == u || nt_ref(nt, w, "value") == u)) {
-            esc[d] = 1;
-            found_anon = 1;
+      else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
+      /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
+      vctx.is_const = k == NK_ConstantReadNode || k == NK_ConstantPathNode;
+      int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(&vctx, u);
+      /* An Object reopening receives its receiver boxed, including a class
+         constant consumed directly by the call. Likewise `C.instance_eval` /
+         `self.instance_eval` hands the receiver class into its block as `self`. */
+      int p = parent[u];
+      if (!passed && p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == u) {
+        if (nt_name_is2(nt, p, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) passed = 1;
+        else if (root_names.n > 0) {
+          const char *pnm = nt_str(nt, p, "name"), *orig = nt_str(nt, p, "orig_name");
+          if ((pnm && anh_has(&root_names, pnm)) || (orig && anh_has(&root_names, orig))) {
+            SP_VEC_ENSURE(cve_base.reopen, cve_base.creopen, cve_base.nreopen + 1, 16);
+            cve_base.reopen[cve_base.nreopen++] = (CveReopenCand){ u, p, body_self[u] };
           }
         }
-        if (found_anon) continue;
       }
-      all = 1; break;
+      if (!passed) continue;
+      cve_apply_escaped(c, nt, u, k, body_self[u], esc, &all, &dummy_from_infer, &dummy_used, 1);
     }
-    if (k != NK_SelfNode) {
-      const char *cn = key_name(c, u);
-      for (int d = 0; cn && d < c->nclasses; d++)
-        if (c->classes[d].name && sp_streq(c->classes[d].name, cn)) esc[d] = 1;
-      continue;
+    anh_free(&root_names);
+    free(vctx.lref_tab); free(vctx.read_next);
+    free(parent); free(home); free(body_self);
+  }
+  if (all) {
+    memset(esc, 1, (size_t)c->nclasses);
+    cve_base.ninfer = 0;
+    cve_base.nreopen = 0;
+  }
+  /* Re-snapshot after building because const_node_class_index / elab_fresh
+     may lazily bump c->node_class_gen or LoadRecord.builds/n/ver during the
+     scan. Reject caching if any non-lazy field moved mid-scan. */
+  unsigned long post_stamp[CVE_STAMP_N];
+  int r2 = 0;
+  int f2 = cve_fill_stamp(c, post_stamp, &r2);
+  int stable = f2 == f0 && r2 == r0 && cve_stamp_only_lazy_moved(f0, pre_stamp, post_stamp);
+  free(cve_base.esc);
+  cve_base.esc = esc;
+  cve_base.c = c;
+  cve_base.nt = nt;
+  cve_base.all = all;
+  if (stable) {
+    *frame_io = f2;
+    *rec_io = r2;
+    memcpy(cur_stamp, post_stamp, sizeof post_stamp);
+    cve_base.frame = f2;
+    cve_base.valid = f2 != 0;
+    if (f2) memcpy(cve_base.stamp, post_stamp, sizeof cve_base.stamp);
+  }
+  else {
+    *frame_io = 0;
+    *rec_io = 0;
+    cve_base.frame = 0;
+    cve_base.valid = 0;
+  }
+  cve_base.gen++;
+}
+
+int class_value_escapes(Compiler *c, int cid) {
+  const NodeTable *nt = c->nt;
+  if (cid < 0 || cid >= c->nclasses) return 1;
+  /* Re-entrant call from infer_type while the table is mid-build:
+     answer conservatively so no partially populated cache entry is observed. */
+  if (cve_cache.computing) { infer_memo_recursion_cut(); return 1; }
+  unsigned long cur_stamp[CVE_STAMP_N];
+  int recorded = 0;
+  int frame = cve_fill_stamp(c, cur_stamp, &recorded);
+  /* Once representations are sealed, codegen's temporary AST edits (such as
+     boxed [] re-entry renaming a call node) must not invalidate a valid
+     structural base or force a rebuild against a mid-edit AST. */
+  int sealed_base = c->repr_sealed && cve_base.valid && cve_base.c == c && cve_base.nt == nt &&
+                    cve_base.stamp[ELAB_REF_MEMO_N + 2] == (unsigned long)nt->count &&
+                    cve_base.stamp[ELAB_REF_MEMO_N + 3] == (unsigned long)c->nclasses;
+  int base_hit = sealed_base || (frame && cve_base.valid && cve_base.c == c && cve_base.nt == nt &&
+                                 cve_base.frame == frame && memcmp(cve_base.stamp, cur_stamp, sizeof cur_stamp) == 0);
+  if (base_hit) {
+    if (cve_base.all || (cve_base.ninfer == 0 && cve_base.nreopen == 0)) {
+      cve_cache.used_infer = 0;
+      return cve_base.all ? 1 : cve_base.esc[cid];
     }
-    if (body_self[u] >= 0) { esc[body_self[u]] = 1; continue; }
-    if (body_self[u] == -2) { all = 1; break; }
-    Scope *s = comp_scope_of(c, u);
-    if (!s || !s->is_cmethod) continue;   /* an instance, or main */
-    if (s->class_id < 0) { all = 1; break; }
-    vho_mark_desc(c, esc, s->class_id);
+    if (cve_cache.esc && cve_cache.c == c && cve_cache.nt == nt &&
+        (sealed_base || cve_cache.frame == frame) && cve_cache.base_gen == cve_base.gen &&
+        cve_cache.round == g_fixpoint_total_rounds)
+      return cve_cache.esc[cid];
+  }
+  else if (!frame && recorded && cve_cache.esc && cve_cache.c == c && cve_cache.nt == nt &&
+           cve_cache.frame == 0 && cve_cache.round == g_fixpoint_total_rounds &&
+           memcmp(cve_cache.stamp, cur_stamp, sizeof cur_stamp) == 0) {
+    return cve_cache.esc[cid];
+  }
+  cve_cache.computing = 1;
+  if (!base_hit) cve_build_base(c, &frame, &recorded, cur_stamp);
+  if (cve_base.all || (cve_base.ninfer == 0 && cve_base.nreopen == 0)) {
+    cve_cache.used_infer = 0;
+    if (!frame && recorded) {
+      size_t nc_alloc = (size_t)(c->nclasses > 0 ? c->nclasses : 1);
+      free(cve_cache.esc);
+      cve_cache.esc = (char *)sp_xmalloc(nc_alloc);
+      memcpy(cve_cache.esc, cve_base.esc, (size_t)c->nclasses);
+      cve_cache.c = c; cve_cache.nt = nt; cve_cache.frame = 0;
+      cve_cache.round = g_fixpoint_total_rounds; cve_cache.base_gen = cve_base.gen;
+      memcpy(cve_cache.stamp, cur_stamp, sizeof cve_cache.stamp);
+    }
+    else {
+      cve_cache.round = -1;
+    }
+    cve_cache.computing = 0;
+    return cve_base.all ? 1 : cve_base.esc[cid];
+  }
+  size_t nc_alloc = (size_t)(c->nclasses > 0 ? c->nclasses : 1);
+  char *esc = (char *)sp_xmalloc(nc_alloc);
+  memcpy(esc, cve_base.esc, (size_t)c->nclasses);
+  int all = 0, all_from_infer = 0, used_infer = 0;
+  for (int i = 0; i < cve_base.nreopen && !all; i++) {
+    CveReopenCand rc = cve_base.reopen[i];
+    const CallPlan cp = cplan_user_fresh(c, rc.p);
+    if (cp.mi >= 0 && cp.via == UC_REOPEN && cp.owner_ci >= 0 &&
+        is_object_root(c->classes[cp.owner_ci].name)) {
+      cve_apply_escaped(c, nt, rc.u, nt_kind(nt, rc.u), rc.bself, esc,
+                        &all, &all_from_infer, &used_infer, 0);
+    }
+  }
+  for (int i = 0; i < cve_base.ninfer && !all; i++) {
+    used_infer = 1;
+    TyKind rt = infer_type(c, cve_base.infer_rcs[i]);
+    if (ty_is_object(rt)) vho_mark_desc(c, esc, ty_object_class(rt));
+    else { all = 1; all_from_infer = 1; break; }
   }
   if (all) { memset(esc, 1, (size_t)c->nclasses); if (!all_from_infer) used_infer = 0; }
-  free(cve_cache.esc);
-  cve_cache.esc = esc;
-  cve_cache.n = c->nclasses;
-  cve_cache.count = nt->count;
-  cve_cache.round = g_fixpoint_total_rounds;
+  int ans = esc[cid];
+  unsigned long post_stamp[CVE_STAMP_N];
+  int rec2 = 0;
+  int f2 = cve_fill_stamp(c, post_stamp, &rec2);
+  if (f2 == frame && rec2 == recorded && cve_stamp_only_lazy_moved(frame, cur_stamp, post_stamp)) {
+    if (frame && cve_base.valid && cve_base.c == c && cve_base.nt == nt && cve_base.frame == frame)
+      memcpy(cve_base.stamp, post_stamp, sizeof cve_base.stamp);
+    if (frame || recorded) {
+      free(cve_cache.esc);
+      cve_cache.esc = esc;
+      cve_cache.c = c;
+      cve_cache.nt = nt;
+      cve_cache.frame = frame;
+      cve_cache.round = g_fixpoint_total_rounds;
+      cve_cache.base_gen = cve_base.gen;
+      memcpy(cve_cache.stamp, post_stamp, sizeof cve_cache.stamp);
+    }
+    else {
+      free(esc);
+      cve_cache.round = -1;
+    }
+  }
+  else {
+    free(esc);
+    cve_cache.round = -1;
+    cve_base.valid = 0;
+  }
   cve_cache.used_infer = used_infer;
   cve_cache.computing = 0;
-  free(vctx.lref_tab); free(vctx.read_next);
-  free(parent); free(home); free(body_self);
-  return esc[cid];
+  return ans;
 }
 
 /* Mark in `set` each class the value of `v` can be, when every value it can
@@ -38751,8 +39040,11 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(ppl_tab); free(ppl_sight);
   ppl_tab = NULL; ppl_sight = NULL; ppl_cap = ppl_n = 0; ppl_nt = NULL; ppl_ntc = -1;
 
+  free(cve_base.esc); free(cve_base.infer_rcs); free(cve_base.reopen);
+  memset(&cve_base, 0, sizeof cve_base);
   free(cve_cache.esc);
-  cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1; cve_cache.used_infer = 0; cve_cache.computing = 0;
+  memset(&cve_cache, 0, sizeof cve_cache);
+  cve_cache.frame = cve_cache.round = -1;
 
   free(rcs_cache.set);
   rcs_cache.set = NULL; rcs_cache.call = rcs_cache.n = rcs_cache.count = -1; rcs_cache.ok = 0;

@@ -266,6 +266,13 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
         if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
+    /* the builtin classes with no new, and with no allocate, as CRuby 4.0 has them (a class of Data.define has new) */
+    static const char *const no_new[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
+      "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
+      "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
+    static const char *const no_alloc[] = { "Complex", "MatchData", "Module", "Rational", "Refinement", NULL };
+    const char *const *none = !b ? NULL : !strcmp(mn, "new") ? no_new : !strcmp(mn, "allocate") ? no_alloc : NULL;
+    if (none && fx_rs_in(none, b->name) && (k == b || strcmp(b->name, "Data"))) return 0;
     return b ? fx_rs_singleton(b->name, mn) : fx_rs_instance("Class", mn);
   }
   const char *name = sp_poly_class_name(r);

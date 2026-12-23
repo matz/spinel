@@ -24644,6 +24644,183 @@ int desugar_errno_aliases_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+static const char *scg_const_name(const NodeTable *nt, int n);
+
+/* The name a class or module definition writes at the top level (`class Float`,
+   `class ::Float`), or NULL for one nested in another or written by a path. */
+static const char *rbc_top_name(const NodeTable *nt, const int *par, int def) {
+  int cp = nt_ref(nt, def, "constant_path");
+  NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
+  if (k == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0) return nt_str(nt, cp, "name");
+  if (k != NK_ConstantReadNode) return NULL;
+  for (int a = par[def]; a >= 0; a = par[a])
+    if (nt_kind(nt, a) == NK_ClassNode || nt_kind(nt, a) == NK_ModuleNode) return NULL;
+  return nt_str(nt, cp, "name");
+}
+
+/* A name Socket::NAME reads from the system headers: the address, socket type, protocol, level and flag families. */
+static int rbc_socket_name(const char *nm) {
+  static const char *const pre[] = { "AF_", "PF_", "SOCK_", "IPPROTO_", "SOL_", "SO_", "SHUT_", "IP_", "IPV6_",
+                                     "TCP_", "MSG_", "INADDR_", "NI_", "AI_", "EAI_", NULL };
+  for (int i = 0; pre[i]; i++)
+    if (strncmp(nm, pre[i], strlen(pre[i])) == 0) return 1;
+  return 0;
+}
+
+/* Do the constants of builtin `own` come from the system's headers, so that one of them may be missing here? */
+static int rbc_header_owner(const char *own) {
+  static const char *const owners[] = { "Process", "Socket", "File", "IO", "Fcntl", "Etc", "Errno", "OpenSSL", NULL };
+  for (int i = 0; owners[i]; i++)
+    if (sp_streq(own, owners[i])) return 1;
+  return 0;
+}
+
+/* The name node w writes as a constant, or NULL; *scoped is 1 for a write of the constant in the scope it is
+   written in, 0 for a qualified one (`M::X = 1`, `self::X += 1`), whose scope is not worked out here. */
+static const char *rbc_written_name(const NodeTable *nt, int w, int *scoped) {
+  NodeKind k = nt_kind(nt, w);
+  *scoped = 1;
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+      k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode)
+    return nt_str(nt, w, "name");
+  if (k == NK_ClassNode || k == NK_ModuleNode) return scg_const_name(nt, nt_ref(nt, w, "constant_path"));
+  *scoped = 0;
+  if (k == NK_ConstantPathTargetNode) return nt_str(nt, w, "name");
+  if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+      k == NK_ConstantPathOperatorWriteNode) {
+    int t = nt_ref(nt, w, "target");
+    return t >= 0 ? nt_str(nt, t, "name") : NULL;
+  }
+  return NULL;
+}
+
+/* May the program write a constant of a name its text does not show: const_set or autoload of a computed name
+   (send's too), or eval and its kin of a String, whose writes are not in the tree here? The names const_set and
+   autoload are handed go to `set`. */
+static int rbc_writes_unseen(const NodeTable *nt, SpStrSet *set) {
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *m = nt_str(nt, w, "name");
+    if (!m) continue;
+    int argc = 0, first = 0;
+    const int *argv = nt_call_args(nt, w, &argc);
+    if (argc > 1 && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+      m = an_literal_name(nt, argv[0]);
+      if (!m) return 1;
+      first = 1;
+    }
+    if (argc <= first) continue;
+    if (sp_streq(m, "const_set") || sp_streq(m, "autoload")) {
+      const char *wn = an_literal_name(nt, argv[first]);
+      if (!wn) return 1;
+      sp_strset_add_copy(set, wn, 16);
+    }
+    else if (sp_streq(m, "eval") || sp_streq(m, "class_eval") || sp_streq(m, "module_eval") ||
+             sp_streq(m, "instance_eval"))
+      return 1;
+  }
+  return 0;
+}
+
+/* Does the program open a builtin class or module at the top level? */
+static int rbc_reopens_builtin(const NodeTable *nt, const int **par) {
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, kinds[k], d) {
+      const char *nm = scg_const_name(nt, nt_ref(nt, d, "constant_path"));
+      if (!nm || !(is_builtin_class_name(nm) || is_builtin_module_name(nm))) continue;
+      if (!*par) *par = nt_parents((NodeTable *)nt);
+      if (rbc_top_name(nt, *par, d)) return 1;
+    }
+  return 0;
+}
+
+/* The nearest class or module definition around node at, or -1. */
+static int rbc_enclosing(const NodeTable *nt, const int *par, int at) {
+  for (int prev = at, a = par[at]; a >= 0; prev = a, a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if ((k == NK_ClassNode && nt_ref(nt, a, "superclass") != prev) || k == NK_ModuleNode) return a;
+  }
+  return -1;
+}
+
+/* The program's constant writes, gathered once: each written name in `names`, and in `scopes` "name\1scope" for a
+   write in a class or module of that name and "name\1" for a qualified one. */
+static void rbc_gather_writes(const NodeTable *nt, const int *par, SpStrSet *names, SpStrSet *scopes) {
+  for (int w = 0; w < nt->count; w++) {
+    int scoped;
+    const char *wn = rbc_written_name(nt, w, &scoped);
+    if (!wn) continue;
+    sp_strset_add_copy(names, wn, 64);
+    int in = scoped ? rbc_enclosing(nt, par, w) : -1;
+    const char *ws = in >= 0 ? scg_const_name(nt, nt_ref(nt, in, "constant_path")) : NULL;
+    if (scoped && !ws) continue;
+    char key[384];
+    snprintf(key, sizeof key, "%s\1%s", wn, ws ? ws : "");
+    sp_strset_add_copy(scopes, key, 64);
+  }
+}
+
+/* A bare constant in a reopened builtin class or module that names one of the
+   builtin's own (`MULTILINE` in `class Regexp`) reads it by its path, where no
+   write of the program can reach the read: one of the name in a scope the
+   lexical lookup reaches first, a qualified one, or one whose name or text is
+   not known. */
+void desugar_reopened_builtin_constants(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  const int *par = NULL;
+  if (n0 <= 0 || !rbc_reopens_builtin(nt, &par)) return;
+  SpStrSet set = {0}, names = {0}, scopes = {0};
+  if (rbc_writes_unseen(nt, &set)) { sp_strset_free_owned(&set); return; }
+  rbc_gather_writes(nt, par, &names, &scopes);
+  int *reads = sp_xmalloc(sizeof(int) * (size_t)n0);
+  const char **owns = sp_xmalloc(sizeof(char *) * (size_t)n0);
+  int nr = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_int(nt, id, "root_anchored", 0) || sp_strset_has(&set, nm)) continue;
+    for (int at = rbc_enclosing(nt, par, id); at >= 0; at = rbc_enclosing(nt, par, at)) {
+      const char *scope = scg_const_name(nt, nt_ref(nt, at, "constant_path"));
+      char key[384];
+      snprintf(key, sizeof key, "%s\1", nm);
+      if (sp_strset_has(&scopes, key)) break;
+      snprintf(key, sizeof key, "%s\1%s", nm, scope ? scope : "");
+      if (scope && sp_strset_has(&scopes, key)) break;
+      const char *own = rbc_top_name(nt, par, at);
+      if (!own || !(is_builtin_class_name(own) || is_builtin_module_name(own))) continue;
+      char q[192];
+      snprintf(q, sizeof q, "%s::%s", own, nm);
+      if (builtin_scoped_const_type(c, -1, own, nm) == TY_UNKNOWN && !is_builtin_class_name(q) &&
+          !is_builtin_module_name(q) && !is_builtin_exception_name(q) &&
+          !(sp_streq(own, "Socket") && sp_feature_required("socket") && rbc_socket_name(nm)))
+        continue;
+      /* (where this system may not have it, CRuby reads the program's own of that name) */
+      if (rbc_header_owner(own) && sp_strset_has(&names, nm)) break;
+      reads[nr] = id;
+      owns[nr++] = own;
+      break;
+    }
+  }
+  /* rewritten after the walk: a new node moves the parent map */
+  for (int i = 0; i < nr; i++) {
+    int recv = fwd_new_node_like(nt, reads[i], "ConstantReadNode");
+    if (recv < 0) break;
+    nt_node_set_str(nt, recv, "name", owns[i]);
+    nt_node_set_int(nt, recv, "root_anchored", 1);
+    nt_node_set_type(nt, reads[i], "ConstantPathNode");
+    nt_node_set_ref(nt, reads[i], "parent", recv);
+  }
+  free(reads);
+  free(owns);
+  sp_strset_free_owned(&set);
+  sp_strset_free_owned(&names);
+  sp_strset_free_owned(&scopes);
+  if (nr) {
+    comp_grow_node_arrays(c);
+    comp_node_class_invalidate(c);
+  }
+}
+
 int desugar_root_scoped_constants(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;

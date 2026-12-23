@@ -1478,6 +1478,9 @@ LowerFn desugar_alias_method_self_at, desugar_alias_method_self_left;
 LowerFn desugar_reassigned_block_params_at, desugar_reassigned_block_params_left;
 LowerFn desugar_blk_param_writes_at, desugar_blk_param_writes_left;         /* analyze_desugar.c */
 LowerFn desugar_rest_param_writes_at, desugar_rest_param_writes_left;
+int yic_is_closure_call(const NodeTable *nt, int node);
+int closure_supers(Compiler *c, int id, int in_closure, const char *bp);
+int closure_is_method_body(const NodeTable *nt, int id);
 LowerFn desugar_yield_in_closure_at, desugar_yield_in_closure_left;
 LowerFn desugar_safe_nav_attr_write_at, desugar_safe_nav_attr_write_left;
 LowerFn desugar_const_attr_op_assign_at, desugar_const_attr_op_assign_left;

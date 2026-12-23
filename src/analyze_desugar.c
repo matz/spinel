@@ -1859,7 +1859,7 @@ static int yic_is_handler_call(const NodeTable *nt, const char *nm, int recv) {
   const char *rn = nt_str(nt, recv, "name");
   return rn && (sp_streq(rn, "Kernel") || (fork && sp_streq(rn, "Process")) || (trap && sp_streq(rn, "Signal")));
 }
-static int yic_is_closure_call(const NodeTable *nt, int node) {
+int yic_is_closure_call(const NodeTable *nt, int node) {
   if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") < 0) return 0;
   const char *nm = nt_str(nt, node, "name");
   if (!nm) return 0;
@@ -2016,6 +2016,40 @@ static int yic_name_used(const NodeTable *nt, int node, const char *name) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (yic_name_used(nt, _ch, name)) return 1; }
   return 0;
 }
+/* A call whose block is a method's body: a super under it is that method's */
+int closure_is_method_body(const NodeTable *nt, int id) {
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return nm && (is_define_method_name(nm) || is_define_singleton_method_name(nm) ||
+                (nt_str(nt, id, "dm_name") && nt_ref(nt, id, "receiver") < 0));
+}
+/* The supers with no block of their own in a lambda or proc under node id (a plain block's passes the method's
+   already): their number, and with bp each is given `&bp` (a bare `super` keeps its arguments). */
+int closure_supers(Compiler *c, int id, int in_closure, const char *bp) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_scope_owner_kind(k) || nt_is_class_or_mod_kind(k) || closure_is_method_body(nt, id)) return 0;
+  int hits = 0;
+  if (in_closure && nt_is_super_kind(k) && nt_ref(nt, id, "block") < 0) {
+    hits++;
+    int rd = bp ? ast_lvar_read(nt, bp) : -1, ba = bp ? nt_new_node(nt, "BlockArgumentNode") : -1;
+    if (rd >= 0 && ba >= 0) {
+      comp_grow_node_arrays(c);
+      c->nscope[rd] = c->nscope[ba] = c->nscope[id];
+      c->node_cbody[rd] = c->node_cbody[ba] = c->node_cbody[id];
+      nt_copy_loc(nt, rd, id);
+      nt_copy_loc(nt, ba, id);
+      nt_node_set_ref(nt, ba, "expression", rd);
+      nt_node_set_ref(nt, id, "block", ba);
+    }
+  }
+  int blk = k == NK_CallNode && yic_is_closure_call(nt, id) ? nt_ref(nt, id, "block") : -1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    hits += closure_supers(c, ch, in_closure || k == NK_LambdaNode || ch == blk, bp);
+  return hits;
+}
+
 int desugar_yield_in_closure_left(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = nt_ref(nt, id, "body");

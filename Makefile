@@ -753,7 +753,7 @@ san-check: $(SPINEL_SAN)
 
 # The call plan's frame grows its parent map as it places the nodes appended
 # since it was made, and a question asked inside the frame may hold the map
-# it read across another that places one (elab_in_record_kept_block around
+# it read across another that places one (elab_call_window around
 # the run points, a climb around a block's run: lr_plan_par_fit). A map freed
 # when it moved was read as another allocation's: on glibc a climb took a
 # node for its own parent and the fixpoint never ended. SPINEL_ELAB_MOVE=1

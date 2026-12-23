@@ -1,5 +1,3 @@
-#   spinel: x.rb:5: Module#remove_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to remove an entry from (s
-#   spinel: 1 refusal, nothing written
 class A; def m = "A"; end
 class B < A
   def m = "B"

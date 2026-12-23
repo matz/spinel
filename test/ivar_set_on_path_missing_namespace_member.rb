@@ -1,4 +1,3 @@
-#   spinel: 1 refusal, nothing written
 module A; module Reg; end; end
 module B; end
 begin

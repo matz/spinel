@@ -1,6 +1,6 @@
 module M; W = 1; end
 X = 5
-p M.const_defined?(["X"].join)               # fixed by 08b43d65a
+p M.const_defined?(["X"].join)
 p Object.const_defined?(["Struct"].join)
 p Object.const_defined?(["StandardError"].join)
 p M.const_defined?(["Thread"].join)

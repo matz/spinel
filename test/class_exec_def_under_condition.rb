@@ -1,4 +1,3 @@
-#   spinel: 1 refusal, nothing written
 class C
   class_eval { def zz; end } if ARGV.any?
   class_exec { attr_reader :rr } unless ARGV.empty?

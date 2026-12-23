@@ -652,13 +652,13 @@ not track `config.mk`.
 SPINEL = $(HOME)/src/spinel
 ```
 
-`make test` runs each program in `test/m2` and `test/m3` under CRuby and
-Fluxpinel, and compares stdout and the exit status. It also runs each
-input in `test/console` through the console of both, and the cases of the
-command line in `test/cli/cases.rb`. Last, it runs each session in
-`test/irb` under CRuby and under `fluxpinel --irb`, with the same files of
-IRB on the two sides, and compares the output. It also types into
-`fluxpinel --irb` on a pseudo terminal (`test/irb_tty.rb`).
+`make test` runs each program in `test/m2`, `test/m3` and `test/signal`
+under CRuby and Fluxpinel, and compares stdout and the exit status. It
+also runs each input in `test/console` through the console of both, and
+the cases of the command line in `test/cli/cases.rb`. Last, it runs each
+session in `test/irb` under CRuby and under `fluxpinel --irb`, with the
+same files of IRB on the two sides, and compares the output. It also
+types into `fluxpinel --irb` on a pseudo terminal (`test/irb_tty.rb`).
 
 `build/fluxpinel --console` reads Ruby from stdin, one line at a time, as
 irb does. A host program gives the same console to a socket with

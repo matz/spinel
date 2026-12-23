@@ -517,9 +517,11 @@ $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(
 # object that is still referenced.
 TEST_DIRS = test/m2 test/m3
 
+# test/signal: the signals of a program that is no host. A host build keeps
+# the defaults of the system, so test-host does not run them.
 test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
-	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
-	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
+	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS) test/signal
+	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS) test/signal
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
@@ -648,7 +650,7 @@ test-host: $(HOST)/fluxpinel ensure-kit
 # (EMBED_EXTRA), for test/embed.
 test-embed:
 	$(MAKE) BUILD=$(BUILD)/embed EMBED=1 EMBED_EXTRA=app=test/embed/app all
-	ruby test/run.rb $(BUILD)/embed/fluxpinel $(TEST_DIRS) test/embed
+	ruby test/run.rb $(BUILD)/embed/fluxpinel $(TEST_DIRS) test/signal test/embed
 
 # One session of IRB under valgrind. A String function of the runtime reads
 # the byte ahead of its argument, so memory of libc given to one is a read

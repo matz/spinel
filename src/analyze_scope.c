@@ -8227,8 +8227,8 @@ void register_globals_consts(Compiler *c) {
     int old_id = nt_ref(nt, id, "old_name");
     const char *nw  = nw_id  >= 0 ? nt_str(nt, nw_id,  "name") : NULL;
     const char *old = old_id >= 0 ? nt_str(nt, old_id, "name") : NULL;
-    if (nw && nw[0] == '$' && is_c_ident(nw + 1) &&
-        old && old[0] == '$' && is_c_ident(old + 1)) {
+    if (nw && nw[0] == '$' && is_c_ident_u8(nw + 1) &&
+        old && old[0] == '$' && is_c_ident_u8(old + 1)) {
       /* (an alias names the global its old name stands for where it is
          made: `alias $c $a` after `alias $a $b` is $b too) */
       const char *to = comp_resolve_gvar(c, old + 1);
@@ -8253,7 +8253,7 @@ void register_globals_consts(Compiler *c) {
       /* skip alias names - they resolve to the original and need no separate slot */
       /* (not $0 / $PROGRAM_NAME: the program name is sp_program_name, no slot) */
       if (nm && is_program_name_global(nm)) { }
-      else if (nm && nm[0] == '$' && is_c_ident(nm + 1) &&
+      else if (nm && nm[0] == '$' && is_c_ident_u8(nm + 1) &&
           sp_streq(nm + 1, comp_resolve_gvar(c, nm + 1)))
         comp_gvar_intern(c, nm + 1);
       else if (nm && nm[0] == '$' && nm[1] == '-' && !sp_streq(nm + 1, comp_resolve_gvar(c, nm + 1)))

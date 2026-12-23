@@ -48,15 +48,6 @@ places:
 - The unicode-display_width gem reads the constants of that file in 3
   places.
 
-Open problem: with the `spinel` of 2026-12-22 (fc782a4d42), the
-interpreter runs all of the app in the `classes` form too.
-
-- Cause: `spinel` refuses the list. It makes 2 classes from the files
-  that open `Unicode::DisplayWidth`, so the name is that of 2 classes
-  (matz/spinel#17584).
-- The output is the same as CRuby. The build takes 32 s, and the
-  binary has 14.5 MB.
-
 Open problem: in the `select` form, the interpreter runs all of the
 app.
 

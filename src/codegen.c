@@ -23340,7 +23340,8 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
        parameters take (a default, the block slot), as the binop dispatch binds them */
     char armself[160];
     if (bself && sp_streq(bself, "a")) snprintf(armself, sizeof armself, "a");
-    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
+    else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", bcase ? c->classes[k].name : dcn);
     const char *opnd = argbuf;
     Buf pre = {0}, args = {0};
     char raise[640];
@@ -24089,7 +24090,8 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     }
     char armself[160];
     if (boxed_self) snprintf(armself, sizeof armself, "%s", boxself);
-    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
+    else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", bcase ? c->classes[k].name : dcn);
     const char *arg = argbuf;
     Buf pre = {0}, args = {0};
     char raise[640];
@@ -24352,15 +24354,10 @@ static void emit_obj_infinite_dispatch(Compiler *c, Buf *b) {
     CplanClassHook h = cplan_infinite_hook(c, k);
     if (h.mi < 0) continue;
     int mi = h.mi, defcls = h.def_class;
-    Scope *m = &c->scopes[mi];
-    const char *dcn = c->classes[defcls].c_name;
-    int has_blk = m->blk_param && m->blk_param[0];
-    char call[256];
-    if (repr_self_boxed(c, mi))
-      snprintf(call, sizeof call, "%s(v%s)", mc_method(c, m), has_blk ? ", NULL" : "");
-    else
-      snprintf(call, sizeof call, "%s(%s(sp_%s *)v.v.p%s)", mc_method(c, m),
-               c->classes[defcls].is_value_type ? "*" : "", dcn, has_blk ? ", NULL" : "");
+    char self[160];
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
+    else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "",
+                  c->classes[defcls].c_name);
     /* an arm whose version is no longer live falls through: the hook then
        says no class answers, and the comparison goes on to #coerce, as
        the coerce dispatch's own arms do */
@@ -24373,7 +24370,8 @@ static void emit_obj_infinite_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ") ");
     }
     buf_puts(b, "return ");
-    emit_boxed_ret_call(c, m, call, b);
+    /* (with the defaults of an infinite? whose parameters all have them) */
+    emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, ";\n");
     if (guarded) buf_puts(b, "      break;\n");
   }
@@ -24981,7 +24979,8 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     /* (a reopening of Object takes self boxed) */
     const int boxed_self = repr_self_boxed(c, mi);
     if (boxed_self) snprintf(armself, sizeof armself, "a");
-    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", dcn);
+    else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", dcn);
     const char *arg = argb;
     Buf pre = {0}, args = {0};
     char raise[640];

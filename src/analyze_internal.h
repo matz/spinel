@@ -1488,6 +1488,7 @@ int desugar_int_enum_with_index(Compiler *c);
 int desugar_hash_iter_with_index(Compiler *c);
 int desugar_array_op_to_ary(Compiler *c);
 int desugar_masgn_to_ary(Compiler *c);
+void desugar_core_extend(Compiler *c);   /* analyze_core_extend.c */
 int desugar_masgn_class_setters(Compiler *c);
 /* Does multiple assignment (or nested target list) id destructure into a
    nested target list? */

@@ -20459,6 +20459,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   const char *rcn = nt_is_const_ref_kind(rty_k) ? const_node_builtin_name(c, recv) : NULL;
   if (!rcn && nt_is_const_ref_kind(rty_k)) rcn = key_name(c, recv);
   const char *why = hit >= 0 ? tbl[hit].why : NULL;
+  /* (a Hash's or an Array's: the reason the trace of the object stopped, analyze_core_extend.c) */
+  if (why && sp_streq(name, "extend") && nt_str(nt, id, "core_extend_why")) why = nt_str(nt, id, "core_extend_why");
   if (why) *lx = LX_NAME;
 
   if (!why && rcn && const_node_class_index(c, recv) < 0) {
@@ -20614,6 +20616,10 @@ const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap) {
   if (id < 0 || nt_kind(c->nt, id) != NK_CallNode) return NULL;
   const char *why = feature_limit(c, id, &stop, &lx, buf, cap);
   return why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why) ? why : NULL;
+}
+int cplan_refused_at(const Compiler *c, int id) {
+  int at = (int)nt_int(c->nt, id, "core_extend_site", 0) - 1;
+  return at >= 0 ? at : id;
 }
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap) {
   int lx;

@@ -56088,12 +56088,14 @@ int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   if (owner < 0 || !class_def_opens_frame(nt, owner) || class_def_is_module(nt, owner) ||
       class_def_super(nt, owner) >= 0 || class_def_body(nt, owner) != lc->body) return 0;
   int cp = nt_ref(nt, owner, "constant_path");
-  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
-  const char *cn = key_name(c, cp);
+  /* (`class ::Hash` is the builtin wherever it is written) */
+  int rooted = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0;
+  if (cp < 0 || (nt_kind(nt, cp) != NK_ConstantReadNode && !rooted)) return 0;
+  const char *cn = rooted ? nt_str(nt, cp, "name") : key_name(c, cp);
   int mode = cn ? biv_mode(cn) : BIV_NONE;
   if (mode == BIV_NONE) return 0;
   /* `module Text; class String` is the program's own class */
-  if (biv_nested(nt, lower_parents(c, lc), owner)) return 0;
+  if (!rooted && biv_nested(nt, lower_parents(c, lc), owner)) return 0;
   int before = nt->count;
   g_biv_collect = mode == BIV_TABLE ? biv_family(cn) : BIVF_NONE;
   biv_stmt_defs(c, nt, id, mode);

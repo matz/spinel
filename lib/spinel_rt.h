@@ -10128,6 +10128,10 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) return sp_class_frozen_id(v.cls_id);
   return TRUE;
 }
+/* obj.extend(M) on a Hash or an Array: the object's mark is the number of M, and a call the compiler traced the
+   object to asks for it (src/analyze_core_extend.c). A frozen object raises FrozenError (lib/sp_poly_cold.c). */
+void sp_core_extend(sp_RbVal v, sp_int num);
+sp_bool sp_core_extended(sp_RbVal v, sp_int num);
 /* The instance variables of a builtin value (lib/sp_gc.c's map, which does
    not keep the value alive): an Array, a Hash, a Random, a Proc, a Thread, a
    Fiber or an exception keeps them in a symbol table of its own, made on its first

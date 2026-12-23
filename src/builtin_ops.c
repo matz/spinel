@@ -423,6 +423,9 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__env_to_h",  0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_to_h()", 0, 0, BOPF_INTERNAL },  /* the desugared ENV snapshot (#2742) */
   /* (one representation: a String Hash holds the String it is handed, and ENV a frozen copy; ENV itself as a value is a snapshot that copies what is stored into it) */
   { BOP_KERNEL, "__env_value", 0, 0, BF_NONE, TY_STR_STR_HASH, BOPE_TEMPLATE, "sp_env_value()", 0, 0, BOPF_INTERNAL },
+  /* the mark of a Hash or an Array extended with a module (analyze_core_extend.c) */
+  { BOP_KERNEL, "__core_extend", 2, 2, BF_NONE, TY_VOID, BOPE_TEMPLATE, "sp_core_extend($b0, $i1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__core_extended", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_core_extended($b0, $i1)", 0, 0, BOPF_INTERNAL },
   /* is the value an OpenStruct with a member of the Symbol's name (desugar_ostruct_member_shadow) */
   { BOP_KERNEL, "__ostruct_member_p", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_ostruct_member_p($b0, $b1)", 0, 0, BOPF_INTERNAL },
   /* the implicit conversions of a call's operands, run ahead of the call (split_kwsplat_calls): a `**` operand's to_hash, a `&` operand's whole conversion (a kind that is already what the call converts stays what it is, typed; any other is converted at run time) */
@@ -4517,6 +4520,8 @@ static const BopShareRow bop_share_rows[] = {
   /* Kernel's functions. A name with no row (raise, throw, define_method,
      lambda, ...) is not followed. throw now has an argument-answer row. */
   { BOP_KERNEL, "__env_to_h", BSH_PURE },
+  { BOP_KERNEL, "__core_extend", BSH_PURE },
+  { BOP_KERNEL, "__core_extended", BSH_PURE },
   { BOP_KERNEL, "__ostruct_member_p", BSH_PURE },
   { BOP_KERNEL, "__env_value", BSH_PURE },
   { BOP_KERNEL, "puts",     BSH_PURE },

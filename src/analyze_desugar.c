@@ -35203,7 +35203,20 @@ int desugar_boxed_splat_arity_raise(Compiler *c) {
       int st = nt_ref(nt, arm, "statements"), sn = 0;
       const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
       if (!pv || pn != 1 || nt_kind(nt, pv[0]) != NK_IntegerNode || !sv || sn != 1) break;
-      int k = fixed + (int)nt_int(nt, pv[0], "value", 0), body1 = sv[0];
+      int k = fixed + (int)nt_int(nt, pv[0], "value", 0), hold = st, body1 = sv[0];
+      /* (the counts are the blockless call's, and sub and sub! take the pattern alone beside a block: an arm
+         with the block is left as it is, and of an arm choosing on the block only the blockless side raises) */
+      if (k == 1 && (sp_streq(nm, "sub") || sp_streq(nm, "sub!"))) {
+        if (nt_kind(nt, body1) == NK_CallNode && nt_ref(nt, body1, "block") >= 0) k = 2;
+        else if (nt_kind(nt, body1) == NK_IfNode) {
+          int other_side = nt_ref(nt, body1, "subsequent"), bn = 0;
+          int bs = other_side >= 0 && nt_kind(nt, other_side) == NK_ElseNode ? nt_ref(nt, other_side, "statements") : -1;
+          const int *bv = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
+          if (bv && bn == 1) { hold = bs; body1 = bv[0]; }
+          else k = 2;
+        }
+      }
+      int before = body1;
       for (int q = ncls - 1; q >= 0; q--) {
         int l = 0, h = 0; const char *le = NULL, *he = NULL;
         if (!builtin_class_arity_spec(cls[q], nm, &l, &h, &le, &he) || !he || (k >= l && k <= h)) continue;
@@ -35216,7 +35229,7 @@ int desugar_boxed_splat_arity_raise(Compiler *c) {
         nt_mark_builtin_call(nt, test);
         body1 = disp_choose(nt, test, spl_kernel_raise(nt, spl_call(nt, -1, "raise", rargs, 2, -1)), body1);
       }
-      if (body1 != sv[0]) nt_node_set_arr(nt, st, "body", &body1, 1);
+      if (body1 != before) nt_node_set_arr(nt, hold, "body", &body1, 1);
       int sub = nt_ref(nt, arm, "subsequent");
       int es = sub >= 0 && nt_kind(nt, sub) == NK_ElseNode ? nt_ref(nt, sub, "statements") : -1;
       const int *ev = es >= 0 ? nt_arr(nt, es, "body", &sn) : NULL;

@@ -1,0 +1,18 @@
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+true
+"u.sock"
+false
+"x"
+false
+false
+true
+true
+true
+true
+false
+true
+IOError: closed stream
+IOError: closed stream

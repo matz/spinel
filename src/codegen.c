@@ -1691,7 +1691,8 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
   if (cid < 0 || cid >= c->nclasses) return 0;
   int def = -1;
   /* a String subclass instance in a String slot is a String: its bytes */
-  if (want == TY_STRING && comp_ary_is_str(c, cid) && cplan_implied_target(c, ic_operand_host(c, node), node, cid, conv, 0, NULL) < 0) {
+  if (want == TY_STRING && comp_ary_is_str(c, cid) && (sp_streq(conv, "to_str") ||
+      cplan_implied_target(c, ic_operand_host(c, node), node, cid, conv, 0, NULL) < 0)) {
     buf_puts(b, "sp_strbuf_read((sp_String *)(");
     emit_expr(c, node, b);
     buf_puts(b, "))");
@@ -2672,6 +2673,11 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
   }
   TyKind t = repr_as_ty(c, node);
   int cid = ty_is_object(t) ? ty_object_class(t) : -1;
+  /* (a String subclass instance is a String: CRuby reads its bytes, calling neither #to_path nor #to_str) */
+  if (cid >= 0 && cid < c->nclasses && comp_ary_is_str(c, cid)) {
+    emit_str_expr(c, node, b);
+    return;
+  }
   if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_native_class) {
     int def = -1;
     int mi = obj_conv_method_typed(c, node, t, "to_path", TY_STRING, &def);

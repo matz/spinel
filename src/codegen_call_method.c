@@ -1671,12 +1671,54 @@ static int emit_poly_capture_super_method(Compiler *c, int src, Buf *b) {
   return 1;
 }
 
+/* Is def node dn written under a condition of its body (an if, an unless, a case, a loop, a rescue), short of the
+   class or module body it is in? */
+static int super_method_def_under_cond(Compiler *c, int dn) {
+  int n = 0;
+  const int *par = elab_node_parents(c, &n);
+  for (int q = dn < n ? par[dn] : -1; q >= 0 && q < n; q = par[q]) {
+    NodeKind k = nt_kind(c->nt, q);
+    if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || nt_is_block_kind(k) || k == NK_LambdaNode) return 0;
+    if (nt_is_cond_kind(k) || k == NK_WhileNode || k == NK_UntilNode || k == NK_RescueNode ||
+        k == NK_AndNode || k == NK_OrNode)
+      return 1;
+  }
+  return 0;
+}
+/* The module, among those class method mi's class includes, that defines mi's name only under a condition the run
+   time decides (a lone def lowered to a dispatcher, cond_lone_disp, or one its module's body writes under a
+   condition), or -1. Whether the module has the method where super_method asks is the branch's, which no cell of
+   the Method's lookup reads. */
+static int super_method_cond_module(Compiler *c, int mi) {
+  const Scope *s = &c->scopes[mi];
+  const char *name = s->name ? comp_scope_user_name(s) : NULL;
+  if (!name || s->is_cmethod || s->class_id < 0) return -1;
+  const ClassInfo *ci = &c->classes[s->class_id];
+  for (int i = 0; i < ci->nincluded_mods; i++) {
+    int m = ci->included_mods[i];
+    for (int k = 1; m >= 0 && k < c->nscopes; k++) {
+      const Scope *t = &c->scopes[k];
+      if (t->class_id == m && !t->is_cmethod && t->name && t->def_node >= 0 && sp_streq(comp_scope_user_name(t), name) &&
+          (nt_int(c->nt, t->def_node, "cond_lone_disp", 0) || super_method_def_under_cond(c, t->def_node)))
+        return m;
+    }
+  }
+  return -1;
+}
 /* Start above the captured definition. Read the parent's version cells
    at this lookup and bind the result to the original receiver. */
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   int mnp = method_recv_node(c, recv);
   int imip = mnp >= 0 ? method_obj_target_mi(c, mnp) : -1;
+  int cmod = imip >= 0 ? super_method_cond_module(c, imip) : -1;
+  if (cmod >= 0) {
+    emit_held_method_open(c, recv, ++g_tmp, "super_method", b);
+    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: Method#super_method past %s#%s, which %s defines under a "
+                  "condition only the run time decides, is not supported\"); (sp_BoundMethod *)NULL; })",
+               c->classes[c->scopes[imip].class_id].name, comp_scope_user_name(&c->scopes[imip]), c->classes[cmod].name);
+    return 1;
+  }
   /* A capture on self may have bound an override. The saved function
      determines which class to start above, just as for an escaped Method. */
   if (imip >= 0 && (c->scopes[imip].entry == ENTRY_NONE || cplan_versioned_capture(c, imip)) &&

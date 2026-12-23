@@ -1601,10 +1601,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* load(path): the file runs at each call, from the path as given, which
      is relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    if (!fx_is_string(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-    const char *path = sp_poly_recv_s(argv[0], name);
+    const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1623,10 +1620,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    if (!fx_is_string(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-    const char *path = sp_poly_recv_s(argv[0], name);
+    const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);

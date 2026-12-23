@@ -42207,6 +42207,14 @@ static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, in
         int own = 0;
         if (nt_kind(nt, skip) == NK_AliasMethodNode) own = nt_ref(nt, skip, "new_name") == id || nt_ref(nt, skip, "old_name") == id;
         else { int an = 0; const int *av = nt_call_args(nt, skip, &an); for (int i = 0; i < an; i++) own |= av[i] == id; }
+        /* (syms 2: not one a presence question asks of, `respond_to?(:orig)`, which a conditional def answers by its
+           cells as the alias would) */
+        if (!own && syms == 2) {
+          const int *par = nt_parents((NodeTable *)nt);
+          int ag = par[id], q = ag >= 0 && nt_kind(nt, ag) == NK_ArgumentsNode ? par[ag] : -1;
+          const char *qn = q >= 0 && nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
+          own = qn && is_method_presence_query(qn) == 1 && !is_method_object_maker(qn);
+        }
         if (!own) return 1;
       }
     }
@@ -42223,11 +42231,19 @@ int desugar_object_method_aliases(Compiler *c) {
     int body = class_def_body(nt, m);
     int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     for (int k = 0; k < n; k++) {
-      int s = st[k], lo = 0, hi = 0;
+      int s = st[k], lo = 0, hi = 0, branch = -1;
+      /* (one under `if`/`unless` with no else, `alias orig to_s unless c`: the forwarder takes the alias's place in
+         the branch, a def made under the condition) */
+      NodeKind sk = nt_kind(nt, s);
+      if ((sk == NK_IfNode || sk == NK_UnlessNode) && nt_ref(nt, s, sk == NK_IfNode ? "subsequent" : "else_clause") < 0) {
+        int bs = nt_ref(nt, s, "statements"), bn = 0;
+        const int *bb = bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode ? nt_arr(nt, bs, "body", &bn) : NULL;
+        if (bn == 1) branch = bs, s = bb[0];
+      }
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, s, &nw, &od);
       if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#') || !oma_arity(od, &lo, &hi)) continue;
-      if (oma_named_elsewhere(nt, od, s, n0, 0, NULL) || oma_named_elsewhere(nt, nw, s, n0, 1, od)) continue;
+      if (oma_named_elsewhere(nt, od, s, n0, 0, NULL) || oma_named_elsewhere(nt, nw, s, n0, branch >= 0 ? 2 : 1, od)) continue;
       int argc = -1, ok = 1;
       for (int id = 0; id < n0 && ok; id++) {
         if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
@@ -42252,6 +42268,12 @@ int desugar_object_method_aliases(Compiler *c) {
         int fb = nt_ref(nt, fd, "body"), fbn = 0;
         const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fbn) : NULL;
         if (fbn == 1) { int sf = fwd_new_node_like(nt, s, "SelfNode"); nt_node_set_ref(nt, fbb[0], "receiver", sf); }
+      }
+      if (branch >= 0) {
+        nt_node_set_arr(nt, branch, "body", &fd, 1);
+        st = nt_arr(nt, body, "body", &n);
+        changed = 1;
+        continue;
       }
       st = nt_arr(nt, body, "body", &n);
       int *out = malloc(sizeof(int) * (size_t)n);

@@ -1,0 +1,12 @@
+1
+true
+false
+"Asia/Tokyo"
+"UTC"
+"none"
+42
+true
+"no to_h for Integer"
+["a/b"]
+1
+:host

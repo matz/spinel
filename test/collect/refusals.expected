@@ -4972,11 +4972,23 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [promote] rc=1
 spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_asked_a_mixed_in_self.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_asked_a_mixed_in_self.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_asked_a_mixed_in_self.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_asked_a_mixed_in_self.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_changes_table.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_changes_table.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_changes_table.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_changes_table.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_each_of_a_changed_split.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_each_of_a_changed_split.rb:8: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_each_of_a_changed_split.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_each_of_a_changed_split.rb:8: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
@@ -5002,6 +5014,12 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver_kept.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver_kept.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_in_an_enumerators_each.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_in_an_enumerators_each.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_in_an_enumerators_each.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_in_an_enumerators_each.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_long_local_chain.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -5025,6 +5043,12 @@ spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor w
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_singleton_defined.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_error_class_takes_the_receiver.rb [default] rc=1
+spinel: test/reject/table_loop_error_class_takes_the_receiver.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_error_class_takes_the_receiver.rb [promote] rc=1
+spinel: test/reject/table_loop_error_class_takes_the_receiver.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [default] rc=1
 spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
@@ -5068,6 +5092,10 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_made_string_written_twice.rb [promote] rc=1
 spinel: test/reject/table_loop_made_string_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_method_missing_called_with_a_computed_name.rb [default] rc=1
+spinel: test/reject/table_loop_method_missing_called_with_a_computed_name.rb:6: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=InstanceVariableReadNode/ty17 argc=2 arg0ty6
+== test/reject/table_loop_method_missing_called_with_a_computed_name.rb [promote] rc=1
+spinel: test/reject/table_loop_method_missing_called_with_a_computed_name.rb:6: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=InstanceVariableReadNode/ty17 argc=2 arg0ty6
 == test/reject/table_loop_name_defined_elsewhere.rb [default] rc=1
 spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written

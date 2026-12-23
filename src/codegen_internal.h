@@ -3111,7 +3111,8 @@ void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
 int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);
 /* codegen_expr.c: the function, made once, that looks a builtin class's constant up by a name known at run time:
    int f(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out) */
-const char *builtin_const_table_fn(Compiler *c);   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
+const char *builtin_const_table_fn(Compiler *c);
+void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b);   /* codegen_expr.c: v::X's const_missing arms */   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
 void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 /* Does a method of the program's stand behind a record class's own `members` or `keyword_init?` (name)
    for a class value that is no record class (Object's, Kernel's)? Then the sp_cls_* answer is asked of

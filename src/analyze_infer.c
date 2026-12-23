@@ -15281,6 +15281,10 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
     /* (a local every write of which assigns the one builtin, `x = Float`: that builtin's alone) */
     const char *sb = no > 0 ? local_static_builtin(c, par_id) : NULL;
     for (int i = 0; sb && i < no; i++) if (sp_streq(ow[i], sb)) { *out = ot[i]; return 1; }
+    /* (or what a class's const_missing answers: desugar_value_const_missing) */
+    int dn = 0;
+    nt_arr(nt, id, "cm_arms", &dn);
+    if (dn > 0 && (pt == TY_CLASS || pt == TY_POLY)) { *out = TY_POLY; return 1; }
     if (no > 0) { *out = bt; return 1; }
   }
   { *out = TY_UNKNOWN; return 1; }

@@ -4750,10 +4750,6 @@ spinel: test/reject/subclass_hash_zsuper_keyword.rb:7: a bare `super` from a met
 spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
 == test/reject/subclass_range_class_new.rb [promote] rc=1
 spinel: test/reject/subclass_range_class_new.rb:5: Class.new(Range) without a block is not supported yet (the call makes its class at run time); declare it as `class Name < Range`
-== test/reject/subclass_thread_queue.rb [default] rc=1
-spinel: test/reject/subclass_thread_queue.rb:3: class Jobs < Queue: subclassing Queue is not supported yet (a subclass would answer differently from CRuby); wrap a Queue in an instance variable instead
-== test/reject/subclass_thread_queue.rb [promote] rc=1
-spinel: test/reject/subclass_thread_queue.rb:3: class Jobs < Queue: subclassing Queue is not supported yet (a subclass would answer differently from CRuby); wrap a Queue in an instance variable instead
 == test/reject/super_forwarding_args_builtin.rb [default] rc=1
 spinel: test/reject/super_forwarding_args_builtin.rb:6: K.is_a?: `...` forwarded by `super(...)` into the builtin `is_a?` is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written

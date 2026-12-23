@@ -3150,6 +3150,14 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
   r->ref_depth--;
   return ci;
 }
+/* The class superclass reference sc names for class cls: under Queue or SizedQueue, the class of
+   builtins/queue.rb that stands between them */
+static int lr_super_at(Compiler *c, int cls, int sc) {
+  int core = -1, ci = lr_class_ref_at(c, sc, &core);
+  if (ci != LR_UNKNOWN_CLASS || core < 0) return ci;
+  int q = comp_queue_base(c, core_class_name(core));
+  return q >= 0 && q != cls ? q : ci;
+}
 /* The class header h makes, where every write of `name` in the program is a header of that class or module: -1 where
    another write of the name (a value's, another class's header) is in the program */
 static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
@@ -3260,6 +3268,10 @@ static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int
   return 1;
 }
 static int elab_unplaced_header_read(Compiler *c, int at, const char *nm);
+/* Queue's or SizedQueue's core slot, for nm read through core class par (`Thread::Queue`); -1 for another path */
+static int lr_thread_queue_slot(int par, const char *nm) {
+  return par >= 0 && is_thread_const_name(core_class_name(par)) && is_queue_class_name(nm) ? builtin_core_class_slot(nm) : -1;
+}
 static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -3268,7 +3280,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   if (!nt_is_const_ref_kind(k)) return LR_UNKNOWN_CLASS;
   if (c->lrec->plan_depth) lr_plan_place(c, node, 0);
   const char *nm = lr_written_name(nt, node);
-  int o, ci, pc = LR_MAIN, at = lr_anchor(c, node);
+  int o, ci, pc = LR_MAIN, at = lr_anchor(c, node), par_core = -1;
   if (k == NK_ConstantReadNode && !lr_root_read(nt, node)) {
     o = lr_const_at(c, at, nm, elab_point_of(c, at), &d, LR_KEY_CONST);
     /* (a class body's read of a name a lambda's body opened in that class, after the statement that holds the
@@ -3283,7 +3295,6 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   else {
     int par = k == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
     LoadPoint p = elab_point_of(c, at);
-    int par_core = -1;
     if (par >= 0) pc = lr_class_ref_at(c, par, &par_core);
     /* a native class a binding declared under a builtin the program does
        not open (`native_struct "IO::Buffer"`), or a nested builtin class/
@@ -3301,7 +3312,8 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
         if (nm) {
           char qpath[256];
           snprintf(qpath, sizeof qpath, "%s::%s", bpnm, nm);
-          int bslot = builtin_core_class_slot(qpath);
+          int bslot = lr_thread_queue_slot(par_core, nm);
+          if (bslot < 0) bslot = builtin_core_class_slot(qpath);
           if (bslot >= 0) {
             if (core) *core = bslot;
             if ((ci = comp_core_class(c, bslot)) >= 0) return ci;
@@ -3348,6 +3360,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     int own = k == NK_ConstantPathNode ? pc : at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0 ? lr_cref(c, c->lrec->at[at]) : LR_UNKNOWN_CLASS;
     int u = own >= LR_MAIN ? elab_unplaced_header_class(c, own, nm) : -1;
     if (u >= 0) return u;
+  }
+  /* (Thread::Queue where the program reopens Thread) */
+  if (o == ELAB_NO && pc > LR_MAIN && lr_thread_queue_slot(par_core, nm) >= 0) {
+    int slot = lr_thread_queue_slot(par_core, nm);
+    if (core) *core = slot;
+    if ((ci = comp_core_class(c, slot)) >= 0) return ci;
+    if (lr_reopened(c->lrec, nm)) return LR_LATER;
   }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
@@ -9924,7 +9943,7 @@ static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   const int *st = lr_body_stmts(nt, body, &cnt, &one);
   while (upto < cnt && !lr_body_leaves(nt, st[upto])) upto++;
   int sc = class_def_super(nt, node);
-  if (sc >= 0 && !kc->has_sup) { kc->sup = lr_class_ref_at(x->c, sc, NULL); kc->sup_ref = sc; kc->has_sup = 1; lr_chain_invalidate(x->r, ci, 0); lr_chain_invalidate(x->r, ci, 1); }
+  if (sc >= 0 && !kc->has_sup) { kc->sup = lr_super_at(x->c, ci, sc); kc->sup_ref = sc; kc->has_sup = 1; lr_chain_invalidate(x->r, ci, 0); lr_chain_invalidate(x->r, ci, 1); }
   ElabRec y = *x;
   y.unplaced = 0; y.nbody = b + 1; y.body = 0; y.cur = e; y.cfc = ci; y.cfs = LR_FS_NONE;
   unsigned char vs = BVIS_PUBLIC;
@@ -10100,7 +10119,7 @@ static void lr_record_stmt(ElabRec *x, int e) {
        class below K, whose class methods are K's; the reference K stands at the header's point) */
     int spn = (int)nt_int(nt, node, "struct_parent_node", -1);
     if (kc && spn >= 0 && !kc->has_sup) { lr_fit(r, nt->count); lr_place_ref(r, nt, spn, e, 0); sc = spn; }
-    if (kc && sc >= 0 && !kc->has_sup) { kc->sup = lr_class_ref_at(x->c, sc, NULL); kc->sup_ref = sc; kc->has_sup = 1; lr_chain_invalidate(x->r, x->fc[e], 0); lr_chain_invalidate(x->r, x->fc[e], 1); }
+    if (kc && sc >= 0 && !kc->has_sup) { kc->sup = lr_super_at(x->c, x->fc[e], sc); kc->sup_ref = sc; kc->has_sup = 1; lr_chain_invalidate(x->r, x->fc[e], 0); lr_chain_invalidate(x->r, x->fc[e], 1); }
     if (kc) { kc->open = lr_grow(kc->open, &kc->copen, kc->nopen, sizeof *kc->open); kc->open[kc->nopen++] = (LrOpen){ node, body }; }
   }
   switch (k) {
@@ -12514,7 +12533,7 @@ static void lr_settle_regions(Compiler *c) {
     }
     if (k->has_sup) {
       int was = k->sup;
-      k->sup = lr_class_ref_at(c, k->sup_ref, NULL);
+      k->sup = lr_super_at(c, i - 1, k->sup_ref);
       if (k->sup != was) { lr_chain_invalidate(r, i - 1, 0); lr_chain_invalidate(r, i - 1, 1); }
     }
   }

@@ -2392,6 +2392,20 @@ void comp_class_set_def(Compiler *c, int k, int node) {
 int comp_core_class(const Compiler *c, int k) {
   return k < 0 ? -1 : c->core_cls[k];
 }
+/* See compiler.h */
+const char *comp_queue_wrapper(const Compiler *c, int ci) {
+  const char *b = ci >= 0 && ci < c->nclasses ? queue_base_builtin(c->classes[ci].name) : NULL;
+  int def = b ? c->classes[ci].def_node : -1;
+  return def >= 0 && nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0)) == SP_LIB_BUILTIN ? b : NULL;
+}
+/* See compiler.h */
+int comp_queue_base(const Compiler *c, const char *builtin) {
+  for (int k = 0; builtin && k < c->nclasses; k++) {
+    const char *b = comp_queue_wrapper(c, k);
+    if (b && sp_streq(b, builtin)) return k;
+  }
+  return -1;
+}
 /* The class of a builtin's name, through its core slot; a name no slot
    has is looked up by name as before (#10793) */
 int comp_builtin_class_named(Compiler *c, const char *name) {

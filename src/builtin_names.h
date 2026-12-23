@@ -598,6 +598,10 @@ static inline int is_range_class_name(const char *n) { return n && sp_streq(n, "
 static inline int is_range_or_time_class(const char *n) { return n && (sp_streq(n, "Time") || sp_streq(n, "Range")); } /* Range Time */
 static inline int is_numeric_class_name(const char *n) { return n && (sp_streq(n, "Integer") || sp_streq(n, "Float")); } /* Float Integer */
 static inline int is_queue_class_name(const char *n) { return n && (sp_streq(n, "Queue") || sp_streq(n, "SizedQueue")); } /* Queue SizedQueue */
+/* The builtin a class of builtins/queue.rb stands under, for a program's subclass of it; NULL for another class */
+static inline const char *queue_base_builtin(const char *n) {
+  return !n ? NULL : sp_streq(n, "Spinel__Queue") ? "Queue" : sp_streq(n, "Spinel__SizedQueue") ? "SizedQueue" : NULL;
+}
 static inline int is_thread_class_name(const char *n) { return is_queue_class_name(n) || sp_streq(n, "Mutex") || sp_streq(n, "ConditionVariable"); } /* Queue SizedQueue Mutex ConditionVariable */
 static inline int is_thread_const_name(const char *n) { return n && sp_streq(n, "Thread"); } /* Thread */
 static inline int is_threading_name(const char *n) { return is_thread_const_name(n) || sp_streq(n, "Monitor") || is_thread_class_name(n); } /* Thread Monitor and is_thread_class_name's */

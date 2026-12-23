@@ -69,6 +69,9 @@ static const char *const sp_gen_boot_builtins_process_detach[] = {
 static const char *const sp_gen_boot_builtins_process_fork[] = {
   "l:__sp_kernel_fork", "m:_fork"
 };
+static const char *const sp_gen_boot_builtins_queue[] = {
+  "u:Queue", "u:SizedQueue", "u:Thread::Queue", "u:Thread::SizedQueue"
+};
 static const char *const sp_gen_boot_builtins_rbconfig[] = {
   "c:RbConfig"
 };
@@ -119,6 +122,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/object_space", sp_gen_boot_builtins_object_space, 3 },
   { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 3 },
   { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
+  { "builtins/queue", sp_gen_boot_builtins_queue, 4 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },

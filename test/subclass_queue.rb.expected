@@ -1,0 +1,122 @@
+2
+1
+"b"
+nil
+true
+3
+"can't convert Integer into Array"
+1
+2
+3
+true
+nil
+[:shl, [:push, 2], :pop, :pop, :close, :pop]
+ClosedQueueError
+"queue closed"
+2
+"queue full"
+nil
+2
+2
+5
+true
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 0, expected 1)"
+[:sub, :z]
+"queue empty"
+"can't set a timeout if non_block is enabled"
+true
+0
+false
+Thread::Queue
+Thread::SizedQueue
+[V, Thread::Queue]
+[W, Thread::SizedQueue, Thread::Queue]
+[:own]
+[]
+"#<V:>"
+true
+true
+true
+false
+[:@z]
+1
+false
+true
+[]
+[:<<, :clear, :close, :closed?, :deq, :empty?, :enq, :length, :num_waiting, :own, :pop, :push, :shift, :size]
+"private method 'hid' called for an instance of V"
+"undefined method 'initialize_copy' for an instance of V"
+"cannot freeze #<V: @z=4>"
+1
+"K"
+Thread::Queue
+2
+Thread::Queue
+"shown not initialized"
+"cannot freeze shown"
+0
+false
+[false, [TypeError, "no implicit conversion to float from false"], [TypeError, "no implicit conversion to float from false"]]
+[[TypeError, "no implicit conversion to float from false"], [TypeError, "no implicit conversion to float from false"]]
+[[TypeError, "no implicit conversion to float from false"], [ThreadError, "queue empty"], [ThreadError, "queue full"]]
+[true, [TypeError, "no implicit conversion to float from true"], [TypeError, "no implicit conversion to float from true"]]
+[[TypeError, "no implicit conversion to float from true"], [TypeError, "no implicit conversion to float from true"]]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+[nil, 1, :self]
+[1, [ThreadError, "queue empty"], [ThreadError, "queue full"]]
+[0, 1, :self]
+[nil, nil]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+[0.01, 1, :self]
+[nil, nil]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+[-1, 1, :self]
+[nil, nil]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+["1", [TypeError, "no implicit conversion to float from string"], [TypeError, "no implicit conversion to float from string"]]
+[[TypeError, "no implicit conversion to float from string"], [TypeError, "no implicit conversion to float from string"]]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+[:a, [TypeError, "can't convert Symbol into Float"], [TypeError, "can't convert Symbol into Float"]]
+[[TypeError, "can't convert Symbol into Float"], [TypeError, "can't convert Symbol into Float"]]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+[[], [TypeError, "can't convert Array into Float"], [TypeError, "can't convert Array into Float"]]
+[[TypeError, "can't convert Array into Float"], [TypeError, "can't convert Array into Float"]]
+[[ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"], [ArgumentError, "can't set a timeout if non_block is enabled"]]
+false
+NoSuper
+true
+[]
+"queue closed"
+false
+NoSuperSized
+true
+[]
+TypeError
+true
+1
+nil
+true
+2
+Thread::Queue
+false
+2
+true
+0
+"queue closed"
+true
+3
+0
+false
+true
+true
+true
+true
+2
+true
+true
+true
+5
+true
+true
+true

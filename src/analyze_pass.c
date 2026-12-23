@@ -22397,6 +22397,52 @@ int infer_params_from_ivar_hash_ops(Compiler *c) {
   return changed;
 }
 
+enum { PH_HASH = 0, PH_ARRAY = 1, PH_STRING = 2 };
+
+/* Mark scopes that hold at least one parameter eligible for a body-hint pass
+   (including define_method blocks whose env_host holds one). Returns NULL when
+   no scope is eligible so callers can skip the pass without allocating; when
+   non-NULL, callers skip calls in ineligible scopes before reading receiver
+   names or scanning method-name tables. */
+static unsigned char *param_hint_elig_scopes(const Compiler *c, int mode) {
+  int ns = c->nscopes;
+  unsigned char *elig = NULL;
+  for (int s = 0; s < ns; s++) {
+    const Scope *sc = &c->scopes[s];
+    int ok = 0;
+    for (int i = 0; i < sc->nlocals; i++) {
+      const LocalVar *lv = &sc->locals[i];
+      if (!lv->is_param) continue;
+      if (mode == PH_STRING) {
+        if (lv->type == TY_UNKNOWN) { ok = 1; break; }
+      }
+      else if (mode == PH_HASH) {
+        if (lv->type == TY_UNKNOWN && !lv->key_operand) { ok = 1; break; }
+      }
+      else {
+        if (!lv->rbs_seeded && !lv->key_operand &&
+            (lv->type == TY_UNKNOWN || ty_is_hash(lv->type))) {
+          ok = 1; break;
+        }
+      }
+    }
+    if (ok) {
+      if (!elig) elig = (unsigned char *)sp_xcalloc((size_t)ns, 1);
+      elig[s] = 1;
+    }
+  }
+  if (!elig) return NULL;
+  int grew = 1;
+  while (grew) {
+    grew = 0;
+    for (int s = 0; s < ns; s++) {
+      int eh = c->scopes[s].env_host - 1;
+      if (!elig[s] && eh >= 0 && eh < ns && elig[eh]) { elig[s] = 1; grew = 1; }
+    }
+  }
+  return elig;
+}
+
 /* Infer a still-unknown parameter as a typed hash when the body indexes
    it with a literal key: `param["key"]` → str_poly_hash,
    `param[:sym]` → sym_poly_hash. Runs in the fixpoint alongside
@@ -22404,6 +22450,9 @@ int infer_params_from_ivar_hash_ops(Compiler *c) {
    resolve their hash param type from body usage. */
 int infer_hash_params(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *elig = param_hint_elig_scopes(c, PH_HASH);
+  if (!elig) return 0;
   int changed = 0;
   static const char *const hash_only_meths[] = {
     "keys","values","each_pair","merge","merge!","update","has_key?","key?","fetch","store",
@@ -22411,28 +22460,29 @@ int infer_hash_params(Compiler *c) {
   };
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k == NK_NONE) continue;
+    if (ty_k != NK_CallNode && ty_k != NK_IndexOrWriteNode &&
+        ty_k != NK_IndexAndWriteNode && ty_k != NK_IndexOperatorWriteNode) continue;
+    Scope *s = comp_scope_of(c, id);
+    if (!s) continue;
+    int si = (int)(s - c->scopes);
+    if (si < ns && !elig[si]) continue;
     /* Index-or-write on an unknown param hash (h[k] ||= v / &&= / op=): infer the
        variant from the key + value types, mirroring the []= case below. These are
        not CallNodes, so the CallNode path never reaches them; without this a hash
        passed in empty (`{}` infers TY_UNKNOWN) stays unresolved and the method's
        return type degrades to poly, which the caller then rejects. */
-    if (ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode ||
-        ty_k == NK_IndexOperatorWriteNode) {
+    if (ty_k != NK_CallNode) {
       int wrecv = nt_ref(nt, id, "receiver");
-      if (wrecv < 0) continue;
-      NodeKind wrk = nt_kind(nt, wrecv);
-      if (wrk != NK_LocalVariableReadNode) continue;
+      if (wrecv < 0 || nt_kind(nt, wrecv) != NK_LocalVariableReadNode) continue;
       const char *wrnm = nt_str(nt, wrecv, "name");
       if (!wrnm) continue;
-      Scope *ws = comp_scope_of(c, id);
-      LocalVar *wlv = scope_local(ws, wrnm);
+      LocalVar *wlv = scope_local(s, wrnm);
       if (!wlv || !wlv->is_param || wlv->type != TY_UNKNOWN || wlv->key_operand) continue;
       /* The same wait the `[]=` path below makes: typed here, `t[k] += 1` on a
          parameter a caller hands `Hash.new(0)` made the call convert a copy,
          which had lost the default, and the writes never reached the caller's
          hash. */
-      if (named_param_gets_boxed_arg(c, ws, wrnm)) continue;
+      if (named_param_gets_boxed_arg(c, s, wrnm)) continue;
       int wan; const int *wargv = nt_call_args(nt, id, &wan);
       if (wan < 1) continue;
       TyKind wkt = infer_type(c, wargv[0]);
@@ -22445,20 +22495,17 @@ int infer_hash_params(Compiler *c) {
       lv_set_type(wlv, wwant); changed = 1;
       continue;
     }
-    if (ty_k != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN || lv->key_operand) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
-    Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = scope_local(s, nt_str(nt, recv, "name"));
-    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN || lv->key_operand) continue;
     /* a caller's boxed hash, or one not typed yet, is not this body's to
        decide: typed here, the call converted a copy and the callee's
        writes never reached the caller's hash */
-    if (named_param_gets_boxed_arg(c, s, nt_str(nt, recv, "name"))) continue;
+    if (named_param_gets_boxed_arg(c, s, rnm)) continue;
     /* Literal-key [] / fetch: infer specific variant */
     if (sp_streq(name, "[]") || sp_streq(name, "fetch")) {
       int args = nt_ref(nt, id, "arguments");
@@ -22492,10 +22539,9 @@ int infer_hash_params(Compiler *c) {
       continue;
     }
     /* Hash-only methods name no key kind: a String-keyed guess refuses the Symbol keys a caller hands in */
-    for (int k = 0; hash_only_meths[k]; k++) {
-      if (sp_streq(name, hash_only_meths[k])) { lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1; break; }
-    }
+    if (str_in(name, hash_only_meths)) { lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1; }
   }
+  free(elig);
   return changed;
 }
 
@@ -22505,6 +22551,9 @@ int infer_hash_params(Compiler *c) {
    Runs inside the fixpoint so array params without typed callers still resolve. */
 int infer_array_params(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *elig = param_hint_elig_scopes(c, PH_ARRAY);
+  if (!elig) return 0;
   /* Genuinely array-only names may override a caller-side hash widening
      (a param that receives push() is an array, not a hash); names Hash also
      answers (compact, flatten, each_with_index, each_with_object, zip) only
@@ -22518,24 +22567,25 @@ int infer_array_params(Compiler *c) {
   };
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    Scope *s = comp_scope_of(c, id);
+    if (!s) continue;
+    int si = (int)(s - c->scopes);
+    if (si < ns && !elig[si]) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+    if (!lv || !lv->is_param || lv->rbs_seeded || lv->key_operand ||
+        !(lv->type == TY_UNKNOWN || ty_is_hash(lv->type))) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
-    int strong = 0, weak = 0;
-    for (int k = 0; arr_only_meths[k]; k++) if (sp_streq(name, arr_only_meths[k])) { strong = 1; break; }
-    if (!strong)
-      for (int k = 0; arr_or_hash_meths[k]; k++) if (sp_streq(name, arr_or_hash_meths[k])) { weak = 1; break; }
-    if (!strong && !weak) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
-    Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = scope_local(s, nt_str(nt, recv, "name"));
-    if (lv && lv->is_param && !lv->rbs_seeded && !lv->key_operand &&
-        (lv->type == TY_UNKNOWN || (strong && ty_is_hash(lv->type)))) {
+    int match = str_in(name, arr_only_meths);
+    if (!match && lv->type == TY_UNKNOWN) match = str_in(name, arr_or_hash_meths);
+    if (match) {
       lv_set_type(lv, TY_POLY_ARRAY); changed = 1;
     }
   }
+  free(elig);
   return changed;
 }
 
@@ -22543,17 +22593,24 @@ int infer_array_params(Compiler *c) {
    String-only method on it (a param with no concrete-typed caller). */
 int infer_string_params(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *elig = param_hint_elig_scopes(c, PH_STRING);
+  if (!elig) return 0;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *name = nt_str(nt, id, "name");
-    int recv = nt_ref(nt, id, "receiver");
-    if (!name || recv < 0 || !is_string_only_method(name)) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
     Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = scope_local(s, nt_str(nt, recv, "name"));
-    if (lv && lv->is_param && lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_STRING); changed = 1; }
+    if (!s) continue;
+    int si = (int)(s - c->scopes);
+    if (si < ns && !elig[si]) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN) continue;
+    const char *name = nt_str(nt, id, "name");
+    if (name && is_string_only_method(name)) { lv_set_type(lv, TY_STRING); changed = 1; }
   }
+  free(elig);
   return changed;
 }
 

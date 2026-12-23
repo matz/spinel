@@ -20697,8 +20697,10 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           ak2 == NK_HashNode || ak2 == NK_NilNode || ak2 == NK_TrueNode || ak2 == NK_FalseNode) {
         TyKind rty2 = repr_as_ty(c, id);
         const char *dv2 = default_value_from_compiler(c, rty2);
-        buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"%s can't be coerced into Integer\"); %s; })",
-                   ak2 == NK_NilNode ? "nil" : "String", dv2 ? dv2 : "0");
+        buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); %s; })",
+                   ak2 == NK_NilNode ? "nil" : ak2 == NK_TrueNode ? "true" : ak2 == NK_FalseNode ? "false" :
+                   ak2 == NK_SymbolNode ? "Symbol" : ak2 == NK_ArrayNode ? "Array" : ak2 == NK_HashNode ? "Hash" : "String",
+                   dv2 ? dv2 : "0");
         return 1;
       }
     }
@@ -27991,9 +27993,12 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int on_arm = cvb_builtin_arm_value(nt, recv);
-  if (!on_arm && !nt_int(nt, id, "cvb_split", 0)) return 0;
+  /* (a call the program made on a constant alias of the builtin, desugar_builtin_class_alias_reads: one refused on
+     the class raises NoMethodError where it runs, as on a class value) */
+  int alias = !on_arm && nt_int(nt, id, "alias_recv", 0);
+  if (!on_arm && !alias && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (!on_arm && (!rn || !cget_builtin_arm_name(c, rn))) return 0;
+  if (!on_arm && (!rn || !(alias || cget_builtin_arm_name(c, rn)))) return 0;
   int sv = g_cvb_probe_id, sv_tmp = g_tmp;
   g_cvb_probe_id = id;
   /* (the buffers live on the heap: the emission writes them after the
@@ -28013,9 +28018,12 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   else if (on_arm) emit_builtin_arm_value_raise(c, id, recv, b);
   else {
     const char *nm = nt_str(nt, id, "name");
-    buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
-    emit_c_escaped(b, rn); buf_puts(b, "."); emit_c_escaped(b, nm ? nm : "");
-    buf_puts(b, " is not supported\"); ");
+    buf_puts(b, alias ? "({ sp_raise_cls(\"NoMethodError\", \"undefined method '"
+                      : "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    if (!alias) { emit_c_escaped(b, rn); buf_puts(b, "."); }
+    emit_c_escaped(b, nm ? nm : "");
+    if (alias) { buf_puts(b, "' for class "); emit_c_escaped(b, rn); }
+    buf_puts(b, alias ? "\"); " : " is not supported\"); ");
     TyKind rt = repr_as_ty(c, id);
     if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
     else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));

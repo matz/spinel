@@ -29642,6 +29642,7 @@ static void reject_range_rational_bound(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RangeNode, id) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
+    if (nt_int(nt, id, "alias_recv", 0)) continue;   /* (raises where it runs: emit_range_literal) */
     int ends[2] = { nt_ref(nt, id, "left"), nt_ref(nt, id, "right") };
     for (int k = 0; k < 2; k++) {
       TyKind t = ends[k] >= 0 ? repr_as_ty(c, ends[k]) : TY_UNKNOWN;

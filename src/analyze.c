@@ -15847,6 +15847,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (nt_argv_has_splat(nt, argv, argc)) continue;
     int ci = const_node_class_index(c, recv);
+    int alias = (int)nt_int(nt, id, "alias_recv", 0);
     if (sp_streq(rn, "Array") && sp_streq(mn, "[]")) {
       if (ci >= 0 && call_target(c, id, ci, "[]", CT_CMETHOD, NULL) >= 0) continue;
       int els[64];
@@ -15857,7 +15858,9 @@ static int desugar_class_literal_ctors(Compiler *c) {
     }
     else if (sp_streq(rn, "Range") && sp_streq(mn, "new") && argc != 2 && argc != 3) {
       /* any other count: the arguments, then CRuby's ArgumentError. A
-         keyword hash may come out empty, so its count is the run time's. */
+         keyword hash may come out empty, so its count is the run time's.
+         (Through a constant alias the call stays, and raises as it runs.) */
+      if (alias) continue;
       if (ci >= 0 && cplan_user_new(c, id, ci) >= 0) continue;
       if (argc > 15 || nt_argv_has(nt, argv, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
       int body[16];
@@ -15919,6 +15922,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
           nt_node_set_ref(nt, rx, "right", rx_ep[1]);
           nt_range_set_excl(nt, rx, 1);
           int ri = nt_new_node(nt, "RangeNode");
+          if (alias) { nt_node_set_int(nt, rx, "alias_recv", 1); nt_node_set_int(nt, ri, "alias_recv", 1); }
           nt_node_set_ref(nt, ri, "left", ri_ep[0]);
           nt_node_set_ref(nt, ri, "right", ri_ep[1]);
           int ts = ast_stmts(nt, kws ? &ri : &rx, 1);
@@ -15953,6 +15957,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
       nt_node_set_ref(nt, id, "left", lo);
       nt_node_set_ref(nt, id, "right", hi);
       if (excl) nt_range_set_excl(nt, id, 1);
+      if (alias) nt_node_set_int(nt, id, "alias_recv", 1);
     }
     else continue;
     changed = 1;
@@ -57052,6 +57057,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
   lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
+  AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */
   lower_run(c, &lc, LW_THREAD_START);               /* Thread.start / .fork -> Thread.new */
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
   lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */

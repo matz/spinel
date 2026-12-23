@@ -200,7 +200,7 @@ puts "--- a plain Bignum read out of a container"
 mixed_big = [1 << 70, "s"]
 r = begin; Integer(mixed_big[0]); rescue RangeError; :range; end
 puts "Integer(boxed Bignum): #{r == (1 << 70) || r == :range ? "the Bignum or the RangeError" : r}"
-p Integer(mixed_big[0], exception: false).nil? || Integer(mixed_big[0], exception: false) == (1 << 70)
+p(begin; Integer(mixed_big[0], exception: false) == (1 << 70); rescue RangeError; true; end)
 
 puts "--- a Float argument"
 begin

@@ -415,6 +415,7 @@ struct LoadRecord {
      once, at the first read after it opens (lr_bform_live), against the names the walk's index read (bnames) */
   struct LrBodyForm { const char *name, *via; int node, hdr, reach; unsigned char attr, gone, rsg; } *bform; int nbform, bform_n;
   struct LrBodyNames *bnames; int bform_pend;
+  unsigned char *unheld; int nunheld;   /* [nunheld] by node: an entry the walk asked lr_body_held of and got no for (lr_walk_missed_held) */
   /* the definer call lr_body_call_barred last read the names of (node + 1; 0: none), and whether one of them is
      implicitly private: a call's entries are asked one name at a time (lr_bform_live), and each ask read every
      name the call takes */
@@ -7321,7 +7322,30 @@ static int lr_body_held(Compiler *c, int def) {
   int held = lr_body_holds(c, def);
   if (held || c->lrec->recorded)
     lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
+  else if (c->lrec->walk) {
+    LoadRecord *r = c->lrec;
+    if (def >= r->nunheld) {
+      int n = def + 1 > 2 * r->nunheld ? def + 1 : 2 * r->nunheld;
+      r->unheld = sp_xrealloc(r->unheld, (size_t)n);
+      memset(r->unheld + r->nunheld, 0, (size_t)(n - r->nunheld));
+      r->nunheld = n;
+    }
+    r->unheld[def] = 1;
+  }
   return held;
+}
+/* Did the walk take an entry the finished record holds for a definition it cannot follow? A class opened after the
+   call that ran the body answers no while the walk has not reached it (lr_bform_live): a definer there bars its names
+   in every class until its own class is known. The call was then recorded as one that may do anything, so the
+   record is made again, where every class answers (elab_program) */
+static int lr_walk_missed_held(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  int missed = 0;
+  for (int i = 0; i < r->nunheld && !missed; i++) missed = r->unheld[i] && lr_body_held(c, i);
+  free(r->unheld);
+  r->unheld = NULL;
+  r->nunheld = 0;
+  return missed;
 }
 /* ...may the body's version at site n lie on the lookup of a call on class
    cls's object, its class side (lr_body_target: cls's singleton or a
@@ -12233,6 +12257,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
   r->recorded = 1;
   lr_early_settle(c);
   lr_words_refine(c);
+  if (lr_walk_missed_held(c)) lr_record_again(&x);
   while (lr_nested_hold(c)) lr_record_again(&x);   /* (without the bodies in a value it must keep unplaced) */
   if (r->check) {   /* the same record made after the walk, as a check */
     lr_check_held(c);

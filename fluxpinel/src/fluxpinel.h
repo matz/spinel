@@ -961,6 +961,7 @@ static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_gem_known(const char *name);
 static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
+static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
 static sp_sym fx_sym(pm_constant_id_t id);

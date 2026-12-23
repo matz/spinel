@@ -23,3 +23,19 @@ begin
 rescue TypeError => e
   puts e.message
 end
+# a builtin value with no to_str raises too, signature or not
+begin
+  join4("w", 1)
+rescue TypeError => e
+  puts e.message
+end
+begin
+  join3("w", :s)
+rescue TypeError => e
+  puts e.message
+end
+begin
+  join4("w", true)
+rescue TypeError => e
+  puts e.message
+end

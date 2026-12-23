@@ -29075,6 +29075,8 @@ static void ext_emit_method_typedef(Buf *b) {
   buf_puts(b, "#ifndef SP_EXT_METHOD_T\n#define SP_EXT_METHOD_T 1\n"
               "typedef sp_RbVal (*sp_ext_thunk)(sp_RbVal self, int argc, const sp_RbVal *argv);\n"
               "typedef struct { const char *name; int argc; int owner; int singleton; sp_ext_thunk fn; int block; int kw; } sp_ext_method;\n"
+              "typedef struct { const char *name; sp_ext_thunk get; sp_ext_thunk set; } sp_ext_member;\n"
+              "typedef struct { int data; int nmembers; const sp_ext_member *members; sp_ext_thunk with; } sp_ext_record;\n"
               "#endif\n");
 }
 /* The --ext-class part of the contract header: the row type and the two
@@ -29107,9 +29109,17 @@ static void ext_emit_contract_decls(Buf *hb) {
                "   keyword raises ArgumentError, as a call in the program would. A\n"
                "   method that takes no keyword takes a Hash that is not empty as its\n"
                "   last positional argument. sp_ext_send and sp_ext_send_block call a\n"
-               "   method with a keyword parameter with no keyword. */\n");
+               "   method with a keyword parameter with no keyword.\n"
+               "   sp_ext_record_of answers the members of an exported class that is a\n"
+               "   Struct or a Data (data 1), or is under one, in the order of their\n"
+               "   declaration; NULL for another class. get reads the member itself,\n"
+               "   whatever reader the program defines, and set stores argv[0] in it\n"
+               "   (NULL for a Data). with answers a copy of a Data with the members of\n"
+               "   the Hash argv[0] in place of its own; it is NULL for a Struct, and\n"
+               "   for a Data whose initialize or with the program defines. */\n");
   ext_emit_method_typedef(hb);
   buf_puts(hb, "const sp_ext_method *sp_ext_methods(int cls_id);\n"
+               "const sp_ext_record *sp_ext_record_of(int cls_id);\n"
                "int sp_ext_send(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal *out);\n"
                "int sp_ext_send_block(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal block, sp_RbVal *out);\n"
                "int sp_ext_send_kw(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal kw, sp_RbVal block, sp_RbVal *out);\n");
@@ -29350,6 +29360,55 @@ static void ext_emit_attr_rows(Compiler *c, int ci, const char ***names, int *nn
     }
   }
 }
+/* The class whose members the record of class ci tells: ci itself when it is
+   a Struct or a Data, or the nearest one above it; -1 for none, and for a
+   by-value object, which has no pointer to read through. */
+static int ext_record_class(Compiler *c, int ci) {
+  if (comp_class_is_module(c, &c->classes[ci]) || comp_ty_value_obj(c, ty_object(ci))) return -1;
+  for (int k = ci; k >= 0; k = c->classes[k].parent)
+    if (c->classes[k].is_struct) return k;
+  return -1;
+}
+/* The record of class ci (sp_ext_record_of): a thunk that reads each member
+   and one that stores it, as the attr rows' do, and the copy-update of a
+   Data. Answers 0 for a class with no members of that kind. */
+static int ext_emit_record(Compiler *c, int ci, Buf *b) {
+  int k = ext_record_class(c, ci);
+  if (k < 0) return 0;
+  ClassInfo *ki = &c->classes[k];
+  Buf rows = {0};
+  for (int i = 0; i < ki->nmembers; i++) {
+    for (int w = 0; w < (ki->is_data ? 1 : 2); w++) {
+      buf_printf(b, "static sp_RbVal sp_extr_%c_%d_%d(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
+                    "  (void)argc; (void)argv;\n", w ? 'w' : 'r', ci, i);
+      emit_attr_ivar_thunk_body(c, ci, w, ki->ivars[i], b);
+    }
+    buf_puts(&rows, "  { ");
+    emit_str_literal(&rows, ki->ivars[i] + 1);
+    buf_printf(&rows, ", sp_extr_r_%d_%d, ", ci, i);
+    if (ki->is_data) buf_puts(&rows, "0 },\n");
+    else buf_printf(&rows, "sp_extr_w_%d_%d },\n", ci, i);
+  }
+  /* an initialize of the program runs in a copy-update, and a `with` of its
+     own takes the place of Data's: the plain copy stands for neither */
+  int with = c->classes[ci].is_data && comp_method_in_chain(c, ci, "initialize", NULL) < 0 &&
+             comp_method_in_chain(c, ci, "with", NULL) < 0;
+  if (with) {
+    buf_printf(b, "static sp_RbVal sp_extr_with_%d(sp_RbVal self, int argc, const sp_RbVal *argv) {\n"
+                  "  (void)argc;\n  SP_GC_ROOT_RBVAL(self);\n  sp_RbVal _ov = argv[0];\n  SP_GC_ROOT_RBVAL(_ov);\n"
+                  "  %s *_self = ", ci, class_ctype(c, ci));
+    emit_unbox_text(c, ty_object(ci), "self", b);
+    buf_puts(b, ";\n ");
+    int tn = emit_data_with_plain_poly(c, ci, "_self", "_ov", 1, b);
+    buf_printf(b, "\n  return sp_box_obj(_t%d, %d);\n}\n", tn, ci);
+  }
+  buf_printf(b, "static const sp_ext_member sp_extr_mem_%d[] = {\n%s  { 0, 0, 0 }\n};\n", ci, rows.p ? rows.p : "");
+  buf_printf(b, "static const sp_ext_record sp_extr_%d = { %d, %d, sp_extr_mem_%d, ", ci, ki->is_data ? 1 : 0, ki->nmembers, ci);
+  if (with) buf_printf(b, "sp_extr_with_%d };\n", ci);
+  else buf_puts(b, "0 };\n");
+  free(rows.p);
+  return 1;
+}
 /* Whether the table under construction has a row of this name, count,
    singleton flag and block flag already; it has one after the call. keys
    holds a line for each row. */
@@ -29419,6 +29478,13 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
     free(rows.p);
     free(keys.p);
   }
+  Buf recs = {0};
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (ext_class_exported(c, ci) && ext_emit_record(c, ci, b))
+      buf_printf(&recs, "  case %d: return &sp_extr_%d;\n", ci, ci);
+  buf_printf(b, "const sp_ext_record *sp_ext_record_of(int cls_id) {\n  switch (cls_id) {\n%s"
+                "  default: return 0;\n  }\n}\n", recs.p ? recs.p : "");
+  free(recs.p);
   buf_puts(b, "const sp_ext_method *sp_ext_methods(int cls_id) {\n  switch (cls_id) {\n");
   for (int ci = 0; ci < c->nclasses; ci++)
     if (ext_class_exported(c, ci)) buf_printf(b, "  case %d: return sp_extm_tab_%d;\n", ci, ci);

@@ -73,6 +73,19 @@ static void fx_host_init(void) {
     m->entry = i;
     fx_define_method(k, m, 1);
   }
+#ifdef FX_EXT_RECORD
+  /* the members of a Struct or a Data (struct.c) */
+  for (int i = first; i < last; i++) {
+    FxClass *k = L.builtins[i];
+    const sp_ext_record *rec = sp_ext_record_of((int)k->cls_id);
+    if (!rec) continue;
+    k->ext_rec = rec;
+    k->nmembers = rec->nmembers;
+    k->members = malloc(sizeof *k->members * (size_t)(rec->nmembers > 0 ? rec->nmembers : 1));
+    if (!k->members) sp_raise_cls("NoMemoryError", "failed to allocate the members of a class");
+    for (int j = 0; j < rec->nmembers; j++) k->members[j] = sp_sym_intern(rec->members[j].name);
+  }
+#endif
   /* the methods of the table of --ext-class (sp_ext_methods): each class
      defines the rows it owns, and the ancestors of Fluxpinel reach the
      inherited ones, except a row of an ancestor that has no table of its

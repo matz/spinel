@@ -8394,6 +8394,8 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       emit_indent(b, indent + 1);
       buf_printf(b, "lv_%s = ", p0);
       if (is_val && hash_int_vals_nil(c, recv, rt)) iter_bind_hash_oval(c, pv, src, b);
+      /* (a String key is held as its text: boxed as the key's handle, as each_pair boxes it) */
+      else if (box && !is_val && want == TY_STRING) buf_printf(b, "SP_SEBOX(sp_String_key_handle(%s))", src);
       else if (box) emit_held_boxed_text(c, want, src, b);
       else if (unbox) { Repr rp = repr_of_slot(c, pv); emit_unbox_repr(c, rp, src, b); }
       else emit_strbuf_param_bind_h(c, pv, want, is_val && rt != TY_POLY_POLY_HASH && typed_elem_is_handle(rt), src, b);

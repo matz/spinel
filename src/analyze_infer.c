@@ -16800,7 +16800,14 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv = scope_local_node(nt, s, id);
     /* (a handle slot is the String face, as for the plain write) */
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
-    return an_unify_value(c, ct, nt_ref(nt, id, "value"));
+    /* `(v ||= [])` over a v that holds only nil, or nothing yet, answers the empty literal, a container of no
+       kind of its own, boxed as an_jump_value_ty carries one: read as the nil, it was a String parameter's nil
+       at a call, and the Array was converted into it */
+    int ov = nt_ref(nt, id, "value");
+    if (nk == NK_LocalVariableOrWriteNode && (ct == TY_NIL || ct == TY_UNKNOWN) && ov >= 0 && infer_type(c, ov) == TY_UNKNOWN &&
+        an_empty_container_kind(c, ov))
+      return TY_POLY;
+    return an_unify_value(c, ct, ov);
   }
 
   if (nk == NK_LocalVariableReadNode) {

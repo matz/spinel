@@ -46084,7 +46084,7 @@ int desugar_inline_struct_blocks(Compiler *c) {
  * it is refused. A def, a nested class, module or singleton body, and a
  * block that rebinds self (class_eval and kin, define_method) are not
  * walked. */
-static int sc_declaration(const char *nm) {
+int sc_declaration(const char *nm) {
   static const char *const D[] = { "attr", "attr_reader", "attr_writer", "attr_accessor",
     "define_method", "alias_method", "private", "public", "protected", "module_function",
     "private_class_method", "public_class_method", "private_constant", "public_constant",

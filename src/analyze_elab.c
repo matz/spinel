@@ -696,14 +696,36 @@ static int elab_block_call(Compiler *c, int n) {
   int runs = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? elab_block_when(c, n, 0) : ELAB_BLK_LATER;
   return runs == ELAB_BLK_NOW || (runs == ELAB_BLK_ASSUMED && !elab_opens_frame(nt, n));
 }
+/* Is n such a call, or a call or a literal whose receiver, arguments or elements hold one, `Box.new(2.times { })`,
+   `[2.times { }]` (the parts elab_child takes onto the path for it)? */
+static int elab_holds_block_call(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 32) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_CallNode) {
+    if (elab_block_call(c, n) || elab_holds_block_call(c, nt_ref(nt, n, "receiver"), depth + 1)) return 1;
+    int ac = 0;
+    const int *av = nt_call_args(nt, n, &ac);
+    for (int i = 0; i < ac; i++) if (elab_holds_block_call(c, av[i], depth + 1)) return 1;
+    return 0;
+  }
+  if (k == NK_AssocNode) return elab_holds_block_call(c, nt_ref(nt, n, "value"), depth + 1);
+  if (k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode) return 0;
+  int m = 0;
+  const int *el = nt_arr(nt, n, "elements", &m);
+  for (int i = 0; i < m; i++) if (elab_holds_block_call(c, el[i], depth + 1)) return 1;
+  return 0;
+}
 /* A written value on the statement's path: a call's (its block), a require's (its file), the parts of `x rescue y`,
    a write's (`s = t = v`), and the bodies of a parenthesized list or a compound statement (`x = begin ... end`,
-   `x = if c then ... end`), which run where the write stands as they do where the statement stands alone */
+   `x = if c then ... end`), and a literal's elements (`x = [2.times { ... }]`), which run where the write stands as
+   they do where the statement stands alone */
 static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
   int may;
   if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode || k == NK_BeginNode ||
-      k == NK_CaseNode || k == NK_CaseMatchNode || nt_is_cond_kind(k) || nt_is_loop_kind(k) || elab_write_value_kind(k, &may))
+      k == NK_CaseNode || k == NK_CaseMatchNode || nt_is_cond_kind(k) || nt_is_loop_kind(k) || elab_write_value_kind(k, &may) ||
+      k == NK_ArrayNode || k == NK_HashNode)
     q.kind = EP_SPINE;
   return q;
 }
@@ -875,8 +897,13 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
       if (!spine) break;
       if (ch == nt_ref(nt, p, "rescue_expression")) q.may = q.fmay = 1;
       return elab_value_pos(nt, ch, q);
-    case NK_ArgumentsNode:   /* (a call's argument on the path, below) */
-      if (spine && elab_block_call(c, ch)) q.kind = EP_SPINE;
+    case NK_ArgumentsNode:   /* (a call's argument on the path, below; a literal or a call whose parts hold one) */
+      if (spine && elab_holds_block_call(c, ch, 0)) q.kind = EP_SPINE;
+      break;
+    /* (an element of a literal, `[2.times { ... }]`, `{a: 2.times { ... }}`, runs where the statement stands, as a
+       call's argument does: a block it runs at once, a body that runs again, LrStmt.rep) */
+    case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode:
+      if (spine && (k == NK_AssocNode ? ch == nt_ref(nt, p, "value") : 1) && elab_holds_block_call(c, ch, 0)) q.kind = EP_SPINE;
       break;
     case NK_CallNode: {
       /* a call with a block among a call's receiver and arguments on a
@@ -889,7 +916,9 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
         /* (...as does an if's value it is called on, `(if c ... end).tap { }`) */
         /* (...and a call whose block is a frame, `K.class_eval { def m = 1 }.itself`, which the statement's frame
            takes: lr_frame_call_recv) */
-        if (elab_block_call(c, ch) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
+        /* (...and a call whose receiver or arguments hold one, `Box.new(2.times { ... }).v`, or a literal,
+           `[2.times { ... }].size`) */
+        if (elab_holds_block_call(c, ch, 0) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
             nt_kind(nt, ch) == NK_UnlessNode || (nt_kind(nt, ch) == NK_CallNode && lr_frame_call_recv(nt, p) == ch))
           q.kind = EP_SPINE;
         break;
@@ -8000,6 +8029,11 @@ static int lr_node_dispatches(const NodeTable *nt, int n) {
     case NK_UntilNode: case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_BreakNode: case NK_NextNode:
     case NK_ArgumentsNode: case NK_BlockParametersNode: case NK_ParametersNode: case NK_RequiredParameterNode:
     case NK_OptionalParameterNode: case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode:
+    /* (the other parameters bind what the caller passed, `&blk` the block as a Proc, and call nothing; a default
+       value is a child, asked on its own) */
+    case NK_BlockParameterNode: case NK_RestParameterNode: case NK_KeywordRestParameterNode:
+    case NK_RequiredKeywordParameterNode: case NK_OptionalKeywordParameterNode: case NK_NoKeywordsParameterNode:
+    case NK_ForwardingParameterNode: case NK_BlockLocalVariableNode:
     case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
     case NK_InstanceVariableWriteNode: case NK_ClassVariableWriteNode: case NK_InstanceVariableOrWriteNode:
     case NK_InstanceVariableAndWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:
@@ -10128,8 +10162,9 @@ static void lr_record_stmt(ElabRec *x, int e) {
   LoadRecord *r = x->r;
   const LrStmt *s = &r->st[e];
   /* (a statement of an iterator's block that surely runs no time, `0.times { private :a }`, or past one that surely
-     leaves it: LrStmt.skip, made as one that may not run) */
-  int node = s->node, f = s->frame, may = s->may || s->skip, wmay = s->may || s->partial || s->skip;
+     leaves it: LrStmt.skip, made as one that may not run; so is one of a block not surely run, `ARGV.each { def m }`,
+     LrStmt.unsure) */
+  int node = s->node, f = s->frame, may = s->may || s->skip || s->unsure, wmay = s->may || s->partial || s->skip;
   int fc = f >= 0 ? x->fc[f] : LR_MAIN, fs = f >= 0 ? x->fs[f] : 0;
   unsigned char *vs = f >= 0 ? &x->vs[f] : &x->vmain[s->file];
   NodeKind k = nt_kind(nt, node);
@@ -14686,6 +14721,16 @@ static int lr_stmt_repeats(const LoadRecord *r, const NodeTable *nt, LoadPoint p
    it where the statement runs again (`[(K.m rescue 0), (class K; def
    self.m; end)]` in a block a loop runs). */
 static int lr_version_order(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p, int late);
+/* Does node stand in the statement of point p: its own, or a statement of a body that statement runs in a value,
+   `x = (c ? Struct.new(:a) { def self.z = 1 } : K).z`, which the record numbers after it (a builder's block under
+   the ternary, which is no frame of the statement's: lr_frame_call), at a top-level statement p's? */
+static int lr_in_point_stmt(const LoadRecord *r, int node, LoadPoint p) {
+  int e = node >= 0 && node < r->n ? r->at[node] : -1;
+  if (e == p.seq) return 1;
+  if (e < 0 || p.seq < 0 || p.seq >= r->nst || r->st[p.seq].top != p.seq || e <= p.seq) return 0;
+  const LrStmt *s = &r->st[e];
+  return s->top == p.seq && s->region == r->st[p.seq].region && !s->kept && s->rep < 0 && s->frame > p.seq;
+}
 static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
   int unsure = 0;
   LoadRecord *r = c->lrec;
@@ -14704,7 +14749,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
         const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
         const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
         if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
-        int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
+        int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
         int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
         int other = in && v->node != p.node;
         if (o == PROG_UNKNOWN && !other) o = lr_version_order(c, vh, v, p, late);
@@ -14747,7 +14792,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
     const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
     if (take && v->unplaced) r->cand_bad = 1;
     if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
-    int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
+    int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
     int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
     /* (one asked at its own node is ordered by the statement; one after the node in a statement that runs again
        has run there on its last run) */
@@ -20155,6 +20200,13 @@ static void lr_span_cp(LrSpanAcc *s, int seq) {
   s->cp[k] = seq;
 }
 /* history h's versions inside the window (p0, p1), when it is one of cls's ancestors' */
+/* Does node run in the statement p0 stands in, after p0's node there (lr_run_order)? */
+static int lr_after_in_start(Compiler *c, int node, LoadPoint p0) {
+  const LoadRecord *r = c->lrec;
+  if (node < 0 || node == p0.node || p0.node < 0 || p0.node >= r->n || r->at[p0.node] != p0.seq) return 0;
+  if (elab_cmp(p0, elab_point_of(c, node)) != PROG_SAME) return 0;
+  return lr_run_order(c, node, p0.node) == PROG_AFTER;
+}
 static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoint p0, LoadPoint p1, int post, LrSpanAcc *s) {
   /* (a module's singleton is on its own singleton's chain alone: one that extends it takes its instance methods) */
   int msg = h->b && h->a != cls && h->a >= 0 && h->a < c->nclasses && comp_class_is_module(c, &c->classes[h->a]);
@@ -20172,7 +20224,11 @@ static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoin
     const LrDef *v = &h->v[j];
     /* (a version a body makes that first runs after the load is in a window that reaches past it: LoadRecord.post) */
     int after = v->body && lr_version_order(c, NULL, v, p1, 0) == PROG_AFTER && !(post && lr_def_from(c->lrec, v->body) == LR_POST);
-    if (!lr_is_version(v) || (v->body ? after : !lr_inside(c, v->node, p0, p1))) continue;
+    if (!lr_is_version(v)) continue;
+    /* (one the statement the window starts in makes past the window's node, `a, b = K.new.m, (class K; def m ...)`:
+       the window's end holds it, and its start does not) */
+    if (!v->body && lr_after_in_start(c, v->node, p0)) { s->any = 1; continue; }
+    if (v->body ? after : !lr_inside(c, v->node, p0, p1)) continue;
     LoadPoint q = elab_point_of(c, v->node);
     if (v->may || elab_cmp(p0, q) != PROG_BEFORE || elab_cmp(q, p1) != PROG_BEFORE) { s->any = 1; continue; }
     lr_span_cp(s, q.seq);
@@ -31250,6 +31306,208 @@ void elab_dump(Compiler *c, FILE *out) {
             (int)nt_int(nt, e->body == LR_B_REGION ? id : call >= 0 ? call : id, "node_line", 0), f, u,
             (const char *const[]){ "zero", "once", "many" }[e->count], e->kept ? "yes" : "no");
   }
+}
+
+/* ---- --warn-conditional-def: the definitions the load phase may not run ----
+
+   A class's methods are fixed where every definition runs once, in order, as the program loads. One under a condition,
+   in an iterator's block, in a block a method may keep, or in a method body is decided by the run instead: each reader
+   of the class (a call, a listing, `respond_to?`, a constant's lookup, a hook) then asks a version cell or a dispatcher
+   and not the class table. The record holds which those are (LrStmt.may, partial and kept; LrDef.body); this lists
+   them, each once, with what decides it. */
+CdWarn *g_cond_defs;
+int g_ncond_defs;
+static int g_ccond_defs;
+
+/* The statement that opens the condition statement e runs under: the outermost one of e's frame in which e is still
+   conditional, whose parent (up) holds the branch, the block or the rescued body. -1 where no statement does. */
+static int lr_cond_host(const LoadRecord *r, int e) {
+  int frame = r->st[e].frame;
+  for (int u = r->st[e].up; u >= 0 && u != frame && r->st[u].frame == frame; e = u, u = r->st[u].up)
+    if (!r->st[u].fmay && !r->st[u].fpartial) return u;
+  return -1;
+}
+/* ...and where the condition is inside the definition's own statement (`x = c || (def m = 1)`), the nearest
+   construct around it in the tree. -1 for none (a file only a conditional require loads). */
+static int lr_cond_around(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  for (int ch = node, p = node < np ? par[node] : -1; p >= 0 && p < np; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return -1;
+    if (k == NK_BlockNode) return par[p];
+    int holds;
+    if (nt_is_cond_kind(k)) holds = ch != nt_ref(nt, p, "predicate") && nt_pred_const(nt, nt_ref(nt, p, "predicate")) < 0;
+    else if (k == NK_AndNode || k == NK_OrNode) holds = ch == nt_ref(nt, p, "right");
+    else if (k == NK_BeginNode) holds = nt_ref(nt, p, "rescue_clause") >= 0;
+    else holds = nt_is_loop_kind(k) || (nt_kind_traits(k) & NTK_LOGICAL_W) || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_RescueModifierNode;
+    if (holds) return p;
+  }
+  return -1;
+}
+/* What the source calls the construct at node: "the `if`", "the block of `each`" */
+static char *lr_cond_text(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *t = NULL, *nm = NULL;
+  char b[320];
+  switch (nt_kind(nt, node)) {
+    case NK_IfNode: t = "the `if`"; break;
+    case NK_UnlessNode: t = "the `unless`"; break;
+    case NK_CaseNode: case NK_CaseMatchNode: t = "the `case`"; break;
+    case NK_WhileNode: t = "the `while` loop"; break;
+    case NK_UntilNode: t = "the `until` loop"; break;
+    case NK_ForNode: t = "the `for` loop"; break;
+    case NK_AndNode: t = "the `&&`"; break;
+    case NK_OrNode: t = "the `||`"; break;
+    case NK_BeginNode: t = "the `begin` with a `rescue` clause"; break;
+    case NK_RescueModifierNode: t = "the `rescue` modifier"; break;
+    case NK_LambdaNode: t = "the lambda"; break;
+    case NK_PostExecutionNode: t = "the `END` block"; break;
+    case NK_DefNode: nm = nt_str(nt, node, "name"); if (nm) snprintf(b, sizeof b, "the body of `%s`", nm); break;
+    case NK_CallNode:
+      nm = nt_str(nt, node, "name");
+      if (nm) snprintf(b, sizeof b, nt_ref(nt, node, "block") >= 0 ? "the block of `%s`" : "the call of `%s`", nm);
+      break;
+    default:
+      if (nt_kind_traits(nt_kind(nt, node)) & NTK_OR_W) t = "the `||=`";
+      else if (nt_kind_traits(nt_kind(nt, node)) & NTK_AND_W) t = "the `&&=`";
+      break;
+  }
+  return t ? name_dup(t) : nm ? name_dup(b) : NULL;
+}
+/* Whether def node is an alias a pass wrote as a def: at the alias's place, with a body that is from elsewhere */
+static int lr_def_of_alias(const NodeTable *nt, int node) {
+  int b = nt_ref(nt, node, "body");
+  long l = nt_int(nt, node, "node_line", 0), bl = b >= 0 ? nt_int(nt, b, "node_line", 0) : 0;
+  if (l <= 0 || bl <= 0) return 0;
+  if (nt_int(nt, node, "node_file", 0) != nt_int(nt, b, "node_file", 0) || bl < l || bl > nt_int(nt, node, "node_end_line", l)) return 1;
+  return bl == l && nt_int(nt, b, "node_col", 0) < nt_int(nt, node, "node_col", 0);
+}
+/* What the source calls the definition at node; NULL for a form the source does not hold */
+static char *lr_def_text(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, node);
+  const char *nm = NULL, *pre = "";
+  int cp = nt_ref(nt, node, "constant_path"), len = -1;
+  if (k == NK_DefNode) {
+    /* (a conditional def's arm, `m#__condN`: the name the program wrote) */
+    nm = nt_str(nt, node, "name"); pre = lr_def_of_alias(nt, node) ? "alias " : "def ";
+    if (nm && nt_int(nt, node, "cond_arm", 0)) len = mf_arm_base_len(nm);
+  }
+  else if (k == NK_CallNode) nm = nt_str(nt, node, "name");
+  else if (k == NK_AliasMethodNode) nm = "alias";
+  else if (k == NK_UndefNode) nm = "undef";
+  else if (k == NK_SingletonClassNode) nm = "class <<";
+  else if (k == NK_ClassNode || k == NK_ModuleNode) {
+    const char *leaf = NULL;   /* (the name as written, not the nested class's key) */
+    elab_header_class(c, node, NULL, &leaf);
+    nm = leaf ? leaf : cp >= 0 ? nt_key_name(nt, cp) : NULL; pre = k == NK_ClassNode ? "class " : "module ";
+  }
+  else {
+    int t = nt_ref(nt, node, "target");   /* (`A::K = v`: the path it writes) */
+    nm = nt_key_name(nt, t >= 0 && nt_kind(nt, t) == NK_ConstantPathNode ? t : node);
+  }
+  if (!nm) return NULL;
+  if (len < 0) len = (int)strlen(nm);
+  size_t n = strlen(pre) + (size_t)len + 1;
+  char *t = sp_xmalloc(n);
+  snprintf(t, n, "%s%.*s", pre, len, nm);
+  return t;
+}
+static void lr_cond_note(Compiler *c, int node, CdWhen how, int why) {
+  const NodeTable *nt = c->nt;
+  int line = (int)nt_int(nt, node, "node_line", 0), file = (int)nt_int(nt, node, "node_file", 0);
+  if (line <= 0) return;
+  /* the program's own files, not lib/, builtins/ or a pre-installed package (as --warn-boxed-builtin) */
+  int tier = nt_file_tier(nt, file);
+  if (tier == SP_LIB_LIB || tier == SP_LIB_BUILTIN || tier == SP_LIB_PACKAGE) return;
+  int col = (int)nt_int(nt, node, "node_col", 0);
+  for (int i = 0; i < g_ncond_defs; i++)   /* (an attr form's names, a def's arm and its copies: one source position) */
+    if (g_cond_defs[i].node == node || (g_cond_defs[i].line == line && g_cond_defs[i].col == col && g_cond_defs[i].file == file)) return;
+  char *what = lr_def_text(c, node);
+  if (!what) return;
+  CdWarn d = { node, file, line, col, (int)nt_int(nt, node, "node_end_line", 0), (int)nt_int(nt, node, "node_end_col", 0), 0, 0, 0, how, what, NULL };
+  if (why >= 0 && nt_int(nt, why, "node_line", 0) > 0 && (d.why = lr_cond_text(c, why))) {
+    d.why_file = (int)nt_int(nt, why, "node_file", 0);
+    d.why_line = (int)nt_int(nt, why, "node_line", 0);
+    d.why_col = (int)nt_int(nt, why, "node_col", 0);
+  }
+  SP_VEC_ENSURE(g_cond_defs, g_ccond_defs, g_ncond_defs + 1, 16);
+  g_cond_defs[g_ncond_defs++] = d;
+}
+/* The definition at node, which the body at body (0: none) or the statement holding it makes; may: its entry says it
+   may not run where that statement does (LrDef.may, LrMixin.may) */
+static void lr_cond_def(Compiler *c, int node, int body, int may) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= r->n) return;
+  if (body > 0 || (r->bits[node] & LR_LATE)) {
+    int np;
+    const int *par = elab_node_parents(c, &np);
+    /* the body run later that holds it, and the outermost class body in that one, which stands for its statements */
+    int cls = node, at = node < np ? par[node] : -1;
+    for (; at >= 0 && at < np && at != body; at = par[at]) {
+      NodeKind k = nt_kind(nt, at);
+      if (body <= 0 && (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode)) break;
+      if (body <= 0 && k == NK_BlockNode && par[at] >= 0 && elab_block_runs(c, par[at]) <= ELAB_BLK_UNKNOWN) break;
+      if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) cls = at;
+    }
+    if (at >= 0 && at < np && nt_kind(nt, at) == NK_BlockNode) at = par[at];
+    lr_cond_note(c, cls, CDH_LATER, at);
+    return;
+  }
+  int e = r->at[node];
+  if (e < 0) return;
+  /* a class body that may not run decides for all its statements: it is named, once, and they are not */
+  while (!r->st[e].fmay && !r->st[e].fpartial && (r->st[e].may || r->st[e].partial) && r->st[e].frame >= 0) {
+    e = r->st[e].frame;
+    node = r->st[e].node;
+  }
+  LrStmt b;
+  const LrStmt *s = lr_form_facts(c, node, &r->st[e], &b);
+  if (!s->may && !s->partial) {
+    if (may) lr_cond_note(c, node, CDH_COND, lr_cond_around(c, node));
+    return;
+  }
+  int host = lr_cond_host(r, e);
+  lr_cond_note(c, node, s->kept ? CDH_KEPT : s->may ? CDH_COND : CDH_ITER, host >= 0 ? r->st[host].node : lr_cond_around(c, node));
+}
+static int lr_cond_cmp(const void *a, const void *b) {
+  const CdWarn *x = a, *y = b;
+  return x->file != y->file ? (x->file < y->file ? -1 : 1) : x->line != y->line ? (x->line < y->line ? -1 : 1) : x->col - y->col;
+}
+void elab_note_conditional_defs(Compiler *c) {
+  LoadRecord *r = elab_fresh(c);
+  const NodeTable *nt = c->nt;
+  if (!r->recorded) return;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    int consts = h->a == -2 - (int)ELAB_CONST;
+    if (h->a < LR_MAIN && h->a != LR_KEY_VIS && !consts) continue;
+    for (int j = 0; j < h->n; j++) {
+      const LrDef *v = &h->v[j];
+      NodeKind k = nt_kind(nt, v->node);
+      /* (a dispatcher over a conditional def's arms is no def of the program's: its arms are) */
+      if (k == NK_DefNode && (nt_int(nt, v->node, "cond_lone_disp", 0) || nt_int(nt, v->node, "bind_helper", 0))) continue;
+      /* (`K ||= v` leaves K set whether it writes or not: only what holds it decides) */
+      int or_w = k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode;
+      lr_cond_def(c, v->node, v->body, v->may && !or_w);
+    }
+  }
+  for (int ci = LR_MAIN; ci + 1 < r->ncls; ci++) {
+    const LrClass *k = lr_class(r, ci);
+    for (int i = 0; k && i < k->nmix; i++) lr_cond_def(c, k->mix[i].node, k->mix[i].body, k->mix[i].may);
+    for (int i = 0; k && i < k->nopen; i++) lr_cond_def(c, k->open[i].node, 0, 0);
+  }
+  /* a declaration in a lambda or a proc of a class body, bare or on `self`: one the record holds no entry of */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (id < r->n && (r->bits[id] & (LR_LATE | LR_BODY)) == LR_LATE && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+        sc_declaration(nt_str(nt, id, "name")))
+      lr_cond_def(c, id, 0, 0);
+  }
+  if (g_ncond_defs) qsort(g_cond_defs, (size_t)g_ncond_defs, sizeof *g_cond_defs, lr_cond_cmp);
 }
 
 /* The record's visibility of each instance method at the end of the load

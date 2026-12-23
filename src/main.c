@@ -479,6 +479,18 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   return rc;
 }
 
+/* Apple's clang moves a path it thinks unlikely, a write through nil among them, into a `.cold` function, and the
+   linker places those after sp_fiber_text_end, where a fault is not converted. common.mk gives the runtime the
+   same flag. Asked of the compiler: one that does not take the flag is not given it. */
+static int cc_splits_cold(const char *cc_cmd) {
+  static int answer = -1;
+  if (answer >= 0) return answer;
+  char q[1100];
+  snprintf(q, sizeof q, "%s -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1", cc_cmd);
+  answer = system(q) == 0;
+  return answer;
+}
+
 static int cc_is_clang(const char *cc_cmd) {
   static int answer = -1;
   if (answer >= 0) return answer;
@@ -554,6 +566,9 @@ static void usage(void) {
     "              ruby writes by default are always written\n"
     "  --warn-widen  Warn, at the slot, for each parameter or return that\n"
     "              widened to untyped (the boxed slow path)\n"
+    "  --warn-conditional-def  Warn, at the definition, for each method, constant,\n"
+    "              mixin or visibility word that may not run as the program loads\n"
+    "              (under a condition, in a block, in a method body)\n"
     "  --check-stores  Warn, at the store, for each value written raw into a\n"
     "              C slot of another C type (a compiler self-check)\n"
     "  --emit-symbol-map  Dump emitted-symbol -> Ruby-name map as JSON, no binary\n"
@@ -1334,7 +1349,7 @@ typedef struct {
   int write_pch;     /* --write-pch: precompile the runtime header for this build's flags (make) */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
   int emit_rbs, emit_types, emit_symbol_map;
-  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, check_stores;
+  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, warn_conditional_def, check_stores;
   /* Accumulated -e source and the program ARGV after the -E boundary. */
   Str eval_src;
   int eval_used;
@@ -1452,6 +1467,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--defer-refusals")) { g_opt_defer_refusals = 1; i++; }
     else if (sp_streq(a, "--warn-widen"))  { o->warn_widen = 1; i++; }
     else if (sp_streq(a, "--warn-boxed-builtin")) { o->warn_boxed_builtin = 1; i++; }
+    else if (sp_streq(a, "--warn-conditional-def")) { o->warn_conditional_def = 1; i++; }
     else if (sp_streq(a, "-w"))            { g_opt_warn_verbose = 1; i++; }
     else if (sp_streq(a, "--check-stores")) { o->check_stores = 1; i++; }
     /* keep every GC root, so a suspected miscompile can be bisected against
@@ -1664,6 +1680,8 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }
   /* --warn-boxed-builtin places each warning at its call, the same way */
   if (o->warn_boxed_builtin) { g_opt_line_map = 1; g_opt_warn_boxed_builtin = 1; }
+  /* --warn-conditional-def places its warnings by the parser's own positions: the C, and --no-line-map, stay as they are */
+  if (o->warn_conditional_def) g_opt_warn_conditional_def = 1;
   /* --check-stores reports each store at its Ruby line, so it needs them too */
   if (o->check_stores) { g_opt_line_map = 1; g_opt_check_stores = 1; }
   /* A decision key names its site by position: forced the same way. */
@@ -1889,6 +1907,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      `target.send(method, *arguments, &block)`), each ending the build of
      its unit. Lifted, in clang's own spelling; gcc has no such limit. */
   if (cc_clang) s_add(cmd, "-fbracket-depth=4096 ");
+  if (cc_clang && target_apple && cc_splits_cold(o->cc_cmd)) s_add(cmd, "-Xclang -fno-split-cold-code ");
   /* With #line on, cc reports against the .rb -- but only the LINE is remapped.
      The column is the C one, and a whole Ruby line is emitted as one C line, so
      it routinely lands hundreds of columns past the end of the source line it

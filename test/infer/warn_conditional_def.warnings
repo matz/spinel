@@ -1,0 +1,28 @@
+spinel: test/infer/warn_conditional_def.rb:8:5: warning: `def area` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:7:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:10:5: warning: `def area` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:7:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:12:3: warning: `attr_accessor` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:12:3: note: the `unless` holds it
+spinel: test/infer/warn_conditional_def.rb:13:22: warning: `include` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:13:3: note: the `&&` holds it
+spinel: test/infer/warn_conditional_def.rb:14:15: warning: `alias` may not run whole, or exactly once, as the program loads: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:14:3: note: the block of `each` holds it
+spinel: test/infer/warn_conditional_def.rb:17:5: warning: `def grown` runs when the body holding it does, not as the program loads: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:16:3: note: the body of `grow` holds it
+spinel: test/infer/warn_conditional_def.rb:24:23: warning: `def spare` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:24:7: note: the `||` holds it
+spinel: test/infer/warn_conditional_def.rb:25:10: warning: `private` runs when the body holding it does, not as the program loads: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:25:3: note: the block of `proc` holds it
+spinel: test/infer/warn_conditional_def.rb:26:7: warning: `attr_writer` runs when the body holding it does, not as the program loads: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:26:3: note: the lambda holds it
+spinel: test/infer/warn_conditional_def.rb:27:7: warning: `private` runs when the body holding it does, not as the program loads: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:27:3: note: the lambda holds it
+spinel: test/infer/warn_conditional_def.rb:28:3: warning: `STEP` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:28:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:29:3: warning: `PATH` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:29:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:30:3: warning: `EXTRA` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:30:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:35:3: warning: `class Late` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:32:1: note: the `begin` with a `rescue` clause holds it

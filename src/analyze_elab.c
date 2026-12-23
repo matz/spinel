@@ -1558,7 +1558,7 @@ static void *lr_dup(const void *v, size_t sz) {
    kept. A question asked inside the frame may hold the parents it read
    (elab_node_parents) while it asks another that places a node here: a
    climb (lr_in_body) reads a block's run (lr_ext_of: lr_class_ref_at), and
-   elab_in_record_kept_block makes the run points (lr_run_points). Freed
+   elab_call_window makes the run points (lr_run_points). Freed
    when they moved, the parents such a climb read on were another
    allocation's: on glibc a climb from a call of an iterator with a block
    read node 0 as its own parent and never ended (macOS kept the old
@@ -19517,8 +19517,6 @@ int elab_runs_later(Compiler *c, int id) {
    window. */
 int elab_in_record_kept_block(Compiler *c, int id) {
   int n;
-  /* (the parents after the run points: making them may place nodes, which the climb then reads) */
-  lr_run_points(c);
   const int *par = elab_node_parents(c, &n);
   return lr_in_body(c, par, n, id, LRW_KEPT, 0);
 }

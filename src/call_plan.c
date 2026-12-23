@@ -7846,14 +7846,19 @@ static int ver_mm_at(Compiler *c, int rcls, int sg, LoadPoint p, int at, const E
 }
 
 static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char *name, int entry);
+static int ct_is_capture_call(Compiler *c, int id, unsigned flags) {
+  return (flags & CT_CAPTURE) && id >= 0 && is_method_obj_call(c, id);
+}
+static int ct_capture_absent_keeps(Compiler *c, int id, int cls, int sg, const char *name, int entry) {
+  int k = cplan_capture_names(c, id, cls, sg, name, entry);
+  return k == CP_ABSENT_NONE || k == CP_ABSENT_UNTOLD;
+}
 /* Does call id, asked with flags, make a Method of cls's `name` (side sg)
    that keeps the table's method on a chain a method body makes a version
    on: a capture whose NameError cannot be stated (cplan_capture_names)?
    (A respond_to? that asks as a capture reads the cells all the same.) */
 static int ct_capture_keeps_table(Compiler *c, int id, int cls, int sg, const char *name, unsigned flags, int entry) {
-  if (!(flags & CT_CAPTURE) || id < 0 || !is_method_obj_call(c, id)) return 0;
-  int k = cplan_capture_names(c, id, cls, sg, name, entry);
-  return k == CP_ABSENT_NONE || k == CP_ABSENT_UNTOLD;
+  return ct_is_capture_call(c, id, flags) && ct_capture_absent_keeps(c, id, cls, sg, name, entry);
 }
 /* The builtin class whose reopenings hold every version of `name` on
    program class rcls's chain (instance side), where rcls is a program
@@ -8667,7 +8672,9 @@ static int ct_undefined_at(Compiler *c, int id, int cls, const char *name, unsig
   /* (a capture that cannot state the NameError keeps the table's method
      on a chain a method body makes a version on, as in ct_version_at) */
   int sg = (flags & CT_CMETHOD) != 0, rcls = flags & CT_TOP ? ct_top_chain(c, name, sg) : cls, first_def = 0, body = 0, cl = 0;
-  if (ct_capture_keeps_table(c, id, rcls, sg, name, flags, 0) && (ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl), body))
+  if (ct_is_capture_call(c, id, flags) &&
+      (ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl), body) &&
+      ct_capture_absent_keeps(c, id, rcls, sg, name, 0))
     return 0;
   return ct_undefined_in(c, id, cls, rcls, name, flags, mi, -1);
 }

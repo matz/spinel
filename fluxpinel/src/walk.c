@@ -2633,6 +2633,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
+  /* Object#<=>: 0 for the same object or an equal one, else nil */
+  if (!strcmp(name, "<=>") && fx_super_has(f, name)) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    int same = sp_poly_truthy(fx_send(f->self, "equal?", 1, argv)) || sp_poly_truthy(fx_send(f->self, "==", 1, argv));
+    return same ? sp_box_int(0) : sp_box_nil();
+  }
   if (fx_super_has(f, name)) {
     /* a builtin method that Fluxpinel lacks */
     fx_trace_missing("super#", name, argc);

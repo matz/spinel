@@ -314,8 +314,66 @@ static int fx_options(int argc, char **argv) {
   return i;
 }
 
-static char *fx_stream_gets(char *s, int size, void *fp) { return fgets(s, size, (FILE *)fp); }
+/* fgets for the program on stdin: an error of a read is not its end. A
+   read that would block waits for the data, as in CRuby, and the bytes of
+   the line that came before stay. Another error ends the command, except
+   with a closed stdin, which CRuby reads as empty. */
+static char *fx_stream_gets(char *s, int size, void *fp) {
+  int n = 0, c = 0;
+  while (n < size - 1 && c != '\n') {
+    c = getc((FILE *)fp);
+    if (c != EOF) { s[n++] = (char)c; continue; }
+    if (!ferror((FILE *)fp)) break;
+    int e = errno;
+    if (e == EBADF && fcntl(fileno((FILE *)fp), F_GETFD) < 0) break;
+    if (e != EINTR && e != EAGAIN && e != EWOULDBLOCK) {
+      fprintf(stderr, "-: %s @ io_fillbuf - fd:0 <STDIN> (%s)\n", strerror(e), sp_errno_class_name(e));
+      exit(1);
+    }
+    clearerr((FILE *)fp);
+    struct pollfd p = { .fd = fileno((FILE *)fp), .events = POLLIN };
+    if (e != EINTR) poll(&p, 1, -1);
+    c = 0;
+  }
+  if (!n) return NULL;
+  s[n] = 0;
+  return s;
+}
 static int fx_stream_eof(void *fp) { return feof((FILE *)fp); }
+
+/* SIGINT and SIGTERM while the program is read: nothing of it runs, and
+   the status is 1 with no signal, as in CRuby, which prints the Interrupt
+   only */
+static void fx_read_signal(int no) {
+  if (no == SIGINT) {
+    ssize_t w = write(2, "-: Interrupt\n", 13);
+    (void)w;
+  }
+  _exit(1);
+}
+
+/* Sets fx_read_signal for the signals that have a handler (an ignored one
+   stays ignored, and a host build keeps the default of the system); old
+   holds what fx_read_signals_end puts back. */
+static void fx_read_signals_begin(struct sigaction old[2]) {
+  static const int sigs[] = { SIGINT, SIGTERM };
+  for (int i = 0; i < 2; i++) {
+    if (sigaction(sigs[i], NULL, &old[i]) != 0 || old[i].sa_handler == SIG_IGN || old[i].sa_handler == SIG_DFL)
+      continue;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = fx_read_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(sigs[i], &sa, NULL);
+    /* one that came before the handler waits for a poll of the walker */
+    if (sp_sig_default_pending[i]) fx_read_signal(sigs[i]);
+  }
+}
+
+static void fx_read_signals_end(const struct sigaction old[2]) {
+  sigaction(SIGINT, &old[0], NULL);
+  sigaction(SIGTERM, &old[1], NULL);
+}
 
 /* The program that stdin has, as a new C string: up to the end of the
    stream or a line of __END__. What follows __END__ stays in the stream,
@@ -324,7 +382,10 @@ static int fx_stream_eof(void *fp) { return feof((FILE *)fp); }
 static char *fx_read_stream(FILE *fp, size_t *len) {
   pm_parser_t parser;
   pm_buffer_t b;
+  struct sigaction old[2];
+  fx_read_signals_begin(old);
   pm_node_t *root = pm_parse_stream(&parser, &b, fp, fx_stream_gets, fx_stream_eof, NULL);
+  fx_read_signals_end(old);
   *len = pm_buffer_length(&b);
   char *buf = malloc(*len + 1);
   memcpy(buf, pm_buffer_value(&b), *len);

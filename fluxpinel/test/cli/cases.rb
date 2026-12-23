@@ -129,6 +129,7 @@ CLI_CASES = [
   # SIGINT and SIGTERM with no trap, which the standalone command raises
   # (the host build leaves the signals to its host)
   { args: ["signal_default.rb"] },
+  { args: ["stdin_signal.rb"] },
   # a wrong command line
   { args: ["nofile.rb"], err: true },
   { args: ["-Z"], err: true },

@@ -474,6 +474,9 @@ static inline int const_recv_is_value(Compiler *c, int recv) {
    the tree or the keys change. */
 int const_writes_head(Compiler *c, const char *key);
 int const_writes_next(Compiler *c, int node);
+/* The one write of the constant `name`, a plain `name = v` or a top-level
+   path write, where the program writes the name once; -1 otherwise. */
+int const_writes_single(Compiler *c, const char *name);
 void const_writes_free(Compiler *c);
 /* What main's own singleton answers for `name` at p, ahead of Object's
    table: ELAB_YES with *out a program's `def self.m` (or alias) there, or

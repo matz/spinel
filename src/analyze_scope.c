@@ -10847,26 +10847,7 @@ static void mark_array_subclasses(Compiler *c) {
 
 /* See compiler.h. */
 int const_single_write(Compiler *c, const char *name) {
-  const NodeTable *nt = c->nt;
-  int w = -1, nw = 0;
-  if (!name) return -1;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
-    const char *n = const_key_at(c, id);
-    if (n && sp_streq(n, name)) { w = id; nw++; }
-  }
-  /* (and every other write of the name: `||=`, `&&=`, `op=`, and a path write `::Impl = v` by its last name) */
-  static const NodeKind other[] = { NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode };
-  for (int k = 0; k < 3 && nw <= 1; k++)
-    NT_FOREACH_KIND(nt, other[k], id) {
-      const char *n = const_key_at(c, id);
-      if (n && sp_streq(n, name)) nw++;
-    }
-  if (nw == 1) NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
-    int t = nt_ref(nt, id, "target");
-    const char *n = t >= 0 ? nt_str(nt, t, "name") : NULL;
-    if (n && sp_streq(n, name)) nw++;
-  }
-  return nw == 1 ? w : -1;
+  return const_writes_single(c, name);
 }
 /* The class a superclass constant that names no class of its own holds:
    `Impl = Base; class Sub < Impl`, a chain of such constants followed to

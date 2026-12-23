@@ -1027,9 +1027,12 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     /* a function of Kernel (puts, format, ...) under an alias */
     if (!blk && fx_kernel(name, argc, argv, &out)) return out;
     /* require and load of a path, which need no call node */
-    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load")) &&
-        fx_load_call(NULL, self, 1, name, argc, argv, &out))
-      return out;
+    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load") || !strcmp(name, "require_relative"))) {
+      /* require_relative reads from the file of the call that runs now */
+      const FxFrameStack *fs = fx_fs();
+      const pm_node_t *at = fs->depth > 0 ? fs->tr[fs->depth - 1].at : NULL;
+      if ((at || strcmp(name, "require_relative")) && fx_load_call(at, self, 1, name, argc, argv, &out)) return out;
+    }
     /* respond_to_missing? of Kernel, which a class under BasicObject has by
        define_method */
     if (!strcmp(name, "respond_to_missing?")) {
@@ -1861,7 +1864,7 @@ static int fx_using_call(FxFrame *f, const pm_node_t *n, int has_recv, const cha
   if (has_recv || argc != 1 || blk || name[0] != 'u' || strcmp(name, "using")) return 0;
   sp_RbVal self = f->self;
   FxClass *k = fx_class_value(self);
-  int top = fx_is_fx_object(self) && self.v.p == L.main.v.p;
+  int top = fx_main_like(self);
   if (!top && !k) return 0;
   if (k ? fx_find_smethod(k, sp_sym_intern(name)) != NULL : fx_find_method(fx_lookup_class(self), sp_sym_intern(name)) != NULL)
     return 0;
@@ -2431,8 +2434,10 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   if (m) return fx_invoke_b(m, self, argc, argv, blk);
   /* define_method, private, public and autoload of main act on Object, as
      a top-level def does; define_method there is public */
-  if (fx_is_fx_object(self) && self.v.p == L.main.v.p) {
-    if (!strcmp(name, "define_method")) return fx_define_proc_method(L.object, 0, FX_VIS_PUBLIC, argc, argv, blk);
+  if (fx_main_like(self)) {
+    FxClass *wrap = fx_wrap_of(self);
+    FxClass *target = wrap ? wrap : L.object;
+    if (!strcmp(name, "define_method")) return fx_define_proc_method(target, 0, FX_VIS_PUBLIC, argc, argv, blk);
     /* extend M at the top level: M among the ancestors of main's singleton
        class, ahead of the includes of Object */
     if ((!strcmp(name, "singleton_methods") || (!strcmp(name, "extend") && !fx_undef_hides(self, s))) &&
@@ -2440,7 +2445,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
       return out;
     if ((!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "autoload") ||
          !strcmp(name, "autoload?") || !strcmp(name, "include") || !strcmp(name, "ruby2_keywords")) &&
-        fx_class_core(f, fx_class_box(L.object), name, argc, argv, blk, &out))
+        fx_class_core(f, fx_class_box(target), name, argc, argv, blk, &out))
       return out;
   }
   /* an instance of a subclass of BasicObject has no builtin method of

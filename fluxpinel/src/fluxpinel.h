@@ -194,6 +194,7 @@ typedef struct FxClass {
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
   struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
+  struct FxClass *wrapof;         /* the singleton class of the self of a wrapped load: its wrap module */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -1047,6 +1048,9 @@ static int fx_undef_hit(const FxClass *k, sp_sym name);
 static void fx_set_subclass_compat(FxClass *c);
 static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out);
 static void fx_include_module(FxClass *k, FxClass *m);
+static FxClass *fx_wrap_of(sp_RbVal self);
+static int fx_main_like(sp_RbVal self);
+static int fx_is_kernel(sp_RbVal v);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);

@@ -642,6 +642,11 @@ static void sp_ssl_release(int i) {
 struct sp_X509_Store_s {
   sp_int cls_id;
   X509_STORE *store;
+  /* what the last #verify left: whether there was one, its X509_V_ code, and
+     its chain as x509_load lays certificates out */
+  int verified, error;
+  char *chain;
+  size_t chain_len;
 };
 typedef struct sp_X509_Store_s sp_X509_Store;
 
@@ -651,6 +656,10 @@ void sp_X509_Store_free(void *p) {
     X509_STORE_free(s->store);
     s->store = NULL;
   }
+  if (s) {
+    free(s->chain);
+    s->chain = NULL;
+  }
 }
 
 sp_X509_Store *sp_X509_Store_new(sp_int cls_id) {
@@ -658,6 +667,9 @@ sp_X509_Store *sp_X509_Store_new(sp_int cls_id) {
                                                   sp_X509_Store_free, NULL);
   if (!s) return NULL;
   s->cls_id = cls_id;
+  s->verified = s->error = 0;
+  s->chain = NULL;
+  s->chain_len = 0;
   s->store = X509_STORE_new();
   if (!s->store) {
     return NULL;
@@ -3927,8 +3939,51 @@ static int sp_x509_apply(X509 *x, char code, const unsigned char *v, size_t n) {
     EVP_PKEY_free(k);
     return ok;
   }
+  /* the extensions, in place of those there: each a 4-byte length and its DER */
+  case 'x': {
+    size_t at = 0;
+    while (X509_get_ext_count(x) > 0) X509_EXTENSION_free(X509_delete_ext(x, 0));
+    while (n - at >= 4) {
+      size_t len = ((size_t)v[at] << 24) | ((size_t)v[at + 1] << 16) | ((size_t)v[at + 2] << 8) | v[at + 3];
+      X509_EXTENSION *ext;
+      p = v + at + 4;
+      if (len > n - at - 4 || len > (size_t)INT_MAX || !(ext = d2i_X509_EXTENSION(NULL, &p, (long)len))) return 0;
+      ok = X509_add_ext(x, ext, -1);
+      X509_EXTENSION_free(ext);
+      if (!ok) return 0;
+      at += 4 + len;
+    }
+    return at == n;
+  }
   }
   return 0;
+}
+
+/* Each record of `fields` (a code, a 4-byte length, the bytes) set on x: 1, 0
+   with the reason in OpenSSL's queue, or -1 for records that do not parse. */
+static int sp_x509_apply_fields(X509 *x, const char *fields) {
+  const unsigned char *f = (const unsigned char *)fields;
+  size_t flen = sp_str_byte_len(fields), at = 0;
+  while (at < flen) {
+    size_t n;
+    char code;
+    if (flen - at < 5) return -1;
+    code = (char)f[at];
+    n = ((size_t)f[at + 1] << 24) | ((size_t)f[at + 2] << 16) | ((size_t)f[at + 3] << 8) | f[at + 4];
+    at += 5;
+    if (n > flen - at) return -1;
+    if (!sp_x509_apply(x, code, f + at, n)) return 0;
+    at += n;
+  }
+  return 1;
+}
+
+/* A certificate as Ruby holds one, its DER or the fields of one not signed
+   yet; NULL when it is neither. */
+static X509 *sp_x509_from_parts(const char *der, const char *fields) {
+  X509 *x = sp_str_byte_len(der) > 0 ? sp_x509_from_der(der) : X509_new();
+  if (x && sp_x509_apply_fields(x, fields) != 1) { X509_free(x); x = NULL; }
+  return x;
 }
 
 /* The certificate in `base` (a new one when it is empty) with the fields in
@@ -3939,8 +3994,8 @@ static int sp_x509_apply(X509 *x, char code, const unsigned char *v, size_t n) {
    encoded, and answers DER's own reason for that, as CRuby's to_der does. */
 const char *sp_x509_build(const char *base, const char *fields, const char *curve,
                           const char *key, const char *md_name) {
-  const unsigned char *f = (const unsigned char *)fields;
-  size_t flen = sp_str_byte_len(fields), at = 0;
+  size_t flen = sp_str_byte_len(fields);
+  int applied;
   int signing = sp_str_byte_len(key) > 0;
   const EVP_MD *md = NULL;
   int md_owned = 0;
@@ -3954,22 +4009,14 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
   if (sp_str_byte_len(base) == 0) x = X509_new();
   else if (!(x = sp_x509_from_der(base))) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("d2i_X509"); }
   if (!x) { if (md_owned) SP_MD_FREE(md); return sp_x509_fail("X509_new"); }
-  while (at < flen) {
-    size_t n;
-    char code;
-    if (flen - at < 5) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
-    code = (char)f[at];
-    n = ((size_t)f[at + 1] << 24) | ((size_t)f[at + 2] << 16) | ((size_t)f[at + 3] << 8) | f[at + 4];
-    at += 5;
-    if (n > flen - at) { X509_free(x); if (md_owned) SP_MD_FREE(md); return sp_x509_fail("malformed certificate fields"); }
-    if (!sp_x509_apply(x, code, f + at, n)) {
-      X509_free(x);
-      if (md_owned) SP_MD_FREE(md);
-      sp_openssl_error_reason(NULL);
-      sp_ffi_bin_len = 0;
-      return "";
-    }
-    at += n;
+  applied = sp_x509_apply_fields(x, fields);
+  if (applied != 1) {
+    X509_free(x);
+    if (md_owned) SP_MD_FREE(md);
+    if (applied < 0) return sp_x509_fail("malformed certificate fields");
+    sp_openssl_error_reason(NULL);
+    sp_ffi_bin_len = 0;
+    return "";
   }
   if (signing) {
     EVP_PKEY *k = curve[0] ? sp_ec_evp_private(curve, key) : sp_rsa_evp_private(key);
@@ -4038,6 +4085,132 @@ const char *sp_x509_extensions(const char *der) {
   sp_put_be32((unsigned char *)sp_x509_exts_out.p, (uint32_t)count);
   sp_ffi_bin_len = (int)at;
   return sp_x509_exts_out.p;
+}
+
+/* X509::Store#verify: whether the store vouches for the certificate `leaf`
+   ("" for none, which libcrypto refuses), with the certificates of `extra`,
+   as x509_load lays them out, to build the chain from. 1 or 0, with the code
+   and the chain kept on the store; -1 with the reason when there was no
+   verification. */
+sp_int sp_x509_store_verify(sp_RbVal store, const char *leaf, const char *extra) {
+  sp_X509_Store *s = store.tag != SP_TAG_NIL ? (sp_X509_Store *)store.v.p : NULL;
+  const unsigned char *e = (const unsigned char *)extra;
+  size_t elen = sp_str_byte_len(extra), at = 0, total = 0;
+  X509_STORE_CTX *ctx = NULL;
+  STACK_OF(X509) *certs = NULL, *chain = NULL;
+  X509 *x = NULL;
+  char *kept = NULL;
+  int rc = -1;
+
+  sp_ssl_errbuf[0] = 0;
+  ERR_clear_error();
+  if (!s || !s->store) { sp_ssl_note("X509_STORE"); return -1; }
+  if (sp_str_byte_len(leaf) > 0 && !(x = sp_x509_from_der(leaf))) { sp_ssl_note("d2i_X509"); return -1; }
+  if (!(certs = sk_X509_new_null())) goto fail;
+  while (elen - at >= 4) {
+    size_t n = ((size_t)e[at] << 24) | ((size_t)e[at + 1] << 16) | ((size_t)e[at + 2] << 8) | e[at + 3];
+    const unsigned char *p = e + at + 4;
+    X509 *c;
+    if (n > elen - at - 4 || n > (size_t)INT_MAX || !(c = d2i_X509(NULL, &p, (long)n))) goto fail;
+    if (!sk_X509_push(certs, c)) { X509_free(c); goto fail; }
+    at += 4 + n;
+  }
+  if (!(ctx = X509_STORE_CTX_new()) || !X509_STORE_CTX_init(ctx, s->store, x, certs)) goto fail;
+  rc = X509_verify_cert(ctx);
+  if (rc < 0) goto fail;
+  chain = X509_STORE_CTX_get0_chain(ctx);
+  for (int i = 0; i < sk_X509_num(chain); i++) {
+    int n = i2d_X509(sk_X509_value(chain, i), NULL);
+    if (n <= 0 || total > (size_t)INT_MAX - 4 - (size_t)n) goto fail;
+    total += 4 + (size_t)n;
+  }
+  if (!(kept = (char *)malloc(total + 1))) goto fail;
+  at = 0;
+  for (int i = 0; i < sk_X509_num(chain); i++) {
+    unsigned char *p = (unsigned char *)kept + at + 4;
+    int n = i2d_X509(sk_X509_value(chain, i), &p);
+    if (n <= 0) { free(kept); goto fail; }
+    sp_put_be32((unsigned char *)kept + at, (uint32_t)n);
+    at += 4 + (size_t)n;
+  }
+  free(s->chain);
+  s->chain = kept;
+  s->chain_len = total;
+  s->error = X509_STORE_CTX_get_error(ctx);
+  s->verified = 1;
+  rc = rc > 0;
+  ERR_clear_error();
+  goto done;
+fail:
+  rc = -1;
+  sp_openssl_error_reason("X509_verify_cert");
+done:
+  X509_STORE_CTX_free(ctx);
+  sk_X509_pop_free(certs, X509_free);
+  X509_free(x);
+  return rc;
+}
+
+/* The last #verify's code, or -1 before any (every X509_V_ code is >= 0),
+   its text, and its chain. */
+sp_int sp_x509_store_error(sp_RbVal store) {
+  sp_X509_Store *s = store.tag != SP_TAG_NIL ? (sp_X509_Store *)store.v.p : NULL;
+  return s && s->verified ? s->error : -1;
+}
+
+const char *sp_x509_store_error_string(sp_RbVal store) {
+  sp_int code = sp_x509_store_error(store);
+  return sp_str_dup_external(code < 0 ? "" : X509_verify_cert_error_string((long)code));
+}
+
+const char *sp_x509_store_chain(sp_RbVal store) {
+  sp_X509_Store *s = store.tag != SP_TAG_NIL ? (sp_X509_Store *)store.v.p : NULL;
+  if (!s || !s->chain || !sp_x509_room(&sp_x509_exts_out, s->chain_len)) { sp_ffi_bin_len = 0; return ""; }
+  memcpy(sp_x509_exts_out.p, s->chain, s->chain_len);
+  sp_ffi_bin_len = (int)s->chain_len;
+  return sp_x509_exts_out.p;
+}
+
+/* ExtensionFactory#create_ext: the DER of the extension `name` whose value
+   OpenSSL's configuration syntax spells `value`. The subject and the issuer
+   are what "hash" and "keyid" read, each a DER or, for a certificate not
+   signed yet, its fields; `have` is 1 for a subject, 2 for an issuer, and 4
+   when they are one certificate, which OpenSSL tells by the pointer. */
+const char *sp_x509_ext_new(const char *subject, const char *subject_fields,
+                            const char *issuer, const char *issuer_fields, sp_int have,
+                            const char *name, const char *value) {
+  X509 *subj = NULL, *iss = NULL;
+  X509_EXTENSION *ext = NULL;
+  CONF *conf = NULL;
+  X509V3_CTX ctx;
+  const char *out = "";
+  int n = 0;
+
+  sp_ssl_errbuf[0] = 0;
+  ERR_clear_error();
+  if ((have & 1) && !(subj = sp_x509_from_parts(subject, subject_fields))) goto done;
+  if ((have & 2) && !(have & 4) && !(iss = sp_x509_from_parts(issuer, issuer_fields))) goto done;
+  if (!(conf = NCONF_new(NULL))) goto done;
+  X509V3_set_ctx(&ctx, (have & 4) ? subj : iss, subj, NULL, NULL, 0);
+  X509V3_set_nconf(&ctx, conf);
+  if (!(ext = X509V3_EXT_nconf(conf, &ctx, (char *)name, (char *)value))) goto done;
+  n = i2d_X509_EXTENSION(ext, NULL);
+  if (n > 0 && sp_x509_room(&sp_x509_ext_out, (size_t)n)) {
+    unsigned char *p = (unsigned char *)sp_x509_ext_out.p;
+    i2d_X509_EXTENSION(ext, &p);
+    out = sp_x509_ext_out.p;
+  }
+  else n = 0;
+done:
+  /* ": reason (name=..., value=...)", to follow the name and the value */
+  if (n <= 0) { n = 0; sp_openssl_error_reason(""); }
+  ERR_clear_error();
+  X509_EXTENSION_free(ext);
+  NCONF_free(conf);
+  X509_free(subj);
+  X509_free(iss);
+  sp_ffi_bin_len = n;
+  return out;
 }
 
 /* One reading of the extension in `der`, behind a 0x01 byte: its name as

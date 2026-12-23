@@ -21449,7 +21449,7 @@ void emit_super(Compiler *c, int id, Buf *b) {
     /* (the initialize's own value, which new drops) */
     for (int n = id, p = pr; self_val && p >= 0; n = p, p = par[p]) {
       NodeKind pk = nt_kind(c->nt, p);
-      if (pk == NK_DefNode) { if (nt_name_is(c->nt, p, SYM_INITIALIZE)) self_val = 0; break; }
+      if (pk == NK_DefNode) { if (nt_name_is(c->nt, p, SYM_INITIALIZE) && !s->init_value) self_val = 0; break; }
       if (pk == NK_ParenthesesNode || pk == NK_ElseNode || pk == NK_BeginNode) continue;
       if ((pk == NK_IfNode || pk == NK_UnlessNode) && nt_ref(c->nt, p, "predicate") != n) continue;
       if (pk != NK_StatementsNode) break;

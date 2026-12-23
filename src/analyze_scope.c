@@ -619,7 +619,21 @@ void refuse_super_init_value(Compiler *c) {
       Scope *s0 = comp_scope_of(c, v);
       const Scope *s = s0 ? comp_super_site(c, s0) : NULL;
       if (!s || s->is_cmethod || s->class_id < 0 || !s->name || !sp_streq(s->name, "initialize")) continue;
-      if (cplan_super_target(c, v, s0, NULL) < 0) continue;
+      if (cplan_super_target(c, v, s0, NULL) < 0) {
+        /* The builtin exception chain reaches reopened initializers outside
+           ordinary superclass lookup. Keep their actual results when read. */
+        if (!class_is_exc_reopen(c, s->class_id) && !class_is_exc_subclass(c, s->class_id)) continue;
+        if (!par) par = comp_parent_map(c);
+        if (!node_value_used_in_body(c, par, v)) continue;
+        int ci = s->class_id;
+        for (;;) {
+          int up = exc_super_reopen_initialize(c, ci);
+          if (up < 0 || c->scopes[up].init_value) break;
+          c->scopes[up].init_value = 1;
+          ci = c->scopes[up].class_id;
+        }
+        continue;
+      }
       if (!par) par = comp_parent_map(c);
       if (!node_value_used_in_body(c, par, v)) continue;
       unsupported_feature(c, v, "unsupported value of `super` in initialize: initialize is compiled to "

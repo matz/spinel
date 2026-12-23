@@ -47957,6 +47957,74 @@ static void incl_unwrap_depths(NodeTable *nt, int node, int level) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) incl_unwrap_depths(nt, _ch, inner); }
 }
 
+/* A class_eval block's statements stand in the includer's body once unwrapped,
+   where a bare `private` of theirs would run on into the includer's own defs,
+   and the includer's on into theirs. So a block with a bare word loses it, and
+   each method it defines is followed by the word it was under
+   (`private :z`). Left as written where a statement defines methods some
+   other way than a def, an attr_* or a define_method of a literal name. */
+static const char *ceb_bare_word(const NodeTable *nt, int s) {
+  if (nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "receiver") >= 0 || nt_ref(nt, s, "block") >= 0) return NULL;
+  const char *nm = nt_str(nt, s, "name");
+  int an = 0; (void)nt_call_args(nt, s, &an);
+  return nm && !an && visibility_of_name(nm) > BVIS_MODULE_FUNCTION ? nm : NULL;
+}
+/* The methods statement s defines, into names: their count, -1 where it may
+   define some that are not told by its literals */
+static int ceb_stmt_defines(const NodeTable *nt, int s, const char **names, int cap, char (*set)[256]) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_DefNode) {
+    if (nt_ref(nt, s, "receiver") >= 0) return 0;
+    names[0] = nt_str(nt, s, "name");
+    return 1;
+  }
+  if (nt_is_class_or_mod_kind(k)) return 0;
+  const char *nm = k == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
+  int an = 0; const int *av = nm ? nt_call_args(nt, s, &an) : NULL;
+  if (nm && visibility_of_name(nm) && an) return 0;   /* (it says its own word) */
+  int attr = !nm ? 0 : sp_streq(nm, "attr_reader") || sp_streq(nm, "attr") ? 1 :
+             sp_streq(nm, "attr_writer") ? 2 : sp_streq(nm, "attr_accessor") ? 3 : 0;
+  int dm = nm && sp_streq(nm, "define_method");
+  if (!attr && !dm)
+    return nt_subtree_has_kind(nt, s, NK_DefNode) ? -1 : 0;
+  int n = 0;
+  for (int a = 0; a < (dm && an ? 1 : an); a++) {
+    const char *v = vis_arg_name(nt, av[a]);
+    if (!v || n + 2 > cap) return -1;
+    if (dm || (attr & 1)) names[n++] = v;
+    if (!dm && (attr & 2)) { snprintf(set[n], 256, "%s=", v); names[n] = set[n]; n++; }
+  }
+  return n;
+}
+static int ceb_has_bare_word(const NodeTable *nt, const int *bs, int bn) {
+  const char *names[64]; char set[64][256];
+  int bare = 0;
+  for (int j = 0; j < bn; j++) {
+    if (ceb_bare_word(nt, bs[j])) bare = 1;
+    else if (ceb_stmt_defines(nt, bs[j], names, 64, set) < 0) return 0;
+  }
+  return bare;
+}
+static int ceb_word_call(NodeTable *nt, int like, const char *word, const char **names, int n) {
+  int call = fwd_new_node_like(nt, like, "CallNode"), args = fwd_new_node_like(nt, like, "ArgumentsNode");
+  int els[64];
+  for (int i = 0; i < n; i++) {
+    els[i] = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, els[i], "value", names[i]);
+  }
+  nt_node_set_arr(nt, args, "arguments", els, n);
+  nt_node_set_str(nt, call, "name", word);
+  nt_node_set_ref(nt, call, "arguments", args);
+  return call;
+}
+static void incl_push(int s, int **out, int *no, int *cap) {
+  if (*no == *cap) {
+    *cap = *cap ? *cap * 2 : 16;
+    *out = sp_xrealloc(*out, sizeof(int) * (size_t)*cap);
+  }
+  (*out)[(*no)++] = s;
+}
+
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame) {
   if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0) {
     const char *nm = nt_str(nt, s, "name");
@@ -47973,15 +48041,26 @@ void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, ch
       int bb = nt_ref(nt, blk, "body");
       int bn = 0; const int *bs = bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &bn) : NULL;
       for (int j = 0; j < bn; j++) incl_unwrap_depths((NodeTable *)nt, bs[j], 0);
-      for (int j = 0; j < bn; j++) incl_emit_stmt(nt, bs[j], out, no, cap, frame);
+      if (!ceb_has_bare_word(nt, bs, bn)) {
+        for (int j = 0; j < bn; j++) incl_emit_stmt(nt, bs[j], out, no, cap, frame);
+        return;
+      }
+      int *body = sp_xmalloc(sizeof(int) * (size_t)bn);   /* (a new node moves the list) */
+      memcpy(body, bs, sizeof(int) * (size_t)bn);
+      const char *word = "public";
+      for (int j = 0; j < bn; j++) {
+        const char *w = ceb_bare_word(nt, body[j]);
+        if (w) { word = w; continue; }
+        incl_emit_stmt(nt, body[j], out, no, cap, frame);
+        const char *names[64]; char set[64][256];
+        int n = ceb_stmt_defines(nt, body[j], names, 64, set);
+        if (n > 0) incl_push(ceb_word_call((NodeTable *)nt, body[j], word, names, n), out, no, cap);
+      }
+      free(body);
       return;
     }
   }
-  if (*no == *cap) {
-    *cap = *cap ? *cap * 2 : 16;
-    *out = sp_xrealloc(*out, sizeof(int) * (size_t)*cap);
-  }
-  (*out)[(*no)++] = s;
+  incl_push(s, out, no, cap);
 }
 
 /* The containers a splice unwrapped and left behind still name the live

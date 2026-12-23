@@ -1,0 +1,22 @@
+nil
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+true
+[:$bar_global, :$foo_global, :$stdout]
+true
+true
+true
+true
+false
+2

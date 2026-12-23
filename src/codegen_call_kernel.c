@@ -1125,19 +1125,77 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
-/* Kernel#__dir__, #__method__, #__callee__, #block_given?, #freeze and #frozen? (BOPE_KERNEL_INTROSPECT) */
+/* Kernel#global_variables: the supported builtin globals, then every
+   other global the program writes (a read or a write of it, or the new
+   name of an `alias $new $old`), each once, as Symbols in a new Array.
+   The list is fixed at compile time, so a name is listed whether or not
+   its assignment has run. The builtin globals a read of which spinel
+   refuses ($-0, $-F, $-W, $-a, $-l, $-p, $., $<, $=, $> and $@) are
+   left out, as docs/limitations.md says. */
+static int emit_global_variables(Compiler *c, Buf *b) {
+  static const char *const builtin[] = {
+    "$!", "$\"", "$$", "$&", "$'", "$*", "$+", "$,", "$-d", "$-i", "$-v", "$-w",
+    "$/", "$0", "$:", "$;", "$?", "$DEBUG", "$FILENAME", "$LOADED_FEATURES",
+    "$LOAD_PATH", "$PROGRAM_NAME", "$VERBOSE", "$\\", "$_", "$`", "$stderr",
+    "$stdin", "$stdout", "$~", "$-I", NULL
+  };
+  static const char *const refused[] = {
+    "$-0", "$-F", "$-W", "$-a", "$-l", "$-p", "$.", "$<", "$=", "$>", "$@", NULL
+  };
+  const NodeTable *nt = c->nt;
+  const char **names = NULL;
+  int n = 0, cap = 0;
+  for (int i = 0; builtin[i]; i++) {
+    if (n == cap) { cap = cap ? cap * 2 : 64; names = sp_xrealloc(names, sizeof *names * (size_t)cap); }
+    names[n++] = builtin[i];
+  }
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = NULL;
+    if (k == NK_GlobalVariableReadNode || k == NK_GlobalVariableWriteNode ||
+        k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableTargetNode ||
+        k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode)
+      nm = nt_str(nt, id, "name");
+    else if (k == NK_AliasGlobalVariableNode) {
+      int nw = nt_ref(nt, id, "new_name");
+      nm = nw >= 0 ? nt_str(nt, nw, "name") : NULL;
+    }
+    if (!nm || nm[0] != '$' || !strncmp(nm, "$__spinel", 9)) continue;
+    int seen = 0;
+    for (int i = 0; refused[i] && !seen; i++) seen = sp_streq(nm, refused[i]);
+    for (int i = 0; i < n && !seen; i++) seen = sp_streq(nm, names[i]);
+    if (seen) continue;
+    if (n == cap) { cap = cap ? cap * 2 : 64; names = sp_xrealloc(names, sizeof *names * (size_t)cap); }
+    names[n++] = nm;
+  }
+  int t = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_new(b, "sp_PolyArray", t, " ");
+  for (int i = 0; i < n; i++) {
+    buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", t);
+    emit_str_literal(b, names[i]);
+    buf_puts(b, "))); ");
+  }
+  buf_printf(b, "_t%d; })", t);
+  free(names);
+  return 1;
+}
+
+/* Kernel#__dir__, #__method__, #__callee__, #block_given?, #global_variables,
+   #freeze and #frozen? (BOPE_KERNEL_INTROSPECT) */
 int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
   enum {
     KINT_NONE = 0, KINT_DIR, KINT_METHOD, KINT_CALLEE,
-    KINT_FREEZE, KINT_FROZEN_P, KINT_BLOCK_GIVEN_P
+    KINT_FREEZE, KINT_FROZEN_P, KINT_BLOCK_GIVEN_P, KINT_GLOBAL_VARIABLES
   };
   static const KernelOpRow k_introspect_ops[] = {
-    {"__dir__",      KINT_DIR},
-    {"__method__",   KINT_METHOD},
-    {"__callee__",   KINT_CALLEE},
-    {"freeze",       KINT_FREEZE},
-    {"frozen?",      KINT_FROZEN_P},
-    {"block_given?", KINT_BLOCK_GIVEN_P},
+    {"__dir__",          KINT_DIR},
+    {"__method__",       KINT_METHOD},
+    {"__callee__",       KINT_CALLEE},
+    {"freeze",           KINT_FREEZE},
+    {"frozen?",          KINT_FROZEN_P},
+    {"block_given?",     KINT_BLOCK_GIVEN_P},
+    {"global_variables", KINT_GLOBAL_VARIABLES},
   };
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv;
@@ -1246,6 +1304,10 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
     emit_block_given_test(c, id, b);
     return 1;
+
+  case KINT_GLOBAL_VARIABLES:
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+    return emit_global_variables(c, b);
 
   default: return 0;
   }

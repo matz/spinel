@@ -4916,6 +4916,12 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     seen[(*nseen)++] = comp_sym_intern(c, nm);
     return;
   }
+  /* a self with no select of its own to resolve (desugar_dynamic_send's dsend_obj_guard): Kernel's bare call alone */
+  int kg0 = nt_ref(nt, arm, "dsend_kernel_guard"), ke0 = nt_ref(nt, arm, "dsend_kernel_else");
+  if (ty_is_unknown_or_void(at) && ke0 >= 0 && kg0 >= 0 && nt_int(nt, kg0, "dsend_obj_guard", 0) && cplan_user(c, arm).mi < 0) {
+    arm = ke0;
+    at = repr_as_ty(c, arm);
+  }
   if (ty_is_unknown_or_void(at)) {
 
     /* did not resolve on this receiver/arity; a method of the program the

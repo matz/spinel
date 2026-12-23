@@ -3838,6 +3838,7 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "__method__",        0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "__callee__",        0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "block_given?",      0, 0,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
+  { BOP_KERNEL, "global_variables",  0, 0,           BF_ANY,      TY_POLY_ARRAY, BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "freeze",            0, 0,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "frozen?",           0, 0,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_INTROSPECT, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "puts",              0, BOP_ARGC_ANY, BF_ANY,      TY_VOID,       BOPE_KERNEL_OUTPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARGV | BOPF_STDOUT, 0 },

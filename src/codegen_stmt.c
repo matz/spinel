@@ -399,6 +399,11 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "sp_print_str_bin("); emit_expr(c, arg, b);
     buf_puts(b, ");\n");
   }
+  /* a String subclass instance is a String: print calls no to_s of its */
+  else if (ty_is_object(t) && comp_ary_is_str(c, ty_object_class(t))) {
+    buf_puts(b, "sp_print_str_bin("); emit_str_expr(c, arg, b);
+    buf_puts(b, ");\n");
+  }
   else if (t == TY_BIGINT) {
     /* a nil (NULL) prints as nothing, the way `print nil` does */
     int bv2 = ++g_tmp;

@@ -2272,6 +2272,7 @@ typedef struct {
   char **rsc_names;   /* the names a class or module body defines, which `::Name` must not be read as the bare Name for (analyze_desugar.c, desugar_root_scoped_constants) */
   int n_rsc_names;
   int nvcall_twins;   /* the VF_VCALL twins ver_vcall_twins made: call_target asks for one only when there are any */
+  int has_removes;    /* 1 once any class records a remove_method (comp_add_remove): ct_removed_at skips chain walks when 0 */
   /* the thunks of class methods taking their receiving class (cmethod_takes_self_cls) a
      bind site stamps, one per (method scope, class) (emit_method_thunk): ok 0 where the
      trampoline declines */
@@ -3631,7 +3632,7 @@ char      *setter_name_of(const char *attr);
 /* NULL for a non-setter. Free the result if it differs from scratch. */
 char      *setter_base_of(const char *name, char *scratch, size_t cap);
 void       comp_add_undef(ClassInfo *ci, const char *name);
-void       comp_add_remove(ClassInfo *ci, const char *name);
+void       comp_add_remove(Compiler *c, ClassInfo *ci, const char *name);
 int        comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name);
 void       comp_add_sg_reader(ClassInfo *ci, const char *name);
 void       comp_add_sg_writer(ClassInfo *ci, const char *name);

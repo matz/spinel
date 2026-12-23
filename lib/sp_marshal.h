@@ -91,6 +91,8 @@ typedef struct {
   /* set by a host whose obj_dump writes an exception (SP_BUILTIN_EXCEPTION)
      with its ivars, or returns 0 to leave it to the runtime */
   int      exceptions;
+  int      (*hash_kwflagged)(sp_RbVal h);                /* ruby2_keywords_hash?; the :K ivar */
+  void     (*hash_kwflag)(sp_RbVal h);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 

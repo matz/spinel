@@ -115,6 +115,30 @@ module FxKernel
   #: (String, Integer) -> Shape
   def self.shape(name, w) = Shape.new(name, w)
 
+  # Hash keys of the program: a Struct, and an object with a hash and an
+  # eql? of its own, each looked up by an equal one
+  class Tag
+    attr_reader :name
+
+    def initialize(name)
+      @name = name
+    end
+
+    def hash = @name.hash
+    def eql?(other) = other.is_a?(Tag) && @name == other.name
+  end
+
+  #: () -> Integer
+  def self.record_keys
+    h = { "s" => 0, 1 => 0 }
+    h[Pair.new([1], "a")] = 10
+    h[Tag.new("t")] = 5
+    (h[Pair.new([1], "a")] || 100) + (h[Tag.new("t")] || 1000)
+  end
+
+  #: () -> Tag
+  def self.record_tag = Tag.new("t")
+
   # records: a Data and a Struct, whose members a script reads, and writes
   # on the Struct, by name through the table of --ext-class
   Point = Data.define(:x, :y)

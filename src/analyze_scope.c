@@ -4087,12 +4087,46 @@ static int mf_module_of(Compiler *c, int dn) {
   return ci >= 0 ? ci : -1;
 }
 
+/* May the program give constant `name` a value by a write of any form (a plain or `||=` one, a multiple
+   assignment's, a path's, or const_set)? A `class` or `module` header gives it an object of its own. */
+static int mf_constant_written(const NodeTable *nt, const char *name) {
+  for (int id = 0; id < nt->count; id++) {
+    int at = id;
+    switch (nt_kind(nt, id)) {
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode: break;
+    case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+    case NK_ConstantPathOperatorWriteNode: at = nt_ref(nt, id, "target"); break;
+    case NK_CallNode:
+      if (nt_name_is(nt, id, SYM_CONST_SET)) return 1;
+      continue;
+    default: continue;
+    }
+    const char *n = at >= 0 ? nt_str(nt, at, "name") : NULL;
+    if (n && sp_streq(n, name)) return 1;
+  }
+  return 0;
+}
+
+/* `defined?(Lib.m)` on a constant other than module `mod`, one no write names: it asks another object's
+   method and calls nothing */
+static int mf_asks_another(const NodeTable *nt, int node, const char *mod) {
+  if (nt_kind(nt, node) != NK_DefinedNode) return 0;
+  int call = nt_ref(nt, node, "value");
+  if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "arguments") >= 0 || nt_ref(nt, call, "block") >= 0) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  if (!rn || sp_streq(rn, mod)) return 0;
+  return !mf_constant_written(nt, rn);
+}
+
 /* Does module body code at `node` (not the defs, classes and modules in
    it) do what the arms' marking does not follow: change a visibility,
    alias, undef or define a method (an accessor, or a def of `base`, its
    first `len` bytes, nested in other code), reach or list one by name, or
    call `base` at all? */
-static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int len) {
+static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int len, const char *mod) {
   static const char *const names[] = { "public", "private", "protected", "private_class_method",
     "public_class_method", "alias_method", "remove_method", "undef_method", "define_method",
     "send", "__send__", "public_send", "instance_eval", "class_eval", "module_eval",
@@ -4100,7 +4134,7 @@ static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int l
     "public_methods", "instance_methods", "public_instance_methods", "method_defined?",
     "public_method_defined?", "private_method_defined?", "attr", "attr_reader", "attr_writer",
     "attr_accessor", NULL };
-  if (node < 0) return 0;
+  if (node < 0 || mf_asks_another(nt, node, mod)) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode) {
     const char *dn = nt_ref(nt, node, "receiver") < 0 ? nt_str(nt, node, "name") : NULL;
@@ -4111,7 +4145,7 @@ static int mf_body_blocks(const NodeTable *nt, int node, const char *base, int l
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   if (nm && (int)strlen(nm) == len && !strncmp(nm, base, (size_t)len)) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (mf_body_blocks(nt, _ch, base, len)) return 1; }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (mf_body_blocks(nt, _ch, base, len, mod)) return 1; }
   return 0;
 }
 
@@ -4125,7 +4159,7 @@ static int mf_module_blocks(Compiler *c, int ci, const char *base, int len) {
     int body = class_def_body(nt, dn), n = 0;
     const int *b = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
     for (int i = 0; i < n; i++)
-      if (nt_kind(nt, b[i]) != NK_DefNode && mf_body_blocks(nt, b[i], base, len)) return 1;
+      if (nt_kind(nt, b[i]) != NK_DefNode && mf_body_blocks(nt, b[i], base, len, c->classes[ci].name)) return 1;
   }
   return 0;
 }
@@ -8233,7 +8267,7 @@ void register_removes(Compiler *c) {
     int later = 0;
     for (int j = i + 1; j < n && !later; j++)
       later = a[j].kind != LR_REMOVE && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);
-    if (!later) comp_add_remove(&c->classes[a[i].cls], a[i].name);
+    if (!later) comp_add_remove(c, &c->classes[a[i].cls], a[i].name);
   }
   free(a);
 }

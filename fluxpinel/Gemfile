@@ -8,11 +8,11 @@ source "https://rubygems.org"
 # test/m3/ffi_gem.rb compares with the ffi gem under CRuby.
 gem "ffi"
 
-# test/targets/csvtable is a target program of make measure: CRuby runs it
-# with this gem.
+# test/targets/csvtable is a program of docs/targets.md: CRuby runs it with
+# this gem.
 gem "terminal-table"
 
-# test/targets/kramdown is a target program of make measure too.
+# test/targets/kramdown is a program of docs/targets.md too.
 gem "kramdown"
 
 # test/irb.rb runs the IRB of CRuby with the prism of this version: the

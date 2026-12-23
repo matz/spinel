@@ -1403,7 +1403,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
       else if (ar.exc)
         /* an exception-subclass INSTANCE in a variable raises as itself */
         { buf_puts(b, raise_fn("sp_raise_exc")); buf_puts(b, "(sp_Exception *)("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
-      else if (ty_is_object(at)) {
+      else if (ty_is_object(at) && !(ac == 1 && comp_ary_is_str(c, ty_object_class(at)))) {
         /* CRuby: raising a non-exception object is TypeError, not a
            pointer smuggled into the message slot (which emitted a C
            warning and raised garbage). Evaluate the operand for effect. */
@@ -1418,7 +1418,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
         buf_puts(b, "), (void)("); emit_boxed(c, av[1], b);
         buf_puts(b, "), sp_raise_cls(\"TypeError\", \"exception class/object expected\"))");
       }
-      else if (at == TY_STRING) {
+      else if (at == TY_STRING || (ac == 1 && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at)))) {
         /* `raise "msg"` raises RuntimeError with the message, holding a
            shared String's handle (exc_msg_handle) */
         /* `raise "msg"` is `raise RuntimeError, "msg"`: a RuntimeError
@@ -1436,7 +1436,11 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
           emit_str_form_handle(c, av[0], b);
           buf_puts(b, ")");
         }
-        else { buf_puts(b, raise_fn("sp_raise")); buf_puts(b, "sp_exc_msg_given("); emit_expr(c, av[0], b); buf_puts(b, "))"); }
+        else {
+          buf_puts(b, raise_fn("sp_raise")); buf_puts(b, "sp_exc_msg_given(");
+          if (at == TY_STRING) emit_expr(c, av[0], b); else emit_str_expr(c, av[0], b);
+          buf_puts(b, "))");
+        }
       }
       else if (at == TY_POLY || at == TY_CLASS) {
         /* the runtime value may be a string, an exception object, an exception

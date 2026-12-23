@@ -1,0 +1,12 @@
+assigned [true, false]
+true
+argument false
+y
+condition false
+and false
+rescue_modifier false
+in_block [[true], false]
+true
+false
+from_method false
+any_version true

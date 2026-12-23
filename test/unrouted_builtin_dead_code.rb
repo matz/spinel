@@ -11,7 +11,7 @@
 # not allowed, and a block argument that is no proc raises its TypeError.
 def never(flag)
   return 1 unless flag
-  global_variables
+  local_variables
 end
 
 def uncalled
@@ -29,7 +29,7 @@ counted += 1 if false && local_variables
 counted += never(false)
 counted += K.new.one
 counted += K.cm
-fn = -> { Kernel.global_variables }
+fn = -> { Kernel.local_variables }
 counted += 1 if [].size > 3 && 5.singleton_methods
 counted += 1 if [].size > 3 && String.instance_methods(false).size > 0
 begin
@@ -112,7 +112,7 @@ class Lines
   def close = nil
 end
 def text(i) = i > 0 ? Lines.new : ""
-text(ARGV.size).each_grapheme_cluster { |g| global_variables }
+text(ARGV.size).each_grapheme_cluster { |g| local_variables }
 path = File.join(Dir.tmpdir, "unrouted_builtin_dead_code_#{Process.pid}.txt")
 File.write(path, "")
 def stream(i, path) = i > 0 ? Lines.new : File.open(path)

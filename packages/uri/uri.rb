@@ -28,6 +28,7 @@ module URI
   end
 
   class Generic
+    include URI
     attr_reader :scheme, :userinfo, :host, :port, :path, :query, :fragment
     # What follows the scheme of a URI with no hierarchy ("isbn:1" in
     # "urn:isbn:1"); nil for every other URI.

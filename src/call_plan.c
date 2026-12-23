@@ -29099,11 +29099,20 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
        value is, as a class method's bare `new` builds; a Struct/Data `[]` aliases its builtin constructor via
        index_ctor so it bypasses any user `def self.new`) */
     int ctor = sg && is_new_name(name) && !elab_record_cmethod(c, w->cls, name);
+    /* (a reopened core class's `new` is the builtin's, called on its constant as the program would write it:
+       `class Thread; def self.new = ... if c` with no def run, Thread.new and its block) */
+    int core_new = ctor && w->cls >= 0 && c->classes[w->cls].name && is_builtin_reopen(c->classes[w->cls].name);
     int rec_aref = sg && is_aref_name(name) && elab_record_cmethod(c, w->cls, name);
     int call = rec_aref ? disp_forward_call(nt, "new", w->ar, w->blk)
                : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
+    if (core_new) {
+      int recv = nt_new_node(nt, "ConstantReadNode");
+      nt_node_set_str(nt, recv, "name", c->classes[w->cls].name);
+      nt_node_set_ref(nt, call, "receiver", recv);
+      nt_mark_builtin_call(nt, call);
+    }
     if (str_reader || ver_range_each(c, cls, sg, name)) nt_mark_builtin_call(nt, call);
     /* (a builtin's own singleton method, which a program's def of the name runs after: Kernel's module function bare, as
        desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
@@ -29490,8 +29499,11 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM || els == VK_MM_UNMADE) t = cplan_mm_method(c, -1, cls, sg);
   /* (the builtin constructor hands its block to the class's initialize) */
-  else if (els == VK_BUILTIN && sg && cls >= 0 && name && is_new_name(name) && !elab_record_cmethod(c, cls, name))
+  else if (els == VK_BUILTIN && sg && cls >= 0 && name && is_new_name(name) && !elab_record_cmethod(c, cls, name)) {
+    /* (a reopened core class's own `new` takes the caller's block, Thread.new's) */
+    if (c->classes[cls].name && is_builtin_reopen(c->classes[cls].name)) return 1;
     t = call_target(c, -1, cls, "initialize", CT_METHODS, NULL);
+  }
   return t < 0 || !(c->scopes[t].blk_param || c->scopes[t].yields) ? 0 : c->scopes[t].yields ? 2 : 1;
 }
 /* The else arm of rcls's version entry for a call that may meet no

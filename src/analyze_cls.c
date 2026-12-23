@@ -3201,6 +3201,11 @@ static int cf_array_elem_param(CF *f, int v, int recv_el, const char *nm) {
     int o = f->pts[recv_el][i];
     if (o >= 0 && o < f->nobj && !f->obj_str[o] && f->obj_cont[o] >= 0 && cf_set_of(f, f->obj_cont[o]) != CF_EMPTY) return 1;
   }
+  /* (Arrays with no elements yet, which a store the walk has still to reach may fill, `members.each` where
+     `Box.new(members).v[0] = self` fills it through a reader: held back, as a builtin's answer is, until the
+     rounds change nothing, and handed on only then. Handed on at once, the parameter kept the Array beside the
+     elements that came later, and a local the block wrote from it joined the Array's alias group) */
+  if (f->npts[recv_el] && f->phase < 2) { f->pending++; return 2; }
   return 0;
 }
 /* what a builtin is handed, the runtime has seen: it may hand it to a
@@ -3546,7 +3551,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     }
     /* (the one parameter of an element iterator on what can only be an
        Array takes an element, not the Array: cf_array_elem_param) */
-    int elem_only = n == 1 && asp < 0 && !blk_memo && cf_block_one_plain_param(f, blk) && cf_array_elem_param(f, v, recv_el, nm);
+    int elem_only = n == 1 && asp < 0 && !blk_memo && cf_block_one_plain_param(f, blk) ? cf_array_elem_param(f, v, recv_el, nm) : 0;
     for (int i = 0; i < n; i++) {
       int pe = cf_lv(f, body >= 0 ? body : blk, names[i]);
       if (asp >= 0 && pe >= 0) { cf_load(f, asp, pe); cf_flow(f, asp_parts, pe); }

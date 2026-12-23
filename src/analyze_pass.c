@@ -8413,8 +8413,10 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
     if (ek == IWCU_PUSH_SHL || ek == IWCU_PUSH_ARGS) {
       if (ek == IWCU_PUSH_SHL) {
         /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
-           receiver is a shift, so don't promote its slot to an array. */
-        if (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv) ||
+           receiver is a shift, so don't promote its slot to an array -- unless
+           an Array is written it too (`b = [1]; b << b; b = 1 << 70 if c`):
+           there the push is the Array's, at run time, and its value is evidence */
+        if ((recv_has_scalar_numeric_write(c, recv) && !recv_has_array_write(c, recv)) || int_enum_block_param(c, recv) ||
             int_walk_block_param(c, recv) || forwarded_block_param(c, recv)) return 0;
         /* nor, while the fixpoint runs, a local whose writes are all still
            untyped: a String's `<<` too (the second stage still takes it) */
@@ -9094,8 +9096,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          (`proc { |t| t[:k] = 2 }`): the Hashes its calls hand it take the
          key and value, as a method's boxed parameter's callers do. An
          Integer key (`t[0] = "v"`) too: the write may be an Array's, but
-         only a Hash argument widens here (widen_hash_arg_for_store) */
-      if (lv && lv->type == TY_POLY && (lv->is_block_param || (is_merge && !lv->is_param)) &&
+         only a Hash argument widens here (widen_hash_arg_for_store). A plain
+         local's index write under a key no Array takes (`h = r.data; h = nil
+         if c; h[:k] = 1`) writes into the Hash its writes hold too. */
+      if (lv && lv->type == TY_POLY &&
+          (lv->is_block_param || (!lv->is_param && (is_merge || (!ty_is_untyped(kt) && kt != TY_INT && kt != TY_POLY &&
+                                                                 kt != TY_FLOAT && kt != TY_RANGE)))) &&
           is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && (is_merge || !ty_is_untyped(kt)) &&
           vt != TY_UNKNOWN && !g_infer_optimistic) {
         changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
@@ -19212,6 +19218,14 @@ static void wbhs_local_note(const LocalVar *lv, TyKind hk, TyKind hv, int depth,
   wbhs_rec_put(&wbhs_lmemo.rec[h], hk, hv, depth);
 }
 static int widen_hash_arg_for_store_at(Compiler *c, int arg, TyKind hk, TyKind hv, int depth);
+/* What a store through a box puts into the containers the boxed walks widen: an Array's element, or a Hash's key
+   and value. The ways a boxed value is followed back to where its containers are made are the same for both
+   (widen_boxed_slot_ways, widen_boxed_call_head, widen_boxed_call_tail); the kinds differ at the container
+   itself, and in the calls that answer their receiver. */
+typedef struct { int is_hash; TyKind elem, hk, hv; } BoxedStoreKind;
+static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
+static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
+static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
 static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   TyKind vt = infer_type(c, v);
@@ -19242,6 +19256,10 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
       if (lv[i] != v) ch |= widen_boxed_store_hash_sources(c, lv[i], hk, hv, depth + 1);
     return ch;
   }
+  BoxedStoreKind bk = { 1, TY_UNKNOWN, hk, hv };
+  /* (a constant, global, class variable or ivar, an attr_reader's read of one too: the Hashes its writes hold) */
+  { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
+    if (done) return ch; }
   /* An element read of a Hash or Array (`h[:k]`, `h.delete(k)`, `h.fetch(k)`,
      `a.pop`, `a.shift`, `a.delete_at(i)`): widen the container elements it can
      return (and fetch's default argument). */
@@ -19275,12 +19293,9 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
       return rr >= 0 ? widen_boxed_store_hash_sources(c, rr, hk, hv, depth + 1)
                      : widen_reopen_self_hashes(c, comp_scope_of(c, v), hk, hv, depth);
     }
-    int mi = nt_ref(nt, v, "block") < 0 ? backprop_call_target(c, v) : -1;
-    if (mi < 0 || method_has_other_body(c, mi)) return 0;
-    int lv[16];
-    int n = method_value_leaves(c, mi, lv, 16), ch = 0;
-    for (int i = 0; i < n; i++) ch |= widen_boxed_store_hash_sources(c, lv[i], hk, hv, depth + 1);
-    return ch;
+    /* (a call's value: a block's, each body of a method defined again, the methods a dispatch can run) */
+    int done = 0, ch = widen_boxed_call_head(c, v, &bk, depth, &done);
+    return done ? ch : widen_boxed_call_tail(c, v, &bk, depth);
   }
   if (k != NK_LocalVariableReadNode) return 0;
   const char *nm = nt_str(nt, v, "name");
@@ -20085,7 +20100,20 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
    with a nil or another kind, or it is written from such a slot) holds
    its arrays as a boxed local does: the arrays each write of it assigns
    widen where they are built. */
-typedef struct { TyKind elem; int depth, ch; } BoxedNamedWalk;
+/* the walk of the kind's own, from a value it reached */
+static int wbs_walk(Compiler *c, int v, const BoxedStoreKind *bk, int depth) {
+  return bk->is_hash ? widen_boxed_store_hash_sources(c, v, bk->hk, bk->hv, depth)
+                     : widen_boxed_array_sources(c, v, bk->elem, depth);
+}
+/* Is a slot typed t a container of bk's kind that cannot hold what bk stores? */
+static int wbs_slot_short(TyKind t, const BoxedStoreKind *bk) {
+  if (!bk->is_hash) return ty_is_array(t) && t != TY_POLY_ARRAY && !ty_is_ptr_array(t) && ty_array_elem(t) != bk->elem;
+  if (!ty_is_hash(t) || t == TY_POLY_POLY_HASH) return 0;
+  TyKind f = t;
+  fold_evidence(&f, 0, 0, bk->hk != TY_UNKNOWN ? bk->hk : ty_hash_key(t), bk->hv != TY_UNKNOWN ? bk->hv : ty_hash_val(t));
+  return f != t;
+}
+typedef struct { BoxedStoreKind bk; int depth, ch; } BoxedNamedWalk;
 static int boxed_named_write(Compiler *c, int w, void *ctx) {
   BoxedNamedWalk *x = ctx;
   /* (a target of a multiple assignment takes its element of the literal
@@ -20093,24 +20121,26 @@ static int boxed_named_write(Compiler *c, int w, void *ctx) {
   int form = slot_write_form(nt_kind(c->nt, w)), rhs = -1, at = -1, mw = -1;
   int v = form == SW_VALUE ? nt_ref(c->nt, w, "value")
         : form == SW_TARGET ? masgn_target_value(c, w, &rhs, &at, &mw) : -1;
-  if (v >= 0) x->ch |= widen_boxed_array_sources(c, v, x->elem, x->depth + 1);
+  if (v >= 0) x->ch |= wbs_walk(c, v, &x->bk, x->depth + 1);
   /* (...or its element of a right side taken apart: `$g, n = pair`) */
-  else if (v == MTV_ELEM && rhs >= 0) x->ch |= widen_masgn_elem_sources(c, rhs, at, mw, x->elem, x->depth, 1);
+  else if (v == MTV_ELEM && rhs >= 0 && !x->bk.is_hash)
+    x->ch |= widen_masgn_elem_sources(c, rhs, at, mw, x->bk.elem, x->depth, 1);
   return 0;
 }
-static int widen_boxed_named_sources(Compiler *c, int v, TyKind elem, int depth) {
+static int widen_boxed_named_sources(Compiler *c, int v, const BoxedStoreKind *bk, int depth) {
   const NodeTable *nt = c->nt;
   TyRef ns = named_array_slot(c, v);
   int fam = named_slot_family(nt_kind(nt, v)), sn = named_slot_node(nt, v);
   const char *nm = ns && *ns == TY_POLY ? named_slot_name(c, v) : NULL;
   if (!nm) return 0;
-  BoxedNamedWalk x = { elem, depth, 0 };
+  BoxedNamedWalk x = { *bk, depth, 0 };
   slot_writes_each(c, fam, nm, fam == NS_CVAR ? holder_cvar_owner(c, sn, nm, holder_cbody(c, sn)) : -1,
                    boxed_named_write, &x);
   return x.ch;
 }
 
 static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, int depth, int each_body);
+static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body);
 static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int depth);
 static int widen_reopen_self_arrays_named(Compiler *c, Scope *s, const char *name, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
@@ -20331,6 +20361,225 @@ static int ivar_own_write_node(Compiler *c, int cls, const char *ivn) {
     if (nt_kind(c->nt, ws[i]) == NK_InstanceVariableWriteNode && ivar_node_class(c, ws[i]) == cls) return ws[i];
   return -1;
 }
+/* The ways a boxed value that is a slot is followed, for widen_boxed_array_sources_1 and
+   widen_boxed_store_hash_sources_1: a constant one path names of several, a global, class variable or constant,
+   and an ivar, read here or through an attr_reader on a receiver of several classes. *done is set when v is one. */
+static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  *done = 1;
+  /* `m::NM` with m a class value, the read boxed as its constants are of
+     several kinds: each container among them that cannot hold the store */
+  if (k == NK_ConstantPathNode) {
+    const char *keys[16];
+    int n = const_path_value_keys(c, v, keys, 16), ch = 0;
+    for (int i = 0; i < n; i++) {
+      LocalVar *cv = comp_const(c, keys[i]);
+      int w = const_writes_head(c, keys[i]);
+      if (!cv || w < 0 || !wbs_slot_short(cv->type, bk)) continue;
+      SrcWalk st;
+      src_walk_init(&st, bk->is_hash);
+      if (named_src_walk(c, w, 0, &st, 0) == 1) ch |= named_src_walk(c, w, 1, &st, 0);
+      src_walk_free(&st);
+    }
+    if (ch) wbas_touch();
+    /* (another path names one constant, walked below as a boxed slot) */
+    if (n >= 0) return ch;
+  }
+  if (k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k))
+    return widen_boxed_named_sources(c, v, bk, depth);
+  const char *ivn = NULL;
+  IvarSlots isl;
+  int nicl = ivar_value_slots(c, v, &ivn, &isl);
+  if (nicl <= 0) { *done = 0; return 0; }
+  int ch = 0;
+  for (int q = 0; q < nicl; q++) {
+    int icls = isl.cls[q];
+    ClassInfo *ci = &c->classes[icls];
+    int ivi = comp_ivar_index(ci, ivn);
+    if (ivi < 0 || class_ivar_pinned(ci, ivn)) continue;
+    /* (#818) a class whose slot is a typed container that cannot hold the
+       store: the read is boxed because the receiver is of several
+       classes (`o.items` over A and B), and the store through the box
+       lands in this class's container as it is. It widens as a typed read
+       of it would (ivar_src_walk, the source walk's step for one class
+       of such a read), where every write of it can be the general
+       kind; the other classes' slots keep their kinds. */
+    TyKind it = ci->ivar_types[ivi];
+    if (wbs_slot_short(it, bk)) {
+      /* (the walk marks the read it is given for the slot's widening
+         after the fixpoint, which widens every class that read reaches:
+         given this one class's own write of the slot instead, it widens
+         this class's alone. A Struct member's slot widens directly and
+         marks nothing, an Array member's alone; a slot with no write of
+         its own is left.) */
+      int mem = struct_member_set_by_new(c, icls, ivi);
+      if (mem && (bk->is_hash || !struct_member_widens_no_params(c, icls, ivi, ivn))) continue;
+      int rd = mem ? v : ivar_own_write_node(c, icls, ivn);
+      if (rd < 0) continue;
+      /* (and only where no parameter feeds the slot, no_params: one a
+         caller passes a declared container cannot widen, and the store may
+         never reach this class) */
+      SrcWalk st;
+      src_walk_init(&st, bk->is_hash);
+      st.no_params = 1;
+      if (ivar_src_walk(c, rd, icls, ivn, 0, &st, 0) == 1) ch |= ivar_src_walk(c, rd, icls, ivn, 1, &st, 0);
+      src_walk_free(&st);
+      continue;
+    }
+    if (it != TY_POLY) continue;
+    if (!bk->is_hash && struct_member_set_by_new(c, icls, ivi) && !ci->ivar_alias_wide[ivi]) {
+      ci->ivar_alias_wide[ivi] = 1;
+      ch = 1;
+    }
+    BoxedNamedWalk x = { *bk, depth, 0 };
+    slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
+    ch |= x.ch;
+  }
+  ivar_slots_free(&isl);
+  if (ch) wbas_touch();
+  return ch;
+}
+/* a reopened container class's self, of bk's kind */
+static int wbs_reopen_self(Compiler *c, Scope *s, const BoxedStoreKind *bk, int depth) {
+  return bk->is_hash ? widen_reopen_self_hashes(c, s, bk->hk, bk->hv, depth)
+                     : widen_reopen_self_arrays(c, s, bk->elem, depth);
+}
+/* The method a call v runs, when one is resolved: a call on a typed receiver of bk's kind runs the method of a
+   reopened class (*direct when the call is direct) */
+static int wbs_call_method(Compiler *c, int v, const BoxedStoreKind *bk, int *direct) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, v, "receiver");
+  int bcall = cplan_builtin_call(c, v);
+  int mi = bcall ? -1 : backprop_call_target(c, v);
+  *direct = 0;
+  if (!bcall && mi < 0 && r >= 0) {
+    TyKind rt = infer_type(c, r);
+    if (bk->is_hash ? ty_is_hash(rt) : ty_is_array(rt)) {
+      CallPlan cp = cplan_user_fresh(c, v);
+      if (cp.mi >= 0) { mi = cp.mi; *direct = cp.dispatch == CP_DIRECT; }
+    }
+  }
+  return mi;
+}
+/* The ways a boxed value that is a call is followed first: the arms of a run-time name's const_get, and a call
+   with a block, whose value is what its block breaks with or what the method answers. *done is set when v is
+   one, or has no name. */
+static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done) {
+  const NodeTable *nt = c->nt;
+  *done = 1;
+  /* a run-time name's const_get: the containers its arms answer
+     (desugar_dynamic_const_get_arms) */
+  {
+    int dn = 0, ch = 0;
+    const int *da = nt_arr(nt, v, "dyn_cget_arms", &dn);
+    for (int i = 0; i < dn; i++) {
+      int cls;
+      LocalVar *cv = const_get_literal_const(c, da[i], &cls);
+      if (!cv) continue;
+      /* (a boxed constant's containers are the ones its writes assign) */
+      if (cv->type == TY_POLY && cv->name) {
+        BoxedNamedWalk x = { *bk, depth, 0 };
+        slot_writes_each(c, NS_CONST, cv->name, -1, boxed_named_write, &x);
+        ch |= x.ch;
+      }
+      else if (bk->is_hash) ch |= fold_slot_evidence(c, &cv->type, 0, 0, 1, bk->hk, bk->hv, NULL);
+      else ch |= fold_slot_evidence(c, &cv->type, 1, 0, 0, TY_UNKNOWN, bk->elem, NULL);
+    }
+    if (dn > 0) return ch;
+  }
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver");
+  if (!nm) return 0;
+  /* an assignment's call (`node[k] = {...}`, `o.a = v`) answers its last argument, whatever the writer returns
+     (nt_attr_write) */
+  if (nt_attr_write(nt, v)) {
+    int an = 0;
+    const int *av = nt_call_args(nt, v, &an);
+    return an > 0 && nt_kind(nt, av[an - 1]) != NK_SplatNode ? wbs_walk(c, av[an - 1], bk, depth + 1) : 0;
+  }
+  if (nt_ref(nt, v, "block") < 0) { *done = 0; return 0; }
+  /* a call with a block is what its block breaks with, or what the
+     method returns: a `yield` there is the block's own value */
+  int blk = nt_ref(nt, v, "block"), jv[16], lv[16], ch = 0;
+  int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  int nj = body >= 0 ? block_jump_values(nt, body, VJ_BREAK, jv, 0, 16) : 0;
+  if (nj < 0) return 0;
+  for (int i = 0; i < nj; i++) ch |= wbs_walk(c, jv[i], bk, depth + 1);
+  int direct = 0, mi = wbs_call_method(c, v, bk, &direct);
+  Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (!m || m->ret_rbs_seeded || m->cs_synth || (!direct && method_has_other_body(c, mi))) {
+    if (mi < 0 && !bk->is_hash && array_block_preserves_recv(nm))
+      ch |= r >= 0 ? (nt_kind(nt, r) == NK_SelfNode
+                        ? wbs_reopen_self(c, comp_scope_of(c, r), bk, depth)
+                        : wbs_walk(c, r, bk, depth + 1))
+                   : wbs_reopen_self(c, comp_scope_of(c, v), bk, depth);
+    return ch;
+  }
+  int n = method_value_leaves(c, mi, lv, 16);
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, nt_paren_single(nt, lv[i])) != NK_YieldNode) {
+      ch |= wbs_walk(c, lv[i], bk, depth + 1);
+      continue;
+    }
+    int bl[16];
+    int nb = value_leaves_ex(c, body, bl, 0, 16, VL_NIL);
+    nb = nb < 0 ? -1 : block_jump_values(nt, body, VJ_NEXT, bl, nb, 16);
+    for (int q = 0; q < nb; q++) ch |= wbs_walk(c, bl[q], bk, depth + 1);
+  }
+  return ch;
+}
+/* ...and last, once the kind's own calls (an element read, a call that answers its receiver) are not it: the
+   values of the method a call runs, each body of one defined again, or each method a dispatch can run. */
+static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver"), ch = 0;
+  int direct = 0, mi = wbs_call_method(c, v, bk, &direct);
+  /* A method defined again (under a condition the run decides, `def g = 1
+     if c`) or that a subclass overrides answers any of its bodies' values:
+     each body's containers widen, as the source walk follows them
+     (src_method_values_body) */
+  if (mi >= 0 && !direct && method_has_other_body(c, mi)) {
+    const Scope *m = &c->scopes[mi];
+    for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
+      const Scope *o = &c->scopes[t];
+      if (t != mi && !(o->is_cmethod == m->is_cmethod &&
+                       (o->class_id == m->class_id ||
+                        (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
+        continue;
+      ch |= widen_method_value_sources_k(c, v, t, bk, depth, 1);
+    }
+    return ch;
+  }
+  if (mi >= 0) return widen_method_value_sources_k(c, v, mi, bk, depth, direct);
+  /* a call no one method is resolved for, on a receiver whose class only the
+     run time knows (a dispatch over the classes with a method of the name):
+     the containers each method of the name answers, or the method an alias of
+     the name runs, widen where they are built (the builtin's own answer is
+     boxed as the general kind by its arm, an_push_lifts_boxed). Every body
+     is one the dispatch can run, a method a subclass overrides too: an
+     instance of the class itself runs it. */
+  TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (!nm || r < 0 || !(crt == TY_POLY || crt == TY_CLASS || ty_is_object(crt))) return 0;
+  /* (the methods of the name off the scopes-by-name index, ascending as the
+     scan of every scope was: a Rails application has 118,000 scopes, and
+     the walk asked at every unresolved call it reached) */
+  for (int t = an_scopes_named_first(c, nm); t >= 1; t = an_scopes_named_next(c, nm, t))
+    if (c->scopes[t].class_id >= 0)
+      ch |= widen_method_value_sources_k(c, v, t, bk, depth, 1);
+  for (int e = an_alias_first(c, nm); e >= 0; e = an_alias_next(e)) {
+    int k = an_alias_cls(e);
+    ClassInfo *cls = &c->classes[k];
+    for (int i = 0; i < cls->naliases; i++) {
+      if (!cls->alias_new[i] || !cls->alias_old[i] || !sp_streq(cls->alias_new[i], nm)) continue;
+      int from = cls->alias_cls && cls->alias_cls[i] >= 0 ? cls->alias_cls[i] : k;
+      int am = call_target(c, v, from, cls->alias_old[i], cls->alias_sg && cls->alias_sg[i] ? CT_CMETHOD : 0, NULL);
+      if (am >= 0) ch |= widen_method_value_sources_k(c, v, am, bk, depth, 1);
+    }
+  }
+  return ch;
+}
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -20340,12 +20589,9 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
      box_lift_marked finds the same way */
   if (nt_kind(nt, v) == NK_ParenthesesNode && vp_one(nt, v, VPS_NONE, &v) != VP1_NODE) return 0;
   TyKind vt = infer_type(c, v);
-  /* an empty literal's kind is what its uses store, this one among them,
-     and so is a local's that only empty literals are written */
-  int en = 0;
-  if (nt_kind(nt, v) == NK_ArrayNode && (nt_arr(nt, v, "elements", &en), en == 0)) return 0;
-  if (nt_kind(nt, v) == NK_LocalVariableReadNode &&
-      local_all_writes_empty_array(c, comp_scope_of(c, v), nt_str(nt, v, "name"))) return 0;
+  /* (an empty literal, and a local only empty literals are written, are followed as any other: its own uses gave
+     it its kind, and a store through the box that it cannot hold makes it the general Array, as an Array on a
+     way its own uses do not follow is) */
   NodeKind vk = nt_kind(nt, v);
   int cond = vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode || vk == NK_CaseMatchNode || vk == NK_OrNode ||
              vk == NK_AndNode || vk == NK_BeginNode || vk == NK_RescueModifierNode || vk == NK_ParenthesesNode;
@@ -20415,140 +20661,15 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     if (!ch) wbas_local_note(lv, elem, depth, gen);
     return ch;
   }
-  /* `m::NM` with m a class value, the read boxed as its constants are of
-     several kinds: each Array among them that cannot hold the element */
-  if (k == NK_ConstantPathNode) {
-    const char *keys[16];
-    int n = const_path_value_keys(c, v, keys, 16), ch = 0;
-    for (int i = 0; i < n; i++) {
-      LocalVar *cv = comp_const(c, keys[i]);
-      int w = const_writes_head(c, keys[i]);
-      if (!cv || w < 0 || !ty_is_array(cv->type) || cv->type == TY_POLY_ARRAY || ty_is_ptr_array(cv->type) ||
-          ty_array_elem(cv->type) == elem) continue;
-      SrcWalk st;
-      src_walk_init(&st, 0);
-      if (named_src_walk(c, w, 0, &st, 0) == 1) ch |= named_src_walk(c, w, 1, &st, 0);
-      src_walk_free(&st);
-    }
-    if (ch) wbas_touch();
-    /* (another path names one constant, walked below as a boxed slot) */
-    if (n >= 0) return ch;
-  }
-  if (k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k))
-    return widen_boxed_named_sources(c, v, elem, depth);
-  {
-    const char *ivn = NULL;
-    IvarSlots isl;
-    int nicl = ivar_value_slots(c, v, &ivn, &isl);
-    if (nicl > 0) {
-      int ch = 0;
-      for (int q = 0; q < nicl; q++) {
-        int icls = isl.cls[q];
-        ClassInfo *ci = &c->classes[icls];
-        int ivi = comp_ivar_index(ci, ivn);
-        if (ivi < 0 || class_ivar_pinned(ci, ivn)) continue;
-        /* (#818) a class whose slot is a typed Array that cannot hold the
-           element: the read is boxed because the receiver is of several
-           classes (`o.items` over A and B), and the store through the box
-           lands in this class's Array as it is. It widens as a typed read
-           of it would (ivar_src_walk, array_src_walk's step for one class
-           of such a read), where every write of it can be the general
-           Array; the other classes' slots keep their kinds. */
-        TyKind it = ci->ivar_types[ivi];
-        if (ty_is_array(it) && it != TY_POLY_ARRAY && !ty_is_ptr_array(it) && ty_array_elem(it) != elem) {
-          /* (the walk marks the read it is given for the slot's widening
-             after the fixpoint, which widens every class that read reaches:
-             given this one class's own write of the slot instead, it widens
-             this class's alone. A Struct member's slot widens directly and
-             marks nothing; a slot with no write of its own is left.) */
-          int mem = struct_member_set_by_new(c, icls, ivi);
-          if (mem && !struct_member_widens_no_params(c, icls, ivi, ivn)) continue;
-          int rd = mem ? v : ivar_own_write_node(c, icls, ivn);
-          if (rd < 0) continue;
-          /* (and only where no parameter feeds the slot, no_params: one a
-             caller passes a declared Array cannot widen, and the push may
-             never reach this class) */
-          SrcWalk st;
-          src_walk_init(&st, 0);
-          st.no_params = 1;
-          if (ivar_src_walk(c, rd, icls, ivn, 0, &st, 0) == 1) ch |= ivar_src_walk(c, rd, icls, ivn, 1, &st, 0);
-          src_walk_free(&st);
-          continue;
-        }
-        if (it != TY_POLY) continue;
-        if (struct_member_set_by_new(c, icls, ivi) && !ci->ivar_alias_wide[ivi]) {
-          ci->ivar_alias_wide[ivi] = 1;
-          ch = 1;
-        }
-        BoxedNamedWalk x = { elem, depth, 0 };
-        slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
-        ch |= x.ch;
-      }
-      ivar_slots_free(&isl);
-      if (ch) wbas_touch();
-      return ch;
-    }
-  }
+  BoxedStoreKind bk = { 0, elem, TY_UNKNOWN, TY_UNKNOWN };
+  { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
+    if (done) return ch; }
   if (k != NK_CallNode) return 0;
-  /* a run-time name's const_get: the Arrays its arms answer
-     (desugar_dynamic_const_get_arms) */
-  {
-    int dn = 0, ch = 0;
-    const int *da = nt_arr(nt, v, "dyn_cget_arms", &dn);
-    for (int i = 0; i < dn; i++) {
-      int cls;
-      LocalVar *cv = const_get_literal_const(c, da[i], &cls);
-      if (!cv) continue;
-      /* (a boxed constant's arrays are the ones its writes assign) */
-      if (cv->type == TY_POLY && cv->name) {
-        BoxedNamedWalk x = { elem, depth, 0 };
-        slot_writes_each(c, NS_CONST, cv->name, -1, boxed_named_write, &x);
-        ch |= x.ch;
-      }
-      else ch |= fold_slot_evidence(c, &cv->type, 1, 0, 0, TY_UNKNOWN, elem, NULL);
-    }
-    if (dn > 0) return ch;
-  }
+  { int done = 0, ch = widen_boxed_call_head(c, v, &bk, depth, &done);
+    if (done) return ch; }
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  if (!nm) return 0;
-  if (nt_ref(nt, v, "block") >= 0) {
-    /* a call with a block is what its block breaks with, or what the
-       method returns: a `yield` there is the block's own value */
-    int blk = nt_ref(nt, v, "block"), jv[16], lv[16], ch = 0;
-    int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
-    int nj = body >= 0 ? block_jump_values(nt, body, VJ_BREAK, jv, 0, 16) : 0;
-    if (nj < 0) return 0;
-    for (int i = 0; i < nj; i++) ch |= widen_boxed_array_sources(c, jv[i], elem, depth + 1);
-    int bcall = cplan_builtin_call(c, v);
-    int mi = bcall ? -1 : backprop_call_target(c, v), direct_arr = 0;
-    if (!bcall && mi < 0 && r >= 0 && ty_is_array(infer_type(c, r))) {
-      CallPlan cp = cplan_user_fresh(c, v);
-      if (cp.mi >= 0) { mi = cp.mi; direct_arr = cp.dispatch == CP_DIRECT; }
-    }
-    Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-    if (!m || m->ret_rbs_seeded || m->cs_synth || (!direct_arr && method_has_other_body(c, mi))) {
-      if (mi < 0 && array_block_preserves_recv(nm))
-        ch |= r >= 0 ? (nt_kind(nt, r) == NK_SelfNode
-                          ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
-                          : widen_boxed_array_sources(c, r, elem, depth + 1))
-                     : widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
-      return ch;
-    }
-    int n = method_value_leaves(c, mi, lv, 16);
-    for (int i = 0; i < n; i++) {
-      if (nt_kind(nt, nt_paren_single(nt, lv[i])) != NK_YieldNode) {
-        ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
-        continue;
-      }
-      int bl[16];
-      int nb = value_leaves_ex(c, body, bl, 0, 16, VL_NIL);
-      nb = nb < 0 ? -1 : block_jump_values(nt, body, VJ_NEXT, bl, nb, 16);
-      for (int q = 0; q < nb; q++) ch |= widen_boxed_array_sources(c, bl[q], elem, depth + 1);
-    }
-    return ch;
-  }
   if (elem_read_call(nt, v)) {
     int ch = 0;
     if (is_aref_name(nm) && an == 1 && av && value_may_be_range(c, av[0]) &&
@@ -20561,23 +20682,10 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     return ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
            widen_call_value_elem_sources(c, r, elem_read_index(c, v), elem, depth + 1);
   }
-  /* a const_get of a name the run time gives (desugar_dynamic_const_get_arms):
-     the arrays each of its literal-name arms answers, as `const_get(:M)` does */
-  { int narm = 0; const int *arms = nt_arr(nt, v, "dyn_cget_arms", &narm);
-    if (narm > 0) {
-      int ch = 0, *cp = sp_xmalloc(sizeof(int) * (size_t)narm);
-      memcpy(cp, arms, sizeof(int) * (size_t)narm);
-      for (int i = 0; i < narm; i++) ch |= widen_boxed_array_sources(c, cp[i], elem, depth + 1);
-      free(cp);
-      return ch;
-    } }
   int bcall = cplan_builtin_call(c, v);
-  int mi = bcall ? -1 : backprop_call_target(c, v), direct_arr = 0;
+  int mi = bcall ? -1 : backprop_call_target(c, v);
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
-  if (!bcall && mi < 0 && r >= 0 && ty_is_array(crt)) {
-    CallPlan cp = cplan_user_fresh(c, v);
-    if (cp.mi >= 0) { mi = cp.mi; direct_arr = cp.dispatch == CP_DIRECT; }
-  }
+  if (!bcall && mi < 0 && r >= 0 && ty_is_array(crt)) mi = cplan_user_fresh(c, v).mi;
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
   int ch = 0;
@@ -20588,48 +20696,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
             : widen_boxed_array_sources(c, r, elem, depth + 1);
     if (bcall || ty_is_array(crt)) return ch;
   }
-  /* A method defined again (under a condition the run decides, `def g = 1
-     if c`) or that a subclass overrides answers any of its bodies' values:
-     each body's arrays widen, as array_src_walk follows them
-     (src_method_values_body) */
-  if (mi >= 0 && !direct_arr && method_has_other_body(c, mi)) {
-    const Scope *m = &c->scopes[mi];
-    for (int t = an_scopes_named_first(c, m->name); t >= 1; t = an_scopes_named_next(c, m->name, t)) {
-      const Scope *o = &c->scopes[t];
-      if (t != mi && !(o->is_cmethod == m->is_cmethod &&
-                       (o->class_id == m->class_id ||
-                        (o->class_id >= 0 && m->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
-        continue;
-      ch |= widen_method_value_sources(c, v, t, elem, depth, 1);
-    }
-    return ch;
-  }
-  if (mi >= 0) return ch | widen_method_value_sources(c, v, mi, elem, depth, direct_arr);
-  /* a call no one method is resolved for, on a receiver whose class only the
-     run time knows (a dispatch over the classes with a method of the name):
-     the arrays each method of the name answers, or the method an alias of
-     the name runs, widen where they are built (the builtin's own answer is
-     boxed as the general Array by its arm, an_push_lifts_boxed). Every body
-     is one the dispatch can run, a method a subclass overrides too: an
-     instance of the class itself runs it. */
-  if (r < 0 || !(crt == TY_POLY || crt == TY_CLASS || ty_is_object(crt))) return ch;
-  /* (the methods of the name off the scopes-by-name index, ascending as the
-     scan of every scope was: a Rails application has 118,000 scopes, and
-     the walk asked at every unresolved call it reached) */
-  for (int t = an_scopes_named_first(c, nm); t >= 1; t = an_scopes_named_next(c, nm, t))
-    if (c->scopes[t].class_id >= 0)
-      ch |= widen_method_value_sources(c, v, t, elem, depth, 1);
-  for (int e = an_alias_first(c, nm); e >= 0; e = an_alias_next(e)) {
-    int k = an_alias_cls(e);
-    ClassInfo *cls = &c->classes[k];
-    for (int i = 0; i < cls->naliases; i++) {
-      if (!cls->alias_new[i] || !cls->alias_old[i] || !sp_streq(cls->alias_new[i], nm)) continue;
-      int from = cls->alias_cls && cls->alias_cls[i] >= 0 ? cls->alias_cls[i] : k;
-      int am = call_target(c, v, from, cls->alias_old[i], cls->alias_sg && cls->alias_sg[i] ? CT_CMETHOD : 0, NULL);
-      if (am >= 0) ch |= widen_method_value_sources(c, v, am, elem, depth, 1);
-    }
-  }
-  return ch;
+  return ch | widen_boxed_call_tail(c, v, &bk, depth);
 }
 
 /* The arrays that are elements of what the call `r` to a method of the program answers (`id(s)[0] << 1` over
@@ -20659,7 +20726,13 @@ static int widen_call_value_elem_sources(Compiler *c, int r, int ix, TyKind elem
    subclass's) could answer it instead; `each_body`: the call's other bodies
    are followed beside this one, so this one's arrays are widened as well. */
 static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, int depth, int each_body) {
+  BoxedStoreKind bk = { 0, elem, TY_UNKNOWN, TY_UNKNOWN };
+  return widen_method_value_sources_k(c, v, mi, &bk, depth, each_body);
+}
+/* (a Hash's walk takes the values as they are: the pins and the lifts are an Array's) */
+static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body) {
   const NodeTable *nt = c->nt;
+  TyKind elem = bk->elem;
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || (!each_body && method_has_other_body(c, mi))) return 0;
   int lv[16];
@@ -20691,7 +20764,7 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
      `def id(a) = a`): pinned, the method's value converted that String as
      an Array and raised TypeError. Each call boxes its argument for it,
      and the argument is lifted where it is boxed instead (below). */
-  if (n > 0 && !boxed_param && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
+  if (n > 0 && !bk->is_hash && !boxed_param && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
     unsigned long was = comp_ty_edits;
     ch |= leaves_widen_to_poly_array(c, lv, n, 1);
     if (!m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } ch = 1; }
@@ -20703,7 +20776,7 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   /* ...and a typed array parameter it answers beside one (`f ? a : b`),
      which no call boxes, is lifted to the general Array where the
      method's value boxes it, as the argument is where its call does. */
-  for (int i = 0; boxed_param && !g_infer_optimistic && i < n; i++) {
+  for (int i = 0; boxed_param && !bk->is_hash && !g_infer_optimistic && i < n; i++) {
     int r = tread[i];
     TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if (r < 0 || r >= c->node_cap || c->box_lift_arr[r] || elem == ty_array_elem(rt) ||
@@ -20712,7 +20785,7 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
     wbas_touch();
     ch = 1;
   }
-  for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
+  for (int i = 0; i < n; i++) ch |= wbs_walk(c, lv[i], bk, depth + 1);
   return ch;
 }
 

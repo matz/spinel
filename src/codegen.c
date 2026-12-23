@@ -27274,6 +27274,34 @@ static void warn_after_emission(Compiler *c) {
   }
   if (g_opt_warn_boxed_builtin) warn_boxed_builtins(c);
 }
+/* --warn-conditional-def's definitions as --emit-types diagnostics. Answers the running count. */
+static const char *cond_def_when(CdWhen how);
+static int json_conditional_defs(Compiler *c, Buf *b, int dn) {
+  static const char *const hows[] = { "condition", "iterator", "kept_block", "later" };
+  for (int i = 0; i < g_ncond_defs; i++) {
+    const CdWarn *d = &g_cond_defs[i];
+    if (dn > 0) buf_puts(b, ",\n");
+    buf_puts(b, "    {\"file\":\"");
+    json_escape_into(b, emit_file_path(c, d->file));
+    buf_printf(b, "\",\"line\":%d,\"col\":%d", d->line, d->col);
+    if (d->end_line > 0) buf_printf(b, ",\"end_line\":%d,\"end_col\":%d", d->end_line, d->end_col);
+    buf_printf(b, ",\"severity\":\"warning\",\"kind\":\"conditional_def\",\"when\":\"%s\",\"definition\":\"", hows[d->how]);
+    json_escape_into(b, d->what);
+    buf_puts(b, "\",\"message\":\"Spinel: `");
+    json_escape_into(b, d->what);
+    buf_printf(b, "` %s\",\"why\":[", cond_def_when(d->how));
+    if (d->why) {
+      buf_puts(b, "{\"file\":\"");
+      json_escape_into(b, emit_file_path(c, d->why_file));
+      buf_printf(b, "\",\"line\":%d,\"col\":%d,\"role\":\"", d->why_line, d->why_col);
+      json_escape_into(b, d->why);
+      buf_puts(b, "\"}");
+    }
+    buf_puts(b, "]}");
+    dn++;
+  }
+  return dn;
+}
 /* The --emit-types records of the same calls, into the diagnostics. Answers
    the running count. */
 static int json_boxed_builtins(Compiler *c, Buf *b, int dn) {
@@ -27599,6 +27627,7 @@ static char *build_types_json(Compiler *c) {
     free(once.k);
     dn = j.n; }
   if (g_opt_warn_boxed_builtin) dn = json_boxed_builtins(c, &b, dn);
+  if (g_opt_warn_conditional_def) dn = json_conditional_defs(c, &b, dn);
   /* What codegen decided, per node it decided for (#4522): every emitted
      CallNode's dispatch, every BlockNode's fate. A block nothing lowered to a
      function of its own was spliced in place. */
@@ -34004,6 +34033,26 @@ static void prepare_program_emission(Compiler *c) {
   refuse_syserr_errno_const(c);
 }
 
+/* --warn-conditional-def: the definitions the load record found the run decides (elab_note_conditional_defs), as
+   `spinel: file:line:col: warning: ...` in source order, each with a note at what decides it. Written ahead of
+   emission, so a program refused there has them too. */
+static const char *cond_def_when(CdWhen how) {
+  switch (how) {
+    case CDH_ITER: return "may not run whole, or exactly once, as the program loads";
+    case CDH_KEPT: return "runs only if the method given its block calls it";
+    case CDH_LATER: return "runs when the body holding it does, not as the program loads";
+    default: return "runs only under a condition";
+  }
+}
+static void warn_conditional_defs(Compiler *c) {
+  for (int i = 0; i < g_ncond_defs; i++) {
+    const CdWarn *d = &g_cond_defs[i];
+    fprintf(stderr, "spinel: %s:%d:%d: warning: `%s` %s: the run decides what it defines, not the compiler\n",
+            emit_file_path(c, d->file), d->line, d->col + 1, d->what, cond_def_when(d->how));
+    if (d->why) fprintf(stderr, "spinel: %s:%d:%d: note: %s holds it\n", emit_file_path(c, d->why_file), d->why_line, d->why_col + 1, d->why);
+  }
+}
+
 static void write_program_report(const char *path, char *text) {
   if (!write_text_file(path, text)) exit(1);
   free(text);
@@ -34025,6 +34074,7 @@ static void report_program_analysis(Compiler *c) {
     each_widened_slot(c, warn_widened_slot, NULL, &g_ws_warned);
     g_ws_pass = WS_ALL;
   }
+  if (g_opt_warn_conditional_def) warn_conditional_defs(c);
   if (symbols && !write_text_file(symbols, map)) exit(1);
   free(map);
 }

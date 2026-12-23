@@ -48,13 +48,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      # A pull request runs one job: the clang lane, the whole corpus at -O0.
-      # A PR is checked where the maintainer's own gate (gcc, with the
-      # property gates, benchmarks and optcarrot) is not, and every lane --
-      # gcc, clang, macOS, -m32 and wasm -- runs again on the merge commit,
-      # which is where the rest is caught and fixed. With a few dozen PRs
-      # open at once the runner pool, not a job's length, set the latency,
-      # and each PR held four jobs of it. The macOS runners are the fewest,
+      # A pull request runs one short job: the clang build, the pre-commit
+      # checks, the tests the PR adds or changes, and one 64th of the corpus.
+      # It ran the whole corpus until 2026-12-24, 40 to 60 minutes a run; at
+      # more than 400 runs a day that held the whole runner pool, and no run
+      # on master finished. The maintainer's checks run many more tests on a
+      # PR before it is merged, and every lane -- gcc, clang, macOS, -m32 and
+      # wasm -- runs on master. The macOS runners are the fewest,
       # so that lane stays on master pushes (its queue was 16 minutes at the
       # median and over an hour at the tail when every PR ran it).
       matrix:
@@ -153,10 +153,10 @@ jobs:
           make -j"$(getconf _NPROCESSORS_ONLN)" all
           echo "seconds=$SECONDS" >> "$GITHUB_OUTPUT"
 
-      # Use the same lane on PRs and master. Runner load and cache hits vary,
-      # so timing is informational and never decides whether a change passes.
+      # Runner load and cache hits vary, so timing is informational and never
+      # decides whether a change passes.
       - name: Report compile times
-        if: matrix.os == 'ubuntu-latest' && matrix.cc == 'clang' && matrix.shard == 1
+        if: github.event_name == 'push' && matrix.os == 'ubuntu-latest' && matrix.cc == 'clang' && matrix.shard == 1
         continue-on-error: true
         env:
           BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
@@ -192,6 +192,26 @@ jobs:
           path: build/test-times
           key: test-times-${{ matrix.os }}-${{ matrix.cc }}-${{ github.run_id }}
           restore-keys: test-times-${{ matrix.os }}-${{ matrix.cc }}-
+
+      # The tests under test/ and packages/*/test/ that the pull request adds
+      # or changes, by the program or by its expected output, in the default
+      # mode. A file no target of the default run answers for is left out.
+      - name: Run the tests the pull request adds or changes
+        if: github.event_name == 'pull_request'
+        run: |
+          names=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- test 'packages/*/test' |
+            sed -nE -e 's!^test/([A-Za-z0-9_]+)\.rb(\.expected)?$!\1!p' \
+                    -e 's!^packages/([A-Za-z0-9_-]+)/test/([A-Za-z0-9_]+)\.rb(\.expected)?$!pkg.\1.\2!p' | sort -u)
+          make -s test-list LIST=run | sed -nE -e 's!^test/([A-Za-z0-9_]+)\.rb$!\1!p' \
+            -e 's!^packages/([A-Za-z0-9_-]+)/test/([A-Za-z0-9_]+)\.rb$!pkg.\1.\2!p' | sort -u > run-list
+          oks=""
+          for n in $names; do if grep -qxF "$n" run-list; then oks="$oks build/pr-results/$n.ok"; else echo "not in the default run: $n"; fi; done
+          [ -n "$oks" ] || { echo "no test to run"; exit 0; }
+          make -k -j"$(getconf _NPROCESSORS_ONLN)" TEST_RESULT_DIR=build/pr-results OPT=-O0 CC=clang TEST_LD=lld $oks || true
+          bad=0; for f in $oks; do
+            if grep -q '^PASS' "$f" 2>/dev/null; then echo "ok $(basename "$f" .ok)"
+            else bad=1; echo "FAILED $(basename "$f" .ok)"; head -40 "$f.diff" 2>/dev/null || true; fi; done
+          exit $bad
 
       - name: Run tests
         # Opt level is compiler-specific -- they behave oppositely on the
@@ -233,21 +253,23 @@ jobs:
           if [ "${{ matrix.cc }}" = gcc ]; then shard="$(( GITHUB_RUN_NUMBER % 8 + 1 ))/8"; fi
           # the Linux clang lane on a master push: a quarter, rotating. The maintainer's own
           # pre-push lanes (clang, clang -m32, wasm32 on a separate machine) run the whole
-          # corpus before every push, so this lane was repeating them (2026-10-07); a pull
-          # request still runs all of it.
+          # corpus before every push, so this lane was repeating them (2026-10-07).
           if [ "${{ matrix.cc }}" = clang ] && [ "${{ matrix.os }}" = ubuntu-latest ] && [ "${{ github.event_name }}" = push ]; then shard="$(( GITHUB_RUN_NUMBER % 4 + 1 ))/4"; fi
           # macOS on a master push: a rotating quarter plus every test whose answer depends on the
           # operating system (tools/os_sensitive.re: time, files, processes, signals, sockets, threads,
           # the GC, FFI) and the packages' tests, which is where its failures have been. It was the
           # whole corpus, 20 of the run's 21 minutes. Add a pattern to the file when a test fails here
           # alone and the pattern would have kept it in.
+          # a pull request: one 64th, rotating, and no C-side legs (see the matrix)
+          goal=${{ matrix.shard == 1 && 'test' || 'test-corpus' }}
+          if [ "${{ github.event_name }}" = pull_request ]; then shard="$(( GITHUB_RUN_NUMBER % 64 + 1 ))/64"; goal=test-corpus; fi
           always=""
           if [ "${{ matrix.os }}" = macos-latest ] && [ "${{ github.event_name }}" = push ]; then
             shard="$(( GITHUB_RUN_NUMBER % 4 + 1 ))/4"
             always="TEST_ALWAYS=tools/os_sensitive.re"
           fi
           echo "corpus slice: $shard $always"
-          make -j$(getconf _NPROCESSORS_ONLN) ${{ matrix.shard == 1 && 'test' || 'test-corpus' }} TEST_SHARD=$shard $always ${{ matrix.cc == 'clang' && 'OPT=-O0 CC=clang' || 'OPT=-O1 CC=gcc' }} ${{ runner.os == 'Linux' && 'TEST_LD=lld' || '' }}
+          make -j$(getconf _NPROCESSORS_ONLN) $goal TEST_SHARD=$shard $always ${{ matrix.cc == 'clang' && 'OPT=-O0 CC=clang' || 'OPT=-O1 CC=gcc' }} ${{ runner.os == 'Linux' && 'TEST_LD=lld' || '' }}
 
       # spin's end-to-end check: it builds real projects, which a clean
       # checkout on another machine is worth seeing. Linux/gcc only.

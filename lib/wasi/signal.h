@@ -19,6 +19,10 @@ typedef struct {
   int si_signo, si_errno, si_code;
   void *si_addr;
 } siginfo_t;
+/* si_code of a SIGSEGV (Linux's values): no fault is delivered here, and the
+   handler that reads them is compiled all the same */
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
 
 struct sigaction {
   union {

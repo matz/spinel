@@ -63,6 +63,10 @@ typedef struct {
   void *si_addr;
   int si_status;
 } siginfo_t;
+/* si_code of a SIGSEGV (Linux's values), which sp_fiber.c's handler reads;
+   sp_win32.c leaves si_code 0 */
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
 
 struct sigaction {
   union {

@@ -24634,7 +24634,9 @@ static int class_is_hashkey(Compiler *c, int k) {
   if (h_m && (!conv_takes_no_args(c, h_mi) || (h_m->ret != TY_INT && h_m->ret != TY_POLY))) return 0;
 
   Scope *e_m = &c->scopes[e_mi];
-  if (e_m->nparams < 1 || e_m->rest_idx == 0 || (e_m->ret != TY_BOOL && e_m->ret != TY_POLY)) return 0;
+  /* (an eql? answering another kind of value is judged by its truth, as CRuby's rb_eql is: `[value]` is
+     true, so the key is the same) */
+  if (e_m->nparams < 1 || e_m->rest_idx == 0 || e_m->ret == TY_UNKNOWN) return 0;
   LocalVar *pp = scope_local(e_m, e_m->pnames[0]);
   TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
   if (ty_is_object(pt)) { if (ty_object_class(pt) != k) return 0; }
@@ -24882,8 +24884,17 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "{ %s return FALSE; }", eraise);
     else if (m->ret == TY_BOOL)
       buf_printf(b, "return %s(%s%s);", mc_method(c, m), self, ea);
-    else
+    else if (m->ret == TY_POLY)
       buf_printf(b, "return sp_poly_truthy(%s(%s%s));", mc_method(c, m), self, ea);
+    else if (m->ret == TY_VOID)
+      buf_printf(b, "%s(%s%s); return FALSE;", mc_method(c, m), self, ea);
+    else {
+      Buf call = {0}, boxed = {0};
+      buf_printf(&call, "%s(%s%s)", mc_method(c, m), self, ea);
+      emit_boxed_ret_call(c, m, call.p, &boxed);
+      buf_printf(b, "return sp_poly_truthy(%s);", boxed.p);
+      free(call.p); free(boxed.p);
+    }
     free(eargs.p);
     if (e_guarded) {
       buf_puts(b, " }");

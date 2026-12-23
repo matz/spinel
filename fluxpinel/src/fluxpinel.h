@@ -9,6 +9,11 @@
 #include "fx_tu.h"
 #include "prism.h"
 
+/* the members of the records are a part of the table of a kernel */
+#ifndef FX_KERNEL
+#undef FX_EXT_RECORD
+#endif
+
 struct FxClass;
 
 /* What a method does when it is called. FX_M_BUILTIN is the builtin
@@ -179,6 +184,10 @@ typedef struct FxClass {
   int frozen;                       /* the class value is frozen (C.freeze) */
   sp_sym *members;                  /* the members of a record class */
   int nmembers;
+  const void *ext_rec;              /* a Struct or a Data class of the kernel: its
+                                       sp_ext_record (host.c), with members and nmembers
+                                       above. record stays 0: an object of it is no
+                                       FxObject, and new is the kernel's */
   int native;                       /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */

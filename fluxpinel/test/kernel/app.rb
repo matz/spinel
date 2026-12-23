@@ -126,6 +126,25 @@ module FxKernel
   #: () -> Pair
   def self.record_pair = Pair.new([3, 4], "t")
 
+  # a class under a Struct, whose reader the program defines again, a Data
+  # with an initialize of its own, and a Data of Integers
+  class Box < Struct.new(:w, :label)
+    def label = "<#{super}>"
+  end
+  Price = Data.define(:amount, :unit) do
+    def initialize(amount:, unit: "yen") = super
+  end
+  Dot = Data.define(:x, :y)
+
+  #: () -> Box
+  def self.record_box = Box.new(3, "b")
+
+  #: () -> Price
+  def self.record_price = Price.new(amount: 5)
+
+  #: () -> Dot
+  def self.record_dot = Dot.new(1, 2)
+
   #: (Shape) -> Integer
   def self.grow(s) = s.grow
 

@@ -2236,6 +2236,12 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   takes the keywords as one Hash. The kernel binds them, and raises
   `ArgumentError` for a missing or an unknown keyword. The Makefile sets
   `FX_EXT_KW` when spinel has that function.
+- **A `Struct` and a `Data`.** Their own methods (`to_h`, `[]`, `==`,
+  `members`, `with`, ...) have no row. `sp_ext_record_of` gives the
+  members of such a class, and the walker answers the methods from them,
+  as it does for a record of a script (`src/struct.c`). `with` of a `Data`
+  whose `initialize` the program defines raises `NotImplementedError`. The
+  Makefile sets `FX_EXT_RECORD` when spinel has that function.
 - **`new`.** `new` of a class of the kernel is a singleton method of the
   table, so a script makes an object of the kernel. `Method#arity` of it
   is -1, as `Class#new` has in CRuby. A class with no row of `new`

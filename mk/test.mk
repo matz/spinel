@@ -1027,6 +1027,17 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (--ext-class keyword host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/methods_rec.rb -c --no-line-map --ext-init Init_ext_methods_rec \
+	      --ext-class all -o "$$tmp/k.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class record emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/methods_rec_host.c "$$tmp/k.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/rechost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/rechost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_methods_rec && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class record host output mismatch, or status $$rc)"; diff -u test/ext/expected_methods_rec "$$tmp/out" || true; ok=0; }; \
+	    SPINEL_GC_STRESS=1 "$$tmp/rechost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_methods_rec && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class record host output mismatch under GC stress, or status $$rc)"; diff -u test/ext/expected_methods_rec "$$tmp/out" || true; ok=0; }; \
+	  else echo "ext-test: FAIL (--ext-class record host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/unreached_return.rb -c --no-line-map --ext-init Init_ext_unreached \
 	      --ext-entry ExtUnreached.mk,ExtUnreached.add,ExtUnreached.open_ids -o "$$tmp/u.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (unreached_return emission)"; ok=0; \

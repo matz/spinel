@@ -87,6 +87,9 @@ static const char *const sp_gen_boot_builtins_system_spawn[] = {
 static const char *const sp_gen_boot_builtins_thread_group[] = {
   "c:ThreadGroup"
 };
+static const char *const sp_gen_boot_builtins_weak_key_map[] = {
+  "c:ObjectSpace::WeakKeyMap"
+};
 static const char *const sp_gen_boot_builtins_weak_map[] = {
   "c:ObjectSpace::WeakMap"
 };
@@ -128,6 +131,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
+  { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },
   { "builtins/weak_map", sp_gen_boot_builtins_weak_map, 1 },
   { "io/buffer", sp_gen_boot_io_buffer, 2 },
   { "set", sp_gen_boot_set, 1 },

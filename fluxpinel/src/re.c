@@ -657,6 +657,14 @@ static int fx_re_subst(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (!(FX_IS("sub") || FX_IS("gsub") || FX_IS("sub!") || FX_IS("gsub!"))) return 0;
   if (argc == 2 && fx_is_hash(argv[1])) return fx_re_subst_each(r, name, argv[0], argv[1], NULL, out);
   if (argc == 1 && blk) return fx_re_subst_each(r, name, argv[0], sp_box_nil(), blk, out);
+  /* gsub and gsub! with a pattern alone: the Enumerator of the call */
+  if (argc == 1 && name[0] == 'g') {
+    if (name[strlen(name) - 1] == '!') fx_str_mut(r, name);
+    sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern(name)), argv[0] };
+    *out = fx_to_enum(r, 2, ea);
+    return 1;
+  }
+  if (argc == 0 && name[0] == 'g') sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1..2)");
   if (argc != 2) return 0;
   int once = name[0] == 's', bang = name[strlen(name) - 1] == '!';
   const char *s = fx_re_subject(r, name);

@@ -11067,22 +11067,10 @@ static int ct_table_attr(Compiler *c, int cls, const char *name, unsigned flags,
    the method at all (#3907, #3909, #3910). Where the attribute wins, *attr is
    set, the scope is -1 and *def_class the class that declares it. */
 static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
-  int adc = -1, mdc = -1;
-  int has_attr = ct_table_attr(c, cls, name, flags, &adc);
-  int mi = comp_method_in_chain(c, cls, name, &mdc);
-  int attr_wins = has_attr;
-  if (has_attr && mi >= 0) {
-    for (int k = cls; k >= 0; k = c->classes[k].parent) {
-      if (k == mdc) { attr_wins = 0; break; }
-      if (k == adc) { attr_wins = 1; break; }
-    }
-  }
-  if (attr_wins) {
-    *attr = 1;
-    if (def_class) *def_class = adc;
-    return -1;
-  }
-  if (mi >= 0 && def_class) *def_class = mdc;
+  char local[256];
+  char *base = (flags & CT_WRITER) ? setter_base_of(name, local, sizeof local) : NULL;
+  int mi = comp_member_in_chain(c, cls, name, base, def_class, attr);
+  if (base && base != local) free(base);
   return mi;
 }
 /* the table's answer for `name` on cls, as call_target asks it; *attr (when

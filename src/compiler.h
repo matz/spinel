@@ -3248,6 +3248,13 @@ const char *io_super_name(const char *k);
 /* Like comp_method_in_class but walks the superclass chain. On success,
    *def_class (if non-NULL) is set to the class that defines the method. */
 int        comp_method_in_chain(Compiler *c, int class_id, const char *name, int *def_class);
+/* Unified instance-side method + attribute chain lookup (for call_plan.c's
+   ct_member): resolves the name's memo slot once, ranks an attribute reader
+   (writer_base == NULL) or writer (writer_base != NULL) against an explicit
+   method (more-derived wins, same-class tie goes to the method), sets
+   *is_attr = 1 (if non-NULL) and returns -1 when the attribute wins, else
+   returns the method scope index (or -1). */
+int        comp_member_in_chain(Compiler *c, int class_id, const char *name, const char *writer_base, int *def_class, int *is_attr);
 /* ...the method a receiverless call in an instance of class_id reaches:
    as comp_method_in_chain, with a module's module functions among its
    instance methods (each is the module's private instance method, and the

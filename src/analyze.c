@@ -2407,7 +2407,9 @@ void compute_reachable(Compiler *c, int typed) {
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
                 (SN_FIRST("to_f") >= 0 || an_prog_names_method("to_f") || SN_FIRST("to_int") >= 0 ||
                  an_prog_names_method("to_int") || SN_FIRST("to_i") >= 0 || an_prog_names_method("to_i")))) has_kflt = 1;
+      /* (Hash#replace converts its argument with to_hash too) */
       else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
+               sp_streq(nm, "replace") ||
                (sp_streq(nm, "transform_keys") && nt_args_has_splat(c->nt, nt_ref(c->nt, id, "arguments"))) ||
                /* Hash#< <= > >= convert their argument with to_hash too */
                sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;

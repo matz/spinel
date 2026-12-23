@@ -1,0 +1,25 @@
+anon nil
+set [true, "fake<m>", "fake<m>", "fake<m>"]
+again "fake<m2>"
+nil [nil, true]
+empty ArgumentError: empty class/module name
+path ArgumentError: the temporary name must not be a constant path to avoid confusion
+rooted ArgumentError: the temporary name must not be a constant path to avoid confusion
+lower "a::B"
+integer TypeError: no implicit conversion of Integer into String
+class ["#<k>", "#<k>", #<k>]
+assigned ["Named", "Named"]
+permanent RuntimeError: can't change permanent name
+each ["m<0>", "m<1>"]
+one_assigned ["m<0>", "Second"]
+named_class RuntimeError: can't change permanent name
+named_module RuntimeError: can't change permanent name
+core RuntimeError: can't change permanent name
+arg
+evaluated RuntimeError: can't change permanent name
+unconverted RuntimeError: can't change permanent name
+capital ArgumentError: the temporary name must not be a constant path to avoid confusion
+small "ét"
+cpath [Ns::K, "Ns::K"]
+cpath_again RuntimeError: can't change permanent name
+fresh [44]

@@ -1029,6 +1029,12 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
+/* Does the `<=>` method mi call == or != in its body? Comparable#== by such a
+   `<=>` runs under the recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal
+   does; one that does not compares unguarded. */
+int cmp_body_asks_eq(Compiler *c, int mi);
+int class_obj_cmp_arm_known(int k);
+int class_has_obj_cmp_arm(Compiler *c, int k);   /* sp_obj_cmp_dispatch has class k's arm */
 const char *cmethod_default_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_self_cls(Compiler *c, Scope *encl);

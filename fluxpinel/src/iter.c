@@ -1582,7 +1582,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     *out = sp_box_obj(w.hash, SP_BUILTIN_POLY_POLY_HASH);
     return 1;
   }
-  if ((FX_IS("first") || FX_IS("take")) && argc <= 1 && !blk) {
+  if ((FX_IS("first") || FX_IS("take")) && argc <= 1) {
     if (argc == 1) {
       sp_int n = sp_poly_arg_int_chk(argv[0]);
       if (n < 0) sp_raise_cls("ArgumentError", "attempt to take negative size");

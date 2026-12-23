@@ -3268,10 +3268,26 @@ spinel: 1 refusal, nothing written
 == test/reject/exception_own_ivar_reflection.rb [promote] rc=1
 spinel: test/reject/exception_own_ivar_reflection.rb:9: unsupported call: node N (CallNode `instance_variables`) recv=LocalVariableReadNode/ty17 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/extend_alias_of_own_class_method.rb [default] rc=1
-spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
-== test/reject/extend_alias_of_own_class_method.rb [promote] rc=1
-spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_in_the_module_itself.rb [default] rc=1
+spinel: test/reject/extend_alias_in_the_module_itself.rb:6: Copies.copied: alias in the extended module Copies of a class method Copies defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_in_the_module_itself.rb [promote] rc=1
+spinel: test/reject/extend_alias_in_the_module_itself.rb:6: Copies.copied: alias in the extended module Copies of a class method Copies defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_a_writer_makes.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_a_writer_makes.rb:5: Holder.copied=: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_a_writer_makes.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_a_writer_makes.rb:5: Holder.copied=: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_computed.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_defined_computed.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_computed.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_defined_computed.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb:5: Holder__Foo_Bar.copied: alias in the extended module Copies of a class method Holder__Foo_Bar defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb:5: Holder__Foo_Bar.copied: alias in the extended module Copies of a class method Holder__Foo_Bar defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_the_class_reads.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_the_class_reads.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_the_class_reads.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_the_class_reads.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [default] rc=1
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [promote] rc=1

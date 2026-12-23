@@ -1159,7 +1159,7 @@ typedef struct {
                           even when this class redefines the name), or -1 */
   int   *alias_node;   /* the alias statement's node id, so the pass that runs
                           once superclasses are wired can fill alias_cls */
-  int   *alias_sg;       /* 1: the alias is a singleton one (`class << self; alias a b`):
+  int   *alias_sg;       /* 1: the alias is a singleton one; 2: a module's, bound to the class (`class << self; alias a b`):
                             only these name class methods (chain_lookup) */
   int   *alias_builtin; /* 1: the alias captured the builtin method of a
                            reopened primitive, which the class had not

@@ -28544,15 +28544,23 @@ static int dmo_computed_recv_split(Compiler *c, LowerCtx *lc, int i, int id, int
   const char *cand[16];
   int nc = 0;
   for (int k = 0; k < nt->count && nc < 16; k++) {
-    const char *dn = class_def_is_class(nt, k) ? class_def_name(nt, k) : NULL;
-    if (!dn || dmo_class_descends(nt, own, dn, 0) != 1) continue;
+    const char *dn = class_def_is_class(nt, k) || class_def_is_module(nt, k) ? class_def_name(nt, k) : NULL;
+    if (!dn) continue;
+    /* (and the program's modules with an x of their own in a body, whose method any class may take) */
+    if (class_def_is_module(nt, k)) {
+      int mb = class_def_body(nt, k), mn0 = 0, has = 0;
+      const int *ms = mb >= 0 && nt_kind(nt, mb) == NK_StatementsNode ? nt_arr(nt, mb, "body", &mn0) : NULL;
+      for (int q = 0; q < mn0 && !has; q++)
+        has = nt_kind(nt, ms[q]) == NK_DefNode && nt_ref(nt, ms[q], "receiver") < 0 && nt_str(nt, ms[q], "name") &&
+              sp_streq(nt_str(nt, ms[q], "name"), nt_str(nt, sv[0], "value"));
+      if (!has) continue;
+    }
+    else if (dmo_class_descends(nt, own, dn, 0) != 1) continue;
     int dup = 0;
     for (int j = 0; j < nc && !dup; j++) dup = sp_streq(cand[j], dn);
     if (!dup) cand[nc++] = dn;
   }
-  /* (one class alone, owner with no class of the program above it: two arms, each a copy of a def of m under a
-     condition, take the last copy whichever arm runs, so a chain of them is left as it was) */
-  if (nc != 1) return 0;
+  if (nc < 1) return 0;
   char lv[64];
   snprintf(lv, sizeof lv, "__dm_recv%s", comp_node_tag(c, id));
   const char *lvn = nt_name_hold(nt, lv), *mn = nt_name_hold(nt, sym_or_str_literal(nt, av[0])),
@@ -28561,7 +28569,15 @@ static int dmo_computed_recv_split(Compiler *c, LowerCtx *lc, int i, int id, int
   nt_node_set_int(nt, id, "dm_recv_split", 1);   /* (the else arm's call, split once) */
   nt_node_set_ref(nt, src, "receiver", ast_lvar_read(nt, lvn));
   int tail = nt_new_node(nt, "ElseNode"), arms[16];
-  nt_node_set_ref(nt, tail, "statements", ast_stmts(nt, &id, 1));
+  /* (any other value: a module the body defines no x in, a class owner is not under (CRuby's TypeError), a builtin
+     class or module: the call of a computed receiver defines nothing here, so it raises where it runs) */
+  char msg[320];
+  const char *xv = nt_str(nt, sv[0], "value");
+  snprintf(msg, sizeof msg, "spinel: define_method(:%s, x.instance_method(:%s)) where x is none of %s, the classes "
+           "above it and the modules with a %s is not supported", sym_or_str_literal(nt, av[0]), xv, own, xv);
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  nt_node_set_ref(nt, tail, "statements", ast_stmts(nt, &rz, 1));
   for (int k = nc - 1; k >= 0; k--) {
     int ka = ast_const_read(nt, cand[k]);
     int pred = ast_call_args(nt, ast_lvar_read(nt, lvn), "equal?", &ka, 1);

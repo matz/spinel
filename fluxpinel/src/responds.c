@@ -371,8 +371,9 @@ static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEnt
     const FxClass *k = e->mod, *of = k->attached ? k->attached : k;
     if (of->cls_id >= 0) {
       /* a class that Fluxpinel or spinel writes in Ruby can lack a method
-         that the class of CRuby has */
-      if (fx_library_class(of)) return 1;
+         that the class of CRuby has. What a library adds to a core class
+         (json to Object) is in fx_rs_unlisted_names. */
+      if (e->holder->cls_id >= 0 && fx_library_class(of)) return 1;
     } else if (k->attached ? fx_row_singleton(of->name, name) : fx_row_method(k->name, name)) return 1;
   }
   /* the modules of a reopened builtin class, which may have no entry */

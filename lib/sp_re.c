@@ -1436,7 +1436,7 @@ static void split_push_slice(sp_StrArray *arr, const char *str, int64_t from, in
 sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int limit) {SP_GC_ROOT_STR(str);if(!str)sp_nil_recv("split");sp_split_limit_chk(limit);
   /* a nil pattern (a Regexp slot holding nil) splits as split(nil) does: at
      whitespace, the awk split of a " " separator */
-  if (!pat) return sp_str_split_limit(str, " ", limit);
+  if (!pat) return sp_str_split_limit(str, NULL, limit);   /* (NULL: the whitespace split, no separator read) */
   /* every field is a new String, so the array is held across each field's
      allocation: unrooted, a collection there freed it with the fields
      already pushed */

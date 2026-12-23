@@ -10302,6 +10302,9 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
   sp_re_check_subject(str);
+  /* (a nil pattern raises before the scratch below is taken: the raise
+     would jump past its free) */
+  if (!pat) sp_re_nil_pattern();
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int str_bin = sp_str_is_binary(str) ? 1 : 0;
   /* malloc scratch (realloc-safe); exact-sized string emitted below. */

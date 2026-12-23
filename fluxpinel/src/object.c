@@ -3594,21 +3594,27 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   return sp_box_bool(sp_poly_truthy(fx_invoke(m, r, 2, args)));
 }
 
+/* Raises ArgumentError when the keywords kw have another key than fk. */
+static void fx_only_keyword(sp_PolyPolyHash *kw, sp_RbVal fk) {
+  sp_int unknown = 0;
+  const char *s = "";
+  SP_GC_ROOT_STR(s);
+  for (sp_int i = 0; i < SP_HLEN(kw); i++) {
+    sp_RbVal key = kw->keys[kw->order[i]];
+    /* the Symbol fk itself: no == of the program runs */
+    if (key.tag == SP_TAG_SYM && key.v.i == fk.v.i) continue;
+    s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
+    unknown++;
+  }
+  if (unknown > 0) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown > 1 ? "s" : "", s));
+}
+
 /* The keywords of clone, and of initialize_clone of Object: freeze: alone, which is nil, true or false. Its value,
-   nil for none. Another key is an unknown keyword. */
+   nil for none. */
 static sp_RbVal fx_clone_kwargs(sp_RbVal h) {
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(h);
   sp_RbVal fk = sp_box_sym(sp_sym_intern("freeze")), fz = sp_box_nil();
-  sp_int unknown = kw->len - (sp_PolyPolyHash_has_key(kw, fk) ? 1 : 0);
-  if (unknown > 0) {
-    const char *s = "";
-    SP_GC_ROOT_STR(s);
-    for (sp_int i = 0; i < SP_HLEN(kw); i++) {
-      sp_RbVal key = kw->keys[kw->order[i]];
-      if (!sp_poly_eq(key, fk)) s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
-    }
-    sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown > 1 ? "s" : "", s));
-  }
+  fx_only_keyword(kw, fk);
   if (sp_PolyPolyHash_has_key(kw, fk)) fz = sp_PolyPolyHash_get(kw, fk);
   if (fz.tag != SP_TAG_NIL && fz.tag != SP_TAG_BOOL)
     sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", fx_class_of(fz)->name));
@@ -5116,7 +5122,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_set(name, value): a constant name starts with a capital */
   if (argc == 2 && !strcmp(name, "const_set")) {
     const char *cn = fx_name_arg(argv[0]);
-    if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
+    /* (a NUL byte: the name would end there) */
+    if (!isupper((unsigned char)cn[0]) || strlen(cn) != sp_str_byte_len(cn))
+    {
+      const char *msg = sp_str_concat(SPL("wrong constant name "), cn);
+      SP_GC_ROOT_STR(msg);
+      sp_raise_cls("NameError", sp_exc_msg_given(msg));
+    }
     sp_sym sym = sp_sym_intern(cn);
     sp_RbVal val = argv[1];
     fx_const_set(kc, sym, val);

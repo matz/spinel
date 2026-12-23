@@ -2450,6 +2450,12 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   const char *mn = sp_sym_to_s(mv->name);
+  /* respond_to_missing? of Kernel, false for each receiver: a call by name
+     would find the method of the program, or none */
+  if (!strcmp(mn, "respond_to_missing?")) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    return sp_box_bool(0);
+  }
   /* a builtin method on a receiver whose class or singleton class defines
      the name (def y.frozen?, a clamp of the class): the builtin, not the
      method that a call by name finds */
@@ -2574,6 +2580,11 @@ static int fx_method_value_builtin_arity(const FxMethodValue *mv) {
   const char *mn = sp_sym_to_s(mv->name);
   const FxClass *own = fx_method_value_owner(mv);
   int a;
+  /* (the builtin respond_to_missing?, under an alias too) */
+  const FxMethod *m = mv->m;
+  if (!strcmp(m && m->builtin != FX_NO_SYM ? sp_sym_to_s(m->builtin) : m ? sp_sym_to_s(m->name) : mn,
+              "respond_to_missing?"))
+    return 2;
   /* (the #pid of a Process.detach waiter takes no argument) */
   if (!strcmp(mn, "pid") && (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv))) return 0;
   /* (a class method of a builtin class: by the class and its superclasses) */

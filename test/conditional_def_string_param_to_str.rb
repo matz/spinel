@@ -34,3 +34,8 @@ begin
 rescue TypeError => e
   puts e.message
 end
+begin
+  join4("w", true)
+rescue TypeError => e
+  puts e.message
+end

@@ -1,0 +1,6 @@
+before
+in M
+wrong argument type Integer (expected Class or Module)
+wrong argument type String (expected Class or Module)
+1
+after

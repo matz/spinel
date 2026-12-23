@@ -1,3 +1,4 @@
+# spinel: not-cruby -- spinel ignores `# frozen_string_literal: false`; CRuby (and Fluxpinel) leave that file's literals mutable
 # Per-file frozen_string_literal under Spinel: literals are ALWAYS frozen.
 # A `# frozen_string_literal: false` pragma is not supported -- it warns at
 # compile time and is ignored, so the helper's literals freeze exactly like

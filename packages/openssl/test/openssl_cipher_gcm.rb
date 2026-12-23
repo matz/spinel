@@ -129,7 +129,7 @@ rescue OpenSSL::CipherError => ex
 end
 
 begin
-  OpenSSL::Cipher.new("aes-256-cbc")
+  OpenSSL::Cipher.new("aes-256-ecb")
 rescue OpenSSL::CipherError => ex
   puts "CipherError: #{ex.message}"
 end

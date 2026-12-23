@@ -1,0 +1,21 @@
+[1, 2]
+[9]
+[4, 5]
+{a: 2}
+{b: 3}
+"abc"
+"q"
+[1, 2]
+[1, 2]
+[1, 2]
+{a: 2}
+"abc"
+[7, :own]
+[9]
+TypeError: no implicit conversion of Integer into Array
+TypeError: no implicit conversion of nil into Array
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+[7, 8]
+{k: 1}
+"ws"

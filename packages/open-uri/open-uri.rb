@@ -323,7 +323,8 @@ module OpenURI
     http = Net::HTTP.new(uri.host, uri.port)
     if uri.is_a?(URI::HTTPS)
       http.use_ssl = true
-      http.verify_mode = options[:ssl_verify_mode] if options.key?(:ssl_verify_mode)
+      # (nil and false leave the default, which verifies, as CRuby's `|| VERIFY_PEER`)
+      http.verify_mode = options[:ssl_verify_mode] if options[:ssl_verify_mode]
     end
     http.open_timeout = options[:open_timeout] if options.key?(:open_timeout)
     http.read_timeout = options[:read_timeout] if options.key?(:read_timeout)

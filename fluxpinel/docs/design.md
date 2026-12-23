@@ -367,11 +367,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`fx_bt_builtin_enter`): the backtrace has `Array#each` and
   `Kernel#Integer` where CRuby has them, named by the class or module
   that owns the method in CRuby (`fx_rs_owner`). A method of Enumerable
-  with a block has the `each` of its receiver above it. Two kinds of
-  lines of CRuby are not there: the
-  operators of the fast path (`Integer#/`), which make no record, and the
+  with a block has the `each` of its receiver above it. The operators of
+  the fast path make no record. A division of Integers by 0 leaves the
+  fast path, so the error of `a / 0` has the line `Integer#/`. The
   methods that CRuby calls inside a builtin method (`File#initialize`
-  under `IO.open`). The main program runs under
+  under `IO.open`) have no line. The main program runs under
   a handler (`fx_run_main_source`) that gives an uncaught exception its
   backtrace and raises it again, with `sp_bt_enabled` set, so the report
   of the runtime prints the frames as CRuby does.
@@ -561,8 +561,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     neither, the `ruby` of `PATH` tells its `Gem.path`, once. The search
     reads `gems/NAME-VERSION/lib` of each directory, and takes the newest
     version that has the file. The lib directory joins `$LOAD_PATH`, so
-    the other files of the gem load from it. The search reads no gemspec
-    and no Gemfile. A binary of `xpin compile` does not search: the
+    the other files of the gem load from it. For a file that no
+    `lib` has, the search takes the require paths of each gem from the
+    `# stub:` line of its gemspec (`lib/concurrent-ruby`). The search reads
+    no Gemfile. A binary of `xpin compile` does not search: the
     build finds the gems, and the binary has their files (section
     3.3.21).
   - Any other name is a LoadError. spinel refuses it at compile time under
@@ -655,6 +657,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`src/object.c`). Its helper methods have names that start with
   `__fx_`, and `instance_methods` shows them, which is a difference from
   CRuby.
+- **Enumerator::Chain.** `Enumerator::Chain` is such a constant too, from
+  `lib/fluxpinel/chain.rb`. `chain` of an Enumerable value and `+` of an
+  Enumerator make `Enumerator::Chain.new(self, *others)` (`src/iter.c`).
+  The runtime of spinel has a chain that holds the values of its sources.
+  Fluxpinel does not use it, as a source with no end has no such Array.
 
 ### 3.3.7 FFI
 
@@ -2497,9 +2504,10 @@ where an Integer goes. A host build is different. The mode is a macro of
 `spinel_rt.h`, and Fluxpinel and the kernel are one TU, so they have one
 mode (`HOST_INT_OVERFLOW`). The C code of the kernel also has the shape
 of its mode: in raise mode, a local of spinel is a machine integer with no
-room for a Bignum. The default there is raise, the default of spinel.
-A binary of `xpin build` is a host build in promote mode
-(section 3.3.15).
+room for a Bignum. The default there is promote. A binary of `xpin build`
+is a host build in promote mode (section 3.3.15), and `make test-host`
+runs the tests in that mode. `make host HOST_INT_OVERFLOW=RAISE` gives a
+host build in raise mode, the default of spinel.
 
 ### 4.4 A defect only Fluxpinel reaches
 
@@ -2822,9 +2830,10 @@ These facts apply to spinel commit `ffac8340d`.
   is the answer of CRuby with frozen literals. Fluxpinel freezes each
   literal too. One text has one String: the String of a literal is the one
   that `String#-@` answers for its text (`fx_frozen_literal`). A file with
-  `# frozen_string_literal: false` has frozen literals too, as spinel
-  ignores the comment. With `--disable=frozen-string-literal`, the comment
-  of each file decides, as in `ruby`.
+  `# frozen_string_literal: false` keeps mutable literals, as in `ruby`.
+  spinel ignores the comment and freezes the literals of the file too.
+  With `--disable=frozen-string-literal`, the comment of each file
+  decides, as in `ruby`.
 - A literal with a `#{}` is a new mutable String at each run, as in spinel.
   Thus `"a" "#{'b'}"` is mutable, where CRuby freezes it. The String of a
   literal, and of `-s`, takes no singleton class (`class << "s"` raises
@@ -2924,15 +2933,14 @@ A script does not replace a method that AOT code calls directly (section
    of `test/irb`.
 3. **The differences that the sessions leave out.** Each one needs a
    decision:
-   - A backtrace has no line for an operator of the fast path
-     (`'Integer#/'`), and none for the methods that CRuby calls inside a
+   - A backtrace has no line for the methods that CRuby calls inside a
      builtin method (section 3.3.2).
    - An error in the input of IRB has no mark under its source. The IRB
      of CRuby 4.1 keeps the lines of its input (`RubyVM.keep_script_lines`)
      for error_highlight to mark them; Fluxpinel has no RubyVM, and marks
      an error in a file (`fx_mark_text`), as CRuby does without the lines.
-   - `10 ** 30` is a RangeError in the IRB of a host build, which is in
-     raise mode as its kernel (section 4.3).
+   - `10 ** 30` is a RangeError in the IRB of a host build in raise mode
+     (`HOST_INT_OVERFLOW=RAISE`, section 4.3).
 
 ### 9.4 The builtin layer
 

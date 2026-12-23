@@ -441,7 +441,7 @@ module Enumerable
       end
       found
     else
-      nil.equal?(ifnone) ? __enum_named(each) : each
+      nil.equal?(ifnone) ? __enum_named(each) : __enum_sizeless(each)
     end
   end
 
@@ -521,12 +521,24 @@ module Enumerable
       # shared, a typed Array's block form (the hot arm) cost 2-3x an
       # ordinary loop (a fresh GC-allocated cell per outer iteration).
       recv = self
-      Enumerator.new do |y|
+      # (its size is the receiver's, asked when it is, as CRuby's enum_size; nil
+      # where there is none. A plain call: a respond_to? here, or the name as a
+      # Symbol, is in every copy of this method, the block form's too, and
+      # keeps a typed Array from widening late)
+      size = lambda do
+        recv.size
+      rescue NoMethodError => e
+        raise unless e.receiver.equal?(recv)
+        nil
+      end
+      Enumerator.new(size) do |y|
         j = 0
         recv.each do |x|
           y << [x, j]
           j += 1
         end
+        # (Enumerator#each answers what each_with_index answers: the receiver)
+        recv
       end
     end
   end

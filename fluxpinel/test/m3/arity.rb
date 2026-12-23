@@ -27,3 +27,19 @@ t("define_method") do
 end
 t("missing keyword") { req(1) }
 t("ok") { many(1, k: 2, j: 3) }
+
+# builtin methods: CRuby's Method#arity, a fixed count or -1
+p Array.method(:try_convert).arity, Integer.method(:sqrt).arity, Array.method(:new).arity
+p [].method(:push).arity, [].method(:map).arity, 1.method(:+).arity, 1.method(:between?).arity
+p "".method(:sub).arity, {}.method(:fetch).arity, method(:Integer).arity, method(:puts).arity
+p String.instance_method(:upcase).arity, Comparable.instance_method(:clamp).arity
+# a builtin whose parameters are optional or keywords stays -1, as CRuby's
+p [].method(:clone).arity, Time.method(:now).arity, [].method(:entries).arity
+p (1..2).method(:to_h).arity, proc {}.method(:===).arity
+# a program's method of a builtin's subclass comes first
+class ArityA < Array
+  def clone(x) = x
+  def first(a, b) = a
+end
+p ArityA.new.method(:clone).arity, ArityA.new.method(:first).arity, ArityA.instance_method(:clone).arity
+p ArityA.new.method(:clone).call(7), ArityA.new.method(:clone).owner

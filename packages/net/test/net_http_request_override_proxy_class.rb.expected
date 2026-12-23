@@ -1,0 +1,4 @@
+Net::HTTP::Get
+Net::HTTP::Delete
+"/b"
+true

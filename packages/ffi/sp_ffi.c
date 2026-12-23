@@ -20,6 +20,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef SP_THREADS
+#include <sched.h>
+#endif
 /* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix) so
    the header matches a non-system -lffi, and fall back to the macOS SDK's
    <ffi/ffi.h> when none is on the include path. */
@@ -145,11 +148,12 @@ void sp_ffi_write_bytes(sp_int p, const char *s, sp_int off, sp_int n) {
    `n`: the copy read `n` bytes from a one-byte literal. It raises
    NoMemoryError, as CRuby's ffi does for a MemoryPointer it cannot allocate
    and as the runtime's own recoverable allocations do (sp_fiber.c), and keeps
-   the old buffer. */
+   the old buffer. The buffer is per-worker: with one for all of them, two that
+   grew it at once freed the same block. */
 const char *sp_ffi_zero_bytes(sp_int n) {
   if (n < 0) n = 0;
   sp_ffi_check_bin_len(n);
-  static char *zeros = NULL; static sp_int zcap = 0;
+  static SP_TLS char *zeros = NULL; static SP_TLS sp_int zcap = 0;
   if (n > zcap) {
     char *grown = calloc(1, (size_t)n + 1);
     if (!grown) sp_raise_cls("NoMemoryError", "failed to allocate memory");
@@ -268,21 +272,36 @@ sp_int sp_ffi_cif_new(sp_int rtype, sp_int nargs, sp_int atypes, sp_int nfixed) 
   return (sp_int)(intptr_t)cif;
 }
 
+/* The foreign call C is running, for a callback it makes: whether the last one
+   raised (sp_ffi_note_raised). NULL while Ruby runs: a callback takes it off
+   as it starts and puts it back as it answers, so a call the callback makes
+   has its own, a throw out of the callback leaves none, and another green
+   thread this worker runs meanwhile finds none (a thread stays on its worker). */
+typedef struct { int raised; } sp_ffi_frame;
+static SP_TLS sp_ffi_frame *sp_ffi_cur;
+
 /* Call `fn` through `cif`. `avalues` holds nargs words, each the address of
    that argument's value; the result lands at `rvalue`, which must hold at
-   least max(sizeof(ffi_arg), return type size) bytes. */
-void sp_ffi_call(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+   least max(sizeof(ffi_arg), return type size) bytes. Answers whether the
+   last callback C made raised. */
+sp_int sp_ffi_call(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+  sp_ffi_frame fr = { 0 };
+  sp_ffi_cur = &fr;
   errno = sp_ffi_errno_v;
   ffi_call((ffi_cif *)(intptr_t)cif, FFI_FN((void *)(intptr_t)fn),
            (void *)(intptr_t)rvalue, (void **)(intptr_t)avalues);
   sp_ffi_errno_v = errno;
+  sp_ffi_cur = NULL;
+  return fr.raised;
 }
 
 /* The same call out of the world (`attach_function ..., blocking: true`): a
    collection another thread starts does not wait for it, as for an ffi_func
    declared blocking (#11350). The arguments are already marshaled into C
    memory; the call touches no Ruby object. */
-void sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+sp_int sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+  sp_ffi_frame fr = { 0 };
+  sp_ffi_cur = &fr;
   errno = sp_ffi_errno_v;
   sp_native_enter();
   ffi_call((ffi_cif *)(intptr_t)cif, FFI_FN((void *)(intptr_t)fn),
@@ -290,6 +309,8 @@ void sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) 
   int e = errno;
   sp_native_leave();
   sp_ffi_errno_v = e;
+  sp_ffi_cur = NULL;
+  return fr.raised;
 }
 
 /* A small integer return comes back widened to a full ffi_arg register. */
@@ -322,35 +343,79 @@ void sp_ffi_put_ret_int(sp_int rvalue, sp_int kind, sp_int val) {
   memcpy(p, &a, sizeof a);
 }
 
+/* ---- the lock of ffi.rb's tables ---- */
+
+/* The holder does one table operation, which may collect but takes no
+   safepoint poll, so no other green thread of its worker runs meanwhile. A
+   worker that waits leaves the world, and a collection does not wait on it. */
+#ifdef SP_THREADS
+static int sp_ffi_locked;
+static int sp_ffi_trylock(void) {
+  int z = 0;
+  return SP_ATOMIC_CAS(&sp_ffi_locked, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+void sp_ffi_lock(void) {
+  if (sp_ffi_trylock()) return;
+  sp_native_enter();
+  while (SP_ATOMIC_LOAD(&sp_ffi_locked, __ATOMIC_RELAXED) || !sp_ffi_trylock()) sched_yield();
+  sp_native_leave();
+}
+void sp_ffi_unlock(void) { SP_ATOMIC_STORE(&sp_ffi_locked, 0, __ATOMIC_RELEASE); }
+#else
+void sp_ffi_lock(void) { }
+void sp_ffi_unlock(void) { }
+#endif
+
 /* ---- closures: C calling into Ruby ---- */
 
 /* The one Ruby entry point every closure lands in, installed by ffi.rb:
-   dispatcher(closure id, address of the void *args[] array, return slot). */
-static void (*sp_ffi_dispatcher)(int64_t, int64_t, int64_t);
+   dispatcher(closure id, address of the void *args[] array, return slot,
+   the foreign call it is in or 0). */
+static void (*sp_ffi_dispatcher)(int64_t, int64_t, int64_t, int64_t);
 
-void sp_ffi_set_dispatcher(void (*f)(int64_t, int64_t, int64_t)) { sp_ffi_dispatcher = f; }
+void sp_ffi_set_dispatcher(void (*f)(int64_t, int64_t, int64_t, int64_t)) { sp_ffi_dispatcher = f; }
+
+/* The callback of `call` raised: ffi.rb holds the exception. */
+void sp_ffi_note_raised(sp_int call) { ((sp_ffi_frame *)(intptr_t)call)->raised = 1; }
 
 static void sp_ffi_closure_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
-  (void)cif;
   int saved = errno;
+  /* the answer of a callback that raises (ffi.rb, dispatch): zero. libffi
+     widens an integer answer to an ffi_arg. */
+  if (ret && cif->rtype->type != FFI_TYPE_VOID)
+    memset(ret, 0, cif->rtype->type == FFI_TYPE_STRUCT || cif->rtype->size > sizeof(ffi_arg) ? cif->rtype->size
+                 : cif->rtype->type == FFI_TYPE_FLOAT ? sizeof(float) : sizeof(ffi_arg));
+  sp_ffi_frame *fr = sp_ffi_cur;
+  if (fr) fr->raised = 0;
+  sp_ffi_cur = NULL;
   if (sp_ffi_dispatcher)
-    sp_ffi_dispatcher((int64_t)(intptr_t)ud, (int64_t)(intptr_t)args, (int64_t)(intptr_t)ret);
+    sp_ffi_dispatcher((int64_t)(intptr_t)ud, (int64_t)(intptr_t)args, (int64_t)(intptr_t)ret, (int64_t)(intptr_t)fr);
+  sp_ffi_cur = fr;
   errno = saved;
 }
 
 /* A C-callable function pointer that, called, dispatches closure `id`. The
    closure lives for the rest of the program unless freed: C may keep the
-   pointer (a registered callback) long after the Ruby call that made it. */
+   pointer (a registered callback) long after the Ruby call that made it.
+
+   One thread at a time, under the tables' lock. libffi (3.5.2 at least)
+   walks the list of its closure segments without the lock of the allocator
+   that adds to it: ffi_prep_closure_loc, missing the closure's segment while
+   another thread's ffi_closure_alloc added one, took the closure for one
+   without a static trampoline and wrote the code into the closure instead.
+   The trampoline ffi_closure_alloc had handed out was left without its
+   target and jumped to address 0 when C called it. */
 sp_int sp_ffi_closure_new(sp_int cif, sp_int id) {
   void *code = NULL;
+  sp_ffi_lock();
   ffi_closure *cl = ffi_closure_alloc(sizeof(ffi_closure), &code);
-  if (!cl) return 0;
-  if (ffi_prep_closure_loc(cl, (ffi_cif *)(intptr_t)cif, sp_ffi_closure_handler,
-                           (void *)(intptr_t)id, code) != FFI_OK) {
+  if (cl && ffi_prep_closure_loc(cl, (ffi_cif *)(intptr_t)cif, sp_ffi_closure_handler,
+                                 (void *)(intptr_t)id, code) != FFI_OK) {
     ffi_closure_free(cl);
-    return 0;
+    cl = NULL;
   }
-  return (sp_int)(intptr_t)code;
+  sp_ffi_unlock();
+  return cl ? (sp_int)(intptr_t)code : 0;
 }
 
 /* Platform facts ffi.rb cannot learn from Ruby alone. */

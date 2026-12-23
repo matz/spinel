@@ -1324,7 +1324,7 @@ typedef struct {
   int allow_duplicate_key;
   /* JSON.parse's allow_nan, allow_trailing_comma,
      allow_control_characters, and symbolize_names */
-  int allow_nan, allow_trailing_comma, allow_control_characters, symbolize;
+  int allow_nan, allow_trailing_comma, allow_control_characters, symbolize, poly_sym;
   sp_int max_nesting;           /* zero disables the nesting check */
   int in_array;                 /* arrays open around the read */
   int nkeys; jkey keys[JP_KEYS];   /* by length, then bytes */
@@ -1930,7 +1930,19 @@ static void jp_duplicate(jrd *j, const char *at, const char *key) {
 static sp_RbVal jp_object_sym(jrd *j, int depth) {
   const char *start = j->p;
   j->p++;  /* '{' */
-  sp_RbVal box = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+  sp_RbVal box;
+  if (j->poly_sym < 0 && sp_json_mk_hash_fn) {
+    sp_RbVal probe = sp_json_mk_hash_fn();
+    if (probe.tag == SP_TAG_OBJ && probe.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
+      j->poly_sym = 1;
+      box = probe;
+    } else {
+      j->poly_sym = 0;
+      box = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+    }
+  } else {
+    box = j->poly_sym > 0 ? sp_json_mk_hash_fn() : sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+  }
   SP_GC_ROOT_RBVAL(box);
   const char *duplicate = NULL; SP_GC_ROOT_STR(duplicate);
   jp_ws(j);
@@ -2060,6 +2072,7 @@ static sp_RbVal jp_parse(const char *s, sp_int max_nesting, int allow_duplicate_
   j.allow_trailing_comma = allow_trailing_comma;
   j.allow_control_characters = allow_control_characters;
   j.symbolize = symbolize;
+  j.poly_sym = -1;
   j.in_array = 0; j.nkeys = 0; j.held = &held; j.dec = dec;
   j.p = s ? s : "";
   j.start = j.p;

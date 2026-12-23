@@ -1,0 +1,15 @@
+[:size, 2, 2]
+[:size, :hook_size, :hook_size]
+[:inner, NoMethodError, NoMethodError]
+[:inner, :inner, [:hook, :inner, []]]
+[:size, 2, 2]
+[:size, :hook_size, [:hook, :size, []]]
+[:inner, NoMethodError, NoMethodError]
+[:inner, :inner, [:hook, :inner, []]]
+[:size, 2, 2]
+[:size, :hook_size, :hook_size]
+[:inner, NoMethodError, NoMethodError]
+[:inner, :inner, :inner]
+:made
+[:class_hook, :make, []]
+:made

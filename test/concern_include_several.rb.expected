@@ -1,0 +1,29 @@
+:x
+:y
+[U, A, B]
+:x
+:y
+[V, A, B]
+:x
+:y
+:z
+[W, C, A, B]
+append Quiet
+included Quiet into Three
+append Loud
+included Loud into Three
+[Three, Loud, Bare, Quiet]
+NameError
+TypeError
+NameError
+NameError
+false
+false
+include 2
+prepend 2
+include 2
+append Quiet
+included Quiet into Target
+append Loud
+included Loud into Target
+[Target, Loud, Quiet]

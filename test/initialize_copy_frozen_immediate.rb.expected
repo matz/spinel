@@ -1,0 +1,18 @@
+[FrozenError, "can't modify frozen NilClass: nil", nil]
+[FrozenError, "can't modify frozen Integer: 1", 1]
+[FrozenError, "can't modify frozen TrueClass: true", true]
+[FrozenError, "can't modify frozen Symbol: :a", :a]
+[FrozenError, "can't modify frozen Float: 1.5", 1.5]
+nil
+7
+[FrozenError, "can't modify frozen NilClass: nil", nil]
+[FrozenError, "can't modify frozen Integer: 1", 1]
+[FrozenError, "can't modify frozen Symbol: :a", :a]
+[FrozenError, "can't modify frozen Float: 2.5", 2.5]
+[FrozenError, "can't modify frozen FalseClass: false", false]
+3
+[FrozenError, "can't modify frozen Integer: 4", 4]
+:s
+NoMethodError
+[FrozenError, "can't modify frozen NilClass: nil", nil]
+[FrozenError, "can't modify frozen Integer: 1", 1]

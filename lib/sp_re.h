@@ -56,6 +56,35 @@ int spinel_re_exec_range(const mrb_regexp_pattern *pat, const char *str, int64_t
    leaves short of group 0's start (lib/regexp/re_spinel.c) */
 int re_exec_attempt(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary, int *attempt);
 int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary, int *attempt);
+/* A Regexp slot holds NULL while it holds nil (a local a write under a
+   condition left nil): a search with it is a String method's handed nil for
+   its pattern, CRuby's TypeError, where the engine read through NULL. The
+   runtime searches through these wrappers, never the engine's own entries. */
+SP_NORETURN void sp_re_nil_pattern(void);
+static inline int sp_re_exec_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
+                                int *captures, int captures_size, int binary) {
+  if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  return spinel_re_exec(pat, str, len, start, captures, captures_size, binary);
+}
+static inline int sp_re_exec_range_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
+                                      int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary) {
+  if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  return spinel_re_exec_range(pat, str, len, start, start_limit, gpos, captures, captures_size, binary);
+}
+static inline int sp_re_exec_attempt_range_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
+                                              int64_t start_limit, int64_t gpos, int *captures, int captures_size,
+                                              int binary, int *attempt) {
+  if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  return re_exec_attempt_range_raw(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, attempt);
+}
+/* the String methods that take a String or a Regexp: nil is neither, and
+   CRuby's TypeError names the String it converts to */
+SP_NORETURN void sp_re_nil_pattern_str(void);
+static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
+                                        int *captures, int captures_size, int binary, int *attempt) {
+  if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  return re_exec_attempt(pat, str, len, start, captures, captures_size, binary, attempt);
+}
 SP_NORETURN void spinel_re_raise_err(int err);
 /* named-capture introspection (lib/regexp/re_compile.c) */
 int re_num_named(const mrb_regexp_pattern *pat);
@@ -122,6 +151,8 @@ sp_StrArray *sp_re_rpartition(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int pos);
 sp_bool sp_re_case_eq(mrb_regexp_pattern *pat, sp_RbVal v);
+sp_bool sp_re_case_eq_cstr(mrb_regexp_pattern *pat, const char *s);   /* a pattern NULL for nil: NilClass#=== */
+sp_bool sp_re_nomatch(mrb_regexp_pattern *pat, const char *s);        /* `re !~ s`: a NULL pattern is nil's, true */
 /* poly-operand match forms: either side may carry the pattern (#3961) */
 mrb_regexp_pattern *sp_poly_as_pattern(sp_RbVal v);
 sp_bool sp_poly_match_p(sp_RbVal a, sp_RbVal b);
@@ -250,6 +281,7 @@ void sp_re_frame_pop(sp_re_frame *f);
    the top level), which keeps the frame's registers once it has returned:
    a proc called after runs in those, as CRuby's keeps its home's svar. */
 sp_re_home_box *sp_re_home(void);
+sp_re_home_box *sp_re_home_detached(void);
 void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *home);
 /* A block a method that has a frame of its own runs where it yields (the
    method spliced at its call): the block is its caller's, so it runs in the

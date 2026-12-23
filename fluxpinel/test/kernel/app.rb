@@ -103,6 +103,17 @@ module FxKernel
   #: (String, Integer) -> Shape
   def self.shape(name, w) = Shape.new(name, w)
 
+  # records: a Data and a Struct, whose members a script reads, and writes
+  # on the Struct, by name through the table of --ext-class
+  Point = Data.define(:x, :y)
+  Pair = Struct.new(:left, :right)
+
+  #: () -> Point
+  def self.record_point = Point.new(x: [1, 2], y: "s")
+
+  #: () -> Pair
+  def self.record_pair = Pair.new([3, 4], "t")
+
   #: (Shape) -> Integer
   def self.grow(s) = s.grow
 
@@ -180,3 +191,8 @@ end
 # A thread at the top level: the init of the kernel starts the scheduler,
 # as a server does, before Fluxpinel starts (src/fiber.c, fx_sched_start)
 FxKernel::STARTED = Thread.new { :started }.value
+
+# CRuby's Ruby module, which the kernel opens again (test/host/ruby_reopen.rb)
+module Ruby
+  def self.kernel_probe(n) = "kernel #{n}"
+end

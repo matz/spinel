@@ -1,0 +1,61 @@
+CSV::MalformedCSVError
+[["a", "b"]]
+CSV::MalformedCSVError
+[{"h1" => "a", "h2" => "b"}]
+[["a"]]
+[["a:b", "c", ":d"]]
+[["a", "b:c", "d"]]
+[["a", "b", "c"]]
+[["a", "b", "c,d"]]
+[["a", "b", "c"]]
+[["a", "b;c"]]
+[nil, "h2"]
+"a"
+["a"]
+"\"x:y\"::plain::\":\"\n"
+"\"plain\"\n"
+"\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:\":::\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:\"\n"
+[["a,b", "c"]]
+"§a§§b§,plain\n"
+"''a''''b'',''c'd''\n"
+[["a", "b"], ["c", "d"], ["e", "f"]]
+[["a\"b", "c"]]
+[["\"ab\"x", "c"]]
+[["a", "b"], ["c", "d"]]
+"a,\"b,c\"\n"
+[300, 302, 301]
+"ij\"x"
+"éab"
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+[ArgumentError, ":col_sep must be 1 or more characters: nil"]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+[["a", "\"b", "c\""]]
+"ab\n"
+"ab\n"
+"a\nb,c\n"
+[["a", "b,c"]]
+[["a", "b,c"]]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+NoMethodError
+NoMethodError
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+42
+"a,b"
+[[["a", "b"], ["c", "d"]], nil, ""]
+[[{"h1" => "1", "h2" => "2"}, {"h1" => "3", "h2" => "4"}], nil, ""]
+[[["a", "b"], ["c", "d"]], "--"]
+[[["a,b", "c"], ["d,e", "f"]], "'"]

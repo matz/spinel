@@ -77,6 +77,8 @@ typedef struct {
 static const Lowering lowerings[LW__COUNT] = {
   [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode },
     desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a bare `super` in a `define_method` block" },
+  [LW_SEQ_OPERAND] = { "desugar_seq_operand", 0, { NK_ParenthesesNode, NK_BeginNode },
+    desugar_seq_operand_at, desugar_seq_operand_left, "`(f; x).m`, `v = (f; x)`: a sequence its owner evaluates first", NULL, 8 },
   [LW_CONST_PICKED_VALUE] = { "desugar_const_picked_value", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode },
     desugar_const_picked_value_at, desugar_const_picked_value_left,
     "`X = [v, 1][0]`, `X = (1; v)`: a constant written an element picked by a literal" },
@@ -129,6 +131,9 @@ static const Lowering lowerings[LW__COUNT] = {
       NK_ClassVariableWriteNode, NK_ConstantWriteNode },
     desugar_paren_operands_at, desugar_paren_operands_left, "`(e).m`, `class << (e)`, `x = (e)`: a receiver or value in parentheses",
     NULL, 8 },
+  [LW_OWN_METHODS_LIST] = { "desugar_own_methods_list", 0, { NK_CallNode },
+    desugar_own_methods_list_at, desugar_own_methods_list_left, "`v.methods(false)`: the receiver's singleton methods",
+    desugar_own_methods_list_gate },
   [LW_SEND_CLASS_MAKERS] = { "desugar_send_class_makers", 0, { NK_CallNode },
     desugar_send_class_makers_at, desugar_send_class_makers_left, "`Struct.send(:new, ..)`, `Data.send(:define, ..)`" },
   [LW_CLASS_VALUE_RECORD_BUILDERS] = { "desugar_class_value_record_builders", 0, { NK_CallNode },
@@ -319,7 +324,7 @@ static void lower_scratch_reset(LowerCtx *lc) {
   /* a span's row keeps what the step's first span made it ask of the whole
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
-    for (int i = 0; i < 4; i++) lc->prog_memo[i] = -1;
+    for (int i = 0; i < 5; i++) lc->prog_memo[i] = -1;
   }
   if (!lc->span) free(lc->ids);   /* a span's are its gate's, kept for the step (span_ids) */
   lc->ids = NULL;

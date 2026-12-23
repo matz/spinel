@@ -1,0 +1,8 @@
+[:A, [3]]
+[:A, [4, 5]]
+[:A, 1]
+[:B, 2]
+[:O, 3]
+[:hidden, 9]
+NameError
+"undefined method 'pick' for class 'Object'"

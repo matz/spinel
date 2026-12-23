@@ -1,0 +1,31 @@
+{version: "3.2.4", platform: "macos"}
+[[:version, "3.2.4"], [:platform, "macos"]]
+{version: ["3.2.4"], platform: ["macos"]}
+[[:version, ["3.2.4"]], [:platform, ["macos"]]]
+{version: "3.2.4", platform: "macos"}
+[[:version, "3.2.4", []], [:platform, "macos", []]]
+{version: "3.2.4", platform: "macos"}
+{"3.2.4" => :version, "macos" => :platform}
+{version: "3.2.4", platform: "macos"}
+[[:version, "3.2.4"], [:platform, "macos"]]
+{version: "3.2.4", platform: "macos"}
+[[:version, "3.2.4"], [:platform, "macos"]]
+{version: ["3.2.4"], platform: ["macos"]}
+[[:version, ["3.2.4"]], [:platform, ["macos"]]]
+{x: 10, y: 20}
+[[:x, 1], [:y, 2]]
+{"[[:x, 1]]" => 1, "[[:y, 2]]" => 1}
+{"[:x, 1]" => 2}
+{"[1]" => 1, "[2]" => 1}
+{"[1]" => 1, "[2]" => 1}
+{x: [1]}
+{}
+{a: 1, c: 3}
+{}
+{x: [[], 12]}
+{x: [12, []]}
+{12 => [:x]}
+{x: 12}
+{x: [[], 12]}
+{"[:x, 1]" => 2}
+{"[[:y, 2]]" => 1}

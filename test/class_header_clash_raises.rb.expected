@@ -1,0 +1,13 @@
+before
+Thing is not a module
+test/class_header_clash_raises.rb:5: previous definition of Thing was here
+Class
+A is not a class
+test/class_header_clash_raises.rb:16: previous definition of A was here
+1
+B is not a module
+test/class_header_clash_raises.rb:26: previous definition of B was here
+superclass mismatch for class Kid
+Base1
+false
+after

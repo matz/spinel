@@ -32474,21 +32474,44 @@ static int cdef_same_class(const NodeTable *nt, const int *parent, int a, int b)
   }
   return a == b;
 }
-/* The definition a bare constant cn, a superclass of the class written at from, names: that of the innermost body
-   around from that holds one, as CRuby looks it up. -1 where the program defines none there, -2 where the bodies do
-   not tell (one at the top level or none, when a class around from may inherit another; one written under a path) */
+/* Does the definition at a run ahead of the one at b, by their places in the innermost statement list that holds
+   both? (Neither, where one is inside the other) */
+static int cdef_runs_ahead(const NodeTable *nt, const int *parent, int a, int b) {
+  for (int x = a, p = parent[a]; p >= 0; x = p, p = parent[p]) {
+    int y = b;
+    while (y >= 0 && parent[y] != p) y = parent[y];
+    if (y < 0) continue;
+    if (x == y || nt_kind(nt, p) != NK_StatementsNode) return 0;
+    int n = 0;
+    const int *body = nt_arr(nt, p, "body", &n);
+    for (int i = 0; i < n; i++)
+      if (body[i] == x || body[i] == y) return body[i] == x;
+    return 0;
+  }
+  return 0;
+}
+/* The definition the bare constant cn, written as the superclass in the class header at from, names: that of the
+   innermost body around the header that holds one by then, as CRuby looks it up. -1 where the program defines none
+   there, -2 where the bodies do not tell: one written under a path or that a condition may keep from running, or
+   none but at the top level while another body has one, which an include or an enclosing class's own ancestor may
+   bring (a builtin's name at the top level is Object's own constant, ahead of those) */
 static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from, const char *cn) {
   int g = 0, others = 0, o = cdef_outer_class(nt, parent, from, &g), nested = o >= 0;
   int best = -1, bestd = 1 << 30;
   for (int id = 0; id < nt->count; id++) {
     if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
     if (!class_def_bare_name(nt, id)) return -2;
-    int io = cdef_outer_class(nt, parent, id, &g), d = 0, e = o;
+    int io = cdef_outer_class(nt, parent, id, &g), d = 0, e = o, guarded = 0;
     for (; e >= 0 && !(io >= 0 && cdef_same_class(nt, parent, io, e)); e = cdef_outer_class(nt, parent, e, &g)) d++;
-    if (e < 0 && io >= 0) others = 1;   /* (in a body that is not around from) */
-    else if (d < bestd) best = id, bestd = d;
+    if (e < 0 && io >= 0) { others = 1; continue; }   /* (in a body that is not around the header) */
+    if (!cdef_runs_ahead(nt, parent, id, from)) continue;
+    for (int u = id; u >= 0; u = cdef_outer_class(nt, parent, u, &guarded)) ;
+    if (guarded) return -2;
+    if (d < bestd) best = id, bestd = d;
   }
-  if (nested && others && (best < 0 || cdef_outer_class(nt, parent, best, &g) < 0)) return -2;
+  int top = best >= 0 && cdef_outer_class(nt, parent, best, &g) < 0;
+  if (others && nested && (best < 0 || top)) return -2;
+  if (others && best < 0 && !is_builtin_class_name(cn) && !is_builtin_exception_name(cn)) return -2;
   return best;
 }
 /* Does a superclass of the class at cls answer instance method name whatever the run does: a class of the program's
@@ -32498,9 +32521,10 @@ static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from,
 static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
   const int *parent = nt_parents(nt);
   const char *cn = class_def_name(nt, cls);
-  int from = cls;   /* a definition of the class cn is read from: itself, then the one below it */
+  int from = cls;   /* the class header that names cn its superclass */
   for (int depth = 0; cn && depth < 64; depth++) {
     const char *sup = NULL;
+    int header = -1;
     int first = depth ? cdef_superclass_def(nt, parent, from, cn) : cls, g = 0, defines = 0, untold = 0;
     if (first == -2 || (first >= 0 && !class_def_is_class(nt, first))) return 0;
     for (int id = 0; first >= 0 && id < nt->count; id++) {
@@ -32515,6 +32539,7 @@ static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
       const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
       if (!sn || (depth && guarded) || (sup && !sp_streq(sup, sn))) untold = 1;
       sup = sn;
+      if (header < 0 || cdef_runs_ahead(nt, parent, id, header)) header = id;
     }
     if (defines) return 1;
     if (untold) return 0;
@@ -32528,7 +32553,7 @@ static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
           if (builtin_method_known(an, name)) return 2;
       return is_object_method_name(name) && !(top && sp_streq(cn, "BasicObject")) ? 2 : 0;
     }
-    if (first >= 0) from = first;
+    from = header;
     cn = sup;
   }
   return 0;

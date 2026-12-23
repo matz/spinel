@@ -94,3 +94,28 @@ class Low < Mid
   def near = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
 end
 p Low.new.near
+
+# the superclass is the class that has the name when the class is opened
+class Same
+  def same = :outer
+end
+module N1
+  class Same < Same
+    def same = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def same = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+  end
+  class Same; end
+end
+p N1::Same.new.same
+
+class Later
+  def later = :outer
+end
+module N2
+  class Kid < Later
+    def later = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def later = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+  end
+  class Later; end
+end
+p N2::Kid.new.later

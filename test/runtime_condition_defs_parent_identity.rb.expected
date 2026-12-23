@@ -7,3 +7,5 @@ NameError
 undefined local variable or method 'far' for an instance of Z::Kid
 false
 :near
+:outer
+:outer

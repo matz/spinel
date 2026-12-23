@@ -89,8 +89,10 @@ CRuby.
 Open problem: the binary of the `select` form stops at run time.
 
 - The build gives 3 places to the interpreter.
-- Cause: a compiled `instance_eval` does not change the `self` of a
-  block of the interpreter side (`lib/spinel_rt.h`).
+- Cause: `Query#method_missing` defines a method with `define_method`,
+  which the interpreter runs. The compiled `send` in the next line
+  does not see the method, and calls `method_missing` again. The
+  binary stops with SystemStackError.
 
 Open problem: the memory is 2 to 4 times that of CRuby. There are 2
 causes.

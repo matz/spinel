@@ -15986,6 +15986,21 @@ static int range_end_prog_call_text(Compiler *c, int node) {
   if (!nm || !an_prog_names_method(nm) || builtin_method_known_any(nm)) return 0;
   return range_end_fact_names_text(cls_fact_node(c, node));
 }
+/* The value a tuple assignment's target takes (`a, b = x, y`: x for a),
+   -1 where it has no one element (a splat, a rest, no literal tuple) */
+static int range_end_masgn_value(const NodeTable *nt, int t) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int m = par ? par[t] : -1;
+  if (m < 0 || nt_kind(nt, m) != NK_MultiWriteNode) return -1;
+  int ln = 0, rn = 0, en = 0;
+  const int *lefts = nt_arr(nt, m, "lefts", &ln);
+  nt_arr(nt, m, "rights", &rn);
+  int value = nt_ref(nt, m, "value");
+  if (rn || nt_ref(nt, m, "rest") >= 0 || value < 0 || !masgn_tuple_rhs(nt, value)) return -1;
+  const int *els = nt_arr(nt, value, "elements", &en);
+  for (int i = 0; i < ln && i < en; i++) if (lefts[i] == t) return els[i];
+  return -1;
+}
 static int range_end_no_number(Compiler *c, int node) {
   if (node < 0) return 0;
   const ClsSet *s = cls_fact_node(c, node);
@@ -16008,6 +16023,8 @@ static int range_end_no_number(Compiler *c, int node) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
     int val = nt_ref(nt, w, "value");
+    /* (a tuple assignment's target: its element, `a, b = x, y`) */
+    if (val < 0 && nt_kind(nt, w) == NK_LocalVariableTargetNode) val = range_end_masgn_value(nt, w);
     if (val >= 0 && range_end_nonnum_value(c, val)) return 1;
     /* (a write whose value holds this end, `w += io.syswrite(s.byteslice(w..))`,
        is not asked further: its type, and the answer of the method it calls,

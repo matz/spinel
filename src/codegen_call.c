@@ -31557,12 +31557,38 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b);
+/* include? or === on a Range of Strings or Floats where the program defines it in Range (or a module it prepends):
+   its method, ahead of the builtin emitters of those names. */
+static int emit_range_reopened_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!g_range_self_boxed || recv < 0 || !name || !(sp_streq(name, "include?") || sp_streq(name, "==="))) return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  if (rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE) return 0;
+  int ci = comp_core_class(c, CORE_RANGE), argc = 0;
+  nt_call_args(nt, id, &argc);
+  int mi = ci >= 0 && argc == 1 ? cplan_method_target(c, id, ci, name, 0, NULL) : -1;
+  if (mi < 0 || !cplan_range_boxed_runs(c, id, name, rt)) return 0;
+  if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+  int wrap = call_reads_ret_bytes(c, id, mi);
+  if (wrap) buf_puts(b, "sp_strbuf_read(");
+  size_t at = b->len;
+  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
+  int open = emit_reopen_recv_args(c, id, mi, recv, 0, NULL, at, b);
+  emit_callee_block_arg(c, id, &c->scopes[mi], b);
+  buf_puts(b, open ? "); })" : ")");
+  if (wrap) buf_puts(b, ")");
+  return 1;
+}
+
 void emit_call_body(Compiler *c, int id, Buf *b) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 'c');
 #endif
   if (emit_cext_call(c, id, b) || emit_missing_call(c, id, b)) return;
   refuse_sclass_reflect_call(c, id);
+  if (emit_range_reopened_call(c, id, b)) return;
   /* (a boxed receiver's reader that leaves its `&b` unused is the blockless call, as the analysis types it:
      the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
   { int r = nt_ref(c->nt, id, "receiver");

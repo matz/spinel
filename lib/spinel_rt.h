@@ -4263,6 +4263,11 @@ static SP_O0_INLINE SP_UNUSED sp_bool sp_srange_cover_poly(sp_RbVal recv, sp_RbV
   if (!r.last) return !(!o.last && r.excl && !o.excl);
   if (!o.last) return 0;
   int d = sp_str_cmp_bytes(sp_srange_last(o), sp_srange_last(r));
+  /* (an excluded end past ours: the last String the other walks may still lie inside, as CRuby asks its max) */
+  if (d > 0 && !r.excl && o.excl && o.first) {
+    const char *max = sp_srange_max_v(o);
+    return max && sp_str_cmp_bytes(max, sp_srange_last(r)) <= 0;
+  }
   return r.excl ? (d < 0 || (d == 0 && o.excl)) : d <= 0;
 }
 /* Range#cover?(range) for an Integer Range a and a String Range b (a boxed

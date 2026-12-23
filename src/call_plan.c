@@ -11767,14 +11767,50 @@ static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigne
   if (framed) elab_plan_leave(c);
   return own || (o == ELAB_NO && d && d->kind == LR_REMOVE);
 }
+/* Does Range, or a module (whose methods Range may copy), write an instance variable? */
+static int range_may_write_ivar_scan(Compiler *c, int rci) {
+  static const NodeKind writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOperatorWriteNode,
+    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode, NK_CallNode };
+  if (c->classes[rci].nivars > 0) return 1;
+  for (size_t w = 0; w < sizeof writes / sizeof writes[0]; w++) {
+    int n = 0; const int *ids = nt_nodes_of_kind(c->nt, writes[w], &n);
+    for (int i = 0; i < n; i++) {
+      if (writes[w] == NK_CallNode) {
+        const char *nm = nt_str(c->nt, ids[i], "name");
+        if (!nm || !sp_streq(nm, "instance_variable_set")) continue;
+      }
+      const Scope *sc = comp_scope_of(c, ids[i]);
+      if (sc && (sc->class_id == rci || (sc->class_id >= 0 && comp_class_is_module(c, &c->classes[sc->class_id])))) return 1;
+    }
+  }
+  return 0;
+}
+/* Asked at each such call: the result is kept until the tree or the class table grows. */
+static int range_may_write_ivar(Compiler *c, int rci) {
+  if (c->riv_nodes != c->nt->count || c->riv_classes != c->nclasses) {
+    c->riv_nodes = c->nt->count;
+    c->riv_classes = c->nclasses;
+    c->riv_result = range_may_write_ivar_scan(c, rci);
+  }
+  return c->riv_result;
+}
 /* See call_plan.h. */
 int cplan_range_boxed_runs(Compiler *c, int id, const char *name, TyKind rk) {
   if (!builtin_method_known("Range", name) && core_method_vis("Range", name, 1, NULL) == 0) return 1;
-  if (rk != TY_STR_RANGE || !sp_streq(name, "sum")) return 0;
+  /* a name CRuby's Range has: include? and === from Range's own body or a module it prepends, whose super reaches
+     the builtin with self boxed, and sum of Range's own body on a Range of Strings; the others' typed emitters
+     still take the call */
+  int member = sp_streq(name, "include?") || sp_streq(name, "===");
+  if (!member && (rk != TY_STR_RANGE || !sp_streq(name, "sum"))) return 0;
   int rci = comp_core_class(c, CORE_RANGE);
+  /* a Range literal is frozen: a method that writes an instance variable raises FrozenError in CRuby, which the
+     boxed route does not check, so a Range with instance variables keeps the refusal */
+  if (rci < 0 || range_may_write_ivar(c, rci)) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = rci >= 0 ? call_target(c, id, rci, name, 0, &ml) : -1;
-  return mi >= 0 && ml.def_class == rci && !c->scopes[mi].is_prepend_copy && !c->scopes[mi].is_include_copy;
+  int mi = call_target(c, id, rci, name, 0, &ml);
+  if (mi < 0) return 0;
+  if (member && c->scopes[mi].is_prepend_copy) return 1;
+  return ml.def_class == rci && !c->scopes[mi].is_prepend_copy && !c->scopes[mi].is_include_copy;
 }
 /* See call_plan.h. */
 int cplan_object_include_method(Compiler *c, const char *name) {

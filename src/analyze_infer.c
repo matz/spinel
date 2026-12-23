@@ -8832,7 +8832,7 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if ((sp_streq(name, "gsub") || sp_streq(name, "gsub!")) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
         ((nt_kind(nt, argv[0]) == NK_RegularExpressionNode) ||
          infer_type(c, argv[0]) == TY_REGEX || infer_type(c, argv[0]) == TY_STRING ||
-         infer_type(c, argv[0]) == TY_POLY))
+         infer_type(c, argv[0]) == TY_POLY || ty_no_string_arg(infer_type(c, argv[0]))))
       { *out = TY_ENUMERATOR; return 1; }
     if (sp_streq(name, "gsub")) { *out = TY_STRING; return 1; }
   }

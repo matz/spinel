@@ -15459,6 +15459,14 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            and the other site's value was stored into it (an Integer-valued one beside a String-valued one) */
         if (wn && sp_streq(wn, "[]=") && recv >= 0 && ac == 2 && ty_is_hash(infer_type(c, recv)) &&
             value_arm_is(nt, av[1], id) && yvd_once(c, ymi, &dv)) { poly = 1; break; }
+        /* A conditional one of whose arms is the yield (`t << (c ? yield : 1)`) has a slot of its own, typed
+           from the first site's block: the per-site lowering a lone yield gets does not reach it */
+        /* (the yield is in an argument's value here, so one that is no argument itself is such an arm; asked of
+           its parents, since a call may take many of them) */
+        const int *par = comp_parent_map(c);
+        int top = id;
+        while (par[top] >= 0 && par[par[top]] >= 0 && nt_paren_single(nt, par[par[top]]) == id) top = par[par[top]];
+        if (par[top] != an && yvd_once(c, ymi, &dv)) { poly = 1; break; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }

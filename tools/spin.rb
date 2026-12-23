@@ -1524,14 +1524,14 @@ end
 # and hidden directories from the recursive project scan. `skip` names a
 # child of dir left out: the project's test/ for an executable, which no
 # bin/*.rb requires (a test edit rebuilt every executable).
-def newest_mtime(dir, newest, skip = nil)
+def newest_mtime(dir, newest, skip = nil, rb: true)
   Dir.children(dir).each do |e|
     next if e.start_with?(".")   # .git and friends
     p2 = File.join(dir, e)
     next if e == "build" || e == "vendor" || e == skip
     if File.directory?(p2)
-      newest = newest_mtime(p2, newest)
-    elsif e.end_with?(".rb") || e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
+      newest = newest_mtime(p2, newest, rb: rb)
+    elsif (rb && e.end_with?(".rb")) || e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
       m = File.mtime(p2).to_i
       newest = m if m > newest
     end
@@ -1563,13 +1563,40 @@ end
 # so build and test caches invalidate after runtime-only toolchain updates.
 # The executables' inputs leave the project's test/ out (tests: false); the
 # test binaries' take it.
-def inputs_mtime(prj, tests: true)
-  newest = newest_mtime(prj.root, 0, tests ? nil : "test")
-  prj.dep_paths.each { |d| newest = newest_mtime(d, newest) }
+# rb: false leaves the .rb files out, for an executable whose own the
+# compiler names (loaded_mtime).
+def inputs_mtime(prj, tests: true, rb: true)
+  newest = newest_mtime(prj.root, 0, tests ? nil : "test", rb: rb)
+  prj.dep_paths.each { |d| newest = newest_mtime(d, newest, rb: rb) }
   # Runtime-only changes relink the archives without changing the compiler.
   # Use the same prerequisites we hand external builds through flags --deps.
   toolchain_deps.each do |path|
     newest = File.mtime(path).to_i if File.file?(path) && File.mtime(path).to_i > newest
+  end
+  newest
+end
+
+# The newest mtime of the .rb files executable `entry` loads, by the
+# compiler's own load graph (it parses the program and stops): a source the
+# program does not load, one a generator it builds writes among them, is no
+# input of it. -1 when the graph does not name every file: a require whose
+# path is computed, or a program that does not parse.
+def loaded_mtime(prj, entry)
+  tmp = ENV["TMPDIR"].to_s
+  tmp = "/tmp" if tmp == ""
+  out = File.join(tmp, "spin-load-graph-#{Process.pid}.out")
+  ok = system("#{compile_cmd(prj, entry, "/dev/null", "--dump-load-graph")} > #{sh_word(out)} 2>/dev/null")
+  graph = File.exist?(out) ? File.read(out) : ""
+  File.unlink(out) if File.exist?(out)
+  return -1 unless ok
+  newest = -1
+  graph.split("\n").each do |l|
+    return -1 if l.start_with?("site ") && l.end_with?(" -> set")
+    next unless l.start_with?("file ")
+    path = l.split(" ", 3)[2]
+    return -1 unless File.file?(path)
+    m = File.mtime(path).to_i
+    newest = m if m > newest
   end
   newest
 end
@@ -2028,6 +2055,15 @@ def cmd_pack(prj, targets, outdir)
   puts "  cd #{outdir} && make -j"
 end
 
+# Is `out` newer than what executable `entry` is built from, though some .rb
+# file of the project or of a dependency is newer still?
+def newer_than_sources?(prj, entry, out, native)
+  built = File.mtime(out).to_i
+  return false unless built > native && built > inputs_mtime(prj, tests: false, rb: false)
+  loaded = loaded_mtime(prj, entry)
+  loaded >= 0 && built > loaded
+end
+
 def cmd_build(prj, targets, extra)
   bins = prj.bins
   spin_die("no bin/*.rb executables to build (a library is exercised via `spin test`)") if bins.empty?
@@ -2035,11 +2071,13 @@ def cmd_build(prj, targets, extra)
   need = inputs_mtime(prj, tests: false)
   # Declared native builds run first (vendor/ is excluded from the mtime
   # sweep, so a rebuilt artifact's own mtime is what re-triggers the link).
+  native = 0
   prj.native_build_libs.split("\n").each do |l|
     next if l == ""
     m = File.mtime(l).to_i
-    need = m if m > need
+    native = m if m > native
   end
+  need = native if native > need
   Dir.mkdir(File.join(prj.root, "build")) unless Dir.exist?(File.join(prj.root, "build"))
   bindir = File.join(prj.root, "build/bin")
   Dir.mkdir(bindir) unless Dir.exist?(bindir)
@@ -2055,12 +2093,14 @@ def cmd_build(prj, targets, extra)
     mode = ENV["SPIN_DEBUG"].to_s != "" ? "debug" : "release"
     stamp = File.join(bindir, ".#{t}.mode")
     had = File.exist?(stamp) ? File.read(stamp).strip : "release"
-    if File.exist?(out) && File.mtime(out).to_i > need && extra == "" && had == mode
+    entry = File.join(prj.root, "bin/#{t}.rb")
+    if File.exist?(out) && extra == "" && had == mode &&
+       (File.mtime(out).to_i > need || newer_than_sources?(prj, entry, out, native))
       puts "build #{t} (up to date)"
       next
     end
     puts "build #{t}"
-    compile(prj, File.join(prj.root, "bin/#{t}.rb"), out, extra)
+    compile(prj, entry, out, extra)
     File.write(stamp, mode)
   end
 end

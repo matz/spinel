@@ -2731,8 +2731,12 @@ RB
   File.write(File.join(name, "ext", name, "extconf.rb"), <<RB)
 require "mkmf"
 $INCFLAGS << " -I$(srcdir)"
-# What spinel compiles its own output with: every NULL test kept
+# What spinel compiles its own output with: every NULL test kept, and with gcc 11
+# and 12 no scalar replacement of aggregates (it loses a boxed value there)
 append_cflags("-fno-delete-null-pointer-checks")
+macros = `echo | \#{RbConfig::CONFIG["CC"]} -dM -E - 2>/dev/null`
+gnuc = macros[/^#define __GNUC__ (\\d+)/, 1].to_i
+append_cflags("-fno-tree-sra") if !macros.include?("__clang__") && (gnuc == 11 || gnuc == 12)
 create_makefile("#{name}/#{name}")
 RB
   File.write(File.join(name, "test", "differential.rb"), <<RB)
@@ -2824,6 +2828,15 @@ def cmd_ext_build(root)
   puts "built ext/#{pkg}/ (#{pkg}.c, #{pkg}.h, #{pkg}_ext.c + #{n} runtime files)"
 end
 
+# " -fno-tree-sra" for gcc 11 and 12, whose scalar replacement of aggregates loses
+# a boxed value in spinel's C (src/main.c cc_sra_loses_values, common.mk CC_SRA_FLAGS)
+def cc_sra_flag(cc)
+  macros = sh_read("echo | " + cc + " -dM -E -")
+  return "" if macros.include?("__clang__")
+  m = macros.match(/#define __GNUC__ (\d+)/)
+  m && (m[1] == "11" || m[1] == "12") ? " -fno-tree-sra" : ""
+end
+
 def cmd_ext_test(root)
   pkg = TomlDoc.parse(File.read(File.join(root, "spin.toml"))).get("package", "name")
   extdir = File.join(root, "ext", pkg)
@@ -2839,7 +2852,7 @@ def cmd_ext_test(root)
   Dir.mkdir(pkg_dir) unless File.exist?(pkg_dir)
   soflags = sh_read("uname -s").strip == "Darwin" ? "-bundle -Wl,-undefined,dynamic_lookup" : "-shared"
   cc = ENV["CC"].to_s == "" ? "cc" : ENV["CC"]
-  cmd = cc + " " + soflags + " -fPIC -O2 -Wno-all -fno-delete-null-pointer-checks" +
+  cmd = cc + " " + soflags + " -fPIC -O2 -Wno-all -fno-delete-null-pointer-checks" + cc_sra_flag(cc) +
         " -I" + rh + " -I" + ra + " -I" + extdir +
         " " + Dir.glob(File.join(extdir, "*.c")).join(" ") +
         " -lm -o " + File.join(pkg_dir, pkg + "." + dlext)

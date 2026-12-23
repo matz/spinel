@@ -29554,8 +29554,9 @@ static int ext_name_taken(const char **names, int n, const char *name) {
    names the boxed receiver self and the arguments argv: a reader (w 0)
    reads ivar ("@x") by its name as a computed instance_variable_get does,
    boxed as the literal read boxes the field; a writer stores argv[0] the
-   same way and answers it. A Struct's or a Data's member is no ivar, but
-   its reader and writer read and store the member's field all the same.
+   same way and answers it, and raises on a frozen object. A Struct's or a
+   Data's member is no ivar, but its reader and writer read and store the
+   member's field all the same.
    The --ext-class tables' thunks and the run-time method table's
    (codegen_dsend.c) share it. */
 void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks) {
@@ -29564,6 +29565,8 @@ void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf
   buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", ivar);
   if (w) {
     buf_puts(thunks, "  ");
+    emit_frozen_obj_guard(c, ci, "_self", thunks);
+    buf_puts(thunks, "\n  ");
     emit_member_set_by_name(c, ci, "_self", "_sy", "argv[0]", "self", thunks);
     buf_puts(thunks, "\n  return argv[0];\n}\n");
   }

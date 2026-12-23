@@ -505,7 +505,7 @@ static int cvar_ancestors(const Compiler *c, int k, int *out, int n, int cap, in
   const LrMixin *mx = elab_class_mixins((Compiler *)c, k, &nmx);
   for (int i = nmx - 1; i >= 0 && n < cap; i--) {
     int mod = mx[i].kind == LR_INCLUDE ? elab_mixin_module((Compiler *)c, &mx[i]) : -1, seen = 0;
-    if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
+    if (mod < 0 || mod >= c->nclasses || !comp_class_is_module((Compiler *)c, &c->classes[mod])) continue;
     for (int j = 0; j < n && !seen; j++) seen = out[j] == mod;
     if (!seen) n = cvar_ancestors(c, mod, out, n, cap, depth + 1);
   }

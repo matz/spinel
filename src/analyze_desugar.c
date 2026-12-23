@@ -18199,7 +18199,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     if (test >= 0 && !nq) top = ene_chain_top(nt, id, &parent);
     /* zip can take arbitrarily many operands. Reserve space for the
        receiver, lookup, argument effects, a count check, validation and result. */
-    size_t slots = (size_t)ac + 6;
+    size_t slots = 2 * (size_t)ac + 6;
     int *body = sp_xmalloc((slots + ac) * sizeof *body);
     int *cargs = body + slots;
     int nb = 0;
@@ -18222,8 +18222,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
-      if (!check_count && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
-      if (!check_count && !in_recv && !dyn_count && !deferred) { abody[na++] = a; continue; }
+      int zip_check = form == ENE_EACH && sp_streq(nm, "zip") && nt_kind(nt, a) != NK_ArrayNode;
+      if (!check_count && !zip_check && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
+      if (!check_count && !zip_check && !in_recv && !dyn_count && !deferred) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -18231,6 +18232,24 @@ int desugar_enum_no_each_call(Compiler *c) {
       abody[na++] = aw;
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);
+    }
+    /* zip's operands are checked in order once all have run, before the
+       receiver's each: one with no each is a TypeError (CRuby's enum_zip) */
+    for (int i = 0; form == ENE_EACH && sp_streq(nm, "zip") && i < ac; i++) {
+      if (nt_kind(nt, av[i]) == NK_ArrayNode) continue;
+      int sym = ast_sym(nt, "each");
+      int resp = ast_call_args(nt, nt_clone_subtree(nt, cargs[i]), "respond_to?", &sym, 1);
+      int cls = ast_call_args(nt, ast_call_args(nt, nt_clone_subtree(nt, cargs[i]), "class", NULL, 0), "to_s", NULL, 0);
+      int tail = ast_str(nt, " (must respond to :each)");
+      int msg = ast_call_args(nt, ast_call_args(nt, ast_str(nt, "wrong argument type "), "+", &cls, 1), "+", &tail, 1);
+      int ra[2] = { ast_const_read(nt, "TypeError"), msg };
+      int err = ast_call_args(nt, -1, "raise", ra, 2);
+      nt_node_set_int(nt, err, "kernel_recv", 1);
+      nt_mark_builtin_call(nt, err);
+      int unl = nt_new_node(nt, "UnlessNode");
+      nt_node_set_ref(nt, unl, "predicate", resp);
+      nt_node_set_ref(nt, unl, "statements", ast_stmts(nt, &err, 1));
+      abody[na++] = unl;
     }
     if (check_count) {
       /* Evaluate the argument before Range checks the endpoint. Its

@@ -21085,6 +21085,19 @@ static int bc_scoped_missing_call(Bc *b, int id) {
   return sure && r == 0 && bc_missing_call_on(nt, id, par, n);
 }
 
+/* A standard library's class that only its Ruby source defines (a
+   package's): bare, it is there when the program's requires bring it. The
+   names the runtime may answer itself (Addrinfo, StringIO, Set) are not
+   listed. */
+static int library_class_from_source(const char *n) {
+  static const char *const names[] = {
+    "Abbrev", "Base64", "Benchmark", "BigDecimal", "CGI", "CSV", "Date", "DateTime", "Delegator", "ERB",
+    "FileUtils", "Forwardable", "GetoptLong", "IPAddr", "JSON", "Logger", "Matrix", "Observable", "Open3",
+    "OptionParser", "PP", "Prime", "Psych", "Resolv", "SecureRandom", "Shellwords", "SimpleDelegator",
+    "Singleton", "StringScanner", "TSort", "Tempfile", "Timeout", "URI", "Vector", "WeakRef", NULL };
+  return str_in(n, names);
+}
+
 /* Mode 2: one bare read */
 static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
@@ -21102,7 +21115,8 @@ static void bc_check(Bc *b, int id, int in_defined) {
       if (rv >= 0) { bc_guard_read(b, id, rv, n); return; }
     }
   }
-  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
+  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) ||
+      (is_toplevel_const_name(n) && !library_class_from_source(n))) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
   free(hit);

@@ -734,6 +734,9 @@ TyKind bop_result(const BuiltinOp *op, TyKind rt);
 TyKind bop_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKind arg_of, const void *ud, int facts);
 /* Facts about the call that no operand's kind carries, for bop_result_args */
 #define BOPX_PROMOTE 1  /* --int-overflow=promote */
+#define BOPX_TO_HASH_OTHER 8 /* a Hash literal's replace(obj) whose obj.to_hash
+                           answers a Hash of another kind (an_replace_to_hash_other):
+                           the general hash, which the literal is copied into */
 #define BOPX_KEPT    2  /* a blockless combination & co. whose position keeps
                            the tuples as an Array (an_blockless_tuples_kept) */
 #define BOPX_BOXED_USE 4 /* an index query of a typed Array or a String Range in a program

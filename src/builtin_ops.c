@@ -4229,6 +4229,7 @@ TyKind bop_native_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKi
        Hash of another variant, or a boxed one (whichever variant it really
        holds), widens the receiver's slot to the general hash */
     if (argc < 1) return TY_UNKNOWN;
+    if (facts & BOPX_TO_HASH_OTHER) return TY_POLY_POLY_HASH;
     TyKind a0 = arg_of(ud, 0);
     return (ty_is_hash(a0) || a0 == TY_POLY) && a0 != rt ? TY_POLY_POLY_HASH : rt;
   }

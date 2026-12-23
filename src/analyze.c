@@ -42006,13 +42006,13 @@ static void mark_nullable_int_locals(Compiler *c) {
         plv->nullable_int = 1; changed = 1;
       }
     }
-    /* `h.fetch(k) { |key| }`: a missing key is handed to the block, so a key
+    /* `h.fetch(k) { |key| }`, `h.delete(k) { |key| }`: a missing key is handed to the block, so a key
        that can be nil reaches it as nil (the typed slot unwrapped it with a
        TypeError) */
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       const char *fnm = nt_str(nt, id, "name");
       int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-      if (!fnm || !sp_streq(fnm, "fetch") || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+      if (!fnm || !(sp_streq(fnm, "fetch") || sp_streq(fnm, "delete")) || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode ||
           !ty_is_hash(infer_type(c, recv)))
         continue;
       int fn; const int *fv = nt_call_args(nt, id, &fn);

@@ -33154,7 +33154,9 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
   /* hash.fetch(key) { |k| } binds the looked-up key -- the key as it was
      given: a boxed one (nil, or another class than the table's keys, which
      misses) is handed over boxed */
-  if (sp_streq(name, "fetch") && ty_is_hash(rt)) {
+  /* (so does hash.delete(key) { |k| }: the block is handed the key it did not find) */
+  int hdel = sp_streq(name, "delete") && ty_is_hash(rt) && p0 && ({ int dn = 0; nt_call_args(c->nt, id, &dn); dn == 1; });
+  if ((sp_streq(name, "fetch") || hdel) && ty_is_hash(rt)) {
     Scope *fs = comp_scope_of(c, block);
     int fa = nt_ref(c->nt, id, "arguments"), fn = 0;
     const int *fav = fa >= 0 ? nt_arr(c->nt, fa, "arguments", &fn) : NULL;

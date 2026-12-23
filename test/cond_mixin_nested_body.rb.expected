@@ -1,0 +1,38 @@
+"M+base"
+"M"
+"N+base"
+false
+true
+"N+base"
+"N+base"
+"N+base"
+"E"
+true
+false
+"P(base)"
+"base"
+"T::M"
+"T::M"
+"N+base"
+"M+base"
+"E"
+[T::Modifier, M, Base]
+[T::Else, N, Base]
+[P, T::Prepend, Base]
+[T::NoPrepend, Base]
+true
+false
+true
+false
+false
+false
+true
+false
+false
+"M+base"
+[:A, :none]
+[:A, :none]
+[:Own, :none]
+[:Ext, :none]
+[:A, [:B, :none]]
+super: no superclass method 'who' for an instance of T::Kid

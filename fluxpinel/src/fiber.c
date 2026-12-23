@@ -302,8 +302,8 @@ static sp_RbVal fx_with_index_step(void *ctx, int argc, sp_RbVal *argv) {
   return fx_y2(&wi->blk->b, v, wi->with_memo ? wi->memo : sp_box_int(wi->idx++));
 }
 
-static int fx_toenum_with(sp_RbVal r, sp_int from, const sp_RbVal *memo, const FxBlock *blk, sp_RbVal *out) {
-  if (!fx_toenum_data(r)) return 0;
+/* each of the Enumerator r with a block that gives blk the values and the index, or the values and *memo */
+static void fx_with_step(sp_RbVal r, sp_int from, const sp_RbVal *memo, const FxBlock *blk, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal pv = fx_block_proc(blk);
   SP_GC_ROOT_RBVAL(pv);
@@ -314,11 +314,13 @@ static int fx_toenum_with(sp_RbVal r, sp_int from, const sp_RbVal *memo, const F
   wi->memo = memo ? *memo : sp_box_nil();
   wi->with_memo = memo != NULL;
   FxBlock wblk = { .cfn = fx_with_index_step, .ctx = wi };
-  return fx_toenum_each(r, &wblk, out);
+  if (!fx_toenum_each(r, &wblk, out)) *out = fx_send_b(r, "each", 0, NULL, &wblk);
 }
 
 static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
-  return fx_toenum_with(r, from, NULL, blk, out);
+  if (!fx_toenum_data(r)) return 0;
+  fx_with_step(r, from, NULL, blk, out);
+  return 1;
 }
 
 /* Whether d calls a method of fx_blockless_name, directly or through a chain, on a receiver which
@@ -333,8 +335,9 @@ static int fx_toenum_blockless(const FxFiberData *d) {
 
 /* with_object answers the object, and the method still reads what the block answers */
 static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
   SP_GC_ROOT_RBVAL(memo);
-  if (!fx_toenum_blockless(fx_toenum_data(r)) || !fx_toenum_with(r, 0, &memo, blk, out)) return 0;
+  fx_with_step(r, 0, &memo, blk, out);
   *out = memo;
   return 1;
 }

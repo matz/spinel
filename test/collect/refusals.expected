@@ -1594,6 +1594,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [promote] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_reached_by_a_computed_send.rb [default] rc=1
+spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_reached_by_a_computed_send.rb [promote] rc=1
+spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written

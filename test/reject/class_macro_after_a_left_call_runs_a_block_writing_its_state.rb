@@ -16,9 +16,9 @@ end
 
 class Base
   extend Macros
+  Registry.on { |n| @sfx = "b" }
   @sfx = "a"
   def self.sfx = @sfx
-  Registry.on { |n| @sfx = "b" }
   def self.declare(n)
     Registry.add(n) if n == :body
     nil

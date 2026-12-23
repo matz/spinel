@@ -1716,9 +1716,18 @@ static int ct_touch_own_as(CtTouchWalk *w, int id, int inst) {   /* inst: passed
 }
 static int ct_touch_own(CtTouchWalk *w, int id) { return ct_touch_own_as(w, id, 0); }
 /* ...in the block of the define_method call at id: one in a method (a macro)
-   makes an instance's, one in a module's body a method the class may have */
+   makes an instance's, one in a module's body a method the class may have.
+   One of a singleton class (`Base.singleton_class.define_method`) makes a
+   method of the class itself */
 static int ct_touch_made(CtTouchWalk *w, int id) {
-  for (int x = id; x >= 0 && x < w->f->count; x = w->f->parent[x]) if (nt_kind(w->c->nt, x) == NK_DefNode) return 0;
+  const NodeTable *nt = w->c->nt;
+  int sc = nt_ref(nt, id, "receiver");
+  if (sc >= 0 && nt_kind(nt, sc) == NK_CallNode && sp_streq(nt_str(nt, sc, "name"), "singleton_class")) {
+    int of = nt_ref(nt, sc, "receiver");
+    if (of < 0 || nt_kind(nt, of) == NK_SelfNode) return ct_touch_own(w, id);
+    return !nt_is_const_ref_kind(nt_kind(nt, of)) || ct_touch_above(w, nt_str(nt, of, "name"));
+  }
+  for (int x = id; x >= 0 && x < w->f->count; x = w->f->parent[x]) if (nt_kind(nt, x) == NK_DefNode) return 0;
   return id < w->f->count && ct_touch_own_as(w, id, 1);
 }
 /* (a call whose block is kept, or runs as a method: not where it stands) */
@@ -1788,7 +1797,7 @@ static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *
     ct_touch_self_name(w, sent, on);
     if ((is_ivar_access(sent) || is_ivar_reflection_name(sent)) && (own || (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode))) {
       const char *lit = used < an ? vis_arg_name(nt, av[used]) : NULL;
-      if (lit || is_ivar_set_name(sent) || is_ivar_access(sent)) ct_touch_iv(w, lit, is_ivar_set_name(sent) || !lit);
+      if (lit || is_ivar_set_name(sent) || is_ivar_access(sent)) ct_touch_iv(w, lit, is_ivar_set_name(sent) || is_ivar_remove_name(sent) || !lit);
     }
     if (is_eval_exec_family(sent) && blk < 0) w->t->any = 1;
     int inner = own || (blk >= 0 && is_eval_exec_family(sent));
@@ -3592,7 +3601,7 @@ static NtWalkAction ct_ivs_may_write_cb(const NodeTable *nt, int id, int depth, 
     int rv = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) ? !ct_ivs_quiet_call(nm) && !ct_ivs_quiet_def(u->c, u->f, id) :
-        !nm || is_send_family(nm) || is_ivar_set_name(nm) || is_eval_exec_family(nm) ||
+        !nm || is_send_family(nm) || is_ivar_set_name(nm) || is_ivar_remove_name(nm) || is_eval_exec_family(nm) ||
         (u->f && u->f->s_cls >= 0 && elab_method_at(u->c, u->f->s_cls, nm, 1, u->f->s_p, NULL) != ELAB_NO))
       return NT_WALK_STOP;
     break;

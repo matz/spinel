@@ -22774,17 +22774,18 @@ static int embedded_box_id(TyKind t, char *out, size_t n) {
    `<=>`) or by Comparable's `>`; true's or false's by a `>` of its class or of
    one every object has, which Comparable's hides from the other two. The
    runtime cannot call that method on a boxed answer, so such an answer alone
-   stays not comparable; sp_cmpint_rest raises the builtin error for the rest.
-   (`<` is asked only once `>` has answered.) */
-enum { CMPINT_STR = 1, CMPINT_SYM = 2, CMPINT_TRUE = 4, CMPINT_FALSE = 8 };
-static int cmpint_reopened(Compiler *c) {
+   stays not comparable; sp_cmpint_rest raises the builtin error for the rest,
+   and for these too until the reopening has run (its version cells).
+   (`<` is asked only once `>` has answered.) live: by answer, the C test that
+   one of its reopenings is live, empty with none; the caller frees each. */
+enum { CMPINT_STR = 1, CMPINT_SYM = 2, CMPINT_TRUE = 4, CMPINT_FALSE = 8, CMPINT_N = 4 };
+static void cmpint_reopened(Compiler *c, Buf live[CMPINT_N]) {
   static const struct { const char *owner; int answers; } owners[] = {
     { "String", CMPINT_STR }, { "Symbol", CMPINT_SYM }, { "Comparable", CMPINT_STR | CMPINT_SYM },
     { "TrueClass", CMPINT_TRUE }, { "FalseClass", CMPINT_FALSE },
     { "Object", CMPINT_TRUE | CMPINT_FALSE }, { "Kernel", CMPINT_TRUE | CMPINT_FALSE },
     { "BasicObject", CMPINT_TRUE | CMPINT_FALSE } };
   mtab_enter(c);   /* (a survey of the program's reopenings, no call's own read) */
-  int mask = 0;
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     int own = -1;
@@ -22796,24 +22797,32 @@ static int cmpint_reopened(Compiler *c) {
       const char *dn = h.mi >= 0 && h.def_class >= 0 ? c->classes[h.def_class].name : NULL;
       if (h.mi < 0) continue;
       if (own < 2 && dn && (sp_streq(dn, "Object") || sp_streq(dn, "Kernel") || sp_streq(dn, "BasicObject"))) continue;
-      mask |= owners[own].answers;
+      CplanCells cells;
+      int guarded = cplan_hook_live_cells(c, k, o ? "<=>" : ">", 1, &cells);
+      for (int i = 0; i < CMPINT_N; i++) {
+        if (!(owners[own].answers & (1 << i))) continue;
+        if (live[i].p && live[i].p[0]) buf_puts(&live[i], " || ");
+        if (guarded) emit_cells_answer(c, &cells, &live[i]);
+        else buf_puts(&live[i], "1");
+      }
     }
   }
   mtab_leave(c);
-  return mask;
 }
 /* The end of a `<=>` arm whose boxed answer _r is no number */
-static void emit_cmpint_rest(int reopened, Buf *b) {
-  static const char *const test[] = { "sp_rbval_is_string(_r)", "_r.tag == SP_TAG_SYM",
+static void emit_cmpint_rest(const Buf live[CMPINT_N], Buf *b) {
+  static const char *const test[CMPINT_N] = { "sp_rbval_is_string(_r)", "_r.tag == SP_TAG_SYM",
                                       "(_r.tag == SP_TAG_BOOL && _r.v.b)", "(_r.tag == SP_TAG_BOOL && !_r.v.b)" };
-  for (int i = 0; i < 4; i++)
-    if (reopened & (1 << i)) buf_printf(b, "      if (%s) { *comparable = FALSE; return 0; }\n", test[i]);
+  for (int i = 0; i < CMPINT_N; i++)
+    if (live[i].p && live[i].p[0])
+      buf_printf(b, "      if (%s && (%s)) { *comparable = FALSE; return 0; }\n", test[i], live[i].p);
   buf_puts(b, "      return sp_cmpint_rest(_r, comparable);\n");
 }
 
 static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {\n");
-  int reopened = cmpint_reopened(c);
+  Buf reopened[CMPINT_N] = {{0}};
+  cmpint_reopened(c, reopened);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
   buf_puts(b, "  switch (a.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
@@ -23114,6 +23123,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     if (class_is_blank_slate(c, k)) { buf_printf(b, "%s a.cls_id == %d", blank ? " ||" : "  if (a.tag == SP_TAG_OBJ && (", k); blank = 1; }
   if (blank) buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
   buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p; return 0;\n}\n");
+  for (int i = 0; i < CMPINT_N; i++) free(reopened[i].p);
 }
 
 /* Which of Hash (1) and Array (2) the program reopens with a `<=>` of its

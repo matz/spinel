@@ -31120,6 +31120,21 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
   ElabVersion vs[VER_MAX_ARMS];
   const LrDef *ds[VER_MAX_ARMS];
   mtab_enter(c);
+  /* (the `>` and `<=>` rb_cmpint asks of a `<=>` answer that is no number: the
+     cells alone, which sp_obj_cmp_dispatch tests, cmpint_reopened) */
+  static const char *const cmpint_owners[] = { "String", "Symbol", "Comparable", "TrueClass", "FalseClass", "Object",
+                                               "Kernel", "BasicObject", NULL };
+  for (int k = 0; elab_method_versions(c, "<=>") >= 1 && k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    int own = 0;
+    while (cmpint_owners[own] && !(kn && sp_streq(kn, cmpint_owners[own]))) own++;
+    if (!cmpint_owners[own]) continue;
+    for (int o2 = 0; o2 < (own < 2 ? 2 : 1); o2++) {
+      const char *op = o2 ? "<=>" : ">";
+      int nv = hook_versions(c, k, op, vs, VER_MAX_ARMS);
+      if (nv >= 1 && nv <= VER_MAX_ARMS) ver_need_chain_guard(c, k, op);
+    }
+  }
   for (size_t hi = 0; hi < sizeof hook_op_table / sizeof *hook_op_table; hi++) {
     const char *op = hook_op_table[hi].name;
     int ar = hook_op_table[hi].ar;
@@ -32208,7 +32223,9 @@ static void ver_settle_hook(Compiler *c, struct VerGuard *g) {
   g->nhook = 0;
   if (!g->chain || g->cls < 0 || g->cls >= c->nclasses) return;
   const ClassInfo *cls = &c->classes[g->cls];
-  if (!cls->instantiated && !(cls->name && is_builtin_reopen(cls->name))) return;
+  /* (Comparable and BasicObject: every String and every true has their `>`) */
+  if (!cls->instantiated && !(cls->name && (is_builtin_reopen(cls->name) || sp_streq(cls->name, "Comparable") ||
+                                            sp_streq(cls->name, "BasicObject")))) return;
   int ar = cplan_hook_op_arity(g->name);
   int ix = ar >= 0 ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, g->cls, 0, g->name, ar, VF_NONE) : -1;
   int entry = ix >= 0 && c->ver_entries[ix].scope >= 0;

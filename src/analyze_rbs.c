@@ -2759,34 +2759,6 @@ static int seed_call_target(Compiler *c, int id, const char *name) {
   return mi;
 }
 
-/* The methods the parameter check takes call id to reach (at most cap): a receiverless call in an instance method
-   of a module reaches, from each class whose ancestors hold the module, that class's method of the name (an
-   override nearer than the module the signature names wins there); any other call seed_call_target's one. */
-#define SEED_CALL_TARGETS 16
-static int seed_call_targets(Compiler *c, int id, const char *name, int *out, int cap) {
-  const Scope *in = nt_ref(c->nt, id, "receiver") < 0 ? comp_scope_of(c, id) : NULL;
-  int mod = in && !in->is_cmethod ? in->class_id : -1;
-  if (mod >= 0 && mod < c->nclasses && comp_class_is_module(c, &c->classes[mod])) {
-    int n = 0, hosts = 0;
-    for (int k = 0; k < c->nclasses; k++) {
-      if (k == mod || comp_class_is_module(c, &c->classes[k]) || !class_isa_user(c, k, mod)) continue;
-      hosts++;
-      int mi = call_target(c, id, k, name, 0, NULL);
-      if (mi < 0) continue;
-      int dup = 0;
-      for (int i = 0; i < n && !dup; i++) dup = out[i] == mi;
-      if (dup) continue;
-      if (n >= cap) return 0;
-      out[n++] = mi;
-    }
-    if (hosts) return n;
-  }
-  int mi = seed_call_target(c, id, name);
-  if (mi < 0) return 0;
-  out[0] = mi;
-  return 1;
-}
-
 /* seed_chase_contradicts' walk: the (method, parameter) pairs it has
    entered, the call sites it has read, and a type of the values it found,
    for the message */
@@ -3879,9 +3851,7 @@ void check_seed_contradictions(Compiler *c) {
        version; codegen raises the signature's TypeError at run time if the
        arm is ever taken rather than refusing the build at synthetic line 0. */
     if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
-    int tg[SEED_CALL_TARGETS], ntg = seed_call_targets(c, id, name, tg, SEED_CALL_TARGETS);
-    for (int ti = 0; ti < (ntg > 0 ? ntg : 1); ti++) {
-    int mi = ntg > 0 ? tg[ti] : -1;
+    int mi = seed_call_target(c, id, name);
     /* (a `Cls.new` reaches its initialize, judged for an IO slot only) */
     int io_only = 0;
     if (mi < 0) { mi = seed_new_initialize(c, id, name); io_only = 1; }
@@ -3991,7 +3961,6 @@ void check_seed_contradictions(Compiler *c) {
       rbs_state(c)->seed_bad = 1;
     }
     arg_layout_free(&L);
-    }
   }
   /* Collect mode gathered them; the run still fails, and stops before codegen
      so nothing is emitted from a seed we just refused. */

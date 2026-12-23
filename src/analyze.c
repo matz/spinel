@@ -15326,6 +15326,21 @@ static int demr_bang_enum_source(Compiler *c, int recv) {
   return any;
 }
 
+/* May receiver node recv hold an Enumerator (which materializes as its
+   element array, so a concrete array type need not be an Array)? The class
+   facts answer for a local; a blockless each-family call is one outright. */
+static int demr_recv_may_be_enumerator(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return 0;
+  if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0) {
+    const char *rn = nt_str(nt, recv, "name");
+    if (rn && (sp_streq(rn, "each") || sp_streq(rn, "each_with_index") ||
+               sp_streq(rn, "reverse_each") || sp_streq(rn, "each_entry")))
+      return 1;
+  }
+  return cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR);
+}
+
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -15422,6 +15437,40 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     }
     break;
   case 'e':
+    /* An each_entry renamed to each below while the receiver still typed as
+       one builtin kind, whose receiver has since widened (or settled on a
+       kind whose reopen defines each_entry): the written name comes back, so
+       the reopening's own method is dispatched instead of the builtin walk.
+       A receiver that settled on a kind with no such reopen keeps the
+       rename, which is what serves its builtin each_entry. */
+    if (sp_streq(nm, "each") && nt_ref(nt, id, "block") >= 0 &&
+        nt_str(nt, id, "written_name") &&
+        sp_streq(nt_str(nt, id, "written_name"), "each_entry")) {
+      TyKind urt = demr_recv_ty(c, rty);
+      int ucore = ty_is_array(urt) ? CORE_ARRAY : ty_is_hash(urt) ? CORE_HASH :
+                  urt == TY_RANGE ? CORE_RANGE : urt == TY_ENUMERATOR ? CORE_ENUMERATOR :
+                  urt == TY_DIR ? CORE_DIR : -1;
+      /* a receiver that may hold an Enumerator materializes as its element
+         array: a concrete array type there is the Enumerator's, not an
+         Array's, so only the poly dispatch (which tells them apart at run
+         time) may take the written name back */
+      int unrename = ucore >= 0 &&
+                     (ucore == CORE_ENUMERATOR ||
+                      !demr_recv_may_be_enumerator(c, rty->recv)) &&
+                     an_reopen_owner_named(c, id, ucore, "each_entry") >= 0;
+      if (!unrename && urt == TY_POLY) {
+        static const int cores[] = { CORE_ARRAY, CORE_HASH, CORE_RANGE,
+                                     CORE_ENUMERATOR, CORE_DIR };
+        for (size_t i = 0; i < sizeof cores / sizeof cores[0] && !unrename; i++)
+          unrename = an_reopen_owner_named(c, id, cores[i], "each_entry") >= 0;
+      }
+      if (unrename) {
+        nt_node_set_str(nt, id, "name", "each_entry");
+        nt_node_set_int(nt, id, "enum_self_result", -1);
+        *changed = 1;
+        return 1;   /* `nm` was the name just replaced (freed) */
+      }
+    }
     /* n.times.each { } is n.times { }: the blockless times is a Range here,
        whose each answered 0...n where the Enumerator's each answers n */
     if (sp_streq(nm, "each") && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
@@ -15447,6 +15496,11 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         TyKind nty = n >= 0 ? infer_type(c, n) : TY_UNKNOWN;
         if (nty == TY_RANGE || ty_is_array(nty) || ty_is_hash(nty)) {
           nt_node_set_ref(nt, id, "receiver", n);
+          /* the Enumerator is gone: a written each_entry was the
+             Enumerator's, and must not be taken back for r's class above */
+          if (nt_str(nt, id, "written_name") &&
+              sp_streq(nt_str(nt, id, "written_name"), "each_entry"))
+            nt_node_set_str(nt, id, "written_name", "each");
           *changed = 1;
           return 1;
         }
@@ -15466,6 +15520,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             memcpy(items, ps, sizeof(int) * (size_t)pn);
             items[pn - 1] = n;
             nt_node_set_arr(nt, pb, "body", items, pn);
+            if (nt_str(nt, id, "written_name") &&
+                sp_streq(nt_str(nt, id, "written_name"), "each_entry"))
+              nt_node_set_str(nt, id, "written_name", "each");
             *changed = 1;
             return 1;
           }
@@ -15491,7 +15548,21 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       int erecv = rty->recv;
       if (erecv >= 0) {
         TyKind ert = demr_recv_ty(c, rty);
+        int ecore = ty_is_array(ert) ? CORE_ARRAY : ty_is_hash(ert) ? CORE_HASH :
+                    ert == TY_RANGE ? CORE_RANGE : ert == TY_ENUMERATOR ? CORE_ENUMERATOR :
+                    ert == TY_DIR ? CORE_DIR : -1;
         if (ert == TY_UNKNOWN) {
+        }
+        /* a reopening of the receiver's own class defines each_entry: that
+           method runs, not the builtin walk the rename would reach. A
+           receiver that may hold an Enumerator materializes as its element
+           array, so a concrete array type there is not an Array receiver:
+           the rename serves the Enumerator's builtin each_entry, and a
+           later widening to poly takes the written name back above. */
+        else if (ecore >= 0 &&
+                 (ecore == CORE_ENUMERATOR ||
+                  !demr_recv_may_be_enumerator(c, erecv)) &&
+                 an_reopen_owner(c, id, ecore) >= 0) {
         }
         else if (ty_is_array(ert) || ty_is_hash(ert) ||
                  (ert == TY_RANGE && cplan_range_each(c, id) == RANGE_EACH_NATIVE) ||

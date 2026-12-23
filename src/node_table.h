@@ -303,6 +303,7 @@ typedef struct {
   const unsigned *sym_hash;
   const BnTraits *sym_traits;
   int sym_count;
+  uint64_t sym_table_id; /* unique monotonic id of syms (0 when syms == NULL) */
   /* transient per-file Prism constant-id -> SpSymId cache during parse */
   SpSymId *pm_sym_map;
   size_t pm_sym_cap;
@@ -705,6 +706,9 @@ const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len);
+/* 1 iff `s` is an arena-owned or pre-seeded symbol pointer of `nt` (immutable
+   for the lifetime of `nt->syms`), given precomputed `hash = sp_strhash(s)`. */
+int nt_sym_is_ptr(const NodeTable *nt, const char *s, unsigned hash);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }

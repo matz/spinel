@@ -80,6 +80,11 @@ static inline int sp_re_exec_attempt_range_ck(const mrb_regexp_pattern *pat, con
 /* the String methods that take a String or a Regexp: nil is neither, and
    CRuby's TypeError names the String it converts to */
 SP_NORETURN void sp_re_nil_pattern_str(void);
+/* a String taken as a pattern's source (match, match?): nil is TypeError */
+static inline const char *sp_re_pattern_src(const char *s) {
+  if (SP_UNLIKELY(!s)) sp_re_nil_pattern();
+  return s;
+}
 static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                         int *captures, int captures_size, int binary, int *attempt) {
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();

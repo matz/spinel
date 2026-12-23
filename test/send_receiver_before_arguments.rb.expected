@@ -1,0 +1,47 @@
+send int: [1, 5]
+send str: [1, "xxx"]
+public_send: [1, "xxx"]
+__send__: [1, [1]]
+safe: [1, "xxx"]
+name: [1, "xxx"]
+first: [1, "xxx", [2]]
+second: [1, "yy", "xxx"]
+raise: RuntimeError
+rebound: 2
+splat: [1, ["xxx", 4], 0, nil]
+keyword: [1, ["aa"], "xxx", nil]
+block argument: [1, ["aa"], 0, 7]
+block: [1, ["xxx"], 0, 8]
+refused: NoMethodError 1
+undefined: NoMethodError 1
+proc: [1, "ss", [1]]
+array +: [1, 3]
+string +: "one!xxx"
+array concat: [1, 3]
+string concat: "one!xxx"
+integer +: 6
+integer -: -4
+hash merge: {a: 1, c: 3}
+array: [1]
+hash: {a: 1}
+integer: 1
+string: "one!"
+global: [1, "ss", [1]]
+ivar: [1, "ss", [1]]
+<a><3>hid keyword: [:missing, 1, :hid, ["a"], {k: 3}, nil]
+<a><4>hid splat: [:missing, 1, :hid, ["a", 4], {}, nil]
+<a><5><6>hid block: [:missing, 1, :hid, ["a", 5], {}, 6]
+<a><7>hid block argument: [:missing, 1, :hid, ["a"], {}, 8]
+<a><3>none keyword: [:missing, 1, :none, ["a"], {k: 3}, nil]
+<a><4>none splat: [:missing, 1, :none, ["a", 4], {}, nil]
+<a><5><6>none block: [:missing, 1, :none, ["a", 5], {}, 6]
+<a><7>none block argument: [:missing, 1, :none, ["a"], {}, 8]
+two changed: [1, "xx", [2]]
+two statement: 9
+two changed: [3, "xx", [2]]
+two statement: 9
+none changed: [:missing, 1, :none, ["xx", [2]], {}, nil]
+none statement: 9
+none changed: NoMethodError 3
+none statement: NoMethodError 3
+<a><4>no class: NoMethodError 3

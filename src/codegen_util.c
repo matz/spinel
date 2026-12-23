@@ -1428,7 +1428,11 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, T
   TyKind rt = recv_at, at;
   if (rt != TY_UNKNOWN && yield_operand(c, recv)) at = repr_as_ty(c, av[0]);
   else {
-    if (comp_ntype_settled(c, id) != TY_POLY || !yield_operand(c, av[0]) || !sp_yield_site_type(c, av[0], &at)) return 0;
+    TyKind own = comp_ntype_settled(c, id);
+    if ((own != TY_POLY && !(g_promote_mode && own == TY_BIGINT)) || !yield_operand(c, av[0]) ||
+        !sp_yield_site_type(c, av[0], &at)) return 0;
+    /* a Bignum at another site, and a boxed Integer under promote at this one */
+    if (own == TY_BIGINT) { if (at == TY_POLY) *out = TY_POLY; return at == TY_POLY; }
     if (rt == TY_UNKNOWN) rt = nt_kind(nt, recv) == NK_CallNode ? comp_ntype_settled(c, recv) : repr_as_ty(c, recv);
     if (ty_scalar_arith_result(op, rt, at) == TY_UNKNOWN) return 0;
   }

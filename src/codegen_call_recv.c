@@ -12662,6 +12662,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
   return 0;
 }
 
+static const char *const_alias_builtin(Compiler *c, int id);
 static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                 const char *name, int recv, int argc, const int *argv, TyKind rt) {
   /* A heap object slot can hold nil, the NULL pointer, and nil is an
@@ -12720,9 +12721,12 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
           else buf_printf(b, "; sp_class_le((sp_Class){%d}, _nc); })", nk);
         }
         else {
-          int yes = !holder_const(c, -1, ncn, NULL) && const_node_class_index(c, argv[0]) < 0 &&
-                    (sp_streq(ncn, "NilClass") ||
-                     (!exact && is_object_root(ncn)));
+          /* (the class the constant names, an alias's the one it holds) */
+          int plain = const_node_class_index(c, argv[0]) < 0;
+          const char *held = plain ? const_alias_builtin(c, argv[0]) : NULL;
+          const char *kn = held ? held : ncn;
+          int yes = plain && (held || !holder_const(c, -1, ncn, NULL)) &&
+                    (sp_streq(kn, "NilClass") || (!exact && is_object_root(kn)));
           buf_printf(b, "%d", yes);
         }
         buf_puts(b, ")");
@@ -13170,6 +13174,98 @@ int iof_skip_has(const char *skip, int k) {
   }
   return 0;
 }
+/* The writes of each constant name, by the last name written, and the write
+   that is its one plain `NAME = v`; asked once for the tree. open: a
+   const_set of a name the source does not tell */
+static struct { const NodeTable *nt; unsigned ver; int count, open, cap, *n, *plain; ANameHash names; } g_cwn;
+static void cwn_add(const char *nm, int node, int plain) {
+  if (!nm) return;
+  int i = anh_find(&g_cwn.names, nm);
+  if (i < 0) {
+    anh_add(&g_cwn.names, nm);
+    i = anh_find(&g_cwn.names, nm);
+    if (i >= g_cwn.cap) {
+      g_cwn.cap = g_cwn.cap ? g_cwn.cap * 2 : 32;
+      g_cwn.n = sp_xrealloc(g_cwn.n, sizeof(int) * (size_t)g_cwn.cap);
+      g_cwn.plain = sp_xrealloc(g_cwn.plain, sizeof(int) * (size_t)g_cwn.cap);
+    }
+    g_cwn.n[i] = 0;
+  }
+  g_cwn.n[i]++;
+  g_cwn.plain[i] = plain ? node : -1;
+}
+/* May the self or receiver of this `const_set` be a module, so the call is
+   Module#const_set? Not an object of the program's, nor the self of a class's
+   instance method (a program's own `const_set`) */
+static int cwn_reaches_module(Compiler *c, int call) {
+  int recv = nt_ref(c->nt, call, "receiver");
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return !ty_is_object(comp_recv_type(c, recv));
+  const Scope *s = comp_scope_of(c, call);
+  return !s || s->class_id < 0 || s->is_cmethod || s->def_node < 0 || comp_class_is_module(c, &c->classes[s->class_id]);
+}
+static void cwn_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (g_cwn.nt == nt && g_cwn.ver == nt->version && g_cwn.count == nt->count) return;
+  anh_free(&g_cwn.names);
+  memset(&g_cwn.names, 0, sizeof g_cwn.names);
+  g_cwn.open = 0;
+  static const NodeKind bare[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                   NK_ConstantOperatorWriteNode, NK_ConstantTargetNode, NK_ConstantPathTargetNode };
+  for (int k = 0; k < 6; k++)
+    NT_FOREACH_KIND(nt, bare[k], w) cwn_add(nt_str(nt, w, "name"), w, k == 0);
+  static const NodeKind paths[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  for (int k = 0; k < 4; k++)
+    NT_FOREACH_KIND(nt, paths[k], w) {
+      int t = nt_ref(nt, w, "target");
+      if (t >= 0) cwn_add(nt_str(nt, t, "name"), w, 0);
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if ((sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && ac > 1 &&
+        nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "const_set")) { av++; ac--; }
+    else if (!sp_streq(nm, "const_set")) continue;
+    if (!cwn_reaches_module(c, id)) continue;
+    NodeKind k = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+    if (k == NK_SymbolNode) cwn_add(nt_str(nt, av[0], "value"), id, 0);
+    else if (k == NK_StringNode) cwn_add(nt_str(nt, av[0], "content"), id, 0);
+    else g_cwn.open = 1;
+  }
+  g_cwn.nt = nt; g_cwn.ver = nt->version; g_cwn.count = nt->count;
+}
+/* Does constant read id name a core class by its own name (`::Hash`)? */
+static int const_reads_builtin_itself(Compiler *c, int id) {
+  int core = const_recv_core_class(c, id);
+  const char *nm = core >= 0 ? nt_str(c->nt, id, "name") : NULL;
+  return nm && sp_streq(nm, core_class_name(core));
+}
+/* The builtin class or module constant read id holds through a chain whose
+   names the program writes once each (`A = Array`, `A = B = Array`), so what
+   it holds is what the text says; NULL else */
+static const char *const_alias_builtin(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (const_reads_builtin_itself(c, id)) return NULL;
+  const char *nm = nt_str(nt, id, "name");
+  cwn_build(c);
+  int i = nm ? anh_find(&g_cwn.names, nm) : -1;
+  if (i < 0 || g_cwn.open) return NULL;
+  for (int depth = 0; depth < g_cwn.names.n; depth++) {
+    if (g_cwn.n[i] != 1 || g_cwn.plain[i] < 0) return NULL;
+    int v = nt_ref(nt, g_cwn.plain[i], "value");
+    while (v >= 0 && nt_kind(nt, v) == NK_ConstantWriteNode) {
+      int j = anh_find(&g_cwn.names, nt_str(nt, v, "name"));
+      if (j < 0 || g_cwn.n[j] != 1) return NULL;
+      v = nt_ref(nt, v, "value");
+    }
+    if (v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v))) return NULL;
+    i = anh_find(&g_cwn.names, nt_str(nt, v, "name"));
+    /* (the index is by leaf name: `::Hash` is not another module's Hash) */
+    if (i < 0 || const_reads_builtin_itself(c, v)) return const_node_builtin_name(c, v);
+  }
+  return NULL;
+}
 int emit_object_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -13305,6 +13401,9 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       int cid = ty_object_class(rt);
       /* (the class the constant names: an alias's is the class it holds) */
       int target = const_node_class_index(c, argv[0]);
+      /* (...a builtin's too: `A = Array`) */
+      const char *held = target < 0 ? const_alias_builtin(c, argv[0]) : NULL;
+      if (held) cn = held;
       /* an exception-subclass instance walks its carried cls_name chain --
          the class-index fold below answers 0 for builtin targets like
          StandardError, which have no user class index. Exception class names
@@ -13324,6 +13423,11 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
           emit_expr(c, recv, b);
           buf_printf(b, "), \"%s\")", qn);
         }
+        return 1;
+      }
+      /* (no class on BasicObject is an Object) */
+      if (target >= 0 && target == comp_core_class(c, CORE_OBJECT) && class_is_blank_slate(c, cid)) {
+        buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 0)");
         return 1;
       }
       if (target >= 0) {
@@ -13380,7 +13484,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
            hierarchy predicates (every object is_a? Object/BasicObject/Kernel);
            instance_of? stays exact and answers false, but for an Object.new
            whose singleton class stands on the Object stand-in */
-        int uni = !sp_streq(name, "instance_of?") ? is_object_root(cn)
+        /* (...but Object, to a class on BasicObject) */
+        int uni = !sp_streq(name, "instance_of?") ? is_object_root(cn) && !(sp_streq(cn, "Object") && class_is_blank_slate(c, cid))
                 : cid >= 0 && cid < c->nclasses && cn && builtin_class_id(cn) < 0 &&
                   visible_cls_id(c, cid) == builtin_class_id(cn);
         /* a builtin CLASS ancestor in the superclass chain (Data -146, Struct
@@ -13396,7 +13501,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         /* a builtin module the class has by name (`include IO::WaitReadable`):
            the class, or a subclass whose instance the receiver may hold */
         char qb[192];
-        const char *qn = isa_const_qualname(nt, argv[0], qb, sizeof qb);
+        const char *qn = held ? held : isa_const_qualname(nt, argv[0], qb, sizeof qb);
         if (!uni && !sp_streq(name, "instance_of?") && qn && cid >= 0 && cid < c->nclasses) {
           if (comp_chain_includes_core(c, cid, qn)) uni = 1;
           else if (!c->classes[cid].is_value_type) {

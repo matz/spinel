@@ -1,0 +1,5 @@
+[:body_a, :note_a, :title_a]
+"body"
+"note"
+[:body, :hidden, :note]
+[:hidden]

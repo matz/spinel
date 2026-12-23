@@ -703,6 +703,28 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int hci = ty_object_class(at);
       MethodLookup hml = { .def_class = -1 };
       int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", 0, &hml), hdef = hml.def_class;
+      /* (one whose parameters all have defaults: called with them, as the bridge calls it) */
+      if (c->scopes[hmi].nparams != 0 && conv_takes_no_args(c, hmi)) {
+        /* (a reopening of Numeric takes its self boxed) */
+        int boxed = repr_self_boxed(c, hmi);
+        const char *cn = c->classes[boxed ? hci : hdef].c_name;
+        int t = ++g_tmp;
+        Buf args, pre;
+        memset(&args, 0, sizeof args); memset(&pre, 0, sizeof pre);
+        char self[80];
+        if (boxed) snprintf(self, sizeof self, "sp_box_obj((void *)_t%d, _t%d->cls_id)", t, t);
+        else snprintf(self, sizeof self, "_t%d", t);
+        CgPre sv = cg_pre_enter(&pre, 0);
+        ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[hmi]);   /* (a default that reads the object) */
+        emit_args_filled(c, hmi, -1, ", ", &args);
+        arm_dflt_leave(sv_arm);
+        cg_pre_leave(sv);
+        buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", cn, t, cn); emit_expr(c, av[0], b);
+        buf_printf(b, "); SP_GC_ROOT(_t%d); %s%s(%s%s%s); })", t, pre.p ? pre.p : "", mc_method(c, &c->scopes[hmi]), self,
+                   args.p ? args.p : "", kconv_blk_arg(c, hmi));
+        free(args.p); free(pre.p);
+        return 1;
+      }
       if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
       else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
       buf_printf(b, "(sp_%s *)(", c->classes[hdef].c_name);

@@ -15263,7 +15263,11 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
                             (nt_kind(nt, par_id) == NK_ConstantReadNode && nt_int(nt, par_id, "cmx_bi", 0)))) {
     TyKind pt = infer_type(c, par_id), bt;
     const char *ow[16]; TyKind ot[16];
-    if ((pt == TY_CLASS || pt == TY_POLY) && builtin_owners_of_const(c, nm, ow, ot, 16, &bt) > 0) { *out = bt; return 1; }
+    int no = (pt == TY_CLASS || pt == TY_POLY) ? builtin_owners_of_const(c, nm, ow, ot, 16, &bt) : 0;
+    /* (a local every write of which assigns the one builtin, `x = Float`: that builtin's alone) */
+    const char *sb = no > 0 ? local_static_builtin(c, par_id) : NULL;
+    for (int i = 0; sb && i < no; i++) if (sp_streq(ow[i], sb)) { *out = ot[i]; return 1; }
+    if (no > 0) { *out = bt; return 1; }
   }
   { *out = TY_UNKNOWN; return 1; }
   return 0;

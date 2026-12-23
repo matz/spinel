@@ -7502,6 +7502,14 @@ static void emit_call_value(Compiler *c, int id, Buf *b) {
     emit_spliced_block_value(c, id, b);
     return;
   }
+  /* A call of a program's method that runs its proc form (a reopened
+     builtin's yielding method, `"a".m { break 1 }`) takes the break
+     wrapper too: the lifted block's break throws to the scope the wrapper
+     opens, where it was a bare C `break` in a function with no loop. */
+  if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) {
+    CallPlan bp = cplan_user(c, id);
+    if (bp.mi >= 0 && scope_proc_form_of(c, bp.mi) >= 0) { emit_brk_wrapped_call(c, id, b); return; }
+  }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has
      one (a forwarded real proc answers by its pointer). The read itself

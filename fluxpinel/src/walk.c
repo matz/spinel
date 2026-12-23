@@ -1732,6 +1732,13 @@ static sp_RbVal fx_catch_break(const FxFrame *f, uint64_t outer, const FxBlock *
 
 static int fx_vis_denied(const FxMethod *m, int check, const sp_RbVal *caller);   /* builtin.c */
 
+/* Whether m is block_given? of Kernel, given to a class by define_method. */
+static int fx_is_block_given(const FxMethod *m, int argc) {
+  static sp_sym name = -1;
+  if (name < 0) name = sp_sym_intern("block_given?");
+  return m->kind == FX_M_BUILTIN && argc == 0 && m->builtin == name;
+}
+
 /* A call on an object of the program, with the method that the cache cc
    of the call node keeps for the class of the object. The object is recv,
    or self for a call with no receiver. For such an object, fx_call_self
@@ -1755,6 +1762,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
   /* a receiver other than `self.` sees the public methods, and the
      protected ones of a class of self */
   if (c->receiver && fx_vis_denied(m, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self)) return 0;
+  if (!c->receiver && fx_is_block_given(m, argc)) { *out = sp_box_bool(f->block != NULL); return 1; }
   *out = fx_invoke_b(m, r, argc, argv, blk);
   return 1;
 }
@@ -2437,6 +2445,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if (fx_class_core(f, self, name, argc, argv, blk, &out)) return out;
   }
   FxMethod *m = fx_find_method(fx_lookup_class(self), s);
+  /* (block_given? of Kernel under define_method reads the frame of the call) */
+  if (m && fx_is_block_given(m, argc)) return sp_box_bool(f->block != NULL);
   if (m) return fx_invoke_b(m, self, argc, argv, blk);
   /* define_method, private, public and autoload of main act on Object, as
      a top-level def does; define_method there is public */

@@ -22375,7 +22375,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (literal && proc < 0) return 0;
   buf_puts(&expr, "({ ");
   if (!literal) proc = emit_enum_proc_temp(c, blk, &expr);
-  if (!literal && rt != TY_POLY && !an_fwd_block_never_nil(c, id)) emit_fwd_proc_nil_check(proc, name, &expr);
+  if (!literal && rt != TY_POLY && an_fwd_block_may_be_nil(c, id)) emit_fwd_proc_nil_check(proc, name, &expr);
   emit_boxed(c, recv, &rb);
   emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);
   /* (nil has none of these but to_a and to_h: its NoMethodError after the block argument's to_proc) */

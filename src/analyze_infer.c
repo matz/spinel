@@ -12214,7 +12214,7 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
      answer nil where they remove nothing */
   if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_walk_or_with_index(name) &&
       (an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) &&
-      an_fwd_block_never_nil(c, id))
+      !an_fwd_block_may_be_nil(c, id))
     { *out = rt; return 1; }
   /* (each kept with its splat, `s.length > 0 ? r.each(*s, &b) : r.each(&b)`
      (desugar_iter_splat_args), in the copy of a method inlined at a call

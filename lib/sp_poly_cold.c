@@ -14926,11 +14926,13 @@ static int sp_obj_responds_to_r(sp_RbVal v) {
    answer is read before anything else allocates.) */
 sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had) {
   sp_RbVal a = sp_box_nil();
-  int soft = mode == 2, r;
+  int soft = mode == 2, r, first = 0, had_int = 0;
   *had = 0;
   if (!v.v.p) return a;
   if (sp_obj_responds_to_r(v) < 0) {   /* (#to_int first, then the method_missing's #to_r) */
-    if (sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) { *had = 1; return a; }
+    first = 1;
+    had_int = sp_obj_conv(v, 0, 1, &a);
+    if (had_int == 1 && sp_obj_conv_is_integer(a)) { *had = 1; return a; }
     a = sp_box_nil();
   }
   if ((r = sp_obj_conv(v, 8, soft, &a)) != 0) {
@@ -14944,8 +14946,8 @@ sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had) {
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(a)));
   }
   /* (a #to_int that raises is no conversion: CRuby calls it protected and
-     raises its own TypeError) */
-  if ((r = sp_obj_conv(v, 0, 1, &a)) != 0) {
+     raises its own TypeError; one called above is not called again) */
+  if ((r = first ? had_int : sp_obj_conv(v, 0, 1, &a)) != 0) {
     *had = 1;
     if (r == 1 && sp_obj_conv_is_integer(a)) return a;
     if (soft) { *had = 2; return sp_box_nil(); }

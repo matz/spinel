@@ -13071,8 +13071,8 @@ static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str",
      def `__mmc to_int` = begin; method_missing(:to_int); rescue NoMethodError; :__mmc_none; end
    It is as live as the conversion's name is (synth_stands_for); the bridge calls it where the class has no
    method of the name (cplan_conv_bridge_hook). Kernel#Rational asks respond_to?(:to_r) before it calls #to_int, so
-   with a respond_to_missing? there is also
-     def `__mmc to_r?` = respond_to_missing?(:to_r, false) */
+   with a respond_to_missing? or a respond_to? of the program there is also
+     def `__mmc to_r?` = respond_to_missing?(:to_r, false)   # or respond_to?(:to_r) */
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
@@ -13080,9 +13080,9 @@ static int desugar_conv_method_missing(Compiler *c) {
     const Scope *mm = &c->scopes[s];
     int k = mm->class_id;
     if (!mm->name || mm->is_cmethod || mm->def_node < 0 || k < 0 || k >= c->nclasses) continue;
-    /* (a respond_to_missing? of a class that inherits its method_missing answers for that class) */
+    /* (a respond_to_missing? or respond_to? of a class that inherits its method_missing answers for that class) */
     if (!sp_streq(mm->name, METHOD_MISSING_NAME) &&
-        (!sp_streq(mm->name, RESPOND_TO_MISSING_NAME) || call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0)) continue;
+        ((!sp_streq(mm->name, RESPOND_TO_MISSING_NAME) && !sp_streq(mm->name, "respond_to?")) || call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0)) continue;
     ClassInfo *ci = &c->classes[k];
     if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci)) continue;
     /* (a reopened Object is a class's root, not a builtin it is a kind of) */
@@ -13091,6 +13091,7 @@ static int desugar_conv_method_missing(Compiler *c) {
       builtin = is_builtin_reopen(c->classes[r].name) && (r == k || r != comp_core_class(c, CORE_OBJECT));
     if (builtin) continue;
     int rtm = call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0;
+    int rt = call_target(c, -1, k, "respond_to?", CT_METHODS | CT_SHARED, NULL) >= 0;
     for (int w = 0; conv_mm_names[w]; w++) {
       const char *x = conv_mm_names[w];
       char hname[64];
@@ -13119,13 +13120,13 @@ static int desugar_conv_method_missing(Compiler *c) {
       else body = disp_rescue_no_method(c, call, none);
       int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
       synth_def_scope(c, k, hname, def, 0);
-      if (rtm && sp_streq(x, "to_r")) {
+      if ((rtm || rt) && sp_streq(x, "to_r")) {
         int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
         nt_node_set_str(nt, qs, "value", x);
         int qv[2] = { qs, nt_new_node(nt, "FalseNode") };
-        nt_node_set_arr(nt, qa, "arguments", qv, 2);
+        nt_node_set_arr(nt, qa, "arguments", qv, rt ? 1 : 2);
         def = disp_def_build(nt, c->scopes[s].def_node, "__mmc to_r?", 0, 0, 0, NULL, 0,
-                             te_call(nt, -1, RESPOND_TO_MISSING_NAME, qa, -1));
+                             te_call(nt, -1, rt ? "respond_to?" : RESPOND_TO_MISSING_NAME, qa, -1));
         synth_def_scope(c, k, "__mmc to_r?", def, 0);
       }
       mm = &c->scopes[s];

@@ -86,3 +86,28 @@ class Rd < Ra
 end
 $rn = 6
 p Rational([Rd.new, 1][0], [Rb.new, 1][0])
+
+# a respond_to? of the program's own is what Rational() asks
+class Rq
+  def to_int = 7
+  def method_missing(n, *a) = n == :to_r ? Rational(1, 3) : super
+  def respond_to?(n, p = false) = n == :to_r || super
+end
+class Rr < Rq
+  def respond_to_missing?(n, p = false) = n == :to_r && p
+end
+p Rational([Rq.new, 1][0]), Rational([Rr.new, 1][0], 2)
+
+# to_int is called once where neither answers
+class Rs
+  def to_int
+    puts "to_int"
+    "no"
+  end
+  def method_missing(n, *a) = super
+end
+begin
+  Rational([Rs.new, 1][0])
+rescue TypeError => e
+  puts e.message
+end

@@ -42749,7 +42749,11 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   }
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     const char *cn = const_recv_builtin_name(c, r);
-    if (!cn || const_node_class_index(c, r) >= 0 || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
+    /* (a reopening of the builtin takes the name only where it defines it) */
+    int ci = cn ? const_node_class_index(c, r) : -1;
+    if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
+                  call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
+    if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
     if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;

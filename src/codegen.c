@@ -18534,7 +18534,8 @@ static void emit_inspect_pick_fn(Compiler *c, int i, int mi, int def, int ranked
   ClassInfo *ci = &c->classes[i];
   buf_printf(b, "static int sp_insp_pick_%d(void *p, int *out) {\n  SP_GC_ROOT(p);\n  sp_RbVal _l = ", i);
   char self[160];
-  snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+  if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "sp_box_obj(p, %d)", i);
+  else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
   emit_zero_arg_boxed_call(c, mi, self, b);
   buf_puts(b, ";\n  SP_GC_ROOT_RBVAL(_l);\n");
   buf_puts(b, "  int _all = _l.tag == SP_TAG_NIL;\n"

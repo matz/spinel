@@ -457,6 +457,9 @@ static void fx_global_init(void) {
     FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("IO::%s", waits[i])), 1, NULL, io);
     fx_const_set(io, sp_sym_intern(waits[i]), fx_class_box(m));
   }
+  /* EWOULDBLOCK is EAGAIN, so its two classes are those of EAGAIN */
+  fx_const_set(fx_builtin("IO"), sp_sym_intern("EWOULDBLOCKWaitReadable"), fx_class_box(fx_builtin("IO::EAGAINWaitReadable")));
+  fx_const_set(fx_builtin("IO"), sp_sym_intern("EWOULDBLOCKWaitWritable"), fx_class_box(fx_builtin("IO::EAGAINWaitWritable")));
 }
 
 /* ---- IO ---- */

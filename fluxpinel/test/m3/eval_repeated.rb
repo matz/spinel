@@ -82,8 +82,27 @@ shown do
     e.message
   end
 end
-shown { 2.times { eval("nope + 1") } }
-shown { 2.times { eval("1 +") } }
+shown do
+  2.times.map do
+    eval("nope + 1")
+  rescue NameError => e
+    e.class
+  end
+end
+shown do
+  2.times.map do
+    eval("1 +")
+  rescue SyntaxError => e
+    e.class
+  end
+end
+
+# each eval has its own Regexp
+shown do
+  b = fresh
+  ["/x/", "/x/o", "/x\#{1}/", "/x\#{1}/o"].map { |s| [b.eval(s).equal?(b.eval(s)), eval(s).equal?(eval(s))] }
+end
+shown { 2.times.map { eval("[1, 2].map { /x/ }.uniq(&:object_id).size") } }
 
 # __FILE__ and __LINE__
 shown { [1, 2, 1].map { |l| eval("[__FILE__, __LINE__]", nil, "f.rb", l) } }
@@ -98,6 +117,8 @@ rss = -> { `ps -o rss= -p #{Process.pid}`.to_i }
 shown do
   b = fresh
   before = rss.()
+  raise ArgumentError, "ps gave no number" unless before > 0
   20_000.times { b.eval("a + [1, 2].sum { _1 }") ; eval("'x' =~ /x/") }
-  rss.() - before < 100_000
+  after = rss.()
+  after > 0 && after - before < 100_000
 end

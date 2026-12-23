@@ -3513,6 +3513,9 @@ static const LowerRow lower_rows[] = {
     "getifaddrs", "builtins/socket_ifaddr" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
+  /* gem "name": CRuby's Kernel#gem */
+  { LR_KERNEL_GEM, "gem", LR_RECV_NONE, NULL, NULL, NULL, 1, -1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, 0,
+    "__sp_kernel_gem", "builtins/kernel_gem" },
   /* e.backtrace_locations: Locations of the frames e.backtrace answers */
   { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "__sp_backtrace_locations", "backtrace_locations" },

@@ -18465,6 +18465,121 @@ int desugar_system_options_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* gem "name" -> __sp_kernel_gem("name"), builtins/kernel_gem.rb. Left alone where the program may have a `gem`
+   of its own (a def of the name, or the name as a Symbol, which attr_reader and define_method take) or a Gem of
+   its own, whose classes the helper raises. */
+int desugar_kernel_gem_gate(Compiler *c, LowerCtx *lc) {
+  const NodeTable *nt = c->nt;
+  const LowerRow *row = lower_row_of(LR_KERNEL_GEM);
+  int helper = 0;
+  for (int id = 0; id < lc->n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int own = !nt_int(nt, id, "node_bi", 0);
+    const char *n = NULL;
+    if (k == NK_DefNode) {
+      n = nt_str(nt, id, "name");
+      if (n && sp_streq(n, row->target)) helper = 1;
+    } else if (k == NK_SymbolNode) n = nt_str(nt, id, "value");
+    else if ((k == NK_ClassNode || k == NK_ModuleNode) && own) {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (cn && sp_streq(cn, "Gem")) return 0;
+    }
+    if (own && n && sp_streq(n, row->name)) return 0;
+  }
+  return helper;
+}
+/* The row of a `gem` call this lowering takes. No compiled-in library says its version, so a requirement other
+   than ">= 0", which each version meets, leaves the call refused. */
+static const LowerRow *kernel_gem_row(const NodeTable *nt, int id) {
+  const LowerRow *r = lower_row_nt(nt, id, LR_KERNEL_GEM);
+  if (!r) return NULL;
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  for (int i = 1; i < argc; i++) {
+    const char *req = nt_kind(nt, argv[i]) == NK_StringNode ? nt_str(nt, argv[i], "content") : NULL;
+    if (!req || !(sp_streq(req, ">= 0") || sp_streq(req, ">=0"))) return NULL;
+  }
+  return r;
+}
+int desugar_kernel_gem_left(Compiler *c, LowerCtx *lc, int id) {
+  return kernel_gem_row(c->nt, id) != NULL;
+}
+int desugar_kernel_gem_at(Compiler *c, LowerCtx *lc, int id) {
+  const LowerRow *r = kernel_gem_row(c->nt, id);
+  if (!r) return 0;
+  nt_node_set_str((NodeTable *)c->nt, id, "name", r->target);
+  return 1;
+}
+
+/* The call __sp_gem_of_feature("x") for the require `ld`, or -1 where `ld` is no require of a named feature. */
+static int gem_activation_of(NodeTable *nt, int ld) {
+  const char *how = nt_kind(nt, ld) == NK_LoadNode ? nt_str(nt, ld, "method") : NULL;
+  const char *path = how && sp_streq(how, "require") ? nt_str(nt, ld, "path") : NULL;
+  /* (the parser's own loads of builtins/ come ahead of the helper's def) */
+  if (!path || strstr(path, "builtins/")) return -1;
+  char *feature = sp_xstrdup(path);
+  int str = nt_new_node(nt, "StringNode"), args = nt_new_node(nt, "ArgumentsNode");
+  int call = nt_new_node(nt, "CallNode");
+  if (str < 0 || args < 0 || call < 0) { free(feature); return -1; }
+  nt_node_set_str(nt, str, "content", feature);
+  free(feature);
+  nt_node_set_arr(nt, args, "arguments", &str, 1);
+  nt_node_set_str(nt, call, "name", "__sp_gem_of_feature");
+  nt_node_set_ref(nt, call, "receiver", -1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_int(nt, call, "node_line", nt_int(nt, ld, "node_line", 0));
+  nt_node_set_int(nt, call, "node_file", nt_int(nt, ld, "node_file", 0));
+  return call;
+}
+
+/* A require activates the gem of its feature, in a program that calls Kernel#gem: __sp_gem_of_feature("x") goes
+   ahead of a require statement, and a require whose value is read becomes (__sp_gem_of_feature("x"); require "x"). */
+static void desugar_gem_requires(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, used = 0;
+  for (int id = 0; id < n0 && !used; id++)
+    used = nt_kind(nt, id) == NK_CallNode && !nt_int(nt, id, "node_bi", 0) && nt_str(nt, id, "name") &&
+           sp_streq(nt_str(nt, id, "name"), lower_row_of(LR_KERNEL_GEM)->target);
+  if (!used) return;
+  char *statement = sp_xmalloc((size_t)n0);
+  memset(statement, 0, (size_t)n0);
+  for (int s = 0; s < n0; s++) {
+    if (nt_kind(nt, s) != NK_StatementsNode) continue;
+    int bn = 0;
+    const int *bb = nt_arr(nt, s, "body", &bn);
+    if (bn <= 0) continue;
+    int *old = sp_xmalloc(sizeof(int) * (size_t)bn);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)bn * 2);
+    memcpy(old, bb, sizeof(int) * (size_t)bn);
+    int m = 0;
+    for (int i = 0; i < bn; i++) {
+      if (old[i] < n0) statement[old[i]] = 1;
+      int call = gem_activation_of(nt, old[i]);
+      if (call >= 0) out[m++] = call;
+      out[m++] = old[i];
+    }
+    if (m > bn) nt_node_set_arr(nt, s, "body", out, m);
+    free(old);
+    free(out);
+  }
+  for (int ld = 0; ld < n0; ld++) {
+    if (statement[ld] || nt_kind(nt, ld) != NK_LoadNode) continue;
+    int call = gem_activation_of(nt, ld);
+    if (call < 0) continue;
+    int load = nt_clone_subtree(nt, ld);
+    int body = nt_new_node(nt, "StatementsNode");
+    if (load < 0 || body < 0) continue;
+    int both[2] = { call, load };
+    nt_node_set_arr(nt, body, "body", both, 2);
+    nt_node_set_type(nt, ld, "ParenthesesNode");
+    nt_node_set_ref(nt, ld, "body", body);
+  }
+  free(statement);
+  comp_grow_node_arrays(c);
+  comp_node_class_invalidate(c);
+}
+
 /* e.backtrace_locations -> __sp_backtrace_locations(e): the Locations of
    the frames e.backtrace answers, made when they are read
    (packages/backtrace_locations, which the parser loads for the call).
@@ -52972,6 +53087,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
   lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */
   lower_run(c, &lc, LW_SYSTEM_OPTIONS);             /* system(..., out:) -> spawn + wait */
+  lower_run(c, &lc, LW_KERNEL_GEM);                 /* gem "name" -> builtins/kernel_gem.rb */
+  desugar_gem_requires(c);
   lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);        /* e.backtrace_locations -> __sp_backtrace_locations(e) */
   lower_run(c, &lc, LW_IO_POPEN_BLOCK);             /* IO.popen(cmd) { } -> pipe + spawn + wait */
   lower_run(c, &lc, LW_USER_BACKTICK);              /* `cmd` -> `("cmd") beside a def of ` */

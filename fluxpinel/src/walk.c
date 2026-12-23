@@ -445,6 +445,107 @@ static void fx_bt_land(sp_Exception *e) {
   }
 }
 
+/* The runtime holds signals for the whole process. One is held only while
+   the main thread runs the methods of fx_bt_raise, and not while another
+   fiber runs: fx_sig_release before a switch, fx_sig_hold after it. */
+static void fx_sig_hold(FxFrameStack *s) {
+  extern void sp_sig_hold_begin(void);   /* lib/sp_cold.c */
+  s->sig_held = 1;
+  sp_sig_hold_begin();
+}
+
+static int fx_sig_release(FxFrameStack *s) {
+  extern void sp_sig_hold_end(void);
+  extern volatile int sp_sig_hold;
+  if (!s->sig_held) return 0;
+  s->sig_held = 0;
+  if (sp_sig_hold > 0) sp_sig_hold_end();   /* a fork inside the method clears the holds */
+  return 1;
+}
+
+/* A Fiber#raise into a method that yields is raised at the yield. The
+   count of the fiber is given back once, also when the yield raises. */
+static int fx_defer_release(FxFrameStack *s) {
+  if (!s->deferred) return 0;
+  s->deferred = 0;
+  sp_fiber_undefer_inject();
+  return 1;
+}
+
+static void fx_defer_hold(FxFrameStack *s) {
+  s->deferred = 1;
+  sp_fiber_defer_inject();
+}
+
+static int fx_bt_raise_end(FxFrameStack *s) {
+  s->in_bt_raise = 0;
+  fx_defer_release(s);
+  return fx_sig_release(s);
+}
+
+static void fx_exc_set_locs(sp_Exception *e, sp_RbVal locs) {
+  sp_gc_wb(e);
+  e->bt_locs = locs;
+  e->has_bt_locs = 1;
+}
+
+/* A raise of the exception v, which has no backtrace, calls the
+   set_backtrace of the program where the class has one, as CRuby does. The
+   backtrace of the program, where the class has one, says whether v has
+   none, and backtrace_locations are those of the raise, whatever the
+   method does with the trace. The landing sets the trace of any other
+   exception. */
+static void fx_bt_raise(sp_RbVal v) {
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  if (!fx_set_backtrace_seen || sp_gc_is_frozen(e) || fx_fs()->in_bt_raise) return;
+  const FxClass *k = fx_lookup_class(v);
+  FxMethod *m = fx_find_method(k, fx_name_sym("set_backtrace"));
+  if (!m || m->kind == FX_M_BUILTIN) return;
+  const sp_sym read = fx_name_sym("backtrace");
+  FxMethod *g = fx_find_method(k, read);
+  if (g && g->kind == FX_M_BUILTIN) g = NULL;
+  if (!g && (e->backtrace || fx_undef_in(k, read, 0))) return;
+  SP_GC_ROOT_RBVAL(v);
+  FxFrameStack *s = fx_fs();
+  const FxTrace *t = s->depth ? &s->tr[s->depth - 1] : NULL;
+  fx_mark_note(e, t ? (t->at ? t->at : t->body) : NULL);
+  sp_RbVal bt = sp_box_obj(fx_bt_build(s, s->depth, 0), SP_BUILTIN_STR_ARRAY);
+  SP_GC_ROOT_RBVAL(bt);
+  sp_RbVal locs = fx_bt_frames(s);
+  SP_GC_ROOT_RBVAL(locs);
+  const int depth = s->depth;
+  volatile int told = 0;
+  /* As CRuby does: a raise inside the methods calls none of them again, a
+     Thread#raise or a kill from outside waits for their end, and so does a
+     signal of the main thread */
+  s->in_bt_raise = 1;
+  fx_defer_hold(s);
+  if (sp_Thread_current() == sp_Thread_main()) fx_sig_hold(s);
+  volatile int held = 0;
+  /* an error in one of the methods is dropped, as in CRuby */
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    if (!g || fx_invoke(g, v, 0, NULL).tag == SP_TAG_NIL) {
+      told = 1;
+      fx_exc_set_locs(e, locs);
+      fx_invoke(m, v, 1, &bt);
+    }
+    sp_exc_top--;
+    held = fx_bt_raise_end(s);
+  } else {
+    FX_TRY_LANDED(depth);
+    held = fx_bt_raise_end(s);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    /* a fiber or thread that kills itself is no error to drop */
+    if (!strcmp(fx_caught().cls, "FiberKillSignal")) fx_reraise(fx_caught());
+  }
+  /* (a set_backtrace of Strings, which super reaches, drops them) */
+  if (told) fx_exc_set_locs(e, locs);
+  /* what waited is raised in the place of v */
+  sp_fiber_fire_inject_at_check();
+  if (held && SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending();
+}
+
 /* A frame that ends pops its entry. A raise skips this cleanup; the
    rescue that lands cuts the stack back to its own depth. */
 static void fx_frame_exit(FxFrame *f) {

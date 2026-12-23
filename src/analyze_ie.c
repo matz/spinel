@@ -1799,6 +1799,7 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
     if (k != NK_InstanceVariableReadNode) return own | ie_rself_use(c, nt_ref(nt, n, "value"), nested);
     return own;
   }
+  if (k == NK_DefNode && nt_int(nt, n, "hook_home_def", 0)) return 0;   /* (run on the maker's self alone: desugar_hook_defs) */
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
       nt_is_ivar_kind(k)) return 2;
   /* A receiverless call to a method self answers (`title`, `respond_to?(m)`)

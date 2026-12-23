@@ -32682,6 +32682,14 @@ const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls) {
   CallPlan plan = { .vis_cell = c->ver_vis_call_cell[id] };
   return cplan_vis_cell_var(c, &plan);
 }
+/* See call_plan.h. */
+int cplan_object_mixin_answers(Compiler *c, const char *name) {
+  int oci = comp_core_class(c, CORE_OBJECT);
+  for (int k = 0; name && oci >= 0 && k < c->nclasses; k++)
+    if (comp_class_is_module(c, &c->classes[k]) && class_includes_module(c, oci, k) &&
+        call_target(c, -1, k, name, CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
 const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name) {
   char cell[32];
   int cid = -1;

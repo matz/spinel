@@ -4830,8 +4830,9 @@ void comp_add_undef(ClassInfo *ci, const char *name) {
   comp_vis_gen++;
   name_add(&ci->undefs, &ci->nundefs, &ci->cundefs, name);
 }
-void comp_add_remove(ClassInfo *ci, const char *name) {
+void comp_add_remove(Compiler *c, ClassInfo *ci, const char *name) {
   comp_vis_gen++;
+  c->has_removes = 1;
   name_add(&ci->removes, &ci->nremoves, &ci->cremoves, name);
   comp_class_shape_changed();   /* (every chain answer of the name may move past the class) */
 }

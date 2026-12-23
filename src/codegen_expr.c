@@ -7108,6 +7108,19 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
       unsupported_feature(c, id, "a Range of a Time and an end of another class: CRuby raises ArgumentError (bad value for range)");
       return 1;
     }
+    /* a number beside a String, Symbol, true/false, Array or Hash: the two
+       do not compare, CRuby's "bad value for range" once both have run. The
+       Integer builder below took a String end as a conversion (TypeError). */
+    { int lno = lr.kind != RK_BOXED && (lt == TY_STRING || lt == TY_SYMBOL || lt == TY_BOOL || ty_is_array(lt) || ty_is_hash(lt));
+      int rno = rr2.kind != RK_BOXED && (rt2 == TY_STRING || rt2 == TY_SYMBOL || rt2 == TY_BOOL || ty_is_array(rt2) || ty_is_hash(rt2));
+      if (left >= 0 && right >= 0 && ((lno && ty_is_numeric(rt2)) || (rno && ty_is_numeric(lt)))) {
+        buf_puts(b, "({ ");
+        emit_expr_for_effect(c, left, b); buf_puts(b, "; ");
+        emit_expr_for_effect(c, right, b);
+        buf_printf(b, "; sp_raise_cls(\"ArgumentError\", \"bad value for range\"); sp_range_new(0, 0, %d); })", excl);
+        return 1;
+      }
+    }
     if (ty_is_object(lt) || ty_is_object(rt2)) {
       const char *ocn = NULL;
       int oci = ty_is_object(lt) ? ty_object_class(lt) : ty_object_class(rt2);

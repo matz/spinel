@@ -14383,10 +14383,28 @@ static int dsend_subclass_cmethod(Compiler *c, int id, int cls, const char *nm) 
     if (d != cls && is_descendant(c, d, cls) && call_target(c, id, d, nm, CT_CMETHOD, NULL) >= 0) return 1;
   return 0;
 }
+/* Is self the class at `send`: in a `def self.` method, or a `def` written in a `class << self` body. A
+   Module's instance method that a class takes on is none: self there is whichever class calls it */
+static int dsend_in_cmethod(Compiler *c, int send) {
+  const Scope *s = comp_scope_of(c, send);
+  if (an_in_def_self(c, send)) return 1;
+  if (!s || !s->is_cmethod || s->is_module_function || s->class_id < 0 || s->def_node < 0 ||
+      nt_kind(c->nt, s->def_node) != NK_DefNode || nt_ref(c->nt, s->def_node, "receiver") >= 0) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[s->def_node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(c->nt, p, "expression");
+      return e >= 0 && nt_kind(c->nt, e) == NK_SelfNode;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode) return 0;
+  }
+  return 0;
+}
 static int dsend_class_recv(Compiler *c, int send, int recv) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_SelfNode && an_in_def_self(c, send)) return comp_scope_of(c, send)->class_id;
+  if (rk == NK_SelfNode && dsend_in_cmethod(c, send)) return comp_scope_of(c, send)->class_id;
   /* (self in a class or module body is that class, as a constant naming it is) */
   if (rk == NK_SelfNode) return class_body_self_ci(c, recv);
   /* `self.class` in an instance method is its class or a subclass, whose
@@ -16054,7 +16072,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          arm's call on self resolves, and the copy for a class that lacks
          the name raises NoMethodError when the arm runs
          (emit_call_const_cmethod_unanswered), as CRuby's lookup does. */
-      int self_sub = class_recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && an_in_def_self(c, id) &&
+      int self_sub = class_recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && dsend_in_cmethod(c, id) &&
                      !comp_class_is_module(c, &c->classes[class_recv]);
       if (class_recv >= 0) {
         int whole = !shaped, oc = comp_builtin_class_named(c, "Object");

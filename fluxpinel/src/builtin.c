@@ -675,7 +675,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     if (!strcmp(name, "nil?")) { *out = sp_box_bool(r.tag == SP_TAG_NIL); return 1; }
     /* dup and clone of an immediate value: the value */
     if ((!strcmp(name, "dup") || !strcmp(name, "clone")) &&
-        (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_INT || r.tag == SP_TAG_FLT || r.tag == SP_TAG_SYM)) {
+        (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_INT || r.tag == SP_TAG_FLT || r.tag == SP_TAG_SYM ||
+         sp_poly_is_rat_kind(r) || fx_is_complex(r))) {
       *out = r;
       return 1;
     }

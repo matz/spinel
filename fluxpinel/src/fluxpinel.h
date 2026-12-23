@@ -833,6 +833,7 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* complex.c */
+static int fx_is_complex(sp_RbVal v);
 static sp_RbVal fx_kernel_complex(int argc, sp_RbVal *argv, int raise);
 static int fx_complex_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_complex_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);

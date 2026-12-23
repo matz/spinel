@@ -333,6 +333,8 @@ static void fx_builtin_consts(void) {
   for (size_t i = 0; i < sizeof float_ints / sizeof float_ints[0]; i++)
     fx_const_set(fl, sp_sym_intern(float_ints[i].name), sp_box_int(float_ints[i].v));
 
+  fx_const_set(fx_builtin("Complex"), sp_sym_intern("I"), sp_box_complex(sp_complex_ii(0, 1)));
+
   FxClass *math = fx_builtin("Math");
   fx_const_set(math, sp_sym_intern("PI"), sp_box_float(M_PI));
   fx_const_set(math, sp_sym_intern("E"), sp_box_float(M_E));

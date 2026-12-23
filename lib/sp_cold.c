@@ -6842,10 +6842,17 @@ void sp_sig_trap_inline_begin(void) {
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
   sp_sig_trap_inline++;
 }
+static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];   /* (beside sp_sig_threads_default) */
+/* Fluxpinel's watch of a host build (fluxpinel/src/walk.c): the first is told
+   of a default SIGINT or SIGTERM in the handler, the second runs in the child
+   of a fork. NULL in a program that spinel compiles. */
+void (*sp_sig_dflt_told_fn)(int);
+void (*sp_sig_fork_child_fn)(void);
 void sp_sig_c_handler(int no) {
   if (no <= 0 || no >= SP_SIG_MAX) return;
   int e = errno;
   SP_ATOMIC_FETCH_ADD(&sp_sig_pending[no], 1, __ATOMIC_RELEASE);
+  if (sp_sig_dflt_told_fn && sp_sig_thr_dflt[no]) sp_sig_dflt_told_fn(no);
 #ifdef SP_THREADS
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
@@ -6885,6 +6892,12 @@ static void sp_sig_left_pending(void) {
 #endif
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 }
+/* Before the raise of a default signal: the trapped signals recorded beside it
+   run at the next safe point, whose flag the caller has cleared. */
+static void sp_sig_rest_pending(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) { sp_sig_left_pending(); return; }
+}
 /* The procs run on the main thread, where CRuby runs every trap, or on the
    trap thread, which hands a raise to main (sp_sig_thread_dispatch). Any
    other thread polls the same flag, and left to it would run the proc and
@@ -6907,15 +6920,60 @@ static int sp_sig_procs_here(void) {
    the proc's own: it waits in the count until the proc leaves, by a return
    or a jump (sp_trap_call), and runs then. */
 static int sp_sig_active[SP_SIG_MAX];
+int sp_trap_has_room(void);       /* lib/sp_exc.c */
 void sp_trap_check_depth(void);   /* lib/sp_exc.c */
+/* The signals sp_sig_hold_end_run has claimed in sp_sig_active and not run yet */
+static unsigned char sp_sig_claimed[SP_SIG_MAX];
+static int sp_sig_nclaimed;
+/* The signals sp_sig_claims_drop left and that have not run yet: a thread that
+   finds one running on another leaves the higher ones to it (sp_sig_run_pending) */
+static unsigned char sp_sig_dropped[SP_SIG_MAX];
 void sp_sig_proc_left(int no) {
+  int dropped = sp_sig_dropped[no];
+  if (dropped) sp_sig_dropped[no] = 0;
   SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
-  if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
+  if (!dropped && !SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 #ifdef SP_THREADS
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
 #endif
+}
+/* A raise leaves sp_sig_hold_end_run: what it claimed and has not run goes to
+   the next safe point or to the trap thread. All of it is free before the
+   hold ends, and sp_sig_drops tells a scan of the trap thread that has passed
+   one of them to start again, so the order stays. Called where a trap proc
+   leaves by a jump (sp_trap_call), so only main's jump counts. */
+static unsigned sp_sig_drops;
+void sp_sig_hold_begin(void);
+void sp_sig_hold_end(void);
+void sp_sig_claims_drop(void) {
+  if (!sp_sig_nclaimed) return;
+#ifdef SP_THREADS
+  if (sp_Thread_current() != sp_Thread_main()) return;
+#endif
+  sp_sig_hold_begin();
+  sp_sig_drops++;
+  sp_sig_nclaimed = 0;
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (sp_sig_claimed[no]) {
+      sp_sig_claimed[no] = 0;
+      sp_sig_dropped[no] = 1;
+      SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
+    }
+  sp_sig_left_pending();
+  sp_sig_hold_end();
+}
+static void sp_sig_run_one(int no, sp_Proc *p) {
+  sigset_t m; sigemptyset(&m); sigaddset(&m, no);
+#ifdef SP_THREADS
+  pthread_sigmask(SIG_BLOCK, &m, NULL);
+#elif !defined(SP_NO_SIGNALS)
+  sigprocmask(SIG_BLOCK, &m, NULL);
+#endif
+  sp_trap_call(p, no);
+  sp_sig_unblock(no, 0);
+  sp_sig_proc_left(no);
 }
 /* Run the procs of the signals delivered since the last call. Deliveries of
    one signal that arrive before its proc runs are one run, as the kernel
@@ -6932,9 +6990,11 @@ void sp_sig_run_pending(void) {
   sp_sig_take_end();
   sp_gc_poll_run();   /* (a collection sp_gc_alloc_nogc asked of this safe point) */
   /* a recorded default SIGINT / SIGTERM first: its raise leaves */
-  if (dno) sp_sig_default_raiser(dno);
+  if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
   if (!here) return;   /* (the flag stays up for main or the trap thread) */
+  unsigned drops = SP_ATOMIC_LOAD(&sp_sig_drops, __ATOMIC_ACQUIRE);
   for (int no = 1; no < SP_SIG_MAX; no++) {
+    if (sp_sig_dropped[no] && SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE)) return;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     /* the proc of this signal runs now: sp_sig_proc_left raises the flag again.
        The depth check sp_trap_call makes first is made here, before the
@@ -6951,20 +7011,19 @@ void sp_sig_run_pending(void) {
       if (SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) sp_sig_left_pending(); else sp_sig_proc_left(no);
       return;
     }
+    if (sp_sig_drops != drops) {   /* (a lower one that main had claimed is free) */
+      drops = sp_sig_drops;
+      SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
+      sp_sig_take_end();
+      no = 0;
+      continue;
+    }
     int n = SP_ATOMIC_EXCHANGE(&sp_sig_pending[no], 0, __ATOMIC_ACQUIRE);
     sp_sig_take_end();
     sp_Proc *p = n ? (sp_Proc *)sp_trap_proc[no] : NULL;
     /* (nothing to run: a delivery recorded since the exchange is re-signalled) */
     if (!p) { sp_sig_proc_left(no); continue; }
-    sigset_t m; sigemptyset(&m); sigaddset(&m, no);
-#ifdef SP_THREADS
-    pthread_sigmask(SIG_BLOCK, &m, NULL);
-#elif !defined(SP_NO_SIGNALS)
-    sigprocmask(SIG_BLOCK, &m, NULL);
-#endif
-    sp_trap_call(p, no);
-    sp_sig_unblock(no, 0);
-    sp_sig_proc_left(no);
+    sp_sig_run_one(no, p);
   }
 }
 /* SP_SIG_BLOCKING, with sp_sig_async_ok raised: a default signal recorded
@@ -7011,11 +7070,52 @@ void sp_sig_hold_end(void) {
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
 #endif
 }
+static int sp_sig_take_held_begin(void) {
+  SP_ATOMIC_FETCH_ADD(&sp_sig_taking, 1, __ATOMIC_SEQ_CST);
+  if (SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST) == 1) return 1;
+  SP_ATOMIC_FETCH_SUB(&sp_sig_taking, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+/* Ends the caller's hold on the main thread and runs the signals that waited
+   for it right here. Each one is claimed before the hold drops, so the trap
+   thread cannot run one beside the caller or after the caller moves on. */
+void sp_sig_hold_end_run(void) {
+  if (!sp_sig_procs_here() || !sp_sig_take_held_begin()) {
+    sp_sig_hold_end();
+    return;
+  }
+  SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
+  int dno = sp_sig_default_raiser ? sp_sig_default_take() : 0;
+  for (int no = 1; !dno && no < SP_SIG_MAX; no++) {
+    int idle = 0;
+    if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
+    if (!SP_ATOMIC_CAS(&sp_sig_active[no], &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+    sp_sig_claimed[no] = 1;
+    sp_sig_nclaimed++;
+  }
+  sp_sig_take_end();
+  sp_sig_hold_end();
+  sp_gc_poll_run();
+  if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
+  for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
+    if (!sp_sig_claimed[no]) continue;
+    if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
+    sp_sig_claimed[no] = 0;
+    sp_sig_nclaimed--;
+    /* (read after the collection above, which could free a proc that another
+       thread has just replaced) */
+    int n = SP_ATOMIC_EXCHANGE(&sp_sig_pending[no], 0, __ATOMIC_ACQUIRE);
+    sp_Proc *p = n ? (sp_Proc *)sp_trap_proc[no] : NULL;
+    if (p) sp_sig_run_one(no, p); else sp_sig_proc_left(no);
+  }
+  sp_sig_run_pending();
+}
 /* The child of a fork made while another thread was in sp_process_spawn:
    that spawn is the parent's, and nothing in the child would end its hold. */
 void sp_sig_fork_child(void) {
   SP_ATOMIC_STORE(&sp_sig_hold, 0, __ATOMIC_SEQ_CST);
   SP_ATOMIC_STORE(&sp_sig_taking, 0, __ATOMIC_SEQ_CST);
+  if (sp_sig_fork_child_fn) sp_sig_fork_child_fn();
 }
 /* Is a proc set for a signal (EXIT aside)? A child wait of a program with
    one thread polls while one is, so the proc runs in the wait
@@ -7028,14 +7128,26 @@ int sp_sig_trap_set(void) {
 /* The threaded runtime's trap thread: parks on the wake pipe the handler
    writes, and runs the procs (sp_sig_thread_dispatch hands a raise out of
    one to the main thread, where CRuby raises it). */
+int sp_fd_up(int fd);   /* lib/sp_io.c */
+void sp_sched_sleep(double seconds);
 static void sp_sig_thread_body(sp_Fiber *f) {
   (void)f;
   sp_sig_trap_thread = sp_Thread_current();
   for (;;) {
     sp_io_wait_fd_readable(sp_sig_wake[0]);
     char buf[64];
-    while (SP_SIG_BLOCKING(read(sp_sig_wake[0], buf, sizeof buf)) > 0) {}
+    ssize_t n;
+    while ((n = SP_SIG_BLOCKING(read(sp_sig_wake[0], buf, sizeof buf))) > 0) {}
+    if (n == 0 || (errno != EAGAIN && errno != EINTR)) break;
     sp_sig_thread_dispatch();
+  }
+  /* C code of the program closed the pipe: the handler sets the flag again,
+     and this thread looks at it from time to time */
+  SP_ATOMIC_STORE(&sp_sig_wake[1], -1, __ATOMIC_RELEASE);
+  sp_sig_wake[0] = -1;
+  for (;;) {
+    sp_sig_thread_dispatch();
+    sp_sched_sleep(0.05);
   }
 }
 static int sp_sig_thread_started;
@@ -7043,7 +7155,7 @@ static void sp_sig_thread_start(void) {
   if (sp_sig_thread_started) return;
   int pf[2];
   if (sp_io_make_pipe(pf) != 0) return;
-  for (int e = 0; e < 2; e++) { int fl = fcntl(pf[e], F_GETFL, 0); if (fl >= 0) fcntl(pf[e], F_SETFL, fl | O_NONBLOCK); }
+  for (int e = 0; e < 2; e++) { pf[e] = sp_fd_up(pf[e]); int fl = fcntl(pf[e], F_GETFL, 0); if (fl >= 0) fcntl(pf[e], F_SETFL, fl | O_NONBLOCK); }
   sp_sig_wake[0] = pf[0];
   SP_ATOMIC_STORE(&sp_sig_wake[1], pf[1], __ATOMIC_RELEASE);   /* the handler writes it from here on */
   { extern int sp_sched_single_worker(void); SP_ATOMIC_STORE(&sp_sig_flag_main_too, sp_sched_single_worker(), __ATOMIC_RELAXED); }
@@ -7125,7 +7237,18 @@ static unsigned char sp_trap_method_given[SP_SIG_MAX];
    does. sp_sig_thr_dflt marks a signal whose proc is that one: it reads back
    as "DEFAULT", and a "DEFAULT" command puts it back. */
 static void (*sp_sig_thr_raiser)(int);
-static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];
+int sp_sig_is_thr_dflt(int no) { return sp_sig_thr_dflt[no]; }
+/* A trap proc of the program runs, and the other signals wait for its end */
+int sp_sig_trap_runs(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE) && !sp_sig_thr_dflt[no]) return 1;
+  return 0;
+}
+/* A delivery of such a signal that no thread has turned into its raise yet */
+int sp_sig_dflt_waits(int no) {
+  return sp_sig_thr_dflt[no] && (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE) ||
+                                 SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE));
+}
 static sp_int sp_sig_thr_int_fn(void *cap, sp_int argc, sp_int *args) {
   (void)cap; (void)argc; (void)args;
   sp_sig_thr_raiser(SIGINT);
@@ -9558,12 +9681,28 @@ sp_PolyArray *sp_io_pipe(void) {
   sp_PolyArray_push(a, sp_box_obj(sp_io_pipe_writer(fds[1]), SP_BUILTIN_IO));
   return a;
 }
+/* A descriptor the runtime holds for itself, which IO.for_fd refuses as CRuby
+   does its own: a close would stop the scheduler or the trap thread, and
+   their bytes would go to the file that takes the number. */
+int (*sp_fd_owned_fn)(int);   /* Fluxpinel's own, or NULL */
+static int sp_fd_owned(int fd) {
+  if (fd < 0) return 0;
+#ifdef SP_THREADS
+  extern int sp_sched_owns_fd(int fd);
+  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1] || sp_sched_owns_fd(fd)) return 1;
+#endif
+  return sp_fd_owned_fn && sp_fd_owned_fn(fd);
+}
+void sp_io_check_fd(int fd) {
+  if (sp_fd_owned(fd)) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+}
 /* IO.for_fd(fd, mode): wrap a descriptor the program already owns. autoclose
    false leaves the fd open when the handle is collected, which is the point of
    the call -- the fd usually belongs to something else. */
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROOT_STR(mode);
   if (fd < 0 || fcntl((int)fd, F_GETFD) < 0)
     sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+  sp_io_check_fd((int)fd);
   /* No mode given: derive it from the descriptor's own access mode, as
      CRuby does -- the old fixed "r" default made fdopen fail outright on a
      write-only fd (a sysopen'd O_WRONLY FIFO, #4208). */

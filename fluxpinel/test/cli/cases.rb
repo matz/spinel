@@ -137,8 +137,7 @@ CLI_CASES = [
   { args: ["-e", "puts RbConfig.ruby"], out: /\A\/.*\/fluxpinel\n\z/ },
   { args: ["-e", "p RUBY_RELEASE_DATE, RUBY_REVISION.size, RUBY_COPYRIGHT.start_with?('ruby - Copyright')"],
     out: /\A"\d{4}-\d\d-\d\d"\n40\ntrue\n\z/ },
-  # SIGINT and SIGTERM with no trap, which the standalone command raises
-  # (the host build leaves the signals to its host)
+  # SIGINT and SIGTERM with no trap
   { args: ["signal_default.rb"] },
   { args: ["stdin_signal.rb"] },
   # a wrong command line

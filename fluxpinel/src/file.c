@@ -1461,6 +1461,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       /* a descriptor that is not open is CRuby's Errno::EBADF, before the
          stream is made (the runtime's fdopen would say IOError) */
       if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+      sp_io_check_fd(fd);
       /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
          write-only descriptor would fail to open */
       const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);

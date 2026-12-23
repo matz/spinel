@@ -463,6 +463,14 @@ static int fx_sig_release(FxFrameStack *s) {
   return 1;
 }
 
+static void fx_sig_release_run(FxFrameStack *s) {
+  extern void sp_sig_hold_end_run(void);
+  extern volatile int sp_sig_hold;
+  if (!s->sig_held) return;
+  s->sig_held = 0;
+  if (sp_sig_hold > 0) FX_UNLOCKED(sp_sig_hold_end_run());
+}
+
 /* A Fiber#raise into a method that yields is raised at the yield. The
    count of the fiber is given back once, also when the yield raises. */
 static int fx_defer_release(FxFrameStack *s) {
@@ -477,10 +485,9 @@ static void fx_defer_hold(FxFrameStack *s) {
   sp_fiber_defer_inject();
 }
 
-static int fx_bt_raise_end(FxFrameStack *s) {
+static void fx_bt_raise_end(FxFrameStack *s) {
   s->in_bt_raise = 0;
   fx_defer_release(s);
-  return fx_sig_release(s);
 }
 
 static void fx_exc_set_locs(sp_Exception *e, sp_RbVal locs) {
@@ -521,7 +528,6 @@ static void fx_bt_raise(sp_RbVal v) {
   s->in_bt_raise = 1;
   fx_defer_hold(s);
   if (sp_Thread_current() == sp_Thread_main()) fx_sig_hold(s);
-  volatile int held = 0;
   /* an error in one of the methods is dropped, as in CRuby */
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -531,19 +537,26 @@ static void fx_bt_raise(sp_RbVal v) {
       fx_invoke(m, v, 1, &bt);
     }
     sp_exc_top--;
-    held = fx_bt_raise_end(s);
+    fx_bt_raise_end(s);
   } else {
     FX_TRY_LANDED(depth);
-    held = fx_bt_raise_end(s);
-    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_bt_raise_end(s);
+    if (sp_unwind_kind != SP_UNWIND_NONE) { fx_sig_release(s); sp_unwind_resume(); }
     /* a fiber or thread that kills itself is no error to drop */
-    if (!strcmp(fx_caught().cls, "FiberKillSignal")) fx_reraise(fx_caught());
+    if (!strcmp(fx_caught().cls, "FiberKillSignal")) { fx_sig_release(s); fx_reraise(fx_caught()); }
   }
   /* (a set_backtrace of Strings, which super reaches, drops them) */
   if (told) fx_exc_set_locs(e, locs);
+  if (L.ctl != FX_CTL_NONE) { fx_sig_release(s); return; }
   /* what waited is raised in the place of v */
-  sp_fiber_fire_inject_at_check();
-  if (held && SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending();
+  if (sp_fiber_inject_pending(sp_fiber_current) || sp_fiber_pending_interrupt(NULL)) {
+    const int held = fx_sig_release(s);
+    sp_fiber_fire_inject_at_check();
+    if (held) FX_UNLOCKED(sp_sig_run_pending());
+  } else {
+    fx_sig_release_run(s);
+    sp_fiber_fire_inject_at_check();
+  }
 }
 
 /* A frame that ends pops its entry. A raise skips this cleanup; the
@@ -2033,36 +2046,74 @@ static sp_int fx_trap_fn(void *cap, sp_int argc, sp_int *args) {
   return 0;
 }
 
-#if !defined(FX_KERNEL) && defined(SP_THREADS)
-/* SIGINT and SIGTERM with no trap, in a program with a thread. The default
-   handler of the runtime (main.c) raises in the OS thread that gets the
-   signal, or records it for the next poll. With a second thread the main
-   thread can wait where neither holds (TCPServer#accept beside a thread
-   that sleeps), and the signal did nothing: the program did not end.
+#ifdef SP_THREADS
+/* SIGINT and SIGTERM with no trap, where the raise does not reach the main
+   thread. The standalone command raises in the OS thread that gets the
+   signal, or records it for the next poll (main.c). With a second thread the
+   main thread can wait where neither holds (TCPServer#accept beside a thread
+   that sleeps). A host build hands the raise to the main thread through the
+   trap thread of the runtime, and main does not take it inside a long C call
+   (a File#flock, the digits of a large Integer) or while another thread holds
+   the walker lock in one. The program did not end.
 
-   The first Thread.new starts a watch. The handler tells the watch of the
-   signal, then does what the handler of the runtime does. The watch is an
-   OS thread that is no thread of the runtime. It waits FX_SIG_WATCH_SEC,
-   and when the signal still waits for its raise, it ends the process with
-   the default of the system, as AOT code with a thread ends (a program
-   with threads keeps the default of the system there). A raise in that
-   time is the one of CRuby, and the watch does nothing. A trap of the
-   program takes the place of the handler.
+   A watch ends it: an OS thread that is no thread of the runtime. The handler
+   tells it of the signal. It looks at the program FX_SIG_WATCH_TICKS times in
+   FX_SIG_WATCH_SEC, and when the raise waited each time, it ends the process
+   with the default of the system. A raise in that time is the one of CRuby,
+   and the watch does nothing. It also does nothing while the program holds
+   the signal back: set_backtrace runs (fx_bt_raise), the block of a trap
+   runs, or a Thread.handle_interrupt mask is on.
 
-   The trap thread of the runtime could give the raise to the main thread,
-   but a thread that waits for signals stops the deadlock check of
-   Thread#join. */
+   The first Thread.new starts the watch of the standalone command, whose trap
+   thread could give the raise to the main thread, but a thread that waits for
+   signals stops the deadlock check of Thread#join. The watch of a host build
+   starts with Fluxpinel, since its kernel can compute with no poll, and again
+   in the child of a fork. */
 #define FX_SIG_WATCH_SEC 1
+#define FX_SIG_WATCH_TICKS 20
 static int fx_sig_watch_pipe[2] = { -1, -1 };
+static pid_t fx_sig_watch_owner;   /* the process of the watch: the child of a fork has none */
+enum { FX_SIG_REACHED, FX_SIG_WAITS, FX_SIG_HELD };
 
-static void fx_sig_watch_handler(int no) {
+static void fx_sig_watch_tell(int no) {
+  if (fx_sig_watch_owner != getpid()) return;
   int e = errno;
   char b = (char)no;
   ssize_t w = write(fx_sig_watch_pipe[1], &b, 1);
   (void)w;
   errno = e;
-  sp_sig_default_handler(no);
 }
+
+#ifdef FX_KERNEL
+extern int sp_sig_dflt_waits(int no);         /* lib/sp_cold.c */
+extern int sp_sig_trap_runs(void);
+extern int sp_sched_unreached(int ending);    /* lib/sp_sched.c */
+static volatile int fx_sig_told;   /* the last signal the watch was told of */
+static volatile int fx_sig_ending;
+static volatile unsigned fx_sig_tells;   /* how many times it was told, */
+static unsigned fx_sig_heard;            /* and how many of them it has read */
+
+static int fx_sig_state(int no) {
+  static unsigned turns;
+  if (SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) return FX_SIG_HELD;
+  /* a second signal ends a program whose trap block does not end */
+  if (sp_sig_trap_runs() && fx_sig_tells == fx_sig_heard) return FX_SIG_HELD;
+  if (sp_sig_dflt_waits(no)) return FX_SIG_WAITS;
+  int u = sp_sched_unreached(fx_sig_ending);
+  if (u) return u == 1 ? FX_SIG_WAITS : FX_SIG_HELD;
+  /* main has the raise and waits for the walker lock: a lock that goes from
+     thread to thread comes to main */
+  if (!SP_ATOMIC_LOAD(&fx_lock_main_waits, __ATOMIC_ACQUIRE)) return FX_SIG_REACHED;
+  unsigned was = turns;
+  turns = SP_ATOMIC_LOAD(&fx_lock_turns, __ATOMIC_ACQUIRE);
+  return turns == was ? FX_SIG_WAITS : FX_SIG_HELD;
+}
+#else
+static int fx_sig_state(int no) {
+  if (!sp_sig_default_pending[no == SIGTERM]) return FX_SIG_REACHED;
+  return SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST) ? FX_SIG_HELD : FX_SIG_WAITS;
+}
+#endif
 
 static void *fx_sig_watch_body(void *arg) {
   (void)arg;
@@ -2071,25 +2122,40 @@ static void *fx_sig_watch_body(void *arg) {
     ssize_t n = read(fx_sig_watch_pipe[0], &b, 1);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) return NULL;
-    struct timespec ts = { FX_SIG_WATCH_SEC, 0 };
-    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
-    int no = (unsigned char)b;
-    if (!sp_sig_default_pending[no == SIGTERM]) continue;
+#ifdef FX_KERNEL
+    fx_sig_heard++;
+#endif
+    int no = (unsigned char)b, waits = 0, reached = 0;
+    /* (a raise on its way is in no place for a moment, so one look that
+       finds none does not end the watch of this signal) */
+    while (waits < FX_SIG_WATCH_TICKS && reached < FX_SIG_WATCH_TICKS) {
+      struct timespec ts = { 0, FX_SIG_WATCH_SEC * 1000000000L / FX_SIG_WATCH_TICKS };
+      while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
+      int st = fx_sig_state(no);
+      waits = st == FX_SIG_WAITS ? waits + 1 : 0;
+      reached = st == FX_SIG_REACHED ? reached + 1 : 0;
+    }
+    if (!waits) continue;
     signal(no, SIG_DFL);
     kill(getpid(), no);
   }
 }
 
-static void fx_sig_defaults_threaded(void) {
-  /* once for each process: the child of a fork has no watch of its own,
-     and its pipe is the one of the parent */
-  static pid_t owner;
-  if (owner == getpid()) return;
-  if (owner) { close(fx_sig_watch_pipe[0]); close(fx_sig_watch_pipe[1]); }
-  owner = getpid();
-  if (pipe(fx_sig_watch_pipe) != 0) return;
-  for (int e = 0; e < 2; e++) fcntl(fx_sig_watch_pipe[e], F_SETFD, FD_CLOEXEC);
+/* Starts the watch once for each process; 0 when there is none. */
+static int fx_sig_watch_start(void) {
+  if (fx_sig_watch_owner == getpid()) return 1;
+  /* (the pipe of a child is the one of its parent) */
+  if (fx_sig_watch_owner) { close(fx_sig_watch_pipe[0]); close(fx_sig_watch_pipe[1]); }
+  fx_sig_watch_owner = 0;
+  if (pipe(fx_sig_watch_pipe) != 0) return 0;
+  for (int e = 0; e < 2; e++) {
+    /* out of the way of a program that names low descriptors (spawn with 3 => io) */
+    int up = fcntl(fx_sig_watch_pipe[e], F_DUPFD_CLOEXEC, 100);
+    if (up >= 0) { close(fx_sig_watch_pipe[e]); fx_sig_watch_pipe[e] = up; }
+    else fcntl(fx_sig_watch_pipe[e], F_SETFD, FD_CLOEXEC);
+  }
   fcntl(fx_sig_watch_pipe[1], F_SETFL, O_NONBLOCK);
+  fx_sig_watch_owner = getpid();
   /* the watch gets no signal: each one goes to a thread of the program */
   sigset_t all, old;
   sigfillset(&all);
@@ -2097,8 +2163,83 @@ static void fx_sig_defaults_threaded(void) {
   pthread_t th;
   int made = pthread_create(&th, NULL, fx_sig_watch_body, NULL) == 0;
   pthread_sigmask(SIG_SETMASK, &old, NULL);
-  if (!made) return;
-  pthread_detach(th);
+  if (made) pthread_detach(th);
+  return made;
+}
+
+#ifdef FX_KERNEL
+static void fx_sig_told_host(int no) {
+  fx_sig_told = no;
+  SP_ATOMIC_FETCH_ADD(&fx_sig_tells, 1, __ATOMIC_RELAXED);
+  fx_sig_watch_tell(no);
+}
+
+/* The end of the process. An at_exit block that ends by a SignalException
+   decides the end of the program, as in CRuby, by its signal and not by a
+   status. (One that main raised has ended the process before this.) */
+static void *fx_sig_end_parent;   /* what ended the parent of a fork, at the fork */
+static void fx_sig_exit(void) {
+  sp_Exception *e = (sp_Exception *)sp_at_exit_errinfo;
+  if (e && e != fx_sig_end_parent) sp_exc_resignal(sp_exc_signal_of(e->cls_name, e->msg, e));
+}
+
+static int fx_sig_owns_fd(int fd) {
+  return fx_sig_watch_owner && (fd == fx_sig_watch_pipe[0] || fd == fx_sig_watch_pipe[1]);
+}
+
+static void fx_sig_fork_child(void) {
+  fx_sig_told = 0;
+  fx_sig_tells = fx_sig_heard = 0;
+  fx_sig_end_parent = sp_at_exit_errinfo;
+  fx_sig_watch_start();
+}
+
+/* The end of the program kills the other threads and waits for them. After a
+   signal, the watch looks at that wait too: a thread in a long C call does
+   not take its kill. */
+static void (*fx_exc_kill_threads)(void);
+static void fx_sig_end_begin(void) {
+  fx_sig_ending = 1;
+  if (fx_sig_told) fx_sig_told_host(fx_sig_told);
+}
+static void fx_sig_kill_threads(void) {
+  fx_sig_end_begin();
+  if (fx_exc_kill_threads) fx_exc_kill_threads();
+}
+
+/* The threaded default of the runtime, with the watch. A trap that the kernel
+   set, an ignored signal, and a handler that C code of the kernel set with
+   sigaction stay. */
+static void fx_sig_defaults_host(void) {
+  extern void (*sp_sig_dflt_told_fn)(int);
+  extern void (*sp_sig_fork_child_fn)(void);
+  extern int (*sp_fd_owned_fn)(int);
+  extern int sp_fd_floor;
+  extern void (*sp_exc_kill_threads_fn)(void);
+  static const int sigs[] = { SIGINT, SIGTERM };
+  struct sigaction old[2];
+  for (int i = 0; i < 2; i++) sigaction(sigs[i], NULL, &old[i]);
+  if (fx_sig_watch_start()) {
+    sp_sig_dflt_told_fn = fx_sig_told_host;
+    fx_exc_kill_threads = sp_exc_kill_threads_fn;
+    sp_exc_kill_threads_fn = fx_sig_kill_threads;
+  }
+  sp_sig_fork_child_fn = fx_sig_fork_child;
+  sp_fd_owned_fn = fx_sig_owns_fd;
+  sp_fd_floor = 100;   /* the trap thread starts here, and not at the first Thread.new */
+  atexit(fx_sig_exit);
+  sp_sig_install_thread_defaults();
+  for (int i = 0; i < 2; i++)
+    if (old[i].sa_handler != SIG_DFL) sigaction(sigs[i], &old[i], NULL);
+}
+#else
+static void fx_sig_watch_handler(int no) {
+  fx_sig_watch_tell(no);
+  sp_sig_default_handler(no);
+}
+
+static void fx_sig_defaults_threaded(void) {
+  if (!fx_sig_watch_start()) return;
   static const int sigs[] = { SIGINT, SIGTERM };
   for (int i = 0; i < 2; i++) {
     struct sigaction sa;
@@ -2108,6 +2249,7 @@ static void fx_sig_defaults_threaded(void) {
     sigaction(sigs[i], &sa, NULL);
   }
 }
+#endif
 #endif
 
 /* trap(sig) { }, trap(sig, handler) and Signal.trap: the runtime keeps

@@ -1028,6 +1028,17 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = sp_box_nil();
       return 1;
     }
+    /* a thread that waits for the walker lock waits for its turn to run, and does not sleep. The lock is asked
+       about after the state, as the thread can start to wait for it in between. */
+    if (argc == 0 && (FX_IS("stop?") || FX_IS("status"))) {
+      const int stop = name[2] == 'o';
+      sp_RbVal v = stop ? sp_box_bool(sp_Thread_stop_p(t)) : sp_Thread_status(t);
+      if (stop ? v.v.b : fx_is_string(v)) {
+        if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : sp_box_str_new(sp_str_dup("run"));
+      }
+      *out = v;
+      return 1;
+    }
     /* fiber-local slots (t->tls) and thread-local variables (t->tvars). The generated wrapper answers a slot
        with a Symbol as its key. */
     int sym_key = argc >= 1 && argv[0].tag == SP_TAG_SYM;

@@ -38578,7 +38578,12 @@ int desugar_builtin_scalar_defs(Compiler *c) {
        mark in its place, and where it is the latest one a call in a def, a
        block or a lambda takes no copy */
     int closure = id >= n0 || site_closure[id];
-    if (closure && multi &&
+    /* (the program's only def of a name the class's builtin answers, `class Integer; def succ`: a call in a def, a
+       block or a lambda that may run ahead of it takes the ordinary path, whose entry answers the builtin's until
+       the def has run, lr_late_asked, as a reopened String's does) */
+    int own_builtin = !multi && !nt_int(nt, gd, "bx_opaque", 0) && cn0 && builtin_method_known(sp_bx_class_name[bx], cn0) &&
+                      sp_builtin_extra_name_index(bx, cn0) < 0;
+    if (closure && (multi || own_builtin) &&
         (id >= n0 || !bx_closure_settled(c, &A, site_closure[id] - 1, gd))) continue;
     if (nt_int(nt, gd, "bx_opaque", 0) && (closure || !multi)) continue;
     int nver = 0, *ord = NULL;

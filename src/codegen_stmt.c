@@ -8589,7 +8589,8 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
       }
       else if (cr.kind != RK_BOXED &&
                ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
-                (ct == TY_RATIONAL && ty_is_int_or_float(pt)))) {
+                (ct == TY_RATIONAL && ty_is_int_or_float(pt)) ||
+                (ct == TY_COMPLEX && pt == TY_BIGINT))) {
         buf_puts(b, "sp_poly_eq(");
         emit_boxed(c, cond, b);
         buf_puts(b, ", ");
@@ -8604,9 +8605,9 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_boxed_text(c, pt, sref2, b);
         buf_puts(b, ")");
       }
-      /* A native Rational pattern cannot equal a nonnumeric builtin.
-         Still run a computed pattern for its effects. */
-      else if (ct == TY_RATIONAL && cr.kind != RK_BOXED) {
+      /* A native Rational or Complex pattern cannot equal a nonnumeric
+         builtin. Still run a computed pattern for its effects. */
+      else if ((ct == TY_RATIONAL || ct == TY_COMPLEX) && cr.kind != RK_BOXED) {
         buf_puts(b, "((void)(");
         emit_expr_for_effect(c, cond, b);
         buf_puts(b, "), 0)");
@@ -9500,13 +9501,6 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
             long long den = big ? 0 : rden ? atoll(rden) : 1;
             long long num = big ? 0 : rnum ? atoll(rnum) : 0;
             if (den == 1) buf_printf(b, "(_t%d == %lldLL)", t, num);
-            else buf_puts(b, "0");
-          }
-          /* ImaginaryNode: `when 0i` -- Complex(0,imag); integer matches only if imag==0 */
-          else if (cnk == NK_ImaginaryNode) {
-            int numnode = nt_ref(nt, conds[j], "numeric");
-            long long imval = numnode >= 0 ? (long long)nt_int(nt, numnode, "value", 0) : -1;
-            if (imval == 0) buf_printf(b, "(_t%d == 0LL)", t);
             else buf_puts(b, "0");
           }
           else {

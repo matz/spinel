@@ -14370,6 +14370,10 @@ static int gvars_listed_name(const char *n) {
   return 1;
 }
 
+static int gvars_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 static int desugar_global_variables(Compiler *c) {
   static const char *const initial[] = {
     "$-i", "$*", "$-v", "$!", "$;", "$$", "$VERBOSE", "$?", "$-w", "$PROGRAM_NAME", "$DEBUG", "$:", "$-I",
@@ -14381,7 +14385,7 @@ static int desugar_global_variables(Compiler *c) {
     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableTargetNode,
   };
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, *calls = NULL, ncalls = 0, cap = 0;
+  int n = 0, *calls = NULL, ncalls = 0, cap = 0, no_kernel = -1;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i], recv = nt_ref(nt, id, "receiver"), argc = 0;
@@ -14390,8 +14394,8 @@ static int desugar_global_variables(Compiler *c) {
     if (argc) continue;
     if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && nt_ignore_visibility(nt, id))) {
       /* (a BasicObject self has no Kernel: left to raise) */
-      if (std_stream_bare_call_own(c, id, "global_variables") ||
-          cplan_self_may_lack_kernel(c, "global_variables")) continue;
+      if (no_kernel < 0) no_kernel = cplan_self_may_lack_kernel(c, "global_variables");
+      if (no_kernel || std_stream_bare_call_own(c, id, "global_variables")) continue;
     }
     else {
       const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
@@ -14412,13 +14416,15 @@ static int desugar_global_variables(Compiler *c) {
     NT_FOREACH_KIND(nt, named[k], g) {
       const char *gn = nt_str(nt, g, "name");
       if (!gvars_listed_name(gn)) continue;
-      int seen = 0;
-      for (int j = 0; j < nnames && !seen; j++) seen = sp_streq(names[j], gn);
-      if (seen) continue;
       SP_VEC_ENSURE(names, cnames, nnames + 1, 64);
       names[nnames++] = gn;
     }
   }
+  qsort(names, (size_t)nnames, sizeof *names, gvars_name_cmp);
+  int kept = 0;
+  for (int j = 0; j < nnames; j++)
+    if (!kept || !sp_streq(names[kept - 1], names[j])) names[kept++] = names[j];
+  nnames = kept;
   /* (copies: new nodes may move the strings the table holds) */
   for (int j = 0; j < nnames; j++) names[j] = strdup(names[j]);
   int *el = sp_xmalloc(sizeof *el * (size_t)(nnames + 9));

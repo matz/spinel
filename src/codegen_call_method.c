@@ -3232,43 +3232,27 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        answered `m.call(3)`), so invoke it once per value, materializing the
        full (fixed + splatted) argument list for a runtime count. */
     if (adapter_push && (any_splat_arg || argc != 1)) {
-      /* (a frozen Array refuses push with no value too, as CRuby's does: the
-         adapter, which checks, is called once per value) */
+      /* Every value is evaluated first, into one rooted array, as CRuby
+         evaluates the arguments before push looks at its receiver: a frozen
+         Array refuses only then, with no value too (the adapter, which
+         checks, is called once per value) */
+      int tflat = emit_bm_flat_args(c, argv, argc, b);
       const char *fk = array_kind(adapter_ty);
       if (fk)
         buf_printf(b, "{ sp_%sArray *_f = (sp_%sArray *)_t%d->self; if (_f && _f->frozen) sp_raise_frozen_array_at(_f, %s); } ",
                    fk, fk, tr, adapter_ty == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY" : "SP_BUILTIN_INT_ARRAY");
-      if (any_splat_arg) {
-        int tflat = emit_bm_flat_args(c, argv, argc, b);
-        int ti = ++g_tmp;
-        buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) { sp_RbVal _e = _t%d->data[_t%d]; ",
-                   ti, ti, tflat, ti, tflat, ti);
-        if (poly_abi)
-          buf_printf(b, "((sp_RbVal (*)(void *, sp_RbVal))(uintptr_t)_t%d->fn)((void *)_t%d->self, _e); ", tr, tr);
-        else {
-          char _ak = adapter_arg_kind(adapter_ty, 1, 0, 0);
-          buf_printf(b, "((sp_int (*)(void *, sp_int))(uintptr_t)_t%d->fn)((void *)_t%d->self, ", tr, tr);
-          emit_adapter_arg_boxed("_e", _ak, b);
-          buf_puts(b, "); ");
-        }
-        buf_puts(b, "} ");
-      }
+      int ti = ++g_tmp;
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) { sp_RbVal _e = _t%d->data[_t%d]; ",
+                 ti, ti, tflat, ti, tflat, ti);
+      if (poly_abi)
+        buf_printf(b, "((sp_RbVal (*)(void *, sp_RbVal))(uintptr_t)_t%d->fn)((void *)_t%d->self, _e); ", tr, tr);
       else {
-        for (int k = 0; k < argc; k++) {
-          int tv = ++g_tmp;
-          if (poly_abi) { buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[k], b); }
-          else {
-            char _ak = adapter_arg_kind(adapter_ty, 1, 0, k);
-            buf_printf(b, "sp_int _t%d = ", tv);
-            emit_adapter_arg_static(c, argv[k], _ak, b);
-          }
-          buf_puts(b, "; ");
-          if (poly_abi)
-            buf_printf(b, "((sp_RbVal (*)(void *, sp_RbVal))(uintptr_t)_t%d->fn)((void *)_t%d->self, _t%d); ", tr, tr, tv);
-          else
-            buf_printf(b, "((sp_int (*)(void *, sp_int))(uintptr_t)_t%d->fn)((void *)_t%d->self, _t%d); ", tr, tr, tv);
-        }
+        char _ak = adapter_arg_kind(adapter_ty, 1, 0, 0);
+        buf_printf(b, "((sp_int (*)(void *, sp_int))(uintptr_t)_t%d->fn)((void *)_t%d->self, ", tr, tr);
+        emit_adapter_arg_boxed("_e", _ak, b);
+        buf_puts(b, "); ");
       }
+      buf_puts(b, "} ");
       /* push answers the receiver array itself. An adapter call has no
          target scope, so the analyzer types `.call` poly and the caller may
          dispatch on the result; box it here like the generic Method-call

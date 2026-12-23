@@ -41965,6 +41965,9 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     int op = sp_streq(od, "[]");
     if (!(is_class && sp_streq(od, "new")) && !(is_struct && op)) continue;
     if (oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
+    /* (a name the class answers anyway, `name`, answers the builtin's where
+       the alias is not made: left to the alias's presence flag) */
+    if (core_class_value_answers("Class#", nw) || (is_struct && core_class_value_answers("Struct", nw))) continue;
     { int dup = 0; for (int id = 0; id < n0 && !dup; id++) dup = nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), nw); if (dup) continue; }
     const char *nwc = nt_name_hold(nt, nw);
     /* (a Struct class's `[]` is its `new`) */

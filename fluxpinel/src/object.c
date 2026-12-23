@@ -5230,8 +5230,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sp_box_nil();
     return 1;
   }
-  if (!strcmp(name, "module_function") && f && k->is_module) {
-    if (argc == 0) { f->singleton_defs = 2; *out = sp_box_nil(); return 1; }
+  if (!strcmp(name, "module_function") && k->is_module) {
+    /* with no frame (through an alias of it in a method of the program), the call marks no scope */
+    if (argc == 0) { if (f) f->singleton_defs = 2; *out = sp_box_nil(); return 1; }
     /* a public copy for the module, and the instance method turns private */
     for (int i = 0; i < argc; i++) {
       sp_sym s = sp_sym_intern(fx_name_arg(argv[i]));

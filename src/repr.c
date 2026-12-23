@@ -1131,6 +1131,13 @@ int repr_native_call_handle(Compiler *c, int v) {
     if (arm.mi >= 0) return repr_target_answers_handle(c, arm.mi, t);
   }
   const CallPlan plan = cplan_user(c, v);
+  /* An exception super can call a Ruby initializer outside the ordinary
+     method chain. Its String result still uses the method return ABI. */
+  if (nt_is_super_kind(k) && plan.bsuper == BSUP_EXC_INIT) {
+    const Scope *s = comp_scope_of(c, v);
+    int up = s && s->class_id >= 0 ? exc_super_reopen_initialize(c, s->class_id) : -1;
+    if (up >= 0) return repr_target_answers_handle(c, up, t);
+  }
   /* a boxed receiver's call that codegen takes as the builtin, where only a
      class method has the name (`K.pack` beside `@a.pack("n*")`): the
      builtin's String, not that method's handle */

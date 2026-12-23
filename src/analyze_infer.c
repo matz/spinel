@@ -16094,7 +16094,13 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_NATIVE_CTOR: return TY_NIL;
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
-    if (exc_super_reopen_initialize(c, s->class_id) >= 0) return TY_UNKNOWN;
+    {
+      int up = exc_super_reopen_initialize(c, s->class_id);
+      if (up >= 0) {
+        IMEMO_DEP_SCOPE(up);
+        return c->scopes[up].init_value ? super_target_ret(c, s, up, id) : TY_UNKNOWN;
+      }
+    }
     /* (in a reopened builtin exception, `class LoadError`, self is the builtin's own value, an Exception:
        the class has no struct of its own to type it by) */
     if (is_builtin_reopen(c->classes[s->class_id].name) &&

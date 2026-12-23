@@ -22,6 +22,9 @@
 class CSV
   include Enumerable
 
+  # the csv gem whose behavior this package follows
+  VERSION = "3.3.8"
+
   # Raised for input the grammar cannot accept (an unterminated quoted field).
   class MalformedCSVError < RuntimeError
   end

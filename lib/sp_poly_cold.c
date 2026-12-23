@@ -1476,6 +1476,9 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
     sp_PolyArray *r = sp_MatchData_aref_len((sp_MatchData *)a.v.p, start, len);
     return r ? sp_box_poly_array(r) : sp_box_nil();
   }
+  /* a Hash's, a Thread's and a Struct's [] take one key */
+  if (sp_poly_is_hash_kind(a.cls_id) || a.cls_id == SP_BUILTIN_THREAD || sp_poly_struct_size(a) >= 0)
+    sp_raise_cls("ArgumentError", "wrong number of arguments (given 2, expected 1)");
   /* arr[start, negative] is nil in CRuby (the slice helpers would return []) */
   if (len < 0 && sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
   /* ...and so is a start past the end or before the beginning; one at the
@@ -5554,6 +5557,8 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
     sp_RbVal x = sp_box_int(i);
     sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 1, &x));
   }
+  /* a Thread's key is a Symbol or a String: an Integer is its TypeError */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_THREAD) (void)sp_thread_local_key(sp_box_int(i));
   /* MatchData#[i]: the group, nil where it did not match */
   if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_MATCHDATA) {
     const char *g = sp_MatchData_aref((sp_MatchData *)a.v.p, i);
@@ -5928,6 +5933,11 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
     if (sp_bigint_sign((sp_Bigint *)idx.v.p) < 0) return sp_box_int(0);
     return sp_box_int(recv.tag == SP_TAG_INT ? (recv.v.i < 0) : recv.v.p && sp_bigint_sign((sp_Bigint *)recv.v.p) < 0);
   }
+  /* ...and any other key converts as an Integer argument, or is its TypeError
+     (a Bignum words nil's as rb_num2long does) */
+  if (recv.tag == SP_TAG_BIGINT && idx.tag == SP_TAG_NIL) sp_raise_nil_to_int(0);
+  if (recv.tag == SP_TAG_INT || recv.tag == SP_TAG_BIGINT)
+    return sp_box_int(sp_poly_int_bit(recv, sp_poly_bit_index_arg(idx)));
   /* a Bignum index into an Array, a String or a Symbol is a C long it does
      not fit, CRuby's RangeError: it read element 0 */
   if (idx.tag == SP_TAG_BIGINT && ((recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) ||
@@ -8684,6 +8694,8 @@ static void sp_poly_obj_aref_chk(sp_RbVal v) {
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
   if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", "no implicit conversion of Symbol into Integer");
   if (sp_poly_is_warning(v)) return sp_box_bool(sp_warning_aref(sp_warning_sym_name(key)));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
@@ -8824,6 +8836,8 @@ sp_RbVal sp_poly_delete_at_any(sp_RbVal v, sp_RbVal i) {
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
   /* (as sp_poly_get_sym: a bare Object.new has no #[]) */
   if (sp_poly_plain_obj_misses(v, "[]")) { SP_GC_ROOT_RBVAL(v); sp_RbVal k = sp_box_str_new(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
   if (sp_poly_is_warning(v)) { sp_warning_str_cat(); return sp_box_nil(); }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v);

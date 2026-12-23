@@ -1,0 +1,32 @@
+"TypeError: no implicit conversion of String into Integer"
+"TypeError: no implicit conversion of Symbol into Integer"
+"TypeError: no implicit conversion of nil into Integer"
+"TypeError: no implicit conversion of true into Integer"
+"TypeError: no implicit conversion of Array into Integer"
+"TypeError: no implicit conversion of Hash into Integer"
+0
+1
+"TypeError: no implicit conversion of Object into Integer"
+1
+"TypeError: no implicit conversion of String into Integer"
+"TypeError: no implicit conversion of Symbol into Integer"
+"TypeError: no implicit conversion from nil to integer"
+"TypeError: no implicit conversion of true into Integer"
+"TypeError: no implicit conversion of Array into Integer"
+"TypeError: no implicit conversion of Hash into Integer"
+0
+0
+"TypeError: no implicit conversion of Object into Integer"
+0
+"TypeError: no implicit conversion of String into Integer"
+"TypeError: no implicit conversion of Symbol into Integer"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+"TypeError: 0 is not a symbol nor a string"
+"TypeError: -1 is not a symbol nor a string"
+1
+1
+[1, 2, 1, 2]

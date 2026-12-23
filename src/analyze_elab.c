@@ -159,6 +159,8 @@ struct LoadRecord {
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
   int cdefiner;
   signed char const_set_any;   /* an_const_set_any, asked once: 1 yes, -1 no */
+  unsigned *own_seen; int own_cap; unsigned own_mark;   /* [own_cap] the defs lr_attr_runs_own's walk has followed: those at own_mark */
+  ANameHash own_defs; char own_defs_made;               /* the names of the program's defs with no receiver */
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
   int *at;                   /* [n] each node's statement; -1 under no file's root */
   int *lastin, nlastin;      /* [nlastin] by a statement list's node: the last statement the walk recorded in it, -1 for none
@@ -9779,6 +9781,122 @@ static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
   return sclass && conds > 0;
 }
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
+static int lr_def_may_define(ElabRec *x, int dn, int call, int cls);
+/* Is `name` a def of the program's with no receiver? The names are read once for the record. */
+static int lr_plain_def_named(ElabRec *x, const char *name) {
+  const NodeTable *nt = x->c->nt;
+  LoadRecord *r = x->r;
+  if (!r->own_defs_made) {
+    r->own_defs_made = 1;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (nt_ref(nt, d, "receiver") < 0 && dn && !anh_has(&r->own_defs, dn)) anh_add(&r->own_defs, dn);
+    }
+  }
+  return anh_has(&r->own_defs, name);
+}
+/* The node of the def or define_method of the program's that a call of
+   `name` on class cls's self finds at node call, or -1. */
+static int lr_sg_own_def(ElabRec *x, int call, int cls, const char *name) {
+  const LrDef *own = NULL;
+  int oc = cls;
+  if (lr_sg_chain_find(x->c, cls, name, elab_point_of(x->c, call), &own, &oc) != ELAB_YES) return -1;
+  /* an alias (`alias include ci` in `class << self`) runs the method it
+     took: the version of its target on the class that holds the alias,
+     as it stood at the alias. An alias of the builtin itself (`alias
+     include prepend`) finds no method of the program's there, and is
+     left to the builtin, as before. */
+  /* (each step takes a version older than the alias, so the chain ends; the
+     count of nodes stops a table that says otherwise) */
+  for (int step = 0; own && own->kind == LR_ALIAS && own->target && step < x->c->nt->count; step++) {
+    /* an alias found through an extended module is that module's: its
+       target is the module's instance method, which this search does
+       not walk, so it keeps the builtin as before */
+    int an = own->node;
+    if (an < 0 || an >= x->c->node_cap || x->c->node_cbody[an] != oc) return -1;
+    const LrDef *to = NULL;
+    int tc = oc;
+    if (lr_sg_chain_find(x->c, oc, own->target, elab_point_of(x->c, own->node), &to, &tc) != ELAB_YES) return -1;
+    own = to; oc = tc;
+  }
+  return own && (own->kind == LR_DEF || own->kind == LR_DEFINE_METHOD) ? own->node : -1;
+}
+/* May the code under n, run as a class method of cls at node call, declare or define something of the class's: a
+   `super` into the builtin attr_*, a definer, an eval, a send, a `yield` to the caller's block, a class method of the
+   program that may (own_seen: the definitions already followed), or a `self` that goes anywhere but to such a method as
+   its receiver, so that code not followed here may do any of these with it? A nested def or class body is its own. */
+static int lr_body_may_define(ElabRec *x, int n, int call, int cls) {
+  const NodeTable *nt = x->c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_super_kind(k) || k == NK_AliasMethodNode || k == NK_SelfNode || k == NK_YieldNode) return 1;
+  int followed = -1;
+  if (k == NK_CallNode) {
+    static const char *const names[] = { "define_method", "define_singleton_method", "alias_method", "send", "__send__",
+      "public_send", "method", "instance_method", "bind", "bind_call", "eval", "itself", "singleton_class", "binding",
+      "tap", "then", "yield_self", NULL };
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || is_attr_reader_family(nm) || is_attr_writer_family(nm) || sp_streq(nm, "attr") || is_eval_exec_family(nm))
+      return 1;
+    for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+    int recv = nt_ref(nt, n, "receiver"), oc = cls;
+    const LrDef *to = NULL;
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      if (lr_sg_chain_find(x->c, cls, nm, elab_point_of(x->c, call), &to, &oc) != ELAB_NO) {
+        if (!(to && (to->kind == LR_READER || to->kind == LR_WRITER))) {
+          int dn = lr_sg_own_def(x, call, cls, nm);
+          if (dn < 0 || lr_def_may_define(x, dn, call, cls)) return 1;
+        }
+        followed = recv;
+      }
+      /* (a def of the program's that is no class method, a top-level one:
+         its self is the class) */
+      else if (recv < 0 && lr_plain_def_named(x, nm)) return 1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (ch != followed && nt_kind(nt, ch) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, ch)) &&
+        lr_body_may_define(x, ch, call, cls)) return 1;
+  return 0;
+}
+/* ...the def or define_method at node dn: a define_method's body is its block's. */
+static int lr_def_may_define(ElabRec *x, int dn, int call, int cls) {
+  const NodeTable *nt = x->c->nt;
+  if (x->r->own_seen[dn] == x->r->own_mark) return 0;
+  x->r->own_seen[dn] = x->r->own_mark;
+  if (nt_kind(nt, dn) == NK_CallNode) {
+    dn = nt_ref(nt, dn, "block");
+    if (dn < 0 || nt_kind(nt, dn) != NK_BlockNode) return 1;
+    return lr_body_may_define(x, dn, call, cls);
+  }
+  /* (not the def's own `self.` receiver) */
+  return lr_body_may_define(x, nt_ref(nt, dn, "parameters"), call, cls) ||
+         lr_body_may_define(x, nt_ref(nt, dn, "body"), call, cls);
+}
+/* An attr_* call on self that finds the class's own method of that name, one that can declare and define nothing:
+   that method runs, and the call declares nothing, as in CRuby. A method that may reach a definer (`super`, Thor's
+   `no_commands { super }`; `send(:define_method, ...)`) keeps the builtin's declaration and is skipped: a class's
+   attributes are fixed at compile time. */
+static int lr_attr_runs_own(ElabRec *x, int call, int cls, int sg) {
+  const NodeTable *nt = x->c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  int recv = nt_ref(nt, call, "receiver");
+  if (sg || cls < 0 || nt_int(nt, call, "vis_arg", 0) || !(is_attr_reader_family(nm) || is_attr_writer_family(nm) || sp_streq(nm, "attr")) ||
+      (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
+  int dn = lr_sg_own_def(x, call, cls, nm);
+  if (dn < 0) return 0;
+  LoadRecord *r = x->r;
+  if (nt->count > r->own_cap) {
+    r->own_seen = sp_xrealloc(r->own_seen, sizeof *r->own_seen * (size_t)nt->count);
+    memset(r->own_seen + r->own_cap, 0, sizeof *r->own_seen * (size_t)(nt->count - r->own_cap));
+    r->own_cap = nt->count;
+  }
+  r->own_mark++;
+  if (lr_def_may_define(x, dn, call, cls)) return 0;
+  nt_node_set_int((NodeTable *)nt, call, "attr_own_call", 1);
+  return 1;
+}
 static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p);
 static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Both an early visibility word and the settled history need to
@@ -9945,34 +10063,16 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
      superclass's) is what the call finds: that method runs, and it mixes
      nothing in by itself. The call is the program's, which may do anything
      (codegen reads the mark and emits it as a call) */
-  const LrDef *own = NULL;
-  int oc = cls;
-  if (mix && !sg && cls >= 0 && !nested &&
-      lr_sg_chain_find(x->c, cls, nm, elab_point_of(x->c, node), &own, &oc) == ELAB_YES) {
-    /* an alias (`alias include ci` in `class << self`) runs the method it
-       took: the version of its target on the class that holds the alias,
-       as it stood at the alias. An alias of the builtin itself (`alias
-       include prepend`) finds no method of the program's there, and is
-       left to the builtin's mixin, as before. */
-    for (int step = 0; own && own->kind == LR_ALIAS && own->target && step < 8; step++) {
-      /* an alias found through an extended module is that module's: its
-         target is the module's instance method, which this search does
-         not walk, so it keeps the builtin mixin as before */
-      int an = own->node;
-      if (an < 0 || an >= x->c->node_cap || x->c->node_cbody[an] != oc) { own = NULL; break; }
-      const LrDef *to = NULL;
-      int tc = oc;
-      if (lr_sg_chain_find(x->c, oc, own->target, elab_point_of(x->c, own->node), &to, &tc) != ELAB_YES) { own = NULL; break; }
-      own = to; oc = tc;
-    }
+  if (mix && !sg && cls >= 0 && !nested) {
     /* the definition the call finds there: a def or a define_method, by
        its node (codegen reads its body) */
-    int dn = own && (own->kind == LR_DEF || own->kind == LR_DEFINE_METHOD) ? own->node : -1;
+    int dn = lr_sg_own_def(x, node, cls, nm);
     if (dn >= 0) {
       nt_node_set_int((NodeTable *)nt, node, "mixin_own_call", dn + 1);
       mix = 0; naming = 0;
     }
   }
+  if (lr_attr_runs_own(x, node, cls, sg)) { attr_r = attr_w = 0; naming = 0; }
   int foreign_all = mix && ac > 0, foreign_ok = 0;
   LrClass *mix_k0 = mix ? lr_class(x->r, cls) : NULL;
   int mix0 = mix_k0 ? mix_k0->nmix : 0;
@@ -9984,6 +10084,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     const int *ev = &av[i];
     if ((bvis || cvis) && ak == NK_ArrayNode) ev = nt_arr(nt, av[i], "elements", &en);   /* private [:a, :b] */
     if (bvis && ak == NK_CallNode && lr_nested_form(nt_str(nt, av[i], "name"))) {
+      nt_node_set_int((NodeTable *)nt, av[i], "vis_arg", 1);
       lr_call(x, av[i], fc, fs, vs, fnode, may, 1);
       if (lr_wrapped_vis(x, av[i], cls, sg, node, bvis, may)) continue;
     }
@@ -33085,7 +33186,7 @@ void elab_free(Compiler *c) {
   free(r->prov.name); free(r->prov.of);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); anh_free(&r->own_defs); free(r);
   c->lrec = NULL;
 }
 

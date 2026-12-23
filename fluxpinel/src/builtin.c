@@ -793,6 +793,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
         if (asked) { *out = sp_box_oint(n); return 1; }
       }
       if (sp_poly_coerce_binop("<=>", r, a, &u)) { *out = u; return 1; }
+      if (fx_is_array(r)) a = argv[0] = fx_to_ary_of(a);
       sp_bool comparable = FALSE;
       sp_int c = sp_poly_cmp(r, a, &comparable);
       /* Object#<=>: 0 for the same object or an == one, else nil */

@@ -29,9 +29,30 @@ static sp_PolyArray *fx_ary_args(int argc, sp_RbVal *argv) {
 }
 
 /* Array#transpose: CRuby's IndexError when the rows differ in length. */
+/* The to_ary of an object of the program, or v: a block with two parameters,
+   flat_map, <=> and transpose take the elements. */
+static sp_RbVal fx_to_ary_of(sp_RbVal v) {
+  if (!fx_is_fx_object(v) || !fx_find_method(fx_lookup_class(v), sp_sym_intern("to_ary"))) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal a = fx_try_convert_by(v, "to_ary", "Array", fx_is_array);
+  return a.tag == SP_TAG_NIL ? v : a;
+}
+
+/* The objects of a with a to_ary as their Arrays, for flatten!: the runtime
+   looks for an Array among the elements before it flattens. */
+static void fx_ary_spread_objects(sp_PolyArray *a) {
+  if (a->frozen) return;
+  for (sp_int i = 0; i < a->len; i++) {
+    if (!fx_is_fx_object(a->data[i])) continue;
+    sp_RbVal v = fx_to_ary_of(a->data[i]);
+    if (i < a->len && fx_is_array(v)) sp_PolyArray_set(a, i, v);
+  }
+}
+
 static sp_RbVal fx_ary_transpose(sp_RbVal r) {
-  sp_PolyArray *a = sp_poly_to_poly_array(r);
+  sp_PolyArray *a = sp_PolyArray_dup(sp_poly_to_poly_array(r));
   SP_GC_ROOT(a);
+  fx_ary_spread_objects(a);
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
   sp_int m = -1;
@@ -195,6 +216,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     /* the bang forms answer nil when nothing changes */
     if (FX_IS("compact!") || FX_IS("flatten!")) {
       w = sp_poly_array_recv(r, name, 1);
+      if (name[0] == 'f') { SP_GC_ROOT(w); fx_ary_spread_objects(w); }
       sp_RbVal c = name[0] == 'c' ? sp_PolyArray_compact_bangq(w) : sp_PolyArray_flatten_bangq(w);
       sp_poly_arr_writeback(r, w);
       *out = c.tag == SP_TAG_NIL ? c : r;
@@ -276,6 +298,8 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     }
     if (FX_IS("flatten!")) {
       w = sp_poly_array_recv(r, name, 1);
+      SP_GC_ROOT(w);
+      if (sp_poly_arg_int_chk(a) != 0) fx_ary_spread_objects(w);
       sp_RbVal c = sp_PolyArray_flatten_bangq_depth(w, sp_poly_arg_int_chk(a));
       sp_poly_arr_writeback(r, w);
       *out = c.tag == SP_TAG_NIL ? c : r;
@@ -457,7 +481,8 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     SP_GC_ROOT(ops);
     sp_int n = sp_poly_length(r);
     for (sp_int i = 0; i < ops->len; i++) {
-      sp_RbVal o = ops->data[i];
+      sp_RbVal o = fx_to_ary_of(ops->data[i]);
+      sp_PolyArray_set(ops, i, o);
       if (!fx_is_range(o) && !(o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_ENUMERATOR && o.v.p)) continue;
       w = sp_PolyArray_new();
       FxSeq s;

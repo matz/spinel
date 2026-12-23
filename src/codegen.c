@@ -22594,6 +22594,28 @@ static int class_has_obj_cmp_arm(Compiler *c, int k) {
   }
   return 0;
 }
+/* The box id of the Array or Hash kind t a builtin subclass instance
+   embeds (SP_BUILTIN_POLY_ARRAY, SP_BUILTIN_SYM_POLY_HASH, ...): 0 for
+   another kind */
+static int embedded_box_id(TyKind t, char *out, size_t n) {
+  if (ty_is_hash(t) && ty_hash_cname(t)) {
+    char id[40]; size_t j = 0;
+    for (const char *p = ty_hash_cname(t); *p && j + 2 < sizeof id; p++) {
+      if (j && *p >= 'A' && *p <= 'Z') id[j++] = '_';
+      id[j++] = (char)((*p >= 'a' && *p <= 'z') ? *p - 32 : *p);
+    }
+    id[j] = 0;
+    snprintf(out, n, "SP_BUILTIN_%s_HASH", id);
+    return 1;
+  }
+  switch (t) {
+    case TY_INT_ARRAY:   snprintf(out, n, "SP_BUILTIN_INT_ARRAY"); return 1;
+    case TY_FLOAT_ARRAY: snprintf(out, n, "SP_BUILTIN_FLT_ARRAY"); return 1;
+    case TY_STR_ARRAY:   snprintf(out, n, "SP_BUILTIN_STR_ARRAY"); return 1;
+    default:             if (!ty_is_array(t) && t != TY_POLY) return 0;
+                         snprintf(out, n, "SP_BUILTIN_POLY_ARRAY"); return 1;
+  }
+}
 static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
@@ -22745,7 +22767,16 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "    case %s: {\n", bcase);
     }
     else {
-      snprintf(selfarg, sizeof selfarg, "%s(sp_%s *)a.v.p", self_vt ? "*" : "", dcn);
+      /* (a subclass of Hash or Array whose `<=>` is the reopening's: that
+         method takes self boxed as the Hash or Array the instance embeds,
+         over the same pointer, as a direct call passes it) */
+      const char *dn = c->classes[defcls].name;
+      char eid[48];
+      if (defcls != k && is_builtin_reopen(dn) && (sp_streq(dn, "Hash") || sp_streq(dn, "Array")) &&
+          embedded_box_id(comp_ary_kind(c, k), eid, sizeof eid))
+        snprintf(selfarg, sizeof selfarg, "sp_box_obj(a.v.p, %s)", eid);
+      else
+        snprintf(selfarg, sizeof selfarg, "%s(sp_%s *)a.v.p", self_vt ? "*" : "", dcn);
       buf_printf(b, "    case %d: {\n", cid);
     }
     CplanCells cmp_live;
@@ -22754,6 +22785,10 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       emit_cells_answer(c, &cmp_live, b);
       if (bcase && sp_streq(c->classes[k].name, "Time"))
         buf_puts(b, ")) { *comparable = (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && a.v.p && b.v.p); return *comparable ? sp_timev_cmp(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p) : 0; }\n");
+      /* (an Array before its reopening's `<=>` is defined: the builtin's,
+         element by element; a Hash's is Object's, the arm below) */
+      else if (bcase && sp_streq(c->classes[k].name, "Array"))
+        buf_puts(b, ")) return sp_poly_arr_cmp(a, b, comparable);\n");
       else {
         CplanCells eq_live;
         int has_eq_live = 0;
@@ -22884,7 +22919,9 @@ static void emit_builtin_cmp_rt(Compiler *c, Buf *b) {
   int bits = builtin_cmp_reopens(c);
   if (!bits) return;
   buf_puts(b, "static int sp_builtin_cmp_rt(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) {\n");
-  buf_printf(b, "  if (a.tag != SP_TAG_OBJ || !(%s%s%s)) return 0;\n",
+  /* (an instance of a builtin's subclass keeps the comparison that asks
+     its own class first, sp_poly_spaceship's) */
+  buf_printf(b, "  if (a.tag != SP_TAG_OBJ || !(%s%s%s) || (sp_bsub_cls_fn && sp_bsub_cls_fn(a) >= 0)) return 0;\n",
              bits & 1 ? "sp_poly_is_hash_kind(a.cls_id)" : "", bits == 3 ? " || " : "",
              bits & 2 ? "sp_poly_is_array_kind(a.cls_id)" : "");
   buf_puts(b, "  *c = sp_obj_cmp_dispatch(a, b, ok); return 1;\n}\n");
@@ -23424,8 +23461,17 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     else user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf);
     /* (a reopening of Object takes self boxed, whatever class the arm is for) */
     const int boxed_self = repr_self_boxed(c, mi);
+    /* (a subclass of Hash or Array whose method is the reopening's takes
+       self boxed as the Hash or Array it embeds, over the same pointer) */
+    char boxself[96] = "a", eid[48];
+    {
+      const char *dn = c->classes[defcls].name;
+      if (boxed_self && !bcase && defcls != k && is_builtin_reopen(dn) &&
+          (sp_streq(dn, "Hash") || sp_streq(dn, "Array")) && embedded_box_id(comp_ary_kind(c, k), eid, sizeof eid))
+        snprintf(boxself, sizeof boxself, "sp_box_obj(a.v.p, %s)", eid);
+    }
     char armself[160];
-    if (boxed_self) snprintf(armself, sizeof armself, "a");
+    if (boxed_self) snprintf(armself, sizeof armself, "%s", boxself);
     else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
     const char *arg = argbuf;
     Buf pre = {0}, args = {0};
@@ -23451,7 +23497,7 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     Buf call; memset(&call, 0, sizeof call);
     /* an alias (`alias + |`) resolves to its target's scope: name the C
        function after the RESOLVED method, not the queried operator */
-    if (boxed_self) buf_printf(&call, "%s(a%s)", mc_method(c, m), args.p);
+    if (boxed_self) buf_printf(&call, "%s(%s%s)", mc_method(c, m), boxself, args.p);
     else if (bcase) buf_printf(&call, "%s(%s%s)", mc_method(c, m), bself, args.p);
     else buf_printf(&call, "%s(%s(sp_%s *)a.v.p%s)", mc_method(c, m), self_vt ? "*" : "", dcn, args.p);
     /* the operands a and b are unrooted: an arm that builds before its call roots them */

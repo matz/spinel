@@ -42729,6 +42729,21 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     *changed = 1;
   }
 }
+/* Does a statement of body under `if` or `unless` hold a visibility word, `protected :saved if c`? */
+static int sca_cond_word_in(const NodeTable *nt, int body) {
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  for (int k = 0; k < bn; k++) {
+    NodeKind sk = nt_kind(nt, bs[k]);
+    if (sk != NK_IfNode && sk != NK_UnlessNode) continue;
+    int st = nt_ref(nt, bs[k], "statements"), sn = 0;
+    const int *ss = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
+    for (int j = 0; j < sn; j++) {
+      const char *w = nt_kind(nt, ss[j]) == NK_CallNode && nt_ref(nt, ss[j], "receiver") < 0 ? nt_str(nt, ss[j], "name") : NULL;
+      if (w && (sp_streq(w, "private") || sp_streq(w, "protected") || sp_streq(w, "public"))) return 1;
+    }
+  }
+  return 0;
+}
 int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -42751,9 +42766,20 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     }
     if (!is_class) continue;
     int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+    /* (and one a visibility word under a condition names, `protected :saved if c`, which asks the run whether the
+       method is there and changes it only where it runs: the forwarder's visibility the program's conditional words
+       write; and one in a block the body calls, `1.times { alias saved [] }`) */
+    if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    bs = nt_arr(nt, body, "body", &bn);
     for (int k = 0; k < bn; k++) {
       int s = bs[k];
       NodeKind sk = nt_kind(nt, s);
+      int blk = sk == NK_CallNode ? nt_ref(nt, s, "block") : -1;
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+        sca_list(c, nt_ref(nt, blk, "body"), is_class, is_struct, n0, &changed);
+        bs = nt_arr(nt, body, "body", &bn);
+        continue;
+      }
       if (sk != NK_IfNode && sk != NK_UnlessNode) continue;
       sca_list(c, nt_ref(nt, s, "statements"), is_class, is_struct, n0, &changed);
       int el = nt_ref(nt, s, sk == NK_IfNode ? "subsequent" : "else_clause");

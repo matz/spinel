@@ -4750,6 +4750,10 @@ static int ver_takes(Compiler *c, int s, int n) {
 static int ct_builtin_mixin_has(Compiler *c, int cid, const char *m) {
   for (int i = 0; i < BUILTIN_MIXIN_MODULE_COUNT; i++) {
     int mod = builtin_mixin_module_ids[i];
+    /* (not an `include Kernel` that changes nothing, in a class under Object: the method a call meets with no
+       version made is the one Object's chain gives it, as without the include) */
+    const char *mn = builtin_class_name_of_id(mod);
+    if (mn && sp_streq(mn, "Kernel") && comp_include_held(c, cid, mn)) continue;
     if (class_mixes_in(c, cid, mod, 0) && builtin_id_has_instance_method(mod, m))
       return 1;
   }

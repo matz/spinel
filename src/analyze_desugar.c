@@ -30657,6 +30657,9 @@ static int ccm_held_k(Compiler *c, int k, const char *mod, int ext) {
   }
   if (comp_class_is_module(c, &c->classes[k])) return 0;
   if (sp_streq(mod, "Kernel")) return !class_is_blank_slate(c, k) || (p >= 0 && comp_chain_includes_core(c, p, mod));
+  /* (a reopened builtin class that mixes the module in itself: String's Comparable) */
+  if (c->classes[k].is_builtin_const && c->classes[k].name && builtin_class_mixes_module(builtin_class_id(c->classes[k].name), mod))
+    return 1;
   if (p >= 0 && comp_chain_includes_core(c, p, mod)) return 1;
   if (p >= 0 && sp_streq(mod, "Enumerable") && comp_enum_behind(c, p)) return 1;
   for (int q = p, d = 0; sp_streq(mod, "Comparable") && q >= 0 && q < c->nclasses && d < c->nclasses; q = c->classes[q].parent, d++)
@@ -30678,6 +30681,11 @@ static int ccm_held_k(Compiler *c, int k, const char *mod, int ext) {
     }
   int bp = class_builtin_parent(c, k);
   return bp != 0 && builtin_class_mixes_module(bp, mod);
+}
+/* See analyze.h. */
+int comp_include_held(Compiler *c, int k, const char *mod) {
+  if (k < 0 || k >= c->nclasses || !mod || !is_builtin_module_name(mod)) return 0;
+  return ccm_held_k(c, k, mod, 0);
 }
 /* An include or extend of a builtin module under a run-time condition (kept
    by cdef_refuse_no_use) is refused at compile time unless the ancestry

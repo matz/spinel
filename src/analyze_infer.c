@@ -5216,7 +5216,10 @@ TyKind an_user_call(Compiler *c, int id, int mi, int via, int owner_ci) {
   }
   /* A yielding reopening is called through its proc form. Its return
      includes the block's boxed answer, also through rescue or ensure. */
-  int pf = via == UC_REOPEN && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
+  /* (so is a method whose `&b` a block of its body reads, which no call
+     splices: the clone takes its parameters boxed, and answers what they
+     make, `table.keys` of a boxed Hash a general Array) */
+  int pf = (via == UC_REOPEN || c->scopes[mi].blk_captured) && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
   return method_call_ret(c, pf >= 0 ? pf : mi, id);
 }
 

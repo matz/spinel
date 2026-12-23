@@ -636,6 +636,10 @@ typedef struct {
      settled answer (pf_settle_blk_cell_clones): b is no cell, every call
      splices the source, and nothing runs the clone (proc_form_live) */
   unsigned char pf_blk_cell_only;
+  /* Is the `&b` of this yielding method read by a block of its body
+     (make_yield_proc_forms' blk_captured)? No call splices it then: every
+     call runs the proc-form clone, whose answer is the call's. */
+  unsigned char blk_captured;
   unsigned char pf_unrun;
   /* a type clone (make_type_clones): 1 + the method it copies, the copy
      the calls passing one settled argument type bind instead (Compiler

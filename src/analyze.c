@@ -33371,6 +33371,7 @@ int make_yield_proc_forms(Compiler *c) {
        its own, a call spliced in has no cell for b, and runs the clone
        (emit_inline_call_x) */
     int blk_captured = src->blk_param && src->blk_param[0] && pf_block_reads_name(nt, src->body, src->blk_param, 0);
+    src->blk_captured = (unsigned char)blk_captured;
     /* a replaced version the name's version entry runs, where the entry
        takes its block as a proc (ver_entry_make's spliced is 0): the
        entry's arm passes the proc on to the version's clone */

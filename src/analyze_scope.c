@@ -14106,6 +14106,12 @@ static int class_extends_module(Compiler *c, int ci, int mod_id) {
         if (extend_arg_module(c, args[j]) == mod_id) return 1;
     }
   }
+  /* (or by another spelling the record has: `send(:extend, M)`, `include` in its `class << self`) */
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+  for (int i = 0; i < nmx; i++)
+    if (mx[i].kind == LR_EXTEND && mx[i].applied && !mx[i].cond && !mx[i].may && mx[i].body <= 0 && mx[i].open >= 0 &&
+        elab_mixin_module(c, &mx[i]) == mod_id) return 1;
   return 0;
 }
 
@@ -15467,7 +15473,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
      reaches it, and a parent's own super reaches the next copy, so every
      method of the chain runs with self ci (Rails' LogSubscriber.attach_to
      supers into Subscriber's, and a subclass's own supers into it). */
-  int cur = own;
+  int cur = own, up = -1, up_cls = -1;
   if (behind_of >= 0) {
     char behind[256];
     snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
@@ -15481,22 +15487,37 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
     return;
   }
   for (int depth = 0; depth < 32; depth++) {
-    int par = comp_super_parent(c, from, 1);
-    MethodLookup ml = { .def_class = -1 };
-    int pm = par >= 0 ? call_target(c, -1, par, own_name, CT_CMETHOD | CT_REACH, &ml) : -1;
-    int pdef = pm >= 0 ? ml.def_class : -1;
+    /* (the copy behind the parent's method there, a module's it extends, comes before its parent's) */
+    const char *next = up >= 0 ? cprep_chain_next_name(&c->classes[up_cls], up == own ? own_name : c->scopes[up].name) : NULL;
+    int pm = next ? comp_cmethod_in_class(c, up_cls, next) : -1, pdef = up_cls;
+    int chained = pm >= 0;
+    if (!chained) {
+      int par = comp_super_parent(c, from, 1);
+      MethodLookup ml = { .def_class = -1 };
+      pm = par >= 0 ? call_target(c, -1, par, own_name, CT_CMETHOD | CT_REACH, &ml) : -1;
+      pdef = pm >= 0 ? ml.def_class : -1;
+    }
     if (pm < 0 || pdef < 0 || !cmethod_reaches_class_ivar(c, pm, pdef, 0)) break;
     char behind[256];
     snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
-    specialize_cmethod_for(c, pm, NULL, pdef, ci, 0, -1);
-    int cp = comp_cmethod_in_class(c, ci, own_name);
+    specialize_cmethod_for(c, pm, chained ? behind : NULL, pdef, ci, 0, -1);
+    int cp = comp_cmethod_in_class(c, ci, chained ? behind : own_name);
     if (cp < 0 || cp == own || cp == cur) break;
     comp_scope_set_name(c, cp, sp_xstrdup(behind), 1);
     comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
     comp_cprep_chain_add(&c->classes[ci], cur == own ? own_name : c->scopes[cur].name, behind);
     if (!scope_body_has_super(c, pm)) break;
     cur = cp;
+    /* (a subclass's copy of an inherited method stands for the one written above: the search goes on from there) */
+    for (int o = 1; pm >= snap && !c->scopes[pm].is_extend_copy && o < snap; o++)
+      if (c->scopes[o].def_node == c->scopes[pm].def_node && c->scopes[o].is_cmethod && !c->scopes[o].is_extend_copy) {
+        pm = o;
+        pdef = c->scopes[o].class_id;
+        break;
+      }
     from = pdef;
+    up = pm;
+    up_cls = pdef;
   }
   comp_scope_set_name(c, own, own_name, 1);
 }

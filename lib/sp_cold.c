@@ -11285,6 +11285,7 @@ void sp_mark_rt_roots(void) {
   SP_RT_PHASE("globals:regex");
   sp_mark_string(sp_re_last_str);
   for (int i = 0; i < 10; i++) sp_mark_string(sp_re_captures[i]);
+  for (int i = 0; i < 22; i++) sp_mark_string(sp_re_captures_hi[i]);
   sp_mark_string(sp_re_match_str);
   sp_mark_string(sp_re_match_pre);
   sp_mark_string(sp_re_match_post);

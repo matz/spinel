@@ -19,6 +19,8 @@ const char *sp_sprintf(const char *fmt, ...);  /* defined in the generated TU */
 
 /* match-register state (declared extern in sp_re.h). */
 SP_TLS const char *sp_re_captures[10] = {0};   /* per-worker (SP_TLS); see sp_re.h */
+SP_TLS const char *sp_re_captures_hi[22] = {0};
+static SP_TLS int sp_re_hi_set = 0;   /* whether one of them is built */
 SP_TLS int sp_re_caps[64];
 SP_TLS int sp_re_sub_matched = 0;
 SP_TLS const char *sp_re_last_str = NULL;
@@ -44,17 +46,17 @@ void sp_re_push_match_roots(void) {
     if (_s && ((unsigned char)_s[-1] | 0x04) == SP_STR_MARKER_HEAP) _sp_gc_root_push((void **)(addr)); } while (0)
   SP_RE_PUSH_LIVE(&sp_re_last_str);
   for (int i = 0; i < 10; i++) SP_RE_PUSH_LIVE(&sp_re_captures[i]);
+  if (sp_re_hi_set) for (int i = 0; i < 22; i++) SP_RE_PUSH_LIVE(&sp_re_captures_hi[i]);
   SP_RE_PUSH_LIVE(&sp_re_match_str);
   SP_RE_PUSH_LIVE(&sp_re_match_pre);
   SP_RE_PUSH_LIVE(&sp_re_match_post);
 #undef SP_RE_PUSH_LIVE
 }
 
-const char *sp_re_last_paren_match(void) {
-  for (int i = 9; i >= 1; i--) {
-    if (sp_re_captures[i]) return sp_re_captures[i];
-  }
-  return NULL;
+static void sp_re_drop_hi(void) {
+  if (!sp_re_hi_set) return;
+  sp_re_hi_set = 0;
+  for (int i = 0; i < 22; i++) sp_re_captures_hi[i] = NULL;
 }
 void sp_MatchData_scan(void *p);   /* defined below */
 static sp_MatchData *sp_md_alloc(int pairs);   /* defined below */
@@ -187,6 +189,7 @@ static void sp_re_load_from(const sp_re_frame *f) {
   if (n > 64 || n < 0) n = 64;
   for (int i = 0; i < n; i++) sp_re_caps[i] = f->caps[i];
   for (int i = 0; i < 10; i++) sp_re_captures[i] = f->captures[i];
+  sp_re_drop_hi();
   sp_re_last_str = f->last_str;
   sp_re_match_str = f->match_str;
   sp_re_match_pre = f->match_pre;
@@ -400,6 +403,7 @@ void sp_re_switch_in(sp_re_switch *s) {
   if (n > 64 || n < 0) n = 64;
   for (int i = 0; i < n; i++) sp_re_caps[i] = f->caps[i];
   for (int i = 0; i < 10; i++) sp_re_captures[i] = f->captures[i];
+  sp_re_drop_hi();
   sp_re_last_str = f->last_str;
   sp_re_match_str = f->match_str;
   sp_re_match_pre = f->match_pre;
@@ -466,6 +470,7 @@ void sp_re_set_captures(const char *str, int *caps, int ncaps) {SP_GC_ROOT_STR(s
   if (caps != sp_re_caps)
     for (int i = 0; i < ncaps * 2 && i < 64; i++) sp_re_caps[i] = caps[i];
   for (int i = 0; i < 10; i++) sp_re_captures[i] = NULL;
+  sp_re_drop_hi();
   for (int i = 1; i < ncaps && i < 10; i++) {
     if (caps[i*2] >= 0 && caps[(i*2)+1] >= 0) {
       int len = caps[(i*2)+1] - caps[i*2];
@@ -517,6 +522,7 @@ void sp_re_assign_last_match(sp_RbVal v) {
 /* No match: `$~`, `$1`.. and the rest read nil (#848). */
 void sp_re_clear_last_match(void) {
   for (int i = 0; i < 10; i++) sp_re_captures[i] = NULL;
+  sp_re_drop_hi();
   sp_re_last_str = NULL;
   sp_re_last_ncap = 0;
   sp_re_last_pat = NULL;
@@ -568,6 +574,32 @@ void sp_re_put_back_match(const sp_re_kept_match *k) {
   sp_re_last_lit = k->lit;
 }
 
+/* Group n (1 and up) of the last match, NULL where it took no part or the
+   pattern has no such group. The match built the first nine; a later one is
+   cut from the subject here, as $` is, and kept until the next match. */
+const char *sp_re_capture(sp_int n) {
+  if (n < 1 || n >= 32) return NULL;
+  if (n < 10) return sp_re_captures[n];
+  if (n >= sp_re_last_ncap || !sp_re_last_str) return NULL;
+  if (sp_re_captures_hi[n - 10]) return sp_re_captures_hi[n - 10];
+  int beg = sp_re_caps[2 * n], end = sp_re_caps[2 * n + 1];
+  if (beg < 0 || end < beg) return NULL;
+  int len = end - beg;
+  char *buf = sp_str_alloc_raw(len + 1);
+  memcpy(buf, sp_re_last_str + beg, len); buf[len] = 0;
+  sp_str_set_len(buf, (size_t)len);
+  sp_re_hi_set = 1;
+  return sp_re_captures_hi[n - 10] = sp_str_retained(sp_str_bin_like(sp_re_last_str, buf));
+}
+/* $+ -- the last group that took part */
+const char *sp_re_last_paren_match(void) {
+  for (int i = sp_re_last_ncap - 1; i >= 1; i--) {
+    const char *s = sp_re_capture(i);
+    if (s) return s;
+  }
+  return NULL;
+}
+
 /* $` -- everything before the last match. */
 const char *sp_re_pre_match(void) {
   if (sp_re_match_pre || sp_re_pp_span[0] < 0 || !sp_re_last_str) return sp_re_match_pre;
@@ -605,7 +637,7 @@ sp_int sp_re_match(mrb_regexp_pattern *pat, const char *str) {SP_GC_ROOT_STR(str
   /* nil is no match, and clears $~ as one (CRuby's reg_match_pos) */
   if (!str) { sp_re_clear_last_match(); return -1; }
   int64_t slen = (int64_t)sp_str_byte_len(str);
-  int ncaps = 32, at;
+  int ncaps = 64, at;
   /* the start of the attempt, which is group 0's but for a \K: `=~`
      answers it; `index` reads group 0 */
   int n = sp_re_exec_attempt_ck(pat, str, slen, 0, sp_re_caps, ncaps, sp_str_is_binary(str), &at);
@@ -648,7 +680,7 @@ sp_int sp_re_match_at(mrb_regexp_pattern *pat, const char *str, sp_int pos) {SP_
   if (pos == 0) sp_re_check_subject(str);
   if (!str) return -1;
   int64_t slen = (int64_t)sp_str_byte_len(str);
-  int ncaps = 32;
+  int ncaps = 64;
   int n = sp_re_exec_ck(pat, str, slen, pos, sp_re_caps, ncaps, sp_str_is_binary(str));
   if (n > 0) { sp_re_last_pat = pat; sp_re_set_captures(str, sp_re_caps, n/2); return sp_re_caps[0] - pos; }
   sp_re_clear_last_match();

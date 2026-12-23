@@ -30,6 +30,13 @@ CLI_CASES = [
   # stdin
   { args: [], stdin: "p [$0, __FILE__, ARGV]\n" },
   { args: ["-", "a", "b"], stdin: "p [$0, __FILE__, ARGV]\n" },
+  # the program ends at __END__, and it reads what follows from STDIN
+  { args: ["-"], stdin: "p STDIN.gets, STDIN.read\n__END__\none\ntwo\nthree\n" },
+  { args: [], stdin: "puts <<A\n__END__\nA\np $stdin.gets\n__END__\r\nrest" },
+  { args: ["-"], stdin: "p STDIN.read\n__END__" },
+  { args: ["-"], stdin: "p 1\n__END__ \np 2\n" },
+  { args: ["-"], stdin: "p 'no newline at the end'" },
+  { args: ["-"], stdin: "" },
   # $VERBOSE
   { args: ["-W0", "-e", "p $VERBOSE"] },
   { args: ["-W1", "-e", "p $VERBOSE"] },

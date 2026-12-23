@@ -399,6 +399,9 @@ int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char
   return ok;
 }
 
+/* A standard stream's slot for [:child, n] holds SP_SPAWN_CHILD_REF - n: the child's descriptor n as the
+   options leave it, whichever stream is moved first. */
+#define SP_SPAWN_CHILD_REF (-100)
 /* Extract a resolved Integer fd from a pre-resolved opts slot. The
    codegen turns IO/false into Integer before passing, and a String
    path arrives as the fd sp_process_open_redirect returned; we just
@@ -561,6 +564,19 @@ static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
       o->xflags[k] = (int)x->data[i + 4].v.i;
       o->xperm[k] = (int)x->data[i + 5].v.i;
       o->xtmp[k] = -1;
+    }
+  }
+  /* [:child, n] of a standard stream is what the options give n, followed through further [:child]s; n itself
+     where they give it nothing to copy (the check of the generated code refuses a loop) */
+  { int *fd[3] = { &o->in_fd, &o->out_fd, &o->err_fd };
+    for (int i = 0; i < 3; i++) {
+      for (int steps = 0; *fd[i] <= SP_SPAWN_CHILD_REF && steps < 4; steps++) {
+        int n = SP_SPAWN_CHILD_REF - *fd[i], to = n <= 2 ? *fd[n] : -1;
+        for (int k = 0; n > 2 && k < o->nx; k++)
+          if (o->xdst[k] == n && o->xkind[k] == SP_SPAWN_X_DUP) to = o->xsrc[k];
+        *fd[i] = to >= 0 || to <= SP_SPAWN_CHILD_REF ? to : n;
+      }
+      if (*fd[i] <= SP_SPAWN_CHILD_REF) *fd[i] = i;
     }
   }
   /* A source is a descriptor of this process that is open now: asked here,

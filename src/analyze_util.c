@@ -2732,8 +2732,8 @@ int is_numeric_coerce_op(const char *op) {
   return str_in(op, set);
 }
 /* 1 if class k defines a #coerce whose SHAPE the protocol can use: one
-   parameter, no rest. Nothing here consults reachability or the return type,
-   because compute_reachable runs long after the type fixpoint -- a predicate
+   that a call passing the other operand binds (conv_takes_one_arg). Nothing
+   here consults reachability or the return type, because compute_reachable runs long after the type fixpoint -- a predicate
    that asked would answer 0 for every call the fixpoint makes and the rule
    would be dormant exactly where it is needed. Typing and emission both ask
    this, so they agree at every point in the pipeline; whether the coerce
@@ -2745,12 +2745,11 @@ int is_numeric_coerce_op(const char *op) {
 int class_has_coerce_shape(Compiler *c, int site, int op, int k) {
   int mi = cplan_implied_target(c, site, op, k, "coerce", 0, NULL);
   if (mi < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  return m->nparams == 1 && m->rest_idx < 0;
+  return conv_takes_one_arg(c, mi);
 }
 /* 1 if class k defines a #coerce this TU emits and can call from the runtime
-   hook: one parameter, no rest. The coerce protocol needs it for `5 + obj`
-   where obj only reads poly. The return type is not asked: a #coerce that
+   hook with the other operand (conv_takes_one_arg). The coerce protocol
+   needs it for `5 + obj` where obj only reads poly. The return type is not asked: a #coerce that
    answers something other than the [other, self] pair gets an arm all the
    same, and the dispatch raises CRuby's "coerce must return [x, y]" for it.
    Without the arm the hook was unhandled, and `4.2 <=> obj` answered nil
@@ -2762,8 +2761,7 @@ int class_coerce_emittable(Compiler *c, int k) {
   Scope *m = &c->scopes[mi];
   if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source)
     return 0;
-  if (m->nparams != 1 || m->rest_idx >= 0) return 0;
-  return 1;
+  return conv_takes_one_arg(c, mi);
 }
 /* Typed String comparison accepts a zero-parameter #to_str returning a
    String or a boxed value. Inference and the direct comparison emitter

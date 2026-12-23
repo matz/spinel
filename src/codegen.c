@@ -24429,30 +24429,39 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
     int cidx = k;
     CplanCells live;
     int guarded = cplan_hook_live_cells(c, k, "coerce", 1, &live);
-    buf_printf(b, "    case %d: ", cidx);
+    /* the operand, then what a parameter after it takes when omitted */
+    Buf apre = {0}, args = {0};
+    char raise[640] = {0};
+    int bound = emit_arm_args_text(c, mi, selfb, &arg, 1, &apre, &args, NULL, raise, sizeof raise);
+    buf_printf(b, "    case %d: { ", cidx);
+    if (!bound) {
+      buf_printf(b, "%s } break;\n", raise);
+      free(apre.p); free(args.p);
+      continue;
+    }
+    buf_drain_to(&apre, b);
     if (guarded) {
       buf_puts(b, "if (");
       emit_cells_answer(c, &live, b);
       buf_puts(b, ") ");
     }
     if (cm->ret == TY_POLY_ARRAY) {
-      buf_printf(b, "_pr = %s(%s, %s%s); break;\n",
-                 mc_method(c, cm), selfb, arg, bridge_blk_arg(c, mi));
+      buf_printf(b, "_pr = %s(%s%s); } break;\n", mc_method(c, cm), selfb, args.p ? args.p : "");
     }
     else {
       Buf callb = {0}, boxb = {0};
-      buf_printf(&callb, "%s(%s, %s%s)",
-                 mc_method(c, cm), selfb, arg, bridge_blk_arg(c, mi));
+      buf_printf(&callb, "%s(%s%s)", mc_method(c, cm), selfb, args.p ? args.p : "");
       emit_boxed_ret_call(c, cm, callb.p, &boxb);
       /* the boxed answer read as CRuby's do_coerce reads it: an Array is the
          pair, nil declines (see below), anything else is the TypeError */
       buf_printf(b, "{ sp_RbVal _cr = sp_arr_res(%s); "
                     "if (_cr.tag == SP_TAG_NIL) _nil = TRUE; "
                     "else if (sp_rbval_is_array(_cr)) _pr = sp_poly_to_poly_array(_cr); "
-                    "else sp_raise_cls(\"TypeError\", \"coerce must return [x, y]\"); } break;\n",
+                    "else sp_raise_cls(\"TypeError\", \"coerce must return [x, y]\"); } } break;\n",
                  boxb.p ? boxb.p : "sp_box_nil()");
       free(callb.p); free(boxb.p);
     }
+    free(args.p);
   }
   buf_puts(b, "    default: break;\n  }\n");
   /* a #coerce that answered something, but not a pair, is CRuby's TypeError --

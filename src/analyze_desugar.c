@@ -54042,21 +54042,21 @@ static int mms_vis_message_of(Compiler *c, NodeTable *nt, int like, int cls, int
   free(hidden);
   return em;
 }
-/* ...for an object of cls or of a subclass: where a subclass's line holds more such names, the class of self chooses
-   the message, `self.is_a?(K) ? <K's> : ...`, the deepest class first (a subclass no constant names keeps the plain
+/* ...for an object of cls or of a subclass: where a subclass's line holds more such names, or its own
+   version of one (elab_hidden_name_replaced), the class of self chooses the message, `self.is_a?(K) ? <K's> : ...`, the deepest class first (a subclass no constant names keeps the plain
    message for every name) */
 static int mms_vis_message(Compiler *c, NodeTable *nt, int like, int cls, int qname, int mname, int kc, int plain) {
-  const char **hidden;
-  int sub, ns = 0, *ks = NULL, n0 = elab_hidden_names(c, cls, &hidden, &sub);
-  free(hidden);
-  for (int k = 0; sub && k < c->nclasses; k++) {
+  const char **own, **hidden;
+  int sub, ns = 0, *ks = NULL, n0 = elab_hidden_names(c, cls, &own, &sub);
+  for (int k = 0; (sub || n0) && k < c->nclasses; k++) {
     if (k == cls || !is_descendant(c, k, cls)) continue;
-    int ksub, nk = elab_hidden_names(c, k, &hidden, &ksub);
-    free(hidden);
-    if (nk <= n0) continue;
+    int ksub, nk = sub ? elab_hidden_names(c, k, &hidden, &ksub) : 0;
+    if (sub) free(hidden);
+    if (nk <= n0 && !elab_hidden_name_replaced(c, cls, k, own, n0)) continue;
     ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
     ks[ns++] = k;
   }
+  free(own);
   for (int i = 0; i < ns; i++)   /* (ancestors first: the deepest is asked first, outermost) */
     for (int j = i + 1; j < ns; j++)
       if (is_descendant(c, ks[i], ks[j])) { int t = ks[i]; ks[i] = ks[j]; ks[j] = t; }

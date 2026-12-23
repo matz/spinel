@@ -382,7 +382,8 @@ void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v) {
 /* A Hash: `{` and its pairs, or, with a default value, `}`, the pairs and
    the default after them, as CRuby writes it; a default proc cannot be
    written (CRuby's TypeError). */
-static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
+/* a Hash's record alone, with no wrapper */
+static void sp_mar_w_hash_rec(sp_mar_buf *b, sp_RbVal v) {
   int has_proc = 0;
   sp_RbVal d = sp_marshal_v.hash_default ? sp_marshal_v.hash_default(v, &has_proc) : mk_nil();
   if (has_proc) mar_raise("TypeError", "can't dump hash with default proc");
@@ -395,6 +396,17 @@ static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
     sp_mar_w(b, k); sp_mar_w(b, val);
   }
   if (d.tag != SP_TAG_NIL) sp_mar_w(b, d);
+}
+/* the flag of Hash.ruby2_keywords_hash is the ivar :K, as in CRuby */
+static int sp_mar_kwflagged(sp_RbVal v) {
+  return sp_marshal_v.hash_kwflagged && sp_json_kind_fn(v) == 2 && sp_marshal_v.hash_kwflagged(v);
+}
+static void sp_mar_w_kwflag(sp_mar_buf *b) { sp_mar_sym(b, "K"); sp_mar_b(b, 'T'); }
+static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
+  int kw = sp_mar_kwflagged(v);
+  if (kw) sp_mar_b(b, 'I');
+  sp_mar_w_hash_rec(b, v);
+  if (kw) { sp_mar_long(b, 1); sp_mar_w_kwflag(b); }
 }
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity);
 
@@ -526,10 +538,14 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
     if (!bin) { sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
     return;
   }
-  if (niv) sp_mar_b(b, 'I');
+  /* (the flag is one more ivar, ahead of those the caller writes, under the one `I`) */
+  int kw = sp_mar_kwflagged(v);
+  if (niv + kw) sp_mar_b(b, 'I');
   sp_mar_b(b, 'C'); sp_mar_sym(b, nm);
-  sp_mar_w_body(b, v);
-  if (niv) sp_mar_long(b, niv);
+  if (kw) sp_mar_w_hash_rec(b, v);
+  else sp_mar_w_body(b, v);
+  if (niv + kw) sp_mar_long(b, niv + kw);
+  if (kw) sp_mar_w_kwflag(b);
 }
 void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
   /* an Array or Hash subclass instance, boxed as its builtin (#7449): its
@@ -870,6 +886,11 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
     sp_RbVal val = sp_mar_r(r); SP_GC_ROOT_RBVAL(val);
     const char *kn = str && k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : NULL;
+    if (kind == 2 && sp_marshal_v.hash_kwflag && k.tag == SP_TAG_SYM && sp_sym_name_fn && val.tag == SP_TAG_BOOL &&
+        val.v.b && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K")) {
+      sp_marshal_v.hash_kwflag(v);
+      continue;
+    }
     /* (a String's encoding is no ivar: :E, or :encoding with its name) */
     if (kn && (!strcmp(kn, "E") || !strcmp(kn, "encoding"))) {
       const char *enc = !strcmp(kn, "encoding") ? sp_rbval_string_bytes(val) : NULL;
@@ -1144,7 +1165,12 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       for (long i = 0; i < nivar; i++) {
         sp_RbVal k = sp_mar_r0(r);
         sp_RbVal val = sp_mar_r(r);
-        if (!sp_rbval_is_string(inner) || k.tag != SP_TAG_SYM || !sp_sym_name_fn) continue;
+        if (k.tag != SP_TAG_SYM || !sp_sym_name_fn) continue;
+        if (!sp_rbval_is_string(inner)) {
+          if (sp_marshal_v.hash_kwflag && val.tag == SP_TAG_BOOL && val.v.b && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K"))
+            sp_marshal_v.hash_kwflag(inner);
+          continue;
+        }
         /* The encoding ivar is :E for text or :encoding with a name. */
         const char *kn = sp_sym_name_fn((sp_sym)k.v.i);
         if (strcmp(kn, "E")) {

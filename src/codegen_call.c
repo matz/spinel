@@ -23130,7 +23130,9 @@ void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *
       if (xs[i] >= 0 && xs[i] < c->nclasses && class_isa_user(c, xs[i], cid)) hit = 1;
     if (!hit) return;
   }
-  else if (!class_is_exc_subclass(c, cid)) return;
+  /* (a reopened builtin exception, `class LoadError; def tag`, names no
+     superclass, and its rescued instances box as exceptions all the same) */
+  else if (!class_is_exc_subclass(c, cid) && !class_is_exc_reopen(c, cid)) return;
   const char *qn = class_ruby_name(c, cid);
   buf_printf(b, "%s(%s.cls_id == SP_BUILTIN_EXCEPTION && %s.v.p && ", *first ? "" : " || ", v, v);
   if (exact) buf_printf(b, "strcmp(((sp_Exception *)%s.v.p)->cls_name, \"%s\") == 0)", v, qn);

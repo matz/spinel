@@ -13637,10 +13637,41 @@ void rewrite_self_attr_empty_writes(Compiler *c) {
   }
 }
 
+/* The calls on self under node id, in a method of module ci that is emitted
+   as itself: each names the module's own method, not a class's copy, so that
+   one is emitted too, and what it calls in turn. */
+static void unmark_module_self_callees_of(Compiler *c, int ci, int mi);
+static void unmark_module_self_callees(Compiler *c, int ci, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) == NK_DefNode) return;
+  if (nt_kind(nt, id) == NK_CallNode) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    int mi = nm && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? call_target(c, id, ci, nm, CT_METHODS, NULL) : -1;
+    Scope *sc = mi >= 0 ? &c->scopes[mi] : NULL;
+    if (sc && !sc->is_cmethod && (sc->is_transplanted_source || !sc->reachable)) {
+      sc->is_transplanted_source = 0;
+      sc->reachable = 1; comp_touch_scope(sc->idx);
+      unmark_module_self_callees_of(c, ci, mi);
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) unmark_module_self_callees(c, ci, ch);
+}
+
+/* (the parameters too: a default runs with the method) */
+static void unmark_module_self_callees_of(Compiler *c, int ci, int mi) {
+  int def = c->scopes[mi].def_node;
+  if (def < 0) return;
+  unmark_module_self_callees(c, ci, nt_ref(c->nt, def, "parameters"));
+  unmark_module_self_callees(c, ci, nt_ref(c->nt, def, "body"));
+}
+
 /* A module method named by `Mod.instance_method(:m)` / `Mod.method(:m)` is
    referenced directly, so its own function must be emitted even though an
    include copied it into a class (which marks the source transplanted and
-   skips it -- the Method object then named an undeclared symbol, #3659). */
+   skips it -- the Method object then named an undeclared symbol, #3659).
+   So must the module's methods it calls on self. */
 void unmark_referenced_module_sources(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -13661,6 +13692,8 @@ void unmark_referenced_module_sources(Compiler *c) {
       if (sc->class_id != ci || sc->is_cmethod || !sc->name || !sp_streq(sc->name, mn)) continue;
       sc->is_transplanted_source = 0;
       { sc->reachable = 1; comp_touch_scope(sc->idx); }
+      if (sc->def_node >= 0 && comp_class_is_module(c, &c->classes[ci]))
+        unmark_module_self_callees_of(c, ci, si);
     }
   }
 }

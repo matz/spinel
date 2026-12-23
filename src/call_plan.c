@@ -27958,6 +27958,18 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
   return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nil_scalar_may_nil(c, recv));
 }
 
+/* See call_plan.h. */
+int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt) {
+  if (!ty_is_object(rt) || comp_ty_value_obj(c, rt) || !name || !sp_streq(name, "==") ||
+      !cplan_nil_scalar_form_ok(c, id, name)) return 0;
+  int mi = cplan_core_method(c, id, CORE_NILCLASS, name);
+  if (mi < 0 || cplan_method_vis(c, id, comp_core_class(c, CORE_NILCLASS), name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  TyKind r = (TyKind)c->scopes[mi].ret;
+  int own = call_target(c, id, ty_object_class(rt), name, 0, NULL);
+  /* (two numbers of one type can still differ in whether each may be nil) */
+  return r != TY_UNKNOWN && (ty_is_int_or_float(r) || r != (own >= 0 ? (TyKind)c->scopes[own].ret : TY_BOOL));
+}
+
 static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass);
 /* See call_plan.h. */
 int cplan_subclass_vis_differs(Compiler *c, int id) { return subclass_vis_differs_x(c, id, 0); }
@@ -29266,6 +29278,9 @@ int cplan_nil(Compiler *c, int id) {
   /* (and see cplan_nil_ivar_tested) */
   NodeKind rk = nt_kind(nt, r);
   int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, id, r, rt, nm);
+  /* (an == on an object, which the program gives NilClass too: nil's is asked of an ivar that holds nil) */
+  if (rk == NK_InstanceVariableReadNode && ty_is_object(rt) && sp_streq(nm, "==") &&
+      cplan_core_method(c, id, CORE_NILCLASS, nm) >= 0) ivar_tested = 1;
   if ((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) return CN_NONE;
   /* a local or a global is tested in its slot, where a mutator writes
      back: a slot that holds the pointer, or a shared String's handle; one

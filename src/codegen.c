@@ -34384,6 +34384,15 @@ int prim_reopened_eq(Compiler *c, TyKind rt, int id) {
   mtab_leave(c);
   return found;
 }
+/* Does the `!=` of call id negate an == the program gives a primitive: that
+   of the receiver's own class, or NilClass's where the receiver may be nil?
+   (a != of the receiver's class is a method the call binds instead) */
+int ne_negates_reopened_eq(Compiler *c, int id, int recv, TyKind rt) {
+  if (prim_reopened_eq(c, rt, id)) return 1;
+  Repr rr = repr_of(c, recv);
+  if (rt == TY_NIL || rr.kind == RK_BOXED || !(rr.may_nil || repr_has_opt(c, recv))) return 0;
+  return prim_reopened_eq(c, TY_NIL, id) && (ty_is_object(rt) || cplan_user(c, id).mi < 0);
+}
 static int class_has_user_binop(Compiler *c, int k) {
   /* a reopened Time, Range or String is instantiated by the runtime itself, and
      its operators reach boxed values through the table too */

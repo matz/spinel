@@ -1,4 +1,4 @@
-class body: NotImplementedError: spinel: Module#class_variables is not supported
+class body: NotImplementedError: spinel: Kernel#local_variables is not supported
 main: NotImplementedError: spinel: Kernel#local_variables is not supported
 eval false
 instance method: NotImplementedError: spinel: Kernel#private_methods is not supported

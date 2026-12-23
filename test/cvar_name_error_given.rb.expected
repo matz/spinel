@@ -1,0 +1,10 @@
+["@@nope", "uninitialized class variable @@nope in A"]
+[:@@gone, "uninitialized class variable @@gone in A"]
+[:@@gone, "uninitialized class variable @@gone in A"]
+["@@not", "class variable @@not not defined for A"]
+["zz", "'zz' is not allowed as a class variable name"]
+[:yy, "'yy' is not allowed as a class variable name"]
+'@@no0pe' is not allowed as a class variable name
+'@@a0' is not allowed as a class variable name
+'@@a0' is not allowed as a class variable name
+1

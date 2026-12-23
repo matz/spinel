@@ -205,13 +205,18 @@ static void close_redirect_srcs(int in_fd, int out_fd, int err_fd) {
   }
 }
 
-/* The child gets its redirected descriptors blocking. A pipe's write end
-   can be O_NONBLOCK (sp_sock_write), and a program that does not expect it
-   fails its write with EAGAIN once the pipe is full. The flag lives on the
-   description the child shares, so it is cleared here, before the fork,
-   and the parent's own handles on it ask for it again. */
-static void give_blocking(int in_fd, int out_fd, int err_fd) {
+/* The program a spawn starts, or an exec becomes, gets its standard streams
+   blocking, as CRuby hands them over: the redirected ones, and the ones it
+   inherits (-1, a slot left as it is) -- a stream the program reopened on an
+   end of IO.pipe, which is O_NONBLOCK (sp_io_pipe_reader, sp_sock_write),
+   failed the program's read with EAGAIN before anything was written, and
+   its write once the pipe was full. A stream the program closes
+   (SP_SPAWN_FD_CLOSE) is not its to give. The flag lives on the description
+   the child shares, so it is cleared here, before the fork, and the
+   parent's own handles on it ask for it again. */
+void sp_process_give_blocking(int in_fd, int out_fd, int err_fd) {
   int fds[3] = { in_fd, out_fd, err_fd };
+  for (int i = 0; i < 3; i++) if (fds[i] == -1) fds[i] = i;
   int given = 0;
   /* sp_io_nb_lock (all stripes of sp_io_nb_stripes): a clear between another
      thread's set of the flag and its read(2) or write(2) would leave that
@@ -652,7 +657,7 @@ static int spawn_past_std_place(sp_spawn_opts *o, int *which) {
 }
 
 /* (A descriptor past 2 keeps its O_NONBLOCK in the child, where one of a
-   standard stream turns blocking (give_blocking): CRuby clears the flag
+   standard stream turns blocking (sp_process_give_blocking): CRuby clears the flag
    for the standard streams only, so a child that reads `3 => r` of an
    IO.pipe with nothing in it yet gets EAGAIN under CRuby too.) */
 
@@ -957,7 +962,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
   /* what the parent has buffered for its streams is written before the
      child can write to the same descriptors, as CRuby flushes them */
   sp_flush_std_streams();
-  give_blocking(in_fd, out_fd, err_fd);
+  sp_process_give_blocking(in_fd, out_fd, err_fd);
   /* (test/process_spawn_raise_in_exec_wait.rb: the child reads a byte from
      this fd before it execs, so a test can act while the parent waits) */
   int hold_fd = -1;
@@ -1107,7 +1112,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
   char **env_was = environ;   /* (a failure gives the environment back) */
-  give_blocking(o.in_fd, o.out_fd, o.err_fd);
+  sp_process_give_blocking(o.in_fd, o.out_fd, o.err_fd);
   int which = 0;
   int applied = spawn_opts_apply(&o, 1, &which);
   if (applied == 0) {

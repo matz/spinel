@@ -929,25 +929,25 @@ static int fx_respond_to_two_args(const FxMethod *m) {
   return fx_params_arity(m->def->parameters, 1) != 1;
 }
 
-static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
-  if (!fx_find_hook(v, "method_missing")) return 0;
+static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   int explicit = 0;
   FxMethod *rtm = fx_find_hook(v, "respond_to_missing?");
   if (rtm) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args))) return 0;
+    if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args)) || L.ctl != FX_CTL_NONE) return 0;
     explicit = 1;
   }
+  if (!fx_find_hook(v, "method_missing")) return 0;   /* (asked after respond_to_missing?, as in CRuby) */
   SP_GC_ROOT_RBVAL(v);
   if (explicit) {
-    *out = fx_send(v, meth, 0, NULL);
+    *out = fx_send(v, meth, argc, argv);
     return 1;
   }
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    *out = fx_send(v, meth, 0, NULL);
+    *out = fx_send(v, meth, argc, argv);
     sp_exc_top--;
     return 1;
   } else {
@@ -970,21 +970,28 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
-static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
-  if (is(v)) return v;
+/* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
+   program, by the method, private too, or by its method_missing. Answers 0
+   when v does not have it. A jump out of the methods is in L.ctl. */
+static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal r;
   FxMethod *rt = fx_find_hook(v, "respond_to?");
   if (rt) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args))) return sp_box_nil();
+    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) || L.ctl != FX_CTL_NONE) return 0;
   }
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
-    r = fx_send(v, meth, 0, NULL);
-  } else if (!fx_try_convert_missing(v, meth, &r)) {
-    return sp_box_nil();
+    *out = fx_send(v, meth, argc, argv);
+    return 1;
   }
+  return fx_check_missing(v, meth, argc, argv, out);
+}
+static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
+  if (is(v)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal r;
+  if (!fx_check_funcall(v, meth, 0, NULL, &r)) return sp_box_nil();
   if (r.tag == SP_TAG_NIL || is(r)) return r;
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", fx_class_of(v)->name, cls,
                                        fx_class_of(v)->name, meth, sp_poly_class_name(r)));

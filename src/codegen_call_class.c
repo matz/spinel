@@ -435,6 +435,86 @@ static void rtr_switch_make(Compiler *c, void *ud, const char *fname, Buf *proto
   emit_rtr_switch(c, 0, def);
   buf_puts(def, "\n  *_hp0 = _h0;\n  return _r0;\n}\n");
 }
+/* A run-time name asked of an instance of a class the program reopens: a
+   method of its chain the record says is not defined yet where the call
+   runs answers false, as the literal name there does at the top level. A
+   call in a block that runs at once stands where its statement does, every
+   run of it, unless the statement can define a method itself. */
+typedef struct { Compiler *c; Buf *b; int cls, tmp; LoadPoint p; } RespondLater;
+static void emit_respond_later(void *ud, const char *name) {
+  RespondLater *g = ud;
+  const LrDef *d = NULL;
+  if (builtin_every_object_answers(name, 0) || elab_method_at(g->c, g->cls, name, 0, g->p, &d) != ELAB_NO) return;
+  buf_printf(g->b, "(_k%d == %d && !strcmp(_q%d, \"", g->tmp, g->cls, g->tmp);
+  emit_c_escaped(g->b, name);
+  buf_puts(g->b, "\")) ? 0 : ");
+}
+/* May running node n define a method: a def or an alias in it, a call that
+   makes or sends, or one of a method of the program's whose body may (read
+   to a small depth, past which it may)? */
+static int respond_later_may_define(Compiler *c, int n, int depth) {
+  if (n < 0) return 0;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode || nt_is_class_or_mod_kind(k)) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || is_send_family(nm) || is_define_method_name(nm) || is_alias_method_name(nm) || is_eval_exec_family(nm)) return 1;
+    for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+      int def = c->scopes[s].def_node;
+      if (depth >= 3 || def < 0 || respond_later_may_define(c, nt_ref(nt, def, "body"), depth + 1)) return 1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (respond_later_may_define(c, ch, depth)) return 1;
+  return 0;
+}
+/* (the names asked of the record per call: the defs and attributes of the
+   reopenings' own statements, up to this many, so a call costs no walk of
+   the class) */
+enum { RESPOND_LATER_MAX = 64 };
+static void emit_respond_later_defs(Compiler *c, int id, int recv, int tv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  TyKind rt = repr_as_ty(c, recv);
+  if (!ty_is_object(rt)) return;
+  int cls = ty_object_class(rt), nst = 0, reopened = 0;
+  for (int p = cls; p >= 0 && nst <= RESPOND_LATER_MAX; p = c->classes[p].parent) {
+    int nb = 0;
+    const LrOpen *ob = elab_class_bodies(c, p, &nb);
+    for (int o = 1; o < nb && nst <= RESPOND_LATER_MAX; o++) {
+      int n = 0;
+      if (ob[o].body >= 0 && nt_kind(nt, ob[o].body) == NK_StatementsNode) nt_arr(nt, ob[o].body, "body", &n);
+      nst += n ? n : 1;
+      reopened = 1;
+    }
+  }
+  if (!reopened || nst > RESPOND_LATER_MAX || !cplan_runs_at_once(c, id)) return;
+  LoadPoint p = elab_point_of(c, id);
+  const int *par = p.region < 0 ? comp_parent_map(c) : NULL;
+  int at = id;
+  while (p.region < 0 && par && par[at] >= 0) p = elab_point_of(c, at = par[at]);
+  if (p.region < 0 || (elab_runs_again(c, at) && respond_later_may_define(c, at, 0))) return;
+  RespondLater g = { c, b, cls, tv, p };
+  for (int k = cls; k >= 0; k = c->classes[k].parent) {
+    int nb = 0;
+    const LrOpen *ob = elab_class_bodies(c, k, &nb);
+    for (int o = 1; o < nb; o++) {
+      int n = 0;
+      const int *st = ob[o].body >= 0 && nt_kind(nt, ob[o].body) == NK_StatementsNode
+                      ? nt_arr(nt, ob[o].body, "body", &n) : NULL;
+      for (int i = 0; i < n; i++) {
+        if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0)
+          emit_respond_later(&g, nt_str(nt, st[i], "name"));
+        const char *cn = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+        if (!cn || !is_attr_decl_reader(cn)) continue;
+        int ac; const int *av = nt_call_args(nt, st[i], &ac);
+        for (int a = 0; a < ac; a++)
+          if (nt_kind(nt, av[a]) == NK_SymbolNode) emit_respond_later(&g, nt_str(nt, av[a], "value"));
+      }
+    }
+  }
+}
 static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv,
                                          const char *literal) {
   const NodeTable *nt = c->nt;
@@ -454,6 +534,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_FalseNode;
     RespondCells cells = { &guarded, tv, iak == NK_TrueNode ? 1 : iak == NK_FalseNode || iak == NK_NilNode ? 0 : 2 };
     cplan_respond_runtime_each(c, id, emit_respond_cells, &cells);
+    emit_respond_later_defs(c, id, recv, tv, &guarded);
   }
   /* boxed when the call is typed so (an IO's is, see the fold above) */
   int boxed = repr_of(c, id).kind == RK_BOXED;

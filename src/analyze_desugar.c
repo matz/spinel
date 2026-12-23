@@ -42746,6 +42746,25 @@ static int alias_called_with_block(const NodeTable *nt, const char *name, int n0
    (the builtin takes a variable count) passes `*a` on instead. The block
    only where the program calls nw with one: a builtin that takes none
    (Array#size) has no call with a block argument. */
+/* Does a call of nw pass keywords, and only the keyword kw (`offset: 1`)?
+   1 when one passes kw and none passes another keyword or a `**`. */
+static int alias_called_with_keyword(const NodeTable *nt, const char *nw, const char *kw, int n0) {
+  int saw = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int a = 0; a < an; a++) {
+      if (nt_kind(nt, av[a]) != NK_KeywordHashNode) continue;
+      int en = 0; const int *el = nt_arr(nt, av[a], "elements", &en);
+      for (int e = 0; e < en; e++) {
+        int key = nt_kind(nt, el[e]) == NK_AssocNode ? nt_ref(nt, el[e], "key") : -1;
+        if (key < 0 || nt_kind(nt, key) != NK_SymbolNode || !sp_streq(nt_str(nt, key, "value"), kw)) return 0;
+        saw = 1;
+      }
+    }
+  }
+  return saw;
+}
 static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const char *od, int ar, int n0) {
   const char *nwb = nt_name_hold(nt, nw), *odb = nt_name_hold(nt, od);
   int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
@@ -42773,6 +42792,31 @@ static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const c
       nt_node_set_arr(nt, args, "arguments", rd, ar);
       nt_node_set_ref(nt, call, "arguments", args);
     }
+  }
+  /* (the builtin's one keyword, `unpack1`'s `offset:`, where a call of the
+     alias passes it: the forwarder takes it with the builtin's default and
+     hands it on) */
+  const char *dk = NULL, *kw = an_builtin_one_keyword(odb, &dk);
+  if (kw && alias_called_with_keyword(nt, nwb, kw, n0)) {
+    int kp = fwd_new_node_like(nt, s, "OptionalKeywordParameterNode");
+    int dv = fwd_new_node_like(nt, s, dk);
+    if (sp_streq(dk, "IntegerNode")) nt_node_set_int(nt, dv, "value", 0);
+    nt_node_set_str(nt, kp, "name", nt_name_hold(nt, kw));
+    nt_node_set_ref(nt, kp, "value", dv);
+    nt_node_set_arr(nt, ps, "keywords", &kp, 1);
+    int key = fwd_new_node_like(nt, s, "SymbolNode"), as = fwd_new_node_like(nt, s, "AssocNode");
+    int kh = fwd_new_node_like(nt, s, "KeywordHashNode");
+    nt_node_set_str(nt, key, "value", nt_name_hold(nt, kw));
+    nt_node_set_ref(nt, as, "key", key);
+    nt_node_set_ref(nt, as, "value", local_read_like(nt, s, kw));
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    int args = nt_ref(nt, call, "arguments");
+    if (args < 0) { args = fwd_new_node_like(nt, s, "ArgumentsNode"); nt_node_set_ref(nt, call, "arguments", args); }
+    int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
+    int nv[10];
+    for (int a = 0; a < an && a < 9; a++) nv[a] = av[a];
+    nv[an < 9 ? an : 9] = kh;
+    nt_node_set_arr(nt, args, "arguments", nv, (an < 9 ? an : 9) + 1);
   }
   if (alias_called_with_block(nt, nwb, n0)) {
     int bp = fwd_new_node_like(nt, s, "BlockParameterNode"), ba = fwd_new_node_like(nt, s, "BlockArgumentNode");
@@ -42836,11 +42880,15 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
      method its display reads (inspect, to_s) to the alias as it is) */
   if (redef) {
     if (is_inspect_name(od) || sp_streq(od, "to_s")) return 0;
+    const char *dk = NULL, *kw = an_builtin_one_keyword(od, &dk);
+    int kwok = kw && alias_called_with_keyword(nt, nw, kw, n0);
     for (int id = 0; id < n0; id++) {
       if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
       int an = 0; const int *av = nt_call_args(nt, id, &an);
-      if ((ar >= 0 && an != ar) || nt_ref(nt, id, "block") >= 0 ||
-          nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+      /* (the builtin's one keyword, which the forwarder takes: alias_called_with_keyword) */
+      int hk = kwok && an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode;
+      if ((ar >= 0 && an - hk != ar) || nt_ref(nt, id, "block") >= 0 ||
+          nt_argv_has(nt, av, an - hk, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
     }
   }
   const char *odc = nt_name_hold(nt, od);
@@ -42944,6 +42992,29 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;
+  /* (a reopened primitive's alias under `if`/`unless` with no else,
+     `alias saved_unpack1 unpack1 unless c`: the forwarder takes the
+     alias's place in the branch, a def made under the condition) */
+  NodeKind ik = nt_kind(nt, id);
+  if (prim && (ik == NK_IfNode || ik == NK_UnlessNode)) {
+    if (nt_ref(nt, id, ik == NK_IfNode ? "subsequent" : "else_clause") >= 0) return 0;
+    int bs = nt_ref(nt, id, "statements"), bn = 0;
+    const int *bb = bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode ? nt_arr(nt, bs, "body", &bn) : NULL;
+    if (bn != 1) return 0;
+    /* (an alias to a name the builtin class answers already, `alias iso8601
+       xmlschema unless method_defined?(:iso8601)`, is left to the load
+       record, which decides such a guard) */
+    const char *cnw = NULL, *cod = NULL; int car = 0;
+    alias_pair_names(nt, bb[0], &cnw, &cod);
+    if (!cnw || builtin_method_arity(cls, cnw, &car)) return 0;
+    if (!prim_alias_rewrite_stmt(nt, cls, lc->body, k, bb[0], nt->count, &repl)) return 0;
+    nt_node_set_arr(nt, bs, "body", &repl, 1);
+    /* (a question about it by name answers as if the branch had run, as a
+       lone conditional def's would: refused, cdef_refuse_reflection) */
+    const char *fnm = nt_str(nt, repl, "name");
+    if (fnm) cdef_refuse_reflection(nt, &fnm, 1);
+    return 1;
+  }
   int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
                  : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;

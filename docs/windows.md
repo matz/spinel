@@ -148,6 +148,9 @@ gcc -shared -Ilib -Ilib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN \
   -static -lws2_32 -lbcrypt -lwinpthread -o kernel.dll
 ```
 
+A gcc 11 or 12 also takes `-fno-tree-sra` (`--print-build` lists it then):
+their scalar replacement of aggregates loses a boxed value in Spinel's C.
+
 - **No position-independent build is needed**: x64 Windows code is
   relocated at load time, gcc ignores `-fPIC` there, and the `_pic`
   archives and package objects compile as the regular ones do. A threaded

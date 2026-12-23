@@ -638,7 +638,10 @@ Layer underneath (any host, not just CRuby): `spinel kernel.rb -c
 init function and an `.h` contract that states each entry's C signature;
 `spinel --help` lists the flags. The host compiles the C with the `cflag`
 lines `--print-build` reports (`-ffp-contract=off`,
-`-fno-delete-null-pointer-checks`). `spin ext build` drives exactly this, so
+`-fno-delete-null-pointer-checks`, and with gcc 11 and 12 `-fno-tree-sra`:
+their scalar replacement of aggregates loses a boxed value in Spinel's C).
+The `extconf.rb` that `spin ext new` writes and the build of `spin ext test`
+add the same flags. `spin ext build` drives exactly this, so
 the emitted `ext/<name>/<name>.h` of any scaffolded gem is a worked example
 of the contract.
 

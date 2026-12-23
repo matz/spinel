@@ -9261,6 +9261,17 @@ static const char *bool_value_class(const NodeTable *nt, int n) {
   return b.t ? "TrueClass" : "FalseClass";
 }
 
+/* The owner CRuby names for ===, !~, <=> or ! on an instance of builtin class cls that has none of its own in the
+   method tables, else NULL. */
+static const char *bam_inherited_op_owner(const char *cls, const char *sym) {
+  int number = sp_streq(cls, "Integer") || sp_streq(cls, "Float");
+  if (!number && !sp_streq(cls, "Range")) return NULL;
+  if (sp_streq(sym, "===")) return cls;
+  if (sp_streq(sym, "!~")) return "Kernel";
+  if (sp_streq(sym, "<=>")) return number ? cls : "Kernel";
+  return sp_streq(sym, "!") ? "BasicObject" : NULL;
+}
+
 /* `o.method(:sym)` on a boxed receiver that may be an instance of a class
    with a `method` of the program's own (#10719): such a class's instances
    call that method, any other value builds the builtin Method. A local or
@@ -10942,6 +10953,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
                                               "=~", "[]", NULL };
     static const char *const BAM_UNOPS[] = { "+@", "-@", "~", NULL };
     int binop = 0, unop = 0;
+    int own_def = 0;   /* an operator of the program's definition: its wrapper takes the arguments the sites pass, as a name's does */
     /* `[]=` takes an index and a value (an Array's also a start, a length
        and a value): a wrapper of the count its sites pass. A typed Integer
        or String array's has the adapter (the bind site's) */
@@ -10949,7 +10961,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (!(sym[0] >= 'a' && sym[0] <= 'z') && !aset) {
       for (int k = 0; BAM_BINOPS[k]; k++) if (sp_streq(sym, BAM_BINOPS[k])) { binop = 1; break; }
       for (int k = 0; !binop && BAM_UNOPS[k]; k++) if (sp_streq(sym, BAM_UNOPS[k])) { unop = 1; break; }
-      if (!binop && !unop) continue;
+      /* (===, !~ and ! only where the class takes them from Object or BasicObject) */
+      const char *icls = rt_of[q] == TY_INT ? "Integer" : rt_of[q] == TY_FLOAT ? "Float"
+                       : rt_of[q] == TY_RANGE || rt_of[q] == TY_STR_RANGE || rt_of[q] == TY_FLOAT_RANGE ? "Range" : NULL;
+      if (icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!"))) {
+        own_def = cplan_builtin_reopen_def(c, id, icls, sym, NULL) >= 0;
+        if (!own_def) { if (sp_streq(sym, "!")) unop = 1; else binop = 1; }
+      }
+      if (!binop && !unop && !own_def) continue;
     }
     int accessor = 0;     /* the wrapper stands for an accessor */
     int attr_decl = -1;   /* the attr_* call an accessor's wrapper stands for */
@@ -11223,20 +11242,24 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* the Method captured on a receiver is the receiver's class's own where its builtin has the name; a top-level def
          of the name is Object's private method, behind it (`5.method(:succ)` beside a `def succ`), and wins only where
          nothing in front answers */
+      /* an operator the class takes from Object or BasicObject: its table leaves it out */
+      const char *op_owner = !bcls || bool_op || builtin_method_known(bcls, sym) ||
+                             cplan_builtin_reopen_def(c, id, bcls, sym, NULL) >= 0 ? NULL : bam_inherited_op_owner(bcls, sym);
       /* (the arity facts `builtin_method_known` reads list only some classes --
          IO's instance methods are under File's call-count rows, not the
          Method#arity column -- so a builtin class the method tables prove
          answers sym (sub_bcls) counts on its own) */
-      bown = bsm || (bcls && !bool_op && (builtin_method_known(bcls, sym) || sub_bcls ||
+      bown = bsm || op_owner || (bcls && !bool_op && (builtin_method_known(bcls, sym) || sub_bcls ||
              builtin_comparable_owns(bcls, sym) ||
              builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym) ||
              json_core_to_json(sym)));
+      if (own_def) bown = 0;
       MethodLookup rml = { .def_class = -1 };
       /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
       int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
       /* A top-level lookup can serve a bare capture. A boxed receiver
          needs its forwarding wrapper even when main has the name. */
-      if (rt != TY_POLY && !main_sg && !bown && !bpriv &&
+      if (rt != TY_POLY && !main_sg && !bown && !bpriv && !own_def &&
           (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
       /* Comparable's methods (between?, clamp) and Numeric's (abs2, quo,
          positive?) are the class's through the module or the superclass,
@@ -11256,6 +11279,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* the arity column names no IO family method (they are File's
          call-count rows): the method tables still name sym's owner and the
          accepted-count row its arity */
+      if (op_owner) {
+        owner_name = op_owner;
+        sym_arity = sp_streq(sym, "!") ? 0 : 1;
+        have_arity = 1;
+      }
       if (rt == TY_NIL && sub_bcls) owner_name = "NilClass";
       if (!owner_name && sub_bcls) owner_name = builtin_super_owner(bcls, sym, 0);
       /* (a private one, `Array.instance_method(:initialize)`: the class or module the private method facts
@@ -11277,7 +11305,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
         have_arity = 1;
         if (!bclasses) bclasses = pcls;
       }
-      if (pv || (bcls && builtin_method_arity(bcls, sym, &sym_arity))) have_arity = 1;
+      if (op_owner || pv || (bcls && builtin_method_arity(bcls, sym, &sym_arity))) have_arity = 1;
       else if (sub_bcls) {
         int mn = -1, mx = -1;
         const char *le = NULL, *he = NULL;

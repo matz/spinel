@@ -1,5 +1,5 @@
 p $LOAD_PATH.empty?
 x = $:
 p x.class
-$: << "/tmp/zz"
+$: << "/no_such_dir/zz"
 p $LOAD_PATH.last

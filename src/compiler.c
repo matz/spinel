@@ -3303,6 +3303,19 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
   return 1;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
+static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm);
+/* `al#pf`, the proc form super asks for, where `al` is an alias of a method
+   under another name: that method's own proc form, or -1 */
+static int chain_lookup_alias_pf(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
+  size_t n = strlen(name);
+  char base[256];
+  if (n < 4 || n - 3 >= sizeof base || strcmp(name + n - 3, "#pf") != 0) return -1;
+  memcpy(base, name, n - 3);
+  base[n - 3] = 0;
+  int m = chain_lookup(c, class_id, base, def_class, is_cm);
+  if (m < 0 || !c->scopes[m].pf_clone || !c->scopes[m].name || sp_streq(c->scopes[m].name, base)) return -1;
+  return c->scopes[m].pf_clone - 1;
+}
 static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def_class, int is_cm, int j) {
   int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot_at(j, is_cm) : -1;
   if (sid == -2) return -1;
@@ -3314,6 +3327,7 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
     }
   }
   int start = class_id, mi = -1, dc = -1, bi = 0;
+  if ((mi = chain_lookup_alias_pf(c, class_id, name, def_class, is_cm)) >= 0) return mi;
   const char *rn = resolve_alias_side(c, class_id, name, &start, &bi, is_cm == 1 ? 1 : 2);
   /* an alias that captured a builtin's method names no method of the
      program's, whatever the class defines of that name later */

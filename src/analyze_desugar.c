@@ -17327,6 +17327,7 @@ static int interp_part_of_core(TyKind t, int cn) {
     case CORE_REGEXP: return t == TY_REGEX;
     case CORE_RATIONAL: return t == TY_RATIONAL;
     case CORE_COMPLEX: return t == TY_COMPLEX;
+    case CORE_PROC: return t == TY_PROC || t == TY_CURRY;
   }
   return 0;
 }
@@ -17336,7 +17337,7 @@ static int interp_part_of_core(TyKind t, int cn) {
 /* (refuse_reopened_to_s_writers reads TrueClass and FalseClass at 3 and 4) */
 static const int interp_names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
                                     CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS, CORE_MATCHDATA,
-                                    CORE_REGEXP, CORE_RATIONAL, CORE_COMPLEX };
+                                    CORE_REGEXP, CORE_RATIONAL, CORE_COMPLEX, CORE_PROC };
 enum { NOWN = (int)(sizeof interp_names / sizeof *interp_names) };
 /* Which of interp_names the program reopens with its own to_s; any at all? */
 static int interp_reopened_to_s_owners(Compiler *c, int *own) {
@@ -17344,9 +17345,10 @@ static int interp_reopened_to_s_owners(Compiler *c, int *own) {
   for (int k = 0; k < NOWN; k++) {
     int ci = comp_core_class(c, interp_names[k]);
     own[k] = ci >= 0 && call_target(c, -1, ci, "to_s", CT_METHODS | CT_SHARED, NULL) >= 0;
-    /* (a Regexp, Rational or Complex reopening is Object's guarded method: desugar_builtin_reopen_methods) */
+    /* (a Regexp, Rational, Complex or Proc reopening is Object's guarded method: desugar_builtin_reopen_methods) */
     int oc = comp_core_class(c, CORE_OBJECT);
-    if (!own[k] && oc >= 0 && (interp_names[k] == CORE_REGEXP || interp_names[k] == CORE_RATIONAL || interp_names[k] == CORE_COMPLEX))
+    if (!own[k] && oc >= 0 && (interp_names[k] == CORE_REGEXP || interp_names[k] == CORE_RATIONAL || interp_names[k] == CORE_COMPLEX ||
+                              interp_names[k] == CORE_PROC))
       own[k] = root_guard_marked(c, "to_s") && root_guard_admits(c, oc, "to_s", core_class_name(interp_names[k]));
     any |= own[k];
   }
@@ -56531,6 +56533,22 @@ static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mnam
 }
 
 static int mo_params_sig(const NodeTable *nt, int def, char *out, size_t cap);
+/* In a program that opens Proc, mark the calls it writes under a name that runs a Proc (`x.call(1)`, `x.()`): those
+   reach a method the program gives Proc, and the calls a pass makes later run the Proc itself ("wr_call"). */
+void mark_written_proc_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int opens = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) if (sp_streq(class_def_key(c, id) ? class_def_key(c, id) : "", "Proc")) opens = 1;
+  if (!opens) return;
+  static const char *const sends[] = { "send", "__send__", "public_send", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
+    int ac = 0; const int *av = str_in(nm, sends) ? nt_call_args(nt, id, &ac) : NULL;
+    const char *sent = ac > 0 ? yic_literal_name(nt, av[0]) : NULL;   /* (`x.send(:call, 1)` becomes `x.call(1)`) */
+    if (is_proc_invoke(sent ? sent : nm)) nt_node_set_int(nt, id, "wr_call", 1);
+  }
+}
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, bro_serial = 0, hooks = -1;
@@ -56615,6 +56633,15 @@ int desugar_builtin_reopen_methods(Compiler *c) {
          method's def lists them, comma-separated */
       { int md = prev >= 0 ? mv[prev].def : d;
         const char *had = nt_str(nt, md, "mo_guard");
+        /* (and when each class has it: its mark, or nothing for a def in place ahead of any call) */
+        if (sp_streq(g, "Proc")) {
+          const char *ran = nt_str(nt, md, "mo_proc_ran");
+          size_t rl = (ran ? strlen(ran) : 0) + (cmark ? strlen(cmark) : 0) + 2;
+          char *all = sp_xmalloc(rl);
+          snprintf(all, rl, "%s%s,", ran ? ran : "", cmark ? cmark : "");
+          nt_node_set_str(nt, md, "mo_proc_ran", all);
+          free(all);
+        }
         if (!had) nt_node_set_str(nt, md, "mo_guard", g);
         else {
           char *joined = sp_xmalloc(strlen(had) + strlen(g) + 2);

@@ -9344,6 +9344,28 @@ void emit_bm_abi_args(Buf *b, const char *rb, int abi, const char *sig, int fixe
   else buf_puts(b, ", 0, 0, 0)");
 }
 
+/* The test that boxed value _t<tv> is a Proc or a Curry that call id runs as the builtin does. A method `name` that the
+   program gives Proc (`class Proc; def call`) takes a call written in the program through the dispatch's default arm,
+   from where its def has run (the marks in "mo_proc_ran", an empty one for a def ahead of any call); a call made of a
+   yield or of a `&x` runs the Proc itself. */
+static void emit_builtin_proc_test(Compiler *c, int id, const char *name, int tv, Buf *b) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = nt_int(c->nt, id, "wr_call", 0) && root_guard_marked(c, name) && root_guard_admits(c, oc, name, core_class_name(CORE_PROC))
+         ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1;
+  const char *ran = mi >= 0 ? nt_str(c->nt, c->scopes[mi].def_node, "mo_proc_ran") : NULL;
+  if (ran && (*ran == ',' || strstr(ran, ",,"))) { buf_puts(b, "0"); return; }
+  if (ran) {
+    buf_puts(b, "(!(0");
+    for (const char *e = ran; *e; e += strcspn(e, ",") + 1) {
+      char mark[48];
+      snprintf(mark, sizeof mark, "%.*s", (int)strcspn(e, ",") - 1, e + 1);   /* (without its `$`) */
+      LocalVar *g = comp_gvar(c, mark);
+      buf_printf(b, g && repr_slot_kind(c, g) == RK_BOXED ? " || sp_poly_truthy(gv_%s)" : " || gv_%s", mark);
+    }
+    buf_puts(b, ") && (");
+  }
+  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY%s", tv, tv, ran ? "))" : "");
+}
 /* A poly slot can hold a boxed callable: a Proc, a curried Proc, or a bound
    Method. When some user class ALSO defines `call` (or `[]`), the cls_id
    switch in emit_poly_method_dispatch below carries an arm per user class
@@ -9362,7 +9384,7 @@ void emit_bm_abi_args(Buf *b, const char *rb, int abi, const char *sig, int fixe
    trailing argument is (_sp_proc_kwpos). Emits
    `if (<tag/cls is callable>) { <tr> = <expr>; }\nelse ` and returns 1 when
    emitted, 0 (nothing written) otherwise. */
-int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
+int emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
                               const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const char *guard,
                               int tv, int tr, TyKind ret, int kwpos, int tblk, Buf *b) {
   if (!name || !is_call_or_yield(name)) return 0;
@@ -9559,8 +9581,8 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
     buf_puts(b, "; }\nelse ");
     free(yb.p); free(yh.p);
   }
-  buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
-                " || _t%d.cls_id == SP_BUILTIN_CURRY", guard ? guard : "", tv, tv, tv);
+  buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && (", guard ? guard : "", tv);
+  emit_builtin_proc_test(c, id, name, tv, b);
   /* a Method is admitted on its stamped ABI, or on the thunk its bind site
      synthesized for any count the signature binds (#4542) */
   if (is_call_alias(name)) {

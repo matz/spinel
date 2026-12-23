@@ -2293,7 +2293,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     }
   }
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395) */
-  if (emit_poly_callable_prearm(c, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
+  if (emit_poly_callable_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
                                 blk_tmp0, b) && g_plan_check)
     pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CALLABLE, -1, TY_UNKNOWN, PC_SAME);
   /* a class-valued receiver dispatches class-side, ahead of the instance
@@ -3732,11 +3732,11 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
       for (int e = 0; e < 2; e++) {
         char kg[48];
         snprintf(kg, sizeof kg, "_t%d->len %s 0 && ", kwall, e ? ">" : "==");
-        called |= emit_poly_callable_prearm(c, name, pos_argc + e, atmp, atmp_ty, T->atmp_h, kg, tv, tr, ret,
+        called |= emit_poly_callable_prearm(c, id, name, pos_argc + e, atmp, atmp_ty, T->atmp_h, kg, tv, tr, ret,
                                             e ? 2 : 3, blk_tmp2, b);
       }
     }
-    else called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret,
+    else called = emit_poly_callable_prearm(c, id, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret,
                                             argc == 0 ? 0 : nt_argv_kwh(nt, argv, argc) >= 0 ? 2 : 1,
                                             blk_tmp2, b);
   }
@@ -3749,7 +3749,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
     if (kht <= 0) kht = emit_poly_callable_kwh_decl(c, name, ps, T, kw, b);
     atmp[pos_argc] = kht;
     atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
-    called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
+    called = emit_poly_callable_prearm(c, id, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
   }
   else if (splat_last) {
     char kwpos[40] = "1";

@@ -547,6 +547,11 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_enum_to_s((sp_Enumerator *)(");
         EMIT_IV(); buf_puts(&conv, "))");
       }
+      else if (t == TY_PROC || t == TY_CURRY) {
+        /* Proc#to_s: the program's own, never its inspect */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_printf(&conv, "), %s))", ty_nullable_builtin_id(t));
+      }
       else if (ty_nullable_builtin_id(t)) {
         /* a reference-backed builtin handle (Proc, Fiber, Thread, ...):
            renders as its #inspect form rather than refusing the interpolation.

@@ -62102,6 +62102,7 @@ void analyze_program(Compiler *c) {
   AN_STEP_V("prune_unnamed_methods", prune_unnamed_methods(c));   /* (before any pass reads or copies them) */
   g_an_src_nodes = c->nt->count;
   an_note_written_names(c);
+  mark_written_proc_calls(c);   /* (before a pass makes a call of a yield or a `&x`) */
   AN_STEP_V("mark_path_builders", mark_path_builders(c));       /* while the names are as written */
   AN_STEP_V("mark_builtin_nil_tests", mark_builtin_nil_tests(c));   /* before a pass copies a builtin's body */
   elab_note_const_writes(c);   /* before any pass drops or rewrites one (lr_const_seen) */

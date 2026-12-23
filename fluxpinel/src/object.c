@@ -4686,10 +4686,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     }
     /* an instance of a subclass of Exception, Struct ... needs the
        builtin part, which a FxObject does not have */
-    /* Enumerator::Lazy of lib/fluxpinel/lazy.rb and its subclasses write
-       every method they answer in Ruby, and need no builtin part */
+    /* Enumerator::Lazy and Enumerator::Chain of lib/fluxpinel and their
+       subclasses write every method they answer in Ruby, and need no
+       builtin part */
     int lazy = 0;
-    for (const FxClass *s = k; s && !lazy; s = s->super) lazy = !strcmp(s->name, "Enumerator::Lazy");
+    for (const FxClass *s = k; s && !lazy; s = s->super) lazy = !strcmp(s->name, "Enumerator::Lazy") || !strcmp(s->name, "Enumerator::Chain");
     /* a subclass of Thread::Queue holds a Queue of the runtime (fiber.c) */
     int qsub = fx_queue_kind(k) != 1;
     lazy |= qsub;

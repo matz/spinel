@@ -2240,9 +2240,42 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id);
    Computed afresh. */
 PolyPlan cplan_poly_cls_values(Compiler *c, int id);
 int cplan_visibility_class(Compiler *c, int id, int ci);
-/* The instance method_missing the split can call, or -1. Lookup includes
-   the implicit Object parent unless an undef or a blank slate stops it. */
+/* The instance method_missing class k falls to (cplan_mm_owner's hook) that the split and a conditional write can
+   call (mm_chain) where it has run or its cells tell (cplan_mm_lowers), or where nothing tells (MM_UNTOLD: the
+   lookup's def, as master's split calls it), or -1 */
 int mm_user(Compiler *c, int id, int k);
+/* What answers a call that finds no method (cplan_mm_owner, of call id on class ci, its class side when cmethod,
+   main for -1), the one place that answers it: kind MM_HOOK, a method_missing of the program's the call runs, hook its
+   scope (the hook a lowering calls: the split's, mm_user, a guard's, an entry's or a version's else arm, a bare call's
+   arm); MM_BASIC, a `class BasicObject` reopen's, which every object reaches past its chain's, Object's and the top
+   level's, and which no lowering has a form to call yet (hook -1); MM_NONE, none, BasicObject's own raise. run, asked
+   only by the call plan's readers of it (MM_UNASKED otherwise): whether the hook the call's lookup reaches has run
+   where the call runs, MM_RAN (there throughout), MM_NOT_RUN (at no point; also where there is none), MM_UNKNOWN
+   (both, or only its version cells tell: a def under a run-time condition asked with no call, or where the record
+   cannot place the call; a reader that does not read the cells, a reflection list's, cannot answer for such a hook)
+   or MM_UNTOLD (both, at a call, of a hook found past ci's chain, Object's or main's: a call of it by name binds its
+   def, which reads no cell, so nothing at the call tells; not a conditional def's dispatcher, whose selector tells,
+   as the dispatcher raises where its branch did not run).
+   call: whether a call of the hook by name on the receiver (`r.method_missing(...)`, the split's) reaches it, a
+   method of ci's chain or Object's, or a top-level def, a function of main's, where the call's receiver is self,
+   written or not (the split's call is then on self, which reaches it), or, asked with no call (id -1), for some
+   call. The ask is a query: the late entries its lookup finds the chain needs are kept for the call, noted only
+   by a reader that lowers through the hook's cells (cplan_mm_request). cells: the hook is its history's entry, whose version cells answer at run time, its else arm BasicObject's
+   raise with the call's arguments where no version ran. A lowering to the hook reads them all (cplan_mm_lowers):
+   the hook where it has run or its cells tell, the call's own route where it has not; where nothing tells, the
+   bare call's arm holds and the split calls the def (mm_user) */
+typedef struct { int kind, hook, run, call, cells; } MmOwner;
+enum { MM_NONE, MM_HOOK, MM_BASIC };
+enum { MM_UNASKED, MM_RAN, MM_NOT_RUN, MM_UNKNOWN = MM_RAN | MM_NOT_RUN, MM_UNTOLD };
+MmOwner cplan_mm_owner(Compiler *c, int id, int ci, int cmethod);
+/* ...with MmOwner.run asked: where call id runs, or with no call (id -1) by the found def's own history */
+MmOwner cplan_mm_owner_run(Compiler *c, int id, int ci, int cmethod);
+/* Does a lowering of a call whose owner answered o (with MmOwner.run asked) take the hook: where it has run or may
+   have, or its cells tell */
+int cplan_mm_lowers(MmOwner o);
+/* Note the late entries the owner's query at call id found the hook's chain needs (Compiler.mm_late): asked by a
+   reader that lowers the call through the hook's cells, the owner's query making none itself */
+void cplan_mm_request(Compiler *c, int id);
 int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod);
 /* Is a def of `name` (on a class side when sg) the method_missing hook, whose answer for a call that finds no method
    the call plan's owner gives (MmOwner): an instance-side method_missing */

@@ -18206,9 +18206,7 @@ static int any_method_named(Compiler *c, const char *name) {
   static const Compiler *kc;
   static int kn = -1;
   static unsigned kidx, kedit;
-  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
-      builtin_cmethod_name_any(name))
-    return 1;
+  if (builtin_name_answered_any(name)) return 1;
   if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
     sp_strint_free_refs(&names);
     for (int si = 1; si < c->nscopes; si++)

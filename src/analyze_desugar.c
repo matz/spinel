@@ -34346,7 +34346,8 @@ int desugar_conditional_defs(Compiler *c) {
                                              "__method__", "__callee__", "__dir__", "local_variables", NULL };
     int kfn_ok = 1;
     for (int q = 0; kfn_frame[q]; q++) if (sp_streq(base, kfn_frame[q])) kfn_ok = 0;
-    int kfn = kfn_ok && !g[0].cm && !blk && is_object_method_name(base) &&
+    /* (nor method_missing, which is BasicObject's and no function of Kernel's) */
+    int kfn = kfn_ok && !g[0].cm && !blk && is_object_method_name(base) && !cplan_mm_hook_def(base, g[0].cm) &&
               (!cn || sp_streq(cn, "Kernel") || sp_streq(cn, "Object"));
     /* (and a class method of a reopened builtin class the builtin has, `def self.new` in `class Thread`: the
        builtin's, on the class) */
@@ -54080,9 +54081,9 @@ static int mms_why_read(NodeTable *nt) {
   return rd;
 }
 /* `<reason> == why ? <then> : <els>`, of the reason as read (mms_why_read)
-   and held (a local read, read again) */
+   and held: reason, a read of the held local, is the test's own */
 static int mms_why_is(NodeTable *nt, int like, int reason, int why, int then, int els) {
-  int q = fwd_new_call(nt, nt_clone_subtree(nt, reason), "==", nt_new_int(nt, why));
+  int q = fwd_new_call(nt, reason, "==", nt_new_int(nt, why));
   nt_mark_builtin_call(nt, q);
   int ts = fwd_new_node_like(nt, like, "StatementsNode"), es = fwd_new_node_like(nt, like, "StatementsNode");
   int el = fwd_new_node_like(nt, like, "ElseNode"), ifn = fwd_new_node_like(nt, like, "IfNode");
@@ -54386,8 +54387,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     /* (held before the message is made, which may run a method of the program's that runs a method_missing and
        sets the reason again: the message and the error read the reason one call left) */
     int kc = blank || own_class, why = -1, whold = mms_hold(c, nt, sp, "w", mms_why_read(nt), &why);
-    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
-                          mms_why_is(nt, sp, why, MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
+    int head = mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
                                      nt_new_frozen_str_like(nt, sp, "undefined method '")));
     MmsReceiver receiver = mms_receiver(c, s->class_id, s->is_cmethod, 0);
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), receiver, kc);
@@ -54396,12 +54397,12 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
          miss is never one of those) */
       int plain = mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), receiver, kc);
       int qname = mms_local(nt, sp, entry >= 0 ? entry_nm : recv_nm, dep[i]);
-      em = mms_why_is(nt, sp, why, MM_WHY_NONE, mms_vis_message(c, nt, sp, s->class_id, qname, nmsg, kc, plain), em);
+      em = mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_NONE, mms_vis_message(c, nt, sp, s->class_id, qname, nmsg, kc, plain), em);
     }
     int msg = -1, held[2] = { whold, mms_hold(c, nt, sp, "m", em, &msg) };
     int raise = disp_raise_parts_named(c, NULL, name, msg, -1, list, 0, 0);
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
-    raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, why, MM_WHY_VCALL, var_raise, raise));
+    raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
@@ -54508,9 +54509,8 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
   int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1);
   nt_mark_builtin_call(nt, enter);
   int why_w = bmm_local_write(nt, "__bmm_w", mms_why_read(nt));
-  int why_rd = cdef_local(nt, "LocalVariableReadNode", "__bmm_w");
-  int head = mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, nt_new_frozen_str_like(nt, -1, "undefined local variable or method '"),
-                        mms_why_is(nt, -1, why_rd, MM_WHY_SUPER, nt_new_frozen_str_like(nt, -1, "super: no superclass method '"),
+  int head = mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_VCALL, nt_new_frozen_str_like(nt, -1, "undefined local variable or method '"),
+                        mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_SUPER, nt_new_frozen_str_like(nt, -1, "super: no superclass method '"),
                                    nt_new_frozen_str_like(nt, -1, "undefined method '")));
   MmsReceiver receiver = mms_receiver(c, cls, sg, 0);
   int em = mms_message(nt, -1, head, cdef_local(nt, "LocalVariableReadNode", name_var), receiver, kc);
@@ -54518,7 +54518,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
     int plain = mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, "undefined method '"),
                             cdef_local(nt, "LocalVariableReadNode", name_var), receiver, kc);
     int name = cdef_local(nt, "LocalVariableReadNode", name_var);
-    em = mms_why_is(nt, -1, why_rd, MM_WHY_NONE, mms_vis_message(c, nt, -1, cls, name, name, kc, plain), em);
+    em = mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_NONE, mms_vis_message(c, nt, -1, cls, name, name, kc, plain), em);
   }
   int msg_w = bmm_local_write(nt, "__bmm_m", em);
   int held[3] = { enter, why_w, msg_w };
@@ -54526,7 +54526,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
                                      cdef_local(nt, "LocalVariableReadNode", "__bmm_m"), -1, list, 0, 0);
   int var_raise = disp_raise_parts_named(c, NULL, cdef_local(nt, "LocalVariableReadNode", name_var),
                                          cdef_local(nt, "LocalVariableReadNode", "__bmm_m"), -1, -1, 0, 1);
-  int body = disp_ahead(nt, held, 3, mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, var_raise, raise));
+  int body = disp_ahead(nt, held, 3, mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_VCALL, var_raise, raise));
   body = mms_symbol_guard(c, nt, -1, body, cdef_local(nt, "LocalVariableReadNode", name_var), 0);
   if (ar < 0) {
     int r0 = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
@@ -56263,13 +56263,10 @@ int desugar_missing_method_calls(Compiler *c) {
   unsigned long long *mm_bits = sp_xcalloc((size_t)(mm_nwords > 0 ? mm_nwords : 1), sizeof(unsigned long long));
   int mm_any = 0, mm_any_builtin = 0, any_blank_slate = 0;
   for (int k = 0; k < nc; k++) {
-    int mu;
-    if (!mm_ver) mu = mm_user(c, -1, k);
-    else {
-      ElabVersion vs[VER_MAX_ARMS];
-      int nv = elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS);
-      mu = nv > 0 ? -2 : mm_user(c, -1, k);
-    }
+    /* (a class whose hook the split may call is asked again at each call, -2: whether the hook has run there is the
+       call's, MmOwner.run) */
+    ElabVersion vs[VER_MAX_ARMS];
+    int mu = (mm_ver && elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS) > 0) || mm_user(c, -1, k) >= 0 ? -2 : -1;
     mm_cls_cache[k] = mu;
     if (mu != -1) {
       mm_any = 1;

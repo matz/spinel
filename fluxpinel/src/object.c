@@ -3354,8 +3354,25 @@ static __attribute__((noreturn)) void fx_cmp_failed(sp_RbVal a, sp_RbVal b) {
                                            special ? sp_poly_inspect(b) : sp_poly_class_name(b)));
 }
 
+/* The TypeError of a clamp with one argument that is no Range */
+static __attribute__((noreturn)) void fx_range_expected(sp_RbVal g) {
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)",
+               g.tag == SP_TAG_NIL ? "nil" : g.tag == SP_TAG_BOOL ? (g.v.b ? "true" : "false") : sp_poly_class_name(g)));
+}
+
+/* a <=> b as CRuby reads it for an order (rb_cmpint): nil raises */
+static sp_int fx_clamp_cmp(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  if (c.tag == SP_TAG_NIL) fx_cmp_failed(a, b);
+  return c.v.i;
+}
+
 /* Comparable#clamp(min, max) and clamp(range) on a Fluxpinel object. A nil
-   side is open, and an exclusive Range with an end cannot clamp. */
+   side is open, and an exclusive Range with an end cannot clamp. The values
+   of a Range are the ones it holds, whatever its begin and end methods do.
+   Each comparison is a <=>, in the order of CRuby. */
 static sp_RbVal fx_object_clamp(sp_RbVal r, int argc, sp_RbVal *argv) {
   sp_RbVal lo = argv[0], hi = argc == 2 ? argv[1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
@@ -3363,17 +3380,21 @@ static sp_RbVal fx_object_clamp(sp_RbVal r, int argc, sp_RbVal *argv) {
   SP_GC_ROOT_RBVAL(hi);
   if (argc == 1) {
     sp_RbVal g = argv[0];
-    if (!fx_is_a(g, fx_builtin("Range")))
-      sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", fx_lookup_class(g)->name));
-    hi = fx_send(g, "end", 0, NULL);
-    if (hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(g, "exclude_end?", 0, NULL)))
+    if (!fx_is_a(g, fx_builtin("Range"))) fx_range_expected(g);
+    g = fx_bsub_unview(g);
+    lo = sp_poly_range_begin_v(g);
+    hi = sp_poly_range_end_v(g);
+    if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(g))
       sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
-    lo = fx_send(g, "begin", 0, NULL);
   }
-  if (lo.tag != SP_TAG_NIL && hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(lo, ">", 1, &hi)))
+  if (lo.tag != SP_TAG_NIL && hi.tag != SP_TAG_NIL && fx_clamp_cmp(lo, hi) > 0)
     sp_raise_cls("ArgumentError", "min argument must be less than or equal to max argument");
-  if (lo.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(r, "<", 1, &lo))) return lo;
-  if (hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(r, ">", 1, &hi))) return hi;
+  if (lo.tag != SP_TAG_NIL) {
+    sp_int c = fx_clamp_cmp(r, lo);
+    if (c == 0) return r;
+    if (c < 0) return lo;
+  }
+  if (hi.tag != SP_TAG_NIL && fx_clamp_cmp(r, hi) > 0) return hi;
   return r;
 }
 
@@ -3524,6 +3545,8 @@ static sp_RbVal fx_hook_coerce_u(const char *op, sp_RbVal num, sp_RbVal obj, sp_
   if (!m) return sp_box_nil();
   sp_RbVal pair = fx_invoke(m, obj, 1, &num);
   SP_GC_ROOT_RBVAL(pair);
+  /* a comparison goes on with a nil answer, as CRuby's does */
+  if (pair.tag == SP_TAG_NIL && sp_coerce_cmp_op_p(op)) return sp_box_nil();
   if (!(pair.tag == SP_TAG_OBJ && sp_poly_is_array_kind(pair.cls_id)) || sp_poly_length(pair) != 2)
     sp_raise_cls("TypeError", "coerce must return [x, y]");
   sp_RbVal x = sp_poly_arr_get(pair, 0), y = sp_poly_arr_get(pair, 1);
@@ -3540,6 +3563,16 @@ static sp_RbVal fx_hook_coerce(const char *op, sp_RbVal num, sp_RbVal obj, sp_bo
   if (!fx_is_fx_object(obj)) return sp_box_nil();
   sp_RbVal r;
   FX_HOOKED(r = fx_hook_coerce_u(op, num, obj, handled));
+  return r;
+}
+
+/* An infinite Float's <=> asks the object infinite? before coerce */
+static sp_RbVal fx_hook_infinite(sp_RbVal obj, sp_bool *ok) {
+  *ok = FALSE;
+  if (!fx_is_fx_object(obj) || !fx_find_method(fx_lookup_class(obj), sp_sym_intern("infinite?"))) return sp_box_nil();
+  *ok = TRUE;
+  sp_RbVal r;
+  FX_HOOKED(r = fx_send(obj, "infinite?", 0, NULL));
   return r;
 }
 
@@ -3617,8 +3650,10 @@ static void fx_object_init(void) {
      runtime's arithmetic reads (FX_HOOK_LIB, Makefile) */
 #ifdef FX_HOOK_LIB
   SP_INSTALL_HOOK(sp_user_coerce_hook, fx_hook_coerce);
+  SP_INSTALL_HOOK(sp_obj_infinite_hook, fx_hook_infinite);
 #else
   sp_user_coerce_hook = fx_hook_coerce;
+  sp_obj_infinite_hook = fx_hook_infinite;
 #endif
   L.main = fx_new_object(L.object);   /* a root of fx_body */
 }

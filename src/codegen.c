@@ -25047,7 +25047,7 @@ static void emit_struct_valeq_body(Compiler *c, ClassInfo *ci, Buf *b) {
     emit_member_boxed_text(c, ci, i, "_a->", fa, &ea);
     emit_member_boxed_text(c, ci, i, "_b->", fb, &eb);
     if (i) buf_puts(b, " && ");
-    emit_member_cmp_text(c, ci, i, "sp_poly_eq", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
+    emit_member_cmp_text(c, ci, i, g_cgp.prim_eq_open ? "sp_poly_rb_equal" : "sp_poly_eq", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
     free(ea.p); free(eb.p);
   }
   buf_puts(b, ";");
@@ -25657,6 +25657,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   emit_cmp_exc_open(c, b);
   if (g_cgp.has_user_binop)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
+  if (g_cgp.prim_eq_open)
+    buf_printf(b, "  sp_prim_eq_fn = sp_open_rb_equal;\n  sp_prim_eq_open = %d;\n", g_cgp.prim_eq_open);
   if (program_has_user_eql(c))
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_eql_hook, sp_user_eql_dispatch);\n");
   if (g_cgp.has_user_aset)
@@ -33898,8 +33900,19 @@ static int program_uses_object_range(Compiler *c) {
   return 0;
 }
 
+/* The SP_OPEN_EQ_* bit of class k where it reopens the == a container's compare of an immediate or a Range runs (sp_open_rb_equal), else 0 */
+static int class_opens_prim_eq(Compiler *c, int k) {
+  static const struct { const char *name; int bit; } names[] = { {"Integer", 1}, {"Float", 2}, {"Symbol", 4}, {"NilClass", 8},
+                                                                 {"TrueClass", 16}, {"FalseClass", 16}, {"Range", 32} };
+  const char *kn = c->classes[k].name;
+  if (!kn || !is_builtin_reopen(kn)) return 0;
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+    if (sp_streq(kn, names[i].name)) return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0 ? names[i].bit : 0;
+  return 0;
+}
 static void prepare_program_hooks(Compiler *c) {
   prepare_obj_cmp_dispatch(c);
+  for (int k = 0; k < c->nclasses; k++) g_cgp.prim_eq_open |= class_opens_prim_eq(c, k);
   for (int k = 0; k < c->nclasses && !g_cgp.has_user_binop; k++) g_cgp.has_user_binop = class_has_user_binop(c, k);
   g_cgp.has_user_aset = program_needs_aset_hook(c);
   g_cgp.has_user_init_copy = program_needs_copy_hook(c);
@@ -34375,6 +34388,8 @@ static void emit_program_declarations(Compiler *c, Buf *b) {
   free(marks.p);
 
   prepare_program_hooks(c);
+  /* the container compares below ask the program's == (lib/sp_open_eq.h) */
+  if (g_cgp.prim_eq_open) buf_puts(b, "#include \"sp_open_eq.h\"\n");
 
   /* the sp_cls_* answers are defined among the dispatches below; a proc body
      that asks one is spliced ahead of them and reads these */

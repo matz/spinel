@@ -743,6 +743,14 @@ static sp_PolyArray *sp_orange_walk_checked(const sp_ObjRange *r) {
 #define SP_ORANGE_WALK(r) sp_orange_walk_checked(r)
 sp_obj_eq_fn sp_obj_eq_hook_lib;
 sp_obj_hash_fn sp_obj_hash_hook_lib;
+/* rb_equal where the program reopens a primitive's == (lib/sp_open_eq.h), else NULL */
+sp_bool (*sp_prim_eq_fn)(sp_RbVal a, sp_RbVal b);
+int sp_prim_eq_open;   /* the classes whose == it is, SP_OPEN_EQ_* bits */
+/* a walk is compiled once for each: `open` is a constant where it is called, so neither tests the pointer for a member */
+#define SP_EQ_WALK static inline __attribute__((always_inline))
+SP_EQ_WALK sp_bool sp_poly_rb_equal_by(sp_RbVal a, sp_RbVal b, int open) {
+  return open ? sp_prim_eq_fn(a, b) : sp_poly_rb_equal(a, b);
+}
 sp_obj_eql_fn sp_obj_eql_hook_lib;
 /* The class Ruby sees for a program object's class id: an object given a
    singleton method is of a synthesized singleton class, which answers as
@@ -7240,14 +7248,14 @@ static void sp_adjacent_run_open(sp_AdjacentRun *run, sp_RbVal item) {
 /* One chunk element: whether it closes the open run into *out. The key's
    role (sp_chunk_key_role) drops the element or puts it in a run of its own
    (pending when a run closes before it), as the materialized chunk does. */
-static sp_bool sp_chunk_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out) {
+SP_EQ_WALK sp_bool sp_chunk_run_step_by(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out, int open) {
   SP_GC_ROOT_RBVAL(item);
   sp_RbVal key = sp_penum_call1(run->predicate, item);
   SP_GC_ROOT_RBVAL(key);
   sp_ChunkKeyRole role = sp_chunk_key_role(key);
   sp_bool dropped = role == SP_CHUNK_DROP;
   sp_bool alone = role == SP_CHUNK_ALONE;
-  sp_bool closes = run->group && (dropped || alone || !sp_poly_rb_equal(run->previous, key));
+  sp_bool closes = run->group && (dropped || alone || !sp_poly_rb_equal_by(run->previous, key, open));
   if (closes) *out = sp_adjacent_run_close(run);
   if (dropped) return closes;
   if (alone) {
@@ -7262,6 +7270,13 @@ static sp_bool sp_chunk_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *o
   sp_gc_wb(run); run->previous = key;
   sp_adjacent_run_open(run, item);
   return closes;
+}
+
+static sp_bool sp_chunk_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out) {
+  return sp_chunk_run_step_by(run, item, out, 0);
+}
+static SP_NOINLINE sp_bool sp_chunk_run_step_open(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out) {
+  return sp_chunk_run_step_by(run, item, out, 1);
 }
 
 /* One element of the other kinds: whether it closes the open run into *out. */
@@ -7302,8 +7317,7 @@ static sp_bool sp_adjacent_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal
   }
 }
 
-static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
-  (void)feed;
+SP_EQ_WALK sp_EnumRunStep sp_adjacent_run_pull_by(sp_EnumDirect *direct, sp_RbVal *out, int open) {
   sp_AdjacentRun *run = (sp_AdjacentRun *)direct;
   SP_GC_ROOT(run);
   if (run->has_pending) {
@@ -7315,7 +7329,7 @@ static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed,
   sp_RbVal closed = sp_box_nil(); SP_GC_ROOT_RBVAL(closed);
   while (!run->done && run->index < sp_poly_arr_len_ex(run->source)) {
     sp_RbVal item = sp_poly_each_elem(run->source, run->index++);
-    if (sp_adjacent_run_step(run, item, &closed)) { *out = closed; return SP_ENUM_RUN_YIELD; }
+    if (open ? sp_chunk_run_step_open(run, item, &closed) : sp_adjacent_run_step(run, item, &closed)) { *out = closed; return SP_ENUM_RUN_YIELD; }
   }
   run->done = TRUE;
   if (run->group) {
@@ -7324,6 +7338,29 @@ static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed,
   }
   *out = sp_box_nil();
   return SP_ENUM_RUN_RETURN;
+}
+static sp_EnumRunStep sp_adjacent_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  return sp_adjacent_run_pull_by(direct, out, 0);
+}
+static sp_EnumRunStep sp_chunk_run_pull_open(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  return sp_adjacent_run_pull_by(direct, out, 1);
+}
+/* chunk's [key, run] pairs of an Array, for a reopened == */
+static SP_NOINLINE sp_RbVal sp_chunk_items_open(sp_RbVal walk, sp_Proc *blk) {
+  SP_GC_ROOT_RBVAL(walk); SP_GC_ROOT(blk);
+  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+  sp_AdjacentRun *run = (sp_AdjacentRun *)sp_gc_alloc(sizeof *run, NULL, sp_adjacent_run_scan); SP_GC_ROOT(run);
+  *run = (sp_AdjacentRun){.predicate = blk, .kind = SP_RUN_CHUNK};
+  sp_RbVal pair = sp_box_nil(); SP_GC_ROOT_RBVAL(pair);
+  for (sp_int i = 0; i < sp_poly_arr_len(walk); i++) {
+    if (!sp_chunk_run_step_open(run, sp_poly_arr_get(walk, i), &pair)) continue;
+    sp_PolyArray_push(out, pair);
+    if (run->has_pending) { run->has_pending = FALSE; sp_PolyArray_push(out, run->pending); }
+  }
+  if (run->group) { pair = sp_adjacent_run_close(run); sp_PolyArray_push(out, pair); }
+  return sp_box_obj(sp_enum_as_gen(sp_Enumerator_new_from_items(out)), SP_BUILTIN_ENUMERATOR);
 }
 
 /* A blockless each_with_object's Enumerator over an Array: each step reads
@@ -7443,7 +7480,7 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
          (live.cls_id == SP_BUILTIN_RANGE && sp_range_step(*(sp_Range *)live.v.p) == 1))))
     source = sp_box_poly_array(sp_poly_arr_recv(source, meth));
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
-  *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
+  *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = kind == SP_RUN_CHUNK && sp_prim_eq_fn ? sp_chunk_run_pull_open : sp_adjacent_run_pull},
                            .source = source, .predicate = predicate, .kind = kind};
   sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
   e->has_src = TRUE;
@@ -13072,7 +13109,30 @@ sp_bool sp_range_cover_poly(sp_Range *r, sp_RbVal x) {
   return 0;
 }
 
-sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
+/* The compare of a generator's search, where a == of the program's may raise: the run is closed ahead of the raise */
+static SP_NOINLINE sp_bool sp_enum_run_eq(sp_Enumerator *e, sp_Fiber *f, sp_RbVal v, sp_RbVal x, int open) {
+  SP_GC_ROOT(e); SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+  const char *ecls = NULL, *emsg = NULL; void *eobj = NULL; int excf = 0;
+  SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
+  sp_exc_check_depth();
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    sp_bool eq = sp_poly_rb_equal_by(v, x, open);
+    sp_exc_top--;
+    return eq;
+  }
+  sp_exc_top--;
+  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+  if (sp_unwind_kind == SP_UNWIND_NONE) {
+    excf = 1; emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
+  }
+  sp_enum_run_close(e, f);
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
+  return FALSE;
+}
+SP_EQ_WALK sp_oint sp_enum_find_index_by(sp_RbVal recv, sp_RbVal x, int open) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(x);
   sp_Enumerator *e = (sp_Enumerator *)recv.v.p;
@@ -13083,7 +13143,8 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
     for (sp_int i = 0; ; i++) {
       sp_RbVal v;
       if (sp_enum_run_resume(e, &f, sp_box_nil(), &v) != SP_ENUM_RUN_YIELD) break;
-      if (sp_poly_rb_equal(v, x)) { sp_enum_run_close(e, f); return sp_oint_of(i); }
+      int runs = open || (sp_user_binop_hook && (v.tag == SP_TAG_OBJ || x.tag == SP_TAG_OBJ));
+      if (runs ? sp_enum_run_eq(e, f, v, x, open) : sp_poly_rb_equal_by(v, x, 0)) { sp_enum_run_close(e, f); return sp_oint_of(i); }
     }
     sp_enum_run_close(e, f);
     return sp_oint_nil();
@@ -13091,8 +13152,13 @@ sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
   e = sp_enum_walk(e);
   SP_GC_ROOT(e);
   for (sp_int i = 0; e->items && i < e->items->len; i++)
-    if (sp_poly_rb_equal(e->items->data[i], x)) return sp_oint_of(i);
+    if (sp_poly_rb_equal_by(e->items->data[i], x, open)) return sp_oint_of(i);
   return sp_oint_nil();
+}
+static SP_NOINLINE sp_oint sp_enum_find_index_open(sp_RbVal recv, sp_RbVal x) { return sp_enum_find_index_by(recv, x, 1); }
+sp_oint sp_enum_find_index_val(sp_RbVal recv, sp_RbVal x) {
+  if (SP_UNLIKELY(sp_prim_eq_fn != NULL)) return sp_enum_find_index_open(recv, x);
+  return sp_enum_find_index_by(recv, x, 0);
 }
 
 sp_RbVal sp_enum_bsearch_each_proc(sp_Enumerator *e, sp_Proc *blk) {
@@ -24231,6 +24297,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       /* the runs of consecutive elements the block gives one key, as
          [key, run] pairs; the key's role (sp_chunk_key_role) drops an
          element or makes a run of it alone */
+      if (SP_UNLIKELY(sp_prim_eq_fn != NULL)) return sp_chunk_items_open(live ? walk : sp_box_poly_array(src), blk);
       sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
       sp_PolyArray *run = NULL; SP_GC_ROOT(run);
       sp_RbVal run_key = sp_box_nil(); SP_GC_ROOT_RBVAL(run_key);

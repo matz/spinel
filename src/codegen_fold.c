@@ -2291,7 +2291,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     Buf sb; memset(&sb, 0, sizeof sb); emit_iter_step_tail(c, &st, &sb);
     buf_puts(&vb, "sp_poly_to_s("); emit_boxed_text(c, gvt, sb.p, &vb); buf_puts(&vb, ")"); free(sb.p);
   }
-  else if (gvt != TY_STRING && gvt != TY_UNKNOWN) {
+  else if (gvt != TY_STRING && !st.slot) {
     buf_puts(&vb, "sp_poly_to_s("); emit_boxed(c, bb[bn - 1], &vb); buf_puts(&vb, ")");
   }
   else emit_iter_step_tail(c, &st, &vb);

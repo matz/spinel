@@ -5046,16 +5046,60 @@ static void emit_pm_find_cond_poly(Compiler *c, PmCx *px, int pat, const char *a
    imposes none (a binding or wildcard). A sub-pattern the matcher cannot
    check rejects loudly -- an unchecked always-match silently takes the
    wrong arm. */
+static void emit_pm_typed_assign(Compiler *c, Scope *sc, const char *lnm, const char *boxed, Buf *b, int indent);
+/* Does a pin in the subtree at `node` read local `name`? */
+static int pm_pin_reads(const NodeTable *nt, int node, const char *name, int pinned) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_PinnedVariableNode || k == NK_PinnedExpressionNode) pinned = 1;
+  if (pinned && k == NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (pm_pin_reads(nt, _ch, name, pinned)) return 1; }
+  return 0;
+}
+/* The local sub-pattern spat binds that a pin of the same pattern reads
+   (`in [n, ^n]`), or NULL. Ruby binds a local as its place matches, so such a
+   one is bound inside the condition; the others wait for the whole match. */
+static const char *pm_early_name(Compiler *c, int spat) {
+  const NodeTable *nt = c->nt;
+  int tgt = spat;
+  if (tgt >= 0 && nt_kind(nt, tgt) == NK_ImplicitNode) tgt = nt_ref(nt, tgt, "value");
+  if (tgt >= 0 && nt_kind(nt, tgt) == NK_CapturePatternNode) tgt = nt_ref(nt, tgt, "target");
+  const char *name = tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode ? nt_str(nt, tgt, "name") : NULL;
+  if (!name) return NULL;
+  const int *up = comp_parent_map(c);
+  int root = spat;
+  for (int p = up ? up[spat] : -1; p >= 0; p = up[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_ArrayPatternNode && k != NK_HashPatternNode && k != NK_FindPatternNode && k != NK_CapturePatternNode &&
+        k != NK_AlternationPatternNode && k != NK_AssocNode && k != NK_ParenthesesNode && k != NK_StatementsNode) break;
+    root = p;
+  }
+  return pm_pin_reads(nt, root, name, 0) ? name : NULL;
+}
+/* Bind it from the boxed value `elem`, as a condition that holds. */
+static void emit_pm_early_bind(Compiler *c, int spat, const char *name, const char *elem, Buf *b) {
+  buf_puts(b, "({ ");
+  emit_pm_typed_assign(c, comp_scope_of(c, spat), name, elem, b, 0);
+  buf_puts(b, " 1; })");
+}
 static int emit_pm_subcond_expr(Compiler *c, PmCx *px, int spat, const char *elem, Buf *b) {
   const NodeTable *nt = c->nt;
   if (spat < 0) return 0;
   NodeKind pk = nt_kind(nt, spat);
   if (pk == NK_NONE) return 0;
+  const char *early = pm_early_name(c, spat);
+  if (early && pk != NK_CapturePatternNode) { emit_pm_early_bind(c, spat, early, elem, b); return 1; }
   if (pk == NK_LocalVariableTargetNode || pk == NK_ImplicitNode ||
       pk == NK_SplatNode || pk == NK_ImplicitRestNode)
     return 0;
-  if (pk == NK_CapturePatternNode)
-    return emit_pm_subcond_expr(c, px, nt_ref(nt, spat, "value"), elem, b);
+  if (pk == NK_CapturePatternNode) {
+    int val = nt_ref(nt, spat, "value");
+    if (!early) return emit_pm_subcond_expr(c, px, val, elem, b);
+    buf_puts(b, "(");
+    if (!emit_pm_subcond_expr(c, px, val, elem, b)) buf_puts(b, "1");
+    buf_puts(b, " && "); emit_pm_early_bind(c, spat, early, elem, b); buf_puts(b, ")");
+    return 1;
+  }
   if (pk == NK_ArrayPatternNode) { emit_pm_array_cond(c, px, spat, elem, 1, 1, -1, b); return 1; }
   if (pk == NK_HashPatternNode) { emit_pm_hash_cond_poly(c, px, spat, elem, 0, b); return 1; }
   if (pk == NK_FindPatternNode) { emit_pm_find_cond_poly(c, px, spat, elem, -1, b); return 1; }
@@ -5090,11 +5134,13 @@ static const char *pm_class_name(Compiler *c, int n) {
   const char *ra = cn ? resolve_class_alias(c, cn) : NULL;
   return ra ? ra : cn;
 }
+static const char *pm_early_name(Compiler *c, int spat);
 static int pm_hash_value_class(Compiler *c, int vpat) {
   const NodeTable *nt = c->nt;
   if (vpat < 0 || nt_kind(nt, vpat) == NK_NONE) return -1;
   NodeKind vk = nt_kind(nt, vpat);
   int cp = -1;
+  if (pm_early_name(c, vpat)) return PM_HASH_VAL_REJECT;
   if (pm_class_const_read(c, vpat)) cp = vpat;
   else if (vk == NK_ImplicitNode || vk == NK_LocalVariableTargetNode) return -1;
   else if (vk == NK_CapturePatternNode) {
@@ -5723,8 +5769,11 @@ static int pm_pin_runs_code(Compiler *c, int v) {
 }
 /* Pin check: the pinned value ex's === with the subject in temp t, a program object's own (the pin's row), else ==;
    a pinned Regexp matches a String subject */
+static int emit_pm_range_test(Compiler *c, int pat, int t, TyKind pt, Buf *b);
 static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, Buf *b) {
   if (emit_when_user_eq(c, ex, t, pt, px->elem_ty, b)) return;
+  /* a pinned Range covers, as a range pattern does */
+  if (repr_of(c, ex).kind != RK_BOXED && ty_is_range(repr_of(c, ex).as_ty)) { emit_pm_range_test(c, ex, t, pt, b); return; }
   /* A pinned Regexp matches via === (Regexp#===), not equality: the pinned
      expression is an mrb_regexp_pattern*, so run it against the scrutinee
      string (a poly scrutinee matches only when it holds a string). */
@@ -5741,14 +5790,17 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
     }
     return;
   }
-  /* a boxed pin (a Regexp or nil, `r = nil if c`) matches by its own ===,
-     which the value it holds answers at run time */
-  if (repr_of(c, ex).kind == RK_BOXED && t != g_pm_sentinel_t) {
+  /* a boxed pin (a Regexp or nil, `r = nil if c`), a class or a Proc matches
+     by its own ===, which the value it holds answers at run time */
+  TyKind et = repr_of(c, ex).as_ty;
+  int by_eqq = repr_of(c, ex).kind == RK_BOXED ? t != g_pm_sentinel_t : et == TY_CLASS || et == TY_PROC || et == TY_METHOD;
+  if (by_eqq) {
     char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
     buf_puts(b, "sp_poly_case_eq_match(");
     emit_boxed(c, ex, b);
     buf_puts(b, ", ");
-    emit_boxed_text(c, pt, sv, b);
+    if (t == g_pm_sentinel_t && oint_kind(pt)) buf_printf(b, "%s(_o%d)", oint_box(pt), t);
+    else emit_boxed_text(c, pt, sv, b);
     buf_puts(b, ")");
     return;
   }
@@ -5850,6 +5902,16 @@ static int emit_pm_qualified(Compiler *c, PmCx *px, int pat, int qn, int t, TyKi
   else if (ok) buf_printf(b, "((%s) && %s)", qok && q.p ? q.p : "1", rest.p ? rest.p : "1");
   free(q.p); free(rest.p);
   return ok;
+}
+/* A Range's === with the subject in temp t, as a when label asks it; the
+   subject's separate nil flag is no member. */
+static int emit_pm_range_test(Compiler *c, int pat, int t, TyKind pt, Buf *b) {
+  char ref[24];
+  int nullable = case_subject_oint(t, pt, ref, sizeof ref);
+  if (nullable) { buf_puts(b, "("); emit_slot_truthy(pt, ref, b); buf_puts(b, " && "); }
+  if (!emit_case_typed_test(c, pat, t, pt, b)) buf_puts(b, "0");
+  if (nullable) buf_puts(b, ")");
+  return 1;
 }
 static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -6033,14 +6095,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
   /* A Range pattern applies the same === as a when label. In particular,
      a find window holds boxed elements even on a typed array. Only this
      subject's separate nil flag belongs to the pattern matcher. */
-  if (pk == NK_RangeNode) {
-    char ref[24];
-    int nullable = case_subject_oint(t, pt, ref, sizeof ref);
-    if (nullable) { buf_puts(b, "("); emit_slot_truthy(pt, ref, b); buf_puts(b, " && "); }
-    if (!emit_case_typed_test(c, pat, t, pt, b)) buf_puts(b, "0");
-    if (nullable) buf_puts(b, ")");
-    return 1;
-  }
+  if (pk == NK_RangeNode) return emit_pm_range_test(c, pat, t, pt, b);
   if (pk == NK_ArrayPatternNode) {
     int apn = 0;
     const int *reqs = nt_arr(nt, pat, "requireds", &apn);
@@ -6219,9 +6274,28 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     buf_puts(b, ")");
     return 1;
   }
+  if (pk == NK_LocalVariableTargetNode || pk == NK_ImplicitNode) {
+    const char *early = pm_early_name(c, pat);
+    if (!early) return 0;
+    char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
+    Buf bx = {0}; emit_boxed_text(c, pt, sv, &bx);
+    emit_pm_early_bind(c, pat, early, bx.p, b);
+    free(bx.p);
+    return 1;
+  }
   if (pk == NK_CapturePatternNode) {
     /* Check inner pattern's condition if any */
     int val = nt_ref(nt, pat, "value");
+    const char *early = pm_early_name(c, pat);
+    if (early) {
+      char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
+      Buf bx = {0}; emit_boxed_text(c, pt, sv, &bx);
+      buf_puts(b, "(");
+      if (val < 0 || !emit_pm_cond_subj(c, px, val, t, pt, subj, b)) buf_puts(b, "1");
+      buf_puts(b, " && "); emit_pm_early_bind(c, pat, early, bx.p, b); buf_puts(b, ")");
+      free(bx.p);
+      return 1;
+    }
     if (val >= 0) return emit_pm_cond_subj(c, px, val, t, pt, subj, b);
     return 0;
   }
@@ -7111,6 +7185,7 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
   const NodeTable *nt = c->nt;
   if (pat < 0) return;
   NodeKind ty_k = nt_kind(nt, pat);
+  if (ty_k == NK_LocalVariableTargetNode || ty_k == NK_ImplicitNode) return;   /* (checks nothing; the match bound it) */
   if (ty_k == NK_CapturePatternNode) { emit_pm_diag(c, px, nt_ref(nt, pat, "value"), v, d, ind, b); return; }
   if (ty_k == NK_AlternationPatternNode) {
     /* every alternative missed: CRuby reports the last one */
@@ -7851,11 +7926,12 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
              the general matcher. A bare LV target is a pure binding (bound
              below), so only presence gates it. */
           int vchk = vpat;
-          if (vchk >= 0 && nt_kind(nt, vchk) == NK_CapturePatternNode)
+          int early = vchk >= 0 && pm_early_name(c, vchk) != NULL;
+          if (!early && vchk >= 0 && nt_kind(nt, vchk) == NK_CapturePatternNode)
             vchk = nt_ref(nt, vchk, "value");
           if (vchk >= 0 && nt_type(nt, vchk) &&
-              nt_kind(nt, vchk) != NK_LocalVariableTargetNode &&
-              nt_kind(nt, vchk) != NK_ImplicitNode) {
+              (early || (nt_kind(nt, vchk) != NK_LocalVariableTargetNode &&
+                         nt_kind(nt, vchk) != NK_ImplicitNode))) {
             int vtmp = ++g_tmp;
             emit_indent(b, indent + 1);
             emit_ctype(c, hvt, b);

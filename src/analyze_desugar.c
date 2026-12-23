@@ -47574,6 +47574,7 @@ int cb_walk_give_self(Compiler *c, int frame) {
 static int sce_defines(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode && nt_int(nt, id, "hook_home_def", 0)) return 0;   /* (no eval form reaches it: desugar_hook_defs) */
   if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (sce_defines(nt, _ch)) return 1; }
   return 0;
@@ -48100,6 +48101,516 @@ int desugar_class_value_class_eval(Compiler *c) {
     changed = 1;
   }
   if (cands != small) free(cands);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* ---- a def in a block that class_eval runs on a class held in a variable ----
+ *
+ *   on_load { def hi = "hi" }        (hooks << block; base.class_eval(&hook))
+ *   k.class_eval { def hi = "hi" }
+ *
+ * The def lands on the class the block runs on. It becomes a call of a made method with the block's self,
+ *
+ *   def __spinel_hd_1(k)
+ *     if k.equal?(::Base) then ::Base.class_eval { def hi = "hi" }
+ *     elsif ... an arm for each class of the program the block may run on
+ *     else raise NotImplementedError
+ *     end
+ *     :hi
+ *   end
+ *
+ * which stands where the def's constants are looked up from: the top level, or the class body around the
+ * block. In a Proc the def stays beside the call, for a plain call of the Proc. The classes are the ones a constant of the program gives as a value, and self in a class body
+ * (hd_candidates); a program with more than HD_MAX of them, or a block with a definition the arms do not
+ * reproduce, is left as it was. instance_eval puts such a def on the singleton, so a program that hands a
+ * Proc to one is left too, unless a Module test has turned the receiver away
+ * (`if b.is_a?(Module) then b.class_eval(&h) else b.instance_eval(&h) end`). */
+enum { HD_MAX = 32 };
+typedef struct {
+  Compiler *c; NodeTable *nt; int n0; int *parent; char **qn, **qs;
+  IedPaths ip;
+  const char *cand[HD_MAX + 1]; int ncand;
+  int own_equal, ie_sites, serial, need_main;
+} HdCtx;
+
+static int hd_named(const NodeTable *nt, int id, const char *name) {
+  const char *n = nt_str(nt, id, "name");
+  return n && sp_streq(n, name);
+}
+/* the class or module body around id, whose constants its names are looked up in first; -1 at the top level */
+static int hd_scope(HdCtx *h, int id) {
+  for (int p = h->parent[id]; p >= 0; p = h->parent[p]) if (class_def_opens_cref(h->nt, p)) return p;
+  return -1;
+}
+/* the full name of the program class the constant x names, or NULL */
+static const char *hd_class_named(HdCtx *h, int x) {
+  char seg[QC_MAXDEPTH + 1][QC_SEGW], full[1024];
+  int rooted = 0, n = qc_read_chain(h->nt, x, seg, &rooted), ns = 0;
+  const char *scopes[IED_DEPTH + 1];
+  if (n <= 0) return NULL;
+  for (int s = rooted ? -1 : hd_scope(h, x); s >= 0 && ns < IED_DEPTH; s = hd_scope(h, s)) if (h->qn[s]) scopes[ns++] = h->qn[s];
+  return ied_resolve(&h->ip, seg, n, scopes, ns, full, sizeof full) == 2 ? ied_keep(&h->ip, full) : NULL;
+}
+static void hd_add(HdCtx *h, const char *q) {
+  for (int i = 0; i < h->ncand; i++) if (sp_streq(h->cand[i], q)) return;
+  if (h->ncand <= HD_MAX) h->cand[h->ncand++] = q;
+}
+/* Does node x stand where its value goes on: no receiver, header, path or rescue list, and no argument of a
+   call that only asks about a class or mixes it in? */
+static int hd_is_value(HdCtx *h, int x) {
+  const NodeTable *nt = h->nt;
+  int p = h->parent[x];
+  if (p < 0 || nt_kind(nt, p) == NK_ConstantPathNode || class_def_opens_cref(nt, p) || nt_kind(nt, p) == NK_RescueNode ||
+      nt_kind(nt, p) == NK_WhenNode || nt_kind(nt, p) == NK_DefNode) return 0;
+  if (nt_kind(nt, p) == NK_CallNode) return 0;
+  if (nt_kind(nt, p) == NK_StatementsNode) {
+    /* (a statement alone is no value; the last one of a body may be) */
+    int n = 0; const int *b = nt_arr(nt, p, "body", &n);
+    int o = h->parent[p];
+    return n > 0 && b[n - 1] == x && o >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, o)) && nt_kind(nt, o) != NK_ProgramNode;
+  }
+  if (nt_kind(nt, p) == NK_ArgumentsNode) {
+    static const char *const asks[] = { "is_a?", "kind_of?", "instance_of?", "include", "extend", "prepend", "include?",
+      "raise", "fail", "private_constant", "public_constant", "===", "equal?", "==", "!=", "p", "puts", "print", NULL };
+    int u = h->parent[p];
+    const char *nm = u >= 0 && nt_kind(nt, u) == NK_CallNode ? nt_str(nt, u, "name") : NULL;
+    for (int i = 0; nm && asks[i]; i++) if (sp_streq(nm, asks[i])) return 0;
+  }
+  return 1;
+}
+/* the class a self is, one in a class body or in a `def self.m` of it; NULL for another */
+static const char *hd_self_class(HdCtx *h, int x) {
+  const NodeTable *nt = h->nt;
+  for (int p = h->parent[x]; p >= 0; p = h->parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return NULL;
+    if (k == NK_DefNode && (nt_ref(nt, p, "receiver") < 0 || nt_kind(nt, nt_ref(nt, p, "receiver")) != NK_SelfNode)) return NULL;
+    if (class_def_opens_cref(nt, p)) return h->qn[p];
+  }
+  return NULL;
+}
+static void hd_candidates(HdCtx *h) {
+  /* (a module's instance_methods lists a def under a condition before it has run: no arm for one then) */
+  int lists = an_calls_named_first(h->c, "instance_methods") >= 0 || an_calls_named_first(h->c, "public_instance_methods") >= 0;
+  ANameHash mods = {0};
+  for (int id = 0; lists && id < h->n0; id++)
+    if (class_def_is_module(h->nt, id) && h->qn[id] && !anh_has(&mods, h->qn[id])) anh_add(&mods, h->qn[id]);
+  for (int id = 0; id < h->n0 && h->ncand <= HD_MAX; id++) {
+    NodeKind k = nt_kind(h->nt, id);
+    if (k != NK_SelfNode && !nt_is_const_ref_kind(k)) continue;
+    if (h->parent[id] < 0 || !hd_is_value(h, id)) continue;
+    const char *q = k == NK_SelfNode ? hd_self_class(h, id) : hd_class_named(h, id);
+    if (q && !(lists && anh_has(&mods, q))) hd_add(h, q);
+  }
+  anh_free(&mods);
+}
+/* The accessor defs of `attr_reader :a, :b`, `attr_writer` or `attr_accessor` with literal names, as text in t, and
+   the Array it answers in v; 0 for another statement or a name each object answers */
+static int hd_attr_defs(HdCtx *h, int st, char *t, size_t tc, char *v, size_t vc) {
+  const NodeTable *nt = h->nt;
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  int acc = nm && sp_streq(nm, "attr_accessor"), rd = acc || (nm && sp_streq(nm, "attr_reader")), wr = acc || (nm && sp_streq(nm, "attr_writer"));
+  int n = 0; const int *av = rd || wr ? nt_call_args(nt, st, &n) : NULL;
+  if (!n || program_defines_name(nt, h->n0, nm)) return 0;
+  size_t to = 0, vo = (size_t)snprintf(v, vc, "[");
+  for (int i = 0; i < n; i++) {
+    const char *a = sym_or_str_literal(nt, av[i]);
+    if (!a || !(islower((unsigned char)a[0]) || a[0] == '_') || strlen(a) > 200 || is_object_method_name(a) || to + 700 > tc || vo + 450 > vc) return 0;
+    for (const char *p = a; *p; p++) if (!isalnum((unsigned char)*p) && *p != '_') return 0;
+    if (rd) { to += (size_t)snprintf(t + to, tc - to, "def %s = @%s\n", a, a); vo += (size_t)snprintf(v + vo, vc - vo, "%s:%s", vo > 1 ? ", " : "", a); }
+    if (wr) { to += (size_t)snprintf(t + to, tc - to, "def %s=(v)\n@%s = v\nend\n", a, a); vo += (size_t)snprintf(v + vo, vc - vo, "%s:%s=", vo > 1 ? ", " : "", a); }
+  }
+  snprintf(v + vo, vc - vo, "]");
+  return 1;
+}
+static int hd_is_attr(HdCtx *h, int st) { char t[8192], v[8192]; return hd_attr_defs(h, st, t, sizeof t, v, sizeof v); }
+/* Has block body an attr_* of its own that moves? */
+static int hd_has_attr(HdCtx *h, int body) {
+  int n = 0; const int *b = body >= 0 && nt_kind(h->nt, body) == NK_StatementsNode ? nt_arr(h->nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (hd_is_attr(h, b[i])) return 1;
+  return 0;
+}
+/* Are the definitions in block body the defs that are its own statements, with no visibility word that
+   shapes them? */
+static int hd_plain_defs(HdCtx *h, int body) {
+  const NodeTable *nt = h->nt;
+  int n = 0, defs = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *b = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    if (k == NK_DefNode) {
+      /* (a name each object answers already, `to_s`: a class whose arm has not run must keep the builtin) */
+      const char *dn = nt_str(nt, b[i], "name");
+      if (nt_ref(nt, b[i], "receiver") >= 0 || sce_defines(nt, nt_ref(nt, b[i], "body")) || !dn || is_object_method_name(dn) ||
+          sp_streq(dn, "initialize") || sp_streq(dn, "method_missing") || sp_streq(dn, "respond_to_missing?")) return 0;
+      defs++;
+      continue;
+    }
+    if (sce_defines(nt, b[i])) return 0;
+    if (hd_is_attr(h, b[i])) { defs++; continue; }
+    const char *nm = k == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 ? nt_str(nt, b[i], "name") : NULL;
+    if (nm && (visibility_of_name(nm) || sp_streq(nm, "module_function"))) return 0;
+  }
+  return defs;
+}
+static int hd_eval_name(const char *nm) { return nm && (is_class_eval_family(nm) || is_instance_eval_family(nm)); }
+/* Is `r.instance_eval(&h)` in the arm a Module test of the variable r turned away? */
+static int hd_off_module(HdCtx *h, int id) {
+  const NodeTable *nt = h->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
+  const char *rn = nt_str(nt, r, "name");
+  for (int x = id, p = h->parent[id]; p >= 0; x = p, p = h->parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return 0;
+    if (k != NK_IfNode || nt_ref(nt, p, "subsequent") != x) continue;
+    int q = nt_ref(nt, p, "predicate"), an = 0;
+    if (nt_kind(nt, q) != NK_CallNode) continue;
+    int qr = nt_ref(nt, q, "receiver");
+    const int *av = nt_call_args(nt, q, &an);
+    const char *qn = nt_str(nt, q, "name");
+    if (!qn || qr < 0 || an != 1) continue;
+    int is = sp_streq(qn, "is_a?") || sp_streq(qn, "kind_of?"), v = is ? qr : av[0], m = is ? av[0] : qr;
+    if ((is || sp_streq(qn, "===")) && nt_is_const_ref_kind(nt_kind(nt, m)) && hd_named(nt, m, "Module") &&
+        nt_kind(nt, v) == NK_LocalVariableReadNode && rn && sp_streq(nt_str(nt, v, "name"), rn))
+      return !program_defines_name(nt, h->n0, is ? qn : "===");
+  }
+  return 0;
+}
+/* Is call id in a mixin's hook (`def append_features(base) ... base.class_eval(&@_included_block)`)? The include
+   writes out the blocks such a hook runs, defs and all, where the module is mixed in. */
+static int hd_in_mixin_hook(HdCtx *h, int id) {
+  static const char *const hooks[] = { "included", "extended", "prepended", "append_features", "prepend_features",
+    "extend_object", "inherited", NULL };
+  int d = h->parent[id];
+  while (d >= 0 && nt_kind(h->nt, d) != NK_DefNode) d = h->parent[d];
+  for (int i = 0; d >= 0 && hooks[i]; i++) if (hd_named(h->nt, d, hooks[i])) return 1;
+  return 0;
+}
+/* Does call id stand at the top level or in a class body itself, whose self its block has when it is called? */
+static int hd_home_ok(HdCtx *h, int id) {
+  for (int p = h->parent[id]; p >= 0; p = h->parent[p]) {
+    NodeKind k = nt_kind(h->nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_SingletonClassNode) return 0;
+    if (class_def_opens_cref(h->nt, p)) return h->qn[p] != NULL;
+  }
+  return 1;
+}
+/* Can a stored block's defs be moved: 1 where a class_eval of `&x` on a value is in the program, and each
+   block that defines stands at the top level or in a class body itself and has plain defs alone */
+static int hd_stored_ok(HdCtx *h) {
+  const NodeTable *nt = h->nt;
+  int sites = 0;
+  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (sce_defines(nt, nt_ref(nt, l, "body"))) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= h->n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    if (!nm || blk < 0) continue;
+    if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      if (is_class_eval_family(nm) && hd_in_mixin_hook(h, id)) return 0;
+      if (is_class_eval_family(nm) && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, r))) sites = 1;
+      if (is_instance_eval_family(nm)) { if (!hd_off_module(h, id)) return 0; h->ie_sites = 1; }
+      if (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) return 0;
+      continue;
+    }
+    if (hd_eval_name(nm) || !sce_defines(nt, nt_ref(nt, blk, "body"))) continue;
+    if (is_new_name(nm) || sp_streq(nm, "define") || sp_streq(nm, "lambda") || !hd_plain_defs(h, nt_ref(nt, blk, "body")) || !hd_home_ok(h, id)) return 0;
+  }
+  return sites;
+}
+/* The statements of the node the made method goes to: the class body or the program around id */
+static int hd_home_body(HdCtx *h, int id, int *cls) {
+  int s = hd_scope(h, id);
+  *cls = s;
+  if (s >= 0) return class_def_body(h->nt, s);
+  int top = id;
+  while (h->parent[top] >= 0) top = h->parent[top];
+  return nt_ref(h->nt, top, "statements");
+}
+static int hd_import(HdCtx *h, const char *text, int like) {
+  NodeTable *tmp = sp_parse_snippet(text);
+  if (!tmp) return -1;
+  int st = nt_ref(tmp, tmp->root_id, "statements"), n = 0, from = h->nt->count;
+  const int *b = st >= 0 ? nt_arr(tmp, st, "body", &n) : NULL;
+  int r = n == 1 ? comp_import_subtree(h->c, tmp, b[0]) : -1;
+  nt_free(tmp);
+  long long ln = nt_int(h->nt, like, "node_line", 0), fl = nt_int(h->nt, like, "node_file", 0);
+  for (int i = from; i < h->nt->count; i++) if (ln) { nt_node_set_int(h->nt, i, "node_line", ln); nt_node_set_int(h->nt, i, "node_file", fl); }
+  return r;
+}
+static void hd_prepend(NodeTable *nt, int body, int st) {
+  int n = 0; const int *b = nt_arr(nt, body, "body", &n);
+  int *nb = sp_xmalloc(sizeof(int) * ((size_t)n + 1));
+  nb[0] = st;
+  for (int i = 0; i < n; i++) nb[i + 1] = b[i];
+  nt_node_set_arr(nt, body, "body", nb, n + 1);
+  free(nb);
+}
+/* each `:__spinel_hd_def` under id becomes a copy of the definition d (a statement, or a body of them), and each __spinel_hd_eval a class_eval (a name
+   sp_parse_snippet takes no text with) */
+static void hd_fill(NodeTable *nt, int id, int d) {
+  if (id < 0) return;
+  if (nt_kind(nt, id) == NK_CallNode && hd_named(nt, id, "__spinel_hd_eval")) nt_node_set_str(nt, id, "name", "class_eval");
+  if (nt_kind(nt, id) == NK_StatementsNode) {
+    int n = 0; const int *b = nt_arr(nt, id, "body", &n);
+    if (n == 1 && nt_kind(nt, b[0]) == NK_SymbolNode && nt_str(nt, b[0], "value") && sp_streq(nt_str(nt, b[0], "value"), "__spinel_hd_def")) {
+      int dn = 1; const int *ds = nt_kind(nt, d) == NK_StatementsNode ? nt_arr(nt, d, "body", &dn) : &d;
+      int *cp = sp_xmalloc(sizeof(int) * (size_t)(dn > 0 ? dn : 1));
+      for (int i = 0; i < dn; i++) {
+        cp[i] = nt_clone_subtree(nt, ds[i]);
+        if (nt_kind(nt, d) == NK_StatementsNode) ds = nt_arr(nt, d, "body", &dn);
+      }
+      nt_node_set_arr(nt, id, "body", cp, dn);
+      free(cp);
+      return;
+    }
+  }
+  int *kids = NULL, nk = 0, cap = 0, ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) { SP_VEC_ENSURE(kids, cap, nk + 1, 8); kids[nk++] = ch; }
+  for (int i = 0; i < nk; i++) hd_fill(nt, kids[i], d);
+  free(kids);
+}
+/* Move the defs of the block body, whose call is id; stored: a Proc that a plain call may run too, on the self
+   of where it stands, where the def stays (hook_home_def: a rebound run never reaches it) */
+static int hd_move(HdCtx *h, int id, int body, int stored) {
+  NodeTable *nt = h->nt;
+  int cls, home = hd_home_body(h, id, &cls), n = 0, moved = 0;
+  if (home < 0 || nt_kind(nt, home) != NK_StatementsNode || (cls >= 0 && !h->qn[cls])) return 0;
+  const char *hq = cls >= 0 ? h->qn[cls] : NULL;
+  const int *b0 = nt_arr(nt, body, "body", &n);
+  int *b = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(b, b0, sizeof(int) * (size_t)n);
+  for (int i = 0; i < n; i++) {
+    char at[8192], av[8192];
+    int attr = nt_kind(nt, b[i]) != NK_DefNode && hd_attr_defs(h, b[i], at, sizeof at, av, sizeof av);
+    const char *dn = nt_str(nt, b[i], "name");
+    if (!dn || (!attr && nt_kind(nt, b[i]) != NK_DefNode)) continue;
+    char mn[48], call[1200], home_is[1200];
+    const char *same = h->own_equal ? "::BasicObject.instance_method(:equal?).bind_call(%s, %s%s)" : "%s.equal?(%s%s)";
+    snprintf(mn, sizeof mn, "__spinel_hd_%d", ++h->serial);
+    size_t cap = 512 + strlen(dn) + (attr ? strlen(av) : 0);
+    /* (an attr_* of a class body's block: a plain call makes the accessors of that class, one more arm) */
+    int na = h->ncand, own = 0;
+    const char *arm[HD_MAX + 2];
+    for (int k = 0; k < na; k++) { arm[k] = h->cand[k]; if (hq && sp_streq(arm[k], hq)) own = 1; }
+    if (attr && stored && hq && !own) arm[na++] = hq;
+    for (int k = 0; k < na; k++) cap += 160 + 2 * strlen(arm[k]);
+    char *t = sp_xmalloc(cap);
+    size_t o = (size_t)snprintf(t, cap, "def %s%s(k)\n", hq ? "self." : "", mn);
+    for (int k = 0; k < na; k++) {
+      o += (size_t)snprintf(t + o, cap - o, "%s ", k ? "elsif" : "if");
+      o += (size_t)snprintf(t + o, cap - o, same, "k", "::", arm[k]);
+      o += (size_t)snprintf(t + o, cap - o, "\n::%s.__spinel_hd_eval { :__spinel_hd_def }\n", arm[k]);
+    }
+    snprintf(t + o, cap - o, "else\nraise(::NotImplementedError, \"spinel: %s%s run by class_eval on #{k.inspect}, a class the "
+                             "program does not name as a value, is not supported\")\nend\n%s\nend\n",
+             attr ? "" : "def ", dn, attr ? av : ":__spinel_hd_name");
+    int m = hd_import(h, t, b[i]);
+    free(t);
+    snprintf(call, sizeof call, hq ? "::%s.%s(self)" : "%s%s(self)", hq ? hq : "", mn);
+    int keep = stored && !(attr && hq);
+    if (keep) {
+      if (hq) snprintf(home_is, sizeof home_is, same, "self", "::", hq);
+      else if (h->ie_sites) { snprintf(home_is, sizeof home_is, same, "self", "", "$__spinel_hd_main"); h->need_main = 1; }
+      else snprintf(home_is, sizeof home_is, "!(::Module === self)");
+      size_t tc = strlen(home_is) + strlen(call) + 160;
+      char no[128];
+      snprintf(no, sizeof no, attr ? "raise(::NoMethodError, \"undefined method '%s' for main\")" : ":__spinel_hd_def", dn);
+      t = sp_xmalloc(tc);
+      snprintf(t, tc, "if %s\n%s\nelse\n%s\nend\n", home_is, no, call);
+    }
+    int st = m < 0 ? -1 : hd_import(h, keep ? t : call, b[i]);
+    if (keep) free(t);
+    if (st < 0) continue;
+    /* (the name as a node: an operator's or a setter's spelling needs no quoting) */
+    int mbn = 0;
+    const int *ms = nt_arr(nt, nt_ref(nt, m, "body"), "body", &mbn);
+    if (mbn > 0 && !attr) nt_node_set_str(nt, ms[mbn - 1], "value", dn);
+    int d = b[i];
+    if (attr) {
+      size_t wc = strlen(at) + 32;
+      char *w = sp_xmalloc(wc);
+      snprintf(w, wc, "begin\n%send\n", at);
+      d = nt_ref(nt, hd_import(h, w, b[i]), "statements");
+      free(w);
+    }
+    hd_fill(nt, m, d);
+    nt_node_set_int(nt, m, "hook_def_method", 1);   /* (no method of the program's: name_is_synth_method) */
+    if (keep && !attr) { nt_node_set_int(nt, b[i], "hook_home_def", 1); hd_fill(nt, st, b[i]); }
+    hd_prepend(nt, home, m);
+    b[i] = st;
+    moved++;
+  }
+  if (moved) nt_node_set_arr(nt, body, "body", b, n);
+  free(b);
+  return moved;
+}
+/* Is receiver r of the class_eval call id a value the class_eval rename takes (desugar_class_value_class_eval),
+   and no parameter of a mixin hook, whose block the include splices? In a class method the block's body must be
+   definitions alone: a bare call beside them would be of the method's own class. */
+static int hd_literal_recv(HdCtx *h, int id, int r, int body) {
+  const NodeTable *nt = h->nt;
+  if (r < 0 || nt_ref(nt, id, "arguments") >= 0 || nt_safe_nav(nt, id)) return 0;
+  NodeKind k = nt_kind(nt, r);
+  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode) return 0;
+  int d = h->parent[id], sg = 0, n = 0;
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) { if (nt_kind(nt, d) == NK_SingletonClassNode) sg = 1; d = h->parent[d]; }
+  if (d < 0) return !sg;
+  if (an_is_spliced_hook_def(nt, h->parent, d)) return 0;
+  for (int p = h->parent[d]; p >= 0 && !sg && !class_def_opens_cref(nt, p); p = h->parent[p]) sg = nt_kind(nt, p) == NK_SingletonClassNode;
+  if (!sg && nt_ref(nt, d, "receiver") < 0) return 1;
+  const int *b = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, b[i]) != NK_DefNode && !hd_is_attr(h, b[i])) return 0;
+  return 1;
+}
+/* Does the top level give its self as a value (`run(self)`)? */
+static int hd_top_self_value(HdCtx *h) {
+  for (int id = 0; id < h->n0; id++) {
+    if (nt_kind(h->nt, id) != NK_SelfNode || h->parent[id] < 0 || !hd_is_value(h, id)) continue;
+    int p = h->parent[id];
+    while (p >= 0 && nt_kind(h->nt, p) != NK_BlockNode && nt_kind(h->nt, p) != NK_LambdaNode &&
+           nt_kind(h->nt, p) != NK_DefNode && !class_def_opens_frame(h->nt, p)) p = h->parent[p];
+    if (p < 0) return 1;
+  }
+  return 0;
+}
+/* Does def d use its block parameter for more than a call or a test of it? (A block that is only called or
+   yielded to runs on the self of where it stands.) */
+static int hd_def_keeps_block(HdCtx *h, int d) {
+  const NodeTable *nt = h->nt;
+  static const char *const runs[] = { "call", "()", "yield", "[]", "===", "nil?", "arity", "parameters", "lambda?", NULL };
+  int ps = nt_ref(nt, d, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  if (ps >= 0 && nt_ref(nt, ps, "keyword_rest") >= 0 && nt_kind(nt, nt_ref(nt, ps, "keyword_rest")) == NK_ForwardingParameterNode) return 1;
+  if (bp < 0) return 0;
+  const char *bn = nt_str(nt, bp, "name");
+  if (!bn) return 1;
+  for (int id = 0; id < h->n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (!nt_is_lvar_kind(k) || !hd_named(nt, id, bn)) continue;
+    int o = h->parent[id], p = o;
+    while (o >= 0 && o != d) o = h->parent[o];
+    if (o < 0) continue;
+    if (k != NK_LocalVariableReadNode) return 1;
+    if (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) {
+      int run = 0;
+      for (int i = 0; runs[i]; i++) run |= hd_named(nt, p, runs[i]);
+      if (run) continue;
+    }
+    if ((nt_kind(nt, p) == NK_IfNode || nt_kind(nt, p) == NK_UnlessNode) && nt_ref(nt, p, "predicate") == id) continue;
+    return 1;
+  }
+  return 0;
+}
+/* May the literal block of a call of nm become a stored one: `proc { }`, or a call of a method of the program
+   that keeps its block? A builtin iterator's or a define_method's does not. */
+static int hd_keeps_block(HdCtx *h, const char *nm) {
+  if (!program_defines_name(h->nt, h->n0, nm)) return sp_streq(nm, "proc");
+  int defs = 0;
+  NT_FOREACH_KIND(h->nt, NK_DefNode, d) {
+    if (d >= h->n0) break;
+    if (!hd_named(h->nt, d, nm)) continue;
+    if (hd_def_keeps_block(h, d)) return 1;
+    defs++;
+  }
+  return !defs;
+}
+/* Does the program make a Method or UnboundMethod of a name that may be one of the defs of the block body? Where a
+   def of the top level is under a condition, the answer for a class whose arm has not run is that def's. */
+static int hd_method_object(HdCtx *h, int body) {
+  const NodeTable *nt = h->nt;
+  static const char *const takes[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method",
+    "send", "__send__", "public_send", NULL };
+  int n = 0; const int *b = nt_arr(nt, body, "body", &n);
+  for (int q = 0; takes[q]; q++)
+    for (int id = an_calls_named_first(h->c, takes[q]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0, at = q >= 5; const int *av = nt_call_args(nt, id, &an);
+      if (at) {
+        const char *s = an > 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+        int is = 0;
+        for (int i = 0; s && i < 5; i++) is |= sp_streq(s, takes[i]);
+        if (!is) continue;
+      }
+      if (an <= at) continue;
+      const char *lit = sym_or_str_literal(nt, av[at]);
+      for (int i = 0; i < n; i++) {
+        const char *dn = nt_kind(nt, b[i]) == NK_DefNode ? nt_str(nt, b[i], "name") : NULL;
+        if (!dn) continue;
+        if (lit) { if (sp_streq(lit, dn)) return 1; continue; }
+        NodeKind k = nt_kind(nt, av[at]);
+        int pn = 0; const int *ps = k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ? nt_arr(nt, av[at], "parts", &pn) : NULL;
+        if (!ps || interp_pieces_spell(nt, ps, pn, 0, 0, dn)) return 1;
+      }
+    }
+  return 0;
+}
+int desugar_hook_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, any = 0, changed = 0;
+  static const char *const ev[] = { "class_eval", "module_eval", "class_exec", "module_exec", "instance_eval", "instance_exec", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (nm && r >= 0 && is_class_eval_family(nm) && nt_ref(nt, id, "block") >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r))) { any = 1; break; }
+  }
+  if (!any) return 0;
+  for (int i = 0; ev[i]; i++) if (program_defines_name(nt, n0, ev[i])) return 0;
+  if (program_defines_name(nt, n0, "method_added")) return 0;   /* (the hook of a moved def would not run) */
+  /* (a class made at run time is no candidate, and stops the rename of class_eval: cvce_program_makes_classes) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && (hd_named(nt, r, "Class") || hd_named(nt, r, "Module")) && hd_named(nt, id, "new")) return 0;
+  }
+  HdCtx h; memset(&h, 0, sizeof h);
+  h.c = c; h.nt = nt; h.n0 = n0;
+  h.parent = an_build_parent_index(nt, n0);
+  if (!h.parent) return 0;
+  h.qn = inh_qualified_names(nt, h.parent, n0, &h.qs);
+  h.ip.lex = sp_xcalloc((size_t)n0 + 1, sizeof(char *));
+  for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), n0, &h.ip);
+  h.own_equal = program_defines_name(nt, n0, "equal?");
+  int stored = h.qn && hd_stored_ok(&h);
+  int *work = NULL, nw = 0, cw = 0, *stay = NULL, ns = 0, cs = 0;
+  for (int id = 0; id < n0 && h.qn; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+    if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || h.parent[id] < 0) continue;
+    int body = nt_ref(nt, blk, "body");
+    int defs = sce_defines(nt, body);
+    if (!defs && !hd_has_attr(&h, body)) continue;
+    int lit = (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && hd_plain_defs(&h, body) && hd_literal_recv(&h, id, r, body);
+    if (!lit && (!stored || hd_eval_name(nm))) continue;
+    if (!lit && !hd_keeps_block(&h, nm)) {
+      if (defs) { SP_VEC_ENSURE(stay, cs, ns + 1, 8); stay[ns++] = body; }
+      continue;
+    }
+    if (!lit && hd_scope(&h, id) < 0 && nt_kind(nt, body) == NK_StatementsNode && hd_method_object(&h, body)) continue;
+    /* (an attr_* alone: in a block a method of the program is given) */
+    if (!lit && !defs && (!hd_plain_defs(&h, body) || !hd_home_ok(&h, id) || is_new_name(nm) || sp_streq(nm, "proc"))) continue;
+    SP_VEC_ENSURE(work, cw, nw + 2, 8);
+    work[nw++] = id; work[nw++] = !lit;
+  }
+  if (nw) hd_candidates(&h);
+  if (h.ncand > 0 && h.ncand <= HD_MAX && !(h.ie_sites && hd_top_self_value(&h)))
+    for (int i = 0; i < nw; i += 2) changed |= hd_move(&h, work[i], nt_ref(nt, nt_ref(nt, work[i], "block"), "body"), work[i + 1]) > 0;
+  /* (the defs of a block no method keeps: no eval form reaches them) */
+  for (int i = 0; changed && i < ns; i++) {
+    int n = 0; const int *b = nt_kind(nt, stay[i]) == NK_StatementsNode ? nt_arr(nt, stay[i], "body", &n) : NULL;
+    for (int j = 0; j < n; j++) if (nt_kind(nt, b[j]) == NK_DefNode) nt_node_set_int(nt, b[j], "hook_home_def", 1);
+  }
+  free(stay);
+  if (h.need_main) {
+    int w = hd_import(&h, "$__spinel_hd_main = self", nt_root(nt, 0));
+    int st = nt_ref(nt, nt_root(nt, 0), "statements");
+    if (w >= 0 && st >= 0) hd_prepend(nt, st, w);
+  }
+  free(work);
+  if (h.qn) { for (int i = 0; i < n0; i++) { free(h.qn[i]); free(h.qs[i]); } free(h.qn); free(h.qs); }
+  ied_paths_free(&h.ip);
+  free(h.parent);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

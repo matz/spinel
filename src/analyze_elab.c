@@ -6127,6 +6127,8 @@ static int lr_body_def_vis(Compiler *c, const int *par, int n, int d, int sg) {
   while (f >= 0 && f < n && !nt_is_scope_owner_kind(nt_kind(nt, f)) &&
          !(nt_kind(nt, f) == NK_BlockNode && par[f] >= 0 && par[f] < n && class_eval_block(nt, par[f]) == f))
     f = par[f];
+  /* (a stored hook's def that stays at the top level is main's, private: desugar_hook_defs) */
+  if ((f < 0 || f >= n || nt_kind(nt, f) == NK_ProgramNode) && nt_int(nt, d, "hook_home_def", 0)) sec = BVIS_PRIVATE;
   const int *st = l >= 0 && nt_kind(nt, l) == NK_StatementsNode && (f < 0 || f >= n || nt_kind(nt, f) != NK_DefNode)
                       ? nt_arr(nt, l, "body", &m) : NULL;
   for (int i = 0; nt_ref(nt, d, "receiver") < 0 && i < m && st[i] != s; i++) {

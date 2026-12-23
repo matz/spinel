@@ -12905,7 +12905,13 @@ int an_push_widens_fresh(Compiler *c, int id) {
     if (cnt < 1 || !stmts) break;
     recv = stmts[cnt - 1];
   }
-  if (nt_kind(nt, recv) != NK_CallNode) return 0;
+  /* (a literal holding a splat, `[*x]`, is as fresh as a call's answer, and no node of it can be widened) */
+  int splat_lit = 0;
+  if (nt_kind(nt, recv) == NK_ArrayNode) {
+    int en = 0; const int *ev = nt_arr(nt, recv, "elements", &en);
+    for (int k = 0; k < en; k++) splat_lit |= nt_kind(nt, ev[k]) == NK_SplatNode;
+  }
+  if (nt_kind(nt, recv) != NK_CallNode && !splat_lit) return 0;
   if (!ty_is_prim_array(rt)) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
   if (!cplan_builtin_call(c, id) && array_hash_reopen_owner(c, id, rt, nm) >= 0) return 0;
@@ -12918,7 +12924,7 @@ int an_push_widens_fresh(Compiler *c, int id) {
       nt_ref(nt, fr, "receiver") >= 0 && fa < 0 && nt_ref(nt, fr, "block") < 0 &&
       !nt_safe_nav(nt, fr) && cplan_user_fresh(c, fr).mi < 0)
     recv = nt_ref(nt, fr, "receiver");
-  if (!is_fresh_array(c, recv)) return 0;
+  if (!splat_lit && !is_fresh_array(c, recv)) return 0;
   TyKind elem = ty_array_elem(rt);
   int a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;

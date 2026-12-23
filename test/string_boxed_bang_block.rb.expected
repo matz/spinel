@@ -1,0 +1,20 @@
+NoMethodError: undefined method 'sub!' for nil
+NoMethodError: undefined method 'gsub!' for nil
+arg
+NoMethodError: undefined method 'gsub!' for nil
+NoMethodError: undefined method 'sub!' for nil
+NoMethodError: undefined method 'gsub!' for nil
+NoMethodError: undefined method 'sub!' for an instance of Integer
+NoMethodError: undefined method 'gsub!' for an instance of Integer
+arg
+NoMethodError: undefined method 'gsub!' for an instance of Integer
+NoMethodError: undefined method 'sub!' for an instance of Integer
+NoMethodError: undefined method 'gsub!' for an instance of Integer
+"aBcB"
+arg
+"ABcB"
+nil
+"ABcB"
+FrozenError: can't modify frozen String: "abcb"
+arg
+FrozenError: can't modify frozen String: "abcb"

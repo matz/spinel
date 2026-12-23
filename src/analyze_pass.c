@@ -17798,13 +17798,15 @@ static void container_block_param_iter_literals(Compiler *c, Scope *sc, const ch
 }
 /* Active-visit cycle guard shared by the boxed Hash and Array source walkers
    so cyclic locals / reopened-self methods stop on re-entry instead of
-   unwinding to depth > 6. Any inner visit whose subtree hit an active cycle
-   skips writing a no-op memo entry until the outermost frame finishes clean. */
+   unwinding to depth > 6. A visit whose subtree stopped at an active one still
+   writes its no-op memo entry, as one outside a cycle does: the entry stands
+   only for this wbas_gen, and a change found after it is reported to the
+   pass, whose next round walks under a new generation. Leaving it out had
+   every path into the cycle walk it again. */
 enum { WBA_H_NODE, WBA_H_LOCAL, WBA_H_SELF, WBA_A_NODE, WBA_A_ELEM, WBA_A_LOCAL, WBA_A_SELF };
 typedef struct { signed char kind, depth; int id; const void *ptr; TyKind a, b; } WbActive;
 static WbActive wb_active[128];
 static int wb_active_n = 0;
-static unsigned wb_cycle_hits = 0;
 static inline int wbhs_kind_subsumes(TyKind have, TyKind want) {
   return have == want || have == TY_POLY || want == TY_UNKNOWN;
 }
@@ -17814,7 +17816,7 @@ static int wb_active_has(int kind, int id, const void *ptr, TyKind a, TyKind b, 
     if (e->kind != kind || e->id != id || e->ptr != ptr || e->depth > depth) continue;
     int sub = kind <= WBA_H_SELF ? (wbhs_kind_subsumes(e->a, a) && wbhs_kind_subsumes(e->b, b))
                                  : (e->a == a || e->a == TY_POLY);
-    if (sub) { wb_cycle_hits++; return 1; }
+    if (sub) return 1;
   }
   return 0;
 }
@@ -18152,7 +18154,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   int own = scope_env_owner(c, sc, lv) == sc;
   if (own && wbhs_local_seen(lv, hk, hv, depth)) return 0;
   if (wb_active_has(WBA_H_LOCAL, si, lv, hk, hv, depth)) return 0;
-  unsigned lgen = wbas_gen, chits = wb_cycle_hits;
+  unsigned lgen = wbas_gen;
   int pushed = wb_active_push(WBA_H_LOCAL, si, lv, hk, hv, depth);
   int ch = 0;
   if (lv->is_block_param) {
@@ -18166,7 +18168,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
     }
   }
   wb_active_pop(pushed);
-  if (!ch && own && (wb_active_n == 0 || wb_cycle_hits == chits)) wbhs_local_note(lv, hk, hv, depth, lgen);
+  if (!ch && own) wbhs_local_note(lv, hk, hv, depth, lgen);
   return ch;
 }
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
@@ -18179,12 +18181,12 @@ static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind 
   }
   int ch = 0;
   if (!wbhs_seen(v, hk, hv, depth) && !wb_active_has(WBA_H_NODE, v, NULL, hk, hv, depth)) {
-    unsigned gen = wbas_gen, chits = wb_cycle_hits;
+    unsigned gen = wbas_gen;
     int pushed = wb_active_push(WBA_H_NODE, v, NULL, hk, hv, depth);
     ch = widen_boxed_store_hash_sources_1(c, v, hk, hv, depth);
     wb_active_pop(pushed);
     if (ch) wbas_touch();
-    else if (wb_active_n == 0 || wb_cycle_hits == chits) wbhs_note(c, v, hk, hv, depth, gen);
+    else wbhs_note(c, v, hk, hv, depth, gen);
   }
   if (depth == 0 && !wbas_shared) wbas_touch();
   return ch;
@@ -18620,11 +18622,11 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
   v = nt_paren_single(c->nt, v);
   int ch = 0;
   if (!wbas_seen(0, v, elem, depth) && !wb_active_has(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth)) {
-    unsigned gen = wbas_gen, chits = wb_cycle_hits;
+    unsigned gen = wbas_gen;
     int pushed = wb_active_push(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth);
     ch = widen_boxed_array_sources_1(c, v, elem, depth);
     wb_active_pop(pushed);
-    if (!ch && (wb_active_n == 0 || wb_cycle_hits == chits)) wbas_note(c, 0, v, elem, depth, gen);
+    if (!ch) wbas_note(c, 0, v, elem, depth, gen);
   }
   if (depth == 0 && !wbas_shared) wbas_touch();
   return ch;
@@ -19253,11 +19255,11 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
        another reads W times */
     int si = (int)(sc - c->scopes);
     if (wbas_local_seen(lv, elem, depth) || wb_active_has(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth)) return 0;
-    unsigned gen = wbas_gen, chits = wb_cycle_hits;
+    unsigned gen = wbas_gen;
     int pushed = wb_active_push(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth);
     int ch = widen_boxed_local_sources(c, sc, nm, lv, elem, depth);
     wb_active_pop(pushed);
-    if (!ch && (wb_active_n == 0 || wb_cycle_hits == chits)) wbas_local_note(lv, elem, depth, gen);
+    if (!ch) wbas_local_note(lv, elem, depth, gen);
     return ch;
   }
   /* `m::NM` with m a class value, the read boxed as its constants are of
@@ -19596,11 +19598,11 @@ static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth
 static int widen_boxed_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   if (depth > 6) return 0;
   if (wbas_seen(1, r, elem, depth) || wb_active_has(WBA_A_ELEM, r, NULL, elem, TY_UNKNOWN, depth)) return 0;
-  unsigned gen = wbas_gen, chits = wb_cycle_hits;
+  unsigned gen = wbas_gen;
   int pushed = wb_active_push(WBA_A_ELEM, r, NULL, elem, TY_UNKNOWN, depth);
   int ch = widen_boxed_elem_sources_1(c, r, elem, depth);
   wb_active_pop(pushed);
-  if (!ch && (wb_active_n == 0 || wb_cycle_hits == chits)) wbas_note(c, 1, r, elem, depth, gen);
+  if (!ch) wbas_note(c, 1, r, elem, depth, gen);
   return ch;
 }
 /* 1 when the local read or written at `v` can hold a row none of its Array

@@ -2591,6 +2591,20 @@ static void fx_strsub_fill(sp_RbVal to, sp_RbVal from) {
   sp_String_set_bin_enc(&((FxStrSub *)to.v.p)->s, bytes);
 }
 
+/* -s and +s of an instance of a subclass of String: a String of the same
+   class with the same bytes, and with no ivars and no singleton methods,
+   as CRuby's str_duplicate */
+static sp_RbVal fx_strsub_bare_copy(sp_RbVal v, const FxStrSub *from) {
+  SP_GC_ROOT_RBVAL(v);
+  FxStrSub *s = (FxStrSub *)sp_gc_alloc(sizeof *s, sp_String_fin, fx_strsub_scan);
+  s->t.inst_id = from->t.inst_id;
+  s->t.ivars = sp_box_nil();
+  sp_String_init_embedded(&s->s);
+  sp_RbVal to = sp_box_obj(s, SP_BUILTIN_STRBUF);
+  fx_strsub_fill(to, v);
+  return to;
+}
+
 /* String#initialize on an instance (super in its initialize, or a class
    with none): the bytes of String.new with the same arguments. */
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk) {

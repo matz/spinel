@@ -1,5 +1,5 @@
-4
+4.0
 "abc"
 "3"
-undefined method 'attribute' for an instance of Integer
+undefined method 'attribute' for an instance of String
 :string

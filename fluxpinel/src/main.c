@@ -185,6 +185,8 @@ static const char fx_usage[] =
   "  -v              Print version; set $VERBOSE to true\n"
   "  -w              Set $VERBOSE to true\n"
   "  -W[level=2]     Set $VERBOSE: 0 nil, 1 false, 2 true\n"
+  "  -W:[no-]category  Turn a category of warnings on or off: deprecated,\n"
+  "                  experimental, performance, strict_unused_block\n"
   "  -h, --help      Print this help message\n"
   "  --version       Print the version\n"
   "  --irb [arg...]  Start IRB; arg... are its options\n"
@@ -235,6 +237,43 @@ static void fx_opt_features(int on, const char *list, const char *opt) {
     if (which == 5 || which == 8) fx_frozen_literals = on;
     p += n;
   }
+}
+
+/* The level of -w, -W and -v: 0 turns deprecated and experimental off, 1
+   turns deprecated off, and 2 turns both on. A later option wins, as in
+   ruby. */
+static void fx_opt_level(int level) {
+  fx_opt.verbose = level;
+  fx_warn_cats[0] = level == 2;
+  if (level != 1) fx_warn_cats[1] = level == 2;
+}
+
+/* Whether s names the category: ruby takes any case, - for _, and each word
+   of the name cut short. */
+static int fx_opt_names(const char *name, const char *s) {
+  size_t len = strlen(s);
+  if (!len || len > strlen(name)) return 0;
+  for (;;) {
+    while (tolower((unsigned char)*s) == *name) {
+      if (!--len) return 1;
+      name++, s++;
+    }
+    if (*s != '-' && *s != '_') return 0;
+    while (isalnum((unsigned char)*name)) name++;
+    if (*name != '_') return 0;
+    name++, s++;
+    if (!--len) return 1;
+  }
+}
+
+/* -W:category and -W:no-category. A name ruby does not know gets its
+   warning unless -W0 came first, and the program runs. */
+static void fx_opt_category(const char *name) {
+  int on = strncmp(name, "no-", 3) != 0;
+  if (!on) name += 3;
+  for (int i = 0; i < FX_WARN_N; i++)
+    if (fx_opt_names(fx_warn_names[i], name)) { fx_warn_cats[i] = on; return; }
+  if (fx_opt.verbose != 0) fprintf(stderr, "fluxpinel: warning: unknown warning category: '%s'\n", name);
 }
 
 static void fx_opt_code(const char *code) {
@@ -288,13 +327,14 @@ static int fx_options(int argc, char **argv) {
       char c = *p;
       if (c == 'c') fx_opt.check = 1;
       else if (c == 'h') { fputs(fx_usage, stdout); exit(0); }
-      else if (c == 'v') { puts(FX_DESCRIPTION); fx_opt.verbose = 2; if (!p[1] && i == argc - 1) exit(0); }
-      else if (c == 'w') fx_opt.verbose = 2;
+      else if (c == 'v') { puts(FX_DESCRIPTION); fx_opt_level(2); if (!p[1] && i == argc - 1) exit(0); }
+      else if (c == 'w') fx_opt_level(2);
       else if (c == 'W') {
+        if (p[1] == ':') { fx_opt_category(p + 2); break; }
         /* -W, -W2 and up: true; -W1: false; -W0: nil */
         int level = p[1] >= '0' && p[1] <= '9' ? p[1] - '0' : 2;
         if (p[1] >= '0' && p[1] <= '9') p++;
-        fx_opt.verbose = level >= 2 ? 2 : level;
+        fx_opt_level(level >= 2 ? 2 : level);
       } else if (c == 'e' || c == 'I' || c == 'r') {
         const char *arg = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : NULL;
         if (c == 'e') {

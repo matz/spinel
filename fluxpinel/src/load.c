@@ -1346,6 +1346,14 @@ static void fx_autoload_ran(const char *path) {
     fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/gem.rb"), NULL);
     return;
   }
+  if (!strcmp(path, FX_LIB_DIR "/fluxpinel/warning.rb")) {
+    sp_RbVal w;
+    if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &w)) return;
+    for (int i = 0; i < FX_WARN_N; i++)
+      if (fx_warn_cats[i] >= 0)
+        fx_send(w, "[]=", 2, (sp_RbVal[]){ sp_box_sym(sp_sym_intern(fx_warn_names[i])), sp_box_bool(fx_warn_cats[i]) });
+    return;
+  }
   if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
   sp_RbVal mod;
   if (!fx_const_lookup(L.object, sp_sym_intern("RbConfig"), &mod) || !fx_class_value(mod)) return;

@@ -43,6 +43,17 @@ CLI_CASES = [
   { args: ["-W", "-e", "p $VERBOSE"] },
   { args: ["-w", "-e", "p $VERBOSE"] },
   { args: ["-we", "p $VERBOSE"] },
+  # the categories of warnings: -W:category, and what -w and -W set; a later option wins
+  *[%w[-W:no-experimental], %w[-W:deprecated], %w[-W:performance -w], %w[-W:no-deprecated -w], %w[-w -W:no-deprecated],
+    %w[-w -W:no-experimental], %w[-w], %w[-w -W1], %w[-W2], %w[-W0], %w[-W:deprecated -W0], %w[-W0 -W:deprecated],
+    %w[-W0 -w], %w[-W0 -W], %w[-W0 -W1], %w[-W0 -W2], %w[-W0w], %w[-W:no-experimental -w], %w[-W:no-experimental -W1],
+    %w[-W:performance -W0], %w[-W:strict_unused_block -W0],
+    # a name in any case, with - for _, and cut short
+    %w[-W:Deprecated], %w[-W:strict-unused-block], %w[-W:perf], %w[-W:no-E], %w[-W:s-u], %w[-W:d-], %w[-W:-], %w[-W:no-Deprecated],
+    %w[-W:deprecatedx], %w[-W:No-experimental], %w[-W:], %w[-W:no-],
+    %w[-W:bogus], %w[-W:no-bogus], %w[-W0 -W:bogus], %w[-W:bogus -W0], %w[-W1 -W:bogus], []].map do |opts|
+    { args: [*opts, "-e", "p $VERBOSE, Warning.categories.map { |c| Warning[c] }"], err: true }
+  end,
   # -c
   { args: ["-c", "args.rb"] },
   { args: ["-c", "bad.rb"] },

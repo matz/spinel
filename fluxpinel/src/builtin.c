@@ -1204,17 +1204,18 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return 1;
 }
 
-/* slice_before and slice_after, with a pattern or a block, on a Hash, a Range with an end or an Enumerator:
-   the prelude's method of the Array of the elements takes them. An Enumerator that has no size (each_line)
-   is read to its end, as the other methods of its kind here. */
+/* slice_before and slice_after, with a pattern or a block, and zip on a Hash, a Range with an end or an
+   Enumerator: the prelude's method of the Array of the elements takes them, and the Array itself takes zip. An
+   Enumerator that has no size (each_line) is read to its end, as the other methods of its kind here. */
 static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                               sp_RbVal *out) {
-  if (strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+  const int zip = !strcmp(name, "zip");
+  if (zip ? fx_is_array(recv) : strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal a = recv;
   /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
      an empty Array answers it) */
-  if (!fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
+  if (!zip && !fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
     a = sp_box_poly_array(sp_PolyArray_new());
     SP_GC_ROOT_RBVAL(a);
     return fx_prelude_call(a, name, argc, argv, blk, out);
@@ -1232,6 +1233,10 @@ static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   }
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
+  if (zip) {
+    *out = fx_send_b(a, name, argc, argv, blk);
+    return 1;
+  }
   return fx_prelude_call(a, name, argc, argv, blk, out);
 }
 

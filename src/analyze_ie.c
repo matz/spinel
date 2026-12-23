@@ -1592,6 +1592,24 @@ static int ie_rself_name_builtin(Compiler *c, const char *nm) {
          builtin_some_class_answers_ahead_of(nm, "Object");
 }
 
+/* Is receiverless call n to nm self's for a class-side reader (`class << self; attr_accessor :config; end`)?
+   Beside a top-level def of the name the form asks self.respond_to?(:nm) (ie_rself_give_self): a call that holds
+   a block has no such form, and a reader that is not public answers false there, so both keep the def. */
+static int ie_rself_reader_asked(Compiler *c, int n, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int reader = 0, closed = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    reader |= comp_is_sg_reader(&c->classes[k], nm);
+    /* (each class's own declarations, an extend's too: every class is asked) */
+    for (int i = 0; i < ci->ncm_vis; i++) closed |= sp_streq(ci->cm_vis_names[i], nm) && ci->cm_vis_kinds[i] != SP_VIS_PUBLIC;
+    for (int i = 0; i < ci->nxcm_vis; i++) closed |= sp_streq(ci->xcm_vis_names[i], nm) && ci->xcm_vis_kinds[i] != SP_VIS_PUBLIC;
+  }
+  if (!reader || call_target(c, n, -1, nm, CT_TOP | CT_INCLUDED, NULL) < 0) return reader;
+  return !closed && !nt_subtree_has_kind(nt, n, NK_BlockNode) && !nt_subtree_has_kind(nt, n, NK_LambdaNode) &&
+         !nt_subtree_has_kind(nt, n, NK_BlockArgumentNode);
+}
+
 /* The self_call marker tracks receiver identity through rebinding, rather
    than private-call permission (nt_ignore_visibility).
    A call whose receiver is the block's self though no SelfNode spells it: a
@@ -1616,7 +1634,17 @@ static int ie_rself_cmethod_call(Compiler *c, int n) {
     for (int a = 0; a < ci->naliases; a++)
       if (ci->alias_sg && ci->alias_sg[a] && ci->alias_new[a] && sp_streq(ci->alias_new[a], nm)) return 1;
   }
-  return 0;
+  return ie_rself_reader_asked(c, n, nm);
+}
+
+/* Is the call's name a class-side reader's and no class method's? */
+static int ie_rself_reader_only(Compiler *c, int n) {
+  const char *nm = nt_str(c->nt, n, "name");
+  int reader = 0;
+  for (int k = 0; nm && k < c->nclasses; k++) reader |= comp_is_sg_reader(&c->classes[k], nm);
+  for (int s = 0; reader && s < c->nscopes; s++)
+    if (c->scopes[s].name && c->scopes[s].class_id >= 0 && sp_streq(c->scopes[s].name, nm)) return 0;
+  return reader;
 }
 
 /* A builtin iterator's block can read the self of its surrounding
@@ -1691,8 +1719,8 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
     /* (a builtin's name a top-level def answers too is self's where the
        bound self answers it, a String's `size`, and the def's on an object
        of the program with no method of the name, as it was: the test is
-       `__rself_bound && self.respond_to?(:m)`) */
-    int asks = builtin && call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) >= 0;
+       `__rself_bound && self.respond_to?(:m)`; so is a class-side reader's) */
+    int asks = (builtin || ie_rself_reader_only(c, n)) && call_target(c, n, -1, nt_str(nt, n, "name"), CT_TOP | CT_INCLUDED, NULL) >= 0;
     int ask[5] = { -1, -1, -1, -1, -1 };
     static const char *const ask_kinds[5] = { "AndNode", "CallNode", "SelfNode", "ArgumentsNode", "SymbolNode" };
     for (int i = 0; asks && i < 5; i++) if ((ask[i] = nt_new_node(nt, ask_kinds[i])) < 0) asks = 0;

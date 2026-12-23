@@ -4959,8 +4959,11 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
   } else if (is_name_reader(name) && class_name_reader_arity_msg(c, id, name, argc, argv, am, sizeof am)) {
     buf_printf(b, "%ssp_raise_cls(\"ArgumentError\", \"%s\"); _t%d; })", els, am, tr);
   } else {
-    buf_printf(b, "%ssp_raise_cls(\"NoMethodError\", sp_str_concat3(\"undefined method '%s' for class \", "
-                  "sp_class_to_s(_t%d), \"\")); _t%d; })", els, name, tk, tr);
+    /* (a bare name on the self a rebinding gave the block, ie_rself_give_self) */
+    int bare = argc == 0 && nt_int(c->nt, id, "rself_vcall", 0);
+    buf_printf(b, "%ssp_raise_cls(\"%s\", sp_str_concat3(\"undefined %s '%s' for class \", "
+                  "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
+               bare ? "local variable or method" : "method", name, tk, tr);
   }
   return 1;
 }

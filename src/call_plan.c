@@ -18000,6 +18000,17 @@ static int bare_family_reader(Compiler *c, int ci, const char *name) {
   return 0;
 }
 
+/* A block whose self is bound at run time can run on a class with a
+   class-side accessor of the name. */
+static int bare_rself_accessor(Compiler *c, int id, const char *name) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || nt_kind(c->nt, recv) != NK_SelfNode || !nt_int(c->nt, recv, "ie_rself", 0)) return 0;
+  const char *base = setter_base(name);
+  for (int k = 0; k < c->nclasses; k++)
+    if (base ? comp_is_sg_writer(&c->classes[k], base) : comp_is_sg_reader(&c->classes[k], name)) return 1;
+  return 0;
+}
+
 /* See call_plan.h. */
 BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int untyped_self) {
   const NodeTable *nt = c->nt;
@@ -18008,6 +18019,7 @@ BareFallback cplan_bare_fallback(Compiler *c, int id, int ci, int in_eval, int u
   int argc;
   nt_call_args(nt, id, &argc);
   if (!argc && bare_family_reader(c, ci, name)) return BARE_FALL_NONE;
+  if (bare_rself_accessor(c, id, name)) return BARE_FALL_NONE;
   int defined = an_user_defines_method(c, name) || (untyped_self && comp_name_answered(c, name, 1));
   if (defined && (in_eval || cplan_bare_miss_arm(c, id) != BMISS_OWNER)) return BARE_FALL_NONE;
   int blind = nt_str(nt, id, "send_blind") != NULL;

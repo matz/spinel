@@ -12848,6 +12848,48 @@ static int pre_nt_is_safe_ctor(NodeTable *nt, int val) {
   return 0;
 }
 
+/* Does the program write a method `lambda`, `proc` or `Proc.new` of its own,
+   whose value may be a class? */
+static int pre_nt_own_proc_maker(NodeTable *nt) {
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
+      continue;
+    NodeKind k = nt_kind(nt, id);
+    const char *mn = NULL;
+    if (k == NK_DefNode) {
+      mn = nt_str(nt, id, "name");
+      int on = nt_ref(nt, id, "receiver");
+      const char *rn = on >= 0 ? pre_nt_const_name(nt, on, 1) : NULL;
+      if (mn && sp_streq(mn, "new") && rn && sp_streq(rn, "Proc")) return 1;
+    }
+    else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      mn = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    }
+    else if (k == NK_CallNode) {
+      int ac = 0, via = 0;
+      const int *av = call_args(nt, id, &ac);
+      const char *cn = call_sent_name(nt, id, &via);
+      if (cn && ac > via && (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") ||
+                             sp_streq(cn, "define_singleton_method")))
+        mn = vis_arg_name(nt, av[via]);
+    }
+    if (mn && (sp_streq(mn, "lambda") || sp_streq(mn, "proc"))) return 1;
+  }
+  return 0;
+}
+
+/* `lambda { }`, `proc { }`, `Kernel.lambda { }` or `Proc.new { }`: a Proc */
+static int pre_nt_is_proc_call(NodeTable *nt, int val) {
+  if (val < 0 || nt_kind(nt, val) != NK_CallNode) return 0;
+  int block = nt_ref(nt, val, "block"), recv = nt_ref(nt, val, "receiver");
+  const char *cn = nt_str(nt, val, "name");
+  if (!cn || block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
+  const char *rn = recv >= 0 ? pre_nt_const_name(nt, recv, 1) : NULL;
+  if (sp_streq(cn, "lambda") || sp_streq(cn, "proc")) return recv < 0 || (rn && sp_streq(rn, "Kernel"));
+  return sp_streq(cn, "new") && rn && sp_streq(rn, "Proc");
+}
+
 static int pre_nt_is_nonclass_literal(NodeTable *nt, int val) {
   if (val < 0) return 0;
   switch (nt_kind(nt, val)) {
@@ -13062,6 +13104,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
   int nroots = 0, croots = 0;
   PreNtAlias *aliases = NULL;
   int naliases = 0, caliases = 0;
+  int own_proc = -1;   /* pre_nt_own_proc_maker, once a Proc is assigned */
 
   for (int id = 0; id < n0; id++) {
     if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
@@ -13113,6 +13156,10 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
       continue;
     }
     if (direct_write && pre_nt_is_nonclass_literal(nt, val)) continue;
+    if (direct_write && pre_nt_is_proc_call(nt, val)) {
+      if (own_proc < 0) own_proc = pre_nt_own_proc_maker(nt);
+      if (!own_proc) continue;
+    }
     if (direct_write && val >= 0 && (nt_kind(nt, val) == NK_ConstantReadNode || nt_kind(nt, val) == NK_ConstantPathNode)) {
       char scope[256], rhs[256], rel[256], lhs[512];
       int rhs_rooted = 0, lhs_rooted = 0, lhs_ok = 0;

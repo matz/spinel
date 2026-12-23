@@ -1294,6 +1294,15 @@ static int sp_pre_pm_is_core_op_owner(const pm_parser_t *p, const pm_node_t *cpa
   return sp_pre_pm_const_name(p, cpath, &nm, &len, 1) && sp_pre_is_core_op_owner(nm, len);
 }
 
+static int sp_pm_body_only_defs(const pm_node_t *body) {
+  if (!body) return 1;
+  if (PM_NODE_TYPE(body) != PM_STATEMENTS_NODE) return 0;
+  const pm_node_list_t *st = &((const pm_statements_node_t *)body)->body;
+  for (size_t i = 0; i < st->size; i++)
+    if (PM_NODE_TYPE(st->nodes[i]) != PM_DEF_NODE) return 0;
+  return 1;
+}
+
 typedef struct { const pm_parser_t *p; int hit; } SpPreOpScan;
 
 static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
@@ -1926,7 +1935,14 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
                 (ml == 10 && memcmp(mn, "class_eval", 10) == 0) ||
                 (ml == 11 && memcmp(mn, "module_eval", 11) == 0)) &&
                sp_pre_pm_is_core_op_owner(s->p, c->receiver)) {
-        s->ctx->core_ops_reopened = 1;
+        /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
+        if ((ml == 10 || ml == 11) && !c->arguments && c->block && PM_NODE_TYPE(c->block) == PM_BLOCK_NODE &&
+            sp_pm_body_only_defs(((const pm_block_node_t *)c->block)->body)) {
+          SpPreOpScan os = { s->p, 0 };
+          if (((const pm_block_node_t *)c->block)->body) pm_visit_node(((const pm_block_node_t *)c->block)->body, sp_pre_pm_op_visit, &os);
+          if (os.hit) s->ctx->core_ops_reopened = 1;
+        }
+        else s->ctx->core_ops_reopened = 1;
       }
       break;
     }

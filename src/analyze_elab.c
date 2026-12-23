@@ -30179,14 +30179,14 @@ static int lr_super_bindings(Compiler *c, int cls) {
 }
 
 /* An override can hide a module from ordinary calls while its
-   Method still steps through the module before a changing parent. */
+   Method still steps through the module before its parent, whether the
+   parent changes or there is none. */
 int elab_super_include(Compiler *c, int cls, int mod, const char *name) {
   if (cls < 0 || !lr_super_captured(c, name) || comp_class_is_module(c, &c->classes[cls])) return 0;
   const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
   if (!h || !h->n || !lr_unconditional_defs(h) || c->lrec->refl_indirect_bind) return 0;
   int p = lr_super(c, cls);
   const LrHist *ph = p >= 0 ? lr_hist(c->lrec, p, 0, name, 0) : NULL;
-  if (h->n == 1 && (!ph || ph->n < 2)) return 0;
   if (!lr_unconditional_defs(ph)) return 0;
   const LrDef *d = lr_single_include(c, h, mod);
   return d && an_def_value_only(c->nt, d->node) && lr_super_bindings(c, cls) &&

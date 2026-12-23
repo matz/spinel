@@ -5629,10 +5629,11 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       buf_puts(b, "{ ");
       if (gpre.p && gpre.len) buf_puts(b, gpre.p);
       buf_printf(b, "if (%s) goto _sp_dflt%d; ", gc.p ? gc.p : "0", t);
+      /* the receiver runs ahead of the arguments, as Ruby evaluates them: one that raises is the error */
+      int trv = ++g_tmp;
+      emit_root_boxed_node(c, recv, trv, " ", b);
       emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-      buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", t);
-      emit_boxed(c, recv, b);
-      buf_printf(b, ")); _r%d = sp_box_nil(); break; }\n", t);
+      buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); break; }\n", t, trv, t);
       dflt_label = 1;
     }
     else {
@@ -5686,11 +5687,12 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   }
   else if (recv >= 0) {
     buf_puts(b, "{ ");
+    /* (the receiver first, then the arguments: a receiver that raises is the error, as in Ruby) */
+    int trv = ++g_tmp;
+    emit_root_boxed_node(c, recv, trv, " ", b);
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
-    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", t);
-    emit_boxed(c, recv, b);
-    buf_printf(b, ")); _r%d = sp_box_nil(); } } _r%d; })", t, t);
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); } } _r%d; })", t, trv, t, t);
   }
   else {
     buf_puts(b, "{ ");

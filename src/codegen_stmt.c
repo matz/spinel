@@ -21207,7 +21207,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
            into zero. The receiver is already captured and rooted. */
         char work[24];
         snprintf(work, sizeof work, "_t%d", t);
-        buf_printf(b, "sp_RbVal %s = sp_box_bigint_or_nil(%s); SP_GC_ROOT_RBVAL(%s); ", work, ref, work);
+        buf_printf(b, "sp_RbVal %s = (%s) ? ((sp_RbVal){ SP_TAG_BIGINT, 0, { .p = (void *)(%s) } }) : sp_box_nil(); SP_GC_ROOT_RBVAL(%s); ", work, ref, ref, work);
         emit_poly_op_assign(c, work, op, v, 0, b);
         buf_printf(b, " %s = sp_poly_as_bigint_or_nil(%s);\n", ref, work);
       } else {

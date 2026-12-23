@@ -14003,10 +14003,12 @@ int elab_hidden_names(Compiler *c, int cls, const char ***out, int *sub) {
         continue;
       }
     } else {
-      if (a != cls && !is_descendant(c, a, cls) && !is_descendant(c, cls, a)) continue;
+      /* (a reopened Object's, as main's: above every class but a blank slate) */
+      int above = is_descendant(c, cls, a) || (a == lr_core(r, CORE_OBJECT) && !class_is_blank_slate(c, cls));
+      if (a != cls && !is_descendant(c, a, cls) && !above) continue;
       if (!lr_hist_hidden_may(c, r, i)) continue;
       /* (a subclass's: the name's answer is the class of self's, which cls's chain does not tell) */
-      if (a != cls && !is_descendant(c, cls, a)) { *sub = 1; continue; }
+      if (a != cls && !above) { *sub = 1; continue; }
     }
     int seen = 0;
     for (int k = 0; k < n && !seen; k++) seen = sp_streq(names[k], r->hist[i].name);
@@ -14016,6 +14018,23 @@ int elab_hidden_names(Compiler *c, int cls, const char ***out, int *sub) {
   }
   *out = names;
   return n;
+}
+/* See analyze.h. */
+int elab_hidden_name_replaced(Compiler *c, int cls, int k, const char *const *names, int n) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->b || h->a < 0 || h->a >= c->nclasses) continue;
+    int hidden = 0, own = 0;
+    for (int q = 0; q < n && !hidden; q++) hidden = sp_streq(names[q], h->name);
+    /* (a visibility word changes the method found, it makes none; a remove leaves the next one to answer) */
+    for (int j = 0; hidden && j < h->n && !own; j++) own = h->v[j].kind != LR_VIS && h->v[j].kind != LR_REMOVE;
+    if (!own) continue;
+    if (h->a == k || (comp_class_is_module(c, &c->classes[h->a]) && lr_module_on_chain(c, k, h->a) &&
+                      !lr_module_on_chain(c, cls, h->a))) return 1;
+  }
+  return 0;
 }
 
 const char *elab_version_name(Compiler *c, int i) {
@@ -16320,7 +16339,7 @@ static int lr_mod_on_skip(void *ud, int cls, const LrMixin *m) {
 }
 static int lr_module_on_chain(Compiler *c, int cls, int mod) {
   LrModOn o = { mod, 0 };
-  LrWalker w = { .own = lr_mod_on_own, .mixin = lr_mod_on_mixin, .tail_end = LR_TAIL_N, .skip = lr_mod_on_skip };
+  LrWalker w = { .own = lr_mod_on_own, .mixin = lr_mod_on_mixin, .tail_end = LR_TAIL_N, .skip = lr_mod_on_skip, .object_step = 1 };
   lr_walk(c, &w, &o, cls, 0, 0);
   return o.hit;
 }

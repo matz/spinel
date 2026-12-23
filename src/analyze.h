@@ -858,6 +858,9 @@ int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self);
    (0 where nothing is recorded); *sub 1 where a strict subclass's line holds one too (its own history, a module only
    its chain mixes in), whose answer the class of self tells */
 int elab_hidden_names(Compiler *c, int cls, const char ***out, int *sub);
+/* Does class k, below cls, hold a version of its own (or of a module only its chain reaches) of one of the n `names`
+   (cls's elab_hidden_names): an undef's or another def's, which answers there in place of cls's? */
+int elab_hidden_name_replaced(Compiler *c, int cls, int k, const char *const *names, int n);
 /* Does the subtree at id write the variable nm of kind (a local, or a constant)? (codegen_stmt.c) */
 enum { VW_LOCAL, VW_CONST };
 int subtree_writes_var(Compiler *c, int id, const char *nm, int kind);

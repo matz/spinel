@@ -5806,6 +5806,37 @@ static void emit_pm_value_const(Compiler *c, int pat, int t, TyKind pt, Buf *b) 
   if (pm_eq_scalar(pt) || pt == TY_NIL || pt == TY_BOOL) { buf_puts(b, "0"); return; }
   unsupported(c, pat, "value constant pattern against this subject");
 }
+/* A builtin kind that answers neither #deconstruct nor #deconstruct_keys
+   itself: no array or hash pattern of another shape matches it. */
+static int pm_shapeless(TyKind pt) {
+  return pm_eq_scalar(pt) || pt == TY_NIL || pt == TY_BOOL || ty_is_string(pt);
+}
+/* The temp holding a hash pattern's qualifier answer, which its lookups start
+   from (emit_pm_qualified); 0 where it has none. */
+static int g_pm_hash_qual = 0;
+/* `Const[...]` / `Const[k: ...]` over a subject whose own kind is matched
+   (a typed Array or Hash, a Time): the constant is asked about the subject
+   first, then the shape is matched as the pattern without one is. A hash
+   pattern's lookups are statements ahead of its condition, so the constant's
+   answer is one too: no value sub-pattern is asked once it is false. */
+static int emit_pm_qualified(Compiler *c, PmCx *px, int pat, int qn, int t, TyKind pt, int subj, Buf *b) {
+  Buf q = {0}, rest = {0};
+  int qok = emit_pm_cond_subj(c, px, qn, t, pt, subj, &q);
+  int tq = 0;
+  if (qok && q.p && !ty_is_array(pt)) {
+    Buf *hs = g_pm_hash_sink ? g_pm_hash_sink : g_pre;
+    tq = ++g_tmp;
+    emit_indent(hs, g_pm_hash_sink ? g_pm_hash_sink_indent : g_indent);
+    buf_printf(hs, "int _t%d = (%s) ? 1 : 0;\n", tq, q.p);
+  }
+  g_pm_hash_qual = tq;
+  int ok = emit_pm_cond_value(c, px, pat, t, pt, PM_SUBJ_FRESH, &rest);
+  g_pm_hash_qual = 0;
+  if (ok && tq) buf_printf(b, "(_t%d && %s)", tq, rest.p ? rest.p : "1");
+  else if (ok) buf_printf(b, "((%s) && %s)", qok && q.p ? q.p : "1", rest.p ? rest.p : "1");
+  free(q.p); free(rest.p);
+  return ok;
+}
 static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind pk = nt_kind(nt, pat);
@@ -6074,6 +6105,12 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
       buf_puts(b, "))");
       return 1;
     }
+    /* a Hash or a scalar is no Array: read as one, a Hash's size stood in
+       for the length (`{a: 1} in [_]`) */
+    if (ty_is_hash(pt) || pm_shapeless(pt)) { buf_puts(b, "0"); return 1; }
+    { int qn = nt_ref(nt, pat, "constant");
+      if (qn >= 0 && subj != PM_SUBJ_FRESH && ty_is_array(pt))
+        return emit_pm_qualified(c, px, pat, qn, t, pt, subj, b); }
     /* From here the scrutinee is a typed (int/float/str) array pointer. A nested
        array element can never match one, since a typed array cannot hold a
        sub-array, so such a pattern is a guaranteed non-match. */
@@ -6200,6 +6237,12 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
        unresolvable class returns 0 so the caller reports it unsupported rather
        than emitting a silently-wrong match. Everything is validated before any
        emit, so a reject never leaves half-built helper code in g_pre. */
+    /* an Array or a scalar is no Hash. Left unsupported, the alternation
+       `{a: 1} | [1, 2]` took it as a match. */
+    if (ty_is_array(pt) || pm_shapeless(pt)) { buf_puts(b, "0"); return 1; }
+    { int qn = nt_ref(nt, pat, "constant");
+      if (qn >= 0 && subj != PM_SUBJ_FRESH && (ty_is_hash(pt) || pt == TY_TIME))
+        return emit_pm_qualified(c, px, pat, qn, t, pt, subj, b); }
     /* a Time answers a hash pattern through its #deconstruct_keys (#3702) */
     if (pt == TY_TIME) {
       int tth = ++g_tmp;
@@ -6207,7 +6250,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
       int hi0 = g_pm_hash_sink ? g_pm_hash_sink_indent : g_indent;
       emit_indent(hs0, hi0);
       emit_root_ptrf(hs0, "sp_SymPolyHash", tth, "\n", "sp_time_deconstruct_all(_t%d)", t);
-      return emit_pm_cond(c, px, pat, tth, TY_SYM_POLY_HASH, b);
+      return emit_pm_cond_subj(c, px, pat, tth, TY_SYM_POLY_HASH, PM_SUBJ_FRESH, b);
     }
     /* A statically typed object answers a hash pattern through its own
        #deconstruct_keys, exactly as the boxed form above does -- box it and
@@ -6254,9 +6297,9 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
           }
         }
         /* a poly result is boxed before it is looked at, as an array is */
-        if (!obj_deconstruct_guarded(c, pt, drt)) return emit_pm_cond(c, px, pat, dt, drt, b);
+        if (!obj_deconstruct_guarded(c, pt, drt)) return emit_pm_cond_subj(c, px, pat, dt, drt, PM_SUBJ_FRESH, b);
         Buf dc; memset(&dc, 0, sizeof dc);
-        int dok = emit_pm_cond(c, px, pat, dt, drt, &dc);
+        int dok = emit_pm_cond_subj(c, px, pat, dt, drt, PM_SUBJ_FRESH, &dc);
         if (dok) buf_printf(b, "(_t%d != NULL && (%s))", t, dc.p ? dc.p : "1");
         free(dc.p);
         return dok;
@@ -6271,6 +6314,8 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     const char *hn = ty_is_hash(pt) ? ty_hash_cname(pt) : NULL;
     if (!hn) return 0;
     TyKind hvt = ty_hash_val(pt);
+    /* (this pattern's own: a value sub-pattern has its own constant) */
+    int qual = g_pm_hash_qual; g_pm_hash_qual = 0;
     /* Statement-form helpers reference the subject `_t<t>`; route them to the
        arm's own block when a sink is set, else the g_pre prologue (#3185). */
     Buf *hs = g_pm_hash_sink ? g_pm_hash_sink : g_pre;
@@ -6307,7 +6352,9 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     /* the lookups below read the hash: a NULL one holds no key, whether it
        is the subject itself or a nil object subject's deconstruct temp, the
        way the typed-array walk starts from `_t && _t->len` */
-    emit_indent(hs, hi); buf_printf(hs, "int _t%d = (_t%d != NULL);\n", hcond, t);
+    emit_indent(hs, hi);
+    if (qual) buf_printf(hs, "int _t%d = _t%d && _t%d != NULL;\n", hcond, qual, t);
+    else buf_printf(hs, "int _t%d = (_t%d != NULL);\n", hcond, t);
     for (int i = 0; i < en; i++) {
       int key = nt_ref(nt, elms[i], "key");
       int vchk = nt_ref(nt, elms[i], "value");
@@ -7486,7 +7533,8 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
     Buf qual_buf = {NULL, 0, 0};
     char qual_ref[24];
     g_pm_qual = NULL;
-    if (ty_is_object(pt) && (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
+    if ((ty_is_object(pt) || pt == TY_MATCHDATA || pt == TY_TIME) &&
+        (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
       int qn = nt_ref(nt, pat, "constant");
       if (qn >= 0 && emit_pm_cond(c, px, qn, t, pt, &qual_buf) && qual_buf.p) {
         if (sp_streq(qual_buf.p, "1")) { free(qual_buf.p); qual_buf.p = NULL; }
@@ -7745,10 +7793,17 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
          result into a bool temp (like the find pattern), then bind below. */
       int hcond = ++g_tmp;
       const char *hn = ty_is_hash(arm_pt) ? ty_hash_cname(arm_pt) : NULL;
+      /* `in Const[k: ...]` over the Hash subject itself: the constant is
+         asked about it first (a projection's class was asked above: qual) */
+      Buf hq = {0};
+      int hqn = hn && arm_t == t && arm_pt == pt ? nt_ref(nt, pat, "constant") : -1;
+      if (hqn >= 0 && !emit_pm_cond_subj(c, px, hqn, t, pt, pred, &hq)) hqn = -1;
       emit_indent(b, indent + 1);
       /* the lookups below read the hash: a NULL one (a nil subject's
          deconstruct temp) holds no key */
-      if (hn) buf_printf(b, "int _t%d = (_t%d != NULL);\n", hcond, arm_t);
+      if (hn) buf_printf(b, "int _t%d = (_t%d != NULL)%s%s%s;\n", hcond, arm_t,
+                         hqn >= 0 || qual ? " && (" : "", hqn >= 0 ? (hq.p ? hq.p : "1") : qual ? qual : "",
+                         hqn >= 0 || qual ? ")" : "");
       else    buf_printf(b, "int _t%d = 0;\n", hcond);
       if (hn) {
         TyKind hvt = ty_hash_val(arm_pt);
@@ -7822,6 +7877,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         emit_indent(b, indent + 1);
         buf_printf(b, "_t%d = _t%d && (_t%d->len == %dLL);\n", hcond, hcond, arm_t, listed);
       }
+      free(hq.p);
       buf_printf(&cond_buf, "_t%d", hcond);
       has_cond = 1;
     }

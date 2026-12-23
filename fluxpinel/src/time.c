@@ -114,12 +114,18 @@ static int fx_time_cmp_op(sp_Time *t, sp_RbVal v) {
   return sp_time_cmp(t, (sp_Time *)v.v.p);
 }
 
+static int fx_is_plain_time(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p && !fx_timesub_of(v);
+}
+
 /* An instance method of Time that has no generated wrapper, with the
    function that emit_value_recv_call and the operators of codegen call.
    Answers 1 and sets *out when it handles the call. */
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_TIME) return 0;
   sp_Time *t = (sp_Time *)r.v.p;
+  /* the copy of dup and clone (fx_builtin_call runs the hooks) */
+  if (argc == 0 && FX_IS("dup") && fx_is_plain_time(r)) { *out = sp_box_time(sp_time_dup(t)); return 1; }
   /* utc, gmtime and localtime change the receiver; the get* forms make a
      new Time */
   if (argc == 0 && (FX_IS("utc") || FX_IS("gmtime"))) {

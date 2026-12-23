@@ -10243,7 +10243,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   int gathered = row && (row->flags & BOPF_ARGV);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name) ||
-         (g_spread_blk_arm && poly_recv_iter_name(name))) &&
+         /* A zero-argument spread arm can use the boxed Enumerable driver
+            with the forwarded block, just like a direct call. */
+         (g_spread_blk_arm && (poly_recv_iter_name(name) || poly_enum_op_for(name)))) &&
         (ret == TY_POLY || comp_value_dropped(c, id))) &&
       /* (and a Hash's transforms, whose new Hash goes into a box) */
       !(g_spread_blk_arm && (sp_streq(name, "transform_values") || sp_streq(name, "transform_keys")) && ret == TY_POLY) &&
@@ -20239,6 +20241,9 @@ static void emit_vis_msg_boxed(int vis, const char *vnm, int tv, const char *arg
   else buf_printf(b, "_t%d; })", tm);
 }
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override);
+/* The call whose visibility refusal emit_root_vis_refusal has already written ahead of the call itself: its
+   own emission refuses nothing (-1 for none) */
+static int g_vis_skip_call = -1;
 /* Emit the root/Object-reopening visibility refusal decided by cplan_call_vis
    (CVR_ROOT). */
 static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, int guard, Buf *b) {
@@ -20246,11 +20251,28 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
   int boxed = vr->boxed, named = vr->named, any_class = vr->any_class;
   const char *vnm = vr->vnm, *cname = vr->cname;
   const char *kind = vis == SP_VIS_PRIVATE ? "private" : "protected";
+  const LocalVar *live_g = (!guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE)
+                             ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
+  /* a module Object includes answers the call until the def runs: the private method's error once the cell
+     says it has, else the call as the lookup finds it then (the refusal raises and never answers, so it runs
+     for its effect ahead of the call, which keeps the expression's value and C type) */
+  if (live_g && g_vis_skip_call != id && cplan_object_mixin_answers(c, vnm)) {
+    Buf refuse = {0}, call = {0};
+    emit_root_vis_refusal(c, id, vr, 1, &refuse);
+    int sv = g_vis_skip_call;
+    g_vis_skip_call = id;
+    emit_expr(c, id, &call);
+    g_vis_skip_call = sv;
+    buf_puts(b, "((");
+    buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL",
+               live_g->name);
+    buf_printf(b, " ? (void)%s : (void)0), %s)", refuse.p, call.p);
+    free(refuse.p); free(call.p);
+    return;
+  }
   Buf args = {0};
   int tv = emit_vis_operands(c, id, vrecv, &args, b);
   int staged = args.len != 0;
-  const LocalVar *live_g = (!guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE)
-                             ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
   if (boxed) {
     /* (a BasicObject reaches no Object method: undefined method's error;
        a late top-level def not yet defined: undefined method's error) */
@@ -20370,6 +20392,7 @@ static int emit_immediate_init_copy(Compiler *c, int id, TyKind grt, Buf *b) {
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
+  if (id == g_vis_skip_call) return 0;
   int vflags = (guard ? CVIS_GUARD : 0) | (sn_guard_pending(c, id) ? CVIS_SN_PENDING : 0);
   cplan_call_vis(c, id, vflags, &vr);
   if (vr.kind == CVR_NONE) return 0;
@@ -20613,6 +20636,13 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   Buf ob; memset(&ob, 0, sizeof ob);
   if (emit_owner_class_test(c, nt_ref(c->nt, id, "receiver"), vnm, tv, 1, &ob)) buf_printf(b, " && !%s", ob.p);
   free(ob.p);
+  /* (a private top-level def the run has not made yet refuses nothing: the dispatch finds what answers
+     before it, a module Object includes, or raises undefined method) */
+  { const LocalVar *live_g = c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE
+                               ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
+    if (live_g)
+      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED ? " && !sp_poly_eq(gv_%s, sp_box_int(0LL))" : " && gv_%s != 0LL",
+                 live_g->name); }
   /* (a BasicObject reaches no Object method) */
   buf_printf(b, " && sp_poly_kind_of_builtin(_t%d, \"Object\")) { ", tv);
   emit_vis_raise_boxed(vis, vnm, tv, b);

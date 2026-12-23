@@ -964,6 +964,9 @@ const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
    "private method" (non-zero). NULL when surely live, surely absent, or
    dropped. */
 const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name);
+/* Does a module Object includes have a method `name` of its own, which answers a call on any object while a private
+   top-level def of the name has not run? */
+int cplan_object_mixin_answers(Compiler *c, const char *name);
 /* Is global g such a cell? */
 int cplan_cell_dropped(const Compiler *c, const LocalVar *g);
 /* Is node id a write of such a cell the plan made (ver_cell_node), which the

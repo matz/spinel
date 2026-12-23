@@ -407,8 +407,11 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* (a `<=>` that takes more than the other operand, `def <=>(o, k = 0)`, is
          called by the checked comparison's hook, which fills what it omits; the
          direct call below passes the operand alone) */
+      /* (and so is a bound a boxed slot holds, `Box.new(o).v`, which the direct call's typed operand cannot take) */
+      int boxed_bound = repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped ||
+                        repr_of(c, argv[1]).kind == RK_BOXED || repr_of(c, argv[1]).untyped;
       if ((mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str ||
-                         c->scopes[mi_b].nparams != 1)) || obj_cmp_b) {
+                         c->scopes[mi_b].nparams != 1 || boxed_bound)) || obj_cmp_b) {
         /* nil-capable `<=>`: checked comparisons (incomparable raises) */
         int ts = hoist_boxed_rooted(c, recv);
         int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);

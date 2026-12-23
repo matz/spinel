@@ -7,6 +7,7 @@ def t; yield; rescue Exception => e; "#{e.class}: #{e.message}"; end
 early_a = [[1], 1].first
 early_h = [{a: 1}, 1].first
 p t { Range.new(early_a, [2]) }, t { Range.new(early_h, early_h) }
+p t { Range.new(early_a, early_h) }
 class Hash; def <=>(o) = nil; end
 h = [{a: 1}, 1].first
 p t { Range.new(h, h) }, t { {a: 1}..{a: 1} }

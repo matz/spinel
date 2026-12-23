@@ -1417,6 +1417,9 @@ enum { ELAB_MIXBLK_NONE, ELAB_MIXBLK_NOW, ELAB_MIXBLK_UNPROVED };
 int elab_mixin_block_run(Compiler *c, const LrMixin *m);
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
+/* Does class k's ancestry hold the builtin module named mod already apart from k's own include of it (Kernel under
+   Object, String's Comparable), so that the include changes no lookup, as CRuby skips it? */
+int comp_include_held(Compiler *c, int k, const char *mod);
 /* does a body of cls define name with a def of its own on its instance
    side, wherever in the body (under a condition, in a block), placed or
    not? */

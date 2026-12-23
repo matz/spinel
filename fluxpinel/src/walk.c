@@ -1012,6 +1012,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       return sp_box_nil();
     }
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
+    if (!strcmp(name, "extend") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
       fx_comparable_eq(self, argv[0], &out);
@@ -2429,6 +2430,14 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   if (self.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(self);
     FxMethod *m = k ? fx_find_smethod(k, s) : NULL;
+    /* include and the like that the program gives to Module */
+    int gone;
+    if (!m && k && fx_reopened_builtins) m = fx_module_method(k, s, &gone);
+    /* Class has these itself, ahead of Module */
+    if (m && !k->is_module && m->owner == fx_builtin("Module") &&
+        (!strcmp(name, "new") || !strcmp(name, "allocate") || !strcmp(name, "superclass") ||
+         !strcmp(name, "subclasses") || !strcmp(name, "attached_object")))
+      m = NULL;
     if (m) return fx_invoke_b(m, self, argc, argv, blk);
     /* Enumerable comes ahead of Module among the ancestors of the singleton class, for a module that extends it */
     if ((!strcmp(name, "include?") || !strcmp(name, "member?")) && !fx_undef_hides(self, s) &&

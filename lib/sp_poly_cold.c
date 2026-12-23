@@ -1476,6 +1476,8 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
     sp_PolyArray *r = sp_MatchData_aref_len((sp_MatchData *)a.v.p, start, len);
     return r ? sp_box_poly_array(r) : sp_box_nil();
   }
+  /* a Data has members but no [] */
+  if (a.cls_id >= 0 && sp_obj_is_data_fn && sp_obj_is_data_fn(a.cls_id)) sp_raise_poly_nomethod("[]", a);
   /* a Hash's, a Thread's and a Struct's [] take one key */
   if (sp_poly_is_hash_kind(a.cls_id) || a.cls_id == SP_BUILTIN_THREAD || sp_poly_struct_size(a) >= 0)
     sp_raise_cls("ArgumentError", "wrong number of arguments (given 2, expected 1)");
@@ -5678,6 +5680,8 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
 void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   if (!(recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_obj_to_h_fn)) return 0;
+  /* a Data has members but no [] */
+  if (!dig && sp_obj_is_data_fn && sp_obj_is_data_fn(recv.cls_id)) sp_raise_poly_nomethod("[]", recv);
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
   sp_RbVal hh = sp_obj_to_h_fn(recv);
   if (!(hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH)) return 0;
@@ -8686,7 +8690,7 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 
 /* `o[k]` on a boxed program object whose class has no `[]` (the call
    takes this helper only when no program class defines one) and that is
-   no Struct or Data, whose members the read answers: CRuby's
+   no Struct, whose members the read answers: CRuby's
    NoMethodError, where the read answered nil. */
 static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);

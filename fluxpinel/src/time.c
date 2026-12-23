@@ -271,7 +271,13 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     if (argc < 1 || argc > 3) return 0;
     t = fx_time_at(argc, argv);
   } else if (is_new && argc == 1 && fx_is_string(argv[0])) {
-    t = sp_time_parse(sp_poly_arg_str_chk(argv[0]));
+    /* the zone of `in:` is for a String that has none */
+    const char *str = sp_poly_arg_str_chk(argv[0]);
+    if (sp_time_str_has_zone(str)) zone = sp_box_nil();
+    int utc = 0;
+    int64_t off = zone.tag == SP_TAG_NIL ? 0 : sp_time_zone_val_off(zone, &utc);
+    t = sp_time_parse_in(str, zone.tag == SP_TAG_NIL ? 0 : utc ? 1 : 2, off);
+    has_zone = 0;
   } else if (!is_new && argc == 10) {
     /* sec, min, hour, day, mon, year, wday, yday, isdst, zone */
     int64_t f[6];

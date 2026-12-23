@@ -20,3 +20,10 @@ h = Hash(H.new)
 h[:z] = 9
 p h
 p Hash([H.new, 1][0])
+
+# a default that reads the object
+class Rd
+  def initialize(v) = @v = v
+  def to_hash(x = @v) = { a: x }
+end
+p Hash(Rd.new(3))

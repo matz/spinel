@@ -705,8 +705,12 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         int t = ++g_tmp;
         Buf args, pre;
         memset(&args, 0, sizeof args); memset(&pre, 0, sizeof pre);
+        char self[32];
+        snprintf(self, sizeof self, "_t%d", t);
         CgPre sv = cg_pre_enter(&pre, 0);
+        ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[hmi]);   /* (a default that reads the object) */
         emit_args_filled(c, hmi, -1, ", ", &args);
+        arm_dflt_leave(sv_arm);
         cg_pre_leave(sv);
         buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", cn, t, cn); emit_expr(c, av[0], b);
         buf_printf(b, "); SP_GC_ROOT(_t%d); %s%s(_t%d%s%s); })", t, pre.p ? pre.p : "", mc_method(c, &c->scopes[hmi]), t,

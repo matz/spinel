@@ -558,12 +558,26 @@ static double sp_c_num(const char *p, char **end) {
    does): the part-kind flag the Complex carries, so "1.0+2i".to_c is
    (1.0+2i) and eql? to Complex(1.0, 2). */
 static int sp_c_num_is_f(const char *p, const char *end) {
-  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E' || *p == '/') return 1;
+  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E') return 1;
   return 0;
 }
+/* A parsed part as a Complex part: a Float, an Integer, or ("n/d" of two
+   Integers) a Rational; bits are the part's F and R flags */
+static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f) {
+  sp_Complex z;
+  if (is_f) z = sp_complex_new(im ? 0.0 : (den ? v / den : v), im ? (den ? v / den : v) : 0.0, im ? SP_CPLX_IM_F : SP_CPLX_RE_F);
+  else if (den) {
+    if (!(fabs(v) < 9223372036854775808.0 && fabs(den) < 9223372036854775808.0)) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    sp_Rational q = sp_rational_new((sp_int)v, (sp_int)den), z0 = { 0, 1 };
+    z = im ? sp_complex_q(z0, q, SP_CPLX_IM_R) : sp_complex_q(q, z0, SP_CPLX_RE_R);
+  }
+  else z = sp_complex_new(im ? 0.0 : v, im ? v : 0.0, 0);
+  if (im) { c.im = z.im; c.im_den = z.im_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) | (z.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R))); }
+  else { c.re = z.re; c.re_den = z.re_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)) | (z.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R))); }
+  return c;
+}
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
-  double re = 0, im = 0;
-  unsigned char fl = 0;
+  sp_Complex c = sp_complex_ii(0, 0);
   int parsed = 0;
   const char *fin = s;   /* first byte NOT consumed by the parse */
   if (s) {
@@ -576,25 +590,26 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (end != p) {
       parsed = 1;
       /* rational-syntax component "n/d" */
-      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); a /= d; end = de; } }
+      double ad = 0;
+      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); ad = d; end = de; } }
       int af = sp_c_num_is_f(p, end);
-      if (*end == 'i') { im = a; fin = end + 1; if (af) fl |= SP_CPLX_IM_F; }
+      if (*end == 'i') { c = sp_c_part(c, 1, a, ad, af); fin = end + 1; }
       else {
-        re = a;
-        if (af) fl |= SP_CPLX_RE_F;
+        c = sp_c_part(c, 0, a, ad, af);
         const char *q = end;
         double b2 = sp_c_num(q, &end);
         if (end != q) {
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); b2 /= d; end = de; } }
-          if (*end == 'i') { im = b2; fin = end + 1; if (sp_c_num_is_f(q, end)) fl |= SP_CPLX_IM_F; }
+          double bd = 0;
+          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }
+          if (*end == 'i') { c = sp_c_part(c, 1, b2, bd, sp_c_num_is_f(q, end)); fin = end + 1; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
-        else if ((*q == '+' || *q == '-') && q[1] == 'i') { im = (*q == '-') ? -1.0 : 1.0; fin = q + 2; }
+        else if ((*q == '+' || *q == '-') && q[1] == 'i') { c = sp_c_part(c, 1, (*q == '-') ? -1.0 : 1.0, 0, 0); fin = q + 2; }
         else fin = q;        /* "1+" and other incomplete forms leave the operator unconsumed */
       }
     }
-    else if (*p == 'i') { im = 1; parsed = 1; fin = p + 1; }
-    else if ((*p == '+' || *p == '-') && p[1] == 'i') { im = (*p == '-') ? -1.0 : 1.0; parsed = 1; fin = p + 2; }
+    else if (*p == 'i') { c = sp_complex_ii(0, 1); parsed = 1; fin = p + 1; }
+    else if ((*p == '+' || *p == '-') && p[1] == 'i') { c = sp_complex_ii(0, (*p == '-') ? -1 : 1); parsed = 1; fin = p + 2; }
   }
   /* Kernel#Complex(str) must consume the whole string (only trailing
      whitespace allowed): an incomplete form like "1+" is invalid, not silently
@@ -613,7 +628,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
   }
-  return sp_complex_new((sp_float)re, (sp_float)im, fl);
+  return c;
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */
 sp_Complex sp_str_to_c(const char *s) { return sp_str_to_c_impl(s, 0); }
@@ -9407,20 +9422,30 @@ sp_RbVal sp_complex_comp_v(sp_float v, int is_f) {
   }
   return sp_box_float(v);
 }
-/* CRuby Complex#abs: Integer only via the zero-component shortcut (|other|)
-   on an all-Integer complex; hypot is always a Float. #abs2 is Integer iff
-   both components are Integer-classed. */
+/* See sp_format.h */
+sp_RbVal sp_complex_part_box(sp_Complex z, int im) {
+  sp_int i = 0; sp_float f = 0; sp_Rational r = { 0, 1 };
+  int k = sp_complex_part(z, im, &i, &f, &r);
+  return k == 0 ? sp_box_int(i) : k == 1 ? sp_box_float(f) : sp_box_rational(r);
+}
+/* CRuby Complex#abs: with an exact zero part, the other part's magnitude
+   (a Float where either part is one); hypot is always a Float. #abs2 is
+   re * re + im * im by kind. */
 sp_RbVal sp_complex_abs_v(sp_Complex a) {
-  int ints = !sp_complex_re_is_f(a) && !sp_complex_im_is_f(a);
+  int fl = sp_complex_re_is_f(a) || sp_complex_im_is_f(a);
   sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a);
-  if (ints && im == 0) return sp_complex_comp_v(re < 0 ? -re : re, 0);
-  if (ints && re == 0) return sp_complex_comp_v(im < 0 ? -im : im, 0);
+  if (!fl && (im == 0 || re == 0)) {
+    sp_Complex c = a;
+    if (im != 0) { c.re = a.im; c.re_den = a.im_den; c.fl = (unsigned char)((a.fl & SP_CPLX_IM_R) ? SP_CPLX_RE_R : 0); }
+    c.im.i = 0; c.fl &= SP_CPLX_RE_R;
+    if (sp_complex_re_f(c) < 0) c = sp_complex_neg(c);
+    return sp_complex_re_box(c);
+  }
   return sp_box_float(sp_complex_abs(a));
 }
 sp_RbVal sp_complex_abs2_v(sp_Complex a) {
-  sp_float v = sp_complex_abs2(a);
-  if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
-  return sp_box_float(v);
+  if (a.fl == (SP_CPLX_RE_F | SP_CPLX_IM_F)) return sp_box_float(a.re.f * a.re.f + a.im.f * a.im.f);
+  return sp_complex_re_box(sp_complex_abs2_c(a));
 }
 unsigned char *(*sp_rtclass_frozen_fn)(sp_int id);
 sp_int (*sp_obj_rtclass_fn)(sp_RbVal v);
@@ -10250,7 +10275,20 @@ double sp_brat_to_d(sp_BigRational *r) {SP_GC_ROOT(r);
 sp_RbVal sp_marv_arr_new(void) { return sp_box_poly_array(sp_PolyArray_new()); }
 void sp_marv_arr_push(sp_RbVal a, sp_RbVal v) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(v); sp_PolyArray_push((sp_PolyArray *)a.v.p, v); }
 /* a loaded Complex keeps each part's kind (fl), which its eql?, hash and inspect read */
-sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { return sp_box_complex(sp_complex_new(re, im, (unsigned)fl)); }
+sp_RbVal sp_marv_box_complex(sp_RbVal re, sp_RbVal im) {
+  /* each part as its kind */
+  sp_CplxPart p[2];
+  unsigned fl = 0;
+  sp_RbVal v[2] = { re, im };
+  for (int k = 0; k < 2; k++) {
+    p[k].r.num = 0; p[k].r.den = 0;
+    if (v[k].tag == SP_TAG_FLT) { p[k].f = v[k].v.f; fl |= k ? SP_CPLX_IM_F : SP_CPLX_RE_F; }
+    else if (v[k].tag == SP_TAG_OBJ && v[k].cls_id == SP_BUILTIN_RATIONAL && v[k].v.p) { p[k].r = *(sp_Rational *)v[k].v.p; fl |= k ? SP_CPLX_IM_R : SP_CPLX_RE_R; }
+    else if (v[k].tag == SP_TAG_INT) p[k].i = v[k].v.i;
+    else sp_raise_cls("RangeError", "Complex part out of sp_int range");
+  }
+  return sp_box_complex(sp_complex_parts(p[0], p[1], fl));
+}
 sp_RbVal sp_marv_box_rational(sp_int n, sp_int d) { return sp_box_rational(sp_rational_new(n, d)); }
 void sp_marv_raise(const char *cls, const char *msg) {SP_GC_ROOT_STR(msg); sp_raise_cls(cls, msg); }
 

@@ -2004,34 +2004,32 @@ denominator does not fit `sp_int`, or a text whose value does not, raises
 Rational. A Rational made from a Bignum (`Rational(1, 2**70)`)
 is a Bignum Rational in every mode.
 
-`Complex` stores its components as `sp_float` plus a per-component class tag,
-so `#real` / `#imaginary` / `#abs2` and display report `Integer` components like
-CRuby for integer-valued inputs. What the representation cannot express is a
-`Rational` component: operations that would produce one compute in floats
-instead. This applies to exact division and to mixed `Complex`/`Rational`
-arithmetic and construction, which coerce the `Rational` via `#to_f` (the
-operations work; only the component class -- and therefore the printed form --
-differs from CRuby):
+`Complex` holds each part as its kind, an `Integer`, a `Float` or a
+`Rational`, and its arithmetic follows CRuby's (`f_add`, `f_mul`, `f_quo`,
+`f_divide`, `rb_complex_pow`), so parts print, compare, hash and `eql?` as
+CRuby's do: `Complex(1, 2) / Complex(3, -1)` is `((1/10)+(7/10)*i)`,
+`Complex(1, 2) ** -1` is `((1/5)-(2/5)*i)` and `Rational(3, 4).i` is
+`(0+(3/4)*i)`. An `Integer` or `Rational` part is held in `sp_int`, as a
+`Rational` is, and the rule above applies to it: a part an operation carries
+past `sp_int` raises `RangeError` (`Complex part out of sp_int range`, or the
+`Rational` message), where CRuby answers a Bignum part. This holds under
+`--int-overflow=promote` too: there an `Integer` or a `Rational` grows past
+`sp_int` into a Bignum, but a `Complex` part does not, and raises as in the
+default mode:
 
 ```ruby
-Complex(1, 2).real                      # => 1     (matches CRuby)
-Complex(1, 2) / Complex(3, -1)          # => (0.1+0.7i)       (CRuby: ((1/10)+(7/10)*i))
-Complex(1, 2) + Rational(1, 2)          # => (1.5+2i)         (CRuby: ((3/2)+2i))
-Rational(1, 2) + Complex(1, 2)          # => (1.5+2i)         (CRuby: ((3/2)+2i))
-Complex(Rational(1, 2), Rational(1, 3)) # => (0.5+0.3333333333333333i)
-                                        #                     (CRuby: ((1/2)+(1/3)*i))
-Rational(3, 4).i                        # => (0+0.75i)        (CRuby: (0+(3/4)*i))
-3ri                                     # => (0+3.0i)         (CRuby: (0+(3/1)*i))
+Complex(2**62, 1) * 4                   # RangeError (CRuby: (18446744073709551616+4i))
+Complex(2, 0) ** 64                     # RangeError (CRuby: (18446744073709551616+0i))
+Complex(1, 2) * 2**70                   # RangeError (CRuby: Bignum parts)
+12345678901234567890123i                # RangeError (CRuby: (0+12345678901234567890123i))
+Complex(1.0, 2.0) * 2**70               # => (1.1805916207174113e+21+2.3611832414348226e+21i), as CRuby
 ```
 
-The same float slot holds an `Integer` component exactly only up to 2**53; a
-larger one keeps its `Integer` class but rounds to the nearest double:
-
-```ruby
-12345678901234567.to_c                  # => (12345678901234568+0i)
-                                        #                     (CRuby: (12345678901234567+0i))
-Complex(2**60 + 1, 0).real == 2**60 + 1 # => false            (CRuby: true)
-```
+A Float part stays a Float wherever CRuby's does, so a Complex whose parts
+are Floats or exact zeros, times or divided by a Bignum, answers as CRuby
+does. The exact division works in a wider type before it narrows, so
+a quotient whose parts fit `sp_int` is exact even where Smith's method passes
+through larger terms (`Complex(0r, 0) / Complex(2**53 - 1, -2)` is `(0+0i)`).
 
 `Rational` and `Complex` values box into heterogeneous (poly) arrays and hashes
 normally.

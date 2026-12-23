@@ -392,14 +392,14 @@ static void fx_read_signal(int no) {
   _exit(1);
 }
 
-/* Sets fx_read_signal for the signals that have a handler (an ignored one
-   stays ignored, and a host build keeps the default of the system); old
-   holds what fx_read_signals_end puts back. */
+/* Sets fx_read_signal for the signals that have the default handler of the
+   runtime; old holds what fx_read_signals_end puts back. An ignored signal
+   stays ignored, and a host build keeps the trap of its kernel or the
+   default of the system. */
 static void fx_read_signals_begin(struct sigaction old[2]) {
   static const int sigs[] = { SIGINT, SIGTERM };
   for (int i = 0; i < 2; i++) {
-    if (sigaction(sigs[i], NULL, &old[i]) != 0 || old[i].sa_handler == SIG_IGN || old[i].sa_handler == SIG_DFL)
-      continue;
+    if (sigaction(sigs[i], NULL, &old[i]) != 0 || old[i].sa_handler != sp_sig_default_handler) continue;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = fx_read_signal;

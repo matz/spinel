@@ -4633,10 +4633,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       return 1;
     }
     /* the entries of the singleton class, then those of Class or Module */
-    if (argc == 0 && !strcmp(name, "ancestors")) {
+    if (argc == 0 && (!strcmp(name, "ancestors") || !strcmp(name, "included_modules"))) {
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
-      for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) sp_PolyArray_push(a, fx_class_box(e->mod));
+      for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+        if (name[0] == 'a' || (e->mod->is_module && e->mod != k)) sp_PolyArray_push(a, fx_class_box(e->mod));
       *out = sp_box_poly_array(a);
       return 1;
     }
@@ -4865,10 +4866,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sp_box_poly_array(a);
     return 1;
   }
-  if (argc == 0 && !strcmp(name, "ancestors")) {
+  if (argc == 0 && (!strcmp(name, "ancestors") || !strcmp(name, "included_modules"))) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) sp_PolyArray_push(a, fx_class_box(e->mod));
+    for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+      if (name[0] == 'a' || (e->mod->is_module && e->mod != k)) sp_PolyArray_push(a, fx_class_box(e->mod));
     *out = sp_box_poly_array(a);
     return 1;
   }

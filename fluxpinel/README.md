@@ -519,6 +519,11 @@ spinel and the version of Ruby that spinel gives.
 (`-I`, then `RUBYLIB`, then the libraries of the build, or a change of
 the program), then in the packages of spinel.
 
+The packages `racc` and `sqlite3` of spinel compile a C extension, which
+Fluxpinel does not load: the require of the extension is a LoadError.
+`require "racc/parser"` then runs the parser of racc in Ruby, and
+`require "sqlite3"` fails.
+
 A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the

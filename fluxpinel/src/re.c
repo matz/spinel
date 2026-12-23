@@ -353,6 +353,11 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
     if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;
+    /* an eval of the method's binding can match: the registers are the method's own */
+    if (!strcmp(s, "binding") && !((const pm_call_node_t *)n)->receiver && !((const pm_call_node_t *)n)->arguments) {
+      sc->hit = 1;
+      return false;
+    }
     /* a search whose first argument is a literal that is no Regexp sets
        nothing: a[0], h[:k], s.index("x"). start_with? takes a Regexp at
        any place. */

@@ -812,6 +812,33 @@ static FxClass *fx_class_value(sp_RbVal v) {
   return fx_class_by_id(v.cls_id);
 }
 
+static void fx_builtin_const_names(sp_PolyArray *a);
+static int fx_class_inherits(const FxClass *k, const FxClass *o);
+
+/* The classes and modules that are a kind of mod, for
+   ObjectSpace.each_object (lib/fluxpinel/object_space.rb binds it with
+   native_func). fx_builtin makes a builtin class at its first use, so each
+   one is asked for first. */
+__attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
+  const FxClass *of = fx_class_value(mod);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (size_t i = 0; i < sizeof fx_builtin_tree / sizeof fx_builtin_tree[0]; i++) fx_builtin(fx_builtin_tree[i].name);
+  fx_builtin_const_names(a);
+  for (sp_int i = 0; i < a->len; i++) fx_builtin(sp_sym_to_s((sp_sym)a->data[i].v.i));
+  a = sp_PolyArray_new();
+  /* the class of each one, and not its singleton class (fx_is_a), which
+     would be made here and join the list */
+  const FxClass *cls = fx_builtin("Class"), *module = fx_builtin("Module");
+  for (int i = 0; i < L.nbuiltins + L.nclasses; i++) {
+    const FxClass *c = i < L.nbuiltins ? L.builtins[i] : L.classes[i - L.nbuiltins];
+    if (i >= L.nbuiltins && c == L.object) continue;   /* Object is in both tables */
+    const FxClass *k = c->mod_class ? c->mod_class : c->is_module ? module : cls;
+    if (of->attached ? fx_class_inherits(c, of->attached) : fx_class_inherits(k, of)) sp_PolyArray_push(a, fx_class_box(c));
+  }
+  return sp_box_poly_array(a);
+}
+
 static int fx_is_fx_object(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id >= FX_CLS_BASE && v.v.p;
 }

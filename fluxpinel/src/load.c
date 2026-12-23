@@ -1247,13 +1247,15 @@ static int fx_autoload_provided(const char *path) {
    "(rbconfig)", with the path as a string literal; CONFIG stays as it is. */
 static void fx_autoload_ran(const char *path) {
   /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
-     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read */
+     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read.
+     each_object is in a file of Fluxpinel too, as spinel has none */
   if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
       fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
       fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+      fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/object_space.rb"), NULL);
     }
     return;
   }

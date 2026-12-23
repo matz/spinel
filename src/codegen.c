@@ -24269,7 +24269,7 @@ int cmp_body_asks_eq(Compiler *c, int mi) {
   if (mi < 0 || mi >= c->nscopes) return 0;
   int def = c->scopes[mi].def_node;
   if (def < 0) return 0;
-  const int *par = nt_parents(c->nt);
+  const int *par = nt_parents((NodeTable *)c->nt);
   int n = 0;
   const int *calls = nt_nodes_of_kind(c->nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {

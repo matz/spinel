@@ -694,6 +694,13 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   /* freeze and frozen?: the runtime keeps the flag of a handle in the
      handle, not in the header of the collector that Object#frozen? reads */
   if (argc == 0 && FX_IS("frozen?")) { *out = sp_box_bool(io->frozen); return 1; }
+  if (FX_IS("chown") && fx_is_a(r, fx_builtin("File"))) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    sp_int id[2];
+    for (int i = 0; i < 2; i++) id[i] = argv[i].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[i]);
+    *out = sp_box_int(sp_File_chown(io, id[0], id[1]));
+    return 1;
+  }
   if (argc == 0 && FX_IS("freeze")) { sp_io_freeze(io); *out = r; return 1; }
 #ifndef FX_KERNEL
   /* flock that waits: one OS thread runs every thread of a standalone

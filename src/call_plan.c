@@ -34875,7 +34875,9 @@ CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k) {
   CplanClassHook h = hook_target_raw(c, host, op, k, "to_io", 1);
   if (h.mi < 0) return h;
   Scope *m = &c->scopes[h.mi];
-  if (m->nparams != 0) return (CplanClassHook){ -1, -1 };
+  /* (a to_io whose parameters all have defaults is called with none, as
+     CRuby's rb_io_get_io calls it; the dispatch fills them) */
+  if (!conv_takes_no_args(c, h.mi)) return (CplanClassHook){ -1, -1 };
   if (m->ret != TY_IO && m->ret != TY_UNKNOWN && m->ret != TY_POLY) return (CplanClassHook){ -1, -1 };
   return h;
 }

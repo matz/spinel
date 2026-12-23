@@ -1586,12 +1586,17 @@ struct ConstWrites {
   ANameHash names;
   int *head[2], cap, *next, next_cap;
   int *listed, nlisted, clisted;
+  /* by the name const_single_write asks, path writes under their last name: the writes counted, and the
+     plain or top-level path write among them */
+  ANameHash last;
+  int *last_n, *last_w, last_cap;
 };
 void const_writes_free(Compiler *c) {
   struct ConstWrites *cw = c->const_writes;
   if (!cw) return;
   anh_free(&cw->names);
-  free(cw->head[0]); free(cw->head[1]); free(cw->next); free(cw->listed); free(cw);
+  free(cw->head[0]); free(cw->head[1]); free(cw->next); free(cw->listed);
+  anh_free(&cw->last); free(cw->last_n); free(cw->last_w); free(cw);
   c->const_writes = NULL;
 }
 static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
@@ -1615,6 +1620,21 @@ static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
   }
   cw->listed[cw->nlisted++] = node;
 }
+static void cw_count(struct ConstWrites *cw, const char *nm, int write) {
+  if (!nm) return;
+  int k = anh_find(&cw->last, nm);
+  if (k < 0) {
+    anh_add(&cw->last, nm); k = cw->last.n - 1;
+    if (k >= cw->last_cap) {
+      cw->last_cap = cw->last_cap ? cw->last_cap * 2 : 64;
+      cw->last_n = sp_xrealloc(cw->last_n, sizeof(int) * (size_t)cw->last_cap);
+      cw->last_w = sp_xrealloc(cw->last_w, sizeof(int) * (size_t)cw->last_cap);
+    }
+    cw->last_n[k] = 0; cw->last_w[k] = -1;
+  }
+  cw->last_n[k]++;
+  if (write >= 0) cw->last_w[k] = write;
+}
 /* The index, rebuilt only when constant-write/target nodes or key mappings changed */
 static struct ConstWrites *const_writes_of(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -1637,8 +1657,22 @@ static struct ConstWrites *const_writes_of(Compiler *c) {
     cw->csets = c->node_class_sets; cw->nclasses = c->nclasses;
     static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
                                        NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+    anh_free(&cw->last); memset(&cw->last, 0, sizeof cw->last);
     for (int i = 0; i < 5; i++)
-      NT_FOREACH_KIND(nt, writes[i], w) cw_add(cw, 0, const_key_at(c, w), w);
+      NT_FOREACH_KIND(nt, writes[i], w) {
+        const char *key = const_key_at(c, w);
+        cw_add(cw, 0, key, w);
+        if (writes[i] != NK_ConstantTargetNode) cw_count(cw, key, writes[i] == NK_ConstantWriteNode ? w : -1);
+      }
+    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+      int t = nt_ref(nt, w, "target");
+      if (t < 0) continue;
+      /* `::Impl = v` and `Object::Impl = v` write the constant `Impl = v` does at the top level */
+      int par = nt_ref(nt, t, "parent");
+      int top = par < 0 || (nt_is_const_ref_kind(nt_kind(nt, par)) && nt_ref(nt, par, "parent") < 0 &&
+                            nt_name_is(nt, par, SYM_OBJECT));
+      cw_count(cw, nt_str(nt, t, "name"), top ? w : -1);
+    }
     static const NodeKind paths[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
                                       NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
     for (int i = 0; i < 4; i++)
@@ -1654,6 +1688,11 @@ static struct ConstWrites *const_writes_of(Compiler *c) {
     }
   }
   return cw;
+}
+int const_writes_single(Compiler *c, const char *name) {
+  struct ConstWrites *cw = const_writes_of(c);
+  int k = name ? anh_find(&cw->last, name) : -1;
+  return k >= 0 && cw->last_n[k] == 1 ? cw->last_w[k] : -1;
 }
 int const_writes_head(Compiler *c, const char *key) {
   struct ConstWrites *cw = const_writes_of(c);

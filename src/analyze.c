@@ -19845,6 +19845,14 @@ static int oa_own_elem(Compiler *c, OAS *sl, int S, int node, const int *read_sl
   return any;
 }
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
+  /* a sequence's value is its last statement's (`t << (f; x)`): the rows
+     before it are run for their effects, and are no element */
+  while (node >= 0 && nt_kind(c->nt, node) == NK_ParenthesesNode) {
+    int body = nt_ref(c->nt, node, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &bn) : NULL;
+    if (!bb || bn < 1) break;
+    node = bb[bn - 1];
+  }
   oa_note_empty(c, S, node);
   /* a row moved within its own table (`t << t[0]`, `r = t[2]; t.insert(0, r)`,
      a swap through two locals) is no evidence either way: it is of the kind

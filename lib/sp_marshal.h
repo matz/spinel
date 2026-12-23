@@ -62,6 +62,9 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar);
    its encoding beside it unless the String is binary; TypeError for an
    answer that is no String. The caller has taken the object's link. */
 void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str);
+/* Object p's link id, for one written with none yet: an instance of a Time
+   subclass, which takes it after its own `u` record, ahead of a `U`'s data. */
+void sp_mar_w_link(sp_mar_buf *b, void *p);
 
 /* Runtime vtable filled by the generated TU (sp_tu_init). The read side uses
    the sp_json_* hooks in sp_gc.h instead. */

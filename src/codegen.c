@@ -19823,7 +19823,7 @@ static void emit_marshal_user_hooks(Compiler *c, Buf *b) {
       marshal_user_self(c, h.mi, h.def_class, i, self, sizeof self);
       buf_printf(b, "    case %d: { sp_RbVal _d = ", i);
       emit_zero_arg_boxed_call(c, h.mi, self, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_d); sp_mar_b(b, 'U'); sp_mar_sym(b, \"%s\"); sp_mar_w(b, _d); return 1; }\n", nm);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_d); sp_mar_w_link(b, p); sp_mar_b(b, 'U'); sp_mar_sym(b, \"%s\"); sp_mar_w(b, _d); return 1; }\n", nm);
       continue;
     }
     /* (else a _dump, given CRuby's limit, -1: a `u` record of the String it answers) */
@@ -19831,7 +19831,7 @@ static void emit_marshal_user_hooks(Compiler *c, Buf *b) {
     if (h.mi < 0) continue;
     marshal_user_self(c, h.mi, h.def_class, i, self, sizeof self);
     emit_marshal_user_call(c, h.mi, self, "sp_box_int(-1)", b, i);
-    buf_printf(b, " SP_GC_ROOT_RBVAL(_d); sp_mar_w_userdef(b, \"%s\", _d); return 1; }\n", nm);
+    buf_printf(b, " SP_GC_ROOT_RBVAL(_d); sp_mar_w_userdef(b, \"%s\", _d); sp_mar_w_link(b, p); return 1; }\n", nm);
   }
   buf_puts(b, "    default: return 0;\n  }\n}\n");
   /* the class a `U` record names: one with a marshal_load; one with a

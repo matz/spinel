@@ -53,3 +53,35 @@ begin
 rescue TypeError => e
   p e.message
 end
+
+# a US-ASCII String keeps its encoding, and a record names one
+class Enc
+  def initialize(s) = @s = s
+  def _dump(level) = @s
+  def self._load(s) = new(s)
+end
+d = Marshal.dump(Enc.new("ab".dup.force_encoding("US-ASCII")))
+p d, Marshal.dump(Marshal.load(d))
+p Marshal.dump(Marshal.load("\x04\bIu:\bEnc\x06x\x06:\rencoding\"\x0FASCII-8BIT".b))
+
+# a record that ends in a count
+["\x04\bu:\bEnc", "\x04\bIu:\bEnc\x06x"].each do |s|
+  begin
+    p Marshal.load(s.b)
+  rescue ArgumentError => e
+    p e.message
+  end
+end
+
+# a Time subclass's instance takes one link, so those after it hold
+class Clock < Time
+  def _dump(level) = "c"
+  def self._load(s) = :clock
+end
+class Clock2 < Time
+  def marshal_dump = ["d"]
+end
+s = "tail".b
+d = Marshal.dump([Clock.at(0), s, s])
+p d, Marshal.load(d)
+p Marshal.dump([Clock2.at(0), s, s])

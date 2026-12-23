@@ -1952,6 +1952,8 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);
   if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
+  /* loop, by a send or on self; with no block (`&nil`) its Enumerator */
+  if (!check && priv && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize")) {
     fx_timesub_init(recv, argc, argv, blk);
     return recv;

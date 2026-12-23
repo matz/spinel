@@ -522,6 +522,25 @@ static void fx_recv_size_attach(sp_Enumerator *e) {
   e->size = size;
 }
 
+static sp_int fx_loop_size_fn(void *cap, sp_int argc, sp_int *argv) {
+  (void)cap; (void)argc; (void)argv;
+  sp_proc_ret_set(sp_box_float(HUGE_VAL));
+  return 0;
+}
+
+/* loop with no block: the Enumerator of enum_for(:loop), of size Infinity */
+static sp_RbVal fx_loop_enum(sp_RbVal recv) {
+  SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal sym = sp_box_sym(sp_sym_intern("loop"));
+  sp_RbVal e = fx_to_enum(recv, 1, &sym);
+  SP_GC_ROOT_RBVAL(e);
+  sp_Enumerator *en = (sp_Enumerator *)e.v.p;
+  sp_RbVal size = sp_box_proc(sp_proc_new((void *)fx_loop_size_fn, en->gen_cap, sp_bm_cap_scan));
+  sp_gc_wb(en);
+  en->size = size;
+  return e;
+}
+
 /* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
   SP_GC_ROOT_RBVAL(recv);

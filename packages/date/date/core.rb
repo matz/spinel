@@ -114,11 +114,15 @@ class Date
     #
     # Related: Date.new.
     def jd(jd = 0, start = ITALY)
+      float = jd.is_a?(Float)
       jd, fraction = split_fractional_day(jd, "jd")
       start = validated_start(start)
       obj = allocate
       obj.__send__(:initialize, jd, start)
-      fraction ? obj.__send__(:_plus_fraction, fraction) : obj
+      return obj unless fraction
+      date = obj.__send__(:_plus_fraction, fraction)
+      date.__send__(:_from_float, float)
+      date
     end
 
     # call-seq:
@@ -206,12 +210,16 @@ class Date
           return new_from_jd(jd, start)
         end
       end
+      float = yday.is_a?(Float)
       yday, fraction = split_fractional_day(yday, "yday")
       year = convert_numeric_to_int(year, "year")
       jd = internal_valid_ordinal?(year, yday, start)
       raise Date::Error, "invalid date" unless jd
       date = new_from_jd(jd, start)
-      fraction ? date.__send__(:_plus_fraction, fraction) : date
+      return date unless fraction
+      date = date.__send__(:_plus_fraction, fraction)
+      date.__send__(:_from_float, float)
+      date
     end
 
     # call-seq:
@@ -283,13 +291,17 @@ class Date
         jd = commercial_to_jd(cwyear, cweek, cwday, start)
         return new_from_jd(jd, start) if jd < commercial_to_jd(cwyear + 1, 1, 1, start)
       end
+      float = cwday.is_a?(Float)
       cwday, fraction = split_fractional_day(cwday, "cwday")
       cweek  = convert_numeric_to_int(cweek, "cweek")
       cwyear = convert_numeric_to_int(cwyear, "year")
       jd = internal_valid_commercial?(cwyear, cweek, cwday, start)
       raise Date::Error, "invalid date" unless jd
       date = new_from_jd(jd, start)
-      fraction ? date.__send__(:_plus_fraction, fraction) : date
+      return date unless fraction
+      date = date.__send__(:_plus_fraction, fraction)
+      date.__send__(:_from_float, float)
+      date
     end
 
     # call-seq:
@@ -415,14 +427,25 @@ class Date
       whole * 1_000_000_000 + ((secs - whole) * 1e9).round
     end
 
+    # A Rational near a day number with a fraction of a day, for one that a
+    # Rational of 64 bits does not hold: to 2**-40 of a day at the days of today.
+    def near_rational(days, fraction)
+      scale = 1 << (61 - (days.abs + 2).bit_length).clamp(0, 40)
+      Rational(days * scale + (fraction * scale).round, scale)
+    end
+
     def civil_fallback(year, month, day, start, keep_fraction)
+      float = day.is_a?(Float)
       day, fraction = split_fractional_day(day, "day")
       month = convert_numeric_to_int(month, "month")
       year  = convert_numeric_to_int(year, "year")
       jd = internal_valid_civil?(year, month, day, start)
       raise Date::Error, "invalid date" unless jd
       date = new_from_jd(jd, start)
-      return date.__send__(:_plus_fraction, fraction) if fraction && keep_fraction
+      if fraction && keep_fraction
+        date = date.__send__(:_plus_fraction, fraction)
+        date.__send__(:_from_float, float)
+      end
       date
     end
 
@@ -763,6 +786,36 @@ class Date
 
   private def exact_ajd
     Rational(@jd * 2 - 1, 2) + day_fraction
+  rescue RangeError
+    raise unless @from_float
+    self.class.__send__(:near_rational, @jd, day_fraction.to_f - 0.5)
+  end
+
+  # Notes that a Float gave the fraction of the day: it is one of nanoseconds,
+  # and a Rational that has no room for it with the day number is a near one,
+  # where that of an exact fraction raises RangeError.
+  private def _from_float(float)
+    @from_float = true if float
+  end
+
+  private def _float? = @from_float
+
+  # Marshal has no place for the note in CRuby's format. Where a Rational has no
+  # room for the fraction with a day number of today, the nanoseconds of a noted
+  # date are dumped as a Rational, which CRuby reads as the Integer.
+  private def _dumped_nanos(nanos)
+    nanos = nanos.numerator if nanos.denominator == 1
+    return nanos unless @from_float && nanos.is_a?(Integer)
+    begin
+      _utc_fraction + @jd.abs + 4_000_000
+      nanos
+    rescue RangeError
+      Rational(nanos, 1)
+    end
+  end
+
+  private def _loaded_nanos(nanos)
+    _from_float(nanos.is_a?(Rational) && nanos.denominator == 1)
   end
 
   # call-seq:
@@ -775,6 +828,9 @@ class Date
   #    DateTime.new(2001,2,2,14,5,6,'-7').amjd	#=> (249325817/4800)
   def amjd
     exact_ajd - Rational(4800001, 2)
+  rescue RangeError
+    raise unless @from_float
+    self.class.__send__(:near_rational, utc_parts[0] - 2400001, _utc_time)
   end
 
   # call-seq:
@@ -940,6 +996,7 @@ class Date
     # (see #initialize).
     obj.set_jd_start(@jd, self.class.__send__(:validated_start, start))
     obj.__send__(:set_day_fraction, @day_fraction)
+    obj.__send__(:_from_float, @from_float)
     obj
   end
 
@@ -1102,7 +1159,8 @@ class Date
   private def second = sec
 
   def hash
-    utc_parts.hash
+    days, seconds, fraction = utc_parts
+    [days * 86400 + seconds, fraction.numerator, fraction.denominator].hash
   end
 
   # call-seq:
@@ -1172,6 +1230,8 @@ class Date
     case other
     when Integer
       _plus_days(other)
+    when Float
+      _plus_float(other)
     when Numeric
       r = other.to_r
       raise TypeError, "#{other.class} can't be coerced into Integer" unless r.is_a?(Rational)
@@ -1188,14 +1248,69 @@ class Date
   # plus_without_duration) names the method a DateTime runs too; these hooks
   # keep it so, where a DateTime#+ of its own would be another method.
   private def _plus_days(n)
-    self.class.__send__(:new_from_jd, @jd + n, @start, nil, nil, nil, @day_fraction)
+    date = self.class.__send__(:new_from_jd, @jd + n, @start, nil, nil, nil, @day_fraction)
+    date.__send__(:_from_float, true) if @from_float
+    date
+  end
+
+  # A Float number of days counts to the nanosecond. It is taken exactly where
+  # that does not go with the exact fraction of self.
+  private def _plus_float(f)
+    days = f.abs
+    raise FloatDomainError, (days.nan? ? "NaN" : "Infinity") unless days.finite?
+    whole = days.floor
+    rest = Rational(self.class.__send__(:float_fraction_nanos, days - whole), 86_400_000_000_000)
+    date = _plus_days(f < 0 ? -whole : whole)
+    begin
+      date = date.__send__(:_plus_fraction, f < 0 ? -rest : rest)
+    rescue RangeError
+      date = _plus_fraction(f.to_r)
+    end
+    date.__send__(:_from_float, true)
+    date
+  end
+
+  # The nanoseconds of the day at the offset 0, or nil for a finer fraction.
+  private def utc_nanos
+    fraction = Rational(day_fraction)
+    return if 86_400_000_000_000 % fraction.denominator != 0
+    fraction.numerator * (86_400_000_000_000 / fraction.denominator)
+  end
+
+  # The days from other to self, where the Rational of an ajd has no room for
+  # one of them.
+  private def _days_from(other)
+    days = utc_parts[0] - other.__send__(:utc_parts)[0]
+    nanos = utc_nanos
+    other_nanos = other.__send__(:utc_nanos)
+    begin
+      return Rational(nanos - other_nanos, 86_400_000_000_000) + days if nanos && other_nanos
+      return _utc_fraction - other.__send__(:_utc_fraction) + days
+    rescue RangeError
+      # (too many days for the fraction)
+    end
+    raise RangeError, "Rational out of sp_int range" unless @from_float || other.__send__(:_float?)
+    self.class.__send__(:near_rational, days, _utc_time - other.__send__(:_utc_time))
+  end
+
+  private def _utc_fraction
+    _, seconds, fraction = utc_parts
+    Rational(seconds, 86400) + Rational(fraction.numerator, fraction.denominator * 86400)
+  end
+
+  # The time of the day at the offset 0, as a Float fraction of a day.
+  private def _utc_time
+    _, seconds, fraction = utc_parts
+    (seconds + fraction.to_f) / 86400.0
   end
 
   private def _plus_fraction(r)
     total = r + day_fraction
     days = total.floor
     frac = total - days
-    self.class.__send__(:new_from_jd, @jd + days, @start, nil, nil, nil, frac == 0 ? nil : frac)
+    date = self.class.__send__(:new_from_jd, @jd + days, @start, nil, nil, nil, frac == 0 ? nil : frac)
+    date.__send__(:_from_float, true) if @from_float
+    date
   end
 
   # call-seq:
@@ -1220,15 +1335,27 @@ class Date
     when Date
       # one answer for Date and DateTime alike, as the C extension's one
       # method gives it: a DateTime's offset counts
-      exact_ajd - other.__send__(:exact_ajd)
+      _minus_date(other)
     when Integer
       _plus_days(-other)
+    when Float
+      _plus_float(-other)
     when Numeric
       r = other.to_r
       raise TypeError, "#{other.class} can't be coerced into Integer" unless r.is_a?(Rational)
       _plus_fraction(-r)
     else
       raise TypeError, "expected numeric"
+    end
+  end
+
+  # An ajd is near where a Float gave the fraction, and the difference can still
+  # be exact.
+  private def _minus_date(other)
+    if @from_float || other.__send__(:_float?)
+      _days_from(other)
+    else
+      exact_ajd - other.__send__(:exact_ajd)
     end
   end
 
@@ -1549,6 +1676,7 @@ class Date
     @jd            = Integer(other.copied_jd)
     @start         = Float(other.copied_start)
     @day_fraction  = other.copied_day_fraction
+    @from_float    = other.__send__(:_float?)
     @year          = other.copied_year
     @month         = other.copied_month
     @day           = other.copied_day
@@ -1591,8 +1719,7 @@ class Date
     if @day_fraction
       total_sec = @day_fraction * 86400
       df_int = total_sec.floor
-      sf = (total_sec - df_int) * 1_000_000_000
-      sf = sf.numerator if sf.denominator == 1
+      sf = _dumped_nanos((total_sec - df_int) * 1_000_000_000)
       [nth, jd, df_int, sf, 0, @start]
     else
       [nth, jd, 0, 0, 0, @start]
@@ -1627,6 +1754,7 @@ class Date
       if df != 0 || sf != 0
         sf_r = sf.is_a?(Rational) ? (sf / 1_000_000_000) : Rational(sf.to_i, 1_000_000_000)
         initialize(jd, sg, nil, nil, nil, (Rational(df) + sf_r) / 86400)
+        _loaded_nanos(sf)
       else
         initialize(jd, sg)
       end

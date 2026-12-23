@@ -31442,6 +31442,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       return;
     }
     if (arm.kind == REOPEN_COLLECTION) {
+      /* (a `&.` guards its receiver first, as the builtin's own call does,
+         and comes back here for the reopening's call: its answer is the
+         `&.`'s form, an Integer's oint where the guard can stop) */
+      if (sn_guard_pending(c, id) && emit_call_safe_nav_arms(c, id, b, c->nt, view_call_name(c, id), recv)) return;
       emit_array_hash_reopen_call(c, id, recv, arm, 0, b);
       return;
     }

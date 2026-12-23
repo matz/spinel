@@ -31666,6 +31666,19 @@ int desugar_and_or_defs(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* Is base the name of group g's defs (ng of them) alone: no other def of the program, of any class or side, and no
+   builtin class's instance or class method? A question about the name on another receiver then finds no method
+   either way */
+static int cdef_group_name_alone(const NodeTable *nt, const CondDef *g, int ng, const char *base) {
+  if (builtin_method_known_any(base) || builtin_cmethod_name_any(base) || is_object_method_name(base)) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), base)) continue;
+    int arm = 0;
+    for (int k = 0; k < ng && !arm; k++) arm = id == g[k].def;
+    if (!arm) return 0;
+  }
+  return 1;
+}
 /* Is every def of group g (ng of them) under a run-time condition (CondDef.cond)? One that is not defines the name
    whichever way the conditions go */
 static int cdef_group_all_cond(const CondDef *g, int ng) {
@@ -31725,8 +31738,11 @@ int desugar_conditional_defs(Compiler *c) {
     }
     if (bad || (ng >= 2 && same)) continue;
     /* (so too several defs, each under a run-time condition and not one of every branch of one chain, of a name
-       nothing else answers: none of them may have run, where the dispatcher still answers the name) */
-    if (ng == 1 || (!cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base))) {
+       nothing else answers: none of them may have run, where the dispatcher still answers the name. The refusal
+       reads the name alone, whatever the question's receiver, so only a name no other def of the program and no
+       builtin has: cdef_group_name_alone) */
+    if (ng == 1 || (!cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
+                    cdef_group_name_alone(nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
       lsel[nlone][0] = '\0';

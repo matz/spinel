@@ -11,7 +11,10 @@ static inline void nt_note_edited(NodeTable *nt, int id) {
   if (nt->nedited == NT_EDITED_MAX) nt->edited_over = 1;
   else nt->edited[nt->nedited++] = id;
 }
-void nt_version_bump_unnoted(NodeTable *nt) { nt->version++; nt->edited_over = 1; }
+void nt_version_bump_unnoted(NodeTable *nt) { nt->version++; nt->lit_str_ver++; nt->edited_over = 1; }
+static inline int nt_is_lit_str_kind(NodeKind k) {
+  return k == NK_SymbolNode || k == NK_StringNode;
+}
 
 /* ---- field append helpers ---- */
 
@@ -849,6 +852,7 @@ void nt_truncate(NodeTable *nt, int count) {
   nt->kind_retype_ver++;
   nt->lvw_ver++;
   nt->const_ver++;
+  nt->lit_str_ver++;
   nt->par_ver++;
   if (nt->cref_mark > count) nt->cref_mark = count;
   nki_drop(nt);
@@ -1031,7 +1035,10 @@ static SpNode *node_put(NodeTable *nt, int id) {
 
 void nt_put_kind(NodeTable *nt, int id, NodeKind kind) {
   SpNode *nd = node_put(nt, id);
-  if (nd) nd->kind = (unsigned char)kind;
+  if (nd) {
+    if (nt_is_lit_str_kind((NodeKind)nd->kind) || nt_is_lit_str_kind(kind)) nt->lit_str_ver++;
+    nd->kind = (unsigned char)kind;
+  }
 }
 void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags) {
   SpNode *nd = node_put(nt, id);
@@ -1086,7 +1093,10 @@ void nt_put_str_sym(NodeTable *nt, int id, const char *key, SpSymId sym) {
     return;
   }
   SpNode *nd = node_put(nt, id);
-  if (nd) node_add_str(nt, nd, key, klen, (char *)nt->sym_cstr[sym], nt->sym_len[sym], 1);
+  if (nd) {
+    if (nt_is_lit_str_kind((NodeKind)nd->kind)) nt->lit_str_ver++;
+    node_add_str(nt, nd, key, klen, (char *)nt->sym_cstr[sym], nt->sym_len[sym], 1);
+  }
 }
 void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t len) {
   size_t klen = strlen(key);
@@ -1097,6 +1107,7 @@ void nt_put_str(NodeTable *nt, int id, const char *key, const char *val, size_t 
   }
   SpNode *nd = node_put(nt, id);
   if (nd) {
+    if (nt_is_lit_str_kind((NodeKind)nd->kind)) nt->lit_str_ver++;
     unsigned char pooled = 0;
     char *v = nt_val_alloc(nt, val, len, &pooled);
     node_add_str(nt, nd, key, klen, v, len, pooled);
@@ -1128,6 +1139,7 @@ void nt_put_arr(NodeTable *nt, int id, const char *key, int *ids, int n) {
 void nt_put_content(NodeTable *nt, int id, const char *content) {
   SpNode *nd = node_put(nt, id);
   if (!nd || !content) return;
+  if (nt_is_lit_str_kind((NodeKind)nd->kind)) nt->lit_str_ver++;
   size_t vlen = strlen(content);
   unsigned char pooled = 0;
   char *nv = nt_val_alloc(nt, content, vlen, &pooled);
@@ -1500,6 +1512,7 @@ int nt_clone_subtree(NodeTable *nt, int root) {
     }
     if (nt_is_lvw_kind(k)) nt->lvw_ver++;
     if (nt_is_const_write_or_hdr_kind(k)) nt->const_ver++;
+    if (nt_is_lit_str_kind(k)) nt->lit_str_ver++;
   }
   nt->version++; nt->edits++;
   par_cover(nt);
@@ -1544,6 +1557,7 @@ static int nt_new_kind(NodeTable *nt, NodeKind kind) {
   nd->kind = (unsigned char)kind;
   if (nt_is_lvw_kind(kind)) nt->lvw_ver++;
   if (nt_is_const_write_or_hdr_kind(kind)) nt->const_ver++;
+  if (nt_is_lit_str_kind(kind)) nt->lit_str_ver++;
   par_cover(nt);
   return id;
 }
@@ -1627,6 +1641,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   nt->version++; nt->edits++; nt_note_edited(nt, id);
   nt->par_ver++;
   if (nt_is_const_ref_or_hdr_kind(was)) nt->const_ver++;
+  if (nt_is_lit_str_kind(was)) nt->lit_str_ver++;
   nt_low_touch(nt, id);
   nt_sof_touch(nt, id);
   nd->name_sym = SP_SYM_NONE;
@@ -1687,6 +1702,7 @@ void nt_node_set_name_sym(NodeTable *nt, int id, SpSymId sym) {
   nt->version++; nt->edits++; nt_note_edited(nt, id);
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
+  if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   nt_low_touch(nt, id);
   nt_sof_touch_rename(nt, id, nd->name_sym, sym);
   if (sym && nt->sym_len[sym] == 16 && memcmp(nt->sym_cstr[sym], "__cext_extension", 16) == 0)
@@ -1708,6 +1724,7 @@ void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   nt->version++; nt->edits++; nt_note_edited(nt, id);
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
+  if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   nt_low_touch(nt, id);
   nt_sof_touch_str(nt, id, key);
   unsigned char pooled = 0;
@@ -1738,6 +1755,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   nt->version++; nt->edited_over = 1;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
+  if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), val);
     nt->rename_version++;
@@ -1796,6 +1814,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
   nt->version++; nt->edited_over = 1;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
+  if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
     nt_rename_note(nt, nt_str(nt, id, "name"), held);
     nt->rename_version++;
@@ -2285,6 +2304,7 @@ static void nki_drop(NodeTable *nt) {
   nt->kind_retype_ver++;
   nt->lvw_ver++;
   nt->const_ver++;
+  nt->lit_str_ver++;
   nt->nkind_moved = 0;
   if (nt->kind_gen)
     for (int k = 0; k < NK__COUNT; k++) nt->kind_gen[k]++;
@@ -2322,6 +2342,7 @@ static void nki_retyped(NodeTable *nt, int id, NodeKind was) {
     if (id < nt->cref_mark) nt->par_ver++;
     if (nt_is_lvw_kind(was) || nt_is_lvw_kind(now)) nt->lvw_ver++;
     if (nt_is_const_ref_or_hdr_kind(was) || nt_is_const_ref_or_hdr_kind(now)) nt->const_ver++;
+    if (nt_is_lit_str_kind(was) || nt_is_lit_str_kind(now)) nt->lit_str_ver++;
   }
   if (!nt->kind_ids || id >= nt->kind_count || now == was) return;
   SP_VEC_ENSURE(nt->kind_moved, nt->ckind_moved, nt->nkind_moved + 2, 64);
@@ -2488,6 +2509,7 @@ int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   nt->version++; nt->edits++; nt_note_edited(nt, id);
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
+  if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   nt_low_touch(nt, id);
   size_t vlen = strlen(val);
   if (nt_is_name_key(key)) {

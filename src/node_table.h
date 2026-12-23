@@ -183,6 +183,10 @@ typedef struct {
      appends of non-constant/non-class nodes (e.g. desugar splits) leave it
      unchanged. */
   unsigned const_ver;
+  /* Bumped whenever a SymbolNode or StringNode is created, cloned, retyped
+     to/from, reset, string-edited, swapped, or truncated, or on an unnoted
+     version bump. Pure appends/edits of other node kinds leave it unchanged. */
+  unsigned lit_str_ver;
   /* Bumped whenever parent/child edges, node kinds, or node slots below
      cref_mark change (truncation, reparenting, array splice, reset, swap,
      or retype). Pure appends of new nodes >= cref_mark leave it unchanged. */

@@ -1564,6 +1564,10 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   }
   if (fx_timesub_of(recv) && !fx_timesub_of(recv)->inited && fx_rs_own_of("Time", name))
     fx_timesub_check(recv);
+  /* an operator that an object has only through its method_missing: the caller asks the hook */
+  if (argc == 1 && fx_is_fx_object(recv) && !isalpha((unsigned char)name[0]) && strcmp(name, "==") && strcmp(name, "!=") &&
+      !fx_rs_known(recv, name) && fx_find_hook(recv, "method_missing"))
+    return 0;
   /* the core methods and the helpers call one sp_poly_* function of the
      runtime, as a wrapper does: no shadow (fx_trace_shadow) */
   if (fx_core(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }

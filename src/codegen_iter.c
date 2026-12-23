@@ -5256,7 +5256,7 @@ static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
 
 static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
   g_cg.fn.exc_frame_depth--;
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
@@ -8996,7 +8996,7 @@ static int emit_kernel_loop_stmt(Compiler *c, int id, int block, Buf *b, int ind
   emit_kernel_loop_body(c, lbody, b, indent + 2);
   g_cg.fn.exc_frame_depth--;
   emit_indent(b, indent + 1); buf_puts(b, "}\n");
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");

@@ -2028,7 +2028,7 @@ int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard) 
   int pops = g_cg.fn.exc_frame_depth - exc_base;
   if (pops <= 0 && g_cg.fn.rescue_save_depth <= rescue_base) return 0;
   if (guard) buf_printf(b, "if (%s) { ", guard);
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
+  if (pops > 0) buf_printf(b, "SP_EXC_POP(%d); ", pops);
   emit_rescue_pops_to(b, rescue_base);
   if (guard) buf_puts(b, "}");
   return 1;

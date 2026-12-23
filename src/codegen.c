@@ -9975,6 +9975,194 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
   (void)c;
 }
 
+/* In each protected body, the base of `base->iv_x` is read through SP_NIL_PROBE and each call of a function the
+   unit defines is wrapped in SP_FENCED (sp_exc_ctx.h). `self` is not probed. Over the finished text, as the write
+   barriers are: many emitters write the accesses and the calls. */
+typedef struct { const char *name; size_t len; int is_void; } NpFn;
+typedef struct { NpFn *fn; size_t n, cap; } NpFns;
+static int np_ident(char ch) { return ch == '_' || (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'); }
+static int np_fn_cmp(const void *a, const void *b) {
+  const NpFn *x = a, *y = b;
+  int d = memcmp(x->name, y->name, x->len < y->len ? x->len : y->len);
+  return d ? d : x->len < y->len ? -1 : x->len > y->len;
+}
+static int np_at_cmp(const void *a, const void *b) {
+  size_t x = *(const size_t *)a, y = *(const size_t *)b;
+  return x < y ? -1 : x > y;
+}
+/* the index past a literal or comment that starts at i, or i */
+static size_t np_skip(const char *s, size_t len, size_t i) {
+  char ch = s[i];
+  if (ch == '"' || ch == '\'') {
+    for (i++; i < len && s[i] != ch; i++) if (s[i] == '\\') i++;
+    return i + 1;
+  }
+  if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+    for (i += 2; i + 1 < len && !(s[i] == '*' && s[i + 1] == '/'); i++) {}
+    return i + 2;
+  }
+  return i;
+}
+/* the functions the unit defines: a `name(...) {` outside every brace */
+static void np_collect(const char *s, size_t len, NpFns *fns) {
+  size_t open = 0, close = 0, line = 0;
+  int depth = 0, parens = 0;
+  for (size_t i = 0; i < len; i++) {
+    size_t next = np_skip(s, len, i);
+    if (next != i) { i = next - 1; continue; }
+    char ch = s[i];
+    if (ch == '{') {
+      if (!depth && close) {
+        size_t p = close + 1;
+        while (p < i && (s[p] == ' ' || s[p] == '\n')) p++;
+        size_t e = open, k = e;
+        while (k > line && np_ident(s[k - 1])) k--;
+        if (p == i && k < e) {
+          int is_void = 0;
+          for (size_t v = line; v + 4 < k && !is_void; v++)
+            is_void = !memcmp(s + v, "void", 4) && (v == line || !np_ident(s[v - 1])) && !np_ident(s[v + 4]) && s[v + 4 + (s[v + 4] == ' ')] != '*';
+          if (fns->n == fns->cap) fns->fn = sp_xrealloc(fns->fn, (fns->cap = fns->cap ? fns->cap * 2 : 256) * sizeof *fns->fn);
+          fns->fn[fns->n++] = (NpFn){ s + k, e - k, is_void };
+        }
+      }
+      depth++;
+      close = 0;
+    }
+    else if (ch == '}') { depth--; if (!depth) line = i + 1; }
+    else if (!depth) {
+      if (ch == '(' && !parens++) open = i;
+      else if (ch == ')' && !--parens) close = i;
+      else if (ch == ';' || (ch == '\n' && i && s[i - 1] != '\\' && s[line] == '#')) line = i + 1;
+      else if (ch == '\n' && line == i) line = i + 1;
+    }
+  }
+  if (fns->n) qsort(fns->fn, fns->n, sizeof *fns->fn, np_fn_cmp);
+}
+static void nil_probe_insert(Buf *b) {
+  static const char mark[] = "setjmp(sp_exc_stack[sp_exc_top";
+  enum { NP_CLOSE, NP_STORE, NP_PROBE, NP_CALL, NP_CALL_VOID, NP_ARROW, NP_EQ };
+  static const char *const text[] = { ")", "SP_NIL_STORE(", "SP_NIL_PROBE(", "SP_FENCED(", "SP_FENCED_VOID(", ", ", ", " };
+  const char *s = b->p;
+  size_t len = b->len;
+  typedef struct { size_t at, name; int kind; } NpOpen;   /* an unclosed ( or [ in the body */
+  NpOpen *open = NULL;
+  size_t nopen = 0, open_cap = 0;
+  size_t *match = NULL, match_cap = 0;            /* of a ) or ], from `start` */
+  size_t *at = NULL, nat = 0, at_cap = 0;         /* offset << 3 | kind */
+  struct { size_t nopen; int depth; } *store = NULL;   /* the SP_NIL_STOREs whose value has not ended */
+  size_t nstore = 0, store_cap = 0;
+  size_t start = 0;
+  size_t arrow = 0, arrow_base = 0;   /* the last `->iv_`, and where its base begins */
+  int depth = 0, pending = 0;
+  NpFns fns = {0};
+  if (!strstr(s, mark)) return;
+  np_collect(s, len, &fns);
+#define NP_AT(v) do { if (nat == at_cap) at = sp_xrealloc(at, (at_cap = at_cap ? at_cap * 2 : 64) * sizeof *at); at[nat++] = (v); } while (0)
+  for (size_t i = 0; i < len; i++) {
+    size_t next = np_skip(s, len, i);
+    if (next != i) { i = next - 1; continue; }
+    char ch = s[i];
+    while (nstore && (ch == ';' || ch == ',' || ch == ')' || ch == ']' || ch == '}') &&
+           store[nstore - 1].nopen == nopen && store[nstore - 1].depth == depth) {
+      NP_AT(i << 3 | NP_CLOSE);
+      nstore--;
+    }
+    if (!depth) {
+      if (ch == 's' && len - i >= sizeof mark - 1 && !memcmp(s + i, mark, sizeof mark - 1)) pending = 1;
+      else if (ch == '{' && pending) { depth = 1; pending = 0; start = i; nopen = 0; }
+      continue;
+    }
+    if (ch == '{') depth++;
+    else if (ch == '}') depth--;
+    else if (ch == '(' || ch == '[') {
+      NpOpen o = { i, i, NP_CLOSE };
+      if (ch == '(') {
+        while (o.name > start && np_ident(s[o.name - 1])) o.name--;
+        if (o.name < i && s[o.name - 1] != '.' && !(s[o.name - 1] == '>' && s[o.name - 2] == '-')) {
+          NpFn key = { s + o.name, i - o.name, 0 };
+          NpFn *f = fns.n ? bsearch(&key, fns.fn, fns.n, sizeof *fns.fn, np_fn_cmp) : NULL;
+          if (f) o.kind = f->is_void ? NP_CALL_VOID : NP_CALL;
+        }
+      }
+      if (nopen == open_cap) open = sp_xrealloc(open, (open_cap = open_cap ? open_cap * 2 : 64) * sizeof *open);
+      open[nopen++] = o;
+    }
+    else if ((ch == ')' || ch == ']') && nopen) {
+      NpOpen o = open[--nopen];
+      size_t k = i - start;
+      if (k >= match_cap) match = sp_xrealloc(match, (match_cap = k * 2 + 256) * sizeof *match);
+      match[k] = o.at;
+      if (o.kind != NP_CLOSE) { NP_AT(o.name << 3 | o.kind); NP_AT((i + 1) << 3 | NP_CLOSE); }
+    }
+    else if (ch == '-' && len - i > 5 && !memcmp(s + i, "->iv_", 5)) {
+      int unevaluated = 0;
+      for (size_t p = 0; p < nopen && !unevaluated; p++) {
+        size_t o = open[p].at;
+        unevaluated = (o >= 10 && !memcmp(s + o - 10, "__typeof__", 10)) || (o >= 6 && !memcmp(s + o - 6, "sizeof", 6));
+      }
+      size_t j = i;
+      while (j > start) {
+        if (s[j - 1] == ')' || s[j - 1] == ']') { j = match[j - 1 - start]; continue; }
+        if (!np_ident(s[j - 1])) break;
+        while (j > start && np_ident(s[j - 1])) j--;
+        if (s[j - 1] == '.') j--;
+        else if (s[j - 1] == '>' && s[j - 2] == '-') j -= 2;
+        else break;
+        /* the chain below the last `->iv_` was walked for it */
+        if (j == arrow) { j = arrow_base; break; }
+      }
+      arrow = i; arrow_base = j;
+      if (unevaluated || j == i || s[j - 1] == '&' || (i - j == 4 && !memcmp(s + j, "self", 4))) continue;
+      /* a store of a value that does more than name one: the value is taken first (SP_NIL_STORE) */
+      size_t name = i + 2, eq, v;
+      while (name < len && np_ident(s[name])) name++;
+      for (eq = name; eq < len && s[eq] == ' '; eq++) {}
+      int hold = eq + 1 < len && s[eq] == '=' && s[eq + 1] != '=';
+      if (hold) {
+        for (v = eq + 1; v < len && s[v] == ' '; v++) {}
+        while (v < len && np_ident(s[v])) v++;
+        while (v < len && s[v] == ' ') v++;
+        hold = v < len && s[v] != ';' && s[v] != ')' && s[v] != ',';
+      }
+      if (!hold) {
+        NP_AT(j << 3 | NP_PROBE);
+        NP_AT(i << 3 | NP_CLOSE);
+        continue;
+      }
+      NP_AT(j << 3 | NP_STORE);
+      NP_AT(i << 3 | NP_ARROW);
+      NP_AT(name << 3 | NP_EQ);
+      if (nstore == store_cap) store = sp_xrealloc(store, (store_cap = store_cap * 2 + 16) * sizeof *store);
+      store[nstore].nopen = nopen;
+      store[nstore++].depth = depth;
+    }
+  }
+#undef NP_AT
+  if (nat) {
+    qsort(at, nat, sizeof *at, np_at_cmp);
+    Buf out = {0};
+    size_t raw = 0;
+    for (size_t n = 0; n < nat; n++) {
+      size_t pos = at[n] >> 3;
+      int kind = at[n] & 7;
+      buf_putn(&out, b->p + raw, pos - raw);
+      buf_puts(&out, text[kind]);
+      raw = pos;
+      /* `->` and ` =` are the commas of SP_NIL_STORE's arguments */
+      if (kind == NP_ARROW) raw += 2;
+      else if (kind == NP_EQ) { while (b->p[raw] == ' ') raw++; raw++; }
+    }
+    buf_putn(&out, b->p + raw, b->len - raw);
+    free(b->p);
+    *b = out;
+  }
+  free(fns.fn);
+  free(open);
+  free(store);
+  free(match);
+  free(at);
+}
+
 static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off);
 /* Each insertion shifts the rest of the buffer, so over the whole program the
    splices cost (barriers x output size): 9,462 barriers into 43 MB on lobsters
@@ -31912,7 +32100,7 @@ static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_class_user_name(sp_Class c, int *found){volatile sp_RbVal r = sp_box_nil();"
                 "sp_exc_check_depth();sp_exc_rootmark[sp_exc_top]=sp_gc_nroots;sp_rescue_mark[sp_exc_top]=sp_rescue_sp;"
                 "sp_exc_msg[sp_exc_top]=0;sp_exc_obj[sp_exc_top]=0;sp_exc_top++;"
-                "if(setjmp(sp_exc_stack[sp_exc_top-1])==0){r=sp_class_user_name_run(c,found);sp_exc_top--;return r;}"
+                "if(setjmp(sp_exc_stack[sp_exc_top-1])==0){r=sp_class_user_name_run(c,found);SP_EXC_POP(1);return r;}"
                 "sp_exc_top--;sp_gc_nroots=sp_exc_rootmark[sp_exc_top];sp_rescue_sp=sp_rescue_mark[sp_exc_top];"
                 "if(sp_unwind_kind!=SP_UNWIND_NONE)sp_unwind_resume();return sp_box_nil();}\n");
 }
@@ -33155,7 +33343,7 @@ static void emit_ext_open(Compiler *c, Buf *body) {
     "  sp_exc_check_depth();\n"
     "  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n"
     "  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n"
-    "  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) { fn(ctx); sp_exc_top--; return 0; }\n"
+    "  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) { fn(ctx); SP_EXC_POP(1); return 0; }\n"
     "  sp_exc_top--;\n"
     "  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n"
     "  if (cls) *cls = (const char *)sp_last_exc_cls;\n"
@@ -33759,6 +33947,7 @@ char *codegen_program(const NodeTable *nt) {
   gc_wb_insert(c, &b, 0);
   tcg = cg_phase(tcg, "cg_write_barriers");
   finish_program_text(&b, header.literals_at);
+  nil_probe_insert(&b);
 
   /* SPINEL_TAG_CHECK: the C is made, so every tag a name came from is
      given; checked before a refusal or a --dump-* exits the run */

@@ -7595,7 +7595,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent + 1);
-  buf_puts(g_pre, "sp_exc_top--;\n");
+  buf_puts(g_pre, "SP_EXC_POP(1);\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);

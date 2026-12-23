@@ -14154,7 +14154,7 @@ static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int i
   if (pops < 0) pops = 0;
   emit_rescue_pops_to(b, ctx->rescue_base);
   buf_printf(b, "_retf%d = %d; ", ctx->lid, slot.id == ctx->lid ? 1 : slot.id);
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
+  if (pops > 0) buf_printf(b, "SP_EXC_POP(%d); ", pops);
   buf_printf(b, "goto _ensure%d; }\n", ctx->lid);
 }
 
@@ -15047,8 +15047,8 @@ void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer) {
      sits in (a caller's, around an inline call) can have outer's frame
      depth, so the depth cannot tell it apart */
   int pops = g_cg.fn.exc_frame_depth - outer->exc_base;
-  if (pops == 1) buf_puts(b, "sp_exc_top--; ");
-  else if (pops > 1) buf_printf(b, "sp_exc_top -= %d; ", pops);
+  if (pops == 1) buf_puts(b, "SP_EXC_POP(1); ");
+  else if (pops > 1) buf_printf(b, "SP_EXC_POP(%d); ", pops);
   emit_rescue_pops_to(b, outer->rescue_base);
 }
 
@@ -15181,7 +15181,7 @@ static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
   }
   else emit_stmts(c, stmts, b, indent + 1);
   g_cg.fn.exc_frame_depth--;
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
@@ -15251,7 +15251,7 @@ void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int inden
                eid, eid, eid, eid);
   }
   else {
-    buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; sp_exc_top--; goto _ensure%d; }\n",
+    buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; SP_EXC_POP(1); goto _ensure%d; }\n",
                eid, outer->lid, outer->lid, eid, outer->lid, eid, outer->lid, eid, outer->lid);
   }
 }
@@ -15316,7 +15316,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
       emit_indent(b, indent);
       int fp2 = g_cg.fn.exc_frame_depth - outer2->exc_base;
       buf_printf(b, "if (_nxtf%d) { _nxtf%d = 1; ", eid, outer2->lid);
-      if (fp2 > 0) buf_printf(b, "sp_exc_top -= %d; ", fp2);
+      if (fp2 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp2);
       emit_rescue_pops_to(b, outer2->rescue_base);
       buf_printf(b, "goto _ensure%d; }\n", outer2->lid);
     }
@@ -15332,14 +15332,14 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
       int fp3 = g_cg.fn.exc_frame_depth - outer3->exc_base;
       emit_indent(b, indent);
       buf_printf(b, "if (_brkf%d) { _brkf%d = _brkf%d; ", eid, outer3->lid, eid);
-      if (fp3 > 0) buf_printf(b, "sp_exc_top -= %d; ", fp3);
+      if (fp3 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp3);
       buf_printf(b, "goto _ensure%d; }\n", outer3->lid);
     }
     else if (g_cg.loop.c_depth > 0) {
       int fpl = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
       emit_indent(b, indent);
       buf_printf(b, "if (_brkf%d) { ", eid);
-      if (fpl > 0) buf_printf(b, "sp_exc_top -= %d; ", fpl);
+      if (fpl > 0) buf_printf(b, "SP_EXC_POP(%d); ", fpl);
       buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
     }
     emit_indent(b, indent);
@@ -15459,7 +15459,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     }
     g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = 0;
     g_cg.fn.exc_frame_depth--;
-    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+    emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
     if (else_stmts >= 0)
       emit_ensure_else(c, else_stmts, else_rv, eid, b, indent + 1);
     else if (else_c >= 0 && else_rv) {
@@ -15507,7 +15507,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       emit_rescue(c, rescue, b, indent + 4, fr, resultvar, retry);
       g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = 0;
       g_cg.fn.exc_frame_depth--;
-      emit_indent(b, indent + 4); buf_puts(b, "sp_exc_top--;\n");
+      emit_indent(b, indent + 4); buf_puts(b, "SP_EXC_POP(1);\n");
       emit_indent(b, indent + 3); buf_puts(b, "}\n");
       emit_indent(b, indent + 3); buf_puts(b, "else {\n");
       emit_indent(b, indent + 4); buf_puts(b, "sp_exc_top--;\n");
@@ -15605,7 +15605,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
          loop of such nexts overflowed the frame stack (#8207) */
       int fp2 = g_cg.fn.exc_frame_depth - outer2->exc_base;
       buf_printf(b, "if (_nxtf%d) { _nxtf%d = 1; ", eid, outer2->lid);
-      if (fp2 > 0) buf_printf(b, "sp_exc_top -= %d; ", fp2);
+      if (fp2 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp2);
       emit_rescue_pops_to(b, outer2->rescue_base);
       buf_printf(b, "goto _ensure%d; }\n", outer2->lid);
     }
@@ -15625,14 +15625,14 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       int fp3 = g_cg.fn.exc_frame_depth - outer3->exc_base;
       emit_indent(b, indent);
       buf_printf(b, "if (_brkf%d) { _brkf%d = _brkf%d; ", eid, outer3->lid, eid);
-      if (fp3 > 0) buf_printf(b, "sp_exc_top -= %d; ", fp3);
+      if (fp3 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp3);
       buf_printf(b, "goto _ensure%d; }\n", outer3->lid);
     }
     else if (g_cg.loop.c_depth > 0) {
       int fpl = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
       emit_indent(b, indent);
       buf_printf(b, "if (_brkf%d) { ", eid);
-      if (fpl > 0) buf_printf(b, "sp_exc_top -= %d; ", fpl);
+      if (fpl > 0) buf_printf(b, "SP_EXC_POP(%d); ", fpl);
       buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
     }
     emit_ensure_exit(c, &self_ctx, b, indent);
@@ -15659,7 +15659,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     emit_stmts(c, body, b, indent + 1);
   }
   g_cg.fn.exc_frame_depth--;
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   if (else_stmts >= 0) {  /* else runs only on success; its value is the begin value */
     if (else_rv) {
       const char *sv = g_cg.fn.res.var; g_cg.fn.res.var = else_rv;
@@ -18005,7 +18005,7 @@ static void emit_loop_exit(Buf *b, int indent, int is_break) {
     int left = is_break ? ctx->rescue_base - g_cg.loop.rescue_base : 0;
     buf_puts(b, "{ ");
     emit_rescue_pops_to(b, ctx->rescue_base);
-    buf_printf(b, "_%s%d = %d; sp_exc_top -= %d; goto _ensure%d; }\n",
+    buf_printf(b, "_%s%d = %d; SP_EXC_POP(%d); goto _ensure%d; }\n",
                is_break ? "brkf" : "nxtf", ctx->lid, 1 + (left > 0 ? left : 0), pops > 0 ? pops : 0, ctx->lid);
     return;
   }
@@ -18069,7 +18069,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
       int pops = g_cg.fn.exc_frame_depth - ctx->exc_base;
       if (pops < 0) pops = 0;   /* see emit_return */
       emit_rescue_pops_to(b, ctx->rescue_base);
-      buf_printf(b, "_retf%d = 1; sp_exc_top -= %d; goto _ensure%d; }\n", ctx->lid, pops, ctx->lid);
+      buf_printf(b, "_retf%d = 1; SP_EXC_POP(%d); goto _ensure%d; }\n", ctx->lid, pops, ctx->lid);
       return 1;
     }
     emit_frame_unwind(b, 0, 0, NULL);
@@ -23319,7 +23319,7 @@ static void emit_protected_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
     g_cg.fn.exc_frame_depth++;
     if (e >= 0) emit_stmt(c, e, b, indent + 1);
     g_cg.fn.exc_frame_depth--;
-    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+    emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
     emit_indent(b, indent); buf_puts(b, "}\n");
     emit_indent(b, indent); buf_puts(b, "else {\n");
     emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");

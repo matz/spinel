@@ -1,0 +1,16 @@
+eff 1
+nomethod
+eff 2
+eff 3
+nomethod
+eff 4
+nomethod
+argument
+eff 1
+stored 1
+eff 2
+eff 3
+stored 5
+eff 4
+stored 4
+argument

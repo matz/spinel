@@ -17703,7 +17703,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          raises before the switch, as the statement's does (the dispatch's
          builtin default re-entering this call ran its own: g_pd_skip) */
       buf_puts(b, " ");
-      if (g_arm.pd_skip != id) emit_poly_vis_precheck(c, id, tv, b);
+      if (g_arm.pd_skip != id) emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
       buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);

@@ -324,6 +324,8 @@ sp_RbVal sp_exc_key_acc(sp_Exception *e);
 sp_RbVal sp_exc_receiver_acc(sp_Exception *e);
 sp_RbVal sp_exc_matchee_acc(sp_Exception *e);
 sp_RbVal sp_exc_args_acc(sp_Exception *e);
+/* lists a failed call's n arguments for it, and answers msg (lib/sp_poly_cold.c) */
+const char *sp_stage_args_msg(const char *msg, sp_int n, sp_RbVal *args);
 sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);
 sp_RbVal sp_exc_exit_value_acc(sp_Exception *e);

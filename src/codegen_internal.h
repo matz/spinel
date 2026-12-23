@@ -1500,7 +1500,12 @@ void emit_kw_flag(Compiler *c, int node, Buf *out);
 int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b);
 int  emit_vis_refusal(Compiler *c, int id, Buf *b);
 int  method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
-void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b);
+void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf *b);
+/* The arguments of call id, which a raise refuses, evaluated in order as statements into ops, and the expression
+   that lists them for NoMethodError#args into stage. 0, with nothing written, for a forwarded list. */
+int  emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage);
+/* emit_poly_vis_precheck of a setter, its value held in _t<tval>. */
+void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b);
 void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
 /* The per-class `case` arms that store `src` into each candidate class's
    `base` writer slot through the object pointer text `objp` (codegen_stmt.c).

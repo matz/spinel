@@ -11431,6 +11431,17 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
   else { emit_obj_upcast_prefix(c, pt, at, pa); buf_puts(pa, tn); }
 }
 
+/* The checks in vc, with stage in place of each VIS_STAGE_HERE: most calls have no class that refuses, so the
+   list's text is made only once a check is written. */
+#define VIS_STAGE_HERE "\x01"
+static void emit_vis_staged(const Buf *vc, const char *stage, Buf *b) {
+  const char *p = vc->p;
+  for (const char *q; (q = strchr(p, VIS_STAGE_HERE[0])) != NULL; p = q + 1) {
+    buf_printf(b, "%.*s", (int)(q - p), p);
+    buf_puts(b, stage);
+  }
+  buf_puts(b, p);
+}
 static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa);
 /* Gather the positionals from the dispatch's temps, expanding each
    splat and appending the keyword hash when it rides as a positional. */
@@ -12429,7 +12440,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       buf_puts(b, "; ");
       if (root_recv) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
       int blk_tmp0 = emit_poly_dispatch_block(c, id, name, 1, 1, b);
-      emit_poly_vis_precheck(c, id, tv, b);
+      emit_poly_vis_precheck(c, id, tv, "(void)sp_stage_args_msg(NULL, 0, NULL); ", b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       unsigned long pd_lm = g_lm_moves;
       /* the result slot: an Integer / Float dispatch whose answer can be nil
@@ -12833,7 +12844,22 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int blk_tmp2 = emit_poly_dispatch_block(c, id, name, 0, !has_splat_arg || splat_last, b);
       /* a private or protected method raises once its arguments have run,
          as CRuby evaluates them before the visibility check */
-      emit_poly_vis_precheck(c, id, tv, b);
+      { PolyArgs va = { argv, pos_argc, atmp, atmp_ty, atmp_h, &kw, htmp };
+        Buf vc = {0}, vs = {0};
+        emit_poly_vis_precheck(c, id, tv, VIS_STAGE_HERE, &vc);
+        if (vc.len) {
+          /* (a temporary no arm roots) */
+          for (int k = 0; k < pos_argc; k++) {
+            if (atmp_h && atmp_h[k]) emit_gc_root_tmp_h(c, atmp_ty[k], 1, atmp[k], &vs);
+            else if (ty_gc_holds_refs(c, atmp_ty[k])) emit_gc_root_tmp_refs(c, atmp_ty[k], atmp[k], &vs);
+          }
+          for (int k = 0; k < kwn; k++)
+            if (kwtmp && kwtmp[k] > 0 && ty_gc_holds_refs(c, kwty[k])) emit_gc_root_tmp_refs(c, kwty[k], kwtmp[k], &vs);
+          int vl = emit_poly_gather_args(c, &va, kwh < 0 ? 0 : kwall >= 0 && kwh_only_spreads(nt, kwh) ? 1 : 2, &vs);
+          buf_printf(&vs, "sp_exc_stage_key(sp_box_poly_array(_t%d)); ", vl);
+          emit_vis_staged(&vc, vs.p, b);
+        }
+        free(vc.p); free(vs.p); }
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
       unsigned long pd_lm = g_lm_moves;
       /* an Integer / Float answer that can be nil (node_is_oint) is held as
@@ -20565,6 +20591,27 @@ static int emit_immediate_init_copy(Compiler *c, int id, TyKind grt, Buf *b) {
   buf_puts(b, "; })");
   return 1;
 }
+/* See codegen_internal.h. */
+int emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+    int ta = ++g_tmp;
+    emit_gather_call_args(c, argv, argc, ta, ops);
+    buf_puts(ops, " ");
+    buf_printf(stage, "sp_exc_stage_key(sp_box_poly_array(_t%d))", ta);
+    return 1;
+  }
+  int t0 = g_tmp + 1;
+  g_tmp += argc;
+  for (int k = 0; k < argc; k++) emit_missing_operand(c, argv[k], t0 + k, ops);
+  if (!argc) { buf_puts(stage, "(void)sp_stage_args_msg(NULL, 0, NULL)"); return 1; }
+  buf_printf(stage, "(void)sp_stage_args_msg(NULL, %d, (sp_RbVal[]){", argc);
+  for (int k = 0; k < argc; k++) buf_printf(stage, "%s_t%d", k ? ", " : "", t0 + k);
+  buf_puts(stage, "})");
+  return 1;
+}
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
@@ -20595,29 +20642,41 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   /* the arguments evaluate before the lookup refuses, as CRuby's do (a
      call in them is its own receiver's: the arm's cast is out of reach) */
   Buf av; memset(&av, 0, sizeof av);
+  /* (the arguments as statements into ops, listed for NoMethodError#args by stage; only a forwarded list is run
+     for its effect, in av) */
+  Buf ops = {0}, stage = {0};
   const char *sv_arm_recv = g_cg.self.inline_recv_expr; int sv_arm_cls = g_cg.self.inline_recv_class;
   g_cg.self.inline_recv_expr = NULL; g_cg.self.inline_recv_class = -1;
-  { int vac; const int *vav = call_args(nt, id, &vac);
-    for (int k = 0; k < vac; k++) { buf_puts(&av, "(void)("); emit_expr_for_effect(c, vav[k], &av); buf_puts(&av, "), "); } }
+  if (!emit_call_args_stage(c, id, &ops, &stage)) {
+    int vac; const int *vav = call_args(nt, id, &vac);
+    for (int k = 0; k < vac; k++) { buf_puts(&av, "(void)("); emit_expr_for_effect(c, vav[k], &av); buf_puts(&av, "), "); }
+  }
   { int vblk = nt_ref(nt, id, "block");
     int vbx = vblk >= 0 && nt_kind(nt, vblk) == NK_BlockArgumentNode ? nt_ref(nt, vblk, "expression") : -1;
     /* a block parameter handed on (`&blk`, an anonymous `&`) is read for
        nothing: an inlined copy of its method binds no C variable for it when
        its call passes no block, and the read did not build */
-    if (vbx >= 0 && nt_kind(nt, vbx) != NK_SymbolNode && nt_kind(nt, vbx) != NK_LocalVariableReadNode) { buf_puts(&av, "(void)("); emit_expr_for_effect(c, vbx, &av); buf_puts(&av, "), "); } }
+    if (vbx >= 0 && nt_kind(nt, vbx) != NK_SymbolNode && nt_kind(nt, vbx) != NK_LocalVariableReadNode) {
+      if (stage.len) emit_missing_operand(c, vbx, 0, &ops);
+      else { buf_puts(&av, "(void)("); emit_expr_for_effect(c, vbx, &av); buf_puts(&av, "), "); }
+    } }
   g_cg.self.inline_recv_expr = sv_arm_recv; g_cg.self.inline_recv_class = sv_arm_cls;
   /* a receiver expression ahead of arguments is held in a rooted temporary
      until they have run (self is read again: it does not change) */
-  int held = vrecv >= 0 && av.len > 0, th = held ? ++g_tmp : 0;
+  int held = vrecv >= 0 && (av.len > 0 || ops.len > 0), th = held ? ++g_tmp : 0;
+  int stmts = held || ops.len > 0;
+  if (stmts) buf_puts(b, "({ ");
   if (held) {
-    buf_printf(b, "({ sp_RbVal _t%d = %s; ", th, rv.p);
+    buf_printf(b, "sp_RbVal _t%d = %s; ", th, rv.p);
     if (repr_box_holds_heap(c, vrecv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", th);
   }
+  if (ops.len) buf_puts(b, ops.p);
   buf_puts(b, "(");
   if (av.len) buf_puts(b, av.p);
   if (held) buf_printf(b, "sp_exc_stage_recv(_t%d), ", th);
   else buf_printf(b, "sp_exc_stage_recv(%s), ", rv.p);
-  free(rv.p); free(av.p);
+  if (stage.len) buf_printf(b, "%s, ", stage.p);
+  free(rv.p); free(av.p); free(ops.p); free(stage.p);
   {
     TyKind vrt = repr_as_ty(c, id);
     const LocalVar *live_g = (!guard && at_main && vis == SP_VIS_PRIVATE)
@@ -20662,7 +20721,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
                     for_nil ? "nil" : vrn);
     /* the dead value in the call's form (its oint where it answers one) */
     buf_printf(b, ", %s)", oint_kind(vrt) && repr_opt_producer(c, id) ? oint_nil(vrt) : default_value_from_compiler(c, vrt));
-    if (held) buf_puts(b, "; })");
+    if (stmts) buf_puts(b, "; })");
   }
   return 1;
 }
@@ -20737,7 +20796,7 @@ int dedit_vis_name_closed(Compiler *c, const char *nm) { return vis_name_may_ref
    The typed form is cplan_call_vis / emit_root_vis_refusal. A reopened builtin
    module that answers the name (Comparable) leaves the call to the
    dispatch. */
-static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const char *vnm, Buf *b) {
+static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const char *vnm, const char *stage, Buf *b) {
   int oci = comp_core_class(c, CORE_OBJECT), vis = SP_VIS_PUBLIC, mi = cplan_root_closed(c, id, &vis);
   if (mi < 0) return;
   Buf own; memset(&own, 0, sizeof own);
@@ -20820,7 +20879,7 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
       buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED ? " && !sp_poly_eq(gv_%s, sp_box_int(0LL))" : " && gv_%s != 0LL",
                  live_g->name); }
   /* (a BasicObject reaches no Object method) */
-  buf_printf(b, " && sp_poly_kind_of_builtin(_t%d, \"Object\")) { ", tv);
+  buf_printf(b, " && sp_poly_kind_of_builtin(_t%d, \"Object\")) { sp_exc_stage_recv(_t%d); %s", tv, tv, stage);
   emit_vis_raise_boxed(vis, vnm, tv, b);
   buf_puts(b, "; } } ");
 }
@@ -20990,7 +21049,30 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
   return 1;
 }
-void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
+/* The statements that list a setter's value, held in _t<tval>, for NoMethodError#args. */
+static void emit_setter_args_stage(Compiler *c, TyKind at, int at_h, int tval, Buf *b) {
+  char tn[24]; snprintf(tn, sizeof tn, "_t%d", tval);
+  int t = ++g_tmp;
+  if (at_h) { emit_gc_root_tmp_h(c, at, 1, tval, b); buf_puts(b, " "); }
+  else if (ty_gc_holds_refs(c, at)) { emit_gc_root_tmp_refs(c, at, tval, b); buf_puts(b, " "); }
+  buf_printf(b, "sp_RbVal _t%d = ", t);
+  if (at == TY_POLY) buf_puts(b, tn);
+  else emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, b);
+  buf_printf(b, "; (void)sp_stage_args_msg(NULL, 1, &_t%d); ", t);
+}
+/* See codegen_internal.h. */
+void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b) {
+  Buf vc = {0}, vs = {0};
+  emit_poly_vis_precheck(c, id, tv, VIS_STAGE_HERE, &vc);
+  if (vc.len) {
+    emit_setter_args_stage(c, at, at_h, tval, &vs);
+    emit_vis_staged(&vc, vs.p, b);
+  }
+  free(vc.p); free(vs.p);
+}
+/* (stage: statements that list the call's evaluated arguments for NoMethodError#args, run only where a raise is,
+   once the receiver is staged: the staged slot holds a temporary while they allocate) */
+void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf *b) {
   const NodeTable *nt = c->nt;
   int vrecv = nt_ref(nt, id, "receiver");
   int stamped = nt_str(nt, id, "vis_enforce") != NULL;
@@ -21038,7 +21120,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
       }
       if (undeffed) {
         buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
-        buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, vnm, tv);
+        buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, stage, vnm, tv);
         continue;
       }
     }
@@ -21057,7 +21139,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
       /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
          superclass's method run on a subclass's object), which the run time tells */
       if (vis == SP_VIS_PROTECTED && plain) emit_protected_self_open(c, id, k, vnm, b);
-      buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", tv);
+      buf_printf(b, ") { sp_exc_stage_recv(_t%d); %ssp_raise_cls(\"NoMethodError\", ", tv, stage);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
       buf_puts(b, "); } ");
@@ -21082,13 +21164,13 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
       }
       buf_printf(b, "if (_t%d == %d", tk, k);
       if (nt_safe_nav(nt, id)) buf_printf(b, " && _t%d.tag != SP_TAG_NIL", tv);
-      buf_puts(b, ") { ");
+      buf_printf(b, ") { sp_exc_stage_recv(_t%d); %s", tv, stage);
       emit_vis_raise_boxed(vis, vnm, tv, b);
       buf_puts(b, "; } ");
     }
     if (tk >= 0) buf_puts(b, "} ");
   }
-  if (plain || stamped) emit_object_reopen_vis_precheck(c, id, tv, vnm, b);
+  if (plain || stamped) emit_object_reopen_vis_precheck(c, id, tv, vnm, stage, b);
   /* a boxed IO handle, by the reopening its kind picks */
   CplanIOArms io = cplan_io_arms(c, id, vnm, IO_BOXED_CALL);
   for (int i = 0; i < io.n; i++) {
@@ -21098,7 +21180,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     emit_io_pick(c, tv, &io, b);
     char h[48];
     snprintf(h, sizeof h, "(sp_File *)_t%d.v.p", tv);
-    buf_printf(b, " == %d) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", io.arm[i].cls, tv);
+    buf_printf(b, " == %d) { sp_exc_stage_recv(_t%d); %ssp_raise_cls(\"NoMethodError\", ", io.arm[i].cls, tv, stage);
     emit_io_vis_msg(vis, vnm, h, b);
     buf_puts(b, "); } ");
   }

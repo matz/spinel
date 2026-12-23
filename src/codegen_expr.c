@@ -4240,6 +4240,42 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         Repr dr = repr_of(c, par_idc);
         if (dr.as_ty == TY_CLASS || dr.as_ty == TY_POLY) {
           int tk = ++g_tmp, obj_k = comp_core_class(c, CORE_OBJECT), oid = builtin_class_id("Object");
+          /* (a builtin that holds NM: a value that is that builtin answers its constant, `v = Float; v::INFINITY`,
+             each boxed where their types differ, builtin_owners_of_const) */
+          const char *ow[16]; TyKind ot[16], bt;
+          int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
+          if (no > 0) {
+            int tr = ++g_tmp;
+            buf_printf(b, "({ sp_Class _t%d = ", tk);
+            if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
+            else emit_expr(c, par_idc, b);
+            buf_puts(b, "; ");
+            emit_ctype(c, bt, b);
+            buf_printf(b, " _t%d = %s;", tr, default_value_from_compiler(c, bt));
+            for (int i = 0; i < no; i++) {
+              Buf v = {0};
+              char qn[192];
+              snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
+              if (ot[i] == TY_CLASS && !emit_builtin_scoped_const(c, -1, ow[i], nm, &v)) {
+                /* (Errno::EWOULDBLOCK is Errno::EAGAIN where the two share a number) */
+                const char *ecn = errno_canonical_name(qn);
+                emit_builtin_class_value(c, ecn ? ecn : qn, &v);
+              }
+              else if (ot[i] != TY_CLASS && !(sp_streq(ow[i], "Math") && emit_math_const(nm, &v)))
+                emit_builtin_scoped_const(c, -1, ow[i], nm, &v);
+              buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
+              emit_builtin_class_value(c, ow[i], b);
+              buf_printf(b, ")) _t%d = ", tr);
+              if (bt == TY_POLY) emit_boxed_repr(c, repr_rendered(c, ot[i], 0), v.p ? v.p : "", b);
+              else buf_puts(b, v.p ? v.p : "");
+              buf_puts(b, ";");
+              free(v.p);
+            }
+            buf_printf(b, " else sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
+                          "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))); _t%d; })",
+                       tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk, tr);
+            return 1;
+          }
           const_raise_open(b);
           buf_printf(b, "({ sp_Class _t%d = ", tk);
           if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);

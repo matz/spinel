@@ -462,10 +462,11 @@ void an_const_presence(Compiler *c) {
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
     }
   }
+  /* (listed_only also for a constant whose flag the write order set already: a write in a loop of a body) */
   for (int i = 0; i < c->nconsts; i++) {
-    if (c->consts[i].const_early || !early_reads[i]) continue;
-    c->consts[i].const_early = 1;
+    if (!early_reads[i]) continue;
     listed_only[i] = early_reads[i] == 2;
+    c->consts[i].const_early = 1;
   }
   /* A name that is also a class's (an alias `Key = Impl::Key`) is one slot of
      the flat table for the value and the class, and a read of the class must
@@ -474,7 +475,10 @@ void an_const_presence(Compiler *c) {
      the wrong NameError. A constant no read can reach before its
      assignment, only a `constants` listing, keeps its flag there: the
      listing leaves it out until it is assigned, as CRuby's does, and no
-     read tests it early. */
+     read tests it early. (One that a read may also reach first loses the
+     flag for the listing too: `P::K` after a loop that may not write K
+     leaves a listing before the loop naming K. Keeping it there needs a
+     flag of the listings' own, apart from the reads'.) */
   for (int i = 0; i < c->nconsts; i++)
     if (c->consts[i].const_early &&
         ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))

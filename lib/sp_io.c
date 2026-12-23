@@ -6856,7 +6856,7 @@ const char *sp_io_copy_read(sp_File *f, size_t max) {
   }
   funlockfile(fp);
   sp_io_unuse(f);
-  if (e) sp_io_raise_read_error(f, e, 0);
+  if (e) sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s - read", strerror(e)));
   if (!got) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);

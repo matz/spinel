@@ -114,12 +114,18 @@ static int fx_time_cmp_op(sp_Time *t, sp_RbVal v) {
   return sp_time_cmp(t, (sp_Time *)v.v.p);
 }
 
+static int fx_is_plain_time(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p && !fx_timesub_of(v);
+}
+
 /* An instance method of Time that has no generated wrapper, with the
    function that emit_value_recv_call and the operators of codegen call.
    Answers 1 and sets *out when it handles the call. */
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_TIME) return 0;
   sp_Time *t = (sp_Time *)r.v.p;
+  /* the copy of dup and clone (fx_builtin_call runs the hooks) */
+  if (argc == 0 && FX_IS("dup") && fx_is_plain_time(r)) { *out = sp_box_time(sp_time_dup(t)); return 1; }
   /* utc, gmtime and localtime change the receiver; the get* forms make a
      new Time */
   if (argc == 0 && (FX_IS("utc") || FX_IS("gmtime"))) {
@@ -265,12 +271,21 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     if (argc < 1 || argc > 3) return 0;
     t = fx_time_at(argc, argv);
   } else if (is_new && argc == 1 && fx_is_string(argv[0])) {
-    t = sp_time_parse(sp_poly_arg_str_chk(argv[0]));
+    /* the zone of `in:` is for a String that has none */
+    const char *str = sp_poly_arg_str_chk(argv[0]);
+    if (sp_time_str_has_zone(str)) zone = sp_box_nil();
+    int utc = 0;
+    int64_t off = zone.tag == SP_TAG_NIL ? 0 : sp_time_zone_val_off(zone, &utc);
+    t = sp_time_parse_in(str, zone.tag == SP_TAG_NIL ? 0 : utc ? 1 : 2, off);
+    has_zone = 0;
   } else if (!is_new && argc == 10) {
     /* sec, min, hour, day, mon, year, wday, yday, isdst, zone */
     int64_t f[6];
-    for (int i = 0; i < 6; i++) f[i] = fx_time_field(argv[5 - i], i);
+    sp_TimeFrac fr = { 0, 0, 0 };
+    for (int i = 0; i < 6; i++)
+      f[i] = i == 5 && !fx_is_string(argv[0]) ? sp_poly_time_sec_split(argv[0], &fr) : fx_time_field(argv[5 - i], i);
     t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5]) : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
+    if (fr.ns || fr.rd) sp_time_frac_set(t, &fr);
   } else if (argc >= 1 && argc <= 7) {
     t = fx_time_civil(is_utc, is_new, argc, argv, has_zone, zone);
     *out = is_sub ? fx_timesub_wrap((FxClass *)k, t) : sp_box_time(t);

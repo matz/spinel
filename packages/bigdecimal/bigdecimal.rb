@@ -1245,7 +1245,7 @@ class BigDecimal < Numeric
   # normalised, so equal values hash alike. -0 and 0 hash apart, as they
   # do in CRuby.
   alias eql? ==
-  def hash = to_s.hash
+  def hash = __format([]).hash
 
   # to_s, to_s(fmt): the 0.xxxen form, or CRuby's formats. fmt is a
   # positive Integer (group digits) or a String: an optional leading "+"
@@ -1255,7 +1255,9 @@ class BigDecimal < Numeric
   # are skipped and any other character ends the format, as in CRuby's
   # BigDecimal_to_s. NaN and the negative values take no "+" or space, and
   # zeros and the special values are never grouped.
-  def to_s(*args)
+  def to_s(*args) = __format(args)
+
+  def __format(args)
     raise ArgumentError, "wrong number of arguments (given #{args.length}, expected 0..1)" if args.length > 1
     fixed = false
     plus = ""
@@ -1332,7 +1334,8 @@ class BigDecimal < Numeric
     out
   end
 
-  def inspect = to_s
+  # the 0.xxxen form, also when a program overrides to_s
+  def inspect = __format([])
 
   # ---- powers and roots ----
   #

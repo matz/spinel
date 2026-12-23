@@ -2967,7 +2967,7 @@ static int record_write_class(Compiler *c, int id, int hdr) {
   if (ci >= 0) return ci;   /* a subtree two lists share, walked again */
   if (nt_kind(c->nt, id) == NK_ConstantWriteNode) {
     const char *cname = nt_str(c->nt, id, "name");
-    return cname && is_c_ident(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
+    return cname && is_c_ident_u8(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
   }
   /* (`Geo::Point = Struct.new(:x)`: named by the path, as a builder's write) */
   if (nt_kind(c->nt, id) == NK_ConstantPathWriteNode) {
@@ -8208,6 +8208,15 @@ int is_c_ident(const char *s) {
           (*p >= '0' && *p <= '9') || *p == '_')) return 0;
   return 1;
 }
+/* ...or a name with non-ASCII characters in it (`Ü`, `XÜ`), which the C
+   compiler takes as UTF-8 in an identifier as it does a local's lv_ name */
+int is_c_ident_u8(const char *s) {
+  if (!s || !*s) return 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+          (*p >= '0' && *p <= '9') || *p == '_' || *p >= 0x80)) return 0;
+  return 1;
+}
 
 /* Register global variables ($g) and top-level constants (FOO). */
 void register_globals_consts(Compiler *c) {
@@ -8258,7 +8267,7 @@ void register_globals_consts(Compiler *c) {
          target (`Mod::A, ::B = ...`) interns its leaf name flat, as the
          path write does */
       const char *nm = const_key_at(c, id);
-      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm))
+      if (nm && is_c_ident_u8(nm) && !comp_class_c_name_exists(c, nm))
         comp_const_intern(c, nm)->const_def_write = 1;
     }
     else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
@@ -8268,7 +8277,7 @@ void register_globals_consts(Compiler *c) {
          leaf name is interned flat like a top-level constant. */
       int tgt = nt_ref(nt, id, "target");
       const char *nm = tgt >= 0 ? const_key_at(c, tgt) : NULL;
-      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm) && class_def_builder(nt, id) < 0) {
+      if (nm && is_c_ident_u8(nm) && !comp_class_c_name_exists(c, nm) && class_def_builder(nt, id) < 0) {
         LocalVar *cv = comp_const_intern(c, nm);
         if (k == NK_ConstantPathWriteNode) cv->const_def_write = 1;
       }
@@ -8277,7 +8286,7 @@ void register_globals_consts(Compiler *c) {
              k == NK_ConstantOperatorWriteNode) {
       /* `CONST ||= v` (and friends) may be the constant's only definition */
       const char *nm = const_key_at(c, id);
-      if (nm && is_c_ident(nm) && !comp_class_c_name_exists(c, nm))
+      if (nm && is_c_ident_u8(nm) && !comp_class_c_name_exists(c, nm))
         comp_const_intern(c, nm);
     }
     else if (k == NK_ConstantWriteNode) {
@@ -8298,7 +8307,7 @@ void register_globals_consts(Compiler *c) {
          value constant even though top-level `module V` exists. A class
          builder's write (`X = Class.new do ... end`) names the class, as a
          header does: no value constant. */
-      if (nm && is_c_ident(nm) && !is_regex_const && class_def_builder(nt, id) < 0) {
+      if (nm && is_c_ident_u8(nm) && !is_regex_const && class_def_builder(nt, id) < 0) {
         LocalVar *cv = comp_const_intern(c, nm);
         cv->const_def_write = 1;
         /* `CONST = SomeClass.new(...)`: reads of CONST during the new()

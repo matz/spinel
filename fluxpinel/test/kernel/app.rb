@@ -58,6 +58,15 @@ module FxKernel
 
     def apply_dup_block(pr, blk, v) = pr.call(v, &blk.dup)
 
+    # instance_eval and instance_exec with a block of the script: the
+    # block runs with the Counter as self
+    def on_self(&blk) = instance_eval(&blk)
+
+    def on_self_with(v, &blk) = instance_exec(v, &blk)
+
+    # the same with the class as self
+    def self.on_class(&blk) = instance_eval(&blk)
+
     # a yield under an ensure clause, which a jump out of the block runs
     def guarded
       yield @n
@@ -76,6 +85,9 @@ module FxKernel
     end
 
     def fire(n) = @kept.call(n)
+
+    # the kept block runs with the Keeper as self
+    def fire_on_self = instance_eval(&@kept)
 
     # the block runs in another thread of the kernel
     def in_thread(&blk) = Thread.new { blk.call(1) }.value

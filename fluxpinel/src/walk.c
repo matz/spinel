@@ -1326,6 +1326,21 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   return 1;
 }
 
+/* Calls a block as a compiled instance_eval or instance_exec of *r does:
+   self is *r, and the definee is that of fx_eval_block (a def defines a
+   singleton method of an object, and a class method of a class or a
+   module). mblk goes to the block parameter of b. */
+static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int argc, sp_RbVal *argv, const FxBlock *mblk) {
+  FxClass *k = fx_class_value(*r);
+  FxClass *definee = k ? k : fx_class_of(*r);
+  int sdefs = k ? 4 : 3;
+  if (k && k->attached) {
+    definee = k->attached;
+    sdefs = 1;
+  }
+  return fx_yield_in(b, argc, argv, 0, r, definee, sdefs, NULL, mblk);
+}
+
 static int fx_is_proc(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p;
 }
@@ -1386,9 +1401,12 @@ static FxProc *fx_proc_dup(FxProc *src) {
    last argument is keywords (kw is 2, _sp_proc_kwpos) and with the block
    of the caller (blk, or NULL for none). A jump that the call leaves
    pending goes to *ctl. */
-static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, FxCtl *ctl) {
+static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, const sp_RbVal *self,
+                                FxCtl *ctl) {
   L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
-  sp_RbVal r = fx_yield_xb(&p->b, argc, argv, blk);
+  /* self: the receiver of a compiled instance_eval or instance_exec, or
+     NULL */
+  sp_RbVal r = self ? fx_yield_instance(&p->b, self, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
   *ctl = L.ctl;
   L.ctl = FX_CTL_NONE;
   return r;
@@ -1417,7 +1435,11 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_SAVE();
   FxProc *p = (FxProc *)cap;
   SP_GC_ROOT(p);
-  const int kw = _sp_proc_kwpos;
+  /* the self that a compiled instance_eval bound (sp_ie_bind): taken
+     first, before anything enters another Proc */
+  const int bound = sp_ie_rself_bound();
+  sp_RbVal iself = sp_ie_rself(sp_box_nil());
+  SP_GC_ROOT_RBVAL(iself);  const int kw = _sp_proc_kwpos;
   _sp_proc_kwpos = 0;
   /* the block of the call, which the next call of a Proc replaces */
   sp_Proc *nblk = _sp_proc_blk;
@@ -1456,7 +1478,7 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;
-  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, &ctl));
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, &ctl));
   if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
   sp_proc_ret_set(r);
@@ -1474,6 +1496,8 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   p->p.fn = (void *)fx_proc_fn;
   p->p.cap = p;
   p->p.lambda_p = b->lambda ? TRUE : FALSE;
+  /* a compiled instance_eval hands its receiver to fx_proc_fn (sp_ie_bind) */
+  p->p.ie_cls = -1;
   p->b = *b;
   p->b.home = home;
   p->b.proc = p;
@@ -2272,6 +2296,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
     fx_no_method_args(self, name, argc, argv, why);
   }
+  /* extend M in a method of an object */
+  if (!strcmp(name, "extend") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   /* a method of Queue, called on self in a subclass of Thread::Queue */
   if (fx_is_fx_object(self) && fx_class_by_id(self.cls_id)->qkind != 1 && fx_queue_delegate(self, name, argc, argv, blk, &out))
     return out;
@@ -2279,6 +2305,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
      program below it (`to_a` in a method of class Opts < Struct) */
   if (fx_is_fx_object(self) && fx_record_own(self, name, argc, argv, blk, &out)) return out;
   if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self)) && fx_enum_core(self, name, argc, argv, blk, &out)) return out;
+  /* singleton_class of self in a method of an object */
+  if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);

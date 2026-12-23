@@ -376,6 +376,16 @@ sp_bool sp_const_name_p(const char *s) {
   for (; i < len; i++) if (!sp_ident_continue((unsigned char)s[i])) return FALSE;
   return TRUE;
 }
+/* Does s begin as a constant's name does: an ASCII capital, or a non-ASCII
+   uppercase or titlecase letter (`Ü`)? The rest of the name is not read. */
+sp_bool sp_const_initial_p(const char *s) {
+  if (!s || !s[0]) return FALSE;
+  if ((unsigned char)s[0] < 0x80) return s[0] >= 'A' && s[0] <= 'Z';
+  if (sp_str_is_binary(s)) return FALSE;
+  uint32_t cp;
+  sp_utf8_decode(s, &cp);
+  return sp_uc_upper_or_title(cp);
+}
 
 /* A symbol prints without quotes when its name is a plain identifier (an
    @ivar / @@cvar / $gvar, or a bare name optionally ending in ? ! =) or a

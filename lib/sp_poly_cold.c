@@ -13596,10 +13596,10 @@ typedef struct {
   sp_copy_write_fn write_sio;
 } sp_CopyRange;
 
-static sp_File *sp_copy_endpoint(sp_RbVal v, int sio, int input) {
+static sp_File *sp_copy_endpoint(sp_RbVal v, const sp_CopyRange *c, int input) {
   if (sp_rbval_is_string(v)) return sp_File_open(sp_poly_unbox_s(v), input ? "rb" : "wb");
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return (sp_File *)v.v.p;
-  if (sio >= 0 && v.tag == SP_TAG_OBJ && v.cls_id == sio) return NULL;
+  if (c->read_sio && v.tag == SP_TAG_OBJ && v.cls_id == c->sio) return NULL;
   sp_raise_nomethod(sp_nomethod_msg(input ? "read" : "write", v));
   return NULL;
 }
@@ -13613,9 +13613,9 @@ static void sp_copy_range_end(void *ctx) {
 static void sp_copy_range_run(void *ctx) {
   sp_CopyRange *c = ctx;
   /* the source is checked first: opening a path destination empties it */
-  c->in = sp_copy_endpoint(c->src, c->sio, 1);
+  c->in = sp_copy_endpoint(c->src, c, 1);
   if (c->in) sp_io_check_readable(c->in);
-  c->out = sp_copy_endpoint(c->dst, c->sio, 0);
+  c->out = sp_copy_endpoint(c->dst, c, 0);
   if (c->out) sp_io_check_writable(c->out);
   if (c->in && c->offset < 0) {
     c->held = sp_io_copy_seek(c->in, SP_SEEK_BEFORE_READ, 0);

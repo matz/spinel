@@ -9317,11 +9317,16 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          target: the subject is kept once here, not copied per match) */
       emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_str_keep(_t%d);\n", tr, tr);
     }
+    int sc_keep = !live && block_may_set_match(c, blk) ? ++g_tmp : 0;
     if (!live) {
-      char sc_step[512];
+      char sc_step[512], sc_end[64] = "";
       emit_scan_rtcheck_open(c, id, nt_ref(nt, id, "receiver"), g_pre, g_indent, sc_step, sizeof sc_step);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++%s) {\n", ti, ti, tm, ti, sc_step);
+      if (sc_keep) {
+        emit_scan_kept_match(sc_keep, g_pre, sc_end, sizeof sc_end);
+        buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent);
+      }
+      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len%s; _t%d++%s) {\n", ti, ti, tm, sc_end, ti, sc_step);
     }
     /* the turn's row of groups, and its match without groups */
     char sc_row[64], sc_m[64];
@@ -19613,6 +19618,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
        own turn's match, as the typed-String arm does (#3601) */
     int tw = !live && (re_i >= 0 || pat_t == TY_STRING) && subtree_reads_match_globals(c, sbody) ? ++g_tmp : -1;
     int tp = tw >= 0 && re_i < 0 ? ++g_tmp : -1;
+    int tk = !live && block_may_set_match(c, sblk) ? ++g_tmp : 0;
     int th_ret = ++g_tmp;
     buf_printf(b, "({ sp_String *_t%d = sp_poly_recv_strbuf(", th_ret); emit_expr(c, recv, b);
     buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d); const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d);",
@@ -19644,7 +19650,9 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, ")");
     }
     buf_printf(b, "; SP_GC_ROOT(_t%d);", tm);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {", ti, ti, tm, ti);
+    char sc_end[64] = "";
+    if (tk) { buf_puts(b, " "); emit_scan_kept_match(tk, b, sc_end, sizeof sc_end); }
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d)%s; _t%d++) {", ti, ti, tm, sc_end, ti);
     }
     if (tp >= 0) buf_printf(b, " _t%d = sp_str_scan_at(_t%d, _t%d, _t%d);", tw, ts, tp, tw);
     else if (tw >= 0)

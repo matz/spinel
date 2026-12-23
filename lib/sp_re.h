@@ -177,15 +177,32 @@ typedef struct {
   const char *data;
   int64_t len, pos;
   int started, found;
+  int64_t last_pos;    /* where the search of the last match began, */
+  uint64_t last_gen;   /* and that match's generation in the registers */
   uint64_t hv, kept_gen;
   int kept_bin;
 } sp_re_scan_it;
 static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
   it->h = h; it->data = NULL; it->len = 0; it->pos = 0; it->started = 0; it->found = 0;
+  it->last_pos = 0; it->last_gen = 0;
   it->hv = 0; it->kept_gen = 0; it->kept_bin = 0;
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+/* gsub and scan with a block leave `$~` at their own last match, whatever
+   the block matched. sp_re_keep_match copies the match in the registers, if
+   any, and sp_re_put_back_match writes it back unless it is the one still
+   there. The caller roots str. (sp_re_scan_next searches again instead, as
+   CRuby does: the block may have changed its subject.) */
+typedef struct {
+  const char *str;
+  const mrb_regexp_pattern *pat;
+  uint64_t gen;
+  int lit, ncap;
+  int caps[64];
+} sp_re_kept_match;
+void sp_re_keep_match(sp_re_kept_match *k);
+void sp_re_put_back_match(const sp_re_kept_match *k);
 sp_StrArray *sp_re_split(mrb_regexp_pattern *pat, const char *str);
 sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int limit);
 sp_oint sp_re_rindex_opt(mrb_regexp_pattern *pat, const char *str);

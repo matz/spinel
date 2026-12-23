@@ -6323,11 +6323,15 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_expr(c, sc_argv[0], b); buf_puts(b, ");\n");
     }
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", tm);
-    char sc_step[512];
+    char sc_step[512], sc_end[64] = "";
     emit_scan_rtcheck_open(c, id, recv, b, indent, sc_step, sizeof sc_step);
     emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++%s) {\n",
-               ti, ti, tm, ti, sc_step);
+    if (block_may_set_match(c, block)) {
+      emit_scan_kept_match(++g_tmp, b, sc_end, sizeof sc_end);
+      buf_puts(b, "\n"); emit_indent(b, indent);
+    }
+    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d)%s; _t%d++%s) {\n",
+               ti, ti, tm, sc_end, ti, sc_step);
     snprintf(sc_get_e, sizeof sc_get_e, "sp_StrArray_get_e(_t%d, _t%d)", tm, ti);
     }
     free(rb.p);
@@ -9578,6 +9582,21 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 }
 
 /* ---- interpolation ---- */
+
+/* _t<t>, the match a gsub or a scan puts back into the registers when its
+   block has run for the last time (sp_re_kept_match) */
+void emit_kept_match(int t, Buf *b) {
+  buf_printf(b, "sp_re_kept_match _t%d; _t%d.str = NULL; _t%d.gen = 0; SP_GC_ROOT_STR(_t%d.str);", t, t, t, t);
+}
+
+/* ...for a scan that took its matches before the first turn, so `$~` is the
+   last of them already. *end goes after the loop's condition: it puts the
+   match back when the matches run out, not when the block breaks. */
+void emit_scan_kept_match(int t, Buf *b, char *end, size_t n) {
+  emit_kept_match(t, b);
+  buf_printf(b, " sp_re_keep_match(&_t%d);", t);
+  snprintf(end, n, " || (sp_re_put_back_match(&_t%d), 0)", t);
+}
 
 /* a scan whose subject the run-time check watches
    (scan_rtcheck, set where the share facts cannot vouch that its block

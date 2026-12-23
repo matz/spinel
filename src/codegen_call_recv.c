@@ -9704,7 +9704,11 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Scope *sc = comp_scope_of(c, blk);
         LocalVar *lv = sc ? scope_local(sc, block_param_name(c, blk, 0)) : NULL;
         int dh = repr_of_slot(c, lv).handle;
-        buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(!live, dh), value, str_face_conv_close(!live, dh));
+        /* (a boxed subject narrowed to a String in a `when` keeps its boxed parameter) */
+        if (lv && repr_of_slot(c, lv).kind == RK_BOXED)
+          buf_printf(g_pre, "lv_%s = %s%s);\n", p0r, live ? "sp_box_str_new(" : ONE_SA_BOXO, value);
+        else
+          buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(!live, dh), value, str_face_conv_close(!live, dh));
       }
     }
     /* keyword parameters take their defaults, a **kwrest an empty Hash */

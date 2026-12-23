@@ -7950,6 +7950,13 @@ int desugar_called_class_lambda(Compiler *c) {
     for (int i = 0; i < bn; i++) {
       int st = bb[i];
       if (dk != NK_ProgramNode && i == bn - 1) break;
+      /* (`-> { class Options ... end }.call.tap { }`: a tap whose block takes no parameter reads nothing of the
+         called literal's value, so the literal is rewritten as the statement's would be) */
+      if (nt_kind(nt, st) == NK_CallNode && is_tap_name(nt_str(nt, st, "name")) && nt_ref(nt, st, "arguments") < 0) {
+        int tb = nt_ref(nt, st, "block");
+        if (tb >= 0 && nt_kind(nt, tb) == NK_BlockNode && nt_ref(nt, tb, "parameters") < 0 && nt_ref(nt, st, "receiver") >= 0)
+          st = nt_ref(nt, st, "receiver");
+      }
       if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) continue;
       const char *cn = nt_str(nt, st, "name");
       int r = nt_ref(nt, st, "receiver"), lam = -1, blk = -1;

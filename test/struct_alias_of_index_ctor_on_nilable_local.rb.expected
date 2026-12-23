@@ -1,0 +1,5 @@
+#<struct Row value=4>
+#<struct Row value=5>
+#<data D v=1>
+:over
+undefined method 'make' for nil

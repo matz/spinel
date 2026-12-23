@@ -55229,6 +55229,13 @@ static int an_retract_stale_reverse_widening(Compiler *c) {
   return any;
 }
 
+static int infer_param_types_opt(Compiler *c) {
+  int opt = cmr_opt_begin(c);
+  int ch = infer_param_types(c);
+  if (!cmr_opt_exit(c, &opt)) ch |= infer_param_types(c);
+  return ch;
+}
+
 /* A container seed held against a box while the types settled (a
    parameter's, a return's, an ivar's pin: param_seed_holds, ret_seed_holds,
    class_ivar_pin_holds): derive their bindings, returns and ivar writes once
@@ -55248,7 +55255,7 @@ static int an_settle_seed_boxes(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) pins[k] = c->classes[k].n_rbs_pin_ivars;
   int nclasses = c->nclasses;
   c->an.seed_box_settled = 1;
-  infer_param_types(c);
+  infer_param_types_opt(c);
   infer_default_param_types(c);
   infer_ivar_types(c);
   infer_return_types(c);
@@ -56308,14 +56315,14 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       /* the type states the last iterations ended in, newest first, for the
          periodic exit below; cyc_left counts the iterations still to run once
          a period is found */
-      /* Start optimistic memo reuse on iter 1 after iter 0 re-derives the
-         bulk-reset ivars/locals/returns, avoiding stale iter-0 entries that
-         would force a cmr_opt_exit retry on every renarrow round. */
-      int rn_opt = 0;
+      /* Start optimistic memo reuse on iter 0 too, then drop iter-0 typed
+         entries at iter 1 after iter 0 re-derives the bulk-reset
+         ivars/locals/returns (while preserving untyped entries). */
+      int rn_opt = cmr_opt_begin(c);
       enum { CYC_KEEP = 8 };
       uint64_t cyc_st[CYC_KEEP]; int cyc_wid[CYC_KEEP], cyc_nodes[CYC_KEEP], cyc_n = 0, cyc_p = 0, cyc_left = -1;
       for (int iter = 0; iter < rc.cap; iter++) {
-        if (iter == 1) rn_opt = cmr_opt_begin(c);
+        if (iter == 1 && rn_opt) cmr_opt_drop_typed(c);
         cmr_opt_iter(rn_opt);
         /* Parameters bind from the SETTLED state of the previous iteration,
            before this one's re-clear. Bound after it, a parameter sampled
@@ -56500,7 +56507,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       cmr_opt_end(c, &rn_opt);
       free(rc.seen); free(rc.seen_at);
       /* the bind lags one iteration; take the settled state once more */
-      AN_PASS_V("infer_param_types", infer_param_types(c));
+      AN_PASS_V("infer_param_types", infer_param_types_opt(c));
       free(prev); free(lprev); free(prevd); free(lprevd); free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
     }
     free(recCi); free(recIv); free(recLs); free(recLi); free(recRs); free(nsoff); free(nsbad); free(retfed);

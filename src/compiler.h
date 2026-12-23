@@ -2526,6 +2526,7 @@ typedef struct {
    no longer holds and it runs an iteration afresh. */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
@@ -3718,6 +3719,9 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
    adds descendants of owners, NO_ANC adds ancestors of owners. */
 enum { NO_ALWAYS = 1, NO_DESC = 2, NO_ANC = 4 };
 int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n);
+/* 1 when some class owns a scope, attr_reader, or alias named `name` (or
+   NameOwners is unavailable); 0 when no class owns `name`. */
+int comp_name_has_any_owner(Compiler *c, const char *name);
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);

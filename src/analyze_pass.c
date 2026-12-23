@@ -15163,9 +15163,15 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
           e = clp_find(si);
         }
         if (resume != -2 || q == e->n) break;
-        int call = e->call[q], hit = 1;
-        if (call < 0) {   /* (asked afresh, as the walk past the list asks each call) */
-          call = ~call;
+        int raw = e->call[q];
+        if (raw == INT_MIN) continue;
+        int call = raw < 0 ? ~raw : raw;
+        int an = 0;
+        const int *av = nt_call_args(nt, call, &an);
+        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+        if (from < 0 || from >= an) continue;
+        int hit = 1;
+        if (raw < 0) {   /* (asked afresh, as the walk past the list asks each call) */
           hit = 0;
           if (cplan_entries_typed(c, call)) {
             int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
@@ -15174,14 +15180,13 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
           } else {
             hit = cplan_targets_has(c, call, si);
             if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
+            else if (hit >= 0 && clp_epoch == ep && clp_holds(c)) {
+              e = clp_find(si);
+              e->call[q] = hit > 0 ? call : INT_MIN;
+            }
           }
         } else if (cplan_entries_typed(c, call)) out->typed = 1;
-        if (hit > 0) {
-          int an = 0;
-          const int *av = nt_call_args(nt, call, &an);
-          int from = cla_layout_arg(c, call, si, sc, av, an, pi);
-          if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);
-        }
+        if (hit > 0) container_hand_on(c, av[from], NULL, NULL, out, depth);
         if (clp_epoch != ep || !clp_holds(c)) resume = an_calls_named_next(call);
         else e = clp_find(si);   /* (the walk may have grown the table) */
       }
@@ -15190,6 +15195,9 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
     for (int call = pi < 0 ? -1 : resume != -2 ? resume : an_calls_named_first(c, clp_call_name(sc));
          call >= 0;
          call = an_calls_named_next(call)) {
+      int an; const int *av = nt_call_args(nt, call, &an);
+      int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+      if (from < 0 || from >= an) continue;
       int hit = 0;
       if (cplan_entries_typed(c, call)) {
         int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
@@ -15200,10 +15208,7 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
         hit = cplan_targets_has(c, call, si);
         if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
       }
-      if (hit <= 0) continue;
-      int an; const int *av = nt_call_args(nt, call, &an);
-      int from = cla_layout_arg(c, call, si, sc, av, an, pi);
-      if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);
+      if (hit > 0) container_hand_on(c, av[from], NULL, NULL, out, depth);
     }
   }
 }
@@ -15386,9 +15391,13 @@ static void container_elem_literals_from(Compiler *c, const ContainerLiterals *o
       /* (an element read off a local that holds an Array, `[a1, nil]`, is the literals the local is written:
          `[a1, nil][0][0] << 1.5`; a Hash local's own store through the read is no row's) */
       /* (an element read there, `{ k: [c, 0][0] }`, is the literals of what it reads: c's rows) */
-      if (ek == NK_ArrayNode || ek == NK_HashNode || out->or_writes ||
-          (ek == NK_LocalVariableReadNode && ty_is_array(infer_type(c, el))) ||
-          (ek == NK_CallNode && elem_read_call(nt, el)))
+      int take = ek == NK_ArrayNode || ek == NK_HashNode || out->or_writes ||
+                 (ek == NK_CallNode && elem_read_call(nt, el));
+      if (!take && ek == NK_LocalVariableReadNode) {
+        out->typed = 1;
+        take = ty_is_array(infer_type(c, el));
+      }
+      if (take)
         container_literals(c, el, out, depth + 1);
       /* (a row a fill builds, `[Array.new(3, 0)]`, as container_block_rows takes one) */
       else if (out->calls && array_new_fill_call(c, value_node_or_self(nt, el), out))
@@ -15615,12 +15624,11 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
    only while the generation of infer_param_types' shared walks holds
    (wbas_shared_gen), where nothing was written; a sub-walk hands what it
    read to the walk that asked through cl_join. An ask within an
-   inference that records what it reads walks unkept; one that follows
-   `h[k] ||= v` is kept as a typed one is. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
+   inference that records what it reads walks unkept. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
    answer afresh and reports where the two differ. */
 typedef struct {
-  const NodeTable *nt; unsigned long edits; unsigned ver, sgen, sedit, tgen, vgen, igen, shape, mixin, drops;
-  int count, nscopes, nclasses, kgen, ver_built;
+  const NodeTable *nt; unsigned long edits; unsigned ver, sgen, sedit, tgen, vgen, igen, ivgen, shape, mixin, drops, cls_gen;
+  int count, nscopes, nclasses, kgen, ver_built, cls_fact_n;
 } ClStamp;
 typedef struct {
   VoKey key; char *name;   /* (the key's name, owned) */
@@ -15628,6 +15636,7 @@ typedef struct {
   int depth, levels, builders, calls, or_writes, typed;
   signed char d_max, l_max; /* when depth==-1: max valid starting depth; when levels==-1: max valid starting levels; else -1 */
   unsigned gen;            /* the generation a typed answer was walked in */
+  unsigned typed_epoch;    /* cmr_opt boundary epoch for typed entries */
   int *items, count;
   unsigned stale_iter;     /* the loop iteration that read it past its generation (cl_stale_note) */
   int stale_idx;           /* index in cl_stale.v for stale_iter */
@@ -15640,6 +15649,7 @@ struct ContainerMemo {
   /* (the table a probe that took a call's block off asks, swapped in while it runs: its tree is not the one the
      answers outside rest on, and the edits it puts back do not count against those, an_nt_net_edits) */
   ClTab other;
+  unsigned typed_epoch;
   int probe_tab;
   int walking;     /* (the walks under way: an ask inside one goes on in its list) */
   int shadow, shadowing; unsigned long shadow_hits, shadow_bad;   /* SPINEL_CONTAINER_MEMO_SHADOW=1 */
@@ -15647,15 +15657,15 @@ struct ContainerMemo {
 static ClStamp cl_stamp(Compiler *c) {
   const NodeTable *nt = c->nt;
   return (ClStamp){ nt, an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt), nt->version, comp_scope_index_gen(), c->scope_edit_gen, comp_table_gen,
-                    comp_vis_gen, comp_instantiated_gen, comp_class_shape_gen(), c->mixin_gen, cplan_targets_drops(),
-                    nt->count, c->nscopes, c->nclasses, elab_const_keys_gen(c), c->ver_built };
+                    comp_vis_gen, comp_instantiated_gen, comp_ivar_gen(), comp_class_shape_gen(), c->mixin_gen, cplan_targets_drops(), c->cls_pool_gen,
+                    nt->count, c->nscopes, c->nclasses, elab_const_keys_gen(c), c->ver_built, c->cls_fact_n };
 }
 static int cl_stamp_eq(const ClStamp *a, const ClStamp *b) {
   return a->nt == b->nt && a->edits == b->edits && a->ver == b->ver && a->sgen == b->sgen && a->sedit == b->sedit &&
-         a->tgen == b->tgen && a->vgen == b->vgen && a->igen == b->igen && a->shape == b->shape &&
-         a->mixin == b->mixin && a->drops == b->drops &&
+         a->tgen == b->tgen && a->vgen == b->vgen && a->igen == b->igen && a->ivgen == b->ivgen && a->shape == b->shape &&
+         a->mixin == b->mixin && a->drops == b->drops && a->cls_gen == b->cls_gen &&
          a->count == b->count && a->nscopes == b->nscopes && a->nclasses == b->nclasses && a->kgen == b->kgen &&
-         a->ver_built == b->ver_built;
+         a->ver_built == b->ver_built && a->cls_fact_n == b->cls_fact_n;
 }
 static void cl_kept_clear(ClKept *e) {
   free(e->items); free(e->name);
@@ -15670,11 +15680,14 @@ static void cl_tab_free(ClTab *t) {
   free(t->e); free(t->used_idx);
   memset(t, 0, sizeof *t);
 }
-static void container_memo_drop(Compiler *c) {
+static void container_memo_drop_typed(Compiler *c) {
   struct ContainerMemo *m = c->container_memo;
   if (!m) return;
-  cl_tab_clear(&m->cur);
-  cl_tab_clear(&m->other);
+  if (++m->typed_epoch == 0) {
+    m->typed_epoch = 1;
+    cl_tab_clear(&m->cur);
+    cl_tab_clear(&m->other);
+  }
 }
 void container_memo_free(Compiler *c) {
   struct ContainerMemo *m = c->container_memo;
@@ -15690,6 +15703,7 @@ static struct ContainerMemo *cl_memo(Compiler *c) {
   struct ContainerMemo *m = c->container_memo;
   if (!m) {
     m = c->container_memo = sp_xcalloc(1, sizeof *m);
+    m->typed_epoch = 1;
     m->shadow = getenv("SPINEL_CONTAINER_MEMO_SHADOW") != NULL;
   }
   int probe = an_nt_in_probe();
@@ -15722,15 +15736,18 @@ static ClKept *cl_kept_slot(ClTab *t, VoKey key, unsigned kh, int depth, int lev
                          vo_key_eq(e->key, key))) return e;
   }
 }
+static unsigned wbas_shared_gen(void);
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
 /* Set while a loop of the fixpoint reads typed answers past their generation: what such a loop ends on is
    checked against walks afresh where it ends (cmr_opt_exit) */
 int g_cmr_opt;
 static int cl_kept_valid(const struct ContainerMemo *m, const ClKept *e) {
   if (!e || !e->key.kind) return 0;
+  if (!e->typed) return 1;
+  if (e->typed_epoch != m->typed_epoch) return 0;
   if (g_cmr_opt && !m->probe_tab) return 1;
   unsigned gen = wbas_shared_gen();
-  return !e->typed || (gen && e->gen == gen);
+  return gen && e->gen == gen;
 }
 static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned kh_base,
                                   int depth, const ContainerLiterals *out) {
@@ -15755,12 +15772,23 @@ static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int leve
   if (!cl_stamp_eq(&t->at, at) || (!(g_cmr_opt && !m->probe_tab) && got->typed && (!gen || cur_gen != gen))) return;
   if (2 * (t->used + 1) > t->cap) {
     ClTab old = *t;
-    t->cap = old.cap ? old.cap * 2 : 1024; t->used = 0;
+    int live = 0;
+    for (int i = 0; i < old.used; i++) {
+      ClKept *oe = &old.e[old.used_idx[i]];
+      if (!oe->typed || oe->typed_epoch == m->typed_epoch) live++;
+    }
+    int cap = old.cap ? old.cap : 1024;
+    while (4 * (live + 1) > cap) cap *= 2;
+    t->cap = cap; t->used = 0;
     t->e = sp_xcalloc((size_t)t->cap, sizeof *t->e);
     t->used_idx = sp_xmalloc(sizeof *t->used_idx * (size_t)(t->cap / 2 + 1));
     unsigned mask = (unsigned)(t->cap - 1);
     for (int i = 0; i < old.used; i++) {
       ClKept *oe = &old.e[old.used_idx[i]];
+      if (oe->typed && oe->typed_epoch != m->typed_epoch) {
+        cl_kept_clear(oe);
+        continue;
+      }
       unsigned h = oe->hash & mask;
       while (t->e[h].key.kind) h = (h + 1) & mask;
       t->e[h] = *oe;
@@ -15775,7 +15803,7 @@ static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int leve
   e->or_writes = got->or_writes;
   e->d_max = (signed char)d_max; e->l_max = (signed char)l_max;
   if (key.name) e->key.name = e->name = sp_xstrdup(key.name);
-  e->typed = got->typed; e->gen = (gen && cur_gen == gen) ? gen : 0;
+  e->typed = got->typed; e->gen = (gen && cur_gen == gen) ? gen : 0; e->typed_epoch = m->typed_epoch;
   e->count = got->count;
   e->items = got->count ? sp_xmalloc(sizeof *e->items * (size_t)got->count) : NULL;
   if (got->count) memcpy(e->items, got->items, sizeof *e->items * (size_t)got->count);
@@ -15799,7 +15827,6 @@ static void cl_kept_shadow(Compiler *c, const ClKept *e, ContainerLiterals *out,
   m->shadowing++; m->walking++;
   step(c, &fresh, depth, arg);
   m->shadowing--; m->walking--;
-  if (fresh.or_writes) fresh.typed = 1;   /* (as container_kept keeps such an answer) */
   int same = fresh.count == was.count && fresh.typed == was.typed;
   for (int q = 0; same && q < was.count; q++) same = fresh.items[q] == was.items[q];
   if (cl_stamp_eq(&cl_memo(c)->cur.at, &at)) m->shadow_hits++;
@@ -15840,8 +15867,8 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void cl_stale_note(ClKept *e, const ClStamp *at, int depth, int levels, ClStep step, const void *arg);
 static unsigned long cl_stale_reads(void);
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
-  struct ContainerMemo *m = cl_memo(c);
   if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
+  struct ContainerMemo *m = cl_memo(c);
   if (imemo_dep_on) {
     m->walking++;
     step(c, out, depth, arg);
@@ -15877,8 +15904,6 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   m->walking++;
   step(c, &own, depth, arg);
   m->walking--;
-  /* (kept under g_cmr_opt and verified by cl_stale_hold at loop exit) */
-  if (own.or_writes) own.typed = 1;
   cl_join(out, own.items, own.count, own.typed, c->nt->count);
   cl_merge_hr(out, own.d_hr, own.l_hr);
   int dh = cl_hr_val(own.d_hr), lh = cl_hr_val(own.l_hr);
@@ -16012,7 +16037,6 @@ static int cl_stale_hold(Compiler *c) {
     ClStale *x = &cl_stale.v[i];
     ContainerLiterals fresh = (ContainerLiterals){ .levels = x->levels, .builders = x->builders, .calls = x->calls, .or_writes = x->or_writes };
     container_kept(c, x->key, &fresh, x->depth, x->step, cl_stale_arg(x));
-    if (fresh.or_writes) fresh.typed = 1;
     int same = fresh.count == x->count && fresh.typed == x->typed;
     for (int q = 0; same && q < x->count; q++) same = fresh.items[q] == x->items[q];
     if (same && x->wild) {
@@ -16034,18 +16058,19 @@ static int cl_stale_hold(Compiler *c) {
 int cmr_opt_begin(Compiler *c) {
   static int on = -1;
   if (on < 0) on = getenv("SPINEL_NO_CMR_OPT") == NULL;
-  if (on) container_memo_drop(c);
+  if (on) container_memo_drop_typed(c);
   g_cmr_opt = on;
   cl_stale_reset();
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
+void cmr_opt_drop_typed(Compiler *c) { container_memo_drop_typed(c); }
 int cmr_opt_exit(Compiler *c, int *opt) {
   if (!*opt) return 1;
   *opt = 0; g_cmr_opt = 0;
   int ok = cl_stale_hold(c);
   cl_stale_reset();
-  container_memo_drop(c);
+  container_memo_drop_typed(c);
   /* (and what was inferred off an answer that no longer holds: the iteration afresh derives it again) */
   if (!ok) comp_touch_global();
   return ok;
@@ -16054,11 +16079,12 @@ void cmr_opt_end(Compiler *c, int *opt) {
   if (!*opt) return;
   *opt = 0; g_cmr_opt = 0;
   cl_stale_reset();
-  container_memo_drop(c);
+  container_memo_drop_typed(c);
 }
 /* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
    those its ivar is written with (getter_ivar_targets) */
 static void container_getter_literals(Compiler *c, int n, const char *nm, int r, ContainerLiterals *out, int depth) {
+  if (!comp_name_has_any_owner(c, nm) && an_scopes_named_first(c, nm) < 1) return;
   const NodeTable *nt = c->nt;
   int gcid = -1, cside = 0;
   if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) {
@@ -16077,8 +16103,11 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
   }
   int nc = 0;
   const PolyCand *pc = NULL;
-  if (!(gcid >= 0 && gcid < c->nclasses) && !cside && r >= 0 && ty_is_untyped(infer_type(c, r)))
-    pc = comp_poly_candidates_at(c, n, nm, &nc);   /* a receiver of several classes: each that has the getter */
+  if (!(gcid >= 0 && gcid < c->nclasses) && !cside && r >= 0) {
+    out->typed = 1;
+    if (ty_is_untyped(infer_type(c, r)))
+      pc = comp_poly_candidates_at(c, n, nm, &nc);   /* a receiver of several classes: each that has the getter */
+  }
   int *cands = sp_xmalloc(sizeof(int) * (size_t)(nc + 1)), ncand = 0;
   if (gcid >= 0 && gcid < c->nclasses) cands[ncand++] = gcid;
   for (int i = 0; i < nc; i++) if (pc[i].cls >= 0 && pc[i].cls < c->nclasses) cands[ncand++] = pc[i].cls;

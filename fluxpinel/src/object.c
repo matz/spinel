@@ -135,8 +135,8 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
   if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;
-  /* the hook of the class: singleton_method_added on an object singleton class,
-     else method_added(name) on the class or module */
+  /* the hook of the class: singleton_method_added for a singleton method of an
+     object or a class, else method_added(name) on the class or module */
   if (!singleton) {
     sp_RbVal owner;
     if (fx_singleton_owner(c, &owner)) {
@@ -152,6 +152,12 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
         sp_RbVal arg = sp_box_sym(m->name);
         fx_invoke(hook, fx_class_box(c), 1, &arg);
       }
+    }
+  } else {
+    FxMethod *hook = fx_find_smethod(c, sp_sym_intern("singleton_method_added"));
+    if (hook) {
+      sp_RbVal arg = sp_box_sym(m->name);
+      fx_invoke(hook, fx_class_box(c), 1, &arg);
     }
   }
 }

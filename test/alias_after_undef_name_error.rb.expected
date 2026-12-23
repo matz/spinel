@@ -1,0 +1,13 @@
+NameError: undefined method '==' for class 'P' (:==)
+false
+NameError: undefined method '==' for class 'S'
+NameError: undefined method 'to_s' for class 'S'
+NameError: undefined method 'foo' for class 'S'
+false
+false
+false
+NameError: undefined method 'hello' for class 'Sub'
+false
+:up
+:m
+:k2

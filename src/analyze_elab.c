@@ -29621,6 +29621,19 @@ static int lr_alias_source_stopped(Compiler *c, int cls, const LrDef *alias) {
   return 1;
 }
 
+/* An undef on the instance chain ahead of the alias, sure to have run (not a
+   `may` one), stops the lookup there as in CRuby, though a builtin behind it
+   would answer the name: the alias raises NameError. An alias that runs later
+   than its point, or a source code the record cannot order may supply, is
+   not asked. */
+static int lr_alias_inst_stopped(Compiler *c, int cls, const LrDef *alias) {
+  if (cls < 0 || !elab_name_has_undef(c, alias->target) || elab_runs_later(c, alias->node)) return 0;
+  LoadPoint p = elab_point_of(c, alias->node);
+  const LrDef *d = elab_instance_removal_at(c, cls, alias->target, p);
+  if (!d || d->kind != LR_UNDEF || d->may) return 0;
+  return !lr_unordered_supply(c, cls, 0, alias->target, p, 0);
+}
+
 const char *elab_alias_error_owner(Compiler *c, int cls, int *owner) {
   /* Lookup uses the synthetic owner of a Class reopening. NameError
      exposes the Ruby class and its singleton instead. */
@@ -29661,7 +29674,7 @@ void elab_absent_aliases(Compiler *c) {
       if (v->kept_source) continue;
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
-      int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
+      int stopped = h->b ? h->a >= 0 && lr_alias_source_stopped(c, h->a, v) : lr_alias_inst_stopped(c, h->a, v);
       /* A deferred singleton alias can run on either side of a later
          undef or definition. Keep the alias and check the live entry
          where it runs, even if the source exists at the end of load. */

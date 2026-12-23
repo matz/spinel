@@ -670,6 +670,7 @@ static const BuiltinOp bop_rows[] = {
   /* Time (sp_Time, a value): readers of the receiver, rendered once. Each
      ignores its arguments, as the arms they replace did; #class is typed as
      String here, as it always has been. */
+  { TY_TIME, "frozen?",    0,   0, BF_ANY, TY_BOOL,   BOPE_NONE },  /* a subclass instance's, emit_value_recv_call */
   { TY_TIME, "year",       0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_year($r)" },
   { TY_TIME, "mon",        0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_mon($r)" },
   { TY_TIME, "month",      0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_mon($r)" },

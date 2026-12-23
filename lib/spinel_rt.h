@@ -3476,6 +3476,10 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
    would answer "" for it. */
 static SP_INLINE sp_String *sp_poly_param_strbuf(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && !sp_rbval_is_string(v)) return sp_poly_arg_str_obj(v);
+  /* (a builtin value that is not a String, an Integer or a Symbol, has no
+     #to_str: TypeError, where sp_poly_as_strbuf would answer "") */
+  if (SP_UNLIKELY(!sp_rbval_is_string(v) && !sp_poly_nil_p(v)))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(v)));
   return sp_poly_as_strbuf(v);
 }
 /* An ENV argument uses the original String or its implicit conversion. */

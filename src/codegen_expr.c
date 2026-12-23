@@ -846,7 +846,8 @@ void emit_interp(Compiler *c, int id, Buf *b) {
   int nwp = pl.nwp, ndyn_or_scalar = pl.ndyn_or_scalar;
   Buf lits = pl.lits;
 
-  if (ndyn_or_scalar == 0) {
+  /* (`"#{}"` has a part, though one that adds nothing: a String of its own) */
+  if (ndyn_or_scalar == 0 && (nt_kind(nt, id) != NK_InterpolatedStringNode || interp_is_literal_fold(nt, id))) {
     /* adjacent literals ("a" "b") fold to one literal: frozen per the
        InterpolatedStringNode's own file pragma flag. A frozen fold is the
        same object as the literal of its bytes, with the full static header

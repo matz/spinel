@@ -916,6 +916,12 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     if (!blk && (!strcmp(name, "require") || !strcmp(name, "load")) &&
         fx_load_call(NULL, self, 1, name, argc, argv, &out))
       return out;
+    /* respond_to_missing? of Kernel, which a class under BasicObject has by
+       define_method */
+    if (!strcmp(name, "respond_to_missing?")) {
+      if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+      return sp_box_bool(0);
+    }
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
   /* the generation of the lookup that found m: fx_poll can run another

@@ -1,0 +1,13 @@
+undefined method 'm' for module 'Undoes'
+:own
+false
+undefined method 'm' for class 'Includer'
+false
+undefined method 'm' for class 'Reopened'
+2
+undefined method 'm' for class 'Keeps'
+:old
+:ahead
+undefined method 'v' for class 'Mixed'
+undefined method 'inspect' for class 'Mixed'
+undefined method 'hash' for class 'Mixed'

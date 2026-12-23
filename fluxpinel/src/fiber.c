@@ -771,7 +771,7 @@ static sp_RbVal fx_thread_spawn(const FxBlock *blk) {
 
 /* The kind of the class: 2 for a subclass of Thread::Queue, 3 for one of
    Thread::SizedQueue, 4 for Fiber, 5 for Monitor, 6 for OpenStruct, 7 for
-   Enumerator, else 1. The instance is an object of the program that holds an
+   Enumerator, 8 for Thread::Mutex, else 1. The instance is an object of the program that holds an
    instance of the runtime class in a slot named "queue" (no @, so
    instance_variables and inspect skip it), and the methods of that class run
    on it. */
@@ -788,6 +788,7 @@ static int fx_queue_kind(FxClass *k) {
     else if (!strcmp(s->name, "Monitor")) kind = 5;
     else if (!strcmp(s->name, "OpenStruct")) kind = 6;
     else if (!strcmp(s->name, "Enumerator")) kind = 7;
+    else if (!strcmp(s->name, "Thread::Mutex")) kind = 8;
   }
   return k->qkind = ruby ? 1 : kind;
 }
@@ -803,7 +804,7 @@ static sp_RbVal fx_queue_inner(sp_RbVal self) {
 
 /* The instance an OpenStruct or an Enumerator subclass's object holds, else nil */
 static sp_RbVal fx_native_held(sp_RbVal v) {
-  if (!fx_is_fx_object(v) || fx_queue_kind(fx_class_of(v)) < 6) return sp_box_nil();
+  if (!fx_is_fx_object(v) || fx_queue_kind(fx_class_of(v)) < 6 || fx_queue_kind(fx_class_of(v)) > 7) return sp_box_nil();
   return fx_queue_inner(v);
 }
 /* a dup or clone has its own held instance, frozen where the clone is */
@@ -856,7 +857,8 @@ static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock
       fx_gap("instance of a subclass of OpenStruct with method_missing");
   }
   if (kind == 3 && argc == 0) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
-  static const char *const cls[] = { "", "", "Thread::Queue", "Thread::SizedQueue", "", "Monitor", "OpenStruct", "Enumerator" };
+  static const char *const cls[] = { "", "", "Thread::Queue", "Thread::SizedQueue", "", "Monitor", "OpenStruct", "Enumerator",
+                                    "Thread::Mutex" };
   sp_RbVal in = fx_send_b(fx_class_box(fx_builtin(cls[kind])), "new", argc, argv, blk);
   SP_GC_ROOT_RBVAL(in);
   fx_ivar_set(self, sp_sym_intern("queue"), in);
@@ -884,8 +886,9 @@ static int fx_native_hit(int kind, const char *name) {
   static const char *const monitor[] = { "enter", "exit", "try_enter", "mon_enter", "mon_exit", "mon_try_enter",
                                          "try_mon_enter", "synchronize", "mon_synchronize", "new_cond",
                                          "mon_locked?", "mon_owned?", "mon_check_owner", "wait_for_cond", NULL };
-  const char *const *names = kind == 4 ? fx_fibersub_names : kind == 5 ? monitor : queue;
-  if (kind >= 6) return !fx_native_own(name) && strcmp(name, "initialize");
+  static const char *const mutex[] = { "lock", "unlock", "try_lock", "locked?", "owned?", "synchronize", "sleep", NULL };
+  const char *const *names = kind == 4 ? fx_fibersub_names : kind == 5 ? monitor : kind == 8 ? mutex : queue;
+  if (kind == 6 || kind == 7) return !fx_native_own(name) && strcmp(name, "initialize");
   for (int i = 0; names[i]; i++)
     if (!strcmp(name, names[i])) return 1;
   return 0;
@@ -1120,6 +1123,16 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_CONDVAR: {
     sp_condvar *cv = (sp_condvar *)r.v.p;
+    /* an object of a subclass of Mutex: the Mutex that it holds */
+    sp_RbVal held = sp_box_nil();
+    SP_GC_ROOT_RBVAL(held);
+    if (FX_IS("wait") && argc >= 1 && fx_is_fx_object(argv[0]) && fx_queue_kind(fx_class_of(argv[0])) == 8) {
+      held = fx_queue_inner(argv[0]);
+      sp_RbVal in[2] = { held, argc == 2 ? argv[1] : sp_box_nil() };
+      if (!fx_fiber_core(r, name, argc, in, blk, out)) return 0;
+      if (out->tag == SP_TAG_OBJ && out->v.p == held.v.p) *out = argv[0];
+      return 1;
+    }
     if (FX_IS("wait") && (argc == 1 || argc == 2) && fx_fiber_is(argv[0], SP_BUILTIN_MUTEX)) {
       sp_mutex *m = (sp_mutex *)argv[0].v.p;
       if (argc == 2 && argv[1].tag != SP_TAG_NIL) {

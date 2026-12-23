@@ -164,6 +164,9 @@ static void fx_sched_start(void) {
 
 /* At the end of the program: the threads that still run finish first. */
 static void fx_sched_end(void) {
+#if defined(FX_KERNEL) && defined(SP_THREADS)
+  fx_sig_end_begin();
+#endif
   if (fx_sched_started) sp_sched_drain();
 }
 

@@ -269,6 +269,7 @@ static int            g_sysmon_started = 0;
 static int            g_sysmon_idle = 0; /* monitor parked on g_sysmon_cv: 1 with nothing to time (a thread that starts running must signal it), 2 in a timed wait (one that ends too late for a starting thread's timeslice is signalled too: g_sysmon_wake_at) */
 static int            g_sysmon_pipe[2] = { -1, -1 };  /* self-pipe: wake the monitor out of poll() */
 int sp_io_make_pipe(int fds[2]);   /* lib/sp_io.c: a close-on-exec pipe */
+int sp_fd_up(int fd);
 static void sp_sched_report_stats(void);   /* SPINEL_SCHED_STATS, below */
 static void sched_make_runnable(sp_thread *t);   /* below */
 /* What the monitor actually did, for SPINEL_SCHED_STATS=1. The cost of a wake
@@ -1160,7 +1161,8 @@ static void sp_stw_collect_impl(int force) {
     sp_cext_unlock();
 #endif
     return; }
-  if (!force && !sp_gc_collection_wanted()) { SCHED_UNLOCK();
+  /* main joins the workers and does not park again (sp_sched_drain) */
+  if (g_shutdown || (!force && !sp_gc_collection_wanted())) { SCHED_UNLOCK();
 #ifdef SP_CEXT
     sp_cext_unlock();
 #endif
@@ -1540,7 +1542,9 @@ static int sp_ev_worker_up(int wid) {   /* PRE: sched lock held */
 #endif
   if (fd < 0) { SP_ATOMIC_STORE(&g_wslot[wid].evfd, -2, __ATOMIC_RELAXED); return 0; }
   if (pipe(g_wslot[wid].kick) != 0) { close(fd); SP_ATOMIC_STORE(&g_wslot[wid].evfd, -2, __ATOMIC_RELAXED); return 0; }
+  fd = sp_fd_up(fd);
   for (int i = 0; i < 2; i++) {
+    g_wslot[wid].kick[i] = sp_fd_up(g_wslot[wid].kick[i]);
     int fl = fcntl(g_wslot[wid].kick[i], F_GETFL);
     if (fl >= 0) fcntl(g_wslot[wid].kick[i], F_SETFL, fl | O_NONBLOCK);
     fl = fcntl(g_wslot[wid].kick[i], F_GETFD);
@@ -1554,6 +1558,15 @@ static int sp_ev_worker_up(int wid) {   /* PRE: sched lock held */
   SP_ATOMIC_STORE(&g_wslot[wid].evfd, fd, __ATOMIC_SEQ_CST);
   g_ev_fd = fd;   /* any set being up is what tells the monitor the backend is live */
   return 1;
+}
+/* Is the descriptor one of the scheduler's own? (sp_io_for_fd) */
+int sp_sched_owns_fd(int fd) {
+  if (fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1]) return 1;
+  for (int w = 0; w < SP_MAX_WORKERS; w++) {
+    int ev = SP_ATOMIC_LOAD(&g_wslot[w].evfd, __ATOMIC_ACQUIRE);
+    if (ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1])) return 1;
+  }
+  return 0;
 }
 /* Re-arm the kick pipe. One-shot like everything else in the set. */
 static void sp_ev_arm_kick(int wid) {   /* by worker wid itself: kick_armed is read and written by it alone */
@@ -5385,6 +5398,29 @@ static void sched_exit_kill_all(void) {
   sp_sched_pump(NULL, 2);
 }
 
+/* For Fluxpinel's watch (fluxpinel/src/walk.c), an OS thread that is none of
+   the scheduler's: does a raise wait for the main thread, or, with ending set,
+   the kill of the program's end for another one? 1: yes. 2: the ones that wait
+   are held back by the program (a Thread.handle_interrupt mask, a wait that
+   takes its Mutex back). */
+static int sp_thread_unreached(sp_thread *t) {
+  sp_Fiber *f = sp_thread_inject_fiber(t);
+  if (!f || !sp_fiber_inject_pending(f)) return 0;
+  return SP_ATOMIC_LOAD(&f->inject_defer, __ATOMIC_RELAXED) || SP_ATOMIC_LOAD(&f->imask, __ATOMIC_RELAXED) ? 2 : 1;
+}
+int sp_sched_unreached(int ending) {
+  int r = sp_thread_unreached(&g_main_thread);
+  if (r == 1 || !ending) return r;
+  REG_LOCK();
+  for (sp_thread *t = g_all; t && r != 1; t = t->all_next) {
+    if (t->internal || SP_TH_STATE(t) == SP_TH_DEAD) continue;
+    int u = sp_thread_unreached(t);
+    if (u) r = u;
+  }
+  REG_UNLOCK();
+  return r;
+}
+
 void sp_sched_drain(void) {
   /* main() is finishing: run remaining runnable threads so fire-and-forget side
      effects happen, then shut the helper workers down. Only the main thread
@@ -5408,6 +5444,7 @@ void sp_sched_drain(void) {
     SCHED_LOCK();
   }
 #ifdef SP_THREADS
+  while (g_stw_active) sp_stw_park_locked();   /* a collection of the trap thread waits for main */
   /* stored atomically: the sweeper and the trim thread read it without the
      sched lock (the workers and the monitor read it under it) */
   SP_ATOMIC_STORE(&g_shutdown, 1, __ATOMIC_RELAXED);

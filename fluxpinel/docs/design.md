@@ -2704,6 +2704,12 @@ of a host build.
   the main thread can wait where the raise does not reach it (`accept`).
   A watch then ends the process with the default of the system after one
   second (`src/walk.c`). CRuby raises there too; that needs the runtime.
+  In a host build, the trap thread of the runtime takes the raise to the
+  main thread, so `accept` raises. The watch ends a host whose main
+  thread, or another one, is in a long C call. It waits for the end of
+  a trap block that runs, until a second SIGINT or SIGTERM arrives. An
+  `at_exit` block that one of the two ends gives the host the end by
+  that signal, as in CRuby.
 - **Tests.** minitest runs: `require "minitest/autorun"` runs the tests
   of a file at the exit. Fluxpinel has no RubyGems, so `-I` names the
   directory of a gem, except for the libraries of the build (irb, reline,

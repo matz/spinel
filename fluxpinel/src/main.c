@@ -392,21 +392,36 @@ static void fx_read_signal(int no) {
   _exit(1);
 }
 
+/* Whether a signal has the default handler of the runtime, and whether one
+   that came before waits for a poll of the walker */
+#ifdef FX_KERNEL
+static int fx_read_default(int no, const struct sigaction *sa) {
+  extern int sp_sig_is_thr_dflt(int no);
+  extern void sp_sig_c_handler(int no);
+  return sa->sa_handler == sp_sig_c_handler && sp_sig_is_thr_dflt(no);
+}
+static int fx_read_waits(int no) { return sp_sig_dflt_waits(no); }
+#else
+static int fx_read_default(int no, const struct sigaction *sa) {
+  (void)no;
+  return sa->sa_handler == sp_sig_default_handler;
+}
+static int fx_read_waits(int no) { return sp_sig_default_pending[no == SIGTERM]; }
+#endif
+
 /* Sets fx_read_signal for the signals that have the default handler of the
    runtime; old holds what fx_read_signals_end puts back. An ignored signal
-   stays ignored, and a host build keeps the trap of its kernel or the
-   default of the system. */
+   stays ignored, and a host build keeps the trap of its kernel. */
 static void fx_read_signals_begin(struct sigaction old[2]) {
   static const int sigs[] = { SIGINT, SIGTERM };
   for (int i = 0; i < 2; i++) {
-    if (sigaction(sigs[i], NULL, &old[i]) != 0 || old[i].sa_handler != sp_sig_default_handler) continue;
+    if (sigaction(sigs[i], NULL, &old[i]) != 0 || !fx_read_default(sigs[i], &old[i])) continue;
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = fx_read_signal;
     sigemptyset(&sa.sa_mask);
     sigaction(sigs[i], &sa, NULL);
-    /* one that came before the handler waits for a poll of the walker */
-    if (sp_sig_default_pending[i]) fx_read_signal(sigs[i]);
+    if (fx_read_waits(sigs[i])) fx_read_signal(sigs[i]);
   }
 }
 
@@ -620,10 +635,12 @@ static void fx_start_steps(void) {
 #ifndef FX_KERNEL
   /* SIGINT and SIGTERM with no trap raise Interrupt and SignalException,
      as CRuby's default does, in a wait of the runtime or at the next poll
-     of the walker (fx_poll). The host build keeps the default of the
-     system: its kernel has more than one OS thread, and the raise of the
-     runtime is for a program with one. */
+     of the walker (fx_poll). */
   sp_sig_install_defaults();
+#else
+  /* A kernel can run more than one OS thread: the same raises, handed to the
+     main thread, with a watch for a raise that does not get there (walk.c). */
+  fx_sig_defaults_host();
 #endif
   fx_fs_init();
   fx_lock_init();

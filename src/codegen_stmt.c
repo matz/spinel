@@ -5532,7 +5532,8 @@ static void emit_pm_array_call(Compiler *c, TyKind pt, int t, int dm, int ddef, 
   Scope *m = &c->scopes[dm];
   Buf call = {0};
   char self[160];
-  if (!comp_ty_value_obj(c, pt)) snprintf(self, sizeof self, "(sp_%s *)_t%d", c->classes[ddef].c_name, t);
+  if (repr_self_boxed(c, dm)) snprintf(self, sizeof self, "sp_box_obj((void *)_t%d, _t%d->cls_id)", t, t);
+  else if (!comp_ty_value_obj(c, pt)) snprintf(self, sizeof self, "(sp_%s *)_t%d", c->classes[ddef].c_name, t);
   else snprintf(self, sizeof self, "_t%d", t);
   /* the defaults of a #deconstruct whose parameters all have them, and NULL
      for a block slot; one that needs an argument is CRuby's ArgumentError */

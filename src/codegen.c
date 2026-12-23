@@ -17664,8 +17664,9 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
   if (!deconstruct_lone_rest(c, mi)) {
     /* (with the defaults of one whose parameters all have them) */
     char self[200];
-    snprintf(self, sizeof self, "%s(sp_%s *)%s.v.p", comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "",
-             c->classes[dcls].c_name, v);
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "%s", v);
+    else snprintf(self, sizeof self, "%s(sp_%s *)%s.v.p", comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "",
+                  c->classes[dcls].c_name, v);
     emit_zero_arg_boxed_call(c, mi, self, b);
     return;
   }

@@ -20247,7 +20247,8 @@ int desugar_kernel_array_conv(Compiler *c) {
 }
 
 /* Is SplatNode `sp` an argument handed to one of the program's own methods:
-   of a call whose name the program defines, or of `super`? */
+   of a call whose name the program defines, of a `new`, of a Method's call or
+   of `super`? */
 static int splat_feeds_user_method(Compiler *c, int sp) {
   const NodeTable *nt = c->nt;
   for (int id = 0; id < nt->count; id++) {
@@ -20259,14 +20260,11 @@ static int splat_feeds_user_method(Compiler *c, int sp) {
     if (!mine) continue;
     const char *nm = nt_str(nt, id, "name");
     if (k == NK_SuperNode) return 1;
-    if (nm && sp_streq(nm, "new")) {
-      /* a constructor, whatever else the program names `new`, unless the
-         class has a class method `new` of its own */
-      int r = nt_ref(nt, id, "receiver");
-      const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-      int ci = rn ? const_node_class_index(c, r) : -1;
-      return ci >= 0 && cplan_user_new(c, id, ci) >= 0;
-    }
+    /* (a constructor's initialize takes them: `A.new(*1..3)`) */
+    if (nm && sp_streq(nm, "new")) return 1;
+    /* (`method(:m).call(*1..3)`, `.()`, `[]`: the Method's own) */
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && infer_type(c, r) == TY_METHOD) return 1;
     for (int si = 0; nm && si < c->nscopes; si++)
       if (c->scopes[si].name && sp_streq(c->scopes[si].name, nm)) return 1;
     return 0;

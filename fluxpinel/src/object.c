@@ -157,6 +157,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
 }
 
 static int fx_no_builtin_method(const FxClass *k, const char *name);
+static int fx_row_singleton(const char *cls, const char *name);
 static int fx_kernel_private(const char *name);
 static int fx_object_method_name(const char *name);
 
@@ -200,7 +201,8 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
                                            k->is_module ? "module" : "class", k->name));
     c = fx_method_new(FX_M_BUILTIN, to, NULL, 0, k);
     c->builtin = from;
-    c->vis = fx_kernel_private(n) ? FX_VIS_PRIVATE : FX_VIS_PUBLIC;
+    /* (a module function of Kernel, on Kernel itself, is public) */
+    c->vis = fx_kernel_private(n) && !(singleton && k->cls_id < 0 && fx_row_singleton(k->name, n)) ? FX_VIS_PRIVATE : FX_VIS_PUBLIC;
     /* select of Enumerable, which the class includes, is before the
        private one of Kernel */
     for (const FxEntry *e = singleton ? NULL : k->chain; e && c->vis == FX_VIS_PRIVATE; e = fx_entry_up(e))

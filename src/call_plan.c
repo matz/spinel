@@ -10908,7 +10908,8 @@ int call_is_cmethod_class_name(Compiler *c, int id) {
   if (!name || argc != 0) return 0;
   if (recv < 0 ? !is_class_name_name(name) :
       !(is_name_reader(name) && nt_kind(nt, recv) == NK_SelfNode &&
-        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))   /* a singleton class's is its own */
+        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE) &&   /* a singleton class's is its own */
+        !nt_int(nt, recv, "ie_self", 0)))   /* as is the class a block was evaluated on */
     return 0;
   Scope *encl = comp_scope_of(c, id);
   return encl && encl->is_cmethod && encl->class_id >= 0 &&

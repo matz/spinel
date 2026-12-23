@@ -1240,10 +1240,17 @@ static int cve_rewrite(Compiler *c, int n, const int *par, int depth) {
     int blk = nt_ref(nt, n, "block");
     /* (a block another eval runs with its own self) */
     if (blk >= 0 && nm && is_eval_exec_family(nm)) skip = blk;
-    if (nt_ref(nt, n, "receiver") < 0 && nm && !nt_int(nt, n, "node_bi", 0)) {
+    int rv = nt_ref(nt, n, "receiver");
+    /* (Module#name, to_s and inspect are that class's too, not the lexical class's) */
+    int own_name = nm && (is_class_name_name(nm) || is_inspect_name(nm) || sp_streq(nm, "to_s")) && nt_ref(nt, n, "arguments") < 0 && blk < 0;
+    if (own_name && rv >= 0 && nt_kind(nt, rv) == NK_SelfNode && !nt_int(nt, rv, "ie_self", 0)) {
+      nt_node_set_int(nt, rv, "ie_self", 1);
+      changed = 1;
+    }
+    if (rv < 0 && nm && !nt_int(nt, n, "node_bi", 0)) {
       int ncc = 0;
       comp_cmethod_candidates(c, nm, &ncc);
-      if (ncc > 0 && call_target(c, n, -1, nm, CT_TOP, NULL) < 0 && !kernel_private_method(nm) &&
+      if ((ncc > 0 || own_name) && call_target(c, n, -1, nm, CT_TOP, NULL) < 0 && !kernel_private_method(nm) &&
           !is_kernel_module_function(nm) && !is_eval_exec_family(nm)) {
         int sn = nt_new_node(nt, "SelfNode");
         if (sn >= 0) {

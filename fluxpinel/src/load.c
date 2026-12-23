@@ -1345,6 +1345,14 @@ static int fx_gem_active_n, fx_gem_active_init;
 static int fx_gem_known(const char *name) {
   for (int i = 0; fx_gem_names[i]; i++)
     if (!strcmp(fx_gem_names[i], name)) return 1;
+  /* the package that Fluxpinel has in place of the gem (lib/sqlite3) */
+  if (!strcmp(name, "sqlite3")) return 1;
+  /* a gem that is on $LOAD_PATH already, from its directory gems/NAME-VERSION */
+  size_t n = strlen(name);
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; n && lp && i < lp->len; i++)
+    for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
+      if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */

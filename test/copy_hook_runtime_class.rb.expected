@@ -1,0 +1,37 @@
+:ran
+:ran
+1
+[:parent, :child, :child, [:sibling, :parent]]
+:child
+Grandchild
+:parent
+:hooked
+Plain
+:copy
+:dup
+:dup
+"s"
+[1]
+1
+nil
+[3, "m"]
+[3, "m"]
+"m"
+:sharper
+true
+false
+[3, "m"]
+[3, "r"]
+"quiet"
+[3, "boxed"]
+[5, Derived, true, :derived]
+[5, Derived, true, :derived]
+[5, Base, false, :base]
+[Heir, :heir]
+[Taker, :taker]
+5
+5
+Leaf
+:root
+:root
+:leaf

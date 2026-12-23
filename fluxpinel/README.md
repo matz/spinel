@@ -525,6 +525,8 @@ neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
 newest version that has the file, and adds its lib directory to
 `$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
 load a gem with a C extension. `--disable=gems` turns the gems off.
+`Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
+the gems in the same directories.
 
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version

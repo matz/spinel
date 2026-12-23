@@ -30,12 +30,30 @@ CLI_CASES = [
   # stdin
   { args: [], stdin: "p [$0, __FILE__, ARGV]\n" },
   { args: ["-", "a", "b"], stdin: "p [$0, __FILE__, ARGV]\n" },
+  # the program ends at __END__, and it reads what follows from STDIN
+  { args: ["-"], stdin: "p STDIN.gets, STDIN.read\n__END__\none\ntwo\nthree\n" },
+  { args: [], stdin: "puts <<A\n__END__\nA\np $stdin.gets\n__END__\r\nrest" },
+  { args: ["-"], stdin: "p STDIN.read\n__END__" },
+  { args: ["-"], stdin: "p 1\n__END__ \np 2\n" },
+  { args: ["-"], stdin: "p 'no newline at the end'" },
+  { args: ["-"], stdin: "" },
   # $VERBOSE
   { args: ["-W0", "-e", "p $VERBOSE"] },
   { args: ["-W1", "-e", "p $VERBOSE"] },
   { args: ["-W", "-e", "p $VERBOSE"] },
   { args: ["-w", "-e", "p $VERBOSE"] },
   { args: ["-we", "p $VERBOSE"] },
+  # the categories of warnings: -W:category, and what -w and -W set; a later option wins
+  *[%w[-W:no-experimental], %w[-W:deprecated], %w[-W:performance -w], %w[-W:no-deprecated -w], %w[-w -W:no-deprecated],
+    %w[-w -W:no-experimental], %w[-w], %w[-w -W1], %w[-W2], %w[-W0], %w[-W:deprecated -W0], %w[-W0 -W:deprecated],
+    %w[-W0 -w], %w[-W0 -W], %w[-W0 -W1], %w[-W0 -W2], %w[-W0w], %w[-W:no-experimental -w], %w[-W:no-experimental -W1],
+    %w[-W:performance -W0], %w[-W:strict_unused_block -W0],
+    # a name in any case, with - for _, and cut short
+    %w[-W:Deprecated], %w[-W:strict-unused-block], %w[-W:perf], %w[-W:no-E], %w[-W:s-u], %w[-W:d-], %w[-W:-], %w[-W:no-Deprecated],
+    %w[-W:deprecatedx], %w[-W:No-experimental], %w[-W:], %w[-W:no-],
+    %w[-W:bogus], %w[-W:no-bogus], %w[-W0 -W:bogus], %w[-W:bogus -W0], %w[-W1 -W:bogus], []].map do |opts|
+    { args: [*opts, "-e", "p $VERBOSE, Warning.categories.map { |c| Warning[c] }"], err: true }
+  end,
   # -c
   { args: ["-c", "args.rb"] },
   { args: ["-c", "bad.rb"] },
@@ -78,6 +96,9 @@ CLI_CASES = [
     env: { "HOME" => Dir.tmpdir },
     out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Integer#succ \(NotImplementedError\).*^2\n+\z/m },
   { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
+  # a super to a builtin method that Fluxpinel lacks does not reach method_missing
+  { args: ["super_unlisted.rb"],
+    out: /\Aoriginal_message: super\ncorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
   # a redirection of a descriptor past 2 to a descriptor of the child
   # ([:child, fd]) is a form Fluxpinel does not make: a gap, not the
   # TypeError of a path
@@ -119,6 +140,7 @@ CLI_CASES = [
   # SIGINT and SIGTERM with no trap, which the standalone command raises
   # (the host build leaves the signals to its host)
   { args: ["signal_default.rb"] },
+  { args: ["stdin_signal.rb"] },
   # a wrong command line
   { args: ["nofile.rb"], err: true },
   { args: ["-Z"], err: true },
@@ -213,4 +235,10 @@ CLI_CASES = [
                  "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
     env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
     out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
+  # Marshal of a Time subclass with a dump or load hook is a gap: the form of
+  # a plain Time would be the wrong data
+  *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|
+    { args: ["-e", "class A < Time; #{hook}; end; Marshal.dump(A.at(0))"],
+      out: /\A\z/, status: 2, stderr: /unsupported Marshal of A, a Time subclass with/ }
+  end,
 ].freeze

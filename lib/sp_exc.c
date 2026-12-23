@@ -567,6 +567,13 @@ void sp_exc_stage_name_id(sp_int id) {
   sp_pending_exc_name_id = id;
   sp_pending_exc_flags |= SP_PENDING_SYMBOL_ID;
 }
+/* Stage the raise's receiver, key, carried value or NameError#name (its text,
+   a C literal the collector never sees, interned when the carried exception
+   is built); the program's raisers and the cold lib units call these. */
+SP_COLD void sp_exc_stage_recv(sp_RbVal v) { sp_pending_exc_recv = v; sp_pending_exc_flags |= 1; }
+SP_COLD void sp_exc_stage_key(sp_RbVal v)  { sp_pending_exc_key = v;  sp_pending_exc_flags |= 2; }
+SP_COLD void sp_exc_stage_val(sp_RbVal v)  { sp_pending_exc_val = v;  sp_pending_exc_flags |= 4; }
+SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 8; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -678,16 +685,27 @@ void sp_exc_gc_scan(void *p) {
  * this return value (the sp_RbVal of the stored array) to satisfy
  * `e.set_backtrace(bt)` in a chain. */
 sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
+  int from_locs = sp_exc_bt_arg_locations;
+  void *locs = sp_exc_bt_arg_locs;
+  sp_exc_bt_arg_locations = 0;
+  sp_exc_bt_arg_locs = NULL;
   SP_GC_ROOT(e);
   SP_GC_ROOT(bt);
+  SP_GC_ROOT(locs);
   sp_gc_wb((void *)e);   /* the receiver may be old; bt is not */
   e->backtrace = bt;
   e->bt_frames = NULL;
-  /* (a nil one is nil, not the raise point's; Locations are answered again) */
-  e->raise_site = bt && sp_exc_bt_arg_locations ? &sp_raise_site_none : NULL;
-  sp_exc_bt_arg_locations = 0;
-  e->has_bt_locs = 0;   /* (the Locations are made again of the new one) */
-  e->bt_locs = sp_box_nil();
+  if (bt && from_locs) {
+    e->raise_site = &sp_raise_site_none;
+    e->has_bt_locs = locs != NULL;
+    e->bt_locs = locs ? sp_box_obj(locs, SP_BUILTIN_POLY_ARRAY) : sp_box_nil();
+    return locs ? e->bt_locs : sp_box_obj(bt, SP_BUILTIN_STR_ARRAY);
+  }
+  e->raise_site = NULL;
+  if (bt) {
+    e->has_bt_locs = 0;
+    e->bt_locs = sp_box_nil();
+  }
   return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
 }
 /* cls_name is rodata -- every caller passes a bare literal, and the scan below
@@ -744,8 +762,8 @@ sp_Exception *sp_exc_new(const char *cls_name, const char *msg) {
   if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
   return sp_exc_new_impl(cls_name, msg, _one_h, 1);
 }
-/* Exception#==: same class and message (CRuby value equality); #equal?
-   stays pointer identity at the emit site. */
+/* Exception#==: same class, message and backtrace (CRuby value equality);
+   #equal? stays pointer identity at the emit site. */
 sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
   if (a == b) return 1;
   if (!a || !b) return 0;
@@ -754,7 +772,16 @@ sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
      UncaughtThrowError alone leaves its stored message nil and renders
      "uncaught throw :tag" lazily, so Ruby sees two of them as equal whatever
      the tag. We keep the rendered text in ->msg, so skip it for that class
-     (#3098). Backtraces are empty here by design, see docs/limitations.md. */
+     (#3098). */
+  /* the backtraces as #backtrace answers them (one set by #set_backtrace,
+     a raised one's frame, none): CRuby compares them with ==, so an
+     exception given a backtrace differs from one given none, and two
+     raised at different lines differ; compared by class and message alone,
+     `one.set_backtrace [..]; one == two` was true */
+  { SP_GC_ROOT(a); SP_GC_ROOT(b);
+    sp_StrArray *ab = sp_exc_backtrace(a); SP_GC_ROOT(ab);
+    sp_StrArray *bb = sp_exc_backtrace(b);
+    if (!sp_StrArray_eq(ab, bb)) return 0; }
   if (a->cls_name && strcmp(a->cls_name, "UncaughtThrowError") == 0) return 1;
   /* a deferred message is CRuby's NameError::message, equal to another for the
      same receiver and name, without building either text */
@@ -1075,6 +1102,22 @@ sp_int sp_errno_num(const char *cls) {
   /* a name the platform has no number for is CRuby's Errno 0 class */
   return strncmp(cls, "Errno::", 7) ? -1 : 0;
 }
+/* `klass::Errno` on a Class value: the number of the Errno class it is or
+   descends from (sp_syserr_kind), as CRuby reads the class's own or
+   inherited constant; NameError off the family, where CRuby finds no
+   constant Errno of the class (the top-level module is none of a class's,
+   and SystemCallError itself defines none). `plain` lists, ending in -1,
+   the program's classes named into Errno that are no exceptions (`class
+   Errno::Mine; end`), whose names alone would read as Errno classes'. */
+sp_int sp_class_errno_const(sp_Class k, const char *(*to_s)(sp_Class), const int *plain) {
+  const char *cn = to_s(k);
+  sp_int num = 0;
+  int off = 0;
+  for (; plain && *plain >= 0; plain++) off |= *plain == k.cls_id;
+  if (!off && cn && sp_syserr_kind(cn, &num) == SP_SYSERR_NUM) return num;
+  sp_exc_stage_recv(sp_box_class(k));   /* (NameError#receiver: the class asked) */
+  sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s::Errno", cn ? sp_exc_cls_display(cn) : ""));
+}
 /* Where class `cls` stands in the SystemCallError family, walking its user
    and builtin parents: SP_SYSERR_NUM when it is (or descends from) an Errno
    class, whose number goes to *num; SP_SYSERR_BASE for SystemCallError
@@ -1085,7 +1128,8 @@ sp_int sp_errno_num(const char *cls) {
    family. */
 int sp_syserr_kind(const char *cls, sp_int *num) {
   const char *cn = sp_exc_canonical_name(cls);
-  for (int depth = 0; depth < 30 && cn; depth++) {
+  /* (a class's ancestry ends: no depth to cap) */
+  for (int depth = 0; cn; depth++) {
     /* a class of the program named into Errno (`class Errno::Mine <
        Errno::ENOENT`) reads its parent's number, as CRuby reads the
        inherited Errno constant */
@@ -1602,6 +1646,7 @@ SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
 SP_TLS int sp_exc_bt_arg_locations = 0;
+SP_TLS void *sp_exc_bt_arg_locs = NULL;
 SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s) {
   sp_raise_site = s;
   sp_raise_cls("ZeroDivisionError", "divided by 0");
@@ -2055,8 +2100,9 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
 
 /* ---- Raising: sp_raise_cls and what it calls ---------------------------
    Moved from spinel_rt.h beside the handler stacks it walks, so that a
-   program does not compile them. The at_exit hooks stay in the TU, which
-   installs its drain here (sp_at_exit_run_fn); the symbol interner is the
+   program does not compile them. The at_exit table stays in the TU, which
+   installs its drain here (sp_at_exit_run_fn, which hands the table to
+   sp_at_exit_drain at the end of this file); the symbol interner is the
    TU's too (sp_json_sym_intern_fn, set by its sp_tu_init). */
 #include <ctype.h>
 #include <stdio.h>
@@ -2089,6 +2135,8 @@ void sp_exc_take_backtrace(sp_Exception *e) {
   /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
      it by set_backtrace is raised as a copy, sp_raise_exc) */
   if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
+  e->has_bt_locs = 0;   /* (those kept over a set_backtrace(nil) are an earlier raise's) */
+  e->bt_locs = sp_box_nil();
 #if SP_BT_AVAILABLE
   /* (a debug build's: the frames, kept as they are and named when the
      backtrace is read, sp_exc_backtrace: naming them starts atos or
@@ -2190,6 +2238,36 @@ void sp_mark_brk_vals(void) {
 void sp_mark_proc_homes(void) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
 }
+/* The rest of the roots the generated unit's sp_re_mark_globals hands the
+   collector, in its order: the three groups above, the main fiber's storage,
+   and the global Strings, `$-i` and `$/` (whose slots are the archive's and
+   the program's one definition) and the unit's own `$0` and `$\` (static in
+   each unit, so passed in). Here, the hook no longer compiles sp_mark_string
+   and a verify-phase test per group into every program. Each group is named
+   as the hook names its own under verify (#3404); the hook names the first,
+   "globals:exceptions", before the call. */
+void sp_mark_fiber_root_storage(void);   /* lib/sp_fiber.c */
+extern const char *sp_argf_inplace;      /* lib/sp_cold.c */
+void sp_mark_rt_late_roots(const char *program_name, const char *ors) {
+#define SP_LATE_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
+  sp_mark_in_flight_exceptions();
+  SP_LATE_PHASE("globals:proc-homes");
+  sp_mark_proc_homes();
+  SP_LATE_PHASE("globals:break-values");
+  sp_mark_brk_vals();
+  SP_LATE_PHASE("globals:fiber-storage");
+  sp_mark_fiber_root_storage();
+  /* $0 is a heap string held by the unit's static and by nothing the program
+     can name (a full string sweep freed it once, and later reads came from
+     whatever the slot held next); sp_str_empty and the literal it starts as
+     are not heap strings, and sp_mark_string skips those. */
+  SP_LATE_PHASE("globals:program-name");
+  sp_mark_string(program_name);
+  sp_mark_string(sp_rs);
+  sp_mark_string(sp_argf_inplace);
+  sp_mark_string(ors);
+#undef SP_LATE_PHASE
+}
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
    or one made for it, with the cause it was raised with. */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause) {
@@ -2252,10 +2330,10 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
     if (strncmp(msg, pfx, 23) == 0) p = msg + 23;
     else if (strncmp(msg, "private constant ", 17) == 0) p = msg + 17;
     else return NULL;
-    while (p[n] && (isalnum((unsigned char)p[n]) || p[n] == '_' || p[n] == ':')) n++;
-    /* (of `Q::NAME` the last segment: the message names the scope too) */
-    for (size_t i = n; i > 0; i--)
-      if (p[i - 1] == ':') { p += i; n -= i; break; }
+    /* (of `Q::NAME` the segment after the last `::`: the message names the
+       scope too, which may print as no constant does, `#<Class:0x...>`) */
+    for (const char *q = p; (q = strstr(q, "::")); q += 2) p = q + 2;
+    while (p[n] && (isalnum((unsigned char)p[n]) || p[n] == '_')) n++;
     if (n == 0) return NULL;
     np = p;
   }
@@ -2325,10 +2403,10 @@ void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
    landing pad reads the class and message from the slots, and restores the
    root watermark itself. With no handler armed there is nothing to jump to,
    so the caller's report stands and the process dies as before. */
-void sp_raise_stack_overflow(void) {
+static void sp_raise_from_fault(const char *cls, const char *msg) {
   if (sp_exc_top <= 0) return;   /* nothing armed: let the handler report */
-  sp_exc_msg[sp_exc_top-1] = (&("\xff" "stack level too deep")[1]);
-  sp_exc_cls[sp_exc_top-1] = "SystemStackError";
+  sp_exc_msg[sp_exc_top-1] = msg;
+  sp_exc_cls[sp_exc_top-1] = cls;
   sp_exc_obj[sp_exc_top-1] = NULL;
   sp_pending_exc_obj = NULL;
   sp_pending_cause = NULL;
@@ -2336,7 +2414,7 @@ void sp_raise_stack_overflow(void) {
   sp_inflight_cause = NULL;
   sp_explicit_cause = NULL;
   sp_explicit_cause_set = 0;
-  sp_last_exc_cls = "SystemStackError";
+  sp_last_exc_cls = cls;
   sp_unwind_kind = SP_UNWIND_NONE;
   sp_handler_stacks_unwind();
   sp_poly_recur_unwind();
@@ -2352,6 +2430,17 @@ void sp_raise_stack_overflow(void) {
   }
 #endif
   longjmp(sp_exc_stack[sp_exc_top-1], 1);
+}
+void sp_raise_stack_overflow(void) {
+  sp_raise_from_fault("SystemStackError", (&("\xff" "stack level too deep")[1]));
+}
+/* A release build read or wrote through nil's NULL in the program's or the
+   runtime's own code (the fault handler in sp_fiber.c decides that): the
+   call on nil CRuby rejects with NoMethodError. The handler knows neither
+   the method nor the receiver's expression, so the message names neither;
+   a --debug build checks the receiver before the call and names it. */
+void sp_raise_null_fault(void) {
+  sp_raise_from_fault("NoMethodError", (&("\xff" SP_NULL_FAULT_MSG)[1]));
 }
 /* Whether `obj` is on the cause chain that starts at `c` (c itself
    included). The walk stops at a cycle that does not pass through `obj`. */
@@ -2690,6 +2779,30 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
 #endif
   } }
 
+/* Raise StopIteration carrying the iteration's return value as #result. Built as
+   a carried object so a `rescue StopIteration => e` binding reads e.result; a
+   generator supplies the value, a plain past-the-end #next raises with nil. */
+SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
+  /* Marker-prefixed message: sp_mark_string reads msg[-1] as the GC marker, so a
+     bare rodata literal would be an out-of-bounds read at a section edge. */
+  const char *msg = (&("\xff" "iteration reached an end")[1]);
+  /* The caller can hand us a freshly built #result. Both exception
+     allocation and a reopened initialize can collect. */
+  SP_GC_ROOT_RBVAL(result);
+  sp_Exception *e = sp_exc_new("StopIteration", msg);
+  SP_GC_ROOT(e);
+  /* this object is made here, so a program's reopened initialize runs on it
+     now (sp_raise_cls does it for the objects it makes) */
+  if (sp_user_exc_reinit_fn && sp_user_exc_reinit_fn("StopIteration", msg, e)) {
+    msg = sp_msg_heapify(sp_exc_message(e));
+    SP_GC_ROOT_STR(msg);
+  }
+  sp_gc_wb(e);
+  e->result = result;
+  sp_pending_exc_obj = (void *)e;
+  sp_raise_cls("StopIteration", msg);
+}
+
 /* ---- Arming, protecting and resuming: the rest of the handler-stack
    operations a program used to compile (the fiber trampoline's base frame,
    rb_protect, a fiber's re-raise into its resumer, the unwind through
@@ -2755,6 +2868,11 @@ void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
 #endif
   memcpy(sp_exc_stack[sp_exc_top], b, sizeof(jmp_buf)); sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; }
+void sp_exc_disarm(void)       { if (sp_exc_top > 0) sp_exc_top--; }
+/* The innermost handler's class, message and object */
+const char *sp_exc_cur_cls(void) { return sp_exc_top > 0 ? sp_exc_cls[sp_exc_top-1] : sp_str_empty; }
+const char *sp_exc_cur_msg(void) { return sp_exc_top > 0 ? sp_exc_msg[sp_exc_top-1] : sp_str_empty; }
+void *sp_exc_cur_obj(void)       { return sp_exc_top > 0 ? sp_exc_obj[sp_exc_top-1] : NULL; }
 /* The object a message-only or class-only raise delivers, built here so it can take a cause: the program's
    #initialize runs, as it does for a raise that makes its object later (sp_raise_cls). */
 static sp_Exception *sp_exc_new_for_raise(const char *cls, const char *msg) {
@@ -2938,4 +3056,130 @@ void sp_trap_call(sp_Proc *p, int no) {
   sp_unwind_restore(&state);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
   sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg);
+}
+
+/* Backtrace captured at the most recent raise (for Exception#backtrace).
+   A release build has no frames to format: it answers its raise point's
+   (sp_raise_site_trace), or none. */
+sp_StrArray *sp_backtrace_captured(void) {
+#if SP_BT_AVAILABLE
+  if (sp_bt_enabled) return sp_bt_format(sp_bt_buf, sp_bt_n);
+#endif
+  return sp_raise_site_trace();
+}
+void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
+/* Run the at_exit hooks, most recently registered first, and answer the status
+   the process should end with. `status` in is what the terminating path would
+   have used on its own (0 falling off main's end, N for `exit N`, 1 for abort
+   or an uncaught raise); a hook that ends the program replaces it, and the
+   last such hook wins -- which is CRuby's rule: `exit 7` in a hook makes the
+   program exit 7, and a hook raising anything else makes it exit 1.
+
+   Each hook runs under its own protect frame -- the same sequence the ext-host
+   `<init>_try` helper arms (src/codegen.c) -- because that is what CRuby does:
+   every end proc runs inside its own rb_protect, so a hook that exits, aborts
+   or raises ends THAT hook and the ones after it still run. Without the frame
+   `exit` inside a hook would take sp_exit_raise's direct branch and kill the
+   process from inside this loop, and an uncaught error waiting to be printed
+   after the drain would be lost with it. On a landing the frame's own exception
+   is read out of the slot it was stored in: a SystemExit gives the new status,
+   anything else is printed where it happened -- CRuby prints a hook's error at
+   once, before the remaining hooks run -- and leaves the status 1.
+
+   Each hook is also popped off the table BEFORE it is called, so a hook that
+   registers another one during the drain gets it run (CRuby does too), and no
+   hook can run twice. The popped hook is rooted for the duration of its call:
+   the table is the collector's only handle on it, and the pop takes that handle
+   away.
+
+   Each hook reads `$!` as the exception ending the program, or as the last
+   hook's that raised or exited, and nil when there is none: it starts with
+   that one as the only exception being handled, so a raise in it takes that
+   one as its cause too, as in CRuby.
+
+   The table is the program's (spinel_rt.h, static: one per TU), so the TU
+   hands over its pop, which answers 0 once the table is empty and otherwise
+   the hook it took (NULL for an empty slot), and `begin`, which starts a hook
+   with `$!` as above (its helpers are the TU's inline ones). The drain itself
+   is here rather than in the header so that it is compiled once, with the
+   archive, and not again by every program; SP_COLD: it runs once, at exit,
+   and cc optimizes it for size. */
+SP_COLD int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(void)) {
+  /* The hooks run at top level. A raise that reached here unhandled, or an exit
+     from inside a walk, abandoned whatever walk it was inside; drop the frames
+     it left, or the first hook to inspect or compare that same object is told
+     it is already inside it. */
+  sp_poly_recur_pop(0);
+  /* The hooks run at termination, where the path that got here has left its own
+     raise in the pending slots. Clear them, or the first `raise` inside a hook
+     binds the TERMINATING exception instead of its own: sp_raise_cls' recovery
+     guards read sp_pending_exc_obj and take it as the object being raised. */
+  sp_pending_exc_obj = NULL; sp_pending_cause = NULL; sp_inflight_cause = NULL;
+  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
+  /* A raise another thread queued on main, behind the exit or the raise that
+     is ending the program, is taken here, once, before any hook runs: it is
+     then the exception the program ends with (the hooks read it as `$!`, it is
+     printed after them, and the status is 1), as CRuby's cleanup checks main's
+     interrupts once before its end procs. Left queued, it came up at the first
+     wait inside a hook and cut that hook short. Only with no handler frame:
+     the raise ends the program by the uncaught path, which comes back here.
+     After the slots above are cleared, or the raise takes the exception
+     ending the program as its own object. */
+  if (sp_exc_top == 0 && sp_exit_check_ints_fn) sp_exit_check_ints_fn();
+  /* setjmp: `st` is written on the landing path and read after it. */
+  volatile int st = status;
+  sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */
+  for (;;) {
+    sp_Proc *h;
+    if (!pop(&h)) break;
+    SP_GC_ROOT(h);
+    if (!h) continue;
+    /* Every hook starts from an empty proc-return / break / catch state, the
+       way CRuby's end procs do: it has unwound the whole program before the
+       first one runs, and a hook that ends by raising has unwound itself
+       before the next one does. So a `break` or `throw` from a hook, or a
+       `return` through a proc that escaped a method an earlier hook raised
+       out of, MISSES and raises what CRuby raises -- LocalJumpError,
+       UncaughtThrowError -- instead of longjmping into a C frame that has
+       already returned. (A `return` written in the hook itself is compiled
+       as the block's own return and never reaches these stacks.) Only the
+       exception stack is left alone: this loop's own frame is on it. */
+    sp_proc_ret_head = NULL; sp_brk_top = 0; sp_catch_top = 0;
+    begin();
+    /* The check every other arm of this stack has. It cannot fire here --
+       every path into the drain arrives with the exception stack empty -- but
+       an arm without it is the one a reader has to reason about. */
+    sp_exc_check_depth();
+    sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+    sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      sp_proc_call(h, 0, args);
+      sp_exc_top--;
+      continue;
+    }
+    sp_exc_top--;
+    sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+    { const char *ecls = sp_exc_cls[sp_exc_top];
+      const char *emsg = sp_exc_msg[sp_exc_top];
+      void *eobj = sp_exc_obj[sp_exc_top];
+      SP_GC_ROOT_STR(emsg);   /* printing formats a backtrace, which allocates */
+      SP_GC_ROOT(eobj);
+      if (ecls && sp_exc_cls_matches(ecls, "SystemExit")) st = sp_exc_exit_status(eobj);
+      else {
+        sp_StrArray *ebt = eobj ? sp_exc_backtrace((sp_Exception *)eobj) : NULL;
+        if (!ebt) ebt = sp_backtrace_captured();
+        SP_GC_ROOT(ebt);
+        sp_exc_print_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt);
+        st = 1;
+      }
+      /* the hooks after this one read it as `$!` */
+      sp_at_exit_errinfo = sp_exc_ending_obj(ecls ? ecls : "RuntimeError", emsg, eobj, sp_pending_cause);
+      sp_pending_cause = NULL;
+    }
+  }
+  /* then the finalizers still registered, as CRuby's ruby_finalize runs them:
+     after the at_exit hooks, before the process's own exit handlers tear the
+     C world down (a library's static destructors among them) */
+  sp_fin_run_exit();
+  return st;
 }

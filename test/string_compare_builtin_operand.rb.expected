@@ -1,0 +1,35 @@
+comparison of String with Regexp failed
+comparison of String with Time failed
+comparison of String with Rational failed
+comparison of String with Complex failed
+comparison of String with Integer failed
+comparison of String with Proc failed
+comparison of String with IO failed
+comparison of String with Class failed
+comparison of String with Module failed
+comparison of String with Range failed
+comparison of String with MatchData failed
+comparison of String with Method failed
+comparison of String with Enumerator failed
+comparison of String with Exception failed
+comparison of String with Object failed
+comparison of String with Regexp failed
+comparison of String with Time failed
+comparison of String with Rational failed
+false
+comparison of String with Class failed
+comparison of String with Regexp failed
+comparison of String with Rational failed
+"c"
+"b"
+comparison of String with Regexp failed
+true
+comparison of String with 1 failed
+comparison of String with Array failed
+true
+"y"
+"b"
+comparison of MatchData with String failed
+comparison of String with nil failed
+comparison of String with nil failed
+min argument must be less than or equal to max argument

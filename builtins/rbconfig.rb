@@ -22,9 +22,10 @@ module RbConfig
     "TEENY" => RUBY_VERSION.split(".")[2], "PATCHLEVEL" => RUBY_PATCHLEVEL.to_s,
     # the Unicode the runtime's tables are generated from (lib/sp_grapheme_tab.h)
     "UNICODE_VERSION" => "17.0.0", "UNICODE_EMOJI_VERSION" => "17.0",
-    "EXEEXT" => "", "DLEXT" => (__darwin ? "bundle" : "so"),
+    "EXEEXT" => "", "EXECUTABLE_EXTS" => "", "DLEXT" => (__darwin ? "bundle" : "so"),
     "SOEXT" => (__darwin ? "dylib" : "so"), "LIBEXT" => "a",
     "host" => __plat, "target" => __plat, "ruby_install_name" => "ruby",
+    "RUBY_INSTALL_NAME" => "ruby",
     "CC" => "cc", "AR" => "ar", "STRIP" => "strip",
     "prefix" => "/usr/local", "bindir" => "/usr/local/bin", "libdir" => "/usr/local/lib",
     "rubylibprefix" => "/usr/local/lib/ruby",

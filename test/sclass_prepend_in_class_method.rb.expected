@@ -1,0 +1,24 @@
+"Dog x!"
+"Dog a!Dog b?"
+false
+"Loud(Dog x!)"
+"Loud(Dog a!)Loud(Dog b?)"
+:only
+"map y!"
+"Loud(map y!)"
+:only
+true
+false
+"Cat z"
+:only
+can't modify frozen Class: Cow
+can't modify frozen Class: Hen
+"Cow m"
+false
+false
+"Pig o!"
+:only
+"Loud(Pig o!)"
+can't modify frozen Class: Owl
+"Owl h"
+false

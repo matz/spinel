@@ -1,0 +1,5 @@
+4.0
+"abc"
+"3"
+undefined method 'attribute' for an instance of String
+:string

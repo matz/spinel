@@ -1,0 +1,85 @@
+Gone
+undefined method 'code=' for an instance of Gone
+undefined method 'code=' for an instance of Gone
+undefined method 'code=' for an instance of Gone
+undefined method 'code=' for an instance of Gone
+nil
+Below
+undefined method 'code=' for an instance of Below
+undefined method 'code=' for an instance of Below
+undefined method 'code=' for an instance of Below
+undefined method 'code=' for an instance of Below
+nil
+Removed
+undefined method 'code=' for an instance of Removed
+undefined method 'code=' for an instance of Removed
+undefined method 'code=' for an instance of Removed
+undefined method 'code=' for an instance of Removed
+nil
+Kept
+4
+IOError
+undefined method 'code=' for an instance of IOError
+undefined method 'code=' for an instance of IOError
+undefined method 'code=' for an instance of IOError
+undefined method 'code=' for an instance of IOError
+undefined method 'code' for an instance of IOError
+false
+true
+undefined method 'note=' for an instance of Quiet
+1
+nil
+0
+[]
+5
+3
+5
+nil
+undefined method 'a=' for an instance of IOError
+1
+nil
+nil
+0
+nil
+nil
+undefined method 'size=' for an instance of IncUndone
+undefined method 'size=' for an instance of IncUndone
+nil
+undefined method 'size=' for an instance of IncDropped
+undefined method 'size=' for an instance of IncDropped
+nil
+undefined method 'size=' for an instance of PreFront
+undefined method 'size=' for an instance of PreFront
+nil
+undefined method 'size=' for an instance of BelowSized
+undefined method 'size=' for an instance of BelowSized
+nil
+[]
+{}
+5
+"s"
+1
+undefined method 'height=' for an instance of Returns
+undefined method 'height=' for an instance of Returns
+undefined method 'height=' for an instance of Returns
+nil
+undefined method 'height=' for an instance of Given
+undefined method 'height=' for an instance of Given
+undefined method 'height=' for an instance of Given
+nil
+undefined method 'height=' for an instance of Under
+undefined method 'height=' for an instance of Under
+undefined method 'height=' for an instance of Under
+nil
+false
+true
+undefined method 'note=' for an instance of Asked
+nil
+NoMethodError
+nil
+NoMethodError
+nil
+"changed"
+"again"
+0
+true

@@ -1634,7 +1634,12 @@ sp_StrArray*sp_str_split_drop_trailing(const char*s,const char*sep){SP_GC_ROOT_S
    empties. Empty separator splits into Unicode characters, then keeps
    one empty field after them if the limit leaves room for it.
    Issue #619 puzzle 2. */
-sp_StrArray*sp_str_split_limit(const char*s,const char*sep,sp_int n){if(!s)sp_nil_recv("split");
+/* CRuby reads split's limit as a C int: one past its range is RangeError */
+void sp_split_limit_chk(sp_int n){
+  if(n>INT32_MAX||n<INT32_MIN)
+    sp_raise_cls("RangeError",sp_sprintf("integer %lld too %s to convert to 'int'",(long long)n,n<0?"small":"big"));
+}
+sp_StrArray*sp_str_split_limit(const char*s,const char*sep,sp_int n){if(!s)sp_nil_recv("split");sp_split_limit_chk(n);
   if(!sep||(sep[0]==' '&&sp_str_byte_len(sep)==1))return sp_str_split_ws_limit(s,n);
   if(n==0)return sp_str_split_drop_trailing(s,sep);
   if(n<0){sp_StrArray*a=sp_str_split(s,sep);SP_GC_ROOT(a);
@@ -1701,7 +1706,7 @@ sp_StrArray*sp_str_split_ws(const char*s){if(!s)sp_nil_recv("split");
    including when the separator comes from a variable or a limit is present.
    Positive limits preserve the unsplit remainder; negative limits retain a
    trailing empty field. */
-sp_StrArray*sp_str_split_ws_limit(const char*s,sp_int n){if(!s)sp_nil_recv("split");
+sp_StrArray*sp_str_split_ws_limit(const char*s,sp_int n){if(!s)sp_nil_recv("split");sp_split_limit_chk(n);
   if(n==0)return sp_str_split_ws(s);
   SP_GC_ROOT_STR(s);
   sp_StrArray*a=sp_StrArray_new();
@@ -2097,6 +2102,25 @@ sp_IntArray *sp_str_codepoints_all(const char *s) {
   return a;
 }
 sp_IntArray*sp_str_codepoints(const char*s){return sp_str_codepoints_all(s);}
+/* The same for a block's walk: CRuby yields what comes before a broken byte
+   sequence and raises on reaching it, so the walk ends in a -1 there, which
+   sp_codepoints_walk_at raises for. */
+sp_IntArray *sp_str_codepoints_to_broken(const char *s) {
+  SP_GC_ROOT_STR(s);
+  if (sp_str_valid_encoding(s)) return sp_str_codepoints_all(s);
+  sp_IntArray *a = sp_IntArray_new(); SP_GC_ROOT(a);
+  const char *p = s, *end = s + sp_str_byte_len(s);
+  while (p < end) {
+    uint32_t cp;
+    if ((unsigned char)*p >= 0x80 && !sp_utf8_valid_len((const unsigned char *)p, (size_t)(end - p))) {
+      sp_IntArray_push(a, -1);
+      break;
+    }
+    p += sp_utf8_decode(p, &cp);
+    sp_IntArray_push(a, (sp_int)cp);
+  }
+  return a;
+}
 static sp_StrArray *sp_str_arr_new_cap(sp_int cap) {
   sp_StrArray *a = sp_StrArray_new();
   if (cap > SP_STRARR_INLINE) {

@@ -1,0 +1,4 @@
+NameError: method 'four' for class 'A' is private
+NameError: method 'four' for class 'A' is private
+"four"
+"five"

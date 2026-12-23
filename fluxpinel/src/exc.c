@@ -228,16 +228,21 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc >= 1) fx_exc_set_msg(e, argv[0]);
 }
 
+/* An instance of the exception class k, with no initialize run. */
+static sp_RbVal fx_exc_alloc(FxClass *k) {
+  sp_Exception *e = sp_exc_new(k->name, NULL);
+  /* sp_exc_new marks a receiver and a key as recorded, for a raise of the
+     runtime; an explicit new records neither until its keywords do */
+  e->has_recv = 0;
+  e->has_key = 0;
+  return fx_exc_box(e);
+}
+
 /* k.new(*args) for an exception class k: the program's initialize if it
    has one, else the builtin one. */
 static sp_RbVal fx_exc_new(FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  sp_RbVal v = fx_exc_box(sp_exc_new(k->name, NULL));
+  sp_RbVal v = fx_exc_alloc(k);
   SP_GC_ROOT_RBVAL(v);
-  /* sp_exc_new marks a receiver and a key as recorded, for a raise of the
-     runtime; an explicit new records neither until its keywords do */
-  sp_Exception *e = (sp_Exception *)v.v.p;
-  e->has_recv = 0;
-  e->has_key = 0;
   FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
   if (init) fx_invoke_b(init, v, argc, argv, blk);
   else fx_exc_init(v, argc, argv);
@@ -269,6 +274,46 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
   return 0;
 }
 
+/* raise e, message, backtrace, for the exception e: the third argument goes
+   to set_backtrace, as in CRuby. A nil leaves the trace to the raise. */
+static void fx_exc_given_bt(sp_RbVal e, int argc, sp_RbVal *argv) {
+  if (argc < 3 || fx_undef_in(fx_lookup_class(e), fx_name_sym("set_backtrace"), 0)) return;
+  fx_send(e, "set_backtrace", 1, argv + 2);
+}
+
+/* The exception of a raise of the class klass: the klass.exception of the
+   program, where it has one, else klass.new. argv[1] is the message. */
+static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
+  const char *name = fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")) ? "exception" : "new";
+  return fx_send(klass, name, argc >= 2 ? 1 : 0, argv + 1);
+}
+
+/* Raises the exception that a raise of a, an exception or its class, gives.
+   The cause that the raise was given is held over the methods of the program
+   that make the exception and take its trace: a raise inside one of them
+   would use it up. */
+static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class) {
+  SP_GC_ROOT_RBVAL(a);
+  void *cause = sp_explicit_cause;
+  SP_GC_ROOT(cause);
+  const int set = sp_explicit_cause_set;
+  sp_explicit_cause = NULL;
+  sp_explicit_cause_set = 0;
+  /* a message is for a copy, which Exception#exception makes */
+  if (is_class) a = fx_exc_of_class(a, argc, argv);
+  else if (argc >= 2) a = fx_send(a, "exception", 1, argv + 1);
+  /* a return or break out of one of these methods goes on, with no raise */
+  if (L.ctl != FX_CTL_NONE) return;
+  if (!fx_is_exc(a)) sp_raise_cls("TypeError", "exception object expected");
+  fx_exc_given_bt(a, argc, argv);
+  if (L.ctl != FX_CTL_NONE) return;
+  fx_bt_raise(a);
+  if (L.ctl != FX_CTL_NONE) return;
+  sp_explicit_cause = cause;
+  sp_explicit_cause_set = set;
+  sp_raise_exc((sp_Exception *)a.v.p);
+}
+
 /* Kernel#raise and #fail, throw, and exit and abort. */
 static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_exit_kernel(name, argc, argv)) return 1;
@@ -278,7 +323,6 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     sp_throw_boxed(argv[0], argc == 2 ? argv[1] : sp_box_nil());
   }
   if (!FX_IS("raise") && !FX_IS("fail")) return 0;
-  (void)out;
   /* raise ..., cause: x: the runtime takes it for the next raise */
   if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash) {
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
@@ -292,23 +336,21 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no message");
   }
   if (argc == 0) sp_raise_bare();
+  if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   sp_RbVal a = argv[0];
   if (fx_is_string(a)) {
     if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
     /* an empty message stays empty, and a NUL in it stays */
     sp_raise_cls("RuntimeError", sp_exc_msg_given(sp_poly_recv_s(a, name)));
   }
-  if (fx_is_exc(a)) {
-    if (argc >= 2) fx_exc_set_msg((sp_Exception *)a.v.p, argv[1]);
-    sp_raise_exc((sp_Exception *)a.v.p);
+  const int is_class = !fx_is_exc(a);
+  if (is_class) {
+    const FxClass *k = fx_class_value(a);
+    if (!k || !fx_is_exc_class(k)) sp_raise_cls("TypeError", "exception class/object expected");
   }
-  FxClass *k = fx_class_value(a);
-  if (!k || !fx_is_exc_class(k)) sp_raise_cls("TypeError", "exception class/object expected");
-  sp_RbVal e = fx_send(a, "new", argc >= 2 ? 1 : 0, argv + 1);
-  SP_GC_ROOT_RBVAL(e);
-  if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception object expected");
-  sp_raise_exc((sp_Exception *)e.v.p);
-  return 1;   /* not reached */
+  fx_exc_raise_with(a, argc, argv, is_class);
+  *out = sp_box_nil();
+  return 1;
 }
 
 /* ---- the mark under the source of a NameError ----
@@ -622,25 +664,62 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     *out = c;
     return 1;
   }
-  /* the backtrace that the landing of the raise attached (fx_bt_land) or
-     that set_backtrace set, else nil. backtrace_locations is nil: Fluxpinel
-     has no Thread::Backtrace::Location. */
-  if (argc == 0 && (FX_IS("backtrace") || FX_IS("backtrace_locations"))) {
-    *out = e->backtrace && name[9] == 0 ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
+  /* the backtrace and Thread::Backtrace::Location array that the landing of
+     the raise attached (fx_bt_land) or that set_backtrace set, else nil. */
+  if (argc == 0 && FX_IS("backtrace")) {
+    *out = e->backtrace ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
     return 1;
   }
-  /* set_backtrace(array | string | nil) */
+  if (argc == 0 && FX_IS("backtrace_locations")) {
+    *out = fx_bt_locations(e);
+    return 1;
+  }
+  /* set_backtrace(array of String | array of Location | string | nil) */
   if (argc == 1 && FX_IS("set_backtrace")) {
+    static const char bad[] = "backtrace must be an Array of String or an Array of Thread::Backtrace::Location";
     sp_RbVal a = argv[0];
-    sp_StrArray *bt = NULL;
+    SP_GC_ROOT_RBVAL(a);
+    SP_GC_ROOT(e);
+    if (a.tag == SP_TAG_NIL) {
+      *out = sp_Exception_set_backtrace(e, NULL);
+      return 1;
+    }
     if (fx_is_string(a)) {
-      bt = sp_StrArray_new();
+      sp_StrArray *bt = sp_StrArray_new();
       SP_GC_ROOT(bt);
       fx_strs_push(bt, sp_poly_recv_s(a, name));
-    } else if (a.tag != SP_TAG_NIL) {
-      bt = sp_poly_as_str_array(a);
+      *out = sp_Exception_set_backtrace(e, bt);
+      return 1;
     }
-    *out = sp_Exception_set_backtrace(e, bt);
+    if (!fx_is_array(a)) sp_raise_cls("TypeError", bad);
+    sp_int n = sp_poly_length(a);
+    int all_locs = n > 0, all_strs = 1;
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal el = sp_poly_arr_get(a, i);
+      if (!fx_is_location(el)) all_locs = 0;
+      if (!fx_is_string(el)) all_strs = 0;
+    }
+    if (all_locs) {
+      sp_StrArray *bt = sp_StrArray_new();
+      SP_GC_ROOT(bt);
+      sp_PolyArray *locs = sp_PolyArray_new_cap(n);
+      SP_GC_ROOT(locs);
+      for (sp_int i = 0; i < n; i++) {
+        sp_RbVal el = sp_poly_arr_get(a, i);
+        SP_GC_ROOT_RBVAL(el);
+        sp_PolyArray_push(locs, el);
+        sp_RbVal s = sp_box_nil();   /* (the frame's line, whatever the program's to_s says) */
+        fx_location_core(el, "to_s", 0, NULL, NULL, &s);
+        SP_GC_ROOT_RBVAL(s);
+        fx_strs_push(bt, sp_poly_recv_s(s, "to_s"));
+      }
+      sp_exc_bt_arg_locations = 1;
+      sp_exc_bt_arg_locs = locs;
+      *out = sp_Exception_set_backtrace(e, bt);
+      return 1;
+    }
+    if (!all_strs) sp_raise_cls("TypeError", bad);
+    *out = sp_Exception_set_backtrace(e, sp_poly_as_str_array(a));   /* (a String Array is kept as given) */
     return 1;
   }
   /* the same class and message; two UncaughtThrowErrors are equal */

@@ -21,6 +21,16 @@ sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen) {
   return r;
 }
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_proc_new_meta(fn, cap, cap_scan, 0, FALSE, 0, NULL, NULL); }
+/* Call a proc with the sp_int-slot calling convention: argc values in args
+   (NULL for none), the result in the return value or _sp_proc_poly_ret. The
+   generated unit keeps this body for inlining (spinel_rt.h, SP_ARCHIVE_INLINE)
+   and calls this one where it does not; the archive calls it too. A call that
+   enters the body this way passes it no block. */
+extern SP_TLS sp_Proc *_sp_proc_blk;   /* the generated unit's (spinel_rt.h) */
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+/* A Proc as a boxed value: the program boxes one where it hands a proc on
+   as a value, which allocated it already */
+sp_RbVal sp_box_proc(void *p) { return sp_box_obj(p, SP_BUILTIN_PROC); }
 sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
   if (!p || v.tag != SP_TAG_OBJ || !v.v.p) return p;
   if (v.cls_id == SP_BUILTIN_PROC) { p->shape_of = (sp_Proc *)v.v.p; sp_gc_wb((void *)p); return p; }
@@ -37,17 +47,19 @@ sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
 /* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file
    and line of the block or lambda it was built from (sp_proc_at), a
    Symbol's to_proc its name; one with neither (a Method's to_proc, a
-   curry) prints the address alone */
+   curry) prints the address alone. The String is BINARY, as CRuby's
+   rb_block_to_s builds it. */
+static const char *sp_proc_inspect_bin(const char *s) { sp_str_mark_binary((char *)s); return s; }
 const char *sp_proc_inspect(sp_Proc *p) {SP_GC_ROOT(p);
   if (!p) return SPL("nil");
   /* (a Symbol's to_proc: its name, line -1, `#<Proc:0x...(&:upcase) (lambda)>`) */
   if (p->src_file && p->src_line < 0)
-    return sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file));
+    return sp_proc_inspect_bin(sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file)));
   if (p->src_file && !(p->cap_scan == sp_method_proc_scan && p->cap))
-    return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
-                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line);
-  return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
-                    (unsigned long long)(uintptr_t)p);
+    return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
+                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line));
+  return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
+                    (unsigned long long)(uintptr_t)p));
 }
 /* A curried Proc keeps its target's lambda-ness (#3052), as Proc#inspect
    shows it */

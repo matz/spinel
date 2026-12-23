@@ -2799,6 +2799,8 @@ static int flatten_node(const pm_node_t *node) {
     R("receiver", n->receiver);
     R("arguments", n->arguments);
     R("block", n->block);
+    /* (an `&value` block: a later rewrite may leave a BlockNode in its place) */
+    if (n->block && PM_NODE_TYPE(n->block) == PM_BLOCK_ARGUMENT_NODE) I("block_arg", 1);
     emit_call_flags(id, node);
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
@@ -3944,6 +3946,10 @@ int g_require_unread = 0;
 static int sp_has_non_boot_feature = 0;
 int sp_requires_non_boot_feature(void) {
   return sp_has_non_boot_feature;
+}
+static int sp_has_fileless_feature = 0;
+int sp_requires_fileless_feature(void) {
+  return sp_has_fileless_feature;
 }
 
 /* Note a single live flattened node of a non-builtin graph file for
@@ -5233,6 +5239,33 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
 /* Is the file whose names are being read one of the program's own, not a
    library's (sp_graph_scan_sites sets it)? */
 static int sp_names_program_file = 1;
+/* An assignment of a constant named Ruby, in any form and at any depth,
+   makes the name the program's own: builtins/ruby_module.rb is then left
+   out, and the program compiles as without it. */
+static void sp_names_ruby_assigned(SpNamesWalk *w, pm_constant_id_t id) {
+  if (sp_pm_name_is(w->p, id, "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
+}
+
+/* Is n the Symbol or the String text? */
+static int sp_names_literal(const pm_node_t *n, const char *text) {
+  const pm_string_t *s = PM_NODE_TYPE(n) == PM_SYMBOL_NODE   ? &((const pm_symbol_node_t *)n)->unescaped
+                         : PM_NODE_TYPE(n) == PM_STRING_NODE ? &((const pm_string_node_t *)n)->unescaped
+                                                             : NULL;
+  return s && pm_string_length(s) == strlen(text) && !memcmp(pm_string_source(s), text, strlen(text));
+}
+
+/* `const_set(:Ruby, x)` assigns it as `Ruby = x` does, also through send. */
+static void sp_names_ruby_const_set(SpNamesWalk *w, const pm_call_node_t *cn) {
+  if (!cn->arguments) return;
+  const pm_node_list_t *a = &cn->arguments->arguments;
+  size_t at = 0;
+  if (!sp_pm_name_is(w->p, cn->name, "const_set")) {
+    if (a->size == 0 || !sp_names_literal(a->nodes[0], "const_set")) return;
+    at = 1;
+  }
+  if (a->size == at + 2 && sp_names_literal(a->nodes[at], "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5243,6 +5276,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       /* `Class.new(Numeric)` subclasses as `class X < Numeric` does */
       const pm_call_node_t *cn = (const pm_call_node_t *)n;
       const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
+      sp_names_ruby_const_set(w, cn);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
@@ -5306,7 +5340,42 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       sp_names_const(w, "c:", ((const pm_constant_read_node_t *)n)->name);
       break;
     }
-    case PM_CONSTANT_WRITE_NODE: sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name); break;
+    case PM_CONSTANT_WRITE_NODE:
+      sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name);
+      sp_names_ruby_assigned(w, ((const pm_constant_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_TARGET_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_target_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_OPERATOR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_operator_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_OR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_or_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_AND_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_and_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_PATH_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_operator_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_OR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_or_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_AND_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_and_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_TARGET_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_target_node_t *)n)->name);
+      break;
+    case PM_PRE_EXECUTION_NODE:
+      /* a BEGIN block runs before the constants of builtins/ruby_module.rb
+         are set, so a program with one is left without them */
+      sp_names_add(w->s, "w:", "Ruby", 4);
+      break;
     case PM_CONSTANT_PATH_NODE: {
       /* `A::B` names A (its own read) and the path, not a top-level B */
       const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
@@ -7336,6 +7405,7 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
     for (int i = 0; i < nlib && ok; i++) {
       SpBootLib *b = &libs[i];
       if (b->loaded || !sp_boot_lib_named(facts, b, dyn)) continue;
+      if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);
@@ -8456,6 +8526,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   memset(&g, 0, sizeof g);
   g_require_unread = 0;
   sp_has_non_boot_feature = 0;
+  sp_has_fileless_feature = 0;
   sp_lib_dir(argv0, g.lib_dir, sizeof g.lib_dir);
   sp_graph_builtin_names(g.lib_dir);
   out_nt = nt_new_table();
@@ -8525,7 +8596,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
   if (ok) {
     sp_load_order_export(&g);
-    sp_has_non_boot_feature = g.has_native_or_core;
+    sp_has_non_boot_feature = sp_has_fileless_feature = g.has_native_or_core;
     for (int f = 1; f < g.nfile && !sp_has_non_boot_feature; f++)
       if (!(*sp_load_flags(&g, f) & (SP_FILE_BOOT | SP_FILE_BUILTIN)))
         sp_has_non_boot_feature = 1;

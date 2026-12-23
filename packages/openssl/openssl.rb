@@ -86,6 +86,7 @@ module OpenSSL
     # The peer's leaf as its DER, "" for none; and the RFC 5705 exporter,
     # 0x01 || the bytes, or "" with the reason in last_error.
     native_func :peer_cert,    [:int],                :cbinstr, "sp_ssl_peer_cert"
+    native_func :check_host,   [:int, :string],       :int,    "sp_ssl_check_host"
     native_func :export_keying_material, [:int, :string, :int, :string, :int], :string,
                 "sp_ssl_export_keying_material"
     native_func :version,      [:int],                :string, "sp_ssl_version"
@@ -305,10 +306,10 @@ module OpenSSL
     # (#9341): there is no setup step, and nothing to free. A client sends
     # them to a server that asks for a certificate.
     #
-    # verify_mode reads VERIFY_PEER until it is set, where CRuby's reads
-    # VERIFY_NONE, and a server asks for a client certificate only once the program has
-    # set it (4a in #9341): a default context here would otherwise ask every
-    # client for one, which CRuby's does not.
+    # verify_mode reads VERIFY_PEER until it is set, and a client verifies
+    # then, where CRuby's reads VERIFY_NONE and accepts any certificate: a
+    # deliberate difference (docs/limitations.md). A server asks for a client
+    # certificate only once the program has set it, as CRuby's does.
     class SSLContext
       attr_reader :verify_mode
       attr_accessor :verify_hostname
@@ -337,6 +338,7 @@ module OpenSSL
 
       def initialize(version = nil)
         @verify_mode = VERIFY_PEER
+        @setup_verify_mode = nil
         @verify_hostname = true
         @cert_store = nil
         @cert = nil
@@ -519,6 +521,20 @@ module OpenSSL
         true
       end
 
+      # CRuby's freeze sets the context up too: the mode is read here, once (to_int is asked once, as CRuby asks
+      # it), and a value that is no mode raises before the context freezes.
+      def freeze
+        return self if frozen?
+        @setup_verify_mode = checked_verify_mode
+        super
+      end
+
+      # CRuby's context cannot be copied, by dup or clone
+      def initialize_copy(other)
+        raise NoMethodError, "undefined method 'initialize_copy' for an instance of #{self.class}"
+      end
+      private :initialize_copy
+
       def alpn_select_cb=(cb)
         check_frozen
         AlpnCallback.sp_ssl_set_alpn_dispatcher(SSL.method(:alpn_dispatch)) if cb
@@ -539,6 +555,7 @@ module OpenSSL
 
       def verify_mode=(mode)
         @verify_mode = mode
+        @setup_verify_mode = nil
         @verify_mode_set = true
       end
 
@@ -562,7 +579,7 @@ module OpenSSL
         merged[:verify_mode] = VERIFY_PEER
         merged[:verify_hostname] = true
         unless params.nil?
-          mode = params[:verify_mode].to_i if params.key?(:verify_mode)
+          mode = params[:verify_mode] if params.key?(:verify_mode)
           hostname = params[:verify_hostname] ? true : false if params.key?(:verify_hostname)
           params.each { |name, value| merged[name] = value unless name == :options }
         end
@@ -659,7 +676,30 @@ module OpenSSL
       # Not CRuby's: the verify_mode SSLSocket#accept hands to the C, which is
       # VERIFY_NONE until the program sets one.
       def accept_verify_mode
-        @verify_mode_set ? @verify_mode : VERIFY_NONE
+        @verify_mode_set ? checked_verify_mode : VERIFY_NONE
+      end
+
+      # Not CRuby's name: verify_mode as the handshake takes it. CRuby keeps what was given and raises when the
+      # context is set up: nil asks for no verification, a value that is no number is a TypeError, and one outside
+      # a C int a RangeError.
+      def checked_verify_mode
+        # (only a set-up context, which is frozen, keeps it: a copy that takes a new mode reads that one)
+        return @setup_verify_mode if frozen? && !@setup_verify_mode.nil?
+        mode = @verify_mode
+        return VERIFY_NONE if mode.nil?
+        unless mode.respond_to?(:to_int)
+          name = mode == true || mode == false ? mode.to_s : mode.class
+          raise TypeError, "no implicit conversion of #{name} into Integer"
+        end
+        # (NUM2LONG's Float range, which NaN is outside too)
+        if mode.is_a?(Float) && !(mode >= -9223372036854775808.0 && mode < 9223372036854775807.0)
+          text = mode.nan? ? "NaN" : mode.infinite? ? (mode > 0 ? "Inf" : "-Inf") : format("%.10g", mode)
+          raise RangeError, "float #{text} out of range of integer"
+        end
+        value = mode.to_int
+        raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{value.class})" unless value.is_a?(Integer)
+        raise RangeError, "bignum too big to convert into 'long'" unless value.bit_length < 64
+        SSLContext.c_int_arg(value)
       end
 
       # CRuby's, and checked when it is called, as CRuby checks it: a key
@@ -821,10 +861,17 @@ module OpenSSL
       # typed ivar has no third state to start in.
       attr_accessor :sync_close
 
-      def initialize(io, context = nil)
+      # An omitted context is a new one; an explicit nil is a TypeError, as CRuby's.
+      def initialize(io, *contexts)
         super()
+        raise ArgumentError, "wrong number of arguments (given #{contexts.size + 1}, expected 1..2)" if contexts.size > 1
         @io = io
-        @context = context.nil? ? SSLContext.new : context
+        context = contexts.empty? ? SSLContext.new : contexts[0]
+        unless context.is_a?(SSLContext)
+          name = context.nil? ? "nil" : context.class
+          raise TypeError, "wrong argument type #{name} (expected OpenSSL/SSL/CTX)"
+        end
+        @context = context
         @context.setup
         SSLContext.c_int_arg(SSLContext.integer_arg(@context.verify_depth)) unless @context.verify_depth.nil?
         @handle = -1
@@ -1133,6 +1180,17 @@ module OpenSSL
         der.empty? ? nil : OpenSSL::X509::Certificate.new(der)
       end
 
+      # CRuby's: the peer's certificate names hostname, or SSLError.
+      def post_connection_check(hostname)
+        if hostname.nil? || hostname.is_a?(Symbol) || hostname.is_a?(Integer)   # (CRuby asks it ascii_only?)
+          raise NoMethodError, "undefined method 'ascii_only?' for #{hostname.nil? ? "nil" : "an instance of #{hostname.class}"}"
+        end
+        unless @handle >= 0 && Native.check_host(@handle, OpenSSL.send(:comparison_string, hostname)) == 1
+          raise SSLError, "hostname \"#{hostname}\" does not match the server certificate"
+        end
+        true
+      end
+
       # CRuby's: `length` bytes that both ends of the connection derive alike
       # from `label` and `context`, the RFC 5705 exporter (RFC 8446 7.5 under
       # TLS 1.3), which DTLS-SRTP and channel binding take their keys from. A
@@ -1259,7 +1317,7 @@ module OpenSSL
       # sends them only to a server that asks.
       def start_connect
         key = own_key
-        verify = @context.verify_mode == VERIFY_NONE ? 0 : 1
+        verify = @context.checked_verify_mode == VERIFY_NONE ? 0 : 1
         verify_hostname = @context.verify_hostname ? 1 : 0
         verify_host = ""
         if @hostname
@@ -1482,10 +1540,16 @@ module OpenSSL
       end
 
       # The SSLSocket takes the accepted socket with it when it closes, and
-      # a handshake that fails closes both before it raises.
+      # a handshake that fails closes both before it raises. A context the
+      # SSLSocket cannot be made with closes the accepted socket.
       def accept
         sock = @svr.accept
-        ssl = SSLSocket.new(sock, @ctx)
+        begin
+          ssl = SSLSocket.new(sock, @ctx)
+        rescue Exception => e
+          sock.close
+          raise e
+        end
         ssl.sync_close = true
         begin
           ssl.accept if @start_immediately

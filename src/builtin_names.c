@@ -18,8 +18,13 @@
    open-addressed hash probe returning a 192-bit trait bitset. */
 
 #define BN_TRAIT_CAP 2048u
+_Static_assert((BN_TRAIT_CAP & (BN_TRAIT_CAP - 1)) == 0 && BN_TRAIT_CAP <= 65536u, "bn_trait_ht index fits in 16 bits");
 typedef struct { const char *name; BnTraits t; } BnTraitSlot;
-static BnTraitSlot bn_trait_ht[BN_TRAIT_CAP];
+/* 8 KB fingerprinted probe table (fits in L1D): (fp16 << 16) | (slot_idx + 1),
+   0 = empty; indexes into dense bn_trait_slots[]. */
+static uint32_t bn_trait_ht[BN_TRAIT_CAP];
+static BnTraitSlot bn_trait_slots[BN_TRAIT_CAP];
+static unsigned bn_trait_nslots = 0;
 static int bn_trait_ready = 0;
 
 #define BN_TEST(t, bit) (((t).w[(bit) >> 6] & (UINT64_C(1) << ((bit) & 63))) != 0)
@@ -29,15 +34,23 @@ static void bn_trait_add_list(unsigned bit, const char *const *names, size_t n) 
   uint64_t mask = UINT64_C(1) << (bit & 63);
   for (size_t i = 0; i < n; i++) {
     const char *name = names[i];
-    unsigned h = sp_strhash(name) & (BN_TRAIT_CAP - 1);
-    for (;; h = (h + 1) & (BN_TRAIT_CAP - 1)) {
-      if (!bn_trait_ht[h].name) {
-        bn_trait_ht[h].name = name;
-        bn_trait_ht[h].t.w[w] |= mask;
+    unsigned h = sp_strhash(name);
+    uint32_t fp = h & 0xFFFF0000u;
+    unsigned slot = h & (BN_TRAIT_CAP - 1);
+    for (;; slot = (slot + 1) & (BN_TRAIT_CAP - 1)) {
+      uint32_t e = bn_trait_ht[slot];
+      if (!e) {
+        if (bn_trait_nslots >= BN_TRAIT_CAP - 1) abort();
+        unsigned idx = bn_trait_nslots++;
+        bn_trait_slots[idx].name = name;
+        bn_trait_slots[idx].t.w[w] |= mask;
+        bn_trait_ht[slot] = fp | (idx + 1);
         break;
       }
-      if (sp_streq(bn_trait_ht[h].name, name)) {
-        bn_trait_ht[h].t.w[w] |= mask;
+      if ((e & 0xFFFF0000u) != fp) continue;
+      BnTraitSlot *sl = &bn_trait_slots[(e & 0xFFFFu) - 1];
+      if (sl->name == name || sp_streq(sl->name, name)) {
+        sl->t.w[w] |= mask;
         break;
       }
     }
@@ -105,6 +118,9 @@ const char *singleton_list_name_at(int i) {
 }
 const char *method_defined_name_at(int i) { return i >= 0 && i < MDEF_N ? mdef_tbl[i].name : NULL; }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static void bn_trait_init(void) {
   BN_ADD(BN_ROUND_FAMILY, "round", "ceil", "floor", "truncate");
   BN_ADD(BN_BASIC_ARITH, "+", "-", "*", "/");
@@ -436,26 +452,38 @@ static void bn_trait_init(void) {
 }
 #undef BN_ADD
 
-static inline BnTraits bn_traits(const char *s) {
-  BnTraits z = { { 0, 0, 0 } };
-  if (!s) return z;
+static inline const BnTraits *bn_lookup(const char *s) {
+  if (!s) return NULL;
   if (!bn_trait_ready) bn_trait_init();
-  unsigned h = sp_strhash(s) & (BN_TRAIT_CAP - 1);
-  for (;; h = (h + 1) & (BN_TRAIT_CAP - 1)) {
-    const char *k = bn_trait_ht[h].name;
-    if (!k) return z;
-    if (sp_streq(k, s)) return bn_trait_ht[h].t;
+  unsigned h = sp_strhash(s);
+  uint32_t fp = h & 0xFFFF0000u;
+  unsigned slot = h & (BN_TRAIT_CAP - 1);
+  for (;; slot = (slot + 1) & (BN_TRAIT_CAP - 1)) {
+    uint32_t e = bn_trait_ht[slot];
+    if (!e) return NULL;
+    if ((e & 0xFFFF0000u) != fp) continue;
+    const BnTraitSlot *sl = &bn_trait_slots[(e & 0xFFFFu) - 1];
+    if (sl->name == s || sp_streq(sl->name, s)) return &sl->t;
   }
 }
 
 BnTraits bn_traits_of(const char *s) {
-  return bn_traits(s);
+  const BnTraits *t = bn_lookup(s);
+  BnTraits z = { { 0, 0, 0 } };
+  return t ? *t : z;
 }
 
 int bn_has(const char *s, unsigned bit) {
   if (bit >= BN_TRAIT_COUNT) return 0;
-  BnTraits t = bn_traits(s);
-  return BN_TEST(t, bit);
+  const BnTraits *t = bn_lookup(s);
+  return t ? ((t->w[bit >> 6] & (UINT64_C(1) << (bit & 63))) != 0) : 0;
+}
+
+int bn_has_any2(const char *s, unsigned b1, unsigned b2) {
+  const BnTraits *t = bn_lookup(s);
+  if (!t) return 0;
+  return (b1 < BN_TRAIT_COUNT && (t->w[b1 >> 6] & (UINT64_C(1) << (b1 & 63))) != 0) ||
+         (b2 < BN_TRAIT_COUNT && (t->w[b2 >> 6] & (UINT64_C(1) << (b2 & 63))) != 0);
 }
 
 /* `Struct.new(...)` / `Data.define(...)`: the call that builds a record
@@ -609,7 +637,10 @@ int builtin_operator_cut(const char *name, const char *gone) {
    code itself, the frame's binding, and its file's directory, which an
    eval's text answers its own */
 int is_eval_frame_reader(const char *n) {
-  return is_code_eval_name(n) || is_eval_exec_family(n) || sp_streq(n, "binding") || sp_streq(n, "__dir__");
+  const BnTraits *t = bn_lookup(n);
+  if (!t) return 0;
+  if (BN_TEST(*t, BN_CODE_EVAL_NAME) || BN_TEST(*t, BN_CLASS_EVAL_FAMILY)) return 1;
+  return sp_streq(n, "instance_exec") || sp_streq(n, "binding") || sp_streq(n, "__dir__");
 }
 
 /* The names of the calls that add to $LOAD_PATH: Array's pushes and concat. */
@@ -661,8 +692,9 @@ const char *boxed_thread_method_fn(const char *n, int argc) {
    reflections, the method lookups and sends, a block run with the object as
    self, an Enumerator or Method made of it */
 int is_object_reach_reflection(const char *n) {
-  return n && (is_ivar_reflection_name(n) || is_unspelled_ivar_writer(n) || is_instance_eval_family(n) ||
-               is_method_name_reflection(n) || is_object_receiver_handoff(n));
+  const BnTraits *t = bn_lookup(n);
+  return t && (BN_TEST(*t, BN_IVAR_REFLECTION_NAME) || BN_TEST(*t, BN_UNSPELLED_IVAR_WRITER) ||
+               BN_TEST(*t, BN_METHOD_NAME_REFLECTION) || BN_TEST(*t, BN_OBJECT_RECEIVER_HANDOFF));
 }
 /* The methods whose CRuby answer turns on the name they are given: a
    NameError for one not allowed as a name of its kind, or for one that is
@@ -673,10 +705,13 @@ int is_object_reach_reflection(const char *n) {
    names, and ruby2_keywords. (The method lookups by name, instance_method
    and method, are the call plan's cu_lookup_by_name.) */
 int is_name_checked_call(const char *n) {
-  return n && (is_reflective_access(n) || is_const_query_name(n) || is_const_visibility_name(n) ||
-               is_cvar_defined_name(n) || is_ivar_reflection_name(n) ||
-               is_method_list_call(n) || is_alias_method_name(n) || visibility_of_name(n) ||
-               class_method_vis_of_name(n) || sp_streq(n, "ruby2_keywords"));
+  if (!n) return 0;
+  const BnTraits *t = bn_lookup(n);
+  if (t && (BN_TEST(*t, BN_REFLECTIVE_ACCESS) || BN_TEST(*t, BN_IVAR_REFLECTION_NAME)))
+    return 1;
+  return is_const_query_name(n) || is_const_visibility_name(n) ||
+         is_cvar_defined_name(n) || is_method_list_call(n) || is_alias_method_name(n) ||
+         visibility_of_name(n) || class_method_vis_of_name(n) || sp_streq(n, "ruby2_keywords");
 }
 
 /* A method name written as an identifier: a letter or `_` (or a non-ASCII byte) then letters, digits and `_`,
@@ -730,6 +765,9 @@ ClassSuperArm class_super_arm(const char *n) {
     { "instance_variable_set", CSA_IVAR_SET },
     { "instance_variable_defined?", CSA_IVAR_DEFINED_P },
     { "name", CSA_TEXT }, { "to_s", CSA_TEXT }, { "inspect", CSA_TEXT },
+    { "instance_methods", CSA_INSTANCE_METHODS }, { "public_instance_methods", CSA_INSTANCE_METHODS },
+    { "private_instance_methods", CSA_INSTANCE_METHODS }, { "protected_instance_methods", CSA_INSTANCE_METHODS },
+    { "included_modules", CSA_INCLUDED_MODULES },
   };
   if (!n) return CSA_NONE;
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -979,11 +1017,30 @@ int is_runtime_const_name(const char *n) {
   return n && (bn_has(n, BN_RUNTIME_CONST_NAME) || !strncmp(n, "RUBY_", 5));
 }
 
+const int builtin_mixin_module_ids[BUILTIN_MIXIN_MODULE_COUNT] = {
+  SP_BCLS_COMPARABLE, SP_BCLS_ENUMERABLE, SP_BCLS_KERNEL, SP_BCLS_MATH };
+
 /* A builtin module the ancestors tables list by its (negative) builtin id
    (Comparable, Enumerable, Kernel, Math): that id, 0 for any other name */
 int builtin_mixin_module_id(const char *n) {
-  int id = n ? builtin_class_id(n) : 0;
-  return id == -114 || id == -115 || id == -119 || id == -130 ? id : 0;
+  if (!n) return 0;
+  switch (n[0]) {
+    case 'C': return sp_streq(n, "Comparable") ? SP_BCLS_COMPARABLE : 0;
+    case 'E': return sp_streq(n, "Enumerable") ? SP_BCLS_ENUMERABLE : 0;
+    case 'K': return sp_streq(n, "Kernel")     ? SP_BCLS_KERNEL     : 0;
+    case 'M': return sp_streq(n, "Math")       ? SP_BCLS_MATH       : 0;
+    default:  return 0;
+  }
+}
+
+const char *builtin_mixin_module_name(int id) {
+  switch (id) {
+    case SP_BCLS_COMPARABLE: return "Comparable";
+    case SP_BCLS_ENUMERABLE: return "Enumerable";
+    case SP_BCLS_KERNEL:     return "Kernel";
+    case SP_BCLS_MATH:       return "Math";
+    default:                 return NULL;
+  }
 }
 
 /* Does the builtin class of id `bid`, or a builtin class above it, mix in
@@ -1077,6 +1134,9 @@ int builtin_enumerable_arity(const char *m, int *out) {
 int builtin_enumerable_owns(const char *cls, const char *m) {
   int a;
   if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash") || sp_streq(cls, "Range"))) return 0;
+  /* a Range's wrapper serves these three; the table leaves them out for Hash's sake */
+  if (sp_streq(cls, "Range") && (sp_streq(m, "take_while") || sp_streq(m, "drop_while") || sp_streq(m, "cycle")))
+    return !builtin_method_known(cls, m);
   return !builtin_method_known(cls, m) && builtin_enumerable_arity(m, &a);
 }
 
@@ -1198,10 +1258,10 @@ int array_unseen_add_kind(const char *n) {
    force; `first`) are a subset of these. */
 int is_lazy_forcing_name(const char *n, int block, int argc) {
   if (!n) return 0;
-  BnTraits t = bn_traits(n);
-  if (BN_TEST(t, BN_LAZY_FORCING_ALWAYS)) return 1;
+  const BnTraits *t = bn_lookup(n);
+  if (t && BN_TEST(*t, BN_LAZY_FORCING_ALWAYS)) return 1;
   if (argc > 0 && sp_streq(n, "find_index")) return 1;
-  return block && BN_TEST(t, BN_LAZY_FORCING_BLOCK);
+  return block && t && BN_TEST(*t, BN_LAZY_FORCING_BLOCK);
 }
 
 /* `Array.new(...)`, by its receiver's constant name and the method */
@@ -1248,18 +1308,18 @@ int is_dir_blockless_iter(const char *n) {
    ones IO answers itself, which the names table does not list: a File as
    self writes to the file) */
 int kernel_function_ignores_self(const char *m) {
-  BnTraits t = bn_traits(m);
-  return BN_TEST(t, BN_KERNEL_MODULE_FUNCTION) && !BN_TEST(t, BN_KERNEL_FN_USES_SELF);
+  const BnTraits *t = bn_lookup(m);
+  return t && BN_TEST(*t, BN_KERNEL_MODULE_FUNCTION) && !BN_TEST(*t, BN_KERNEL_FN_USES_SELF);
 }
 
 /* The module that defines m, one of Object's own methods every object
    answers: BasicObject for the few it defines, Kernel for the rest; NULL
    for a name that is none of them */
 static const char *builtin_object_method_owner(const char *m) {
-  if (!m) return NULL;
-  BnTraits t = bn_traits(m);
-  if (BN_TEST(t, BN_OBJ_OWNER_BASIC)) return "BasicObject";
-  return BN_TEST(t, BN_OBJ_OWNER_KERN) ? "Kernel" : NULL;
+  const BnTraits *t = bn_lookup(m);
+  if (!t) return NULL;
+  if (BN_TEST(*t, BN_OBJ_OWNER_BASIC)) return "BasicObject";
+  return BN_TEST(*t, BN_OBJ_OWNER_KERN) ? "Kernel" : NULL;
 }
 
 /* Is m one of Object's own methods every object answers? */
@@ -1281,8 +1341,8 @@ int builtin_module_method_known(const char *m) {
    define_method replaces it? builtin_object_method_known asks only the
    public ones the owner facts list. */
 int is_object_method_name(const char *nm) {
-  BnTraits t = bn_traits(nm);
-  return BN_TEST(t, BN_OBJECT_METHOD_NAME) || BN_TEST(t, BN_KERNEL_PRIVATE);
+  const BnTraits *t = bn_lookup(nm);
+  return t && (BN_TEST(*t, BN_OBJECT_METHOD_NAME) || BN_TEST(*t, BN_KERNEL_PRIVATE));
 }
 
 /* The private methods of builtin_private_method, by the class or module that defines them, read from
@@ -1425,8 +1485,8 @@ const char *const struct_core_names[] = { "members", "to_h", "deconstruct", "dec
 int is_struct_core_name(const char *n, int kind) {
   if (!n || !kind) return 0;
   if (sp_streq(n, "with")) return kind == 2;
-  BnTraits t = bn_traits(n);
-  return BN_TEST(t, BN_STRUCT_CORE_NAMES) || (kind == 1 && BN_TEST(t, BN_STRUCT_NAMES));
+  const BnTraits *t = bn_lookup(n);
+  return t && (BN_TEST(*t, BN_STRUCT_CORE_NAMES) || (kind == 1 && BN_TEST(*t, BN_STRUCT_NAMES)));
 }
 /* The calls that may set an ivar by a name they are handed: the send
    family, which can call a writer, and instance_variable_set */
@@ -1435,10 +1495,11 @@ const char *const dyn_ivar_set_names[] = { "send", "__send__", "public_send", "i
    list of its methods: one that answers the whole program (2), or one a
    receiver's own chain decides (3) */
 int is_method_presence_query(const char *n) {
-  BnTraits t = bn_traits(n);
-  if (BN_TEST(t, BN_METHOD_PRESENCE_BY_NAME)) return 1;
-  if (BN_TEST(t, BN_METHOD_PRESENCE_LISTS)) return 2;
-  return BN_TEST(t, BN_METHOD_PRESENCE_CHAIN_LISTS) ? 3 : 0;
+  const BnTraits *t = bn_lookup(n);
+  if (!t) return 0;
+  if (BN_TEST(*t, BN_METHOD_PRESENCE_BY_NAME)) return 1;
+  if (BN_TEST(*t, BN_METHOD_PRESENCE_LISTS)) return 2;
+  return BN_TEST(*t, BN_METHOD_PRESENCE_CHAIN_LISTS) ? 3 : 0;
 }
 /* The class methods that read and write a class's instance variable x for code
    outside its body (desugar_const_ivar_access, desugar_body_ivars): the
@@ -1479,8 +1540,8 @@ int is_chain_method_list(const char *n) { return method_list_vis_mask(n) && !is_
    class_variable_set, class_variable_defined? (the Class emitters a
    class-tag arm tells its class, view_push_class_is)? */
 int is_class_value_reflection(const char *n) {
-  BnTraits t = bn_traits(n);
-  return BN_TEST(t, BN_INSTANCE_METHOD_LIST) || BN_TEST(t, BN_CLASS_VALUE_REFLECTION);
+  const BnTraits *t = bn_lookup(n);
+  return t && (BN_TEST(*t, BN_INSTANCE_METHOD_LIST) || BN_TEST(*t, BN_CLASS_VALUE_REFLECTION));
 }
 /* Does every object (with cmeth, every class and module too) answer m with
    a builtin method: one of Object's own, Kernel's or Object's (Module's)? */
@@ -3215,6 +3276,16 @@ static int enc_const_spells(const char *name, const char *nm, int up) {
   }
   return !*name && !*nm;
 }
+/* See builtin_names.h. */
+int encoding_const_spelling_at(int k, int up, char *out, size_t n) {
+  if (k < 0 || !enc_const_names[k][0]) return -1;
+  const char *s = enc_const_names[k][0];
+  size_t i = 0;
+  for (; s[i] && i + 1 < n; i++)
+    out[i] = s[i] == '-' || s[i] == '.' ? '_' : up && s[i] >= 'a' && s[i] <= 'z' ? (char)(s[i] - 'a' + 'A') : s[i];
+  out[i] = 0;
+  return !s[i] && out[0] >= 'A' && out[0] <= 'Z';
+}
 const char *encoding_const_name(const char *nm) {
   if (!nm || !*nm) return NULL;
   for (int k = 0; enc_const_names[k][0]; k++)
@@ -3226,9 +3297,10 @@ const char *encoding_const_name(const char *nm) {
 int strh_op(const char *n, int argc, int block) {
   if (!n || block) return STRH_NONE;
   if (argc == 0) {
-    BnTraits t = bn_traits(n);
-    if (BN_TEST(t, BN_STRH_ELEM_0)) return STRH_ELEM;
-    return BN_TEST(t, BN_STRH_TAKE_0) ? STRH_TAKE : STRH_NONE;
+    const BnTraits *t = bn_lookup(n);
+    if (!t) return STRH_NONE;
+    if (BN_TEST(*t, BN_STRH_ELEM_0)) return STRH_ELEM;
+    return BN_TEST(*t, BN_STRH_TAKE_0) ? STRH_TAKE : STRH_NONE;
   }
   if (argc == 1) {
     if (bn_has(n, BN_STRH_ELEM_1)) return STRH_ELEM;
@@ -3739,8 +3811,8 @@ int synth_stands_for(const char *name, int i, const char **proto) {
    constants of is_runtime_const_name (listed here by name, but DATA, which a program has only with __END__). */
 int is_toplevel_const_name(const char *n) {
   if (!n) return 1;
-  BnTraits t = bn_traits(n);
-  if (BN_TEST(t, BN_TOPLEVEL_CONST_NAME) || BN_TEST(t, BN_STDLIB_CONST_NAME)) return 1;
+  const BnTraits *t = bn_lookup(n);
+  if (t && (BN_TEST(*t, BN_TOPLEVEL_CONST_NAME) || BN_TEST(*t, BN_STDLIB_CONST_NAME))) return 1;
   return builtin_class_id(n) != 0 || is_builtin_class_name(n) || is_builtin_module_name(n) ||
          is_builtin_exception_name(n);
 }
@@ -3867,9 +3939,9 @@ const char *class_object_universal_name(int i) {
    by respond_to?(:ruby2_keywords, true) skips it. */
 int class_object_private_method(const char *qm, int is_module) {
   if (!qm) return 0;
-  BnTraits t = bn_traits(qm);
-  if (BN_TEST(t, BN_CLASS_OBJ_PRIV_BOTH)) return 1;
-  return is_module ? BN_TEST(t, BN_CLASS_OBJ_PRIV_MODULE) : sp_streq(qm, "inherited");
+  const BnTraits *t = bn_lookup(qm);
+  if (t && BN_TEST(*t, BN_CLASS_OBJ_PRIV_BOTH)) return 1;
+  return is_module ? (t && BN_TEST(*t, BN_CLASS_OBJ_PRIV_MODULE)) : sp_streq(qm, "inherited");
 }
 /* Does a class object (a module's when is_module) answer `qm` with one of
    Class's or Module's own methods, public or private: what a bare call in

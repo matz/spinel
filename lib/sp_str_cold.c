@@ -347,6 +347,16 @@ static int sp_ident_continue(unsigned char c) {
          (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
 }
 
+/* The name String#to_sym / #intern interns: a UTF-8 String with bytes that
+   are no UTF-8 is CRuby's EncodingError, "invalid symbol in encoding UTF-8
+   :\"caf\\xC3\""; a binary String interns any bytes. */
+const char *sp_str_sym_name_chk(const char *s) {
+  if (SP_UNLIKELY(s && !sp_str_is_binary(s) && !sp_str_valid_encoding(s))) {
+    SP_GC_ROOT_STR(s);
+    sp_raise_cls("EncodingError", sp_str_concat(SPL("invalid symbol in encoding UTF-8 :"), sp_str_inspect(s)));
+  }
+  return s;
+}
 /* A constant identifier must be a valid symbol before its spelling
    is checked. A binary string admits any byte, with ASCII initials. */
 sp_bool sp_const_name_p(const char *s) {
@@ -365,6 +375,16 @@ sp_bool sp_const_name_p(const char *s) {
   }
   for (; i < len; i++) if (!sp_ident_continue((unsigned char)s[i])) return FALSE;
   return TRUE;
+}
+/* Does s begin as a constant's name does: an ASCII capital, or a non-ASCII
+   uppercase or titlecase letter (`Ü`)? The rest of the name is not read. */
+sp_bool sp_const_initial_p(const char *s) {
+  if (!s || !s[0]) return FALSE;
+  if ((unsigned char)s[0] < 0x80) return s[0] >= 'A' && s[0] <= 'Z';
+  if (sp_str_is_binary(s)) return FALSE;
+  uint32_t cp;
+  sp_utf8_decode(s, &cp);
+  return sp_uc_upper_or_title(cp);
 }
 
 /* A symbol prints without quotes when its name is a plain identifier (an
@@ -388,6 +408,9 @@ sp_bool sp_sym_simple_p(const char *n) {SP_GC_ROOT_STR(n);
      stop at it -- `:"a\0b"` would read as the plain name "a" and print bare
      (#nul symbols). Quote it, and sp_str_inspect spells the byte. */
   if (sp_str_byte_len(n) != strlen(n)) return FALSE;
+  /* a name with bytes that are no UTF-8 (a binary String's Symbol) is
+     quoted, each such byte spelled: CRuby's :"foo\xA4" */
+  if (!sp_str_valid_encoding(n)) return FALSE;
   if (*n == '$') {
     /* the special globals print bare too, as CRuby's symbol name rule reads
        them: one punctuation byte ($! $~ $0 ...), $- and one identifier

@@ -1,0 +1,29 @@
+NameError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+FrozenError
+arg:{c: 3}
+FrozenError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+ArgumentError
+NameError
+arg:4
+FrozenError
+FrozenError
+arg:{c: 3}
+{a: 1, b: 2, c: 3}
+arg:2
+[1, 2, 3]

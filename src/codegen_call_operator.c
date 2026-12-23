@@ -293,9 +293,9 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
   /* (a reopened Integer#== or Float#== answers `!=` too, where the class has no != of its own: the call as
      `==`, negated, whose nil receiver answers nil's ==) */
   int rci = comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT);
-  int emi = rci >= 0 ? call_target(c, id, rci, "==", CT_OWN, NULL) : -1;
+  int emi = rci >= 0 ? cplan_method_target(c, id, rci, "==", CT_OWN, NULL) : -1;
   if (emi >= 0) {
-    if (!ne || call_target(c, id, rci, "!=", CT_OWN, NULL) >= 0) return 0;
+    if (!ne || cplan_has_method(c, id, rci, "!=", CT_OWN)) return 0;
     TyKind mr = c->scopes[emi].ret;
     if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
     Buf eqb; memset(&eqb, 0, sizeof eqb);
@@ -1564,9 +1564,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
          against a non-String: that is an ArgumentError, not a comparison
          against the operand reinterpreted as a char pointer (#3592) */
       NodeKind lk = nt_kind(c->nt, argv[0]);
-      int cls = ty_is_hash(sat) || ty_is_array(sat) || sat == TY_RANGE || lk == NK_ArrayNode || lk == NK_HashNode;
-      if (sat == TY_INT || sat == TY_FLOAT || sat == TY_NIL || sat == TY_BOOL ||
-          sat == TY_SYMBOL || cls) {
+      /* (an immediate is named by its inspect, any other value by its class;
+         a user object and a boxed operand may convert, below) */
+      int imm = sat == TY_INT || sat == TY_FLOAT || sat == TY_NIL || sat == TY_BOOL || sat == TY_SYMBOL;
+      int cls = lk == NK_ArrayNode || lk == NK_HashNode ||
+                (!imm && sat != TY_STRING && sat != TY_POLY && !ty_is_object(sat) && !ty_is_unknown_or_void(sat));
+      if (imm || cls) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
         buf_printf(b, "), sp_raise_cls(\"ArgumentError\", sp_sprintf("
                       "\"comparison of String with %%s failed\", %s(", cls ? "sp_cmperr_desc" : "sp_poly_inspect");
@@ -2530,7 +2533,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              included: activesupport's `alias_method :+, :plus_with_duration`
              in Date dispatches to plus_with_duration) */
           MethodLookup ml = { .def_class = -1 };
-          int kmi = call_target(c, id, k, name, 0, &ml);
+          int kmi = cplan_method_target(c, id, k, name, 0, &ml);
           if (kmi >= 0 && ml.def_class == k) ucall_observe(c, id, kmi, k, 1);
         }
       Buf pcall; memset(&pcall, 0, sizeof pcall);

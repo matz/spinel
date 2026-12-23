@@ -1,0 +1,17 @@
+false
+false
+NoMethodError
+true
+true
+M.one 1 2 [] 0
+M.two 1 3 [] 0
+M.three 1 3 [4] 5
+M.two 6 2 [] 0
+own one
+own one
+M.two 1 2 [] 0
+own two
+M.one 1 2 [] 0
+own two
+M.three 1 2 [] 0
+M.one 1 2 [] 0

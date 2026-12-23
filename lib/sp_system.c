@@ -150,6 +150,10 @@ int sp_system_start(const char *line, const char *prog, char *const *argv, char 
   extern int sp_io_make_pipe(int fds[2]);
   int err_pipe[2];
   if (sp_io_make_pipe(err_pipe) < 0) { sp_last_status = -1; return -1; }
+  /* the program gets its standard streams blocking, a reopened IO.pipe end
+     among them, as a spawn's does (sp_process_give_blocking, sp_process.c) */
+  extern void sp_process_give_blocking(int in_fd, int out_fd, int err_fd);
+  sp_process_give_blocking(-1, out_fd, -1);
   extern void sp_fork_exec_lock(void), sp_fork_exec_unlock(void);
   sp_fork_exec_lock();
   pid_t pid = fork();

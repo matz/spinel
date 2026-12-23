@@ -148,11 +148,12 @@ void sp_ffi_write_bytes(sp_int p, const char *s, sp_int off, sp_int n) {
    `n`: the copy read `n` bytes from a one-byte literal. It raises
    NoMemoryError, as CRuby's ffi does for a MemoryPointer it cannot allocate
    and as the runtime's own recoverable allocations do (sp_fiber.c), and keeps
-   the old buffer. */
+   the old buffer. The buffer is per-worker: with one for all of them, two that
+   grew it at once freed the same block. */
 const char *sp_ffi_zero_bytes(sp_int n) {
   if (n < 0) n = 0;
   sp_ffi_check_bin_len(n);
-  static char *zeros = NULL; static sp_int zcap = 0;
+  static SP_TLS char *zeros = NULL; static SP_TLS sp_int zcap = 0;
   if (n > zcap) {
     char *grown = calloc(1, (size_t)n + 1);
     if (!grown) sp_raise_cls("NoMemoryError", "failed to allocate memory");
@@ -395,17 +396,26 @@ static void sp_ffi_closure_handler(ffi_cif *cif, void *ret, void **args, void *u
 
 /* A C-callable function pointer that, called, dispatches closure `id`. The
    closure lives for the rest of the program unless freed: C may keep the
-   pointer (a registered callback) long after the Ruby call that made it. */
+   pointer (a registered callback) long after the Ruby call that made it.
+
+   One thread at a time, under the tables' lock. libffi (3.5.2 at least)
+   walks the list of its closure segments without the lock of the allocator
+   that adds to it: ffi_prep_closure_loc, missing the closure's segment while
+   another thread's ffi_closure_alloc added one, took the closure for one
+   without a static trampoline and wrote the code into the closure instead.
+   The trampoline ffi_closure_alloc had handed out was left without its
+   target and jumped to address 0 when C called it. */
 sp_int sp_ffi_closure_new(sp_int cif, sp_int id) {
   void *code = NULL;
+  sp_ffi_lock();
   ffi_closure *cl = ffi_closure_alloc(sizeof(ffi_closure), &code);
-  if (!cl) return 0;
-  if (ffi_prep_closure_loc(cl, (ffi_cif *)(intptr_t)cif, sp_ffi_closure_handler,
-                           (void *)(intptr_t)id, code) != FFI_OK) {
+  if (cl && ffi_prep_closure_loc(cl, (ffi_cif *)(intptr_t)cif, sp_ffi_closure_handler,
+                                 (void *)(intptr_t)id, code) != FFI_OK) {
     ffi_closure_free(cl);
-    return 0;
+    cl = NULL;
   }
-  return (sp_int)(intptr_t)code;
+  sp_ffi_unlock();
+  return cl ? (sp_int)(intptr_t)code : 0;
 }
 
 /* Platform facts ffi.rb cannot learn from Ruby alone. */

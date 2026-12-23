@@ -185,6 +185,8 @@ static const char fx_usage[] =
   "  -v              Print version; set $VERBOSE to true\n"
   "  -w              Set $VERBOSE to true\n"
   "  -W[level=2]     Set $VERBOSE: 0 nil, 1 false, 2 true\n"
+  "  -W:[no-]category  Turn a category of warnings on or off: deprecated,\n"
+  "                  experimental, performance, strict_unused_block\n"
   "  -h, --help      Print this help message\n"
   "  --version       Print the version\n"
   "  --irb [arg...]  Start IRB; arg... are its options\n"
@@ -235,6 +237,43 @@ static void fx_opt_features(int on, const char *list, const char *opt) {
     if (which == 5 || which == 8) fx_frozen_literals = on;
     p += n;
   }
+}
+
+/* The level of -w, -W and -v: 0 turns deprecated and experimental off, 1
+   turns deprecated off, and 2 turns both on. A later option wins, as in
+   ruby. */
+static void fx_opt_level(int level) {
+  fx_opt.verbose = level;
+  fx_warn_cats[0] = level == 2;
+  if (level != 1) fx_warn_cats[1] = level == 2;
+}
+
+/* Whether s names the category: ruby takes any case, - for _, and each word
+   of the name cut short. */
+static int fx_opt_names(const char *name, const char *s) {
+  size_t len = strlen(s);
+  if (!len || len > strlen(name)) return 0;
+  for (;;) {
+    while (tolower((unsigned char)*s) == *name) {
+      if (!--len) return 1;
+      name++, s++;
+    }
+    if (*s != '-' && *s != '_') return 0;
+    while (isalnum((unsigned char)*name)) name++;
+    if (*name != '_') return 0;
+    name++, s++;
+    if (!--len) return 1;
+  }
+}
+
+/* -W:category and -W:no-category. A name ruby does not know gets its
+   warning unless -W0 came first, and the program runs. */
+static void fx_opt_category(const char *name) {
+  int on = strncmp(name, "no-", 3) != 0;
+  if (!on) name += 3;
+  for (int i = 0; i < FX_WARN_N; i++)
+    if (fx_opt_names(fx_warn_names[i], name)) { fx_warn_cats[i] = on; return; }
+  if (fx_opt.verbose != 0) fprintf(stderr, "fluxpinel: warning: unknown warning category: '%s'\n", name);
 }
 
 static void fx_opt_code(const char *code) {
@@ -288,13 +327,14 @@ static int fx_options(int argc, char **argv) {
       char c = *p;
       if (c == 'c') fx_opt.check = 1;
       else if (c == 'h') { fputs(fx_usage, stdout); exit(0); }
-      else if (c == 'v') { puts(FX_DESCRIPTION); fx_opt.verbose = 2; if (!p[1] && i == argc - 1) exit(0); }
-      else if (c == 'w') fx_opt.verbose = 2;
+      else if (c == 'v') { puts(FX_DESCRIPTION); fx_opt_level(2); if (!p[1] && i == argc - 1) exit(0); }
+      else if (c == 'w') fx_opt_level(2);
       else if (c == 'W') {
+        if (p[1] == ':') { fx_opt_category(p + 2); break; }
         /* -W, -W2 and up: true; -W1: false; -W0: nil */
         int level = p[1] >= '0' && p[1] <= '9' ? p[1] - '0' : 2;
         if (p[1] >= '0' && p[1] <= '9') p++;
-        fx_opt.verbose = level >= 2 ? 2 : level;
+        fx_opt_level(level >= 2 ? 2 : level);
       } else if (c == 'e' || c == 'I' || c == 'r') {
         const char *arg = p[1] ? p + 1 : i + 1 < argc ? argv[++i] : NULL;
         if (c == 'e') {
@@ -314,16 +354,85 @@ static int fx_options(int argc, char **argv) {
   return i;
 }
 
-/* All of a stream, as a new C string. */
-static char *fx_read_stream(FILE *fp, size_t *len) {
-  size_t n = 0, cap = 4096;
-  char *buf = malloc(cap);
-  for (size_t got; (got = fread(buf + n, 1, cap - n - 1, fp)) > 0;) {
-    n += got;
-    if (cap - n - 1 == 0) buf = realloc(buf, cap *= 2);
+/* fgets for the program on stdin: an error of a read is not its end. A
+   read that would block waits for the data, as in CRuby, and the bytes of
+   the line that came before stay. Another error ends the command, except
+   with a closed stdin, which CRuby reads as empty. */
+static char *fx_stream_gets(char *s, int size, void *fp) {
+  int n = 0, c = 0;
+  while (n < size - 1 && c != '\n') {
+    c = getc((FILE *)fp);
+    if (c != EOF) { s[n++] = (char)c; continue; }
+    if (!ferror((FILE *)fp)) break;
+    int e = errno;
+    if (e == EBADF && fcntl(fileno((FILE *)fp), F_GETFD) < 0) break;
+    if (e != EINTR && e != EAGAIN && e != EWOULDBLOCK) {
+      fprintf(stderr, "-: %s @ io_fillbuf - fd:0 <STDIN> (%s)\n", strerror(e), sp_errno_class_name(e));
+      exit(1);
+    }
+    clearerr((FILE *)fp);
+    struct pollfd p = { .fd = fileno((FILE *)fp), .events = POLLIN };
+    if (e != EINTR) poll(&p, 1, -1);
+    c = 0;
   }
-  buf[n] = 0;
-  *len = n;
+  if (!n) return NULL;
+  s[n] = 0;
+  return s;
+}
+static int fx_stream_eof(void *fp) { return feof((FILE *)fp); }
+
+/* SIGINT and SIGTERM while the program is read: nothing of it runs, and
+   the status is 1 with no signal, as in CRuby, which prints the Interrupt
+   only */
+static void fx_read_signal(int no) {
+  if (no == SIGINT) {
+    ssize_t w = write(2, "-: Interrupt\n", 13);
+    (void)w;
+  }
+  _exit(1);
+}
+
+/* Sets fx_read_signal for the signals that have the default handler of the
+   runtime; old holds what fx_read_signals_end puts back. An ignored signal
+   stays ignored, and a host build keeps the trap of its kernel or the
+   default of the system. */
+static void fx_read_signals_begin(struct sigaction old[2]) {
+  static const int sigs[] = { SIGINT, SIGTERM };
+  for (int i = 0; i < 2; i++) {
+    if (sigaction(sigs[i], NULL, &old[i]) != 0 || old[i].sa_handler != sp_sig_default_handler) continue;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = fx_read_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(sigs[i], &sa, NULL);
+    /* one that came before the handler waits for a poll of the walker */
+    if (sp_sig_default_pending[i]) fx_read_signal(sigs[i]);
+  }
+}
+
+static void fx_read_signals_end(const struct sigaction old[2]) {
+  sigaction(SIGINT, &old[0], NULL);
+  sigaction(SIGTERM, &old[1], NULL);
+}
+
+/* The program that stdin has, as a new C string: up to the end of the
+   stream or a line of __END__. What follows __END__ stays in the stream,
+   and the program reads it from STDIN. prism finds the __END__ that ends
+   the program: one inside a heredoc is a line of text. */
+static char *fx_read_stream(FILE *fp, size_t *len) {
+  pm_parser_t parser;
+  pm_buffer_t b;
+  struct sigaction old[2];
+  fx_read_signals_begin(old);
+  pm_node_t *root = pm_parse_stream(&parser, &b, fp, fx_stream_gets, fx_stream_eof, NULL);
+  fx_read_signals_end(old);
+  *len = pm_buffer_length(&b);
+  char *buf = malloc(*len + 1);
+  memcpy(buf, pm_buffer_value(&b), *len);
+  buf[*len] = 0;
+  pm_node_destroy(&parser, root);
+  pm_parser_free(&parser);
+  pm_buffer_free(&b);
   return buf;
 }
 

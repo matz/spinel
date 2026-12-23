@@ -353,6 +353,11 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
     if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;
+    /* an eval of the method's binding can match: the registers are the method's own */
+    if (!strcmp(s, "binding") && !((const pm_call_node_t *)n)->receiver && !((const pm_call_node_t *)n)->arguments) {
+      sc->hit = 1;
+      return false;
+    }
     /* a search whose first argument is a literal that is no Regexp sets
        nothing: a[0], h[:k], s.index("x"). start_with? takes a Regexp at
        any place. */
@@ -479,6 +484,17 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     sp_RbVal m = fx_re_last();
     SP_GC_ROOT_RBVAL(m);
     *out = argc == 0 || m.tag == SP_TAG_NIL ? m : sp_poly_md_group((sp_MatchData *)m.v.p, argv[0]);
+    return 1;
+  }
+  if (FX_IS("linear_time?")) {
+    if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+    if (!fx_is_regexp(argv[0])) {
+      const char *s = sp_poly_arg_str_chk(argv[0]);
+      SP_GC_ROOT_STR(s);
+      uint32_t fl = argc == 2 ? sp_re_opts_from_poly(argv[1]) : 0;
+      (void)fx_re_compile(s, (int64_t)(s ? sp_str_byte_len(s) : 0), fl);
+    }
+    *out = sp_box_bool(sp_poly_re_linear_time(argv[0]));
     return 1;
   }
   return 0;
@@ -740,7 +756,7 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (FX_IS("split") && (argc == 1 || (argc == 2 && argv[1].tag == SP_TAG_INT))) {
     sp_StrArray *a = sp_re_split_limit(pat, s, argc == 2 ? argv[1].v.i : 0);
-    *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   if ((FX_IS("[]") || FX_IS("slice")) && (argc == 1 || argc == 2)) {

@@ -32046,6 +32046,7 @@ char **elab_const_key_map(Compiler *c) {
   free(es);
   return m;
 }
+int elab_cmx_bi_marks;   /* (analyze.h) */
 void elab_const_keys(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return;
@@ -32095,12 +32096,22 @@ void elab_const_keys(Compiler *c) {
       int kn = nt_ref(nt, id, "target");
       if (kn >= 0 && kn != id) skip[kn] = 1;
     }
+  /* the leaves value constants are written under, once: a path's parent asks
+     about cmx_bi (below) only where its name is one, and a builtin's */
+  ANameHash vleaf; memset(&vleaf, 0, sizeof vleaf);
+  for (int i = 0; i < ne; i++)
+    if (!es[i].cls_ent && es[i].key && es[i].name && !anh_has(&vleaf, es[i].name)) anh_add(&vleaf, es[i].name);
   static const NodeKind crk[] = { NK_ConstantReadNode, NK_ConstantPathNode };
   for (int ki = 0; ki < 2; ki++) {
     NodeKind k = crk[ki];
     NT_FOREACH_KIND(nt, k, id) {
       /* (a path's parent is read as the class it names; only cmx_bi below is asked of it) */
-      int ppar = skip[id] && k == NK_ConstantReadNode && !lr_root_read(nt, id);
+      int ppar = 0;
+      if (skip[id] && k == NK_ConstantReadNode && !lr_root_read(nt, id)) {
+        const char *pn = nt_str(nt, id, "name");
+        ppar = pn && anh_has(&vleaf, pn) &&
+               (is_builtin_class_name(pn) || is_builtin_module_name(pn) || is_builtin_exception_name(pn));
+      }
       if (skip[id] && !ppar) continue;
       const char *nm = lr_written_name(nt, id);
       if (k == NK_ConstantPathNode && nt_ref(nt, id, "parent") < 0 && nm && anh_has(&r->ccollide, nm)) {
@@ -32119,7 +32130,7 @@ void elab_const_keys(Compiler *c) {
             (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm))) {
           nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
           nt_node_set_int((NodeTable *)nt, id, "cmx_cls", ccls + 1);
-          nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1);
+          { nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1); elab_cmx_bi_marks++; }
           rent[id] = hi + 1;
         }
         continue;
@@ -32154,7 +32165,7 @@ void elab_const_keys(Compiler *c) {
                read where the class does not hold the module, cmx_bi) */
             else if (!alt && nm && !strstr(nm, "::") &&
                      (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm)))
-              nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1);
+              { nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1); elab_cmx_bi_marks++; }
           }
         }
         continue;
@@ -32210,7 +32221,7 @@ void elab_const_keys(Compiler *c) {
   free(rent);
   r->slot_builds = -1;
   nt_version_bump_unnoted((NodeTable *)nt);
-  free(ent); free(skip);
+  free(ent); free(skip); anh_free(&vleaf);
   elab_names_end(&nx);
   for (int i = 0; i < ne; i++) { free(es[i].path); free(es[i].key); }
   free(es);

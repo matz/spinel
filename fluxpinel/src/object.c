@@ -4269,7 +4269,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
     FxClass *owner = m->owner;
     /* a class method: the entry of the singleton table of its owner, or of
        the singleton class of an object */
-    int smeth = owner->singleton || fx_table_get(&owner->smethods, m->name) == m;
+    int smeth = owner->singleton || m->single || fx_table_get(&owner->smethods, m->name) == m;
     int ok;
     if (owner->is_module) ok = 1;   /* a method of a module binds to any class, as in CRuby */
     else if (smeth) ok = (singleton || k->singleton) && fx_class_inherits(k, owner);   /* onto the singleton side of its class or a subclass */

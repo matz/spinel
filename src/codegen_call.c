@@ -12937,9 +12937,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       if (kw_pos) emit_poly_str_aset_prearm(c, recv, &ps, &ptemps, b);
       if (kw_pos && !has_splat_arg && ps.str_arm == CP_STR_BUILTIN) {
         /* The switch form omits builtin families. Ask for the planned
-           set operation before adding a general String fallback. */
-        const PolyPlan prearms = ps.strsetop_n ? cplan_poly(c, id) : (PolyPlan){0};
-        if (!cplan_poly_has_family(&prearms, PB_STR_SETOP))
+           set operation or encode before adding a general String fallback. */
+        const PolyPlan prearms = ps.strsetop_n || ps.strencode ? cplan_poly(c, id) : (PolyPlan){0};
+        if (!cplan_poly_has_family(&prearms, PB_STR_SETOP) && !cplan_poly_has_family(&prearms, PB_STR_ENCODE))
           emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
       }
       /* a Bignum, where the program's Integer reopening has the method */

@@ -24335,7 +24335,8 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
     char self[160];
-    snprintf(self, sizeof self, "%s(sp_%s *)p", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "sp_box_obj(p, cls_id)");
+    else snprintf(self, sizeof self, "%s(sp_%s *)p", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
     /* (the defaults of a #hash whose parameters all have them) */
     Buf hpre = {0}, hargs = {0};
     char hraise[640] = {0};
@@ -24344,12 +24345,12 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     CplanCells h_live;
     int h_guarded = cplan_hook_live_cells(c, k, "hash", 0, &h_live);
     buf_printf(b, "    case %d: { ", k);
-    buf_drain_to(&hpre, b);
     if (h_guarded) {
       buf_puts(b, "if (");
       emit_cells_answer(c, &h_live, b);
-      buf_puts(b, ") ");
+      buf_puts(b, ") { ");   /* (the defaults run where the method does) */
     }
+    buf_drain_to(&hpre, b);
     if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
       buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
     else if (m->ret == TY_INT)
@@ -24358,6 +24359,7 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "return sp_rbval_hash_key(%s(%s%s));", mc_method(c, m), self, ha);
     free(hargs.p);
     if (h_guarded) {
+      buf_puts(b, " }");
       ClassInfo *ci = &c->classes[k];
       if (ci->is_struct || ci->is_data) { buf_puts(b, " "); emit_struct_hash_body(c, ci, b); }
       else buf_puts(b, " break;");
@@ -24396,7 +24398,8 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
       snprintf(argbuf, sizeof argbuf, "sp_box_obj(b_, cls_id)");
     }
     char self[160];
-    snprintf(self, sizeof self, "%s(sp_%s *)a", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "sp_box_obj(a, cls_id)");
+    else snprintf(self, sizeof self, "%s(sp_%s *)a", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
     /* the other key, then the defaults of an #eql? that takes more */
     const char *arg = argbuf;
     Buf epre = {0}, eargs = {0};
@@ -24406,12 +24409,12 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     CplanCells e_live;
     int e_guarded = cplan_hook_live_cells(c, k, "eql?", 1, &e_live);
     buf_printf(b, "    case %d: { ", k);
-    buf_drain_to(&epre, b);
     if (e_guarded) {
       buf_puts(b, "if (");
       emit_cells_answer(c, &e_live, b);
-      buf_puts(b, ") ");
+      buf_puts(b, ") { ");   /* (the defaults run where the method does) */
     }
+    buf_drain_to(&epre, b);
     if (!ebound)   /* an #eql? that needs more than the other key: CRuby's ArgumentError */
       buf_printf(b, "{ %s return FALSE; }", eraise);
     else if (m->ret == TY_BOOL)
@@ -24420,6 +24423,7 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "return sp_poly_truthy(%s(%s%s));", mc_method(c, m), self, ea);
     free(eargs.p);
     if (e_guarded) {
+      buf_puts(b, " }");
       ClassInfo *ci = &c->classes[k];
       if (ci->is_struct || ci->is_data) { buf_puts(b, " "); emit_struct_eql_body(c, ci, b); }
       else buf_puts(b, " break;");

@@ -1404,12 +1404,12 @@ static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
   *n = ix.n;
   return ix.ids;
 }
-/* May a method the program defines under name m run on a constant's Array or Hash, or on a class: one of a module
+/* May a method the program defines under name m run on a constant's Array, Hash or String, or on a class: one of a module
    (which may be mixed in), of Object, of a block's class, of the file's top level, or a singleton one of an object?
    One a class of the program's own defines (`def self.m` and `class << self` too) does not. With cls, m is called
    on a class, which finds a singleton method of its own or of a class above it. */
 static int dmu_def_reaches(const NodeTable *nt, const int *par, const char *m, int cls) {
-  static const char *const OWN[] = { "Array", "Hash", "Object", "BasicObject", "Class", "Module", NULL };
+  static const char *const OWN[] = { "Array", "Hash", "String", "Object", "BasicObject", "Class", "Module", NULL };
   static const NodeKind K[] = { NK_DefNode, NK_AliasMethodNode, NK_CallNode };
   for (int q = 0; q < 3; q++)
     NT_FOREACH_KIND(nt, K[q], d) {
@@ -1544,13 +1544,14 @@ static int dmu_error_read(const NodeTable *nt, const int *par) {
   memo_nt = nt; memo_ver = nt->version; memo_count = nt->count; memo = r;
   return r;
 }
-/* Does a call of m on a constant's Array or Hash leave it as it is and hand it to no one: a question of the
-   builtin's, or a name neither has (`new`, `json_create`: NoMethodError) where no one reads the error's receiver? */
+/* Does a call of m on a constant's Array, Hash or String leave it as it is and hand it to no one: a question of
+   the builtin's, or a name none of them has (`new`, `json_create`: NoMethodError) where no one reads the error's receiver? */
 static int dmu_asks_only(const NodeTable *nt, const int *par, const char *m) {
   static const char *const Q[] = { "is_a?", "kind_of?", "instance_of?", "respond_to?", "nil?", "frozen?", "!", "class",
     "object_id", "equal?", "<", "<=", ">", ">=", NULL };
   if (!m) return 0;
-  if (!str_in(m, Q) && (core_method_vis("Array", m, 1, NULL) || core_method_vis("Hash", m, 1, NULL) || dmu_error_read(nt, par)))
+  if (!str_in(m, Q) && (core_method_vis("Array", m, 1, NULL) || core_method_vis("Hash", m, 1, NULL) ||
+                        core_method_vis("String", m, 1, NULL) || dmu_error_read(nt, par)))
     return 0;
   return !dmu_def_reaches(nt, par, m, 0) && !dmu_def_reaches(nt, par, "method_missing", 0) &&
          !dmu_def_reaches(nt, par, "respond_to_missing?", 0);
@@ -1648,6 +1649,25 @@ static int dmu_answer_kept_at(const NodeTable *nt, const int *par, int id) {
   int r = dmu_answer_kept(nt, par, id, 0);
   dmu_local_budget = outer;
   return r;
+}
+/* See analyze_internal.h. */
+int sce_const_get_defined(const NodeTable *nt) {
+  if (attr_name_defined(nt, "const_get")) return 1;
+  /* (any other call the name is spelled to may define it, a delegator or `send(:define_method, :const_get)`; not
+     the send that calls it, nor a question) */
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    const char *cn = nt_str(nt, d, "name");
+    if (!cn || sp_streq(cn, "respond_to?")) continue;
+    int an = 0; const int *av = nt_call_args(nt, d, &an);
+    for (int i = is_send_family(cn) ? 1 : 0; i < an; i++) {
+      const char *w = sce_lit_name(nt, av[i]);
+      if (w && sp_streq(w, "const_get")) return 1;
+    }
+  }
+  return 0;
+}
+int sce_const_get_kept(const NodeTable *nt, const int *par, int id) {
+  return sce_const_get_defined(nt) || dmu_answer_kept_at(nt, par, id);
 }
 /* Does the program reach constant cn by reflection, to write it or to change the Array or Hash it holds? A
    const_get writes nothing: one of any name matters where its answer may be changed (dmu_answer_kept), and none

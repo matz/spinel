@@ -83,6 +83,11 @@ int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
+/* May the object const_get call `id` answers be changed or handed on to code that changes it (analyze_desugar_sce.c)?
+   `par` is the parent map of the whole table. */
+int sce_const_get_kept(const NodeTable *nt, const int *par, int id);
+/* Does the program define a const_get of its own? */
+int sce_const_get_defined(const NodeTable *nt);
 int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def whose $_ node reaches, -1 for the top level (analyze_desugar.c) */
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */

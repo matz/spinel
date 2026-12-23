@@ -2669,7 +2669,7 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
 /* A block's function `body`, about to go at the end of procs after its parameter
    tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
-   same but for its id and temps (those then blanked, the body not to be written), else NULL. */
+   same but for its id and temps (those then taken out, the body not to be written), else NULL. */
 const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);

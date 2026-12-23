@@ -13441,9 +13441,11 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
                                       sp_RbVal flags);
 /* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
 sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit);
-/* Socket.getservbyname / Socket.gethostbyname (lib/sp_io.c) */
+/* Socket.getservbyname, Socket.gethostbyname (TCPSocket's with text) and
+   Socket.gethostbyaddr (lib/sp_io.c) */
 sp_int sp_sock_getservbyname(const char *service, const char *proto);
-sp_PolyArray *sp_sock_gethostbyname(const char *host);
+sp_PolyArray *sp_sock_gethostbyname(sp_RbVal host, sp_bool text);
+sp_PolyArray *sp_sock_gethostbyaddr(sp_RbVal addr, sp_RbVal family);
 /* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
 sp_int sp_sock_port_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);

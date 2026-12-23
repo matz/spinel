@@ -2511,6 +2511,17 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         return 1;
       }
     }
+    /* TCPSocket.gethostbyname(host): Socket's, with the addresses as text */
+    if (tcn && sp_feature_required("socket") && sp_streq(tcn, "TCPSocket") &&
+        sp_streq(name, "gethostbyname") && argc == 1) {
+      int skc = comp_core_class(c, builtin_core_class_slot(tcn));
+      if (skc < 0 || cplan_cmethod_target(c, id, skc, name, 0) < 0) {
+        buf_puts(b, "sp_sock_gethostbyname(");
+        emit_boxed(c, argv[0], b);
+        buf_puts(b, ", 1)");
+        return 1;
+      }
+    }
     /* BasicSocket.do_not_reverse_lookup and its writer, on any socket class:
        one setting they share, which each new socket takes. The writer
        answers its argument; only its truth sets the default. */
@@ -2562,7 +2573,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     /* Socket class methods (#2922) */
     if (tcn && sp_streq(tcn, "Socket") && sp_feature_required("socket")) {
       enum { SOCKOP_CONNECT = MOD_OP_BASE, SOCKOP_PAIR, SOCKOP_PACK_IN, SOCKOP_TCP_SERVER_SOCKETS, SOCKOP_GETADDRINFO,
-             SOCKOP_GETSERV, SOCKOP_GETNAMEINFO };
+             SOCKOP_GETSERV, SOCKOP_GETNAMEINFO, SOCKOP_GETHOSTBYNAME, SOCKOP_GETHOSTBYADDR };
       static const ModArm k_socket_arms[] = {
         {"gethostname", MOD_LIT0, 0, 0, "sp_sock_gethostname()", 0}, {"sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0},
         {"pack_sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0}, {"unpack_sockaddr_in", MOD_STR1, 1, 1, "sp_sock_unpack_sockaddr_in", 0},
@@ -2571,7 +2582,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         {"socketpair", SOCKOP_PAIR, 2, -1, NULL, 0}, {"sockaddr_in", SOCKOP_PACK_IN, 2, 2, NULL, 0},
         {"pack_sockaddr_in", SOCKOP_PACK_IN, 2, 2, NULL, 0}, {"tcp_server_sockets", SOCKOP_TCP_SERVER_SOCKETS, 1, 2, NULL, 0},
         {"getaddrinfo", SOCKOP_GETADDRINFO, 2, -1, NULL, 0},
-        {"gethostbyname", MOD_STR1, 1, 1, "sp_sock_gethostbyname", 0},
+        {"gethostbyname", SOCKOP_GETHOSTBYNAME, 1, 1, NULL, 0}, {"gethostbyaddr", SOCKOP_GETHOSTBYADDR, 1, 2, NULL, 0},
         {"getservbyname", SOCKOP_GETSERV, 1, 2, NULL, 0},
         {"ip_address_list", MOD_LIT0, 0, 0, "sp_sock_ip_address_list()", 0},
         /* (builtins/socket_ifaddr.rb's rows for Socket.getifaddrs) */
@@ -2635,13 +2646,20 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           if (argc > 1) emit_native_value_arg(c, "string?", argv[1], b); else buf_puts(b, "NULL");
           buf_puts(b, ")");
           return 1;
+        case SOCKOP_GETHOSTBYNAME:
+          buf_puts(b, "sp_sock_gethostbyname(");
+          emit_boxed(c, argv[0], b);
+          buf_puts(b, ", 0)");
+          return 1;
+        case SOCKOP_GETHOSTBYADDR:
         case SOCKOP_GETNAMEINFO: {
-          /* Socket.getnameinfo(sockaddr, flags = 0): both boxed, left to right */
+          /* Socket.getnameinfo(sockaddr, flags = 0) and .gethostbyaddr(address,
+             family = nil): both boxed, left to right */
           int ts = ++g_tmp, tf = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, argv[0], b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tf);
           if (argc > 1) emit_boxed(c, argv[1], b); else buf_puts(b, "sp_box_nil()");
-          buf_printf(b, "; sp_sock_getnameinfo(_t%d, _t%d); })", ts, tf);
+          buf_printf(b, "; sp_sock_%s(_t%d, _t%d); })", name, ts, tf);
           return 1;
         }
         case SOCKOP_GETADDRINFO:
@@ -2655,7 +2673,13 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           emit_getaddrinfo_hint(c, argc > 2 ? argv[2] : -1, 1, b);
           buf_puts(b, ", ");
           emit_getaddrinfo_hint(c, argc > 3 ? argv[3] : -1, 0, b);
-          buf_puts(b, ")");
+          /* reverse_lookup: nil or absent is BasicSocket's setting */
+          if (argc > 6) {
+            buf_puts(b, ", sp_sock_rl_flag(");
+            emit_boxed(c, argv[6], b);
+            buf_puts(b, "))");
+          }
+          else buf_puts(b, ", -1)");
           return 1;
         default: break;
         }

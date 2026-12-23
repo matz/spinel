@@ -87,7 +87,7 @@ class DateTime < Date
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).min # => 5
   attr_reader :min
-  alias minute min
+  def minute = @min
 
   # call-seq:
   #   sec -> integer
@@ -96,7 +96,7 @@ class DateTime < Date
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).sec # => 6
   attr_reader :sec
-  alias second sec
+  def second = @sec
 
   # call-seq:
   #   sec_fraction -> rational

@@ -6283,7 +6283,9 @@ static void sg_reattach_scope(Compiler *c, int node, int ci) {
    is public again: the passes visit the nodes in program order, so the last
    one sets the visibility, as CRuby's last definition does. */
 static void sg_vis_public(Compiler *c, int ci, const char *name) {
-  if (!name || comp_method_vis(&c->classes[ci], name) == SP_VIS_PUBLIC) return;
+  if (!name) return;
+  /* (said even where nothing here is private: the object's class, or an
+     earlier link of its singleton chain, may have a private one) */
   comp_method_vis_set(&c->classes[ci], name, SP_VIS_PUBLIC);
   comp_class_shape_changed();
 }
@@ -6359,6 +6361,52 @@ static void sg_reattach_scopes(Compiler *c, int id, int ci, int is_scls) {
                          ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                          ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL);
   }
+}
+
+/* Does class ci, or a link its singleton chain stands on, define `name`? */
+static int sg_chain_defines(Compiler *c, int ci, const char *name) {
+  for (; name && ci >= 0 && ci < c->nclasses && c->classes[ci].is_singleton_of; ci = c->classes[ci].parent)
+    if (comp_method_in_class(c, ci, name) >= 0) return 1;
+  return 0;
+}
+/* Does a def in the body of a `class << obj`, or under an `if` in it, name a
+   method the chain at ci has already? */
+static int sg_body_replaces(Compiler *c, int node, int ci) {
+  const NodeTable *nt = c->nt;
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_module_body_kind(k)) return 0;
+  if (k == NK_DefNode) return nt_ref(nt, node, "receiver") < 0 && sg_chain_defines(c, ci, nt_str(nt, node, "name"));
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (sg_body_replaces(c, _ch, ci)) return 1; }
+  return 0;
+}
+/* Does singleton node `id` define again a method the object of write `wnode`,
+   whose singleton chain ends at `ci`, has from an earlier one? The calls
+   between the two run the first body, so the second gets a link of its own,
+   activated where it stands. One whose body calls super keeps the shared
+   link: super skips the replaced method, and a link would reach it. So does
+   one in a loop or a block the object outlives, whose earlier definition may
+   run again after it. */
+static int sg_replaces(Compiler *c, int id, int wnode, int ci, int is_dsm, int is_scls) {
+  const NodeTable *nt = c->nt;
+  int hit;
+  if (is_scls) hit = sg_body_replaces(c, nt_ref(nt, id, "body"), ci);
+  else if (is_dsm) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+    hit = sg_chain_defines(c, ci, ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                                  ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL);
+  }
+  else hit = sg_chain_defines(c, ci, nt_str(nt, id, "name"));
+  if (!hit || nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode)) return 0;
+  const int *up = nt_parents((NodeTable *)nt);
+  for (int p = up[id]; p >= 0; p = up[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) break;
+    if ((nt_is_while_or_until_kind(k) || k == NK_ForNode || k == NK_BlockNode || k == NK_LambdaNode))
+      return sg_contains(nt, p, wnode, 0);
+  }
+  return 1;
 }
 
 void register_singleton_defs(Compiler *c) {
@@ -6593,7 +6641,9 @@ void register_singleton_defs(Compiler *c) {
       sg_mark_activation(nt, id, newci);
       continue;
     }
-    int newci = sg_get_or_make(c, &m, wnode, parent_ci);
+    int curci = sg_map_last(&m, wnode);
+    int newci = curci >= 0 && sg_replaces(c, id, wnode, curci, is_dsm, is_scls)
+              ? sg_chain_link(c, &m, wnode, parent_ci) : sg_get_or_make(c, &m, wnode, parent_ci);
     sg_mark_activation(nt, id, newci);
     /* reattach every DefNode in a singleton-class body, or the scope of a def
        or a dsm. The generic walk already created each as a (receiverless)

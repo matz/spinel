@@ -478,7 +478,10 @@ static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
    one each. The key is the text, the path, the line and the names of the
    scopes around the code, which the parse reads. Not kept: code that
    defines a method or a class (a block runs again as one in a loop does),
-   has a regexp literal with /o, a flip-flop, BEGIN or END, or calls using, and a parse with a warning, which the next one repeats. */
+   has a regexp literal whose object is kept by node (one with no
+   interpolation, or with /o: each eval has its own), a flip-flop, BEGIN or
+   END, or calls using, and a parse with a warning, which the next one
+   repeats. */
 typedef struct {
   FxSource *s;
   char *key;
@@ -493,7 +496,7 @@ static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
   int *no = data;
   switch (PM_NODE_TYPE(n)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
-  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE:
     *no = 1;
     break;
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:

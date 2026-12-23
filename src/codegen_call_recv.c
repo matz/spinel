@@ -804,15 +804,15 @@ static int emit_array_block_index(Compiler *c, int id, int recv, TyKind rt, cons
     emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
     buf_printf(g_pre, " _t%d = %s; ", trecv, rfi.p ? rfi.p : "NULL"); free(rfi.p);
     /* rooted, as the poly-array find_index above already roots its own
-       hoist. rindex takes its bound once and then counts down, so a
-       collection mid-walk shows up in the elements rather than in the
-       turn count. */
+       hoist. a collection mid-walk
+       shows up in the elements rather than in the turn count. */
     emit_gc_root_tmp(c, rt, trecv, g_pre); buf_puts(g_pre, "\n");
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", tres);
     emit_indent(g_pre, g_indent);
     if (sp_streq(name, "rindex"))
-      buf_printf(g_pre, "for (sp_int _t%d = sp_%sArray_length(_t%d) - 1; _t%d >= 0; _t%d--) {\n",
-                 ti, k, trecv, ti, ti);
+      /* (stepping from the length the block leaves, as CRuby's does) */
+      buf_printf(g_pre, "for (sp_int _t%d = sp_%sArray_length(_t%d) - 1; _t%d >= 0; _t%d = (_t%d < sp_%sArray_length(_t%d) ? _t%d : sp_%sArray_length(_t%d)) - 1) {\n",
+                 ti, k, trecv, ti, ti, ti, k, trecv, ti, k, trecv);
     else
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k, trecv, ti);

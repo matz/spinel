@@ -1,0 +1,8 @@
+true
+2
+7
+"AB"
+-2
+true
+2
+"undefined method 'to_proc' for nil"

@@ -47319,6 +47319,59 @@ static void an_mark_subtree(const NodeTable *nt, int id, unsigned char *in, int 
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) an_mark_subtree(nt, ch, in, n);
 }
+/* Can the program make a Method, by one of the calls that answer one or by
+   naming it in a Symbol? */
+static int an_program_makes_methods(const NodeTable *nt) {
+  static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method" };
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    for (int i = 0; i < 4; i++)
+      if (sp_streq(nt_str(nt, id, "name"), makers[i]) && nt_file_tier(nt, (int)nt_int(nt, id, "node_file", 0)) != SP_LIB_BUILTIN) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id)
+    for (int i = 0; i < 4; i++)
+      if (sp_streq(nt_str(nt, id, "value"), makers[i]) && nt_file_tier(nt, (int)nt_int(nt, id, "node_file", 0)) != SP_LIB_BUILTIN) return 1;
+  return 0;
+}
+/* What an_local_from_symbol_entry asks of the whole program, asked once for a
+   pass: may a local be rewritten at all (-1 not asked), and the keys under
+   which a Hash literal holds a Symbol */
+typedef struct { int open; ANameHash keys; } SymEntries;
+static void an_symbol_entries(Compiler *c, SymEntries *se) {
+  const NodeTable *nt = c->nt;
+  /* (beside a to_proc of the program's own, the call is left to run it; a Method in
+     the local keeps its own to_proc: the Symbol's lambda beside it types what the two
+     answer as one) */
+  se->open = !an_user_defines_method(c, "to_proc") && !an_program_makes_methods(nt);
+  if (!se->open) return;
+  NT_FOREACH_KIND(nt, NK_AssocNode, as) {
+    int k = nt_ref(nt, as, "key"), x = nt_ref(nt, as, "value");
+    if (k < 0 || x < 0 || nt_kind(nt, k) != NK_SymbolNode || nt_kind(nt, x) != NK_SymbolNode) continue;
+    const char *key = nt_str(nt, k, "value");
+    if (!anh_has(&se->keys, key)) anh_add(&se->keys, key);
+  }
+}
+/* May the local `recv` hold a Symbol read out of a Hash: is it written `h[:k]`,
+   with a Hash literal in the program that holds a Symbol under :k? A local is
+   rewritten only then, as the lambda's send by name reaches the whole program. */
+static int an_local_from_symbol_entry(Compiler *c, int recv, SymEntries *se) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  if (!vn || !sc) return 0;
+  if (se->open < 0) an_symbol_entries(c, se);
+  if (!se->open) return 0;
+  int si = (int)(sc - c->scopes);
+  for (int w = comp_lvw_first_sc(c, si, vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc) continue;
+    const char *wn = nt_str(nt, w, "name");
+    int v = nt_ref(nt, w, "value"), an = 0;
+    if (!wn || !sp_streq(wn, vn) || v < 0 || nt_kind(nt, v) != NK_CallNode ||
+        !sp_streq(nt_str(nt, v, "name"), "[]")) continue;
+    const int *av = nt_call_args(nt, v, &an);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
+    if (anh_has(&se->keys, nt_str(nt, av[0], "value"))) return 1;
+  }
+  return 0;
+}
 static int desugar_poly_symbol_to_proc(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -47327,6 +47380,7 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
   int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
   /* the nodes of the defined? operands, once for the pass */
   unsigned char *asked_in = NULL;
+  SymEntries se = { -1, { 0 } };
   if (ncalls > 0) {
     asked_in = sp_xcalloc((size_t)n0, 1);
     NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
@@ -47342,7 +47396,8 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || !sp_streq(nm, "to_proc") || recv < 0 || nt_ref(nt, id, "arguments") >= 0 ||
         nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
-    if (infer_type(c, recv) != TY_POLY || nt_kind(nt, recv) == NK_LocalVariableReadNode) continue;
+    if (infer_type(c, recv) != TY_POLY ||
+        (nt_kind(nt, recv) == NK_LocalVariableReadNode && !an_local_from_symbol_entry(c, recv, &se))) continue;
     /* (not a call in a defined? operand, a chain's receiver included:
        desugar_defined_method_call reads it as written) */
     if (id < n0 && asked_in[id]) continue;
@@ -47441,6 +47496,7 @@ static int desugar_poly_symbol_to_proc(Compiler *c) {
   }
   free(calls);
   free(asked_in);
+  anh_free(&se.keys);
   return changed;
 }
 

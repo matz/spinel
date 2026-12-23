@@ -3757,6 +3757,9 @@ COND_DEFS_CPU_LIMIT ?= 6.5
 # N classes each unrolling a loop over its own constant list
 # (test/scale/table_loop_consts.sh), compiled at N=200 and N=400.
 TABLE_LOOP_CONSTS_LIMIT ?= 2.8
+# N classes each with a method of one name that asks block_given? and is
+# reached by super (test/scale/yield_super_calls.sh), at N=200 and N=400.
+YIELD_SUPER_CALLS_LIMIT ?= 2.6
 # A Base with N subclasses and 200 methods calling two methods on one of
 # them, at N=400 and N=800 (test/scale/face_landings.sh), by the work of
 # the pre-fixpoint phase: the face each class a call may land on asks
@@ -4343,6 +4346,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen table_loop_consts 200 tl2.rb; gen table_loop_consts 400 tl4.rb; \
 	tla=$$(sw -c -o "$$tmp/tl2.c" "$$tmp/tl2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	tlb=$$(sw -c -o "$$tmp/tl4.c" "$$tmp/tl4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen yield_super_calls 200 ys2.rb; gen yield_super_calls 400 ys4.rb; \
+	ysa=$$(sw -c -o "$$tmp/ys2.c" "$$tmp/ys2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	ysb=$$(sw -c -o "$$tmp/ys4.c" "$$tmp/ys4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_macros 100 m1.rb; gen class_macros 200 m2.rb; \
 	ma=$$(sw -c -o "$$tmp/m1.c" "$$tmp/m1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mb=$$(sw -c -o "$$tmp/m2.c" "$$tmp/m2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4554,6 +4560,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
+	   [ -z "$$ysa" ] || [ -z "$$ysb" ] || \
 	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$mca" ] || [ -z "$$mcb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$bnva" ] || [ -z "$$bnvb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
@@ -4699,6 +4706,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$tla" -v b="$$tlb" -v lim="$(TABLE_LOOP_CONSTS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: table loop constant work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (each loop over a constant table walked the whole program for the constant: see dmu_name_clear)"; exit 1; }; \
+	awk -v a="$$ysa" -v b="$$ysb" -v lim="$(YIELD_SUPER_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: yielding methods reached by super at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each yielding method walked the calls of its name or the supers: see pf_calls_want and yvt_sup_index)"; exit 1; }; \
 	awk -v a="$$qta" -v b="$$qtb" -v lim="$(COND_DEFS_CPU_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: open method history work at 4x the histories is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the open histories' asks or makes did work the count does not see once per history, such as a whole-program map: see ver_entries_build)"; exit 1; }; \

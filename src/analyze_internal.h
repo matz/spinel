@@ -1926,6 +1926,12 @@ struct YvtIndex {
   const NodeTable *nt;
   int ntc, n, sup_n;
   int *ids, *sup_ids;
+  /* the sup_ids entries by the method each may run, in order (yvt_sup_index): the chain of scope t from
+     sup_head[t] along sup_next, sup_at the entry */
+  int *sup_head, *sup_tail, *sup_at, *sup_next, sup_nl, sup_nsc;
+  unsigned char *sup_depth;   /* the least depth each was filed at */
+  unsigned sup_memo_gen;      /* Compiler.ver_memo_gen as filed */
+  unsigned sup_stamp[COMP_LOOKUP_STAMP];
   /* per sup_ids entry: the key of the name its super asks for, 0 where a method of
      any name may be what it reaches (yield_value_type_via_super) */
   unsigned *sup_key;

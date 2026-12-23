@@ -14904,6 +14904,27 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    builtin class (a top-level `class IO` reopens the builtin)? A program
    class App::IO has the leaf and is its own class. With PAR_ID -1 the
    caller passes the builtin's name itself. */
+/* The builtin classes and modules a Class value may be whose own constant
+   NM it reads (`v::INFINITY` where v is Float, `v::ENOENT` where v is
+   Errno): their names into owners and the constant's type into tys, at
+   most max; the count. *rt: their one type, or TY_POLY where they differ. */
+int builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt) {
+  static const char *const own[] = { "Errno", "Float", "Math", "Regexp", "Complex", "Encoding", "File", "IO",
+                                     "Process", NULL };
+  int n = 0;
+  *rt = TY_UNKNOWN;
+  for (int i = 0; nm && own[i] && n < max; i++) {
+    TyKind t = builtin_scoped_const_type(c, -1, own[i], nm);
+    char qn[192];
+    snprintf(qn, sizeof qn, "%s::%s", own[i], nm);
+    if (t == TY_UNKNOWN && (is_builtin_class_name(qn) || is_builtin_module_name(qn) || is_builtin_exception_name(qn)))
+      t = TY_CLASS;
+    if (t == TY_UNKNOWN) continue;
+    owners[n] = own[i]; tys[n++] = t;
+    *rt = *rt == TY_UNKNOWN || *rt == t ? t : TY_POLY;
+  }
+  return n;
+}
 int builtin_io_par(Compiler *c, int par_id) {
   if (par_id < 0) return 1;
   const char *bn = const_node_builtin_name(c, par_id);
@@ -15234,6 +15255,14 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
           sp_streq(c->ffi_consts[fci].name, nm))
         { *out = TY_INT; return 1; }
     }
+  }
+  /* `v::INFINITY` on a Class value no class of the program answers it for:
+     the constant of the builtin v may be (builtin_owners_of_const,
+     emit_constant_value) */
+  if (nm && par_id >= 0 && !nt_kind_is_constant(nt_kind(nt, par_id)) && nt_kind(nt, par_id) != NK_SelfNode) {
+    TyKind pt = infer_type(c, par_id), bt;
+    const char *ow[16]; TyKind ot[16];
+    if ((pt == TY_CLASS || pt == TY_POLY) && builtin_owners_of_const(c, nm, ow, ot, 16, &bt) > 0) { *out = bt; return 1; }
   }
   { *out = TY_UNKNOWN; return 1; }
   return 0;

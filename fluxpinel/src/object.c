@@ -4371,13 +4371,13 @@ static void fx_extend_include(sp_RbVal obj, FxClass *m) {
 /* ---- Class#clone and Class#dup, and the same of a Module ---- */
 
 /* Whether k is a module or a class that fx_class_copy can copy whole. A
-   Struct or a Data, a native class, a subclass of a builtin class other than
-   Object, a module with refinements and one that binds C functions or has a
-   pending autoload are left out: they have state that a copy would lose. */
+   native class, a Struct or a Data of the kernel, a module with refinements
+   and one that binds C functions or has a pending autoload are left out:
+   they have state that a copy would lose. */
 static int fx_class_copyable(const FxClass *k) {
   if (k->cls_id < FX_CLS_BASE || k->singleton || k->refined || k->nrefines) return 0;
   for (const FxClass *c = k; c && c != L.object && strcmp(c->name, "BasicObject"); c = c->super)
-    if (c->cls_id < FX_CLS_BASE || c->record || c->native) return 0;
+    if (c->ext_rec || c->native) return 0;
   /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
   if (k->meta && k->meta->chain->origin != k->meta->chain) return 0;
   /* (CRuby calls method_added on the copy for each method, and for a class
@@ -4464,6 +4464,15 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   if (k->mod_class) fx_module_instance(d, k->mod_class);
   sp_RbVal dv = fx_class_box(d);
   SP_GC_ROOT_RBVAL(dv);
+  if (k->record) {
+    d->record = k->record;
+    d->keyword_init = k->keyword_init;
+    d->nmembers = k->nmembers;
+    if (k->nmembers) {
+      d->members = malloc(sizeof *d->members * (size_t)k->nmembers);
+      memcpy(d->members, k->members, sizeof *d->members * (size_t)k->nmembers);
+    }
+  }
   FX_ANCESTRY_LOCK();
   fx_copy_chain(k, d);
   FX_ANCESTRY_UNLOCK();

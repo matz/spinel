@@ -1,4 +1,5 @@
-# spinel: not-cruby -- a malformed continued signature fails as a whole
+# A malformed continued signature is ignored as a whole, with one warning
+# at its first line.
 class Greeter
   #: (Integer,
   #   String) -> -> String

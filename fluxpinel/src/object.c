@@ -658,6 +658,7 @@ static const struct {
   { "NoMatchingPatternError", "StandardError", NULL, 0 },
   { "NoMatchingPatternKeyError", "NoMatchingPatternError", NULL, 0 },
   { "UncaughtThrowError", "ArgumentError", NULL, 0 },
+  { "Math::DomainError", "StandardError", NULL, 0 },
 };
 
 /* Core classes of CRuby that spinel's class table does not name. A class

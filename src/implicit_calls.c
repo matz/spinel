@@ -489,7 +489,7 @@ int ic_operand_may_hold(Compiler *c, const IcCall *k) {
     const ClsSet *cs = cls_fact_node(c, arg);
     if (!cs || cs->all || !cs->n) return 1;
     for (int i = cls_set_next(cs, -1); i >= 0; i = cls_set_next(cs, i))
-      if (!cplan_undef_before(c, call, i, k->name) && !cplan_removed_at(c, call, i, 0, k->name)) return 1;
+      if (!cplan_conversion_removed(c, call, i, k->name)) return 1;
     return 0;
   }
   /* Other implied receivers have no arguments or block. */

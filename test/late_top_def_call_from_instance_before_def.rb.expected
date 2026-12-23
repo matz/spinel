@@ -1,0 +1,9 @@
+NameError
+undefined local variable or method 'later' for an instance of F
+NoMethodError
+undefined method 'later' for an instance of F
+NameError
+undefined local variable or method 'later' for class F
+:later
+:later
+:later

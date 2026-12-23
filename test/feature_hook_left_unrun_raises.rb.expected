@@ -1,0 +1,5 @@
+:a
+Noisy.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Noisy in a class body
+nil
+true
+Kept.append_features, which a remove_method under a condition left in place, is not run by the mixin

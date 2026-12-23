@@ -1,0 +1,7 @@
+nil
+:fresh
+:to_s
+0
+true
+"#<Method: C(Kernel)#fresh(to_s)()>"
+nil

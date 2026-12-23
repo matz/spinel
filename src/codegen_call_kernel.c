@@ -11,6 +11,58 @@
 #include "implicit_calls.h"
 #include "codegen_call_arms.h"
 
+/* block_given?'s answer where call or node id stands, as a C condition: an
+   inlined yielding method's block, a lowered one's __yblk__ parameter, a
+   proc form's block, or a real function's named &blk (defined?(yield) asks
+   the same) */
+void emit_block_given_test(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* block_given? asks about the innermost method. An inlined yielding method
+     (g_block_id >= 0) statically has a block, so fold to 1 even when the
+     enclosing method is lowered; only a genuinely lowered scope inspects its
+     runtime __yblk__ parameter. */
+  if (g_cg.yield.block_id >= 0 && nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
+    /* the literal a forwarded `&b` became: ask about the enclosing
+       method's block (see static_block_given_cond) */
+    /* a proc form's own block, NULL where its caller gave none
+       (fwd_yield_proc_form_block) */
+    if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref_fallback);
+    else if (g_cg.yield.fallback >= 0 || g_cg.yield.proc_ref_fallback) buf_puts(b, "1");
+    else if (g_cg.yield.lowered_fallback) {
+      const char *sv = g_cg.fn.lowered_blk_name; g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
+      buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
+      g_cg.fn.lowered_blk_name = sv;
+    }
+    else buf_puts(b, "0");
+  }
+  else if (g_cg.yield.block_id >= 0) {
+    buf_puts(b, "1");
+  }
+  else if (g_cg.fn.current_scope_is_lowered) {
+    buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
+  }
+  /* A proc form receives its block as a parameter, so the question is a
+     runtime one about that parameter -- folding to 0 answered `false` inside
+     a method the caller had plainly given a block to (#3399). */
+  else if (g_cg.yield.proc_ref) {
+    buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref);
+  }
+  /* a real function that keeps its named &blk (see blk_param_escapes):
+     the block is its parameter, present exactly when it is not NULL */
+  else if (comp_scope_of(c, id) && comp_scope_of(c, id)->blk_param &&
+           comp_scope_of(c, id)->blk_param[0] && !comp_scope_of(c, id)->yields) {
+    /* through emit_local_ref: in a block the parameter may be a captured
+       cell, not the method's own lv_ */
+    Buf lb; memset(&lb, 0, sizeof lb);
+    emit_local_ref(c, id, comp_scope_of(c, id)->blk_param, &lb);
+    buf_printf(b, "(%s != NULL)", lb.p ? lb.p : "NULL");
+    free(lb.p);
+  }
+  else {
+    buf_puts(b, "0");
+  }
+}
+
 /* Table-driven Kernel / ENV method dispatch. */
 typedef struct {
   const char *method;
@@ -97,10 +149,11 @@ static int emit_p_splat_value(Compiler *c, const char *name, int is_p, int argc,
   if (emit_io_frozen(c))
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
                   "const char *_s%d = %s(_t%d->data[_i%d]); sp_io_stdout_check_frozen(); sp_p_line(_s%d); } %s",
-               t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); " : "");
+               t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); fflush(stdout); " : "");
   else
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
-                  "%s(%s(_t%d->data[_i%d])); } ", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t);
+                  "%s(%s(_t%d->data[_i%d])); } %s", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t,
+               is_p ? "fflush(stdout); " : "");
   buf_printf(b, "_t%d->len == 0 ? sp_box_nil() : _t%d->len == 1 ? _t%d->data[0] : sp_box_poly_array(_t%d); })",
              t, t, t, t);
   return 1;
@@ -1124,9 +1177,10 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     }
     /* (a method an alias of an inherited def made runs under the alias's
        own name, which no call site writes: the scope's) */
-    if (mn && mn[0] && op == KINT_CALLEE)
-      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, comp_scope_user_name(s)));
-    else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
+    if (mn && mn[0] && op == KINT_CALLEE) {
+      const char *base = s->def_node >= 0 && !s->alias_of ? nt_str(c->nt, s->def_node, "cond_base") : NULL;
+      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base ? base : comp_scope_user_name(s)));
+    } else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
     else buf_puts(b, "sp_box_nil()");
     return 1;
   }
@@ -1144,13 +1198,30 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     Scope *s = comp_scope_of(c, id);
     int scid = s ? s->class_id : -1;
+    int body = emit_self_class_body(c, id);
+    if (body >= 0 || (scid >= 0 && s->is_cmethod)) {
+      int levels;
+      if (body >= 0 && elab_word_singleton(c, id, &levels) >= 0) {
+        unsupported(c, id, "the receiver of freeze or frozen? is a singleton class");
+        return 1;
+      }
+      if (cplan_has_method(c, id, body >= 0 ? body : scid, name, CT_CMETHOD)) return 0;
+      emit_class_frozen_call(c, id, -1, body, op == KINT_FREEZE, b);
+      return 1;
+    }
     if (scid >= 0 && !cplan_has_method(c, id, scid, name, 0)) {
-      if (!s->is_cmethod && !c->classes[scid].is_value_type) {
+      if (!c->classes[scid].is_value_type) {
+        int arg = nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode;
+        if (arg) {
+          buf_puts(b, "({ ");
+          emit_ignored_block_arg(c, id, b);
+        }
         if (op == KINT_FREEZE)
           buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
                      c->classes[scid].c_name, g_cg.self.self ? g_cg.self.self : "self");
         else
           buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_cg.self.self ? g_cg.self.self : "self");
+        if (arg) buf_puts(b, "; })");
         return 1;
       }
       if (op == KINT_FREEZE) {
@@ -1167,50 +1238,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        method the block is the `__yblk__` proc parameter, which is non-NULL
        exactly when the caller passed a block, so test it directly. */
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
-    /* block_given? asks about the innermost method. An inlined yielding method
-       (g_block_id >= 0) statically has a block, so fold to 1 even when the
-       enclosing method is lowered; only a genuinely lowered scope inspects its
-       runtime __yblk__ parameter. */
-    if (g_cg.yield.block_id >= 0 && nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
-      /* the literal a forwarded `&b` became: ask about the enclosing
-         method's block (see static_block_given_cond) */
-      /* a proc form's own block, NULL where its caller gave none
-         (fwd_yield_proc_form_block) */
-      if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref_fallback);
-      else if (g_cg.yield.fallback >= 0 || g_cg.yield.proc_ref_fallback) buf_puts(b, "1");
-      else if (g_cg.yield.lowered_fallback) {
-        const char *sv = g_cg.fn.lowered_blk_name; g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
-        buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-        g_cg.fn.lowered_blk_name = sv;
-      }
-      else buf_puts(b, "0");
-    }
-    else if (g_cg.yield.block_id >= 0) {
-      buf_puts(b, "1");
-    }
-    else if (g_cg.fn.current_scope_is_lowered) {
-      buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-    }
-    /* A proc form receives its block as a parameter, so the question is a
-       runtime one about that parameter -- folding to 0 answered `false` inside
-       a method the caller had plainly given a block to (#3399). */
-    else if (g_cg.yield.proc_ref) {
-      buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref);
-    }
-    /* a real function that keeps its named &blk (see blk_param_escapes):
-       the block is its parameter, present exactly when it is not NULL */
-    else if (comp_scope_of(c, id) && comp_scope_of(c, id)->blk_param &&
-             comp_scope_of(c, id)->blk_param[0] && !comp_scope_of(c, id)->yields) {
-      /* through emit_local_ref: in a block the parameter may be a captured
-         cell, not the method's own lv_ */
-      Buf lb; memset(&lb, 0, sizeof lb);
-      emit_local_ref(c, id, comp_scope_of(c, id)->blk_param, &lb);
-      buf_printf(b, "(%s != NULL)", lb.p ? lb.p : "NULL");
-      free(lb.p);
-    }
-    else {
-      buf_puts(b, "0");
-    }
+    emit_block_given_test(c, id, b);
     return 1;
 
   default: return 0;
@@ -1236,7 +1264,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
   const int *argv = call_args(nt, id, &argc);
-  int has_blk = nt_ref(nt, id, "block") >= 0;
+  /* (a block that can't be dropped leaves the call refused) */
+  int has_blk = !(recv < 0 ? an_output_block_ok(c, id) : nt_ref(nt, id, "block") < 0);
   if (recv < 0 && !has_blk) refuse_unredirected_output(c, id);
   if (recv >= 0) return 0;
   uint8_t op = KERNEL_OP_FIND(k_output_ops, name);
@@ -1340,17 +1369,30 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
+      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it):
+         the messages run and nothing renders them, so no to_s does */
+      HolderRef vh;
+      int gated = nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh) &&
+                  (vh.r.as_ty == TY_POLY || vh.r.as_ty == TY_NIL);
       for (int k = 0; k < argc; k++) {
+        if (gated) {
+          int tv = ++g_tmp;
+          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
+          emit_boxed(c, argv[k], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          if (vh.r.as_ty == TY_POLY)
+            buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
+          else buf_printf(b, "(void)_t%d; ", tv);
+          buf_puts(b, "} ");
+          continue;
+        }
         buf_printf(b, "_t%d = sp_str_concat(_t%d, sp_poly_warn_text(", ta, ta);
         emit_boxed(c, argv[k], b);
         buf_puts(b, ")); ");
       }
-      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it),
-         once the messages have run */
-      HolderRef vh;
-      if (nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh)) {
+      if (gated) {
         if (vh.r.as_ty == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
-        else if (vh.r.as_ty == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+        else buf_printf(b, "_t%d = NULL; ", ta);
       }
       buf_printf(b, "_t%d; })", ta);
       return 1;
@@ -1673,9 +1715,15 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
         emit_indent(g_pre, g_indent);
         /* (one representation: in the parameter slot's face) */
-        int clh = repr_of_slot(c, clv).handle;
-        buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
-                   str_handle_face_open(clh), t, str_handle_face_close(clh));
+        Repr crp = repr_of_slot(c, clv);
+        int clh = crp.handle;
+        /* (a slot the body also writes another kind to holds the tag boxed,
+           its handle itself) */
+        if (crp.kind == RK_BOXED)
+          buf_printf(g_pre, "lv_%s = sp_box_obj(_ctagh%d, SP_BUILTIN_STRBUF);\n", rename_local(bp0), t);
+        else
+          buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
+                     str_handle_face_open(clh), t, str_handle_face_close(clh));
       }
     }
     if (tag_kind >= 0) {
@@ -1689,11 +1737,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_exc_top[sp_catch_top] = sp_exc_top;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_rootmark[sp_catch_top] = sp_gc_nroots;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_top++;\n");
-    /* a throw out of an ensure body drops the exception that body had in
-       flight: the landing gives back the one in flight here */
-    int cic = g_cgp.uses_ensure ? ++g_tmp : 0;
-    /* ...and the handler stack, which such a body pushed it on as $! */
-    if (cic) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "void *_cic%d = sp_inflight_cause; int _cicr%d = sp_rescue_sp;\n", cic, cic); }
+    emit_jump_handler_save(g_pre, g_indent, t);
     /* A throw can leave a method with a Proc return home at this same
        exception depth. Restore the chain that was live at catch entry. */
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_proc_home *_cph%d = sp_proc_ret_head;\n", t);
@@ -1746,7 +1790,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_catch_rootmark[sp_catch_top];\n");
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_proc_ret_head = _cph%d;\n", t);
-    if (cic) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_inflight_cause = _cic%d; sp_rescue_sp = _cicr%d;\n", cic, cic); }
+    emit_jump_handler_restore(g_pre, g_indent + 1, t);
     emit_indent(g_pre, g_indent + 1);
     /* a kind with an unbox of its own reads through it (emit_unbox_text): a
        String thrown as a mutable String's box carries the handle, not the
@@ -2410,8 +2454,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (argc >= 2) buf_printf(b, "_t%d", td);
         else
           /* no default: CRuby raises KeyError naming the key. Route it through
-             sp_raise_key_not_found so the key is staged for #key (#3027). */
-          buf_printf(b, "(sp_raise_key_not_found(sp_box_str_new(_t%d)), %s)", tky,
+             sp_raise_key_not_found_whole so the key is staged for #key (#3027);
+             ENV's names the whole key, where Hash#fetch's cuts it short. */
+          buf_printf(b, "(sp_raise_key_not_found_whole(sp_box_str_new(_t%d)), %s)", tky,
                      fhandle ? "(sp_String *)0" : fpoly ? "sp_box_nil()" : "(const char *)0");
         buf_printf(b, "; _t%d; })", tv);
         return 1;

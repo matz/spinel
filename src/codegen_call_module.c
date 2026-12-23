@@ -1599,7 +1599,8 @@ static int io_select_arg_direct(Compiler *c, int node) {
    through its box, where nil waits */
 static int io_select_timeout_numeric(Compiler *c, int node) {
   Repr r = repr_of(c, node);
-  if (r.big) return 1;
+  /* a bignum does not convert to a double the way a timeout does: its box raises RangeError */
+  if (r.big) return 0;
   if (r.may_nil) return 0;
   return ty_is_numeric(r.as_ty) || r.as_ty == TY_RATIONAL || r.as_ty == TY_UNKNOWN;
 }
@@ -1609,6 +1610,11 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   for (int k = 0; k < 3 && k < argc; k++)
     if (!io_select_arg_direct(c, argv[k])) direct = 0;
   if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode && !io_select_timeout_numeric(c, argv[3])) direct = 0;
+  /* the timeout is checked in the same C call as the arrays, whose order C leaves open: an earlier argument with
+     a side effect is evaluated first only in the boxed branch */
+  if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode)
+    for (int k = 0; k < 3 && k < argc; k++)
+      if (subtree_has_side_effect(c, argv[k])) direct = 0;
   if (direct) {
     buf_puts(b, "sp_io_select(");
     for (int k = 0; k < 3; k++) {
@@ -1617,8 +1623,11 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
       else emit_expr(c, argv[k], b);
     }
     buf_puts(b, ", ");
-    if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode) emit_float_expr(c, argv[3], b);
-    else buf_puts(b, "-SP_FLT(1.0)");
+    if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode) {
+      buf_puts(b, "sp_io_select_timeout(");
+      emit_float_expr(c, argv[3], b);
+      buf_puts(b, ")");
+    } else buf_puts(b, "-SP_FLT(1.0)");
     buf_puts(b, ")");
     return 1;
   }
@@ -1633,7 +1642,11 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   int timeout = ++g_tmp;
   buf_printf(b, "sp_float _t%d = ", timeout);
   if (argc < 4) buf_puts(b, "-SP_FLT(1.0)");
-  else if (io_select_timeout_numeric(c, argv[3])) emit_float_expr(c, argv[3], b);
+  else if (io_select_timeout_numeric(c, argv[3])) {
+    buf_puts(b, "sp_io_select_timeout(");
+    emit_float_expr(c, argv[3], b);
+    buf_puts(b, ")");
+  }
   else if (repr_as_ty(c, argv[3]) == TY_NIL) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[3], b); buf_puts(b, "), -SP_FLT(1.0))");
   }
@@ -1641,7 +1654,7 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, argv[3], b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_poly_time_interval(_t%d); })", tv, tv);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_select_interval(_t%d); })", tv, tv);
   }
   buf_puts(b, "; ");
   for (int k = 0; k < 3; k++) {
@@ -2660,11 +2673,12 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
              first arg; remaining args are flattened into a positional array;
              the LAST arg is treated as opts only if it is a Hash literal.
              The opts hash is unpacked at the call site: for each known key
-             (:in, :out, :err, :pgroup, :rlimit_cpu, :rlimit_as, :chdir, :unsetenv_others) we
+             (:in, :out, :err, :pgroup, :rlimit_cpu, :rlimit_as, :chdir,
+             :unsetenv_others, :close_others) we
              emit a sp_poly_hash_get_pair_val call, resolve the value to a
              primitive (Integer fd, true, Integer, String), and push it into
              a flat PolyArray. The runtime (sp_process_spawn) takes the
-             8-element flat array positionally -- this keeps the runtime
+             flat array positionally -- this keeps the runtime
              TU out of spinel_rt.h's static-inline family entirely. The
              [:child, :out|:err|Integer] redirect is recognized inline. */
           int is_exec = arm->flag;
@@ -2757,10 +2771,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
              runtime reads it as a general one */
           buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id != SP_BUILTIN_POLY_ARRAY && sp_rbval_is_array(_t%d))"
                         " _t%d = sp_box_poly_array(sp_poly_to_poly_array(_t%d));", tcmd, tcmd, tcmd, tcmd, tcmd);
-          /* opts: build an 8-element flat PolyArray
-             [in_fd, out_fd, err_fd, pgroup, rlimit_cpu, rlimit_as, chdir, owned].
-             If last_is_opts, each entry is a hash lookup result resolved
-             to a primitive. If not, all entries are nil/0. */
+          /* Option slots in the order read by spawn_opts_read. */
           buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", topts, topts);
           int town = ++g_tmp;
           buf_printf(b, " int _t%d[3] = { -1, -1, -1 };", town);
@@ -2838,6 +2849,12 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tunset);
           /* Slot 10: the redirections of the descriptors past 2 (`3 => w`) */
           buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tpast);
+          /* Slot 11: close_others, absent without an options Hash. */
+          if (last_is_opts) {
+            int found = ++g_tmp;
+            buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
+                          "sp_box_sym(sp_sym_intern(\"close_others\")), &_t%d)); }", found, topts, tlast, found);
+          }
           if (is_exec)   /* Kernel#exec: the process becomes the command, with the options applied to it, or raises its Errno */
             buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);
           else
@@ -2986,11 +3003,11 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      share a lazily-seeded default instance. */
   int ercore = const_recv_core_class(c, recv);
   if (ercore == CORE_RANDOM) {
-    enum { RNDCOP_RAND = MOD_OP_BASE, RNDCOP_BYTES, RNDCOP_URANDOM, RNDCOP_SRAND };
+    enum { RNDCOP_RAND = MOD_OP_BASE, RNDCOP_BYTES, RNDCOP_URANDOM, RNDCOP_SRAND, RNDCOP_NUMBER };
     static const ModArm k_random_cls_arms[] = {
       {"new_seed", MOD_LIT0, 0, 0, "sp_Random_new_seed()", 0}, {"rand", RNDCOP_RAND, 0, -1, NULL, 0},
       {"bytes", RNDCOP_BYTES, 1, 1, NULL, 0}, {"urandom", RNDCOP_URANDOM, 1, 1, NULL, 0},
-      {"srand", RNDCOP_SRAND, 0, -1, NULL, 0},
+      {"srand", RNDCOP_SRAND, 0, -1, NULL, 0}, {"random_number", RNDCOP_NUMBER, 1, 1, NULL, 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_random_cls_arms, name, argc);
     if (arm) {
@@ -3032,6 +3049,9 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       case RNDCOP_BYTES:
         buf_puts(b, "sp_Random_bytes(sp_random_default_get(), ");
         emit_to_int_expr(c, argv[0], b); buf_puts(b, ")");
+        return 1;
+      case RNDCOP_NUMBER:
+        buf_puts(b, "sp_random_number(sp_random_default_get(), "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         return 1;
       case RNDCOP_URANDOM: /* #2543 */
         buf_puts(b, "sp_Random_urandom("); emit_int_expr_conv(c, argv[0], b); buf_puts(b, ")");

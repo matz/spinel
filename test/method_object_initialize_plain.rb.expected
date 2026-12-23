@@ -1,0 +1,18 @@
+0
+:initialize
+K
+1
+1
+-2
+"done"
+[5, 6]
+"done"
+[7, 2]
+wrong number of arguments (given 0, expected 1..2)
+false
+true
+"done"
+[4, 40]
+"done"
+[8, 9]
+Q

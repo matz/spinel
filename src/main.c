@@ -488,6 +488,30 @@ static int cc_is_clang(const char *cc_cmd) {
   return answer;
 }
 
+/* gcc 11 or 12, whose control-dependent dead code elimination (part of -ftree-dce) drops the condition of a
+   call that has to run, in a function with a setjmp: `[*x]` answered [] for [1], with no warning. Scalar
+   replacement of aggregates (-ftree-sra) gives the code the shape it trips on. gcc 9 and 13 and clang answer
+   right. Both passes are turned off.
+   cc_gnuc: __GNUC__ as probe_target_platform read it, 0 for a compiler that is not gcc, -1 where it did not
+   ask (the plain `cc`): then -dumpversion, which runs no compiler proper ("11", "12.4.0"; clang answers a
+   number of its own). */
+static int cc_gnuc = -1;
+static int cc_dce_loses_calls(const char *cc_cmd) {
+  if (cc_gnuc < 0) {
+    cc_gnuc = 0;
+    char q[1024];
+    snprintf(q, sizeof q, "%s -dumpversion 2>/dev/null", cc_cmd);
+    FILE *fp = popen(q, "r");
+    if (fp) {
+      char line[64] = {0};
+      if (fgets(line, sizeof line, fp)) cc_gnuc = atoi(line);
+      pclose(fp);
+    }
+    if ((cc_gnuc == 11 || cc_gnuc == 12) && cc_is_clang(cc_cmd)) cc_gnuc = 0;
+  }
+  return cc_gnuc == 11 || cc_gnuc == 12;
+}
+
 static void usage(void) {
   fprintf(stderr,
     "Spinel AOT Compiler\n\n"
@@ -697,6 +721,20 @@ static const char *runtime_archive(const char *csrc, int threads, int wasi, int 
   }
   if (*gc_none) return threads ? "libspinel_rt_mt_nogc.a" : "libspinel_rt_nogc.a";
   return threads ? "libspinel_rt_mt.a" : "libspinel_rt.a";
+}
+
+/* One of the markers that bound spinel's own code in the link (the order
+   is in lib/textmark/sp_fiber_text_end.c): lib/<name>.o as a link input,
+   when the install has it. The fault handler converts nothing in a
+   program linked without all three. Not in the build report: a pack
+   travels sources, and these have none of a package's. */
+static void link_text_mark(Str *cmd, const char *lib_dir, const char *name, int on) {
+  if (!on) return;
+  char p[4096], q[4200];
+  snprintf(p, sizeof p, "%s%c%s.o", lib_dir, PATH_SEP, name);
+  if (access(p, F_OK) != 0) return;
+  snprintf(q, sizeof q, "\"%s\" ", p);
+  s_add(cmd, q);
 }
 
 static void runtime_includes(Str *cmd, Str *bi, const char *lib_dir, int uses_cext) {
@@ -1163,11 +1201,13 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int probed = 0;
     if (fp) {
       char line[512];
-      int hosted = 0, newlib = 0;
+      int hosted = 0, newlib = 0, gnuc = 0, clang = 0;
       while (fgets(line, sizeof line, fp)) {
         probed = 1;
         if (!hosted && cc_os_predefine(line)) hosted = 1;
         if (!strncmp(line, "#define __NEWLIB__ ", 19)) newlib = 1;
+        if (!strncmp(line, "#define __GNUC__ ", 17)) gnuc = atoi(line + 17);
+        else if (!strncmp(line, "#define __clang__ ", 18)) clang = 1;
         static const char k[] = "#define __SIZEOF_POINTER__ ";
         if (!strncmp(line, k, sizeof k - 1)) { int b = atoi(line + sizeof k - 1) * 8; if (b == 32 || b == 64) *target_int_bits = b; }
         else if (!strncmp(line, "#define __x86_64__ ", 19) || !strncmp(line, "#define _M_X64 ", 15)) x64 = 1;
@@ -1183,6 +1223,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
         else if (!strncmp(line, "#define __NetBSD__ ", 19)) nbsd = 1;
         else if (!strncmp(line, "#define _WIN32 ", 15)) win32 = 1;
       }
+      if (probed) cc_gnuc = clang ? 0 : gnuc;
       int status = pclose(fp);
       *cc_excludes_newlib = status == 0 && hosted && !newlib;
     }
@@ -1776,6 +1817,20 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      flag for the runtime and the test harness. */
   s_add(cmd, "-ffp-contract=off ");
   bi_put(bi, "cflag", "-ffp-contract=off");
+  /* A read through an @ivar whose value nothing uses is dropped by the C
+     compiler, so a nil there does not fault and the program goes on; gcc
+     then took the pointer as not NULL from the dropped read on, and a
+     later `@o.nil?` or `@o ? 1 : 2` after an inlined `@o.v` answered as if
+     @o were set. Keep every NULL test: the generated program only (the
+     runtime has no such reads), about 0.6% more instructions on optcarrot.
+     Both gcc and clang take the spelling. common.mk's GEN_FLAGS gives the
+     test harness the same, and --print-build reports it as a cflag. */
+  s_add(cmd, "-fno-delete-null-pointer-checks ");
+  bi_put(bi, "cflag", "-fno-delete-null-pointer-checks");
+  if (cc_dce_loses_calls(o->cc_cmd)) {
+    s_add(cmd, "-fno-tree-sra -fno-tree-dce ");
+    bi_put(bi, "cflag", "-fno-tree-sra"); bi_put(bi, "cflag", "-fno-tree-dce");
+  }
   /* Functions and loop heads on a cache line. A hot loop's speed otherwise
      depends on where the linker happened to put it, which moves with any
      unrelated change to the program: optcarrot swung ~5% between builds of
@@ -1927,6 +1982,14 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   s_add_arg(cmd, c_path);
   *cc_src_end = cmd->p ? strlen(cmd->p) : 0;
   bi_put(bi, "source", c_path);
+  /* the markers around spinel's own code: native ELF and Mach-O hosts. A
+     32-bit spinel's -m32 (cc_width_flag) is its own width, which its
+     runtime archive and the markers beside it were built for. */
+  int text_marks = !o->target_wasi && !o->target_em && !cc_newlib;
+#if defined(_WIN32)
+  text_marks = 0;
+#endif
+  link_text_mark(cmd, lib_dir, "sp_fiber_ext_begin", text_marks);
   /* --link objects/archives sit between the generated TU and the runtime
      archive: they reference sp_ runtime symbols, and ld resolves left to
      right. --link -l flags go after -lm below, where DSOs belong. */
@@ -2021,6 +2084,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     }
     free(toks);
   }
+  link_text_mark(cmd, lib_dir, "sp_fiber_ext_end", text_marks);
   /* --no-bigint: the bigint entry points, each raising, ahead of the archive,
      so its sp_bigint.o (the arbitrary-precision code the runtime's Bignum
      branches name) stays out of the link (lib/nobigint/sp_bigint_none.c) */
@@ -2031,6 +2095,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   }
   snprintf(tmp, sizeof tmp, "\"%s%c%s\" ", lib_dir, PATH_SEP, rt_lib); s_add(cmd, tmp);
   { char rtp[4096]; snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib); bi_put(bi, "runtime", rtp); }
+  link_text_mark(cmd, lib_dir, "sp_fiber_text_end", text_marks);
   /* -lm AFTER the archive: ld processes inputs left to right and (with the
      GNU default --as-needed) drops a DSO no preceding input references.
      sp_format.o pulls in sqrt/sin/cos, so libm must follow libspinel_rt.a. */

@@ -42,3 +42,7 @@ true
 "TypeError: no implicit conversion of Integer into String"
 "server: OpenSSL::SSL::SSLError: SSL_CTX_set_session_id_context: ssl session id context too long"
 ["TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384"]
+"OpenSSL::SSL::SSLError: SSL_CTX_set_session_id_context: ssl session id context too long"
+true
+nil
+true

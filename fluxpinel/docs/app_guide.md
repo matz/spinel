@@ -86,6 +86,27 @@ end
 - **Reason.** The interpreter alone has the method. In compiled code, a
   call raises `NoMethodError`, and `respond_to?` answers false. The
   build tells this limit on the line of the place.
+- **Rule.** In compiled code of the same class, call such a method with
+  `send(name, *args)` on one line:
+  - Give the name as a local variable.
+  - Give the `send` no block and no keywords.
+  - Do not use `public_send`.
+- **Reason.** The build makes such a `send` ask the interpreter first.
+  The interpreter calls the method when it defined the method. The
+  compiled `send` calls any other method, as before. The build tells
+  each `send` that it leaves, with the reason.
+
+A class that makes its methods in `method_missing` is one such case:
+
+```ruby
+class Query
+  def method_missing(name, *args)
+    return super unless name.match?(/\Awhere_\w+\z/)
+    self.class.define_method(name) { |cond| filter(name, cond) }
+    send(name, *args)
+  end
+end
+```
 
 ### 3.4 Write the path of an `autoload` as a string literal
 

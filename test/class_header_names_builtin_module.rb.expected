@@ -1,0 +1,19 @@
+before
+Comparable is not a class
+:: previous definition of Comparable was here
+Foo is not a class
+test/class_header_names_builtin_module.rb:13: previous definition of Foo was here
+Errno is not a class
+:: previous definition of Errno was here
+Kernel is not a class
+:: previous definition of Kernel was here
+Comparable is not a class
+:: previous definition of Comparable was here
+Kernel is not a class
+:: previous definition of Kernel was here
+Monitor is not a module
+Module
+Module
+false
+false
+after

@@ -1,0 +1,6 @@
+[:capitalize_safe, :chomp_safe, :upcase_safe]
+"AB"
+"a"
+"abc"
+1
+1

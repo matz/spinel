@@ -63,6 +63,7 @@ enum {
 _Static_assert(BN_TRAIT_COUNT <= 192, "bn trait bitset fits in three uint64_t words");
 BnTraits bn_traits_of(const char *s);
 int bn_has(const char *s, unsigned bit);
+int bn_has_any2(const char *s, unsigned b1, unsigned b2);
 
 static inline int is_zip_name(const char *n) { return n && sp_streq(n, "zip"); }       /* zip: tuple-yielding iteration */
 static inline int is_dig_name(const char *n) { return n && sp_streq(n, "dig"); }       /* dig: a path through containers */
@@ -71,6 +72,7 @@ int is_class_ivar_accessor_name(const char *n);   /* __spinel_civget_x and its k
 static inline int is_call_alias(const char *n) { return bn_has(n, BN_P_IS_CALL_ALIAS); }     /* call () []: a Proc/Method's invocation */
 static inline int is_method_invoke(const char *n) { return is_call_alias(n) || sp_streq(n, "==="); }  /* call () [] ===: Method invocation */
 static inline int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }  /* bind_call: an UnboundMethod bound and called in one */
+static inline int is_method_block_call(const char *n) { return is_method_invoke(n) || is_bind_call(n); }
 static inline int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }  /* bind: an UnboundMethod's Method bound to its argument */
 static inline int is_kind_query(const char *n) { return bn_has(n, BN_P_IS_KIND_QUERY); }     /* is_a? kind_of? instance_of? */
 static inline int is_instance_of_query(const char *n) { return n && sp_streq(n, "instance_of?"); }   /* instance_of? */
@@ -215,6 +217,7 @@ int visibility_of_name(const char *n);    /* module_function public private prot
 static inline int is_select_bang(const char *n) { return bn_has(n, BN_SELECT_BANG); }    /* select! filter! keep_if reject! delete_if: the in-place filters */
 static inline int is_each_name(const char *n) { return n && sp_streq(n, "each"); } /* each */
 static inline int is_each_entry(const char *n) { return n && sp_streq(n, "each_entry"); } /* each_entry */
+int is_find_all_name(const char *n); /* find_all selects elements even on a Hash */
 static inline int is_find_index(const char *n) { return n && sp_streq(n, "find_index"); } /* find_index */
 static inline int is_range_member_walk(const char *n) { return bn_has(n, BN_P_IS_RANGE_MEMBER_WALK); } /* each each_entry step: a Range's block walks of its members */
 static inline int is_stop_walk(const char *n) { return bn_has(n, BN_STOP_WALK); } /* find detect take_while find_index each_with_index any? all? none? one?: walks that stop at the block's answer */
@@ -303,8 +306,12 @@ static inline int is_equal_name(const char *n) { return n && sp_streq(n, "equal?
 static inline int is_eqeq_name(const char *n) { return n && sp_streq(n, "=="); }    /* == */
 static inline int is_substitution(const char *n) { return n && (sp_streq(n, "gsub") || sp_streq(n, "sub")); } /* gsub sub */
 static inline int is_substitution_bang(const char *n) { return n && (sp_streq(n, "gsub!") || sp_streq(n, "sub!")); } /* gsub! sub! */
+/* The argument-taking transforms with a direct statement writeback. */
+int is_str_statement_transform(const char *n);
 static inline int is_str_reassign_mutator(const char *n) { return bn_has(n, BN_STR_REASSIGN_MUTATOR); } /* prepend << concat replace delete_prefix! delete_suffix! */
-static inline int is_element_at_alias(const char *n) { return n && (sp_streq(n, "[]") || sp_streq(n, "at")); } /* [] at */
+static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
+static inline int is_at_name(const char *n) { return n && sp_streq(n, "at"); } /* at: one index, never a slice */
+static inline int is_element_at_alias(const char *n) { return is_aref_name(n) || is_at_name(n); } /* [] at */
 static inline int is_uniq_family(const char *n) { return n && (sp_streq(n, "uniq") || sp_streq(n, "uniq!")); } /* uniq uniq! */
 static inline int is_map_bang_alias(const char *n) { return n && (sp_streq(n, "map!") || sp_streq(n, "collect!")); } /* collect! map! */
 static inline int is_each_or_pair(const char *n) { return n && (sp_streq(n, "each") || sp_streq(n, "each_pair")); } /* each each_pair */
@@ -628,7 +635,10 @@ int builtin_owns_public_instance_method(const char *cls, const char *m);   /* cl
 const char *builtin_next_class_answering(int *i, const char *m);   /* the next class of the tables, from table *i, that Spinel has as a value and that answers m ahead of Object */
 int builtin_id_below_object_answers(int id, const char *m);   /* the builtin class with run-time id `id` does */
 int builtin_id_has_instance_method(int id, const char *m);   /* ...or an ancestor of its has m, any visibility, no undefine ahead */
-int builtin_mixin_module_id(const char *n);   /* Comparable Enumerable Kernel Math: its builtin id */
+enum { BUILTIN_MIXIN_MODULE_COUNT = 4 };
+extern const int builtin_mixin_module_ids[BUILTIN_MIXIN_MODULE_COUNT]; /* -114 Comparable, -115 Enumerable, -119 Kernel, -130 Math */
+int builtin_mixin_module_id(const char *n);      /* Comparable Enumerable Kernel Math: its builtin id */
+const char *builtin_mixin_module_name(int id);   /* -114/-115/-119/-130: its name, NULL otherwise */
 static inline int is_include_name(const char *n) { return n && sp_streq(n, "include"); }
 static inline int is_prepend_name(const char *n) { return n && sp_streq(n, "prepend"); }
 static inline int is_load_name(const char *n) { return n && sp_streq(n, "load"); }
@@ -724,7 +734,6 @@ static inline int is_argv_const(const char *n) { return n && sp_streq(n, "ARGV")
 int is_engine_string_const(const char *n); /* RUBY_DESCRIPTION RUBY_VERSION ...: a frozen String */
 static inline int is_to_proc_name(const char *n) { return n && sp_streq(n, "to_proc"); } /* to_proc */
 static inline int is_proc_conversion_name(const char *n) { return is_to_proc_name(n) || (n && sp_streq(n, "curry")); } /* to_proc curry: makes a proc */
-static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
 static inline int is_fetch_name(const char *n) { return n && sp_streq(n, "fetch"); }        /* fetch: an element read with a fallback */
 static inline int is_shovel_name(const char *n) { return n && sp_streq(n, "<<"); }       /* <<: an append, a chain's link */
 
@@ -760,12 +769,13 @@ typedef enum {
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
 /* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
-   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, and Module#name,
-   #to_s and #inspect (CSA_TEXT).
+   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, Module#name,
+   #to_s and #inspect (CSA_TEXT), Module#instance_methods and its public_, private_ and protected_ kin
+   (CSA_INSTANCE_METHODS), and Module#included_modules.
    CSA_NONE for any other name. */
 typedef enum {
   CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P,
-  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT
+  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT, CSA_INSTANCE_METHODS, CSA_INCLUDED_MODULES
 } ClassSuperArm;
 ClassSuperArm class_super_arm(const char *n);
 static inline int is_backtick_name(const char *n) { return n && sp_streq(n, "`"); }   /* ` (Kernel#`) */
@@ -911,6 +921,9 @@ int strh_op(const char *n, int argc, int block);
 /* the receiver kind a block-taking iterator name belongs to */
 enum { BITER_NONE, BITER_ARRAY, BITER_INTEGER, BITER_STRING };
 
+/* the k-th encoding name or alias spelled as Encoding's constant, upcased (up) or as written, into out: 1, 0 where
+   that spelling is no constant name, -1 past the last */
+int encoding_const_spelling_at(int k, int up, char *out, size_t n);
 const char *encoding_const_name(const char *nm);  /* Encoding::NM's encoding name, or NULL */
 const char *builtin_operator_delegate(const char *name);
 /* what CRuby answers before it calls the delegate `gone` of operator `name` (BCUT_*) */
@@ -1047,9 +1060,9 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
    a class whose own `new`, given keywords, builds the value from them itself
    and runs no initialize, a program's or its own (String's: `String.new("ab",
    capacity: 10)`); its subclasses' `new` runs it. */
-enum { BC_CLASS = 1, BC_MODULE = 2, BC_EXCEPTION = 4, BC_SOCKET = 8, BC_PLAIN = 16, BC_SG_BOOT = 32, BC_OSTRUCT = 64,
-       BC_TAGGED = 128, BC_EMPTY_NEW = 256, BC_NEW_KEYWORDS = 512, BC_INIT_NO_KEYWORDS = 1024,
-       BC_KEYWORDS_NEW_OWN = 2048, BC_MONITOR = 4096 };
+/* (the values are with the list, which the runtime reads BC_MODULE from) */
+#define SP_BUILTIN_CLASS_FLAGS
+#include "../lib/sp_builtin_classes.h"
 typedef struct { const char *name; int id; unsigned flags; } BuiltinClass;
 const BuiltinClass *builtin_class_at(int i);   /* the i-th row, NULL past the last */
 int is_native_class_name(const char *n);       /* any row: a class Spinel has without a library */
@@ -1081,7 +1094,7 @@ static inline int is_attr_may_write(const char *n) { return n && (is_attr_decl_w
 void attr_synonyms_set(int on);         /* whether attribute and attributes are is_attr_decl_reader and _writer names */      /* is_attr_decl_writer's, and attr (`attr :x, true`) */
 int class_method_vis_of_name(const char *n); /* private_class_method public_class_method: BVIS_PRIVATE / BVIS_PUBLIC, else 0 */
 static inline int is_refine_name(const char *n) { return n && sp_streq(n, "refine"); }         /* refine */
-static inline int is_enum_helper_name(const char *n) { return bn_has(n, BN_P_IS_ENUM_HELPER_NAME); }   /* __enum_pairs __enum_count_int __enum_named __enum_each_answer: the compiler's helpers a receiverless call names */
+static inline int is_enum_helper_name(const char *n) { return bn_has(n, BN_P_IS_ENUM_HELPER_NAME); }   /* __enum_pairs __enum_count_int __enum_named __enum_sizeless __enum_each_answer: the compiler's helpers a receiverless call names */
 static inline int is_codegen_intrinsic_name(const char *n) { return bn_has(n, BN_CODEGEN_INTRINSIC_NAME); }   /* those, __exc_class, __rself_bound and __enum_chain(_of): a receiverless call the program never writes */
 static inline int is_enum_item_helper(const char *n) { return n && sp_streq(n, "__enum_item"); }
 int is_load_effect_call(const char *n);    /* a method body's call that defines, writes, loads or runs code the load record cannot follow */

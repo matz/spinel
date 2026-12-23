@@ -1,0 +1,7 @@
+["123456789012345\n", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "tail"]
+["123456789012345", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tail"]
+"123456789012345\n"
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+"tail"
+[]
+nil

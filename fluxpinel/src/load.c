@@ -473,13 +473,96 @@ static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
   top->block = ctx->block;
 }
 
+/* The parse of an eval, kept for the next eval of the same text: a source
+   lives to the end (methods keep its nodes), so a loop of evals would keep
+   one each. The key is the text, the path, the line and the names of the
+   scopes around the code, which the parse reads. Not kept: code that
+   defines a method or a class (a block runs again as one in a loop does),
+   has a regexp literal with /o, a flip-flop, BEGIN or END, or calls using, and a parse with a warning, which the next one repeats. */
+typedef struct {
+  FxSource *s;
+  char *key;
+  size_t len;
+  uint64_t hash;
+} FxEvalSrc;
+
+static FxEvalSrc *fx_evals;
+static size_t fx_evals_cap, fx_evals_n;
+
+static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
+  int *no = data;
+  switch (PM_NODE_TYPE(n)) {
+  case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE:
+    *no = 1;
+    break;
+  case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+    if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) *no = 1;
+    break;
+  case PM_CALL_NODE:
+    if (!strcmp(sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name)), "using")) *no = 1;
+    break;
+  default:
+    break;
+  }
+  return !*no;
+}
+
+/* The key of an eval in a buffer of its own, *len bytes */
+static char *fx_eval_key(const char *src, size_t srclen, const char *path, int line,
+                         const pm_constant_id_list_t *const *scopes, int n, size_t *len) {
+  size_t plen = strlen(path), words = 3;
+  for (int i = 0; i < n; i++) words += 1 + scopes[i]->size;
+  *len = words * sizeof(uint32_t) + plen + 1 + srclen;
+  char *key = malloc(*len), *at = key;
+  uint32_t w[3] = { (uint32_t)line, (uint32_t)n, (uint32_t)srclen };
+  memcpy(at, w, sizeof w), at += sizeof w;
+  for (int i = 0; i < n; i++) {
+    uint32_t size = (uint32_t)scopes[i]->size;
+    memcpy(at, &size, sizeof size), at += sizeof size;
+    if (size) memcpy(at, scopes[i]->ids, size * sizeof(uint32_t)), at += size * sizeof(uint32_t);
+  }
+  memcpy(at, path, plen + 1), at += plen + 1;
+  memcpy(at, src, srclen);
+  return key;
+}
+
+static uint64_t fx_eval_hash(const char *key, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)key[i]) * 1099511628211ULL;
+  return h;
+}
+
+/* The slot of the key in a table of cap slots: its own, or an empty one */
+static FxEvalSrc *fx_eval_slot(FxEvalSrc *t, size_t cap, const char *key, size_t len, uint64_t hash) {
+  size_t i = hash & (cap - 1);
+  while (t[i].s && (t[i].hash != hash || t[i].len != len || memcmp(t[i].key, key, len))) i = (i + 1) & (cap - 1);
+  return &t[i];
+}
+
+/* Takes key over */
+static void fx_eval_keep(FxSource *s, char *key, size_t len, uint64_t hash) {
+  if (2 * (fx_evals_n + 1) > fx_evals_cap) {
+    size_t cap = fx_evals_cap ? fx_evals_cap * 2 : 64;
+    FxEvalSrc *t = calloc(cap, sizeof *t);
+    for (size_t i = 0; i < fx_evals_cap; i++)
+      if (fx_evals[i].s) *fx_eval_slot(t, cap, fx_evals[i].key, fx_evals[i].len, fx_evals[i].hash) = fx_evals[i];
+    free(fx_evals);
+    fx_evals = t;
+    fx_evals_cap = cap;
+  }
+  *fx_eval_slot(fx_evals, fx_evals_cap, key, len, hash) = (FxEvalSrc){ s, key, len, hash };
+  fx_evals_n++;
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
    and the context are those of the frame ctx. prism gets the names of the
-   frames as the scopes around the code. With kept, the new scope moves to
-   the heap after the run, into *kept, so that a later run under it sees
-   its locals (Binding#eval). */
+   frames as the scopes around the code. With kept, a new scope that has
+   locals moves to the heap after the run, into *kept, so that a later run
+   under it sees them (Binding#eval); with none, *kept is under, and the
+   chain of the scopes does not grow. */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
   int n = 0;
@@ -487,14 +570,28 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   const pm_constant_id_list_t **scopes = malloc(sizeof *scopes * (size_t)n);
   int i = n;
   for (FxFrame *p = under; p; p = p->parent) scopes[--i] = p->names;
-  size_t len = sp_str_byte_len(src);
-  char *buf = malloc(len + 1);
-  memcpy(buf, src, len);
-  buf[len] = 0;
-  FxSource *s;
-  const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, &s);
-  free(scopes);
-  if (err) sp_raise_cls("SyntaxError", err);
+  size_t len = sp_str_byte_len(src), klen;
+  char *key = fx_eval_key(src, len, path, line, scopes, n, &klen);
+  const uint64_t hash = fx_eval_hash(key, klen);
+  FxSource *s = fx_evals_cap ? fx_eval_slot(fx_evals, fx_evals_cap, key, klen, hash)->s : NULL;
+  if (s) {
+    free(scopes);
+    free(key);
+  } else {
+    char *buf = malloc(len + 1);
+    memcpy(buf, src, len);
+    buf[len] = 0;
+    const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, &s);
+    free(scopes);
+    if (err) {
+      free(key);
+      sp_raise_cls("SyntaxError", err);
+    }
+    int no = s->parser.warning_list.size != 0;
+    if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
+    if (no) free(key);
+    else fx_eval_keep(s, key, klen, hash);
+  }
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
@@ -505,7 +602,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
   if (kept) {
     SP_GC_ROOT_RBVAL(v);
-    *kept = fx_frame_heap(&top);
+    *kept = prog->locals.size ? fx_frame_heap(&top) : under;
   }
   return v;
 }
@@ -625,7 +722,7 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
      from the top level of the kernel), and takes neither */
   if (main == FX_RUN_MAIN && !toplevel) {
     toplevel = 1;
-    fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, "<main>", 0));
+    fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, NULL, "<main>", 0));
   }
   if (main == FX_RUN_MAIN && fx_before_main) {
     void (*before)(void) = fx_before_main;
@@ -993,6 +1090,75 @@ static int fx_gem_version_cmp(const char *a, const char *b) {
   return 0;
 }
 
+static const char *fx_gem_roots(void);
+
+/* The gems whose require paths are not lib alone, from the second line of
+   each gemspec, which RubyGems writes on install:
+     # stub: concurrent-ruby 1.3.5 ruby lib/concurrent-ruby
+   A NUL separates the paths. Read once, at the first name that no lib
+   directory has. */
+typedef struct { char *dir, *path; } FxGemPath;   /* ROOT/gems/NAME-VERSION, lib/concurrent-ruby */
+static FxGemPath *fx_gem_paths;
+static int fx_ngem_paths = -1;
+
+static void fx_gem_paths_read(const char *root, int rn, const char *sub) {
+  char specs[PATH_MAX], file[PATH_MAX];
+  if ((size_t)snprintf(specs, sizeof specs, "%.*s/specifications%s", rn, root, sub) >= sizeof specs) return;
+  DIR *d = opendir(specs);
+  for (struct dirent *e; d && (e = readdir(d));) {
+    size_t en = strlen(e->d_name);
+    if (en <= 8 || strcmp(e->d_name + en - 8, ".gemspec")) continue;
+    if ((size_t)snprintf(file, sizeof file, "%s/%s", specs, e->d_name) >= sizeof file) continue;
+    FILE *f = fopen(file, "r");
+    if (!f) continue;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, f);
+    if (n > 0) n = getline(&line, &cap, f);
+    fclose(f);
+    if (n > 0 && line[n - 1] == '\n') line[--n] = 0;
+    /* past the name, the version and the platform */
+    char *p = n > 8 && !strncmp(line, "# stub: ", 8) ? line + 8 : NULL;
+    for (int i = 0; p && i < 3; i++) if ((p = strchr(p, ' '))) p++;
+    for (; p && p < line + n; p += strlen(p) + 1) {
+      if (!*p || !strcmp(p, "lib")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%.*s/gems/%.*s", rn, root, (int)en - 8, e->d_name) >= sizeof file) break;
+      fx_gem_paths = realloc(fx_gem_paths, sizeof *fx_gem_paths * (size_t)(fx_ngem_paths + 1));
+      fx_gem_paths[fx_ngem_paths++] = (FxGemPath){ strdup(file), strdup(p) };
+    }
+    free(line);
+  }
+  if (d) closedir(d);
+}
+
+/* The require path, other than lib, of the newest gem that has the file
+   name (with ext after it), into best. */
+static void fx_gem_path_find(const char *name, const char *ext, char *best, size_t size) {
+  if (fx_ngem_paths < 0) {
+    fx_ngem_paths = 0;
+    for (const char *r = fx_gem_roots(); *r;) {
+      size_t n = strcspn(r, ":");
+      if (n) {
+        fx_gem_paths_read(r, (int)n, "");
+        fx_gem_paths_read(r, (int)n, "/default");
+      }
+      r += n + (r[n] ? 1 : 0);
+    }
+  }
+  const char *base = NULL;
+  for (int i = 0; i < fx_ngem_paths; i++) {
+    const FxGemPath *g = &fx_gem_paths[i];
+    const char *b = strrchr(g->dir, '/') + 1;
+    char file[PATH_MAX];
+    struct stat st;
+    if ((size_t)snprintf(file, sizeof file, "%s/%s/%s%s", g->dir, g->path, name, ext) >= sizeof file) continue;
+    if (stat(file, &st) || !S_ISREG(st.st_mode)) continue;
+    if (base && fx_gem_version_cmp(b, base) <= 0) continue;
+    snprintf(best, size, "%s/%s", g->dir, g->path);
+    base = b;
+  }
+}
+
 /* The directories of the gems of RubyGems, as a list ("a:b"). GEM_HOME
    and GEM_PATH name them. With neither, the ruby of PATH tells its own,
    once: a program that runs under that ruby then finds the same gems
@@ -1017,6 +1183,17 @@ static const char *fx_gem_roots(void) {
   buf[n] = 0;
   roots = strdup(buf);
   return roots;
+}
+
+/* Gem.__fx_gem_roots__ of lib/fluxpinel/gem.rb: the gem directories that a
+   require reads. A binary of `xpin compile` reads none, and
+   --disable=gems turns the gems off. */
+static const char *fx_gem_roots_read(void) {
+#ifdef FX_PROGRAM_NAME
+  return "";
+#else
+  return fx_gems ? fx_gem_roots() : "";
+#endif
 }
 
 /* The lib directory of the gem of RubyGems that has the file of require
@@ -1050,6 +1227,7 @@ static const char *fx_gem_lib_find(const char *name) {
     if (d) closedir(d);
     r += n + (r[n] ? 1 : 0);
   }
+  if (!best[0]) fx_gem_path_find(name, rb ? "" : ".rb", best, sizeof best);
   return best[0] ? sp_str_dup(sp_sprintf("%s", best)) : NULL;
 #endif
 }
@@ -1101,6 +1279,7 @@ static sp_RbVal fx_require_lib(const char *name) {
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
+  if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1137,6 +1316,8 @@ static sp_RbVal fx_require_lib(const char *name) {
     if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
     if (ran && !strcmp(name, "etc")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/etc.rb"), NULL);
+    /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
+    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
@@ -1152,6 +1333,7 @@ static sp_RbVal fx_require_lib(const char *name) {
   if (fx_lib_in(name, builtin)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
+    fx_methods_gen++;
     /* rbconfig and rubygems: CRuby has RbConfig and Gem before the program,
        so a require answers false, and the autoloads of fx_global_init
        define them at the first read. With --disable-gems it has neither,
@@ -1169,6 +1351,7 @@ static sp_RbVal fx_require_lib(const char *name) {
         real = fx_real_path(FX_BUILTINS_DIR "/gem.rb");
         if (!real) sp_raise_load_error(name);
         ran = fx_load_once(real, NULL);
+        if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/gem.rb");
       }
       if (!ran) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1196,20 +1379,44 @@ static sp_RbVal fx_require_lib(const char *name) {
   sp_raise_load_error(name);
 }
 
-/* Whether the file that an autoload names has run: its source is loaded.
+/* Whether a require runs the file of the feature now. */
+static int fx_feature_running(const char *feat) {
+  for (int i = 0; i < L.nsources; i++) {
+    const FxSource *s = L.sources[i];
+    if (s->loaded == 1 && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
+  }
+  return 0;
+}
+
+/* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
 static int fx_autoload_provided(const char *path) {
-  char *real;
+  sp_StrArray *feats = sp_get_loaded_features();
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
-    real = fx_real_path(n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path));
+    const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
+    SP_GC_ROOT_STR(file);
+    if (feats) fx_feats_seen(feats);
+    /* the path as it is written: a ".." or a symlink in it is no feature that a require listed */
+    return (feats && fx_feature_listed(feats, file)) || fx_feature_running(file);
   }
-  else real = fx_load_path_find(path);
-  if (!real) return 0;
-  int found = fx_source_held(real);
-  free(real);
-  return found;
+  if (feats) fx_feats_seen(feats);
+  size_t nl = strlen(path);
+  int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; lp && i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    if (!dir) continue;
+    /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
+    char *rd = fx_real_path(dir);
+    if (!rd) continue;
+    const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
+    SP_GC_ROOT_STR(feat);
+    free(rd);
+    if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
+  }
+  return 0;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
@@ -1221,14 +1428,29 @@ static int fx_autoload_provided(const char *path) {
    "(rbconfig)", with the path as a string literal; CONFIG stays as it is. */
 static void fx_autoload_ran(const char *path) {
   /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
-     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read */
+     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read.
+     each_object is in a file of Fluxpinel too, as spinel has none */
   if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
       fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
       fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+      fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/object_space.rb"), NULL);
     }
+    return;
+  }
+  /* Gem.find_files over the gems on the disk (lib/fluxpinel/gem.rb) */
+  if (!strcmp(path, FX_BUILTINS_DIR "/gem.rb")) {
+    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/gem.rb"), NULL);
+    return;
+  }
+  if (!strcmp(path, FX_LIB_DIR "/fluxpinel/warning.rb")) {
+    sp_RbVal w;
+    if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &w)) return;
+    for (int i = 0; i < FX_WARN_N; i++)
+      if (fx_warn_cats[i] >= 0)
+        fx_send(w, "[]=", 2, (sp_RbVal[]){ sp_box_sym(sp_sym_intern(fx_warn_names[i])), sp_box_bool(fx_warn_cats[i]) });
     return;
   }
   if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
@@ -1321,3 +1543,20 @@ static void fx_require_exact(const char *path) {
 }
 
 #undef FX_IS
+
+/* Whether the class or module k is one of a package of spinel or of lib/
+   of Fluxpinel: a native class, or one with a method from those files. */
+static int fx_library_class(const FxClass *k) {
+  if (k->native) return 1;
+  const FxMethodTable *tables[] = { &k->methods, &k->smethods };
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  for (int t = 0; t < 2; t++)
+    for (int i = 0; i < tables[t]->n; i++) {
+      const FxMethod *m = tables[t]->items[i];
+      if (m->kind != FX_M_DEF || !m->def) continue;
+      const char *path = fx_source_of(&m->def->base)->real;
+      for (int d = 0; path && d < 3; d++)
+        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+    }
+  return 0;
+}

@@ -1,0 +1,18 @@
+[:load_path, nil]
+[:key_key, :k]
+[:key_receiver, {}]
+[:name_name, :undefined_x]
+[:name_receiver, Object]
+[:nomethod_name, :zork]
+[:nomethod_args, []]
+[:exit_status, 3]
+[:exit_success, false]
+[:stop_result, []]
+[:throw_tag, :zz]
+[:throw_value, nil]
+[:frozen_receiver, "a"]
+[:npk_key, :b]
+[:npk_matchee, {a: 1}]
+String
+NilClass
+"undefined method 'path' for an instance of Integer"

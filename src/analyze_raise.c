@@ -977,12 +977,12 @@ static int rf_enclosing_ensures(const NodeTable *nt, const int *par, int id) {
   return d;
 }
 
-/* Does subtree `id` contain any local jump (return/break/next/redo) outside
+/* Does subtree `id` contain any local jump (return/break/next/redo/retry) outside
    nested defs/classes? Used to pick straight-line vs goto-ensure lowering. */
 int an_subtree_has_local_jump(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_ReturnNode || k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode) return 1;
+  if (k == NK_ReturnNode || k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode) return 1;
   if (nt_is_class_mod_def_kind(k) ||
       k == NK_SingletonClassNode || k == NK_LambdaNode)
     return 0;

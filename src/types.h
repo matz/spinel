@@ -230,6 +230,10 @@ static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t 
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
 static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }
 static inline int ty_is_nil_void_or_unknown(TyKind t){ return t == TY_NIL || t == TY_UNKNOWN || t == TY_VOID; }
+/* Has the store `recv.attr op= v` makes at the ivar a form of the operator
+   for a slot of type t? An object's, a Time's or a Set's own operator, a
+   String's other than +, and an Array's under a boxed receiver have none. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv);
 static inline int ty_is_num_array(TyKind t)          { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY; }
 static inline int ty_is_prim_array(TyKind t)         { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY; }
 int ty_never_callable(TyKind t);       /* kind can never answer #call */
@@ -241,6 +245,10 @@ int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
    destructured into it. */
 const char *ty_slot_check_fn(TyKind t);
 TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
+/* What an arithmetic operator (`+ - * / %`) answers for two unboxed Integer,
+   Float, Rational or Complex operands; TY_UNKNOWN for any other pair, and for
+   a Complex `%`, which has none. */
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b);
 /* Can a seeded fold (sum(seed), inject(seed, :op)) keep the element's C type?
    Ruby's accumulator is the SEED's object and every step is the seed's own
    operator, so only a seed of the element's own class stays in that slot --
@@ -518,6 +526,31 @@ void *sp_xcalloc(size_t n, size_t sz);
 void *sp_xrealloc(void *ptr, size_t n);
 char *sp_xstrdup(const char *s);
 void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
+
+/* A name composed by a format (`"%s="`, `"@%s"`, `"%s::%s"`): in the
+   struct's own bytes when it fits, else on the heap, so a long name (a
+   method, an attribute or a constant of any length) is never cut short.
+   Declare it with SP_NAME, which frees the heap copy as the scope ends:
+     SP_NAME(wn); const char *w = sp_namef(&wn, "%s=", base);
+   A second sp_namef on the same SpName replaces the first. */
+typedef struct { char *heap; char sb[256]; } SpName;
+/* The longest name every path is known to hold whole (each kind of name at
+   this length: test/long_names_at_limit.rb), and a fixed buffer with room
+   for a C text that composes a few such names with their prefixes
+   (`((sp_C *)_cap)->c_x`, `__cap_T_x`). A longer name may still be cut
+   short where a fixed buffer remains. */
+#define SP_NAME_MAX 240
+#define SP_NAMES_BUF 1024
+void sp_name_drop(SpName *n);
+const char *sp_namef(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#define SP_NAME(v) SpName v __attribute__((cleanup(sp_name_drop))) = { .heap = NULL }
+/* sp_namecat appends to what the SpName holds ("" as SP_NAME declares it);
+   an argument may be that text itself. sp_name_str is the text. */
+const char *sp_namecat(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static inline const char *sp_name_str(const SpName *n) { return n->heap ? n->heap : n->sb; }
+/* The one copy of name s for the rest of the run: what a maker that returns
+   its static buffer returns instead for a name longer than that buffer. */
+const char *sp_name_keep(const char *s);
 
 /* Ensure dynamic array `arr` (capacity `cap`) has room for `need` elements,
    doubling from `init` via sp_xrealloc. */

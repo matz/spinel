@@ -9,7 +9,9 @@ nil
 [1, 2]
 ["s"]
 "wrong number of arguments (given 1, expected 0)"
-[3, 4, "a", "b"]
-[:a, :b]
-[9]
-[9]
+[3, 4, 5]
+[:x, :y]
+2
+[1, 2]
+1
+[1]

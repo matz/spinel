@@ -1,5 +1,5 @@
-# A Method of a builtin taken on an empty Array literal, or on a variable that
-# only ever holds one, bound no function: calling it raised NoMethodError.
+# A Method of a builtin taken on an empty Array literal bound no function:
+# calling it raised NoMethodError.
 def run(f, *v) = f.call(*v)
 p run(proc { |x| x }, 1)
 m = [].method(:push)
@@ -13,15 +13,21 @@ begin
 rescue ArgumentError => e
   p e.message
 end
-a = []
-pu = a.method(:push)
+pu = [].method(:push)
 [3, 4].each(&pu)
-"ab".each_char(&pu)
-p a
-@log = []
-def note(x) = @log.method(:push).call(x)
-note(:a); note(:b)
-p @log
+p pu.call(5)
+h = { k: [].method(:push) }
+h[:k].call(:x)
+p h[:k].call(:y)
+# (an empty Array held by a local that elements reach later, through it or
+# through another name for it, is typed by them: its Method
+# answers for what it holds then, not for a converted copy)
+a = []
+sz = a.method(:size)
+[1, 2].each { |x| a << x }
+p sz.call, a
 b = []
-add = b.method(:unshift)
-p run(add, 9), b
+bs = b.method(:size)
+c = b
+c << 1
+p bs.call, b

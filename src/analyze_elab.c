@@ -13078,16 +13078,20 @@ static int lr_mod_includers_plain(Compiler *c, int mod, const char *name, int de
   for (int i = 0; km && i < km->nmix; i++) if (lr_mixin_class(c, &km->mix[i]) == mod) return 0;
   return 1;
 }
-/* Is n one of String's own bang methods (`upcase!`, `strip!`)? A reopening's def of it, made after a call, is late
-   as a boxed reader's is: the entry's else arm calls the builtin's on self (ver_named_kind's VK_BUILTIN) */
-static int lr_string_bang_known(const char *n) {
-  size_t len = n ? strlen(n) : 0;
-  return len > 1 && n[len - 1] == '!' && builtin_method_known("String", n);
+/* Is n an instance method of core class a's own (String's reverse and upcase!, Array's first, Hash's fetch), not one
+   of Object's? A reopening's def of it, made after a call, is late as String's boxed readers are: a reopened core
+   class follows the rules of a program's class, and the entry's else arm calls the builtin's on self (ver_named_kind's
+   VK_BUILTIN). Not Object, BasicObject, Module or Class, whose methods every object or class answers, nor a module */
+static int lr_core_own_known(Compiler *c, int a, const char *n) {
+  if (a < 0 || a >= c->nclasses || !n || !c->classes[a].is_builtin_const || comp_class_is_module(c, &c->classes[a])) return 0;
+  const char *cn = c->classes[a].name;
+  if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class")) return 0;
+  return builtin_method_known(cn, n) && !builtin_object_method_known(n);
 }
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
-  int str_reader = !cside && h->a >= 0 && h->a == comp_core_class(c, CORE_STRING) && (is_string_boxed_reader(x->name) || lr_string_bang_known(x->name));
+  int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name));
   const LrDef *fv = lr_first_version(h);
   if (!fv) return 0;
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a
@@ -13114,7 +13118,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   if (!extent && !beside && !held_builtin &&
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || ((r->refl_sg_any || r->refl_sg_cells) && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
     return 0;
-  *maker = !extent && !beside && !cside && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
+  *maker = !extent && !beside && !cside && !str_reader && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
   /* A direct accessor capture uses the definition at the bind (ct_accessor_met).
      A Method of an override can ask for its parent before that accessor
      runs. Let the maker's window reach the usual late-accessor check. */

@@ -4744,6 +4744,7 @@ void comp_freeze_top_level_names(Compiler *c) {
   (void)const_top_level_names(c->nt);
   g_top_names.settled = 1;
 }
+void comp_thaw_top_level_names(void) { g_top_names.settled = 0; }
 static const char *const wellknown[] = {
     "Object", "BasicObject", "Kernel", "Module", "Class", "Array", "Hash",
     "String", "Integer", "Float", "Symbol", "Regexp", "Range", "NilClass",

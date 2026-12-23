@@ -1377,9 +1377,8 @@ static int fetch_recv_in_slot(Compiler *c, int recv, int index, const char *rend
 
 /* The text argument of String#insert. A splat there (`s.insert(i, *r)`, left
    whole because Array#insert takes any count) has to hold exactly the text. */
-void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
+static void emit_str_splat_text(Compiler *c, int arg, int others, int expected, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
   int inner = nt_ref(nt, arg, "expression"), ts = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = ", ts);
   if (inner < 0) {
@@ -1391,9 +1390,20 @@ void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
     buf_puts(b, "))");
   }
   buf_printf(b, "; if (_t%d->len != 1) sp_raise_cls(\"ArgumentError\","
-                " sp_sprintf(\"wrong number of arguments (given %%lld, expected 2)\","
-                " (long long)(_t%d->len + 1))); sp_poly_arg_str_chk(_t%d->data[0]); })",
-             ts, ts, ts);
+                " sp_sprintf(\"wrong number of arguments (given %%lld, expected %d)\","
+                " (long long)(_t%d->len + %d))); sp_poly_arg_str_chk(_t%d->data[0]); })",
+             ts, expected, ts, others, ts);
+}
+void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
+  emit_str_splat_text(c, arg, 1, 2, b);
+}
+/* The format of unpack / unpack1 beside an offset: keyword. A splat there
+   (`unpack1(*a, offset: n)`, as a forwarding def leaves it) has to hold
+   exactly the format. */
+static void emit_unpack_fmt_text(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
+  emit_str_splat_text(c, arg, 0, 1, b);
 }
 
 /* The arguments argv[0..argc) gathered, left to right, into a new rooted poly
@@ -8323,7 +8333,7 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int one = sp_streq(name, "unpack1");
     TyKind u1t = one ? repr_as_ty(c, id) : TY_POLY;
     if (one && oint_kind(u1t)) { oint_open(c, id, u1t, b); buf_printf(b, "%s(", oint_unbox(u1t)); }
-    buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_str_expr(c, argv[0], b);
+    buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
     buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
     if (one && oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
   }

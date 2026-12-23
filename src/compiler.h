@@ -3733,6 +3733,7 @@ int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);
+int comp_proc_call_redefined(Compiler *c);
 int comp_super_class_new_boxed(Compiler *c, int id);
 int comp_new_receiver(Compiler *c, int k);
 int comp_new_receivers(Compiler *c, int own);

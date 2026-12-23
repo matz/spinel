@@ -10839,6 +10839,11 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
        a real proc supplied per call site, so its result is poly uniformly --
        the same reason the YieldNode arm answers poly there. Typing it from any
        one site's block fixes the clone to that site (#3408). */
+    /* (a prepended `call` stands ahead of the block's body and answers
+       its own type; `yield` sends no `call`) */
+    int omi = sp_streq(name, "call") && !nt_str(nt, id, "written_name")
+              ? cplan_core_method(c, id, CORE_PROC, "call") : -1;
+    if (omi >= 0) { *out = c->scopes[omi].ret; return 1; }
     { *out = proc_call_ret(c, recv); return 1; }
   }
 

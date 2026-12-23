@@ -16512,7 +16512,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       if (rty->recv >= 0 && demr_recv_ty(c, rty) == TY_PROC) {
         /* the spelling the program wrote, for a NoMethodError on nil */
         nt_node_set_str(nt, id, "written_name", "yield");
-        nt_node_set_str(nt, id, "name", "call");
+        /* (where the program redefines Proc#call, yield is not it: `[]`
+           runs the proc and sends no `call`) */
+        nt_node_set_str(nt, id, "name", comp_proc_call_redefined(c) ? "[]" : "call");
         *changed = 1;
       }
       return 1;
@@ -54494,7 +54496,7 @@ static void an_phase_block_inline(Compiler *c) {
     if (pk == NK_CallNode) {
       const char *cn = nt_str(c->nt, p, "name");
       int r = nt_ref(c->nt, p, "receiver");
-      if (cn && sp_streq(cn, "call")) {
+      if (cn && sp_streq(cn, "call") && !comp_proc_call_redefined(c)) {
         if (r >= 0 && r < c->nt->count) blk_call_recv[r] = 1;
       }
       /* `blk.nil?` / `!blk` only ASK about the block; the block goes

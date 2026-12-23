@@ -555,6 +555,16 @@ int cplan_core_method(Compiler *c, int id, int core, const char *name) {
   int k = comp_core_class(c, core);
   return k >= 0 ? call_target(c, id, k, name, 0, NULL) : -1;
 }
+/* Does the program's own `call` answer on a Proc: one def'd in class Proc
+   (folded into a guarded Object method) or a prepended module's? A survey
+   of the program, asked with no site. */
+int comp_proc_call_redefined(Compiler *c) {
+  if (cplan_core_method(c, -1, CORE_PROC, "call") >= 0) return 1;
+  int mi = cplan_core_method(c, -1, CORE_OBJECT, "call");
+  if (mi < 0 || c->scopes[mi].def_node < 0) return 0;
+  const char *g = nt_str(c->nt, c->scopes[mi].def_node, "mo_guard");
+  return g && strstr(g, "Proc") != NULL;
+}
 /* See call_plan.h. */
 int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
   int mi = call_target(c, id, cid, name, 0, NULL);

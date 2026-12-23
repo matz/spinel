@@ -1266,6 +1266,8 @@ static int current_block_call(Compiler *c, int id, int supplied) {
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
   if (supplied && g_cg.fn.yielder_name && rn && sp_streq(rn, g_cg.fn.yielder_name)) return 0;
+  /* (a redefined Proc#call is sent to the forwarded Proc, not run as the parameter's native call) */
+  if (!supplied && sp_streq(name, "call") && comp_proc_call_redefined(c)) return 0;
   return rn && sp_streq(rn, param);
 }
 

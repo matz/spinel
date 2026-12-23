@@ -9316,6 +9316,15 @@ void emit_bm_abi_args(Buf *b, const char *rb, int abi, const char *sig, int fixe
   else buf_puts(b, ", 0, 0, 0)");
 }
 
+/* The boxed-callable arms' Proc/Curry test on _t<tv>. Where the program
+   redefines Proc#call, a boxed proc's `call` is not the native one: it fails
+   here and takes the dispatch that follows, which finds the program's. */
+static const char *poly_proc_test(Compiler *c, const char *name, int tv, char *buf, size_t n) {
+  if (sp_streq(name, "call") && comp_proc_call_redefined(c)) snprintf(buf, n, "0");
+  else snprintf(buf, n, "_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY", tv, tv);
+  return buf;
+}
+
 /* A poly slot can hold a boxed callable: a Proc, a curried Proc, or a bound
    Method. When some user class ALSO defines `call` (or `[]`), the cls_id
    switch in emit_poly_method_dispatch below carries an arm per user class
@@ -9531,8 +9540,9 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
     buf_puts(b, "; }\nelse ");
     free(yb.p); free(yh.p);
   }
-  buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
-                " || _t%d.cls_id == SP_BUILTIN_CURRY", guard ? guard : "", tv, tv, tv);
+  char pt[96];
+  buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && (%s", guard ? guard : "", tv,
+             poly_proc_test(c, name, tv, pt, sizeof pt));
   /* a Method is admitted on its stamped ABI, or on the thunk its bind site
      synthesized for any count the signature binds (#4542) */
   if (is_call_alias(name)) {
@@ -9560,8 +9570,8 @@ int emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa,
   if (!name || !is_call_or_yield(name)) return 0;
   g_cgp.needs_proc_poly_argslot = 1;
   int ta = ++g_tmp;
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
-                " || _t%d.cls_id == SP_BUILTIN_CURRY", tv, tv, tv);
+  char pt[96];
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (%s", tv, poly_proc_test(c, name, tv, pt, sizeof pt));
   if (is_call_alias(name)) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_METHOD", tv);
   buf_printf(b, ")) { sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
   for (int k = 0; k < sa; k++) {
@@ -32032,7 +32042,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      prepended module's, or an alias), that method answers, as in CRuby */
   { int rr = nt_ref(nt, id, "receiver");
     TyKind rrt = rr >= 0 && !nt_safe_nav(nt, id) ? repr_as_ty(c, rr) : TY_UNKNOWN;
-    if ((rrt == TY_PROC || rrt == TY_CURRY) &&
+    /* (`yield`, renamed `call` on a Proc, sends no `call`) */
+    if ((rrt == TY_PROC || rrt == TY_CURRY) && !nt_str(nt, id, "written_name") &&
         emit_call_reopen_arms(c, id, b, nt, nt_str(nt, id, "name"), rr, rrt)) return;
   }
   /* a boxed receiver's `each { }` that splits on its kind answers from

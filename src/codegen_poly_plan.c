@@ -3752,6 +3752,10 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
     called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
   }
   else if (splat_last) {
+    /* (the dispatch after the callable arm has no splat arm for the
+       program's `call`: it raised NoMethodError on the proc) */
+    if (sp_streq(name, "call") && comp_proc_call_redefined(c))
+      unsupported(c, id, "a splat into `call` on a value of more than one type, where the program redefines Proc#call");
     char kwpos[40] = "1";
     if (stk >= 0) {
       if (kwall >= 0) snprintf(kwpos, sizeof kwpos, "(_t%d->len > 0 ? 2 : 3)", kwall);

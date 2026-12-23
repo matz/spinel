@@ -1,0 +1,14 @@
+[1, 0.5, 2]
+[1, 2, 3, 0.5, "a"]
+[1, 2, :a, 2.5, 3]
+[1, 2, nil, nil, 0.5]
+[1, "a", 2]
+["a", 7, "b"]
+[0.5, 1, 2]
+["a", 1.5, 1, 2]
+[1.5, 1, 2]
+3
+1.5
+index -5 too small for array; minimum: -3
+FrozenError
+FrozenError

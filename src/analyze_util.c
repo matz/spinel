@@ -828,6 +828,11 @@ static int const_node_class_ref_compute(Compiler *c, int id) {
      program's reopening of it, not a nested one that shares its leaf
      (Foo::Process is not Process; Object's body is the top level's) */
   if (core != -1 && k >= 0 && comp_class_in_namespace(c, k)) k = -1;
+  /* (`::Foo` is Object's: a namespace's Foo of the same leaf is not it) */
+  /* (the record read the node and found no constant of Object's; a node a pass
+     made, which writes a class by its leaf, it has not read) */
+  if (nt_int(nt, id, "node_line", 0) != 0 && (!nt->orig_lo || id < nt->orig_lo) && ik == NK_ConstantPathNode && nt_ref(nt, id, "parent") < 0 && k >= 0 && comp_class_in_namespace(c, k))
+    k = -1;
   if (k >= 0) return k;
   if (core >= 0) return comp_class_ref_from_core(c, core);
   /* Unreopened builtin constant when the load record did not see this node

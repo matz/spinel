@@ -4291,6 +4291,9 @@ static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b);
    Object's, 0 for an equal Hash, unless the program gives it one), else sp_poly_cmp's */
 static SP_O0_INLINE SP_UNUSED sp_int sp_orange_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   if (a.tag == SP_TAG_OBJ && a.v.p && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id))) {
+    /* (the program's own, where it reopens the class with one) */
+    sp_int pc;
+    if (sp_builtin_cmp_fn && sp_builtin_cmp_fn(a, b, &pc, ok)) return pc;
     sp_oint c = sp_poly_spaceship(a, b);
     *ok = !c.nil;
     return c.v;

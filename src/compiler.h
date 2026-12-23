@@ -3367,6 +3367,7 @@ int        comp_arysub_kernel_array(Compiler *c, int id);
 int        comp_array_method_name(const char *n);
 /* the class chain of cid embeds a Hash, not an Array */
 int        comp_ary_is_hash(Compiler *c, int cid);
+int        comp_strsub_encode_builtin(Compiler *c);
 int        comp_ary_is_str(Compiler *c, int cid);
 int        comp_ary_is_time(Compiler *c, int cid);
 int        comp_ary_is_range(Compiler *c, int cid);

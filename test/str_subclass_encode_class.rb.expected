@@ -1,0 +1,34 @@
+initialize
+[Buffer, nil, false, false, "aé", 3]
+[Buffer, nil, false, false, "aé", 3]
+[Buffer, nil, false, false, "a?", 2]
+[Buffer, nil, false, false, "aé", 3]
+[Buffer, nil, false, false, "a?", 2]
+[Buffer, true, true]
+[Buffer, true, true]
+[Buffer, false, nil]
+[String, String, String]
+"aéz"
+"aé"
+initialize
+[Html, nil, "h"]
+Wrapped
+Wrapped
+Kept
+String
+initialize
+#<Encoding:UTF-8>
+Buffer
+initialize
+"a�"
+2
+#<Encoding:UTF-8>
+initialize
+"é"
+1
+initialize
+#<Encoding:UTF-8>
+initialize
+initialize
+"b"
+"xy"

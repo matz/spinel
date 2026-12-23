@@ -416,6 +416,7 @@ static void fx_bt_land(sp_Exception *e) {
   L.bt_keep = 0;
   if (keep) return;
   L.bt = NULL;
+  L.bt_locs = sp_box_nil();
   L.bt_node = NULL;
   /* a frozen exception takes no trace, as in the code of spinel: the
      runtime raises a frozen exception that has one as a copy */
@@ -424,15 +425,22 @@ static void fx_bt_land(sp_Exception *e) {
   if (e) { SP_GC_ROOT(e); }
   FxFrameStack *s = fx_fs();
   sp_StrArray *bt = fx_bt_build(s, s->depth, 0);
+  SP_GC_ROOT(bt);
+  sp_RbVal locs = fx_bt_frames(s);
+  SP_GC_ROOT_RBVAL(locs);
   /* the node of the innermost frame, the first line of the trace, for the
      mark of a NameError (fx_mark_note) */
   const FxTrace *t = s->depth ? &s->tr[s->depth - 1] : NULL;
   const pm_node_t *n = t ? (t->at ? t->at : t->body) : NULL;
   if (e) {
     sp_Exception_set_backtrace(e, bt);
+    sp_gc_wb(e);
+    e->bt_locs = locs;
+    e->has_bt_locs = 1;
     fx_mark_note(e, n);
   } else {
     L.bt = bt;
+    L.bt_locs = locs;
     L.bt_node = n;
   }
 }
@@ -4151,9 +4159,15 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
   /* the backtrace that the landing read (fx_bt_land) for a raise by name */
   if (!e->backtrace && L.bt && !sp_gc_is_frozen(e)) {
     sp_Exception_set_backtrace(e, L.bt);
+    if (L.bt_locs.tag != SP_TAG_NIL) {
+      sp_gc_wb(e);
+      e->bt_locs = L.bt_locs;
+      e->has_bt_locs = 1;
+    }
     fx_mark_note(e, L.bt_node);
   }
   L.bt = NULL;
+  L.bt_locs = sp_box_nil();
   L.bt_node = NULL;
   if (!e->cause) {
     sp_gc_wb(e);

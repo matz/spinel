@@ -9569,7 +9569,8 @@ sp_int sp_exc_bt_from_raise(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.v.p &&
         (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
     return 1;
-  return ((sp_Exception *)v.v.p)->raise_site != NULL;
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  return e->raise_site != NULL || e->has_bt_locs;
 }
 /* ...and the Array of Locations its first call made (nil before it), which
    the next answers again; sp_exc_bt_locs_set keeps it */
@@ -19016,8 +19017,16 @@ sp_StrArray *sp_exc_backtrace_arg(sp_RbVal v) { v = sp_arr_res(v);
   if (locs) {
     SP_GC_ROOT_RBVAL(v);
     sp_StrArray *a = sp_StrArray_new(); SP_GC_ROOT(a);
-    for (sp_int i = 0; i < n; i++) sp_StrArray_push_e(a, sp_String_new_shared(sp_poly_to_s(sp_poly_arr_get(v, i))));
+    sp_PolyArray *la = sp_PolyArray_new_cap(n); SP_GC_ROOT(la);
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal el = sp_poly_arr_get(v, i);
+      SP_GC_ROOT_RBVAL(el);
+      sp_PolyArray_push(la, el);
+      sp_RbVal line = sp_exc_loc_frame_fn ? sp_exc_loc_frame_fn(el.v.p) : el;
+      sp_StrArray_push_e(a, sp_String_new_shared(sp_poly_to_s(line)));
+    }
     sp_exc_bt_arg_locations = 1;
+    sp_exc_bt_arg_locs = la;
     return a;
   }
   for (sp_int i = 0; i < n; i++)

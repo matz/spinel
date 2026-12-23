@@ -24287,6 +24287,26 @@ static int ffi_source_may_define(const char *src) {
   return 0;
 }
 
+/* #set_backtrace given Locations (packages/backtrace_locations) reads each
+   frame's line from the object itself, so no #to_s is compiled for it or run */
+static int emit_bt_loc_frame(Compiler *c, Buf *b) {
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    const char *rn = class_ruby_name(c, k);
+    if (!rn || !sp_streq(rn, "Thread::Backtrace::Location")) continue;
+    for (int j = 0; j < ci->nivars; j++) {
+      if (!sp_streq(ci->ivars[j], "@frame")) continue;
+      Buf bx = {0};
+      emit_member_boxed_text(c, ci, j, "o->", "o->iv_frame", &bx);
+      buf_printf(b, "static sp_RbVal sp_bt_loc_frame(void *p) {\n  sp_%s *o = (sp_%s *)p;\n  return %s;\n}\n",
+                 ci->c_name, ci->c_name, bx.p);
+      free(bx.p);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void emit_regex_section(Compiler *c, Buf *b) {
   for (int i = 0; i < g_re.count; i++) {
     size_t slen = strlen(g_re.src[i]);
@@ -24417,7 +24437,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   /* (the run-time method table's installer, emit_dsend_table) */
   if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
   if (comp_any_computed_ivar_set(c)) buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id);\n");
+  int loc = emit_bt_loc_frame(c, b);
   buf_puts(b, "static void sp_tu_init(void) {\n");
+  if (loc) buf_puts(b, "  sp_exc_loc_frame_fn = sp_bt_loc_frame;\n");
   if (comp_any_computed_ivar_set(c)) buf_puts(b, "  sp_bivar_nstatic_fn = sp_bivar_nstatic;\n");
   if (dsend_table_used(c)) buf_puts(b, "  sp_dtab_install();\n");
   /* SPINEL_ALLOC_REPORT type names: attach human names to the scan-fn keys

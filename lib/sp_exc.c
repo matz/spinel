@@ -685,16 +685,27 @@ void sp_exc_gc_scan(void *p) {
  * this return value (the sp_RbVal of the stored array) to satisfy
  * `e.set_backtrace(bt)` in a chain. */
 sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
+  int from_locs = sp_exc_bt_arg_locations;
+  void *locs = sp_exc_bt_arg_locs;
+  sp_exc_bt_arg_locations = 0;
+  sp_exc_bt_arg_locs = NULL;
   SP_GC_ROOT(e);
   SP_GC_ROOT(bt);
+  SP_GC_ROOT(locs);
   sp_gc_wb((void *)e);   /* the receiver may be old; bt is not */
   e->backtrace = bt;
   e->bt_frames = NULL;
-  /* (a nil one is nil, not the raise point's; Locations are answered again) */
-  e->raise_site = bt && sp_exc_bt_arg_locations ? &sp_raise_site_none : NULL;
-  sp_exc_bt_arg_locations = 0;
-  e->has_bt_locs = 0;   /* (the Locations are made again of the new one) */
-  e->bt_locs = sp_box_nil();
+  if (bt && from_locs) {
+    e->raise_site = &sp_raise_site_none;
+    e->has_bt_locs = locs != NULL;
+    e->bt_locs = locs ? sp_box_obj(locs, SP_BUILTIN_POLY_ARRAY) : sp_box_nil();
+    return locs ? e->bt_locs : sp_box_obj(bt, SP_BUILTIN_STR_ARRAY);
+  }
+  e->raise_site = NULL;
+  if (bt) {
+    e->has_bt_locs = 0;
+    e->bt_locs = sp_box_nil();
+  }
   return bt ? sp_box_obj(bt, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
 }
 /* cls_name is rodata -- every caller passes a bare literal, and the scan below
@@ -1635,6 +1646,7 @@ SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
 SP_TLS int sp_exc_bt_arg_locations = 0;
+SP_TLS void *sp_exc_bt_arg_locs = NULL;
 SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s) {
   sp_raise_site = s;
   sp_raise_cls("ZeroDivisionError", "divided by 0");
@@ -2123,6 +2135,8 @@ void sp_exc_take_backtrace(sp_Exception *e) {
   /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
      it by set_backtrace is raised as a copy, sp_raise_exc) */
   if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
+  e->has_bt_locs = 0;   /* (those kept over a set_backtrace(nil) are an earlier raise's) */
+  e->bt_locs = sp_box_nil();
 #if SP_BT_AVAILABLE
   /* (a debug build's: the frames, kept as they are and named when the
      backtrace is read, sp_exc_backtrace: naming them starts atos or

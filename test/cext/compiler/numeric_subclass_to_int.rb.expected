@@ -1,0 +1,18 @@
+[:int, 3, 3, 2]
+[:int, 9, 8]
+[:int, "can't convert 3+4i into Integer"]
+[:long, 3, 3, 2]
+[:long, 9, 8]
+[:long, "can't convert 3+4i into Integer"]
+[:ll, 3, 3, 2]
+[:ll, 9, 8]
+[:ll, "can't convert 3+4i into Integer"]
+[:ulong, 3, 3, 2]
+[:ulong, 9, 8]
+[:ulong, "can't convert 3+4i into Integer"]
+[:ull, 3, 3, 2]
+[:ull, 9, 8]
+[:ull, "can't convert 3+4i into Integer"]
+[2, 1]
+false
+true

@@ -148,6 +148,49 @@ static int int_walk_block_param(Compiler *c, int recv) {
   return (rt == TY_INT || rt == TY_BIGINT) && !an_user_defines_or_reads(c, cn);
 }
 
+/* A parameter of the literal block of a call whose target hands the block on
+   to a send of a name the run time picks (`def try(*a, &b) = public_send(*a,
+   &b)`): the values come from the run time's call, so a `<<` on it is no
+   evidence that they are Arrays. Read as a push,
+   a dead `x << 1.0` typed the parameter an Array of Float, and the Integer
+   that `map` hands it raised TypeError. */
+static int forwarded_block_param(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int blk = par[recv];
+  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, blk);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
+    blk = par[blk];
+  }
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
+  int named = 0;
+  for (int i = 0; i < 8 && !named; i++) {
+    const char *pi = block_param_name(c, blk, i);
+    named = pi && sp_streq(pi, rn);
+  }
+  if (!named) return 0;
+  /* (a method of the program's that hands its `&b` on to send, public_send
+     or __send__, whose target only the run time knows; a forward to a method
+     that yields, `def fwd(&b) = tap2(&b)`, is typed through that yield) */
+  const char *cn = nt_str(nt, call, "name");
+  if (cn)
+    for (int s = an_scopes_named_first(c, cn); s >= 0; s = an_scopes_named_next(c, cn, s)) {
+      if (!c->scopes[s].blk_param) continue;
+      for (int u = comp_scall_first(c, s); u >= 0; u = comp_scall_next(c, u)) {
+        const char *un = nt_kind(nt, u) == NK_CallNode ? nt_str(nt, u, "name") : NULL;
+        if (un && (sp_streq(un, "public_send") || sp_streq(un, "send") || sp_streq(un, "__send__")) &&
+            nt_call_block_arg(nt, u) >= 0)
+          return 1;
+      }
+    }
+  return 0;
+}
+
 static int int_enum_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
@@ -7604,7 +7647,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          receiver is a shift, so don't promote its slot to an array. push/append
          take any number of arguments; every one of them is element evidence. */
       if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv) ||
-                                   int_walk_block_param(c, recv))) return 0;
+                                   int_walk_block_param(c, recv) || forwarded_block_param(c, recv))) return 0;
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;

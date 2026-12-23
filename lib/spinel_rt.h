@@ -7185,6 +7185,26 @@ sp_RbVal sp_poly_remainder(sp_RbVal a, sp_RbVal b);
 sp_RbVal sp_poly_coerce(sp_RbVal a, sp_RbVal b);
 sp_RbVal sp_poly_quo_m(sp_RbVal a, sp_RbVal b, const sp_PolyModeOps *ops);
 static inline sp_RbVal sp_poly_quo(sp_RbVal a, sp_RbVal b) { return sp_poly_quo_m(a, b, sp_poly_mode_ops()); }
+/* A Complex receiver's + - * / quo (op) with an operand only the run time
+   types: a number as the typed rows take it; any other value the boxed
+   operator's, which coerces a user object and raises CRuby's "Foo can't be
+   coerced into Complex" for the rest. Here, not in sp_poly_cold.c: the
+   boxed operators depend on the overflow mode. */
+static SP_O0_INLINE SP_UNUSED sp_Complex sp_complex_op_poly(sp_Complex a, sp_RbVal b, int op) {
+  if (sp_poly_tower_p(b)) {
+    switch (op) {
+    case '+': return sp_complex_add(a, sp_poly_as_complex(b));
+    case '-': return sp_complex_sub(a, sp_poly_as_complex(b));
+    case '*': return sp_complex_mul_poly(a, b);
+    default:  return sp_complex_div_poly(a, b);
+    }
+  }
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal ab = sp_box_complex(a); SP_GC_ROOT_RBVAL(ab);
+  sp_RbVal r = op == '+' ? sp_poly_add(ab, b) : op == '-' ? sp_poly_sub(ab, b) :
+               op == '*' ? sp_poly_mul(ab, b) : op == 'q' ? sp_poly_quo(ab, b) : sp_poly_div(ab, b);
+  return sp_poly_as_complex(r);
+}
 /* Comparable#clamp on boxed numerics, faithful to CRuby: the result is the
    applied operand returned UNCHANGED, so an in-range Integer receiver stays
    Integer while a Float bound that clamps stays Float (5.clamp(1.0, 3.0) is

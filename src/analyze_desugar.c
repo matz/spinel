@@ -38488,6 +38488,7 @@ static struct {
 
 static int nil_split_prog_name(Compiler *c, int id, const char *nm);
 static int nil_split_may_nil(Compiler *c, int n, int depth);
+static int nil_split_onum_name(const char *nm);
 int desugar_builtin_scalar_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any_names = 0;
@@ -38596,9 +38597,9 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        which loses the safe navigation, so a nil `v` reached the method;
        the call keeps its `&.` and its typed emitter */
     if (nt_safe_nav(nt, id)) continue;
-    /* (a Bignum that may be nil, whose NilClass method the program defines: the nil split comes first, which
-       keeps this call for its non-nil arm, desugar_nilable_object_nil_methods) */
-    if (rt == TY_BIGINT && !nt_int(nt, id, "nil_split_kept", 0) && name && nil_split_prog_name(c, id, name) &&
+    /* (a Bignum, an Integer or a Float that may be nil, whose NilClass method the program defines: the nil split
+       comes first, which keeps this call for its non-nil arm, desugar_nilable_object_nil_methods) */
+    if ((rt == TY_BIGINT || ((rt == TY_INT || rt == TY_FLOAT) && nil_split_onum_name(name))) && !nt_int(nt, id, "nil_split_kept", 0) && name && nil_split_prog_name(c, id, name) &&
         nil_split_may_nil(c, recv, 0)) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
@@ -50945,6 +50946,10 @@ static int nil_split_in_list(const char *const *list, const char *nm) {
   for (int i = 0; list[i]; i++) if (sp_streq(nm, list[i])) return 1;
   return 0;
 }
+/* (a name neither list holds: a NilClass method of the program's of it splits an Integer or a Float that may be nil) */
+static int nil_split_onum_name(const char *nm) {
+  return nm && !nil_split_in_list(nil_split_always_names, nm) && !nil_split_in_list(nil_split_own_names, nm);
+}
 static int nil_split_non_object_lit(NodeKind k) {
   switch (k) {
   case NK_SelfNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
@@ -51291,9 +51296,13 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     /* (and a String's call of a method a reopening of String defines: its answer for a String, nil's for nil) */
     int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
     if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0) continue;
-    /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it) */
-    if (!ty_is_object(rt) && rt != TY_BIGINT && sk < 0) continue;
-    int k = sk >= 0 ? sk : rt == TY_BIGINT ? comp_core_class(c, CORE_INTEGER) : ty_object_class(rt);
+    /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it;
+       an Integer or a Float that may be nil takes the split for a NilClass method of the program's, whose
+       answer need not fit the number's method's slot) */
+    int onum = (rt == TY_INT || rt == TY_FLOAT) && always == 2;
+    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0) continue;
+    int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
+          : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
     if (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k)) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;

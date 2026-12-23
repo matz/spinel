@@ -1374,6 +1374,8 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
     name = nt_str(nt, id, "bx_name");
   }
   if (r < 0 || !name || nt_kind(nt, r) != NK_LocalVariableReadNode) return -1;
+  /* (the non-nil arm of a nil split, desugar_nilable_object_nil_methods: its receiver is not nil) */
+  if (nt_int(nt, id, "nil_split_kept", 0)) return -1;
   TyKind rt = repr_as_ty(c, r);
   /* (a rewritten call's boxed receiver can have widened past the number
      the copy serves: the copy's container says which it is) */

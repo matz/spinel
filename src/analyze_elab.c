@@ -19855,6 +19855,60 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, at);
 }
 
+/* Is statement st of a class body one that runs nothing of the program's
+   and cannot raise or jump: a def, or a mixin of program modules named by
+   constants (each `include A, B` argument one), where the program defines
+   no hook those run? */
+static int lr_body_quiet_stmt(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) return !an_user_defines_method(c, "method_added") && !an_user_defines_method(c, "singleton_method_added");
+  const char *nm = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "extend"))) return 0;
+  static const char *const hooks[] = { "included", "prepended", "extended", "append_features",
+                                       "prepend_features", "extend_object", NULL };
+  for (int i = 0; hooks[i]; i++) if (an_user_defines_method(c, hooks[i])) return 0;
+  int n; const int *av = nt_call_args(nt, st, &n);
+  if (n == 0) return 0;
+  for (int i = 0; i < n; i++) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 0;
+    int k2 = const_node_class_index(c, av[i]);
+    if (k2 < 0 || !comp_class_is_module(c, &c->classes[k2])) return 0;
+  }
+  return 1;
+}
+
+/* Has mixin mx of class kc run wherever the class exists at call id? Its
+   statement is one of the body that alone makes the class (no reopening:
+   a reopening counts by its own place), on no condition there, and the
+   header runs nothing of the program's (no superclass but a constant, no
+   inherited hook) nor do the statements ahead of it in the body
+   (lr_body_quiet_stmt): once the class is there, the body has run up to
+   the mixin without stopping. Not for a call inside that body. */
+static int lr_mixin_runs_with_class(Compiler *c, const LrClass *kc, const LrMixin *mx, int id) {
+  const NodeTable *nt = c->nt;
+  if (!kc || kc->nopen != 1 || kc->open[0].node != mx->open || mx->cond || mx->unplaced || mx->may) return 0;
+  int d = mx->open;
+  NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
+  if (dk != NK_ClassNode && dk != NK_ModuleNode) return 0;
+  if (dk == NK_ClassNode) {
+    int sup = nt_ref(nt, d, "superclass");
+    if (sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) return 0;
+    if (an_user_defines_method(c, "inherited")) return 0;
+  }
+  int body = nt_ref(nt, d, "body"), n = 0;
+  const int *sts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  int at = -1;
+  for (int i = 0; i < n && at < 0; i++) if (sts[i] == mx->node) at = i;
+  if (at < 0) return 0;
+  for (int i = 0; i < at; i++) if (!lr_body_quiet_stmt(c, sts[i])) return 0;
+  /* (the call is not in the body: climbing from it never meets d) */
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  for (int u = id, g = 0; u >= 0 && u < np && g < 100000; u = par[u], g++) if (u == d) return 0;
+  return 1;
+}
+
 /* Did every mixin the record holds of cls -- its own, its superclasses'
    and those modules' own -- run for sure before call id's window starts?
    Asked where the ancestry as a whole is not known (lr_ancestry_owners:
@@ -19935,7 +19989,8 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
       /* (an extend or a singleton prepend gives the class object's methods, not the constants its ancestry holds:
          `Model.extend Finder` is a mixin of Model that stays out of the lookup of Finder's const_get) */
       if (elab_mix_on_singleton(kc->mix[j].kind)) continue;
-      if (!lr_settled(c, kc->mix[j].node, from) && !lr_settled_whole(c, kc->mix[j].node, from)) return 0;
+      if (!lr_settled(c, kc->mix[j].node, from) && !lr_settled_whole(c, kc->mix[j].node, from) &&
+          !lr_mixin_runs_with_class(c, kc, &kc->mix[j], id)) return 0;
       int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
       if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
       for (int k = 0; k < n && !have; k++) have = seen[k] == m;

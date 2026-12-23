@@ -5132,7 +5132,10 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
    `v.const_get(name)`, goes to const_missing, as in CRuby: where the program
    gives classes a const_missing of their own (`def self.const_missing`), the
    call on each, `K.const_missing(:NAME)`, is an arm under "cm_arms", which
-   codegen takes where the value is K or a class below it, the nearest first. */
+   codegen takes where the value is K or a class below it, the nearest first.
+   A value no such class covers raises NameError, which is what the builtin
+   Module#const_missing does; that method is not one a program can call by
+   itself here (`Integer.const_missing(:X)` is NoMethodError). */
 int desugar_value_const_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ks[16], dp[16], nk = 0;
@@ -5167,7 +5170,8 @@ int desugar_value_const_missing(Compiler *c) {
       int dn = 0, ac = 0;
       nt_arr(nt, id, "dyn_cget_arms", &dn);
       const int *av = nt_call_args(nt, id, &ac);
-      /* (a name a local holds, which the arm reads again) */
+      /* (a name a local holds, which the arm reads again; one computed by another
+         expression would run twice, and its miss raises NameError, not the hook) */
       if ((dn <= 0 && !nt_int(nt, id, "dyn_cbt", 0)) || ac != 1 || !av || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) continue;
       arg = av[0];
     }

@@ -1,0 +1,24 @@
+{a: 1, b: 2}
+{q: 1}
+{a: 1}
+{a: 1}..{a: 1, b: 2}
+[{a: 1}, {a: 1, b: 2}, false]
+{a: 1, b: 2}
+{x: 1, y: 2, z: 3}
+{}
+ArgumentError: cannot clamp with an exclusive range
+true
+false
+true
+TypeError: can't iterate from Hash
+{a: 1, b: 2}..{a: 1}
+ArgumentError: bad value for range
+{a: 1, b: 2}
+{a: 1, b: 2}
+false
+[1]..[2]
+true
+false
+TypeError: can't iterate from Array
+TypeError: can't iterate from Array
+ArgumentError: bad value for range

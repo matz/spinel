@@ -1,0 +1,5 @@
+:own_size
+[:proxy, :size, []]
+2
+[:proxy, :other, [1]]
+[:proxy, :other, [1]]

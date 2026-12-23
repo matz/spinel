@@ -1,0 +1,6 @@
+["hash", "NoMethodError"]
+e
+["ensure", "NoMethodError"]
+x
+["puts", nil]
+done

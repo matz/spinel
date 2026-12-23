@@ -502,6 +502,8 @@ def probe_calls(label, mname, counts, build_recv, own: nil, elems: false, own_ro
     # chunk compares consecutive block keys with rb_equal, which skips `==`
     # when both keys are the same object: alternate two distinct :block probes
     shapes << [->(_mk) { [] }, ->(mk) { a, b = mk.(:block), mk.(:block); i = 0; proc { |*| (i += 1).odd? ? a : b } }] if mname == :chunk && n == 0
+    # upto without a block answers an Enumerator and converts its limit at the walk
+    shapes << [->(mk) { Array.new(n) { mk.(:arg) } }, ->(_mk) { proc { |*| nil } }] if mname == :upto && n.positive?
     shapes.each do |args, blk|
       probe(label, mname.to_s, own: own, self_omit: own ? [own] : [], own_role: own_role) do |mk|
         recv = build_recv.(mk)
@@ -747,13 +749,23 @@ end
 
 # An output builtin prints what it is handed (ARG, ELEM); with $stdout or
 # $stderr holding a program object it asks that object for `write` (PORT).
+# Kernel#warn does nothing while $VERBOSE is nil, as the probes run
+def with_warnings
+  prev = $VERBOSE
+  $VERBOSE = false
+  yield
+ensure
+  $VERBOSE = prev
+end
+
 def probe_output
   %i[puts print p pp printf putc warn].each do |mname|
     fmt = mname == :printf ? ["%s"] : []
     gvar = mname == :warn ? "$stderr" : "$stdout"
-    probe("Kernel", mname.to_s) { |mk| o = mk.(:arg); -> { Kernel.__send__(mname, *fmt, o) } }
-    probe("Kernel", mname.to_s) { |mk| a = [mk.(:elem), mk.(:elem)]; -> { Kernel.__send__(mname, *fmt, a) } }
-    probe("Kernel", mname.to_s) { |mk| port = mk.(:gvar); -> { with_gvar(gvar, port) { Kernel.__send__(mname, *fmt, "x") } } }
+    call = ->(x) { mname == :warn ? with_warnings { Kernel.warn(x) } : Kernel.__send__(mname, *fmt, x) }
+    probe("Kernel", mname.to_s) { |mk| o = mk.(:arg); -> { call.(o) } }
+    probe("Kernel", mname.to_s) { |mk| a = [mk.(:elem), mk.(:elem)]; -> { call.(a) } }
+    probe("Kernel", mname.to_s) { |mk| port = mk.(:gvar); -> { with_gvar(gvar, port) { call.("x") } } }
   end
   probe("Kernel", "printf") { |mk| io = mk.(:port); -> { Kernel.printf(io, "x") } }
   probe("Kernel", "display") { |mk| io = mk.(:port); -> { "x".display(io) } }

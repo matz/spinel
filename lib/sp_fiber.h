@@ -74,7 +74,7 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
   void *tsan_fiber;                 /* __tsan fiber handle for this coroutine */
   struct sp_Fiber *caller_fiber;    /* who switched into us (the swap-out target) */
 #endif
-}sp_Fiber;
+unsigned char asking_name;/* inside a class method name a NoMethodError text asks (sp_nomethod_user_class_name) */}sp_Fiber;
 /* A thread's fiber is done with its stack once its body has returned and the
    worker has switched off it: the stack goes back to the cache (sp_fiber.c). */
 void sp_fiber_release_stack(sp_Fiber *f);
@@ -86,6 +86,8 @@ void sp_fiber_release_stack(sp_Fiber *f);
    root fiber it is initialized to stays a shared static until per-worker root
    fibers land with the workers.) */
 extern SP_TLS sp_Fiber *sp_fiber_current;
+/* asking_name for a thread whose sp_fiber_current is NULL */
+extern SP_TLS unsigned char sp_main_asking_name;
 
 /* Adopt the calling OS thread's root fiber (its native scheduler stack) as its
    current coroutine, and read that per-worker root back. Worker 0 calls
@@ -207,6 +209,19 @@ SP_NORETURN void sp_fiber_raise_kill_self(void);
    signal stack, so the raise runs on memory the overflow did not touch.
    NULL (nothing installed, or no handler armed) keeps the old report. */
 extern void (*sp_stack_overflow_raise_fn)(void);
+/* A release build's call on nil that read or wrote through the NULL nil is
+   (an @ivar no method has assigned yet), raised as CRuby's NoMethodError by
+   the same handler: the generated TU installs sp_raise_null_fault here, a
+   --debug build does not (it tests the receiver before the call). The
+   message names no method: the handler does not know it. */
+extern void (*sp_sig_null_raise_fn)(void);
+#define SP_NULL_FAULT_MSG "undefined method for nil (a release build does not name the method; --debug does)"
+/* The runtime's own regions a fault must not be raised out of (a collection,
+   a held runtime lock): a jump out of them leaves
+   the heap or the lock half done, so such a fault stays a crash. */
+extern SP_TLS int sp_sig_fault_unsafe;
+/* the link's marker addresses, sp_fiber_null_bounds (lib/textmark/) */
+extern uintptr_t sp_fiber_text_marks[3];
 void sp_sig_unblock(int a, int b);
 void sp_stack_guard_init(void);
 /* Run the program body on a stack this library maps (see sp_main_stack_run);

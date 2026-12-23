@@ -1,0 +1,9 @@
+[R, 21]
+[R, 22]
+:nm
+[R, :l]
+#<struct R x=3>
+[D, :d]
+[Sub, :l]
+true
+[Struct, :l]

@@ -566,10 +566,24 @@ class Date
       m += 13 if m < 0
       return nil if m < 1 || m > 12
 
+      if d < 0
+        return nil if d < -31
+        last = 31
+        while last > 0
+          jd = internal_valid_civil?(y, m, last, sg)
+          if jd
+            jd += d + 1
+            year, month, = jd_to_civil(jd, sg)
+            return year == y && month == m ? jd : nil
+          end
+          last -= 1
+        end
+        return nil
+      end
+
       if sg == Float::INFINITY
         # Proleptic Julian calendar.
         dim = days_in_month_julian(y, m)
-        d += dim + 1 if d < 0
         return nil if d < 1 || d > dim
         return julian_to_jd(y, m, d)
       end
@@ -578,9 +592,8 @@ class Date
       # a finite cutover. Days skipped by the reform have a Gregorian JD before
       # the cutover (gjd < sg) and are rejected here, then handled below.
       gdim = days_in_month_gregorian(y, m)
-      gd = d < 0 ? d + gdim + 1 : d
-      if gd >= 1 && gd <= gdim
-        gjd = gregorian_to_jd(y, m, gd)
+      if d >= 1 && d <= gdim
+        gjd = gregorian_to_jd(y, m, d)
         return gjd if gjd >= sg
       end
       return nil if sg == -Float::INFINITY
@@ -588,9 +601,8 @@ class Date
       # Pre-reform (Julian) side. This also accepts Julian-only leap days such as
       # 1500-02-29 under ITALY. A day skipped by the reform has jjd >= sg.
       jdim = days_in_month_julian(y, m)
-      jd2 = d < 0 ? d + jdim + 1 : d
-      return nil if jd2 < 1 || jd2 > jdim
-      jjd = julian_to_jd(y, m, jd2)
+      return nil if d < 1 || d > jdim
+      jjd = julian_to_jd(y, m, d)
       jjd < sg ? jjd : nil
     end
 
@@ -1217,30 +1229,25 @@ class Date
   #   d2 = d1 >> -1 # => #<Date: 2001-01-28>
   #
   def >>(n)
-    self.class.__send__(:new_from_jd, month_shifted_jd(n), @start, nil, nil, nil, @day_fraction)
+    _plus_days(month_shifted_jd(n) - @jd)
   end
 
   # Julian Day number of the date +n+ months from self, clamping the day to the
-  # last day of the target month (using the calendar that applies under the
-  # cutover). Shared with DateTime#>> so the time of day can be preserved.
+  # closest earlier valid day in the target month.
   private def month_shifted_jd(n)
+    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
     internal_civil unless @year
-    m2 = @month + n.to_i
+    m2 = @month + n.floor
     y2 = @year + (m2 - 1).div(12)
     m2 = (m2 - 1) % 12 + 1
     klass = self.class
-    sg = @start
-    julian = if sg == Float::INFINITY
-               true
-             elsif sg == -Float::INFINITY
-               false
-             else
-               klass.__send__(:gregorian_to_jd, y2, m2, 1) < sg
-             end
-    dim = julian ? klass.__send__(:days_in_month_julian, y2, m2)
-                 : klass.__send__(:days_in_month_gregorian, y2, m2)
-    d2 = @day < dim ? @day : dim
-    klass.__send__(:civil_to_jd, y2, m2, d2, sg)
+    d2 = @day
+    while d2 > 0
+      jd = klass.__send__(:internal_valid_civil?, y2, m2, d2, @start)
+      return jd if jd
+      d2 -= 1
+    end
+    raise Date::Error, "invalid date"
   end
 
   # call-seq:
@@ -1269,6 +1276,7 @@ class Date
   #   d2 = d1 << -1 # => #<Date: 2001-03-28>
   #
   def <<(n)
+    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
     self >> -n
   end
 

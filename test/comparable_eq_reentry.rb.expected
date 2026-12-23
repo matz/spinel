@@ -1,0 +1,22 @@
+true
+false
+true
+true
+true
+true
+[1, 2, 3]
+5
+false
+false
+[:ensure, :ensure]
+false
+true
+[true, false]
+[false, true]
+[false, true]
+[false, true]
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of Symbol with 0 failed
+NoMethodError: undefined method '>' for true
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of Symbol with 0 failed

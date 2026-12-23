@@ -1399,6 +1399,7 @@ int sp_net_close(int fd) {
 int sp_net_set_nonblock(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
+    if (flags & O_NONBLOCK) return 0;
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 

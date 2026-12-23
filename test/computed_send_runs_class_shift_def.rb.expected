@@ -1,0 +1,3 @@
+:hi
+helper runs
+NotImplementedError: spinel: `class << obj` on an object of no known class is not supported (see docs/limitations.md)

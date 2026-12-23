@@ -709,7 +709,7 @@ static sp_RbVal fx_copy_read_from(sp_RbVal src, sp_RbVal n) {
   } else {
     FX_TRY_LANDED(depth);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
-    if (!part || strcmp(fx_caught().cls, "EOFError")) fx_reraise(fx_caught());
+    if (!sp_exc_cls_matches(fx_caught().cls, "EOFError")) fx_reraise(fx_caught());
   }
   return own && v.tag != SP_TAG_NIL ? args->data[1] : v;
 }

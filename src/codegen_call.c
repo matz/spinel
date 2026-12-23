@@ -27366,8 +27366,32 @@ static int emit_const_removal(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* The test of the arm the classes below a builtin share for try_convert (cvb_try_convert_test): one function a builtin,
+   a switch over those classes */
+static void try_convert_test_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  const char *bn = ud;
+  buf_printf(proto, "static SP_UNUSED sp_bool sp_pd_%s(sp_int _k0);\n", fname);
+  buf_printf(def, "/* the classes with %s's try_convert */\nstatic sp_bool sp_pd_%s(sp_int _k0) {\n  switch (_k0) { case %d: ", bn, fname, builtin_class_id(bn));
+  for (int k = 0; k < c->nclasses; k++) if (try_convert_inherits(c, k, bn)) buf_printf(def, "case %d: ", k);
+  buf_puts(def, "return 1; default: return 0; }\n}\n");
+}
+static int emit_try_convert_test(Compiler *c, int id, Buf *b) {
+  const char *bn = nt_str(c->nt, id, "try_convert_of");
+  if (!bn) return 0;
+  int recv = nt_ref(c->nt, id, "receiver"), t = ++g_tmp;
+  char val[24], key[64], hk[48];
+  snprintf(val, sizeof val, "_t%d", t);
+  snprintf(hk, sizeof hk, "tryc:%s", bn);
+  const char *fn = pd_helper(c, hk, try_convert_test_make, (void *)bn);
+  int boxed = repr_of(c, id).kind == RK_BOXED, brecv = repr_as_ty(c, recv) != TY_CLASS;
+  buf_printf(b, "%s({ %s _t%d = ", boxed ? "sp_box_bool(" : "", brecv ? "sp_RbVal" : "sp_Class", t);
+  if (brecv) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
+  buf_printf(b, "; sp_pd_%s(%s); })%s", fn, class_value_key(c, recv, val, key, sizeof key), boxed ? ")" : "");
+  return 1;
+}
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
+  if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
   if (emit_timesub_compare(c, id, b)) return;
   emit_plain_obj_miss_args(c, id, NULL, 0);

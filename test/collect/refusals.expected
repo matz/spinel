@@ -3320,6 +3320,12 @@ spinel: 1 refusal, nothing written
 == test/reject/instance_exec_default_ivar_write.rb [promote] rc=1
 spinel: test/reject/instance_exec_default_ivar_write.rb:6: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
 spinel: 1 refusal, nothing written
+== test/reject/instance_exec_ivar_write_unbound_param.rb [default] rc=1
+spinel: test/reject/instance_exec_ivar_write_unbound_param.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
+== test/reject/instance_exec_ivar_write_unbound_param.rb [promote] rc=1
+spinel: test/reject/instance_exec_ivar_write_unbound_param.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
 == test/reject/instance_exec_refusal_moved_scope.rb [default] rc=1
 spinel: test/reject/instance_exec_refusal_moved_scope.rb:15: ObjectSpace is not supported by AOT compilation: there is no class-keyed allocation registry to walk -- the GC tracks bytes, not a live-object index (see docs/limitations.md)
 spinel: 1 refusal, nothing written

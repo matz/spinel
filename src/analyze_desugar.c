@@ -55475,8 +55475,20 @@ static int cev_block_shares_ivar(const NodeTable *nt, int n, const int *hits, in
  *
  * A def in the block, and a block in it whose self is something else
  * (define_method, a nested class_eval, ...), keep their own ivars. A block
- * instance_eval / instance_exec runs on the class has its reads and
- * `defined?` rewritten the same way when it writes no ivar. */
+ * instance_eval / instance_exec runs on the class is rewritten the same way, save
+ * an instance_eval block with a parameter that writes. */
+/* Does block blk take a parameter that a call may leave without a value: an
+   optional, a rest or a keyword? */
+static int cev_block_may_not_bind(const NodeTable *nt, int blk) {
+  int bp = nt_ref(nt, blk, "parameters");
+  int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+  if (ps < 0) return 0;
+  int no = 0, nk = 0;
+  nt_arr(nt, ps, "optionals", &no);
+  nt_arr(nt, ps, "keywords", &nk);
+  return no > 0 || nk > 0 || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0;
+}
+
 /* Is the subtree under id an expression a class value's class_eval block
    may run as the class's own statements once its ivars go through the
    class's accessors: ivars, literals, constants, operators and calls on
@@ -55670,11 +55682,14 @@ int desugar_class_eval_ivars(Compiler *c) {
     pl.cev = 1;
     cbi_proc_locals(nt, body, &pl);
     cbi_collect(c, nt, body, 1, 0, &pl, &hits, &nhits, &cap, &trigger);
-    /* an instance_eval block on a class that writes an ivar stays as it
-       is (refused): only its reads, which agree with class_eval's writes */
+    /* (instance_eval hands its block the receiver: a parameter so bound is not typed in time for a write,
+       which stays refused; so does one beside an instance_exec parameter that may get no argument, which
+       an exec block reads as nil in place of its default) */
     int writes = 0;
-    for (int h = 0; ie && h < nhits; h++) writes |= nt_kind(nt, hits[h]) != NK_InstanceVariableReadNode &&
-                                                    nt_kind(nt, hits[h]) != NK_DefinedNode;
+    int untyped = sp_streq(nm, "instance_eval") ? nt_ref(nt, blk, "parameters") >= 0
+                : sp_streq(nm, "instance_exec") && cev_block_may_not_bind(nt, blk);
+    for (int h = 0; untyped && h < nhits; h++)
+      writes |= nt_kind(nt, hits[h]) != NK_InstanceVariableReadNode && nt_kind(nt, hits[h]) != NK_DefinedNode;
     if (writes) { free(hits); free(pl.names); free(pl.doubt); continue; }
     /* `@x op= v` as the plain read and write, then collect again */
     int lowered = 0;

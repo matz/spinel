@@ -86,3 +86,9 @@ def rebound(n)
 end
 try("rebound") { [rebound(1), rebound(2)] }
 try("rebound nil") { rebound(0) }
+
+# A nil receiver raises after its arguments have run.
+try("args first") { pick(0) + note("argument", 1) }
+try("args raise") { pick(0) << Integer("x") }
+try("lambda arg") { note("left", 1) + from_lambda.call(note("right", 0)) }
+try("lambda arg") { note("left", 1) + from_lambda.call(note("right", 2)) }

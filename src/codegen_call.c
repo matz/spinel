@@ -26572,6 +26572,19 @@ static void emit_bigint_nil_arm(Compiler *c, int id, Buf *b) {
   buf_printf(b, "%s; })", val.p ? val.p : "0");
   free(val.p);
 }
+/* The arguments of a call whose receiver is nil, run ahead of the raise. */
+static void emit_bigint_nil_args(Compiler *c, int argc, const int *argv, Buf *b) {
+  for (int i = 0; i < argc; i++) {
+    if (nt_kind(c->nt, argv[i]) == NK_KeywordHashNode || !subtree_has_side_effect(c, argv[i])) continue;
+    Buf pre = {0}, val = {0}, *sv = cg_pre_capture(&pre);
+    emit_expr_for_effect(c, argv[i], &val);
+    cg_pre_restore(sv);
+    buf_puts(b, "{ ");
+    buf_drain_to(&pre, b);
+    buf_printf(b, "(void)(%s); } ", val.p ? val.p : "0");
+    free(val.p);
+  }
+}
 /* A call on or with a Bignum that may be nil (its NULL): nil's own answer or
    error for the NULL, the typed emission for the rest. */
 static int g_bigint_split_id = -1, g_bigint_split_done;   /* the call re-entered, and whether its argument is past the test too */
@@ -26595,15 +26608,24 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
     view_bind_temp(recv, tr);
   }
   int t = ++g_tmp, svb = g_bigint_split_id, svd = g_bigint_split_done, svs = g_subdispatch_id;
+  /* Not hoisted: the operand's prelude would run ahead of the receiver held above. */
+  Buf opre = {0}, *svp = cg_pre_capture(&opre);
   Buf ov = expr_buf(c, n);
-  buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, ov.p ? ov.p : "NULL", t);
+  cg_pre_restore(svp);
+  buf_puts(b, "({ ");
+  buf_drain_to(&opre, b);
+  buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, ov.p ? ov.p : "NULL", t);
   free(ov.p);
-  if (k == BNS_NO_METHOD) buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", t, nm);
+  int argc; const int *argv = nt_call_args(c->nt, id, &argc);
+  if (k == BNS_NO_METHOD || k == BNS_ARITY) {
+    buf_printf(b, "if (SP_UNLIKELY(!_t%d)) { ", t);
+    emit_bigint_nil_args(c, argc, argv, b);
+    if (k == BNS_NO_METHOD) buf_printf(b, "sp_nil_recv(\"%s\"); } ", nm);
+    else buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); } ", argc);
+  }
   else if (k == BNS_COERCE)
     buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"nil can't be coerced into %s\"); ", t,
                repr_as_ty(c, recv) == TY_FLOAT ? "Float" : "Integer");
-  else if (k == BNS_ARITY)
-    buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); ", t);
   else if (k == BNS_INDEX)
     buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ", t);
   else buf_printf(b, "SP_LIKELY(_t%d != NULL) ? ", t);

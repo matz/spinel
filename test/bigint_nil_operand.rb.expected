@@ -83,3 +83,12 @@ right
 order: TypeError: nil can't be coerced into Integer
 rebound: [4, 1180591620717411303427]
 rebound nil: TypeError: nil can't be coerced into Integer
+argument
+args first: NoMethodError: undefined method '+' for nil
+args raise: ArgumentError: invalid value for Integer(): "x"
+left
+right
+lambda arg: TypeError: nil can't be coerced into Integer
+left
+right
+lambda arg: 1180591620717411303425

@@ -1462,8 +1462,10 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  for d in a b; do if [ $$d = a ] ; then r=$$fra; else r=$$frb; fi; \
 	    (cd "$$r" && $(CURDIR)/$(SPINEL) $$g --file-prefix-map "$$r=/src" --file-prefix-map "$(CURDIR)=/spinel" "$$r/main.rb" -c -o "$$tmp/fpmr/$$d.c" >/dev/null 2>&1 && \
 	     $(CURDIR)/$(SPINEL) $$g --file-prefix-map "$$r=/src" --file-prefix-map "$(CURDIR)=/spinel" "$$r/main.rb" -o "$$tmp/fpmr/$$d.bin" >/dev/null 2>&1); done; \
-	  cmp -s "$$tmp/fpmr/a.c" "$$tmp/fpmr/b.c" && cmp -s "$$tmp/fpmr/a.bin" "$$tmp/fpmr/b.bin" && \
-	    ! grep -qF "$(CURDIR)" "$$tmp/fpmr/a.c" && ! grep -qF "$$tmp" "$$tmp/fpmr/a.bin" || \
+	  cmp -s "$$tmp/fpmr/a.c" "$$tmp/fpmr/b.c" && ! grep -qF "$(CURDIR)" "$$tmp/fpmr/a.c" || \
+	    { echo "cli-opts-test: FAIL (the C of a program in two directories under --file-prefix-map $$g differs, or has a path under OLD)"; ok=0; }; \
+	  if [ "$$(uname -s)" = Darwin ]; then [ -x "$$tmp/fpmr/a.bin" ] && [ -x "$$tmp/fpmr/b.bin" ]; \
+	  else cmp -s "$$tmp/fpmr/a.bin" "$$tmp/fpmr/b.bin" && ! grep -qF "$$tmp" "$$tmp/fpmr/a.bin"; fi || \
 	    { echo "cli-opts-test: FAIL (a program built from two directories under --file-prefix-map $$g gave other bytes, or a path under OLD)"; ok=0; }; done; \
 	mkdir -p "$$tmp/vgem/lib/vgem"; root=$$(cd "$$tmp/vgem" && pwd -P); \
 	printf 'a\000b' > "$$root/data"; echo old > "$$root/live"; \

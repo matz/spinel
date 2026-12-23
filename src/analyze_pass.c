@@ -6953,7 +6953,7 @@ typedef struct {
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
   int or_writes; /* follow `h[k] ||= v` to v (widen_boxed_store_hash_sources) */
   int typed;     /* the walk read a type or a plan inference answers afresh (container_kept) */
-  int d_hr, l_hr; /* biased min headroom (CL_HR_BIAS + rem, 0 = unset) for full memo reuse */
+  int d_hr, l_hr; /* biased min headroom (CL_HR_BIAS + rem, 0 = unset) for independent depth/levels memo reuse */
 } ContainerLiterals;
 enum { CL_HR_BIAS = 64 };
 static inline void cl_note_hr(int *hr, int rem) {
@@ -14502,7 +14502,8 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
    local, a named slot, a call's answers, an outermost ask's node) and the
    depth and hand-on levels it is reached at: each such visit is walked
    afresh, its literals kept, and the walk that reached it takes them.
-   An outermost ask is kept under levels -1.
+   An axis that did not hit its cap is kept under -1 with its valid bound
+   (d_max / l_max), independently for depth and levels.
 
    A walk reads the tree and its indexes, the scopes, the class tables, the
    constants' keys and the call targets, which the plan holds until it
@@ -14529,7 +14530,7 @@ typedef struct {
   VoKey key; char *name;   /* (the key's name, owned) */
   unsigned hash;
   int depth, levels, builders, calls, or_writes, typed;
-  signed char d_max, l_max; /* full entry (depth==-1, levels==-1): max valid starting (depth, levels); else -1 */
+  signed char d_max, l_max; /* when depth==-1: max valid starting depth; when levels==-1: max valid starting levels; else -1 */
   unsigned gen;            /* the generation a typed answer was walked in */
   int *items, count;
   unsigned stale_iter;     /* the loop iteration that read it past its generation (cl_stale_note) */
@@ -14609,9 +14610,9 @@ static struct ContainerMemo *cl_memo(Compiler *c) {
   }
   return m;
 }
-static unsigned cl_kept_hash(VoKey key, int depth, int levels, int builders, int calls, int or_writes) {
+static inline unsigned cl_kept_hash_from(unsigned kh_base, int depth, int levels, int builders, int calls, int or_writes) {
   unsigned v = (unsigned)((((levels + 1) * 8 + (depth + 1)) * 4 + builders * 2 + calls) * 2 + or_writes);
-  return vo_key_hash(key) ^ v * 40503u;
+  return kh_base ^ v * 40503u;
 }
 /* The slot of (key, depth, levels, builders, calls, or_writes): its entry, or
    the free slot it goes in (key.kind 0) */
@@ -14635,11 +14636,17 @@ static int cl_kept_valid(const struct ContainerMemo *m, const ClKept *e) {
   unsigned gen = wbas_shared_gen();
   return !e->typed || (gen && e->gen == gen);
 }
-static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned kh_full, unsigned kh_exact,
-                                  int depth, const ContainerLiterals *out, int levels) {
-  const ClKept *f = cl_kept_slot(&m->cur, key, kh_full, -1, -1, out->builders, out->calls, out->or_writes);
+static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned kh_base,
+                                  int depth, const ContainerLiterals *out) {
+  if (!m->cur.cap) return NULL;
+  int levels = out->levels, b = out->builders, ca = out->calls, o = out->or_writes;
+  const ClKept *f = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, -1, -1, b, ca, o), -1, -1, b, ca, o);
   if (cl_kept_valid(m, f) && depth <= f->d_max && levels <= f->l_max) return f;
-  const ClKept *e = cl_kept_slot(&m->cur, key, kh_exact, depth, levels, out->builders, out->calls, out->or_writes);
+  const ClKept *dl = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, depth, -1, b, ca, o), depth, -1, b, ca, o);
+  if (cl_kept_valid(m, dl) && levels <= dl->l_max) return dl;
+  const ClKept *ld = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, -1, levels, b, ca, o), -1, levels, b, ca, o);
+  if (cl_kept_valid(m, ld) && depth <= ld->d_max) return ld;
+  const ClKept *e = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, depth, levels, b, ca, o), depth, levels, b, ca, o);
   return cl_kept_valid(m, e) ? e : NULL;
 }
 /* Keeps the walk's answer `got`, begun at stamp `at` in generation `gen`,
@@ -14735,6 +14742,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
    adds nothing, and the visit is marked in the list it walks into, so a
    cycle back to it inside its own walk stops there. */
 static void cl_stale_note(ClKept *e, const ClStamp *at, int depth, int levels, ClStep step, const void *arg);
+static unsigned long cl_stale_reads(void);
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
   struct ContainerMemo *m = cl_memo(c);
   if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
@@ -14744,9 +14752,8 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
     m->walking--;
     return;
   }
-  unsigned kh_full = cl_kept_hash(key, -1, -1, out->builders, out->calls, out->or_writes);
-  unsigned kh_exact = cl_kept_hash(key, depth, out->levels, out->builders, out->calls, out->or_writes);
-  const ClKept *e = cl_kept_find(m, key, kh_full, kh_exact, depth, out, out->levels);
+  unsigned kh_base = vo_key_hash(key);
+  const ClKept *e = cl_kept_find(m, key, kh_base, depth, out);
   if (e && g_cmr_opt && !m->probe_tab && e->typed) {
     unsigned g = wbas_shared_gen();
     if (!(g && e->gen == g)) cl_stale_note((ClKept *)e, &m->cur.at, depth, out->levels, step, arg);
@@ -14754,9 +14761,13 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   if (e) {
     if (e->depth == -1) {
       if (e->d_max < 16) cl_note_hr(&out->d_hr, e->d_max - depth);
-      if (e->l_max < HAND_ON_LEVELS) cl_note_hr(&out->l_hr, e->l_max - out->levels);
     } else {
       cl_note_hr(&out->d_hr, -1);
+    }
+    if (e->levels == -1) {
+      if (e->l_max < HAND_ON_LEVELS) cl_note_hr(&out->l_hr, e->l_max - out->levels);
+    } else {
+      cl_note_hr(&out->l_hr, -1);
     }
     if (m->shadow && !m->shadowing) cl_kept_shadow(c, e, out, depth, step, arg);
     else cl_join(out, e->items, e->count, e->typed, c->nt->count);
@@ -14764,6 +14775,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   }
   ClStamp at = m->cur.at;
   unsigned gen = wbas_shared_gen();
+  unsigned long stale_reads = cl_stale_reads();
   ContainerLiterals own = cl_sub_open(out, out->builders, out->calls);
   vo_seen_2d(&own.seen, key, depth, own.levels);
   m->walking++;
@@ -14774,15 +14786,15 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   cl_join(out, own.items, own.count, own.typed, c->nt->count);
   cl_merge_hr(out, own.d_hr, own.l_hr);
   int dh = cl_hr_val(own.d_hr), lh = cl_hr_val(own.l_hr);
-  if (dh >= 0 && lh >= 0) {
-    int d_max = depth + dh;
-    if (d_max > 16) d_max = 16;
-    int l_max = out->levels + lh;
-    if (l_max > HAND_ON_LEVELS) l_max = HAND_ON_LEVELS;
-    cl_kept_put(c, key, kh_full, -1, -1, d_max, l_max, &own, &at, gen);
-  } else {
-    cl_kept_put(c, key, kh_exact, depth, out->levels, -1, -1, &own, &at, gen);
-  }
+  int kd = dh >= 0 ? -1 : depth;
+  int kl = lh >= 0 ? -1 : out->levels;
+  int d_max = dh >= 0 ? (depth + dh > 16 ? 16 : depth + dh) : -1;
+  int l_max = lh >= 0 ? (out->levels + lh > HAND_ON_LEVELS ? HAND_ON_LEVELS : out->levels + lh) : -1;
+  unsigned kh = cl_kept_hash_from(kh_base, kd, kl, own.builders, own.calls, own.or_writes);
+  /* If this walk consumed any stale-gen child under g_cmr_opt, stamp gen=0 so
+     later reads of this entry (even at different depth/levels in the same gen)
+     are also noted for cl_stale_hold verification. */
+  cl_kept_put(c, key, kh, kd, kl, d_max, l_max, &own, &at, cl_stale_reads() == stale_reads ? gen : 0);
   free_container_literals(&own);
 }
 /* The values the methods a call reaches (targets) answer, each handed on
@@ -14830,10 +14842,11 @@ static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const v
 }
 /* The typed answers the open iteration of such a loop read past their generation, each with what walks it again */
 typedef struct {
-  VoKey key; char *name; int depth, levels, max_depth, max_levels, full, builders, calls, or_writes; ClStep step; union { ClLocal l; int n; ClCall k; ClSlot s; } a; int *tg;
-  int *items, count, typed;   /* (the answer as read: the entry can be walked again and kept anew before the loop ends) */
+  VoKey key; char *name; int depth, levels, max_depth, max_levels, wild, builders, calls, or_writes; ClStep step; union { ClLocal l; int n; ClCall k; ClSlot s; } a; int *tg;
+  int *items, count, typed;   /* (the answer as read: the entry can be walked again and kept anew before the loop ends; wild: depth==-1 || levels==-1) */
 } ClStale;
-static struct { ClStale *v; int n, cap, bad; unsigned iter; ClStamp stamp; } cl_stale = { .iter = 1 };
+static struct { ClStale *v; int n, cap, bad; unsigned iter; unsigned long reads; ClStamp stamp; } cl_stale = { .iter = 1 };
+static unsigned long cl_stale_reads(void) { return cl_stale.reads; }
 static void cl_stale_reset(void) {
   for (int i = 0; i < cl_stale.n; i++) { free(cl_stale.v[i].name); free(cl_stale.v[i].tg); free(cl_stale.v[i].items); }
   cl_stale.n = 0;
@@ -14841,10 +14854,11 @@ static void cl_stale_reset(void) {
   if (++cl_stale.iter == 0) cl_stale.iter = 1;
 }
 static void cl_stale_note(ClKept *e, const ClStamp *at, int depth, int levels, ClStep step, const void *arg) {
+  cl_stale.reads++;
   if (e->stale_iter == cl_stale.iter) {
     if (!cl_stamp_eq(&cl_stale.stamp, at)) cl_stale.bad = 1;
     ClStale *x = &cl_stale.v[e->stale_idx];
-    if (x->full) {
+    if (x->wild) {
       if (depth < x->depth) x->depth = depth;
       if (depth > x->max_depth) x->max_depth = depth;
       if (levels < x->levels) x->levels = levels;
@@ -14867,7 +14881,7 @@ static void cl_stale_note(ClKept *e, const ClStamp *at, int depth, int levels, C
   memset(x, 0, sizeof *x);
   x->key = e->key; x->name = e->key.name ? sp_xstrdup(e->key.name) : NULL; x->key.name = x->name;
   x->depth = x->max_depth = depth; x->levels = x->max_levels = levels;
-  x->full = (e->depth == -1);
+  x->wild = (e->depth == -1 || e->levels == -1);
   x->builders = e->builders; x->calls = e->calls; x->or_writes = e->or_writes;
   x->step = step;
   x->count = e->count; x->typed = e->typed;
@@ -14905,10 +14919,15 @@ static int cl_stale_hold(Compiler *c) {
     if (fresh.or_writes) fresh.typed = 1;
     int same = fresh.count == x->count && fresh.typed == x->typed;
     for (int q = 0; same && q < x->count; q++) same = fresh.items[q] == x->items[q];
-    if (same && x->full && (x->max_depth > x->depth || x->max_levels > x->levels)) {
-      int dh = cl_hr_val(fresh.d_hr), lh = cl_hr_val(fresh.l_hr);
-      if (dh < 0 || lh < 0 || x->depth + dh < x->max_depth || x->levels + lh < x->max_levels)
-        same = 0;
+    if (same && x->wild) {
+      if (x->max_depth > x->depth) {
+        int dh = cl_hr_val(fresh.d_hr);
+        if (dh < 0 || x->depth + dh < x->max_depth) same = 0;
+      }
+      if (same && x->max_levels > x->levels) {
+        int lh = cl_hr_val(fresh.l_hr);
+        if (lh < 0 || x->levels + lh < x->max_levels) same = 0;
+      }
     }
     free_container_literals(&fresh);
     if (!same || !cl_stamp_eq(&cl_memo(c)->cur.at, &at)) ok = 0;

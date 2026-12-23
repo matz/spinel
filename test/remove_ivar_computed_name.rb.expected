@@ -1,7 +1,19 @@
-1.5
-4
-"lbl"
+1
+[:@b]
+"method"
 false
-"instance variable @y not defined"
-"'zz' is not allowed as an instance variable name"
-:zz
+true
+1
+[:@b]
+1
+[:@b]
+1
+[:@b]
+"instance variable @a not defined"
+"'plain' is not allowed as an instance variable name"
+:three
+[:@c]
+"instance variable @a not defined"
+"'plain' is not allowed as an instance variable name"
+frozen
+[:@c]

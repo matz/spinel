@@ -858,6 +858,7 @@ void comp_free(Compiler *c) {
   c->def_asked = NULL; c->ndef_asked = c->cdef_asked = 0;
   c->pres.names = NULL; c->pres.flags = NULL; c->pres.n = c->pres.cap = 0;
   c->pres.dyn = NULL; c->pres.ndyn = c->pres.cdyn = 0;
+  c->pres.removes_any = c->pres.removes_unbounded = 0;
   free(c->nil_fact);
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
@@ -6838,9 +6839,10 @@ int comp_ret_next(const Compiler *c, int u) {
 /* The PRES_* facts of ivar name `ivn` (c->pres.names); comp_pres_note adds
    to them. */
 int comp_pres_flags(const Compiler *c, const char *ivn) {
+  int every = c->pres.removes_any ? PRES_REMOVED : 0;
   for (int i = 0; ivn && i < c->pres.n; i++)
-    if (sp_streq(c->pres.names[i], ivn)) return c->pres.flags[i];
-  return 0;
+    if (sp_streq(c->pres.names[i], ivn)) return c->pres.flags[i] | every;
+  return every;
 }
 void comp_pres_note(Compiler *c, const char *ivn, int flag) {
   if (!ivn) return;

@@ -323,7 +323,7 @@ static void sp_sock_raise_if_unresolved(const char *what) {
    socket takes it when it is made, and keeps its own copy after that */
 sp_bool sp_sock_dnrl_default = 1;
 
-/* Counts child-spawn handoffs (give_blocking in sp_process.c) that may have
+/* Counts child-spawn handoffs (sp_process_give_blocking) that may have
    given a newly created IO.pipe write end to a child blocking. */
 static unsigned int sp_io_child_fds_gen;
 /* Counts every event (child spawn, fcntl F_SETFL clear, ioctl FIONBIO,
@@ -336,7 +336,7 @@ static unsigned int sp_io_nb_clear_gen;
    macOS FIFO probe, sp_io_nb_begin to sp_io_nb_end) holds the writer lock
    (sp_io_nb_lock), so a read(2) that set the flag sees it until it returns;
    so does sp_sock_accept's set of the flag and its first accept(2), and
-   give_blocking's clear of the flag on a spawn's descriptors (sp_process.c).
+   sp_process_give_blocking's clear of the flag on a spawn's descriptors (sp_process.c).
    Connected stream sockets with own_buf keep O_NONBLOCK set, so write_nonblock
    on platforms without send(MSG_DONTWAIT) takes one per-worker cacheline-padded
    stripe (sp_io_nb_rdlock), while writers take all stripes in ascending order
@@ -421,7 +421,7 @@ static inline int sp_io_wnb_is_nb(const sp_File *f) {
 }
 
 /* A handle with own_buf: whether its descriptor is O_NONBLOCK. Caller holds a
-   reader stripe (sp_io_nb_rdlock), so neither a concurrent writer (give_blocking,
+   reader stripe (sp_io_nb_rdlock), so neither a concurrent writer (sp_process_give_blocking,
    fcntl F_SETFL, ioctl FIONBIO) nor a transient sp_io_nb_begin/end toggle can
    change O_NONBLOCK or sp_io_nb_clear_gen during the probe. */
 static int sp_io_own_nb_locked(sp_File *f, int fd) {

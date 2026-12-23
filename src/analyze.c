@@ -2101,6 +2101,18 @@ void compute_reachable(Compiler *c, int typed) {
                    sc->is_ext_method);
     if (is_root) cr_live_reach(&lv, s);
   }
+  /* The host of --ext-class copies an object it holds with sp_poly_dup, which
+     runs the copy hook of the class: its own, one of an ancestor, or the
+     method an alias names so. */
+  if (g_ext_classes && *g_ext_classes)
+    for (int k = 0; k < c->nclasses; k++) {
+      static const char *const hooks[] = { "initialize_copy", "initialize_dup", "initialize_clone" };
+      if (comp_class_is_module(c, &c->classes[k])) continue;
+      for (int i = 0; i < 3; i++) {
+        int mi = comp_method_in_chain(c, k, hooks[i], NULL);
+        if (mi >= 0) cr_live_reach(&lv, mi);
+      }
+    }
   /* A class method `name` of a class's or a module's own: a NoMethodError
      on the class, the module or an instance names it by what that answers
      (sp_class_user_name_fn), as CRuby's message asks the class, wherever

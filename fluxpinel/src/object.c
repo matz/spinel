@@ -3820,6 +3820,21 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
        its initialize_copy. clone keeps the singleton class and the frozen
        flag, which freeze: sets or clears; a Data stays frozen. */
     int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
+    /* an object of the kernel: the runtime copies its fields and runs the
+       initialize_copy of the kernel (sp_user_init_copy_hook). clone keeps
+       the singleton class, and a Data stays frozen. */
+    if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_kernel_object(r)) {
+      SP_GC_ROOT_RBVAL(r);
+      sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+      sp_RbVal cp;
+      FX_UNLOCKED_ROOT(cp = name[0] == 'd' ? sp_poly_dup(r, 0)
+                                           : sp_poly_clone_freeze(r, fz.tag == SP_TAG_NIL ? -1 : sp_poly_truthy(fz)),
+                       SP_GC_ROOT_RBVAL(cp));
+      if (name[0] == 'c') fx_singleton_copy(r, cp);
+      if (fx_is_a(r, fx_builtin("Data"))) sp_gc_freeze(cp.v.p);
+      *out = cp;
+      return 1;
+    }
     if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_fx_object(r) && !fx_is_native_obj(r) &&
         !fx_bsub_tail(r)) {
       SP_GC_ROOT_RBVAL(r);

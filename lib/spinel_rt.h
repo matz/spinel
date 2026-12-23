@@ -10618,6 +10618,8 @@ typedef struct {
 } sp_hash_cursor;
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
 int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
+/* The [key, value] Array of a Hash entry; the caller keeps both rooted */
+sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key
    it cannot represent is skipped rather than mistyped. Backs the splatted

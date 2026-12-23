@@ -207,6 +207,7 @@ int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
 int desugar_builtin_reopen_named_superclass(Compiler *c);
 int desugar_builtin_reopen_self_class(Compiler *c);
+int desugar_exc_reopen_bare_calls(Compiler *c);
 const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap);
 int desugar_time_singleton_bare_ctor(Compiler *c);
 int desugar_instance_method_mixins(Compiler *c);

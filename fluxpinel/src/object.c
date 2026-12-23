@@ -743,6 +743,28 @@ static FxClass *fx_builtin(const char *name) {
   return c;
 }
 
+/* The builtin classes and modules that remove_const took out of their
+   scope. No table keeps the constant of a builtin class, so the removal is
+   a row here, and a read of the constant finds none. */
+static struct FxGoneConst { const FxClass *scope; sp_sym name; } *fx_gone_consts;
+static int fx_ngone_consts;
+
+static int fx_const_gone(const FxClass *scope, sp_sym name) {
+  for (int i = 0; i < fx_ngone_consts; i++)
+    if (fx_gone_consts[i].scope == scope && fx_gone_consts[i].name == name) return 1;
+  return 0;
+}
+
+/* The builtin class that is the constant name of scope, or NULL. The path
+   is a buffer of the stack: a lookup that finds nothing allocates nothing. */
+static FxClass *fx_builtin_in(const FxClass *scope, sp_sym name) {
+  if (fx_const_gone(scope, name)) return NULL;
+  if (scope == L.object) return fx_builtin(sp_sym_to_s(name));
+  char path[256];
+  if ((size_t)snprintf(path, sizeof path, "%s::%s", scope->name, sp_sym_to_s(name)) >= sizeof path) return NULL;
+  return fx_builtin(path);
+}
+
 static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a);
 
 /* The names of the builtin classes and modules at the top level, for
@@ -754,8 +776,10 @@ static void fx_builtin_const_names(sp_PolyArray *a) {
                                       "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError",
                                       "NoMemoryError", "SystemStackError", NULL };
   for (int i = 0; i < FX_NBUILTIN_CLASSES; i++)
-    if (!strstr(fx_builtin_class_names[i], "::")) fx_names_push(a, sp_sym_intern(fx_builtin_class_names[i]));
-  for (int i = 0; more[i]; i++) fx_names_push(a, sp_sym_intern(more[i]));
+    if (!strstr(fx_builtin_class_names[i], "::") && !fx_const_gone(L.object, sp_sym_intern(fx_builtin_class_names[i])))
+      fx_names_push(a, sp_sym_intern(fx_builtin_class_names[i]));
+  for (int i = 0; more[i]; i++)
+    if (!fx_const_gone(L.object, sp_sym_intern(more[i]))) fx_names_push(a, sp_sym_intern(more[i]));
   fx_kernel_const_names(NULL, a);
 }
 
@@ -2068,13 +2092,13 @@ static int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top
   if (top && (scope == L.object || scope->is_module || has_object)) {
     FxConst *k = fx_const_find(L.object, name, load);
     if (k) { *out = k->value; return 1; }
-    FxClass *b = fx_builtin(sp_sym_to_s(name));
+    FxClass *b = fx_builtin_in(L.object, name);
     if (b) { *out = fx_class_box(b); return 1; }
   }
   /* a builtin class nested in a builtin one (Thread::Queue), or a class of
      the kernel nested in another one */
   if ((scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) && scope != L.object) {
-    FxClass *b = fx_builtin(sp_sprintf("%s::%s", scope->name, sp_sym_to_s(name)));
+    FxClass *b = fx_builtin_in(scope, name);
     if (b) { *out = fx_class_box(b); return 1; }
   }
   /* Encoding::UTF_8 and the other constants of Encoding, made at the
@@ -2084,10 +2108,7 @@ static int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top
   /* a builtin class nested in a builtin ancestor (SubThread < Thread, Queue) */
   for (const FxEntry *e = fx_anc_first(scope); e; e = fx_anc_next(e))
     if (e->mod != scope && e->mod != L.object && (e->mod->cls_id < 0 || fx_kernel_cls(e->mod->cls_id))) {
-      /* a buffer of the stack: a lookup that finds nothing allocates nothing */
-      char path[256];
-      snprintf(path, sizeof path, "%s::%s", e->mod->name, sp_sym_to_s(name));
-      FxClass *b = fx_builtin(path);
+      FxClass *b = fx_builtin_in(e->mod, name);
       if (b) { *out = fx_class_box(b); return 1; }
     }
   return 0;
@@ -2137,9 +2158,7 @@ static int fx_const_own_read(const FxClass *scope, sp_sym name, sp_RbVal *out) {
   if (k) { *out = k->value; return 1; }
   if (scope->cls_id < 0 && !strcmp(scope->name, "Encoding") && fx_encoding_const((FxClass *)scope, name, out)) return 1;
   FxClass *b = NULL;
-  if (scope == L.object) b = fx_builtin(sp_sym_to_s(name));
-  else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id))
-    b = fx_builtin(sp_sprintf("%s::%s", scope->name, sp_sym_to_s(name)));
+  if (scope == L.object || scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) b = fx_builtin_in(scope, name);
   if (!b) return 0;
   *out = fx_class_box(b);
   return 1;
@@ -2210,8 +2229,7 @@ static int fx_const_lookup_load(const FxNest *nest, const FxClass *cref, sp_sym 
     FxConst *c = fx_const_find(n->klass, name, load);
     if (c) { *out = c->value; return 1; }
     FxClass *b = NULL;
-    if (n->klass == L.object) b = fx_builtin(sp_sym_to_s(name));
-    else if (fx_kernel_cls(n->klass->cls_id)) b = fx_builtin(sp_sprintf("%s::%s", n->klass->name, sp_sym_to_s(name)));
+    if (n->klass == L.object || fx_kernel_cls(n->klass->cls_id)) b = fx_builtin_in(n->klass, name);
     if (b) { *out = fx_class_box(b); return 1; }
   }
   if (fx_const_in(cref, name, out, 1, load)) return 1;
@@ -4946,7 +4964,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       sp_sym s = sp_sym_intern(fx_name_arg(n));
       FxConst *c = fx_const_own(kc, s);
       if (c) c->priv = name[1] == 'r';
-      else if (kc != L.object || !fx_builtin(sp_sym_to_s(s))) {
+      else if (kc != L.object || !fx_builtin_in(kc, s)) {
         sp_exc_stage_recv(r);
         sp_exc_stage_name(sp_sym_to_s(s));
         sp_raise_cls("NameError", sp_sprintf("constant %s not defined", fx_const_full(kc, s)));
@@ -5095,11 +5113,18 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sp_box_poly_array(a);
     return 1;
   }
-  /* remove_const(name): the value, and the constant goes */
+  /* remove_const(name): the value, and the constant goes; a builtin class
+     that a constant of the program hides goes with it */
   if (argc == 1 && !strcmp(name, "remove_const")) {
     const char *cn = fx_name_arg(argv[0]);
     FxConst *c = fx_const_own(kc, sp_sym_intern(cn));
-    if (!c) sp_raise_cls("NameError", sp_sprintf("constant %s not defined", fx_const_full(kc, sp_sym_intern(cn))));
+    FxClass *b = kc == L.object || kc->cls_id < 0 ? fx_builtin_in(kc, sp_sym_intern(cn)) : NULL;
+    if (b) {
+      fx_gone_consts = realloc(fx_gone_consts, sizeof *fx_gone_consts * (size_t)(fx_ngone_consts + 1));
+      fx_gone_consts[fx_ngone_consts++] = (struct FxGoneConst){ kc, sp_sym_intern(cn) };
+      if (!c) { *out = fx_class_box(b); return 1; }
+    }
+    if (!c) sp_raise_cls("NameError", sp_sprintf("constant %s::%s not defined", kc->name, cn));
     *out = c->autoload ? sp_box_nil() : c->value;
     free((char *)c->autoload);
     memmove(c, c + 1, sizeof *c * (size_t)(&kc->consts[kc->nconsts] - (c + 1)));

@@ -25656,8 +25656,7 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
       repr_of(c, rv).kind != RK_BOXED || g_argov.n + 2 >= MAX_ARG_OVERRIDE) return 0;
   /* (nor a lazy chain, which is never ENV: a local one is held in was not written, each read being fused into its
      force, and an arm read the unwritten slot) */
-  if (chain_is_lazy_valued(c, rv) ||
-      (nt_kind(c->nt, rv) == NK_LocalVariableReadNode && chain_is_lazy_valued(c, lazy_alias_chain(c, rv)))) return 0;
+  if (recv_is_lazy_chain(c, rv)) return 0;
   /* Two arms on whether the receiver is ENV's box: ENV's reads the call on
      a String Hash of the environment taken there (held in a temp, which a
      call that takes its receiver back writes, harmlessly); the other is the

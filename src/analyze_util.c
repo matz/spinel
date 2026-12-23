@@ -3408,6 +3408,12 @@ int lazy_alias_chain(Compiler *c, int var_read) {
   return val;
 }
 
+/* See compiler.h. */
+int recv_is_lazy_chain(Compiler *c, int recv) {
+  if (recv >= 0 && nt_kind(c->nt, recv) == NK_LocalVariableReadNode) recv = lazy_alias_chain(c, recv);
+  return chain_is_lazy_valued(c, recv);
+}
+
 /* A bare call to a parameterless user method whose whole body is a lazy chain
    resolves to that chain, so `def lz; [1,2,3].lazy; end; lz.first` fuses the
    same way the inline form does. A lazy value has no runtime representation to

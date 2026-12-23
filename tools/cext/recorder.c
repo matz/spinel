@@ -435,6 +435,10 @@ short rb_num2short(VALUE v) { (void)v;DENIED("NUM2SHORT"); }
 unsigned short rb_num2ushort(VALUE v) { (void)v;DENIED("NUM2USHORT"); }
 char rb_num2chr(VALUE v) { (void)v;DENIED("NUM2CHR"); }
 unsigned long long rb_num2ull(VALUE v) { (void)v;DENIED("NUM2ULL"); }
+int sp_cext_integer_sign(VALUE v) { (void)v;DENIED("RBIGNUM_POSITIVE_P"); }
+size_t rb_absint_size(VALUE v,int *z) { (void)v;(void)z;DENIED("rb_absint_size"); }
+long long rb_big2ll(VALUE v) { (void)v;DENIED("rb_big2ll"); }
+unsigned long long rb_big2ull(VALUE v) { (void)v;DENIED("rb_big2ull"); }
 VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }

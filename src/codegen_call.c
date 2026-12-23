@@ -1751,7 +1751,7 @@ static int class_is_prim_reopen_raw(Compiler *c, int k) {
          sp_streq(n, "Time") || sp_streq(n, "Range") ||
          sp_streq(n, "Array") || sp_streq(n, "Hash") ||
          sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
-         sp_streq(n, "MatchData") ||
+         sp_streq(n, "MatchData") || sp_streq(n, "Proc") ||
          /* an IO or socket reopening: its instances are the runtime's handles */
          io_family_class(c, k) ||
          /* a builtin exception's reopening: its instances are the runtime's */
@@ -2214,6 +2214,10 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       if (thi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) ? %d : ", tv, tv, thi); }
       if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); }
       if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); } }
+    /* a boxed proc, curried or not, is Proc's: its own reopening holds what a mixin, an alias or an
+       attr_* gave it (a `def` is Object's guarded method, and not here) */
+    { int pi = poly_key_reopen(c, CORE_PROC, pick_name);
+      if (pi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY)) ? %d : ", tv, tv, tv, pi); } }
     /* a boxed array / hash of any element kind is its reopen's; the box's
        cls_id names the container kind, which the runtime's predicates read */
     if (ai >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) ? %d : ", tv, tv, ai); }
@@ -32022,6 +32026,14 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (nt_ref(nt, id, "block") >= 0 && !nt_safe_nav(nt, id) && call_reaches_reopen_pf(c, id)) {
     int rr = nt_ref(nt, id, "receiver");
     if (rr >= 0 && emit_call_reopen_arms(c, id, b, nt, nt_str(nt, id, "name"), rr, repr_as_ty(c, rr))) return;
+  }
+  /* a Proc's `call`, `arity` and the rest are emitted as intrinsics, ahead
+     of the reopen arms: where class Proc holds a method of the name (a
+     prepended module's, or an alias), that method answers, as in CRuby */
+  { int rr = nt_ref(nt, id, "receiver");
+    TyKind rrt = rr >= 0 && !nt_safe_nav(nt, id) ? repr_as_ty(c, rr) : TY_UNKNOWN;
+    if ((rrt == TY_PROC || rrt == TY_CURRY) &&
+        emit_call_reopen_arms(c, id, b, nt, nt_str(nt, id, "name"), rr, rrt)) return;
   }
   /* a boxed receiver's `each { }` that splits on its kind answers from
      whichever arm runs (emit_iter_value_expr) */

@@ -1225,7 +1225,8 @@ const TyTraits ty_traits_promote_rational = {
 int ty_builtin_ivar_less(TyKind t) {
   return t == TY_STRING || t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_NIL ||
          t == TY_SYMBOL || t == TY_BIGINT || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
-         t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_RANDOM || ty_is_array(t) || ty_is_hash(t);
+         t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_RANDOM || t == TY_PROC || t == TY_CURRY ||
+         ty_is_array(t) || ty_is_hash(t);
 }
 
 /* Of those, the values whose identity Spinel keeps, so the runtime's map can
@@ -1235,7 +1236,7 @@ int ty_builtin_ivar_less(TyKind t) {
    it dispatches by the runtime class (emit_exc_ivar_call), and only a copy
    of it reads this predicate. */
 int ty_bivar_keyed(TyKind t) {
-  return t == TY_RANDOM || t == TY_EXCEPTION || t == TY_STRING || ty_is_array(t) || ty_is_hash(t);
+  return t == TY_RANDOM || t == TY_EXCEPTION || t == TY_STRING || t == TY_PROC || t == TY_CURRY || ty_is_array(t) || ty_is_hash(t);
 }
 
 int is_scalar_ret(TyKind t) {

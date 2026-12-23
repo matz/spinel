@@ -14019,6 +14019,18 @@ int elab_hidden_names(Compiler *c, int cls, const char ***out, int *sub) {
   *out = names;
   return n;
 }
+static int lr_module_prepended_below(Compiler *c, int k, int cls, int mod) {
+  for (int u = k, d = 0; u >= 0 && u < c->nclasses && u != cls && d < 64; u = c->classes[u].parent, d++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, u, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_PREPEND) continue;
+      int m = elab_mixin_module(c, &mx[i]);
+      if (m == mod || (m >= 0 && m < c->nclasses && lr_module_on_chain(c, m, mod))) return 1;
+    }
+  }
+  return 0;
+}
 /* See analyze.h. */
 int elab_hidden_name_replaced(Compiler *c, int cls, int k, const char *const *names, int n) {
   LoadRecord *r = c->lrec;
@@ -14032,7 +14044,7 @@ int elab_hidden_name_replaced(Compiler *c, int cls, int k, const char *const *na
     for (int j = 0; hidden && j < h->n && !own; j++) own = h->v[j].kind != LR_VIS && h->v[j].kind != LR_REMOVE;
     if (!own) continue;
     if (h->a == k || (comp_class_is_module(c, &c->classes[h->a]) && lr_module_on_chain(c, k, h->a) &&
-                      !lr_module_on_chain(c, cls, h->a))) return 1;
+                      (!lr_module_on_chain(c, cls, h->a) || lr_module_prepended_below(c, k, cls, h->a)))) return 1;
   }
   return 0;
 }
@@ -16339,7 +16351,8 @@ static int lr_mod_on_skip(void *ud, int cls, const LrMixin *m) {
 }
 static int lr_module_on_chain(Compiler *c, int cls, int mod) {
   LrModOn o = { mod, 0 };
-  LrWalker w = { .own = lr_mod_on_own, .mixin = lr_mod_on_mixin, .tail_end = LR_TAIL_N, .skip = lr_mod_on_skip, .object_step = 1 };
+  int obj_step = cls >= 0 && cls < c->nclasses && !comp_class_is_module(c, &c->classes[cls]) && !class_below_object(c, cls);
+  LrWalker w = { .own = lr_mod_on_own, .mixin = lr_mod_on_mixin, .tail_end = LR_TAIL_N, .skip = lr_mod_on_skip, .object_step = obj_step };
   lr_walk(c, &w, &o, cls, 0, 0);
   return o.hit;
 }

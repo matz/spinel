@@ -7594,12 +7594,13 @@ sp_RbVal sp_aseq_step(sp_Enumerator *e) { return sp_aseq_of(e, "step")->step; }
 sp_bool sp_aseq_exclude_end(sp_Enumerator *e) { return sp_aseq_of(e, "exclude_end?")->excl; }
 
 /* CRuby's arith_seq_first without a count: the begin as written, or nil
-   where an inclusive end lies behind it */
+   where the end, inclusive or exclusive, lies behind it */
 sp_RbVal sp_aseq_first(sp_Enumerator *e) {
   sp_ArithSeq *q = sp_aseq_of(e, "first");
-  if (!q->excl && q->end.tag != SP_TAG_NIL && q->beg.tag != SP_TAG_NIL) {
-    int at = sp_aseq_cmp(q->beg, q->end);
-    if (sp_aseq_cmp(q->step, sp_box_int(0)) < 0 ? at < 0 : at > 0) return sp_box_nil();
+  SP_GC_ROOT(q);
+  if (q->end.tag != SP_TAG_NIL && q->beg.tag != SP_TAG_NIL) {
+    int at = sp_aseq_r_less(q->beg, q->end);
+    if (at == (sp_aseq_cmp(q->step, sp_box_int(0)) < 0 ? -1 : 1)) return sp_box_nil();
   }
   return q->beg;
 }

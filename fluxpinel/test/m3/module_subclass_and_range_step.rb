@@ -145,3 +145,82 @@ begin
 rescue ArgumentError => e
   puts e.message
 end
+
+# step and % with numeric ends are counted, and an Enumerator
+def shown
+  p(yield)
+rescue StandardError => e
+  puts "#{e.class}: #{e.message}"
+end
+shown { (1r..3r).step(1).size }
+shown { (1r...3r).step(1).size }
+shown { (1r..3r).step(1r / 2).size }
+shown { [(1..3r).step(1).size, (1r..3).step(1).size, (1.0..3r).step(1).size] }
+shown { [(2**64..2**64 + 6).step(2).size, (1..2**64).step(2**62).size] }
+shown { e = (1r..3r).step(1); [e.with_index.size, e.each_slice(2).size, e.lazy.size] }
+shown { e = (2**64..2**64 + 6) % 2; [e.is_a?(Enumerator), e.size, e.first(2), e.to_a.size] }
+shown { [(1r..).step(1).size, (2**64..).step(1).size] }
+shown { (2**64..2**64 + 6).step(1.5).to_a }
+shown { [(1r..3r).step(-1).to_a, (3r..1r).step(-1).to_a] }
+shown { (1r..3r).step(0) }
+shown { (1r..3r).step(0) { } }
+shown { (2**64..2**64 + 6) % 0 }
+
+# a step longer than the Range of Times takes no addition past its end
+t = Time.utc(2026, 1, 1)
+shown { (t + 9..t).step(2**64).to_a }
+shown { a = []; (t + 9..t).step(10**30) { a << _1 }; a }
+shown { (t..t + 9).step(2**64).map(&:sec) }
+
+# a Rational step whose count is no finite Integer
+inf = Float::INFINITY
+shown { (1r..inf).step(1).lazy.map { |x| x.to_i }.first(2) }
+shown { [(1r..inf).step(1).find { |x| x > 3 }.to_i, (1r..-inf).step(-1).find { |x| x < -3 }.to_i] }
+shown { (1r..10**400).step(0.5).find { |x| x > 2 } }
+shown { (1r..3r).step(Float::NAN).to_a }
+shown { [(1r..inf).step(1).size, (1r..-inf).step(-1).size, (1r..10**400).step(0.5).size] }
+
+# a Float sum that rounds below a big begin does not start a walk
+shown { [(2**64 + 7..3r).step(1.5).to_a, (2**64 + 1..3r).step(1.5).to_a, (2**53 + 1..3r).step(0.5).to_a] }
+shown { a = []; (2**64 + 7..3r).step(1.5) { a << _1; break if a.size > 3 }; a }
+
+# the pairs of an endless step have no size
+shown { e = (1r..).step(1); [e.size, e.with_index.size, e.each_with_index.size] }
+shown { e = (2**64..).step(1); [e.size, e.with_index.size, e.each_with_index.size] }
+
+# first of a step whose exclusive end is behind the begin is nil
+shown { [(2**64 + 5...2**64).step(1).first, (2**64...2**64 + 5).step(-1).first] }
+shown { [(2**64 + 5...1).step(1).first, (2**64...Float::INFINITY).step(-1).first, (2**64...2.0**65).step(-1).first] }
+shown { [(2**64...2**64).step(1).first, (2**64 + 5...2**64).step(-1).first] }
+
+# a step that is not finite raises for Times, in either direction
+shown { (t..t + 9).step(Float::NAN).to_a }
+shown { (t + 9..t).step(Float::NAN).to_a }
+shown { (t..t + 9).step(Float::INFINITY).to_a }
+shown { (t + 9..t).step(Float::INFINITY).to_a }
+
+# the step is compared exactly with the span of the Times
+far = Time.at(2**53 + 1)
+shown { (Time.at(0)..far).step(2**53 + 1).map(&:to_i) }
+shown { [2**53, 2**53 + 1, 2**53 + 2].map { |n| (Time.at(0)..far).step(n).map(&:to_i).size } }
+from = Time.at(5, 123456789, :nanosecond)
+shown do
+  [-1, 0, 1].map do |off|
+    to = Time.at(15, 123456789 + off, :nanosecond)
+    [(from..to).step(10).map(&:nsec), (to..from).step(-10).map(&:nsec), (from..to).step(Rational(10)).map(&:nsec), (from..to).step(10.0).map(&:nsec)]
+  end
+end
+
+# an end one Float or Rational step after the begin keeps its last value
+shown { [0.1, 0.7, 100.000000001, 1r / 3, 7r / 3, 1r / 3000000000, 0.000001].map { |s| (t..t + s).step(s).to_a.size } }
+shown { s = 1r / 3000000000r; z = Time.at(0); (z..z + 2 * s).step(s).to_a.size }
+shown { [0.1, 1.1, 1r / 3].map { |s| (from..from + s).step(s).to_a.size } }
+
+# ends and steps below a nanosecond
+half = Rational(1, 2_000_000_000)
+zero = Time.at(0)
+shown { [(zero..Time.at(half)).step(half).to_a.size, (zero...Time.at(half)).step(half).to_a.size, (Time.at(half)..zero).step(-half).to_a.size] }
+shown { [(zero..Time.at(3 * half)).step(half).to_a.size, (from..from + half).step(half).to_a.size] }
+
+# each_with_object over a stepped Range has its size, none for an endless one
+shown { [(1r..3r).step(1), (2**64..2**64 + 6).step(2), (1r..).step(1), (2**64..).step(1)].map { _1.each_with_object([]).size } }

@@ -1157,6 +1157,8 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (sub) return fx_class_by_id(sub->inst_id);
   const char *name = sp_poly_class_name(v);
   FxClass *c = fx_builtin(name);
+  /* Fluxpinel has no class of an arithmetic sequence: it is an Enumerator */
+  if (!c && !strcmp(name, "Enumerator::ArithmeticSequence")) c = fx_builtin("Enumerator");
   if (!c && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION) {
     FX_ANCESTRY_LOCK();
     /* (by the exception's own pointer to its class's name) */

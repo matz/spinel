@@ -1,0 +1,4 @@
+show a
+concat b
+private method 'concat' called for an instance of Home
+wrong number of arguments (given 0, expected 1)

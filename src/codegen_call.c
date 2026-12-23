@@ -10179,6 +10179,8 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   const NodeTable *nt = c->nt;
   ViewMark mark = view_mark();
   view_bind_temp(recv, tv);
+  /* (the temp is boxed; `self`, whose class an infer_type of the arm's records over the box, is pinned so) */
+  if (nt_kind(nt, recv) == NK_SelfNode) view_push_typed_face(c, recv, TY_POLY, 0);
   /* a splat into Object's own method (poly_default_obj_spreads) spreads the
      list the dispatch already flattened into its temp, a boxed Array: its
      operand is not read a second time */

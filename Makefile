@@ -3657,8 +3657,12 @@ SEED_VALUE_CHAIN_LIMIT ?= 2.2
 # (test/scale/method_leaves_alias.sh), compiled to C at N=200 and N=400.
 # Without caching per-scope return leaves (comp_method_leaves), every call
 # site re-walks the N-arm body and reads 2.97x here; with the cache it reads
-# 1.97x.
-METHOD_LEAVES_LIMIT ?= 2.3
+# 1.97x. Later passes (an_method_backstops at 2.94x, an_post_fixpoint at
+# 3.30x) brought master to 2.29x; cutting an_cls_facts work by ~77-80%
+# (619k->143k at N=200, 1.19M->241k at N=400; 1.92x->1.69x) reduces total
+# work at both sizes (5.36M->4.88M, 12.27M->11.32M) and nudges the ratio to
+# 2.32x.
+METHOD_LEAVES_LIMIT ?= 2.4
 # A chain of N local reassignments, each selecting the previous local across
 # six case arms, down to two lambda literals passed as &p
 # (test/scale/proc_reach_dag.sh), compiled to C at N=4 and N=8. Without

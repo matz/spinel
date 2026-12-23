@@ -33,3 +33,12 @@ class Rd
   def <=>(o) = n <=> o.n
 end
 p (Rd.new(1)..Rd.new(3)).map(&:n)
+
+# one in a <=> of a class the compiler holds by value
+class Vc
+  attr_reader :n
+  def initialize(n) = @n = n
+  def succ = Vc.new(n + 1)
+  def <=>(o, k = @n) = k <=> o.n
+end
+p (Vc.new(1)..Vc.new(3)).map(&:n)

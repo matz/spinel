@@ -32648,6 +32648,14 @@ static void bigl_intern_program(Compiler *c) {
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
+    for (int q = 0; q < c->n_cext_classes; q++) {
+      const char *alias = c->cext_classes[q].alias;
+      for (int k = 0; alias && k < c->nclasses; k++) if (sp_streq(class_ruby_name(c, k), c->cext_classes[q].path)) {
+        buf_puts(b, "  if (!strcmp(name, "); emit_str_literal(b, alias);
+        buf_printf(b, ")) return ((sp_RbVal){SP_TAG_CLASS,%d,{.i=%d}});\n", k, k);
+        break;
+      }
+    }
     for (int k = 0; k < c->nclasses; k++) {
       buf_puts(b, "  if (!strcmp(name, "); emit_str_literal(b, class_ruby_name(c, k));
       buf_printf(b, ")) return ((sp_RbVal){SP_TAG_CLASS,%d,{.i=%d}});\n", k, k);

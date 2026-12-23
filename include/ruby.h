@@ -299,6 +299,13 @@ VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
 VALUE rb_block_proc(void);
+/* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
+   NULL. rb_struct_new takes one value for each. */
+VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_new(VALUE, ...);
+VALUE sp_cext_struct_get(VALUE, int);
+#define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
+#define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);

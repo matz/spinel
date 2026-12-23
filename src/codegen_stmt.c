@@ -59,6 +59,13 @@ static int unresolved_const_root(Compiler *c, int arg) {
   if (r == arg || r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return -1;
   return repr_as_ty(c, r) == TY_UNKNOWN && const_node_class_index(c, r) < 0 ? r : -1;
 }
+/* Is arg a call the program's NoMethodError answers, proved at compile time (unsup_message's CR_NOMETHOD), which
+   its emission raises at run time (`puts a.zork`, a K with no zork)? */
+static int arg_static_nomethod(Compiler *c, int arg) {
+  if (nt_kind(c->nt, arg) != NK_CallNode) return 0;
+  char msg[512];
+  return unsup_message(c, arg, "call", g_cg.self.emitting_class_id, msg, sizeof msg) == CR_NOMETHOD;
+}
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_puts(", b, indent)) return;
@@ -347,6 +354,10 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* a yield no block gives a value to (each raises, `try { M.nope }`): it runs, and raises before the line */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
+  else if (t == TY_UNKNOWN && arg_static_nomethod(c, arg)) {
+    /* a call no method answers (`puts a.zork`): it raises NoMethodError before the line, as CRuby's does */
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
+  }
   else if (t == TY_ENUMERATOR) {
     /* an Enumerator's to_s is Object's (class name and address) */
     buf_puts(b, "{ sp_Enumerator *_pe = ("); emit_expr(c, arg, b);
@@ -482,6 +493,11 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
     if (t == TY_UNKNOWN && unresolved_const_root(c, arg) >= 0) {
       /* (a call on an unresolved constant: its read raises NameError) */
       buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, ");\n");
+      return;
+    }
+    if (t == TY_UNKNOWN && arg_static_nomethod(c, arg)) {
+      /* (a call no method answers: it raises NoMethodError, emit_puts_one) */
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, ");\n");
       return;
     }
     if (!diagnose_eval_call(c, arg) && !diagnose_unsupported_call(c, arg))

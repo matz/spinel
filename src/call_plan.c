@@ -25891,6 +25891,8 @@ int cplan_private_face(const Compiler *c, int mi) { return ver_entry_face(c, mi)
 int cplan_disp_face(Compiler *c, int id, int k, const char *name, int *vals, int cap, int *open) {
   int mi = c->nvcall_twins ? call_target(c, id, k, name, 0, NULL) : -1;
   if (mi < 0 || !cond_disp_selector(c->nt, c->scopes[mi].def_node) || ver_face_opened(c, mi, k, 0, name)) return -1;
+  MmOwner mm = cplan_mm_owner_run(c, id, k, 0);
+  if (mm.kind == MM_HOOK && mm.run != MM_NOT_RUN) return -1;
   int tw = ver_face_twin_of(c, mi, name), n = 0, st = tw >= 0 ? ver_first_stmt(c->nt, nt_ref(c->nt, c->scopes[tw].def_node, "body")) : -1;
   if (tw < 0) return -1;
   *open = 0;
@@ -29816,7 +29818,14 @@ static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
   int els;
   if (finds == VER_FINDS_PRIVATE)
     els = ver_absent_else(c, other ? VK_MM : VK_NOMETHOD, w->cls, w->sg, w->name, &w->last, 1, w->ar, other ? 0 : 3, &blk, &spliced);
-  else els = ver_named_else(c, w);
+  else {
+    els = ver_named_else(c, w);
+    if (other) {
+      int eb = ver_else_block(c, w->cls, w->sg, w->last, VK_MM, w->name, w->ar);
+      blk |= eb != 0;
+      spliced &= eb != 1;
+    }
+  }
   int t = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, blk, spliced, arm, w->to, avis, nv, w->last, els, 0);
   if (t < 0) return;
   ver_else_core_ctor(c, w->cls, w->sg, w->name, els);

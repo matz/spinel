@@ -3412,7 +3412,8 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     return n;
   }
   const char *nm = NULL, *sh = NULL;
-  if (sk == NK_ConstantWriteNode) listed_value_const(c, x, &nm, &sh);
+  /* (`K ||= v` defines K where it is unset, as `K = v` does) */
+  if (sk == NK_ConstantWriteNode || sk == NK_ConstantOrWriteNode) listed_value_const(c, x, &nm, &sh);
   /* A nested class or module IS a constant of the enclosing one, and the
      only kind this collected was the value-assigning form -- so a module
      holding both reported the value and not the nested module (#4040).

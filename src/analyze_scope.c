@@ -8905,7 +8905,10 @@ void register_ffi_decls(Compiler *c) {
       int an; const int *args = nt_call_args(nt, s, &an);
 
       /* native_func :name, [arg_specs], ret_spec, "c_symbol" (Path B).
-         Specs are the spinel type language (any/string/int/float/bool). */
+         Specs are the spinel type language (any/string/int/float/bool). A
+         ret of `:runtime` is an `:any` that may be an object of the
+         program's the runtime was handed (runtime_ret); a plain `:any` is a
+         builtin value (cf_native_class_answer). */
       if (sp_streq(dname, "native_func")) {
         if (an < 4) continue;
         const char *fname = ffi_arg_str(nt, args[0]);
@@ -8924,7 +8927,8 @@ void register_ffi_decls(Compiler *c) {
         int ni = c->n_native_funcs++;
         c->native_funcs[ni].mod  = sp_xstrdup(mname);
         c->native_funcs[ni].name = sp_xstrdup(fname);
-        c->native_funcs[ni].ret  = sp_xstrdup(ret_spec);
+        c->native_funcs[ni].runtime_ret = sp_streq(ret_spec, "runtime");
+        c->native_funcs[ni].ret  = sp_xstrdup(c->native_funcs[ni].runtime_ret ? "any" : ret_spec);
         c->native_funcs[ni].csym = sp_xstrdup(csym);
         c->native_funcs[ni].feat = sp_xstrdup(mod_feat ? mod_feat : "");
         c->native_funcs[ni].args = arg_specs;

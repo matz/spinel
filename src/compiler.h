@@ -1439,6 +1439,9 @@ typedef struct {
   char *feat;      /* strict-require feature name, or "" */
   char **args;     /* arg type specs (malloc'd) */
   int nargs;
+  /* ret was `:runtime`: what the runtime may hand back, an object of the
+     program's among it (Fluxpinel.eval_with, .call); ret reads "any" */
+  int runtime_ret;
 } NativeFunc;
 
 /* One `native_obj` declaration: a carried C object the package links on demand

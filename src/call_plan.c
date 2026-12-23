@@ -7846,14 +7846,19 @@ static int ver_mm_at(Compiler *c, int rcls, int sg, LoadPoint p, int at, const E
 }
 
 static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char *name, int entry);
+static int ct_is_capture_call(Compiler *c, int id, unsigned flags) {
+  return (flags & CT_CAPTURE) && id >= 0 && is_method_obj_call(c, id);
+}
+static int ct_capture_absent_keeps(Compiler *c, int id, int cls, int sg, const char *name, int entry) {
+  int k = cplan_capture_names(c, id, cls, sg, name, entry);
+  return k == CP_ABSENT_NONE || k == CP_ABSENT_UNTOLD;
+}
 /* Does call id, asked with flags, make a Method of cls's `name` (side sg)
    that keeps the table's method on a chain a method body makes a version
    on: a capture whose NameError cannot be stated (cplan_capture_names)?
    (A respond_to? that asks as a capture reads the cells all the same.) */
 static int ct_capture_keeps_table(Compiler *c, int id, int cls, int sg, const char *name, unsigned flags, int entry) {
-  if (!(flags & CT_CAPTURE) || id < 0 || !is_method_obj_call(c, id)) return 0;
-  int k = cplan_capture_names(c, id, cls, sg, name, entry);
-  return k == CP_ABSENT_NONE || k == CP_ABSENT_UNTOLD;
+  return ct_is_capture_call(c, id, flags) && ct_capture_absent_keeps(c, id, cls, sg, name, entry);
 }
 /* The builtin class whose reopenings hold every version of `name` on
    program class rcls's chain (instance side), where rcls is a program
@@ -8402,7 +8407,9 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
        build makes for such a call, of the face the call binds
        (ct_vis_flags: also where this ask only reads the tables) */
     else if (many && own < 0 && !(flags & CT_IMPLIED) && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey)
-      ver_absent_note(c, rcls, sg, name, mi, ar, 0, 1, ct_call_face(c, id, rcls, sg, name, ct_vis_flags(c, id, name, 0), 0));
+      /* (a capture's with its own flag, which takes the name as it is: `o.method(:m)` enforces nothing of m, and its
+         lookup asks the entry of no face) */
+      ver_absent_note(c, rcls, sg, name, mi, ar, 0, 1, ct_call_face(c, id, rcls, sg, name, ct_vis_flags(c, id, name, flags & CT_CAPTURE), 0));
     vi = ix >= 0 && (many || c->ver_entries[ix].absent == 2) ? c->ver_entries[ix].scope : -1;
     n = ((ml->survey && many) || vi >= 0) && settled ? 2 : 0;
     if (!n) vi = -1;
@@ -8667,7 +8674,9 @@ static int ct_undefined_at(Compiler *c, int id, int cls, const char *name, unsig
   /* (a capture that cannot state the NameError keeps the table's method
      on a chain a method body makes a version on, as in ct_version_at) */
   int sg = (flags & CT_CMETHOD) != 0, rcls = flags & CT_TOP ? ct_top_chain(c, name, sg) : cls, first_def = 0, body = 0, cl = 0;
-  if (ct_capture_keeps_table(c, id, rcls, sg, name, flags, 0) && (ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl), body))
+  if (ct_is_capture_call(c, id, flags) &&
+      (ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl), body) &&
+      ct_capture_absent_keeps(c, id, rcls, sg, name, 0))
     return 0;
   return ct_undefined_in(c, id, cls, rcls, name, flags, mi, -1);
 }
@@ -11060,22 +11069,10 @@ static int ct_table_attr(Compiler *c, int cls, const char *name, unsigned flags,
    the method at all (#3907, #3909, #3910). Where the attribute wins, *attr is
    set, the scope is -1 and *def_class the class that declares it. */
 static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
-  int adc = -1, mdc = -1;
-  int has_attr = ct_table_attr(c, cls, name, flags, &adc);
-  int mi = comp_method_in_chain(c, cls, name, &mdc);
-  int attr_wins = has_attr;
-  if (has_attr && mi >= 0) {
-    for (int k = cls; k >= 0; k = c->classes[k].parent) {
-      if (k == mdc) { attr_wins = 0; break; }
-      if (k == adc) { attr_wins = 1; break; }
-    }
-  }
-  if (attr_wins) {
-    *attr = 1;
-    if (def_class) *def_class = adc;
-    return -1;
-  }
-  if (mi >= 0 && def_class) *def_class = mdc;
+  char local[256];
+  char *base = (flags & CT_WRITER) ? setter_base_of(name, local, sizeof local) : NULL;
+  int mi = comp_member_in_chain(c, cls, name, base, def_class, attr);
+  if (base && base != local) free(base);
   return mi;
 }
 /* the table's answer for `name` on cls, as call_target asks it; *attr (when
@@ -15482,6 +15479,17 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
       if (c->scopes[targets[i].mi].class_id >= 0) {
         boxed_super_add(c, &p, targets[i].capture, targets[i].mi, 1);
         if (binds) boxed_super_add(c, &p, targets[i].capture, targets[i].mi, 0);
+      }
+    /* A box can hold a fixed UnboundMethod even when no bind
+       collected it. Prove the actual function's entire chain.
+       Typed helpers can still have other, unmodeled arguments. */
+    if (!p.typed && !held_bind_used(c))
+      for (int a = an_calls_named_first(c, "instance_method"); a >= 0; a = an_calls_named_next(a)) {
+        int mi = is_method_obj_call(c, a) ? method_obj_target_mi(c, a) : -1;
+        if (mi < 0 || c->scopes[mi].entry || !scope_is_emitted(c, mi)) continue;
+        const char *name = comp_scope_user_name(&c->scopes[mi]);
+        if (instance_capture_chain(c, mi, name, NULL) && !cplan_other_answers(c, c->scopes[mi].class_id, 0, name, 0))
+          boxed_super_add(c, &p, a, mi, 1);
       }
     static const char *const makers[] = { "method", "public_method" };
     for (int q = 0; q < 2; q++)
@@ -35287,4 +35295,11 @@ int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
     if (comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL)) return 1;
   }
   return 0;
+}
+
+int cplan_program_defines_builtin_aset(Compiler *c, int cn) {
+  int ci = comp_core_class(c, cn);
+  int mi = ci >= 0 ? comp_method_in_chain(c, ci, "[]=", NULL) : -1;
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+         !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
 }

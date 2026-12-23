@@ -1437,6 +1437,7 @@ int elab_module_named(Compiler *c, const char *nm);
    supplies a binding (such as an unknown builtin module's constants).
    A lowered read name is searched under its original lexical name. */
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out);
+int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the builtin class in every scope: nothing writes or removes it */
 /* Is every write of a constant named `name` the program may make d's
    (elab_const_at's answer): d itself, or a header of d's class (a
    reopening)? No other write of the name in the source or the tree as it

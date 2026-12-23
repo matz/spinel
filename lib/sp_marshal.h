@@ -67,7 +67,7 @@ typedef struct {
   void     (*arr_push)(sp_RbVal arr, sp_RbVal v);
   sp_RbVal (*hash_new)(void);
   void     (*hash_set)(sp_RbVal h, sp_RbVal k, sp_RbVal v);
-  sp_RbVal (*box_complex)(sp_float re, sp_float im, int fl);   /* fl: SP_CPLX_RE_F / SP_CPLX_IM_F */
+  sp_RbVal (*box_complex)(sp_RbVal re, sp_RbVal im);   /* the parts as loaded: Integers, Floats or Rationals */
   sp_RbVal (*box_rational)(sp_int num, sp_int den);
   int      (*obj_dump)(sp_mar_buf *b, int cls_id, void *p);   /* generated; writes `o` */
   /* into nil: a new object of the class; into an object: its ivars set
@@ -88,6 +88,9 @@ typedef struct {
      a name names, 0 for none */
   const char *(*cls_name)(sp_RbVal cls, int *module, const char **shown);
   int      (*cls_of_name)(const char *name, sp_RbVal *cls, int *module);
+  /* set by a host whose obj_dump writes an exception (SP_BUILTIN_EXCEPTION)
+     with its ivars, or returns 0 to leave it to the runtime */
+  int      exceptions;
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 

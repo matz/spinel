@@ -9831,52 +9831,6 @@ static int bam_local_partly_typed(Compiler *c, int r) {
   }
   return 0;
 }
-static int bam_empty_array_lit(const NodeTable *nt, int v) {
-  int n = -1;
-  if (v >= 0 && nt_kind(nt, v) == NK_ArrayNode) nt_arr(nt, v, "elements", &n);
-  return n == 0;
-}
-/* Is r an empty `[]`, or a read of a variable that only ever holds one:
-   a local of r's scope (no parameter) every write of which is `[]`, or an
-   instance variable every write of which, anywhere in the program, is?
-   An or-write, an operator write or a multiple assignment's target is a
-   write of another value. */
-static int bam_empty_array_only(Compiler *c, int r) {
-  const NodeTable *nt = c->nt;
-  if (bam_empty_array_lit(nt, r)) return 1;
-  NodeKind rk = nt_kind(nt, r);
-  const char *nm = nt_str(nt, r, "name");
-  if (!nm) return 0;
-  int writes = 0;
-  if (rk == NK_LocalVariableReadNode) {
-    if (nt_int(nt, r, "depth", 0)) return 0;
-    int sc = c->nscope[r];
-    if (sc < 0 || sc >= c->nscopes) return 0;
-    for (int i = 0; i < c->scopes[sc].nparams; i++)
-      if (c->scopes[sc].pnames[i] && sp_streq(c->scopes[sc].pnames[i], nm)) return 0;
-    for (int w = 0; w < nt->count; w++) {
-      NodeKind wk = nt_kind(nt, w);
-      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode &&
-          wk != NK_LocalVariableOperatorWriteNode && wk != NK_LocalVariableTargetNode) continue;
-      if (c->nscope[w] != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
-      if (wk != NK_LocalVariableWriteNode || nt_int(nt, w, "depth", 0) || !bam_empty_array_lit(nt, nt_ref(nt, w, "value"))) return 0;
-      writes++;
-    }
-    return writes > 0;
-  }
-  if (rk == NK_InstanceVariableReadNode) {
-    for (int w = 0; w < nt->count; w++) {
-      NodeKind wk = nt_kind(nt, w);
-      if (wk != NK_InstanceVariableWriteNode && wk != NK_InstanceVariableOrWriteNode && wk != NK_InstanceVariableAndWriteNode &&
-          wk != NK_InstanceVariableOperatorWriteNode && wk != NK_InstanceVariableTargetNode) continue;
-      if (!sp_streq(nt_str(nt, w, "name"), nm)) continue;
-      if (wk != NK_InstanceVariableWriteNode || !bam_empty_array_lit(nt, nt_ref(nt, w, "value"))) return 0;
-      writes++;
-    }
-    return writes > 0;
-  }
-  return 0;
-}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10745,10 +10699,16 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
-    /* (an empty `[]` that nothing has typed yet is the boxed Array codegen
-       makes of it, `[].method(:push)`: its Method takes a wrapper as any
-       Array's does, where it would bind no function at all) */
-    if (r >= 0 && rt_of[q] == TY_UNKNOWN && bam_empty_array_only(c, r)) rt_of[q] = TY_POLY_ARRAY;
+    /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
+       Method would bind no function at all. Nothing but the Method holds
+       the literal, so what it holds arrives through the wrapper: it stays
+       the boxed Array codegen makes of it. A variable holding `[]` is not
+       taken so: a write through it, or through another name for its Array,
+       may type it later, and a Method made for a boxed Array would then
+       see a converted copy) */
+    int ren = -1;
+    if (r >= 0 && rt_of[q] == TY_UNKNOWN && nt_kind(nt, r) == NK_ArrayNode) nt_arr(nt, r, "elements", &ren);
+    if (ren == 0) rt_of[q] = TY_POLY_ARRAY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
@@ -12144,6 +12104,9 @@ static int desugar_str_range_methods(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
     if (range_object_face(nm)) continue;
+    /* a Method is bound to the Range, not to its member Array: bound to the
+       Array, #size answered the count and #receiver had no Range to give */
+    if (is_method_object_maker(nm)) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
         rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
@@ -33408,6 +33371,7 @@ int make_yield_proc_forms(Compiler *c) {
        its own, a call spliced in has no cell for b, and runs the clone
        (emit_inline_call_x) */
     int blk_captured = src->blk_param && src->blk_param[0] && pf_block_reads_name(nt, src->body, src->blk_param, 0);
+    src->blk_captured = (unsigned char)blk_captured;
     /* a replaced version the name's version entry runs, where the entry
        takes its block as a proc (ver_entry_make's spliced is 0): the
        entry's arm passes the proc on to the version's clone */
@@ -52749,6 +52713,7 @@ static void an_phase_desugar_register(Compiler *c) {
                                            ahead of the runtime-condition defs, which it answers statically */
   analyze_cond_def_groups(c);
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
+  AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
   AN_STEP_V("desugar_method_override_super", desugar_method_override_super(c));   /* super in a program's own def method -> self.method, builtin_only */
   lower_run(c, &lc, LW_MARK_MATCH_RANGES);   /* when 0..0.05 matches as 0.0..0.05 */
@@ -52838,6 +52803,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_table_loop_defines", desugar_table_loop_defines(c));       /* COLORS.each { |k, v| define_method(k) { v } } -> one copy per entry */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("N", v) -> N = v, for a loop a step above uncovered */
   AN_STEP_V("desugar_attr_const_splat", desugar_attr_const_splat(c));           /* attr_accessor(*FLAGS), FLAGS = %i[a b] -> attr_accessor(:a, :b) */
+  AN_STEP_V("desugar_alias_runtime_names", desugar_alias_runtime_names(c));     /* alias_method(name, :o): the methods the name redefines raise */
   AN_STEP_V("desugar_sclass_readers_through_class", desugar_sclass_readers_through_class(c)); /* class << self; attr_reader :x read as obj.class.x -> def x = @x */
   AN_STEP_V("desugar_fiber_prepended_init", desugar_fiber_prepended_init(c));       /* a prepended Fiber#initialize -> __spinel_init run on the new fiber */
   AN_STEP_V("desugar_handle_ivars", desugar_handle_ivars(c));               /* @x in a Fiber / Thread reopening or its mixin -> the same store */

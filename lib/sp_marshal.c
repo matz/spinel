@@ -39,13 +39,14 @@ static sp_RbVal mk_nil(void)        { sp_RbVal r; r.tag = SP_TAG_NIL;  r.cls_id 
 static sp_RbVal mk_bool(sp_bool b) { sp_RbVal r; r.tag = SP_TAG_BOOL; r.cls_id = 0; r.v.i = (b != 0); return r; }  /* full union word: bool equality reads v.i */
 static sp_RbVal mk_int(sp_int n)   { sp_RbVal r; r.tag = SP_TAG_INT;  r.cls_id = 0; r.v.i = n; return r; }
 static sp_RbVal mk_float(sp_float f){ sp_RbVal r; r.tag = SP_TAG_FLT;  r.cls_id = 0; r.v.f = f; return r; }
-/* A Complex part as Marshal writes it: an Integer part (no Float flag) that
-   fits the slot as an Integer, anything else as a Float */
-static sp_RbVal sp_mar_cplx_part(sp_float v, int is_f) {
-  if (!is_f && v == floor(v) && v >= -9223372036854775808.0 && v < 9223372036854775808.0 &&
-      (sp_float)(sp_int)(int64_t)v == v)
-    return mk_int((sp_int)(int64_t)v);
-  return mk_float(v);
+/* A Complex part as Marshal writes it, its own kind: an Integer, a Float,
+   or a Rational (a new boxed one, which the caller roots) */
+static sp_RbVal sp_mar_cplx_part(const sp_Complex *c, int im) {
+  unsigned fbit = im ? SP_CPLX_IM_F : SP_CPLX_RE_F, rbit = im ? SP_CPLX_IM_R : SP_CPLX_RE_R;
+  sp_CplxPart p = im ? sp_complex_im_part(*c) : sp_complex_re_part(*c);
+  if (c->fl & fbit) return mk_float(p.f);
+  if (c->fl & rbit) return sp_marshal_v.box_rational(p.r.num, p.r.den);
+  return mk_int(p.i);
 }
 static sp_RbVal mk_sym(sp_sym s)    { sp_RbVal r; r.tag = SP_TAG_SYM;  r.cls_id = 0; r.v.i = (sp_int)s; return r; }
 static sp_RbVal mk_strbuf(void *h)  { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id = SP_BUILTIN_STRBUF; r.v.p = h; return r; }
@@ -585,8 +586,10 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         /* each part as its own kind, as CRuby writes it: an Integer part as
            an Integer, so Complex(1, 2) loads back as (1+2i), eql? to it */
-        sp_mar_w(b, sp_mar_cplx_part(sp_complex_re_f(*c), sp_complex_re_is_f(*c)));
-        sp_mar_w(b, sp_mar_cplx_part(sp_complex_im_f(*c), sp_complex_im_is_f(*c)));
+        sp_RbVal re = sp_mar_cplx_part(c, 0); SP_GC_ROOT_RBVAL(re);
+        sp_mar_w(b, re);
+        sp_RbVal im = sp_mar_cplx_part(c, 1); SP_GC_ROOT_RBVAL(im);
+        sp_mar_w(b, im);
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
         if (sp_mar_seen(b, v.v.p)) break;
@@ -614,6 +617,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
           if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_marshal_v.exceptions && sp_marshal_v.obj_dump && sp_marshal_v.obj_dump(b, v.cls_id, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
         }
         else if (v.cls_id >= 0) {  /* user object */
@@ -1162,7 +1166,7 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
         sp_RbVal a0 = mk_nil(), a1 = mk_nil();
         if (data.tag == SP_TAG_OBJ) { a0 = sp_json_aref_fn(data, 0); a1 = sp_json_aref_fn(data, 1); }
         sp_RbVal v = !strcmp(cn, "Complex")
-          ? sp_marshal_v.box_complex(poly_f(a0), poly_f(a1), (a0.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0) | (a1.tag == SP_TAG_FLT ? SP_CPLX_IM_F : 0))
+          ? sp_marshal_v.box_complex(a0, a1)
           : sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
         r->objs[id] = v; return v;
       }

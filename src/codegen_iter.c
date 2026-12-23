@@ -373,7 +373,7 @@ int block_call_takes_class_dispatch(Compiler *c, int id) {
     if (!ty_is_object(rt)) return 0;
     cls = ty_object_class(rt);
   }
-  int mi = call_target(c, id, cls, name, 0, NULL);
+  int mi = cplan_method_target(c, id, cls, name, 0, NULL);
   return mi >= 0 && c->scopes[mi].yields && takes_class_dispatch(c, id, mi, cls, name);
 }
 
@@ -649,7 +649,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
     int top_ok = ecls >= 0 || g_cg.self.class_body_id < 0 ||
                  (c->node_cbody[id] == g_cg.self.class_body_id && !(encl && encl->name)) ||
                  (encl && encl->name && !encl->is_cmethod &&
-                  call_target(c, id, g_cg.self.class_body_id, name, CT_CMETHOD, NULL) < 0);
+                  !cplan_has_method(c, id, g_cg.self.class_body_id, name, CT_CMETHOD));
     if (ecls >= 0 && p.via == UC_INST && p.chain && p.owner_ci == ecls) {
       /* a switch whose default is a top-level def or Object's method
          (cplan_self_root_override): the def is the free function the
@@ -777,7 +777,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
          the call runs: the plan's target is the lookup from the class the
          body is written in (`relay(&b) = keep(&b)` inherited by a Child
          that overrides keep spliced the base's keep) */
-      int own = call_target(c, id, disp_cls, name, 0, NULL);
+      int own = cplan_method_target(c, id, disp_cls, name, 0, NULL);
       /* (compared as mi was found: past a forwarder a literal block is handed through) */
       int blk1 = nt_ref(nt, id, "block");
       if (own >= 0 && blk1 >= 0 && nt_kind(nt, blk1) == NK_BlockNode) {
@@ -1536,15 +1536,6 @@ static void emit_block_arg_coerced_h(Compiler *c, int node, TyKind ot, int ot_h,
    method-tail path already routes both to the value path (codegen_stmt.c);
    a spliced block's tail needed the same, or the statement expression took
    whatever the last emitted statement happened to leave (#4155). */
-/* Whether the program gives the builtin class cn a []= of its own (a reopen,
-   or a module it includes or prepends there): the value form of `x[k] = v`
-   then answers that method's value, not v */
-static int program_defines_builtin_aset(Compiler *c, int cn) {
-  int ci = comp_core_class(c, cn);
-  int mi = ci >= 0 ? comp_method_in_chain(c, ci, "[]=", NULL) : -1;
-  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
-         !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
-}
 int call_targets_yielding_method(Compiler *c, int id);
 /* Does call id's `&` argument raise TypeError, its type no block
    (cplan_block_arg's CB_RAISE)? */
@@ -1691,7 +1682,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
         if ((mf & BTV_ARR_CLEAR) && nt_ref(nt, id, "arguments") < 0 && ty_is_array(rt)) return 1;
         if ((mf & BTV_HASH_STORE) && ty_is_hash(rt)) return 1;
         if ((mf & BTV_ASET) && (ty_is_hash(rt) || ty_is_array(rt)) &&
-            !program_defines_builtin_aset(c, ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY))
+            !cplan_program_defines_builtin_aset(c, ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY))
           return 1;
       }
     }
@@ -3730,7 +3721,7 @@ int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
   int nc = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
-    int km = call_target(c, id, k, name, 0, NULL);
+    int km = cplan_method_target(c, id, k, name, 0, NULL);
     if (km < 0) continue;
     if (cplan_forwarded_yield_target(c, km) < 0) return 0;
     /* More classes than the switch takes: one left out would reach the
@@ -3838,7 +3829,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_indent(&sw, indent); buf_puts(&sw, "}\n");
       if (g_plan_check) {
         pa_resume(pa_frame);
-        pa_observe(PA_NO_SEND, k, call_target(c, id, k, name, 0, NULL), TY_UNKNOWN, PC_VOID);
+        pa_observe(PA_NO_SEND, k, cplan_method_target(c, id, k, name, 0, NULL), TY_UNKNOWN, PC_VOID);
       }
       continue;
     }
@@ -3879,7 +3870,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     emit_indent(&sw, indent); buf_puts(&sw, "}\n");
     if (g_plan_check) {
       pa_resume(pa_frame);
-      pa_observe(PA_USER, k, call_target(c, id, k, name, 0, NULL), TY_UNKNOWN, PC_VOID);
+      pa_observe(PA_USER, k, cplan_method_target(c, id, k, name, 0, NULL), TY_UNKNOWN, PC_VOID);
     }
   }
   int emitted_default = 0;
@@ -4566,7 +4557,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
       ((ty_null_is_nil(et) && et != TY_POLY && et != TY_STRING && !ty_is_object(et) && node_may_be_null_nil(c, recv)) ||
        et == TY_CLASS)) return 0;   /* (a Class slot holds its nil as the nil class value: the guard's sn_cls arm) */
   /* an object whose class writes its own tap / then is called */
-  if (ty_is_object(et) && call_target(c, id, ty_object_class(et), name, 0, NULL) >= 0) return 0;
+  if (ty_is_object(et) && cplan_has_method(c, id, ty_object_class(et), name, 0)) return 0;
   /* a boxed receiver that may be one goes through the dispatch, whose
      builtin arm comes back here (user_defines_or_reads is 0 inside it) */
   if (et == TY_POLY && user_defines_or_reads(c, name)) return 0;

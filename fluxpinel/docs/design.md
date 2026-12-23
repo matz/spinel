@@ -367,11 +367,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`fx_bt_builtin_enter`): the backtrace has `Array#each` and
   `Kernel#Integer` where CRuby has them, named by the class or module
   that owns the method in CRuby (`fx_rs_owner`). A method of Enumerable
-  with a block has the `each` of its receiver above it. Two kinds of
-  lines of CRuby are not there: the
-  operators of the fast path (`Integer#/`), which make no record, and the
+  with a block has the `each` of its receiver above it. The operators of
+  the fast path make no record. A division of Integers by 0 leaves the
+  fast path, so the error of `a / 0` has the line `Integer#/`. The
   methods that CRuby calls inside a builtin method (`File#initialize`
-  under `IO.open`). The main program runs under
+  under `IO.open`) have no line. The main program runs under
   a handler (`fx_run_main_source`) that gives an uncaught exception its
   backtrace and raises it again, with `sp_bt_enabled` set, so the report
   of the runtime prints the frames as CRuby does.
@@ -561,8 +561,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     neither, the `ruby` of `PATH` tells its `Gem.path`, once. The search
     reads `gems/NAME-VERSION/lib` of each directory, and takes the newest
     version that has the file. The lib directory joins `$LOAD_PATH`, so
-    the other files of the gem load from it. The search reads no gemspec
-    and no Gemfile. A binary of `xpin compile` does not search: the
+    the other files of the gem load from it. For a file that no
+    `lib` has, the search takes the require paths of each gem from the
+    `# stub:` line of its gemspec (`lib/concurrent-ruby`). The search reads
+    no Gemfile. A binary of `xpin compile` does not search: the
     build finds the gems, and the binary has their files (section
     3.3.21).
   - Any other name is a LoadError. spinel refuses it at compile time under
@@ -655,6 +657,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`src/object.c`). Its helper methods have names that start with
   `__fx_`, and `instance_methods` shows them, which is a difference from
   CRuby.
+- **Enumerator::Chain.** `Enumerator::Chain` is such a constant too, from
+  `lib/fluxpinel/chain.rb`. `chain` of an Enumerable value and `+` of an
+  Enumerator make `Enumerator::Chain.new(self, *others)` (`src/iter.c`).
+  The runtime of spinel has a chain that holds the values of its sources.
+  Fluxpinel does not use it, as a source with no end has no such Array.
 
 ### 3.3.7 FFI
 
@@ -2926,8 +2933,7 @@ A script does not replace a method that AOT code calls directly (section
    of `test/irb`.
 3. **The differences that the sessions leave out.** Each one needs a
    decision:
-   - A backtrace has no line for an operator of the fast path
-     (`'Integer#/'`), and none for the methods that CRuby calls inside a
+   - A backtrace has no line for the methods that CRuby calls inside a
      builtin method (section 3.3.2).
    - An error in the input of IRB has no mark under its source. The IRB
      of CRuby 4.1 keeps the lines of its input (`RubyVM.keep_script_lines`)

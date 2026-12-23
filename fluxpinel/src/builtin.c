@@ -611,11 +611,17 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   return 0;
 }
 
-/* Float#fdiv and #remainder, which have no generated wrapper: the helpers
-   of a boxed number, and the error of a coerce for a value that is not a
-   real number. */
+/* Float#numerator, #fdiv, #remainder and #coerce, which have no generated
+   wrapper: the helpers of a boxed number, and the error of a coerce for a
+   value that is not a real number. */
 static int fx_float_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (r.tag != SP_TAG_FLT || argc != 1 || !(FX_IS("fdiv") || FX_IS("remainder") || FX_IS("coerce"))) return 0;
+  if (r.tag != SP_TAG_FLT) return 0;
+  if (FX_IS("numerator")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    *out = sp_float_numerator_v(r.v.f);
+    return 1;
+  }
+  if (argc != 1 || !(FX_IS("fdiv") || FX_IS("remainder") || FX_IS("coerce"))) return 0;
   sp_RbVal a = argv[0];
   if (FX_IS("coerce")) { *out = sp_poly_coerce(r, a); return 1; }
   if (!fx_is_integer(a) && a.tag != SP_TAG_FLT && !sp_poly_is_rat_kind(a)) *out = sp_poly_binop_bad(name, r, a);
@@ -1058,6 +1064,8 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     if (s == fx_ops.ge) { *out = sp_box_bool(x >= y); return 1; }
     if (s == fx_ops.ne) { *out = sp_box_bool(x != y); return 1; }
     if (s == fx_ops.mul) { *out = sp_poly_mul(r, a); return 1; }
+    /* by 0: the call that makes a record, as the backtrace has Integer#/ */
+    if (y == 0) return 0;
     if (s == fx_ops.div) { *out = sp_poly_div(r, a); return 1; }
     if (s == fx_ops.mod) { *out = sp_poly_mod(r, a); return 1; }
     return 0;
@@ -1196,17 +1204,18 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return 1;
 }
 
-/* slice_before and slice_after, with a pattern or a block, on a Hash, a Range with an end or an Enumerator:
-   the prelude's method of the Array of the elements takes them. An Enumerator that has no size (each_line)
-   is read to its end, as the other methods of its kind here. */
+/* slice_before and slice_after, with a pattern or a block, and zip on a Hash, a Range with an end or an
+   Enumerator: the prelude's method of the Array of the elements takes them, and the Array itself takes zip. An
+   Enumerator that has no size (each_line) is read to its end, as the other methods of its kind here. */
 static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                               sp_RbVal *out) {
-  if (strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+  const int zip = !strcmp(name, "zip");
+  if (zip ? fx_is_array(recv) : strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal a = recv;
   /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
      an empty Array answers it) */
-  if (!fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
+  if (!zip && !fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
     a = sp_box_poly_array(sp_PolyArray_new());
     SP_GC_ROOT_RBVAL(a);
     return fx_prelude_call(a, name, argc, argv, blk, out);
@@ -1224,6 +1233,10 @@ static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   }
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
+  if (zip) {
+    *out = fx_send_b(a, name, argc, argv, blk);
+    return 1;
+  }
   return fx_prelude_call(a, name, argc, argv, blk, out);
 }
 
@@ -1823,6 +1836,13 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     int hidden;
     if (!m && k && check && !strcmp(name, "const_added") && !fx_const_added_hook(k, &hidden) && !hidden)
       return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+    /* inherited and its kin are private and do nothing, unless the program
+       defines or undefines one in Class or Module */
+    if (!m && k && fx_class_hook_name(k, name) && !fx_find_hook(recv, name) && !fx_undef_hides(recv, fx_name_sym(name))) {
+      if (check) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      return sp_box_nil();
+    }
     if (!m) {
       /* a method of a builtin class itself is in the backtrace too */
       int singleton = 0;

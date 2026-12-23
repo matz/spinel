@@ -5252,7 +5252,10 @@ TyKind an_user_call(Compiler *c, int id, int mi, int via, int owner_ci) {
   }
   /* A yielding reopening is called through its proc form. Its return
      includes the block's boxed answer, also through rescue or ensure. */
-  int pf = via == UC_REOPEN && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
+  /* (so is a method whose `&b` a block of its body reads, which no call
+     splices: the clone takes its parameters boxed, and answers what they
+     make, `table.keys` of a boxed Hash a general Array) */
+  int pf = (via == UC_REOPEN || c->scopes[mi].blk_captured) && c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
   return method_call_ret(c, pf >= 0 ? pf : mi, id);
 }
 
@@ -11260,6 +11263,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
     if ((is_eq_or_eql(name)) && argc == 1) { *out = TY_BOOL; return 1; }
     if (sp_streq(name, "class")) { *out = TY_CLASS; return 1; }  /* a Class object, carried by name */
     if (sp_streq(name, "backtrace")) { *out = TY_STR_ARRAY; return 1; }  /* empty: no frames captured */
+    if (sp_streq(name, "set_backtrace") && argc == 1) { *out = TY_POLY; return 1; }
     if (sp_streq(name, "cause")) { *out = TY_EXCEPTION; return 1; }      /* the threaded cause, nil if none */
     /* A gated accessor can fall through to the program's Object method. */
     if (rt == TY_EXCEPTION && argc == 0 && nt_ref(nt, id, "block") < 0 &&
@@ -16167,7 +16171,13 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_NATIVE_CTOR: return TY_NIL;
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
-    if (exc_super_reopen_initialize(c, s->class_id) >= 0) return TY_UNKNOWN;
+    {
+      int up = exc_super_reopen_initialize(c, s->class_id);
+      if (up >= 0) {
+        IMEMO_DEP_SCOPE(up);
+        return c->scopes[up].init_value ? super_target_ret(c, s, up, id) : TY_UNKNOWN;
+      }
+    }
     /* (in a reopened builtin exception, `class LoadError`, self is the builtin's own value, an Exception:
        the class has no struct of its own to type it by) */
     if (is_builtin_reopen(c->classes[s->class_id].name) &&

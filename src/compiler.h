@@ -636,6 +636,10 @@ typedef struct {
      settled answer (pf_settle_blk_cell_clones): b is no cell, every call
      splices the source, and nothing runs the clone (proc_form_live) */
   unsigned char pf_blk_cell_only;
+  /* Is the `&b` of this yielding method read by a block of its body
+     (make_yield_proc_forms' blk_captured)? No call splices it then: every
+     call runs the proc-form clone, whose answer is the call's. */
+  unsigned char blk_captured;
   unsigned char pf_unrun;
   /* a type clone (make_type_clones): 1 + the method it copies, the copy
      the calls passing one settled argument type bind instead (Compiler
@@ -3248,6 +3252,13 @@ const char *io_super_name(const char *k);
 /* Like comp_method_in_class but walks the superclass chain. On success,
    *def_class (if non-NULL) is set to the class that defines the method. */
 int        comp_method_in_chain(Compiler *c, int class_id, const char *name, int *def_class);
+/* Unified instance-side method + attribute chain lookup (for call_plan.c's
+   ct_member): resolves the name's memo slot once, ranks an attribute reader
+   (writer_base == NULL) or writer (writer_base != NULL) against an explicit
+   method (more-derived wins, same-class tie goes to the method), sets
+   *is_attr = 1 (if non-NULL) and returns -1 when the attribute wins, else
+   returns the method scope index (or -1). */
+int        comp_member_in_chain(Compiler *c, int class_id, const char *name, const char *writer_base, int *def_class, int *is_attr);
 /* ...the method a receiverless call in an instance of class_id reaches:
    as comp_method_in_chain, with a module's module functions among its
    instance methods (each is the module's private instance method, and the

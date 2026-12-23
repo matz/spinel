@@ -316,10 +316,10 @@ static const char *fx_bt_label(const FxTrace *t) {
    which the entry below has. Answers the depth to give back at the return
    (fx_bt_builtin_exit); a raise leaves the entry to the landing.
 
-   The fast path of the operators (fx_fast_call) makes no entry, so
-   `Integer#/` is not in a backtrace. The frames that CRuby shows for the
-   inside of a builtin method (`Array#each` under `Enumerable#sort_by`)
-   are not there either. */
+   The fast path of the operators (fx_fast_call) makes no entry; a division
+   by 0 leaves that path, so `Integer#/` is in the backtrace of its error.
+   The frames that CRuby shows for the inside of a builtin method
+   (`Array#each` under `Enumerable#sort_by`) are not there. */
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton) {
   int d = fx_frame_enter(++L.serial);
   FxFrameStack *s = fx_fs();
@@ -416,6 +416,7 @@ static void fx_bt_land(sp_Exception *e) {
   L.bt_keep = 0;
   if (keep) return;
   L.bt = NULL;
+  L.bt_locs = sp_box_nil();
   L.bt_node = NULL;
   /* a frozen exception takes no trace, as in the code of spinel: the
      runtime raises a frozen exception that has one as a copy */
@@ -424,15 +425,22 @@ static void fx_bt_land(sp_Exception *e) {
   if (e) { SP_GC_ROOT(e); }
   FxFrameStack *s = fx_fs();
   sp_StrArray *bt = fx_bt_build(s, s->depth, 0);
+  SP_GC_ROOT(bt);
+  sp_RbVal locs = fx_bt_frames(s);
+  SP_GC_ROOT_RBVAL(locs);
   /* the node of the innermost frame, the first line of the trace, for the
      mark of a NameError (fx_mark_note) */
   const FxTrace *t = s->depth ? &s->tr[s->depth - 1] : NULL;
   const pm_node_t *n = t ? (t->at ? t->at : t->body) : NULL;
   if (e) {
     sp_Exception_set_backtrace(e, bt);
+    sp_gc_wb(e);
+    e->bt_locs = locs;
+    e->has_bt_locs = 1;
     fx_mark_note(e, n);
   } else {
     L.bt = bt;
+    L.bt_locs = locs;
     L.bt_node = n;
   }
 }
@@ -883,8 +891,9 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
        method of its original name. */
     const char *name = sp_sym_to_s(m->builtin != FX_NO_SYM ? m->builtin : m->name);
     sp_RbVal out;
-    /* an alias of the builtin const_added runs no hook */
-    if (self.tag == SP_TAG_CLASS && !strcmp(name, "const_added")) {
+    /* an alias of the builtin const_added runs no hook, and one of
+       inherited and its kin does nothing, as the hook does */
+    if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || fx_class_hook_name(fx_class_value(self), name))) {
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       return sp_box_nil();
     }
@@ -907,6 +916,12 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     if (!blk && (!strcmp(name, "require") || !strcmp(name, "load")) &&
         fx_load_call(NULL, self, 1, name, argc, argv, &out))
       return out;
+    /* respond_to_missing? of Kernel, which a class under BasicObject has by
+       define_method */
+    if (!strcmp(name, "respond_to_missing?")) {
+      if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+      return sp_box_bool(0);
+    }
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
   /* the generation of the lookup that found m: fx_poll can run another
@@ -1244,7 +1259,7 @@ static void fx_proc_scan(void *p) {
      code keeps the Proc of the runtime, and the Proc of the block of
      with_index keeps its context */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
-      b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
+      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
     sp_gc_mark(b->ctx);
   /* a dup keeps its origin, by which the runtime compares two Procs */
   if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);
@@ -1390,9 +1405,9 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
   if (fx_is_method_value(v)) return fx_method_value_block(v);
   /* any other value: the Proc that its to_proc answers, as CRuby asks
      for it. A to_proc of the program is called; a value with none is a
-     TypeError, as is a to_proc that answers no Proc. A builtin value with
-     a to_proc of CRuby (a Hash) is a gap. */
-  if (fx_find_method(fx_lookup_class(v), fx_name_sym("to_proc"))) {
+     TypeError, as is a to_proc that answers no Proc. A Hash's to_proc
+     is the lambda of fx_hash_core. */
+  if (fx_find_method(fx_lookup_class(v), fx_name_sym("to_proc")) || fx_is_hash(v)) {
     sp_RbVal pv = fx_send(v, "to_proc", 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
     if (!fx_is_proc(pv))
@@ -2027,12 +2042,21 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     *out = m ? sp_box_sym(m->name) : sp_box_nil();
     return 1;
   }
-  /* caller(start = 1, length = nil): the backtrace of the frames out of
-     this one (fx_bt_build); nil when start is past the outermost.
+  /* caller(start = 1, length = nil) or caller(range): the backtrace of the
+     frames out of this one (fx_bt_build); nil when start is past the
+     outermost. A range takes the levels as Array#[] takes indexes.
      caller_locations takes the same and answers Locations (location.c). */
   int locs = !strcmp(name, "caller_locations");
-  if (!blk && (locs || !strcmp(name, "caller")) && argc <= 2 && (argc == 0 || argv[0].tag == SP_TAG_INT)) {
-    sp_int start = argc >= 1 ? argv[0].v.i : 1;
+  if (!blk && (locs || !strcmp(name, "caller")) && argc <= 2) {
+    if (argc == 1 && (fx_is_range(argv[0]) || (argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_FLOAT_RANGE))) {
+      SP_GC_ROOT_RBVAL(argv[0]);
+      sp_RbVal all = locs ? fx_locations_build(f->fs, f->fs->depth, 0, -1)
+                          : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(f->fs, f->fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+      SP_GC_ROOT_RBVAL(all);
+      *out = fx_send(all, "[]", 1, argv);
+      return 1;
+    }
+    sp_int start = argc >= 1 ? sp_poly_arg_int_chk(argv[0]) : 1;
     sp_int len = -1;   /* all */
     if (start < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%d)", (int)start));
     if (argc == 2 && argv[1].tag != SP_TAG_NIL) {
@@ -2337,6 +2361,14 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     else if (fx_timesub_of(f->self)) { fx_timesub_init(f->self, argc, argv, blk); return f->self; }
     else if (fx_is_fx_object(f->self) && fx_record_of(fx_class_of(f->self))) fx_record_init(f->self, argc, argv);
     else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv);
+    else if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self)->mod_class && !strcmp(name, "initialize")) {
+      if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+      if (blk) {
+        sp_RbVal cv = f->self;
+        SP_GC_ROOT_RBVAL(cv);
+        fx_yield_under(blk, cv, fx_class_value(cv), 1, &cv);
+      }
+    }
     return sp_box_nil();
   }
   if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;
@@ -2438,9 +2470,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      hook of the program answers nil. inherited is a hook of Class, which
      a module does not have. */
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      ((!strcmp(name, "inherited") && !fx_class_value(f->self)->is_module) || !strcmp(name, "included") ||
-       !strcmp(name, "extended") ||
-       !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added")))
+      (fx_class_hook_name(fx_class_value(f->self), name) || !strcmp(name, "singleton_method_added")))
     return sp_box_nil();
   /* the hooks of BasicObject for a singleton method do the same on any
      receiver, but from a method that the program gives to BasicObject
@@ -3546,13 +3576,13 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     k = fx_class_value(own->value);
     if (!k || k->is_module != is_module) fx_raise_not_kind(own, cname, is_module);
   } else if (scope == L.object) {
-    k = fx_builtin(cname);   /* reopen a builtin class */
+    k = fx_builtin_in(scope, name);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
   } else if (fx_kernel_cls(scope->cls_id)) {
     /* A class of the kernel nested in another one is no constant of
        scope: the kernel names it by its full name, as a read of the
        constant finds it (fx_const_read). The body reopens that class. */
-    k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
+    k = fx_builtin_in(scope, name);
   }
   /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
   if (k && k->cls_id < FX_CLS_BASE && !fx_fill && !k->is_module != !is_module)
@@ -4143,9 +4173,15 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
   /* the backtrace that the landing read (fx_bt_land) for a raise by name */
   if (!e->backtrace && L.bt && !sp_gc_is_frozen(e)) {
     sp_Exception_set_backtrace(e, L.bt);
+    if (L.bt_locs.tag != SP_TAG_NIL) {
+      sp_gc_wb(e);
+      e->bt_locs = L.bt_locs;
+      e->has_bt_locs = 1;
+    }
     fx_mark_note(e, L.bt_node);
   }
   L.bt = NULL;
+  L.bt_locs = sp_box_nil();
   L.bt_node = NULL;
   if (!e->cause) {
     sp_gc_wb(e);
@@ -4650,11 +4686,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return sp_box_rational(sp_rational_new(num.v.i, den.v.i));
   }
   case PM_IMAGINARY_NODE: {
-    /* 2i, 1.5i and 3ri: the number is the imaginary part, and a Float
-       or a Rational makes it Float-classed (a Rational is its Float) */
+    /* 2i, 1.5i and 3ri: the number is the imaginary part, of its kind */
     sp_RbVal v = fx_eval(f, ((const pm_imaginary_node_t *)n)->numeric);
-    int fl = v.tag == SP_TAG_FLT || sp_poly_is_rational(v) ? SP_CPLX_IM_F : 0;
-    return sp_box_complex((sp_Complex){ 0.0, sp_poly_to_f_with_rational(v), (unsigned char)fl });
+    return sp_poly_i(v);
   }
   case PM_FLOAT_NODE:
     return sp_box_float(((const pm_float_node_t *)n)->value);

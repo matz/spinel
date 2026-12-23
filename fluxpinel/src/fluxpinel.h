@@ -81,6 +81,8 @@ typedef struct {
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
   unsigned char bound_mod;    /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
                                  bound=1, FX_BOUND_CMP is Comparable#== (fx_comparable_eq); 0 otherwise */
+  sp_MethodDef defn;          /* the definition, which an alias shares: two Methods with one
+                                 id are ==, in the interpreter and as Hash keys of the runtime */
 } FxMethod;
 
 #define FX_DATA_TO_H_DATA 1
@@ -191,6 +193,7 @@ typedef struct FxClass {
   struct FxClass *attached;       /* the singleton class of a class M (fx_meta_of): M,
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
+  struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -278,7 +281,8 @@ typedef struct {
 /* A Method value (obj.method(:name)), or an UnboundMethod
    (Mod.instance_method(:name), Method#unbind) when bm.unbound is set. It
    starts with a spinel sp_BoundMethod, so that the runtime hashes and
-   compares it by the receiver and the name, as a Hash key needs, and
+   compares it by the receiver and the definition (or the name of a
+   builtin method), as a Hash key needs, and
    names its class. Its fn is 0: Fluxpinel answers every call. m is the
    method of the program that the name found, or NULL for a builtin
    method, which a call sends by name. */
@@ -464,6 +468,7 @@ typedef struct {
   int bt_keep;         /* a raise by name is raised again: the next landing keeps bt */
   sp_StrArray *bt;     /* the backtrace of a raise by name that landed, for the
                           exception object that fx_caught_obj makes */
+  sp_RbVal bt_locs;    /* and its Thread::Backtrace::Location array */
   const pm_node_t *bt_node;   /* and the node of its raise, for the mark of a NameError */
   struct { const void *fiber; FxFrameStack *fs; } *fstacks;   /* by fiber */
   int nfstacks, fstacks_cap;
@@ -777,8 +782,11 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
                            FxFrame **kept);
 
 /* iter.c: the blocks of C of a curried Proc and of a composed one */
+static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv);
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_RbVal fx_hash_proc_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);
 
 /* random.c */
 static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -915,6 +923,12 @@ static int fx_autoload_provided(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+/* The categories of warnings that -w, -W and -W:category set, in the order
+   of the names: -1 for one that they leave as it is, 0 off, 1 on
+   (fx_options of main.c). Warning takes them when it loads. */
+static const char *const fx_warn_names[] = { "deprecated", "experimental", "performance", "strict_unused_block" };
+#define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
+static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_lib_exists(const char *name);
 static int fx_frozen_literals = 1;
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
@@ -1027,6 +1041,8 @@ static int fx_binding_responds(const char *name);
 static void fx_location_init(void);
 static int fx_is_location(sp_RbVal v);
 static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_int len);
+static sp_RbVal fx_bt_frames(const FxFrameStack *s);
+static sp_RbVal fx_bt_locations(sp_Exception *e);
 static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_location_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out);

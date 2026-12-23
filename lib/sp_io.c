@@ -1583,6 +1583,53 @@ static unsigned char sp_sock_wstream(sp_File *f, int fd) {
   return ws;
 }
 
+#ifdef __APPLE__
+/* Darwin can report bytes sent together with EAGAIN. Drop both handles
+   and the flag lock before waiting for the next writable event. */
+static sp_int sp_sendfile_once(sp_File *src, sp_File *dst, sp_int offset, sp_int length, int *again) {
+  FILE *in = sp_io_use(src);
+  FILE *out = sp_io_try_use(dst);
+  off_t sent = 0;
+  if (out) {
+    int fd = fileno(out);
+    struct stat st;
+    if (fstat(fileno(in), &st) == 0 && S_ISREG(st.st_mode)) {
+#ifdef SP_THREADS
+      int stripe = sp_io_nb_rdlock();
+#endif
+      if (sp_io_own_nb_locked(dst, fd)) {
+        sent = length;
+        int rc = sendfile(fileno(in), fd, (off_t)offset, &sent, NULL, 0);
+        if (rc < 0) {
+          if (errno == EAGAIN) *again = 1;
+          else if (errno != EINTR) sent = 0;
+        }
+      }
+#ifdef SP_THREADS
+      sp_io_nb_rdunlock(stripe);
+#endif
+    }
+    sp_io_unuse(dst);
+  }
+  sp_io_unuse(src);
+  return (sp_int)sent;
+}
+
+sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) {
+  SP_GC_ROOT(src); SP_GC_ROOT(dst);
+  if (dst->own_buf != SP_OWN_SOCK) return 0;
+  sp_int total = 0;
+  while (total < length) {
+    int again = 0;
+    sp_int sent = sp_sendfile_once(src, dst, offset + total, length - total, &again);
+    total += sent;
+    if (!again || !sent || total == length) break;
+    sp_io_write_wait(dst, sp_io_deadline(dst));
+  }
+  return total;
+}
+#endif
+
 static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *op) {
   double deadline = n ? sp_io_deadline(f) : -1.0;
   /* the descriptor under a use (sp_io_use), let go only across the parks */

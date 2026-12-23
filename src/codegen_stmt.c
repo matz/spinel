@@ -3399,7 +3399,8 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
   }
   if (emit_scalar_op_assign(c, lval, t, op, v, cap, lv && slot_is_oint(lv), 0, b)) return;
   if (t == TY_COMPLEX && sp_streq(op, "*") &&
-      (repr_of(c, v).as_ty == TY_INT || repr_of(c, v).as_ty == TY_FLOAT || repr_of(c, v).as_ty == TY_POLY)) {
+      (repr_of(c, v).as_ty == TY_INT || repr_of(c, v).as_ty == TY_FLOAT || repr_of(c, v).as_ty == TY_POLY ||
+       repr_of(c, v).as_ty == TY_RATIONAL)) {
     /* `z *= 3`: each part times the real, as `z * 3` is; a boxed value
        takes the boxed rule (a Complex runs the Complex formula) */
     if (repr_of(c, v).as_ty == TY_POLY) {
@@ -3408,9 +3409,21 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       emit_expr(c, v, b); buf_puts(b, ");\n");
       return;
     }
+    if (repr_of(c, v).as_ty == TY_RATIONAL) {
+      buf_printf(b, "%s = sp_complex_mul_q(%s, ", lval,
+                 lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
+      emit_expr(c, v, b); buf_puts(b, ");\n");
+      return;
+    }
+    if (repr_of(c, v).as_ty == TY_INT) {
+      buf_printf(b, "%s = sp_complex_mul_i(%s, (sp_int)(", lval,
+                 lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
+      emit_expr(c, v, b); buf_puts(b, "));\n");
+      return;
+    }
     buf_printf(b, "%s = sp_complex_mul_r(%s, (sp_float)(", lval,
                lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
-    emit_expr(c, v, b); buf_printf(b, "), %d);\n", repr_of(c, v).as_ty == TY_FLOAT ? 1 : 0);
+    emit_expr(c, v, b); buf_puts(b, "), 1);\n");
     return;
   }
   if (t == TY_COMPLEX && (is_add_or_mul(op))) {
@@ -3420,6 +3433,28 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
     emit_complex_coerce(c, v, b); buf_puts(b, ");\n");
     return;
+  }
+  /* `z -= x` as `z - x`; `z /= x` as `z / x`, a real divisor dividing each
+     part by its kind */
+  if (t == TY_COMPLEX && (sp_streq(op, "-") || sp_streq(op, "/"))) {
+    TyKind vt = repr_of(c, v).as_ty;
+    const char *src = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
+    if (op[0] == '-') {
+      buf_printf(b, "%s = sp_complex_sub(%s, ", lval, src);
+      emit_complex_coerce(c, v, b); buf_puts(b, ");\n");
+      return;
+    }
+    if (repr_of(c, v).kind == RK_BOXED) {
+      buf_printf(b, "%s = sp_complex_div_poly(%s, ", lval, src); emit_boxed(c, v, b); buf_puts(b, ");\n");
+      return;
+    }
+    if (vt == TY_INT || vt == TY_FLOAT || vt == TY_RATIONAL || vt == TY_COMPLEX) {
+      buf_printf(b, "%s = %s(%s, ", lval, vt == TY_INT ? "sp_complex_div_int" : vt == TY_FLOAT ? "sp_complex_div_real" :
+                 vt == TY_RATIONAL ? "sp_complex_div_q" : "sp_complex_div_c", src);
+      buf_puts(b, vt == TY_INT ? "(sp_int)(" : vt == TY_FLOAT ? "(sp_float)(" : "(");
+      emit_expr(c, v, b); buf_puts(b, "));\n");
+      return;
+    }
   }
   /* `r += x` on a Rational local: `r = r <op> x` through the same sp_rational_*
      helpers the binary path uses. Only an Integer/Rational rhs keeps the result
@@ -8589,7 +8624,8 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
       }
       else if (cr.kind != RK_BOXED &&
                ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
-                (ct == TY_RATIONAL && ty_is_int_or_float(pt)))) {
+                (ct == TY_RATIONAL && ty_is_int_or_float(pt)) ||
+                (ct == TY_COMPLEX && pt == TY_BIGINT))) {
         buf_puts(b, "sp_poly_eq(");
         emit_boxed(c, cond, b);
         buf_puts(b, ", ");
@@ -8604,9 +8640,9 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_boxed_text(c, pt, sref2, b);
         buf_puts(b, ")");
       }
-      /* A native Rational pattern cannot equal a nonnumeric builtin.
-         Still run a computed pattern for its effects. */
-      else if (ct == TY_RATIONAL && cr.kind != RK_BOXED) {
+      /* A native Rational or Complex pattern cannot equal a nonnumeric
+         builtin. Still run a computed pattern for its effects. */
+      else if ((ct == TY_RATIONAL || ct == TY_COMPLEX) && cr.kind != RK_BOXED) {
         buf_puts(b, "((void)(");
         emit_expr_for_effect(c, cond, b);
         buf_puts(b, "), 0)");
@@ -9128,7 +9164,8 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
        matches 3); a C == on the struct did not compile */
     buf_puts(b, "sp_complex_eq("); emit_complex_coerce(c, cond, b);
     if (pt == TY_COMPLEX) buf_printf(b, ", _t%d)", t);
-    else if (pt == TY_RATIONAL) buf_printf(b, ", sp_complex_new(sp_rational_to_f(_t%d), 0, 1))", t);
+    else if (pt == TY_RATIONAL) buf_printf(b, ", sp_complex_from_q(_t%d))", t);
+    else if (pt == TY_INT) buf_printf(b, ", sp_complex_ii((sp_int)(_t%d), 0))", t);
     else buf_printf(b, ", sp_complex_new((sp_float)(_t%d), 0, %d))", t, pt == TY_FLOAT ? 1 : 0);
   }
   else if (repr_of(c, cond).as_ty == TY_CLASS) {
@@ -9500,13 +9537,6 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
             long long den = big ? 0 : rden ? atoll(rden) : 1;
             long long num = big ? 0 : rnum ? atoll(rnum) : 0;
             if (den == 1) buf_printf(b, "(_t%d == %lldLL)", t, num);
-            else buf_puts(b, "0");
-          }
-          /* ImaginaryNode: `when 0i` -- Complex(0,imag); integer matches only if imag==0 */
-          else if (cnk == NK_ImaginaryNode) {
-            int numnode = nt_ref(nt, conds[j], "numeric");
-            long long imval = numnode >= 0 ? (long long)nt_int(nt, numnode, "value", 0) : -1;
-            if (imval == 0) buf_printf(b, "(_t%d == 0LL)", t);
             else buf_puts(b, "0");
           }
           else {
@@ -13726,6 +13756,18 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
   /* So is a yield whose block leaves by a jump at this site (`pick { return
      :r }`): its slot is this splice's, typed for this site, where the yield
      is typed for every site of its method (yield_hands_no_value) */
+  /* ...and so is a parenthesized list or a conditional of no type, the arm
+     of a type clone its calls cannot take (each raises NoMethodError, its
+     placeholder a box): it runs for its raise, and the slot takes its nil */
+  { NodeKind tk = nt_kind(c->nt, node);
+    TyKind st = (g_cg.fn.res.var && g_cg.fn.res.ty != TY_UNKNOWN) ? g_cg.fn.res.ty : g_cg.fn.ret_type;
+    if ((tk == NK_ParenthesesNode || tk == NK_IfNode || tk == NK_UnlessNode) && st != TY_UNKNOWN && !ty_is_nil_or_void(st) &&
+        repr_of(c, node).as_ty == TY_UNKNOWN && repr_of(c, node).kind != RK_BOXED) {
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
+      emit_ret_nil(c, st, b);
+      buf_puts(b, ")");
+      return;
+    } }
   if (yield_hands_no_value(c, node)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
     emit_ret_nil(c, (g_cg.fn.res.var && g_cg.fn.res.ty != TY_UNKNOWN) ? g_cg.fn.res.ty : g_cg.fn.ret_type, b);

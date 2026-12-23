@@ -49,20 +49,6 @@ static sp_RbVal fx_ary_transpose(sp_RbVal r) {
   return sp_box_poly_array(out);
 }
 
-/* Array#tally: a Hash from each element to the count of it. */
-static sp_RbVal fx_ary_tally(sp_RbVal r) {
-  sp_PolyArray *a = sp_poly_to_poly_array(r);
-  SP_GC_ROOT(a);
-  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
-  SP_GC_ROOT(h);
-  for (sp_int i = 0; i < a->len; i++) {
-    sp_RbVal e = a->data[i];
-    sp_int n = sp_PolyPolyHash_has_key(h, e) ? sp_PolyPolyHash_get(h, e).v.i : 0;
-    sp_PolyPolyHash_set(h, e, sp_box_int(n + 1));
-  }
-  return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
-}
-
 /* union, intersection and difference of one Array or more, and | & - of
    one. Each operand converts as CRuby converts it, or raises TypeError. */
 static sp_RbVal fx_ary_setop(sp_RbVal r, char op, int argc, sp_RbVal *argv) {
@@ -199,7 +185,6 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     if (FX_IS("transpose")) { *out = fx_ary_transpose(r); return 1; }
-    if (FX_IS("tally")) { *out = fx_ary_tally(r); return 1; }
     if (FX_IS("sort!")) {
       w = sp_poly_array_recv(r, name, 1);
       sp_PolyArray_sort_bang(w);
@@ -215,6 +200,17 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = c.tag == SP_TAG_NIL ? c : r;
       return 1;
     }
+  }
+  /* fetch_values(*indexes) without a block: fetch each index in turn */
+  if (FX_IS("fetch_values")) {
+    sp_PolyArray *out_a = sp_PolyArray_new();
+    SP_GC_ROOT(out_a);
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal v = fx_send(r, "fetch", 1, &argv[i]);
+      sp_PolyArray_push(out_a, v);
+    }
+    *out = sp_box_poly_array(out_a);
+    return 1;
   }
   /* shuffle, shuffle! and sample given random: draw from that Random */
   if (argc >= 1 && argc <= 2 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash &&
@@ -620,6 +616,31 @@ static sp_RbVal fx_hook_class_to_str(sp_Class c, int *found) {
   return r;
 }
 
+/* A class with a to_s or an inspect of the program, where the runtime
+   prints a Class value ("#{k}", p k, [k].join): found is 0 for a class with
+   none, which prints its name. */
+static sp_RbVal fx_hook_class_text(sp_Class c, const char *name, int *found) {
+  sp_RbVal v = sp_box_class(c), r = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  FX_HOOKED({
+    FxClass *k = fx_class_value(v);
+    int undef;
+    FxMethod *m = k ? fx_module_method(k, sp_sym_intern(name), &undef) : NULL;
+    *found = m != NULL;
+    if (m) r = fx_invoke(m, v, 0, NULL);
+    /* a to_s that returns no String leaves the text of Object#to_s, and an
+       inspect that returns none is converted with to_s */
+    if (m && !fx_is_string(r))
+      r = name[0] == 'i' ? sp_poly_to_s_box(r)
+                         : sp_box_str_new(sp_sprintf("#<%s:0x%016llx>", k->is_module ? "Module" : "Class",
+                                                     (unsigned long long)(uintptr_t)k));
+  });
+  return r;
+}
+
+static sp_RbVal fx_hook_class_to_s(sp_Class c, int *found) { return fx_hook_class_text(c, "to_s", found); }
+static sp_RbVal fx_hook_class_inspect(sp_Class c, int *found) { return fx_hook_class_text(c, "inspect", found); }
+
 /* The answer of a class's <=> as sort reads it (rb_cmpint): nil stays nil, an Integer or a Bignum by its sign, any
    other value by its > 0 and < 0 (a Float, a Rational; a NaN is 0), which raises for a value with no such order. */
 static sp_RbVal fx_class_cmp_int(sp_RbVal c) {
@@ -736,6 +757,8 @@ static void fx_array_init(void) {
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_class_user_to_str_fn = fx_hook_class_to_str;
+  sp_class_user_to_s_fn = fx_hook_class_to_s;
+  sp_class_user_inspect_fn = fx_hook_class_inspect;
   sp_class_cmp_fn = fx_hook_class_cmp;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;

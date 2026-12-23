@@ -488,13 +488,15 @@ static int cc_is_clang(const char *cc_cmd) {
   return answer;
 }
 
-/* gcc 11 or 12, whose scalar replacement of aggregates (-ftree-sra) loses a boxed value in some generated
-   programs: `[*x]` answered [] for [1], with no warning. gcc 9 and 13 and clang answer right.
+/* gcc 11 or 12, whose control-dependent dead code elimination (part of -ftree-dce) drops the condition of a
+   call that has to run, in a function with a setjmp: `[*x]` answered [] for [1], with no warning. Scalar
+   replacement of aggregates (-ftree-sra) gives the code the shape it trips on. gcc 9 and 13 and clang answer
+   right. Both passes are turned off.
    cc_gnuc: __GNUC__ as probe_target_platform read it, 0 for a compiler that is not gcc, -1 where it did not
    ask (the plain `cc`): then -dumpversion, which runs no compiler proper ("11", "12.4.0"; clang answers a
    number of its own). */
 static int cc_gnuc = -1;
-static int cc_sra_loses_values(const char *cc_cmd) {
+static int cc_dce_loses_calls(const char *cc_cmd) {
   if (cc_gnuc < 0) {
     cc_gnuc = 0;
     char q[1024];
@@ -1825,9 +1827,9 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      test harness the same, and --print-build reports it as a cflag. */
   s_add(cmd, "-fno-delete-null-pointer-checks ");
   bi_put(bi, "cflag", "-fno-delete-null-pointer-checks");
-  if (cc_sra_loses_values(o->cc_cmd)) {
-    s_add(cmd, "-fno-tree-sra ");
-    bi_put(bi, "cflag", "-fno-tree-sra");
+  if (cc_dce_loses_calls(o->cc_cmd)) {
+    s_add(cmd, "-fno-tree-sra -fno-tree-dce ");
+    bi_put(bi, "cflag", "-fno-tree-sra"); bi_put(bi, "cflag", "-fno-tree-dce");
   }
   /* Functions and loop heads on a cache line. A hot loop's speed otherwise
      depends on where the linker happened to put it, which moves with any

@@ -753,7 +753,7 @@ san-check: $(SPINEL_SAN)
 
 # The call plan's frame grows its parent map as it places the nodes appended
 # since it was made, and a question asked inside the frame may hold the map
-# it read across another that places one (elab_in_record_kept_block around
+# it read across another that places one (elab_call_window around
 # the run points, a climb around a block's run: lr_plan_par_fit). A map freed
 # when it moved was read as another allocation's: on glibc a climb took a
 # node for its own parent and the fixpoint never ended. SPINEL_ELAB_MOVE=1
@@ -4088,6 +4088,13 @@ ENUM_WALK_CALLS_LIMIT ?= 1.8
 # at 4x unrelated calls; indexing definer calls and stamp-caching the answer
 # keeps it constant (1.00x). The limit sits between them.
 PRINT_LAST_LINE_LIMIT ?= 1.8
+# N defs in one class (test/scale/alias_runtime_names.sh), and the same beside
+# an alias_method whose new name is known only at run time, compiled to C at
+# N=800 and N=1600: desugar_alias_runtime_names's counted work. Gathering the
+# names in a list searched per def grew as 3.9x at 2x; returning at once
+# without such a call, and hashing the names with one, grow as 2.00x. The
+# limit sits between them.
+ALIAS_RUNTIME_NAMES_LIMIT ?= 2.8
 # One slice_before(proc) call beside a short fixpoint chain and N unrelated
 # calls (test/scale/slice_callable_pattern.sh), compiled to C at N=200 and
 # N=800: desugar_slice_callable_pattern's counted work. Scanning every CallNode
@@ -4371,6 +4378,13 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen print_last_line 200 pll1.rb; gen print_last_line 800 pll2.rb; \
 	plla=$$(sws desugar_print_last_line -c -o "$$tmp/pll1.c" "$$tmp/pll1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	pllb=$$(sws desugar_print_last_line -c -o "$$tmp/pll2.c" "$$tmp/pll2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen alias_runtime_names 800 arn1.rb; gen alias_runtime_names 1600 arn2.rb; \
+	gen alias_runtime_names "800 run" arr1.rb; gen alias_runtime_names "1600 run" arr2.rb; \
+	arna=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arn1.c" "$$tmp/arn1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	arnb=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arn2.c" "$$tmp/arn2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	arra=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arr1.c" "$$tmp/arr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	arrb=$$(sws desugar_alias_runtime_names -c -o "$$tmp/arr2.c" "$$tmp/arr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	grep -q '__al_stale' "$$tmp/arr2.c" || { echo "scale-test: missing alias_method run-time name flags"; rm -rf "$$tmp"; exit 1; }; \
 	gen slice_callable_pattern 200 scp1.rb; gen slice_callable_pattern 800 scp2.rb; \
 	scpa=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp1.c" "$$tmp/scp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	scpb=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp2.c" "$$tmp/scp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4407,7 +4421,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -4606,6 +4620,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$plla" -v b="$$pllb" -v lim="$(PRINT_LAST_LINE_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
 	  printf "scale-test: print-last-line desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_print_last_line rescanned the AST in program_may_define_print per round)"; exit 1; }; \
+	awk -v a="$$arna" -v b="$$arnb" -v c="$$arra" -v d="$$arrb" -v lim="$(ALIAS_RUNTIME_NAMES_LIMIT)" 'BEGIN { if (a <= 0 || c <= 0) exit 1; r = b / a; s = d / c; \
+	  printf "scale-test: run-time alias_method work at 2x the defs is %.2fx without one, %.2fx with one (limit %.2f)\n", r, s, lim; exit (r > lim || s > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_alias_runtime_names gathered names without a run-time alias_method, or searched them in a list)"; exit 1; }; \
 	awk -v a="$$scpa" -v b="$$scpb" -v lim="$(SLICE_CALLABLE_PATTERN_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
 	  printf "scale-test: slice-callable-pattern desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_slice_callable_pattern scanned all CallNodes per fixpoint round)"; exit 1; }; \

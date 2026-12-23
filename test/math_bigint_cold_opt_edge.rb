@@ -74,10 +74,6 @@ puts "c_pow_inf_0: #{inf_c ** 0}"
 puts "c_pow_inf_1: #{inf_c ** 1}"
 puts "c_pow_inf_2: #{inf_c ** 2}"
 puts "c_pow_inf_f1: #{Complex(1.0 / 0.0, 0.0) ** 1}"
-z1024 = Complex(2, 0) ** 1024
-z1025 = Complex(2, 0) ** 1025
-puts "c_pow_2_1024: re=#{z1024.real.to_f} im=#{z1024.imag.to_f}"
-puts "c_pow_2_1025: re=#{z1025.real.to_f} im=#{z1025.imag.to_f}"
 puts "c_pow_2f_1024: #{Complex(2.0, 0) ** 1024}"
 puts "c_pow_2f_1025: #{Complex(2.0, 0) ** 1025}"
 

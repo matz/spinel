@@ -151,6 +151,14 @@ typedef struct {
   CtVal *lost; int nlost, clost, ivar_lost;
   /* a `return` ran in the frame running (returning), with this value */
   CtVal ret; int returning;
+  /* macro mode: the `raise` statement the run reached (its node + 1; 0:
+     none). It is left as written, the last thing the call runs in any frame.
+     With raise_plain it is a statement as any other, and does not end the run */
+  int raised, raise_plain;
+  /* ...the statement it runs in where the call stands: itself, or the call
+     of a macro left as that call (ct_exec_call); and whether that macro ran
+     other code the run did not follow, which may raise first */
+  int raise_at, raise_unsure;
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;

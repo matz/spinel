@@ -4056,4 +4056,10 @@ int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name);
    builtin receiver cannot run user code. */
 int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
 
+/* Whether the program gives the builtin class `cn` (e.g. CORE_ARRAY or
+   CORE_HASH) a non-builtin `[]=` of its own (a reopen, or a module it
+   includes or prepends): the value form of `x[k] = v` then answers that
+   method's value, not `v`. */
+int cplan_program_defines_builtin_aset(Compiler *c, int cn);
+
 #endif

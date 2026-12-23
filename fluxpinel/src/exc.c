@@ -228,16 +228,21 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc >= 1) fx_exc_set_msg(e, argv[0]);
 }
 
+/* An instance of the exception class k, with no initialize run. */
+static sp_RbVal fx_exc_alloc(FxClass *k) {
+  sp_Exception *e = sp_exc_new(k->name, NULL);
+  /* sp_exc_new marks a receiver and a key as recorded, for a raise of the
+     runtime; an explicit new records neither until its keywords do */
+  e->has_recv = 0;
+  e->has_key = 0;
+  return fx_exc_box(e);
+}
+
 /* k.new(*args) for an exception class k: the program's initialize if it
    has one, else the builtin one. */
 static sp_RbVal fx_exc_new(FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  sp_RbVal v = fx_exc_box(sp_exc_new(k->name, NULL));
+  sp_RbVal v = fx_exc_alloc(k);
   SP_GC_ROOT_RBVAL(v);
-  /* sp_exc_new marks a receiver and a key as recorded, for a raise of the
-     runtime; an explicit new records neither until its keywords do */
-  sp_Exception *e = (sp_Exception *)v.v.p;
-  e->has_recv = 0;
-  e->has_key = 0;
   FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
   if (init) fx_invoke_b(init, v, argc, argv, blk);
   else fx_exc_init(v, argc, argv);
@@ -622,25 +627,62 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     *out = c;
     return 1;
   }
-  /* the backtrace that the landing of the raise attached (fx_bt_land) or
-     that set_backtrace set, else nil. backtrace_locations is nil: Fluxpinel
-     has no Thread::Backtrace::Location. */
-  if (argc == 0 && (FX_IS("backtrace") || FX_IS("backtrace_locations"))) {
-    *out = e->backtrace && name[9] == 0 ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
+  /* the backtrace and Thread::Backtrace::Location array that the landing of
+     the raise attached (fx_bt_land) or that set_backtrace set, else nil. */
+  if (argc == 0 && FX_IS("backtrace")) {
+    *out = e->backtrace ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
     return 1;
   }
-  /* set_backtrace(array | string | nil) */
+  if (argc == 0 && FX_IS("backtrace_locations")) {
+    *out = fx_bt_locations(e);
+    return 1;
+  }
+  /* set_backtrace(array of String | array of Location | string | nil) */
   if (argc == 1 && FX_IS("set_backtrace")) {
+    static const char bad[] = "backtrace must be an Array of String or an Array of Thread::Backtrace::Location";
     sp_RbVal a = argv[0];
-    sp_StrArray *bt = NULL;
+    SP_GC_ROOT_RBVAL(a);
+    SP_GC_ROOT(e);
+    if (a.tag == SP_TAG_NIL) {
+      *out = sp_Exception_set_backtrace(e, NULL);
+      return 1;
+    }
     if (fx_is_string(a)) {
-      bt = sp_StrArray_new();
+      sp_StrArray *bt = sp_StrArray_new();
       SP_GC_ROOT(bt);
       fx_strs_push(bt, sp_poly_recv_s(a, name));
-    } else if (a.tag != SP_TAG_NIL) {
-      bt = sp_poly_as_str_array(a);
+      *out = sp_Exception_set_backtrace(e, bt);
+      return 1;
     }
-    *out = sp_Exception_set_backtrace(e, bt);
+    if (!fx_is_array(a)) sp_raise_cls("TypeError", bad);
+    sp_int n = sp_poly_length(a);
+    int all_locs = n > 0, all_strs = 1;
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal el = sp_poly_arr_get(a, i);
+      if (!fx_is_location(el)) all_locs = 0;
+      if (!fx_is_string(el)) all_strs = 0;
+    }
+    if (all_locs) {
+      sp_StrArray *bt = sp_StrArray_new();
+      SP_GC_ROOT(bt);
+      sp_PolyArray *locs = sp_PolyArray_new_cap(n);
+      SP_GC_ROOT(locs);
+      for (sp_int i = 0; i < n; i++) {
+        sp_RbVal el = sp_poly_arr_get(a, i);
+        SP_GC_ROOT_RBVAL(el);
+        sp_PolyArray_push(locs, el);
+        sp_RbVal s = sp_box_nil();   /* (the frame's line, whatever the program's to_s says) */
+        fx_location_core(el, "to_s", 0, NULL, NULL, &s);
+        SP_GC_ROOT_RBVAL(s);
+        fx_strs_push(bt, sp_poly_recv_s(s, "to_s"));
+      }
+      sp_exc_bt_arg_locations = 1;
+      sp_exc_bt_arg_locs = locs;
+      *out = sp_Exception_set_backtrace(e, bt);
+      return 1;
+    }
+    if (!all_strs) sp_raise_cls("TypeError", bad);
+    *out = sp_Exception_set_backtrace(e, sp_poly_as_str_array(a));   /* (a String Array is kept as given) */
     return 1;
   }
   /* the same class and message; two UncaughtThrowErrors are equal */

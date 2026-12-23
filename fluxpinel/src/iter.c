@@ -350,6 +350,44 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_box_obj(sp_Enumerator_ewi((sp_Enumerator *)r.v.p), SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  /* tally(hash = {}): element counts into a new Hash or into hash */
+  if (FX_IS("tally") &&
+      (fx_is_array(r) || fx_is_hash(r) ||
+       (r.tag == SP_TAG_OBJ && r.v.p &&
+        (r.cls_id == SP_BUILTIN_RANGE || r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_FLOAT_RANGE)))) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal arr = fx_is_array(r) ? r : fx_send(r, "to_a", 0, NULL);
+    SP_GC_ROOT_RBVAL(arr);
+    sp_PolyArray *a = sp_poly_to_poly_array(arr);
+    SP_GC_ROOT(a);
+    sp_RbVal res;
+    sp_PolyPolyHash *h;
+    if (argc == 1) {
+      sp_RbVal target = argv[0];
+      if (!fx_is_hash(target))
+        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash",
+                                             target.tag == SP_TAG_NIL || target.tag == SP_TAG_BOOL ? sp_poly_inspect(target)
+                                                                                                   : sp_poly_class_name(target)));
+      h = fx_hash_mut(target, "tally");
+      res = target;
+    } else {
+      h = sp_PolyPolyHash_new();
+      res = fx_hash_box(h);
+    }
+    SP_GC_ROOT(h);
+    SP_GC_ROOT_RBVAL(res);
+    for (sp_int i = 0; i < a->len; i++) {
+      sp_RbVal e = a->data[i];
+      sp_bool found = FALSE;
+      sp_RbVal c = sp_poly_hash_probe(res, e, &found);
+      if (found && !fx_is_integer(c))
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Integer)", sp_poly_class_name(c)));
+      sp_PolyPolyHash_set(h, e, found ? sp_poly_add(c, sp_box_int(1)) : sp_box_int(1));
+    }
+    *out = res;
+    return 1;
+  }
   /* to_set: Set.new(self), Set autoloaded */
   if (FX_IS("to_set") && argc == 0 &&
       (fx_is_array(r) || fx_is_hash(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p))) {
@@ -371,6 +409,21 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     sp_RbVal lazy;
     if (!fx_const_scoped(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), &lazy)) return 0;
     *out = fx_send(lazy, "new", 1, &r);
+    return 1;
+  }
+  /* chain(*others) of an Enumerable value, and + of an Enumerator:
+     Enumerator::Chain.new(self, *others), Enumerator::Chain autoloaded
+     (lib/fluxpinel/chain.rb) */
+  if (FX_IS("chain") ? fx_is_a(r, fx_builtin("Enumerable"))
+                     : argc == 1 && FX_IS("+") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal chain;
+    if (!fx_const_scoped(fx_builtin("Enumerator"), sp_sym_intern("Chain"), &chain)) return 0;
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, r);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    *out = fx_send(chain, "new", (int)a->len, a->data);
     return 1;
   }
   /* Range#to_a of a beginless Range cannot start, and of an endless one
@@ -1435,7 +1488,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!bound && fx_object_method_name(name) && !FX_IS("select")) return 0;
   /* lazy makes an Enumerator::Lazy of the object (fx_seq_collector), and
      an each with no end has no Array of all the values */
-  if (FX_IS("lazy")) return 0;
+  if (FX_IS("lazy") || FX_IS("chain")) return 0;
   /* a bound method that answers an Enumerator with no block: the Enumerator calls the method by name on the
      receiver. That is the method of Enumerable, which the Array of the values stands for, only where Enumerable is
      the first ancestor with the name (Array#map reads the storage; a NoMethodError in CRuby for a class with no
@@ -1605,6 +1658,42 @@ static int fx_orange_walk(sp_RbVal r, const FxBlock *blk, sp_PolyArray *acc, sp_
   return 1;
 }
 
+/* The walk of step(n), as CRuby's: toward the end only. Nothing when begin + n
+   is on the other side of begin from the end, or is begin; a Range of one
+   value yields it. Answers 0 when the block left the walk. */
+static int fx_orange_step(sp_RbVal r, const FxBlock *blk, sp_RbVal step) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(step);
+  sp_RbVal v = ((const sp_ObjRange *)r.v.p)->first, last = ((const sp_ObjRange *)r.v.p)->last;
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(last);
+  const int excl = ((const sp_ObjRange *)r.v.p)->excl != 0, endless = last.tag == SP_TAG_NIL;
+  int dir = 0;
+  if (!endless) {
+    dir = fx_orange_cmp(v, last);
+    if (dir == 2) return 1;
+    if (dir == 0) {
+      if (!excl) fx_y1(blk, v);
+      return L.ctl == FX_CTL_NONE;
+    }
+    sp_RbVal next = fx_send(v, "+", 1, &step);
+    SP_GC_ROOT_RBVAL(next);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (fx_orange_cmp(v, next) != dir) return 1;
+  }
+  for (;;) {
+    int c = endless ? dir : fx_orange_cmp(v, last);
+    if (c != dir && (c != 0 || excl)) break;
+    fx_y1(blk, v);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (c != dir) break;
+    v = fx_send(v, "+", 1, &step);
+    if (L.ctl != FX_CTL_NONE) return 0;
+  }
+  return 1;
+}
+
 /* The elements of the Range, as CRuby's to_a: RangeError for a Range with
    no end. */
 static sp_PolyArray *fx_orange_array(sp_RbVal r) {
@@ -1670,19 +1759,18 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   /* step(n) and %: the walk by +, as CRuby adds the step to an end that
-     is no number and no String; with no block, the values it reaches */
+     is no number and no String; with no block, an Enumerator over step so
+     an endless Range does not loop forever */
   if (argc == 1 && (FX_IS("step") || FX_IS("%"))) {
-    if (g->first.tag == SP_TAG_NIL) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
+    if (g->first.tag == SP_TAG_NIL)
+      sp_raise_cls("ArgumentError", blk ? "#step iteration for beginless ranges is meaningless"
+                                        : "#step for non-numeric beginless ranges is meaningless");
     if (blk) {
-      *out = fx_orange_walk(r, blk, NULL, -1, argv[0]) ? r : sp_box_nil();
+      *out = fx_orange_step(r, blk, argv[0]) ? r : sp_box_nil();
       return 1;
     }
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    fx_orange_walk(r, NULL, a, -1, argv[0]);
-    sp_RbVal av = sp_box_poly_array(a);
-    SP_GC_ROOT_RBVAL(av);
-    *out = fx_send(av, "each", 0, NULL);
+    sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern("step")), argv[0] };
+    *out = fx_to_enum(r, 2, ea);
     return 1;
   }
   /* size: nil for a Range that walks, as CRuby counts only numbers */
@@ -1760,9 +1848,40 @@ static int fx_range_to_set(sp_RbVal r, const char *name, int argc, const FxBlock
   return 1;
 }
 
+static int fx_str_upto_cb(const char *s, void *arg) {
+  const FxBlock *blk = (const FxBlock *)arg;
+  sp_RbVal v = sp_box_str_new(s);
+  SP_GC_ROOT_RBVAL(v);
+  fx_y1(blk, v);
+  return L.ctl != FX_CTL_NONE;
+}
+
+/* String#upto(other, exclusive = false): yields strings via sp_str_upto_each,
+   or returns an Enumerator when called without a block. */
+static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_is_string(r) || !FX_IS("upto")) return 0;
+  if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+  SP_GC_ROOT_RBVAL(r);
+  if (!blk) {
+    sp_RbVal ea[3] = { sp_box_sym(sp_sym_intern("upto")), argv[0], argc == 2 ? argv[1] : sp_box_bool(0) };
+    *out = fx_to_enum(r, argc + 1, ea);
+    return 1;
+  }
+  const char *s = sp_poly_recv_s(r, name);
+  SP_GC_ROOT_STR(s);
+  const char *e = sp_poly_arg_str_chk(argv[0]);
+  SP_GC_ROOT_STR(e);
+  sp_int excl = argc == 2 && sp_poly_truthy(argv[1]);
+  sp_str_upto_each(s, e, excl, fx_str_upto_cb, (void *)blk);
+  FX_STOP();
+  *out = r;
+  return 1;
+}
+
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
@@ -1834,6 +1953,7 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 
 static int fx_proc_arity(const FxBlock *b) {
   if (b->cfn == fx_method_value_step) return fx_method_value_arity((const FxMethodValue *)b->ctx);
+  if (b->cfn == fx_hash_proc_step) return 1;
   if (b->cfn == fx_curry_step || b->cfn == fx_compose_step) return -1;
   if (!b->node) return -2;   /* &:sym, as CRuby answers for a lambda from a Symbol */
   const pm_constant_id_list_t *locals;
@@ -2080,6 +2200,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->bm.self = recv.v.p;
   mv->bm.name = sp_sym_to_s(name);
   mv->bm.unbound = unbound;
+  mv->bm.definition = m ? &m->defn : NULL;
   mv->recv = recv;
   mv->m = m;
   mv->at = NULL;
@@ -2635,6 +2756,12 @@ static sp_RbVal fx_block_params(const FxBlock *b) {
 static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda) {
   if (b->cfn == fx_method_value_step) return fx_method_value_params((const FxMethodValue *)b->ctx);
   sp_PolyArray *a;
+  if (b->cfn == fx_hash_proc_step) {
+    a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    fx_param_push(a, as_lambda ? "req" : "opt", 0, NULL);
+    return sp_box_poly_array(a);
+  }
   /* a Symbol proc, as fx_yield_run tells it: sym can be the id 0 */
   if (!b->node && !b->cfn) {
     a = sp_PolyArray_new();
@@ -2753,10 +2880,11 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = fx_method_value_call(mv, argc, argv, blk);
     return 1;
   }
-  /* the same method of the same receiver */
+  /* the same method of the same receiver, by its name or an alias */
   if (argc == 1 && !blk && (FX_IS("==") || FX_IS("eql?"))) {
     const FxMethodValue *o = fx_is_method_value(argv[0]) ? (const FxMethodValue *)argv[0].v.p : NULL;
-    *out = sp_box_bool(o && o->m == mv->m && o->name == mv->name && o->recv.tag == mv->recv.tag &&
+    *out = sp_box_bool(o && (o->m && mv->m ? o->m->defn.id == mv->m->defn.id : o->m == mv->m && o->name == mv->name) &&
+                       o->recv.tag == mv->recv.tag &&
                        o->recv.cls_id == mv->recv.cls_id && o->recv.v.i == mv->recv.v.i &&
                        o->bm.unbound == mv->bm.unbound && fx_method_value_owner(o) == fx_method_value_owner(mv));
     return 1;
@@ -2814,9 +2942,15 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = mv->m && mv->m->kind == FX_M_DEF ? fx_script_lines((const pm_node_t *)mv->m->def) : sp_box_nil();
     return 1;
   }
+  /* source_location: the file and the line of the def, or of the block of
+     define_method; nil for a method with neither */
   if (FX_IS("source_location")) {
-    if (!mv->m || mv->m->kind != FX_M_DEF) { *out = sp_box_nil(); return 1; }
-    const pm_node_t *d = (const pm_node_t *)mv->m->def;
+    const pm_node_t *d = mv->m && mv->m->kind == FX_M_DEF ? (const pm_node_t *)mv->m->def : NULL;
+    if (mv->m && mv->m->kind == FX_M_PROC && mv->m->proc) {
+      const FxBlock *b = &((const FxProc *)mv->m->proc)->b;
+      if (!b->cfn) d = b->node;
+    }
+    if (!d) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_of(d)->path)));

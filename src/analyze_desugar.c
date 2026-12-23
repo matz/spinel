@@ -10228,7 +10228,7 @@ int desugar_ostruct_boxed_writer(Compiler *c) {
     nt_node_set_arr(nt, stmts, "body", body, 4);
     scope_local_intern(comp_scope_of(c, id), rn);
     scope_local_intern(comp_scope_of(c, id), vn);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", stmts);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
@@ -10328,7 +10328,7 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     body[nb++] = ifn;
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", body, nb);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", stmts);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) {
@@ -31542,6 +31542,47 @@ static void cdef_lone_word_checks(Compiler *c, char *const *lone, char (*sels)[6
     free(nb);
     free(b);
   }
+}
+
+/* A literal `remove_method :append_features` (prepend_features, extend_object, or undef_method) in a `class << X`
+   body: a mark after it, `$__spinel_featrmN = true` (N the call's node), which tells an include whose hook the
+   record cannot place against the removal whether the hook is still there when it runs (lr_feat_left_raise) */
+int desugar_feature_hook_removes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int cnt = 0, done = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &cnt);
+  int *calls = cnt ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
+  if (cnt) memcpy(calls, ids, sizeof(int) * (size_t)cnt);
+  int np = 0;
+  const int *par = NULL;
+  for (int i = 0; i < cnt; i++) {
+    int id = calls[i], ac = 0;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "remove_method") && !sp_streq(nm, "undef_method")) || nt_ref(nt, id, "receiver") >= 0) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    const char *s = ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? (nt_str(nt, av[0], "value") ? nt_str(nt, av[0], "value") : nt_str(nt, av[0], "unescaped")) : NULL;
+    if (!s || (!sp_streq(s, "append_features") && !sp_streq(s, "prepend_features") && !sp_streq(s, "extend_object"))) continue;
+    if (!par) { par = nt_parents(nt); np = nt->count; }
+    int st = par && id < np ? par[id] : -1, fr = st;
+    while (fr >= 0 && fr < np && nt_kind(nt, fr) != NK_SingletonClassNode && !class_def_opens_frame(nt, fr) &&
+           nt_kind(nt, fr) != NK_DefNode) fr = par[fr];
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || fr < 0 || nt_kind(nt, fr) != NK_SingletonClassNode) continue;
+    char mark[48];
+    snprintf(mark, sizeof mark, "$__spinel_featrm%d", id);
+    int bn = 0;
+    const int *b = nt_arr(nt, st, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), m = 0;
+    for (int q = 0; q < bn; q++) {
+      nb[m++] = b[q];
+      if (b[q] == id) nb[m++] = ast_gvar_write(nt, mark, nt_new_node(nt, "TrueNode"));
+    }
+    nt_node_set_arr(nt, st, "body", nb, m);
+    free(nb);
+    nt_node_set_int(nt, id, "feat_rm_mark", 1);
+    done++;
+  }
+  free(calls);
+  return done;
 }
 
 int desugar_conditional_defs(Compiler *c) {

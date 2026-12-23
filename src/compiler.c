@@ -3031,16 +3031,16 @@ void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
 /* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
    linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
-typedef struct { const char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
+typedef struct { const char *name; unsigned hash; unsigned char def_mask, aliased; int sid[7], shead; } CmcSlot;
 typedef struct { int *resp; int n, gkey; } CmcResp;
 static CmcSlot *cmc_slots;
-static int *cmc_snext; static unsigned char *cmc_sbits;
+static int *cmc_snext; static unsigned char *cmc_sbits, *cmc_acc_mask;
 static CmcResp *cmc_resp;
 static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
-static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at, cmc_vis_at;
+static const Compiler *cmc_c; static unsigned cmc_gen, cmc_shape_at, cmc_table_at, cmc_vis_at, cmc_mixin_at;
 static int cmc_nscopes = -1, cmc_nclasses = -1;
-enum { CMC_PCACHE_N = 1024 };
+enum { CMC_PCACHE_N = 2048 };
 static struct { const char *name; int j; unsigned epoch; char miss[24]; } cmc_pcache[CMC_PCACHE_N];
 static int cmc_empty_resp;
 /* The answers by (slot id, class): the method (or reader found) and the
@@ -3081,8 +3081,8 @@ static void cmc_put(int sid, int k, int mi, int dc) {
   cmc_pair[h] = (CmcPair){ sid, k, mi, dc };
 }
 static void cmc_clear(void) {
-  free(cmc_slots); free(cmc_snext); free(cmc_sbits);
-  cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
+  free(cmc_slots); free(cmc_snext); free(cmc_sbits); free(cmc_acc_mask);
+  cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_acc_mask = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
   for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
   free(cmc_resp);
   cmc_resp = NULL; cmc_resp_cap = 0;
@@ -3119,7 +3119,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
   cmc_slots[j].aliased = 0; cmc_slots[j].shead = -1;
-  for (int s = 0; s < 6; s++) cmc_slots[j].sid[s] = -1;
+  for (int s = 0; s < 7; s++) cmc_slots[j].sid[s] = -1;
   cmc_nnames++;
   return (int)j;
 }
@@ -3163,28 +3163,45 @@ static void cmc_def_populate(Compiler *c) {
     for (int i = 0; i < ci->nvis; i++)
       if (ci->vis_names[i]) cmc_slot_add(ci->vis_names[i], 1u << 5);
   }
+  cmc_acc_mask = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    unsigned char m = 0;
+    if (ci->nreaders || ci->naliases || ci->nincluded_mods || ci->nprepended_mods) m |= 1u;
+    if (ci->nwriters || ci->naliases || ci->nincluded_mods || ci->nprepended_mods) m |= 2u;
+    cmc_acc_mask[k] = m;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    unsigned char m = cmc_acc_mask[k];
+    for (int p = c->classes[k].parent, g = 0; p >= 0 && p < c->nclasses && g < c->nclasses && m != 3u; p = c->classes[p].parent, g++) {
+      m |= cmc_acc_mask[p];
+      if (p < k) break;
+    }
+    cmc_acc_mask[k] = m;
+  }
 }
 /* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, 3 and 4
-   the reader and writer chains of accessor_chain, and 5 comp_method_vis_declared;
-   a reader, writer or visibility added drops the answers too.) */
+   the reader and writer chains of accessor_chain, 5 comp_method_vis_declared,
+   and 6 comp_member_in_chain's ranked method-vs-reader answer; a reader,
+   writer or visibility added drops the answers too.) */
 /* The slot of name in the pre-populated table, -1 when the memo cannot be
    trusted now, or -2 when no class defines/aliases `name` at all. */
 static int cmc_slot_idx(Compiler *c, const char *name) {
   if (!sm_frozen || mv_n || !name || c->nclasses <= 0) return -1;
   if (cmc_c != c || cmc_gen != sm_gen || cmc_shape_at != cmc_shape ||
       cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen ||
-      cmc_vis_at != comp_vis_gen) {
+      cmc_vis_at != comp_vis_gen || cmc_mixin_at != c->mixin_gen) {
     cmc_clear();
     cmc_c = c; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
-    cmc_vis_at = comp_vis_gen;
+    cmc_vis_at = comp_vis_gen; cmc_mixin_at = c->mixin_gen;
     cmc_nscopes = c->nscopes; cmc_nclasses = c->nclasses;
     cmc_def_populate(c);
   }
-  unsigned pi = (unsigned)(((uintptr_t)name >> 4) ^ ((uintptr_t)name >> 11)) & (CMC_PCACHE_N - 1);
+  unsigned pi = (unsigned)(((uintptr_t)name >> 3) ^ ((uintptr_t)name >> 14)) & (CMC_PCACHE_N - 1);
   if (cmc_pcache[pi].name == name && cmc_pcache[pi].epoch == cmc_epoch) {
     int pj = cmc_pcache[pi].j;
     if (pj >= 0) {
-      if (cmc_slots[pj].name && sp_streq(cmc_slots[pj].name, name)) return pj;
+      if (cmc_slots[pj].name && (cmc_slots[pj].name == name || sp_streq(cmc_slots[pj].name, name))) return pj;
     }
     else if (pj == -2 && sp_streq(cmc_pcache[pi].miss, name)) {
       return -2;
@@ -3207,16 +3224,18 @@ static int cmc_slot_idx(Compiler *c, const char *name) {
   }
   return -2;
 }
-/* The id of (name, is_cm)'s answers (cmc_get, cmc_put), -1 when the memo
-   cannot be trusted now, or -2 when no class defines/aliases `name` on side
-   `is_cm`. */
-static int cmc_slot(Compiler *c, const char *name, int is_cm) {
-  int j = cmc_slot_idx(c, name);
+/* The id of (name, is_cm)'s answers (cmc_get, cmc_put) given a pre-resolved
+   slot index j from cmc_slot_idx, -1 when the memo cannot be trusted now, or
+   -2 when no class defines/aliases `name` on side `is_cm`. */
+static int cmc_slot_at(int j, int is_cm) {
   if (j < 0) return j;
-  if (!(cmc_slots[j].def_mask & (1u << is_cm))) return -2;
+  if (is_cm < 6 && !(cmc_slots[j].def_mask & (1u << is_cm))) return -2;
   int sid = cmc_slots[j].sid[is_cm];
   if (sid < 0) sid = cmc_slots[j].sid[is_cm] = cmc_n++;
   return sid;
+}
+static int cmc_slot(Compiler *c, const char *name, int is_cm) {
+  return cmc_slot_at(cmc_slot_idx(c, name), is_cm);
 }
 /* See compiler.h. chain_lookup of a name no class aliases looks the name itself up (resolve_alias_side hops only
    at an alias of it) in the scopes of the classes of the asked class's parent chain, and a scope answers for the
@@ -3249,8 +3268,8 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
   return 1;
 }
 static const char *resolve_alias_side(Compiler *c, int class_id, const char *name, int *start_cls, int *builtin, int sg);
-static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
-  int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, is_cm) : -1;
+static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def_class, int is_cm, int j) {
+  int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot_at(j, is_cm) : -1;
   if (sid == -2) return -1;
   if (sid >= 0) {
     int kdc = -1, kmi = cmc_get(sid, class_id, &kdc);
@@ -3279,6 +3298,10 @@ static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_cl
   if (sid >= 0) cmc_put(sid, class_id, mi, dc);
   if (mi >= 0 && def_class) *def_class = dc;
   return mi;
+}
+static int chain_lookup(Compiler *c, int class_id, const char *name, int *def_class, int is_cm) {
+  int j = class_id >= 0 && class_id < c->nclasses ? cmc_slot_idx(c, name) : -1;
+  return chain_lookup_at(c, class_id, name, def_class, is_cm, j);
 }
 /* (the method found is what the asker reads next: its value, its parameters) */
 int comp_cmethod_in_chain(Compiler *c, int class_id, const char *name, int *def_class) {
@@ -5257,13 +5280,15 @@ static int accessor_chain_possible(const Compiler *c, int class_id, int writer) 
    class of a deep chain each time). A reader or writer added moves the
    program's version (comp_add_reader), as a new method's slot does, so an
    inference that asked keeps no per-class dependency on the chain. */
-static int accessor_chain(Compiler *c, int class_id, const char *name, int *def_class, int writer) {
-  if (class_id >= 0 && class_id < c->nclasses && !accessor_chain_possible(c, class_id, writer)) return 0;
-  int sid = class_id >= 0 && class_id < c->nclasses ? cmc_slot(c, name, writer ? 4 : 3) : -1;
+static int accessor_chain_at(Compiler *c, int class_id, const char *name, int *def_class, int writer, int j) {
+  if (class_id < 0 || class_id >= c->nclasses) return 0;
+  if (j >= 0 && !(cmc_acc_mask[class_id] & (writer ? 2u : 1u))) return 0;
+  int sid = cmc_slot_at(j, writer ? 4 : 3);
   if (sid == -2) return 0;
   int found = 0, dc = -1, kmi = sid >= 0 ? cmc_get(sid, class_id, &dc) : -2;
   if (kmi != -2) found = kmi;
   else {
+    if (j < 0 && !accessor_chain_possible(c, class_id, writer)) return 0;
     dc = -1;
     const char *rn = writer ? name : comp_resolve_alias(c, class_id, name);
     for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent)
@@ -5273,9 +5298,80 @@ static int accessor_chain(Compiler *c, int class_id, const char *name, int *def_
   if (found && def_class) *def_class = dc;
   return found;
 }
+static int accessor_chain(Compiler *c, int class_id, const char *name, int *def_class, int writer) {
+  int j = class_id >= 0 && class_id < c->nclasses ? cmc_slot_idx(c, name) : -1;
+  return accessor_chain_at(c, class_id, name, def_class, writer, j);
+}
 int comp_reader_in_chain(Compiler *c, int class_id, const char *name, int *def_class) {
   if (g_method_table_check) mtab_read(c, MT_READER_IN_CHAIN, class_id, MTS_INST, name);
   return accessor_chain(c, class_id, name, def_class, 0);
+}
+int comp_member_in_chain(Compiler *c, int class_id, const char *name, const char *writer_base, int *def_class, int *is_attr) {
+  if (g_method_table_check) {
+    if (writer_base) mtab_read(c, MT_WRITER_IN_CHAIN, class_id, MTS_INST, writer_base);
+    else mtab_read(c, MT_READER_IN_CHAIN, class_id, MTS_INST, name);
+    mtab_read(c, MT_METHOD_IN_CHAIN, class_id, MTS_INST, name);
+  }
+  if (is_attr) *is_attr = 0;
+  if (!name || class_id < 0 || class_id >= c->nclasses) return -1;
+  int j = cmc_slot_idx(c, name);
+  if (!writer_base) {
+    if (j == -2) return -1;
+    if (j >= 0) {
+      unsigned char dm = cmc_slots[j].def_mask;
+      if (!(dm & ((1u << 0) | (1u << 3)))) return -1;
+      if (!(cmc_acc_mask[class_id] & 1u)) {
+        int mi = chain_lookup_at(c, class_id, name, def_class, 0, j);
+        if (mi >= 0) IMEMO_DEP_SCOPE(mi);
+        return mi;
+      }
+    }
+  }
+  /* When a name has both instance methods and readers (or aliases) in the
+     program and class_id's chain may answer a reader, memoize the ranked
+     method-vs-reader winner in side 6 (-3 = reader wins at dc, >= 0 = method
+     scope at dc, -1 = neither) so hot calls do one cmc_pair probe instead of
+     two plus a superclass walk. */
+  int msid = -1;
+  if (!writer_base && j >= 0 && (cmc_slots[j].def_mask & ((1u << 0) | (1u << 3))) == ((1u << 0) | (1u << 3))) {
+    msid = cmc_slot_at(j, 6);
+    int kdc = -1, kmi = cmc_get(msid, class_id, &kdc);
+    if (kmi != -2) {
+      if (kmi == -3) {
+        if (is_attr) *is_attr = 1;
+        if (def_class) *def_class = kdc;
+        return -1;
+      }
+      if (kmi >= 0) {
+        IMEMO_DEP_SCOPE(kmi);
+        if (def_class) *def_class = kdc;
+      }
+      return kmi;
+    }
+  }
+  int adc = -1, mdc = -1;
+  int mi = j != -2 ? chain_lookup_at(c, class_id, name, &mdc, 0, j) : -1;
+  int has_attr = writer_base ? accessor_chain(c, class_id, writer_base, &adc, 1)
+                             : accessor_chain_at(c, class_id, name, &adc, 0, j);
+  int attr_wins = has_attr;
+  if (has_attr && mi >= 0) {
+    for (int k = class_id; k >= 0; k = c->classes[k].parent) {
+      if (k == mdc) { attr_wins = 0; break; }
+      if (k == adc) { attr_wins = 1; break; }
+    }
+  }
+  if (attr_wins) {
+    if (msid >= 0) cmc_put(msid, class_id, -3, adc);
+    if (is_attr) *is_attr = 1;
+    if (def_class) *def_class = adc;
+    return -1;
+  }
+  if (msid >= 0) cmc_put(msid, class_id, mi, mdc);
+  if (mi >= 0) {
+    IMEMO_DEP_SCOPE(mi);
+    if (def_class) *def_class = mdc;
+  }
+  return mi;
 }
 /* Whether a strict subclass of class_id answers `name` with a method or a
    reader of its own chain: a slot typed class_id may hold that subclass,
@@ -5286,6 +5382,7 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
      its parent chain was walked at every call asked */
   int nd = 0, ans = 0;
   const int *ds = comp_descendants(c, class_id, &nd);
+  if (nd == 0) return 0;
   /* (a public generated writer answers its `name=` too: `c.karat = 5` read
      as a value on a Coin whose Gold has attr_accessor :karat; a protected
      or private one keeps the visibility-checked call; where the class
@@ -5299,11 +5396,17 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
     MethodLookup own = { .def_class = -1, .kind = ML_NONE };
     wr = call_target(c, -1, class_id, name, 0, &own) < 0 && own.kind == ML_NONE;
   }
+  int j = cmc_slot_idx(c, name);
+  int wj = wr ? cmc_slot_idx(c, wbase) : -2;
+  if (j == -2 && wj == -2) { mtab_leave(c); return 0; }
   for (int i = 0; i < nd && !ans; i++) {
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
-    ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL) ||
-          (wr && comp_writer_in_chain(c, k, wbase, NULL) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC);
+    int mi = j != -2 ? chain_lookup_at(c, k, name, NULL, 0, j) : -1;
+    if (mi >= 0) { IMEMO_DEP_SCOPE(mi); ans = 1; continue; }
+    if (j != -2 && accessor_chain_at(c, k, name, NULL, 0, j)) { ans = 1; continue; }
+    if (wr && wj != -2 && accessor_chain_at(c, k, wbase, NULL, 1, wj) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC)
+      ans = 1;
   }
   mtab_leave(c);
   return ans;

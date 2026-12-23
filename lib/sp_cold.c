@@ -9311,7 +9311,7 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[2];
-  return spinel_re_exec(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
+  return sp_re_exec_ck(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
 }
 /* Issue #910: sub(string, hash) -- literal-substring pattern
    with a hash replacement. Replaces only the first match. */
@@ -10340,6 +10340,9 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
   sp_re_check_subject(str);
+  /* (a nil pattern raises before the scratch below is taken: the raise
+     would jump past its free) */
+  if (!pat) sp_re_nil_pattern();
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int str_bin = sp_str_is_binary(str) ? 1 : 0;
   /* malloc scratch (realloc-safe); exact-sized string emitted below. */
@@ -10376,7 +10379,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     } \
   } while (0)
   while (pos <= slen) {
-    int n = spinel_re_exec(pat, str, slen, pos, caps, 64, 0);
+    int n = sp_re_exec_ck(pat, str, slen, pos, caps, 64, 0);
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     if (sp_re_track_last) { lastn = n > 64 ? 64 : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
@@ -10447,7 +10450,7 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[64];
-  int n = spinel_re_exec(pat, str, slen, 0, caps, 64, 0);
+  int n = sp_re_exec_ck(pat, str, slen, 0, caps, 64, 0);
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t mlen = (size_t)(caps[1] - caps[0]);

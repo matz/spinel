@@ -25228,7 +25228,7 @@ int cplan_nil_thread_kind(TyKind t) {
 }
 static int cplan_nil_family(TyKind t) {
   return t == TY_STRING || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) ||
-         t == TY_IO || ty_is_object(t) || t == TY_METHOD || cplan_nil_thread_kind(t);
+         t == TY_IO || ty_is_object(t) || t == TY_METHOD || t == TY_REGEX || cplan_nil_thread_kind(t);
 }
 
 /* Is self at node id an Object, so that Object's protected method is open

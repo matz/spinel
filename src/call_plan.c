@@ -13307,11 +13307,16 @@ static char *pr_writer_base(const char *name) {
 /* A method in `cid`'s chain that reflection must not report: a
    compiler-synthesized helper, or a generated Struct iterator on a Data
    class. */
+/* Kernel's method, a def of the compiler's above a subclass's override
+   (desugar_kernel_yield_override)? */
+static int scope_is_kernel_standin(Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "kernel_standin", 0);
+}
 static int method_hidden_from_reflection(Compiler *c, int cid, const char *m) {
   if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, cid, m)) return 1;
-  if (class_struct_kind(c, cid) != 2) return 0;
   int mi = comp_method_in_chain(c, cid, m, NULL);
-  return mi >= 0 && scope_is_struct_synth(c, mi);
+  if (scope_is_kernel_standin(c, mi)) return 1;
+  return class_struct_kind(c, cid) == 2 && mi >= 0 && scope_is_struct_synth(c, mi);
 }
 /* Whether the final tables hold name on cls's side as a method of it: the
    method mi the table lookup found, an accessor or an alias; mi is the
@@ -13336,7 +13341,8 @@ static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, in
      compiler's: the class's own is the body it hides, pr_guarded_own) */
   if (mi >= 0 && c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded)
     return pr_guarded_own(c, cls, name) || pr_alias(c, cls, side, name);
-  return (mi >= 0 && !scope_is_struct_synth(c, mi) && c->scopes[mi].origin_module_ci == 0 && pr_named_own(c, cls, name, mi)) ||
+  return (mi >= 0 && !scope_is_struct_synth(c, mi) && !scope_is_kernel_standin(c, mi) && c->scopes[mi].origin_module_ci == 0 &&
+          pr_named_own(c, cls, name, mi)) ||
          elab_has_multi_own(c, cls, 0, name) ||
          pr_prep_body(c, cls, name) >= 0 ||
          (comp_is_reader(k, name) && pr_accessor_own(c, cls, name, 0, 0)) ||

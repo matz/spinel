@@ -883,8 +883,9 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
        method of its original name. */
     const char *name = sp_sym_to_s(m->builtin != FX_NO_SYM ? m->builtin : m->name);
     sp_RbVal out;
-    /* an alias of the builtin const_added runs no hook */
-    if (self.tag == SP_TAG_CLASS && !strcmp(name, "const_added")) {
+    /* an alias of the builtin const_added runs no hook, and one of
+       inherited and its kin does nothing, as the hook does */
+    if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || fx_class_hook_name(fx_class_value(self), name))) {
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       return sp_box_nil();
     }
@@ -2446,9 +2447,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      hook of the program answers nil. inherited is a hook of Class, which
      a module does not have. */
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      ((!strcmp(name, "inherited") && !fx_class_value(f->self)->is_module) || !strcmp(name, "included") ||
-       !strcmp(name, "extended") ||
-       !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added")))
+      (fx_class_hook_name(fx_class_value(f->self), name) || !strcmp(name, "singleton_method_added")))
     return sp_box_nil();
   /* the hooks of BasicObject for a singleton method do the same on any
      receiver, but from a method that the program gives to BasicObject

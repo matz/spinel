@@ -120,3 +120,77 @@ single = BasicObject.new
 def single.hello = 1
 short bare, single, [1, bare, 2], { a: bare }, Box.new(bare), Holder.new(bare), Data.define(:d).new(bare)
 puts PP.pp([bare, Basic.new, Blank.new], +"", 10).gsub(/0x\h+/, "0x")
+
+# pretty_print_instance_variables names what is shown, through a wrapper and
+# for the object itself; instance_variables_to_inspect names it too
+class Picked
+  def initialize = (@a = 1; @b = [2])
+  def pretty_print_instance_variables = [:@b]
+end
+class Veiled
+  def initialize = (@a = 1; @secret = 2)
+  private def instance_variables_to_inspect = [:@a]
+end
+class Listed
+  def initialize = (@a = 1; @secret = 2)
+  def instance_variables_to_inspect = [:@a]
+end
+class Nothing
+  def initialize = @a = 1
+  def pretty_print_instance_variables = []
+end
+[Picked, Veiled, Listed, Nothing].each do |c|
+  puts Wrap.new(c.new).pretty_inspect.gsub(/0x\h+/, "0x")
+  puts c.new.pretty_inspect.gsub(/0x\h+/, "0x")
+end
+
+# ...and a name that is no instance variable is evaluated in the object
+class Computed
+  def twice = 2
+  def pretty_print_instance_variables = [:twice]
+end
+puts Computed.new.pretty_inspect.gsub(/0x\h+/, "0x")
+
+# a hook that names no names, and a class with its own instance_variable_get
+class Numbers
+  def pretty_print_instance_variables = [1, 2]
+end
+class Blanks
+  def pretty_print_instance_variables = [nil]
+end
+class Own
+  def initialize = @a = 1
+  def instance_variable_get(_) = :other
+end
+[Numbers, Blanks, Own].each { |c| puts c.new.pretty_inspect.gsub(/0x\h+/, "0x") }
+class Paired
+  def pretty_print_instance_variables = { :@a => 1 }
+end
+begin
+  Paired.new.pretty_inspect
+rescue TypeError
+  puts "TypeError"
+end
+
+# an expression that starts with a variable is evaluated; a name past ASCII
+# is read as a variable
+class Sum
+  def initialize = (@a = 1; @b = 2; @é = 3)
+  def pretty_print_instance_variables = ["@a + @b", "@é"]
+end
+puts Sum.new.pretty_inspect.gsub(/0x\h+/, "0x")
+
+# the hook is called once for each object
+class Counted
+  def pretty_print_instance_variables = (($calls += 1); super)
+end
+class CountedIvar < Counted
+  def initialize = @a = 1
+end
+[Counted, CountedIvar].each do |c|
+  [c.new, [c.new], Wrap.new(c.new)].each do |o|
+    $calls = 0
+    puts o.pretty_inspect.gsub(/0x\h+/, "0x")
+    p $calls
+  end
+end

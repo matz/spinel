@@ -47,9 +47,35 @@ class PP
     obj.pretty_print_cycle(self)
   end
 
+  # the object names what is shown, as in CRuby's PP#pp_object; the package
+  # reads its instance variables itself
+  def pp_object(obj)
+    object_address_group(obj) {
+      obj.pretty_print_instance_variables.each_with_index do |v, i|
+        text "," if i > 0
+        breakable
+        v = v.to_s if Symbol === v
+        text v
+        text "="
+        group(1) {
+          breakable ""
+          pp pp_named_value(obj, v)
+        }
+      end
+    }
+  end
+
+  # instance_eval of a String keeps memory, so a variable is read directly,
+  # past a method of the object's own
+  def pp_named_value(obj, name)
+    return obj.instance_eval(name) unless String === name && name.match?(/\A@(?![0-9])(?:[A-Za-z0-9_]|[^\x00-\x7f])+\z/)
+    Kernel.instance_method(:instance_variable_get).bind_call(obj, name)
+  end
+
   module ObjectMixin
     def pretty_print(q)
-      if q.pp_address(self) && !instance_variables.empty?
+      # pp_object asks the hook, once; with no names it prints the address alone
+      if q.pp_address(self)
         q.pp_object(self)
       else
         q.text(inspect)
@@ -61,7 +87,7 @@ class PP
     end
 
     def pretty_print_instance_variables
-      instance_variables.sort
+      (respond_to?(:instance_variables_to_inspect) ? instance_variables_to_inspect : instance_variables).sort
     end
   end
 end

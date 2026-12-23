@@ -528,7 +528,11 @@ static uintptr_t sp_fiber_fault_pc(void *uctx) {
 static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
   if (!sp_sig_null_raise_fn || !sp_fiber_null_ok || !si || sp_sig_fault_unsafe) return 0;
   if (sig == SIGSEGV) {
+#if defined(SEGV_MAPERR) && defined(SEGV_ACCERR)
     if (si->si_code != SEGV_MAPERR && si->si_code != SEGV_ACCERR) return 0;
+#else
+    return 0;   /* (the wasi-libc shim has no fault codes) */
+#endif
   } else {
 #ifdef BUS_ADRERR
     if (si->si_code != BUS_ADRERR) return 0;

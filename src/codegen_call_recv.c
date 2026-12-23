@@ -18467,11 +18467,20 @@ static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   }
 }
 
-/* NameError for a name without its leading `@`, as CRuby raises before it
-   looks anything up */
+/* remove_instance_variable's name: one that is neither a Symbol nor a
+   String raises CRuby's TypeError */
+static void emit_ivar_remove_name_sym(Compiler *c, int arg, Buf *b) {
+  TyKind st = repr_as_ty(c, arg);
+  if (st == TY_SYMBOL || st == TY_STRING) { emit_ivar_name_sym(c, arg, b); return; }
+  int tn = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
+  buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
+}
+
+/* NameError for a name that is no instance variable's, as CRuby raises
+   before it looks anything up */
 static void emit_ivar_name_check(const char *syv, Buf *b) {
-  buf_printf(b, "if (sp_sym_to_s(%s)[0] != '@') sp_raise_cls(\"NameError\", "
-                "sp_sprintf(\"'%%s' is not allowed as an instance variable name\", sp_sym_to_s(%s))); ", syv, syv);
+  buf_printf(b, "sp_ivar_sym_check(%s); ", syv);
 }
 
 /* The read of the ivar the sp_sym `syv` names on an instance of class k at
@@ -18644,7 +18653,7 @@ int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int
   snprintf(obj, sizeof obj, "_t%d", tv);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_remove_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
   if (ivar_sub_switch(c, cid, obj, b)) {
@@ -18962,6 +18971,8 @@ static void emit_ivar_remove_named_fn(Compiler *c, int id) {
   char syv[24], out[24];
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(&f, "static sp_RbVal sp_ivar_remove_named(sp_RbVal _t%d, sp_sym %s) {\n", tv, syv);
+  /* (a frozen receiver raises before the name is looked for, as CRuby's does) */
+  buf_printf(&f, "sp_bivar_frozen_check(_t%d);\n", tv);
   buf_printf(&f, "sp_RbVal %s = sp_box_nil(); int _ivf%d = 0; if (_t%d.tag == SP_TAG_OBJ) switch (", out, tv, tv);
   emit_ivar_switch_key(c, tv, &f);
   buf_puts(&f, ") {");
@@ -18978,7 +18989,6 @@ static void emit_ivar_remove_named_fn(Compiler *c, int id) {
   if (c->bivar_table) buf_printf(&f, " default: if (_t%d.cls_id < 0) { _ivf%d = 1; %s = sp_bivar_remove(_t%d, %s); } break;", tv, tv, out, tv, syv);
   buf_printf(&f, " } else if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg_args(\"remove_instance_variable\", _t%d, 1, (sp_RbVal[]){sp_box_sym(%s)}));\n", tv, tv, syv);
   if (c->bivar_table) buf_printf(&f, "else { _ivf%d = 1; %s = sp_bivar_remove(_t%d, %s); }\n", tv, out, tv, syv);
-  buf_printf(&f, "if (!_ivf%d) sp_bivar_frozen_check(_t%d);\n", tv, tv);
   buf_printf(&f, "if (!_ivf%d) sp_raise_cls(\"NameError\", sp_sprintf(\"instance variable %%s not defined\", sp_sym_to_s(%s)));\n", tv, syv);
   buf_printf(&f, "return %s;\n}\n", out);
   buf_puts(&g_pbuf.pd_protos, "static sp_RbVal sp_ivar_remove_named(sp_RbVal, sp_sym);\n");
@@ -18996,7 +19006,7 @@ static void emit_poly_ivar_remove_computed(Compiler *c, int id, int recv, TyKind
   snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_remove_name_sym(c, arg, b); buf_puts(b, "; ");
   char syv[24]; snprintf(syv, sizeof syv, "_sy%d", tv);
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_ivar_remove_named(_t%d, %s); ", out, tv, syv);

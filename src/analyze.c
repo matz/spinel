@@ -24851,8 +24851,19 @@ typedef struct {
   int has_any_lv;
   int built;
   int *cands;
+  int *only_init;
   int ncands;
 } OaDynInit;
+static int oa_scope_has_alive_param(Compiler *c, OAS *sl, int n, int s) {
+  if (s < 0 || s >= c->nscopes) return 0;
+  Scope *M = &c->scopes[s];
+  for (int pk = 0; pk < M->nparams; pk++) {
+    LocalVar *plv = M->pnames[pk] ? scope_local(M, M->pnames[pk]) : NULL;
+    int T = plv ? oa_find(sl, n, s, plv) : -1;
+    if (T >= 0 && sl[T].alive) return 1;
+  }
+  return 0;
+}
 static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
   di->built = 1;
   if (!di->has_any_lv || c->nclasses <= 0 || c->nscopes <= 0) return;
@@ -24861,54 +24872,91 @@ static void oa_dyn_init_build(Compiler *c, OAS *sl, int n, OaDynInit *di) {
   int any_param = 0;
   for (int s = 0; s < c->nscopes; s++) {
     if (!di->has_lv_slot[s]) continue;
-    Scope *M = &c->scopes[s];
-    if (M->nparams <= 0) continue;
-    for (int pk = 0; pk < M->nparams; pk++) {
-      LocalVar *plv = M->pnames[pk] ? scope_local(M, M->pnames[pk]) : NULL;
-      int T = plv ? oa_find(sl, n, s, plv) : -1;
-      if (T >= 0 && sl[T].alive) { has_param[s] = 1; any_param = 1; break; }
-    }
+    if (oa_scope_has_alive_param(c, sl, n, s)) { has_param[s] = 1; any_param = 1; }
   }
   if (!any_param) { free(has_param); return; }
   unsigned char *ve_init_cls = NULL;
+  int ve_any_global_init = 0;
   if (c->nver_entries > 0) {
     ve_init_cls = (unsigned char *)calloc((size_t)c->nclasses, 1);
     if (!ve_init_cls) { fprintf(stderr, "oom\n"); exit(1); }
     for (int i = 0; i < c->nver_entries; i++) {
       const struct VerEntry *e = &c->ver_entries[i];
-      if (e->cls >= 0 && e->cls < c->nclasses && !e->sg && !e->guard &&
-          e->scope >= 0 && e->scope < c->nscopes && has_param[e->scope] &&
-          is_initialize_name(e->name))
-        ve_init_cls[e->cls] = 1;
+      if (!e->sg && e->scope >= 0 && e->scope < c->nscopes && is_initialize_name(e->name)) {
+        if (e->cls >= 0 && e->cls < c->nclasses) {
+          if (!e->guard && has_param[e->scope]) ve_init_cls[e->cls] |= 1;
+          ve_init_cls[e->cls] |= 2;
+          if (comp_class_is_module(c, &c->classes[e->cls]) ||
+              (c->classes[e->cls].name && is_object_base_name(c->classes[e->cls].name)))
+            ve_any_global_init = 1;
+        } else {
+          ve_any_global_init = 1;
+        }
+      }
     }
   }
   int cap = 0;
   for (int k = 0; k < c->nclasses; k++) {
     int inits[VER_MAX_ARMS], whole = 0;
     int ni = cplan_new_initializers(c, k, inits, VER_MAX_ARMS, &whole);
-    int keep = !whole || (ve_init_cls && ve_init_cls[k]);
+    int keep = !whole || (ve_init_cls && (ve_init_cls[k] & 1));
     for (int j = 0; !keep && j < ni; j++)
       if (inits[j] >= 0 && inits[j] < c->nscopes && has_param[inits[j]]) keep = 1;
     if (!keep) continue;
-    SP_VEC_ENSURE(di->cands, cap, di->ncands + 1, 16);
-    di->cands[di->ncands++] = k;
+    int only = -1;
+    if (whole && ni == 1 && !ve_any_global_init && !c->classes[k].is_struct && !c->classes[k].is_data &&
+        inits[0] >= 0 && inits[0] < c->nscopes) {
+      int has_ve = 0, hop = 0, a = k;
+      for (; ve_init_cls && a >= 0 && a < c->nclasses && hop < 128 && !has_ve; a = c->classes[a].parent, hop++)
+        if (ve_init_cls[a] & 2) has_ve = 1;
+      if (ve_init_cls && a >= 0) has_ve = 1;
+      if (!has_ve) {
+        ElabVersion vs[2];
+        int cv = elab_chain_versions(c, k, 0, "initialize", vs, 2);
+        if (cv == 1 && vs[0].v->kind == LR_DEF && !vs[0].v->unplaced &&
+            c->scopes[inits[0]].def_node >= 0 && c->scopes[inits[0]].def_node == vs[0].v->node)
+          only = inits[0];
+      }
+    }
+    if (di->ncands >= cap) {
+      cap = cap ? cap * 2 : 16;
+      di->cands = sp_xrealloc(di->cands, sizeof(int) * (size_t)cap);
+      di->only_init = sp_xrealloc(di->only_init, sizeof(int) * (size_t)cap);
+    }
+    di->cands[di->ncands] = k;
+    di->only_init[di->ncands] = only;
+    di->ncands++;
   }
   free(ve_init_cls);
   free(has_param);
 }
 static void oa_dynamic_new_kill(Compiler *c, OAS *sl, int n, int id, OaDynInit *di) {
-  if (!di->has_any_lv) return;
+  if (!di->has_any_lv || (di->built && !di->ncands)) return;
   if (!cplan_as_new(c, id, -1)) return;
   if (!di->built) oa_dyn_init_build(c, sl, n, di);
-  for (int i = 0; i < di->ncands; i++) {
-    int imi = dynamic_new_initialize(c, id, di->cands[i]);
-    if (imi < 0) continue;
-    Scope *M = &c->scopes[imi];
-    for (int pk = 0; pk < M->nparams; pk++) {
-      LocalVar *plv = M->pnames[pk] ? scope_local(M, M->pnames[pk]) : NULL;
-      int T = plv ? oa_find(sl, n, imi, plv) : -1;
-      if (T >= 0) sl[T].alive = 0;
+  for (int i = 0; i < di->ncands; ) {
+    if (di->only_init[i] >= 0 && !oa_scope_has_alive_param(c, sl, n, di->only_init[i])) {
+      di->ncands--;
+      di->cands[i] = di->cands[di->ncands];
+      di->only_init[i] = di->only_init[di->ncands];
+      continue;
     }
+    int imi = dynamic_new_initialize(c, id, di->cands[i]);
+    if (imi >= 0) {
+      Scope *M = &c->scopes[imi];
+      for (int pk = 0; pk < M->nparams; pk++) {
+        LocalVar *plv = M->pnames[pk] ? scope_local(M, M->pnames[pk]) : NULL;
+        int T = plv ? oa_find(sl, n, imi, plv) : -1;
+        if (T >= 0) sl[T].alive = 0;
+      }
+      if (di->only_init[i] == imi) {
+        di->ncands--;
+        di->cands[i] = di->cands[di->ncands];
+        di->only_init[i] = di->only_init[di->ncands];
+        continue;
+      }
+    }
+    i++;
   }
 }
 /* Interprocedural edges of call id, whose target narrow_object_arrays
@@ -26398,6 +26446,7 @@ static void oa_classify_calls(Compiler *c, OaCtx *ctx, OaCalls *calls) {
   }
   free(candidates.v);
   free(dyn_init.cands);
+  free(dyn_init.only_init);
   anh_free(&names);
   anh_free(&cmethods);
   oa_call_value_uses(c, ctx, dead);
@@ -52834,6 +52883,7 @@ static void an_phase_desugar_register(Compiler *c) {
                                            ahead of the runtime-condition defs, which it answers statically */
   analyze_cond_def_groups(c);
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
+  AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
   AN_STEP_V("desugar_method_override_super", desugar_method_override_super(c));   /* super in a program's own def method -> self.method, builtin_only */
   lower_run(c, &lc, LW_MARK_MATCH_RANGES);   /* when 0..0.05 matches as 0.0..0.05 */
@@ -52923,6 +52973,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_table_loop_defines", desugar_table_loop_defines(c));       /* COLORS.each { |k, v| define_method(k) { v } } -> one copy per entry */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("N", v) -> N = v, for a loop a step above uncovered */
   AN_STEP_V("desugar_attr_const_splat", desugar_attr_const_splat(c));           /* attr_accessor(*FLAGS), FLAGS = %i[a b] -> attr_accessor(:a, :b) */
+  AN_STEP_V("desugar_alias_runtime_names", desugar_alias_runtime_names(c));     /* alias_method(name, :o): the methods the name redefines raise */
   AN_STEP_V("desugar_sclass_readers_through_class", desugar_sclass_readers_through_class(c)); /* class << self; attr_reader :x read as obj.class.x -> def x = @x */
   AN_STEP_V("desugar_fiber_prepended_init", desugar_fiber_prepended_init(c));       /* a prepended Fiber#initialize -> __spinel_init run on the new fiber */
   AN_STEP_V("desugar_handle_ivars", desugar_handle_ivars(c));               /* @x in a Fiber / Thread reopening or its mixin -> the same store */

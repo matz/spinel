@@ -8312,6 +8312,28 @@ static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
       return core_method_vis(w, nm, 1, NULL) == 0 && lr_const_stays_builtin(c, w, &c->lrec->mixin_builtin[i]);
   return 0;
 }
+/* Is node n a constant path (`App::Model::Macros`) that names a module or
+   class of the program's, or nothing at all (a NameError, which mixes nothing
+   in): does each name in it have a class or module statement of the
+   program's, and no other write the record reads, and is none a builtin's?
+   Asked by the names alone: a path in a class body the walk has not reached
+   yet resolves to no class (const_node_class_ref). A Method of const_set,
+   whose write is not read, is the caller's to exclude. */
+static int lr_path_of_program_modules(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  if (nt_kind(nt, n) != NK_ConstantPathNode) return 0;
+  for (; n >= 0; n = nt_kind(nt, n) == NK_ConstantPathNode ? nt_ref(nt, n, "parent") : -1) {
+    const char *xn = nt_is_const_ref_kind(nt_kind(nt, n)) ? nt_str(nt, n, "name") : NULL;
+    if (!xn || is_builtin_class_name(xn) || is_builtin_module_name(xn) || is_builtin_module_const_name(xn)) return 0;
+    int i = lr_srcw_next(r, nt, xn, -1, 0);
+    if (i < 0) return 0;
+    for (; i >= 0; i = lr_srcw_next(r, nt, xn, i, 0))
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node))) return 0;
+    if (lr_call_writes_const_in_tree(r, nt, NULL, xn, 0) || lr_tree_writes_const(nt, xn)) return 0;
+  }
+  return 1;
+}
 /* Is call n a `load(f)`, `require(f)` or `require_relative(f)`, without a
    receiver or on self, in a method of a class whose body defines that name
    itself? Then the method its self finds is the program's, never Kernel's
@@ -8339,7 +8361,7 @@ static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
      constant naming a module of the program's, or Comparable or Enumerable,
      which have no method of the name (lr_mixes_no_file_load), nor any where
      it may mix in another (lr_mixin_may_take_another), no Method of
-     one of these forms or a send, or of a name the source does not spell, no
+     one of these forms, a const_set or a send, or of a name the source does not spell, no
      eval of a String and no send of a computed name with more than one
      argument, a block or a splat (one handed at most one plain argument
      reaches none of these forms that makes or mixes in a method, and a
@@ -8408,7 +8430,8 @@ static int lr_own_file_load(Compiler *c, int n) {
         sp_streq(m, "public_instance_method") || sp_streq(m, "singleton_method"))
       for (int j = u; j < an; j++) {
         const char *a = vis_arg_name(nt, xv[j]);
-        if (!a || is_method_naming_call(a) || is_mixin_call(a) || sp_streq(a, "import_methods") || is_send_family(a)) return 0;
+        if (!a || is_method_naming_call(a) || is_mixin_call(a) || sp_streq(a, "import_methods") || is_send_family(a) ||
+            is_const_set_name(a)) return 0;
       }
     if (is_method_naming_call(m))
       for (int j = u; j < an; j++) {
@@ -8424,7 +8447,7 @@ static int lr_own_file_load(Compiler *c, int n) {
         if (!nt_is_const_ref_kind(nt_kind(nt, xv[j]))) return 0;
         if (lr_mixes_no_file_load(c, xv[j], nm)) continue;
         int ref = const_node_class_ref(c, xv[j]);
-        if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 0;
+        if (CLASS_REF_IS_PROG(ref) ? c->classes[ref].core_slot >= 0 : !lr_path_of_program_modules(c, xv[j])) return 0;
       }
   }
   return 1;
@@ -26703,6 +26726,54 @@ static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p) {
   /* (a def whose value is the stored block: `run { ... }.call` runs it) */
   return !ret || lr_value_use(nt, par, call, -1) == 0;
 }
+/* Does a feature hook's body do nothing but its supers (`super`, `super(base)`, a literal)? */
+static int lr_feat_body_inert(const NodeTable *nt, int hb) {
+  int n = 1;
+  const int *st = hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
+  for (int i = 0; hb >= 0 && i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    if ((nt_is_super_kind(k) && nt_ref(nt, st[i], "block") < 0) || k == NK_NilNode || k == NK_TrueNode ||
+        k == NK_FalseNode || k == NK_SelfNode || k == NK_SymbolNode || k == NK_IntegerNode) continue;
+    return 0;
+  }
+  return 1;
+}
+/* A feature hook the mixin at node leaves unrun, where CRuby runs it, and whose body does more than its supers:
+   NotImplementedError where the statement runs. In a block of Class.new or Struct.new (the hook is expanded only in
+   a class body); after a `remove_method` of the hook under a run-time condition (desugar_feature_hook_removes),
+   where that removal has not run. Other hooks left unrun stay silent: a Concern's, whose effects the deps record
+   makes (docs/limitations.md) */
+static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int is_builder, const LrDef *sole,
+                               LoadPoint p, LrSpans *out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (lr_feat_body_inert(nt, hb) || v->mod < 0 || v->mod >= c->nclasses) return;
+  char mark[48] = "";
+  if (!is_builder) {
+    /* (the hook's history: its def, which surely ran, then the marked removal, which may not have) */
+    const LrHist *h = sole ? NULL : lr_hist(c->lrec, v->mod, 1, v->name, 0);
+    if (!h || h->n != 2 || h->v[0].kind != LR_DEF || h->v[0].may || h->v[1].kind != LR_REMOVE ||
+        !nt_int(nt, h->v[1].node, "feat_rm_mark", 0) || elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_UNKNOWN)
+      return;
+    snprintf(mark, sizeof mark, "$__spinel_featrm%d", h->v[1].node);
+  }
+  const char *mn = class_ruby_name(c, v->mod);
+  char msg[384];
+  snprintf(msg, sizeof msg, is_builder ? "%s.%s is not run for a mixin in a block of Class.new or Struct.new; mix %s in a class body"
+                                       : "%s.%s, which a remove_method under a condition left in place, is not run by the mixin%.0s",
+           mn ? mn : "the module", v->name, mn ? mn : "the module");
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  if (mark[0]) {
+    int st = ast_stmts(nt, &rz, 1), un = nt_new_node(nt, "UnlessNode");
+    nt_node_set_ref(nt, un, "predicate", ast_gvar_read(nt, mark));
+    nt_node_set_ref(nt, un, "statements", st);
+    rz = un;
+  }
+  (void)node;
+  int *ids = sp_xmalloc(sizeof(int));
+  ids[0] = rz;
+  lr_span_add(out, ids, 1, NULL, NULL);
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -26847,6 +26918,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
         unsupported_feature(c, node, "a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in");
       free(iv);
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
+      lr_feat_left_raise(c, v, node, hb, is_builder, sole, p, out);
       return 0;
     }
   }

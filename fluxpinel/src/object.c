@@ -2178,6 +2178,9 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
    name. */
 static int fx_const_lookup_load(const FxNest *nest, const FxClass *cref, sp_sym name, sp_RbVal *out, int load) {
   for (const FxNest *n = nest; n; n = n->outer) {
+    /* defined? answers for an autoload of a scope whatever its file did, as in CRuby */
+    const FxConst *a = load ? NULL : fx_const_own(n->klass, name);
+    if (a && a->autoload) { *out = sp_box_nil(); return 1; }
     FxConst *c = fx_const_find(n->klass, name, load);
     if (c) { *out = c->value; return 1; }
     FxClass *b = NULL;

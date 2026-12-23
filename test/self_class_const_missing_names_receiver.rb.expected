@@ -5,7 +5,8 @@
 ["uninitialized constant #<Class:XX>::T", :T]
 ["uninitialized constant #<Class:XX>::T", :T]
 ["uninitialized constant ScmLate::T", :T]
+["uninitialized constant ScmInspectChild::SCM_NONE", :SCM_NONE]
 42
 String
 3.14
-[NameError, :SCM_NONE]
+3.14

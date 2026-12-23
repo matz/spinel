@@ -4632,6 +4632,9 @@ static int ver_entry_ix(const Compiler *c, int guard, int from, int rcls, int sg
   }
   return -1;
 }
+static int ver_has_init_entry(const Compiler *c, int ci) {
+  return c->ver_ix_nb && ci >= 0 && ci < c->ver_init_ncls && c->ver_init_cls[ci];
+}
 static int ct_entry_of(const Compiler *c, int guard, int rcls, int sg, const char *name, int ar) {
   int i = ver_entry_ix(c, guard, 0, rcls, sg, name, ar, VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
@@ -6821,19 +6824,19 @@ static int new_init_method(Compiler *c, int ci) {
   return mi;
 }
 /* (mi: new_init_method of ci) */
-static int new_init_entry_none(Compiler *c, int id, int ci, int mi, int *par) {
-  if (mi < 0) return 0;
+static int new_init_entry_none_ar(Compiler *c, int id, int ci, int mi, int ctor_ar, int *par) {
+  if (mi < 0 || !ver_has_init_entry(c, ci)) return 0;
   /* (the entry first: the window's states are asked only of a count the
      entries' build made one for) */
-  int ar = ver_call_arity(c, id, ci, 0, "initialize", mi);
-  *par = ar;
+  int ar = ctor_ar >= -1 ? ctor_ar : ver_call_arity(c, id, ci, 0, "initialize", mi);
+  if (par) *par = ar;
   return ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, "initialize", ar, VF_NONE) >= 0 && new_init_meets_none(c, id, ci);
 }
 /* (noted where so: the entries' demand makes that entry again with its
    else kind) */
 static void new_init_none_note(Compiler *c, int id, int ci, int mi) {
   int ar = 0;
-  if (new_init_entry_none(c, id, ci, mi, &ar)) ver_absent_note(c, ci, 0, "initialize", mi, ar, 0, 0, VF_NONE);
+  if (new_init_entry_none_ar(c, id, ci, mi, -3, &ar)) ver_absent_note(c, ci, 0, "initialize", mi, ar, 0, 0, VF_NONE);
 }
 /* A none answer m (ML_NONE) of class ci's hook `name`: the class's only
    where its constant holds nothing else and no class of its chain defines
@@ -6868,7 +6871,8 @@ static void hook_none_held(Compiler *c, int ci, const char *name, MethodLookup *
    node is the frame where a reader asks it of site id; an answer that
    stands on the table for want of a proof is reported as call_target's
    are. */
-int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml) {
+/* ctor_ar: precomputed ver_ctor_count(c, id) when >= -2, or -3 to compute lazily. */
+static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name, int ctor_ar, MethodLookup *ml) {
   MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
   int dc = -1;
   mtab_enter(c);
@@ -6882,23 +6886,27 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
      defaults among them, as a call of it does. Asked of no construction,
      the constructor's: the entry of the count its parameters take, where
      they are required alone) */
-  int nw = tm >= 0 && is_initialize_name(name) && c->nver_entries ? ver_ctor_count(c, id) != -2 : -1;
-  if (nw >= 0 && (nw || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams)) {
-    int ar = nw ? ver_call_arity(c, id, ci, 0, name, tm) : c->scopes[tm].nparams;
-    int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
-    if (ix >= 0 && c->ver_entries[ix].scope >= 0 && !ver_entry_spliced_only(c, id, c->ver_entries[ix].scope)) {
-      /* (a span-only entry has no absent else arm: a site proved absent
-         falls through to the absent path, and one that may meet none notes
-         it so ver_late_make adds the else arm) */
-      int skip = 0;
-      if (nw && !c->ver_entries[ix].absent) {
-        int unplaced = elab_in_unplaced_block(c, id);
-        if (!unplaced && new_init_absent(c, id, ci, name)) skip = 1;
-        else if (new_init_meets_none(c, id, ci)) ver_absent_note(c, ci, 0, name, tm, ar, 0, 0, VF_NONE);
-      }
-      if (!skip) {
-        *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
-        return c->ver_entries[ix].scope;
+  int is_init = is_initialize_name(name);
+  if (tm >= 0 && is_init && ver_has_init_entry(c, ci)) {
+    if (ctor_ar == -3) ctor_ar = ver_ctor_count(c, id);
+    int nw = ctor_ar != -2;
+    if (nw || ver_plain_arity(c, tm, 0) == c->scopes[tm].nparams) {
+      int ar = nw ? ctor_ar : c->scopes[tm].nparams;
+      int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE);
+      if (ix >= 0 && c->ver_entries[ix].scope >= 0 && !ver_entry_spliced_only(c, id, c->ver_entries[ix].scope)) {
+        /* (a span-only entry has no absent else arm: a site proved absent
+           falls through to the absent path, and one that may meet none notes
+           it so ver_late_make adds the else arm) */
+        int skip = 0;
+        if (nw && !c->ver_entries[ix].absent) {
+          int unplaced = elab_in_unplaced_block(c, id);
+          if (!unplaced && new_init_absent(c, id, ci, name)) skip = 1;
+          else if (new_init_meets_none(c, id, ci)) ver_absent_note(c, ci, 0, name, tm, ar, 0, 0, VF_NONE);
+        }
+        if (!skip) {
+          *m = (MethodLookup){ .kind = ML_METHOD, .def_class = ci };
+          return c->ver_entries[ix].scope;
+        }
       }
     }
   }
@@ -6919,7 +6927,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
      no version of the table's method, nv 0, as for a def a method body
      makes: it may be made before the site runs) */
   int vi = -1, unplaced = elab_in_unplaced_block(c, id), absent = !unplaced && nv != 0 && new_init_absent(c, id, ci, name);
-  int meets_none = !absent && nv >= 1 && is_initialize_name(name) && new_init_meets_none(c, id, ci);
+  int meets_none = !absent && nv >= 1 && is_init && new_init_meets_none(c, id, ci);
   if (absent) {
     *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
     hook_none_held(c, ci, name, m);
@@ -6941,11 +6949,12 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
     int need_entry = (m->why == MLW_MANY && nv >= 2 && ver_ctor_note_wanted(c, id, ci, name, tm)) ||
                      ((m->why == MLW_MANY || m->why == MLW_UNPLACED) && nv >= 1 && (body || meets_none));
     const Scope *in = need_entry && c->ver_built ? comp_scope_of(c, id) : NULL;
-    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_initialize_name(name) && ver_ctor_count(c, id) != -2 &&
-        ver_ctor_may_build(c, id, ci)) {
-      int ar = ver_call_arity(c, id, ci, 0, name, tm);
-      if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ar, VF_NONE) < 0)
-        ver_absent_note(c, ci, 0, name, tm, ar, 0, !(meets_none || (unplaced && body)), VF_NONE);
+    if (in && comp_scope_may_run(c, (int)(in - c->scopes)) && is_init) {
+      if (ctor_ar == -3) ctor_ar = ver_ctor_count(c, id);
+      if (ctor_ar != -2 && ver_ctor_may_build(c, id, ci)) {
+        if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ctor_ar, VF_NONE) < 0)
+          ver_absent_note(c, ci, 0, name, tm, ctor_ar, 0, !(meets_none || (unplaced && body)), VF_NONE);
+      }
     }
   }
   /* (the class that holds the method the answer is: the table's, or the version's own) */
@@ -6954,6 +6963,9 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   e = new_sites_slot(c, id, ci, name);
   if (e->id < 0) { unsigned h = e->hash; *e = (struct NewSiteSlot){ id, ci, vi, h, name, *m }; c->new_sites->used++; }
   return vi;
+}
+int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml) {
+  return cplan_hook_target_ctor(c, id, ci, name, -3, ml);
 }
 
 /* Does the program dup or clone a value that may be an instance of class k: a call of either name on a receiver typed
@@ -7352,7 +7364,7 @@ void new_inits_free(Compiler *c) {
 /* A construction site of the census: node id builds an instance of class
    ci, and with own of each class below it; NEW_ANY, of any class its
    receiver may hold at run time; NEW_ANY_EXC, of any exception class. */
-struct NewSite { int id, ci, own; };
+struct NewSite { int id, ci, own, ar; };
 enum { NEW_ANY = -1, NEW_ANY_EXC = -2 };
 int cplan_new_class(Compiler *c, int id, int *own);
 static int ct_raise_class(Compiler *c, int id, int *val);
@@ -7364,35 +7376,48 @@ static int ct_raise_class(Compiler *c, int id, int *val);
    below) and each Kernel#raise of a class (ct_raise_class, NEW_ANY_EXC for
    a value). By the nodes' shapes alone, reached or not: no type, so a
    reader in the type fixpoint may ask. */
+static void new_census_push(struct NewInits *m, int *cap, struct NewSite s) {
+  SP_VEC_ENSURE(m->sites, *cap, m->nsites + 1, 16);
+  m->sites[m->nsites++] = s;
+}
 static void new_census(Compiler *c, struct NewInits *m) {
   const NodeTable *nt = c->nt;
-  int cap = 0, val = 0;
+  int cap = 0;
   m->nsites = 0;
-  for (int id = 0; id < nt->count; id++) {
-    struct NewSite s = { id, NEW_ANY, 0 };
-    int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-    if (comp_super_is_class_new(c, id)) s = (struct NewSite){ id, comp_scope_of(c, id)->class_id, 1 };
-    else if (nt_kind(nt, id) != NK_CallNode) continue;
-    else if (nt_name_is(nt, id, SYM_NEW)) {
-      int ci = cplan_new_class(c, id, &s.own);
-      if (ci < 0 && (r < 0 || !class_recv_may_be_dynamic(c, r))) continue;
-      if (ci >= 0) s.ci = ci;
+  static const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int ki = 0; ki < 2; ki++) {
+    NT_FOREACH_KIND(nt, sk[ki], id) {
+      if (comp_super_is_class_new(c, id))
+        new_census_push(m, &cap, (struct NewSite){ id, comp_scope_of(c, id)->class_id, 1, ver_ctor_count(c, id) });
     }
-    else if (cplan_kernel_raise(c, id, -1, -1)) {
-      int xc = ct_raise_class(c, id, &val);
+  }
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    struct NewSite s = { id, NEW_ANY, 0, -2 };
+    int r = nt_ref(nt, id, "receiver");
+    int ci = cplan_new_class(c, id, &s.own);
+    if (ci < 0 && (r < 0 || !class_recv_may_be_dynamic(c, r))) continue;
+    if (ci >= 0) s.ci = ci;
+    s.ar = ver_call_n(c, id, "initialize");
+    new_census_push(m, &cap, s);
+  }
+  static const char *const rnames[2] = { "raise", "fail" };
+  for (int ri = 0; ri < 2; ri++) {
+    for (int id = an_calls_named_first(c, rnames[ri]); id >= 0; id = an_calls_named_next(id)) {
+      if (!cplan_kernel_raise(c, id, -1, -1)) continue;
+      int val = 0, xc = ct_raise_class(c, id, &val);
       if (xc < 0 && !val) continue;
-      s.ci = xc >= 0 ? xc : NEW_ANY_EXC;
+      int a = nt_ref(nt, id, "arguments"), ac = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+      int ar = nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) ? -1 : ac > 1;
+      new_census_push(m, &cap, (struct NewSite){ id, xc >= 0 ? xc : NEW_ANY_EXC, 0, ar });
     }
-    else continue;
-    SP_VEC_ENSURE(m->sites, cap, m->nsites + 1, 16);
-    m->sites[m->nsites++] = s;
   }
 }
 /* Does a site of the census build an instance of class k where the plan
    answers no initialize of the program's (cplan_hook_target: one that
    comes later), or the entry of its count over k's versions where none
    may be made yet, whose else arm answers BasicObject's
-   (new_init_entry_none)? Such an instance has none of what k's initialize
+   (new_init_entry_none_ar)? Such an instance has none of what k's initialize
    sets. */
 static int new_census_none(Compiler *c, struct NewInits *m, int k) {
   if (m->nsites < 0) new_census(c, m);
@@ -7401,8 +7426,8 @@ static int new_census_none(Compiler *c, struct NewInits *m, int k) {
     const struct NewSite *s = &m->sites[i];
     int builds = s->ci == NEW_ANY ? 1 : s->ci == NEW_ANY_EXC ? class_is_exc_subclass(c, k) :
                  k == s->ci || (s->own && is_descendant(c, k, s->ci));
-    int ar;
-    if (builds && (cplan_hook_target(c, s->id, k, "initialize", NULL) < 0 || new_init_entry_none(c, s->id, k, mi, &ar))) return 1;
+    if (builds && (cplan_hook_target_ctor(c, s->id, k, "initialize", s->ar, NULL) < 0 ||
+                   new_init_entry_none_ar(c, s->id, k, mi, s->ar, NULL))) return 1;
   }
   return 0;
 }
@@ -10707,6 +10732,27 @@ int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned
   if (!is_new_name(name)) return call_target(c, id, ci, name, CT_CMETHOD | flags, NULL);
   return (flags & CT_OWN) && call_target(c, -1, ci, name, CT_CMETHOD | CT_OWN, NULL) < 0 ? -1 : cplan_user_new(c, id, ci);
 }
+/* `name`, or self.name / self.to_s / self.inspect, in a class method body
+   with no class method of that name: codegen answers the class's name as
+   bytes (sp_class_name_or_nil, or a literal), never a String handle, even
+   where the plan took the call for a dispatch over the program's own
+   instance methods of that name (an implicit self typed as a boxed value). */
+int call_is_cmethod_class_name(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  nt_call_args(nt, id, &argc);
+  if (!name || argc != 0) return 0;
+  if (recv < 0 ? !is_class_name_name(name) :
+      !(is_name_reader(name) && nt_kind(nt, recv) == NK_SelfNode &&
+        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))   /* a singleton class's is its own */
+    return 0;
+  Scope *encl = comp_scope_of(c, id);
+  return encl && encl->is_cmethod && encl->class_id >= 0 &&
+         cplan_cmethod_target(c, id, encl->class_id, name, 0) < 0;
+}
+
 /* See call_plan.h. */
 int cplan_method_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml) {
   return call_target(c, id, cls, name, flags, ml);
@@ -30258,17 +30304,22 @@ static void ver_need(Compiler *c, int id, const char *nm, int k, unsigned flags,
    copy's class in the name chain, for ct_version_classes. */
 static void ver_entries_index(Compiler *c) {
   unsigned nb = 16;
-  free(c->ver_ix); free(c->ver_ix_next); free(c->ver_names); free(c->ver_names_next);
+  free(c->ver_ix); free(c->ver_ix_next); free(c->ver_names); free(c->ver_names_next); free(c->ver_init_cls);
   while (nb < 2u * (unsigned)c->nver_entries) nb *= 2;
   c->ver_ix_nb = nb;
   c->ver_ix_n = c->nver_entries;
+  c->ver_init_ncls = c->nclasses;
   c->ver_ix = sp_xmalloc(sizeof(int) * nb);
   c->ver_names = sp_xmalloc(sizeof(int) * nb);
   c->ver_ix_next = sp_xmalloc(sizeof(int) * ((size_t)c->nver_entries + 1));
   c->ver_names_next = sp_xmalloc(sizeof(int) * ((size_t)c->nver_entries + 1));
+  c->ver_init_cls = c->nclasses > 0 ? sp_xcalloc((size_t)c->nclasses, 1) : NULL;
   for (unsigned b = 0; b < nb; b++) c->ver_ix[b] = c->ver_names[b] = -1;
   for (int i = c->nver_entries - 1; i >= 0; i--) {   /* (backwards: a chain answers the first entry first) */
     const struct VerEntry *e = &c->ver_entries[i];
+    if (e->guard == VER_ENTRY_CHAIN && e->from == 0 && !e->sg && e->face == VF_NONE &&
+        e->cls >= 0 && e->cls < c->ver_init_ncls && is_initialize_name(e->name))
+      c->ver_init_cls[e->cls] = 1;
     unsigned b = ver_key_hash(e->cls, e->sg, e->name, e->ar) % nb, m = sp_strhash(e->name) % nb;
     c->ver_ix_next[i] = c->ver_ix[b];
     c->ver_ix[b] = i;

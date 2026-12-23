@@ -696,6 +696,26 @@ static int elab_block_call(Compiler *c, int n) {
   int runs = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? elab_block_when(c, n, 0) : ELAB_BLK_LATER;
   return runs == ELAB_BLK_NOW || (runs == ELAB_BLK_ASSUMED && !elab_opens_frame(nt, n));
 }
+/* Is n such a call, or a call or a literal whose receiver, arguments or elements hold one, `Box.new(2.times { })`,
+   `[2.times { }]` (the parts elab_child takes onto the path for it)? */
+static int elab_holds_block_call(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 32) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_CallNode) {
+    if (elab_block_call(c, n) || elab_holds_block_call(c, nt_ref(nt, n, "receiver"), depth + 1)) return 1;
+    int ac = 0;
+    const int *av = nt_call_args(nt, n, &ac);
+    for (int i = 0; i < ac; i++) if (elab_holds_block_call(c, av[i], depth + 1)) return 1;
+    return 0;
+  }
+  if (k == NK_AssocNode) return elab_holds_block_call(c, nt_ref(nt, n, "value"), depth + 1);
+  if (k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode) return 0;
+  int m = 0;
+  const int *el = nt_arr(nt, n, "elements", &m);
+  for (int i = 0; i < m; i++) if (elab_holds_block_call(c, el[i], depth + 1)) return 1;
+  return 0;
+}
 /* A written value on the statement's path: a call's (its block), a require's (its file), the parts of `x rescue y`,
    a write's (`s = t = v`), and the bodies of a parenthesized list or a compound statement (`x = begin ... end`,
    `x = if c then ... end`), and a literal's elements (`x = [2.times { ... }]`), which run where the write stands as
@@ -877,17 +897,13 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
       if (!spine) break;
       if (ch == nt_ref(nt, p, "rescue_expression")) q.may = q.fmay = 1;
       return elab_value_pos(nt, ch, q);
-    case NK_ArgumentsNode: {   /* (a call's argument on the path, below; a literal or a call, whose parts may hold one) */
-      NodeKind ck = nt_kind(nt, ch);
-      if (spine && (elab_block_call(c, ch) || ck == NK_ArrayNode || ck == NK_HashNode || ck == NK_KeywordHashNode ||
-                    ck == NK_CallNode))
-        q.kind = EP_SPINE;
+    case NK_ArgumentsNode:   /* (a call's argument on the path, below; a literal or a call whose parts hold one) */
+      if (spine && elab_holds_block_call(c, ch, 0)) q.kind = EP_SPINE;
       break;
-    }
     /* (an element of a literal, `[2.times { ... }]`, `{a: 2.times { ... }}`, runs where the statement stands, as a
        call's argument does: a block it runs at once, a body that runs again, LrStmt.rep) */
     case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode:
-      if (spine) q.kind = EP_SPINE;
+      if (spine && (k == NK_AssocNode ? ch == nt_ref(nt, p, "value") : 1) && elab_holds_block_call(c, ch, 0)) q.kind = EP_SPINE;
       break;
     case NK_CallNode: {
       /* a call with a block among a call's receiver and arguments on a
@@ -900,11 +916,9 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
         /* (...as does an if's value it is called on, `(if c ... end).tap { }`) */
         /* (...and a call whose block is a frame, `K.class_eval { def m = 1 }.itself`, which the statement's frame
            takes: lr_frame_call_recv) */
-        /* (...and any call, whose receiver or arguments may hold one, `Box.new(2.times { ... }).v`, or a literal,
+        /* (...and a call whose receiver or arguments hold one, `Box.new(2.times { ... }).v`, or a literal,
            `[2.times { ... }].size`) */
-        if (elab_block_call(c, ch) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
-            nt_kind(nt, ch) == NK_CallNode ||
-            nt_kind(nt, ch) == NK_ArrayNode || nt_kind(nt, ch) == NK_HashNode ||
+        if (elab_holds_block_call(c, ch, 0) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
             nt_kind(nt, ch) == NK_UnlessNode || (nt_kind(nt, ch) == NK_CallNode && lr_frame_call_recv(nt, p) == ch))
           q.kind = EP_SPINE;
         break;

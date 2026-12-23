@@ -5369,6 +5369,15 @@ static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
       (a.tag == SP_TAG_OBJ && a.cls_id < 0 && a.cls_id != SP_BUILTIN_REGEX && !sp_rbval_is_string(a)))
     sp_raise_poly_nomethod("=~", a);
 }
+/* ...and its operand beside a String or a Symbol: `"a" =~ x` is `x =~ "a"` for one that is no Regexp. own: a class of
+   the program's defines =~, so an object and a class pass */
+static SP_UNUSED void sp_poly_match_operand_chk(sp_RbVal a, sp_RbVal b, int own) {
+  if (!sp_rbval_is_string(a) && a.tag != SP_TAG_SYM) return;
+  if (b.tag == SP_TAG_NIL || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_REGEX)) return;
+  if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) sp_raise_cls("TypeError", "type mismatch: String given");
+  if (own && ((b.tag == SP_TAG_OBJ && b.cls_id >= 0) || b.tag == SP_TAG_CLASS)) return;
+  sp_raise_poly_nomethod("=~", b);
+}
 /* ...for a method called with no argument (`x.size` on a boxed nil): the
    NoMethodError's receiver is the value and its args an empty list, as the
    typed nil receiver's (sp_nil_recv) */

@@ -13992,7 +13992,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     g_cg.self.ie_rself_on = sv_on;
   }
   int rself_boxed = rself_src.p && (from_boxed || own_proc || (g_cg.self.self && text_names_ident(rself_src.p, g_cg.self.self)));
-  const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
+  /* (a reopened exception class has no struct of its own: its methods take the sp_Exception) */
+  const char *self_cls = !cap_self ? NULL : class_is_exc_reopen(c, scls) ? "Exception" : c->classes[scls].c_name;
   /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
      scalar (emit_method_signature): captured by value, with nothing to mark */
   const char *self_sc = NULL;

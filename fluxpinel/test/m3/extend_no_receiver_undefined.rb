@@ -49,3 +49,29 @@ class Plain
   def go = extend(Hi)
 end
 shown { Plain.new.go.hi }
+
+# NoMethodError#args has the arguments, also at the top level
+def args
+  yield
+rescue NoMethodError => e
+  p e.args
+end
+args { Gone.new.go }
+args { Below.new.again }
+[Array, Hash, StandardError].each do |k|
+  c = Class.new(k) do
+    undef_method :extend
+    def go = extend(Hi)
+    def blk = extend(Hi) { 1 }
+  end
+  args { c.new.go }
+  args { c.new.blk }
+end
+
+class << self
+  undef_method :extend
+end
+shown { extend(Hi) }
+args { extend(Hi) }
+args { extend(Hi) { 1 } }
+p singleton_class.include?(Hi)

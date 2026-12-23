@@ -1872,6 +1872,7 @@ int cplan_limits_cleared(Compiler *c, int id);
 void cplan_limits_clear(Compiler *c, int id);
 /* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
+int cplan_late_sclass(Compiler *c, int sclass);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
    run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);

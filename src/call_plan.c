@@ -20662,6 +20662,14 @@ const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap) {
   const char *why = feature_limit(c, id, &stop, &lx, buf, cap);
   return why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why) ? why : NULL;
 }
+/* Is sclass a `class << k` of a local, in a method only a send of a computed
+   name calls? k has no type there, as in late_mixin_limit; the statement
+   raises where it runs. */
+int cplan_late_sclass(Compiler *c, int sclass) {
+  int ex = nt_ref(c->nt, sclass, "expression");
+  int sc = sclass < c->node_cap ? c->nscope[sclass] : -1;
+  return ex >= 0 && nt_kind(c->nt, ex) == NK_LocalVariableReadNode && sc > 0 && an_scope_send_only(c, sc);
+}
 int cplan_refused_at(const Compiler *c, int id) {
   int at = (int)nt_int(c->nt, id, "core_extend_site", 0) - 1;
   return at >= 0 ? at : id;

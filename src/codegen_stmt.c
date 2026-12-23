@@ -23066,6 +23066,13 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
         return;
       }
     }
+    if (cplan_late_sclass(c, id)) {
+      warn_unrouted_call(c, id, "`class << obj` in a method only a send of a computed name calls,");
+      emit_indent(b, indent);
+      buf_puts(b, "sp_raise_unrouted(\"NotImplementedError\", \"spinel: `class << obj` on an object of no known class "
+                  "is not supported (see docs/limitations.md)\");\n");
+      return;
+    }
     unsupported(c, id, "singleton class on arbitrary object");
   }
   else emit_class_definition(c, id, b, indent);

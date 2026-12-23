@@ -41,6 +41,8 @@ static struct {
   sp_user_binop_fn binop;
   sp_user_coerce_fn coerce;
   sp_obj_cmp_fn cmp;
+  sp_obj_hash_fn hash;
+  sp_obj_eql_fn eql;
 } fx_kernel_hooks;
 
 #ifndef FX_KERNEL
@@ -417,6 +419,8 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.binop = sp_user_binop_hook;
   fx_kernel_hooks.coerce = sp_user_coerce_hook;
   fx_kernel_hooks.cmp = sp_obj_cmp_hook;
+  fx_kernel_hooks.hash = sp_obj_hash_hook;
+  fx_kernel_hooks.eql = sp_obj_eql_hook;
 #else
   sp_sym_name_fn = sp_sym_to_s;
   sp_stack_overflow_raise_fn = sp_raise_stack_overflow;

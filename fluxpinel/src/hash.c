@@ -869,8 +869,11 @@ static int fx_array_hash(sp_RbVal r, const char *name, int argc, sp_RbVal *out) 
 /* The hash of Object for an object of the program. */
 static sp_int fx_identity_hash(sp_RbVal v) { return (sp_int)(uintptr_t)v.v.p; }
 
-/* A user object hashes by its hash method, else by identity. */
+/* A user object hashes by its hash method, else by identity. An object of
+   the kernel hashes as the kernel's own code hashes it: its Hashes use this
+   hook too. */
 static sp_int fx_hook_hash(int cls_id, void *p) {
+  if (fx_kernel_cls(cls_id) && fx_kernel_hooks.hash) return fx_kernel_hooks.hash(cls_id, p);
   sp_RbVal obj = sp_box_obj(p, cls_id);
   if (!fx_is_fx_object(obj)) return fx_identity_hash(obj);
   SP_GC_ROOT_RBVAL(obj);
@@ -884,8 +887,10 @@ static sp_int fx_hook_hash(int cls_id, void *p) {
   return sp_rbval_hash_key(h);
 }
 
-/* A user object is eql? by its eql? method, else by identity. */
+/* A user object is eql? by its eql? method, else by identity; one of the
+   kernel, as the kernel compares it. */
 static sp_bool fx_hook_eql(int cls_id, void *a, void *b) {
+  if (fx_kernel_cls(cls_id) && fx_kernel_hooks.eql) return fx_kernel_hooks.eql(cls_id, a, b);
   sp_RbVal x = sp_box_obj(a, cls_id), y = sp_box_obj(b, cls_id);
   if (a == b) return TRUE;
   if (!fx_is_fx_object(x)) return FALSE;

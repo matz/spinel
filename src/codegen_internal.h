@@ -2159,6 +2159,7 @@ int builtin_class_parent_id(int id);   /* analyze_util.c */
 int is_builtin_class_name(const char *n);
 int process_rlimit_const(const char *n);
 int process_clock_const(const char *n);
+const char *process_platform_const_at(int i);
 int is_builtin_module_name(const char *n);
 int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
@@ -3107,7 +3108,10 @@ void emit_call(Compiler *c, int id, Buf *b);
 /* The class value of builtin class `name` (codegen_call_class.c): its
    reopening's index when the program reopens it, else its id and name */
 void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
-int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
+int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);
+/* codegen_expr.c: the function, made once, that looks a builtin class's constant up by a name known at run time:
+   int f(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out) */
+const char *builtin_const_table_fn(Compiler *c);   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
 void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 /* Does a method of the program's stand behind a record class's own `members` or `keyword_init?` (name)
    for a class value that is no record class (Object's, Kernel's)? Then the sp_cls_* answer is asked of

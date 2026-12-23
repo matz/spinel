@@ -13385,6 +13385,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* likewise a runtime-name const_get (desugar_dynamic_const_get): a class
      or a value, whichever arm the name selects */
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
+  /* (one only a builtin's own constants can answer: desugar_dynamic_const_get_arms) */
+  if (nt_int(nt, id, "dyn_cbt", 0) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
   int bonly = 0;
   int args = nt_ref(nt, id, "arguments");
@@ -14908,9 +14910,18 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    NM it reads (`v::INFINITY` where v is Float, `v::ENOENT` where v is
    Errno): their names into owners and the constant's type into tys, at
    most max; the count. *rt: their one type, or TY_POLY where they differ. */
+static const char *const BUILTIN_CONST_OWNERS[] = { "Errno", "Float", "Math", "Regexp", "Complex", "Encoding", "File",
+                                                     "IO", "Process", NULL };
+/* See compiler.h. */
+const char *builtin_const_owner_at(int i) {
+  return i >= 0 && i < (int)(sizeof BUILTIN_CONST_OWNERS / sizeof *BUILTIN_CONST_OWNERS) ? BUILTIN_CONST_OWNERS[i] : NULL;
+}
+int builtin_owner_named(const char *n) {
+  for (int i = 0; n && BUILTIN_CONST_OWNERS[i]; i++) if (sp_streq(BUILTIN_CONST_OWNERS[i], n)) return 1;
+  return 0;
+}
 int builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt) {
-  static const char *const own[] = { "Errno", "Float", "Math", "Regexp", "Complex", "Encoding", "File", "IO",
-                                     "Process", NULL };
+  const char *const *own = BUILTIN_CONST_OWNERS;
   int n = 0;
   *rt = TY_UNKNOWN;
   for (int i = 0; nm && own[i] && n < max; i++) {
@@ -14947,7 +14958,10 @@ static const char *io_const_recv_name(Compiler *c, int recv) {
    File, IO's SEEK_* and event masks in IO? The own-only lookup (false or
    nil) finds these on the receiver itself. */
 int builtin_io_const_own(Compiler *c, int recv, const char *nm) {
-  const char *rn = io_const_recv_name(c, recv);
+  return builtin_io_const_own_name(c, io_const_recv_name(c, recv), nm);
+}
+/* ...by the receiver's name, IO or File */
+int builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm) {
   if (!rn || !nm || builtin_scoped_const_type(c, -1, "File", nm) == TY_UNKNOWN) return 0;
   if (sp_streq(nm, "SEPARATOR") || sp_streq(nm, "PATH_SEPARATOR") || sp_streq(nm, "ALT_SEPARATOR"))
     return sp_streq(rn, "File");

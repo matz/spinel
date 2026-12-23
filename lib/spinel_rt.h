@@ -8994,6 +8994,9 @@ static SP_O0_INLINE SP_UNUSED int sp_poly_is_warning(sp_RbVal v) {
 void sp_warning_str_cat(void);
 /* Errno.constants: the Errno class names, NOERROR first, then in defs/known_errors.def order */
 sp_PolyArray *sp_errno_constants(void);
+/* Errno's constant N by a name known at run time: its class into *out (that of its number, as Errno::N reads);
+   0 for a name Errno has no constant of */
+int sp_errno_const_class(const char *n, sp_Class *out);
 
 sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s);
 /* A String Range emitter's Array of members or ends reached through a boxed

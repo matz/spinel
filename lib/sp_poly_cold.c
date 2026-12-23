@@ -22547,6 +22547,17 @@ const char *sp_warning_cat_name(sp_RbVal v) {
 void sp_warning_str_cat(void) {
   sp_raise_cls("TypeError", SPL("wrong argument type String (expected Symbol)"));
 }
+/* See spinel_rt.h. */
+int sp_errno_const_class(const char *n, sp_Class *out) {
+  for (int i = 0; n && sp_errno_const_name(i); i++) {
+    if (strcmp(sp_errno_const_name(i), n)) continue;
+    char q[96];
+    snprintf(q, sizeof q, "Errno::%s", n);
+    *out = (sp_Class){-1, sp_errno_class_name((int)sp_errno_num(q))};
+    return 1;
+  }
+  return 0;
+}
 sp_PolyArray *sp_errno_constants(void) {
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   for (int i = 0; sp_errno_const_name(i); i++)

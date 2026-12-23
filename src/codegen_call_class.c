@@ -2209,11 +2209,14 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         char bq[256];
         if (rnm) snprintf(bq, sizeof bq, "%s::%s", rnm, cg_qm);
         /* (a builtin class nested in the receiver: Process::Status) */
-        if (bt == TY_UNKNOWN && rnm && (builtin_class_id(bq) != 0 || is_builtin_class_name(bq) || is_builtin_module_name(bq)))
+        if (bt == TY_UNKNOWN && rnm && (builtin_class_id(bq) != 0 || is_builtin_class_name(bq) || is_builtin_module_name(bq) ||
+                                        is_builtin_exception_name(bq)))
           bt = TY_CLASS;
         if (bt != TY_UNKNOWN) {
           Buf vb = {0};
-          if (bt == TY_CLASS) emit_builtin_class_value(c, bq, &vb);
+          /* (Errno::EWOULDBLOCK is Errno::EAGAIN where the two share a number) */
+          const char *ecn = bt == TY_CLASS ? errno_canonical_name(bq) : NULL;
+          if (bt == TY_CLASS) emit_builtin_class_value(c, ecn ? ecn : bq, &vb);
           else emit_builtin_scoped_const(c, recv, rnm, cg_qm, &vb);
           emit_boxed_text(c, bt, vb.p, b);
           free(vb.p);

@@ -15,6 +15,7 @@ end
 s = K.new.method(:m).super_method.super_method
 p s.nil?
 p((s.owner rescue $!.message))
+p((s.original_name rescue $!.message))
 p((s.source_location.class rescue $!.message))
 p((s.arity rescue $!.message))
 p((s.parameters rescue $!.message))

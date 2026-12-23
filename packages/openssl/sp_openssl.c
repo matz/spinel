@@ -811,9 +811,7 @@ sp_int sp_ssl_proto_check(sp_int min, sp_int max) {
    not that, and not one rule: 3.x looks at the CN unless there is a DNS name
    (so beside an IP address too), and 4 never does unless asked. So the leaf
    is looked at before the chain is verified, and the check told which. */
-static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
-  (void)arg;
-  X509 *leaf = X509_STORE_CTX_get0_cert(sctx);
+static unsigned int sp_ssl_host_flags(X509 *leaf) {
   int named = 0;
   GENERAL_NAMES *gens = leaf ? X509_get_ext_d2i(leaf, NID_subject_alt_name, NULL, NULL) : NULL;
   for (int i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
@@ -821,10 +819,153 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
     if (type == GEN_DNS || type == GEN_IPADD) named = 1;
   }
   GENERAL_NAMES_free(gens);
+  return X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
+         (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT);
+}
+
+static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
+  (void)arg;
   X509_VERIFY_PARAM_set_hostflags(X509_STORE_CTX_get0_param(sctx),
-                                  X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
-                                  (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT));
+                                  sp_ssl_host_flags(X509_STORE_CTX_get0_cert(sctx)));
   return X509_verify_cert(sctx);
+}
+
+/* ---- SSLContext#verify_callback ----
+
+   OpenSSL calls the per-certificate verify callback for each certificate of
+   the chain with preverify_ok and the store context, and the answer it
+   gives is that certificate's result, whatever preverify_ok said. CRuby's
+   ossl_ssl_verify_callback does the same: a truthy answer accepts the
+   certificate, and a falsy one rejects it, with X509_V_ERR_CERT_REJECTED
+   where the certificate had passed. The Ruby side is reached through a
+   dispatcher given the token of the connection (a token of 0 is no
+   callback) and the address of a call record on this C stack. The record
+   holds the store context, preverify_ok and the answer, and the accessors
+   below read it by that address, so a callback that yields to another fiber
+   reads its own record. The record is valid only while its callback runs. */
+
+typedef struct {
+  X509_STORE_CTX *store;
+  int             ok;
+  int             result;
+} sp_ssl_vcall;
+
+static void (*sp_ssl_verify_dispatcher)(int64_t, int64_t);
+static int sp_ssl_verify_idx = -1;
+static SP_THREAD_LOCAL unsigned char *sp_ssl_vder;
+
+void sp_ssl_set_verify_dispatcher(void (*f)(int64_t, int64_t)) {
+  SP_ATOMIC_STORE(&sp_ssl_verify_dispatcher, f, __ATOMIC_RELEASE);
+}
+
+static int sp_ssl_verify_index(void) {
+  int idx = SP_ATOMIC_LOAD(&sp_ssl_verify_idx, __ATOMIC_ACQUIRE);
+  if (idx < 0) {
+    int fresh = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+    int none = -1;
+    if (SP_ATOMIC_CAS(&sp_ssl_verify_idx, &none, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) idx = fresh;
+    else idx = SP_ATOMIC_LOAD(&sp_ssl_verify_idx, __ATOMIC_ACQUIRE);
+  }
+  return idx;
+}
+
+typedef struct {
+  void    (*fn)(int64_t, int64_t);
+  int64_t   token;
+  int64_t   slot;
+} sp_ssl_verify_call;
+
+static void sp_ssl_verify_trampoline(void *p) {
+  sp_ssl_verify_call *a = (sp_ssl_verify_call *)p;
+  a->fn(a->token, a->slot);
+}
+
+static int sp_ssl_verify_cb(int ok, X509_STORE_CTX *sctx) {
+  SSL *ssl = X509_STORE_CTX_get_ex_data(sctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+  SSL_CTX *ctx = ssl ? SSL_get_SSL_CTX(ssl) : NULL;
+  int64_t token = ctx ? (int64_t)(intptr_t)SSL_CTX_get_ex_data(ctx, sp_ssl_verify_index()) : 0;
+  if (token == 0) return ok;
+  void (*dispatcher)(int64_t, int64_t) = SP_ATOMIC_LOAD(&sp_ssl_verify_dispatcher, __ATOMIC_ACQUIRE);
+  if (!dispatcher) {
+    if (ok) X509_STORE_CTX_set_error(sctx, X509_V_ERR_CERT_REJECTED);
+    return 0;
+  }
+  sp_ssl_vcall st = { sctx, ok, 0 };
+  sp_ssl_verify_call call = { dispatcher, token, (int64_t)(intptr_t)&st };
+  sp_exc_guard_state exit_state;
+  memset(&exit_state, 0, sizeof exit_state);
+  int exited = sp_exc_call_guarded(sp_ssl_verify_trampoline, &call, &exit_state);
+  if (!exited && st.result) {
+    if (X509_STORE_CTX_get_error(sctx) != X509_V_OK) X509_STORE_CTX_set_error(sctx, X509_V_OK);
+    return 1;
+  }
+  if (ok) X509_STORE_CTX_set_error(sctx, X509_V_ERR_CERT_REJECTED);
+  return 0;
+}
+
+/* The call record at address s, or NULL for a record that is no longer live */
+static sp_ssl_vcall *sp_ssl_vcall_at(sp_int s) {
+  return s ? (sp_ssl_vcall *)(intptr_t)s : NULL;
+}
+
+sp_int sp_ssl_vstore_ok(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? st->ok : 0;
+}
+
+sp_int sp_ssl_vstore_error(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? X509_STORE_CTX_get_error(st->store) : 0;
+}
+
+void sp_ssl_vstore_set_error(sp_int s, sp_int e) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  if (st) X509_STORE_CTX_set_error(st->store, (int)e);
+}
+
+const char *sp_ssl_vstore_error_string(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return X509_verify_cert_error_string(st ? X509_STORE_CTX_get_error(st->store) : 0);
+}
+
+sp_int sp_ssl_vstore_depth(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? X509_STORE_CTX_get_error_depth(st->store) : 0;
+}
+
+static const char *sp_ssl_vstore_der_out(X509 *x) {
+  int n = x ? i2d_X509(x, NULL) : 0;
+  if (n <= 0) { sp_ffi_bin_len = 0; return ""; }
+  unsigned char *buf = realloc(sp_ssl_vder, (size_t)n);
+  if (!buf) { sp_ffi_bin_len = 0; return ""; }
+  sp_ssl_vder = buf;
+  unsigned char *q = buf;
+  if (i2d_X509(x, &q) != n) { sp_ffi_bin_len = 0; return ""; }
+  sp_ffi_bin_len = n;
+  return (const char *)buf;
+}
+
+const char *sp_ssl_vstore_cert_der(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return sp_ssl_vstore_der_out(st ? X509_STORE_CTX_get_current_cert(st->store) : NULL);
+}
+
+sp_int sp_ssl_vstore_chain_len(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  STACK_OF(X509) *chain = st ? X509_STORE_CTX_get0_chain(st->store) : NULL;
+  return chain ? sk_X509_num(chain) : 0;
+}
+
+const char *sp_ssl_vstore_chain_der(sp_int s, sp_int i) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  STACK_OF(X509) *chain = st ? X509_STORE_CTX_get0_chain(st->store) : NULL;
+  if (!chain || i < 0 || i >= sk_X509_num(chain)) { sp_ffi_bin_len = 0; return ""; }
+  return sp_ssl_vstore_der_out(sk_X509_value(chain, (int)i));
+}
+
+void sp_ssl_vstore_set_result(sp_int s, sp_int r) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  if (st) st->result = r ? 1 : 0;
 }
 
 #if !defined(_WIN32)
@@ -1085,6 +1226,8 @@ static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **pat
           SSL_CTX_set_options(ctx, (uint64_t)strtoull(val, NULL, 10));
           break;
         case 't': SSL_CTX_set_timeout(ctx, strtol(val, NULL, 10)); break;
+        case 'd': SSL_CTX_set_verify_depth(ctx, (int)strtol(val, NULL, 10)); break;
+        case 'v': SSL_CTX_set_ex_data(ctx, sp_ssl_verify_index(), (void *)(intptr_t)strtoll(val, NULL, 10)); break;
         case 'm': SSL_CTX_set_session_cache_mode(ctx, strtol(val, NULL, 10)); break;
         case 'f': free(*file); *file = sp_ssl_unhex(val, NULL); break;
         case 'p': free(*path); *path = sp_ssl_unhex(val, NULL); break;
@@ -1230,7 +1373,7 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
         return -1;
       }
     }
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, sp_ssl_verify_cb);
   } else {
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
   }
@@ -1525,6 +1668,21 @@ const char *sp_ssl_peer_subject(sp_int h) {
    peer sent none -- a client a server did not ask, or no handshake yet --
    and SSLSocket#peer_cert answers nil for that, as CRuby's does. */
 static SP_TLS sp_x509_out sp_ssl_peer_out;
+
+/* SSLSocket#post_connection_check: does the peer's certificate name `host`, an
+   address or a DNS name? 0 also where the peer sent none. */
+sp_int sp_ssl_check_host(sp_int h, const char *host) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  size_t len = host ? sp_str_byte_len(host) : 0;
+  X509 *cert;
+  int ok;
+  /* (a leading "." reads as any subdomain to X509_check_host) */
+  if (!c || len == 0 || host[0] == '.' || memchr(host, '\0', len) != NULL || !(cert = SP_SSL_PEER_CERT(c->ssl))) return 0;
+  ok = X509_check_ip_asc(cert, host, 0) == 1 ||
+       X509_check_host(cert, host, len, sp_ssl_host_flags(cert), NULL) == 1;
+  X509_free(cert);
+  return ok;
+}
 
 const char *sp_ssl_peer_cert(sp_int h) {
   sp_ssl_conn *c = sp_ssl_at(h);
@@ -2492,6 +2650,82 @@ const char *sp_aes_ctr(const char *name, const char *key, const char *iv,
   sp_ctr_last_c = c;
   out[n] = 0;
   sp_str_set_len(out, n);
+  return sp_str_as_binary(out);
+}
+
+/* ---------- AES-CBC, one stateless call per block batch or final ----------
+
+   CBC encrypts or decrypts complete 16-byte blocks with padding disabled in
+   #update (passing the previous ciphertext block as the chaining IV), and
+   finishes the tail in #final with the caller's padding mode (PKCS#7 by
+   default). Returns 0x01 || output on success so an empty plaintext remains
+   distinct from "" (failure, with the reason in sp_ssl_last_error).
+
+   Same rule as sp_gcm_by_name and sp_ctr_by_name: the three names are the
+   gate, not whatever EVP knows. */
+static SP_TLS const EVP_CIPHER *sp_cbc_ciphers[3];
+static SP_TLS EVP_CIPHER_CTX *sp_cbc_ctx;
+
+static const EVP_CIPHER *sp_cbc_by_name(const char *name) {
+  int slot = -1;
+  if (strcmp(name, "aes-128-cbc") == 0) slot = 0;
+  else if (strcmp(name, "aes-192-cbc") == 0) slot = 1;
+  else if (strcmp(name, "aes-256-cbc") == 0) slot = 2;
+  else return NULL;
+  const EVP_CIPHER *c = sp_cbc_ciphers[slot];
+  if (!c) {
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+    static const char *const names[3] = { "AES-128-CBC", "AES-192-CBC", "AES-256-CBC" };
+    c = EVP_CIPHER_fetch(NULL, names[slot], NULL);
+#else
+    c = slot == 0 ? EVP_aes_128_cbc() : slot == 1 ? EVP_aes_192_cbc() : EVP_aes_256_cbc();
+#endif
+    if (c) sp_cbc_ciphers[slot] = c;
+  }
+  return c;
+}
+
+const char *sp_aes_cbc(const char *name, const char *key, const char *iv,
+                       const char *data, sp_int encrypt, sp_int padding) {
+  SP_GC_ROOT_STR(key);
+  SP_GC_ROOT_STR(iv);
+  SP_GC_ROOT_STR(data);
+  const EVP_CIPHER *c = sp_cbc_by_name(name);
+  size_t n = sp_str_byte_len(data);
+  EVP_CIPHER_CTX *ctx;
+  char *out;
+  int ulen = 0, flen = 0, ok;
+
+  sp_ssl_errbuf[0] = 0;
+  if (!c) { sp_ssl_note("unsupported cipher"); return sp_str_from_bytes("", 0); }
+  if ((int)sp_str_byte_len(key) != EVP_CIPHER_key_length(c) || sp_str_byte_len(iv) != 16) {
+    sp_ssl_note("key or iv is not the cipher's length");
+    return sp_str_from_bytes("", 0);
+  }
+  if (n > INT_MAX - 16) {
+    sp_ssl_note("AES-CBC length out of range");
+    return sp_str_from_bytes("", 0);
+  }
+  if (!sp_cbc_ctx && !(sp_cbc_ctx = EVP_CIPHER_CTX_new())) {
+    sp_ssl_note("EVP_CIPHER_CTX_new");
+    return sp_str_from_bytes("", 0);
+  }
+  ctx = sp_cbc_ctx;
+  out = sp_str_alloc(n + 17);
+  out[0] = 1;
+  ok = EVP_CipherInit_ex(ctx, c, NULL, (const unsigned char *)key, (const unsigned char *)iv, encrypt ? 1 : 0) &&
+       EVP_CIPHER_CTX_set_padding(ctx, padding ? 1 : 0) &&
+       (n == 0 || EVP_CipherUpdate(ctx, (unsigned char *)out + 1, &ulen, (const unsigned char *)data, (int)n)) &&
+       EVP_CipherFinal_ex(ctx, (unsigned char *)out + 1 + ulen, &flen);
+  if (!ok) {
+    EVP_CIPHER_CTX_reset(ctx);
+    OPENSSL_cleanse(out, n + 17);
+    sp_ssl_note(encrypt ? "AES-CBC encrypt failed" : "bad decrypt");
+    return sp_str_from_bytes("", 0);
+  }
+  size_t total = (size_t)ulen + (size_t)flen;
+  out[total + 1] = 0;
+  sp_str_set_len(out, total + 1);
   return sp_str_as_binary(out);
 }
 
@@ -4124,7 +4358,7 @@ static SSL_CTX *sp_ssl_build_server_ctx(const char *chain, const char *curve, co
   if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return NULL; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return NULL; }
-  SSL_CTX_set_verify(ctx, (int)verify, NULL);
+  SSL_CTX_set_verify(ctx, (int)verify, sp_ssl_verify_cb);
   if (cert_store.tag != SP_TAG_NIL) {
     sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
     if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);

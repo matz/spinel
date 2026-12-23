@@ -24,6 +24,9 @@ struct sockaddr_in6 { sa_family_t sin6_family; in_port_t sin6_port; uint32_t sin
 #define INET_ADDRSTRLEN  16
 #define INET6_ADDRSTRLEN 46
 #define IPV6_V6ONLY 26
+#if !defined(htonl) && !defined(__htonl) && __has_include(<arpa/inet.h>)
+#include <arpa/inet.h>
+#endif
 #ifndef htonl
 static inline uint32_t htonl(uint32_t x) { return __htonl(x); }
 static inline uint16_t htons(uint16_t x) { return __htons(x); }

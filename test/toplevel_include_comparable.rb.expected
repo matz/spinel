@@ -1,0 +1,13 @@
+false
+{a: 1, b: 2}
+true
+false
+{a: 1, b: 2}
+true
+Box(3)
+true
+true
+true
+2
+true
+ArgumentError: comparison of Hash with 1 failed

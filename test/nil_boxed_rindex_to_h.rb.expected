@@ -1,0 +1,33 @@
+[:rindex_blk, NoMethodError, "undefined method 'rindex' for nil"]
+[:rindex_arg, NoMethodError, "undefined method 'rindex' for nil"]
+[:rindex_amp, NoMethodError, "undefined method 'rindex' for nil"]
+[:to_h_blk, {}]
+[:to_h_empty, {}]
+[:to_h, {}]
+[:index_blk, NoMethodError, "undefined method 'index' for nil"]
+[:w_rindex, 1]
+[:w_to_h, {1 => 1, 2 => 2}]
+[:safe_rindex, nil]
+[:safe_to_h, nil]
+[:hash_to_h, {1 => :a}]
+[:struct_to_h, {a: 1, b: 2}]
+[:string_rindex, 4]
+[:hash_rindex, NoMethodError, "undefined method 'rindex' for an instance of Hash"]
+[:hash_rindex_pair, NoMethodError, "undefined method 'rindex' for an instance of Hash"]
+[:hash_index, NoMethodError, "undefined method 'index' for an instance of Hash"]
+[:hash_rindex_amp, NoMethodError, "undefined method 'rindex' for an instance of Hash"]
+[:hash_index_amp, NoMethodError, "undefined method 'index' for an instance of Hash"]
+[:hash_find_index, 0]
+[:range_rindex, NoMethodError, "undefined method 'rindex' for an instance of Range"]
+[:range_index, NoMethodError, "undefined method 'index' for an instance of Range"]
+undefined method 'index' for an instance of Pt
+undefined method 'rindex' for an instance of Pt
+1
+undefined method 'index' for an instance of Set
+undefined method 'rindex' for an instance of Set
+1
+undefined method 'index' for an instance of Enumerator
+undefined method 'rindex' for an instance of Enumerator
+1
+1
+0

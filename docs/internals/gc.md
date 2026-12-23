@@ -85,16 +85,17 @@ formality.
 
 ## Marker bytes
 
-`sp_gc_mark` reads `((unsigned char *)obj)[-1]` and dispatches:
+`sp_gc_mark` reads `((unsigned char *)obj)[-1]` and dispatches. The String
+markers are named in `lib/sp_types.h` (`SP_STR_MARKER_*`):
 
-| Byte | Meaning | Action |
-|---|---|---|
-| `0xfe`, `0xfa` | bytes allocated with the handle, mutable or frozen | follow the owner link |
-| `0xfd` | the handle's current payload | mark the owner |
-| `0xf9` | a retired payload still visible through a view | stamp the view and mark the owner |
-| `0xff`, `0xfb` | static bytes | skip |
-| `0xf1` | frozen bytes | skip on the object path. A typed String root can follow an adjacent owner |
-| *anything else* | a GC object | read its object header and mark it |
+| Byte | Name | Meaning | Action |
+|---|---|---|---|
+| `0xfe`, `0xfa` | `HEAP`, `HEAP_FROZEN` | bytes allocated with the handle, mutable or frozen | follow the owner link |
+| `0xfd` | `PAYLOAD` | the handle's current payload | mark the owner |
+| `0xf9` | `RETIRED` | a retired payload still visible through a view | stamp the view and mark the owner |
+| `0xff`, `0xfb` | `STATIC`, `STATIC_HDR` | static bytes | skip |
+| `0xf1` | `FROZEN` | frozen bytes | skip on the object path. A typed String root can follow an adjacent owner |
+| *anything else* | | a GC object | read its object header and mark it |
 
 
 The last row is unconditional: any pointer that reaches `sp_gc_mark` and does

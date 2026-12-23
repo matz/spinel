@@ -4,9 +4,14 @@
 module L
   ffi_source <<~C
     #include <stdlib.h>
+    typedef int (*hcmp)(const void *, const void *);
+    void sort_by_hcmp(void *a, size_t n, size_t w, hcmp f) { qsort(a, n, w, f); }
   C
   ffi_callback :cmp, [:ptr, :ptr], :int
   ffi_func :qsort, [:int_array, :size_t, :size_t, :cmp], :void
+  # the openssl package declares its callback with this keyword
+  ffi_callback :hcmp, [:ptr, :ptr], :int, package_only: true
+  ffi_func :sort_by_hcmp, [:int_array, :size_t, :size_t, :hcmp], :void
   ffi_read_i64 :val, 0
 end
 
@@ -27,3 +32,6 @@ end
 $calls = 0
 L.qsort(nums, nums.size, 8, method(:rcmp))
 puts "sorted again, #{$calls > 0} comparisons"
+$calls = 0
+L.sort_by_hcmp(nums, nums.size, 8, method(:cmp))
+puts "sorted through a package_only type, #{$calls > 0} comparisons"

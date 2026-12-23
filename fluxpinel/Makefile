@@ -125,9 +125,11 @@ endif
 # CRuby: an Integer that overflows becomes a Bignum.
 # HOST_INT_OVERFLOW is the mode of a host build. Fluxpinel and the kernel
 # are one TU there, so it is also the --int-overflow of spinel for the
-# kernel. RAISE is the default of spinel.
+# kernel. PROMOTE is the mode of a binary of xpin (XPIN_INT_OVERFLOW), so
+# make test-host runs the tests in that mode. RAISE is the default of
+# spinel.
 INT_OVERFLOW ?= PROMOTE
-HOST_INT_OVERFLOW ?= RAISE
+HOST_INT_OVERFLOW ?= PROMOTE
 # 1: the threaded runtime, which spinel links for a program that uses
 # threads; its scheduler parks a green thread at sleep and at I/O. 0: the
 # single-threaded runtime. Run `make clean` after a change.

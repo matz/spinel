@@ -2619,7 +2619,6 @@ complex_conversions_boxed
 complex_div_boxed_divisor
 complex_division
 complex_eq_boxed_non_number
-complex_int_part_past_int64
 complex_mul_infinite_part
 complex_nil_arg_and_nomethod
 complex_numerator_denominator
@@ -4382,7 +4381,6 @@ frozen_string_double_shovel
 frozen_string_global_survives_gc
 frozen_string_literal_default
 frozen_string_literal_gc_root
-frozen_string_literal_per_file
 frozen_string_literal_pragma
 frozen_typed_array_from_ivar_push_foreign
 fused_window_with_index_operands

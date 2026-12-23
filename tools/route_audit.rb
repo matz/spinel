@@ -24,9 +24,9 @@
 #
 # Exit status: 0 clean, 1 a lookup to route or list.
 ROOT = File.expand_path("..", __dir__)
-LOOKUP = /\b(comp_method_in_chain|comp_cmethod_in_chain|comp_method_in_class|comp_cmethod_in_class|comp_method_index|comp_name_responders)\s*\(/
+LOOKUP = /\b(comp_method_in_chain|comp_member_in_chain|comp_cmethod_in_chain|comp_method_in_class|comp_cmethod_in_class|comp_method_index|comp_name_responders)\s*\(/
 NAME_ARG = { "comp_method_index" => 1, "comp_name_responders" => 1 }.freeze
-AS_VALUE = /\b(comp_method_in_chain|comp_cmethod_in_chain|comp_method_in_class|comp_cmethod_in_class|comp_method_index|comp_name_responders)\b(?=\s*[:;),}])/
+AS_VALUE = /\b(comp_method_in_chain|comp_member_in_chain|comp_cmethod_in_chain|comp_method_in_class|comp_cmethod_in_class|comp_method_index|comp_name_responders)\b(?=\s*[:;),}])/
 C_KEYWORD = %w[if else while for switch return sizeof do case].freeze
 
 blob = nil   # the git blob prefix (":" the index, "REV:" a revision), or the working tree

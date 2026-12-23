@@ -1,0 +1,4 @@
+class StrictDynNewJob
+  attr_reader id: Integer
+  def initialize: (Integer id, ?up: untyped) ?{ () -> void } -> void
+end

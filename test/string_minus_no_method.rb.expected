@@ -1,0 +1,14 @@
+[NoMethodError, :-, "payload", [3]]
+ArgumentError: argument evaluated
+argument
+[NoMethodError, :-, "payload", [{amount: 2}]]
+[:-, "payload", [2]]
+ArgumentError
+"payload"
+"payload"
+receiver
+argument
+NoMethodError
+:-
+"payload"
+[2]

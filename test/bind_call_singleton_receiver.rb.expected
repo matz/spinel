@@ -1,0 +1,19 @@
+[Sub, 6]
+:receiver
+:argument
+:block
+"singleton method called for a different object"
+:feature
+"singleton method called for a different object"
+[Sub, 6]
+9
+{x: 1, y: 2}
+{x: 2}
+{x: 3}
+2
+:none
+[1]
+[[4, 5]]
+[1, [4, 5]]
+[1, true]
+[1, false]

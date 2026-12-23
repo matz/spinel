@@ -1,0 +1,17 @@
+[Lazy, "lazy FOO"]
+[Lazy, "lazy BAR"]
+[Sub, "sub FOO"]
+[Sub, "sub BAR"]
+[Mid, "base FOO"]
+[Mid, "base BAR"]
+[Base, "base FOO"]
+[Base, "base BAR"]
+[Integer, "uninitialized constant Integer::FOO"]
+[Integer, "uninitialized constant Integer::BAR"]
+[Float, "float FOO"]
+[Float, "float BAR"]
+2.220446049250313e-16
+15
+"lazy BAZ"
+"sub BAZ"
+"float BAZ"

@@ -7,36 +7,47 @@
    object-header convention shared with user classes) and is stamped by the
    compiler-passed constructor argument, which lets a StringIO flow through
    poly values, arrays, and cls_id dispatch like any object. Instances are
-   GC-allocated; the finalizer frees the malloc'd buffer. */
+   GC-allocated, with no finalizer: the bytes are the String handle's. */
 #include "spinel/runtime.h"   /* sp_int, sp_bool, sp_gc_alloc, sp_str_* */
 #include "sp_string.h"        /* sp_String, the shared handle a StringIO may hold */
 
-typedef struct sp_StringIO_s {
-  sp_int cls_id;      /* object header: runtime class id, compiler-stamped */
-  char *buf;           /* malloc'd, grown on demand; freed by the finalizer --
-                          or, while `borrowed`, the constructor's GC string
-                          shared read-only so #string keeps identity (the
-                          first mutation copies it private) */
-  int64_t len, cap, pos, lineno;
-  int closed;          /* the sides it does not take: SIO_NO_READ (1) for an
-                          output-only mode ("w", "a"), SIO_NO_WRITE (2) for
-                          "r"; #close sets both, and #closed? asks for both */
-  int borrowed;
+/* What a StringIO and the copies #dup and #clone make share, as CRuby
+   shares one rb_strio_t among them. */
+typedef struct sp_StringIO_core {
   /* The String the StringIO is opened on, as its shared handle
      (sp_StringIO_new_h): the handle holds the bytes, and buf, len and cap
-     mirror it, read again on each entry since a change to the String
-     through another name moves them. NULL otherwise. */
+     of each StringIO mirror it, read again on each entry since a change to
+     the String through another name moves them. */
   sp_String *str;
-  int ro;              /* no write: 1 opened on a frozen String (even after
-                          #string=), 2 handed one by #string= */
+  int64_t pos, lineno;
+  int ro;              /* no write: its String is a frozen one */
+  int mode;            /* the latest open, #reopen or #string='s: the sides
+                          it leaves out (SIO_NO_READ / SIO_NO_WRITE), for the
+                          copies too, and SIO_APPEND */
   int lock;            /* 1 while a thread writes (sio_lock, threaded build) */
   int enc;             /* the StringIO's own encoding, set by #binmode /
                           #set_encoding: 0 none (its String's), SIO_ENC_BINARY,
                           SIO_ENC_UTF8; 3..6 the UTF-16LE/16BE/32LE/32BE
                           #set_encoding_by_bom found, read as BINARY */
+} sp_StringIO_core;
+
+typedef struct sp_StringIO_s {
+  sp_int cls_id;      /* object header: runtime class id, compiler-stamped */
+  char *buf;           /* the String handle's bytes; or, while `borrowed`, the
+                          constructor's GC string shared read-only so #string
+                          keeps identity (the first mutation copies it
+                          private) */
+  int64_t len, cap;    /* mirrors of the String handle, read again on each entry */
+  int closed;          /* the object's own closed sides: SIO_NO_READ (1),
+                          SIO_NO_WRITE (2). The ones its open mode lacks and
+                          the ones #close, #close_read and #close_write close;
+                          #reopen opens those its mode has. #dup copies them */
+  int borrowed;
+  sp_StringIO_core *sh;   /* shared with the copies #dup and #clone make */
 } sp_StringIO;
 
 sp_StringIO *sp_StringIO_new(sp_int cls_id);
+sp_StringIO *sp_StringIO_dup(sp_StringIO *s);   /* #dup and #clone */
 sp_StringIO *sp_StringIO_new_s(sp_int cls_id, const char *init);
 sp_StringIO *sp_StringIO_new_sm(sp_int cls_id, const char *init, const char *mode);
 sp_StringIO *sp_StringIO_new_si(sp_int cls_id, const char *init, sp_int flags);
@@ -76,6 +87,7 @@ void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d);
 sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e);
 sp_int sp_StringIO_enc(sp_StringIO *s);
 sp_StringIO *sp_StringIO_binmode(sp_StringIO *s);
+void sp_StringIO_attach(sp_StringIO *s, sp_RbVal other);
 void sp_StringIO_restart(sp_StringIO *s, const char *str, sp_int sides, sp_int trunc, sp_int append);
 sp_bool sp_StringIO_eof_p(sp_StringIO *s);
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l);
@@ -109,7 +121,6 @@ void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
-void sp_StringIO_free(void *p);             /* GC finalizer: frees buf */
 void sp_StringIO_scan_gc(void *p);          /* GC scan: what a subclass's scan marks first */
 /* a subclass's `super(...)` in initialize: the constructors' in-place twins */
 void sp_StringIO_init(sp_StringIO *s, sp_int cls_id);

@@ -1,0 +1,3 @@
+4
+"exception_location_set_backtrace.rb:4:in 'Object#raise_here'"
+true

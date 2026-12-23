@@ -1,7 +1,7 @@
 /* analyze_nil.c -- whether an object-typed value may be nil (#7444).
 
    The fact covers an object and a builtin held as a pointer that is NULL
-   for nil (a Symbol, a String, an Array, a Hash, an IO: nil_fact_tracked). One fact,
+   for nil (a Symbol, a String, an Array, a Hash, an IO, a Regexp: nil_fact_tracked). One fact,
    decided once by the analysis: for every node, and for every
    slot a value is read back from (a local, a parameter, a block parameter,
    a global, a constant, an ivar, a method's value), whether the value may
@@ -887,8 +887,8 @@ static int nf_call(NF *f, int v) {
       cls = s && !s->is_cmethod ? s->class_id : -1;
     }
     if (cls >= 0 && call_attr_target(c, -1, cls, nm, 0, NULL)) {
-      char ivn[256];
-      snprintf(ivn, sizeof ivn, "@%s", nm);
+      const char *ivn = NULL;
+      ivn = ivar_name_of(nm);
       return nf_ivar(f, cls, ivn);
     }
   }
@@ -1043,13 +1043,13 @@ static int nf_elem_slot_op(NF *f, int v, int bits) {
   case NK_CallNode: {
     int r = nt_ref(nt, v, "receiver");
     TyKind rt = comp_ntype(c, r);
-    char ivn[256];
+    const char *ivn = NULL;
     MethodLookup rml = { .def_class = -1 };
     if (r < 0 || !ty_is_object(rt) || nt_ref(nt, v, "arguments") >= 0 ||
         !call_attr_target(c, -1, ty_object_class(rt), nm, 0, &rml) || rml.def_class < 0)
       return -1;
     int dc = rml.def_class;
-    snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, ty_object_class(rt), nm));
+    ivn = ivar_name_of(comp_resolve_alias(c, ty_object_class(rt), nm));
     return nf_elem_ivar_op(f, dc, ivn, bits);
   }
   default:
@@ -2093,13 +2093,13 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
       }
     }
     /* an attr writer: its ivar */
-    char base[256];
-    if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && setter_base_name(cn, base, sizeof base)) {
+    const char *base = NULL;
+    if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && (base = setter_base(cn)) != NULL) {
       MethodLookup wml = { .def_class = -1 };
       int dc = -1;
       if (call_attr_target(c, -1, ty_object_class(comp_ntype(c, r)), base, CT_WRITER, &wml) &&
           (dc = wml.def_class) >= 0) {
-        char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
+        const char *ivn = ivar_name_of(base);
         nf_ivar_write(f, dc, ivn, nf_stored(f, av[0], nf_ivar_pin_ty(f, dc, ivn), 1));
         /* the ivar and the written Array are one Array */
         if (nf_elem(f, av[0], 0)) (void)nf_elem_ivar_op(f, dc, ivn, NF_EL_HOLDS);
@@ -2174,6 +2174,17 @@ static void nf_returns(NF *f, int **rets, int *nrets) {
        parameter a box reaches does (mark_nullable_params_of_call) */
     if (why != NFW_NIL && m->ret_rbs_seeded && m->ret_rbs_type != TY_UNKNOWN && nf_tracked(c, m->ret) && nf_ret_boxed(f, m, rets[mi], nrets[mi]))
       why = NFW_NIL;
+    /* A singleton override delegates to its parent on #dup or before the
+       definition runs: nil returned by that parent reaches callers through
+       the override's slot (disqualifying value-type layout and keeping NULL
+       guards on pointer returns). */
+    if (why != NFW_NIL) {
+      const Scope *ps = sg_override_parent(c, m);
+      if (ps) {
+        if (ps->ret == TY_NIL || ps->ret == TY_VOID) why = NFW_NIL;
+        else why = nf_or(why, nf_slot_why(f, &ps->ret_obj_may_nil));
+      }
+    }
     nf_set(f, &m->ret_obj_may_nil, why);
   }
 }
@@ -2400,7 +2411,7 @@ void an_nil_facts(Compiler *c) {
 
 int nil_fact_tracked(TyKind t) {
   return ty_is_object(t) || t == TY_STRING || t == TY_SYMBOL || ty_is_array(t) || ty_is_obj_array(t) ||
-         ty_is_hash(t) || t == TY_IO || t == TY_METHOD;
+         ty_is_hash(t) || t == TY_IO || t == TY_METHOD || t == TY_REGEX;
 }
 
 int nil_fact_node(const Compiler *c, int node) {

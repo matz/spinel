@@ -1,0 +1,7 @@
+1
+NoMethodError
+"hi"
+"hi"
+NoMethodError
+["hi", NoMethodError]
+NoMethodError

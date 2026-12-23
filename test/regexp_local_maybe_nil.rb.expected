@@ -1,0 +1,25 @@
+nil
+false
+false
+true
+false
+false
+[]
+nil
+:not_matched
+/a/
+true
+false
+false
+true
+true
+["ab"]
+0
+:matched
+[false, false]
+[nil]
+:nil_matched
+[true, false]
+["ab"]
+["c"]
+/c/

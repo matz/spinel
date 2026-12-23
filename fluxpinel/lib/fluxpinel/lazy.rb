@@ -54,7 +54,8 @@ class Enumerator
 
       def each
         buf = []
-        @lazy.each do |v|
+        @lazy.each do |*vs|
+          v = vs.size > 1 ? vs : vs[0]
           buf << v
           if buf.size == @n
             yield buf
@@ -75,7 +76,8 @@ class Enumerator
 
       def each
         buf = []
-        @lazy.each do |v|
+        @lazy.each do |*vs|
+          v = vs.size > 1 ? vs : vs[0]
           buf << v
           buf.shift if buf.size > @n
           yield buf.dup if buf.size == @n
@@ -95,7 +97,8 @@ class Enumerator
       def each
         run = nil
         prev = nil
-        @lazy.each do |v|
+        @lazy.each do |*vs|
+          v = vs.size > 1 ? vs : vs[0]
           if run.nil?
             run = [v]
           elsif @cut.call(prev, v)
@@ -361,14 +364,15 @@ class Enumerator
     def first(*args)
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
       if args.empty?
-        each { |v| return v }
+        each { |*vs| return vs.size > 1 ? vs : vs[0] }
         return nil
       end
       n = args[0]
       raise ArgumentError, "attempt to take negative size" if n < 0
       out = []
       return out if n == 0
-      each do |v|
+      each do |*vs|
+        v = vs.size > 1 ? vs : vs[0]
         out << v
         break if out.size >= n
       end
@@ -377,27 +381,28 @@ class Enumerator
 
     def to_a
       out = []
-      each { |v| out << v }
+      each { |*vs| out << (vs.size > 1 ? vs : vs[0]) }
       out
     end
     alias force to_a
     alias entries to_a
 
     def include?(x)
-      each { |v| return true if v == x }
+      each { |*vs| return true if (vs.size > 1 ? vs : vs[0]) == x }
       false
     end
     alias member? include?
 
     def find(ifnone = nil)
-      each { |v| return v if yield(v) }
+      each { |*vs| v = vs.size > 1 ? vs : vs[0]; return v if yield(v) }
       ifnone&.call
     end
     alias detect find
 
     def find_index(*args)
       i = 0
-      each do |v|
+      each do |*vs|
+        v = vs.size > 1 ? vs : vs[0]
         return i if args.empty? ? yield(v) : v == args[0]
         i += 1
       end
@@ -425,7 +430,7 @@ class Enumerator
 
     def eager
       lz = self
-      Enumerator.new { |y| lz.each { |v| y << v } }
+      Enumerator.new { |y| lz.each { |*vs| y.yield(*vs) } }
     end
 
     def size
@@ -456,7 +461,7 @@ class Enumerator
 
     def __fx_external
       lz = self
-      @__fx_external ||= Enumerator.new { |y| lz.each { |v| y << v } }
+      @__fx_external ||= Enumerator.new { |y| lz.each { |*vs| y.yield(*vs) } }
     end
 
     def next

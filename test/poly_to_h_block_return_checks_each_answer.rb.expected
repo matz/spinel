@@ -1,0 +1,18 @@
+saw 1
+:early
+saw 1
+saw 2
+saw 3
+{1 => "1", 2 => "2", 3 => "3"}
+run 1
+run 2
+wrong element type Integer at 1 (expected array)
+nil
+len 1
+len 2
+wrong array length at 1 (expected 2, was 1)
+nil
+[:b, 2]
+:lam
+[:y, 1, 2]
+:dm

@@ -1,0 +1,14 @@
+"#<RuntimeError:\"multi\\nline\">"
+#<RuntimeError:"multi\nline">
+#<RuntimeError: RuntimeError>
+RuntimeError
+#<RuntimeError: one line>
+#<RuntimeError:"a\nb">
+#<RuntimeError:"é\n\e">
+#<StandardError:"x\n">
+#<ArgumentError:"\"q\"\n">
+#<LinesError:"q\nr">
+#<CodeError:"code\n7">
+[#<RuntimeError:"a\nb">]
+{k: #<KeyError:"1\n2">}
+#<RuntimeError:"s\nt">!

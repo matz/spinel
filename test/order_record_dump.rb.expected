@@ -37,7 +37,7 @@ g2_blockpass.rb:3 call +@: none (pure)
 == g3_match_order.rb
 g3_match_order.rb:1 array: none (pure)
 g3_match_order.rb:2 call p: none (tail)
-g3_match_order.rb:2 call =~: 0 Parentheses AHEAD code across | 1 Parentheses AHEAD code | guard=call steps=0
+g3_match_order.rb:2 call =~: 0 (..).+@ AHEAD code across | 1 Parentheses AHEAD code | guard=call steps=0
 g3_match_order.rb:2 call <<: none (pure)
 g3_match_order.rb:2 call +@: none (pure)
 g3_match_order.rb:2 call <<: none (pure)

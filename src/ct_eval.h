@@ -128,6 +128,12 @@ typedef struct {
      method's answer on such a constant (`RESERVED_PARAMETERS_COMPAT.keys`,
      `%w[a b].freeze`). 0 leaves the read a name (CT_CONST). */
   int (*self_const)(void *host, int node, Mv *out);
+  /* macro mode: may statement or code `stmt`, run as written, reach a send
+     of a computed name, which may run any method of the program's: one that
+     changes any object the run holds (ct_residual_opaque) */
+  int (*self_sends_computed)(void *host, int stmt);
+  /* ...and how many such statements the run left as written */
+  int opaque;
   void *host;
   CtFrame *frames; int nframes, cframes;
   int frame, depth;   /* the frame running, and how many run */
@@ -136,12 +142,23 @@ typedef struct {
      of MV_UNDEF is one not known. One not listed is unset (nil), or not
      known when ivar_open. */
   CtLocal *ivar; int nivar, civar, ivar_open;
+  /* ...and how many effects had run before the last value the run took of
+     one (as CtRelied.after) */
+  int ivar_used;
   /* ...and the values written over that may have held a String (itself,
      or in an Array or Hash) no instance variable holds now (ivar_lost
      set when more than CT_IVAR_LOST_MAX were) */
   CtVal *lost; int nlost, clost, ivar_lost;
   /* a `return` ran in the frame running (returning), with this value */
   CtVal ret; int returning;
+  /* macro mode: the `raise` statement the run reached (its node + 1; 0:
+     none). It is left as written, the last thing the call runs in any frame.
+     With raise_plain it is a statement as any other, and does not end the run */
+  int raised, raise_plain;
+  /* ...the statement it runs in where the call stands: itself, or the call
+     of a macro left as that call (ct_exec_call); and whether that macro ran
+     other code the run did not follow, which may raise first */
+  int raise_at, raise_unsure;
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;

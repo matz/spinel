@@ -303,7 +303,7 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     emit_oint_expr(c, recv, rt, &rb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), tr, rb.p ? rb.p : "0");
-    view_bind_temp_o(recv, tr);
+    view_bind_temp_form(recv, tr, 1);
   }
   else {
     emit_expr(c, recv, &rb);
@@ -980,6 +980,11 @@ no_gsub_enum:
               emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");  /* nil subject: no match */
               free(rp.p); return 1;
             }
+            /* (with a position, as the literal's arm: RLA_MATCH_P_2) */
+            if (argc == 2) {
+              emit_re_subject_at(c, "sp_re_match_p_at", rp.p, argv[0], a0, argv[1], b);
+              free(rp.p); return 1;
+            }
             break;
           case MOP_CASE_EQ:
             if (argc == 1) {
@@ -991,8 +996,7 @@ no_gsub_enum:
               else {
                 int t = ++g_tmp;
                 buf_printf(b, "({ const char *_t%d = ", t); emit_str_expr_nilable(c, argv[0], b);
-                buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d ? sp_re_match(%s, _t%d) >= 0"
-                              " : sp_re_case_eq(%s, sp_box_nil()); })", t, t, rp.p, t, rp.p);
+                buf_printf(b, "; SP_GC_ROOT(_t%d); sp_re_case_eq_cstr(%s, _t%d); })", t, rp.p, t);
               }
               free(rp.p); return 1;
             }
@@ -1020,16 +1024,18 @@ no_gsub_enum:
             /* `re !~ x` is !(re =~ x): nil does not match, and a poly operand
                is checked as =~ checks it -- a String is matched, nil answers
                true, anything else raises =~'s TypeError */
+            /* (a pattern a local holds is NULL while the local is nil, whose
+               !~ is true: sp_re_nomatch) */
             if (argc == 1) {
               if (a0 == TY_STRING) {
-                buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_expr(c, argv[0], b); buf_puts(b, ") < 0)");
+                buf_printf(b, "sp_re_nomatch(%s, ", rp.p); emit_expr(c, argv[0], b); buf_puts(b, ")");
               }
               else if (a0 == TY_NIL) {
                 buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_re_clear_last_match(), (sp_bool)1)");
               }
               else {
                 /* a nil subject (NULL) does not match: true */
-                buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ") < 0)");
+                buf_printf(b, "sp_re_nomatch(%s, ", rp.p); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");
               }
               free(rp.p); return 1;
             }
@@ -1153,6 +1159,13 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     /* (a boxed one may be a name or an index: the run time tells) */
     if (lmat == TY_POLY) {
+      buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
+    /* (an operand of another kind is converted only after a match exists, as
+       CRuby's: Regexp.last_match(Object.new) is nil with no last match, and
+       the TypeError after one; the boxed read asks in that order) */
+    if (lmat != TY_INT) {
       buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
@@ -1298,13 +1311,16 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-enum { SBI_NONE = 0, SBI_LINE, SBI_CHAR, SBI_BYTE, SBI_CODEPOINT };
+enum { SBI_NONE = 0, SBI_LINE, SBI_CHAR, SBI_CLUSTER, SBI_BYTE, SBI_CODEPOINT };
 
 static int lookup_str_block_iter(const char *name) {
   static const NameOpRow rows[] = {
     { "each_line", SBI_LINE }, { "lines", SBI_LINE }, { "each_char", SBI_CHAR },
     { "chars", SBI_CHAR }, { "each_byte", SBI_BYTE }, { "bytes", SBI_BYTE },
-    { "codepoints", SBI_CODEPOINT },
+    { "codepoints", SBI_CODEPOINT }, { "each_grapheme_cluster", SBI_CLUSTER },
+    /* (a written each_codepoint is codepoints by the time it is emitted; one
+       a send retargets after that desugar keeps its name) */
+    { "each_codepoint", SBI_CODEPOINT },
   };
   return lookup_name_op(rows, sizeof(rows) / sizeof(rows[0]), name);
 }
@@ -1384,7 +1400,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     int is_cp = sbi == SBI_CODEPOINT;
     /* grapheme_clusters and each_grapheme_cluster walk clusters, in their
        own name */
-    int graph = sbi == SBI_CHAR && node_is_grapheme(nt, id);
+    int graph = sbi == SBI_CLUSTER || (sbi == SBI_CHAR && node_is_grapheme(nt, id));
     const char *nm_ech = graph ? nt_str(nt, id, "written_name") : name;
     if (!nm_ech) nm_ech = name;
     Scope *cs_ech = p0 ? comp_scope_of(c, id) : NULL;
@@ -1445,7 +1461,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
         tc = ++g_tmp;
         emit_root_ptrf(b, "sp_IntArray", tc, " ", "sp_str_codepoints_walk(_t%d)", th_ech);
         snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", tc, tc, th_ech);
-        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
+        snprintf(elem, sizeof elem, "(_t%d ? sp_codepoints_walk_at(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
       }
       else {
         snprintf(bound, sizeof bound, "(sp_int)sp_str_byte_len(sp_String_cstr(_t%d))", th_ech);
@@ -1458,6 +1474,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
         else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of(%s); ", p0, elem);
         else buf_printf(b, "lv_%s = %s; ", p0, elem);
       }
+      /* (a block that takes no codepoint still stops at a broken one) */
+      else if (is_cp) buf_printf(b, "(void)%s; ", elem);
     }
     else {
       /* walked by byte offset, each turn stepping over one character: taking

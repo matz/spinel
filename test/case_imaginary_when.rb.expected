@@ -1,0 +1,12 @@
+:zero_f
+:other
+:other
+zero r
+other
+zero
+one
+a Symbol
+a zero Bignum
+0
+:a
+:nil

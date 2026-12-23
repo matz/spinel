@@ -1022,8 +1022,13 @@ static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
     return 1;
   }
   if (FX_IS("detach") && argc == 1) {
-    FxBlock cb = { .cfn = fx_detach_step, .ctx = (void *)(intptr_t)sp_poly_arg_int_chk(argv[0]) };
-    *out = fx_send_b(fx_class_box(fx_builtin("Thread")), "new", 0, NULL, &cb);
+    SP_GC_SAVE();
+    sp_int pid = sp_poly_arg_int_chk(argv[0]);
+    FxBlock cb = { .cfn = fx_detach_step, .ctx = (void *)(intptr_t)pid };
+    sp_RbVal thr = fx_thread_spawn(&cb);
+    SP_GC_ROOT_RBVAL(thr);
+    fx_thread_set_waiter(thr, pid);
+    *out = thr;
     return 1;
   }
   if (FX_IS("last_status") && argc == 0) {
@@ -1053,7 +1058,7 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     *out = sp_box_nil();
     return 1;
   }
-  if (FX_IS("stat") && argc == 0) { *out = sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH); return 1; }
+  if (FX_IS("stat") && argc == 0) { *out = fx_box_poly_hash(sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH)); return 1; }
   /* GC.stat(key): the one statistic, ArgumentError for a key not kept */
   if (FX_IS("stat") && argc == 1 && !(fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
     *out = sp_box_int(sp_gc_stat_key(argv[0]));
@@ -1072,6 +1077,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
                                          "exec", "fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
                                          "setproctitle", "argv0", NULL };
   static const char *const gc[] = { "start", "compact", "stat", "total_time", NULL };
+  if (FX_IS("pid") && fx_is_waiter_thread(r)) return 1;
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0 || !k->is_module) return 0;
   if (!strcmp(k->name, "Marshal")) return fx_marshal_responds(name);
@@ -1166,7 +1172,7 @@ static int fx_process_class(const FxClass *k, const char *name, int argc, sp_RbV
      runtime, EXIT first as in CRuby; Signal.signame(no): the name, or nil
      for an unknown number */
   if (!strcmp(k->name, "Signal") && FX_IS("list") && argc == 0) {
-    *out = sp_box_obj(sp_signal_list(), SP_BUILTIN_STR_INT_HASH);
+    *out = fx_box_poly_hash(sp_box_obj(sp_signal_list(), SP_BUILTIN_STR_INT_HASH));
     return 1;
   }
   if (!strcmp(k->name, "Signal") && FX_IS("signame") && argc == 1) {

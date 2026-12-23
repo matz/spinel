@@ -6,7 +6,13 @@
 # runs one of these per program in parallel; each has a scratch directory
 # of its own, and what it prints is written at once, so parallel runs do
 # not interleave. Prints FAIL lines and exits 1 on a failure.
+# SPINEL_TEST_CC, when set, is the C compiler the program is built with
+# (spinel's --cc); otherwise spinel's own default, cc. A GC bug that comes
+# from the order C evaluates a call's arguments in can show under one
+# compiler only, so `make gc-stress-test SPINEL_TEST_CC=clang` runs these
+# programs through clang on a machine whose cc is gcc.
 spinel=$1; tmo=$2; src=$3
+ccopt=${SPINEL_TEST_CC:+--cc=$SPINEL_TEST_CC}
 bn=${src##*/}
 bn=${bn%.rb}
 fl=
@@ -14,7 +20,7 @@ case $bn in promote_*) fl=--int-overflow=promote;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-gcstress1.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 msg=
-"$spinel" $fl "$src" -o "$tmp/$bn" >"$tmp/cc.out" 2>&1; rc=$?
+"$spinel" $ccopt $fl "$src" -o "$tmp/$bn" >"$tmp/cc.out" 2>&1; rc=$?
 if [ $rc -ne 0 ]; then
   printf 'gc-stress-test: FAIL (%s: compile, exit %d)\n%s\n' "$bn" "$rc" "$(tail -5 "$tmp/cc.out")"
   exit 1

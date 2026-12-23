@@ -298,6 +298,20 @@ static inline sp_oint sp_range_max_v(sp_Range r){
   if(r.noend)sp_raise_cls("RangeError","cannot get the maximum of endless range");
   if(r.nobeg)return sp_oint_of(r.excl?r.last-1:r.last);
   if(sp_range_count(r)<=0)return sp_oint_nil(); sp_int a=r.first,b=sp_range_last_elem(r); return sp_oint_of(a>b?a:b); }
+/* Range#max / #min with a block on an open Range: CRuby's range_max and
+   range_min refuse before iterating, by the end the walk would need and
+   the comparison being the block's; materialized first, the walk's own
+   TypeError ("can't iterate from NilClass") or RangeError ("cannot convert
+   endless range to an array") spoke instead */
+static inline void sp_range_minmax_blk_check(sp_Range r,int is_max){
+  if(is_max){
+    if(r.noend)sp_raise_cls("RangeError","cannot get the maximum of endless range");
+    if(r.nobeg)sp_raise_cls("RangeError","cannot get the maximum of beginless range with custom comparison method");
+  }else{
+    if(r.nobeg)sp_raise_cls("RangeError","cannot get the minimum of beginless range");
+    if(r.noend)sp_raise_cls("RangeError","cannot get the minimum of endless range with custom comparison method");
+  }
+}
 /* == compares the ends as numbers ((1..2.0) == (1..2)), eql? by class too */
 static inline sp_bool sp_range_eq(sp_Range a,sp_Range b){
   if(a.nobeg!=b.nobeg||a.noend!=b.noend)return FALSE;

@@ -4169,6 +4169,57 @@ static int an_poly_cands_live(Compiler *c, const PolyCand *pcs, int npc, const c
   }
   return 0;
 }
+/* Is k a module of the program whose name nothing reads: no include,
+   prepend or extend can place it, so no object answers its instance
+   methods (a program that may name a constant at run time, const_get or
+   eval, may place any). Memoized for the node table as it stands. */
+static int an_module_unplaced(Compiler *c, int k) {
+  static const NodeTable *memo_nt;
+  static int memo_n = -1, memo_ncls, memo_any;
+  static unsigned char *memo;
+  const NodeTable *nt = c->nt;
+  ClassInfo *ci = &c->classes[k];
+  if (ci->is_native_class || !comp_class_is_module(c, ci) || !ci->name) return 0;
+  if (memo_nt != nt || memo_n != nt->count || memo_ncls != c->nclasses) {
+    free(memo);
+    memo = sp_xcalloc((size_t)c->nclasses + 1, 1);   /* 1: read */
+    memo_nt = nt; memo_n = nt->count; memo_ncls = c->nclasses; memo_any = 0;
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+    for (int i = 0; i < n && !memo_any; i++) {
+      const char *nm = nt_str(nt, v[i], "name");
+      memo_any = nm && (sp_streq(nm, "const_get") || sp_streq(nm, "eval") || sp_streq(nm, "instance_eval") ||
+                        sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "constants"));
+    }
+    /* (the name a module or class definition is written under is no read) */
+    unsigned char *defp = sp_xcalloc((size_t)nt->count + 1, 1);
+    NodeKind dk[2] = { NK_ModuleNode, NK_ClassNode };
+    for (int q = 0; q < 2; q++) {
+      v = nt_nodes_of_kind(nt, dk[q], &n);
+      for (int i = 0; i < n; i++) {
+        int cp = nt_ref(nt, v[i], "constant_path");
+        if (cp >= 0 && cp < nt->count) defp[cp] = 1;
+      }
+    }
+    NodeKind kinds[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+    for (int q = 0; q < 2 && !memo_any; q++) {
+      v = nt_nodes_of_kind(nt, kinds[q], &n);
+      for (int i = 0; i < n; i++) {
+        const char *nm = nt_str(nt, v[i], "name");
+        if (!nm || defp[v[i]]) continue;
+        for (int j = 0; j < c->nclasses; j++) {
+          /* (a suffix: a nested module's name is qualified, and a read
+             that may name it counts) */
+          const char *cn = c->classes[j].name;
+          size_t cl = cn ? strlen(cn) : 0, nl = strlen(nm);
+          if (cl >= nl && !strcmp(cn + cl - nl, nm)) memo[j] = 1;
+        }
+      }
+    }
+    free(defp);
+  }
+  return !memo_any && !memo[k];
+}
 /* Whether the census leaves `name` a class to answer it. When it leaves
    none, the call is typed from every class that defines the name. */
 static int an_poly_name_live(Compiler *c, const char *name) {
@@ -6097,6 +6148,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
      they leave unknown falls back to the union over every class. A
      name no class defines at all is not this case: the rules below
      answer it, with the row they read. */
+  int every = 0;   /* (the candidates are every class's: the census left none) */
   if (!an_poly_cands_live(c, pcs, npc, name)) {
     int nall = 0;
     const PolyCand *all = comp_poly_candidates(c, name, &nall);
@@ -6113,6 +6165,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       }
     }
     pcs = all; npc = nall;
+    every = 1;
   }
   SP_NAME(ivn_same_n);   /* "@name" for a reader under its own name */
   const char *ivn_same = NULL;
@@ -6161,6 +6214,9 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       continue;
     }
     if (live && !an_poly_class_live(c, k)) continue;
+    /* (of every class's: not a module nothing can place, whose method no
+       object answers) */
+    if (every && an_module_unplaced(c, k)) continue;
     /* the method the call plan binds on k, which the dispatch's arm
        calls (cplan_cand_target): for a name with versions, a version or
        rcls's entry, whose else arm's answer joins the union */
@@ -14143,8 +14199,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      the pipeline into an Array and an Array literal took it unboxed (#9137). */
   if (rt == TY_POLY && recv >= 0 && argc <= 1 &&
       (sp_streq(name, "to_a") || sp_streq(name, "force") || sp_streq(name, "first")) &&
-      (chain_is_lazy_valued(c, recv) ||
-       (nt_kind(nt, recv) == NK_LocalVariableReadNode && chain_is_lazy_valued(c, lazy_alias_chain(c, recv)))) &&
+      recv_is_lazy_chain(c, recv) &&
       !an_user_recv_defines_method(c, "lazy"))
     { TyKind r; if (infer_range_lazy_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 

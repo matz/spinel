@@ -1968,6 +1968,8 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
   if (ostruct_keeps_method(name)) return 0;
   char last = name[strlen(name) - 1];
   if (last == '!' || last == '=') return 0;
+  /* (nor a lazy chain: its `force` is fused into an Array, where the member's read typed the call boxed) */
+  if (recv_is_lazy_chain(c, recv)) return 0;
   return cls_fact_may_ostruct(c, recv);
 }
 

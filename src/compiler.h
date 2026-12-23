@@ -3108,6 +3108,9 @@ int poly_str_iter_enum(Compiler *c, int id);        /* boxed String iterator ans
 int string_line_args(Compiler *c, int argc, const int *argv);
 int poly_io_codepoint_enum(Compiler *c, int id);   /* boxed each_codepoint takes the IO arm (analyze_infer_recv.c) */
 int lazy_alias_chain(Compiler *c, int var_read);
+/* Is receiver recv a lazy chain, written there or held in a local? Boxed, it is still no other value: neither ENV, an
+   OpenStruct nor an instance of the program's classes. */
+int recv_is_lazy_chain(Compiler *c, int recv);
 int lazy_method_chain(Compiler *c, int call);      /* parameterless method whose body is a lazy chain -> chain node, else -1 */
 int lazy_resolve_chain(Compiler *c, int n);
 int local_is_handle(Compiler *c, int a);

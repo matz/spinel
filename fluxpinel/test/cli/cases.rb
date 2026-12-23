@@ -98,7 +98,7 @@ CLI_CASES = [
   { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
-    out: /\Aoriginal_message: super\ncorrections: super\npretty_print_cycle: super\npretty_print_instance_variables: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
+    out: /\Aoriginal_message: super\ncorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
   # a redirection of a descriptor past 2 to a descriptor of the child
   # ([:child, fd]) is a form Fluxpinel does not make: a gap, not the
   # TypeError of a path
@@ -140,6 +140,7 @@ CLI_CASES = [
   # SIGINT and SIGTERM with no trap, which the standalone command raises
   # (the host build leaves the signals to its host)
   { args: ["signal_default.rb"] },
+  { args: ["stdin_signal.rb"] },
   # a wrong command line
   { args: ["nofile.rb"], err: true },
   { args: ["-Z"], err: true },

@@ -8124,8 +8124,11 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
       if (sp_streq(name, "<=>")) {
-        buf_puts(b, "sp_rational_cmp(sp_rational_new((sp_int)("); emit_expr(c, recv, b);
-        buf_puts(b, "), 1), "); emit_expr(c, argv[0], b); buf_puts(b, ")");
+        /* (never nil: lifted where an oint is wanted) */
+        int lift = repr_has_opt(c, id);
+        buf_puts(b, lift ? "sp_oint_of(sp_rational_cmp(sp_rational_new((sp_int)(" : "sp_rational_cmp(sp_rational_new((sp_int)(");
+        emit_expr(c, recv, b);
+        buf_puts(b, "), 1), "); emit_expr(c, argv[0], b); buf_puts(b, lift ? "))" : ")");
         return 1;
       }
       /* Integer#=== is #== */
@@ -20324,6 +20327,31 @@ static int emit_range_literal_cover(Compiler *c, int id, Buf *b) {
   if (boxed_ans) buf_puts(b, ")");
   return 1;
 }
+/* Is call id the side of a nil split (desugar_nilable_object_nil_methods) that runs an Integer's or a Float's own
+   method nn, whatever other class defines the name? */
+static int nil_split_number(Compiler *c, int id, TyKind rt, const char *nn) {
+  return nt_int(c->nt, id, "nil_split_kept", 0) && ty_is_int_or_float(rt) &&
+         cplan_core_method(c, id, rt == TY_FLOAT ? CORE_FLOAT : CORE_INTEGER, nn) < 0 &&
+         cplan_core_method(c, id, CORE_NUMERIC, nn) < 0;
+}
+
+/* `recv.between?(min, max)` on boxed values: both bounds are evaluated, then the lower one is compared first. */
+static void emit_between_boxed(Compiler *c, int recv, const int *argv, Buf *b) {
+  int tr = ++g_tmp, tl = ++g_tmp, th = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr);
+  emit_boxed(c, recv, b);
+  /* The bounds are spilled and rooted like the binary path's operand: each
+     is read again deep inside its own #coerce, and the second bound must
+     survive the first comparison's allocations. Ruby, too, evaluates both
+     bound expressions before the first <=> runs. */
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, tl);
+  emit_boxed(c, argv[0], b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tl, th);
+  emit_boxed(c, argv[1], b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);"
+                " sp_poly_cmp_ge0(_t%d, _t%d) && sp_poly_cmp_le0(_t%d, _t%d); })",
+             th, tr, tl, tr, th);
+}
 
 int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -20621,7 +20649,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
     TyKind nrt = nr >= 0 ? repr_as_ty(c, nr) : TY_UNKNOWN;
     if (nr >= 0 && nn && nc >= 1 && nv &&
         (ty_is_numeric(nrt) || nrt == TY_RATIONAL) &&
-        !user_defines_or_reads(c, nn)) {
+        (!user_defines_or_reads(c, nn) || nil_split_number(c, id, nrt, nn))) {
       /* gcd / lcm raise their own "not an integer" TypeError already. */
       static const char *const NUMM[] = {
         "coerce", "pow", "fdiv", "divmod", "round", "digits", "to_s", "[]",
@@ -20654,6 +20682,13 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           if (ak == NK_NilNode && (sp_streq(nn, "clamp") || sp_streq(nn, "step"))) continue;
           off = nv[a]; offk = ak;
         }
+        /* (a computed send holds its arguments in locals: on the number's side of a nil split the type tells) */
+        else if (ak == NK_LocalVariableReadNode && nil_split_number(c, id, nrt, nn) && repr_of(c, nv[a]).kind != RK_BOXED &&
+                 !node_may_be_nil(c, nv[a])) {
+          TyKind vt = repr_as_ty(c, nv[a]);
+          offk = ty_is_string(vt) ? NK_StringNode : vt == TY_SYMBOL ? NK_SymbolNode : ty_is_array(vt) ? NK_ArrayNode : offk;
+          if (ty_is_string(vt) || vt == TY_SYMBOL || ty_is_array(vt)) off = nv[a];
+        }
       }
       int nil_arg = off >= 0 && offk == NK_NilNode;
       int bad_arg = off >= 0 && offk != NK_NilNode;
@@ -20665,6 +20700,11 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
       /* a lone argument of clamp is no bound: the boxed clamp says it is no Range */
       if (hit && nc == 1 && sp_streq(nn, "clamp")) hit = 0;
       if (hit && sp_streq(nn, "pow") && nc == 2 && nrt == TY_INT) hit = 0;
+      /* between? compares the lower bound first, and meets a bad upper one only where that passes */
+      if (hit && off >= 0 && sp_streq(nn, "between?") && nc == 2 && off == nv[1]) {
+        emit_between_boxed(c, nr, nv, b);
+        return 1;
+      }
       if (hit && (nil_arg || bad_arg)) {
         /* #between? / #clamp compare rather than coerce, and CRuby's failed
            comparison is an ArgumentError naming the receiver's class */
@@ -20718,6 +20758,10 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           else if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
             buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with :%s failed\")",
                        raiser, cn, nt_str(nt, off, "value"));
+          else if (offk == NK_SymbolNode) {
+            buf_printf(b, "%s(\"ArgumentError\", sp_sprintf(\"comparison of %s with %%s failed\", sp_sym_inspect(", raiser, cn);
+            emit_expr(c, off, b); buf_puts(b, ")))");
+          }
           else
             buf_printf(b, "%s(\"ArgumentError\", \"comparison of %s with %s failed\")",
                        raiser, cn, litcls);
@@ -20741,6 +20785,10 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           if (offk == NK_SymbolNode && nt_str(nt, off, "value"))
             buf_printf(b, "sp_raise_cls(\"TypeError\", \":%s can't be coerced into %s\"); ",
                        nt_str(nt, off, "value"), cn);
+          else if (offk == NK_SymbolNode) {
+            buf_puts(b, "sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into "); buf_puts(b, cn);
+            buf_puts(b, "\", sp_sym_inspect("); emit_expr(c, off, b); buf_puts(b, "))); ");
+          }
           else
             buf_printf(b, "sp_raise_cls(\"TypeError\", \"%s can't be coerced into %s\"); ",
                        litcls, cn);
@@ -29553,20 +29601,7 @@ static int emit_numeric_coerce_call(Compiler *c, int id, Buf *b) {
      pointer that has to survive them. */
   if (argc == 2 && sp_streq(name, "between?") &&
       (coercing_object_arg(c, argv[0]) || coercing_object_arg(c, argv[1]))) {
-    int tr = ++g_tmp, tl = ++g_tmp, th = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tr);
-    emit_boxed(c, recv, b);
-    /* The bounds are spilled and rooted like the binary path's operand: each
-       is read again deep inside its own #coerce, and the second bound must
-       survive the first comparison's allocations. Ruby, too, evaluates both
-       bound expressions before the first <=> runs. */
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, tl);
-    emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tl, th);
-    emit_boxed(c, argv[1], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);"
-                  " sp_poly_cmp_ge0(_t%d, _t%d) && sp_poly_cmp_le0(_t%d, _t%d); })",
-               th, tr, tl, tr, th);
+    emit_between_boxed(c, recv, argv, b);
     return 1;
   }
 

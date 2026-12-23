@@ -785,6 +785,9 @@ static int nf_local_guarded(NF *f, int rd, const char *nm, const LocalVar *lv) {
               break;
             }
           }
+          /* (a write of nm here runs after what a statement further out proves: no walk past it) */
+          for (int i = at - 1; i >= 0; i--)
+            if (nt_kind(nt, b[i]) == NK_LocalVariableWriteNode && nt_str(nt, b[i], "name") && sp_streq(nt_str(nt, b[i], "name"), nm)) return 0;
         }
       }
     }

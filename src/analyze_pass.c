@@ -27110,6 +27110,155 @@ void bind_case_callable_subjects(Compiler *c, int nullable, int *changed) {
   free(caps);
 }
 
+/* What subtree n, in a method m of NilClass, does with m's parameters: 0 when it may change what the caller passed (an
+   argument, a store, a block's or a super's use), else 1; *out is set when a parameter leaves by the answer, itself or
+   in an Array or Hash literal, for the caller may then store into it. at: n is no place for a parameter (0), one that
+   reads it (1: a test, an interpolation, the receiver of a call that answers a new value, or a String's to_s, which a
+   box shares), or the answer (2). */
+static int nil_params_only_read(Compiler *c, const Scope *m, int n, int at, int *out) {
+  static const char *const pure[] = { "class", "inspect", "to_s", "size", "length", "nil?", "empty?", "==", "!=", "!", "is_a?",
+                                      "kind_of?", "instance_of?", "frozen?", "hash", NULL };
+  static const int cores[] = { CORE_ARRAY, CORE_HASH, CORE_STRING, CORE_OBJECT, CORE_KERNEL };
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_lvar_kind(k)) {
+    const char *nm = nt_str(nt, n, "name");
+    for (int i = 0; nm && i < m->nparams; i++)
+      if (m->pnames[i] && sp_streq(m->pnames[i], nm)) {
+        if (at == 2) *out = 1;
+        return k == NK_LocalVariableReadNode && at;
+      }
+  }
+  if (nt_is_super_kind(k) || k == NK_DefNode || k == NK_ForwardingArgumentsNode) return 0;
+  if ((k == NK_SplatNode || k == NK_BlockArgumentNode) && nt_ref(nt, n, "expression") < 0) return 0;
+  int recv = -1, recv_ok = 0, pred = -1, pass = 0;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    recv = nt_ref(nt, n, "receiver");
+    if (!nm || (recv < 0 && (sp_streq(nm, "binding") || sp_streq(nm, "eval")))) return 0;
+    int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+    recv_ok = nt_ref(nt, n, "block") < 0 &&
+              (str_in(nm, pure) || ((sp_streq(nm, "+") || sp_streq(nm, "-")) && ac == 1 && nt_is_simple_literal_kind(nt_kind(nt, av[0]))));
+    for (int i = 0; recv_ok && i < (int)(sizeof cores / sizeof cores[0]); i++)
+      if (cplan_core_method(c, -1, cores[i], nm) >= 0) recv_ok = 0;
+  }
+  else if (k == NK_IfNode || k == NK_UnlessNode) { pred = nt_ref(nt, n, "predicate"); pass = at; }
+  else if (k == NK_EmbeddedStatementsNode) pass = 1;
+  else if (k == NK_ReturnNode) pass = 2;
+  else if (k == NK_StatementsNode || k == NK_ParenthesesNode || k == NK_ElseNode || k == NK_ArrayNode || k == NK_HashNode ||
+           k == NK_AssocNode || k == NK_SplatNode || k == NK_ArgumentsNode) pass = at;
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++) {
+    int ch = nt_ref_at(nt, n, j);
+    if (ch >= 0 && !nil_params_only_read(c, m, ch, (ch == recv && recv_ok) || ch == pred ? 1 : ch != recv ? pass : 0, out)) return 0;
+  }
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int e = 0; e < an; e++)
+      if (!nil_params_only_read(c, m, ids[e], k != NK_StatementsNode || e == an - 1 ? pass : 0, out)) return 0;
+  }
+  return 1;
+}
+/* 0, 1, or 2 for one a parameter leaves by its answer. The first answer stays: a desugar rewrites the body later. */
+static int nil_method_params_use(Compiler *c, int mi) {
+  static const NodeTable *of; static signed char *ans; static int cap;
+  Scope *m = &c->scopes[mi];
+  int d = m->def_node, out = 0;
+  if (d < 0 || nt_kind(c->nt, d) != NK_DefNode) return 0;
+  if (of != c->nt || d >= cap) {
+    int ncap = d >= cap ? c->nt->count + 64 : cap;
+    ans = sp_xrealloc(ans, (size_t)ncap);
+    memset(ans + (of != c->nt ? 0 : cap), -1, (size_t)(ncap - (of != c->nt ? 0 : cap)));
+    of = c->nt; cap = ncap;
+  }
+  if (ans[d] < 0) {
+    ans[d] = nil_params_only_read(c, m, nt_ref(c->nt, d, "parameters"), 0, &out) && nil_params_only_read(c, m, nt_ref(c->nt, d, "body"), 2, &out);
+    if (ans[d] && out) ans[d] = 2;
+  }
+  return ans[d];
+}
+/* May argument v be an Array or a Hash, whose element type a later store widens? A boxed one is boxed for its callee
+   whatever that declares. */
+static int nil_arg_container(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_BlockArgumentNode) return 0;
+  if (k == NK_KeywordHashNode) {
+    int n = 0; const int *el = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, el[i]) != NK_AssocNode || nil_arg_container(c, nt_ref(nt, el[i], "value"))) return 1;
+    return 0;
+  }
+  if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode) return 1;
+  TyKind t = infer_type(c, v);
+  return t == TY_UNKNOWN || ty_is_array(t) || ty_is_ptr_array(t) || ty_is_hash(t);
+}
+/* Marks by scope the methods of NilClass a call may pass an Array or a Hash. */
+static unsigned char *nil_methods_given_containers(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  unsigned char *given = sp_xcalloc((size_t)c->nscopes, 1);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    int blk = nt_ref(nt, id, "block"), sym = -1, from = 0;
+    if (!nm) continue;
+    /* a name handed on (`method(:m)`, `inject(:m)`, `&:m`) is called with what its caller has */
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) sym = nt_ref(nt, blk, "expression");
+    int given_name = sp_streq(nm, "method") || sp_streq(nm, "public_method") || sp_streq(nm, "instance_method") ||
+                     sp_streq(nm, "inject") || sp_streq(nm, "reduce");
+    if (given_name && ac > 0) sym = av[ac - 1];
+    if (sym >= 0 && (nt_kind(nt, sym) == NK_SymbolNode || nt_kind(nt, sym) == NK_StringNode)) {
+      const char *sn = nt_str(nt, sym, "unescaped");
+      int mi = sn ? cplan_core_method(c, -1, CORE_NILCLASS, sn) : -1;
+      if (mi >= 0) given[mi] = 1;
+    }
+    int any = 0;
+    if (is_send_family(nm) && ac > 0) {
+      NodeKind k0 = nt_kind(nt, av[0]);
+      from = 1;
+      if (k0 == NK_SymbolNode || k0 == NK_StringNode) nm = nt_str(nt, av[0], "unescaped");
+      else any = 1;
+    }
+    int mi = any || !nm ? -1 : cplan_core_method(c, -1, CORE_NILCLASS, nm);
+    if (!any && (mi < 0 || given[mi])) continue;
+    /* (a builtin's body kept as a method of the prelude, __int_fdiv, calls on the number it is given) */
+    if (comp_scope_is_prelude(c, c->nscope[id])) continue;
+    int hit = 0;
+    for (int i = from; i < ac && !hit; i++) hit = nil_arg_container(c, av[i]);
+    if (hit && any) memset(given, 1, (size_t)c->nscopes);
+    else if (hit) given[mi] = 1;
+  }
+  return given;
+}
+/* See analyze_internal.h. */
+int nil_method_reads_params(Compiler *c, int mi, unsigned char **given) {
+  int use = nil_method_params_use(c, mi);
+  if (use != 2) return use;
+  const Scope *m = &c->scopes[mi];
+  for (int i = 0; i < m->nparams; i++)
+    if (m->pdefault[i] >= 0 && nil_arg_container(c, m->pdefault[i])) return 0;
+  if (!*given) *given = nil_methods_given_containers(c);
+  return !(*given)[mi];
+}
+
+/* A method the program gives NilClass runs for a nil that a variable of another type or a boxed one holds, at calls
+   whose arguments no typed binding reads: its parameters are boxed, whatever the calls that do type them pass. One
+   through which what it is given may change keeps the parameters its callers type, which widen with the stores. */
+static int box_nil_method_params(Compiler *c) {
+  int nk = comp_core_class(c, CORE_NILCLASS), changed = 0;
+  unsigned char *given = NULL;
+  for (int si = 1; nk >= 0 && si < c->nscopes; si++) {
+    Scope *m = &c->scopes[si];
+    if (m->class_id != nk || m->is_cmethod || !m->name || !m->nparams || !nil_method_reads_params(c, si, &given)) continue;
+    for (int i = 0; i < m->nparams; i++) {
+      LocalVar *lv = scope_local(m, m->pnames[i]);
+      if (lv && !lv->rbs_seeded && !lv->is_block_param && i != m->rest_idx && i != m->kwrest_idx) changed |= lv_widen(lv, TY_POLY);
+    }
+  }
+  free(given);
+  return changed;
+}
+
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -27145,6 +27294,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   changed |= bind_case_eqq_subjects(c, &changed, &any);
   changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);
+  changed |= box_nil_method_params(c);
   int nids;
   const int *ids = ipt_sites(nt, &nids);
   MtabMark mt_pass = mtab_mark(c);

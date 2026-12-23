@@ -2027,12 +2027,21 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     *out = m ? sp_box_sym(m->name) : sp_box_nil();
     return 1;
   }
-  /* caller(start = 1, length = nil): the backtrace of the frames out of
-     this one (fx_bt_build); nil when start is past the outermost.
+  /* caller(start = 1, length = nil) or caller(range): the backtrace of the
+     frames out of this one (fx_bt_build); nil when start is past the
+     outermost. A range takes the levels as Array#[] takes indexes.
      caller_locations takes the same and answers Locations (location.c). */
   int locs = !strcmp(name, "caller_locations");
-  if (!blk && (locs || !strcmp(name, "caller")) && argc <= 2 && (argc == 0 || argv[0].tag == SP_TAG_INT)) {
-    sp_int start = argc >= 1 ? argv[0].v.i : 1;
+  if (!blk && (locs || !strcmp(name, "caller")) && argc <= 2) {
+    if (argc == 1 && (fx_is_range(argv[0]) || (argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_FLOAT_RANGE))) {
+      SP_GC_ROOT_RBVAL(argv[0]);
+      sp_RbVal all = locs ? fx_locations_build(f->fs, f->fs->depth, 0, -1)
+                          : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(f->fs, f->fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+      SP_GC_ROOT_RBVAL(all);
+      *out = fx_send(all, "[]", 1, argv);
+      return 1;
+    }
+    sp_int start = argc >= 1 ? sp_poly_arg_int_chk(argv[0]) : 1;
     sp_int len = -1;   /* all */
     if (start < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%d)", (int)start));
     if (argc == 2 && argv[1].tag != SP_TAG_NIL) {

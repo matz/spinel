@@ -1902,6 +1902,7 @@ void emit_proc_call_args(Compiler *c, int call, int argc, const int *argv, Buf *
 /* the rooted holder of a by-value struct's box handed to a Proc, and the box
    written through it (codegen_call.c) */
 int proc_arg_box_hold(Compiler *c, TyKind at, Buf *decl, int indent);
+void emit_proc_arg_boxed_h(Compiler *c, TyKind at, int at_h, const char *tn, int hold, Buf *b);   /* at_h: a String is the handle */
 void emit_proc_arg_boxed(Compiler *c, TyKind at, const char *tn, int hold, Buf *b);
 int call_args_need_spread(const NodeTable *nt, const int *argv, int argc);
 int emit_spread_args(Compiler *c, const int *argv, int argc);

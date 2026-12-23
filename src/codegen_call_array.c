@@ -3751,6 +3751,21 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
     emit_call(c, id, ob);
     buf_printf(ob, "; _t%d.tag == SP_TAG_NIL ? NULL : (sp_%s *)_t%d.v.p; })", t, cn, t);
   }
+  else if (v.vi < 0 && v.string_receiver >= 0 && cn && sp_streq(nt_str(c->nt, id, "name"), "encode") &&
+           cplan_user(c, id).mi < 0 && comp_strsub_encode_builtin(c)) {
+    /* a new instance of the receiver's class, with a new object's ivars,
+       holding the bytes the builtin answers */
+    int cid = ty_object_class(rt), t = ++g_tmp, d = ++g_tmp;
+    buf_printf(ob, "({ const char *_t%d = ", t);
+    emit_call(c, id, ob);
+    buf_printf(ob, "; SP_GC_ROOT_STR(_t%d); sp_%s *_t%d = ", t, cn, d);
+    for (int j = 0; j < c->nclasses; j++)
+      if (j != cid && is_descendant(c, j, cid) && c->classes[j].instantiated)
+        buf_printf(ob, "((sp_%s *)_t%d)->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, 4) : ", cn, v.string_receiver, j, cn,
+                   c->classes[j].c_name, v.string_receiver);
+    buf_printf(ob, "(sp_%s *)sp_%s__dup(_t%d, 4); SP_GC_ROOT(_t%d); sp_String_set_bin_enc(&_t%d->ary, _t%d); _t%d; })",
+               cn, cn, v.string_receiver, d, d, t, d);
+  }
   else if (v.vi >= 0 && v.string_receiver >= 0 && v.nat == TY_STRING) {
     /* The builtin reads bytes, but its self answer is the retained object. */
     buf_puts(ob, "((void)("); emit_call(c, id, ob);

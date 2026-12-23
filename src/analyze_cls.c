@@ -3241,6 +3241,9 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     for (int i = 0; i < argc; i++) if (!cf_identity_any(f, argv[i])) cf_runtime_sees(f, argv[i], NULL, 0, -1);
   }
   else cf_runtime_sees(f, recv_el, argv, argc, blk);
+  /* a String subclass's encode answers an instance of the receiver's class */
+  if (v >= 0 && recv_el >= 0 && nm && f->c->has_arysub && sp_streq(nm, "encode") &&
+      comp_strsub_encode_builtin(f->c)) cf_flow(f, recv_el, v);
   /* a Hash's first, shift, find, max_by, ... answer one of its pairs (BOPF_PAIR) */
   if (v >= 0 && nm && bop_answers_pair(BOP_ANY_HASH, nm, argc, blk >= 0)) cf_hash_pair(f, v, recv_el);
   /* Exception#cause is the exception being handled when this one was

@@ -314,16 +314,24 @@ static int fx_options(int argc, char **argv) {
   return i;
 }
 
-/* All of a stream, as a new C string. */
+static char *fx_stream_gets(char *s, int size, void *fp) { return fgets(s, size, (FILE *)fp); }
+static int fx_stream_eof(void *fp) { return feof((FILE *)fp); }
+
+/* The program that stdin has, as a new C string: up to the end of the
+   stream or a line of __END__. What follows __END__ stays in the stream,
+   and the program reads it from STDIN. prism finds the __END__ that ends
+   the program: one inside a heredoc is a line of text. */
 static char *fx_read_stream(FILE *fp, size_t *len) {
-  size_t n = 0, cap = 4096;
-  char *buf = malloc(cap);
-  for (size_t got; (got = fread(buf + n, 1, cap - n - 1, fp)) > 0;) {
-    n += got;
-    if (cap - n - 1 == 0) buf = realloc(buf, cap *= 2);
-  }
-  buf[n] = 0;
-  *len = n;
+  pm_parser_t parser;
+  pm_buffer_t b;
+  pm_node_t *root = pm_parse_stream(&parser, &b, fp, fx_stream_gets, fx_stream_eof, NULL);
+  *len = pm_buffer_length(&b);
+  char *buf = malloc(*len + 1);
+  memcpy(buf, pm_buffer_value(&b), *len);
+  buf[*len] = 0;
+  pm_node_destroy(&parser, root);
+  pm_parser_free(&parser);
+  pm_buffer_free(&b);
   return buf;
 }
 

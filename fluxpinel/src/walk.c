@@ -2434,6 +2434,24 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
   return fx_catch_break(f, outer, &lit, v);
 }
 
+/* The plain Times that dup and clone made and whose copy hook has not read
+   its source yet: super from that hook is Time's initialize_copy, which
+   fills a copy once. A ring, since a hook need not call super. */
+static const void *fx_time_fresh[16];
+static unsigned fx_time_fresh_n;
+
+static void fx_time_fresh_add(sp_RbVal t) { fx_time_fresh[fx_time_fresh_n++ % 16] = t.v.p; }
+
+static void fx_time_copy_super(sp_RbVal self, sp_RbVal from) {
+  unsigned i = 0;
+  while (i < 16 && fx_time_fresh[i] != self.v.p) i++;
+  if (i == 16) sp_raise_cls("TypeError", "already initialized Time");
+  if (!fx_is_plain_time(from)) sp_raise_cls("TypeError", "initialize_copy should take same class object");
+  if (from.v.p == self.v.p) sp_raise_cls("TypeError", "uninitialized Time");
+  *(sp_Time *)self.v.p = *(const sp_Time *)from.v.p;
+  fx_time_fresh[i] = NULL;
+}
+
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder) {
   SP_GC_SAVE();
@@ -2574,7 +2592,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
   int tsub = fx_timesub_of(f->self) != NULL;
-  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub) &&
+  /* (initialize_copy of a Time is Time's own, so not that of a plain one) */
+  const int ptime = fx_is_plain_time(f->self) && strcmp(name, "initialize_copy");
+  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub || ptime) &&
       (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
     /* one argument, and for initialize_clone the keywords of clone after it */
     int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
@@ -2582,10 +2602,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (ckw) fx_clone_kwargs(argv[1]);
     /* initialize_dup and initialize_clone of Object call initialize_copy */
     /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
-    if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
-                            (tsub && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
+    if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub && !ptime) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
+                            ((tsub || ptime) && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
       fx_send(f->self, "initialize_copy", 1, argv);
     else if (tsub) fx_timesub_copy_init(f->self, argv[0]);
+    else if (ptime) fx_time_copy_super(f->self, argv[0]);
     return f->self;
   }
   /* the same of a class or a module, for the copy that clone and dup make */

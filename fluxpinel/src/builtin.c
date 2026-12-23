@@ -1618,11 +1618,14 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
   if (name[0] == 'c') fx_singleton_copy(recv, *out);
   FxClass *lk = fx_lookup_class(*out);
   const char *hook = name[0] == 'd' ? "initialize_dup" : "initialize_clone";
-  if (fx_find_method(lk, sp_sym_intern(hook))) {
+  /* (an undefined hook of a Time is sent too: NoMethodError, as for an instance of a subclass) */
+  const int ptime = fx_is_plain_time(recv);
+  if (ptime) fx_time_fresh_add(*out);
+  if (fx_find_method(lk, sp_sym_intern(hook)) || (ptime && fx_undef_in(lk, sp_sym_intern(hook), 0))) {
     sp_RbVal av[2] = { recv, ckw ? argv[0] : sp_box_nil() };
     if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
     fx_send(*out, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
-  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy"))) {
+  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || (ptime && fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0))) {
     fx_send(*out, "initialize_copy", 1, &recv);
   }
   if (refreeze) fx_builtin_call_0(*out, "freeze", 0, NULL, NULL, &tmp);

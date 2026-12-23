@@ -3272,6 +3272,10 @@ static SP_O0_INLINE sp_int sp_poly_slot_kinds(sp_RbVal v, int strs, int c0, int 
 sp_int sp_poly_arg_int_obj(sp_RbVal v);
 sp_IntArray *sp_poly_winsize_arg(sp_RbVal v);
 sp_String *sp_poly_arg_str_obj(sp_RbVal v);
+/* A builtin value's conversion (sp_root_conv_fn's which) through the program's method at the roots, its answer in
+   *out; 0 where the program has none */
+int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out);
+static const char *sp_obj_to_str_answer(sp_RbVal r, const char *cn);
 /* A boxed value entering a `const char *` ARGUMENT slot. sp_poly_to_s cannot
    carry the protocol the way sp_poly_to_i does: its object arm renders through
    #to_s, which is right for interpolation and for `puts`, so the argument
@@ -3280,6 +3284,10 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
    compatibility question from this protocol, deliberately left alone. */
 static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_str_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_String_cstr_nil(sp_poly_arg_str_obj(v));
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && sp_root_conv_fn) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 1, &r)) return sp_obj_to_str_answer(r, "Object");
+  }
   return sp_poly_to_s(v);
 }
 sp_RbVal sp_rbs_str_arg_obj(sp_RbVal v);
@@ -3326,6 +3334,8 @@ static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
   v = sp_poly_bsub_obj(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
     return sp_poly_check_str_obj(v);
+  sp_RbVal r;
+  if (sp_root_conv_fn && v.tag != SP_TAG_CLASS && sp_root_conv(v, 1, &r)) return r;
   return sp_box_nil();
 }
 static inline sp_RbVal sp_kernel_string_to_s_result(sp_RbVal v, sp_RbVal s) {
@@ -3579,6 +3589,9 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
     if (r) return r;
   }
+  sp_RbVal pr;
+  if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS && sp_root_conv(v, 2, &pr))
+    return sp_poly_arg_str_chk(pr);
   return sp_poly_arg_str_chk_slow(v);
 }
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {

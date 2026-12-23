@@ -940,6 +940,9 @@ extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's
    rb_get_path); NULL when the class defines none. */
 extern const char *(*sp_obj_to_path_fn)(int cls_id, void *p);
+/* The program's #to_int (which 0), #to_str (1) or #to_path (2) at the roots (a top-level def, a reopened Object's), on
+   a value whose class has none of its own; *found 0 where the program defines none */
+extern sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found);
 /* Kernel#Integer / Kernel#Float on a boxed user object: the class's #to_int,
    #to_i, #to_f or #to_str (`which`, in that order; 4 is #to_f for a Math
    argument, 5 #to_hash for a `**` operand), WHATEVER the method's

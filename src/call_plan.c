@@ -563,6 +563,14 @@ int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
   return cplan_root_method(c, id, cid >= 0 && class_is_blank_slate(c, cid) ? "BasicObject" : "Object", name, NULL);
 }
 /* See call_plan.h. */
+int cplan_conv_root_method(Compiler *c, int site, int cid, const char *conv) {
+  if (cid >= c->nclasses || (cid >= 0 && (class_is_blank_slate(c, cid) || cplan_class_answers_ahead_of_object(c, site, cid, conv))))
+    return -1;
+  int mi = cplan_root_method(c, site, core_class_name(CORE_OBJECT), conv, NULL);
+  if (mi < 0 || !conv_takes_no_args(c, mi) || c->scopes[mi].yields) return -1;
+  return mi;
+}
+/* See call_plan.h. */
 int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name) {
   if (cplan_builtin_call(c, id)) return 0;
   /* an attr_reader is the class's own method too */
@@ -1051,7 +1059,7 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   if (cplan_top_name_reads_self(c, name)) return -1;
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
   if (rm < 0 || c->scopes[rm].class_id >= 0) return -1;
-  int enforce = !boxed_method_forward(c, call, name);
+  int enforce = !boxed_method_forward(c, call, name) && !nt_int(c->nt, call, "implied_conv", 0);
   if (enforce && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) return -1;
   /* (a public method of a builtin of the name answers the call, as it did
      before: the program's def of a builtin's name, which has no self but
@@ -26437,6 +26445,7 @@ int cplan_block_arg_to_proc(Compiler *c, int blk, int fe, int cls) {
   /* (Object's, Kernel's or a top-level def's, which a class that is no blank slate inherits) */
   int objk = class_is_blank_slate(c, cls) ? -1 : comp_core_class(c, CORE_OBJECT);
   if (objk >= 0 && cplan_implied_target(c, blk, fe, objk, "to_proc", 0, &oml) >= 0) return BTP_CONVERTS;
+  if (cplan_conv_root_method(c, blk, cls, "to_proc") >= 0) return BTP_CONVERTS;
   int none = ml.kind == ML_NONE && ml.why == MLW_RECORD && oml.kind == ML_NONE && oml.why == MLW_RECORD;
   /* (nor where an instance of a subclass may answer: its to_proc, or its method_missing, which rules out none as a
      program method_missing of cls's own does, ct_implied_at) */

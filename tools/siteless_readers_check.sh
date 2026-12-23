@@ -43,6 +43,8 @@ cd "$ROOT" || exit 2
 # cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
 # same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
 # emitted.
+# root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
+# for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # cls_names_itself: whether a class answers a class method `name` of its own, which the runtime's NoMethodError text
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
 FUNCS="
@@ -131,6 +133,7 @@ src/analyze_desugar.c:reduce_sym_split_by_owner
 src/analyze_pass.c:bare_call_on_class
 src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
+src/codegen.c:root_conv_arm_method
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
 "

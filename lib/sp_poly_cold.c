@@ -4455,8 +4455,22 @@ static sp_RbVal sp_class_arg_string(sp_RbVal v) {
   sp_raise_no_str_conversion(v);
 }
 
+int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out) {
+  if (!sp_root_conv_fn) return 0;
+  int found = 0;
+  SP_GC_ROOT_RBVAL(v);
+  *out = sp_root_conv_fn(which, v, &found);
+  return found;
+}
+
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
+  /* a builtin value has no #to_str but the program's at the roots, which CRuby calls (`"x" + 1` with a top-level
+     `def to_str`) */
+  if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 1, &r)) return sp_obj_to_str_answer(r, sp_poly_class_name(v));
+  }
   if (v.tag == SP_TAG_NIL)
     sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   if (v.tag == SP_TAG_BOOL)
@@ -4480,6 +4494,18 @@ sp_int sp_poly_arg_int_chk_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return sp_float_arg_i(v.v.f);
   if (v.tag == SP_TAG_NIL)
     sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  /* a builtin value with no #to_int of its own converts through the program's at the roots, as CRuby's rb_to_int
+     finds Object's (nil alone is refused first) */
+  if (sp_root_conv_fn && v.tag != SP_TAG_CLASS && v.tag != SP_TAG_BIGINT &&
+      !(v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || sp_poly_is_rational(v) || sp_poly_is_brat(v) ||
+                                v.cls_id == SP_BUILTIN_COMPLEX || v.cls_id == SP_BUILTIN_TIME))) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 0, &r)) {
+      if (r.tag == SP_TAG_INT) return r.v.i;
+      const char *n = sp_poly_class_name(v);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer (%s#to_int gives %s)", n, n, sp_poly_class_name(r)));
+    }
+  }
   if (v.tag == SP_TAG_BOOL)
     sp_raise_cls("TypeError", v.v.b ? "no implicit conversion of true into Integer"
                                     : "no implicit conversion of false into Integer");
@@ -5759,7 +5785,9 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
       !(idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_RANGE)) {
     if (idx.tag == SP_TAG_FLT) sp_float_arg_check(idx.v.f);
     if (idx.tag == SP_TAG_FLT) return sp_poly_arr_get_hash(recv, (sp_int)idx.v.f);
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(idx)));
+    /* (any other kind converts as an Integer argument does: the program's #to_int at the roots, else TypeError) */
+    SP_GC_ROOT_RBVAL(recv);
+    return sp_poly_arr_get_hash(recv, sp_poly_arg_int_chk(idx));
   }
   /* heterogeneous-key hash: any key kind (incl. Method) looks up directly. */
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH)

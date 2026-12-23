@@ -6577,7 +6577,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
       int par = c->classes[ci].parent;
-      if (par >= 0) { buf_printf(b, "((sp_Class){%d})", par); return 1; }
+      if (par >= 0 && !comp_queue_wrapper(c, par)) { buf_printf(b, "((sp_Class){%d})", par); return 1; }
       /* a reopened builtin class: the builtin's own superclass */
       int rbid = reopened_builtin_chain_id(c, ci);
       if (rbid) { emit_cv_canon(c, b, "sp_builtin_superclass(((sp_Class){%d}))", rbid); return 1; }
@@ -6585,7 +6585,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
          table carries, by name for an id-less exception (LoadError) */
       const char *bpn = class_builtin_superclass_name(c, ci);
       if (bpn) emit_builtin_class_value(c, bpn, b);
-      else buf_printf(b, "((sp_Class){%d})", class_builtin_superclass(c, ci));
+      else buf_printf(b, "((sp_Class){%d})", class_builtin_superclass(c, par >= 0 ? par : ci));
       return 1;
     }
   }

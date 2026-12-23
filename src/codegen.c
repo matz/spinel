@@ -14563,6 +14563,9 @@ const char *class_ruby_name(Compiler *c, int ci) {
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
+  /* builtins/queue.rb's classes show as the builtin each stands under */
+  const char *qb = comp_queue_wrapper(c, ci);
+  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
   /* collect ancestry. An encloser that carries its name (a class under a
      builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
      whole path above it. */
@@ -30460,7 +30463,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       }
       if (is_builtin_reopen(c->classes[i].name)) continue;
       int par = c->classes[i].parent;
-      if (par >= 0) {
+      if (par >= 0 && !comp_queue_wrapper(c, par)) {
         buf_printf(b, "  case %d: return ((sp_Class){%d});\n", i, par);
       }
       else if (class_builtin_superclass_name(c, i)) {
@@ -30542,6 +30545,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     buf_puts(b, "    if(sp_class_eq(next,cur)||next.cls_id==-116||next.cls_id==-117)return 0;\n");
     buf_puts(b, "    const char *s=sp_class_to_s(next);\n");
     buf_puts(b, "    if(s&&s[0]&&!strcmp(s,cn))return 1;\n");
+    if (comp_queue_base(c, "Queue") >= 0)   /* Queue is asked for by either name, and shows as Thread::Queue */
+      buf_puts(b, "    if(s&&(!strcmp(cn,\"Queue\")||!strcmp(cn,\"SizedQueue\"))&&!strncmp(s,\"Thread::\",8)&&!strcmp(s+8,cn))return 1;\n");
     buf_puts(b, "    cur=next;\n");
     buf_puts(b, "  }\n");
     buf_puts(b, "  return 0;\n}\n");

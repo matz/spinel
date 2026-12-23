@@ -5227,6 +5227,8 @@ static int sp_names_word(const uint8_t *b, size_t n) {
 static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   char path[256];
   if (!sup || (PM_NODE_TYPE(sup) != PM_CONSTANT_READ_NODE && PM_NODE_TYPE(sup) != PM_CONSTANT_PATH_NODE)) return;
+  sp_names_const(w, "k:", PM_NODE_TYPE(sup) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)sup)->name
+                                                                     : ((const pm_constant_path_node_t *)sup)->name);
   if (PM_NODE_TYPE(sup) == PM_CONSTANT_READ_NODE) {
     sp_names_const(w, "u:", ((const pm_constant_read_node_t *)sup)->name);
     return;
@@ -5234,6 +5236,55 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   if (!sp_names_path(w->p, sup, path, sizeof path)) return;
   const char *nm = !strncmp(path, "::", 2) ? path + 2 : path;
   sp_names_add(w->s, "u:", nm, strlen(nm));
+}
+
+/* A constant whose value names Queue or SizedQueue (`Impl = ::Queue`, or in
+   an arm of an `if`) is a q: fact, and a superclass's last name a k: one: a
+   name that is both loads builtins/queue.rb as a header that names Queue does */
+typedef struct { SpNamesWalk *w; const pm_constant_t *target; int found; } SpQueueValue;
+static bool sp_names_queue_visit(const pm_node_t *n, void *data) {
+  SpQueueValue *q = data;
+  pm_constant_id_t id = PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)n)->name
+                      : PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE ? ((const pm_constant_path_node_t *)n)->name : 0;
+  if (!id) return true;
+  if (sp_pm_name_is(q->w->p, id, "Queue") || sp_pm_name_is(q->w->p, id, "SizedQueue")) { q->found = 1; return true; }
+  const pm_constant_t *from = sp_pm_constant(q->w->p, id);
+  char edge[600];
+  int len = snprintf(edge, sizeof edge, "%.*s %.*s", (int)from->length, (const char *)from->start,
+                     (int)q->target->length, (const char *)q->target->start);
+  if (len > 0 && (size_t)len < sizeof edge) sp_names_add(q->w->s, "a:", edge, (size_t)len);
+  return true;
+}
+static void sp_names_queue_alias(SpNamesWalk *w, pm_constant_id_t id, const pm_node_t *value) {
+  SpQueueValue q = { w, sp_pm_constant(w->p, id), 0 };
+  pm_visit_node(value, sp_names_queue_visit, &q);
+  if (q.found) sp_names_const(w, "q:", id);
+}
+/* An a: fact is `from to`, a write whose value reads another constant: `to` holds a queue where `from` does,
+   whichever file or block writes first, so the q: facts are spread until none is new */
+static int sp_names_queue_alias_subclassed(SpNames *facts) {
+  char k[600];
+  for (;;) {
+    SpNames more = { 0 };
+    sp_names_has(facts, "");   /* sorted now, and not added to while read */
+    for (int i = 0; i < facts->n; i++) {
+      const char *e = facts->v[i], *to = strncmp(e, "a:", 2) ? NULL : strchr(e, ' ');
+      if (!to) continue;
+      snprintf(k, sizeof k, "q:%.*s", (int)(to - e - 2), e + 2);
+      if (!sp_names_has(facts, k)) continue;
+      snprintf(k, sizeof k, "q:%s", to + 1);
+      if (!sp_names_has(facts, k)) sp_names_add(&more, "q:", to + 1, strlen(to + 1));
+    }
+    if (!more.n) break;
+    for (int i = 0; i < more.n; i++) sp_names_add(facts, "", more.v[i], strlen(more.v[i]));
+    sp_names_free(&more);
+  }
+  for (int i = 0; i < facts->n; i++) {
+    if (strncmp(facts->v[i], "q:", 2)) continue;
+    snprintf(k, sizeof k, "k:%s", facts->v[i] + 2);
+    if (sp_names_has(facts, k)) return 1;
+  }
+  return 0;
 }
 
 /* Is the file whose names are being read one of the program's own, not a
@@ -5343,6 +5394,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
     case PM_CONSTANT_WRITE_NODE:
       sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name);
       sp_names_ruby_assigned(w, ((const pm_constant_write_node_t *)n)->name);
+      sp_names_queue_alias(w, ((const pm_constant_write_node_t *)n)->name, ((const pm_constant_write_node_t *)n)->value);
       break;
     case PM_CONSTANT_TARGET_NODE:
       sp_names_ruby_assigned(w, ((const pm_constant_target_node_t *)n)->name);
@@ -5466,6 +5518,16 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       if (!sp_names_path(w->p, cpath, own, sizeof own)) return false;
       snprintf(full, sizeof full, "%s%s%s", w->ns, w->ns[0] ? "::" : "", own);
       if (!is_native_class_name(full)) {
+        /* builtins/queue.rb's classes stand above a program's own subclass of
+           Queue or SizedQueue: they are reached by the u: fact of its header */
+        const char *qb = queue_base_builtin(full);
+        if (qb) {
+          char thr[64];
+          snprintf(thr, sizeof thr, "Thread::%s", qb);
+          sp_names_add(w->s, "u:", qb, strlen(qb));
+          sp_names_add(w->s, "u:", thr, strlen(thr));
+          return false;
+        }
         sp_names_add(w->s, "c:", full, strlen(full));   /* created: reached by its constant */
         return false;
       }
@@ -7315,6 +7377,7 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
   for (int i = 0; i < en; i++) {
     const char *e = ev[i];
     if (sp_names_has(facts, e)) return 1;
+    if (!strcmp(e, "u:Queue") && sp_names_queue_alias_subclassed(facts)) return 1;
     if (dyn && e[0] != 'l') {
       char k[300];
       snprintf(k, sizeof k, "s:%s", e + 2);

@@ -3848,7 +3848,7 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
          refl_object_methods_vis; an instance of one answers #methods and
          its kin only where it surely includes Kernel, and one whose Kernel
          only the run time decides stays refused) */
-      if (class_def_super(nt, c->classes[k].def_node) >= 0) {
+      if (class_def_super(nt, c->classes[k].def_node) >= 0 && !comp_queue_wrapper(c, k)) {
         int kern = an_blank_slate_kernel(c, cid);
         if (!(is_instance_method_list(name) ? kern >= 0 : kern == 1)) return 0;
       }

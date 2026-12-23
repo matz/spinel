@@ -636,6 +636,30 @@ static const char *cplan_builtin_name_of(Compiler *c, int cid) {
   return r ? r->name : "Object";
 }
 
+/* Has a socket class cls the class method m, its own or IO's? No core table has a library's. */
+static int cplan_socket_class_answers(const char *cls, const char *m) {
+  static const struct { const char *cls, *m; } own[] = {
+    {"BasicSocket", "for_fd"}, {"BasicSocket", "do_not_reverse_lookup"}, {"BasicSocket", "do_not_reverse_lookup="},
+    {"IPSocket", "getaddress"}, {"TCPSocket", "gethostbyname"}, {"UNIXSocket", "pair"}, {"UNIXSocket", "socketpair"},
+    {"Socket", "accept_loop"}, {"Socket", "getaddrinfo"}, {"Socket", "gethostbyaddr"}, {"Socket", "gethostbyname"},
+    {"Socket", "gethostname"}, {"Socket", "getifaddrs"}, {"Socket", "getnameinfo"}, {"Socket", "getservbyname"},
+    {"Socket", "getservbyport"}, {"Socket", "ip_address_list"}, {"Socket", "pack_sockaddr_in"},
+    {"Socket", "pack_sockaddr_un"}, {"Socket", "pair"}, {"Socket", "sockaddr_in"}, {"Socket", "sockaddr_un"},
+    {"Socket", "socketpair"}, {"Socket", "tcp"}, {"Socket", "tcp_fast_fallback"}, {"Socket", "tcp_fast_fallback="},
+    {"Socket", "tcp_server_loop"}, {"Socket", "tcp_server_sockets"}, {"Socket", "udp_server_loop"},
+    {"Socket", "udp_server_loop_on"}, {"Socket", "udp_server_recv"}, {"Socket", "udp_server_sockets"},
+    {"Socket", "unix"}, {"Socket", "unix_server_loop"}, {"Socket", "unix_server_socket"},
+    {"Socket", "unpack_sockaddr_in"}, {"Socket", "unpack_sockaddr_un"},
+  };
+  if (!io_super_name(cls) || sp_streq(cls, "File")) return 0;
+  for (const char *k = cls; k; k = io_super_name(k)) {
+    if (sp_streq(k, "IO")) return core_class_value_answers(k, m);
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++)
+      if (sp_streq(own[i].cls, k) && sp_streq(own[i].m, m)) return 1;
+  }
+  return 0;
+}
+
 /* Does a class value (a call's receiver recv, typed Class) answer `name`
    with a method of CRuby's before Object's instance method: its class's
    singleton chain (File.basename), or Class's and Module's own? A constant
@@ -659,6 +683,7 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
      keyword_init?) ahead of Object's and Kernel's methods */
   int rci = recv >= 0 ? record_recv_class(c, recv) : -1;
   if (rci >= 0 && elab_record_cmethod(c, rci, name)) return 1;
+  if (!own && bn && cplan_socket_class_answers(bn, name)) return 1;
   if (own || !bn || !(is_builtin_class_name(bn) || is_builtin_module_const_name(bn)))
     return (!bn && !own && builtin_cmethod_known_any(name)) || core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name);
   /* (a module of the table with no class id, Process or GC, has its singleton methods in the arity rows) */

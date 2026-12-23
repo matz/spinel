@@ -1283,7 +1283,7 @@ typedef struct LowerCtx {
   int parent_n, parent_live;
   unsigned parent_version;
   unsigned long parent_edits;
-  int prog_memo[4];         /* answers of the whole program a row asks for as needed: -1 until asked */
+  int prog_memo[5];         /* answers of the whole program a row asks for as needed: -1 until asked */
   /* spans (lower_span): code a step splices in after rows have run */
   unsigned char ran[LW__COUNT];     /* the row has run over the program */
   unsigned char settle[LW__COUNT];  /* ... and a span left it to lower_settle: LF_PROGRAM, or its gate said yes anew */

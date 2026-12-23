@@ -937,7 +937,7 @@ static SP_NOINLINE void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (
      idempotent under a race. */
   if (!sp_gc_stress_checked) { sp_gc_stress_checked = 1; const char *e = getenv("SPINEL_GC_STRESS"); if (e && *e && *e != '0') { SP_GC_CTR_SET(sp_gc_threshold, 2048); sp_gc_threshold_init = 2048; sp_gc_stress_pin = 1; } }
 #ifndef SP_GC_NONE   /* (--gc=none: nothing collects, so nothing asks; #10699) */
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold)) sp_stw_collect();
+  if (sp_gc_collection_wanted()) sp_stw_collect();
 #endif
   size_t need = sizeof(sp_gc_hdr) + sz;
   sp_gc_hdr *h = sp_gc_alloc_or_collect(need, fin);
@@ -962,7 +962,7 @@ static SP_NOINLINE void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (
      stop-the-world, ordered after this by the writer's park. */
   if (!sp_gc_stress_checked) { sp_gc_stress_checked = 1; const char *e = getenv("SPINEL_GC_STRESS"); if (e && *e && *e != '0') { SP_GC_CTR_SET(sp_gc_threshold, 2048); sp_gc_threshold_init = 2048; sp_gc_stress_pin = 1; } }
 #ifndef SP_GC_NONE   /* (--gc=none: nothing collects, so nothing asks; #10699) */
-  if (SP_GC_CTR_GET(sp_gc_bytes) > sp_gc_threshold) {
+  if (sp_gc_collection_wanted()) {
     sp_gc_collect_retune();
   }
 #endif

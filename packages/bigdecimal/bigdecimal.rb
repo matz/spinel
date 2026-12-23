@@ -934,6 +934,11 @@ class BigDecimal < Numeric
   def nan? = @kind == 1
   def infinite? = @kind == 2 ? @sign : nil
   def finite? = @kind == 0
+  def integer? = false
+  def real? = true
+  def real = self
+  def imaginary = 0
+  def imag = 0
 
   def sign
     return SIGN_NaN if @kind == 1

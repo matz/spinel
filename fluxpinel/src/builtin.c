@@ -710,7 +710,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
        with the same encoding */
     if (!strcmp(name, "+@") && fx_is_string(r)) {
       if (r.tag == SP_TAG_OBJ && !sp_gc_is_frozen(r.v.p)) { *out = r; return 1; }
-      *out = sp_box_str_new(sp_str_dup(sp_poly_recv_s(r, name)));
+      const FxStrSub *sub = fx_strsub_of(r);
+      *out = sub ? fx_strsub_bare_copy(r, sub) : sp_box_str_new(sp_str_dup(sp_poly_recv_s(r, name)));
       return 1;
     }
     if (!strcmp(name, "+@") && (fx_is_integer(r) || r.tag == SP_TAG_FLT)) { *out = r; return 1; }

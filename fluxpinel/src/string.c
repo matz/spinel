@@ -395,7 +395,9 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     /* -s: deduplicate plain Strings even when frozen (matching CRuby 3+);
        a frozen subclass or singleton-extended String keeps its own object. */
     if (FX_IS("-@") || FX_IS("dedup")) {
-      *out = (sp_poly_frozen(r) && (r.cls_id != SP_BUILTIN_STRBUF || fx_singleton_of(r, 0))) ? r : sp_poly_neg_chk(r);
+      const FxStrSub *sub = fx_strsub_of(r);
+      if (sp_poly_frozen(r) && (r.cls_id != SP_BUILTIN_STRBUF || sub || fx_singleton_of(r, 0))) *out = r;
+      else *out = sub ? sp_poly_freeze(fx_strsub_bare_copy(r, sub)) : sp_poly_neg_chk(r);
       return 1;
     }
     if (FX_IS("freeze")) { *out = sp_poly_freeze(r); return 1; }

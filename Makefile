@@ -813,7 +813,16 @@ endif
 # word boundaries, without the case, type and property tables (a category or
 # an emoji property is then refused).
 RE_CASE_FLAGS ?=
-RT_WERROR = -Werror=implicit-function-declaration -Werror=return-type
+# GCC 16 at -O2 turns a call through a function pointer loaded from a structure
+# into a direct reference to the function it guesses is stored there. The
+# reference holds the function's section in the link: through a Hash's default
+# proc, the startup hook sp_json_symbolize kept boxed equality and its Bignum
+# arm in a program that uses neither (test/small-target/no_bigint_boxed.rb:
+# 652 KB of text with --no-bigint, 353 without the references).
+# Empty for a compiler that does not take the option.
+RT_NO_SPEC_CALLS := $(shell $(CC) -Werror -fno-speculatively-call-stored-functions -x c -c /dev/null -o /dev/null >/dev/null 2>&1 && echo -fno-speculatively-call-stored-functions)
+# On every object of the host's runtime, and on none built by emcc or for WASI.
+RT_WERROR = -Werror=implicit-function-declaration -Werror=return-type $(RT_NO_SPEC_CALLS)
 
 build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
 	@mkdir -p build/regexp

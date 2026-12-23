@@ -33243,13 +33243,13 @@ static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
    pf_wanted wants a name (`alias << concat`: a boxed `<<` reaches concat
    through the binop hook, which calls the clone)? */
 static int pf_alias_wanted(Compiler *c, const Scope *src) {
-  if (src->class_id < 0 || src->is_cmethod || !src->name) return 0;
+  if (src->class_id < 0 || !src->name) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (k != src->class_id && !is_descendant(c, k, src->class_id)) continue;
     const ClassInfo *cls = &c->classes[k];
     for (int i = 0; i < cls->naliases; i++)
       if (cls->alias_old[i] && cls->alias_new[i] && sp_streq(cls->alias_old[i], src->name) &&
-          !(cls->alias_sg && cls->alias_sg[i]) && pf_wanted(c, cls->alias_new[i], src)) return 1;
+          !(cls->alias_sg && cls->alias_sg[i]) == !src->is_cmethod && pf_wanted(c, cls->alias_new[i], src)) return 1;
   }
   return 0;
 }

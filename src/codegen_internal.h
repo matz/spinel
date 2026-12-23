@@ -2977,7 +2977,7 @@ TyKind ffi_spec_to_ty(const char *spec);
 TyKind ffi_ret_to_ty(const char *spec);
 int ffi_int64_boxes(const char *spec);
 int range_float_begin(Compiler *c, int recv);
-void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt, const char *src, Buf *b);
+void emit_block_param_from_boxed(Compiler *c, const char *pname, TyKind pt, const char *src, const LocalVar *lv, Buf *b);
 int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int kwh, Buf *b);
 void emit_rest_pack_typed(Compiler *c, TyKind at, int from, int pos_argc, const int *argv, Buf *b);
 /* Hold a call's fresh rest array `text` in a temp declared and rooted in the

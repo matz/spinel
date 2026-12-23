@@ -6309,7 +6309,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       TyKind mpt = mlv ? mlv->type : TY_UNKNOWN;
       if (!splat && bp && !ty_is_untyped(mpt)) {
         emit_indent(g_pre, g_indent + 1);
-        emit_block_param_from_boxed(c, bp, mpt, es, g_pre);
+        emit_block_param_from_boxed(c, bp, mpt, es, mlv, g_pre);
       }
       else if (!splat && bp) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_RbVal lv_%s = %s;\n", bp, es); }
       IterStep st; emit_iter_step_open(c, mblock, 1, g_indent + 1, &st);

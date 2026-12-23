@@ -4230,13 +4230,15 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           return 1;
         }
       }
-      if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+      /* (a parent a conditional include may answer, or else a builtin: cmx_bi, read as a value) */
+      int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_int(nt, par_idc, "cmx_bi", 0);
+      if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
         warn_undefined_constant(c, id, fullname);
       /* `klass::NM` on a Class value no class's NM answers: the value's class
          names it, Object's the constant alone, as the switch's default does.
          The value is read in the message operand, so the raise leads the
          text as it does for a read defined nowhere (const_raise_open). */
-      if (nm && par_idc >= 0 && !par_nmc && !nt_kind_is_constant(par_tyc_k)) {
+      if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi)) {
         Repr dr = repr_of(c, par_idc);
         if (dr.as_ty == TY_CLASS || dr.as_ty == TY_POLY) {
           int tk = ++g_tmp, obj_k = comp_core_class(c, CORE_OBJECT), oid = builtin_class_id("Object");

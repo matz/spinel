@@ -10157,8 +10157,9 @@ static void lr_record_stmt(ElabRec *x, int e) {
   LoadRecord *r = x->r;
   const LrStmt *s = &r->st[e];
   /* (a statement of an iterator's block that surely runs no time, `0.times { private :a }`, or past one that surely
-     leaves it: LrStmt.skip, made as one that may not run) */
-  int node = s->node, f = s->frame, may = s->may || s->skip, wmay = s->may || s->partial || s->skip;
+     leaves it: LrStmt.skip, made as one that may not run; so is one of a block not surely run, `ARGV.each { def m }`,
+     LrStmt.unsure) */
+  int node = s->node, f = s->frame, may = s->may || s->skip || s->unsure, wmay = s->may || s->partial || s->skip;
   int fc = f >= 0 ? x->fc[f] : LR_MAIN, fs = f >= 0 ? x->fs[f] : 0;
   unsigned char *vs = f >= 0 ? &x->vs[f] : &x->vmain[s->file];
   NodeKind k = nt_kind(nt, node);
@@ -20184,6 +20185,13 @@ static void lr_span_cp(LrSpanAcc *s, int seq) {
   s->cp[k] = seq;
 }
 /* history h's versions inside the window (p0, p1), when it is one of cls's ancestors' */
+/* Does node run in the statement p0 stands in, after p0's node there (lr_run_order)? */
+static int lr_after_in_start(Compiler *c, int node, LoadPoint p0) {
+  const LoadRecord *r = c->lrec;
+  if (node < 0 || node == p0.node || p0.node < 0 || p0.node >= r->n || r->at[p0.node] != p0.seq) return 0;
+  if (elab_cmp(p0, elab_point_of(c, node)) != PROG_SAME) return 0;
+  return lr_run_order(c, node, p0.node) == PROG_AFTER;
+}
 static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoint p0, LoadPoint p1, int post, LrSpanAcc *s) {
   /* (a module's singleton is on its own singleton's chain alone: one that extends it takes its instance methods) */
   int msg = h->b && h->a != cls && h->a >= 0 && h->a < c->nclasses && comp_class_is_module(c, &c->classes[h->a]);
@@ -20201,7 +20209,11 @@ static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoin
     const LrDef *v = &h->v[j];
     /* (a version a body makes that first runs after the load is in a window that reaches past it: LoadRecord.post) */
     int after = v->body && lr_version_order(c, NULL, v, p1, 0) == PROG_AFTER && !(post && lr_def_from(c->lrec, v->body) == LR_POST);
-    if (!lr_is_version(v) || (v->body ? after : !lr_inside(c, v->node, p0, p1))) continue;
+    if (!lr_is_version(v)) continue;
+    /* (one the statement the window starts in makes past the window's node, `a, b = K.new.m, (class K; def m ...)`:
+       the window's end holds it, and its start does not) */
+    if (!v->body && lr_after_in_start(c, v->node, p0)) { s->any = 1; continue; }
+    if (v->body ? after : !lr_inside(c, v->node, p0, p1)) continue;
     LoadPoint q = elab_point_of(c, v->node);
     if (v->may || elab_cmp(p0, q) != PROG_BEFORE || elab_cmp(q, p1) != PROG_BEFORE) { s->any = 1; continue; }
     lr_span_cp(s, q.seq);

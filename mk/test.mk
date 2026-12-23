@@ -1061,6 +1061,31 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (const_recv_waits host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/copy_hook.rb -c --no-line-map --ext-init Init_ext_copy \
+	      --ext-entry ExtCopy.basket,ExtCopy.crate --ext-class all -o "$$tmp/cp.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class copy hook emission)"; ok=0; \
+	  elif ! grep -Fq 'SP_INSTALL_HOOK(sp_user_init_copy_hook' "$$tmp/cp.c"; then \
+	    echo "ext-test: FAIL (a host's dup would not run initialize_copy)"; ok=0; \
+	  else for k in Basket Crate; do \
+	    awk '/^static void sp_user_init_copy_dispatch\(.*\{/,/^}/' "$$tmp/cp.c" | grep -Eq "sp_$${k}[A-Za-z_]*initialize_copy" || \
+	      { echo "ext-test: FAIL (the copy hook leaves out $$k)"; ok=0; }; \
+	  done; fi; \
+	  if ! $(SPINEL) test/ext/copy_hook_alias.rb -c --no-line-map --ext-init Init_ext_copya \
+	      --ext-entry ExtCopyAlias.tray --ext-class all -o "$$tmp/cpa.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of an aliased copy hook)"; ok=0; \
+	  elif ! grep -Eq 'case [0-9]+: sp_Tray_copy_from\(' "$$tmp/cpa.c"; then \
+	    echo "ext-test: FAIL (a host's dup would not run an aliased initialize_copy)"; ok=0; \
+	  fi; \
+	  if ! $(SPINEL) test/ext/copy_hook_object.rb -c --no-line-map --ext-init Init_ext_copyo \
+	      --ext-entry ExtCopyObject.bin --ext-class all -o "$$tmp/cpo.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of a copy hook of Object)"; ok=0; \
+	  elif ! grep -Fq 'SP_INSTALL_HOOK(sp_user_init_copy_hook' "$$tmp/cpo.c"; then \
+	    echo "ext-test: FAIL (a host's dup would not run the initialize_copy of Object)"; ok=0; \
+	  elif ! $(CC) -O0 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" -c "$$tmp/cpo.c" -o "$$tmp/cpo.o" 2>"$$tmp/cc.err"; then \
+	    echo "ext-test: FAIL (the copy hook of Object did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; \
+	  fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/typed_untyped_new.rb -c --no-line-map --ext-init Init_ext_tu \
 	      --ext-entry ExtTU.shape,ExtTU.mk -o "$$tmp/tu.c" >"$$tmp/tu.out" 2>&1; then \
 	    echo "ext-test: FAIL (a typed and an untyped --ext-entry that new one class did not compile)"; sed -n 1,3p "$$tmp/tu.out"; ok=0; \

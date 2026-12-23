@@ -23366,8 +23366,10 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
   Scope *m = &c->scopes[mi];
   int pi;
   LocalVar *p = arm_arg_local(c, m, &pi);
-  char self[160], a0[320];
-  snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
+  char self[320], a0[320];
+  /* (a hook of the reopened Object takes its self boxed: the original's box around the copy) */
+  if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "({ sp_RbVal _cp = %s; _cp.v.p = %s; _cp; })", orig_box, copy);
+  else snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
   if (init_copy_takes_star(m)) init_copy_star_arg(orig_box, a0, sizeof a0);
   else if (p->type == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(p->type)].c_name, orig_ptr);
@@ -32777,7 +32779,8 @@ static void check_reopened_dup(Compiler *c, int id) {
 static int program_needs_copy_hook(Compiler *c) {
   int id = reopened_dup_super(c);
   if (id >= 0) check_reopened_dup(c, id);
-  else if (!c->nclasses || !program_has_boxed_copy(c)) return 0;
+  /* (the host of --ext-class copies an object it holds, with sp_poly_dup) */
+  else if (!c->nclasses || (!(g_ext_classes && *g_ext_classes) && !program_has_boxed_copy(c))) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     int dc;
     if (scanner_subclass(c, k)) return 1;

@@ -3014,7 +3014,23 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
       switch (arm->op) {
       case RNDCOP_RAND:
-        if (argc >= 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
+        /* Random.rand(*a): none or one, by the list's length (the reopened class's call kept the splat) */
+        if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+          buf_puts(b, "({ ");
+          int tf = emit_bm_flat_args(c, argv, argc, b);
+          Buf rv; memset(&rv, 0, sizeof rv);
+          buf_printf(&rv, "(_t%d->len > 1 ? (sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments "
+                          "(given %%lld, expected 0..1)\", (long long)_t%d->len)), sp_box_nil()) : "
+                          "_t%d->len ? sp_rand_poly(sp_random_default_get(), sp_PolyArray_get(_t%d, 0), 0) : "
+                          "sp_box_float(sp_Random_rand_float(sp_random_default_get())))", tf, tf, tf, tf);
+          Repr rkr = repr_of(c, id);
+          buf_puts(b, " ");
+          if (rkr.kind == RK_BOXED || rkr.as_ty == TY_UNKNOWN) buf_puts(b, rv.p);
+          else emit_unbox_text(c, rkr.as_ty, rv.p, b);
+          buf_puts(b, "; })");
+          free(rv.p);
+        }
+        else if (argc >= 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
           buf_puts(b, "sp_Random_rand_float_bound(sp_random_default_get(), ");
           emit_expr(c, argv[0], b); buf_puts(b, ")");
         }

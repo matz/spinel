@@ -8031,6 +8031,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       const char *cn2 = bcn ? bcn : key_name(c, recv);
       if (cn2 && sp_streq(cn2, "Random") && sp_streq(name, "rand")) {
         if (argc < 1) { *out = TY_FLOAT; return 1; }
+        /* (a splat's length, and so Float or not, is the run's) */
+        if (nt_kind(nt, argv[0]) == NK_SplatNode) { *out = TY_POLY; return 1; }
         TyKind rr0 = infer_type(c, argv[0]);
         if (rr0 == TY_POLY) { *out = TY_POLY; return 1; }
         if (rr0 == TY_FLOAT_RANGE || rand_lit_range_float(c, argv[0])) { *out = TY_FLOAT; return 1; }

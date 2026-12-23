@@ -19201,7 +19201,7 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   if (stmts >= 0 && nt_kind(nt, stmts) != NK_StatementsNode) return 0;
   /* (a loop the record proves runs where an undef is in force calls each all the same, which raises) */
   MethodLookup eml = { .def_class = -1 };
-  if (cplan_implied_target(c, id, coll, cid, "each", 0, &eml) < 0 && eml.why != MLW_RECORD) return 0;
+  if (cid >= 0 && cplan_implied_target(c, id, coll, cid, "each", 0, &eml) < 0 && eml.why != MLW_RECORD) return 0;
   const int *par = nt_parents(nt);
   int parent = par[id];
   if (parent < 0) return 0;
@@ -19317,6 +19317,17 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   return 1;
 }
 
+/* Has the program a class of its own whose instances answer
+   an each a `for` over a boxed value may call? */
+static int for_poly_may_be_user_each(Compiler *c, int id) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->name || comp_class_is_module(c, ki) || ki->is_native_class || ki->is_struct ||
+        is_builtin_reopen(ki->name) || k == c->toplevel_class) continue;
+    if (call_target(c, id, k, "each", CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int desugar_for_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -19328,6 +19339,13 @@ static int desugar_for_enumerable(Compiler *c) {
         (nt_name_is(nt, coll, SYM_U_ENUM_TO_A) ||
          sp_streq(nt_str(nt, coll, "name"), "__enum_to_a_raw"))) continue;  /* idempotent */
     TyKind rt = infer_type(c, coll);
+    /* (a boxed collection an instance of the program's class with an each may
+       be: the loop is that each's block, whatever the value is, as CRuby's
+       `for` calls each; the collected walk reads a builtin's items only) */
+    if (rt == TY_POLY && for_poly_may_be_user_each(c, id)) {
+      if (for_each_block(c, id, coll, -1)) changed = 1;
+      continue;
+    }
     if (!ty_is_object(rt)) continue;
     int cid = ty_object_class(rt);
     if (cid < 0 || c->classes[cid].is_struct) continue;  /* struct to_a is native */

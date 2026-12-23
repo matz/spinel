@@ -1,0 +1,14 @@
+"<own (K)>"
+"I:#<K: own>"
+true
+true
+true
+false
+["none"]
+nil
+"<changed (K2)>"
+"2I:#<K2: q>"
+#<RuntimeError: in>
+Array
+true
+"g m (G)"

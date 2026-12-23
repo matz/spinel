@@ -1,3 +1,4 @@
+# spinel: int64
 # Integer(v, exception: false) on a value read out of a mixed Array: an
 # Integer, a big one that fits once divided, a numeric String and a bad one.
 vals = [2 ** 70, "3", 7, "zz", 2.5, nil]

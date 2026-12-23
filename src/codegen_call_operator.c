@@ -1109,15 +1109,17 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if ((lrt == TY_BIGINT || latr.big) &&
         (lrt == TY_INT || lrt == TY_BIGINT) && (lat == TY_INT || latr.big)) {
       int tc = ++g_tmp;
-      oint_lift_open(c, id, TY_INT, b);
-      buf_printf(b, "({ int _t%d = sp_bigint_cmp(", tc);
+      int nl = bigint_node_may_nil(c, recv) || bigint_node_may_nil(c, argv[0]);
+      if (nl) oint_unwrap_open(c, id, TY_INT, b); else oint_lift_open(c, id, TY_INT, b);
+      buf_printf(b, "({ int _t%d = sp_bigint_cmp%s(", tc, nl ? "_nilable" : "");
       if (lrt == TY_BIGINT) emit_expr(c, recv, b);
       else if (!emit_bigint_lit(c, recv, b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       buf_puts(b, ", ");
       if (latr.big) emit_expr(c, argv[0], b);
       else if (!emit_bigint_lit(c, argv[0], b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      buf_printf(b, "); (sp_int)((_t%d > 0) - (_t%d < 0)); })", tc, tc);
-      oint_lift_close(c, id, b);
+      if (nl) buf_printf(b, "); _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)_t%d); })", tc, tc);
+      else buf_printf(b, "); (sp_int)((_t%d > 0) - (_t%d < 0)); })", tc, tc);
+      if (nl) oint_unwrap_close(c, id, b); else oint_lift_close(c, id, b);
       return 1;
     }
     if (ty_is_numeric(lrt) && ty_is_numeric(lat)) {

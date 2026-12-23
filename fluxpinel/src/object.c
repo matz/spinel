@@ -654,6 +654,7 @@ static int fx_const_scoped(const FxClass *scope, sp_sym name, sp_RbVal *out);
 static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_sym name);
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects section */
 static const char *fx_name_arg(sp_RbVal v);
+static const char *fx_gem_roots_read(void);   /* load.c */
 
 /* The FxClass of a builtin class name, made on first use, or NULL. */
 static FxClass *fx_builtin(const char *name) {
@@ -5143,6 +5144,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_sym sym = sp_sym_intern(cn);
     if (fx_autoload_set(kc, sym, path)) fx_const_added(kc, sym, sp_box_nil());
     *out = sp_box_nil();
+    return 1;
+  }
+  /* the gem directories, for Gem.find_files (lib/fluxpinel/gem.rb) */
+  if (argc == 0 && !strcmp(name, "__fx_gem_roots__") && !strcmp(k->name, "Gem")) {
+    *out = sp_box_str_new(sp_str_dup_external(fx_gem_roots_read()));
     return 1;
   }
   /* the builtin const_added, where the program has none to run */

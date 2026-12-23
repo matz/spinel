@@ -1019,6 +1019,17 @@ static const char *fx_gem_roots(void) {
   return roots;
 }
 
+/* Gem.__fx_gem_roots__ of lib/fluxpinel/gem.rb: the gem directories that a
+   require reads. A binary of `xpin compile` reads none, and
+   --disable=gems turns the gems off. */
+static const char *fx_gem_roots_read(void) {
+#ifdef FX_PROGRAM_NAME
+  return "";
+#else
+  return fx_gems ? fx_gem_roots() : "";
+#endif
+}
+
 /* The lib directory of the gem of RubyGems that has the file of require
    "name", as a String of the runtime; NULL for none. With the file in two
    versions of a gem, the directory is that of the newer one. The versions
@@ -1171,6 +1182,7 @@ static sp_RbVal fx_require_lib(const char *name) {
         real = fx_real_path(FX_BUILTINS_DIR "/gem.rb");
         if (!real) sp_raise_load_error(name);
         ran = fx_load_once(real, NULL);
+        if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/gem.rb");
       }
       if (!ran) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1255,6 +1267,11 @@ static void fx_autoload_ran(const char *path) {
       fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
       fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
     }
+    return;
+  }
+  /* Gem.find_files over the gems on the disk (lib/fluxpinel/gem.rb) */
+  if (!strcmp(path, FX_BUILTINS_DIR "/gem.rb")) {
+    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/gem.rb"), NULL);
     return;
   }
   if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;

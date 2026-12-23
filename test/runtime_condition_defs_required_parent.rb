@@ -12,3 +12,23 @@ module RM
   end
 end
 p ReqC.new.m, RM::Kid.new.d
+
+# a nearer class of the name main defines itself, and a class with a builtin's
+# name that the required file opens too
+module Own
+  class Near
+    def n = :inner
+  end
+  class NearKid < Near
+    def n = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def n = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+  end
+  class Array
+    def a = :mine
+  end
+  class ArrayKid < Array
+    def a = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def a = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+  end
+end
+p Own::NearKid.new.n, Own::ArrayKid.new.a

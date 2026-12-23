@@ -32493,12 +32493,14 @@ static int cdef_runs_ahead(const NodeTable *nt, const int *parent, int a, int b)
 }
 /* The definition the bare constant cn, written as the superclass in the class header at from, names: that of the
    innermost body around the header that holds one by then, as CRuby looks it up. -1 where the program defines none
-   there, -2 where the bodies do not tell: one written under a path or that a condition may keep from running, or
-   none but at the top level while another body has one, or one of another file while a second may be the one, which an include or an enclosing class's own ancestor may
-   bring (a builtin's name at the top level is Object's own constant, ahead of those) */
+   there, -2 where the bodies do not tell: one written under a path, one of another file or under a condition while
+   a second may be the one, or none but at the top level while another body has one, which an include or an enclosing
+   class's own ancestor may bring (a builtin's name at the top level is Object's own constant, ahead of those) */
 static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from, const char *cn) {
   int g = 0, others = 0, o = cdef_outer_class(nt, parent, from, &g), nested = o >= 0;
-  int best = -1, bestd = 1 << 30, untimed = -1, two = 0;   /* (untimed: one of another file) */
+  /* the nearest one known to run ahead, and the nearest one that may: one of another file, whose order is not known,
+     or under a condition. d is how many bodies out it is, so two of one d are one class */
+  int best = -1, bestd = 1 << 30, untimed = -1, untimedd = 1 << 30, two = 0;
   for (int id = 0; id < nt->count; id++) {
     if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
     if (!class_def_bare_name(nt, id)) return -2;
@@ -32508,14 +32510,22 @@ static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from,
     int ahead = cdef_runs_ahead(nt, parent, id, from);
     if (!ahead) continue;
     for (int u = id; u >= 0; u = cdef_outer_class(nt, parent, u, &guarded)) ;
-    if (guarded) return -2;
-    if (best >= 0 && !cdef_same_class(nt, parent, best, id)) two = 1;
-    if (ahead < 0) untimed = id;
-    if (d < bestd) best = id, bestd = d;
+    if (ahead > 0 && !guarded) {
+      if (d < bestd) best = id, bestd = d;
+      continue;
+    }
+    if (untimed >= 0 && d != untimedd) two = 1;
+    if (d < untimedd) untimed = id, untimedd = d;
+  }
+  int builtin = is_builtin_class_name(cn) || is_builtin_exception_name(cn);
+  /* (one nearer than the known one may be the class; with none known, the only one is, but for a builtin's name, which
+     the builtin has where it runs later) */
+  if (best >= 0 && untimedd < bestd) return -2;
+  if (best < 0 && untimed >= 0) {
+    if (two || (builtin && cdef_outer_class(nt, parent, untimed, &g) >= 0)) return -2;
+    best = untimed;
   }
   int top = best >= 0 && cdef_outer_class(nt, parent, best, &g) < 0;
-  int builtin = is_builtin_class_name(cn) || is_builtin_exception_name(cn);
-  if (untimed >= 0 && (two || (builtin && !top))) return -2;
   if (others && nested && (best < 0 || top)) return -2;
   if (others && best < 0 && !builtin) return -2;
   return best;

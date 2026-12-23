@@ -6,3 +6,9 @@ module RM
     def d = :deep
   end
 end
+
+# (classes main defines nearer, and one it reopens)
+class Near; end
+module Own
+  class Array; end
+end

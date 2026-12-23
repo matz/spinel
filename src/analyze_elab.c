@@ -26998,11 +26998,51 @@ static int lr_feat_body_inert(const NodeTable *nt, int hb) {
    a class body); after a `remove_method` of the hook under a run-time condition (desugar_feature_hook_removes),
    where that removal has not run. Other hooks left unrun stay silent: a Concern's, whose effects the deps record
    makes (docs/limitations.md) */
+/* The test that an extend of module mod giving it hook `name` as an instance method of the extended module has run
+   (`$__spinel_featextN || ...`, the marks of desugar_feature_hook_removes), or -1 where no marked extend may give it */
+static int lr_feat_ext_marks(Compiler *c, int mod, const char *name, LoadPoint p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  LrClass *k = lr_class(c->lrec, mod);
+  int t = -1;
+  for (int i = 0; k && i < k->nmix; i++) {
+    const LrMixin *m = &k->mix[i];
+    if (m->kind != LR_EXTEND || m->node < 0 || !nt_int(nt, m->node, "feat_ext_mark", 0)) continue;
+    int xm = elab_mixin_module(c, m);
+    if (xm < 0 || xm >= c->nclasses || elab_method_at(c, xm, name, 0, p, NULL) == ELAB_NO) continue;
+    char mark[48];
+    snprintf(mark, sizeof mark, "$__spinel_featext%d", m->node);
+    int g = ast_gvar_read(nt, mark);
+    if (t < 0) { t = g; continue; }
+    int o = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, o, "left", t);
+    nt_node_set_ref(nt, o, "right", g);
+    t = o;
+  }
+  return t;
+}
 static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int is_builder, const LrDef *sole,
                                LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (lr_feat_body_inert(nt, hb) || v->mod < 0 || v->mod >= c->nclasses) return;
   char mark[48] = "";
+  /* (an extend that gives the module the hook, which the record cannot place: the marks after the extends of the
+     module whose module may define it, desugar_feature_hook_removes, tell whether one ran) */
+  int ext = !is_builder && !sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) == ELAB_UNKNOWN ? lr_feat_ext_marks(c, v->mod, v->name, p) : -1;
+  if (ext >= 0) {
+    const char *mn = class_ruby_name(c, v->mod);
+    char msg[384];
+    snprintf(msg, sizeof msg, "%s.%s, which an extend under a condition gave it, is not run by the mixin",
+             mn ? mn : "the module", v->name);
+    int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+    int rz = ast_call_args(nt, -1, "raise", ea, 2);
+    int st = ast_stmts(nt, &rz, 1), in = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, in, "predicate", ext);
+    nt_node_set_ref(nt, in, "statements", st);
+    int *ids = sp_xmalloc(sizeof(int));
+    ids[0] = in;
+    lr_span_add(out, ids, 1, NULL, NULL);
+    return;
+  }
   if (!is_builder) {
     /* (the hook's history: its def, which surely ran, then the marked removal, which may not have) */
     const LrHist *h = sole ? NULL : lr_hist(c->lrec, v->mod, 1, v->name, 0);

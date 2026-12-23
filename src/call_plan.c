@@ -11754,6 +11754,10 @@ static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigne
   int any = 0;
   for (int k = cls; k >= 0 && !any; k = c->classes[k].parent)
     any = c->classes[k].nremoves && name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
+  /* (or a module's, which the chain may include: the record reads whether it does) */
+  for (int k = 0; k < c->nclasses && !any && !(flags & CT_OWN); k++)
+    any = comp_class_is_module(c, &c->classes[k]) && c->classes[k].nremoves &&
+          name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
   if (!any) return 0;
   int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN, own = 0;
   LoadPoint p = elab_point_of(c, id);
@@ -11944,6 +11948,12 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (r >= 0 && ct_removed_at(c, id, cls, name, flags)) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
+  }
+  /* (...and an accessor an undef or a remove_method has taken away there, `attr_accessor :a; remove_method :a=`:
+     the table keeps it, as for a method) */
+  else if (r < 0 && ml->kind == ML_ATTR && id >= 0 && !(flags & (CT_CMETHOD | CT_TOP)) &&
+           (ct_removed_at(c, id, cls, name, flags) || cplan_undef_before(c, id, cls, name))) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
   }
   /* (a variable-like call of a conditional def's dispatcher or an open history's entry: its twin, ver_vcall_twins) */
   const Scope *rs = r >= 0 ? &c->scopes[r] : NULL;

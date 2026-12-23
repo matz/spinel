@@ -13216,7 +13216,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
        wins; on a same-class tie the explicit method wins. */
     MethodLookup rml = { .def_class = -1 };
     int rdc = -1;
-    if (call_attr_target(c, -1, cid, name, 0, &rml)) {
+    if (call_attr_target(c, id, cid, name, 0, &rml)) {
       rdc = rml.def_class;
       /* a reader is zero-arity: excess arguments are CRuby's ArgumentError
          (a Struct member read with an argument answered the member). A

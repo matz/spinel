@@ -462,10 +462,11 @@ void an_const_presence(Compiler *c) {
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
     }
   }
+  /* (listed_only also for a constant whose flag the write order set already: a write in a loop of a body) */
   for (int i = 0; i < c->nconsts; i++) {
-    if (c->consts[i].const_early || !early_reads[i]) continue;
-    c->consts[i].const_early = 1;
+    if (!early_reads[i]) continue;
     listed_only[i] = early_reads[i] == 2;
+    c->consts[i].const_early = 1;
   }
   /* A name that is also a class's (an alias `Key = Impl::Key`) is one slot of
      the flat table for the value and the class, and a read of the class must

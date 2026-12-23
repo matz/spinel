@@ -8479,6 +8479,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         /* A merged hash's boxed keys or values are of kinds nothing here
            knows, not one boxed value the setter converts: evidence. */
         if (is_idx_write && !is_push && lv->type == TY_POLY) {
+          /* A boxed key that is no parameter of the method's (those are
+             checked call by call, param_src_misfits) is a key of the one
+             kind the program gives it, or of any: evidence for a caller's
+             Hash, which an Array's index is not read against. */
+          if (kt == TY_POLY && !is_merge && !is_splice && knode >= 0 && unassigned_param_read(c, lsc, knode) < 0) {
+            int fit = 0, how = boxed_store_of(c, knode, &fit);
+            if (how != BOXED_STORE_NONE)
+              changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
+          }
           /* A boxed value stored is an element of any kind for the caller's
              Array, as a pushed one is (under promote an Integer the
              promotion boxed is an Integer one) */
@@ -8496,15 +8505,6 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
             changed |= fold_store_kind(&lv->boxed_push_elem, TY_POLY);
             changed |= fold_store_kind(&lv->boxed_known_elem, TY_POLY);
             continue;
-          }
-          /* A boxed key that is no parameter of the method's (those are
-             checked call by call, param_src_misfits) is a key of the one
-             kind the program gives it, or of any: evidence for a caller's
-             Hash, which an Array's index is not read against. */
-          if (kt == TY_POLY && !is_merge && !is_splice && knode >= 0 && unassigned_param_read(c, lsc, knode) < 0) {
-            int fit = 0, how = boxed_store_of(c, knode, &fit);
-            if (how != BOXED_STORE_NONE)
-              changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
           }
           /* A Range key splices a caller's Array, but a caller's Hash takes
              the Range as a key and the value whole: evidence for it too,
@@ -8801,7 +8801,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       continue;
     }
     else if (is_idx_write && !is_push && !is_splice && rk == NK_SelfNode &&
-             infer_type(c, recv) == TY_POLY && !ty_is_untyped(kt) && vt != TY_UNKNOWN &&
+             infer_type(c, recv) == TY_POLY && kt != TY_UNKNOWN && vt != TY_UNKNOWN &&
              !g_infer_optimistic) {
       changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
       continue;

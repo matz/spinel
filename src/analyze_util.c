@@ -3302,7 +3302,13 @@ static int chain_is_lazy_valued_1(Compiler *c, int node) {
     }
     if (nt_kind(nt, cur) != NK_CallNode) return 0;
     const char *nm = nt_str(nt, cur, "name");
-    if (nm && sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) return !lazy_name_is_programs(c, cur);
+    /* (Enumerable#lazy takes no argument, and a class or module value answers none of its own: `M.lazy(1)` is
+       the call's own NoMethodError or ArgumentError, no chain) */
+    if (nm && sp_streq(nm, "lazy") && nt_ref(nt, cur, "block") < 0) {
+      int lr = nt_ref(nt, cur, "receiver");
+      if (nt_ref(nt, cur, "arguments") >= 0 || (lr >= 0 && infer_type(c, lr) == TY_CLASS)) return 0;
+      return !lazy_name_is_programs(c, cur);
+    }
     cur = nt_ref(nt, cur, "receiver");
   }
   return 0;

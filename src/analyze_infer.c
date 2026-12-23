@@ -6883,7 +6883,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
        (yield_builtin_method_site_type) only covers the yield_recv_builtin_
        every_site family (K-024/K-025b), not this arm, so the site's bare
        `bool` landed in the poly slot unboxed and the C did not compile. */
-    if (rt == TY_POLY && (is_membership_alias(name)) &&
+    if (rt == TY_POLY && (is_membership_alias(name)) && !cplan_builtin_call(c, id) &&
         an_user_ret_disagrees(c, name, TY_BOOL))
       { *out = TY_POLY; return 1; }   /* the user arm answers something a bool cannot hold */
     /* a user comparison operator answering something other than a bool
@@ -6923,8 +6923,9 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
        call can reach it, so its answer is that value, as for == above;
        so does its != (`w.!=(1, 2)` to a `def !=(*a)`), which the dispatch
        calls with the arguments written */
+    /* (`alias blank? nil?` runs the builtin alone, so no user nil? answers it) */
     if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name) || sp_streq(name, "!=")) &&
-        an_user_ret_disagrees(c, name, TY_BOOL))
+        !cplan_builtin_call(c, id) && an_user_ret_disagrees(c, name, TY_BOOL))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||
         sp_streq(name, ">=") || sp_streq(name, "==") || sp_streq(name, "!=") ||
@@ -13392,6 +13393,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments");
   int argc;
   const int *argv = nt_call_args(nt, id, &argc);
+  /* `alias code hash` runs the builtin alone, so no `hash` of the program's answers it */
+  if (recv >= 0 && argc == 0 && sp_streq(name, "hash") && cplan_builtin_call(c, id) && infer_type(c, recv) == TY_POLY)
+    return TY_INT;
   /* a boxed value's enum_for no generator serves (desugar_to_enum) */
   if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
   /* a Range of Times answers from its rows, ahead of the Range rules below */

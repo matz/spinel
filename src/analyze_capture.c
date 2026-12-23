@@ -822,6 +822,23 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
 /* Does the program name Dir (a constant read or path ending in Dir)? Only
    then can a boxed value be a Dir, and a boxed one-argument `seek` answer
    the Dir rather than IO#seek's Integer. */
+/* Does the program name LoadError, SyntaxError or ScriptError? Such an
+   exception can be read beside an IO for #path, so a boxed #path is
+   boxed too (LoadError#path answers nil or what the program set). */
+int an_program_names_path_exc(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  memo = 0;
+  for (int id = 0; id < nt->count && !memo; id++) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, id))) continue;
+    const char *nm = key_name(c, id);
+    if (nm && (sp_streq(nm, "LoadError") || sp_streq(nm, "SyntaxError") || sp_streq(nm, "ScriptError"))) memo = 1;
+  }
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 int an_program_makes_dir(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;

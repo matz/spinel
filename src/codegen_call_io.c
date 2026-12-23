@@ -1505,7 +1505,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     int mname = argc == 0 && sp_streq(name, "owned?");
     int rx_timeout = argc == 0 && pa && (pa->flags & PIO_ALT_RX_TO);
     int boxed_path = argc == 0 && pa && pa->op == PIO_PATH && repr_of(c, id).kind == RK_BOXED;
-    int exc_path = boxed_path && sp_streq(name, "path") && exc_subclass_defines(c, "path");
+    int exc_path = boxed_path && sp_streq(name, "path");
     int tdr = 0;
     if (dirfn || qname || mname || rx_timeout || exc_path) {
       tdr = ++g_tmp;

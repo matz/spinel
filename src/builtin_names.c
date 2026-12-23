@@ -3276,6 +3276,16 @@ static int enc_const_spells(const char *name, const char *nm, int up) {
   }
   return !*name && !*nm;
 }
+/* See builtin_names.h. */
+int encoding_const_spelling_at(int k, int up, char *out, size_t n) {
+  if (k < 0 || !enc_const_names[k][0]) return -1;
+  const char *s = enc_const_names[k][0];
+  size_t i = 0;
+  for (; s[i] && i + 1 < n; i++)
+    out[i] = s[i] == '-' || s[i] == '.' ? '_' : up && s[i] >= 'a' && s[i] <= 'z' ? (char)(s[i] - 'a' + 'A') : s[i];
+  out[i] = 0;
+  return !s[i] && out[0] >= 'A' && out[0] <= 'Z';
+}
 const char *encoding_const_name(const char *nm) {
   if (!nm || !*nm) return NULL;
   for (int k = 0; enc_const_names[k][0]; k++)

@@ -360,6 +360,29 @@ sp_RbVal fx_api_call(sp_RbVal obj, const char *name, sp_RbVal args) {
   return r;
 }
 
+/* Fluxpinel.defines?(obj, name): the walker runs the method name of obj
+   itself, an object of the kernel: a def or a define_method of code that
+   the walker ran, in a class other than Object, Kernel and BasicObject.
+   A method of the kernel (a row of the table of --ext-class) is none.
+   `xpin compile --select` asks it ahead of a send with a name of the run
+   (lib/fluxpinel/xpin/select/sends.rb): a compiled send does not see such
+   a method. */
+static int fx_api_defines_in(sp_RbVal obj, const char *name) {
+  if (!fx_is_kernel_object(obj)) return 0;
+  const FxMethod *m = fx_find_method(fx_lookup_class(obj), fx_name_sym(name));
+  if (!m || m->kind == FX_M_EXTM || m->kind == FX_M_ENTRY || m->kind == FX_M_BUILTIN) return 0;
+  return m->owner != L.object && strcmp(m->owner->name, "Kernel") && strcmp(m->owner->name, "BasicObject");
+}
+
+sp_bool fx_api_defines(sp_RbVal obj, const char *name) {
+  SP_GC_ROOT_RBVAL(obj);
+  SP_GC_ROOT_STR(name);
+  fx_api_check();
+  int has;
+  FX_LOCKED(has = fx_api_defines_in(obj, name));
+  return has ? TRUE : FALSE;
+}
+
 /* Fluxpinel.constant(mod, name, value): the constant name of the module
    mod, for the code that the walker runs. The kernel keeps the constant
    in a C variable of its own, so the walker has the value from this call

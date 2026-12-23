@@ -574,6 +574,9 @@ SP_COLD void sp_exc_stage_recv(sp_RbVal v) { sp_pending_exc_recv = v; sp_pending
 SP_COLD void sp_exc_stage_key(sp_RbVal v)  { sp_pending_exc_key = v;  sp_pending_exc_flags |= 2; }
 SP_COLD void sp_exc_stage_val(sp_RbVal v)  { sp_pending_exc_val = v;  sp_pending_exc_flags |= 4; }
 SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 8; }
+/* ...and a NameError#name given as a String (`const_set("zz", 1)`), which
+   #name answers as that String */
+SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -3021,8 +3024,11 @@ SP_NORETURN void sp_exc_replay(const sp_exc_guard_state *st) {
 void sp_sched_trap_enter(void);   /* lib/sp_sched.c: Mutex#lock raises inside a trap proc */
 void sp_sched_trap_leave(void);
 void sp_sig_proc_left(int no);   /* lib/sp_cold.c: a delivery that waited for the proc runs next */
+void sp_sig_claims_drop(void);   /* lib/sp_cold.c */
 /* The depth check of sp_trap_call, for sp_sig_run_pending to make before it
-   claims the signal (sp_exc_check_depth is this file's) */
+   claims the signal, and whether it would pass, for sp_sig_hold_end_run
+   (sp_exc_check_depth is this file's) */
+int sp_trap_has_room(void) { return sp_exc_top < SP_EXC_STACK_MAX; }
 void sp_trap_check_depth(void) { sp_exc_check_depth(); }
 void sp_trap_call(sp_Proc *p, int no) {
   sp_exc_check_depth();
@@ -3053,6 +3059,7 @@ void sp_trap_call(sp_Proc *p, int no) {
      keep the unwind state in registers across a direct call */
   sp_sig_unblock(no, 0);
   sp_sig_proc_left(no);
+  sp_sig_claims_drop();
   sp_unwind_restore(&state);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
   sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg);

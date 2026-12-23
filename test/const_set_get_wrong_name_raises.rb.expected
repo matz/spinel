@@ -1,0 +1,17 @@
+[NameError, "wrong constant name zz", :zz, Inner]
+[NameError, "wrong constant name zz", "zz", Inner]
+[NameError, "wrong constant name Z z", :"Z z", Inner]
+arg:2
+[NameError, "wrong constant name zz", :zz, Inner]
+[NameError, "wrong constant name zz", :zz, Inner]
+[NameError, "wrong constant name zz", :zz, Inner]
+[NameError, "wrong constant name zz", :zz, Inner]
+[NameError, "wrong constant name zz", :zz, Inner]
+[NameError, "wrong constant name zz", :zz, Object]
+[NameError, "wrong constant name zz", :zz, Object]
+[NameError, "wrong constant name zz", :zz, Object]
+[NameError, "wrong constant name ü", :ü, Inner]
+[NameError, "wrong constant name yy", "yy"]
+[NameError, "wrong constant name yy", "yy"]
+[NameError, "wrong constant name yy", :yy]
+1

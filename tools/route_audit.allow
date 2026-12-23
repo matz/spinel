@@ -294,3 +294,5 @@ src/call_plan.c cplan_class_value_builtin_answers whether a reopened Class or Mo
 src/codegen_call.c root_reopen_defines_own whether a reopening of Object, Kernel or BasicObject defines a name itself, for respond_to?
 src/codegen_call.c bool_side_responds whether true's or false's class defines a name itself, for respond_to?
 src/compiler.c comp_super_site =nm a proc-form clone supers as its owner's proc-form clone, by its name
+src/analyze_scope.c alias_register_cond_record_index whether a Struct class defines the alias's name or its target itself, before the record's own [] is aliased
+src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, for a Method's arms by class

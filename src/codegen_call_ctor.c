@@ -2942,8 +2942,18 @@ const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char
   }
   free(key);
   if (same) {
-    /* (its parameter tables and capture struct, written ahead, go blank: nothing names them) */
-    if (meta_n) memset(procs->p + meta_at, ' ', meta_n);
+    /* (its parameter tables and capture struct, written ahead, are taken out:
+       nothing names them. Blanked in place, they were a run of spaces in front
+       of the next declaration, and the runs of the copies after one another
+       one line of tens of thousands. A body recorded after them, a block's
+       inside this one, moves back with the text.) */
+    if (meta_n) {
+      buf_erase(procs, meta_at, meta_n);
+      for (int q = 0; q < g_ps_n; q++) {
+        if (g_ps[q].meta_at >= meta_at + meta_n) g_ps[q].meta_at -= meta_n;
+        if (g_ps[q].body_at >= meta_at + meta_n) g_ps[q].body_at -= meta_n;
+      }
+    }
     return same;
   }
   if (g_ps_n == g_ps_cap) { g_ps_cap = g_ps_cap ? 2 * g_ps_cap : 256; g_ps = sp_xrealloc(g_ps, (size_t)g_ps_cap * sizeof *g_ps); }

@@ -1594,6 +1594,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [promote] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_reached_by_a_computed_send.rb [default] rc=1
+spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_reached_by_a_computed_send.rb [promote] rc=1
+spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2092,6 +2098,12 @@ spinel: test/reject/class_reopens_queue_in_object.rb:5: reopening the builtin cl
 spinel: test/reject/class_reopens_sized_queue.rb:3: reopening the builtin class SizedQueue is not supported
 == test/reject/class_reopens_sized_queue.rb [promote] rc=1
 spinel: test/reject/class_reopens_sized_queue.rb:3: reopening the builtin class SizedQueue is not supported
+== test/reject/class_shift_param_called.rb [default] rc=1
+spinel: test/reject/class_shift_param_called.rb:6: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
+== test/reject/class_shift_param_called.rb [promote] rc=1
+spinel: test/reject/class_shift_param_called.rb:6: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
 == test/reject/class_subclasses_monitor.rb [default] rc=1
 spinel: test/reject/class_subclasses_monitor.rb:5: class A::Monitor < Monitor: subclassing Monitor is not supported yet (a subclass would answer differently from CRuby); wrap a Monitor in an instance variable instead
 == test/reject/class_subclasses_monitor.rb [promote] rc=1
@@ -2104,6 +2116,12 @@ spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: s
 spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/class_superclass_method_call.rb [promote] rc=1
 spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/class_value_ends_in_ivar_write.rb [default] rc=1
+spinel: test/reject/class_value_ends_in_ivar_write.rb:3: the value of a class or module definition whose body ends in a statement its value cannot be taken from: a write other than a constant's (`v = class K; @x = 1; end`), a declaration (`attr_reader`, `alias`, `private`), a body with `rescue`, or a constant's write in a definition nested in another's body or standing as an argument or an operand (`p(class K; X = 1; end)`)
+spinel: 1 refusal, nothing written
+== test/reject/class_value_ends_in_ivar_write.rb [promote] rc=1
+spinel: test/reject/class_value_ends_in_ivar_write.rb:3: the value of a class or module definition whose body ends in a statement its value cannot be taken from: a write other than a constant's (`v = class K; @x = 1; end`), a declaration (`attr_reader`, `alias`, `private`), a body with `rescue`, or a constant's write in a definition nested in another's body or standing as an argument or an operand (`p(class K; X = 1; end)`)
+spinel: 1 refusal, nothing written
 == test/reject/class_value_include.rb [default] rc=1
 spinel: test/reject/class_value_include.rb:9: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2726,17 +2744,41 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_loop_array_reader_redefined.rb [promote] rc=1
 spinel: test/reject/define_method_loop_array_reader_redefined.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/define_method_loop_block_local_captured.rb [default] rc=1
-spinel: test/reject/define_method_loop_block_local_captured.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/define_method_loop_block_local_captured.rb [promote] rc=1
-spinel: test/reject/define_method_loop_block_local_captured.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/define_method_loop_freeze_redefined.rb [default] rc=1
 spinel: test/reject/define_method_loop_freeze_redefined.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_method_loop_freeze_redefined.rb [promote] rc=1
 spinel: test/reject/define_method_loop_freeze_redefined.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_outer_local.rb [default] rc=1
+spinel: test/reject/define_method_loop_outer_local.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_outer_local.rb [promote] rc=1
+spinel: test/reject/define_method_loop_outer_local.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_called.rb [default] rc=1
+spinel: test/reject/define_method_loop_own_local_called.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_called.rb [promote] rc=1
+spinel: test/reject/define_method_loop_own_local_called.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_changed.rb [default] rc=1
+spinel: test/reject/define_method_loop_own_local_changed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_changed.rb [promote] rc=1
+spinel: test/reject/define_method_loop_own_local_changed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_hook.rb [default] rc=1
+spinel: test/reject/define_method_loop_own_local_hook.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_hook.rb [promote] rc=1
+spinel: test/reject/define_method_loop_own_local_hook.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_singleton_of_singleton.rb [default] rc=1
+spinel: test/reject/define_method_loop_singleton_of_singleton.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_singleton_of_singleton.rb [promote] rc=1
+spinel: test/reject/define_method_loop_singleton_of_singleton.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_method_name_class_method.rb [default] rc=1
 spinel: test/reject/define_method_name_class_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -4264,6 +4306,12 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_respond_to.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_respond_to.rb:9: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_respond_to_two_arms.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_respond_to_two_arms.rb:10: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_respond_to_two_arms.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_respond_to_two_arms.rb:10: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_singleton_methods.rb [default] rc=1
 spinel: test/reject/runtime_condition_def_singleton_methods.rb:8: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -4342,6 +4390,10 @@ spinel: 1 refusal, nothing written
 == test/reject/sclass_prepend_in_method_hook.rb [promote] rc=1
 spinel: test/reject/sclass_prepend_in_method_hook.rb:10: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
 spinel: 1 refusal, nothing written
+== test/reject/sclass_prepend_module_new_nesting.rb [default] rc=1
+spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/sclass_prepend_module_new_nesting.rb [promote] rc=1
+spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -4844,11 +4896,23 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver_by_string.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver_by_string.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_kept.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_kept.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_kept.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_kept.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_long_local_chain.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)

@@ -493,14 +493,47 @@ void refuse_readonly_global_write(Compiler *c) {
 
 /* Class or module k and its mixins in CRuby's ancestor order (its prepends,
    itself, its includes, most recent first, each with its own), into out
-   after the n there */
+   after the n there; then the modules of the program its includes that may
+   not run (under a condition) mix in, which the list leaves out */
 static int cvar_ancestors(const Compiler *c, int k, int *out, int n, int cap, int depth) {
   if (k < 0 || k >= c->nclasses || depth > 16) return n;
   const ClassInfo *ci = &c->classes[k];
   for (int i = ci->nprepended_mods - 1; i >= 0 && n < cap; i--) n = cvar_ancestors(c, ci->prepended_mods[i], out, n, cap, depth + 1);
   if (n < cap) out[n++] = k;
   for (int i = ci->nincluded_mods - 1; i >= 0 && n < cap; i--) n = cvar_ancestors(c, ci->included_mods[i], out, n, cap, depth + 1);
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins((Compiler *)c, k, &nmx);
+  for (int i = nmx - 1; i >= 0 && n < cap; i--) {
+    int mod = mx[i].kind == LR_INCLUDE ? elab_mixin_module((Compiler *)c, &mx[i]) : -1, seen = 0;
+    if (mod < 0 || mod >= c->nclasses || !comp_class_is_module((Compiler *)c, &c->classes[mod])) continue;
+    for (int j = 0; j < n && !seen; j++) seen = out[j] == mod;
+    if (!seen) n = cvar_ancestors(c, mod, out, n, cap, depth + 1);
+  }
   return n;
+}
+
+/* The cells (mixin_ancestry_cells) of the includes and prepends in class
+   k's chain that mix module mod in, whose run puts mod's class variables
+   ahead of an access from k, into out; -1 where mod is not mixed in that
+   way (k's own chain, a mixin with no cell, more than cap) */
+int cvar_mixin_cells(Compiler *c, int k, int mod, int *out, int cap) {
+  if (k < 0 || k >= c->nclasses || mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return -1;
+  int n = 0;
+  for (int p = k, d = 0; p >= 0 && d < c->nclasses; p = c->classes[p].parent, d++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, p, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      int mm = elab_mixin_module(c, &mx[i]), anc[64], na = cvar_ancestors(c, mm, anc, 0, 64, 0), hit = 0;
+      for (int a = 0; a < na && !hit; a++) hit = anc[a] == mod;
+      if (!hit) continue;
+      int cell = mx[i].node >= 0 ? (int)nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0) : 0;
+      if (!cell || n >= cap) return -1;
+      out[n++] = cell;
+    }
+    if (p == c->classes[p].parent) break;
+  }
+  return n > 0 ? n : -1;
 }
 
 /* The classes and modules up k's ancestors, k first */
@@ -535,7 +568,10 @@ static int cvar_own_holder(Compiler *c, const CvarWrites *w, int k, const char *
    raises RuntimeError at the access ("class variable @@rule of Olympians is
    overtaken by Gods") once both are set. The access is marked with the two
    holders (cvo_front, cvo_target, each the class id + 1), whose set flags
-   it asks where it runs (emit_cvar_overtaken_check) */
+   it asks where it runs (emit_cvar_overtaken_check), and with its cref
+   (cvo_cref), whose includes that mix a module holder in it asks too
+   (cvar_mixin_cells), so an access before such an include ran, or where it
+   did not run, reads the class's own */
 void mark_overtaken_class_vars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* the cref each `@@x =` and `@@x ||=` writes in */
@@ -577,6 +613,7 @@ void mark_overtaken_class_vars(Compiler *c) {
       if (front < 0 || front == target) continue;
       nt_node_set_int(nt, id, "cvo_front", front + 1);
       nt_node_set_int(nt, id, "cvo_target", target + 1);
+      nt_node_set_int(nt, id, "cvo_cref", k + 1);
     }
   }
   free(w.node); free(w.cref);
@@ -8227,8 +8264,8 @@ void register_globals_consts(Compiler *c) {
     int old_id = nt_ref(nt, id, "old_name");
     const char *nw  = nw_id  >= 0 ? nt_str(nt, nw_id,  "name") : NULL;
     const char *old = old_id >= 0 ? nt_str(nt, old_id, "name") : NULL;
-    if (nw && nw[0] == '$' && is_c_ident(nw + 1) &&
-        old && old[0] == '$' && is_c_ident(old + 1)) {
+    if (nw && nw[0] == '$' && is_c_ident_u8(nw + 1) &&
+        old && old[0] == '$' && is_c_ident_u8(old + 1)) {
       /* (an alias names the global its old name stands for where it is
          made: `alias $c $a` after `alias $a $b` is $b too) */
       const char *to = comp_resolve_gvar(c, old + 1);
@@ -8253,7 +8290,7 @@ void register_globals_consts(Compiler *c) {
       /* skip alias names - they resolve to the original and need no separate slot */
       /* (not $0 / $PROGRAM_NAME: the program name is sp_program_name, no slot) */
       if (nm && is_program_name_global(nm)) { }
-      else if (nm && nm[0] == '$' && is_c_ident(nm + 1) &&
+      else if (nm && nm[0] == '$' && is_c_ident_u8(nm + 1) &&
           sp_streq(nm + 1, comp_resolve_gvar(c, nm + 1)))
         comp_gvar_intern(c, nm + 1);
       else if (nm && nm[0] == '$' && nm[1] == '-' && !sp_streq(nm + 1, comp_resolve_gvar(c, nm + 1)))
@@ -10217,6 +10254,17 @@ int infer_global_const_types(Compiler *c) {
   free(untyped);
   if (g_store_before) return changed;
   changed |= gvar_implicit_nil_writes(c);
+  /* A constant a conditional include brings where the read falls back to a
+     builtin class (cmx_bi, elab_const_keys): the read answers either, so a
+     slot that holds no Class holds its value boxed (emit_const_slot_read) */
+  if (elab_cmx_bi_marks) NT_FOREACH_KIND(nt, NK_ConstantReadNode, r) {
+    if (!nt_int(nt, r, "cmx_bi", 0)) continue;
+    HolderRef h;
+    LocalVar *cv = holder_of_node(c, r, &h) ? h.lv : NULL;
+    if (!cv || cv->type == TY_UNKNOWN || cv->type == TY_POLY || cv->type == TY_CLASS) continue;
+    lv_set_type(cv, TY_POLY);
+    changed = 1;
+  }
   /* $stdout / $stderr start out holding the standard stream, so a program
      that stores anything else into one (a StringIO, an object with its own
      write) gets a slot that holds either: the IO the read answers before the
@@ -13547,6 +13595,8 @@ static void extend_alias_refuse_own(Compiler *c, int mod_id, int ci, const char 
   ClassInfo *m = &c->classes[mod_id];
   for (int i = 0; i < m->naliases; i++) {
     if ((m->alias_sg && m->alias_sg[i]) || !sp_streq(m->alias_old[i], name)) continue;
+    /* (one with a def of its own is copied as any method is: ensure_module_alias_defs) */
+    if (comp_name_responder(c, mod_id, m->alias_new[i], CT_OWN) >= 0) continue;
     /* the class's own class method of the alias's name answers instead; a
        copy an earlier extend made does not, this module coming first */
     int own = comp_cmethod_in_class(c, ci, m->alias_new[i]);
@@ -13753,11 +13803,33 @@ static int alias_def_names_itself(const NodeTable *nt, int n) {
   { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (alias_def_names_itself(nt, ch)) return 1; }
   return 0;
 }
-/* A module's `alias new old` for a conditional include: the include's copies are the module's method scopes, guarded
+/* The one instance method `root` of module mod_id whose def, copied under the new name nw, answers as the module's
+   alias at node an does: the only def of the name in the module, before the alias in the same module body, with no
+   super or __method__ in it; -1 where there is none. */
+int module_alias_def_source(Compiler *c, int mod_id, int an, const char *nw, const char *root) {
+  const NodeTable *nt = c->nt;
+  if (an < 0 || !nw || !root || sp_streq(nw, root)) return -1;
+  int src = -1, ndefs = 0;
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].class_id == mod_id && !c->scopes[i].is_cmethod && c->scopes[i].name &&
+        sp_streq(c->scopes[i].name, root))
+      ndefs++, src = i;
+  if (ndefs != 1) return -1;
+  int dn = c->scopes[src].def_node;
+  if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || dn > an || alias_def_names_itself(nt, dn)) return -1;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
+    int b = nt_ref(nt, d, "body"), bn = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    int sa = 0, sd = 0;
+    for (int i = 0; i < bn; i++) sa |= bs[i] == an, sd |= bs[i] == dn;
+    if (sa && sd) return src;
+  }
+  return -1;
+}
+/* A module's `alias new old` for a conditional include or extend: the copies are the module's method scopes, guarded
    by its cell, while an alias is an entry of the class's table (register_include_attrs) that no cell guards; so a
-   copy of old's def under the new name, as the alias makes it. Only where the copy answers as the alias does: one
-   instance def of the name in the module, before the alias, a statement of a module body, no super or __method__
-   in it, and no method of the new name in the module. */
+   copy of old's def under the new name, as the alias makes it, where one answers as the alias does
+   (module_alias_def_source) and the module has no method of the new name. */
 static void ensure_module_alias_defs(Compiler *c, int mod_id) {
   if (mod_id < 0 || mod_id >= c->nclasses || !c->classes[mod_id].naliases) return;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -13765,25 +13837,11 @@ static void ensure_module_alias_defs(Compiler *c, int mod_id) {
     ClassInfo *mod = &c->classes[mod_id];
     if ((mod->alias_sg && mod->alias_sg[a]) || !mod->alias_node) continue;
     int an = mod->alias_node[a];
-    const char *nw = mod->alias_new[a], *root = module_alias_root(mod, mod->alias_old[a]);
-    if (an < 0 || !nw || !root || sp_streq(nw, root) || comp_name_responder(c, mod_id, nw, CT_OWN) >= 0) continue;
-    int src = -1, ndefs = 0;
-    for (int i = 0; i < c->nscopes; i++)
-      if (c->scopes[i].class_id == mod_id && !c->scopes[i].is_cmethod && c->scopes[i].name &&
-          sp_streq(c->scopes[i].name, root))
-        ndefs++, src = i;
-    if (ndefs != 1) continue;
+    const char *nw = mod->alias_new[a];
+    if (!nw || comp_name_responder(c, mod_id, nw, CT_OWN) >= 0) continue;
+    int src = module_alias_def_source(c, mod_id, an, nw, module_alias_root(mod, mod->alias_old[a]));
+    if (src < 0) continue;
     int dn = c->scopes[src].def_node;
-    if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || dn > an || alias_def_names_itself(nt, dn)) continue;
-    int stmt = 0;
-    NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
-      int b = nt_ref(nt, d, "body"), bn = 0;
-      const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
-      int sa = 0, sd = 0;
-      for (int i = 0; i < bn; i++) sa |= bs[i] == an, sd |= bs[i] == dn;
-      if (sa && sd) { stmt = 1; break; }
-    }
-    if (!stmt) continue;
     int cp = nt_clone_subtree(nt, dn);
     if (cp < 0) continue;
     nt_node_set_int(nt, cp, "alias_src", dn + 1);   /* (alias_src_def) */
@@ -13800,6 +13858,7 @@ static void ensure_module_alias_defs(Compiler *c, int mod_id) {
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   ensure_module_attr_defs(c, mod_id);
+  if (body_ext) ensure_module_alias_defs(c, mod_id);
   int did_clone = 0;
   int snap = c->nscopes;
   int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));
@@ -20520,9 +20579,11 @@ static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
     BcMod *m = bc_mod(b, k, 0);
     if (!m || m->super_unknown || m->ext_unknown || m->aliased) return 0;
     if (m->const_missing) { *owner = m; return 1; }
-    for (int e = 0; e < m->next; e++) {
+    /* (then the modules it extends, the last first: one's instance const_missing) */
+    for (int e = m->next - 1; e >= 0; e--) {
       BcMod *x = bc_mod(b, m->ext[e], 0);
-      if (!x || x->inst_const_missing || x->inc_unknown || x->ninc > 0) return 0;
+      if (!x || x->inc_unknown || x->ninc > 0) return 0;
+      if (x->inst_const_missing) { *owner = x; return 1; }
     }
     k = m->super;
   }
@@ -20530,6 +20591,8 @@ static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
 }
 
 static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n);
+static int bc_top_recv(NodeTable *nt, int id, const char *top);
+static void bc_guard_read(Bc *b, int id, int recv, const char *n);
 /* A bare read of a name defined nowhere, from a cref whose const_missing is
    sure: CRuby calls `top.const_missing(:n)`, and the read becomes that call.
    A read the load runs (not in a method) does so only once the walk, in
@@ -20544,8 +20607,12 @@ static int bc_missing_call(Bc *b, int id, const char *n) {
   int r = bc_lookup(b, n, &hit);
   free(hit);
   if (r != 0) return 0;
+  int recv = bc_top_recv(nt, id, top);
+  return recv >= 0 && bc_missing_call_on(nt, id, recv, n);
+}
+/* The receiver of cref top's hook for the read id: ::A::B for top "A::B"; -1 when it cannot be written */
+static int bc_top_recv(NodeTable *nt, int id, const char *top) {
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
-  /* the receiver: ::A::B for top "A::B" */
   int recv = -1;
   char seg[256];
   for (const char *p = top; *p; ) {
@@ -20562,7 +20629,7 @@ static int bc_missing_call(Bc *b, int id, const char *n) {
     recv = cp;
     p = e ? e + 2 : p + len;
   }
-  return bc_missing_call_on(nt, id, recv, n);
+  return recv;
 }
 
 /* Node id, a read of the constant n, becomes `recv.const_missing(:n)` */
@@ -20587,6 +20654,56 @@ static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n) {
   return 1;
 }
 
+/* A copy of the constant reference id (`A`, `A::B`, `::A`), or -1 for another node */
+static int bc_copy_const_ref(NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return -1;
+  int par = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
+  int cp = par >= 0 ? bc_copy_const_ref(nt, par) : -1;
+  if (par >= 0 && cp < 0) return -1;
+  int r = nt_new_node(nt, k == NK_ConstantPathNode ? "ConstantPathNode" : "ConstantReadNode");
+  if (r < 0) return -1;
+  nt_node_set_str(nt, r, "name", nt_str(nt, id, "name"));
+  if (k == NK_ConstantPathNode) nt_node_set_ref(nt, r, "parent", cp);
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  if (ln) nt_node_set_int(nt, r, "node_line", ln);
+  if (fl) nt_node_set_int(nt, r, "node_file", fl);
+  nt_node_set_int(nt, r, "cm_guard", 1);
+  return r;
+}
+/* A read the lookup finds, of a constant the program assigns, where a
+   const_missing is sure (recv, the class it is called on): the assignment
+   may not have run yet, set later or under a condition, and CRuby calls the
+   hook while the constant is not there. The read becomes
+   `(defined?(X) ? X : recv.const_missing(:X))`, the presence flag the
+   guard (an_const_presence keeps it in such a program). */
+static void bc_guard_read(Bc *b, int id, int recv, const char *n) {
+  NodeTable *nt = (NodeTable *)b->nt;
+  int r0 = bc_copy_const_ref(nt, id), r1 = bc_copy_const_ref(nt, id);
+  int dn = nt_new_node(nt, "DefinedNode"), cm = nt_new_node(nt, "NilNode");
+  if (r0 < 0 || r1 < 0 || dn < 0 || cm < 0 || !bc_missing_call_on(nt, cm, recv, n)) return;
+  nt_node_set_ref(nt, dn, "value", r0);
+  int st = nt_new_node(nt, "StatementsNode"), est = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode"), body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, st, "body", &r1, 1);
+  nt_node_set_arr(nt, est, "body", &cm, 1);
+  nt_node_set_ref(nt, el, "statements", est);
+  nt_node_set_ref(nt, ifn, "predicate", dn);
+  nt_node_set_ref(nt, ifn, "statements", st);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  nt_node_set_arr(nt, body, "body", &ifn, 1);
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  int all[7] = { dn, st, est, el, ifn, body, cm };
+  for (int k = 0; k < 7; k++) {
+    if (ln) nt_node_set_int(nt, all[k], "node_line", ln);
+    if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
+  }
+  nt_node_reset(nt, id, "ParenthesesNode");
+  if (ln) nt_node_set_int(nt, id, "node_line", ln);
+  if (fl) nt_node_set_int(nt, id, "node_file", fl);
+  nt_node_set_ref(nt, id, "body", body);
+}
+
 static int bc_scoped_lookup(Bc *b, const char *p, const char *n);
 /* `P::n`, a name P and its ancestors do not hold, where P's const_missing
    is sure: CRuby calls `P.const_missing(:n)`, as bc_missing_call has a bare
@@ -20598,10 +20715,30 @@ static int bc_scoped_missing_call(Bc *b, int id) {
   if (par < 0 || !n || !b->has_const_missing) return 0;
   char *p = bc_resolve(b, par);
   BcMod *owner = NULL;
-  int sure = p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, n) == 0 &&
-             bc_const_missing_sure(b, p, &owner) && (b->in_def || owner->cm_seen);
-  free(p);
-  return sure && bc_missing_call_on(nt, id, par, n);
+  int r = p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) ? bc_scoped_lookup(b, p, n) : BC_UNSURE;
+  /* (a builtin's lookup is unsure, as it holds constants the model does not
+     list: a name that is none of its own, nor of Object's, nor one the program
+     writes in a builtin, is missed for sure) */
+  if (r == BC_UNSURE && p && !strchr(p, ':') && is_toplevel_const_name(p) && !b->global_unknown && !bc_has(&b->unknown_set, n) &&
+      !bc_has(&b->builtin_held, n) && !is_toplevel_const_name(n) && !bc_has(&b->defs, n)) {
+    char qn[256];
+    snprintf(qn, sizeof qn, "%s::%s", p, n);
+    if (builtin_scoped_const_type(b->c, -1, p, n) == TY_UNKNOWN && !is_builtin_class_name(qn) && !is_builtin_module_name(qn) &&
+        !is_builtin_exception_name(qn))
+      r = 0;
+  }
+  int sure = (r == 0 || r == BC_FOUND) && !nt_int(nt, id, "cm_guard", 0) && bc_const_missing_sure(b, p, &owner) &&
+             (b->in_def || owner->cm_seen);
+  /* (one P assigns itself: while it is not there, P's hook) */
+  char *full = sure && r == BC_FOUND ? bc_join(p, n) : NULL;
+  int guard = full && bc_has(&b->written, full);
+  free(full); free(p);
+  if (sure && guard) {
+    int rc = bc_copy_const_ref(nt, par);
+    if (rc >= 0) bc_guard_read(b, id, rc, n);
+    return 0;
+  }
+  return sure && r == 0 && bc_missing_call_on(nt, id, par, n);
 }
 
 /* Mode 2: one bare read */
@@ -20609,6 +20746,18 @@ static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
   const char *n = nt_str(nt, id, "name");
   if (n && !in_defined && bc_missing_call(b, id, n)) return;
+  /* (one the program assigns, found but perhaps not yet there: bc_guard_read) */
+  if (n && !in_defined && b->has_const_missing && !nt_int(nt, id, "cm_guard", 0) && !is_toplevel_const_name(n)) {
+    const char *top = b->cref[b->ncref - 1];
+    BcMod *owner = NULL;
+    if (bc_const_missing_sure(b, top, &owner) && (b->in_def || owner->cm_seen)) {
+      char *hit = NULL;
+      int r = bc_lookup(b, n, &hit);
+      int rv = r == BC_FOUND && hit && bc_has(&b->written, hit) ? bc_top_recv((NodeTable *)nt, id, top) : -1;
+      free(hit);
+      if (rv >= 0) { bc_guard_read(b, id, rv, n); return; }
+    }
+  }
   if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
@@ -20794,17 +20943,25 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     int rv = nt_ref(nt, id, "receiver");
     NodeKind rk = nt_kind(nt, rv);
     /* (in program order: a read the load runs after it finds it defined) */
-    if (mode == 2 && nm && sp_streq(nm, "const_missing") && rk == NK_SelfNode && self && *self && *self != '?') {
-      BcMod *cm = bc_mod(b, self, 0);
+    /* `def K.const_missing` (a builtin's too, `def Float.const_missing`): K's, as `def self.` in K's body */
+    char *ckn = nm && sp_streq(nm, "const_missing") && rv >= 0 && nt_is_const_ref_kind(rk) ? bc_resolve(b, rv) : NULL;
+    if (ckn && (!*ckn || *ckn == '?' || *ckn == '#')) { free(ckn); ckn = NULL; }
+    if (mode == 2 && nm && sp_streq(nm, "const_missing") && ((rk == NK_SelfNode && self && *self && *self != '?') || ckn)) {
+      BcMod *cm = bc_mod(b, ckn ? ckn : self, 0);
       if (cm) cm->cm_seen = 1;
+    }
+    if (mode == 2 && nm && sp_streq(nm, "const_missing") && rv < 0 && b->cref[b->ncref - 1] && *b->cref[b->ncref - 1]) {
+      BcMod *cm = bc_mod(b, b->cref[b->ncref - 1], 0);
+      if (cm && cm->inst_const_missing) cm->cm_seen = 1;
     }
     if (mode == 0 && nm && sp_streq(nm, "const_missing")) {
       b->has_const_missing = 1;
       /* `def self.const_missing` in a class or module body: that class's */
       const char *cur = b->cref[b->ncref - 1];
-      if (rk == NK_SelfNode && self && *self && *self != '?') {
-        BcMod *cm = bc_mod(b, self, 1);
+      if ((rk == NK_SelfNode && self && *self && *self != '?') || ckn) {
+        BcMod *cm = bc_mod(b, ckn ? ckn : self, 1);
         if (cm) cm->const_missing = 1; else b->cm_unattributed = 1;
+        if (cm && ckn && !strchr(ckn, ':') && is_toplevel_const_name(ckn)) cm->builtin_reopen = 1;
       }
       /* an instance `def const_missing` in a module body reaches the classes
          that extend the module */
@@ -20814,6 +20971,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       }
       else b->cm_unattributed = 1;
     }
+    free(ckn);
     const char *ds = (rk == NK_SelfNode) ? self : NULL;
     b->in_def++;
     bc_walk(b, nt_ref(nt, id, "parameters"), ds, mode);

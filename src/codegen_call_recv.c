@@ -256,11 +256,12 @@ void emit_str_append_arg_immediate(Compiler *c, int arg, const char *rtext, Buf 
 
 /* A Float index is cut to the Integer it converts to, as CRuby's does (an
    error then names that offset); NaN and a Float outside the long range
-   raise its RangeError. `tk` is the key temp, `tk0` the copy kept for the
+   raise its RangeError. Any other key but a name converts through #to_int
+   (sp_struct_key_off). `tk` is the key temp, `tk0` the copy kept for the
    messages (sp_struct_key_miss). */
 static void emit_struct_float_offset(Buf *b, int tk, int tk0) {
-  buf_printf(b, " if (_t%d.tag == SP_TAG_FLT) _t%d = _t%d = sp_box_int(sp_float_arg_i(_t%d.v.f));",
-             tk, tk, tk0, tk);
+  buf_printf(b, " if (_t%d.tag != SP_TAG_INT && _t%d.tag != SP_TAG_SYM) _t%d = _t%d = sp_struct_key_off(_t%d);",
+             tk, tk, tk, tk0, tk);
 }
 
 /* A Struct / Data member's field text boxed for a poly consumer: an Integer
@@ -11822,7 +11823,8 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     { *out = 1; return 1; }
   }
   if (!sc->is_data && (sp_streq(name, "[]") || sp_streq(name, "dig")) && argc >= 1 &&
-      (repr_as_ty(c, argv[0]) == TY_NIL || repr_as_ty(c, argv[0]) == TY_BOOL)) {
+      (repr_as_ty(c, argv[0]) == TY_NIL ||
+       (repr_as_ty(c, argv[0]) == TY_BOOL && !prog_has_root_conv(c, "to_int")))) {
     TyKind z1 = repr_as_ty(c, id);
     int zb = ++g_tmp;
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");

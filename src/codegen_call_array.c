@@ -1995,7 +1995,10 @@ static int prepare_concat_operands(Compiler *c, const int *argv, int argc, Conca
        and the call raised NoMethodError. */
     if (ty_is_object(r.as_ty) && !conv_to_ary_misfit(c, r.as_ty)) {
       int mi = concat_converter_mi(c, argv[i], r.as_ty);
-      if (mi < 0) return 0;
+      if (mi < 0) {
+        refuse_root_container_conv(c, argv[i], ty_object_class(r.as_ty), "to_ary");
+        return 0;
+      }
       out[i].conv_mi = mi;
       out[i].obj_ty = r.as_ty;
       out[i].obj_boxed = r.kind == RK_BOXED;

@@ -386,7 +386,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          Infinity are nil, CRuby's FloatDomainError swallowed), a Rational or
          a Complex converts through the runtime's Kernel#Integer path, nil for every
          failure */
-      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1)) {
+      /* (any value but nil may convert through the program's #to_int at the roots) */
+      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1) ||
+          (ac == 1 && at0 != TY_NIL && prog_has_root_conv(c, "to_int"))) {
         /* the runtime answers an sp_oint for an Integer-typed call */
         int ko = repr_of(c, id).as_ty == TY_INT;
         if (ko) oint_open(c, id, TY_INT, b);
@@ -464,6 +466,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         if (ko) buf_puts(b, "sp_oint_arg(");
         emit_kconv_call(c, id, av, ac, 1, b);
         if (ko) buf_puts(b, ")");
+      }
+      else if (at != TY_NIL && prog_has_root_conv(c, "to_int")) {
+        /* (unless the program defines one at the roots, which the runtime calls) */
+        buf_puts(b, "sp_poly_Integer("); emit_boxed(c, av[0], b); buf_puts(b, ")");
       }
       else {
         /* an Array, Hash, Range or Symbol has no to_int: CRuby's TypeError,
@@ -1369,17 +1375,30 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
+      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it):
+         the messages run and nothing renders them, so no to_s does */
+      HolderRef vh;
+      int gated = nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh) &&
+                  (vh.r.as_ty == TY_POLY || vh.r.as_ty == TY_NIL);
       for (int k = 0; k < argc; k++) {
+        if (gated) {
+          int tv = ++g_tmp;
+          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
+          emit_boxed(c, argv[k], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          if (vh.r.as_ty == TY_POLY)
+            buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
+          else buf_printf(b, "(void)_t%d; ", tv);
+          buf_puts(b, "} ");
+          continue;
+        }
         buf_printf(b, "_t%d = sp_str_concat(_t%d, sp_poly_warn_text(", ta, ta);
         emit_boxed(c, argv[k], b);
         buf_puts(b, ")); ");
       }
-      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it),
-         once the messages have run */
-      HolderRef vh;
-      if (nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh)) {
+      if (gated) {
         if (vh.r.as_ty == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
-        else if (vh.r.as_ty == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+        else buf_printf(b, "_t%d = NULL; ", ta);
       }
       buf_printf(b, "_t%d; })", ta);
       return 1;

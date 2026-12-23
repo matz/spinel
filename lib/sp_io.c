@@ -278,6 +278,18 @@ int sp_io_make_pipe(int fds[2]) {
 #endif
 }
 
+/* A descriptor the runtime opens for itself, moved to sp_fd_floor or above when
+   that is set, so that the program keeps the low numbers. Fluxpinel's host
+   build sets it: its trap thread starts with the program. */
+int sp_fd_floor;
+int sp_fd_up(int fd) {
+#ifdef F_DUPFD_CLOEXEC
+  int up = sp_fd_floor && fd >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, sp_fd_floor) : -1;
+  if (up >= 0) { close(fd); return up; }
+#endif
+  return fd;
+}
+
 /* The pipe IO.pipe makes, or CRuby's error for one the system refuses
    (Errno::EMFILE at the descriptor limit): the generated code and sp_io_pipe
    read the descriptors only after this returns. */

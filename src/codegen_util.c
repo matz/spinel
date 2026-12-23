@@ -2759,7 +2759,7 @@ int gvar_defined_probed(Compiler *c, const char *canon) {
   NT_FOREACH_KIND(nt, NK_AliasGlobalVariableNode, k) {
     int nn = nt_ref(nt, k, "new_name"), on = nt_ref(nt, k, "old_name");
     const char *nw = nn >= 0 ? nt_str(nt, nn, "name") : NULL, *old = on >= 0 ? nt_str(nt, on, "name") : NULL;
-    int joined = nw && old && nw[0] == '$' && old[0] == '$' && is_c_ident(nw + 1) && is_c_ident(old + 1);
+    int joined = nw && old && nw[0] == '$' && old[0] == '$' && is_c_ident_u8(nw + 1) && is_c_ident_u8(old + 1);
     if (!joined && (gvar_names_canon(c, nw, canon) || gvar_names_canon(c, old, canon))) return 0;
   }
   const int *par = NULL;
@@ -2819,7 +2819,8 @@ void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
 }
 
 /* CRuby's RuntimeError for an access mark_overtaken_class_vars marked,
-   where both holders of its class variable are set: the condition and the
+   where both holders of its class variable are set (and an include that
+   mixes a module holder in has run, cvar_mixin_cells): the condition and the
    raise, `(<both set> ? (sp_raise_cls(...), 0) : 0)`. Nothing for an
    unmarked node. */
 int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b) {
@@ -2828,10 +2829,19 @@ int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b) {
   const char *nm = nt_str(nt, id, "name");
   if (f < 0 || t < 0 || f >= c->nclasses || t >= c->nclasses || !nm) return 0;
   const char *fn = class_ruby_name(c, f), *tn = class_ruby_name(c, t);
-  buf_printf(b, "((cvar_%s_%s__set && cvar_%s_%s__set) ? (sp_raise_cls(\"RuntimeError\", "
-                "\"class variable %s of %s is overtaken by %s\"), 0) : 0)",
-             c->classes[f].name, nm + 2, c->classes[t].name, nm + 2, nm,
-             fn ? fn : c->classes[f].name, tn ? tn : c->classes[t].name);
+  buf_printf(b, "((cvar_%s_%s__set && cvar_%s_%s__set", c->classes[f].name, nm + 2, c->classes[t].name, nm + 2);
+  /* (and, for a module holder, one of the includes that mix it in has run) */
+  int k = (int)nt_int(nt, id, "cvo_cref", 0) - 1, holders[2] = { f, t };
+  for (int h = 0; h < 2; h++) {
+    int cells[16], nc = cvar_mixin_cells(c, k, holders[h], cells, 16);
+    for (int i = 0; i < nc; i++) {
+      buf_puts(b, i ? " || " : " && (");
+      emit_mixin_cell_test(c, cells[i], b);
+    }
+    if (nc > 0) buf_puts(b, ")");
+  }
+  buf_printf(b, ") ? (sp_raise_cls(\"RuntimeError\", \"class variable %s of %s is overtaken by %s\"), 0) : 0)",
+             nm, fn ? fn : c->classes[f].name, tn ? tn : c->classes[t].name);
   return 1;
 }
 
@@ -4708,6 +4718,16 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
+    /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
+    if (!alt && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+      const char *bnm = nt_str(nt, id, "name");
+      buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
+      emit_const_slot_value(c, id, lv, key, slot, own, b);
+      buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
+      emit_builtin_class_value(c, bnm, b);
+      buf_puts(b, "))");
+      return;
+    }
     if (alt && const_fallback_matches(c, lv, alt)) {
       buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
       emit_const_slot_value(c, id, lv, key, slot, own, b);

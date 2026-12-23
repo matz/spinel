@@ -320,7 +320,19 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   }
   if ((FX_IS("utime") || FX_IS("lutime")) && argc >= 3) {
     int32_t an = 0, mn = 0;
-    int64_t as = fx_utime_arg(argv[0], &an), ms = fx_utime_arg(argv[1], &mn);
+    int64_t as, ms;
+    /* two nils are the time of the call; one nil is no time */
+    if (argv[0].tag == SP_TAG_NIL && argv[1].tag == SP_TAG_NIL) {
+      struct timespec now;
+      clock_gettime(CLOCK_REALTIME, &now);
+      as = ms = now.tv_sec;
+      an = mn = (int32_t)now.tv_nsec;
+    } else {
+      if (argv[0].tag == SP_TAG_NIL || argv[1].tag == SP_TAG_NIL)
+        sp_raise_cls("TypeError", "can't convert NilClass into time");
+      as = fx_utime_arg(argv[0], &an);
+      ms = fx_utime_arg(argv[1], &mn);
+    }
     for (int i = 2; i < argc; i++) {
       const char *path = sp_poly_arg_path(argv[i]);
       SP_GC_ROOT_STR(path);
@@ -709,7 +721,7 @@ static sp_RbVal fx_copy_read_from(sp_RbVal src, sp_RbVal n) {
   } else {
     FX_TRY_LANDED(depth);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
-    if (!part || strcmp(fx_caught().cls, "EOFError")) fx_reraise(fx_caught());
+    if (!sp_exc_cls_matches(fx_caught().cls, "EOFError")) fx_reraise(fx_caught());
   }
   return own && v.tag != SP_TAG_NIL ? args->data[1] : v;
 }
@@ -1388,6 +1400,21 @@ static int fx_file_foreach_enum(const FxClass *k, int argc, sp_RbVal *argv, sp_R
   return 1;
 }
 
+/* Kernel#open(path, mode = "r", perm = 0666, **opts): the to_open of the
+   first argument when it has one, else File.open. The block takes the
+   value. */
+static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk) {
+  if (argc == 0) fx_arity_error(argc, 1, 2, 0);
+  if (!fx_is_string(argv[0])) {
+    if (sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_open")), sp_box_bool(1)))) {
+      sp_RbVal v = fx_send(argv[0], "to_open", argc - 1, argv + 1);
+      return blk ? fx_yield(blk, 1, &v) : v;
+    }
+    if (fx_is_integer(argv[0])) sp_raise_cls("TypeError", "no implicit conversion of Integer into String");
+  }
+  return fx_send_b(fx_class_box(fx_builtin("File")), "open", argc, argv, blk);
+}
+
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
   if (!blk && FX_IS("foreach") && fx_file_foreach_enum(k, argc, argv, out)) return 1;
@@ -1446,6 +1473,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       /* a descriptor that is not open is CRuby's Errno::EBADF, before the
          stream is made (the runtime's fdopen would say IOError) */
       if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+      sp_io_check_fd(fd);
       /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
          write-only descriptor would fail to open */
       const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);

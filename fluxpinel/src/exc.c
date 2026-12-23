@@ -597,8 +597,9 @@ static const char *fx_exc_full(sp_Exception *e, const char *d, int bottom) {
 static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (!fx_is_exc(r)) return 0;
   sp_Exception *e = (sp_Exception *)r.v.p;
-  if (argc == 0 && FX_IS("message")) {
-    /* Exception#message calls to_s, which a class of the program can define */
+  /* Exception#message calls to_s, which a class of the program can define;
+     did_you_mean's original_message is that call too */
+  if (argc == 0 && (FX_IS("message") || (FX_IS("original_message") && fx_rs_responds(r, name)))) {
     FxMethod *m = fx_find_method(fx_lookup_class(r), sp_sym_intern("to_s"));
     if (m && m->owner != L.object) { *out = fx_invoke(m, r, 0, NULL); return 1; }
     *out = sp_box_str_new(sp_str_dup(sp_exc_message(e)));

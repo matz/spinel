@@ -11,6 +11,12 @@
 # - Fluxpinel.call(obj, name, args) calls the method name of a value of Fluxpinel
 #   with the Array args. The poly dispatch of AOT code does not know the
 #   classes of Fluxpinel, so AOT code calls their methods through this.
+# - Fluxpinel.defines?(obj, name) tells whether Fluxpinel runs the method
+#   name of obj itself: a def or a define_method of code that Fluxpinel
+#   ran, in a class other than Object. obj is an object of a class of the
+#   kernel. A compiled send does not see such a method. `xpin compile --select`
+#   asks it ahead of a send with a name of the run, and calls the method
+#   with Fluxpinel.call.
 # - Fluxpinel.constant(mod, name, value) gives the constant name of the
 #   module mod to Fluxpinel, with its value. A constant of the kernel is a
 #   C variable, and Fluxpinel reads none of them. `xpin compile --select`
@@ -45,6 +51,7 @@ module Fluxpinel
   native_func :load, [:string], :runtime, "fx_api_load"
   native_func :eval, [:string], :runtime, "fx_api_eval"
   native_func :call, [:any, :string, :any], :runtime, "fx_api_call"
+  native_func :defines?, [:any, :string], :bool, "fx_api_defines"
   native_func :constant, [:any, :string, :any], :runtime, "fx_api_constant"
   native_func :eval_with, [:any, :string, :string, :any, :any, :string, :any], :runtime, "fx_api_eval_with"
   native_func :session, [], :any, "fx_api_session"

@@ -8,8 +8,7 @@ def t(o, n)
 rescue NoMethodError => e
   puts "#{n}: #{e.message[/\Asuper/] || e.message}"
 end
-class Missing < KeyError; include Hook; def original_message = super; def corrections = super; end
-t(Missing.new("no key"), :original_message)
+class Missing < KeyError; include Hook; def corrections = super; end
 t(Missing.new("no key"), :corrections)
 class Day < Date; include Hook; def minute = super; end
 t(Day.new(2020, 1, 2), :minute)

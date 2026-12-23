@@ -416,6 +416,9 @@ static int fx_ffi_sources_build(void) {
     fx_buf_add(&flags, " ");
     fx_buf_add(&flags, fx_ffi_cflags);
   }
+  /* as spinel does: with no declaration, C takes a call to return int, and
+     a pointer loses its upper half */
+  fx_buf_add(&flags, " -Werror=implicit-function-declaration");
   /* PIC and a TLS model that a loaded object may use */
   fx_buf_add(&flags, " -fPIC -shared -ftls-model=global-dynamic");
 #ifdef __APPLE__

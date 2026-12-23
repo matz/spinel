@@ -395,6 +395,89 @@ const char *sp_openssl_pbkdf2(const char *pass, const char *salt, sp_int iterati
   return sp_str_as_binary(out);
 }
 
+/* NUM2ULL for a numeric value: scrypt's N, r and p are unsigned 64-bit, and a
+   negative one wraps, as CRuby's does, for libcrypto to refuse. */
+static uint64_t sp_openssl_uint64(sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(value);
+  if (value.tag == SP_TAG_FLT) {
+    double f = value.v.f;
+    char message[64];
+    if (f >= -9223372036854775808.0 && f < 18446744073709551616.0)
+      return f < 0 ? (uint64_t)(int64_t)f : (uint64_t)f;
+    if (isnan(f)) sp_raise_cls("RangeError", "float NaN out of range of integer");
+    if (isinf(f)) sp_raise_cls("RangeError", f > 0 ? "float Inf out of range of integer"
+                                                   : "float -Inf out of range of integer");
+    snprintf(message, sizeof message, "float %.10g out of range of integer", f);
+    sp_raise_cls("RangeError", message);
+  }
+  if (value.tag == SP_TAG_INT) return (uint64_t)(int64_t)value.v.i;
+  if (value.tag != SP_TAG_BIGINT) sp_raise_cls("TypeError", "not an integer");
+  const char *decimal = sp_bigint_to_s((sp_Bigint *)value.v.p);
+  int negative = *decimal == '-';
+  errno = 0;
+  unsigned long long magnitude = strtoull(decimal + negative, NULL, 10);
+  if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long'");
+  if (!negative) return (uint64_t)magnitude;
+  if (magnitude > 1ULL << 63) sp_raise_cls("RangeError", "bignum out of range of unsigned long");
+  return 0 - (uint64_t)magnitude;
+}
+
+/* The range check alone, so that Ruby can convert the arguments in order. */
+sp_RbVal sp_openssl_uint64_arg(sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(value);
+  (void)sp_openssl_uint64(value);
+  return value;
+}
+
+/* scrypt (RFC 7914), with no memory limit of its own, as CRuby calls it. */
+const char *sp_openssl_scrypt(const char *pass, const char *salt, sp_RbVal cost,
+                              sp_RbVal block, sp_RbVal parallel, sp_int length) {
+#if defined(LIBRESSL_VERSION_NUMBER) || defined(OPENSSL_NO_SCRYPT)
+  (void)pass; (void)salt; (void)cost; (void)block; (void)parallel; (void)length;
+  sp_raise_cls("NotImplementedError", "OpenSSL::KDF.scrypt: this libcrypto has no EVP_PBE_scrypt");
+  return NULL;
+#else
+  SP_GC_ROOT_STR(pass);
+  SP_GC_ROOT_STR(salt);
+  SP_GC_ROOT_RBVAL(cost);
+  SP_GC_ROOT_RBVAL(block);
+  SP_GC_ROOT_RBVAL(parallel);
+  uint64_t n = sp_openssl_uint64(cost), r = sp_openssl_uint64(block), p = sp_openssl_uint64(parallel);
+  if (length < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  size_t pn = sp_str_byte_len(pass), sn = sp_str_byte_len(salt), size = pn + sn;
+  /* The derivation runs outside the world (sp_native_enter), where libcrypto
+     must touch only native storage: a collection may run meanwhile. */
+  unsigned char *buf = NULL;
+  if (size >= pn && (size_t)length < SIZE_MAX - size) {
+    size += (size_t)length;
+    buf = OPENSSL_malloc(size + 1);
+  }
+  if (!buf) {
+    ERR_clear_error();
+    sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  }
+  memcpy(buf, pass, pn);
+  memcpy(buf + pn, salt, sn);
+  unsigned char *key = buf + pn + sn;
+  ERR_clear_error();
+  sp_native_enter();
+  int ok = EVP_PBE_scrypt((const char *)buf, pn, buf + pn, sn, n, r, p, SIZE_MAX, key, (size_t)length);
+  sp_native_leave();
+  char *out = NULL;
+  if (ok == 1) {
+    out = sp_str_alloc((size_t)length);
+    memcpy(out, key, (size_t)length);
+  } else sp_openssl_error_reason("EVP_PBE_scrypt");
+  /* A refused length can be gigabytes nothing has touched; the key is empty then. */
+  OPENSSL_cleanse(buf, ok == 1 ? size : pn + sn);
+  OPENSSL_free(buf);
+  if (ok != 1) sp_raise_cls("OpenSSL::KDF::KDFError", sp_ssl_errbuf);
+  out[length] = 0;
+  sp_str_set_len(out, (size_t)length);
+  return sp_str_as_binary(out);
+#endif
+}
+
 sp_int sp_openssl_fixed_length_secure_compare(const char *a, const char *b) {
   /* Byte lengths include embedded NULs; libcrypto owns the constant-time loop. */
   size_t n = sp_str_byte_len(a);
@@ -485,6 +568,15 @@ else {
    8 Apr 2025", "LibreSSL 4.1.0"). */
 const char *sp_openssl_library_version(void) {
   return sp_str_dup_external(OpenSSL_version(OPENSSL_VERSION));
+}
+
+/* OpenSSL::OPENSSL_VERSION and OPENSSL_VERSION_NUMBER: those of the headers
+   the package was compiled with. */
+const char *sp_openssl_header_version(void) {
+  return sp_str_dup_external(OPENSSL_VERSION_TEXT);
+}
+sp_int sp_openssl_header_version_number(void) {
+  return (sp_int)OPENSSL_VERSION_NUMBER;
 }
 
 const char *sp_ssl_last_error(void) {
@@ -1926,8 +2018,8 @@ static const char *sp_openssl_integer_decimal(sp_RbVal value) {
   return decimal;
 }
 
-/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
-sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
+/* NUM2LONG for a numeric value: 0 for any other, whose to_int Ruby calls. */
+static int sp_openssl_long(sp_RbVal value, long long *out) {
   SP_GC_ROOT_RBVAL(value);
   long long number;
   char message[128];
@@ -1946,13 +2038,31 @@ sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
     errno = 0;
     number = strtoll(decimal, NULL, 10);
     if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  } else return sp_box_nil();
+  } else return 0;
+  *out = number;
+  return 1;
+}
+
+/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
+sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
+  long long number;
+  char message[128];
+  if (!sp_openssl_long(value, &number)) return sp_box_nil();
   if (number < INT_MIN || number > INT_MAX) {
     snprintf(message, sizeof message, "integer %lld too %s to convert to 'int'", number,
              number < 0 ? "small" : "big");
     sp_raise_cls("RangeError", message);
   }
   return sp_box_int((sp_int)number);
+}
+
+/* NUM2LONG, for a length: a width sp_int lacks is no length either. */
+sp_int sp_openssl_long_arg(sp_RbVal value) {
+  long long number;
+  if (!sp_openssl_long(value, &number)) sp_raise_cls("TypeError", "not an integer");
+  if (number < INTPTR_MIN || number > INTPTR_MAX)
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return (sp_int)number;
 }
 
 static sp_int sp_openssl_bn_cmp_bigint_int(sp_Bigint *b, sp_int i) {

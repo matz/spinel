@@ -1486,6 +1486,94 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
   return changed;
 }
 
+/* The names the program's subclasses of Array (side 1) and Hash (side 2) define for their instances: methods,
+   included ones being theirs, attribute readers, aliases and prepended modules' methods. And those the
+   reopened classes define themselves (sides 4 and 8). */
+typedef struct { const char *name; int side; } SubName;
+typedef struct { SubName *v; int n, cap; } SubNames;
+static int sub_name_cmp(const void *a, const void *b) {
+  const SubName *x = a, *y = b;
+  return x->side != y->side ? x->side - y->side : strcmp(x->name, y->name);
+}
+static void sub_name_add(SubNames *t, const char *name, int sides) {
+  for (int side = 1; side <= 8; side *= 2) {
+    if (!name || !(sides & side)) continue;
+    SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 16);
+    t->v[t->n].name = name; t->v[t->n++].side = side;
+  }
+}
+static void sub_names_read(Compiler *c, SubNames *t) {
+  char *sides = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  static const char *const roots[] = { "Array", "Hash" };
+  for (int r = 0; r < 2; r++) {
+    int root = -1, nd = 0;
+    for (int k = 0; k < c->nclasses && root < 0; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, roots[r])) root = k;
+    const int *ds = root >= 0 ? comp_descendants(c, root, &nd) : NULL;
+    if (root >= 0) sides[root] |= (char)(4 << r);
+    for (int i = 0; i < nd; i++) {
+      const ClassInfo *ci = &c->classes[ds[i]];
+      if (ds[i] == root) continue;
+      sides[ds[i]] |= (char)(r + 1);
+      for (int m = 0; m < ci->nprepended_mods; m++)
+        if (ci->prepended_mods[m] >= 0) sides[ci->prepended_mods[m]] |= (char)(r + 1);
+      for (int k = 0; k < ci->nreaders; k++) sub_name_add(t, ci->readers[k], r + 1);
+      for (int k = 0; k < ci->naliases; k++) sub_name_add(t, ci->alias_new[k], r + 1);
+    }
+  }
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *m = &c->scopes[i];
+    if (m->class_id >= 0 && !m->is_cmethod && sides[m->class_id]) sub_name_add(t, m->name, sides[m->class_id]);
+  }
+  free(sides);
+  if (t->n) qsort(t->v, (size_t)t->n, sizeof *t->v, sub_name_cmp);
+}
+/* marks the nodes of a defined?'s operand */
+static void defined_subtree_mark(const NodeTable *nt, int id, char *in) {
+  if (id < 0 || in[id]) return;
+  in[id] = 1;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) defined_subtree_mark(nt, nt_ref_at(nt, id, i), in);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) defined_subtree_mark(nt, a[j], in);
+  }
+}
+/* A bare call in a method of a reopened Array or Hash, of a name a subclass of the program defines for itself,
+   runs the subclass's method on its instances: it goes as `self.name` does. One inside defined? stays bare, which
+   takes a private or protected method as CRuby does there. */
+int desugar_bare_reopen_override_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, read = 0;
+  SubNames t = { 0 };
+  int count = nt->count;
+  char *in_defined = sp_xcalloc((size_t)count + 1, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) defined_subtree_mark(nt, d, in_defined);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if ((id < count && in_defined[id]) || nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap || ie_class_of(c, id) >= 0) continue;
+    Scope *sc = comp_scope_of(c, id);
+    int cls = sc && sc->name && !sc->is_cmethod ? sc->class_id : -1;
+    const char *cn = cls >= 0 ? c->classes[cls].name : NULL, *nm = nt_str(nt, id, "name");
+    int side = !cn || !nm ? 0 : sp_streq(cn, "Array") ? 1 : sp_streq(cn, "Hash") ? 2 : 0;
+    if (!side) continue;
+    if (!read) { sub_names_read(c, &t); read = 1; }
+    SubName key = { nm, side };
+    if (!t.n || !bsearch(&key, t.v, (size_t)t.n, sizeof *t.v, sub_name_cmp)) continue;
+    /* a Kernel method of neither has no `self.name` form to run on a plain receiver */
+    SubName own = { nm, side * 4 };
+    if (!builtin_instance_method_known(cn, nm) && !bsearch(&own, t.v, (size_t)t.n, sizeof *t.v, sub_name_cmp)) continue;
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn < 0) continue;
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    c->node_cbody[sn] = c->node_cbody[id];
+    nt_set_self_receiver(nt, id, sn);
+    changed = 1;
+  }
+  free(t.v);
+  free(in_defined);
+  return changed;
+}
+
 /* A receiverless require or require_relative in a method of a class
    that has a method of the name calls that method, as CRuby does: the
    parse made it a LoadNode before the classes were known, and it becomes

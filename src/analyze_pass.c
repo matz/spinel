@@ -36814,15 +36814,20 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
       class_arm = nt_str(nt, r, "name") && const_node_class_index(c, r) >= 0;
   }
   if (k0 == NK_CallNode && nm && names[0] == nm && !class_arm && nt_int(nt, id, "dyn_arm", 0) > 0) {
-    /* (an arm on a receiver typed as an instance of one of the program's
-       classes, whose class fact holds no Class object that answers the
-       name, runs an instance's method, as a literal-name call there does
-       below: not a class's macro of the name, which "\x02" admits on every
-       class the program names. Only such a receiver: the emitter's switch
-       over a Class value's classes, `c.class.send(nm)`, is not the class
-       fact's set, and may call a class method this would leave unreached) */
+    /* (an arm on a builtin value, or on an instance of one of the program's
+       classes whose class fact holds no Class object that answers the name,
+       runs an instance's method, as a literal-name call there does below: not
+       a class's macro of the name, which "\x02" admits on every class the
+       program names. Only such a receiver: a boxed one may be a class that
+       the class fact lost, as one stored by `a.method(:push).call(K)`, and
+       the emitter's switch over a Class value's classes, `c.class.send(nm)`,
+       is not the class fact's set: either may call a class method this would
+       leave unreached) */
     int r_arm = nt_ref(nt, id, "receiver");
-    int inst_arm = g_cr_typed && r_arm >= 0 && ty_is_object(comp_ntype(c, r_arm)) && cr_recv_holds_no_answering_class(c, id, nm);
+    TyKind rt_arm = r_arm >= 0 ? comp_ntype(c, r_arm) : TY_UNKNOWN;
+    int inst_arm = g_cr_typed && r_arm >= 0 &&
+                   (cr_ty_builtin_value(c, rt_arm) ||
+                    (ty_is_object(rt_arm) && cr_recv_holds_no_answering_class(c, id, nm)));
     names[0] = sp_namef(&arm_name, "%c%s", inst_arm ? '\x03' : '\x02', nm);
   }
   /* The names a method_missing is handed by a call written out, beside the

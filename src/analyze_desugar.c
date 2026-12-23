@@ -45619,6 +45619,23 @@ static int decl_pred_pure_name(const char *nm) {
   for (int i = 0; pure[i]; i++) if (sp_streq(pure[i], nm)) return 1;
   return 0;
 }
+/* Is every def of nm one of the compiler's builtins/ files (enumerable.rb's any?), and receiver r a value whose
+   class is a builtin's, a literal or a constant the runtime defines (ARGV): the call then runs the builtin's own
+   method, no code of the program's */
+static int decl_pred_builtin_def(const NodeTable *nt, const char *nm, int r) {
+  NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+  const char *rn = rk == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  if (!(rn && is_runtime_const_name(rn)) && !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode ||
+                                              rk == NK_SymbolNode || rk == NK_ArrayNode))
+    return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name"), *fp = NULL;
+    if (!dn || !sp_streq(dn, nm)) continue;
+    fp = nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0));
+    if (!fp || !strstr(fp, "builtins/")) return 0;
+  }
+  return 1;
+}
 static int decl_pred_inert(const NodeTable *nt, int e, const ANameHash *defnames) {
   if (e < 0) return 1;
   NodeKind k = nt_kind(nt, e);
@@ -45626,12 +45643,14 @@ static int decl_pred_inert(const NodeTable *nt, int e, const ANameHash *defnames
   if (nt_int(nt, e, "cn_branch_mark", 0)) return 1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, e, "name");
-    if (!nm || nt_ref(nt, e, "receiver") < 0 || nt_ref(nt, e, "block") >= 0 || anh_has(defnames, nm) || !decl_pred_pure_name(nm))
+    int r = nt_ref(nt, e, "receiver");
+    if (!nm || r < 0 || nt_ref(nt, e, "block") >= 0 || !decl_pred_pure_name(nm) ||
+        (anh_has(defnames, nm) && !decl_pred_builtin_def(nt, nm, r)))
       return 0;
   }
   else if (!(nt_kind_is_constant(k) || k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode ||
              k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode ||
-             k == NK_ArgumentsNode || k == NK_AndNode || k == NK_OrNode || k == NK_ParenthesesNode ||
+             k == NK_ArgumentsNode || k == NK_ArrayNode || k == NK_AndNode || k == NK_OrNode || k == NK_ParenthesesNode ||
              k == NK_StatementsNode))
     return 0;
   { int _ch; for (NtChildIter _ci = nt_children(nt, e); nt_child_next(nt, &_ci, &_ch); ) if (!decl_pred_inert(nt, _ch, defnames)) return 0; }

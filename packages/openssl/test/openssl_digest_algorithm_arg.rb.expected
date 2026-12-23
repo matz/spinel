@@ -1,0 +1,29 @@
+object: da39a3ee5e6b4b0d3255bfef95601890afd80709
+object and data: a9993e364706816aba3e25717850c26c9cd0d89d
+object unchanged: 8d0ea520e285791381ab3f7bea5a5a6a0811888c
+class: OpenSSL::Digest
+MD5: MD5
+SHA1: SHA1
+SHA256: SHA256
+SHA384: SHA384
+SHA512: SHA512
+renamed: SHA1
+to_str: SHA256
+symbol: TypeError: no implicit conversion of Symbol into String
+digest class: TypeError: no implicit conversion of Class into String
+nil: TypeError: no implicit conversion of nil into String
+integer: TypeError: no implicit conversion of Integer into String
+to_s: TypeError: no implicit conversion of ToS into String
+null byte: ArgumentError: string contains null byte
+unknown: OpenSSL::Digest::DigestError unsupported digest algorithm: wd40
+both bad: TypeError: no implicit conversion of Symbol into String
+unknown, bad data: OpenSSL::Digest::DigestError unsupported digest algorithm: wd40
+one-shot object: a9993e364706816aba3e25717850c26c9cd0d89d
+one-shot symbol: TypeError: no implicit conversion of Symbol into String
+hmac object: f9bef091fe00d9f5128593836dba99e193f08174
+hmac renamed: f9bef091fe00d9f5128593836dba99e193f08174
+hmac to_str: 342e519ce0ad6c03a36b98eeb3f1d130db4813b9df4d1160eda488d712dc78ee
+hmac symbol: TypeError: no implicit conversion of Symbol into String
+hmac nil: TypeError: no implicit conversion of nil into String
+hmac new object: 3a84a218ee6665209bb70e84525dd837645a1965
+hmac new symbol: TypeError: no implicit conversion of Symbol into String

@@ -1436,15 +1436,12 @@ static int emit_method_definition(Compiler *c, int mi, int source, MethodOrigin 
 }
 
 /* The UnboundMethod copy of the Method in _t<tvu> (its ident read ahead into
-   _i<tvu>) for target tmu, or by the source Method's own facts where tmu is
-   -1 */
+   _i<tvu>) for a known target tmu. */
 static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
-  /* (an unknown target's fact is the source Method's) */
-  char ppv[32];
-  const char *pp = tmu >= 0 ? proc_params_arg(method_proc_params(c, tmu)) : (snprintf(ppv, sizeof ppv, "_t%d->proc_params", tvu), ppv);
+  const char *pp = proc_params_arg(method_proc_params(c, tmu));
   /* (a boxed receiver's wrapper renders by its receiver's class, the one
      the source Method holds: emit_method_desc_by_recv) */
-  int tbu = tmu >= 0 && bam_poly_wrapper(c, tmu) ? ++g_tmp : 0;
+  int tbu = bam_poly_wrapper(c, tmu) ? ++g_tmp : 0;
   if (tbu)
     buf_printf(b, "({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
                tbu, tvu, tvu);
@@ -1453,11 +1450,9 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
   /* (and a wrapper's name is the builtin's or the accessor's, not the __bam_N the maker's argument was renamed to) */
-  const char *usym = tmu >= 0 ? method_sym_arg(c, mnu) : NULL;
+  const char *usym = method_sym_arg(c, mnu);
   if (usym && (tbu || strncmp(usym, "__bam_", 6) == 0)) usym = bam_builtin_sym(c, tmu, usym);
-  if (tmu >= 0)
-    emit_method_desc_args(c, mnu, tmu, -1, usym, (MethodDescArgs){ .unbound = 1, .recv = tbu, .source = tvu }, b);
-  else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
+  emit_method_desc_args(c, mnu, tmu, -1, usym, (MethodDescArgs){ .unbound = 1, .recv = tbu, .source = tvu }, b);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);
   buf_printf(b, ", _i%d), _t%d->aliases, _t%d->hkey)", tvu, tvu, tvu);
@@ -1493,6 +1488,12 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   /* The copy's allocation can collect the source before the remaining
      descriptor fields are read, in either C argument evaluation order. */
   emit_held_method_open(c, recv, tvu, "unbind", b);
+  /* When the target is known only at run time, keep the held Method's
+     descriptor or template, as for a boxed Method. */
+  if (!nh && tmu < 0) {
+    buf_printf(b, "sp_bm_unbind(_t%d); })", tvu);
+    return 1;
+  }
   buf_printf(b, "const char *_i%d = sp_bm_unbind_ident(_t%d); ", tvu, tvu);
   if (!nh) emit_unbind_copy(c, mnu, tmu, tvu, b);
   for (int i = 0; i < nh; i++) {

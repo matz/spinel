@@ -1,0 +1,7 @@
+[false, NoMethodError]
+[true, :zz_a]
+:zz_a
+[false, NoMethodError]
+[true, :zz_m]
+NoMethodError
+:zz_c

@@ -219,9 +219,11 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   const char *r = x->rtext;
   if (argc == 1) {
-    if (repr_as_ty(c, argv[0]) == TY_RANGE) {
+    if (repr_as_ty(c, argv[0]) == TY_RANGE || repr_as_ty(c, argv[0]) == TY_FLOAT_RANGE) {
+      /* (the bounds read by to_int, an infinite Float one a FloatDomainError) */
       int trb = ++g_tmp;
-      buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", trb); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_Range _t%d = %s(", trb, repr_as_ty(c, argv[0]) == TY_RANGE ? "sp_int_aref_range" : "sp_int_aref_frange");
+      emit_expr(c, argv[0], b);
       buf_printf(b, "); sp_int_bit_range_of((%s), _t%d); })", r, trb);
     } else if (repr_of(c, argv[0]).big) {
       buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
@@ -596,6 +598,11 @@ int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
     if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
       /* (CRuby's fix_pow: a zero base raised to NaN is 0.0, sp_int_pow_float) */
       buf_printf(b, "sp_int_pow_float((sp_int)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
+    } else if (repr_as_ty(c, argv[0]) == TY_RATIONAL) {
+      /* a Rational exponent: the boxed power, a Rational for a whole one
+         and a Float otherwise (the Integer read of the Rational raised to
+         its truncation, 1 for 9.pow(1/2r)) */
+      buf_printf(b, "sp_poly_pow(sp_box_int(%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     } else if (repr_as_ty(c, id) == TY_BIGINT) {
       buf_printf(b, "sp_bigint_pow(sp_bigint_new_int(%s), (int64_t)(", r); emit_int_expr(c, argv[0], b); buf_puts(b, "))");
     } else if (repr_as_ty(c, argv[0]) == TY_BIGINT) {
@@ -659,6 +666,28 @@ int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Is argument arg, a boxed value or an optional number, the number r (the
+   text of recv) of type ty? A receiver that runs something runs first, and
+   whatever the argument is: the test reads it only where the kinds agree. */
+static void emit_num_identity(Compiler *c, int recv, int arg, TyKind ty, const char *r, Buf *b) {
+  int te = ++g_tmp, tr = subtree_has_side_effect(c, recv) ? ++g_tmp : 0;
+  char held[24];
+  buf_puts(b, "({ ");
+  if (tr) {
+    buf_printf(b, "%s _t%d = (%s); ", ty == TY_INT ? "sp_int" : "sp_float", tr, r);
+    snprintf(held, sizeof held, "_t%d", tr);
+    r = held;
+  }
+  if (repr_as_ty(c, arg) == ty) {
+    buf_printf(b, "%s _t%d = ", oint_ctype(ty), te); emit_oint_expr(c, arg, ty, b);
+    buf_printf(b, "; !_t%d.nil && _t%d.v == (%s); })", te, te, r);
+    return;
+  }
+  buf_printf(b, "sp_RbVal _t%d = ", te); emit_boxed(c, arg, b);
+  if (ty == TY_INT) buf_printf(b, "; _t%d.tag == SP_TAG_INT && _t%d.v.i == (%s); })", te, te, r);
+  else buf_printf(b, "; _t%d.tag == SP_TAG_FLT && _t%d.v.f == (%s); })", te, te, r);
+}
+
 int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   int argc = 0;
@@ -671,17 +700,13 @@ int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b) {
     emit_oint_expr(c, x->recv, TY_INT, b); buf_puts(b, "), ");
     emit_boxed(c, argv[0], b); buf_puts(b, ")");
   } else if (a0 == TY_INT && repr_opt_producer(c, argv[0]) && nullable_int_value(c, argv[0])) {
-    int te = ++g_tmp;
-    buf_printf(b, "({ sp_oint _t%d = ", te); emit_oint_expr(c, argv[0], TY_INT, b);
-    buf_printf(b, "; !_t%d.nil && _t%d.v == (%s); })", te, te, r);
+    emit_num_identity(c, x->recv, argv[0], TY_INT, r, b);
   } else if (a0 == TY_INT) {
     buf_printf(b, "((%s) == (", r); emit_expr(c, argv[0], b); buf_puts(b, "))");
   } else if (a0 == TY_POLY) {
-    int te = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", te); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_INT && _t%d.v.i == (%s); })", te, te, r);
+    emit_num_identity(c, x->recv, argv[0], TY_INT, r, b);
   } else {
-    buf_puts(b, "(("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)");
+    buf_printf(b, "((void)(%s), (", r); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)");
   }
   return 1;
 }
@@ -833,15 +858,11 @@ int emit_op_float_eql(Compiler *c, const BopCtx *x, Buf *b) {
     emit_oint_expr(c, x->recv, TY_FLOAT, b); buf_puts(b, "), ");
     emit_boxed(c, argv[0], b); buf_puts(b, ")");
   } else if (a0 == TY_FLOAT && repr_opt_producer(c, argv[0]) && nullable_int_value(c, argv[0])) {
-    int te = ++g_tmp;
-    buf_printf(b, "({ sp_ofloat _t%d = ", te); emit_oint_expr(c, argv[0], TY_FLOAT, b);
-    buf_printf(b, "; !_t%d.nil && _t%d.v == (%s); })", te, te, r);
+    emit_num_identity(c, x->recv, argv[0], TY_FLOAT, r, b);
   } else if (a0 == TY_FLOAT) {
     buf_printf(b, "((%s) == (", r); emit_expr(c, argv[0], b); buf_puts(b, "))");
   } else {
-    int te = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", te); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_FLT && _t%d.v.f == (%s); })", te, te, r);
+    emit_num_identity(c, x->recv, argv[0], TY_FLOAT, r, b);
   }
   return 1;
 }

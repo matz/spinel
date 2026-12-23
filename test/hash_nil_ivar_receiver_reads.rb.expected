@@ -1,0 +1,30 @@
+read: undefined method '[]' for nil
+read_str: undefined method '[]' for nil
+fetch_it: undefined method 'fetch' for nil
+fetch_or: undefined method 'fetch' for nil
+key_p: undefined method 'key?' for nil
+has_key_p: undefined method 'has_key?' for nil
+member_p: undefined method 'member?' for nil
+include_p: undefined method 'include?' for nil
+dig1: undefined method 'dig' for nil
+dig2: undefined method 'dig' for nil
+values: undefined method 'values_at' for nil
+write: undefined method '[]=' for nil
+store_it: undefined method 'store' for nil
+or_write: undefined method '[]' for nil
+remove: undefined method 'delete' for nil
+key_of: undefined method 'key' for nil
+read_with: undefined method '[]' for nil
+counts read: undefined method '[]' for nil
+counts key_p: undefined method 'key?' for nil
+counts remove: undefined method 'delete' for nil
+{b: 1}
+2
+2
+0
+true
+1
+"c"
+1
+true
+1

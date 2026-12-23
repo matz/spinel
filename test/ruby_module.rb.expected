@@ -1,0 +1,16 @@
+[Module, "Ruby", true, false]
+["constant", "constant", "constant", "constant", nil]
+[true, true, true, false]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[true, true]
+true
+frozen: FrozenError
+["Ruby", true, false]

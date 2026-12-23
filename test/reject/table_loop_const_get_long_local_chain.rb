@@ -1,0 +1,135 @@
+# The answer of const_get is copied through a long chain of locals, which the check follows only so far before it counts the answer as kept: refused at once, though the loop would be right. (CRuby prints true.)
+module Declares
+  def field(name) = attr_accessor(name)
+end
+def pick(name)
+  a = Object.const_get(name)
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  b = a
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  c = b
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  d = c
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  e = d
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  f = e
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g = f
+  g ? :got : :none
+end
+class Kept
+  extend Declares
+  LIST = [:up, :down]
+  pick(["Kept::LIST", "Kept"][ARGV.size])
+  LIST.each { |name| field(name) }
+end
+p Kept.new.respond_to?(:up)

@@ -1,0 +1,24 @@
+[:pr, :x]
+true
+false
+[:pr, :x]
+[:pr, :x]
+[:z]
+true
+false
+[:x, :y]
+[:y, :z]
+[:pv]
+[]
+true
+[:pr, :extra]
+true
+[:extra]
+[Greet]
+[Greet]
+[:a]
+[:f]
+[:f]
+[:m, :mm]
+[:hi, :m, :mm]
+1

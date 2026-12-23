@@ -1528,7 +1528,9 @@ static int ie_untraced_site(Compiler *c, int id) {
       /* (...or to a String, an Array, an Integer: no class of the program
          is the block's self there. So is the boxed self of a method added
          to Object, which a builtin's value may be; another boxed receiver
-         is dispatched by class, each class's body the block's) */
+         is dispatched by class, each class's body the block's). A boxed
+         receiver a class_eval tested is a class value (cvce_block_arg) */
+      if (nt_int(nt, id, "ie_on_module", 0)) return 1;
       int r = nt_ref(nt, id, "receiver");
       TyKind rt = infer_type(c, r);
       return rt == TY_CLASS || (rt == TY_POLY ? nt_kind(nt, r) == NK_SelfNode : ie_builtin_recv(c, r));
@@ -1821,8 +1823,13 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
                 (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
+  /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
+     rebound self, which the call reads at run time (protected_rself_cond) */
+  int prot = direct && k == NK_CallNode && nt_ref(nt, n, "receiver") >= 0 &&
+             nt_kind(nt, nt_ref(nt, n, "receiver")) != NK_SelfNode && nt_str(nt, n, "name") &&
+             elab_method_may_be_protected(c, nt_str(nt, n, "name"));
   int r0 = missing && direct ? 1 : missing ? (nested == IE_IN_ITERATOR ? IE_ITER_IVAR : IE_SELF_NESTED) :
-           selfish ? (direct ? 1 : 2) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin;
+           selfish ? (direct ? 1 : 2) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin || prot;
   int in = nested, r = r0;
   if (k == NK_LambdaNode)
     in = direct || nested == IE_IN_LAMBDA ? IE_IN_LAMBDA : IE_IN_BLOCK;
@@ -2481,7 +2488,7 @@ static void ie_mark_ccls_tree(Compiler *c, int node, int enc, const unsigned cha
   if (nt_is_scope_owner_kind(k)) return;
   int cur = c->ie_map.ccls[node];
   int next = (cur == 0 || cur == enc) ? enc : 1;
-  if (cur != next) { c->ie_map.ccls[node] = next; if (touch) comp_touch_node(c, node); }
+  if (cur != next) { c->ie_map.ccls[node] = next; c->ie_map.cls_ver++; if (touch) comp_touch_node(c, node); }
   int skip = (k == NK_CallNode && nt_name_is2(nt, node, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) ? nt_ref(nt, node, "block") : -1;
   for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
     int ch = nt_ref_at(nt, node, i);
@@ -2904,6 +2911,7 @@ void build_ie_map(Compiler *c) {
     c->ie_map.rb_ver++;
   }
   free(rb_new);
+  int ccls_ch = 0;
   if (has_ccls_pend) {
     int *ccls_mid = sp_xmalloc(sizeof(int) * (size_t)pend_n);
     memcpy(ccls_mid, c->ie_map.ccls, sizeof(int) * (size_t)pend_n);
@@ -2911,14 +2919,17 @@ void build_ie_map(Compiler *c) {
     for (int i = 0; i < pend_n; i++)
       if (ccls_pend[i]) ie_mark_ccls(c, i, ccls_pend[i] - 2, c->ie_map.rb, rb_n, 0);
     for (int i = 0; i < pend_n; i++)
-      if (c->ie_map.ccls[i] != ccls_old[i] || c->ie_map.ccls[i] != ccls_mid[i])
+      if (c->ie_map.ccls[i] != ccls_old[i] || c->ie_map.ccls[i] != ccls_mid[i]) {
         comp_touch_node(c, i);
+        ccls_ch = 1;
+      }
     free(ccls_mid);
   }
   else {
     for (int i = 0; i < pend_n; i++)
-      if (c->ie_map.ccls[i] != ccls_old[i]) comp_touch_node(c, i);
+      if (c->ie_map.ccls[i] != ccls_old[i]) { comp_touch_node(c, i); ccls_ch = 1; }
   }
+  if (ccls_ch) c->ie_map.cls_ver++;
   free(ccls_old);
   free(ccls_pend);
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);

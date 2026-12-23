@@ -255,20 +255,78 @@ typedef struct{sp_int cls_id;const char *name;}sp_Class;
    boxed SP_TAG_CLASS value whose v.s carries the name instead of a resolved
    cls_id. */
 #define SP_CLASS_BY_NAME 0x7F000000
-/* fl marks a component as Float-classed (renders "2.0"); clear bits keep the
-   Integer-style rendering for whole values. Zero-init (every positional
-   compound literal) is the Integer-classed default. */
-typedef struct{sp_float re;sp_float im;unsigned char fl;}sp_Complex;
+typedef struct{sp_int num;sp_int den;}sp_Rational;
+/* A Complex holds each part as CRuby does: an Integer, a Float or a
+   Rational, which fl says (a Float part SP_CPLX_RE_F / SP_CPLX_IM_F, a
+   Rational one SP_CPLX_RE_R / SP_CPLX_IM_R, an Integer neither). An
+   Integer or Rational part is exact in sp_int, as a Rational is: a part
+   that leaves it raises RangeError. Zero-init is (0+0i) with Integer
+   parts. Build a Complex and read its parts through the functions below:
+   the arithmetic is in lib/sp_format.c. */
+typedef union{sp_int i;sp_float f;sp_Rational r;}sp_CplxPart;
+/* (a Rational part keeps its numerator in the word and its denominator
+   after the two words, so a Complex of Floats is two plain words, copied
+   and stored as two doubles are; fl is a whole word, stored and copied as
+   one, not a byte read back in a word) */
+typedef union{sp_int i;sp_float f;}sp_CplxWord;
+typedef struct{sp_CplxWord re;sp_CplxWord im;sp_int re_den;sp_int im_den;sp_int fl;}sp_Complex;
 #define SP_CPLX_RE_F 1
 #define SP_CPLX_IM_F 2
-/* Build a Complex and read its parts through these: the parts' storage
-   belongs to the Complex arithmetic in lib/sp_format.c. */
-static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return c; }
-static inline sp_float sp_complex_re_f(sp_Complex c) { return c.re; }
-static inline sp_float sp_complex_im_f(sp_Complex c) { return c.im; }
+#define SP_CPLX_RE_R 4
+#define SP_CPLX_IM_R 8
+sp_float sp_rational_to_f(sp_Rational a);   /* lib/sp_format.c */
+/* A part's value as a Float, whatever its kind (bits: its F and R bits) */
+static inline sp_float sp_cplx_part_f(sp_CplxWord w, sp_int den, unsigned fbit, unsigned rbit, unsigned fl) {
+  if (fl & fbit) return w.f;
+  if (fl & rbit) { sp_Rational r; r.num = w.i; r.den = den; return sp_rational_to_f(r); }
+  return (sp_float)w.i;
+}
+/* A part as a union of its kinds (a Rational one whole; a Float one by its
+   own member, as sp_int may be narrower than sp_float) */
+static inline sp_CplxPart sp_complex_re_part(sp_Complex c) {
+  sp_CplxPart p;
+  if (c.fl & SP_CPLX_RE_F) p.f = c.re.f;
+  else { p.r.num = c.re.i; p.r.den = c.re_den; }
+  return p;
+}
+static inline sp_CplxPart sp_complex_im_part(sp_Complex c) {
+  sp_CplxPart p;
+  if (c.fl & SP_CPLX_IM_F) p.f = c.im.f;
+  else { p.r.num = c.im.i; p.r.den = c.im_den; }
+  return p;
+}
+/* The one place a Complex is made from its parts (lib/sp_format.c): an
+   Integer or Rational part is checked against sp_int there */
+sp_Complex sp_complex_parts(sp_CplxPart re, sp_CplxPart im, unsigned fl);
+/* A Complex of two Floats-or-Integers given as Floats: a part fl does not
+   mark Float is an Integer, which must be a whole value in sp_int
+   (RangeError past it; a fractional one is kept as the Float it is) */
+sp_Complex sp_complex_new_chk(sp_float re, sp_float im, unsigned fl);   /* lib/sp_format.c */
+static inline sp_Complex sp_complex_ii(sp_int re, sp_int im) { sp_Complex c; c.re.i = re; c.im.i = im; c.fl = 0; return c; }
+static inline sp_Complex sp_complex_ff(sp_float re, sp_float im) { sp_Complex c; c.re.f = re; c.im.f = im; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F; return c; }
+/* A Complex from two values given as Floats, fl naming the parts that are
+   Floats; a part not named is the Integer it holds (RangeError past sp_int) */
+static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) {
+  if ((fl & (SP_CPLX_RE_F | SP_CPLX_IM_F)) == (SP_CPLX_RE_F | SP_CPLX_IM_F)) return sp_complex_ff(re, im);
+  if ((fl & (SP_CPLX_RE_F | SP_CPLX_IM_F)) == SP_CPLX_RE_F && im == 0) { sp_Complex c = sp_complex_ff(re, 0); c.im.i = 0; c.fl = SP_CPLX_RE_F; return c; }
+  return sp_complex_new_chk(re, im, fl);
+}
+/* Complex(a.real, b.real), each part its kind */
+static inline sp_Complex sp_complex_join(sp_Complex a, sp_Complex b) {
+  sp_Complex c;
+  c.re = a.re; c.im = b.re; c.re_den = a.re_den; c.im_den = b.re_den;
+  c.fl = (unsigned char)((a.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) | ((b.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) << 1));
+  return c;
+}
+static inline sp_float sp_complex_re_f(sp_Complex c) { return sp_cplx_part_f(c.re, c.re_den, SP_CPLX_RE_F, SP_CPLX_RE_R, c.fl); }
+static inline sp_float sp_complex_im_f(sp_Complex c) { return sp_cplx_part_f(c.im, c.im_den, SP_CPLX_IM_F, SP_CPLX_IM_R, c.fl); }
 static inline int sp_complex_re_is_f(sp_Complex c) { return (c.fl & SP_CPLX_RE_F) != 0; }
 static inline int sp_complex_im_is_f(sp_Complex c) { return (c.fl & SP_CPLX_IM_F) != 0; }
-typedef struct{sp_int num;sp_int den;}sp_Rational;
+static inline int sp_complex_re_is_r(sp_Complex c) { return (c.fl & SP_CPLX_RE_R) != 0; }
+static inline int sp_complex_im_is_r(sp_Complex c) { return (c.fl & SP_CPLX_IM_R) != 0; }
+/* an Integer part (neither bit) */
+static inline int sp_complex_re_is_i(sp_Complex c) { return !(c.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)); }
+static inline int sp_complex_im_is_i(sp_Complex c) { return !(c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)); }
 typedef struct{const char *name;}sp_Encoding;
 
 /* ---- GC headers ---- */
@@ -306,6 +364,38 @@ typedef struct sp_gc_hdr { struct sp_gc_hdr *next; void (*finalize)(void *); voi
    The last word caches the FNV hash or carries a retired payload's GC
    stamp. Mutation clears the cached hash. */
 typedef struct sp_str_hdr { struct sp_str_hdr *next; uint32_t size; uint32_t len; uint64_t hash; } sp_str_hdr;
+/* The marker: the byte in front of a String's bytes (s[-1]). It says what
+   storage the bytes are in and whether an sp_str_hdr stands before it
+   (sp_str_marker_has_hdr: every one but STATIC). docs/internals/gc.md,
+   "Marker bytes", says what the collector does at each.
+     STATIC       bytes with no header, never collected: a literal the
+                  generated unit or the runtime spells "\xff" "text", the
+                  one-byte table, a name the runtime copies and keeps. A
+                  static object that is no String has the same byte in
+                  front of it (SP_STATIC_GUARD, sp_gc.h)
+     STATIC_HDR   static bytes with a header: the one-byte tables that
+                  carry a length and an encoding
+     HEAP         heap bytes with a header: a new String a builtin answers
+     HEAP_FROZEN  the same, frozen by the runtime and collected as HEAP is
+                  (an ENV value, an ARGV element, an exception's message)
+     PAYLOAD      the current payload of a String handle, whose header's
+                  `next` names the handle. Frozen when its handle is
+     RETIRED      a payload its handle replaced, kept while a view reads it
+     FROZEN       frozen bytes with a header: a frozen literal, a Symbol's
+                  name, and a HEAP String `freeze` froze
+   The values are fixed. The generated unit writes 0xff and 0xf1 into its
+   literals, and the three tests asserted below read several markers in
+   one compare. */
+#define SP_STR_MARKER_STATIC      0xff
+#define SP_STR_MARKER_HEAP        0xfe
+#define SP_STR_MARKER_PAYLOAD     0xfd
+#define SP_STR_MARKER_STATIC_HDR  0xfb
+#define SP_STR_MARKER_HEAP_FROZEN 0xfa
+#define SP_STR_MARKER_RETIRED     0xf9
+#define SP_STR_MARKER_FROZEN      0xf1
+_Static_assert((SP_STR_MARKER_HEAP_FROZEN | 0x04) == SP_STR_MARKER_HEAP, "sp_mark_string: HEAP and HEAP_FROZEN in one compare");
+_Static_assert(SP_STR_MARKER_HEAP_FROZEN - SP_STR_MARKER_FROZEN == 9 && SP_STR_MARKER_PAYLOAD - SP_STR_MARKER_FROZEN == 12, "sp_str_is_frozen_val: the bits of 0x1201");
+_Static_assert(SP_STR_MARKER_FROZEN < SP_STR_MARKER_RETIRED && SP_STR_MARKER_FROZEN < SP_STR_MARKER_STATIC_HDR && SP_STR_MARKER_FROZEN < SP_STR_MARKER_STATIC, "sp_gc_mark: FROZEN is the lowest marker");
 /* One String representation, U2 (sp_str_alloc_born): a heap String's link
    to the handle it was born in, bit 1 set when the runtime keeps the String
    (sp_str_retained) */

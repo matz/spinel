@@ -1,0 +1,17 @@
+undefined method 'tag' for an instance of Fiber
+undefined method 'tag' for an instance of Thread
+undefined method 'tag' for an instance of Thread::Queue
+undefined method 'tag' for an instance of Thread::SizedQueue
+undefined method 'tag' for an instance of Thread::Mutex
+undefined method 'tag' for an instance of Thread::ConditionVariable
+undefined method 'tag' for an instance of Proc
+undefined method 'tag' for an instance of Proc
+undefined method 'tag' for an instance of Random
+undefined method 'tag' for an instance of IO
+undefined method 'tag' for an instance of Dir
+undefined method 'tag' for an instance of MatchData
+undefined method 'tag' for an instance of Integer
+undefined method 'tag' for an instance of Range
+[NoMethodError, :tag, true]
+with a block: NoMethodError
+a fiber

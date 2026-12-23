@@ -1,9 +1,10 @@
 # A call in the block of an iterator on a value of no fixed class, beside a
 # class of the program's with its own []= (a parsed JSON document's pairs
 # copied into a Hash). Whether the call runs in a block the record keeps is asked
-# inside the call plan's frame, which places nodes as it makes its run points
-# and so moves its parents: a climb that held the parents it read before then
-# read freed memory (`make elab-move-san-test` moves them at every placement).
+# inside the call plan's frame, which places nodes as it reads a block's run or
+# makes its run points and so moves its parents: a climb that held the parents
+# it read before then read freed memory (`make elab-move-san-test` moves them at
+# every placement).
 require "json"
 
 class Box

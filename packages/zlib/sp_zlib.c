@@ -887,8 +887,10 @@ static int sp_zlib_wrap_kind(int window_bits) {
 }
 
 static SP_TLS const char *sp_zlib_err = NULL;
+static SP_TLS int sp_zlib_code = 0;   /* last zlib error code, 0 for none */
 
 const char *sp_zlib_last_error(void) { return sp_zlib_err ? sp_zlib_err : ""; }
+sp_int sp_zlib_last_code(void) { return sp_zlib_code; }
 
 /* Skip a gzip header, answering the offset of the deflate data or -1. */
 static long sp_zlib_gzip_header(const unsigned char *p, size_t n) {
@@ -911,6 +913,7 @@ static long sp_zlib_gzip_header(const unsigned char *p, size_t n) {
    the Ruby side turns that into Zlib::DataError with sp_zlib_last_error. */
 const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR(src);
   sp_zlib_err = NULL;
+  sp_zlib_code = 0;
   size_t n = src ? sp_str_byte_len(src) : 0;
   const unsigned char *p = (const unsigned char *)src;
   int kind = sp_zlib_wrap_kind((int)window_bits);
@@ -923,10 +926,19 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
     else kind = SP_Z_ZLIB;
   }
   if (kind == SP_Z_ZLIB) {
-    /* CMF/FLG: low nibble of CMF must be 8 (deflate) and the pair must be a
-       multiple of 31, which is the whole of the zlib header's self-check. */
-    if (n < 2 || (p[0] & 0x0f) != 8 || ((p[0] << 8) | p[1]) % 31 != 0) {
+    /* CMF/FLG: need both header bytes, then check the multiple-of-31 checksum
+       and deflate compression method (8), matching zlib's inflate header checks. */
+    if (n < 2) {
+      sp_zlib_err = "buffer error";
+      sp_zlib_code = -5;
+      return NULL;
+    }
+    if (((p[0] << 8) | p[1]) % 31 != 0) {
       sp_zlib_err = "incorrect header check";
+      return NULL;
+    }
+    if ((p[0] & 0x0f) != 8) {
+      sp_zlib_err = "unknown compression method";
       return NULL;
     }
     if (p[1] & 0x20) { sp_zlib_err = "preset dictionary not supported"; return NULL; }
@@ -948,26 +960,45 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
 
   if (sp_zlib_inflate_raw(&s, &o) < 0) {
     free(o.p);
-    sp_zlib_err = o.err ? "out of memory" : "invalid or incomplete deflate data";
+    if (o.err) {
+      sp_zlib_err = "out of memory";
+      sp_zlib_code = -4;
+    } else if (s.eof) {
+      sp_zlib_err = "buffer error";
+      sp_zlib_code = -5;
+    } else {
+      sp_zlib_err = "invalid or incomplete deflate data";
+    }
     return NULL;
   }
   /* The trailer follows the last deflate block, at the byte the inflate
      stopped on (the whole bytes its bit buffer read ahead are not yet
      used); bytes after the trailer are ignored, as CRuby's inflate ignores
-     them. A trailer cut short is not checked. */
+     them. A missing or truncated trailer is a BufError. */
   {
     size_t t = off + s.pos - (size_t)(s.bitcnt / 8);
-    if (check == 1 && n >= t + 4)
+    if (check == 1) {
+      if (n < t + 4) {
+        free(o.p); sp_zlib_err = "buffer error"; sp_zlib_code = -5; return NULL;
+      }
       want = ((uint32_t)p[t] << 24) | ((uint32_t)p[t + 1] << 16) | ((uint32_t)p[t + 2] << 8) | (uint32_t)p[t + 3];
-    else if (check == 2 && n >= t + 8)
+    } else if (check == 2) {
+      if (n < t + 8) {
+        free(o.p); sp_zlib_err = "buffer error"; sp_zlib_code = -5; return NULL;
+      }
       want = (uint32_t)p[t] | ((uint32_t)p[t + 1] << 8) | ((uint32_t)p[t + 2] << 16) | ((uint32_t)p[t + 3] << 24);
-    else check = 0;
+      uint32_t want_len = (uint32_t)p[t + 4] | ((uint32_t)p[t + 5] << 8) | ((uint32_t)p[t + 6] << 16) | ((uint32_t)p[t + 7] << 24);
+      if (sp_zlib_crc32(0, o.p, o.len) != want) {
+        free(o.p); sp_zlib_err = "invalid compressed data -- crc error"; return NULL;
+      }
+      if ((uint32_t)(o.len & 0xffffffffu) != want_len) {
+        free(o.p); sp_zlib_err = "invalid compressed data -- length error"; return NULL;
+      }
+      check = 0;
+    }
   }
   if (check == 1 && sp_zlib_adler32(1, o.p, o.len) != want) {
     free(o.p); sp_zlib_err = "incorrect data check"; return NULL;
-  }
-  if (check == 2 && sp_zlib_crc32(0, o.p, o.len) != want) {
-    free(o.p); sp_zlib_err = "invalid compressed data -- crc error"; return NULL;
   }
 
   char *r = sp_str_alloc_raw(o.len + 1);
@@ -2016,10 +2047,6 @@ typedef struct sp_zlib_deflater_s {
   size_t held;                /* the malloc'd bytes, as counted to the GC */
   sp_zlib_obuf ob;
 } sp_zlib_deflater;
-
-static SP_TLS int sp_zlib_code = 0;   /* the last deflater call's zlib error code, 0 for none */
-
-sp_int sp_zlib_last_code(void) { return sp_zlib_code; }
 
 /* The encoder's and the held input's bytes are counted to the object's
    header (sp_gc_payload_resize), as a String's are: about 250 KB a

@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # `&`, `|` and `^` on a String receiver that may be nil: NilClass answers
 # them for nil (false, and the argument's truth); a String has none of them.
 m = nil

@@ -1,0 +1,5 @@
+[Child, :first]
+[Other, :first]
+[Child, 7]
+[Child, 8]
+[Child, :none]

@@ -41,3 +41,10 @@ res = for n2 in [1, 2, 3]
   total += n2
 end
 p res, total
+
+# An empty literal no element types: the loop runs zero times and the
+# answer is the empty Array.
+e2 = for i2 in [] do end
+p e2
+p(for i3 in Array.new; end)
+p(for i4 in [] do break 3 end)

@@ -1,0 +1,6 @@
+ran
+10
+5
+:inner
+"guard 1 7"
+undefined method 'handle_interrupt' for class String

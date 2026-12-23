@@ -1,0 +1,20 @@
+[TypeError, "Array can't be coerced into Integer"]
+[TypeError, "no implicit conversion of Hash into String"]
+[TypeError, "Array can't be coerced into Float"]
+[TypeError, "Array can't be coerced into Integer"]
+[TypeError, "no implicit conversion of Array into String"]
+[TypeError, "Hash can't be coerced into Float"]
+"can't convert Array into an exact number"
+"can't convert Hash into an exact number"
+"can't convert String into an exact number"
+"can't convert NilClass into an exact number"
+"can't convert TrueClass into an exact number"
+"can't convert Symbol into an exact number"
+"can't convert Array into an exact number"
+"can't convert NilClass into an exact number"
+"can't convert TrueClass into an exact number"
+"can't convert String into an exact number"
+"can't convert NilClass into an exact number"
+"can't convert FalseClass into an exact number"
+"can't convert Array into an exact number"
+3

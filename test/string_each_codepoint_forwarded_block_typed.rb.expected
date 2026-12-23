@@ -1,0 +1,14 @@
+"hé"
+[104, 233]
+Enumerator
+[104, 233]
+[]
+true
+"añ"
+["a", "ñ"]
+231
+"xy"
+[120, 121]
+"invalid byte sequence in UTF-8"
+"ab"
+"undefined method 'upcase' for an instance of Integer"

@@ -106,6 +106,8 @@ module FluxpinelCRuby
     "fx_api_load" => ->(path) { FluxpinelCRuby.fresh.eval(File.read(path), path) },
     "fx_api_eval" => ->(src) { FluxpinelCRuby.fresh.eval(src) },
     "fx_api_call" => ->(obj, name, args) { obj.public_send(name, *args) },
+    # CRuby has each method itself: no method is one of Fluxpinel alone
+    "fx_api_defines" => ->(_obj, _name) { false },
     # CRuby has the constant already
     "fx_api_constant" => ->(_mod, _name, value) { value },
     "fx_api_eval_with" => ->(*args) { FluxpinelCRuby.eval_with(*args) },

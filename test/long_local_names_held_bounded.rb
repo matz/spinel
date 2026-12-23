@@ -1,0 +1,66 @@
+# Locals and parameters whose names run past 64 bytes: the compiler holds such
+# a name bounded, and the program sees it whole: Method#parameters,
+# Proc#parameters, a named capture, a keyword (its key) and NameError text
+def m(a_long_positional_parameter_name_that_goes_on_and_on_past_the_bound_x, *a_long_rest_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four, &a_long_block_parameter_name_that_goes_on_and_on_past_the_bound_sixty_four)
+  a_long_local_variable_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes = 3
+  p defined?(a_long_local_variable_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes)
+  [a_long_positional_parameter_name_that_goes_on_and_on_past_the_bound_x, a_long_rest_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four, a_long_block_parameter_name_that_goes_on_and_on_past_the_bound_sixty_four.call]
+end
+p m(1, 2, 3) { :b }
+p method(:m).parameters
+pr = proc { |a_long_block_argument_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too, k_long_keyword_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too: 1| a_long_block_argument_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too }
+p pr.parameters
+p pr.call(5, k_long_keyword_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too: 2)
+def kw(k_long_keyword_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too:) = k_long_keyword_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too
+p kw(k_long_keyword_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_too: 9)
+another_long_local_variable_name_that_goes_on_and_on_past_the_bound_of_sixty_four = 1
+h = {another_long_local_variable_name_that_goes_on_and_on_past_the_bound_of_sixty_four:}
+p h
+begin
+  undefined_long_local_or_method_name_that_goes_on_and_on_past_the_bound_of_sixty_four
+rescue NameError => e
+  p e.message
+end
+if /(?<a_long_named_capture_group_that_goes_on_and_on_past_the_bound_of_sixty_four>\d+)/ =~ "ab 42"
+  p a_long_named_capture_group_that_goes_on_and_on_past_the_bound_of_sixty_four
+end
+case {a_long_pattern_key_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes: 7}
+in {a_long_pattern_key_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes:}
+  p a_long_pattern_key_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes
+end
+case [1, [2, 3]]
+in [a_long_array_pattern_local_name_that_goes_on_and_on_past_the_bound_of_sixty_four, [*a_long_rest_pattern_local_name_that_goes_on_and_on_past_the_bound_sixty_four]]
+  p [a_long_array_pattern_local_name_that_goes_on_and_on_past_the_bound_of_sixty_four, a_long_rest_pattern_local_name_that_goes_on_and_on_past_the_bound_sixty_four]
+end
+a_long_multiple_assignment_target_that_goes_on_and_on_past_the_bound_of_sixty_four, b = 1, 2
+p a_long_multiple_assignment_target_that_goes_on_and_on_past_the_bound_of_sixty_four + b
+for a_long_for_loop_variable_name_that_goes_on_and_on_past_the_bound_of_sixty_four_b in [1, 2]
+  print a_long_for_loop_variable_name_that_goes_on_and_on_past_the_bound_of_sixty_four_b
+end
+puts
+x = 5
+y = 7.then { |a_long_numbered_like_block_param_name_that_goes_on_past_the_bound_of_sixty_four| a_long_numbered_like_block_param_name_that_goes_on_past_the_bound_of_sixty_four * x }
+p y
+def opt(a_long_optional_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four = 3, k: a_long_optional_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four) = [a_long_optional_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four, k]
+p opt, opt(4), opt(5, k: 1)
+def kwr(**a_long_keyword_rest_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four) = a_long_keyword_rest_parameter_name_that_goes_on_and_on_past_the_bound_of_sixty_four
+p kwr(a: 1)
+counter_with_a_long_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_x = 0
+3.times { counter_with_a_long_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_x += 1 }
+pr = -> { counter_with_a_long_name_that_goes_on_and_on_past_the_bound_of_sixty_four_bytes_x * 10 }
+p pr.call
+# names past 200 bytes: a block parameter a proc captures out of a nested
+# block, and a local a lambda and a block both write
+def build(rows)
+  out = []
+  rows.each do |a_block_parameter_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+    next if a_block_parameter_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.nil?
+    [1, 2].each { |k| out << -> { a_block_parameter_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx * k } }
+  end
+  out.map(&:call)
+end
+p build([1, nil, 3])
+a_captured_local_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy = 0
+inc = -> { a_captured_local_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy += 10 }
+3.times { a_captured_local_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy += 1; inc.call }
+p a_captured_local_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy

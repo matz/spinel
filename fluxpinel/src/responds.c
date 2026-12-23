@@ -44,6 +44,8 @@ static const FxRespondRow *fx_rs_row(const char *name) {
   return NULL;
 }
 
+static int fx_rs_has_row(const char *name) { return fx_rs_row(name) != NULL; }
+
 static int fx_rs_in(const char *const *list, const char *mn) {
   int n = 0;
   while (list[n]) n++;
@@ -124,6 +126,23 @@ static int fx_rs_own_of(const char *cls, const char *mn) {
   return row && fx_rs_has(row->inst, row->feat_inst, mn);
 }
 
+/* Whether the specific feature that supplies a feat_inst method of cls is loaded. */
+static int fx_rs_feat_loaded(const char *cls, const char *mn) {
+  if (!strcmp(cls, "IO")) return fx_console_loaded;
+  if (!strcmp(cls, "Time")) {
+    if (!strcmp(mn, "to_date") || !strcmp(mn, "to_datetime") || !strcmp(mn, "to_time"))
+      return fx_feature_required("date");
+    return fx_feature_required("time");
+  }
+  return fx_feature_loaded;
+}
+
+/* Like fx_rs_own_of, but gates feat_inst methods on their specific feature. */
+static int fx_rs_own_bound_of(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && (fx_rs_in(row->inst, mn) || (fx_rs_feat_loaded(cls, mn) && fx_rs_in(row->feat_inst, mn)));
+}
+
 /* The class or module that owns the instance method mn of the builtin
    class cls in CRuby, by name: cls, or the first ancestor whose row has
    the method; Kernel for a private method of Kernel; cls when no row
@@ -148,6 +167,13 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn) {
   return cls;
 }
 
+/* The class of the superclass chain of cls whose singleton table has mn, or NULL when none has it. */
+static const char *fx_rs_sing_owner_name(const char *cls, const char *mn) {
+  for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_has(row->sing, row->feat_sing, mn)) return row->name;
+  return NULL;
+}
+
 /* The same, for the builtin class of r. */
 static int fx_rs_own(sp_RbVal r, const char *mn) {
   return fx_rs_own_of(sp_poly_class_name(r), mn);
@@ -165,9 +191,11 @@ static int fx_rs_singleton(const char *cls, const char *mn) {
   return fx_rs_instance(module ? "Module" : "Class", mn);
 }
 
-/* The nearest builtin class of c: c, or a superclass. */
+/* The nearest builtin class of c: c, or a superclass. A native class with
+   a row in the table (Thread::Backtrace::Location, Binding) counts as its
+   own builtin class. */
 static const FxClass *fx_rs_builtin_of(const FxClass *c) {
-  while (c && c->cls_id >= 0) c = c->super;
+  while (c && c->cls_id >= 0 && !(c->native && fx_rs_row(c->name))) c = c->super;
   return c;
 }
 
@@ -179,7 +207,7 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   /* a builtin class of the runtime has a negative id; a class of the
      kernel (0 and up) or of the walker (FX_CLS_BASE and up) has methods of
      its own, which the caller looks up first, and a builtin superclass */
-  if (k->cls_id < 0) {
+  if (k->cls_id < 0 || (k->native && fx_rs_row(k->name))) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return -1;
     if (!inherit) return fx_rs_has(row->inst, row->feat_inst, mn);
@@ -200,7 +228,7 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
 /* Whether the instances of k have the private method mn as a builtin
    method of CRuby, as fx_rs_defined does for a public one. */
 static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit) {
-  if (k->cls_id < 0) {
+  if (k->cls_id < 0 || (k->native && fx_rs_row(k->name))) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return 0;
     if (!inherit) return fx_rs_in(row->priv, mn);
@@ -280,4 +308,79 @@ static int fx_rs_known(sp_RbVal r, const char *mn) {
   int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
   if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
   return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
+}
+
+/* The names that CRuby has on a core class and the rows do not list: those
+   of RubyGems, did_you_mean and error_highlight, which CRuby loads at its
+   start, and those that a library of Fluxpinel adds. A super of one stops
+   whatever the class of the receiver is. */
+static const char *const fx_rs_unlisted_names[] = {
+   "BigDecimal", "CSV", "DelegateClass", "Digest", "JSON", "URI", "__send", "__send!", "_activated", "_dump",
+   "_dump_all", "_dump_shapes", "_load", "abbrev", "allocation_class_path", "allocation_generation",
+   "allocation_method_id", "allocation_sourcefile", "allocation_sourceline", "alphanumeric", "apply_offset",
+   "base64", "callcc", "choose", "connect_internal", "convert", "corrections", "count_imemo_objects",
+   "count_nodes", "count_objects_size", "count_symbols", "count_tdata_objects", "current_clock_time", "dump",
+   "dump_all", "dump_shapes", "each_prime", "encode_with", "expired?", "find", "force_zone!",
+   "from_prime_division", "gem", "gem_original_require", "gen_random", "generate_snippet", "hex", "init_with",
+   "internal_class_of", "internal_super_of", "ip_address?", "ip_sockets_port0", "iseuc", "isjis", "issjis",
+   "isutf8", "j", "jj", "kconv", "left", "make_time", "memsize_of", "memsize_of_all", "miller_rabin_bases",
+   "miller_rabin_test", "mktmpdir", "month_days", "nonblock", "nonblock=", "nonblock?", "original_message",
+   "parse_csv", "path", "pathconf", "pretty_inspect", "pretty_print", "pretty_print_cycle",
+   "pretty_print_inspect", "pretty_print_instance_variables", "prime?", "prime_division", "random_bytes",
+   "random_number", "reachable_objects_from", "reachable_objects_from_root", "resolve_hostname", "rmtree",
+   "second_to_timeout", "shellescape", "shelljoin", "shellsplit", "spell_checker", "state",
+   "tcp_server_sockets_port0", "tcp_with_fast_fallback", "tcp_without_fast_fallback", "tmpdir", "to_bn",
+   "to_csv", "to_d", "to_json", "to_yaml", "toeuc", "tojis", "tolocale", "tosjis", "toutf16", "toutf32",
+   "toutf8", "trace_object_allocations", "trace_object_allocations_clear",
+   "trace_object_allocations_debug_start", "trace_object_allocations_start", "trace_object_allocations_stop",
+   "unix_socket_abstract_name?", "urlsafe_base64", "uuid", "uuid_v4", "uuid_v7", "yaml_tag", "zone_utc?",
+  NULL };
+
+/* Whether the row has name, with the methods of its feature, loaded or not. */
+static int fx_rs_row_has(const FxRespondRow *row, const char *name) {
+  return row && (fx_rs_in(row->inst, name) || fx_rs_in(row->feat_inst, name) || fx_rs_in(row->priv, name));
+}
+
+/* The same for the builtin class or module cls and its ancestors. */
+static int fx_row_method(const char *cls, const char *name) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (fx_rs_row_has(row, name)) return 1;
+  for (int i = 0; row && row->anc[i]; i++)
+    if (fx_rs_row_has(fx_rs_row(row->anc[i]), name)) return 1;
+  return 0;
+}
+
+/* The same for a method of the class itself: of cls or a superclass, or of
+   Class or Module. */
+static int fx_row_singleton(const char *cls, const char *name) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row) return 0;
+  int module = row->is_module;
+  for (; row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
+  return fx_row_method(module ? "Module" : "Class", name);
+}
+
+/* Whether CRuby has a builtin method of name among the entries that a
+   super from m searches. Such a super never reaches method_missing. */
+static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                                  const char *name) {
+  if (fx_rs_in(fx_rs_unlisted_names, name)) return 1;
+  for (const FxEntry *e = fx_super_start(c, m, at, gen); e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    const FxClass *k = e->mod, *of = k->attached ? k->attached : k;
+    if (of->cls_id >= 0) {
+      /* a class that Fluxpinel or spinel writes in Ruby can lack a method
+         that the class of CRuby has. What a library adds to a core class
+         (json to Object) is in fx_rs_unlisted_names. */
+      if (e->holder->cls_id >= 0 && fx_library_class(of)) return 1;
+    } else if (k->attached ? fx_row_singleton(of->name, name) : fx_row_method(k->name, name)) return 1;
+  }
+  /* the modules of a reopened builtin class, which may have no entry */
+  const FxRespondRow *row = m->owner->cls_id < 0 && !m->owner->is_module ? fx_rs_row(m->owner->name) : NULL;
+  for (int i = 0; row && row->anc[i]; i++) {
+    const FxRespondRow *a = fx_rs_row(row->anc[i]);
+    if (a && a->is_module && strcmp(a->name, "Kernel") && fx_row_method(a->name, name)) return 1;
+  }
+  return 0;
 }

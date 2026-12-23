@@ -1,0 +1,10 @@
+66
+65
+[66, 67]
+[66]
+66
+"wrong number of arguments (given 0, expected 1)"
+"wrong number of arguments (given 2, expected 1)"
+"no implicit conversion of Integer into String"
+66
+65

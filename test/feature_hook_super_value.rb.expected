@@ -1,0 +1,10 @@
+append_features A
+Feature
+prepend_features B
+Feature
+extend_object C
+C
+true
+Feature
+:hi
+:ho

@@ -811,9 +811,7 @@ sp_int sp_ssl_proto_check(sp_int min, sp_int max) {
    not that, and not one rule: 3.x looks at the CN unless there is a DNS name
    (so beside an IP address too), and 4 never does unless asked. So the leaf
    is looked at before the chain is verified, and the check told which. */
-static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
-  (void)arg;
-  X509 *leaf = X509_STORE_CTX_get0_cert(sctx);
+static unsigned int sp_ssl_host_flags(X509 *leaf) {
   int named = 0;
   GENERAL_NAMES *gens = leaf ? X509_get_ext_d2i(leaf, NID_subject_alt_name, NULL, NULL) : NULL;
   for (int i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
@@ -821,9 +819,14 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
     if (type == GEN_DNS || type == GEN_IPADD) named = 1;
   }
   GENERAL_NAMES_free(gens);
+  return X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
+         (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT);
+}
+
+static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
+  (void)arg;
   X509_VERIFY_PARAM_set_hostflags(X509_STORE_CTX_get0_param(sctx),
-                                  X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
-                                  (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT));
+                                  sp_ssl_host_flags(X509_STORE_CTX_get0_cert(sctx)));
   return X509_verify_cert(sctx);
 }
 
@@ -1665,6 +1668,21 @@ const char *sp_ssl_peer_subject(sp_int h) {
    peer sent none -- a client a server did not ask, or no handshake yet --
    and SSLSocket#peer_cert answers nil for that, as CRuby's does. */
 static SP_TLS sp_x509_out sp_ssl_peer_out;
+
+/* SSLSocket#post_connection_check: does the peer's certificate name `host`, an
+   address or a DNS name? 0 also where the peer sent none. */
+sp_int sp_ssl_check_host(sp_int h, const char *host) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  size_t len = host ? sp_str_byte_len(host) : 0;
+  X509 *cert;
+  int ok;
+  /* (a leading "." reads as any subdomain to X509_check_host) */
+  if (!c || len == 0 || host[0] == '.' || memchr(host, '\0', len) != NULL || !(cert = SP_SSL_PEER_CERT(c->ssl))) return 0;
+  ok = X509_check_ip_asc(cert, host, 0) == 1 ||
+       X509_check_host(cert, host, len, sp_ssl_host_flags(cert), NULL) == 1;
+  X509_free(cert);
+  return ok;
+}
 
 const char *sp_ssl_peer_cert(sp_int h) {
   sp_ssl_conn *c = sp_ssl_at(h);
@@ -2632,6 +2650,82 @@ const char *sp_aes_ctr(const char *name, const char *key, const char *iv,
   sp_ctr_last_c = c;
   out[n] = 0;
   sp_str_set_len(out, n);
+  return sp_str_as_binary(out);
+}
+
+/* ---------- AES-CBC, one stateless call per block batch or final ----------
+
+   CBC encrypts or decrypts complete 16-byte blocks with padding disabled in
+   #update (passing the previous ciphertext block as the chaining IV), and
+   finishes the tail in #final with the caller's padding mode (PKCS#7 by
+   default). Returns 0x01 || output on success so an empty plaintext remains
+   distinct from "" (failure, with the reason in sp_ssl_last_error).
+
+   Same rule as sp_gcm_by_name and sp_ctr_by_name: the three names are the
+   gate, not whatever EVP knows. */
+static SP_TLS const EVP_CIPHER *sp_cbc_ciphers[3];
+static SP_TLS EVP_CIPHER_CTX *sp_cbc_ctx;
+
+static const EVP_CIPHER *sp_cbc_by_name(const char *name) {
+  int slot = -1;
+  if (strcmp(name, "aes-128-cbc") == 0) slot = 0;
+  else if (strcmp(name, "aes-192-cbc") == 0) slot = 1;
+  else if (strcmp(name, "aes-256-cbc") == 0) slot = 2;
+  else return NULL;
+  const EVP_CIPHER *c = sp_cbc_ciphers[slot];
+  if (!c) {
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+    static const char *const names[3] = { "AES-128-CBC", "AES-192-CBC", "AES-256-CBC" };
+    c = EVP_CIPHER_fetch(NULL, names[slot], NULL);
+#else
+    c = slot == 0 ? EVP_aes_128_cbc() : slot == 1 ? EVP_aes_192_cbc() : EVP_aes_256_cbc();
+#endif
+    if (c) sp_cbc_ciphers[slot] = c;
+  }
+  return c;
+}
+
+const char *sp_aes_cbc(const char *name, const char *key, const char *iv,
+                       const char *data, sp_int encrypt, sp_int padding) {
+  SP_GC_ROOT_STR(key);
+  SP_GC_ROOT_STR(iv);
+  SP_GC_ROOT_STR(data);
+  const EVP_CIPHER *c = sp_cbc_by_name(name);
+  size_t n = sp_str_byte_len(data);
+  EVP_CIPHER_CTX *ctx;
+  char *out;
+  int ulen = 0, flen = 0, ok;
+
+  sp_ssl_errbuf[0] = 0;
+  if (!c) { sp_ssl_note("unsupported cipher"); return sp_str_from_bytes("", 0); }
+  if ((int)sp_str_byte_len(key) != EVP_CIPHER_key_length(c) || sp_str_byte_len(iv) != 16) {
+    sp_ssl_note("key or iv is not the cipher's length");
+    return sp_str_from_bytes("", 0);
+  }
+  if (n > INT_MAX - 16) {
+    sp_ssl_note("AES-CBC length out of range");
+    return sp_str_from_bytes("", 0);
+  }
+  if (!sp_cbc_ctx && !(sp_cbc_ctx = EVP_CIPHER_CTX_new())) {
+    sp_ssl_note("EVP_CIPHER_CTX_new");
+    return sp_str_from_bytes("", 0);
+  }
+  ctx = sp_cbc_ctx;
+  out = sp_str_alloc(n + 17);
+  out[0] = 1;
+  ok = EVP_CipherInit_ex(ctx, c, NULL, (const unsigned char *)key, (const unsigned char *)iv, encrypt ? 1 : 0) &&
+       EVP_CIPHER_CTX_set_padding(ctx, padding ? 1 : 0) &&
+       (n == 0 || EVP_CipherUpdate(ctx, (unsigned char *)out + 1, &ulen, (const unsigned char *)data, (int)n)) &&
+       EVP_CipherFinal_ex(ctx, (unsigned char *)out + 1 + ulen, &flen);
+  if (!ok) {
+    EVP_CIPHER_CTX_reset(ctx);
+    OPENSSL_cleanse(out, n + 17);
+    sp_ssl_note(encrypt ? "AES-CBC encrypt failed" : "bad decrypt");
+    return sp_str_from_bytes("", 0);
+  }
+  size_t total = (size_t)ulen + (size_t)flen;
+  out[total + 1] = 0;
+  sp_str_set_len(out, total + 1);
   return sp_str_as_binary(out);
 }
 

@@ -1,0 +1,11 @@
+1
+true
+true
+1
+1
+1
+1
+private method 'eql?' called for an instance of PrivEq
+protected method 'eql?' called for an instance of ProtEq
+private method 'eql?' called for an instance of Named
+true

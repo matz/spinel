@@ -1,0 +1,9 @@
+["title:string", "author_id:integer"]
+["body:string", "post_id:integer"]
+"title of Post"
+"author"
+"author_id of Post"
+"body of Comment"
+"post"
+"post_id of Comment"
+{"columns":["title:string","author_id:integer"]}

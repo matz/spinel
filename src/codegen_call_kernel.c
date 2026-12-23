@@ -386,7 +386,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          Infinity are nil, CRuby's FloatDomainError swallowed), a Rational or
          a Complex converts through the runtime's Kernel#Integer path, nil for every
          failure */
-      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1)) {
+      /* (any value but nil may convert through the program's #to_int at the roots) */
+      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1) ||
+          (ac == 1 && at0 != TY_NIL && prog_has_root_conv(c, "to_int"))) {
         /* the runtime answers an sp_oint for an Integer-typed call */
         int ko = repr_of(c, id).as_ty == TY_INT;
         if (ko) oint_open(c, id, TY_INT, b);
@@ -464,6 +466,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         if (ko) buf_puts(b, "sp_oint_arg(");
         emit_kconv_call(c, id, av, ac, 1, b);
         if (ko) buf_puts(b, ")");
+      }
+      else if (at != TY_NIL && prog_has_root_conv(c, "to_int")) {
+        /* (unless the program defines one at the roots, which the runtime calls) */
+        buf_puts(b, "sp_poly_Integer("); emit_boxed(c, av[0], b); buf_puts(b, ")");
       }
       else {
         /* an Array, Hash, Range or Symbol has no to_int: CRuby's TypeError,
@@ -1119,19 +1125,77 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
-/* Kernel#__dir__, #__method__, #__callee__, #block_given?, #freeze and #frozen? (BOPE_KERNEL_INTROSPECT) */
+/* Kernel#global_variables: the supported builtin globals, then every
+   other global the program writes (a read or a write of it, or the new
+   name of an `alias $new $old`), each once, as Symbols in a new Array.
+   The list is fixed at compile time, so a name is listed whether or not
+   its assignment has run. The builtin globals a read of which spinel
+   refuses ($-0, $-F, $-W, $-a, $-l, $-p, $., $<, $=, $> and $@) are
+   left out, as docs/limitations.md says. */
+static int emit_global_variables(Compiler *c, Buf *b) {
+  static const char *const builtin[] = {
+    "$!", "$\"", "$$", "$&", "$'", "$*", "$+", "$,", "$-d", "$-i", "$-v", "$-w",
+    "$/", "$0", "$:", "$;", "$?", "$DEBUG", "$FILENAME", "$LOADED_FEATURES",
+    "$LOAD_PATH", "$PROGRAM_NAME", "$VERBOSE", "$\\", "$_", "$`", "$stderr",
+    "$stdin", "$stdout", "$~", "$-I", NULL
+  };
+  static const char *const refused[] = {
+    "$-0", "$-F", "$-W", "$-a", "$-l", "$-p", "$.", "$<", "$=", "$>", "$@", NULL
+  };
+  const NodeTable *nt = c->nt;
+  const char **names = NULL;
+  int n = 0, cap = 0;
+  for (int i = 0; builtin[i]; i++) {
+    if (n == cap) { cap = cap ? cap * 2 : 64; names = sp_xrealloc(names, sizeof *names * (size_t)cap); }
+    names[n++] = builtin[i];
+  }
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = NULL;
+    if (k == NK_GlobalVariableReadNode || k == NK_GlobalVariableWriteNode ||
+        k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableTargetNode ||
+        k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode)
+      nm = nt_str(nt, id, "name");
+    else if (k == NK_AliasGlobalVariableNode) {
+      int nw = nt_ref(nt, id, "new_name");
+      nm = nw >= 0 ? nt_str(nt, nw, "name") : NULL;
+    }
+    if (!nm || nm[0] != '$' || !strncmp(nm, "$__spinel", 9)) continue;
+    int seen = 0;
+    for (int i = 0; refused[i] && !seen; i++) seen = sp_streq(nm, refused[i]);
+    for (int i = 0; i < n && !seen; i++) seen = sp_streq(nm, names[i]);
+    if (seen) continue;
+    if (n == cap) { cap = cap ? cap * 2 : 64; names = sp_xrealloc(names, sizeof *names * (size_t)cap); }
+    names[n++] = nm;
+  }
+  int t = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_new(b, "sp_PolyArray", t, " ");
+  for (int i = 0; i < n; i++) {
+    buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", t);
+    emit_str_literal(b, names[i]);
+    buf_puts(b, "))); ");
+  }
+  buf_printf(b, "_t%d; })", t);
+  free(names);
+  return 1;
+}
+
+/* Kernel#__dir__, #__method__, #__callee__, #block_given?, #global_variables,
+   #freeze and #frozen? (BOPE_KERNEL_INTROSPECT) */
 int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
   enum {
     KINT_NONE = 0, KINT_DIR, KINT_METHOD, KINT_CALLEE,
-    KINT_FREEZE, KINT_FROZEN_P, KINT_BLOCK_GIVEN_P
+    KINT_FREEZE, KINT_FROZEN_P, KINT_BLOCK_GIVEN_P, KINT_GLOBAL_VARIABLES
   };
   static const KernelOpRow k_introspect_ops[] = {
-    {"__dir__",      KINT_DIR},
-    {"__method__",   KINT_METHOD},
-    {"__callee__",   KINT_CALLEE},
-    {"freeze",       KINT_FREEZE},
-    {"frozen?",      KINT_FROZEN_P},
-    {"block_given?", KINT_BLOCK_GIVEN_P},
+    {"__dir__",          KINT_DIR},
+    {"__method__",       KINT_METHOD},
+    {"__callee__",       KINT_CALLEE},
+    {"freeze",           KINT_FREEZE},
+    {"frozen?",          KINT_FROZEN_P},
+    {"block_given?",     KINT_BLOCK_GIVEN_P},
+    {"global_variables", KINT_GLOBAL_VARIABLES},
   };
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv;
@@ -1240,6 +1304,10 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
     emit_block_given_test(c, id, b);
     return 1;
+
+  case KINT_GLOBAL_VARIABLES:
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+    return emit_global_variables(c, b);
 
   default: return 0;
   }
@@ -1369,17 +1437,30 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
+      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it):
+         the messages run and nothing renders them, so no to_s does */
+      HolderRef vh;
+      int gated = nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh) &&
+                  (vh.r.as_ty == TY_POLY || vh.r.as_ty == TY_NIL);
       for (int k = 0; k < argc; k++) {
+        if (gated) {
+          int tv = ++g_tmp;
+          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
+          emit_boxed(c, argv[k], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          if (vh.r.as_ty == TY_POLY)
+            buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
+          else buf_printf(b, "(void)_t%d; ", tv);
+          buf_puts(b, "} ");
+          continue;
+        }
         buf_printf(b, "_t%d = sp_str_concat(_t%d, sp_poly_warn_text(", ta, ta);
         emit_boxed(c, argv[k], b);
         buf_puts(b, ")); ");
       }
-      /* nil while $VERBOSE is nil (warn_text 2: the program assigns it),
-         once the messages have run */
-      HolderRef vh;
-      if (nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh)) {
+      if (gated) {
         if (vh.r.as_ty == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
-        else if (vh.r.as_ty == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+        else buf_printf(b, "_t%d = NULL; ", ta);
       }
       buf_printf(b, "_t%d; })", ta);
       return 1;

@@ -150,6 +150,8 @@ typedef enum {
 } BsuperArm;
 /* The count super id passes where the builtin it reaches cannot take it (BSUP_ARITY), and CRuby's "expected"
    text into *exp; -1 where it can, or the owner's facts do not prove it */
+/* the node whose line a refusal of call id prints: the place the trace of an extended Hash or Array stopped, else the call */
+int cplan_refused_at(const Compiler *c, int id);
 int cplan_super_wrong_count(Compiler *c, int id, const char **exp);
 /* Does super id pass a count only the run gives (a bare super's rest or keywords, a splat) into a builtin whose
    counts are lo..hi: its builtin arm gathers it and checks the count (emit_super_gathered_args), or its call on
@@ -962,6 +964,9 @@ const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
    "private method" (non-zero). NULL when surely live, surely absent, or
    dropped. */
 const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name);
+/* Does a module Object includes have a method `name` of its own, which answers a call on any object while a private
+   top-level def of the name has not run? */
+int cplan_object_mixin_answers(Compiler *c, const char *name);
 /* Is global g such a cell? */
 int cplan_cell_dropped(const Compiler *c, const LocalVar *g);
 /* Is node id a write of such a cell the plan made (ver_cell_node), which the
@@ -1250,6 +1255,11 @@ int cplan_window_version(Compiler *c, int id, int cls, const char *name, int sg,
    (Object with the top-level defs, Kernel, BasicObject; a blank slate's
    chain ends at BasicObject). -1 where a builtin answers or none does. */
 int cplan_instance_method(Compiler *c, int id, int cid, const char *name);
+/* The method an implicit conversion `conv` (to_int, to_str, to_path) of an instance of program class cid reaches at
+   the roots where cid's own chain has none: a top-level def or a reopened Object's, as CRuby's rb_check_funcall finds
+   it whatever its visibility. cid -1 is a plain Object (main, Object.new). Only a method the conversion can call
+   with no argument and no block; -1 for none, and for a blank slate, whose chain ends at BasicObject. */
+int cplan_conv_root_method(Compiler *c, int site, int cid, const char *conv);
 /* Where the program's def of `name` that an instance of cid meets (cplan_instance_method) stands at
    site id: the scope of the version that holds at every state the site may
    run in (cplan_window_version, not the table's, which a later reopening
@@ -1867,6 +1877,7 @@ int cplan_limits_cleared(Compiler *c, int id);
 void cplan_limits_clear(Compiler *c, int id);
 /* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
+int cplan_late_sclass(Compiler *c, int sclass);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
    run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);
@@ -3259,7 +3270,12 @@ int cplan_instance_lookup_closed(Compiler *c, int id);
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
-typedef struct { int mi, capture, forwarded; } CplanHeldMethod;
+typedef struct { int mi, capture, forwarded, singleton_ci; } CplanHeldMethod;
+/* Is mi the singleton definition installed throughout capture mn? */
+int cplan_singleton_capture_fixed(Compiler *c, int mn, int mi);
+/* The concrete functions a typed singleton bind_call may hold, with
+   their attached class indices plus one. Space for 2*(VER_MAX_ARMS+1). */
+int cplan_singleton_bind_targets(Compiler *c, const CallPlan *p, CplanHeldMethod *out);
 /* The prefix through mi, if it can be the receiver's current entry. */
 int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);
@@ -4055,5 +4071,11 @@ int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name);
    or attr_reader in its chain)? Used to prove a side-effect-free call on a
    builtin receiver cannot run user code. */
 int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
+
+/* Whether the program gives the builtin class `cn` (e.g. CORE_ARRAY or
+   CORE_HASH) a non-builtin `[]=` of its own (a reopen, or a module it
+   includes or prepends): the value form of `x[k] = v` then answers that
+   method's value, not `v`. */
+int cplan_program_defines_builtin_aset(Compiler *c, int cn);
 
 #endif

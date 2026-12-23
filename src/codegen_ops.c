@@ -794,6 +794,22 @@ static int emit_selected_op(Compiler *c, const BopCtx *x, int observe, Buf *b) {
   return 1;
 }
 
+/* Boxed receivers can reach a builtin through either a dispatch fallback
+   or a staged operation. Both must deliver the representation the caller reads. */
+static int emit_boxed_result(Compiler *c, int id, int recv, const char *name, const BuiltinOp *op,
+                             int argc, const char *rtext, TyKind slot, int observe, Buf *b) {
+  int ret_h = bop_returns_handle(op);
+  int slot_h = slot == TY_STRING && native_handle_wanted(c, id);
+  TyKind result = bop_native_result(op, TY_POLY);
+  BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
+  if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, observe, b);
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "sp_strbuf_read(");
+  else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
+  emit_selected_op(c, &x, observe, b);
+  buf_puts(b, ")");
+  return 1;
+}
+
 /* A row rendered while the node is the builtin arm of its own boxed send
    split (emit_send_blind) is one arm of that dispatch. The node answers
    what the dispatch answers, so do not compare that row with it. */
@@ -804,6 +820,12 @@ static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const ch
   if (rt == TY_STRING && name && sp_streq(name, "chars") && node_is_grapheme(c->nt, id)) return 0;
   int argc = 0;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, stage, &argc);
+  if (rt == TY_POLY && stage && op && bop_returns_handle(op)) {
+    Repr r = repr_of(c, id);
+    TyKind slot = r.kind == RK_BOXED ? TY_POLY : r.as_ty;
+    if (slot == TY_POLY || slot == TY_STRING)
+      return emit_boxed_result(c, id, recv, name, op, argc, rtext, slot, observe && g_arm.send_split != id, b);
+  }
   BopCtx x = { id, recv, argc, rt, name, op, rtext, t0 };
   return emit_selected_op(c, &x, observe && g_arm.send_split != id, b);
 }
@@ -870,16 +892,7 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   int argc;
   const BuiltinOp *op = cplan_boxed_fallback_row(c, id, name, slot, &argc);
   if (!op) return 0;
-  int ret_h = bop_returns_handle(op);
-  int slot_h = slot == TY_STRING && native_handle_wanted(c, id);
-  TyKind result = bop_native_result(op, TY_POLY);
-  BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
-  if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
-  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "sp_strbuf_read(");
-  else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
-  emit_selected_op(c, &x, 0, b);
-  buf_puts(b, ")");
-  return 1;
+  return emit_boxed_result(c, id, recv, name, op, argc, rtext, slot, 0, b);
 }
 
 int emit_builtin_op_text(Compiler *c, int id, int recv, TyKind rt, const char *name,

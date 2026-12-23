@@ -1,0 +1,9 @@
+[RuntimeError, "class variable @@x of C is overtaken by M"]
+1
+5
+5
+[RuntimeError, "class variable @@y of D is overtaken by N"]
+[RuntimeError, "class variable @@y of D is overtaken by N"]
+1
+[RuntimeError, "class variable @@z of E is overtaken by O"]
+[RuntimeError, "class variable @@z of E is overtaken by O"]

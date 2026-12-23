@@ -37,3 +37,16 @@ end
 p UsesR.new.head
 
 p Forwardable.instance_methods(false).sort, SingleForwardable.instance_methods(false).sort
+
+# an object that extends Forwardable: the methods are its own
+class Rows
+  def initialize = @rows = [[7, 8], [9]]
+  attr_reader :rows
+end
+o = Rows.new
+o.extend Forwardable
+p o.delegate(:first => :rows, [:last] => :@rows)
+p o.def_delegator(:rows, :size, :count), o.def_delegators(:first, :sum, :max)
+p o.first, o.last, o.count, o.sum, o.max
+p o.singleton_methods(false).sort - Forwardable.instance_methods(false)
+p Rows.new.respond_to?(:first), Rows.method_defined?(:count)

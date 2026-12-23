@@ -281,6 +281,13 @@ void view_hold_handle(int slot) {
   view_hold(slot);
   if (slot >= 0 && slot < g_argov.n && (g_argov.flag[slot] & ARGOV_HELD)) g_argov.flag[slot] |= ARGOV_HANDLE;
 }
+int view_copied(int node) { return view_latest_has(node, ARGOV_COPIED); }
+void view_mark_copied(int node, int start) {
+  /* An arm must not change what a sibling knows about a temporary
+     from outside the dispatch. Only mark a binding made here. */
+  int slot = view_slot_for(node);
+  if (slot >= start) g_argov.flag[slot] |= ARGOV_COPIED;
+}
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
 /* Mark only the visible binding. A writer that resolved a variable's
    own slot directly never comes through this fallback. */

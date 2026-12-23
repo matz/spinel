@@ -1,0 +1,29 @@
+15
+true
+15
+true
+[Errno, :ENOENT, Errno::ENOENT, true, true]
+[Errno, :EWOULDBLOCK, Errno::EAGAIN, true, true]
+[File, :RDONLY, 0, true, false]
+[File, :SEEK_SET, 0, true, false]
+[File, :SEPARATOR, "/", true, true]
+[File, :Stat, File::Stat, true, true]
+[File, :WaitReadable, IO::WaitReadable, true, false]
+[File, :NULL, "/dev/null", true, false]
+[IO, :SEEK_END, 2, true, true]
+[IO, :RDONLY, 0, true, false]
+[Process, :WNOHANG, 1, true, true]
+[Process, :Status, Process::Status, true, true]
+[Encoding, :UTF_8, #<Encoding:UTF-8>, true, true]
+[Encoding, :BINARY, #<Encoding:BINARY (ASCII-8BIT)>, true, true]
+[Math, :PI, 3.141592653589793, true, true]
+[Regexp, :MULTILINE, 4, true, true]
+[Float, :NAN, NaN, true, true]
+[Encoding, :CompatibilityError, Encoding::CompatibilityError, true, true]
+[File, :Constants, File::Constants, true, true]
+true
+false
+false
+Errno::EAGAIN
+"uninitialized constant Float::NOPE"
+"uninitialized constant NOPE"

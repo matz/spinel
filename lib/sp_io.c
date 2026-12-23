@@ -278,6 +278,18 @@ int sp_io_make_pipe(int fds[2]) {
 #endif
 }
 
+/* A descriptor the runtime opens for itself, moved to sp_fd_floor or above when
+   that is set, so that the program keeps the low numbers. Fluxpinel's host
+   build sets it: its trap thread starts with the program. */
+int sp_fd_floor;
+int sp_fd_up(int fd) {
+#ifdef F_DUPFD_CLOEXEC
+  int up = sp_fd_floor && fd >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, sp_fd_floor) : -1;
+  if (up >= 0) { close(fd); return up; }
+#endif
+  return fd;
+}
+
 /* The pipe IO.pipe makes, or CRuby's error for one the system refuses
    (Errno::EMFILE at the descriptor limit): the generated code and sp_io_pipe
    read the descriptors only after this returns. */
@@ -323,7 +335,7 @@ static void sp_sock_raise_if_unresolved(const char *what) {
    socket takes it when it is made, and keeps its own copy after that */
 sp_bool sp_sock_dnrl_default = 1;
 
-/* Counts child-spawn handoffs (give_blocking in sp_process.c) that may have
+/* Counts child-spawn handoffs (sp_process_give_blocking) that may have
    given a newly created IO.pipe write end to a child blocking. */
 static unsigned int sp_io_child_fds_gen;
 /* Counts every event (child spawn, fcntl F_SETFL clear, ioctl FIONBIO,
@@ -336,7 +348,7 @@ static unsigned int sp_io_nb_clear_gen;
    macOS FIFO probe, sp_io_nb_begin to sp_io_nb_end) holds the writer lock
    (sp_io_nb_lock), so a read(2) that set the flag sees it until it returns;
    so does sp_sock_accept's set of the flag and its first accept(2), and
-   give_blocking's clear of the flag on a spawn's descriptors (sp_process.c).
+   sp_process_give_blocking's clear of the flag on a spawn's descriptors (sp_process.c).
    Connected stream sockets with own_buf keep O_NONBLOCK set, so write_nonblock
    on platforms without send(MSG_DONTWAIT) takes one per-worker cacheline-padded
    stripe (sp_io_nb_rdlock), while writers take all stripes in ascending order
@@ -421,7 +433,7 @@ static inline int sp_io_wnb_is_nb(const sp_File *f) {
 }
 
 /* A handle with own_buf: whether its descriptor is O_NONBLOCK. Caller holds a
-   reader stripe (sp_io_nb_rdlock), so neither a concurrent writer (give_blocking,
+   reader stripe (sp_io_nb_rdlock), so neither a concurrent writer (sp_process_give_blocking,
    fcntl F_SETFL, ioctl FIONBIO) nor a transient sp_io_nb_begin/end toggle can
    change O_NONBLOCK or sp_io_nb_clear_gen during the probe. */
 static int sp_io_own_nb_locked(sp_File *f, int fd) {
@@ -1582,6 +1594,53 @@ static unsigned char sp_sock_wstream(sp_File *f, int fd) {
   }
   return ws;
 }
+
+#ifdef __APPLE__
+/* Darwin can report bytes sent together with EAGAIN. Drop both handles
+   and the flag lock before waiting for the next writable event. */
+static sp_int sp_sendfile_once(sp_File *src, sp_File *dst, sp_int offset, sp_int length, int *again) {
+  FILE *in = sp_io_use(src);
+  FILE *out = sp_io_try_use(dst);
+  off_t sent = 0;
+  if (out) {
+    int fd = fileno(out);
+    struct stat st;
+    if (fstat(fileno(in), &st) == 0 && S_ISREG(st.st_mode)) {
+#ifdef SP_THREADS
+      int stripe = sp_io_nb_rdlock();
+#endif
+      if (sp_io_own_nb_locked(dst, fd)) {
+        sent = length;
+        int rc = sendfile(fileno(in), fd, (off_t)offset, &sent, NULL, 0);
+        if (rc < 0) {
+          if (errno == EAGAIN) *again = 1;
+          else if (errno != EINTR) sent = 0;
+        }
+      }
+#ifdef SP_THREADS
+      sp_io_nb_rdunlock(stripe);
+#endif
+    }
+    sp_io_unuse(dst);
+  }
+  sp_io_unuse(src);
+  return (sp_int)sent;
+}
+
+sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) {
+  SP_GC_ROOT(src); SP_GC_ROOT(dst);
+  if (dst->own_buf != SP_OWN_SOCK) return 0;
+  sp_int total = 0;
+  while (total < length) {
+    int again = 0;
+    sp_int sent = sp_sendfile_once(src, dst, offset + total, length - total, &again);
+    total += sent;
+    if (!again || !sent || total == length) break;
+    sp_io_write_wait(dst, sp_io_deadline(dst));
+  }
+  return total;
+}
+#endif
 
 static sp_int sp_sock_write_op(sp_File *f, const char *s, size_t n, const char *op) {
   double deadline = n ? sp_io_deadline(f) : -1.0;
@@ -6809,7 +6868,7 @@ const char *sp_io_copy_read(sp_File *f, size_t max) {
   }
   funlockfile(fp);
   sp_io_unuse(f);
-  if (e) sp_io_raise_read_error(f, e, 0);
+  if (e) sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s - read", strerror(e)));
   if (!got) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);

@@ -1,0 +1,14 @@
+first true
+second false
+requirement true
+boot false
+case LoadError Gem::MissingSpecError: Could not find 'Rake'
+in_method [true, false]
+missing LoadError Gem::MissingSpecError: Could not find 'no_such_gem_here'
+library_name LoadError Gem::MissingSpecError: Could not find 'io/console'
+core LoadError Gem::MissingSpecError: Could not find 'set'
+not_string ArgumentError: dependency name must be a String, was :json
+true
+"no_such_gem_here"
+after_require [false, false, false]
+before_require [true, false]

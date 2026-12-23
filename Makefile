@@ -388,7 +388,7 @@ SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/compiler.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o \
                build/csrc/analyze_narrow.o \
                build/csrc/analyze.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
-               build/csrc/analyze_desugar_masgn.o \
+               build/csrc/analyze_desugar_masgn.o build/csrc/analyze_core_extend.o \
                build/csrc/analyze_cext.o build/csrc/analyze_scope.o build/csrc/analyze_pass.o build/csrc/analyze_desugar.o build/csrc/analyze_nil.o build/csrc/analyze_presence.o build/csrc/refine.o build/csrc/analyze_raise.o build/csrc/analyze_cls.o build/csrc/analyze_arm.o build/csrc/analyze_const.o build/csrc/analyze_program.o build/csrc/analyze_elab.o build/csrc/analyze_lower.o build/csrc/analyze_rbs.o build/csrc/repr.o build/csrc/holder.o build/csrc/codegen.o build/csrc/codegen_util.o build/csrc/ty_traits_check.o \
                build/csrc/analyze_unset.o \
                build/csrc/codegen_fold.o build/csrc/codegen_call.o build/csrc/codegen_call_ctor.o build/csrc/codegen_call_lazy.o build/csrc/codegen_call_nil.o build/csrc/codegen_call_poly.o build/csrc/codegen_call_method.o build/csrc/codegen_call_io.o build/csrc/codegen_call_kernel.o build/csrc/codegen_call_exception.o build/csrc/codegen_call_module.o build/csrc/codegen_call_string.o build/csrc/codegen_call_class.o build/csrc/codegen_dsend.o build/csrc/codegen_call_operator.o build/csrc/codegen_call_object.o build/csrc/codegen_ops.o build/csrc/codegen_call_concurrency.o build/csrc/codegen_call_numeric.o build/csrc/codegen_call_hash.o build/csrc/codegen_call_array.o build/csrc/codegen_view.o build/csrc/builtin_ops.o build/csrc/builtin_names.o build/csrc/codegen_call_recv.o build/csrc/codegen_iter.o build/csrc/call_plan.o build/csrc/value_pos.o build/csrc/value_origin.o build/csrc/implied_calls.o build/csrc/implicit_calls.o build/csrc/codegen_poly_plan.o build/csrc/codegen_str.o \
@@ -3923,6 +3923,15 @@ CMETHOD_CYCLES_LIMIT ?= 2.20
 # N=12); 2.18x with such a method held for the rest of the ask
 # (cplan_block_value_ignored). Each compile runs under a CPU-time limit.
 BLOCK_FORWARD_CYCLES_LIMIT ?= 2.6
+# N classes whose merge answers the merge of what it holds or an Array
+# literal, and a String pushed into what the outermost answers
+# (test/scale/merge_answer_cycles.sh), compiled to C at N=20 and N=40: the
+# whole compile's counted work. Every merge is a source of every merge call,
+# a cycle through all N; a boxed-Array source walk that kept no record for a
+# visit that came back to one still running walked the cycle again on each
+# path into it (152M at N=20, N=40 past a minute); 2.82x with the record
+# kept (widen_boxed_array_sources). Each compile runs under a CPU-time limit.
+MERGE_ANSWER_CYCLES_LIMIT ?= 3.5
 # N methods each reading `row[0]` off the elements of an Array local that
 # may hold a Struct class, an Array, or a class with its own `[]`, beside N
 # constants of a 300-element literal that grow the table
@@ -4055,6 +4064,13 @@ HELD_CODE_ASKS_LIMIT ?= 2.3
 # cubic (7.75x, 20 s at N=2000), where its parent chain and subclass tree
 # are enough (cplan_value_may_reach).
 UNREAD_NAME_SITES_LIMIT ?= 5.0
+# N classes, 40 methods another class defines twice and 40 calls of
+# `k.method_defined?(m)` with k and m known only at run time
+# (test/scale/method_defined_readers.sh), compiled to C at N=200 and N=400:
+# the work before the fixpoint, where the presence survey asks which classes
+# hold a version of each name. Walking every class for each call and name
+# made it 1.78x; one kept list a name is 1.36x (ver_next_class).
+METHOD_DEFINED_READERS_LIMIT ?= 1.6
 # N class-body macros, each a define_method of a computed name with a block
 # that calls nothing, each called once (test/scale/computed_definer_macros.sh),
 # compiled to C at N=200 and N=400: the desugar-register phase's work. The
@@ -4329,6 +4345,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen block_forward_cycles 20 bf2.rb; gen block_forward_cycles 40 bf4.rb; \
 	bfa=$$(ulimit -t 20; sw -c -o "$$tmp/bf2.c" "$$tmp/bf2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	bfb=$$(ulimit -t 20; sw -c -o "$$tmp/bf4.c" "$$tmp/bf4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen merge_answer_cycles 20 mc2.rb; gen merge_answer_cycles 40 mc4.rb; \
+	mca=$$(ulimit -t 20; sw -c -o "$$tmp/mc2.c" "$$tmp/mc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	mcb=$$(ulimit -t 20; sw -c -o "$$tmp/mc4.c" "$$tmp/mc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen boxed_class_aref 100 ba1.rb; gen boxed_class_aref 200 ba2.rb; \
 	baa=$$(sws cg_methods -c -o "$$tmp/ba1.c" "$$tmp/ba1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	bab=$$(sws cg_methods -c -o "$$tmp/ba2.c" "$$tmp/ba2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4363,6 +4382,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen unread_name_sites 200 uns2.rb; gen unread_name_sites 400 uns4.rb; \
 	unsa=$$(sws an_unread_returns -c -o "$$tmp/uns2.c" "$$tmp/uns2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	unsb=$$(sws an_unread_returns -c -o "$$tmp/uns4.c" "$$tmp/uns4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen method_defined_readers 200 mdr1.rb; gen method_defined_readers 400 mdr2.rb; \
+	mdra=$$(sws an_pre_fixpoint -c -o "$$tmp/mdr1.c" "$$tmp/mdr1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	mdrb=$$(sws an_pre_fixpoint -c -o "$$tmp/mdr2.c" "$$tmp/mdr2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen computed_definer_macros 200 cdm1.rb; gen computed_definer_macros 400 cdm2.rb; \
 	cdma=$$(sws an_desugar_register -c -o "$$tmp/cdm1.c" "$$tmp/cdm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cdmb=$$(sws an_desugar_register -c -o "$$tmp/cdm2.c" "$$tmp/cdm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4421,7 +4443,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$mca" ] || [ -z "$$mcb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -4608,6 +4630,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$unsa" -v b="$$unsb" -v lim="$(UNREAD_NAME_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: unread-returns work at 2x the methods of a name and its reading calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (cplan_value_may_reach scanned every class for a method's class family per reading call)"; exit 1; }; \
+	awk -v a="$$mdra" -v b="$$mdrb" -v lim="$(METHOD_DEFINED_READERS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: method_defined? survey work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the presence survey walked every class for each method_defined? of a class value and each name: see ver_next_class)"; exit 1; }; \
 	awk -v a="$$cdma" -v b="$$cdmb" -v lim="$(COMPUTED_DEFINER_MACROS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: computed definer macro work at 2x the macros is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the scope walk scanned the program again for each define_method of a computed name it made a NameError: see umk_edit_begin)"; exit 1; }; \
@@ -4635,6 +4660,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$bfa" -v b="$$bfb" -v lim="$(BLOCK_FORWARD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: block-value work at 2x a cycle of each methods handing their block on is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a method whose block-value answer rested on a cycle was searched again on each path into it: see cplan_block_value_ignored)"; exit 1; }; \
+	awk -v a="$$mca" -v b="$$mcb" -v lim="$(MERGE_ANSWER_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: boxed-Array source work at 2x a cycle of merge methods answering each other is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a boxed-Array source walk kept no record for a visit that came back to one still running and walked the cycle again on each path into it: see widen_boxed_array_sources)"; exit 1; }; \
 	awk -v a="$$baa" -v b="$$bab" -v lim="$(BOXED_CLASS_AREF_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: boxed [] emission work at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a boxed [] re-entry made the next boxed call walk the whole table: see program_has_basic_object and pivs_local_escapes)"; exit 1; }; \

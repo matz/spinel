@@ -765,7 +765,16 @@ class Set
     return enum if Array === enum
     return enum.to_a if Set === enum || Struct === enum || !enum.is_a?(Enumerable)
     r = []
-    enum.each { |x| r << x }
+    # (one value a step, so no splat to allocate)
+    if Range === enum || Hash === enum
+      enum.each { |x| r << x }
+      return r
+    end
+    # (a step which yields several values is one member, as each_entry has it)
+    enum.each do |*x|
+      r << (x.size > 1 ? x : x[0])
+      nil # (a truthy value would end a find)
+    end
     r
   end
 
@@ -921,7 +930,11 @@ class Set
     else
       raise ArgumentError, "value must be enumerable" unless other.is_a?(Enumerable) || other.is_a?(Range)
     end
-    other.each { |x| return false if include?(x) }
+    if Array === other || Range === other || Hash === other
+      other.each { |x| return false if include?(x) }
+      return true
+    end
+    other.each { |*x| return false if include?(x.size > 1 ? x : x[0]) }
     true
   end
 

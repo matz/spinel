@@ -2619,7 +2619,6 @@ complex_conversions_boxed
 complex_div_boxed_divisor
 complex_division
 complex_eq_boxed_non_number
-complex_int_part_past_int64
 complex_mul_infinite_part
 complex_nil_arg_and_nomethod
 complex_numerator_denominator

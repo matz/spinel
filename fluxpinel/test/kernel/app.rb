@@ -58,6 +58,15 @@ module FxKernel
 
     def apply_dup_block(pr, blk, v) = pr.call(v, &blk.dup)
 
+    # instance_eval and instance_exec with a block of the script: the
+    # block runs with the Counter as self
+    def on_self(&blk) = instance_eval(&blk)
+
+    def on_self_with(v, &blk) = instance_exec(v, &blk)
+
+    # the same with the class as self
+    def self.on_class(&blk) = instance_eval(&blk)
+
     # a yield under an ensure clause, which a jump out of the block runs
     def guarded
       yield @n
@@ -76,6 +85,9 @@ module FxKernel
     end
 
     def fire(n) = @kept.call(n)
+
+    # the kept block runs with the Keeper as self
+    def fire_on_self = instance_eval(&@kept)
 
     # the block runs in another thread of the kernel
     def in_thread(&blk) = Thread.new { blk.call(1) }.value
@@ -102,6 +114,41 @@ module FxKernel
 
   #: (String, Integer) -> Shape
   def self.shape(name, w) = Shape.new(name, w)
+
+  # Hash keys of the program: a Struct, and an object with a hash and an
+  # eql? of its own, each looked up by an equal one
+  class Tag
+    attr_reader :name
+
+    def initialize(name)
+      @name = name
+    end
+
+    def hash = @name.hash
+    def eql?(other) = other.is_a?(Tag) && @name == other.name
+  end
+
+  #: () -> Integer
+  def self.record_keys
+    h = { "s" => 0, 1 => 0 }
+    h[Pair.new([1], "a")] = 10
+    h[Tag.new("t")] = 5
+    (h[Pair.new([1], "a")] || 100) + (h[Tag.new("t")] || 1000)
+  end
+
+  #: () -> Tag
+  def self.record_tag = Tag.new("t")
+
+  # records: a Data and a Struct, whose members a script reads, and writes
+  # on the Struct, by name through the table of --ext-class
+  Point = Data.define(:x, :y)
+  Pair = Struct.new(:left, :right)
+
+  #: () -> Point
+  def self.record_point = Point.new(x: [1, 2], y: "s")
+
+  #: () -> Pair
+  def self.record_pair = Pair.new([3, 4], "t")
 
   #: (Shape) -> Integer
   def self.grow(s) = s.grow
@@ -180,3 +227,8 @@ end
 # A thread at the top level: the init of the kernel starts the scheduler,
 # as a server does, before Fluxpinel starts (src/fiber.c, fx_sched_start)
 FxKernel::STARTED = Thread.new { :started }.value
+
+# CRuby's Ruby module, which the kernel opens again (test/host/ruby_reopen.rb)
+module Ruby
+  def self.kernel_probe(n) = "kernel #{n}"
+end

@@ -63,6 +63,7 @@ enum {
 _Static_assert(BN_TRAIT_COUNT <= 192, "bn trait bitset fits in three uint64_t words");
 BnTraits bn_traits_of(const char *s);
 int bn_has(const char *s, unsigned bit);
+int bn_has_any2(const char *s, unsigned b1, unsigned b2);
 
 static inline int is_zip_name(const char *n) { return n && sp_streq(n, "zip"); }       /* zip: tuple-yielding iteration */
 static inline int is_dig_name(const char *n) { return n && sp_streq(n, "dig"); }       /* dig: a path through containers */
@@ -71,6 +72,7 @@ int is_class_ivar_accessor_name(const char *n);   /* __spinel_civget_x and its k
 static inline int is_call_alias(const char *n) { return bn_has(n, BN_P_IS_CALL_ALIAS); }     /* call () []: a Proc/Method's invocation */
 static inline int is_method_invoke(const char *n) { return is_call_alias(n) || sp_streq(n, "==="); }  /* call () [] ===: Method invocation */
 static inline int is_bind_call(const char *n) { return n && sp_streq(n, "bind_call"); }  /* bind_call: an UnboundMethod bound and called in one */
+static inline int is_method_block_call(const char *n) { return is_method_invoke(n) || is_bind_call(n); }
 static inline int is_bind_name(const char *n) { return n && sp_streq(n, "bind"); }  /* bind: an UnboundMethod's Method bound to its argument */
 static inline int is_kind_query(const char *n) { return bn_has(n, BN_P_IS_KIND_QUERY); }     /* is_a? kind_of? instance_of? */
 static inline int is_instance_of_query(const char *n) { return n && sp_streq(n, "instance_of?"); }   /* instance_of? */
@@ -919,6 +921,9 @@ int strh_op(const char *n, int argc, int block);
 /* the receiver kind a block-taking iterator name belongs to */
 enum { BITER_NONE, BITER_ARRAY, BITER_INTEGER, BITER_STRING };
 
+/* the k-th encoding name or alias spelled as Encoding's constant, upcased (up) or as written, into out: 1, 0 where
+   that spelling is no constant name, -1 past the last */
+int encoding_const_spelling_at(int k, int up, char *out, size_t n);
 const char *encoding_const_name(const char *nm);  /* Encoding::NM's encoding name, or NULL */
 const char *builtin_operator_delegate(const char *name);
 /* what CRuby answers before it calls the delegate `gone` of operator `name` (BCUT_*) */
@@ -967,6 +972,7 @@ static inline int boxed_stat_reader(const char *n) { return bn_has(n, BN_P_BOXED
    (sort_by.with_index, rfind) has no row. */
 enum {
   LR_SYSTEM_OPTIONS,   /* desugar_system_options */
+  LR_KERNEL_GEM,       /* desugar_kernel_gem */
   LR_POPEN_BLOCK,      /* desugar_io_popen_block */
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */

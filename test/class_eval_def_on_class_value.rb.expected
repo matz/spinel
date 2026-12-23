@@ -1,0 +1,24 @@
+"old"
+"deep old"
+false
+:hi
+"new Sub"
+"deep new Deep"
+"new Sub"
+false
+"new Uses"
+true
+false
+:limit
+8
+false
+:limit
+4
+[:itself_too, :make]
+undefined method 'class_eval' for an instance of Integer
+false
+false
+7
+nil
+true
+false

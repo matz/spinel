@@ -37,21 +37,28 @@ static int builtin_gated_core_slot(const char *n) {
 
 /* a Process::RLIMIT_* constant of some platform's CRuby; its value, or the
    NameError where this platform has none, comes from the run time */
+static const char *const PROCESS_RLIMIT_NAMES[] = {
+  "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA", "RLIMIT_FSIZE",
+  "RLIMIT_MEMLOCK", "RLIMIT_MSGQUEUE", "RLIMIT_NICE", "RLIMIT_NOFILE",
+  "RLIMIT_NPROC", "RLIMIT_NPTS", "RLIMIT_RSS", "RLIMIT_RTPRIO", "RLIMIT_RTTIME",
+  "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
+static const char *const PROCESS_CLOCK_NAMES[] = {
+  "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
+  "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
 int process_rlimit_const(const char *n) {
-  static const char *const names[] = {
-    "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA", "RLIMIT_FSIZE",
-    "RLIMIT_MEMLOCK", "RLIMIT_MSGQUEUE", "RLIMIT_NICE", "RLIMIT_NOFILE",
-    "RLIMIT_NPROC", "RLIMIT_NPTS", "RLIMIT_RSS", "RLIMIT_RTPRIO", "RLIMIT_RTTIME",
-    "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
-  return n && str_in(n, names);
+  return n && str_in(n, PROCESS_RLIMIT_NAMES);
+}
+/* The i-th of the names process_rlimit_const and then process_clock_const
+   take; NULL past the last */
+const char *process_platform_const_at(int i) {
+  int nr = (int)(sizeof PROCESS_RLIMIT_NAMES / sizeof *PROCESS_RLIMIT_NAMES) - 1;
+  if (i < 0) return NULL;
+  return i < nr ? PROCESS_RLIMIT_NAMES[i] : PROCESS_CLOCK_NAMES[i - nr < 4 ? i - nr : 4];
 }
 /* a Process::CLOCK_* constant of some platform's CRuby whose clock other
    platforms lack; its value, or the NameError, comes from the run time */
 int process_clock_const(const char *n) {
-  static const char *const names[] = {
-    "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
-    "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
-  return n && str_in(n, names);
+  return n && str_in(n, PROCESS_CLOCK_NAMES);
 }
 
 int is_builtin_class_name(const char *n) {
@@ -2760,7 +2767,8 @@ int class_coerce_emittable(Compiler *c, int k) {
 int class_has_to_str_shape(Compiler *c, int site, int op, int k) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class) return 0;
   int mi = cplan_implied_target(c, site, op, k, "to_str", 0, NULL);
-  if (mi < 0) return 0;
+  /* (none on the chain: the roots', which the boxed object's bridge calls) */
+  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0;
   Scope *m = &c->scopes[mi];
   /* Reachability seeds implicit protocols by the method's own name. An
      alias to a differently named body does not establish that body here. */
@@ -2838,6 +2846,30 @@ static int cvs_ci(Compiler *c, int node, const char **held, int nheld) {
     if (ci < 0) return -1;                   /* a non-class write: dynamic */
     if (found >= 0 && found != ci) return -1; /* two classes: dynamic */
     found = ci;
+  }
+  return found;
+}
+/* The builtin class or module a local read holds at compile time: every
+   write of the local in its scope assigns the same builtin by its constant
+   (`x = Float`), its name; NULL where a write may hold anything else. */
+const char *local_static_builtin(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_kind(nt, node) == NK_LocalVariableReadNode ? nt_str(nt, node, "name") : NULL;
+  if (!vn) return NULL;
+  Scope *sc = comp_scope_of(c, node);
+  if (!sc) return NULL;
+  const char *found = NULL;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return NULL;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || nt_kind(nt, val) != NK_ConstantReadNode || const_node_class_index(c, val) >= 0) return NULL;
+    const char *bn = const_node_builtin_name(c, val);
+    if (!bn) bn = nt_str(nt, val, "name");
+    if (!bn || !(is_builtin_class_name(bn) || is_builtin_module_name(bn))) return NULL;
+    if (found && !sp_streq(found, bn)) return NULL;
+    found = bn;
   }
   return found;
 }
@@ -3406,6 +3438,12 @@ int lazy_alias_chain(Compiler *c, int var_read) {
       if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return -1;
     }
   return val;
+}
+
+/* See compiler.h. */
+int recv_is_lazy_chain(Compiler *c, int recv) {
+  if (recv >= 0 && nt_kind(c->nt, recv) == NK_LocalVariableReadNode) recv = lazy_alias_chain(c, recv);
+  return chain_is_lazy_valued(c, recv);
 }
 
 /* A bare call to a parameterless user method whose whole body is a lazy chain
@@ -5963,7 +6001,9 @@ TyKind yield_value_type(Compiler *c, int mi) {
      only through a Method) hands on a real proc no literal types: its value
      is poly, where an unknown one unboxed it into the other arm's slot. */
   free(site);
-  if (result == TY_UNKNOWN && pf_fwd) result = TY_POLY;
+  /* A saved version can also be the arm of a parent entry whose
+     only block arrives through the Method's proc calling convention. */
+  if (result == TY_UNKNOWN && (pf_fwd || comp_capture_def_scope(c, mi))) result = TY_POLY;
   /* The only calls were on a poly receiver (a proc parameter, a value out of a
      poly collection). They still run this method with their block, and the
      yield reads that block's value boxed, so it is poly. Left unknown, a local
@@ -7866,6 +7906,11 @@ int name_is_synth_method(Compiler *c, const char *m) {
      (cn_rt_body), known by the mark on its DefNode */
   for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
     if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
+  /* the method a hook block's def moves to (desugar_hook_defs), known by the
+     mark on its DefNode */
+  if (strncmp(m, "__spinel_hd_", 12) == 0)
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "hook_def_method", 0)) return 1;
   /* the streaming Enumerable helpers (synth_enum_stream), known by the mark
      on their DefNode */
   if (strncmp(m, "__enum_s_", 9) == 0)
@@ -8440,6 +8485,33 @@ static MethodKind method_expr_kind_d(Compiler *c, int recv, int depth) {
 }
 MethodKind method_expr_kind(Compiler *c, int recv) { return method_expr_kind_d(c, recv, 0); }
 
+/* A captured definition bypasses ordinary inheritance. Passing another
+   class as self works for a body that uses it as a value. A lookup on
+   self, super or a class instance variable needs a body specialized for
+   that receiver, which might have overridden this very method. */
+static NtWalkAction singleton_bind_lookup(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_ivar_kind(k) || nt_is_super_kind(k)) return NT_WALK_STOP;
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    /* A nested Method can capture the class through a parameter or
+       local too. Its lookup is not covered by the outer proof. */
+    if (!name || is_bound_method_maker(name)) return NT_WALK_STOP;
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) &&
+        (!sp_streq(name, "block_given?") || comp_name_answered(ud, name, 1))) return NT_WALK_STOP;
+  }
+  return NT_WALK_CONTINUE;
+}
+
+int an_singleton_bind_shared(Compiler *c, const Scope *s) {
+  if (nt_walk_preorder(c->nt, s->body, singleton_bind_lookup, c)) return 0;
+  for (int i = 0; s->pdefault && i < s->nparams; i++)
+    if (nt_walk_preorder(c->nt, s->pdefault[i], singleton_bind_lookup, c)) return 0;
+  return 1;
+}
+
 /* Do two `method(:sym)` nodes bind the same method the same way: the one
    target, both with or both without a receiver, and a constant receiver
    (the class a class method runs on) the same constant? */
@@ -8457,7 +8529,14 @@ static int method_nodes_same_target(Compiler *c, int a, int b) {
     if (!sa || !sb || !sp_streq(sa, sb)) return 0;
   }
   int ta = method_obj_target_mi(c, a);
-  return ta >= 0 && ta == method_obj_target_mi(c, b);
+  if (ta < 0 || ta != method_obj_target_mi(c, b)) return 0;
+  /* Distinct parent lookups can straddle a removal even when the
+     static table answers the same function. A version entry already
+     accounts for all its possible functions. */
+  const Scope *s = &c->scopes[ta];
+  if (is_super_method_name(na) && s->is_cmethod && !s->entry)
+    return cplan_singleton_capture_fixed(c, a, ta) && cplan_singleton_capture_fixed(c, b, ta);
+  return 1;
 }
 
 /* Does the local `vn` of scope `sc` take a value that no plain write of it

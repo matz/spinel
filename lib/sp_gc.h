@@ -772,6 +772,10 @@ void *sp_ivtbl_get(const void *obj);
 void sp_ivtbl_tables_lock(void);
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
+/* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same
+   entry: a dup is another object and has none, and the mark goes with the object (sp_core_extend) */
+int sp_ivtbl_ext_get(const void *obj);
+void sp_ivtbl_ext_put(const void *obj, int ext);
 #ifdef SP_CEXT
 /* The same for the names a C extension sets without the @ (rb_iv_set(obj,
    "-x", v)), in a table of their own no Ruby code reads (lib/sp_poly_cold.c) */
@@ -936,6 +940,9 @@ extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's
    rb_get_path); NULL when the class defines none. */
 extern const char *(*sp_obj_to_path_fn)(int cls_id, void *p);
+/* The program's #to_int (which 0), #to_str (1) or #to_path (2) at the roots (a top-level def, a reopened Object's), on
+   a value whose class has none of its own; *found 0 where the program defines none */
+extern sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found);
 /* Kernel#Integer / Kernel#Float on a boxed user object: the class's #to_int,
    #to_i, #to_f or #to_str (`which`, in that order; 4 is #to_f for a Math
    argument, 5 #to_hash for a `**` operand), WHATEVER the method's
@@ -951,6 +958,11 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
+/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+   = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
+   order in *c and whether it compares in *ok, 0 for a value whose class the
+   program gives none. NULL in a program that reopens neither with one. */
+extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
 /* the hash of an instance of a Time subclass by the class's own hash: TRUE
    with it in *h, FALSE where the instant decides. Raises for an uninitialized
    instance. NULL in a program with no such class. */

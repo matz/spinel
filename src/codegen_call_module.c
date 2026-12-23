@@ -149,7 +149,7 @@ static int emit_mod_simple_arm(Compiler *c, const ModArm *arm, const int *argv, 
 static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, int town) {
   for (int i = 0; i < 3; i++) {
     buf_printf(b,
-      "{ sp_RbVal _t%d; sp_bool _t%d; int _prior; "
+      "{ sp_RbVal _t%d; sp_bool _t%d; int _prior; sp_RbVal _o = _t%d; int *_ow = _t%d; "
       "_t%d = sp_process_redirect_value(_t%d, %d, &_t%d, &_prior); "
       "if (_t%d) { if (_prior >= 0) sp_PolyArray_push(_t%d, _t%d->data[_prior]);\nelse { "
       "  sp_RbVal _v = _t%d; sp_process_fd_value_check(_v, _t%d); "
@@ -172,14 +172,17 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "      sp_RbVal _fdv = _a->data[1]; "
       "      if (_fdv.tag == SP_TAG_SYM) { "
       "        if (_fdv.v.i == sp_sym_intern(\"out\")) { "
-      "          sp_PolyArray_push(_t%d, sp_box_int(1)); "
+      "          sp_process_child_fd_check(_o, 1, %d, _ow); sp_PolyArray_push(_t%d, sp_box_int(1)); "
       "        }\nelse if (_fdv.v.i == sp_sym_intern(\"err\")) { "
-      "          sp_PolyArray_push(_t%d, sp_box_int(2)); "
+      "          sp_process_child_fd_check(_o, 2, %d, _ow); sp_PolyArray_push(_t%d, sp_box_int(2)); "
+      "        }\nelse if (_fdv.v.i == sp_sym_intern(\"in\")) { "
+      "          sp_process_child_fd_check(_o, 0, %d, _ow); sp_PolyArray_push(_t%d, sp_box_int(0)); "
       "        }\nelse { "
       "          sp_process_spawn_fail(_t%d, \"ArgumentError\", \"wrong exec redirect\"); "
       "        } "
       "      }\nelse if (_fdv.tag == SP_TAG_INT) { "
-      "        sp_PolyArray_push(_t%d, sp_box_int((int)_fdv.v.i)); "
+      "        sp_process_fd_past_check(_fdv, _t%d, \"wrong exec redirect\"); "
+      "        sp_process_child_fd_check(_o, (int)_fdv.v.i, %d, _ow); sp_PolyArray_push(_t%d, sp_box_int((int)_fdv.v.i)); "
       "      }\nelse { "
       "        sp_process_spawn_fail(_t%d, \"ArgumentError\", \"wrong exec redirect\"); "
       "      } "
@@ -199,6 +202,8 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "}}\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); } }",
       tkv,
       tfd,
+      tth,
+      town,
       tkv,
       tth,
       i,
@@ -221,9 +226,15 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       topts,
       i,
       town,
+      i,
       topts,
+      i,
+      topts,
+      i,
       topts,
       town,
+      town,
+      i,
       topts,
       town,
       town,
@@ -1606,6 +1617,26 @@ static int io_select_timeout_numeric(Compiler *c, int node) {
 }
 int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
+  /* `select(*rest)`: the arguments are the elements of the splatted Array, up to four */
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+    int sa = ++g_tmp, tm = ++g_tmp, ar[3], vl[3];
+    buf_printf(b, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(", sa);
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, "); SP_GC_ROOT(_t%d); if (_t%d->len < 1 || _t%d->len > 4) sp_raise_arity(_t%d->len, 1, 4, 0); ", sa, sa, sa, sa);
+    /* the timeout is checked ahead of the arrays, as in the boxed branch below */
+    buf_printf(b, "double _t%d = _t%d->len > 3 && _t%d->data[3].tag != SP_TAG_NIL ? sp_io_select_interval(_t%d->data[3]) : -1.0; ",
+               tm, sa, sa, sa);
+    for (int k = 0; k < 3; k++) {
+      vl[k] = ++g_tmp; ar[k] = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = _t%d->len > %d ? _t%d->data[%d] : sp_box_nil(); "
+                    "sp_PolyArray *_t%d = _t%d.tag == SP_TAG_NIL ? NULL : "
+                    "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id) ? sp_poly_to_poly_array(_t%d) : "
+                    "(sp_bm_arg_mismatch(_t%d, \"Array\"), (sp_PolyArray *)NULL); SP_GC_ROOT(_t%d); ",
+                 vl[k], sa, k, sa, k, ar[k], vl[k], vl[k], vl[k], vl[k], vl[k], ar[k]);
+    }
+    buf_printf(b, "sp_io_select(_t%d, _t%d, _t%d, _t%d); })", ar[0], ar[1], ar[2], tm);
+    return 1;
+  }
   int direct = 1;
   for (int k = 0; k < 3 && k < argc; k++)
     if (!io_select_arg_direct(c, argv[k])) direct = 0;

@@ -1,0 +1,11 @@
+10
+10
+12
+10
+"12345678"
+6
+42
+"wrong number of arguments (given 1, expected 4)"
+"undefined method 'nothing' for module M"
+"base,1,2,3"
+"sub,1,2,3"

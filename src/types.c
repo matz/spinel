@@ -1045,6 +1045,16 @@ TyKind ty_promote_numeric(TyKind a, TyKind b) {
   return ty_unify(a, b);
 }
 
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b) {
+  static const TyKind wider[] = { TY_COMPLEX, TY_FLOAT, TY_RATIONAL, TY_INT };
+  int n = (int)(sizeof wider / sizeof wider[0]), ia = 0, ib = 0;
+  while (ia < n && wider[ia] != a) ia++;
+  while (ib < n && wider[ib] != b) ib++;
+  if (ia == n || ib == n) return TY_UNKNOWN;
+  TyKind r = wider[ia < ib ? ia : ib];
+  return r == TY_COMPLEX && sp_streq(op, "%") ? TY_UNKNOWN : r;
+}
+
 TyKind fold_seed_kind(TyKind resolved, const char *node_type) {
   if (resolved != TY_UNKNOWN) return resolved;
   if (node_type && sp_streq(node_type, "ArrayNode")) return TY_POLY_ARRAY;

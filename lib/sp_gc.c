@@ -100,9 +100,11 @@ sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
 const char *(*sp_bm_desc_fn)(void *bm) = NULL;
 const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
+sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found) = NULL;
 int (*sp_obj_conv_fn)(int cls_id, void *p, int which, sp_RbVal *out) = NULL;
 const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;
 int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
+int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
 sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;
 void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b) = NULL;
 int (*sp_blank_slate_fn)(int cls_id, const char *m) = NULL;
@@ -1424,11 +1426,12 @@ static void sp_fin_after_mark(int full) {
  * registry drops its own. The lock is the finalizer registry's rule: never
  * held across an allocation, so no collection stops a mutator inside it. */
 /* (hid, in a runtime built for C extensions: the table of the names an
-   extension sets without the @, which no Ruby code reads; sp_ivtbl_hidden_put) */
+   extension sets without the @, which no Ruby code reads; sp_ivtbl_hidden_put)
+   (ext: the module a Hash or an Array is extended with, 0 for none; sp_ivtbl_ext_put) */
 #ifdef SP_CEXT
-typedef struct { const void *obj; void *tbl; void *hid; } sp_ivt_ent;
+typedef struct { const void *obj; void *tbl; void *hid; int ext; } sp_ivt_ent;
 #else
-typedef struct { const void *obj; void *tbl; } sp_ivt_ent;
+typedef struct { const void *obj; void *tbl; int ext; } sp_ivt_ent;
 #endif
 static sp_ivt_ent *sp_ivt; static int sp_ivt_cap;   /* and sp_ivt_n, declared above sp_gc_verify_gen_run */
 static int *sp_ivt_ix; static int sp_ivt_icap;   /* entry index + 1; 0 empty; icap a power of two */
@@ -1516,6 +1519,21 @@ void sp_ivtbl_put(const void *obj, void *tbl) {
   if (!obj) return;
   SP_IVT_LOCK();
   sp_ivt_entry(obj)->tbl = tbl;
+  SP_IVT_UNLOCK();
+}
+
+int sp_ivtbl_ext_get(const void *obj) {
+  int ext = 0;
+  SP_IVT_LOCK();
+  if (sp_ivt_n && obj) { int s = sp_ivt_slot(obj); if (sp_ivt_ix[s]) ext = sp_ivt[sp_ivt_ix[s] - 1].ext; }
+  SP_IVT_UNLOCK();
+  return ext;
+}
+
+void sp_ivtbl_ext_put(const void *obj, int ext) {
+  if (!obj) return;
+  SP_IVT_LOCK();
+  sp_ivt_entry(obj)->ext = ext;
   SP_IVT_UNLOCK();
 }
 

@@ -72,6 +72,7 @@ module OpenSSL
               "unsupported cipher: #{name} (this package has #{CIPHERS.keys.join(", ")})"
       end
       @encrypting = true
+      @direction_set = false
       @key = ""
       @iv = ""
       @iv_len = nil
@@ -95,6 +96,7 @@ module OpenSSL
     # both work.
     def encrypt
       @encrypting = true
+      @direction_set = true
       if @ctr
         reinit
       elsif @cbc
@@ -106,6 +108,7 @@ module OpenSSL
 
     def decrypt
       @encrypting = false
+      @direction_set = true
       if @ctr
         reinit
       elsif @cbc
@@ -153,6 +156,7 @@ module OpenSSL
     # A key or an iv of the wrong length is CRuby's ArgumentError, with its
     # message ("key must be 16 bytes"), not a CipherError.
     def key=(k)
+      k = OpenSSL.send(:comparison_string, k)
       raise ArgumentError, "key must be #{key_len} bytes" unless k.bytesize == key_len
       @key = [k].join
       if @ctr
@@ -168,6 +172,7 @@ module OpenSSL
     end
 
     def iv=(v)
+      v = OpenSSL.send(:comparison_string, v)
       raise ArgumentError, "iv must be #{iv_len} bytes" unless v.bytesize == iv_len
       @iv = [v].join
       if @ctr
@@ -202,6 +207,7 @@ module OpenSSL
 
     # Covered by the tag, absent from the output.
     def auth_data=(a)
+      a = OpenSSL.send(:comparison_string, a)
       raise ::OpenSSL::Cipher::CipherError, "AEAD not supported by this cipher" unless @aead
       @auth_data = [a].join
       a
@@ -210,8 +216,10 @@ module OpenSSL
     # The tag to check, on the decrypt side. CRuby takes it before #final,
     # because #final is what verifies it.
     def auth_tag=(t)
+      t = OpenSSL.send(:comparison_string, t)
       raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" unless @aead
-      raise TypeError, "no implicit conversion of #{t.class} into String" unless t.is_a?(String)
+      # an encrypting cipher makes its tag, and takes none; one with no direction yet takes it
+      raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: tag not needed" if @direction_set && @encrypting
       # OpenSSL takes a GCM tag of 1 to 16 bytes (CRuby's two messages)
       raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: invalid tag" if t.bytesize == 0
       raise ::OpenSSL::Cipher::CipherError, "unable to set AEAD tag: failed to get parameter" if t.bytesize > 16
@@ -278,7 +286,7 @@ module OpenSSL
         out.byteslice(@emitted, out.bytesize - 16 - @emitted)
       else
         if @expected_tag.empty?
-          raise AuthTagError, "AEAD authentication tag verification failed"
+          raise AuthTagError, "AEAD authentication tag verification failed: tag not set"
         end
         out = Native.aes_gcm_decrypt(@name, @key, @iv, @auth_data, data, @expected_tag)
         # The verdict is the answer's own first byte, not a second call: an
@@ -286,7 +294,7 @@ module OpenSSL
         # "forged", and an out-of-band verdict can be read after another
         # thread has overwritten it. last_error is only the wording.
         raise ::OpenSSL::Cipher::CipherError, reason("AES-GCM decrypt failed") if out.empty?
-        raise AuthTagError, "AEAD authentication tag verification failed" if out.getbyte(0) == 0
+        raise AuthTagError, "AEAD authentication tag verification failed: bad decrypt" if out.getbyte(0) == 0
         out.byteslice(1 + @emitted, out.bytesize - 1 - @emitted)
       end
     end
@@ -294,18 +302,33 @@ module OpenSSL
     # Available after #final on the encrypt side, as in CRuby.
     # tag_len, when given, is the length of the tag that is read: 1 to 16.
     def auth_tag(tag_len = nil)
+      # CRuby's order: the length's conversion, the cipher, its sign, the tag
+      n = nil.equal?(tag_len) ? nil : integer_arg(tag_len)
       raise ::OpenSSL::Cipher::CipherError, "authentication tag not supported by this cipher" unless @aead
-      raise ::OpenSSL::Cipher::CipherError, "auth_tag is not available until final" unless @done
-      tag = [@auth_tag].join
-      return tag if tag_len.nil?
-      n = tag_len
-      unless n.is_a?(Integer)
-        raise TypeError, "no implicit conversion of #{tag_len.class} into Integer" unless n.respond_to?(:to_int)
-        n = n.to_int
+      raise ArgumentError, "negative string size (or size too big)" if n && n < 0
+      # only an encrypting cipher that has finished holds a tag to read
+      unless @encrypting && @done
+        raise ::OpenSSL::Cipher::CipherError, "retrieving the authentication tag failed: tag not set"
       end
-      raise ArgumentError, "negative string size (or size too big)" if n < 0
+      tag = [@auth_tag].join
+      return tag unless n
       raise ::OpenSSL::Cipher::CipherError, "retrieving the authentication tag failed: invalid tag" if n == 0 || n > tag.bytesize
       tag.byteslice(0, n)
+    end
+
+    # CRuby's NUM2INT
+    private def integer_arg(value)
+      n = Native.int_arg(value)
+      return n unless nil.equal?(n)
+      case value
+      when true, false then raise TypeError, "no implicit conversion of #{value} into Integer"
+      end
+      raise TypeError, "no implicit conversion of #{value.class} into Integer" unless value.respond_to?(:to_int, true)
+      converted = value.__send__(:to_int)
+      unless ::Integer === converted
+        raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{converted.class})"
+      end
+      Native.int_arg(converted)
     end
 
     private

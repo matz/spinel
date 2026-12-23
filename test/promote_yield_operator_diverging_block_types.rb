@@ -1,6 +1,6 @@
 # promote-only: the operators of yield_operator_diverging_block_types.rb under
-# --int-overflow=promote. Integer `+ - *` take the boxed promotion path there
-# and may answer a Bignum; Integer `/` and `%` still answer a raw Integer, and
+# --int-overflow=promote. Integer `+ - * /` take the boxed promotion path there
+# and may answer a Bignum; Integer `%` still answers a raw Integer, and
 # each has to reach the method's boxed value as the site's own type.
 
 def twice = yield + yield
@@ -24,3 +24,7 @@ def rem = yield % 3
 p rem { 7 }
 p rem { 7.5 }
 p rem { "value=%d" }
+
+def short(x) = [10 - yield(x), (10 - yield(x)).floor, 12 / yield(x)]
+p short(1) { |x| x + 0.5 }
+p short(2) { |x| x }

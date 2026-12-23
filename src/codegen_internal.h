@@ -692,6 +692,7 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 #define ARGOV_HANDLE   8u
 #define ARGOV_RETAINED 16u
 #define ARGOV_STORE    32u
+#define ARGOV_COPIED   64u  /* a spread's own copy of its source */
 /* Only an unconverted temporary can be reused as a value. A String
    may also carry the handle captured during evaluation. read_handle
    identifies the source of a direct byte read, even for a substitution
@@ -1028,6 +1029,12 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
+/* Does the `<=>` method mi call == or != in its body? Comparable#== by such a
+   `<=>` runs under the recursion guard (sp_cmp_eq_outer), as CRuby's cmp_equal
+   does; one that does not compares unguarded. */
+int cmp_body_asks_eq(Compiler *c, int mi);
+int class_obj_cmp_arm_known(int k);
+int class_has_obj_cmp_arm(Compiler *c, int k);   /* sp_obj_cmp_dispatch has class k's arm */
 const char *cmethod_default_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_self_cls(Compiler *c, Scope *encl);
@@ -1047,6 +1054,7 @@ void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` *
 /* Append ` && (<cell_or_expr>)` if class `cls`'s singleton-ancestry membership
    in module `mod` is gated by method-body `extend` link cells. */
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
+void emit_mixin_cell_test(Compiler *c, int cell, Buf *b);
 typedef struct {
   const char *self, *deref;
   const Scope *scope;
@@ -1556,9 +1564,22 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
    rewrites them, and a nil value, skipped as if it were a raise, ran after
    the keywords, or never when their check raised. */
 void emit_args_run(Compiler *c, const int *argv, int argc);
+/* Only computed keys need a temporary of their own. */
+static inline int kw_operand_key(const NodeTable *nt, int elem) {
+  int key = nt_ref(nt, elem, "key");
+  return key >= 0 && nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode ? key : -1;
+}
 /* A positional list ending in a KeywordHashNode before &expr. The
    initializer can read the operands or the literal itself. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+/* Can evaluating the subtree change an Array or a Hash the program holds?
+   A call can, and so can one the program does not write (the to_s of an
+   interpolated object); a new value for a variable changes neither, nor
+   does a builtin's read. */
+int subtree_may_change_object(Compiler *c, int id);
+/* Can evaluating this later operand change what an earlier spread holds?
+   A `**` converted where it stands may run a to_hash of the program. */
+int dispatch_operand_runs(Compiler *c, int node);
 void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block);
 void emit_held_keyword_hash(Compiler *c, int id, int block);
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
@@ -1716,6 +1737,9 @@ const char *conv_cls_name_of(Compiler *c, TyKind t);
 /* conv_cls_name_of of a node's settled kind, or the class of an unsettled `[]` / `{}` / `Array.new` / `Hash.new`;
    NULL for a boxed or unsettled value */
 const char *conv_cls_name_of_node(Compiler *c, int node);
+/* Refuse, at operand op, an object of class cid whose chain has no #to_ary / #to_hash (conv) but the roots' (a top-level
+   def's, a reopened Object's), which a direct container conversion cannot call: 1 when refused */
+int refuse_root_container_conv(Compiler *c, int op, int cid, const char *conv);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
 void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b);
@@ -2097,6 +2121,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 /* 1 iff any class defines a usable #to_int / #to_str -- see codegen.c. id and
    op as obj_conv_method's. */
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
+/* Does the program define #to_int, #to_str or #to_path at the roots (a top-level def, a reopened Object's)? */
+int prog_has_root_conv(Compiler *c, const char *conv);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
 int scope_dmp_gread(Compiler *c, int mi);
@@ -2145,6 +2171,7 @@ int builtin_class_parent_id(int id);   /* analyze_util.c */
 int is_builtin_class_name(const char *n);
 int process_rlimit_const(const char *n);
 int process_clock_const(const char *n);
+const char *process_platform_const_at(int i);
 int is_builtin_module_name(const char *n);
 int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
@@ -2307,6 +2334,7 @@ int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b);
+int cvar_mixin_cells(Compiler *c, int k, int mod, int *out, int cap);   /* (analyze_scope.c) */
 int cvar_may_be_unset(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
@@ -2655,7 +2683,7 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
 /* A block's function `body`, about to go at the end of procs after its parameter
    tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
-   same but for its id and temps (those then blanked, the body not to be written), else NULL. */
+   same but for its id and temps (those then taken out, the body not to be written), else NULL. */
 const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);
@@ -3101,7 +3129,11 @@ void emit_call(Compiler *c, int id, Buf *b);
 /* The class value of builtin class `name` (codegen_call_class.c): its
    reopening's index when the program reopens it, else its id and name */
 void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
-int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
+int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);
+/* codegen_expr.c: the function, made once, that looks a builtin class's constant up by a name known at run time:
+   int f(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out) */
+const char *builtin_const_table_fn(Compiler *c);
+void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b);   /* codegen_expr.c: v::X's const_missing arms */   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
 void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 /* Does a method of the program's stand behind a record class's own `members` or `keyword_init?` (name)
    for a class value that is no record class (Object's, Kernel's)? Then the sp_cls_* answer is asked of
@@ -3369,6 +3401,8 @@ int view_held_handle(int node);
    temp): the value is aliased rather than single-use fresh storage. */
 void view_retain(int slot);
 int view_retained(int node);
+int view_copied(int node);
+void view_mark_copied(int node, int start);
 /* A receiver used as an lvalue must not write into a trial operand. */
 void emit_recv_lvalue(Compiler *c, int node, Buf *b);
 int view_store_since(int first);
@@ -3725,9 +3759,11 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
    the name as an sp_sym, its NameError check, the read by name over a
    class's ivars, and the whole call on a receiver of a known class */
 void emit_ivar_get_by_name(Compiler *c, int k, const char *objp, const char *syv, const char *out, const char *boxv, Buf *b);
+void emit_member_get_by_name(Compiler *c, int k, const char *objp, const char *syv, const char *out, const char *boxv, Buf *b);
 int  emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int recv, int cid, int arg, Buf *b);
 void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
+void emit_member_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);
 void emit_class_ivar_by_name(Compiler *c, int tv, const char *syv, char op, const char *bst, Buf *b);

@@ -1,0 +1,41 @@
+"user old"
+false
+"tag const"
+[Lib::Rec, 6]
+"late 1 User"
+"late 2 User"
+"user new"
+"new"
+[:hi, :late, :tag]
+Lib::Rec
+false
+"late 1 User"
+"other"
+[3, 4]
+"late 1 User"
+"b"
+"a"
+false
+Two
+"plain main"
+"home"
+false
+false
+[:execute_hook, :on_load, :run_load_hooks]
+[]
+[]
+false
+"UTC"
+nil
+[:lang, :lang=, :zone, :zone=]
+false
+"first"
+false
+"second first"
+"keyed"
+false
+"made"
+"inner"
+"yielded"
+undefined method 'soon' for class 'Listed'
+Listed

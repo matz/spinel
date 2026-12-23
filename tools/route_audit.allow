@@ -61,7 +61,6 @@ src/compiler.c comp_native_answer_class which classes answer the name
 src/compiler.c comp_native_binding_class which classes answer the name
 src/compiler.c comp_poly_arm_defines which classes answer the name
 src/compiler.c comp_poly_arm_defines_n which classes answer the name
-src/compiler.c subclass_answers which subclasses answer the name (comp_subclass_answers, comp_built_subclass_answers)
 src/compiler.c pc_build which classes answer the name
 
 # is a name defined (or listable) for a class, module or the program
@@ -248,7 +247,7 @@ src/compiler.c resolve_alias_side an alias's name
 # the tables' own queries: the chain walk call_target asks, and the facts a
 # class's method of a name has (a call asks them of the method it runs)
 src/call_plan.c ct_table call_target's table query, which the version entries' build asks too
-src/compiler.c chain_lookup the chain walk itself
+src/compiler.c chain_lookup_at the chain walk itself
 src/compiler.c comp_arysub_name_is_array a class's method of the name
 src/compiler.c comp_builtin_kind_reopen_mi a class's method of the name
 
@@ -287,7 +286,7 @@ src/call_plan.c pr_prep_body the class's body a prepended module's method displa
 src/call_plan.c module_defines a module's own definition of a listed name
 src/call_plan.c module_listable a name a module's list asks
 src/call_plan.c module_own a module's own definition of a listed name
-src/call_plan.c ct_member comp_method_in_chain the table's method of the name, which call_target ranks an attribute against (the plan's own table answer, not a call's target)
+src/call_plan.c ct_member comp_member_in_chain the table's method and attribute of the name, ranked by call_target (the plan's own table answer, not a call's target)
 src/analyze.c noarg_link_singleton_defs comp_method_in_chain the `__noarg` sibling the desugar made in the class above a singleton class, by its spaced name (a link the singleton's def records once, no call's target)
 src/compiler.c comp_time_reopen_defines whether the program's reopen of Time defines a name, so a Time subclass's call of it is not taken for Time's in-place conversion or copy
 src/analyze.c rms_builtin_receiver whether a fold's receiver class defines reduce/inject itself, so the fold is the builtin's
@@ -295,3 +294,5 @@ src/call_plan.c cplan_class_value_builtin_answers whether a reopened Class or Mo
 src/codegen_call.c root_reopen_defines_own whether a reopening of Object, Kernel or BasicObject defines a name itself, for respond_to?
 src/codegen_call.c bool_side_responds whether true's or false's class defines a name itself, for respond_to?
 src/compiler.c comp_super_site =nm a proc-form clone supers as its owner's proc-form clone, by its name
+src/analyze_scope.c alias_register_cond_record_index whether a Struct class defines the alias's name or its target itself, before the record's own [] is aliased
+src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, for a Method's arms by class

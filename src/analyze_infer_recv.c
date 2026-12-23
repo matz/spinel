@@ -112,7 +112,8 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (rt == TY_STR_RANGE) {
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
-    if (range_object_face(name)) return 0;
+    /* (a Method of it is the capture's, as a Float Range's is below) */
+    if (range_object_face(name) || is_method_object_maker(name)) return 0;
     /* everything else is served by the element array (see the desugar) */
     { *out = TY_UNKNOWN; return 1; }
   }
@@ -426,7 +427,7 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if (sp_streq(name, "<=>")) { *out = TY_INT; return 1; }
   }
   /* (a Rational --int-overflow=promote holds boxed walks the same way) */
-  if (rt == TY_POLY && recv >= 0 && an_rat_value(c, recv) && sp_streq(name, "step")) {
+  if (rt == TY_POLY && recv >= 0 && sp_streq(name, "step") && an_rat_value(c, recv)) {
     if (nt_ref(nt, id, "block") >= 0) { *out = rt; return 1; }
     { *out = TY_POLY_ARRAY; return 1; }
   }
@@ -1967,6 +1968,8 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
   if (ostruct_keeps_method(name)) return 0;
   char last = name[strlen(name) - 1];
   if (last == '!' || last == '=') return 0;
+  /* (nor a lazy chain: its `force` is fused into an Array, where the member's read typed the call boxed) */
+  if (recv_is_lazy_chain(c, recv)) return 0;
   return cls_fact_may_ostruct(c, recv);
 }
 
@@ -2513,7 +2516,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        sp_streq(name, "errno") || sp_streq(name, "error_code") ||
        sp_streq(name, "line") || sp_streq(name, "column") ||
        is_enc_error_reader(name) ||
-       sp_streq(name, "key") || sp_streq(name, "receiver") ||
+       sp_streq(name, "key") || sp_streq(name, "receiver") || sp_streq(name, "matchee") ||
        sp_streq(name, "backtrace") || sp_streq(name, "cause") ||
        sp_streq(name, "full_message") || sp_streq(name, "detailed_message") || exc_own_acc(c, name) ||
        (an_exc_um_reentry(id) && exc_um_only_acc(name))))

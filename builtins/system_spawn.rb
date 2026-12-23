@@ -7,13 +7,11 @@
 # zero, false for another, nil when the command cannot run; `exception: true`
 # raises the spawn's Errno instead of nil and a RuntimeError for a failed
 # status.
-def __sp_system_spawn(*args, **opts)
-  if opts.empty? && args.size >= 2 && args.last.is_a?(Hash)
-    opts = args.pop.dup
-  end
+def __sp_system_spawn(*args)
+  opts = args.size >= 2 && args.last.is_a?(Hash) ? args.pop.dup : {}
   raise_on = opts.delete(:exception)
   pid = begin
-    Process.spawn(*args, **opts)
+    Process.spawn(*args, opts)
   rescue SystemCallError => e
     raise e if raise_on
     return nil

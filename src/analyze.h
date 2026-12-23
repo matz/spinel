@@ -424,6 +424,7 @@ int elab_autoload_shadow(Compiler *c, int id);
 int elab_builtin_lambda(Compiler *c, int call, const int *parent);
 void elab_program(Compiler *c, struct HostStep *h);
 void elab_const_keys(Compiler *c);   /* assign opaque ConstIds to value-constant writes and resolved reads */
+extern int elab_cmx_bi_marks;   /* how many reads elab_const_keys marked cmx_bi (a fallback to a builtin class) */
 int elab_const_node_id(Compiler *c, int node);   /* ConstId (0..nckey-1) of a value constant write/read, or -1 */
 const char *elab_const_mixin_fallback(Compiler *c, int node); /* key later in lookup if a conditional mixin is absent */
 int elab_const_id_differs(Compiler *c, int cid); /* 1 if ConstId's canonical key differs from its written leaf */
@@ -1437,6 +1438,7 @@ int elab_module_named(Compiler *c, const char *nm);
    supplies a binding (such as an unknown builtin module's constants).
    A lowered read name is searched under its original lexical name. */
 int elab_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out);
+int elab_builtin_class_stays(Compiler *c, const char *name);   /* `name` is the builtin class in every scope: nothing writes or removes it */
 /* Is every write of a constant named `name` the program may make d's
    (elab_const_at's answer): d itself, or a header of d's class (a
    reopening)? No other write of the name in the source or the tree as it
@@ -2197,6 +2199,7 @@ int curry_count_max(Compiler *c, int recv);
 int an_program_builds_methods(Compiler *c);   /* the program builds Method objects at all */
 int an_program_names_name_error(Compiler *c);   /* the program names NameError or NoMethodError */
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
+int an_program_names_path_exc(Compiler *c);   /* the program names LoadError, SyntaxError or ScriptError */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);

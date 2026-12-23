@@ -519,12 +519,19 @@ spinel and the version of Ruby that spinel gives.
 (`-I`, then `RUBYLIB`, then the libraries of the build, or a change of
 the program), then in the packages of spinel.
 
+The packages `racc` and `sqlite3` of spinel compile a C extension, which
+Fluxpinel does not load: the require of the extension is a LoadError.
+`require "racc/parser"` then runs the parser of racc in Ruby, and
+`require "sqlite3"` fails.
+
 A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
 newest version that has the file, and adds its lib directory to
 `$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
 load a gem with a C extension. `--disable=gems` turns the gems off.
+`Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
+the gems in the same directories.
 
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version

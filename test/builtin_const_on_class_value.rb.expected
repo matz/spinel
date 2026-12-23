@@ -1,0 +1,17 @@
+Errno::EAGAIN
+Errno::ENOENT
+"uninitialized constant Comparable::EAGAIN"
+Errno::EPIPE
+"uninitialized constant BcvApp::Errno::ENOENT"
+Infinity
+Process::Status
+3.141592653589793
+Infinity
+2.220446049250313e-16
+15
+3.141592653589793
+2.718281828459045
+Process::Status
+"/"
+1
+3.141592653589793

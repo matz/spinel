@@ -405,6 +405,9 @@ static void fx_global_init(void) {
   /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
      a lazy chain to a loop and has no Lazy object in its runtime. */
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
+  /* Enumerator::Chain: lib/fluxpinel/chain.rb of Fluxpinel. The chain of
+     the runtime reads its sources to the end when it is made. */
+  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), FX_LIB_DIR "/fluxpinel/chain.rb");
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
   fx_autoload_builtin(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */
@@ -431,9 +434,20 @@ static void fx_global_init(void) {
     { "RUBY_COPYRIGHT", FX_RUBY_COPYRIGHT },
     { "RUBY_DESCRIPTION", FX_DESCRIPTION },
   };
-  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++)
-    fx_const_set(L.object, sp_sym_intern(engine[i][0]), fx_frozen_cstr(engine[i][1]));
+  /* a host build's kernel that reopens Ruby has its class already, with the entries (fx_host_init) */
+  FxClass *ruby_mod = NULL;
+  for (int i = 0; i < L.nbuiltins && !ruby_mod; i++)
+    if (!strcmp(L.builtins[i]->name, "Ruby")) ruby_mod = L.builtins[i];
+  if (!ruby_mod) ruby_mod = fx_class_new("Ruby", 1, NULL, NULL);
+  fx_const_set(L.object, sp_sym_intern("Ruby"), fx_class_box(ruby_mod));
+  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++) {
+    sp_RbVal val = fx_frozen_cstr(engine[i][1]);
+    SP_GC_ROOT_RBVAL(val);
+    fx_const_set(L.object, sp_sym_intern(engine[i][0]), val);
+    fx_const_set(ruby_mod, sp_sym_intern(engine[i][0] + 5), val);
+  }
   fx_const_set(L.object, sp_sym_intern("RUBY_PATCHLEVEL"), sp_box_int(0));
+  fx_const_set(ruby_mod, sp_sym_intern("PATCHLEVEL"), sp_box_int(0));
   fx_builtin_consts();
   /* the modules that a nonblocking error includes, which the class table
      of the runtime does not name */
@@ -680,6 +694,13 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   /* freeze and frozen?: the runtime keeps the flag of a handle in the
      handle, not in the header of the collector that Object#frozen? reads */
   if (argc == 0 && FX_IS("frozen?")) { *out = sp_box_bool(io->frozen); return 1; }
+  if (FX_IS("chown") && fx_is_a(r, fx_builtin("File"))) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    sp_int id[2];
+    for (int i = 0; i < 2; i++) id[i] = argv[i].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[i]);
+    *out = sp_box_int(sp_File_chown(io, id[0], id[1]));
+    return 1;
+  }
   if (argc == 0 && FX_IS("freeze")) { sp_io_freeze(io); *out = r; return 1; }
 #ifndef FX_KERNEL
   /* flock that waits: one OS thread runs every thread of a standalone

@@ -468,7 +468,7 @@ static uintptr_t sp_fiber_text_lo, sp_fiber_text_hi, sp_fiber_ext_lo, sp_fiber_e
 static int sp_fiber_null_ok = 0;
 #if defined(__APPLE__)
 #include <mach-o/getsect.h>
-#include <mach-o/ldsyms.h>
+#include <mach-o/dyld.h>
 #endif
 #if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
 /* (the C runtime's entry, first in the main text, after the cold, startup
@@ -490,7 +490,11 @@ static void sp_fiber_null_bounds(void) {
   uintptr_t lo = 0;
 #if defined(__APPLE__) && (defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__))
   unsigned long sz = 0;
-  lo = (uintptr_t)getsectiondata(&_mh_execute_header, "__TEXT", "__text", &sz);
+  /* (the executable's header, asked of dyld: its symbol is none a shared library, an extension's, links against.
+     There the markers are the library's, out of the executable's text, and nothing is converted) */
+  const void *mh = _dyld_get_image_header(0);
+  if (mh) lo = (uintptr_t)getsectiondata(mh, "__TEXT", "__text", &sz);
+  if (sp_fiber_text_marks[2] < lo || sp_fiber_text_marks[2] > lo + sz) return;
 #elif (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
   lo = (uintptr_t)_start;
 #endif
@@ -528,7 +532,11 @@ static uintptr_t sp_fiber_fault_pc(void *uctx) {
 static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
   if (!sp_sig_null_raise_fn || !sp_fiber_null_ok || !si || sp_sig_fault_unsafe) return 0;
   if (sig == SIGSEGV) {
+#if defined(SEGV_MAPERR) && defined(SEGV_ACCERR)
     if (si->si_code != SEGV_MAPERR && si->si_code != SEGV_ACCERR) return 0;
+#else
+    return 0;   /* (the wasi-libc shim has no fault codes) */
+#endif
   } else {
 #ifdef BUS_ADRERR
     if (si->si_code != BUS_ADRERR) return 0;

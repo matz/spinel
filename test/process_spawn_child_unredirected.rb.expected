@@ -1,0 +1,30 @@
+err to out: ArgumentError child fd 1 is not redirected
+err to out, out file: ok
+err to out, out err: ok
+err to out, out int: ok
+err to out, out close: ArgumentError child fd 1 is not redirected
+out to err: ArgumentError child fd 2 is not redirected
+out to err, err file: ok
+out to in: ArgumentError child fd 0 is not redirected
+out to in, in file: ok
+err to 1: ArgumentError child fd 1 is not redirected
+err to 1, out file: ok
+err to 2: ArgumentError cyclic child fd redirection from 2
+err to err: ArgumentError cyclic child fd redirection from 2
+5 to 7: ArgumentError child fd 7 is not redirected
+5 to 7, 7 file: ok
+5 to 1: ArgumentError child fd 1 is not redirected
+5 to 1, out file: ok
+7 to 1, group: ok
+err to out, group: ok
+err to out, io key: ok
+err to out, group of keys: ArgumentError child fd 1 is not redirected
+err to out, group with out: ok
+E
+O
+E
+O
+E
+O
+false
+Errno::ENOENT

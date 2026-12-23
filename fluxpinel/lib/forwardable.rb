@@ -44,7 +44,9 @@ module Forwardable
   def def_instance_delegator(accessor, method, ali = method)
     method = method.to_sym
     ali = ali.to_sym
-    define_method(ali) do |*args, **kw, &blk|
+    # an object that extends Forwardable takes the method alone
+    mod = Module === self ? self : self.singleton_class
+    mod.define_method(ali) do |*args, **kw, &blk|
       Forwardable.__fx_target(self, accessor).__send__(method, *args, **kw, &blk)
     end
     ali

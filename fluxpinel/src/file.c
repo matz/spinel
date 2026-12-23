@@ -320,7 +320,19 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   }
   if ((FX_IS("utime") || FX_IS("lutime")) && argc >= 3) {
     int32_t an = 0, mn = 0;
-    int64_t as = fx_utime_arg(argv[0], &an), ms = fx_utime_arg(argv[1], &mn);
+    int64_t as, ms;
+    /* two nils are the time of the call; one nil is no time */
+    if (argv[0].tag == SP_TAG_NIL && argv[1].tag == SP_TAG_NIL) {
+      struct timespec now;
+      clock_gettime(CLOCK_REALTIME, &now);
+      as = ms = now.tv_sec;
+      an = mn = (int32_t)now.tv_nsec;
+    } else {
+      if (argv[0].tag == SP_TAG_NIL || argv[1].tag == SP_TAG_NIL)
+        sp_raise_cls("TypeError", "can't convert NilClass into time");
+      as = fx_utime_arg(argv[0], &an);
+      ms = fx_utime_arg(argv[1], &mn);
+    }
     for (int i = 2; i < argc; i++) {
       const char *path = sp_poly_arg_path(argv[i]);
       SP_GC_ROOT_STR(path);
@@ -673,58 +685,73 @@ static int fx_copy_path(sp_RbVal v) {
          (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_path")));
 }
 
-/* IO.copy_stream(src, dst): each side is a path, an IO, or an object that
-   reads or writes (a StringIO). Two paths take sp_io_copy_stream of the
-   runtime. Else the copy reads the rest of the source and writes it to
-   the destination. Answers the count of the bytes. */
-static sp_int fx_io_copy_stream(sp_RbVal src, sp_RbVal dst) {
+/* An end of IO.copy_stream that is neither a path nor an IO (a StringIO, an
+   object of the program) goes to the runtime in an Array of one element,
+   and the copy asks the two functions below to read or write it. */
+static sp_RbVal fx_copy_end(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (fx_copy_path(v)) return sp_box_str_new(sp_poly_arg_path(v));
+  if (fx_is_io(v)) return v;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, v);
+  return sp_box_poly_array(a);
+}
+
+/* Up to n bytes of the source, by its readpartial or its read, or nil at the
+   end. CRuby asks for 16384 at most, and passes a String that the method
+   fills: an object of the program gets one, and its bytes are the answer. */
+static sp_RbVal fx_copy_read_from(sp_RbVal src, sp_RbVal n) {
   SP_GC_ROOT_RBVAL(src);
+  const int own = fx_is_fx_object(src);
+  const int part = fx_builtin_responds(src, "readpartial") ||
+                   (own && fx_find_method(fx_lookup_class(src), sp_sym_intern("readpartial")));
+  if (n.v.i > 16384) n = sp_box_int(16384);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *args = sp_PolyArray_new();
+  SP_GC_ROOT(args);
+  sp_PolyArray_push(args, n);
+  if (own) sp_PolyArray_push(args, sp_box_obj(sp_String_new(""), SP_BUILTIN_STRBUF));
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_send(src, part ? "readpartial" : "read", (int)args->len, args->data);
+    sp_exc_top--;
+  } else {
+    FX_TRY_LANDED(depth);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    if (!sp_exc_cls_matches(fx_caught().cls, "EOFError")) fx_reraise(fx_caught());
+  }
+  return own && v.tag != SP_TAG_NIL ? args->data[1] : v;
+}
+
+static const char *fx_copy_read(struct sp_StringIO_s *end, sp_RbVal n) {
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  FX_LOCKED(v = fx_copy_read_from(((sp_PolyArray *)end)->data[0], n));
+  return v.tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(v);
+}
+
+static sp_int fx_copy_write(struct sp_StringIO_s *end, const char *s) {
+  sp_RbVal v = sp_box_str_new(s);
+  SP_GC_ROOT_RBVAL(v);
+  FX_LOCKED(v = fx_send(((sp_PolyArray *)end)->data[0], "write", 1, &v));
+  return sp_poly_arg_int_chk(v);
+}
+
+/* IO.copy_stream(src, dst, length = nil, offset = nil): each side is a path,
+   an IO, or an object that reads or writes. The copy of the runtime runs
+   without the walker lock, as a read or a write of it can wait for another
+   thread. Answers the count of the bytes. */
+static sp_int fx_io_copy_stream(int argc, sp_RbVal *argv) {
+  sp_RbVal src = fx_copy_end(argv[0]);
+  SP_GC_ROOT_RBVAL(src);
+  sp_RbVal dst = fx_copy_end(argv[1]);
   SP_GC_ROOT_RBVAL(dst);
-  int spath = fx_copy_path(src), dpath = fx_copy_path(dst);
-  if (spath && dpath) {
-    const char *s = sp_poly_arg_path(src);
-    SP_GC_ROOT_STR(s);
-    const char *d = sp_poly_arg_path(dst);
-    SP_GC_ROOT_STR(d);
-    sp_int n;
-    FX_UNLOCKED(n = sp_io_copy_stream(s, d));
-    return n;
-  }
-  sp_RbVal data = sp_box_nil();
-  SP_GC_ROOT_RBVAL(data);
-  if (spath) {
-    const char *path = sp_poly_arg_path(src);
-    SP_GC_ROOT_STR(path);
-    sp_File *in;
-    FX_UNLOCKED_ROOT(in = sp_File_open(path, "rb"), SP_GC_ROOT(in));   /* an open of a FIFO waits for its peer */
-    SP_GC_ROOT(in);
-    const char *s;
-    FX_UNLOCKED_ROOT(s = sp_File_read(in), SP_GC_ROOT_STR(s));
-    /* data roots the bytes before the close gives up the lock */
-    data = s ? sp_box_str_new(s) : sp_box_nil();
-    FX_UNLOCKED(sp_File_close(in));
-  } else if (fx_is_io(src)) {
-    const char *s;
-    FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)src.v.p), SP_GC_ROOT_STR(s));
-    data = s ? sp_box_str_new(s) : sp_box_nil();
-  } else {
-    data = fx_send(src, "read", 0, NULL);
-  }
-  if (data.tag == SP_TAG_NIL) return 0;
-  sp_int n = (sp_int)sp_str_byte_len(sp_poly_arg_str_chk(data));
-  if (dpath) {
-    const char *path = sp_poly_arg_path(dst);
-    SP_GC_ROOT_STR(path);
-    sp_File *out;
-    FX_UNLOCKED_ROOT(out = sp_File_open(path, "wb"), SP_GC_ROOT(out));
-    SP_GC_ROOT(out);
-    FX_UNLOCKED(sp_File_write_poly(out, data));
-    FX_UNLOCKED(sp_File_close(out));
-  } else if (fx_is_io(dst)) {
-    FX_UNLOCKED(sp_File_write_poly((sp_File *)dst.v.p, data));
-  } else {
-    fx_send(dst, "write", 1, &data);
-  }
+  sp_RbVal length = argc > 2 ? argv[2] : sp_box_nil(), offset = argc > 3 ? argv[3] : sp_box_nil();
+  sp_int n;
+  FX_UNLOCKED(n = sp_io_copy_stream_range(src, dst, length, offset, SP_BUILTIN_POLY_ARRAY, fx_copy_read, fx_copy_write));
   return n;
 }
 
@@ -1373,6 +1400,21 @@ static int fx_file_foreach_enum(const FxClass *k, int argc, sp_RbVal *argv, sp_R
   return 1;
 }
 
+/* Kernel#open(path, mode = "r", perm = 0666, **opts): the to_open of the
+   first argument when it has one, else File.open. The block takes the
+   value. */
+static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk) {
+  if (argc == 0) fx_arity_error(argc, 1, 2, 0);
+  if (!fx_is_string(argv[0])) {
+    if (sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_open")), sp_box_bool(1)))) {
+      sp_RbVal v = fx_send(argv[0], "to_open", argc - 1, argv + 1);
+      return blk ? fx_yield(blk, 1, &v) : v;
+    }
+    if (fx_is_integer(argv[0])) sp_raise_cls("TypeError", "no implicit conversion of Integer into String");
+  }
+  return fx_send_b(fx_class_box(fx_builtin("File")), "open", argc, argv, blk);
+}
+
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
   if (!blk && FX_IS("foreach") && fx_file_foreach_enum(k, argc, argv, out)) return 1;
@@ -1431,6 +1473,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       /* a descriptor that is not open is CRuby's Errno::EBADF, before the
          stream is made (the runtime's fdopen would say IOError) */
       if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+      sp_io_check_fd(fd);
       /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
          write-only descriptor would fail to open */
       const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
@@ -1448,21 +1491,21 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       *out = blk && FX_IS("open") ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
       return 1;
     }
-    if (FX_IS("pipe") && argc == 0) {
-      *out = blk ? fx_io_pipe_with(blk) : sp_box_poly_array(sp_io_pipe());
-      return 1;
-    }
-    if (FX_IS("select") && argc >= 1 && argc <= 4 && !blk) {
-      *out = fx_io_select(argc, argv);
-      return 1;
-    }
-    if (FX_IS("copy_stream") && argc == 2 && !blk) {
-      *out = sp_box_int(fx_io_copy_stream(argv[0], argv[1]));
-      return 1;
-    }
-    return 0;
   }
-  if (strcmp(k->name, "File")) return 0;
+  if (strcmp(k->name, "File") && strcmp(k->name, "IO")) return 0;
+  if (FX_IS("pipe") && argc == 0) {
+    *out = blk ? fx_io_pipe_with(blk) : sp_box_poly_array(sp_io_pipe());
+    return 1;
+  }
+  if (FX_IS("select") && argc >= 1 && argc <= 4 && !blk) {
+    *out = fx_io_select(argc, argv);
+    return 1;
+  }
+  if (FX_IS("copy_stream") && argc >= 2 && argc <= 4 && !blk) {
+    *out = sp_box_int(fx_io_copy_stream(argc, argv));
+    return 1;
+  }
+  if (k->name[0] == 'I') return 0;
   if ((FX_IS("open") || FX_IS("new")) && argc >= 1 && argc <= 4) {
     sp_File *f = fx_file_open(argc, argv);
     if (!f) return 0;
@@ -1483,7 +1526,7 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname",
                                        "extname", "readable?", "writable?", "executable?", "mtime", "atime",
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
-                                       "absolute_path?", NULL };
+                                       "absolute_path?", "pipe", "select", "copy_stream", NULL };
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0) return 0;
   const char *const *list = !strcmp(k->name, "File") ? names : !strcmp(k->name, "Dir") ? fx_dir_names : NULL;

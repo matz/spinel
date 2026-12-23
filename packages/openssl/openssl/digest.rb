@@ -93,6 +93,20 @@ module OpenSSL
       end
     end
 
+    # The algorithm an argument names, upcased: a Digest object's own (what it
+    # was fed does not count, and neither does a subclass's #name), or a
+    # String's, converted as CRuby does it, so a Symbol, a class or nil raises
+    # TypeError. An unknown name is reported as the caller spelled it.
+    def self.algorithm(value)
+      if value.is_a?(Digest)
+        name = value.__send__(:algorithm_name)
+      else
+        name = OpenSSL.send(:comparison_string, value)
+      end
+      length_of(name)
+      name.upcase
+    end
+
     # The class-method forms name the algorithm first, except file, which
     # takes the path first; each subclass answers them for its own algorithm.
     # The data is converted before the object is made, as CRuby does it.
@@ -137,13 +151,13 @@ module OpenSSL
     end
 
     def initialize(name, data = nil)
-      @name = name.to_s.upcase
-      Digest.length_of(@name)
+      @name = Digest.algorithm(name)
       @state = String.new(encoding: Encoding::BINARY)
       update(data) unless data.nil?
     end
 
     def name = @name
+    private def algorithm_name = @name
     def digest_length = Digest.length_of(@name)
     def block_length = (@name == "SHA384" || @name == "SHA512") ? 128 : 64
 
@@ -395,13 +409,7 @@ module OpenSSL
     # The same MAC Base64-encoded, as Digest.base64digest encodes a digest.
     def self.base64digest(algo, key, data) = [digest(algo, key, data)].pack("m0")
 
-    # The algorithm's name, upcased: a Digest instance's own (only its
-    # algorithm counts, not what it was given to hash), or the String's.
-    def self.algorithm(algo)
-      name = algo.is_a?(Digest) ? algo.name : algo.to_s
-      Digest.length_of(name)
-      name.upcase
-    end
+    def self.algorithm(algo) = Digest.algorithm(algo)
 
     def self.platform_digest(algo, key, data)
       Native.hmac_bytes(algo, key, data)

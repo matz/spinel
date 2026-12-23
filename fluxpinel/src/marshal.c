@@ -67,13 +67,104 @@ static void fx_marshal_ivars(sp_mar_buf *b, const FxClass *c, const FxObject *o,
   }
 }
 
+/* A method of its own refuses the object, as in CRuby. */
+static void fx_marshal_no_singleton(sp_RbVal v) {
+  const FxClass *s = fx_singleton_of(v, 0);
+  if (s && s->methods.n) sp_raise_cls("TypeError", "singleton can't be dumped");
+}
+
+/* The fields that a builtin exception class keeps beside the message and
+   the backtrace, by the ivar that CRuby writes for each. A receiver of a
+   NameError or a FrozenError is not written, as in CRuby. */
+enum { FX_XF_NAME, FX_XF_KEY, FX_XF_RECV, FX_XF_RESULT, FX_XF_PRIV };
+static const struct { const char *cls, *iv; int field; } fx_exc_fields[] = {
+  { "NameError", "name", FX_XF_NAME },
+  { "NoMethodError", "args", FX_XF_KEY },
+  { "NoMethodError", "private_call?", FX_XF_PRIV },
+  { "KeyError", "key", FX_XF_KEY },
+  { "KeyError", "receiver", FX_XF_RECV },
+  { "NoMatchingPatternKeyError", "matchee", FX_XF_RECV },
+  { "NoMatchingPatternKeyError", "key", FX_XF_KEY },
+  { "StopIteration", "result", FX_XF_RESULT },
+  { "SystemExit", "status", FX_XF_RESULT },
+  { "SignalException", "signo", FX_XF_KEY },
+  { "SystemCallError", "errno", FX_XF_KEY },
+  { "UncaughtThrowError", "tag", FX_XF_KEY },
+  { "UncaughtThrowError", "value", FX_XF_RESULT },
+};
+#define FX_NEXC_FIELDS (int)(sizeof fx_exc_fields / sizeof *fx_exc_fields)
+
+/* The field i of e into *out; 0 when the class of e has none, or it is
+   not set. */
+static int fx_marshal_exc_field(sp_RbVal v, int i, sp_RbVal *out) {
+  const sp_Exception *e = (const sp_Exception *)v.v.p;
+  if (!fx_exc_is(v, fx_exc_fields[i].cls)) return 0;
+  switch (fx_exc_fields[i].field) {
+  case FX_XF_NAME: *out = e->xname; return 1;
+  case FX_XF_KEY: *out = e->xkey; return e->has_key || e->xkey.tag != SP_TAG_NIL;
+  case FX_XF_RECV: *out = e->xrecv; return e->has_recv;
+  case FX_XF_RESULT: *out = e->result; return e->result.tag != SP_TAG_NIL;
+  default: *out = sp_box_bool(e->priv_call); return 1;
+  }
+}
+
+/* An exception: `o`, the class, the message and the backtrace, then the
+   fields, the cause and the ivars. */
+static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  sp_RbVal f = sp_box_nil(), hv = sp_box_nil();
+  SP_GC_ROOT_RBVAL(hv);
+  if (fx_exc_has_holder(e)) hv = fx_ivar_holder(v);
+  const FxObject *h = fx_is_fx_object(hv) ? (const FxObject *)hv.v.p : NULL;
+  const FxClass *hc = h ? fx_class_of(hv) : NULL;
+  long n = h ? fx_marshal_nivars(hc, h) : 0;
+  long more = n + (e->cause != NULL);
+  for (int i = 0; i < FX_NEXC_FIELDS; i++) more += fx_marshal_exc_field(v, i, &f);
+  sp_mar_w_exc_head(b, c->name, e, more);
+  for (int i = 0; i < FX_NEXC_FIELDS; i++) {
+    if (!fx_marshal_exc_field(v, i, &f)) continue;
+    sp_mar_sym(b, fx_exc_fields[i].iv);
+    sp_mar_w(b, f);
+  }
+  if (e->cause) {
+    sp_mar_sym(b, "cause");
+    sp_mar_w(b, fx_exc_box(e->cause));
+  }
+  if (n) fx_marshal_ivars(b, hc, h, n);
+}
+
+/* The ivars of a loaded exception, from the pairs of a. */
+static void fx_marshal_exc_set(sp_RbVal v, const sp_PolyArray *a) {
+  sp_Exception *e = (sp_Exception *)v.v.p;
+  for (sp_int i = 0; i + 1 < a->len; i += 2) {
+    const char *iv = sp_sym_to_s((sp_sym)a->data[i].v.i);
+    sp_RbVal x = a->data[i + 1];
+    if (iv[0] == '@') { fx_ivar_set(v, (sp_sym)a->data[i].v.i, x); continue; }
+    if (!strcmp(iv, "mesg")) { fx_exc_set_msg(e, x); continue; }
+    if (!strcmp(iv, "bt")) { if (x.tag != SP_TAG_NIL) fx_send(v, "set_backtrace", 1, &x); continue; }
+    sp_gc_wb(e);
+    if (!strcmp(iv, "cause")) { if (fx_is_exc(x)) e->cause = (sp_Exception *)x.v.p; continue; }
+    for (int j = 0; j < FX_NEXC_FIELDS; j++) {
+      if (strcmp(iv, fx_exc_fields[j].iv) || !fx_exc_is(v, fx_exc_fields[j].cls)) continue;
+      switch (fx_exc_fields[j].field) {
+      case FX_XF_NAME: e->xname = x; break;
+      case FX_XF_KEY: e->xkey = x; e->has_key = 1; break;
+      case FX_XF_RECV: e->xrecv = x; e->has_recv = 1; break;
+      case FX_XF_RESULT: e->result = x; break;
+      default: e->priv_call = sp_poly_truthy(x);
+      }
+      break;
+    }
+  }
+}
+
 /* An object of the program: `o`, the class and the ivars; an instance of
    a subclass of Array, Hash or String: `C`, the class and its elements or
-   bytes, under `I` with the ivars when it has any (sp_mar_w_bsub). A record (Struct, Data) is `S`, as CRuby writes it. A native object is not written: the runtime raises TypeError. An exception of a
-   class of the program is an sp_Exception, which the runtime writes. */
+   bytes, under `I` with the ivars when it has any (sp_mar_w_bsub). A record (Struct, Data) is `S`, as CRuby writes it. A native object is not written: the runtime raises TypeError. An exception is an sp_Exception (fx_marshal_exc). */
 static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
-  if (cls_id < FX_CLS_BASE) return fx_marshal_kernel.obj_dump ? fx_marshal_kernel.obj_dump(b, cls_id, p) : 0;
-  FxClass *c = fx_class_by_id(cls_id);
+  int exc = cls_id == SP_BUILTIN_EXCEPTION;
+  if (!exc && cls_id < FX_CLS_BASE) return fx_marshal_kernel.obj_dump ? fx_marshal_kernel.obj_dump(b, cls_id, p) : 0;
+  FxClass *c = exc ? fx_class_of(sp_box_obj(p, cls_id)) : fx_class_by_id(cls_id);
   if (!c || c->native) return 0;
   if (c->anon) sp_raise_cls("TypeError", sp_sprintf("can't dump anonymous class %s", c->name));
   sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c) ? fx_bsub_cls_id(c) : cls_id);
@@ -91,6 +182,11 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     sp_mar_b(b, 'U');
     sp_mar_sym(b, c->name);
     sp_mar_w(b, data);
+    return 1;
+  }
+  fx_marshal_no_singleton(self);
+  if (exc) {
+    fx_marshal_exc(b, c, self);
     return 1;
   }
   if (fx_timesub_of(self)) fx_marshal_time_hooks(c);
@@ -153,6 +249,21 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   return 1;
 }
 
+/* The class or module that a name in the stream tells: what the constant of
+   the path holds now, else a builtin one. */
+static FxClass *fx_marshal_class(const char *name) {
+  FxClass *k = fx_class_named(name);
+  if (k && (k->cls_id < FX_CLS_BASE || fx_kernel_cls(k->cls_id))) return k;
+  if (name[0] >= 'A' && name[0] <= 'Z') {
+    sp_sym last;
+    int first;
+    const FxClass *scope = fx_const_walk(L.object, name, 0, 1, 1, &last, &first);
+    sp_RbVal v;
+    if (scope && fx_const_path(scope, last, &v) && fx_class_value(v)) return fx_class_value(v);
+  }
+  return fx_builtin(name);
+}
+
 /* Into nil: a new instance of the class of the program with this name.
    Into an object: its ivars from iv, a boxed Array of name and value
    pairs. A name that no class of the program has goes to the kernel. */
@@ -162,13 +273,18 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
   *ok = 1;
   if (into.tag == SP_TAG_NIL) {
     FxClass *k;
-    FX_HOOKED(k = fx_class_named(name));
+    FX_HOOKED(k = fx_marshal_class(name));
+    if (k && !k->is_module && fx_is_exc_class(k)) {
+      sp_RbVal v;
+      FX_HOOKED(v = fx_exc_alloc(k));
+      return v;
+    }
     if (!k || k->cls_id < FX_CLS_BASE) {
       if (fx_marshal_kernel.obj_load) return fx_marshal_kernel.obj_load(name, into, iv, ok);
       *ok = 0;
       return sp_box_nil();
     }
-    if (k->is_module || k->native || fx_is_exc_class(k)) {
+    if (k->is_module || k->native) {
       *ok = 0;
       return sp_box_nil();
     }
@@ -177,6 +293,10 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
     FX_HOOKED(v = fx_is_bsub_class(k) ? fx_bsub_new(k) : fx_new_object(k));
     if (fx_timesub_of(v)) fx_timesub_of(v)->inited = 1;
     return v;
+  }
+  if (fx_is_exc(into)) {
+    FX_HOOKED(fx_marshal_exc_set(into, (const sp_PolyArray *)iv.v.p));
+    return into;
   }
   if (!fx_is_fx_object(into) && !fx_bsub_tail(into)) {
     if (fx_marshal_kernel.obj_load) return fx_marshal_kernel.obj_load(name, into, iv, ok);
@@ -212,11 +332,13 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
   SP_GC_ROOT_RBVAL(data);
   if (into.tag == SP_TAG_NIL) {
     FxClass *k;
-    FX_HOOKED(k = fx_class_named(name));
-    if (!k) FX_HOOKED(k = fx_builtin(name));
+    FX_HOOKED(k = fx_marshal_class(name));
     if (!k) sp_raise_cls("ArgumentError", sp_sprintf("undefined class/module %s", name));
     if (k->is_module) sp_raise_cls("ArgumentError", sp_sprintf("%s does not refer to class", name));
-    if (k != L.object && (k->cls_id < FX_CLS_BASE || k->native || fx_is_exc_class(k)))
+    /* CRuby 4.0 loads no exception this way, whether or not it has the method */
+    if (fx_is_exc_class(k))
+      sp_raise_cls("TypeError", sp_sprintf("instance of %s needs to have method 'marshal_load'", k->name));
+    if (k != L.object && (k->cls_id < FX_CLS_BASE || k->native))
       sp_raise_cls("ArgumentError", "unsupported user class in Marshal.load");
     sp_RbVal v = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
@@ -229,6 +351,29 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
   }
   FX_HOOKED(fx_send_v(into, "marshal_load", 1, &data, NULL, 0, NULL));
   return into;
+}
+
+/* The name of a class or a module that Marshal.dump writes (`c`, `m`):
+   NULL for one with no name of its own, with *shown the text of it. */
+static const char *fx_marshal_cls_name(sp_RbVal v, int *module, const char **shown) {
+  const FxClass *k = fx_class_value(v);
+  if (k->singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
+  *module = k->is_module;
+  *shown = k->name;
+  return k->anon || k->tmpname ? NULL : k->name;
+}
+
+static int fx_marshal_cls_of_name(const char *name, sp_RbVal *cls, int *module) {
+  FxClass *k;
+  FX_HOOKED(k = fx_marshal_class(name));
+  if (!k) return 0;
+  *cls = fx_class_box(k);
+  *module = k->is_module;
+  return 1;
+}
+
+static void fx_marshal_kwflag(sp_RbVal h) {
+  if (fx_is_hash(h)) fx_r2k_flag(h);
 }
 
 /* Fills the vtable of the serializer: the slots that the kernel did not
@@ -248,6 +393,11 @@ static void fx_marshal_init(void) {
   if (!sp_marshal_v.box_rational) sp_marshal_v.box_rational = sp_marv_box_rational;
   if (!sp_marshal_v.raise) sp_marshal_v.raise = sp_marv_raise;
   sp_marshal_v.records = 1;
+  sp_marshal_v.exceptions = 1;
+  if (!sp_marshal_v.cls_name) sp_marshal_v.cls_name = fx_marshal_cls_name;
+  if (!sp_marshal_v.cls_of_name) sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
+  sp_marshal_v.hash_kwflagged = fx_r2k_flagged;
+  sp_marshal_v.hash_kwflag = fx_marshal_kwflag;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;
   sp_marshal_v.obj_load = fx_marshal_obj_load;
   sp_marshal_v.user_load = fx_marshal_user_load;
@@ -256,6 +406,25 @@ static void fx_marshal_init(void) {
 /* Whether v is the keyword Hash of the call. */
 static int fx_marshal_kw(sp_RbVal v) {
   return fx_is_hash(v) && v.v.p == L.kwhash;
+}
+
+typedef struct { sp_RbVal proc; int freeze; } FxMarshalEach;
+
+/* The proc and the freeze: of Marshal.load, for each value read: the value
+   is frozen, but for a class or a module, and a String is the one of its
+   bytes that -str answers. The proc gets it then, a link too, and its
+   answer is not frozen. */
+static sp_RbVal fx_marshal_each(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) {
+  const FxMarshalEach *e = (const FxMarshalEach *)ctx;
+  SP_GC_ROOT_RBVAL(v);
+  if (e->freeze && !link && v.tag != SP_TAG_CLASS) {
+    if (fx_is_fx_object(v)) sp_gc_freeze(v.v.p);
+    else if (fx_is_string(v) && !fx_strsub_of(v)) FX_HOOKED(v = fx_send(v, "-@", 0, NULL));
+    else FX_HOOKED(fx_send(v, "freeze", 0, NULL));
+    *obj = v;
+  }
+  if (e->proc.tag != SP_TAG_NIL) FX_HOOKED(v = fx_send(e->proc, "call", 1, &v));
+  return v;
 }
 
 /* Marshal.dump(obj, limit = -1), Marshal.dump(obj, io, limit = -1),
@@ -282,16 +451,25 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     int kw = argc >= 2 && fx_marshal_kw(argv[argc - 1]);
     int n = argc - kw;
     if (n < 1 || n > 2) fx_arity_error(argc, 1, 1, 0);
-    if (n == 2 && argv[1].tag != SP_TAG_NIL) fx_gap("Marshal.load with a proc");
+    FxMarshalEach e = { .proc = n == 2 ? argv[1] : sp_box_nil() };
     if (kw) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      for (sp_int i = 0; i < SP_HLEN(h); i++)
-        if (sp_poly_truthy(h->vals[h->order[i]])) fx_gap("Marshal.load with freeze: true");
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
+        sp_RbVal k = h->keys[h->order[i]];
+        if (k.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)k.v.i), "freeze"))
+          sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+        e.freeze = sp_poly_truthy(h->vals[h->order[i]]);
+      }
     }
+    SP_GC_ROOT_RBVAL(e.proc);
     sp_RbVal src = argv[0];
     SP_GC_ROOT_RBVAL(src);
     if (!fx_is_string(src)) src = fx_send(src, "read", 0, NULL);
     const char *s = sp_poly_arg_str_chk(src);
+    if (e.freeze || e.proc.tag != SP_TAG_NIL) {
+      *out = sp_marshal_load_each(s, (sp_int)sp_str_byte_len(s), fx_marshal_each, &e);
+      return 1;
+    }
     *out = sp_marshal_load(s, (sp_int)sp_str_byte_len(s));
     return 1;
   }

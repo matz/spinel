@@ -32099,13 +32099,31 @@ void elab_const_keys(Compiler *c) {
   for (int ki = 0; ki < 2; ki++) {
     NodeKind k = crk[ki];
     NT_FOREACH_KIND(nt, k, id) {
-      if (skip[id]) continue;
+      /* (a path's parent is read as the class it names; only cmx_bi below is asked of it) */
+      int ppar = skip[id] && k == NK_ConstantReadNode && !lr_root_read(nt, id);
+      if (skip[id] && !ppar) continue;
       const char *nm = lr_written_name(nt, id);
       if (k == NK_ConstantPathNode && nt_ref(nt, id, "parent") < 0 && nm && anh_has(&r->ccollide, nm)) {
         SP_VEC_ENSURE(ra, cra, nra + 1, 16);
         ra[nra++] = id;
       }
       if (id >= r->n || r->at[id] < 0) continue;   /* (no point: the name as written) */
+      if (ppar) {
+        const LrDef *pd = NULL;
+        if (lr_const_at(c, id, nm, elab_point_of(c, id), &pd, LR_KEY_CONST) == ELAB_YES && pd) continue;
+        int cmod = -1, ccls = -1;
+        const LrHist *alt = NULL;
+        const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls, &alt);
+        int hi = ch ? hist_to_ent[(int)(ch - r->hist)] - 1 : -1;
+        if (hi >= 0 && !es[hi].cls_ent && es[hi].key && cmod >= 0 && ccls >= 0 && !alt && nm && !strstr(nm, "::") &&
+            (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm))) {
+          nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
+          nt_node_set_int((NodeTable *)nt, id, "cmx_cls", ccls + 1);
+          nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1);
+          rent[id] = hi + 1;
+        }
+        continue;
+      }
       const LrDef *d = NULL;
       int o;
       if (k == NK_ConstantReadNode && !lr_root_read(nt, id)) o = lr_const_at(c, id, nm, elab_point_of(c, id), &d, LR_KEY_CONST);
@@ -32132,6 +32150,11 @@ void elab_const_keys(Compiler *c) {
             nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
             nt_node_set_int((NodeTable *)nt, id, "cmx_cls", ccls >= 0 ? ccls + 1 : 0);
             if (ai >= 0 && !es[ai].cls_ent && es[ai].key) nt_node_set_int((NodeTable *)nt, id, "cmx_alt", ai + 1);
+            /* (nothing later in the lookup of the program's: a builtin class or module of the name, Errno, is the
+               read where the class does not hold the module, cmx_bi) */
+            else if (!alt && nm && !strstr(nm, "::") &&
+                     (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm)))
+              nt_node_set_int((NodeTable *)nt, id, "cmx_bi", 1);
           }
         }
         continue;

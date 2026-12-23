@@ -10217,6 +10217,17 @@ int infer_global_const_types(Compiler *c) {
   free(untyped);
   if (g_store_before) return changed;
   changed |= gvar_implicit_nil_writes(c);
+  /* A constant a conditional include brings where the read falls back to a
+     builtin class (cmx_bi, elab_const_keys): the read answers either, so a
+     slot that holds no Class holds its value boxed (emit_const_slot_read) */
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, r) {
+    if (!nt_int(nt, r, "cmx_bi", 0)) continue;
+    HolderRef h;
+    LocalVar *cv = holder_of_node(c, r, &h) ? h.lv : NULL;
+    if (!cv || cv->type == TY_UNKNOWN || cv->type == TY_POLY || cv->type == TY_CLASS) continue;
+    lv_set_type(cv, TY_POLY);
+    changed = 1;
+  }
   /* $stdout / $stderr start out holding the standard stream, so a program
      that stores anything else into one (a StringIO, an object with its own
      write) gets a slot that holds either: the IO the read answers before the

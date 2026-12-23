@@ -15259,7 +15259,8 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   /* `v::INFINITY` on a Class value no class of the program answers it for:
      the constant of the builtin v may be (builtin_owners_of_const,
      emit_constant_value) */
-  if (nm && par_id >= 0 && !nt_kind_is_constant(nt_kind(nt, par_id)) && nt_kind(nt, par_id) != NK_SelfNode) {
+  if (nm && par_id >= 0 && ((!nt_kind_is_constant(nt_kind(nt, par_id)) && nt_kind(nt, par_id) != NK_SelfNode) ||
+                            (nt_kind(nt, par_id) == NK_ConstantReadNode && nt_int(nt, par_id, "cmx_bi", 0)))) {
     TyKind pt = infer_type(c, par_id), bt;
     const char *ow[16]; TyKind ot[16];
     if ((pt == TY_CLASS || pt == TY_POLY) && builtin_owners_of_const(c, nm, ow, ot, 16, &bt) > 0) { *out = bt; return 1; }

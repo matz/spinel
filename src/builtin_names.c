@@ -3173,6 +3173,11 @@ int builtin_cmethod_name_any(const char *name) {
   if (!bi_spec_ready) bi_spec_init();
   return sp_strset_has(&bi_cspec_all_mset, name);
 }
+/* See builtin_names.h. */
+int builtin_name_answered_any(const char *name) {
+  return name && (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
+                  builtin_cmethod_name_any(name));
+}
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud) {
   if (!cls || !fn) return;
   if (!bi_spec_ready) bi_spec_init();

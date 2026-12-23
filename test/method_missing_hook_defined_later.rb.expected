@@ -1,0 +1,16 @@
+[NoMethodError, :bar]
+[NoMethodError, :bar]
+nil
+[NoMethodError, :qq]
+[NoMethodError, :bar]
+[NoMethodError, :zz]
+[:c, :cc, [3]]
+[NoMethodError, :bar]
+[:obj, :bar, [1]]
+[:obj, :bar, [1]]
+nil
+[:obj, :qq, [2]]
+[[:obj, :bar, [3]], [:obj, :bar, [3]]]
+[:obj, :zz, []]
+:bf
+[:c, :cc, [3]]

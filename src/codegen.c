@@ -22565,7 +22565,7 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
 static int class_takes_object_spaceship(Compiler *c, int k);
 /* The builtins whose reopening's `<=>` sp_obj_cmp_dispatch keys by builtin id */
 static int cmp_hook_builtin(const char *kn) {
-  return is_range_or_time_class(kn) || sp_streq(kn, "MatchData") || sp_streq(kn, "Hash");
+  return is_range_or_time_class(kn) || sp_streq(kn, "MatchData") || sp_streq(kn, "Hash") || sp_streq(kn, "Array");
 }
 /* Whether emit_obj_cmp_dispatch emits a case arm for class k. */
 static int class_has_obj_cmp_arm(Compiler *c, int k) {
@@ -22612,6 +22612,12 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
         bcase = "SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH: case SP_BUILTIN_INT_STR_HASH:"
                 " case SP_BUILTIN_INT_INT_HASH: case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:"
                 " case SP_BUILTIN_POLY_POLY_HASH";
+        bself = "a";
+      }
+      /* and an Array under each element kind's, self boxed too */
+      else if (sp_streq(c->classes[k].name, "Array")) {
+        bcase = "SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_FLT_ARRAY:"
+                " case SP_BUILTIN_SYM_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY";
         bself = "a";
       }
       else continue;
@@ -22859,6 +22865,29 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     if (class_is_blank_slate(c, k)) { buf_printf(b, "%s a.cls_id == %d", blank ? " ||" : "  if (a.tag == SP_TAG_OBJ && (", k); blank = 1; }
   if (blank) buf_puts(b, ")) { *comparable = FALSE; return 0; }\n");
   buf_puts(b, "  *comparable = a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p == b.v.p; return 0;\n}\n");
+}
+
+/* Which of Hash (1) and Array (2) the program reopens with a `<=>` of its
+   own that sp_obj_cmp_dispatch calls */
+static int builtin_cmp_reopens(Compiler *c) {
+  int bits = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!is_builtin_reopen(c->classes[k].name) || !class_has_obj_cmp_arm(c, k)) continue;
+    if (sp_streq(c->classes[k].name, "Hash")) bits |= 1;
+    else if (sp_streq(c->classes[k].name, "Array")) bits |= 2;
+  }
+  return bits;
+}
+/* sp_builtin_cmp_fn: a Range of Hashes or Arrays orders its ends and members
+   by the program's `<=>` of the class where it gives one */
+static void emit_builtin_cmp_rt(Compiler *c, Buf *b) {
+  int bits = builtin_cmp_reopens(c);
+  if (!bits) return;
+  buf_puts(b, "static int sp_builtin_cmp_rt(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) {\n");
+  buf_printf(b, "  if (a.tag != SP_TAG_OBJ || !(%s%s%s)) return 0;\n",
+             bits & 1 ? "sp_poly_is_hash_kind(a.cls_id)" : "", bits == 3 ? " || " : "",
+             bits & 2 ? "sp_poly_is_array_kind(a.cls_id)" : "");
+  buf_puts(b, "  *c = sp_obj_cmp_dispatch(a, b, ok); return 1;\n}\n");
 }
 
 /* Does class k have a synthesized singleton subclass (an instance of k given
@@ -24359,6 +24388,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   }
   if (g_cgp.has_user_cmp)
     buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable);\n");
+    if (builtin_cmp_reopens(c)) buf_puts(b, "static int sp_builtin_cmp_rt(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);\n");
   if (c->gen_comparable)
     buf_puts(b, "static sp_bool sp_obj_comparable_dispatch(int cls_id);\n");
   if (prog_super_names_class(c))
@@ -24554,6 +24584,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   buf_puts(b, "  sp_stack_guard_init();\n");
   if (g_cgp.has_user_cmp)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n");
+  if (g_cgp.has_user_cmp && builtin_cmp_reopens(c)) buf_puts(b, "  sp_builtin_cmp_fn = sp_builtin_cmp_rt;\n");
   if (g_cgp.has_user_cmp || g_cgp.has_user_succ)   /* (and the Range walk, which the cold half reaches through the unit's copy: SP_ORANGE_WALK) */
     buf_puts(b, "  sp_orange_walk_lib = sp_orange_to_a;\n");
   if (c->gen_comparable)
@@ -32600,7 +32631,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   /* Comparable cmp-hook dispatcher (after the user `<=>` definitions it calls). */
   emit_synth_line_marker(body);
   unit_begin_in(body, "dispatch2", "dispatch");
-  if (g_cgp.has_user_cmp) emit_obj_cmp_dispatch(c, body);
+  if (g_cgp.has_user_cmp) { emit_obj_cmp_dispatch(c, body); emit_builtin_cmp_rt(c, body); }
   /* the class values' (sp_class_cmp_rv, of the class machinery, calls it) */
   if (g_cgp.needs_class_machinery) emit_class_cmp_user_dispatch(c, body);
   if (c->gen_comparable) emit_obj_comparable_dispatch(c, body);

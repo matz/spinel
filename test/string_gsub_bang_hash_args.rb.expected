@@ -1,0 +1,112 @@
+"axcx"
+["x"]
+"axcx"
+"axcx"
+["x"]
+"axcx"
+["b", "x"]
+"axcx"
+"axcx"
+["b", "x"]
+"axcx"
+["x", "y"]
+"axcx"
+"axcx"
+["b", "x"]
+"axycxy"
+["b", "x"]
+FrozenError
+["x"]
+FrozenError
+["b", "x"]
+FrozenError
+["b", "x"]
+NoMethodError
+["x"]
+NoMethodError
+["b", "x"]
+"axcx"
+["x"]
+"axcx"
+["b", "x"]
+"axcx"
+["b", "x"]
+FrozenError
+["x"]
+FrozenError
+["b", "x"]
+FrozenError
+["b", "x"]
+NoMethodError
+["b", "x"]
+NoMethodError
+["b", "x"]
+[:kw_nm, ["b", "x", "x"]]
+[:kw_mn, ["b", "x", "x"]]
+[:str_nm, ["b", "x", "x"]]
+[:con_nm, ["b"]]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+["b"]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+ZeroDivisionError
+[]
+FrozenError
+[]
+FrozenError
+[]
+FrozenError
+[]
+FrozenError
+[]
+FrozenError
+["x"]
+FrozenError
+["x"]
+FrozenError
+["b"]
+FrozenError
+[]
+FrozenError
+[]
+NoMethodError
+[]
+"a1c1"
+[]
+[:deep_stmt_hash, "azz", "zz"]
+[:deep_stmt_str, "azz", "zz"]
+[:deep_val_hash, "azz", "azz", "zz"]
+[:local_stmt_hash, "azz", "zz"]
+[:local_stmt_str, "azz", "zz"]
+NameError
+[]
+NameError
+[]
+NameError
+[]
+NameError
+[]
+ArgumentError
+[]
+ArgumentError
+[]
+[:re_kw_val, nil, "abcb", "aBcB"]
+[:str_kw_val, nil, "abcb", "aBcB"]
+[:re_hash_val, nil, "abcb", "aBcB"]
+[:interp_kw_val, nil, "abcb", "aBcB"]

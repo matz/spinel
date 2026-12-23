@@ -5089,7 +5089,7 @@ static int str_bang_frozen_first(const char *n) {
   return n && str_in(n, N);
 }
 /* Does a bang of str_bang_frozen_first run its arguments ahead of its frozen test: has it one that runs code or may raise? */
-static int str_bang_args_staged(Compiler *c, int id) {
+int str_bang_args_staged(Compiler *c, int id) {
   int argc = 0; const int *argv = nt_call_args(c->nt, id, &argc);
   if (!str_bang_frozen_first(nt_str(c->nt, id, "name"))) return 0;
   for (int a = 0; a < argc; a++) if (order_runs_code(c, argv[a]) || arg_may_raise(c, argv[a])) return 1;
@@ -5415,15 +5415,17 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              after them (the String group, string_group_at), and the bytes
              the change is told by are the receiver's once it ran */
           int late = 0, sub_arg_code = 0;
-          for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++) late = order_runs_code(c, argv[a]);
-          for (int a = 0; a < argc && sub_blk && !sub_arg_code; a++) sub_arg_code = order_runs_code(c, argv[a]);
+          for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++)
+            late = order_runs_code(c, argv[a]);
+          for (int a = 0; a < argc && sub_blk && !sub_arg_code; a++)
+            sub_arg_code = order_runs_code(c, argv[a]) || sub_operand_may_raise(c, argv[a]);
           int tsm_l = sub_blk ? ++g_tmp : 0;
           buf_puts(b, "({ ");
           if (hb != b) emit_indent(hb, g_indent);
           buf_printf(hb, "sp_String *_t%d = %s;", tsb, srefB.p);
           free(srefB.p);
           emit_route_recv_root(c, hrB, tsb, 0, NULL, TY_UNKNOWN, hb);
-          if (hrB != 2 && sub_blk) buf_printf(hb, " SP_GC_ROOT(_t%d);", tsb);
+          if (hrB != 2 && (sub_blk || staged || late)) buf_printf(hb, " SP_GC_ROOT(_t%d);", tsb);
           int arg_mark = -1;
           if (sub_blk && sub_arg_code) {
             buf_puts(hb, hb != b ? "\n" : " ");
@@ -5452,11 +5454,12 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           /* gsub!/sub! answer nil when no SUBSTITUTION was made, which the
              text comparison below cannot tell from a match that wrote the same
              bytes (`"cats".sub!(/s$/, "s")`): the runtime's matched flag says.
-             Cleared in the prelude, ahead of a block form's loop, which the
-             emitter hoists there. */
-          if (subm) buf_puts(g_pre ? g_pre : b, "sp_re_sub_matched = 0; ");
+             Cleared in hb: in the prelude ahead of a block form's hoisted loop,
+             or inside the statement expression after any staged arguments. */
+          if (subm) buf_puts(hb, "sp_re_sub_matched = 0; ");
           Buf nbB = {0};
-          int bind_recv = (rd_call || sub_blk) && g_argov.n < MAX_ARG_OVERRIDE;
+          int recv_mark = g_argov.n;
+          int bind_recv = (rd_call || sub_blk || arg_mark >= 0) && g_argov.n < MAX_ARG_OVERRIDE;
           if (bind_recv) {
             if (late) ran_first_bind_read(recv, tsb);
             else view_bind_temp(recv, tob);
@@ -5469,7 +5472,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           }
           emit_str_bang_transform(c, id, name, &transform, sub_blk ? -1 : arg_mark, b, 0, &nbB);
           str_bang_match(&transform, 1, match, sizeof match);
-          if (bind_recv) view_unbind(g_argov.n - 1);
+          if (bind_recv) view_unbind(recv_mark);
           if (arg_mark >= 0) view_unbind(arg_mark);
           /* The "did it change?" test has to run BEFORE the write: _tob is
              sp_String_cstr, a pointer INTO the buffer rather than a snapshot

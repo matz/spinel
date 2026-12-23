@@ -1026,6 +1026,26 @@ static NtWalkAction operand_op_may_raise_cb(const NodeTable *nt, int id, int dep
 int operand_op_may_raise(Compiler *c, int id) {
   return nt_walk_preorder(c->nt, id, operand_op_may_raise_cb, c);
 }
+/* ...or, for an argument of sub and gsub, a class variable, constant or Range literal that may raise too */
+static NtWalkAction sub_operand_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  Compiler *c = (Compiler *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ClassVariableReadNode && cvar_read_may_raise(c, id))
+    return NT_WALK_STOP;
+  if (nt_kind_is_constant(k))
+    return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
+  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) {
+    int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
+    TyKind lt = l >= 0 ? repr_as_ty(c, l) : TY_NIL;
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_NIL;
+    if (lt != TY_NIL && rt != TY_NIL && !(lt == TY_INT && rt == TY_INT) && !(ty_is_string(lt) && ty_is_string(rt)))
+      return NT_WALK_STOP;
+  }
+  return operand_op_may_raise_cb(nt, id, depth, ud);
+}
+int sub_operand_may_raise(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, sub_operand_may_raise_cb, c);
+}
 /* The block of a call to a builtin that leaves it unused (Array#slice), so
    the call is typed and emitted as the one without it: a literal block, or
    a forwarded `&b` whose operand runs nothing. -1 for any other. */
@@ -2352,6 +2372,11 @@ const char *re_lit_src(Compiler *c, int nid) {
   return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }
 
+static void re_once_intern(int nid) {
+  for (int i = 0; i < g_re.once_count; i++) if (g_re.once_nid[i] == nid) return;
+  SP_VEC_ENSURE(g_re.once_nid, g_re.once_cap, g_re.once_count + 1, 8);
+  g_re.once_nid[g_re.once_count++] = nid;
+}
 /* Emit a regex pattern expression to `b`, handling both static literals and
    interpolated patterns. For interpolated patterns, setup is emitted to
    g_pre and a temp mrb_regexp_pattern* variable name is written to `b`.
@@ -2366,27 +2391,28 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(c->nt, nid) & NT_RE_ONCE)) {
     /* `/#{x}/o`: interpolated and compiled the first time it runs, the same
        Regexp every time after, as CRuby's once flag does (the pattern is
-       the engine's own allocation, never freed, so a static holds it) */
+       the engine's own allocation, never freed, so a static holds it).
+       One TU-scope slot per AST node shares the cache when the node is
+       emitted on more than one path (nil/non-nil receiver, inlined call). */
     int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
-    int ts = ++g_tmp, tp = ++g_tmp;
+    int ts = ++g_tmp;
+    re_once_intern(nid);
     Buf pre; memset(&pre, 0, sizeof pre);
     Buf pv; memset(&pv, 0, sizeof pv);
     CgPre sv_pre = cg_pre_enter(&pre, g_indent + 1);
     emit_interp(c, nid, &pv);
     cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "static mrb_regexp_pattern *_t%d = NULL;\n", tp);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_t%d) {\n", tp);
+    buf_printf(g_pre, "if (!sp_re_once_%d) {\n", nid);
     buf_drain_to(&pre, g_pre);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "const char *_t%d = %s;\n", ts, pv.p ? pv.p : "\"\"");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", tp, ts, ts, flg);
+    buf_printf(g_pre, "sp_re_once_%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", nid, ts, ts, flg);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
     free(pv.p);
-    buf_printf(b, "_t%d", tp);
+    buf_printf(b, "sp_re_once_%d", nid);
     return 1;
   }
   if (k == NK_InterpolatedRegularExpressionNode) {

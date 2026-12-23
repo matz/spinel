@@ -19878,13 +19878,37 @@ static int lr_body_quiet_stmt(Compiler *c, int st) {
   return 1;
 }
 
+/* Is program module mod there wherever header d has run: an opening of it
+   settled before d, or one ahead of d in d's own statement list (a
+   module the header's line has passed)? A builtin module is always there.
+   Not a class: including one raises TypeError. */
+static int lr_module_there_at(Compiler *c, int mod, int d) {
+  if (mod < LR_MAIN) return lr_builtin_mod_id(mod) != 0;
+  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
+  const LrClass *mc = lr_class(c->lrec, mod);
+  const LrStmt *ds = lr_stmt_of(c->lrec, d);
+  LoadPoint p = elab_point_of(c, d);
+  for (int i = 0; mc && ds && i < mc->nopen; i++) {
+    int o = mc->open[i].node;
+    if (lr_settled(c, o, p)) return 1;
+    const LrStmt *os = lr_stmt_of(c->lrec, o);
+    if (os && os->list >= 0 && os->list == ds->list && elab_cmp(elab_point_of(c, o), p) == PROG_BEFORE) return 1;
+  }
+  return 0;
+}
+
 /* Has mixin mx of class kc run wherever the class exists at call id? Its
    statement is one of the body that alone makes the class (no reopening:
    a reopening counts by its own place), on no condition there, and the
    header runs nothing of the program's (no superclass but a constant, no
    inherited hook) nor do the statements ahead of it in the body
    (lr_body_quiet_stmt): once the class is there, the body has run up to
-   the mixin without stopping. Not for a call inside that body. */
+   the mixin without stopping. Each module those mixins and mx name is
+   there wherever the header has run (lr_module_there_at): an include of a
+   module not defined yet raises NameError, and a rescue around the class
+   goes on with the class all the same (`class R; include Later; end`,
+   Later's module written after it or in the rescue clause). Not for a
+   call inside that body. */
 static int lr_mixin_runs_with_class(Compiler *c, const LrClass *kc, const LrMixin *mx, int id) {
   const NodeTable *nt = c->nt;
   if (!kc || kc->nopen != 1 || kc->open[0].node != mx->open || mx->cond || mx->unplaced || mx->may) return 0;
@@ -19902,6 +19926,12 @@ static int lr_mixin_runs_with_class(Compiler *c, const LrClass *kc, const LrMixi
   for (int i = 0; i < n && at < 0; i++) if (sts[i] == mx->node) at = i;
   if (at < 0) return 0;
   for (int i = 0; i < at; i++) if (!lr_body_quiet_stmt(c, sts[i])) return 0;
+  if (!lr_module_there_at(c, lr_mixin_class(c, (LrMixin *)mx), d)) return 0;
+  for (int i = 0; i < at; i++) {
+    if (nt_kind(nt, sts[i]) != NK_CallNode) continue;
+    int an; const int *av = nt_call_args(nt, sts[i], &an);
+    for (int j = 0; j < an; j++) if (!lr_module_there_at(c, const_node_class_index(c, av[j]), d)) return 0;
+  }
   /* (the call is not in the body: climbing from it never meets d) */
   int np;
   const int *par = elab_node_parents(c, &np);

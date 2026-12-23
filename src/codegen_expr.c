@@ -3881,6 +3881,25 @@ static int builtin_path_has_scope(Compiler *c, int id) {
   return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
 }
 
+/* The NameError of a read in the body of `self::X`'s reader
+   (desugar_self_const_get), in a class method that takes the class the call
+   runs on: CRuby's message names that class, which the builtin display
+   prints (a program's own inspect is not called). MN is the name the
+   message would give, whose last segment is the constant's. 0 where the
+   read is not in such a reader. */
+static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) {
+  Scope *rs = comp_scope_of(c, id);
+  const char *leaf = mn ? strrchr(mn, ':') : NULL;
+  if (!(rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
+        (rs->yields || cmethod_takes_self_cls(c, rs)))) return 0;
+  const_raise_open(b);
+  buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
+  emit_c_escaped(b, leaf + 1);
+  buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
+  const_raise_close(b);
+  return 1;
+}
+
 /* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
    `checks` holds the parents' presence checks of a path: the raise of an
    undefined path takes them and empties the buffer, any other form leaves
@@ -3932,22 +3951,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
             warn_undefined_constant(c, id, nm);
           char mname[512];
-          /* the body of `self::X`'s reader (desugar_self_const_get) in a class
-             method that takes the class the call runs on: CRuby's message
-             names that class, which the builtin display prints (a program's
-             own inspect is not called) */
-          Scope *rs = comp_scope_of(c, id);
           const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
-          const char *leaf = strrchr(mn, ':');
-          if (rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
-              (rs->yields || cmethod_takes_self_cls(c, rs))) {
-            const_raise_open(b);
-            buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
-            emit_c_escaped(b, leaf + 1);
-            buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
-            const_raise_close(b);
-          }
-          else emit_const_undefined_raise(b, NULL, mn);
+          if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(b, NULL, mn);
         }
       }
       emit_const_read_close(c, id, NULL, b);
@@ -4441,7 +4446,10 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           const char *ln = nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name") : nt_str(nt, id, "name");
           if (rn && ln && !is_object_root(rn)) snprintf(fullname, sizeof fullname, "%s::%s", rn, ln);
         } }
-      emit_const_undefined_raise(b, checks->p, fullname);
+      /* (`self::X`'s reader of a name only the top level binds reads it by the class's own path, which misses:
+         the message names the class the call runs on, desugar_self_const_get) */
+      if (!(!(checks->p && checks->p[0]) && const_node_class_index(c, par_idc) >= 0 && emit_scg_receiver_raise(c, id, fullname, b)))
+        emit_const_undefined_raise(b, checks->p, fullname);
       checks->len = 0;
     }
     return 1;

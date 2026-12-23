@@ -6461,6 +6461,170 @@ sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, sp_String *ou
       strcmp(sp_io_kind_name(f), "Socket") == 0 ? sp_sock_sender_addrinfo(fam, addr, port, port, stype)
                                                 : sp_sock_from_row(f, fam, addr, port, port, sock_fam, 0)));
 }
+/* The receiver of recvmsg, sendmsg and their _nonblock forms: any socket.
+   A closed one raises only after its arguments are converted, as CRuby's. */
+void sp_sock_msg_require(sp_File *f, const char *m) {SP_GC_ROOT(f);SP_GC_ROOT_STR(m);
+  if (!f || !f->is_sock)
+    sp_raise_cls("NoMethodError",
+                 sp_sprintf("undefined method '%s' for an instance of %s", m, sp_io_kind_name(f)));
+}
+/* After a recvmsg(2) or sendmsg(2) that would block: park until the socket
+   is ready, so other threads run meanwhile, or IO::TimeoutError at the
+   deadline and IOError for a close from another thread. The wait can answer
+   at once for a socket whose call still blocks (MSG_ERRQUEUE beside plain
+   data), so every wait after the first lets the others run first. */
+static void sp_sock_msg_wait(sp_File *f, short events, double deadline, int *waits) {
+  extern void sp_Thread_pass(void);
+  if ((*waits)++) {
+    if (deadline >= 0 && sp_io_monotonic() >= deadline)
+      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+    sp_Thread_pass();
+  }
+  sp_io_wait_deadline(f, events, deadline);
+}
+/* recvmsg(maxmesglen, flags, maxcontrollen) -> [message, sender Addrinfo,
+   flags], or nil for a connection at its end. A negative length is nil's: it
+   starts at 4096 bytes and, for a socket that keeps message boundaries,
+   grows until the message fits -- the message is looked at with MSG_PEEK
+   first and taken once it does, as CRuby reads it. Each try is one call that
+   does not wait; a blocking read parks between them. When it would block and
+   nonblock is set it raises, or with exc 0 answers nil and sets *wait.
+   Control messages have no Ruby object yet (Socket::AncillaryData). The
+   descriptors they pass are closed at once, before anything here can raise,
+   and a message that carries any raises NotImplementedError. */
+sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl,
+                         sp_bool nonblock, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);
+  enum { FIRST_LEN = 4096, CTL_ROOM = 65536 };
+  int fl = sp_sock_int_arg(flags), grow_data = maxdata < 0, grow_ctl = maxctl < 0;
+  size_t dlen = grow_data ? FIRST_LEN : (size_t)maxdata, clen = grow_ctl ? FIRST_LEN : (size_t)maxctl;
+  if (dlen > SP_IO_STR_MAX_LEN || clen > SP_IO_STR_MAX_LEN - 16)
+    sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  *wait = 0;
+  SP_IO_OPEN(f);
+  int stype = 0;
+  socklen_t sl = sizeof stype;
+  int fd = fileno(sp_io_use(f));
+  int held = sp_io_pending(f) > 0;
+  int bad = !held && getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &sl) != 0;
+  { int e = errno; sp_io_unuse(f); errno = e; }
+  if (held) sp_raise_cls("IOError", "recvmsg for buffered IO");
+  if (bad) sp_sock_raise_errno("getsockopt(SO_TYPE)");
+  int sizing = (grow_data || grow_ctl) && stype != SOCK_STREAM;
+  double deadline = nonblock ? -1.0 : sp_io_deadline(f);
+  int waits = 0;
+  /* the collector's memory: the park below can raise, as in
+     sp_sock_recvfrom_flags */
+  char *buf = NULL, *ctl = NULL;
+  SP_GC_ROOT_STR(buf);
+  SP_GC_ROOT_STR(ctl);
+  for (;;) {
+    if (!buf) buf = sp_str_alloc(dlen ? dlen : 1);
+    if (!ctl && clen) ctl = sp_str_alloc(clen + 16);
+    void *cm = ctl ? (void *)(((uintptr_t)ctl + 15) & ~(uintptr_t)15) : NULL;   /* aligned for a cmsghdr */
+    char addr[128];
+    int port = 0, fam = AF_UNSPEC, rflags = 0;
+    size_t got_ctl = clen;
+    int peek = sizing || (fl & MSG_PEEK);
+    FILE *fp = sp_io_try_use(f);
+    if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
+    fd = fileno(fp);
+#if defined(MSG_DONTWAIT) && !defined(_WIN32)
+    ssize_t n = sp_net_recvmsg_now(fd, buf, dlen, fl | (sizing ? MSG_PEEK : 0) | MSG_DONTWAIT, cm, &got_ctl,
+                                   &rflags, addr, (int)sizeof addr, &port, &fam);
+    int e = errno;
+#else
+    int saved = sp_io_nb_begin(fd);
+    ssize_t n = sp_net_recvmsg_now(fd, buf, dlen, fl | (sizing ? MSG_PEEK : 0), cm, &got_ctl,
+                                   &rflags, addr, (int)sizeof addr, &port, &fam);
+    int e = errno;
+    sp_io_nb_end(fd, saved);
+#endif
+    if (n >= 0) sp_net_close_rights(cm, got_ctl, peek);
+    sp_io_unuse(f);
+    if (n < 0) {
+      errno = e;
+      if (!sp_sock_would_block()) sp_sock_raise_errno("recvmsg(2)");
+      if (nonblock) {
+        if (exc) sp_sock_raise_wait(0, "recvmsg(2)");
+        *wait = 1;
+        return sp_box_nil();
+      }
+      sp_sock_msg_wait(f, POLLIN, deadline, &waits);
+      continue;
+    }
+    if (n == 0 && stype != SOCK_DGRAM) return sp_box_nil();
+    if (sizing) {
+      int grown = 0;
+      if (grow_data && (rflags & MSG_TRUNC)) {
+        if (dlen > SP_IO_STR_MAX_LEN / 2) sp_raise_cls("ArgumentError", "max data length too big");
+        dlen *= 2;
+        buf = NULL;
+        grown = 1;
+      }
+      /* (room left beside a truncated list is the descriptor limit's doing,
+         which no longer buffer helps) */
+      if (grow_ctl && (rflags & MSG_CTRUNC) && !(clen > CTL_ROOM && got_ctl < clen - CTL_ROOM) &&
+          clen <= SP_IO_STR_MAX_LEN / 4) {
+        clen *= 2;
+        ctl = NULL;
+        grown = 1;
+      }
+      if (grown) continue;
+      sizing = 0;
+      if (!(fl & MSG_PEEK)) continue;   /* it fits: take it */
+    }
+    if (got_ctl)
+      sp_raise_cls("NotImplementedError",
+                   "recvmsg received control data, which needs Socket::AncillaryData (maxcontrollen 0 takes none)");
+    if ((size_t)n > dlen) n = (ssize_t)dlen;   /* MSG_TRUNC reports the real datagram size */
+    sp_RbVal message = sp_box_obj(sp_String_from_cbinstr(buf, (int)n), SP_BUILTIN_STRBUF);
+    SP_GC_ROOT_RBVAL(message);
+    sp_PolyArray *r = sp_sock_recvfrom_pair(message, sp_sock_sender_addrinfo(fam, addr, port, port, stype));
+    SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_box_int(rflags));
+    return sp_box_poly_array(r);
+  }
+}
+/* sendmsg(mesg, flags, dest_sockaddr) -> the bytes sent; sa is the packed
+   destination, NULL for the connected peer. One that finds no room parks
+   until there is, or with nonblock raises, or with exc 0 sets *wait. */
+sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *sa,
+                       sp_bool nonblock, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(sa);
+  int fl = sp_sock_int_arg(flags), waits = 0;
+  size_t len = sp_str_byte_len(data), salen = sa ? sp_str_byte_len(sa) : 0;
+  *wait = 0;
+  SP_IO_OPEN(f);
+  double deadline = nonblock ? -1.0 : sp_io_deadline(f);
+  for (;;) {
+    FILE *fp = sp_io_try_use(f);
+    if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
+    int fd = fileno(fp);
+#if defined(MSG_DONTWAIT) && !defined(_WIN32)
+    ssize_t n = sp_net_sendmsg_now(fd, data, len, fl | MSG_DONTWAIT, sa, salen);
+    int e = errno;
+#else
+    int saved = sp_io_nb_begin(fd);
+    ssize_t n = sp_net_sendmsg_now(fd, data, len, fl, sa, salen);
+    int e = errno;
+    sp_io_nb_end(fd, saved);
+#endif
+    sp_io_unuse(f);
+    if (n >= 0) return (sp_int)n;
+    errno = e;
+    if (!sp_sock_would_block()) sp_sock_raise_errno("sendmsg(2)");
+    if (nonblock) {
+      if (exc) sp_sock_raise_wait(1, "sendmsg(2)");
+      *wait = 1;
+      return 0;
+    }
+    if (!waits) {
+      /* another thread may change the Strings while this one is parked */
+      data = sp_str_from_bytes(data, len);
+      if (sa) sa = sp_str_from_bytes(sa, salen);
+    }
+    sp_sock_msg_wait(f, POLLOUT, deadline, &waits);
+  }
+}
 /* write_nonblock -> the byte count, or nil when it would block.
    Paired like sp_File_write: the _bin entry sizes with the header length and
    is emitted only for a String value; this one stays strlen for a typed

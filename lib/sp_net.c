@@ -30,6 +30,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <signal.h>
+#include <sys/uio.h>  /* struct iovec: recvmsg, sendmsg */
 #include <sys/un.h>   /* UNIXSocket / UNIXServer */
 /* (Windows, WASI and a bare newlib have no interface headers: an IPv6
    scope is then written as its index, and ip_address_list raises ENOSYS) */
@@ -1037,6 +1038,100 @@ int sp_net_recv_from_addr_now(int fd, char *buf, int cap, int flags, char *addrb
     sp_net_sender_addr(&ss, sl, addrbuf, addrcap, port_out, fam_out);
     return (int)n;
 }
+
+/* recvmsg(2) and sendmsg(2), one call that does not wait (flags hold
+   MSG_DONTWAIT, or the descriptor is non-blocking; no signal raises inside
+   it, as sp_net_recv_from_addr_now). Received descriptors are close-on-exec.
+   ctl, of *ctllen bytes and aligned for a cmsghdr, takes the control
+   messages, whose length is left in *ctllen; *rflags takes msg_flags.
+   Windows and WASI have neither call. */
+#if defined(_WIN32) || defined(__wasi__)
+ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, size_t *ctllen, int *rflags,
+                           char *addrbuf, int addrcap, int *port_out, int *fam_out) {
+    errno = ENOSYS;
+    return -1;
+}
+void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {}
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen) {
+    errno = ENOSYS;
+    return -1;
+}
+#else
+ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, size_t *ctllen, int *rflags,
+                           char *addrbuf, int addrcap, int *port_out, int *fam_out) {
+    *fam_out = AF_UNSPEC;
+    *port_out = 0;
+    *rflags = 0;
+    if (addrcap > 0) addrbuf[0] = '\0';
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof ss);
+    struct iovec iov = { .iov_base = buf, .iov_len = cap };
+    struct msghdr mh;
+    ssize_t n;
+#ifdef MSG_CMSG_CLOEXEC
+    flags |= MSG_CMSG_CLOEXEC;
+#endif
+    do {
+        memset(&mh, 0, sizeof mh);
+        mh.msg_name = &ss;
+        mh.msg_namelen = sizeof ss;
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        if (*ctllen) {
+            mh.msg_control = ctl;
+            mh.msg_controllen = *ctllen;
+        }
+        n = recvmsg(fd, &mh, flags);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return -1;
+    *ctllen = mh.msg_controllen;
+    *rflags = mh.msg_flags;
+    sp_net_sender_addr(&ss, mh.msg_namelen, addrbuf, addrcap, port_out, fam_out);
+    return n;
+}
+/* Close the descriptors the control messages of a received message passed
+   (SCM_RIGHTS): they are this process's from the call on. A MSG_PEEK on
+   Linux installs a set of its own, to be closed too; elsewhere a peeked
+   message holds no descriptors of this process, only the sender's bytes. */
+void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {
+#ifndef __linux__
+    if (peek) return;
+#else
+    (void)peek;
+#endif
+    if (!ctl || !ctllen) return;
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_control = ctl;
+    mh.msg_controllen = ctllen;
+    const char *end = (const char *)ctl + ctllen;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c && c->cmsg_len; c = CMSG_NXTHDR(&mh, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        const char *stop = (const char *)c + c->cmsg_len;
+        if (stop > end) stop = end;
+        for (const char *p = (const char *)CMSG_DATA(c); p + sizeof(int) <= stop; p += sizeof(int)) {
+            int rfd;
+            memcpy(&rfd, p, sizeof rfd);
+            if (rfd >= 0) close(rfd);
+        }
+    }
+}
+/* sa of salen bytes is the destination, or none for salen 0 */
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen) {
+    struct iovec iov = { .iov_base = (void *)(uintptr_t)data, .iov_len = len };
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    if (salen) {
+        mh.msg_name = (void *)(uintptr_t)sa;
+        mh.msg_namelen = (socklen_t)salen;
+    }
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    ssize_t n;
+    do { n = sendmsg(fd, &mh, flags); } while (n < 0 && errno == EINTR);
+    return n;
+}
+#endif
 
 /* UNIX-domain stream sockets. `path` is a filesystem path; a server unlinks a
    stale socket file first, as CRuby's UNIXServer does not (it raises) -- so we

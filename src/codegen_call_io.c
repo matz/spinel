@@ -442,6 +442,10 @@ typedef enum {
 
 typedef struct { const char *name; SockOp op; const char *fn; int flag; } SockArm;
 
+/* A SOCK_OP_LIST row's flag: the keywords its call takes (scm_rights:,
+   exception:), and whether it sends, answering a byte count */
+enum { SOCK_LIST_RIGHTS = 1, SOCK_LIST_EXC = 2, SOCK_LIST_SEND = 4 };
+
 static const SockArm *sock_arm_find(const char *name) {
   static const SockArm tbl[] = {
     { "bind",                   SOCK_OP_BIND,       "sp_sock_bind",    0 },
@@ -466,7 +470,11 @@ static const SockArm *sock_arm_find(const char *name) {
     { "do_not_reverse_lookup",  SOCK_OP_DNRL,       NULL,              0 },
     { "do_not_reverse_lookup=", SOCK_OP_SET_DNRL,   NULL,              0 },
     { "shutdown",               SOCK_OP_SHUTDOWN,   NULL,              0 },
-    { "recvfrom_nonblock",      SOCK_OP_LIST,       "sp_sock_recvfrom_nb_args", 0 },
+    { "recvfrom_nonblock",      SOCK_OP_LIST,       "sp_sock_recvfrom_nb_args", SOCK_LIST_EXC },
+    { "recvmsg",                SOCK_OP_LIST,       "sp_sock_recvmsg_args", SOCK_LIST_RIGHTS },
+    { "recvmsg_nonblock",       SOCK_OP_LIST,       "sp_sock_recvmsg_nb_args", SOCK_LIST_RIGHTS | SOCK_LIST_EXC },
+    { "sendmsg",                SOCK_OP_LIST,       "sp_sock_sendmsg_args", SOCK_LIST_SEND },
+    { "sendmsg_nonblock",       SOCK_OP_LIST,       "sp_sock_sendmsg_nb_args", SOCK_LIST_SEND | SOCK_LIST_EXC },
   };
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
     if (sp_streq(name, tbl[i].name)) return &tbl[i];
@@ -799,27 +807,57 @@ static int socket_list_call(const NodeTable *nt, const SockArm *sa, int argc, co
   int kwh = nt_argv_kwh(nt, argv, argc), ne = 0;
   if (kwh < 0) return 1;
   nt_arr(nt, kwh, "elements", &ne);
-  return ne == 1 && kwh_lookup(nt, kwh, "exception") >= 0;
+  int known = (sa->flag & SOCK_LIST_EXC && kwh_lookup(nt, kwh, "exception") >= 0) +
+              (sa->flag & SOCK_LIST_RIGHTS && kwh_lookup(nt, kwh, "scm_rights") >= 0);
+  return ne > 0 && ne == known;
+}
+
+/* Is key a written after key b in the keyword hash? */
+static int kw_written_after(const NodeTable *nt, int kwh, const char *a, const char *b) {
+  int ne = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &ne);
+  for (int i = 0; i < ne; i++) {
+    const char *k = nt_str(nt, nt_ref(nt, el[i], "key"), "value");
+    if (k && sp_streq(k, a)) return 0;
+    if (k && sp_streq(k, b)) return 1;
+  }
+  return 0;
 }
 
 /* Such a call of the socket in C expression r. The receiver, the arguments
-   and then the `exception:` value are evaluated in that order, each held
-   rooted. A call that may answer the wait marker (an_nonblock_no_exception)
-   takes it from the entry's flag. */
+   and then the keywords' values are evaluated as written, each held rooted.
+   A call with `exception:` may answer the wait marker, which the entry's
+   flag tells; a send's answer is a count, boxed where the marker can stand
+   in its place (an_nonblock_no_exception). */
 static void emit_io_socket_list_call(Compiler *c, const NodeTable *nt, const SockArm *sa, const char *r,
                                      int argc, const int *argv, Buf *b) {
   int kwh = nt_argv_kwh(nt, argv, argc);
-  int exc = kwh >= 0 ? kwh_lookup(nt, kwh, "exception") : -1;
-  int ts = ++g_tmp, ta = ++g_tmp, tw = ++g_tmp, tv = ++g_tmp, te = -1;
+  int kw[2] = { kwh >= 0 ? kwh_lookup(nt, kwh, "scm_rights") : -1, kwh >= 0 ? kwh_lookup(nt, kwh, "exception") : -1 };
+  int ts = ++g_tmp, ta = ++g_tmp, tw = ++g_tmp, tv = ++g_tmp, tk[2] = { -1, -1 };
+  int send = sa->flag & SOCK_LIST_SEND, may_wait = kw[1] >= 0 && nt_kind(nt, kw[1]) != NK_TrueNode;
   buf_puts(b, "({ ");
   emit_root_ptr(b, "sp_File", ts, r, " ");
   emit_root_new(b, "sp_PolyArray", ta, " ");
   emit_push_arg_list(c, argv, kwh >= 0 ? argc - 1 : argc, ta, b);
-  if (exc >= 0) te = hold_operand(c, exc, TY_POLY, 1, ++g_tmp, 1, " ", b);
-  buf_printf(b, "sp_bool _t%d; sp_RbVal _t%d = %s(_t%d, _t%d, ", tw, tv, sa->fn, ts, ta);
-  if (te >= 0) buf_printf(b, "_t%d", te);
-  else buf_puts(b, "sp_box_bool(1)");
-  buf_printf(b, ", &_t%d); _t%d ? sp_box_sym(sp_sym_intern(\"wait_readable\")) : _t%d; })", tw, tw, tv);
+  int swap = kw[0] >= 0 && kw[1] >= 0 && kw_written_after(nt, kwh, "scm_rights", "exception");
+  for (int i = 0; i < 2; i++) {
+    int k = swap ? 1 - i : i;
+    if (kw[k] >= 0) tk[k] = hold_operand(c, kw[k], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  }
+  if (sa->flag & SOCK_LIST_EXC) buf_printf(b, "sp_bool _t%d; ", tw);
+  buf_printf(b, "%s _t%d = %s(_t%d, _t%d", send ? "sp_int" : "sp_RbVal", tv, sa->fn, ts, ta);
+  if (sa->flag & SOCK_LIST_RIGHTS) {
+    if (tk[0] >= 0) buf_printf(b, ", _t%d", tk[0]);
+    else buf_puts(b, ", sp_box_bool(0)");
+  }
+  if (sa->flag & SOCK_LIST_EXC) {
+    if (tk[1] >= 0) buf_printf(b, ", _t%d", tk[1]);
+    else buf_puts(b, ", sp_box_bool(1)");
+    buf_printf(b, ", &_t%d", tw);
+  }
+  buf_puts(b, "); ");
+  if (may_wait) buf_printf(b, "_t%d ? sp_box_sym(sp_sym_intern(\"wait_%s\")) : ", tw, send ? "writable" : "readable");
+  buf_printf(b, may_wait && send ? "sp_box_int(_t%d); })" : "_t%d; })", tv);
 }
 
 /* Does a boxed socket call match the poly IO arm's guard? */

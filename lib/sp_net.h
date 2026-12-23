@@ -25,6 +25,8 @@
 #ifndef SP_NET_H
 #define SP_NET_H
 
+#include <sys/types.h>   /* size_t, ssize_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -101,6 +103,11 @@ int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, 
                           int *port_out, int *fam_out);
 int sp_net_recv_from_addr_now(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
                               int *port_out, int *fam_out);
+/* recvmsg(2) / sendmsg(2) once, without waiting (lib/sp_net.c) */
+ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, size_t *ctllen, int *rflags,
+                           char *addrbuf, int addrcap, int *port_out, int *fam_out);
+void sp_net_close_rights(void *ctl, size_t ctllen, int peek);
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen);
 
 /* ---- UNIX-domain stream sockets ---- */
 int sp_net_unix_listen(const char *path, int backlog);

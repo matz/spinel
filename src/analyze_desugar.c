@@ -7198,10 +7198,9 @@ static int chain_mk_concat(Compiler *c, int a, int b) {
 static int cvb_scan(const NodeTable *nt, int n, int *word) {
   if (n < 0) return 1;
   switch (nt_kind(nt, n)) {
+    /* (a local the literal writes is its own, as it is the block's: `proc { begin; private; ensure; x = f; end }`) */
     case NK_ReturnNode: case NK_NextNode: case NK_BreakNode: case NK_RedoNode: case NK_RetryNode: case NK_YieldNode:
-    case NK_SuperNode: case NK_ForwardingSuperNode: case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
-    case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: case NK_LocalVariableTargetNode:
-    case NK_MultiWriteNode: case NK_DefNode: case NK_LambdaNode: case NK_BlockNode: case NK_ClassNode: case NK_ModuleNode:
+    case NK_SuperNode: case NK_ForwardingSuperNode: case NK_DefNode: case NK_LambdaNode: case NK_BlockNode: case NK_ClassNode: case NK_ModuleNode:
     case NK_SingletonClassNode:
       return 0;
     case NK_CallNode: {

@@ -404,7 +404,11 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* (a Comparable class with no `<=>` of its own asks Object's, its
          default or one the program writes on Object, at run time as well) */
       int obj_cmp_b = mi_b < 0 && !between_undef && !between_sub && class_is_comparable(c, cid_b);
-      if ((mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str)) || obj_cmp_b) {
+      /* (a `<=>` that takes more than the other operand, `def <=>(o, k = 0)`, is
+         called by the checked comparison's hook, which fills what it omits; the
+         direct call below passes the operand alone) */
+      if ((mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str ||
+                         c->scopes[mi_b].nparams != 1)) || obj_cmp_b) {
         /* nil-capable `<=>`: checked comparisons (incomparable raises) */
         int ts = hoist_boxed_rooted(c, recv);
         int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);

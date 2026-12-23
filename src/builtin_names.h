@@ -972,6 +972,7 @@ static inline int boxed_stat_reader(const char *n) { return bn_has(n, BN_P_BOXED
    (sort_by.with_index, rfind) has no row. */
 enum {
   LR_SYSTEM_OPTIONS,   /* desugar_system_options */
+  LR_KERNEL_GEM,       /* desugar_kernel_gem */
   LR_POPEN_BLOCK,      /* desugar_io_popen_block */
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */

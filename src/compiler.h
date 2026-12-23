@@ -250,6 +250,7 @@ typedef struct {
   char *wname;      /* (a parameter) the name the program wrote where a pass renamed it
                        (nt_wname of its node), NULL when that is `name`; lv_wname */
   SP_TY_FIELD TyKind type; /* written by the local slot setters */
+  SpSymId name_sym; /* cached SpSymId of `name` in Scope.lidx_nt (SP_SYM_NONE until matched) */
   SlotWhy why;      /* how `type` came to be untyped, if it is */
   int last_src;     /* the node whose value last set `type` while it was concrete; -1 = none */
   int gc_root;      /* scratch during analysis; rooting is type-derived in codegen */
@@ -928,8 +929,9 @@ typedef struct {
 
   LocalVar *locals; /* params + body locals */
   int nlocals, clocals;
-  struct ScopeLidx *lidx; /* scope_local's open-addressing index storing (name, hash, idx)
+  struct ScopeLidx *lidx; /* scope_local's open-addressing index storing (name, hash, sym, idx)
                              inline to avoid chasing cold LocalVar structs on probe misses */
+  const NodeTable *lidx_nt; /* NodeTable whose SpSymIds are cached in locals[].name_sym and lidx[].sym */
   int lidx_cap;     /* a power of two, at least 4 * nlocals */
 } Scope;
 
@@ -2759,6 +2761,11 @@ int    comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int exte
 
 /* Locals within a scope. */
 LocalVar *scope_local(Scope *s, const char *name);
+LocalVar *scope_local_sym(const NodeTable *nt, Scope *s, SpSymId sym);
+static inline LocalVar *scope_local_node(const NodeTable *nt, Scope *s, int id) {
+  SpSymId sym = nt_name_sym(nt, id);
+  return (s && sym) ? scope_local_sym(nt, s, sym) : NULL;
+}
 
 /* The slot-widening idiom, recorded: unify `t` (the type of `node`'s value)
    into `lv`, answer whether it changed, and note the why when the slot

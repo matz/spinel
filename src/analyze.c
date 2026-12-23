@@ -25017,6 +25017,11 @@ static LocalVar *oa_scope_local(Compiler *c, int node, const char *nm) {
   int si = c->nscope[node];
   return si >= 0 && si < c->nscopes ? scope_local(&c->scopes[si], nm) : NULL;
 }
+static LocalVar *oa_scope_local_node(Compiler *c, int node) {
+  if (node < 0 || node >= c->node_cap || !c->nscope) return NULL;
+  int si = c->nscope[node];
+  return si >= 0 && si < c->nscopes ? scope_local_node(c->nt, &c->scopes[si], node) : NULL;
+}
 /* Does parameter plv of the method def node `def` go nowhere but the
    method's value: never written, and every read of it the body's last value?
    Answers 0 on any other use, another parameter's default and a block's
@@ -25029,8 +25034,7 @@ static int oa_param_use_ok(Compiler *c, const int *par, int def, LocalVar *plv, 
   NodeKind k = nt_kind(nt, id);
   if (k == NK_ForwardingSuperNode) return 0;
   if (nt_is_lvar_kind(k)) {
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && oa_scope_local(c, id, nm) == plv) {
+    if (oa_scope_local_node(c, id) == plv) {
       if (k != NK_LocalVariableReadNode) return 0;
       VpUp up;
       if (vp_climb(nt, par, id, VPS_NONE, &up) != VPU_ENDED || vp_up_def(nt, &up) != def) return 0;
@@ -25484,9 +25488,9 @@ static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const 
     return read_slot[r];
   }
   if (k != NK_LocalVariableReadNode) return -1;
-  const char *nm = nt_str(nt, recv, "name");
-  LocalVar *lv = oa_scope_local(c, recv, nm);
-  if (!lv || !lv->is_block_param || (nwlv && bsearch(&lv, wlv, (size_t)nwlv, sizeof *wlv, oa_lv_cmp))) return -1;
+  LocalVar *lv = oa_scope_local_node(c, recv);
+  const char *nm = lv ? nt_str(nt, recv, "name") : NULL;
+  if (!lv || !nm || !lv->is_block_param || (nwlv && bsearch(&lv, wlv, (size_t)nwlv, sizeof *wlv, oa_lv_cmp))) return -1;
   /* the block that binds the name: the nearest enclosing one declaring it */
   for (int b = par[recv]; b >= 0; b = par[b]) {
     if (nt_kind(nt, b) != NK_BlockNode) continue;
@@ -25752,8 +25756,7 @@ static int oa_instance_slot(Compiler *c, OaCtx *ctx, int id) {
 static int oa_local_slot(Compiler *c, OaCtx *ctx, int id) {
   int s = c->nscope[id];
   if (s < 0 || s >= c->nscopes || !ctx->has_lv_slot || !ctx->has_lv_slot[s]) return -1;
-  const char *name = nt_str(c->nt, id, "name");
-  LocalVar *lv = name ? scope_local(&c->scopes[s], name) : NULL;
+  LocalVar *lv = scope_local_node(c->nt, &c->scopes[s], id);
   return lv ? oa_find(ctx->sl, ctx->n, s, lv) : -1;
 }
 
@@ -26005,8 +26008,7 @@ static int oa_target_slot(Compiler *c, OAS *sl, int n, int t) {
     return cv ? oa_find(sl, n, OA_CONST, cv) : -1;
   }
   if (nt_kind(nt, t) != NK_LocalVariableTargetNode) return -1;
-  const char *nm = nt_str(nt, t, "name");
-  LocalVar *lv = oa_scope_local(c, t, nm);
+  LocalVar *lv = oa_scope_local_node(c, t);
   return lv ? oa_find(sl, n, c->nscope[t], lv) : -1;
 }
 /* Step 5f: `x, y = m(...)` where m answers a fixed tuple (`[a, b]` last, or

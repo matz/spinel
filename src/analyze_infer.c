@@ -4435,9 +4435,9 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
    chain held in a local, has its own emitter.) */
 /* (is local rn of method scope sc a parameter, or one every write of which is a parameter's read or nil: `x = o;
    x = nil if c`?) */
-static int an_local_holds_param(Compiler *c, int sc, const char *rn) {
+static int an_local_holds_param(Compiler *c, int sc, SpSymId rsym, const char *rn) {
   const NodeTable *nt = c->nt;
-  LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
+  LocalVar *lv = rsym ? scope_local_sym(nt, &c->scopes[sc], rsym) : NULL;
   if (!lv) return 0;
   if (lv->is_param) return 1;
   int any = 0;
@@ -4448,7 +4448,7 @@ static int an_local_holds_param(Compiler *c, int sc, const char *rn) {
     int v = nt_ref(nt, w, "value");
     if (nt_kind(nt, v) == NK_NilNode) continue;
     if (nt_kind(nt, v) != NK_LocalVariableReadNode || comp_scope_of(c, v) != &c->scopes[sc]) return 0;
-    LocalVar *pv = scope_local(&c->scopes[sc], nt_str(nt, v, "name"));
+    LocalVar *pv = scope_local_node(nt, &c->scopes[sc], v);
     if (!pv || !pv->is_param) return 0;
     any = 1;
   }
@@ -4464,7 +4464,8 @@ static int an_to_a_result_returned(Compiler *c, int id) {
     recv = bb && bn > 0 ? bb[bn - 1] : body;
   }
   if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
-  if (!an_local_holds_param(c, sc, nt_str(c->nt, recv, "name"))) return 0;
+  SpSymId rsym = nt_name_sym(c->nt, recv);
+  if (!rsym || !an_local_holds_param(c, sc, rsym, nt_sym_cstr(c->nt, rsym))) return 0;
   return method_returns_node(c, sc, id);
 }
 /* The answer the poly-receiver section reaches, filtered through the question
@@ -16736,9 +16737,8 @@ TyKind infer_uncached(Compiler *c, int id) {
     return ivar_value_ty(ci, iv);
   }
   if (nk == NK_LocalVariableOperatorWriteNode) {
-    const char *nm2 = nt_str(nt, id, "name");
     Scope *s2 = comp_scope_of(c, id);
-    LocalVar *lv2 = nm2 ? scope_local(s2, nm2) : NULL;
+    LocalVar *lv2 = scope_local_node(nt, s2, id);
     TyKind ct2 = lv2 ? lv2->type : TY_UNKNOWN;
     TyKind vt2 = infer_type(c, nt_ref(nt, id, "value"));
     /* a String handle local's value is its String face, as its read
@@ -16756,9 +16756,8 @@ TyKind infer_uncached(Compiler *c, int id) {
     return ct2 != TY_UNKNOWN ? ct2 : vt2;
   }
   if (nk == NK_LocalVariableOrWriteNode || nk == NK_LocalVariableAndWriteNode) {
-    const char *nm = nt_str(nt, id, "name");
     Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = nm ? scope_local(s, nm) : NULL;
+    LocalVar *lv = scope_local_node(nt, s, id);
     /* (a handle slot is the String face, as for the plain write) */
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
     return an_unify_value(c, ct, nt_ref(nt, id, "value"));
@@ -16767,13 +16766,13 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (nk == NK_LocalVariableReadNode) {
     /* a `return .. if p.nil?`-guarded param read: the non-nil type (#1661) */
     if (comp_nilnarrow_of(c, id) != TY_UNKNOWN) return comp_nilnarrow_of(c, id);
-    const char *nm = nt_str(nt, id, "name");
+    SpSymId sym = nt_name_sym(nt, id);
     Scope *s = comp_scope_of(c, id);
     /* A kept &block reads as the Proc-or-NULL value passed by the caller. */
-    if (nm && s && s->blk_param && s->blk_param[0] && sp_streq(nm, s->blk_param)
+    if (sym && s && s->blk_param && s->blk_param[0] && sp_streq(nt_sym_cstr(nt, sym), s->blk_param)
         && !s->yields)
       return TY_PROC;
-    LocalVar *lv = nm ? scope_local(s, nm) : NULL;
+    LocalVar *lv = (s && sym) ? scope_local_sym(nt, s, sym) : NULL;
     /* an UNMARKED read of a (phase-3-promoted) mutable string demotes to the
        plain string type: ordinary consumers see the copy-read value exactly
        as before promotion (#3227) */
@@ -16806,7 +16805,7 @@ TyKind infer_uncached(Compiler *c, int id) {
         return (TyKind)lv->gc_root;
       /* (not left UNKNOWN where no carry answers: a hold a desugar writes just ahead of its one read, `(__ugrp = y; __ugrp.m)`, read so took the call for no method's, and the round after for every method_missing's, two rounds to the period) */
       if (lt == TY_UNKNOWN && g_infer_write_round && !lv->is_param && !lv->is_block_param) {
-        int w = lr_sole_prior_write(c, id, s, nm);
+        int w = lr_sole_prior_write(c, id, s, nt_sym_cstr(nt, sym));
         if (w >= 0) return infer_type(c, nt_ref(nt, w, "value"));
       }
       return lt;
@@ -17495,9 +17494,8 @@ static int why_node_origin(Compiler *c, int id, TyKind t) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
   if (nk == NK_LocalVariableReadNode) {
-    const char *nm = nt_str(nt, id, "name");
     Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = (nm && s) ? scope_local(s, nm) : NULL;
+    LocalVar *lv = scope_local_node(nt, s, id);
     if (lv && ty_degraded(lv->type) && lv->why.node >= 0 && lv->why.node != id) return lv->why.node;
     return id;
   }

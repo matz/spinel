@@ -10642,8 +10642,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     Scope *ws = comp_scope_of(c, id);
     if (!ws) continue;
     isol[ws - c->scopes] = 0;
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(ws, nm) : NULL;
+    LocalVar *lv = scope_local_node(nt, ws, id);
     if (lv && lv->owner >= 0 && lv->owner < ns) isol[lv->owner] = 0;
   }
   NT_FOREACH_KIND(nt, NK_CaseMatchNode, id) {
@@ -10686,14 +10685,23 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   static const NodeKind du_rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                     NK_LocalVariableOperatorWriteNode };
   int *du_cnt = sp_xcalloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
-  int du_tot = 0;
+  typedef struct { int id, owner, lv_idx; } IwtDuTmp;
+  IwtDuTmp *du_tmp = NULL;
+  int du_tot = 0, du_tmp_cap = 0;
   for (int q = 0; q < 3; q++)
     for (int r = comp_kind_first(c, (int)du_rk[q]); r >= 0; r = comp_kind_next(c, r)) {
       if (nt_kind(nt, r) != du_rk[q]) continue;
-      const char *nm = nt_str(nt, r, "name");
-      Scope *rs = nm ? comp_scope_of(c, r) : NULL;
-      LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
+      Scope *rs = comp_scope_of(c, r);
+      LocalVar *lv = scope_local_node(nt, rs, r);
       if (lv && lv->owner >= 0 && lv->owner < ns) {
+        if (du_tot >= du_tmp_cap) {
+          du_tmp_cap = du_tmp_cap ? du_tmp_cap * 2 : 256;
+          du_tmp = sp_xrealloc(du_tmp, sizeof *du_tmp * (size_t)du_tmp_cap);
+        }
+        Scope *osc = &c->scopes[lv->owner];
+        du_tmp[du_tot].id = r;
+        du_tmp[du_tot].owner = lv->owner;
+        du_tmp[du_tot].lv_idx = (int)(lv - osc->locals);
         du_cnt[lv->owner]++;
         du_tot++;
       }
@@ -10705,18 +10713,12 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
     g_iwt_idx.du_cap = du_tot;
   }
   for (int s = 0; s < ns; s++) du_cnt[s] = g_iwt_idx.du_off[s];
-  for (int q = 0; q < 3; q++)
-    for (int r = comp_kind_first(c, (int)du_rk[q]); r >= 0; r = comp_kind_next(c, r)) {
-      if (nt_kind(nt, r) != du_rk[q]) continue;
-      const char *nm = nt_str(nt, r, "name");
-      Scope *rs = nm ? comp_scope_of(c, r) : NULL;
-      LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
-      if (!lv || lv->owner < 0 || lv->owner >= ns) continue;
-      Scope *osc = &c->scopes[lv->owner];
-      int pos = du_cnt[lv->owner]++;
-      g_iwt_idx.du_reads[pos].id = r;
-      g_iwt_idx.du_reads[pos].lv_idx = (int)(lv - osc->locals);
-    }
+  for (int i = 0; i < du_tot; i++) {
+    int pos = du_cnt[du_tmp[i].owner]++;
+    g_iwt_idx.du_reads[pos].id = du_tmp[i].id;
+    g_iwt_idx.du_reads[pos].lv_idx = du_tmp[i].lv_idx;
+  }
+  free(du_tmp);
   free(du_cnt);
 
   /* Resolve g_iwt_cache writes once: check cross-scope writes & collect hread. */
@@ -10737,16 +10739,14 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
       for (int ti = 0; ti < tn; ti++) {
         Scope *ts = comp_scope_of(c, tv[ti]);
         if (ts) isol[ts - c->scopes] = 0;
-        const char *tnm = nt_str(nt, tv[ti], "name");
-        LocalVar *tlv = (ts && tnm) ? scope_local(ts, tnm) : NULL;
+        LocalVar *tlv = scope_local_node(nt, ts, tv[ti]);
         if (tlv && tlv->owner >= 0 && tlv->owner < ns) isol[tlv->owner] = 0;
       }
       continue;
     }
     Scope *ws = comp_scope_of(c, id);
     int wsi = ws ? (int)(ws - c->scopes) : -1;
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = (ws && nm) ? scope_local(ws, nm) : NULL;
+    LocalVar *lv = scope_local_node(nt, ws, id);
     w_sc[wi] = wsi;
     if (lv && lv->owner >= 0 && lv->owner < ns) {
       Scope *osc = &c->scopes[lv->owner];
@@ -21275,9 +21275,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
        other call sites takes it boxed (`show(x)` over `v.map { |x| ... }`
        with `show(arr)` elsewhere) */
     if (at == TY_UNKNOWN && !g_infer_optimistic && ty_is_array(p->type) && nt_kind(nt, anode) == NK_LocalVariableReadNode) {
-      const char *an_nm = nt_str(nt, anode, "name");
       Scope *as = comp_scope_of(c, anode);
-      LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
+      LocalVar *al = scope_local_node(nt, as, anode);
       if (al && al->type == TY_UNKNOWN && !al->is_param) at = TY_POLY;
     }
     /* A local that nothing typed, read once the guesses are settled, is
@@ -21293,9 +21292,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       unk_read = nt_ref(nt, unk_read, "receiver");
     if (at == TY_UNKNOWN && c->an.final_bind_pass && p->type != TY_UNKNOWN && p->type != TY_POLY &&
         unk_read >= 0 && nt_kind(nt, unk_read) == NK_LocalVariableReadNode) {
-      const char *an_nm = nt_str(nt, unk_read, "name");
       Scope *as = comp_scope_of(c, unk_read);
-      LocalVar *al = an_nm && as ? scope_local(as, an_nm) : NULL;
+      LocalVar *al = scope_local_node(nt, as, unk_read);
       /* (not from a method no call reaches: it is not emitted, and its
          locals are untyped only because its parameters were never bound) */
       if (al && al->type == TY_UNKNOWN && (al->is_block_param || !al->is_param) && as->reachable) { at = TY_POLY; boxed_unknown = 1; }
@@ -35665,6 +35663,7 @@ static void irt_scope_plain(Scope *t, const Scope *s) {
   t->ps_nt = NULL; t->ps_edits = 0; t->ps_def = 0; t->ps_pn = 0;
   t->ps_nkw = 0; t->ps_kws = NULL; t->ps_fwd = 0; t->ps_obr = 0;
   t->bp_edits = 0; t->bp_bits = 0;
+  t->lidx = NULL; t->lidx_nt = NULL; t->lidx_cap = 0;
 }
 static int irt_scope_kept(const Scope *was, const Scope *now) {
   Scope a, b;

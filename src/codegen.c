@@ -22601,7 +22601,9 @@ int class_has_obj_cmp_arm(Compiler *c, int k) {
   TyKind pt = api >= 0 ? scope_param_type(c, m, api) : TY_POLY;
   if (ty_is_object(pt) || pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT ||
       pt == TY_RATIONAL || pt == TY_COMPLEX || pt == TY_TIME || pt == TY_MATCHDATA) return 1;
-  if (ty_is_string(pt)) {
+  /* (a typed String, or the Array a reopened Array#<=> is only called
+     with: the arm takes the argument when it fits) */
+  if (ty_is_string(pt) || (breopen && ty_is_array(pt))) {
     char sg[160], ab[160];
     return user_dispatch_arg(c, m, api, "b", sg, sizeof sg, ab, sizeof ab);
   }
@@ -22757,6 +22759,11 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     /* a String operand param (`def <=>(o) = Rational(@n - o.size, 3)`
        compared with "ab"): the boxed String, as user_dispatch_arg takes it */
     else if (ty_is_string(pt)) {
+      if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
+    }
+    /* the Array a reopened Array#<=> is only ever called with: that kind of
+       Array, as user_dispatch_arg takes it; another operand is not comparable */
+    else if (bcase && ty_is_array(pt)) {
       if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
     }
     else {
@@ -23007,6 +23014,14 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
     id[n] = 0;
     snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_%s_HASH", v, v, id);
     snprintf(arg, asz, "(sp_%sHash *)%s.v.p", ty_hash_cname(pt), v);
+  }
+  /* a typed Array parameter of the four boxed kinds: a reopened Array#<=>
+     that is only ever called with Arrays, as `sort` asks it */
+  else if (pt == TY_INT_ARRAY || pt == TY_FLOAT_ARRAY || pt == TY_STR_ARRAY || pt == TY_POLY_ARRAY) {
+    char bid[48];
+    embedded_box_id(pt, bid, sizeof bid);
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s", v, v, v, bid);
+    snprintf(arg, asz, "(%s)%s.v.p", c_type_name(pt), v);
   }
   else if (pt == TY_MATCHDATA) {
     snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_MATCHDATA))", v, v, v);

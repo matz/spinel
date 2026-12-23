@@ -3865,6 +3865,8 @@ void emit_hash_merge_held(Compiler *c, const char *name, TyKind rt, int tr, int 
 int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b);
 int emit_hash_call(Compiler *c, int id, Buf *b);
 int emit_scalar_call(Compiler *c, int id, Buf *b);
+int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
+                              const char *name, int recv, TyKind rt);
 int emit_object_call(Compiler *c, int id, Buf *b);
 int emit_native_object_protocol(Compiler *c, int id, Buf *b);
 /* The C test for "temp _t<tmp> of kind t holds nil" (want_nil) or "holds a
@@ -3977,6 +3979,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b);
    rescue's setjmp -- makes a local written before the throw and read after
    indeterminate unless declared volatile (see begin_volatile_names). */
 int brk_wrapper_light(Compiler *c, int id);
+/* The break scope of one arm of a switch, whose landing hands the value to
+   the light wrapper `to` around the switch; t numbers the scope's names. */
+void emit_brk_arm_scope(int t, const char *to, Buf *b);
 int brk_wrapper_surely_light(Compiler *c, int id);
 int is_enum_stream_walk(Compiler *c, int id);
 int is_enum_pull_walk(Compiler *c, int id);
@@ -4003,6 +4008,10 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b);
 int scope_has_return(Compiler *c, int scope_idx);
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr);
 int emit_inline_call(Compiler *c, int id, Buf *b, int indent);
+/* The default arm of the switch call id takes between top-level def mi and
+   its overrides: mi's body spliced with the call's block, its value in
+   _t<rtmp>. 0, with nothing written, where the splice declines. */
+int emit_root_arm_splice(Compiler *c, int id, int mi, Repr slot, int rtmp, Buf *b);
 int emit_poly_recv_block_dispatch(Compiler *c, int id, Buf *b, int indent);
 int emit_poly_recv_block_value(Compiler *c, int id, Buf *b);
 int is_block_call(Compiler *c, int id);

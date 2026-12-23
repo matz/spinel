@@ -5548,6 +5548,12 @@ spinel: test/reject/super_freeze_reopened_hash.rb:5: `super` in a `freeze` metho
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
 == test/reject/super_freeze_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
+== test/reject/super_in_default_object_yielding_method.rb [default] rc=1
+spinel: test/reject/super_in_default_object_yielding_method.rb:12: a super in a parameter's default, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
+== test/reject/super_in_default_object_yielding_method.rb [promote] rc=1
+spinel: test/reject/super_in_default_object_yielding_method.rb:12: a super in a parameter's default, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
 == test/reject/super_in_reopened_exception_inspect.rb [default] rc=1
 spinel: test/reject/super_in_reopened_exception_inspect.rb:4: super in a reopened Exception method inspect, which reaches Object's or Kernel's method of the name, is not supported
 spinel: test/reject/super_in_reopened_exception_inspect.rb:6: unsupported puts argument: node N (CallNode `inspect`) recv=CallNode/ty17 argc=0
@@ -5602,6 +5608,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/super_value_object_yielding_method.rb [default] rc=1
+spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
+== test/reject/super_value_object_yielding_method.rb [promote] rc=1
+spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
 == test/reject/superclass_class_new_block_later.rb [default] rc=1
 spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later.rb [promote] rc=1

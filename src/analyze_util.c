@@ -5669,7 +5669,7 @@ static int yvt_callee_index_scan(Compiler *c, int cid);
    names are aliases in some class, each ask resolved thousands of sites,
    and the asks of a round resolved the same site over and over: the
    resolution was 10% of a sampled window late in the fixpoint. */
-static int *yci_ans; static unsigned *yci_stamp; static int yci_cap;
+static int *yci_ans, *yci_recv; static unsigned *yci_stamp; static int yci_cap;
 static unsigned yci_gen = 1; static unsigned long yci_edits = (unsigned long)-1;
 static int yvt_callee_index(Compiler *c, int cid) {
   if (cid < 0 || !infer_memo_usable()) return yvt_callee_index_scan(c, cid);
@@ -5677,8 +5677,9 @@ static int yvt_callee_index(Compiler *c, int cid) {
   if (edits != yci_edits || cid >= yci_cap) {
     if (cid >= yci_cap) {
       int cap = c->nt->count > cid + 1 ? c->nt->count : cid + 1;
-      free(yci_ans); free(yci_stamp);
+      free(yci_ans); free(yci_recv); free(yci_stamp);
       yci_ans = sp_xmalloc(sizeof(int) * (size_t)cap);
+      yci_recv = sp_xmalloc(sizeof(int) * (size_t)cap);
       yci_stamp = sp_xcalloc((size_t)cap, sizeof(unsigned));
       yci_cap = cap;
     }
@@ -5689,12 +5690,19 @@ static int yvt_callee_index(Compiler *c, int cid) {
   int rmi = yvt_callee_index_scan(c, cid);
   /* the scan's inferences may have moved the memo on (a type found, a
      local interned): an answer from before that is not kept */
-  if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_stamp[cid] = yci_gen; }
+  if (infer_memo_edits(c) == yci_edits) { yci_ans[cid] = rmi; yci_recv[cid] = nt_ref(c->nt, cid, "receiver"); yci_stamp[cid] = yci_gen; }
   return rmi;
 }
 /* The class `self.class`, or a class body's `self`, names at compile time; -1 for any other receiver. */
 static int yvt_self_class_ci(Compiler *c, int recv) {
   return nt_kind(c->nt, recv) == NK_SelfNode ? class_body_self_ci(c, recv) : self_class_static_ci(c, recv);
+}
+/* Is site `cid` known to call a method other than `mi`, which is no
+   initialize? Reads the kept callee alone, so that K methods of one name
+   asking each of the name's K sites do not read each site's fields. */
+static int yvt_kept_other(Compiler *c, int cid, int mi, int mi_init) {
+  return !mi_init && cid < yci_cap && yci_stamp[cid] == yci_gen && infer_memo_usable() &&
+         infer_memo_edits(c) == yci_edits && yci_ans[cid] != mi;
 }
 static int yvt_callee_index_scan(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
@@ -6167,6 +6175,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
   c->an.yvt_mi_init = mi_init; c->an.yvt_mi_init_mi = mi;
   for (int ii; (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
+    if (yvt_kept_other(c, cid, mi, mi_init) && (yci_recv[cid] < 0 || infer_type(c, yci_recv[cid]) != TY_POLY)) continue;
     if (!yvt_may_reach(c, ii, mi)) continue;
     /* skip calls inside method mi itself that hand its own block on, and,
        where the first site decides, those with a block of their own */
@@ -6211,9 +6220,11 @@ TyKind yield_value_type(Compiler *c, int mi) {
       if (ft == TY_VOID) ft = TY_NIL;
       /* (and a bound Method's wrapper, desugar_builtin_method_obj, whose
          `&__bam_b` is the block the Method's call is given: no site of its
-         own types it either) */
+         own types it either; and an override's that takes it as a proc may
+         be the block of a call that names the method it overrides) */
       int pf_here = ft == TY_UNKNOWN && emi >= 0 &&
-          (c->scopes[emi].is_proc_form || (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
+          (c->scopes[emi].is_proc_form || (!c->scopes[emi].yields && an_scope_overrides(c, emi)) ||
+           (c->scopes[emi].def_node >= 0 && nt_str(nt, c->scopes[emi].def_node, "bam_sym")));
       if (pf_here) pf_fwd = 1;
       if (first) {
         /* (a proc form's block is any caller's: boxed) */
@@ -6327,10 +6338,12 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
 
   const NodeTable *nt = c->nt;
   int n = 0;
+  int init = c->scopes[mi].name && is_initialize_name(c->scopes[mi].name);
   YvtIndex *y = yvt_get(c);
   YvtIt yit; yvt_it_init(c, &yit, mi);
   for (int ii; n < max && (ii = yvt_it_next(&yit)) >= 0; ) {
     int cid = y->ids[ii];
+    if (yvt_kept_other(c, cid, mi, init)) continue;
     int blk = nt_ref(nt, cid, "block");
     if (!yvt_may_reach(c, ii, mi)) continue;
     int fwd_args = y->fwd ? y->fwd[ii] : yvt_call_forwards_block(nt, cid);

@@ -473,6 +473,18 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   return rc;
 }
 
+/* Apple's clang moves a path it thinks unlikely, a write through nil among them, into a `.cold` function, and the
+   linker places those after sp_fiber_text_end, where a fault is not converted. common.mk gives the runtime the
+   same flag. Asked of the compiler: one that does not take the flag is not given it. */
+static int cc_splits_cold(const char *cc_cmd) {
+  static int answer = -1;
+  if (answer >= 0) return answer;
+  char q[1100];
+  snprintf(q, sizeof q, "%s -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1", cc_cmd);
+  answer = system(q) == 0;
+  return answer;
+}
+
 static int cc_is_clang(const char *cc_cmd) {
   static int answer = -1;
   if (answer >= 0) return answer;
@@ -1883,6 +1895,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      `target.send(method, *arguments, &block)`), each ending the build of
      its unit. Lifted, in clang's own spelling; gcc has no such limit. */
   if (cc_clang) s_add(cmd, "-fbracket-depth=4096 ");
+  if (cc_clang && target_apple && cc_splits_cold(o->cc_cmd)) s_add(cmd, "-Xclang -fno-split-cold-code ");
   /* With #line on, cc reports against the .rb -- but only the LINE is remapped.
      The column is the C one, and a whole Ruby line is emitted as one C line, so
      it routinely lands hundreds of columns past the end of the source line it

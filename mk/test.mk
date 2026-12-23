@@ -385,16 +385,19 @@ TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \
   -fmodule-file* | -fmodule-map-file* | -Xclang | -Xpreprocessor | -Xlinker | -Wp,*
+# Apple clang's pair (common.mk, CC_COLD_FLAGS) reads no file: it is taken out
+# of the words inspected. Another -Xclang option stays in them.
+TEST_COLD_PAIR := -Xclang -fno-split-cold-code
 TEST_OPENSSL_INCLUDE := $(if $(SPINEL_OPENSSL_LIBDIR),$(patsubst %/lib,%/include,$(SPINEL_OPENSSL_LIBDIR)))
 # The Makefile may export the Homebrew OpenSSL search path itself. Include
 # that directory's contents in the key. User-supplied search paths fall back.
 TEST_MANAGED_INCLUDE := $(filter $(TEST_OPENSSL_INCLUDE),$(CPATH))
 TEST_INCLUDE_ENV := $(strip $(filter-out $(TEST_MANAGED_INCLUDE),$(CPATH)) $(C_INCLUDE_PATH) $(SDKROOT))
 TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
-  for arg in $(CC); do \
+  for arg in $(subst $(TEST_COLD_PAIR),,$(CC)); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (-* | @* | *=*) printf 1; exit;; esac; \
   done; \
-  for arg in $(PCH_FLAGS); do \
+  for arg in $(subst $(TEST_COLD_PAIR),,$(PCH_FLAGS)); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) printf 1; exit;; esac; \
   done))
 TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) $(if $(filter clang,$(CC_KIND)),'$(subst ','\'',$(CURDIR))')))
@@ -416,7 +419,7 @@ TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS GEN
 TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS))
 .PHONY: test-pch-flags-check
 test-pch-flags-check:
-	@for arg in $(TEST_PCH_CHECKED_FLAGS); do \
+	@for arg in $(subst $(TEST_COLD_PAIR),,$(TEST_PCH_CHECKED_FLAGS)); do \
 	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
 	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS or SEC_FLAGS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
 	done

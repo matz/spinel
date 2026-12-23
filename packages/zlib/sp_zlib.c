@@ -915,6 +915,12 @@ static long sp_zlib_gzip_header(const unsigned char *p, size_t n) {
   return (long)i;
 }
 
+/* The codes of a gzip member's own errors, which zlib has no number for:
+   inflate_member in zlib.rb gives each its class under Zlib::GzipFile, and
+   raw_inflate the error of libz. SP_Z_GZ_ERROR is an input that ends early. */
+enum { SP_Z_GZ_ERROR = -101, SP_Z_GZ_NO_FOOTER = -102, SP_Z_GZ_CRC = -103, SP_Z_GZ_LENGTH = -104,
+       SP_Z_GZ_MAGIC = -105, SP_Z_GZ_METHOD = -106, SP_Z_GZ_FOOTER = -107 };
+
 /* Zlib.inflate / Zlib::Inflate#inflate. Returns NULL on a malformed stream;
    the Ruby side turns that into Zlib::DataError with sp_zlib_last_error. */
 const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR(src);
@@ -953,7 +959,19 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
   }
   else if (kind == SP_Z_GZIP) {
     long h = sp_zlib_gzip_header(p, n);
-    if (h < 0) { sp_zlib_err = "not in gzip format"; return NULL; }
+    if (h < 0) {
+      sp_zlib_code = SP_Z_GZ_ERROR;
+      if (n < 10) sp_zlib_err = "unexpected end of string";
+      else if (p[0] != 0x1f || p[1] != 0x8b) { sp_zlib_err = "not in gzip format"; sp_zlib_code = SP_Z_GZ_MAGIC; }
+      else if (p[2] != 8) {
+        static SP_TLS char msg[48];   /* (the error outlives the call) */
+        snprintf(msg, sizeof msg, "unsupported compression method %u", (unsigned)p[2]);
+        sp_zlib_err = msg;
+        sp_zlib_code = SP_Z_GZ_METHOD;
+      }
+      else sp_zlib_err = "unexpected end of string";
+      return NULL;
+    }
     off = (size_t)h;
     check = 2;
   }
@@ -970,8 +988,8 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
       sp_zlib_err = "out of memory";
       sp_zlib_code = -4;
     } else if (s.eof) {
-      sp_zlib_err = "buffer error";
-      sp_zlib_code = -5;
+      sp_zlib_err = check == 2 ? "unexpected end of file" : "buffer error";
+      sp_zlib_code = check == 2 ? SP_Z_GZ_ERROR : -5;
     } else {
       sp_zlib_err = "invalid or incomplete deflate data";
     }
@@ -980,7 +998,7 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
   /* The trailer follows the last deflate block, at the byte the inflate
      stopped on (the whole bytes its bit buffer read ahead are not yet
      used); bytes after the trailer are ignored, as CRuby's inflate ignores
-     them. A missing or truncated trailer is a BufError. */
+     them. A missing or truncated trailer is a BufError, or an error of GzipFile. */
   {
     size_t t = off + s.pos - (size_t)(s.bitcnt / 8);
     sp_zlib_used = t + (check == 1 ? 4 : check == 2 ? 8 : 0);
@@ -991,15 +1009,18 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
       want = ((uint32_t)p[t] << 24) | ((uint32_t)p[t + 1] << 16) | ((uint32_t)p[t + 2] << 8) | (uint32_t)p[t + 3];
     } else if (check == 2) {
       if (n < t + 8) {
-        free(o.p); sp_zlib_err = "buffer error"; sp_zlib_code = -5; return NULL;
+        free(o.p);
+        sp_zlib_err = n <= t ? "footer is not found" : "unexpected end of string";
+        sp_zlib_code = n <= t ? SP_Z_GZ_NO_FOOTER : SP_Z_GZ_FOOTER;
+        return NULL;
       }
       want = (uint32_t)p[t] | ((uint32_t)p[t + 1] << 8) | ((uint32_t)p[t + 2] << 16) | ((uint32_t)p[t + 3] << 24);
       uint32_t want_len = (uint32_t)p[t + 4] | ((uint32_t)p[t + 5] << 8) | ((uint32_t)p[t + 6] << 16) | ((uint32_t)p[t + 7] << 24);
       if (sp_zlib_crc32(0, o.p, o.len) != want) {
-        free(o.p); sp_zlib_err = "invalid compressed data -- crc error"; return NULL;
+        free(o.p); sp_zlib_err = "invalid compressed data -- crc error"; sp_zlib_code = SP_Z_GZ_CRC; return NULL;
       }
       if ((uint32_t)(o.len & 0xffffffffu) != want_len) {
-        free(o.p); sp_zlib_err = "invalid compressed data -- length error"; return NULL;
+        free(o.p); sp_zlib_err = "invalid compressed data -- length error"; sp_zlib_code = SP_Z_GZ_LENGTH; return NULL;
       }
       check = 0;
     }

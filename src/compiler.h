@@ -3591,6 +3591,7 @@ int        comp_chain_includes_core(Compiler *c, int cid, const char *mod);   /*
 int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's parent is Math or a program class that includes it */
 TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm);   /* analyze_infer.c: Float::INFINITY, Process::WNOHANG; TY_UNKNOWN for none */
 int        builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt);   /* analyze_infer.c: the builtins whose own constant nm a Class value reads */
+const char *local_static_builtin(Compiler *c, int node);   /* analyze_util.c: the builtin every write of a local assigns (`x = Float`), or NULL */
 const char *builtin_scoped_const_name_at(int i);   /* the i-th name builtin_scoped_const_type knows, of any builtin; NULL past the last */
 int        builtin_io_par(Compiler *c, int par_id);   /* analyze_infer.c: the IO or File a constant reference has as its name is the builtin, -1 for the name alone */
 int        const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const char *nm, int rk);   /* analyze_infer.c: const_get(name, false), and nil for a program class, IO and File */

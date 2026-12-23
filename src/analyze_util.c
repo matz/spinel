@@ -2841,6 +2841,30 @@ static int cvs_ci(Compiler *c, int node, const char **held, int nheld) {
   }
   return found;
 }
+/* The builtin class or module a local read holds at compile time: every
+   write of the local in its scope assigns the same builtin by its constant
+   (`x = Float`), its name; NULL where a write may hold anything else. */
+const char *local_static_builtin(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_kind(nt, node) == NK_LocalVariableReadNode ? nt_str(nt, node, "name") : NULL;
+  if (!vn) return NULL;
+  Scope *sc = comp_scope_of(c, node);
+  if (!sc) return NULL;
+  const char *found = NULL;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return NULL;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || nt_kind(nt, val) != NK_ConstantReadNode || const_node_class_index(c, val) >= 0) return NULL;
+    const char *bn = const_node_builtin_name(c, val);
+    if (!bn) bn = nt_str(nt, val, "name");
+    if (!bn || !(is_builtin_class_name(bn) || is_builtin_module_name(bn))) return NULL;
+    if (found && !sp_streq(found, bn)) return NULL;
+    found = bn;
+  }
+  return found;
+}
 /* The user class a class-valued receiver names at compile time: a constant
    (`Foo`, or the leaf of `Outer::Foo`) or a local that holds one class;
    -1 when it is only known at run time. */

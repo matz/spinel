@@ -4246,6 +4246,18 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
              each boxed where their types differ, builtin_owners_of_const) */
           const char *ow[16]; TyKind ot[16], bt;
           int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
+          /* (a local every write of which assigns the one builtin, `x = Float`: its constant, at compile time) */
+          const char *sb = no > 0 ? local_static_builtin(c, par_idc) : NULL;
+          for (int i = 0; sb && i < no; i++) {
+            if (!sp_streq(ow[i], sb)) continue;
+            char qn[192];
+            snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
+            if (ot[i] != TY_CLASS && sp_streq(ow[i], "Math") && emit_math_const(nm, b)) return 1;
+            if (emit_builtin_scoped_const(c, -1, ow[i], nm, b)) return 1;
+            const char *ecn = errno_canonical_name(qn);
+            emit_builtin_class_value(c, ecn ? ecn : qn, b);
+            return 1;
+          }
           if (no > 0) {
             int tr = ++g_tmp;
             buf_printf(b, "({ sp_Class _t%d = ", tk);
@@ -4594,7 +4606,17 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
   }
-  buf_printf(b, " default: break; } _t%d_r; })", tk);
+  /* (a builtin that holds the name: a value that is it, `v = Float; defined?(v::EPSILON)`, builtin_owners_of_const) */
+  const char *ow[16]; TyKind ot[16], bt;
+  int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
+  buf_puts(b, " default:");
+  for (int i = 0; i < no; i++) {
+    buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
+    emit_builtin_class_value(c, ow[i], b);
+    buf_printf(b, ")) _t%d_r = ", tk);
+    emit_defined_label(b, "constant"); buf_puts(b, ";");
+  }
+  buf_printf(b, " break; } _t%d_r; })", tk);
   return 1;
 }
 static int emit_defined_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {

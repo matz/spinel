@@ -132,6 +132,21 @@ void desugar_cext_decls(Compiler *c) {
         buf_printf(&b, "%s %s", mod ? "module" : "class", cn);
         if (parent) buf_printf(&b, " < %s", parent);
         buf_puts(&b, "\nend\n");
+      } else if (sp_streq(name, "__cext_struct")) {
+        if (ac < 3) need(c, site, ac, 3);
+        const char *cn = text(c, site, av[0]), *anonymous = text(c, site, av[1]);
+        path(c, site, cn); path(c, site, anonymous);
+        int q = c->n_cext_classes++;
+        c->cext_classes = sp_xrealloc(c->cext_classes, sizeof(CextClass) * (size_t)c->n_cext_classes);
+        c->cext_classes[q] = (CextClass){sp_xstrdup(cn), 0, ext, -1, site, sp_xstrdup(anonymous)};
+        buf_printf(&b, "%s = Struct.new(", cn);
+        for (int m = 3; m < ac; m++) {
+          if (m > 3) buf_puts(&b, ", ");
+          symbol(&b, text(c, site, av[m]));
+        }
+        buf_puts(&b, ")\n");
+        /* the bridge keeps the value of the constant Init bound it to, which this line defines */
+        if (boolean(c, site, av[2])) c->cext_extensions[ext].constants++;
       } else if (sp_streq(name, "__cext_method")) {
         need(c, site, ac, 6);
         const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);

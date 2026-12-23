@@ -108,6 +108,29 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "hung Init" => ['for (;;) {}', "exceeded 10 seconds"],
     "unknown API" => ['extern void unavailable(void); unavailable();', "unavailable"]
   }
+  # what Init defines on a class from rb_struct_define would be lost: each way is refused by its function's name
+  struct = 'VALUE s=rb_struct_define(NULL,"a",NULL); VALUE m=rb_define_module("M"); VALUE (*f)(ANYARGS)=(VALUE (*)(ANYARGS))Init_sample; '
+  {
+    "rb_define_method" => 'rb_define_method(s,"x",f,0);',
+    "rb_define_private_method" => 'rb_define_private_method(s,"x",f,0);',
+    "rb_define_singleton_method" => 'rb_define_singleton_method(s,"x",f,0);',
+    "rb_define_module_function" => 'rb_define_module_function(s,"x",f,0);',
+    "rb_define_alloc_func" => 'rb_define_alloc_func(s,(VALUE (*)(VALUE))Init_sample);',
+    "rb_define_alias" => 'rb_define_alias(s,"x","to_s");',
+    "rb_define_attr" => 'rb_define_attr(s,"x",1,0);',
+    "rb_include_module" => 'rb_include_module(s,m);',
+    "rb_extend_object" => 'rb_extend_object(s,m);',
+    "rb_undef_method" => 'rb_undef_method(s,"a");',
+    "rb_undef_alloc_func" => 'rb_undef_alloc_func(s);',
+    "rb_define_const" => 'rb_define_const(s,"X",Qnil);',
+    "rb_define_class_under" => 'rb_define_class_under(s,"C",rb_cObject);',
+    "rb_define_module_under" => 'rb_define_module_under(s,"C");',
+    "rb_define_class" => 'rb_define_class("C",s);',
+    "rb_class_new" => 'rb_class_new(s);',
+  }.each do |api, body|
+    api_named = %w[rb_define_class_under rb_define_module_under rb_define_class rb_class_new].include?(api) ? "rb_define_class/module" : api
+    refusals["#{api} on a Struct"] = [struct + body, "#{api_named}: a class from rb_struct_define takes no"]
+  end
   refusals.each do |label, (body, expected)|
     source = File.join(dir, "refused.c")
     File.write(source, "#include \"ruby.h\"\n#include <stdlib.h>\n#include <stdio.h>\n#include <time.h>\nvoid Init_sample(void) { #{body} }\n")

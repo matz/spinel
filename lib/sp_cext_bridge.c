@@ -154,6 +154,36 @@ VALUE rb_class_new(VALUE superclass) {
     snprintf(name, sizeof name, "SpinelCextAnonymous_%s_%zu", binding->name, next_anonymous++);
     return define_path(name);
 }
+/* the Struct classes Init defined and how many members each has, which rb_struct_new takes */
+typedef struct StructClass { VALUE klass; int members; struct StructClass *next; } StructClass;
+static StructClass *struct_classes;
+VALUE rb_struct_define(const char *name, ...) {
+    if (name) rb_raise(rb_eNotImpError, "a named Struct under Struct:: is not supported");
+    StructClass *s = malloc(sizeof *s);
+    if (!s) rb_raise(rb_eNoMemError, "Struct definition allocation failed");
+    va_list ap; va_start(ap, name);
+    for (s->members = 0; va_arg(ap, const char *); s->members++) {}
+    va_end(ap);
+    s->klass = rb_class_new(rb_cObject);
+    s->next = struct_classes; struct_classes = s;
+    return s->klass;
+}
+VALUE rb_struct_new(VALUE klass, ...) {
+    for (StructClass *s = struct_classes; s; s = s->next) {
+        if (s->klass != klass) continue;
+        VALUE values[15];
+        if (s->members > 15) break;
+        va_list ap; va_start(ap, klass);
+        for (int i = 0; i < s->members; i++) values[i] = va_arg(ap, VALUE);
+        va_end(ap);
+        return rb_funcallv(klass, rb_intern("new"), s->members, values);
+    }
+    rb_raise(rb_eNotImpError, "rb_struct_new of a class rb_struct_define did not make, or of over 15 members");
+}
+VALUE sp_cext_struct_get(VALUE value, int index) {
+    VALUE at = INT2FIX(index);
+    return rb_funcallv(value, rb_intern("[]"), 1, &at);
+}
 static void bind_function(VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");

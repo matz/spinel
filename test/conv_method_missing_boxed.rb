@@ -37,3 +37,23 @@ p [1, 2, 3, 4, 5][[N.new, 1][0]]
 t { "t" + [N.new, 1][0] } rescue p $!
 t { Integer([Q.new, 1][0]) } rescue p $!
 t { [1, 2][[Q.new, 1][0]] } rescue p $!
+
+# a method_missing that answers no to_r leaves Rational() its to_int
+class Ri
+  def to_int = 6
+  def method_missing(n, *a) = super
+end
+p Rational([Ri.new, 1][0], 2), Rational([Ri.new, 1][0])
+
+# a subclass's respond_to_missing? answers for the method_missing it inherits
+class Pm
+  def method_missing(n, *a) = n == :to_int ? 2 : super
+end
+class Cm < Pm
+  def respond_to_missing?(n, q = false) = false
+end
+[Pm.new, Cm.new].each do |o|
+  p Integer(o)
+rescue TypeError => e
+  puts e.message
+end

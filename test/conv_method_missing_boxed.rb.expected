@@ -10,3 +10,7 @@
 #<TypeError: no implicit conversion of N into String>
 #<TypeError: can't convert Q into Integer>
 #<TypeError: no implicit conversion of Q into Integer>
+(3/1)
+(6/1)
+2
+can't convert Cm into Integer

@@ -14960,7 +14960,9 @@ sp_RbVal sp_kernel_rational_obj_step(sp_RbVal v, int step) {
     if (!has_r && sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) return a;
     return v;
   }
-  if (!has_r || sp_obj_conv(v, 8, 0, &a) != 1) return v;
+  if (!has_r) return v;
+  if (sp_obj_conv(v, 8, 0, &a) != 1)   /* (a method_missing that answers no #to_r after all: #to_int, as step 0 asks) */
+    return sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a) ? a : v;
   if ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a)) return a;
   if (a.tag == SP_TAG_NIL) return v;
   const char *cn = sp_poly_class_name(v);

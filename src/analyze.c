@@ -13077,12 +13077,16 @@ static int desugar_conv_method_missing(Compiler *c) {
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
     int k = mm->class_id;
-    if (!mm->name || !sp_streq(mm->name, METHOD_MISSING_NAME) || mm->is_cmethod || mm->def_node < 0 ||
-        k < 0 || k >= c->nclasses) continue;
+    if (!mm->name || mm->is_cmethod || mm->def_node < 0 || k < 0 || k >= c->nclasses) continue;
+    /* (a respond_to_missing? of a class that inherits its method_missing answers for that class) */
+    if (!sp_streq(mm->name, METHOD_MISSING_NAME) &&
+        (!sp_streq(mm->name, RESPOND_TO_MISSING_NAME) || call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0)) continue;
     ClassInfo *ci = &c->classes[k];
     if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci)) continue;
+    /* (a reopened Object is a class's root, not a builtin it is a kind of) */
     int builtin = 0;
-    for (int r = k; r >= 0 && !builtin; r = c->classes[r].parent) builtin = is_builtin_reopen(c->classes[r].name);
+    for (int r = k; r >= 0 && !builtin; r = c->classes[r].parent)
+      builtin = is_builtin_reopen(c->classes[r].name) && (r == k || r != comp_core_class(c, CORE_OBJECT));
     if (builtin) continue;
     int rtm = call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0;
     for (int w = 0; conv_mm_names[w]; w++) {

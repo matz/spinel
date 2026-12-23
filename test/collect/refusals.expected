@@ -2116,6 +2116,8 @@ spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: s
 spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/class_superclass_method_call.rb [promote] rc=1
 spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/class_value_against_overridden_literal.rb [default] rc=0
+== test/reject/class_value_against_overridden_literal.rb [promote] rc=0
 == test/reject/class_value_ends_in_ivar_write.rb [default] rc=1
 spinel: test/reject/class_value_ends_in_ivar_write.rb:3: the value of a class or module definition whose body ends in a statement its value cannot be taken from: a write other than a constant's (`v = class K; @x = 1; end`), a declaration (`attr_reader`, `alias`, `private`), a body with `rescue`, or a constant's write in a definition nested in another's body or standing as an argument or an operand (`p(class K; X = 1; end)`)
 spinel: 1 refusal, nothing written

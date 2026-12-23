@@ -6403,6 +6403,47 @@ static void emit_float_rationalize_epsilon(Compiler *c, int node, Buf *b) {
   if (rationalize_eps_is_number(et)) emit_rationalize_eps_float(c, node, et, b);
   else { buf_puts(b, "({ "); emit_rationalize_eps_raise(c, node, b); buf_puts(b, " SP_FLT(0.0); })"); }
 }
+int value_never_a_class(Compiler *c, int node) {
+  if (repr_of(c, node).kind == RK_BOXED) return 0;
+  switch (nt_kind(c->nt, node)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
+  case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode: case NK_InterpolatedSymbolNode:
+  case NK_TrueNode: case NK_FalseNode: case NK_RegularExpressionNode: case NK_InterpolatedRegularExpressionNode:
+  case NK_ArrayNode: case NK_HashNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
+/* May a method of the program answer a comparison of a Class with such a value: a comparison or conversion
+   the program gives a class object, Module's line, or the class of such a value? */
+static int class_compare_search(Compiler *c, int id) {
+  static const char *const names[] = { "==", "!=", "===", "<=>", "=~", "to_str", "to_sym", "to_ary", "to_hash",
+                                       "method_missing", "respond_to_missing?", "respond_to?" };
+  static const char *const holders[] = { "Module", "Class", "Object", "Kernel", "BasicObject", "Comparable", "Numeric",
+                                         "Integer", "Float", "Rational", "Complex", "String", "Symbol", "Regexp",
+                                         "Array", "Hash", "TrueClass", "FalseClass" };
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    const char *cn = c->classes[ci].name;
+    int holds = 0;
+    /* (`class Class; ... end` in the program is Class__reopen) */
+    for (size_t h = 0; cn && h < sizeof holders / sizeof *holders; h++) {
+      size_t n = strlen(holders[h]);
+      holds |= !strncmp(cn, holders[h], n) && (!cn[n] || sp_streq(cn + n, "__reopen"));
+    }
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+      if (cplan_has_method(c, id, ci, names[i], CT_CMETHOD) || (holds && cplan_has_method(c, id, ci, names[i], CT_METHODS)))
+        return 1;
+  }
+  return 0;
+}
+int class_compare_overridden(Compiler *c, int id) {
+  /* (a refinement's method is there for the calls it is used in: asked at each) */
+  if (c->rf_on) return class_compare_search(c, id);
+  if (!c->class_cmp_held) c->class_cmp_held = class_compare_search(c, -1) ? 2 : 1;
+  return c->class_cmp_held == 2;
+}
+
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b) {
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (void)(");
   emit_boxed(c, arg, b); buf_printf(b, "), %d)", v);
@@ -14720,6 +14761,13 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
         return 1;
       }
+    }
+    /* a Class against a value no Class is equal to: Module#== is identity, and a number, a String and the
+       containers ask back only an operand that converts */
+    if (recv >= 0 && ((rt == TY_CLASS && value_never_a_class(c, argv[0])) ||
+                      (a0 == TY_CLASS && value_never_a_class(c, recv))) && !class_compare_overridden(c, id)) {
+      emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
+      return 1;
     }
     unsupported(c, id, "equality");
   }

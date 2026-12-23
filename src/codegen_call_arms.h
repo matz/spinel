@@ -466,6 +466,11 @@ typedef enum { FMT_DIRECT, FMT_BYTES, FMT_HANDLE } FormatHold;
 FormatHold str_format_hold(Compiler *c, int recv, int arg);
 int reopen_yields_container(Compiler *c, Scope *m);
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b);
+/* Is node a literal no Class is equal to: a number, a String, a Symbol, true or false, a Regexp, an
+   Array or a Hash? (A variable of such a kind may hold nil, as a Class slot may; a Range's === covers by
+   its ends.) */
+int value_never_a_class(Compiler *c, int node);
+int class_compare_overridden(Compiler *c, int id);
 int parse_named_format(const char *fmt, Buf *rew, const char **names, int *name_len, int maxn);
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b);
 void emit_re_opts_flags(Compiler *c, int argc, const int *argv, Buf *out);

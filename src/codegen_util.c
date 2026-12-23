@@ -3705,8 +3705,9 @@ const char *rename_local(const char *nm) {
    noise when the answer is "this is a documented limit". #2652 / #2667 / #2668 */
 __attribute__((noreturn)) void unsupported_feature(Compiler *c, int id, const char *msg) {
   if (g_unsup.probe) longjmp(g_unsup.recover, 1);
+  /* (the refusal is of node id, as the plan has it; the line printed is the one it is about) */
   refuse_at(c, id);
-  int ln; const char *file = unsup_pos(c, id, &ln);
+  int ln; const char *file = unsup_pos(c, cplan_refused_at(c, id), &ln);
   unsup_leave(file, ln, msg);
 }
 /* unsupported_feature for a check that can go on past a refusal (the
@@ -3920,7 +3921,7 @@ void refuse_from_plan(Compiler *c, int id, int from, const char *site) {
   const CallPlan p = cplan_refuse(c, id);
   if (p.dispatch != CP_REFUSE || p.rfrom != from) return;
   if (g_plan_check && !g_unsup.probe) cplan_served(site);
-  unsupported_feature(c, cplan_refused_at(c, id), p.msg);
+  unsupported_feature(c, id, p.msg);
 }
 
 /* A send with a runtime name, a runtime const_get and a binding call are

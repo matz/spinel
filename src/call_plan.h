@@ -150,7 +150,7 @@ typedef enum {
 } BsuperArm;
 /* The count super id passes where the builtin it reaches cannot take it (BSUP_ARITY), and CRuby's "expected"
    text into *exp; -1 where it can, or the owner's facts do not prove it */
-/* the node a refusal of call id names: the place the trace of an extended Hash or Array stopped, else the call */
+/* the node whose line a refusal of call id prints: the place the trace of an extended Hash or Array stopped, else the call */
 int cplan_refused_at(const Compiler *c, int id);
 int cplan_super_wrong_count(Compiler *c, int id, const char **exp);
 /* Does super id pass a count only the run gives (a bare super's rest or keywords, a splat) into a builtin whose

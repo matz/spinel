@@ -22912,7 +22912,8 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
        parameters take (a default, the block slot), as the binop dispatch binds them */
     char armself[160];
     if (bself && sp_streq(bself, "a")) snprintf(armself, sizeof armself, "a");
-    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
+    else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", bcase ? c->classes[k].name : dcn);
     const char *opnd = argbuf;
     Buf pre = {0}, args = {0};
     char raise[640];
@@ -23648,7 +23649,8 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     }
     char armself[160];
     if (boxed_self) snprintf(armself, sizeof armself, "%s", boxself);
-    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
+    else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", bcase ? c->classes[k].name : dcn);
     const char *arg = argbuf;
     Buf pre = {0}, args = {0};
     char raise[640];
@@ -24524,7 +24526,8 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     /* (a reopening of Object takes self boxed) */
     const int boxed_self = repr_self_boxed(c, mi);
     if (boxed_self) snprintf(armself, sizeof armself, "a");
-    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", dcn);
+    else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", dcn);
     const char *arg = argb;
     Buf pre = {0}, args = {0};
     char raise[640];

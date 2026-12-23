@@ -20670,6 +20670,26 @@ int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const Ela
   if (p0.seq < bl) p0.seq = bl;
   return lr_search_found(c, cls, sg, name, -1, p0, 0, 0, NULL, 0, &unsure, 0) == ELAB_NO;
 }
+/* See analyze.h. */
+int elab_class_after_call(Compiler *c, int id, int cls) {
+  ElabWindow w;
+  if (cls < 0 || elab_call_window(c, id, &w) != ELAB_YES || w.from.region < 0 || w.never || w.post || w.to.region != w.from.region) return 0;
+  return lr_live_from(c, cls, 1, w.from.region) >= w.to.seq;
+}
+/* See analyze.h. (The first statement that may run code of the program's, from where the call may first run on the class
+   on: the lookup there finds one, and no version of the chain takes it away.) */
+int elab_cmethod_before_call(Compiler *c, int id, int cls, const char *name) {
+  ElabWindow w;
+  ElabVersion vs[16];
+  if (cls < 0 || elab_call_window(c, id, &w) != ELAB_YES || w.from.region < 0) return 0;
+  LoadRecord *r = c->lrec;
+  int nv = elab_chain_versions(c, cls, 1, name, vs, 16), bl = lr_live_from(c, cls, 1, w.from.region), unsure = 0;
+  for (int i = 0; i < nv; i++) if (vs[i].v->kind != LR_DEF) return 0;
+  if (nv < 1 || nv >= 16 || bl < 0) return 0;
+  int from = w.from.seq > bl ? w.from.seq : bl, lo = from + 1, hi = w.to.seq;
+  while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, from, mid) > 0) hi = mid; else lo = mid + 1; }
+  return lr_search_found(c, cls, 1, name, -1, (LoadPoint){ w.from.region, lo - 1, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;
+}
 /* Is statement n of a class body a def, or an attr_* of literal names, an include or a visibility word on constants and
    literal names, which runs no code of the program's? */
 static int lr_plain_decl(Compiler *c, int n) {

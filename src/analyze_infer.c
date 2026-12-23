@@ -9659,7 +9659,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
           TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
           if (uret != rty) uret = TY_POLY;
         }
-        if (!splat && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2 && uret != TY_BOOL)
+        if (((!splat && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2) || cplan_asks_respond_to_missing(c, id)) &&
+            uret != TY_BOOL)
           uret = TY_POLY;
         *out = uret == TY_UNKNOWN ? TY_POLY : uret;
         return 1;
@@ -13916,6 +13917,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
         own = 1;
     if (!own) return TY_BOOL;
   }
+  /* ...and its ask of respond_to_missing?: a class with no such hook answers Kernel's false, beside another class's
+     hook that answers no Boolean */
+  if (recv >= 0 && rt == TY_POLY && cplan_asks_respond_to_missing(c, id))
+    for (int k = 0; k < c->nclasses; k++) {
+      int mi = call_target(c, id, k, name, CT_CMETHOD, NULL);
+      if (mi >= 0 && c->scopes[mi].ret != TY_BOOL) return TY_POLY;
+    }
   /* The call on that widened yield is a boxed carrier too, whatever the
      builtin answers on a poly receiver: each site emits its own kind's
      result (an sp_IntArray from one site's sort, an sp_StrArray from the

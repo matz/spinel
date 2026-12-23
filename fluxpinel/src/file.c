@@ -1388,6 +1388,21 @@ static int fx_file_foreach_enum(const FxClass *k, int argc, sp_RbVal *argv, sp_R
   return 1;
 }
 
+/* Kernel#open(path, mode = "r", perm = 0666, **opts): the to_open of the
+   first argument when it has one, else File.open. The block takes the
+   value. */
+static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk) {
+  if (argc == 0) fx_arity_error(argc, 1, 2, 0);
+  if (!fx_is_string(argv[0])) {
+    if (sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_open")), sp_box_bool(1)))) {
+      sp_RbVal v = fx_send(argv[0], "to_open", argc - 1, argv + 1);
+      return blk ? fx_yield(blk, 1, &v) : v;
+    }
+    if (fx_is_integer(argv[0])) sp_raise_cls("TypeError", "no implicit conversion of Integer into String");
+  }
+  return fx_send_b(fx_class_box(fx_builtin("File")), "open", argc, argv, blk);
+}
+
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
   if (!blk && FX_IS("foreach") && fx_file_foreach_enum(k, argc, argv, out)) return 1;

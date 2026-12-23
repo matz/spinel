@@ -1143,7 +1143,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                   : ht->kind == FX_TR_TOP && ht->levels ? "<top (required)>"
                   : ht->kind == FX_TR_BLOCK ? ht->cls : NULL;
   fx_frame_tag(&bf, FX_TR_BLOCK, bf.method, top, b->node, bf.self.tag == SP_TAG_CLASS, lv);
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, m && m->kind == FX_M_PROC && m->r2k && *m->r2k, mblk);
+  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {

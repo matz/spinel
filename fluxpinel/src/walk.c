@@ -2303,6 +2303,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
      program below it (`to_a` in a method of class Opts < Struct) */
   if (fx_is_fx_object(self) && fx_record_own(self, name, argc, argv, blk, &out)) return out;
   if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self)) && fx_enum_core(self, name, argc, argv, blk, &out)) return out;
+  /* singleton_class of self in a method of an object */
+  if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);

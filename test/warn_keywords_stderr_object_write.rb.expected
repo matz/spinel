@@ -1,0 +1,34 @@
+nil
+side first
+side second
+side off
+side msg
+side msg2
+side experimental
+side late
+"unknown category: nope"
+"string contains null byte"
+side quiet
+side bad
+"unknown category: nope"
+["warn_keywords_stderr_object_write.rb:24: warning: zero\n"]
+["warn_keywords_stderr_object_write.rb:25: warning: a\nb\n"]
+["warn_keywords_stderr_object_write.rb:26: warning: x\ny\n"]
+["warn_keywords_stderr_object_write.rb:27: warning: "]
+["warn_keywords_stderr_object_write.rb:28: warning: first\nsecond\n\n"]
+["cat\n"]
+["on\n"]
+["warn_keywords_stderr_object_write.rb:33: warning: both\n"]
+["dynamic\n"]
+["s1\ns2\n"]
+["head\ns1\ns2\ntail\n"]
+["s1\ns2\n"]
+["fwd\ned\n"]
+["msg\nmsg2\n"]
+["cat nil\n"]
+["cat :experimental\n"]
+["warn_keywords_stderr_object_write.rb:72: warning: level one\n"]
+["warn_keywords_stderr_object_write.rb:73: warning: level two\n"]
+"warn_keywords_stderr_object_write.rb:78: warning: into sio\nl1\nl2\n"
+0
+"warn_keywords_stderr_object_write.rb:83: warning: moved\n"

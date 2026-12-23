@@ -951,25 +951,17 @@ NT_COLD const char *nt_str_cold(const SpNode *nd, const char *key, unsigned d) {
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val;
   return NULL;
 }
-NT_COLD const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
+NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
-  return nt_str_cold(&nt->nodes[id], key, d);
-}
-NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
+  const SpNode *nd = &nt->nodes[id];
   if (nt_is_name_key(key)) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return NULL;
-    SpSymId sid = nt->nodes[id].name_sym;
+    SpSymId sid = nd->name_sym;
     return sid ? nt->sym_cstr[sid] : NULL;
   }
   unsigned short cf = nt_str_cflag(key);
-  if (cf) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count || !(nt->nodes[id].cflags & cf)) return NULL;
-    return nt_str_cold(&nt->nodes[id], key, sp_field_disc(key));
-  }
-  return nt_str_d(nt, id, key, sp_field_disc(key));
+  if (cf && !(nd->cflags & cf)) return NULL;
+  return nd->ns ? nt_str_cold(nd, key, sp_field_disc(key)) : NULL;
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
@@ -979,22 +971,16 @@ NT_COLD size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val_len;
   return 0;
 }
-NT_COLD size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
-  if (id < 0 || id >= nt->count) return 0;
-  return nt_str_len_cold(&nt->nodes[id], key, d);
-}
 NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
+  if (id < 0 || id >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[id];
   if (nt_is_name_key(key)) {
-    if (id < 0 || id >= nt->count) return 0;
-    SpSymId sid = nt->nodes[id].name_sym;
+    SpSymId sid = nd->name_sym;
     return sid ? nt->sym_len[sid] : 0;
   }
   unsigned short cf = nt_str_cflag(key);
-  if (cf) {
-    if (id < 0 || id >= nt->count || !(nt->nodes[id].cflags & cf)) return 0;
-    return nt_str_len_cold(&nt->nodes[id], key, sp_field_disc(key));
-  }
-  return nt_str_len_d(nt, id, key, sp_field_disc(key));
+  if (cf && !(nd->cflags & cf)) return 0;
+  return nd->ns ? nt_str_len_cold(nd, key, sp_field_disc(key)) : 0;
 }
 /* Whether the string field `key` is `lit` over its whole stored length: a
    value with an embedded NUL (`:"half\0x"`) is another string. */
@@ -1034,55 +1020,31 @@ NT_COLD long long nt_int_cold(const SpNode *nd, const char *key, unsigned d, lon
     if (nd->i[j].disc == d && sp_streq(nd->i[j].key, key)) return nd->i[j].val;
   return dflt;
 }
-NT_COLD long long nt_int_d(const NodeTable *nt, int id, const char *key, unsigned d, long long dflt) {
+NT_INLINE long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return dflt;
-  return nt_int_cold(&nt->nodes[id], key, d, dflt);
-}
-NT_INLINE long long nt_int(const NodeTable *nt, int id, const char *key, long long dflt) {
+  const SpNode *nd = &nt->nodes[id];
   int ps = nt_pos_slot(key);
-  if (ps >= 0) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return dflt;
-    const SpNode *nd = &nt->nodes[id];
-    return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
-  }
+  if (ps >= 0) return (nd->posmask >> ps) & 1 ? nd->pos[ps] : dflt;
   int cs = nt_cflag_slot(key);
-  if (cs >= 0) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return dflt;
-    const SpNode *nd = &nt->nodes[id];
-    return (nd->cmask >> cs) & 1 ? (long long)((nd->cflags >> cs) & 1) : dflt;
-  }
+  if (cs >= 0) return (nd->cmask >> cs) & 1 ? (long long)((nd->cflags >> cs) & 1) : dflt;
   if (nt_key_eq(key, "decl")) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return dflt;
-    const SpNode *nd = &nt->nodes[id];
     if (nd->himask & NT_HI_DECL) return (long long)nd->decl;
     return nd->ni ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
   }
   if (nt_key_eq(key, "depth")) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return dflt;
-    const SpNode *nd = &nt->nodes[id];
     if (nd->himask & NT_HI_DEPTH) return (long long)nd->depth;
     return nd->ni ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
   }
   if (nt_key_eq(key, "value")) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return dflt;
-    const SpNode *nd = &nt->nodes[id];
     if (nd->himask & NT_HI_VALUE) return nd->hval;
     return ((nd->himask & NT_HI_FLAGS) && nd->ni) ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
   }
   if (nt_key_eq(key, "flags")) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return dflt;
-    const SpNode *nd = &nt->nodes[id];
     if (nd->himask & NT_HI_FLAGS) return nd->hval;
     return ((nd->himask & NT_HI_VALUE) && nd->ni) ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
   }
-  return nt_int_d(nt, id, key, sp_field_disc(key), dflt);
+  return nd->ni ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
 }
 /* PM_PARAMETER_FLAGS_REPEATED_PARAMETER (bit 2 of a parameter node's
    "flags"): the node repeats a name an earlier parameter of the same list
@@ -1278,24 +1240,21 @@ NT_INLINE int nt_hot_ref_slot(const char *key) {
   if (nt_key_eq(key, "value"))      return 5;
   return -1;
 }
-NT_COLD int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
-  NT_WORK();
-  if (id < 0 || id >= nt->count) return -1;
-  const SpNode *nd = &nt->nodes[id];
+NT_COLD int nt_ref_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->nr; j++)
     if (nd->r[j].disc == d && sp_streq(nd->r[j].key, key)) return nd->r[j].ref;
   return -1;
 }
 NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
+  NT_WORK();
+  if (id < 0 || id >= nt->count) return -1;
+  const SpNode *nd = &nt->nodes[id];
   int hs = nt_hot_ref_slot(key);
   if (hs >= 0) {
-    NT_WORK();
-    if (id < 0 || id >= nt->count) return -1;
-    const SpNode *nd = &nt->nodes[id];
     if ((nd->rmask >> hs) & 1) return nd->href[hs];
     if (nd->nr < 249) return -1;
   }
-  return nt_ref_d(nt, id, key, sp_field_disc(key));
+  return nd->nr ? nt_ref_cold(nd, key, sp_field_disc(key)) : -1;
 }
 /* The node that names a slot. A constant path assignment carries
    the path on its target, other writes carry the name themselves. */
@@ -1326,26 +1285,17 @@ NT_COLD const int *nt_arr_cold(const SpNode *nd, const char *key, unsigned d, in
     }
   return NULL;
 }
-NT_COLD const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
+NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
   NT_WORK();
   if (out_n) *out_n = 0;
   if (id < 0 || id >= nt->count) return NULL;
-  return nt_arr_cold(&nt->nodes[id], key, d, out_n);
-}
-NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *out_n) {
+  const SpNode *nd = &nt->nodes[id];
   unsigned tag = nt_hot_arr_tag(key);
-  if (tag) {
-    NT_WORK();
-    if (out_n) *out_n = 0;
-    if (id < 0 || id >= nt->count) return NULL;
-    const SpNode *nd = &nt->nodes[id];
-    if ((unsigned)(nd->himask & NT_HARR_MASK) == (tag << NT_HARR_SHIFT)) {
-      if (out_n) *out_n = nd->harr_n;
-      return nd->harr;
-    }
-    return nd->na ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
+  if (tag && (unsigned)(nd->himask & NT_HARR_MASK) == (tag << NT_HARR_SHIFT)) {
+    if (out_n) *out_n = nd->harr_n;
+    return nd->harr;
   }
-  return nt_arr_d(nt, id, key, sp_field_disc(key), out_n);
+  return nd->na ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
 }
 /* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
    setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */

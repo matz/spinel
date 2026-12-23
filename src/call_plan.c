@@ -5707,10 +5707,12 @@ static int ct_pin_for(const Compiler *c, int id, const char *name) {
 /* ...the one of them for a receiver of class cls, where the call has a pin per class (a boxed receiver's Method
    wrapper, bam_pin_class_arms): the pin to a method of a class cls is at or below, none for a class no pin is of */
 static int ct_pin_for_cls(Compiler *c, int id, const char *name, int cls) {
-  if (id < 0 || !nt_int(c->nt, id, "bam_cls_pins", 0)) return ct_pin_for(c, id, name);
   const struct VerPin *p = ct_pin_find(c, id);
-  const char *own = p ? nt_str(c->nt, id, "name") : NULL;
-  if (!own || !sp_streq(own, name) || cls < 0) return -1;
+  if (!p) return -1;
+  const char *own = nt_str(c->nt, id, "name");
+  if (!own || !sp_streq(own, name)) return -1;
+  if (!nt_int(c->nt, id, "bam_cls_pins", 0)) return p->scope;
+  if (cls < 0) return -1;
   const struct VerPin *lo = p, *hi = p, *end = c->ver_pins + c->nver_pins;
   while (lo > c->ver_pins && lo[-1].node == id) lo--;
   while (hi + 1 < end && hi[1].node == id) hi++;
@@ -11651,7 +11653,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     ml->kind = ML_BUILTIN;
     r = -1;
   }
-  else if (id >= 0 && nt_int(c->nt, id, "index_ctor", 0) && ct_pin_for(c, id, name) == CT_PIN_BUILTIN) {
+  else if (id >= 0 && ct_pin_for(c, id, name) == CT_PIN_BUILTIN && nt_int(c->nt, id, "index_ctor", 0)) {
     ml->kind = ML_NONE;
     r = -1;
   }

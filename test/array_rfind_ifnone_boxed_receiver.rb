@@ -10,3 +10,9 @@ calls = 0
 p a.rfind(-> { calls += 1; :miss }) { |v| v > 9 }
 p calls
 p [1, 2, 3].rfind(-> { 0 }) { |v| v > 3 }
+# ...and stored blockless, its each walks with the same ifnone
+e = a.rfind(-> { 0 })
+p e.each { |v| false }
+p e.each { |v| v > 1 }
+t = [1, 2, 3].rfind(-> { :typed })
+p t.each { |v| v > 5 }

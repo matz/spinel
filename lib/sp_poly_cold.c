@@ -12689,6 +12689,8 @@ sp_RbVal sp_poly_hash_shift(sp_RbVal v) {
 sp_RbVal sp_poly_hash_replace(sp_RbVal recv, sp_RbVal src, int keep_default) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(src);
   if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
+  /* (any other source converts through its #to_hash, after the frozen check, as CRuby's to_hash does) */
+  if (src.tag != SP_TAG_NIL && (src.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(src.cls_id))) src = sp_kw_splat_conv(src, 0);
   if (src.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(src.cls_id))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(src)));
   if (recv.v.p == src.v.p) return recv;

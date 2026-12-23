@@ -1,0 +1,8 @@
+no implicit conversion of nil into Hash
+{a: 1, mm: 1}
+{mm: 1}
+{a: 1, two: 1}
+no implicit conversion of Deny into Hash
+false
+{priv: 1}
+{a: 1, priv: 1}

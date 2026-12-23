@@ -92,6 +92,7 @@ int cvar_holder_unset(const Compiler *c, const HolderRef *h);
    read of such a class variable (cvar_holder_unset), or an op-write or
    `&&=` that starts with that read? */
 int cvar_read_raises(const Compiler *c, int node);
+int cvar_read_may_raise(const Compiler *c, int node);   /* ...or may, where it runs */
 /* The object ivar node `node` names, by the one rule the analysis and the
    emitters share: an instance of *cid (IVS_INST) inside an
    instance_eval/exec splice (the receiver's class: the analysis's map for

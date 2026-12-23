@@ -77,9 +77,9 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
   switch (nk) {
     /* a class variable reads its slot, as an ivar does; one no write
        declares raises NameError there, as an unset constant does below
-       (cvar_read_raises) */
+       (cvar_read_raises); one that may be unset likewise (cvar_read_may_raise) */
     case NK_ClassVariableReadNode:
-      return !cvar_read_raises(c, id);
+      return !cvar_read_may_raise(c, id);
     /* a constant the program defines reads its static (`cst_NAME`, see
        emit_constant_expr), as an ivar or class variable read does; one read
        during its own Class.new init can raise, and any other spelling (a

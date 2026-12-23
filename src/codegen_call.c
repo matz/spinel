@@ -20621,14 +20621,25 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
    private method. Emits the raise as an expression and answers 1 when the
    call is refused; the receiver still evaluates for its effects, and the
    never-taken comma value keeps the expression's static type. */
+/* Does a raise stage call arguments argv[0..argc) for NoMethodError#args, as CRuby's args holds them: the positional
+   ones, then a trailing `k: v` list as one Hash? Not a splat, a `**h` (which adds nothing where it is empty), a block
+   argument or `...`, whose list only the run tells */
+static int raise_args_staged(const NodeTable *nt, const int *argv, int argc) {
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  if (!argc || nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) return 1;
+  int ne = 0; const int *el = nt_arr(nt, argv[argc - 1], "elements", &ne);
+  for (int i = 0; i < ne; i++) if (nt_kind(nt, el[i]) != NK_AssocNode) return 0;
+  return ne > 0;
+}
 /* Open a visibility raise and retain its receiver and argument list
    across operand evaluation. The caller stages them with the message. */
 static int emit_vis_operands(Compiler *c, int id, int vrecv, Buf *args, Buf *b) {
   const NodeTable *nt = c->nt;
   /* emit_raise_operands keeps each prelude with its operand. Only
-     plain positional arguments have a known slot per operand. */
+     positional arguments and a list of literal keywords have a known slot
+     per operand (raise_args_staged). */
   int vac = 0; const int *vav = call_args(nt, id, &vac);
-  int staged = !nt_argv_has(nt, vav, vac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  int staged = raise_args_staged(nt, vav, vac);
   int tv = ++g_tmp, t0 = g_tmp + 1;
   g_tmp += vac;
   buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = ", tv);

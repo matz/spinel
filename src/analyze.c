@@ -54035,7 +54035,9 @@ static void an_phase_class_structure(Compiler *c) {
       const char *pn = (par >= 0 &&
                         nt_kind(nt, par) == NK_ConstantReadNode)
                        ? nt_str(nt, par, "name") : NULL;
-      if (pn && sp_streq(pn, "Struct")) {
+      /* (a node nothing holds is one the compiler made, a C extension's `Struct.const_get`, not one the program
+         wrote) */
+      if (pn && sp_streq(pn, "Struct") && comp_parent_map(c)[id] >= 0) {
         int ln = (int)nt_int(nt, id, "node_line", 0);
         const char *file = nt->source_file ? nt->source_file : "source.rb";
         fprintf(stderr, "spinel: %s:%d: the Struct::Name constant path is not supported "

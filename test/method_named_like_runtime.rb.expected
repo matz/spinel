@@ -1,0 +1,19 @@
+[:obj, 1]
+[:ivars]
+[:set, 0, 1]
+:uplus
+:cur
+:lc
+:al
+:sk
+:lc
+:uplus
+:cur
+[:set, 1, 2]
+[:loud, [:ivars]]
+[1]
+2
+3
+[mine, mine]
+4
+5

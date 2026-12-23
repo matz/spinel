@@ -41328,6 +41328,8 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         int tmi = call_target(c, id, c->toplevel_includes[k], cn, 0, NULL);
         if (tmi >= 0 && tmi != mi) changed |= mark_nullable_params_of_call(c, id, tmi);
       }
+    else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 && class_body_self_cmethod(c, id, recv, cn) >= 0)
+      changed |= mark_nullable_params_of_call(c, id, class_body_self_cmethod(c, id, recv, cn));
     /* a class value, boxed or not (`[Q, R].each { |o| o.cm(k: nil) }`),
        binds the class method of the name any class has */
     else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 &&

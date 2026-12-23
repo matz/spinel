@@ -3040,6 +3040,9 @@ int        class_var_static_ci(Compiler *c, int node);  /* local holding one cla
 int        class_recv_static_ci(Compiler *c, int node); /* constant or local naming one class, or self in a class body */
 int        class_ivar_static_ci(Compiler *c, int node); /* ivar read in an instance method holding one class const (analyze_util.c) */
 int        class_body_self_ci(Compiler *c, int node);   /* the class a class body's self is (analyze_util.c) */
+/* the class method call id runs on a class body's self, recv: that one class's, not each class's of the
+   name; -1 for another receiver or none (analyze_util.c) */
+int        class_body_self_cmethod(Compiler *c, int id, int recv, const char *name);
 /* The Struct or Data class a class method call's receiver names at compile
    time: as class_recv_static_ci reads it, or `self` in a class method of
    the class (a version entry's else arm); -1 for none */

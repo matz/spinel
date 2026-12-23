@@ -14185,7 +14185,10 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
        under ruby/spec's `$~.should`): leave it to the Object reopening
        dispatch, which boxes the receiver -- a nil $~ included -- instead of
        refusing it as a MatchData method this table lacks */
-    else if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0) {
+    else if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
+             /* (a name MatchData does not have at all raises NoMethodError
+                when the call runs, emit_unresolved_call) */
+             cplan_missing_value_method(c, id, TY_MATCHDATA, name)) {
       free(rs.p);
       return 0;
     }

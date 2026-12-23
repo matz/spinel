@@ -6112,6 +6112,44 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
   if (framed) elab_plan_leave(c);
   return r;
 }
+/* The same question for the handle kinds. CRuby's method tables hold some
+   of them under their full name (Thread::Mutex) where a program writes the
+   short one, so both are asked. A kind that stands for two classes (a Queue
+   or SizedQueue, an IO or File) must lack the name in both, and a class the
+   table does not hold proves nothing. A TY_IO value can also be a socket, so
+   there the name must be one no builtin class has. A name CRuby's class does
+   have is a gap of the compiler's and stays a refusal. */
+static int missing_on_handle(Compiler *c, int id, TyKind rt, const char *name) {
+  const char *cls = NULL, *full = NULL, *twin = NULL, *twin_full = NULL;
+  switch (rt) {
+    case TY_FIBER: cls = "Fiber"; break;
+    case TY_THREAD: cls = "Thread"; break;
+    case TY_QUEUE: cls = "Queue"; full = "Thread::Queue";
+                   twin = "SizedQueue"; twin_full = "Thread::SizedQueue"; break;
+    case TY_MUTEX: cls = "Mutex"; full = "Thread::Mutex"; break;
+    case TY_CONDVAR: cls = "ConditionVariable"; full = "Thread::ConditionVariable"; break;
+    case TY_PROC: case TY_CURRY: cls = "Proc"; break;
+    case TY_RANDOM: cls = "Random"; break;
+    case TY_IO: cls = "IO"; twin = "File"; break;
+    case TY_DIR: cls = "Dir"; break;
+    case TY_MATCHDATA: cls = "MatchData"; break;
+    case TY_BIGINT: cls = "Integer"; break;
+    case TY_TIME_RANGE: case TY_OBJ_RANGE: cls = "Range"; break;
+    default: return 0;
+  }
+  if (rt == TY_IO && builtin_method_known_any(name)) return 0;
+  if (cplan_root_method(c, id, "Object", name, NULL) >= 0 ||
+      cplan_root_method(c, id, "Object", METHOD_MISSING_NAME, NULL) >= 0) return 0;
+  const char *classes[][2] = { { cls, full ? full : cls }, { twin, twin_full ? twin_full : twin } };
+  for (int i = 0; i < 2 && classes[i][0]; i++) {
+    if (!builtin_method_table_has(classes[i][1]) || builtin_method_answers(classes[i][1], name, 0) ||
+        builtin_method_known(classes[i][0], name)) return 0;
+    for (int j = 0; j < 2; j++)
+      if (cplan_builtin_overridden(c, classes[i][j], name) ||
+          cplan_builtin_overridden(c, classes[i][j], METHOD_MISSING_NAME)) return 0;
+  }
+  return !builtin_object_method_known(name);
+}
 /* TY_METHOD carries both Method and UnboundMethod. Only a name
    missing from both surfaces can raise unconditionally. A reopening
    or a program method_missing may still answer it. */
@@ -6131,7 +6169,8 @@ int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name)
     return 1;
   }
   const char *cls = rt == TY_TIME ? "Time" : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? "Exception" : NULL;
-  return cls && !builtin_method_known(cls, name) && !builtin_object_method_known(name);
+  if (cls) return !builtin_method_known(cls, name) && !builtin_object_method_known(name);
+  return missing_on_handle(c, id, rt, name);
 }
 
 /* See call_plan.h. */

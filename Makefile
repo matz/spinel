@@ -4055,6 +4055,12 @@ ENGINE_ABSENT_GUARDS_LIMIT ?= 2.6
 # kept until the outermost def ask ends (lr_asked_drop). The limit sits
 # between them.
 HELD_CODE_ASKS_LIMIT ?= 2.3
+# N methods of five `k.class_eval { }` each, k a class only the run knows
+# (test/scale/class_value_class_evals.sh), compiled to C at N=200 and N=400:
+# each call asks whether the program defines a class_eval of its own, in every
+# round. Read off every node of the program that made the whole compile's work
+# 2.50x; asked once for a name in a pass it is 2.02x (program_defines_eval).
+CLASS_VALUE_CLASS_EVALS_LIMIT ?= 2.25
 # N classes with a method `score` each (half on a parent class with a
 # subclass) and N reading calls of another class's `score`
 # (test/scale/unread_name_sites.sh), compiled to C at N=200 and N=400: the
@@ -4379,6 +4385,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen held_code_asks 100 hca1.rb; gen held_code_asks 200 hca2.rb; \
 	hcaa=$$(sws an_desugar_register -c -o "$$tmp/hca1.c" "$$tmp/hca1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	hcab=$$(sws an_desugar_register -c -o "$$tmp/hca2.c" "$$tmp/hca2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen class_value_class_evals 200 cce1.rb; gen class_value_class_evals 400 cce2.rb; \
+	ccea=$$(sw -c -o "$$tmp/cce1.c" "$$tmp/cce1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	cceb=$$(sw -c -o "$$tmp/cce2.c" "$$tmp/cce2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen unread_name_sites 200 uns2.rb; gen unread_name_sites 400 uns4.rb; \
 	unsa=$$(sws an_unread_returns -c -o "$$tmp/uns2.c" "$$tmp/uns2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	unsb=$$(sws an_unread_returns -c -o "$$tmp/uns4.c" "$$tmp/uns4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4627,6 +4636,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$hcaa" -v b="$$hcab" -v lim="$(HELD_CODE_ASKS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: held-code ask work at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the load record walked the program's stored code, or asked what the runtime calls back, again for each body a def ask reads: see lr_asked_drop)"; exit 1; }; \
+	awk -v a="$$ccea" -v b="$$cceb" -v lim="$(CLASS_VALUE_CLASS_EVALS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: class_eval on a class value work at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (program_defines_name scanned every node for each class_eval on a class value)"; exit 1; }; \
 	awk -v a="$$unsa" -v b="$$unsb" -v lim="$(UNREAD_NAME_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: unread-returns work at 2x the methods of a name and its reading calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (cplan_value_may_reach scanned every class for a method's class family per reading call)"; exit 1; }; \

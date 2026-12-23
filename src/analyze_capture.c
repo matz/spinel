@@ -73,9 +73,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   if (nt_is_lvar_kind(ty_k)) aname_add(out, nt_str(c->nt, id, "name"));
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
-  if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
-       (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
+  if (an_reads_implicit_block(c->nt, id)) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
       aname_add(out, ys->blk_param);
@@ -195,40 +193,55 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
-    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
-    if (rt == TY_PROC) return 1;
+    /* Proc and Method calls likewise materialize a forwarded block. */
+    if (rt == TY_PROC || (rt == TY_METHOD && is_method_block_call(nt_str(nt, nid, "name")))) return 1;
   }
   return 0;
 }
 
-/* `recv.new` (call id) with recv naming a class: 1, with the initialize it
-   runs there in *init (cplan_hook_target; -1 for none). 0 for any other
-   receiver. */
-static int an_const_new_init(Compiler *c, int id, int recv, int *init) {
-  int rk = recv >= 0 ? nt_kind(c->nt, recv) : -1;
-  if (!nt_is_const_ref_kind(rk)) return 0;
-  int ci = const_node_class_index(c, recv);
-  if (ci < 0) return 0;
-  *init = cplan_hook_target(c, id, ci, "initialize", NULL);
-  return 1;
+/* The method proc form `s` was cloned from, or -1. */
+int proc_form_source(Compiler *c, int s) {
+  const Scope *pf = &c->scopes[s];
+  return pf->is_proc_form ? pf->pf_source - 1 : -1;
+}
+/* Is `new` call `id`, which runs yielding initialize `initm`, a step of a
+   cycle of constructors (mark_ctor_cycles)? Its own scope, or the method a
+   clone holding it was made from, is on the same cycle as initm. */
+int ctor_site_on_cycle(Compiler *c, int id, int initm) {
+  if (initm < 0 || initm >= c->nscopes || !c->scopes[initm].ctor_cycle) return 0;
+  int s = id >= 0 && id < c->nt->count ? c->nscope[id] : -1;
+  if (s >= 0 && s < c->nscopes && c->scopes[s].is_proc_form) s = proc_form_source(c, s);
+  return s >= 0 && s < c->nscopes && c->scopes[s].ctor_cycle == c->scopes[initm].ctor_cycle;
 }
 
-/* A block forwarded (`&blk`, `&`) to a `new` on a cycle of constructors
-   reaches the clone as a proc (ctor_site_on_cycle), and so does the
-   literal block it was given, which has to be lifted for that */
-static int ctor_new_forwards_to_cycle(Compiler *c, int nid, const char *tn) {
-  int init = -1;
-  return is_new_name(tn) && an_const_new_init(c, nid, nt_ref(c->nt, nid, "receiver"), &init) &&
-         ctor_site_on_cycle(c, nid, init);
+static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv,
+                               int *have_rt, TyKind *rt_out);
+
+/* A merge block handed to the runtime sees every source, including
+   the values it stored at earlier conflicts. */
+int an_hash_merge_source_list(const NodeTable *nt, int id) {
+  const char *name = nt_str(nt, id, "name");
+  if (!name || (!is_hash_merge_bang(name) && !sp_streq(name, "merge"))) return 0;
+  int argc;
+  nt_call_args(nt, id, &argc);
+  return argc > 1 || nt_args_has_splat(nt, nt_ref(nt, id, "arguments"));
 }
-/* Does initialize `init` forward its block to such a `new`? */
-static int ctor_init_forwards_to_cycle(Compiler *c, int init) {
-  Scope *m = &c->scopes[init];
-  if (!m->blk_param || !m->blk_param[0]) return 0;
-  for (int nid = an_calls_named_first(c, "new"); nid >= 0; nid = an_calls_named_next(nid))
-    if (c->nscope[nid] == init && nt_kind(c->nt, nid) == NK_CallNode &&
-        a_call_forwards_blk_param(c->nt, nid, m) && ctor_new_forwards_to_cycle(c, nid, "new")) return 1;
-  return 0;
+
+static int a_hash_lifts_conflict(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int many = an_hash_merge_source_list(nt, id);
+  const char *name = nt_str(nt, id, "name");
+  if (!name || (!is_hash_merge_bang(name) && !sp_streq(name, "merge"))) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY) return 1;
+  if (!many && sp_streq(name, "merge")) return 0;
+  if (!ty_is_hash(rt)) return 0;
+  if (many || (rt == TY_POLY_POLY_HASH && nt_call_has_block_arg(nt, id))) return 1;
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  return argc == 1 && hash_update_layout(rt, infer_type(c, argv[0])) == HASH_UPDATE_RUNTIME;
 }
 
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block
@@ -253,23 +266,25 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
       if (!a_call_forwards_blk_param(nt, nid, m)) continue;
       const char *tn = nt_str(nt, nid, "name");
       if (!tn) continue;
-      if (ctor_new_forwards_to_cycle(c, nid, tn)) { lifted = 1; break; }
-      int recv = nt_ref(nt, nid, "receiver");
+      /* The forwarder's caller owns the conflict Proc's captures and return. */
+      if (a_hash_lifts_conflict(c, nid)) { lifted = 1; break; }
+      /* Resolve the same target as a literal block, including class
+         methods and user-defined new. A boxed send chooses at run time. */
       int tmi = -1;
-      /* The initializer may pass the block on to a constructor cycle. */
-      if (is_new_name(tn) && an_const_new_init(c, nid, recv, &tmi)) {
-        if (tmi >= 0 && tmi != mi && ctor_init_forwards_to_cycle(c, tmi)) { lifted = 1; break; }
-        continue;
+      int recv = nt_ref(nt, nid, "receiver");
+      if (is_new_name(tn) && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+        /* A custom new can hand the block to initialize via super.
+           Use the same target set as block parameter inference. */
+        int several;
+        tmi = an_new_block_target(c, nid, &several);
+        if (several || ctor_site_on_cycle(c, nid, tmi)) { lifted = 1; break; }
       }
-      if (recv < 0) tmi = comp_self_call_mi(c, nid, tn);
-      else {
-        TyKind rt = infer_type(c, recv);
-        if (ty_is_object(rt)) tmi = call_target(c, nid, ty_object_class(rt), tn, 0, NULL);
-        /* a boxed receiver is dispatched on its class at run time, and the
-           dispatch hands the block on as a proc (`k.walk(&blk)` over a mixed
-           Array): it is a block that does not stop here whichever class owns
-           the method */
-        else if (rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
+      /* A constant may also hold an instance whose method is named new. */
+      if (tmi < 0) {
+        int cls, have_rt;
+        TyKind rt = TY_UNKNOWN;
+        tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
+        if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
@@ -431,7 +446,7 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
   switch (infer_type(c, recv)) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
-    case TY_ENUMERATOR: return 1;
+    case TY_ENUMERATOR: case TY_POLY: return 1;
     default: return 0;
   }
 }
@@ -489,7 +504,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   /* a literal block on a first-class proc's .call is lifted onto the
      _sp_proc_blk side-channel as a real proc (#2648), so its captures need
      cells exactly like any other escaping block */
-  if (recv >= 0 && is_method_invoke(name)) {
+  if (recv >= 0 && is_method_block_call(name)) {
     TyKind rt = infer_type(c, recv);
     if (rt == TY_PROC && is_call_alias(name)) return 1;
     /* Method invocation also materializes its literal block, including when
@@ -500,12 +515,7 @@ int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
-  /* ...as does an UnboundMethod's bind_call, bind(obj).call with the block */
-  if (recv >= 0 && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_METHOD) return 1;
-  /* so is merge!'s and update's on a boxed receiver: the dispatch's
-     default arm hands the block to sp_poly_hash_merge_blk as a proc
-     (emit_poly_default_blk_arm), where merge's is spliced into its loop */
-  if (recv >= 0 && is_hash_merge_bang(name) && infer_type(c, recv) == TY_POLY) return 1;
+  if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */
   if (recv >= 0 && sp_streq(name, "delete") && infer_type(c, recv) == TY_POLY) {
@@ -746,8 +756,8 @@ static int a_frame_cells_params(Compiler *c, int q, int is_proc) {
 }
 
 /* every arm counts: the dispatch makes one proc for all of them, so the resolved method ignoring the block proves nothing */
-static int a_dispatch_arm_takes_block(Compiler *c, int cls, const char *name) {
-  if (dispatch_impl_count(c, -1, cls, name) < 2) return 0;
+static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char *name) {
+  if (dispatch_impl_count(c, call, cls, name) < 2) return 0;
   int takes = 0;
   int nr = -1;
   const int *resp = comp_name_responders_nodep(c, name, 0, &nr);
@@ -800,7 +810,7 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
     }
     if (tmi < 0 || tmi == mi) continue;
     Scope *t = &c->scopes[tmi];
-    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, cls, tn)) return 1;
+    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, nid, cls, tn)) return 1;
     if (!t->blk_param) continue;
     if (!t->yields && t->blk_param[0]) return 1;
     if (a_scope_forwards_block_to_poly(c, tmi)) return 1;
@@ -812,6 +822,23 @@ static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
 /* Does the program name Dir (a constant read or path ending in Dir)? Only
    then can a boxed value be a Dir, and a boxed one-argument `seek` answer
    the Dir rather than IO#seek's Integer. */
+/* Does the program name LoadError, SyntaxError or ScriptError? Such an
+   exception can be read beside an IO for #path, so a boxed #path is
+   boxed too (LoadError#path answers nil or what the program set). */
+int an_program_names_path_exc(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  memo = 0;
+  for (int id = 0; id < nt->count && !memo; id++) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, id))) continue;
+    const char *nm = key_name(c, id);
+    if (nm && (sp_streq(nm, "LoadError") || sp_streq(nm, "SyntaxError") || sp_streq(nm, "ScriptError"))) memo = 1;
+  }
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 int an_program_makes_dir(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;
@@ -940,16 +967,15 @@ int an_blockless_bang_enum_name(const char *nm) {
     if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
-/* Is blockless call id (map!, select!, ...: an_blockless_bang_enum_name) the
-   receiver of a `.with_index { }`, `.with_index(n) { }`, `.each { }` or
-   `.size` written on it? On a boxed receiver only these make the
-   Enumerator (sp_enum_bang_new); another use raises NoMethodError. A
-   boxed Hash's transform_values and transform_keys have a form of their
-   own (sp_poly_as_pp_hash) and are left out. */
-int an_bang_enum_consumed(Compiler *c, int id) {
+/* A destructive Hash transform can return a stored Enumerator. The
+   runtime checks the boxed receiver when it builds that Enumerator.
+   Non-destructive transforms have their own route. Other methods need
+   a direct consumer such as each, with_index or size. */
+int an_boxed_bang_enum(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || strncmp(nm, "transform_", 10) == 0) return 0;
+  if (is_hash_transform_bang(nm)) return !an_user_defines_or_reads(c, nm);
+  if (!nm || is_hash_transform(nm)) return 0;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
   const char *pn = nt_str(nt, p, "name");
@@ -1111,6 +1137,8 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
       infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR && an_program_makes_bsearch_enum(c))
     return 1;
   if (an_block_in_collector_arm(c, id)) return 1;
+  /* (a boxed value's `to_h { }`, which the runtime walks with the block as a proc, sp_poly_to_h_blk) */
+  if (sp_streq(name, "__to_h_blk")) return 1;
   int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
   /* a `new` on a boxed receiver, a Class value read out of a container: its dispatch hands the block to the
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */
@@ -1118,7 +1146,7 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
   if (mi < 0) return 0;
   /* a yielding method a subclass overrides is not spliced: the cls_id switch
      calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, cls, name))
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
     return 1;
   return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi, 0);
 }

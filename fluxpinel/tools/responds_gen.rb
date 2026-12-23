@@ -11,10 +11,11 @@
 # superclass and its ancestors. src/responds.c
 # walks the ancestors, so a method is in the row of its owner only.
 
-EXTRA = %w[MatchData Set Thread Thread::Queue Thread::SizedQueue Thread::Mutex
-           Thread::ConditionVariable Fiber Encoding Dir Method UnboundMethod
-           Process GC ObjectSpace Random Binding File::Stat Enumerator::Lazy
-           Enumerator::Yielder Marshal].freeze
+EXTRA = %w[MatchData Set Thread Thread::Backtrace::Location Thread::Queue
+           Thread::SizedQueue Thread::Mutex Thread::ConditionVariable Fiber
+           Encoding Dir Method UnboundMethod Process GC ObjectSpace Random
+           Binding File::Stat Enumerator::Lazy Enumerator::Yielder
+           Marshal].freeze
 
 # the socket classes are an extension, not loaded by default
 require "socket"

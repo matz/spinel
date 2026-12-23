@@ -63,6 +63,12 @@ An `LrStmt` carries, besides its node and point, how it runs:
 - `frame`: the statement whose body opened its class frame, -1 for a
   file's top level.
 
+An iterator's block that surely runs once (`1.times`, `[x].each`, `tap`:
+the block count below) and holds no jump that leaves or repeats it
+(`next`, `break`, `redo`, `return`, `throw`) makes its statements neither
+`partial` nor `rep`: they run whole where the call stands, as a top-level
+body's do (test/definitions_in_block_run_once.rb).
+
 A class, module or `class << x` body, and the block of an eval form or a
 class builder, opens a class frame: `lr_frame` decides its class and
 whether it is that class's singleton side, main's at a file's top level.
@@ -1070,6 +1076,24 @@ layer is made once, whatever reaches it:
   capture of an entry does (`cplan_super_method_target`); past the chain's
   last method it is nil, and the entry's Method readers raise CRuby's
   NoMethodError for nil there (`emit_held_method_open`).
+
+For repeated plain definitions, the override and its parent can be
+captured at different times. `elab_mark_super_captures` retains the
+definitions that a later lookup can reach. `cplan_super_method_target`
+selects the parent entry, whose cells are read when `super_method` runs.
+The returned Method keeps that function even after another definition
+runs. Its own parent lookup skips the other versions on the same owner.
+A loop walking the chain and a Method stored in a container use the same
+plan keyed by the saved function and binding.
+
+For a class method, `unbind.bind_call(klass, ...)` keeps that same
+definition. A fixed target requires proof at the capture site. For a
+version entry, the saved function selects the arm, even if an argument
+changes the live definition. The arguments and block run before the
+owner check. The new class must be the attached class or a subclass.
+The class value supplies `self` in the body and its defaults. When the
+body would need a separate copy for that class, such as for class
+instance variables or a call on `self`, this path declines the binding.
 
 An open history's entry (`ver_named_make`) whose else arm's `super` reaches
 such a layer, where a lone def a later statement makes in a module behind it

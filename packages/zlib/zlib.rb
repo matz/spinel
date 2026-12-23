@@ -135,7 +135,12 @@ module Zlib
   # is the one zlib would have given, so the exception reads the same.
   def raw_inflate(str, window_bits)
     out = Native.inflate(str, window_bits)
-    raise DataError, Native.last_error if out.nil?
+    if out.nil?
+      code = Native.last_code
+      raise BufError, Native.last_error if code == -5
+      raise MemError, Native.last_error if code == -4
+      raise DataError, Native.last_error
+    end
     out
   end
 

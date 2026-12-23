@@ -30,6 +30,9 @@ Start here, then open the topic you need.
   what happens when an `Integer` crosses Spinel's machine-word boundary
   (64 bits on a 64-bit target, 32 on i386 and wasm32), and how the width
   follows the target.
+- **[float32.md](float32.md)** -- `-DSP_USE_FLOAT32=1`: a Float as a C float
+  for a target whose FPU has single precision only, how to build with it and
+  what answers differ from CRuby's.
 - **[emit-types.md](emit-types.md)** -- `--emit-types`: every typed node's
   span, kind, name and RBS, and the diagnostics (the widened slot, the
   refusals) as JSON, for editor tools.

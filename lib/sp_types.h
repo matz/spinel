@@ -83,13 +83,31 @@ extern int sp_active_workers;        /* live worker count; sp_sched.c */
 #error "spinel: unsupported intptr_t width (need 32- or 64-bit)"
 #endif
 typedef intptr_t sp_int;
+/* What a Float is: double, as in CRuby, or with SP_USE_FLOAT32 float, as mruby's MRB_USE_FLOAT32
+   makes it, for a target whose FPU has single precision only. The runtime is written in sp_float,
+   and the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math
+   as below, so that this is the one place that decides. With double they are the literal itself
+   and the C constants of double, and the C is as it was. (The C constants are read where they are
+   used, after <float.h> and <math.h>.) */
+#if SP_USE_FLOAT32
+typedef float sp_float;
+#define SP_FLT(x) x##f
+#define SP_FLT_MAX FLT_MAX
+#define SP_FLT_MIN FLT_MIN
+#define SP_FLT_EPSILON FLT_EPSILON
+#define SP_FLT_INFINITY (1.0f/0.0f)
+#define SP_FLT_DIG FLT_DIG
+#define SP_FLT_MANT_DIG FLT_MANT_DIG
+#define SP_FLT_MAX_EXP FLT_MAX_EXP
+#define SP_FLT_MIN_EXP FLT_MIN_EXP
+#define SP_FLT_MAX_10_EXP FLT_MAX_10_EXP
+#define SP_FLT_MIN_10_EXP FLT_MIN_10_EXP
+#define SP_FLT_PI ((float)M_PI)
+#define SP_FLT_E ((float)M_E)
+/* a Float's bits in a uint64_t, for a hash: the float's 4 bytes, zero above them */
+#define SP_FLT_BITS(dst, f) do { (dst) = 0; memcpy(&(dst), &(f), sizeof(f)); } while (0)
+#else
 typedef double sp_float;
-/* How the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math,
-   so that the runtime, not the generated code, decides what a Float is. With sp_float as double
-   they are the literal itself and the C constants of double, and the C is as it was. A runtime
-   built with another sp_float defines them first. (The C constants are read where they are used,
-   after <float.h> and <math.h>.) */
-#ifndef SP_FLT
 #define SP_FLT(x) x
 #define SP_FLT_MAX DBL_MAX
 #define SP_FLT_MIN DBL_MIN
@@ -103,6 +121,7 @@ typedef double sp_float;
 #define SP_FLT_MIN_10_EXP DBL_MIN_10_EXP
 #define SP_FLT_PI M_PI
 #define SP_FLT_E M_E
+#define SP_FLT_BITS(dst, f) memcpy(&(dst), &(f), sizeof(dst))
 #endif
 typedef bool sp_bool;
 
@@ -236,20 +255,78 @@ typedef struct{sp_int cls_id;const char *name;}sp_Class;
    boxed SP_TAG_CLASS value whose v.s carries the name instead of a resolved
    cls_id. */
 #define SP_CLASS_BY_NAME 0x7F000000
-/* fl marks a component as Float-classed (renders "2.0"); clear bits keep the
-   Integer-style rendering for whole values. Zero-init (every positional
-   compound literal) is the Integer-classed default. */
-typedef struct{sp_float re;sp_float im;unsigned char fl;}sp_Complex;
+typedef struct{sp_int num;sp_int den;}sp_Rational;
+/* A Complex holds each part as CRuby does: an Integer, a Float or a
+   Rational, which fl says (a Float part SP_CPLX_RE_F / SP_CPLX_IM_F, a
+   Rational one SP_CPLX_RE_R / SP_CPLX_IM_R, an Integer neither). An
+   Integer or Rational part is exact in sp_int, as a Rational is: a part
+   that leaves it raises RangeError. Zero-init is (0+0i) with Integer
+   parts. Build a Complex and read its parts through the functions below:
+   the arithmetic is in lib/sp_format.c. */
+typedef union{sp_int i;sp_float f;sp_Rational r;}sp_CplxPart;
+/* (a Rational part keeps its numerator in the word and its denominator
+   after the two words, so a Complex of Floats is two plain words, copied
+   and stored as two doubles are; fl is a whole word, stored and copied as
+   one, not a byte read back in a word) */
+typedef union{sp_int i;sp_float f;}sp_CplxWord;
+typedef struct{sp_CplxWord re;sp_CplxWord im;sp_int re_den;sp_int im_den;sp_int fl;}sp_Complex;
 #define SP_CPLX_RE_F 1
 #define SP_CPLX_IM_F 2
-/* Build a Complex and read its parts through these: the parts' storage
-   belongs to the Complex arithmetic in lib/sp_format.c. */
-static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return c; }
-static inline sp_float sp_complex_re_f(sp_Complex c) { return c.re; }
-static inline sp_float sp_complex_im_f(sp_Complex c) { return c.im; }
+#define SP_CPLX_RE_R 4
+#define SP_CPLX_IM_R 8
+sp_float sp_rational_to_f(sp_Rational a);   /* lib/sp_format.c */
+/* A part's value as a Float, whatever its kind (bits: its F and R bits) */
+static inline sp_float sp_cplx_part_f(sp_CplxWord w, sp_int den, unsigned fbit, unsigned rbit, unsigned fl) {
+  if (fl & fbit) return w.f;
+  if (fl & rbit) { sp_Rational r; r.num = w.i; r.den = den; return sp_rational_to_f(r); }
+  return (sp_float)w.i;
+}
+/* A part as a union of its kinds (a Rational one whole; a Float one by its
+   own member, as sp_int may be narrower than sp_float) */
+static inline sp_CplxPart sp_complex_re_part(sp_Complex c) {
+  sp_CplxPart p;
+  if (c.fl & SP_CPLX_RE_F) p.f = c.re.f;
+  else { p.r.num = c.re.i; p.r.den = c.re_den; }
+  return p;
+}
+static inline sp_CplxPart sp_complex_im_part(sp_Complex c) {
+  sp_CplxPart p;
+  if (c.fl & SP_CPLX_IM_F) p.f = c.im.f;
+  else { p.r.num = c.im.i; p.r.den = c.im_den; }
+  return p;
+}
+/* The one place a Complex is made from its parts (lib/sp_format.c): an
+   Integer or Rational part is checked against sp_int there */
+sp_Complex sp_complex_parts(sp_CplxPart re, sp_CplxPart im, unsigned fl);
+/* A Complex of two Floats-or-Integers given as Floats: a part fl does not
+   mark Float is an Integer, which must be a whole value in sp_int
+   (RangeError past it; a fractional one is kept as the Float it is) */
+sp_Complex sp_complex_new_chk(sp_float re, sp_float im, unsigned fl);   /* lib/sp_format.c */
+static inline sp_Complex sp_complex_ii(sp_int re, sp_int im) { sp_Complex c; c.re.i = re; c.im.i = im; c.fl = 0; return c; }
+static inline sp_Complex sp_complex_ff(sp_float re, sp_float im) { sp_Complex c; c.re.f = re; c.im.f = im; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F; return c; }
+/* A Complex from two values given as Floats, fl naming the parts that are
+   Floats; a part not named is the Integer it holds (RangeError past sp_int) */
+static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) {
+  if ((fl & (SP_CPLX_RE_F | SP_CPLX_IM_F)) == (SP_CPLX_RE_F | SP_CPLX_IM_F)) return sp_complex_ff(re, im);
+  if ((fl & (SP_CPLX_RE_F | SP_CPLX_IM_F)) == SP_CPLX_RE_F && im == 0) { sp_Complex c = sp_complex_ff(re, 0); c.im.i = 0; c.fl = SP_CPLX_RE_F; return c; }
+  return sp_complex_new_chk(re, im, fl);
+}
+/* Complex(a.real, b.real), each part its kind */
+static inline sp_Complex sp_complex_join(sp_Complex a, sp_Complex b) {
+  sp_Complex c;
+  c.re = a.re; c.im = b.re; c.re_den = a.re_den; c.im_den = b.re_den;
+  c.fl = (unsigned char)((a.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) | ((b.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) << 1));
+  return c;
+}
+static inline sp_float sp_complex_re_f(sp_Complex c) { return sp_cplx_part_f(c.re, c.re_den, SP_CPLX_RE_F, SP_CPLX_RE_R, c.fl); }
+static inline sp_float sp_complex_im_f(sp_Complex c) { return sp_cplx_part_f(c.im, c.im_den, SP_CPLX_IM_F, SP_CPLX_IM_R, c.fl); }
 static inline int sp_complex_re_is_f(sp_Complex c) { return (c.fl & SP_CPLX_RE_F) != 0; }
 static inline int sp_complex_im_is_f(sp_Complex c) { return (c.fl & SP_CPLX_IM_F) != 0; }
-typedef struct{sp_int num;sp_int den;}sp_Rational;
+static inline int sp_complex_re_is_r(sp_Complex c) { return (c.fl & SP_CPLX_RE_R) != 0; }
+static inline int sp_complex_im_is_r(sp_Complex c) { return (c.fl & SP_CPLX_IM_R) != 0; }
+/* an Integer part (neither bit) */
+static inline int sp_complex_re_is_i(sp_Complex c) { return !(c.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)); }
+static inline int sp_complex_im_is_i(sp_Complex c) { return !(c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)); }
 typedef struct{const char *name;}sp_Encoding;
 
 /* ---- GC headers ---- */
@@ -287,6 +364,38 @@ typedef struct sp_gc_hdr { struct sp_gc_hdr *next; void (*finalize)(void *); voi
    The last word caches the FNV hash or carries a retired payload's GC
    stamp. Mutation clears the cached hash. */
 typedef struct sp_str_hdr { struct sp_str_hdr *next; uint32_t size; uint32_t len; uint64_t hash; } sp_str_hdr;
+/* The marker: the byte in front of a String's bytes (s[-1]). It says what
+   storage the bytes are in and whether an sp_str_hdr stands before it
+   (sp_str_marker_has_hdr: every one but STATIC). docs/internals/gc.md,
+   "Marker bytes", says what the collector does at each.
+     STATIC       bytes with no header, never collected: a literal the
+                  generated unit or the runtime spells "\xff" "text", the
+                  one-byte table, a name the runtime copies and keeps. A
+                  static object that is no String has the same byte in
+                  front of it (SP_STATIC_GUARD, sp_gc.h)
+     STATIC_HDR   static bytes with a header: the one-byte tables that
+                  carry a length and an encoding
+     HEAP         heap bytes with a header: a new String a builtin answers
+     HEAP_FROZEN  the same, frozen by the runtime and collected as HEAP is
+                  (an ENV value, an ARGV element, an exception's message)
+     PAYLOAD      the current payload of a String handle, whose header's
+                  `next` names the handle. Frozen when its handle is
+     RETIRED      a payload its handle replaced, kept while a view reads it
+     FROZEN       frozen bytes with a header: a frozen literal, a Symbol's
+                  name, and a HEAP String `freeze` froze
+   The values are fixed. The generated unit writes 0xff and 0xf1 into its
+   literals, and the three tests asserted below read several markers in
+   one compare. */
+#define SP_STR_MARKER_STATIC      0xff
+#define SP_STR_MARKER_HEAP        0xfe
+#define SP_STR_MARKER_PAYLOAD     0xfd
+#define SP_STR_MARKER_STATIC_HDR  0xfb
+#define SP_STR_MARKER_HEAP_FROZEN 0xfa
+#define SP_STR_MARKER_RETIRED     0xf9
+#define SP_STR_MARKER_FROZEN      0xf1
+_Static_assert((SP_STR_MARKER_HEAP_FROZEN | 0x04) == SP_STR_MARKER_HEAP, "sp_mark_string: HEAP and HEAP_FROZEN in one compare");
+_Static_assert(SP_STR_MARKER_HEAP_FROZEN - SP_STR_MARKER_FROZEN == 9 && SP_STR_MARKER_PAYLOAD - SP_STR_MARKER_FROZEN == 12, "sp_str_is_frozen_val: the bits of 0x1201");
+_Static_assert(SP_STR_MARKER_FROZEN < SP_STR_MARKER_RETIRED && SP_STR_MARKER_FROZEN < SP_STR_MARKER_STATIC_HDR && SP_STR_MARKER_FROZEN < SP_STR_MARKER_STATIC, "sp_gc_mark: FROZEN is the lowest marker");
 /* One String representation, U2 (sp_str_alloc_born): a heap String's link
    to the handle it was born in, bit 1 set when the runtime keeps the String
    (sp_str_retained) */
@@ -444,10 +553,93 @@ typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head
    one is poly). A nil VALUE is a bit in `vnil`, one per slot (the
    open-addressing index), NULL until the first nil value is stored; the
    slot's vals word is 0 then (DESIGN.md D3b-ii). */
-typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;}sp_StrIntHash;
-typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;}sp_StrStrHash;
-typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;}sp_IntStrHash;
-typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;}sp_IntIntHash;
+/* A Hash's insertion order (`order`, `len` entries) keeps the place of an
+   entry a delete takes out as a tombstone, so the entries after it do not
+   move: the order runs over len + ndead places, odead has a bit up for each
+   tombstone (NULL while there is none), and ohead is the first live place.
+   opos is the place of each table slot's entry, for opos_cap slots; a delete
+   takes it only once it checks out (the place is live and holds the entry),
+   so a path that moves entries without telling opos costs a rebuild, never
+   a wrong answer. A walk over the order takes it without tombstones first
+   (SP_HDENSE, or SP_HLEN as the loop bound, which runs again after the body
+   when the body may delete); the head (first, shift) reads order[ohead]. */
+typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;}sp_HOrd;
+#ifdef SP_THREADS
+void sp_hord_shift_cursors(const void *owner, sp_int pos);
+/* Keep the order dense on deletion so concurrent readers never write to it. */
+#define SP_HDENSE(h) ((void)0)
+#define SP_HOLEN(h) ((h)->len)
+#define SP_HHEAD(h) ((sp_int)0)
+#define SP_HNEXT(h, i) (i)
+#define SP_HORD_APPEND(h, idx, ent) do { (h)->order[(h)->len] = (ent); (h)->len++; } while (0)
+#define SP_HORD_DROP(h, idx, ent, FIND) do { \
+    sp_int _op = 0; \
+    while (_op < (h)->len && (h)->order[_op] != (ent)) _op++; \
+    sp_hord_shift_cursors((h), _op); \
+    if ((h)->len - 1 - _op > 16) \
+      memmove((h)->order + _op, (h)->order + _op + 1, sizeof *(h)->order * (size_t)((h)->len - 1 - _op)); \
+    else for (; _op + 1 < (h)->len; _op++) (h)->order[_op] = (h)->order[_op + 1]; \
+  } while (0)
+#define SP_HORD_MOVED(h, i, j) ((void)0)
+#define SP_HORD_TRIM(h) ((void)0)
+#define sp_hord_free(owner, t, cap) ((void)0)
+#else
+void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
+void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
+void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap);
+sp_int sp_hord_next(const sp_HOrd *t, sp_int i, sp_int olen);
+void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
+#define SP_HDENSE(h) ((void)(SP_UNLIKELY((h)->ho.ndead != 0) ? sp_hord_compact((h), (h)->order, sizeof *(h)->order, (h)->len, &(h)->ho, (h)->cap) : (void)0))
+#define SP_HOLEN(h) ((h)->len + (h)->ho.ndead)
+#define SP_HHEAD(h) ((h)->ho.ohead)
+#define SP_HNEXT(h, i) ((h)->ho.ndead ? sp_hord_next(&(h)->ho, (i), SP_HOLEN(h)) : (i))
+/* whether the slot's entry is at a live place p of the order, which holds
+   `ent` for it (the key, or the slot of a PolyPolyHash) */
+#define SP_HOPOS_OK(h, p, ent) ((p) >= 0 && (p) < SP_HOLEN(h) && \
+                                !((h)->ho.odead && sp_nilbit_get((h)->ho.odead, (p))) && (h)->order[p] == (ent))
+/* An entry of slot idx goes on at the end of h's order: `ent` is what the
+   order holds for it. An order out of places (its tombstones fill it) drops
+   them first. */
+#define SP_HORD_APPEND(h, idx, ent) do { \
+    sp_int _op = SP_HOLEN(h); \
+    if (SP_UNLIKELY(_op == (h)->cap)) { SP_HDENSE(h); _op = (h)->len; } \
+    (h)->order[_op] = (ent); \
+    if ((h)->ho.opos_cap == (h)->cap) (h)->ho.opos[idx] = _op; \
+    (h)->len++; \
+  } while (0)
+/* The entry of slot idx (`ent` in the order) leaves h's order: its place
+   becomes a tombstone, found through opos (built again, through FIND, when it
+   does not check out). The caller then takes len down. */
+#define SP_HORD_DROP(h, idx, ent, FIND) do { \
+    sp_int _op = (h)->ho.opos_cap == (h)->cap ? (h)->ho.opos[idx] : -1; \
+    if (!SP_HOPOS_OK(h, _op, ent)) { SP_HORD_BUILD(h, FIND); _op = (h)->ho.opos[idx]; } \
+    sp_hord_kill((h), &(h)->ho, _op, SP_HOLEN(h), (h)->cap); \
+  } while (0)
+/* opos built from the order: FIND(h, ent) is the slot of the entry the order
+   holds as ent (-1 for none). */
+#define SP_HORD_BUILD(h, FIND) do { \
+    if ((h)->ho.opos_cap != (h)->cap) sp_hord_resize_opos((h), &(h)->ho, (h)->cap); \
+    sp_int _ol = SP_HOLEN(h); \
+    for (sp_int _i = SP_HNEXT(h, 0); _i < _ol; _i = SP_HNEXT(h, _i + 1)) { \
+      sp_int _s = FIND(h, (h)->order[_i]); \
+      if (_s >= 0) (h)->ho.opos[_s] = _i; \
+    } \
+  } while (0)
+/* A backward shift moved slot j's entry to slot i. */
+#define SP_HORD_MOVED(h, i, j) do { if ((h)->ho.opos_cap == (h)->cap) (h)->ho.opos[i] = (h)->ho.opos[j]; } while (0)
+/* After a delete: the order drops its tombstones once they outnumber the
+   entries, so a walk or a dead key's memory waits on at most as many. */
+#define SP_HORD_TRIM(h) do { if (SP_UNLIKELY((h)->ho.ndead > (h)->len)) SP_HDENSE(h); } while (0)
+#endif
+#define SP_HLEN(h) (SP_HDENSE(h), (h)->len)
+/* The place of the i-th entry for a reader that takes the entries by their
+   index: the head for the first, else the order without tombstones. */
+#define SP_HPOS(h, i) ((i) == 0 ? SP_HHEAD(h) : (SP_HDENSE(h), (i)))
+
+typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_StrIntHash;
+typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_StrStrHash;
+typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_IntStrHash;
+typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_IntIntHash;
 
 /* Signal table bound (0..64): shared by the trap state in the generated TU
    and the trap machinery in lib/sp_cold.c. */

@@ -1,0 +1,3 @@
+"can't modify frozen B: #<B:X>"
+"can't modify frozen C: #<C:X @a=1>"
+"#<C:X @a=1, @b=2>"

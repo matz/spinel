@@ -1,0 +1,5 @@
+[:fallbacks, :fallbacks=, :time_format, :time_format=, :time_type, :time_type=]
+[:fallbacks, :fallbacks=, :time_format, :time_format=]
+{time_format: [:string, {default: nil}], fallbacks: [:array, {default: [:x]}], keys: [:hash, {default: {a: 1, b: 2}, skip_accessor: true}]}
+true
+true

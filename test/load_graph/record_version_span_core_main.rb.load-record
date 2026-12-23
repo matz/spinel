@@ -1,4 +1,4 @@
-load record: 27 points, 1 regions
+load record: 29 points, 1 regions
 r0 #0 f0 ProgramNode line 7
 r0 #1 f0 ModuleNode Chime line 7
   r0 #2 f0 DefNode ring line 8
@@ -10,51 +10,53 @@ r0 #7 f0 ClassNode Fizz line 19
   r0 #8 f0 DefNode ring line 20
 r0 #9 f0 DefNode divide line 23
 r0 #10 f0 ConstantWriteNode FIRST line 25
-r0 #11 f0 ClassNode ZeroDivisionError line 31
-  r0 #12 f0 CallNode include line 32
-r0 #13 f0 ClassNode Integer line 35
-  r0 #14 f0 CallNode include line 36
-r0 #15 f0 ClassNode Fizz line 39
-  r0 #16 f0 CallNode include line 40
-r0 #17 f0 ClassNode ZeroDivisionError line 43
-  r0 #18 f0 DefNode ring line 44
-r0 #19 f0 ClassNode Integer line 47
-  r0 #20 f0 DefNode ring line 48
-r0 #21 f0 ClassNode Fizz line 51
-  r0 #22 f0 DefNode ring line 52
-r0 #23 f0 CallNode puts line 55
-r0 #24 f0 DefNode __int_ring__0 line 16
-r0 #25 f0 DefNode __int_ring__1 line 48
-r0 #26 f0 DefNode __int_ring__2 line 48
+  r0 #11 f0 CallNode divide line 26
+  r0 #12 may f0 CallNode ring line 28
+r0 #13 f0 ClassNode ZeroDivisionError line 31
+  r0 #14 f0 CallNode include line 32
+r0 #15 f0 ClassNode Integer line 35
+  r0 #16 f0 CallNode include line 36
+r0 #17 f0 ClassNode Fizz line 39
+  r0 #18 f0 CallNode include line 40
+r0 #19 f0 ClassNode ZeroDivisionError line 43
+  r0 #20 f0 DefNode ring line 44
+r0 #21 f0 ClassNode Integer line 47
+  r0 #22 f0 DefNode ring line 48
+r0 #23 f0 ClassNode Fizz line 51
+  r0 #24 f0 DefNode ring line 52
+r0 #25 f0 CallNode puts line 55
+r0 #26 f0 DefNode __int_ring__0 line 16
+r0 #27 f0 DefNode __int_ring__1 line 48
+r0 #28 f0 DefNode __int_ring__2 line 48
 class Chime: body#1
-class ZeroDivisionError: body#3 body#11 body#17 include Chime#12
-class Integer: body#5 body#13 body#19 include Chime#14
-class Fizz: body#7 body#15 body#21 include Chime#16
+class ZeroDivisionError: body#3 body#13 body#19 include Chime#14
+class Integer: body#5 body#15 body#21 include Chime#16
+class Fizz: body#7 body#17 body#23 include Chime#18
 entity Chime: owner main leaf Chime
 entity Fizz: owner main leaf Fizz
 const Chime: write#1
-Chime#ring: def#2 runs=#10 end=yes
-ZeroDivisionError#ring: def#4 runs=#10 def#18 runs=#10 end=yes
-Integer#ring: def#6 runs=#10 def#20 runs=#10 end=yes
+Chime#ring: def#2 runs=#12 end=yes
+ZeroDivisionError#ring: def#4 runs=#12 def#20 runs=#12 end=yes
+Integer#ring: def#6 runs=#12 def#22 runs=#12 end=yes
 const Fizz: write#7
-Fizz#ring: def#8 runs=#23 def#22 runs=#23 end=yes
+Fizz#ring: def#8 runs=#25 def#24 runs=#25 end=yes
 main#divide: def#9 private end=yes
 const FIRST: write#10
-main#__int_ring__0: def#24 private end=yes
-main#__int_ring__1: def#25 private end=yes
-main#__int_ring__2: def#26 private end=yes
-versions ZeroDivisionError#ring: def#4..#18 seen=def#4, def#18..end seen=def#18; 7 of the name
-versions Integer#ring: def#6..#20 seen=def#6, def#20..end seen=def#20; 7 of the name
-versions Fizz#ring: def#8..#22 seen=def#8 idle, def#22..end seen=def#22; 7 of the name
-post: after #26
-extent def ring line 8: from=#10 sure=never count=many kept=no
-extent def ring line 12: from=#10 sure=never count=many kept=no
-extent def ring line 16: from=#10 sure=never count=many kept=no
-extent def ring line 20: from=#23 sure=never count=many kept=no
-extent def divide line 23: from=#10 sure=never count=many kept=no
-extent def ring line 44: from=#10 sure=never count=many kept=no
-extent def ring line 48: from=#10 sure=never count=many kept=no
-extent def ring line 52: from=#23 sure=never count=many kept=no
+main#__int_ring__0: def#26 private end=yes
+main#__int_ring__1: def#27 private end=yes
+main#__int_ring__2: def#28 private end=yes
+versions ZeroDivisionError#ring: def#4..#20 seen=def#4, def#20..end seen=def#20; 7 of the name
+versions Integer#ring: def#6..#22 seen=def#6, def#22..end seen=def#22; 7 of the name
+versions Fizz#ring: def#8..#24 seen=def#8 idle, def#24..end seen=def#24; 7 of the name
+post: after #28
+extent def ring line 8: from=#12 sure=never count=many kept=no
+extent def ring line 12: from=#12 sure=never count=many kept=no
+extent def ring line 16: from=#12 sure=never count=many kept=no
+extent def ring line 20: from=#25 sure=never count=many kept=no
+extent def divide line 23: from=#11 sure=never count=many kept=no
+extent def ring line 44: from=#12 sure=never count=many kept=no
+extent def ring line 48: from=#12 sure=never count=many kept=no
+extent def ring line 52: from=#25 sure=never count=many kept=no
 extent def __int_ring__0 line 16: from=never sure=never count=zero kept=no
 extent def __int_ring__1 line 48: from=never sure=never count=zero kept=no
 extent def __int_ring__2 line 48: from=never sure=never count=zero kept=no

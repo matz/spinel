@@ -1,12 +1,15 @@
-S = Struct.new(:x)
-class << S
+R = Struct.new(:x)
+class << R
   alias saved []
   protected :saved
 end
-class S
-  p S.saved(1).x
+class Child < R
+  p R.saved(1).x
 end
-class << S
-  public :saved
+class Unrelated
+  begin
+    p R.saved(2)
+  rescue NoMethodError
+    p :denied
+  end
 end
-p S.saved(2).x

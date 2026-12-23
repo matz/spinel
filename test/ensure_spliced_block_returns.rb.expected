@@ -1,0 +1,14 @@
+:cleanup
+99
+:cleanup
+"middle"
+:done
+:cleanup
+:inner
+"done"
+:done
+:after_yield
+1
+:after_yield
+99
+nil

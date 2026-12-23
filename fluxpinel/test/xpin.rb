@@ -1081,6 +1081,52 @@ def section_select(checks, root, _prefix, _sources)
     checks << ["select: the rule takes a define_method with #{title}",
                st.success? && out.lines.first.start_with?("xpin: bin/taken.rb:#{line}: the interpreter runs the define_method "), out + err]
   end
+  # bin/sends.rb: a send of a class with such a define_method asks the
+  # interpreter first, which calls a method that it defined. The compiled
+  # send takes any other method: one with a Symbol parameter, a private
+  # one and one of the top level, which the interpreter does not call.
+  want_sends, = Open3.capture2("ruby", "bin/sends.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "sent", "bin/sends.rb", "-o", "sends", dir: dir)
+  sent = "the interpreter runs the send (the interpreter calls a method that it defined)\n"
+  places = "xpin: bin/sends.rb:14: #{note.chomp.chomp(')')}; the send of line 30 stays compiled: a send on more than one line; " \
+           "the send of line 34 stays compiled: a public_send calls no private method, and the interpreter calls one)\n" \
+           "xpin: bin/sends.rb:15: #{sent}" \
+           "xpin: bin/sends.rb:25: #{sent}" \
+           "xpin: built sends with the interpreter for those 3 places in "
+  checks << ["select: the sends of a class with a define_method of the interpreter", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "sends"), dir: dir)
+  checks << ["select: a send calls the method that the interpreter defined, and the compiled send calls the other methods",
+             st.success? && out == want_sends && err.empty?, out + err]
+  # The new text asks the interpreter, calls it, or does the send of the
+  # file. The other sends are as in the file.
+  text = File.read(File.join(dir, "sent/bin/sends.rb"))
+  given = ["      return (::Fluxpinel.defines?(self, name.to_s) ? ::Fluxpinel.call(self, name.to_s, [*args]) : send(name, *args))",
+           "  def relay(name, a) = (::Fluxpinel.defines?(self, name.to_s) ? ::Fluxpinel.call(self, name.to_s, [a]) : send(name, a))",
+           "    send(name,", "  def open(name) = public_send(name, 3)", "  def fixed(x) = send(:twice, x)"]
+  checks << ["select: the new text of a send asks the interpreter, and has the send of the file",
+             (given - text.lines(chomp: true)).empty? && text.lines.size == File.read(File.join(dir, "bin/sends.rb")).lines.size, text]
+  out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/sends.rb", chdir: File.join(dir, "sent"))
+  checks << ["select: the file with those sends gives the output of CRuby under CRuby", st.success? && out == want_sends, out + err]
+  # A send that stays compiled, and the reason in the note of the
+  # define_method.
+  stays = {
+    "a block" => ["send(name, *args) { 1 }", "a send with a block"],
+    "keywords" => ["send(name, *args, k: 1)", "a send with keywords"],
+    "a name that is a call" => ["send(name.to_s, *args)", "a send with a name that is no local variable"],
+    "its name in a splat" => ["__send__(*args)", "a __send__ with a name that is no local variable"],
+    "a public_send" => ["public_send(name, *args)", "a public_send calls no private method, and the interpreter calls one"],
+    "a send around it" => ["send(name, send(name, 1))", "a send in the arguments of a send"],
+    "a heredoc" => ["send(name, <<~T.strip)\n      text\n    T", "a send with a heredoc"]
+  }
+  stays.each do |title, (send, reason)|
+    text = "class Stay\n  def method_missing(name, *args)\n    self.class.define_method(name) { 1 }\n    #{send}\n  end\nend\n" \
+           "Stay.new.x if ARGV.size > 9\n"
+    at = project(root, "select", "bin/stay.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/stay.rb", dir: at)
+    want = "xpin: bin/stay.rb:3: the interpreter runs the define_method (the compiled part does not see a method that it " \
+           "defines; the send of line 4 stays compiled: #{reason})\n"
+    checks << ["select: a send stays compiled with #{title}", st.success? && out.lines.first == want, out + err]
+  end
 end
 
 # The sections in threads, and their checks in the order of the list.

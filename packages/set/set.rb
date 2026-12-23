@@ -32,6 +32,7 @@ class Set
     native_func :enter_flatten, [:any], :int, "sp_poly_recur_enter_flatten"
     native_func :enter_hash, [:any], :int, "sp_poly_recur_enter_hash"
     native_func :leave, [:int], :nil, "sp_poly_recur_leave"
+    native_func :exact_string, [:any], :int, "sp_poly_is_exact_string"
   end
   private_constant :RecursionGuard
 
@@ -145,11 +146,17 @@ class Set
     while _i < n
       if hs[_i] == h
         e = @data[_i]
-        return _i if e.equal?(x) || x.eql?(e)
+        if e.equal?(x) || x.eql?(e)
+          return _i if _i < @data.size && @data[_i].equal?(e)
+          return @data.rindex { |m| m.equal?(e) }
+        end
         # (the walk goes on over the Set as an eql? left it)
+        return nil if @index || @ident || !@hashes.equal?(hs)
         n = @data.size
+        _i += 1 if _i < @data.size && @data[_i].equal?(e)
+      else
+        _i += 1
       end
-      _i += 1
     end
     nil
   end
@@ -165,24 +172,114 @@ class Set
 
   # The member that leaves @data is the one the lookup found: @index maps
   # each member to itself, and the walk stops on it. Float::NAN, which is not
-  # eql? to itself, leaves too.
+  # eql? to itself, leaves too. The lookup hashes x once; when that hash
+  # or an eql? on the way replaces @index (clear, replace, reset,
+  # compare_by_identity), the deletion landed in the old index, so x is
+  # removed from the Set as it now stands instead.
   def remove_member(x)
+    check_frozen
     if @ident
       @data.delete_if { |e| e.equal?(x) }
       return
     end
     idx = @index
     if idx
-      return unless idx.key?(x)
-      m = idx.delete(x)
+      found = true
+      m = idx.delete(x) { found = false }
+      unless @index.equal?(idx)
+        remove_current(x)
+        return
+      end
+      return unless found
       i = @data.rindex { |e| e.equal?(m) }
     else
-      i = walk_find(x, x.hash)
+      h = x.hash
+      if @index || @ident
+        remove_current(x, 0, h)
+        return
+      end
+      hs = @hashes
+      i = walk_find(x, h)
+      if @index || @ident || !@hashes.equal?(hs)
+        remove_current(x, 0, h)
+        return
+      end
       @hashes.delete_at(i) if i
     end
     @data.delete_at(i) if i
   end
   private :remove_member
+
+  # x leaves the Set as it now stands: its hash already ran inside the
+  # lookup that replaced @index, and CRuby probes the table that
+  # lookup left behind. The member x names is found by eql? asked of
+  # x, as a lookup asks it; in walk mode members whose stored hash
+  # differs from x's are skipped, as a probe skips them. eql? may
+  # itself change the Set, so the scan re-reads @data as it goes and
+  # starts over on the Set as it then stands.
+  def remove_current(x, attempts = 0, h = nil)
+    if @ident
+      @data.delete_if { |e| e.equal?(x) }
+      return
+    end
+    idx = @index
+    if idx
+      k = nil
+      matched = false
+      idx.keys.each do |kk|
+        if kk.equal?(x) || x.eql?(kk)
+          k = kk
+          matched = true
+          break
+        end
+      end
+      if @index.equal?(idx)
+        if matched
+          idx.reject! { |kk, _v| kk.equal?(k) }
+          i = @data.rindex { |e| e.equal?(k) }
+          @data.delete_at(i) if i
+        end
+      elsif matched && @index && @index.keys.any? { |kk| kk.equal?(k) }
+        @index.reject! { |kk, _v| kk.equal?(k) }
+        i = @data.rindex { |e| e.equal?(k) }
+        @data.delete_at(i) if i
+      elsif attempts < 2
+        remove_current(x, attempts + 1, h)
+      end
+    else
+      return if @data.empty?
+      if h.nil?
+        h = x.hash
+        if @index || @ident
+          remove_current(x, attempts + 1, h) if attempts < 2
+          return
+        end
+      end
+      hs = @hashes
+      _i = 0
+      while _i < @data.size
+        e = @data[_i]
+        if (h.nil? || @hashes[_i] == h) && (e.equal?(x) || x.eql?(e))
+          if @index || @ident || !@hashes.equal?(hs)
+            remove_current(x, attempts + 1, h) if attempts < 2
+            return
+          end
+          j = (_i < @data.size && @data[_i].equal?(e)) ? _i : @data.rindex { |m| m.equal?(e) }
+          if j
+            @data.delete_at(j)
+            @hashes.delete_at(j)
+          end
+          return
+        end
+        if @index || @ident || !@hashes.equal?(hs)
+          remove_current(x, attempts + 1, h) if attempts < 2
+          return
+        end
+        _i += 1 if _i < @data.size && @data[_i].equal?(e)
+      end
+    end
+  end
+  private :remove_current
 
   # Up to this many members a Set compares hashes along @data and keeps no
   # @index.
@@ -409,6 +506,7 @@ class Set
   end
 
   def map
+    return enum_for(:map) { size } unless block_given?
     r = []
     _i = 0
     while _i < @data.size
@@ -511,13 +609,17 @@ class Set
     @data.size == n ? nil : self
   end
 
-  def merge(enum)
+  def merge(*enums, **kw)
+    # not **nil, which Fluxpinel does not enforce
+    raise ArgumentError, "no keywords accepted" unless kw.empty?
     check_frozen
     check_iterating("cannot add to set during iteration")
-    Set.check_enum(enum)
-    # materialize first: a Range (or any other Enumerable) reaching this poly
-    # slot does not dispatch #each through it (#3619)
-    Set.elements(enum).each { |x| add(x) }
+    enums.each do |enum|
+      Set.check_enum(enum)
+      # materialize first: a Range (or any other Enumerable) reaching this poly
+      # slot does not dispatch #each through it (#3619)
+      Set.elements(enum).each { |x| add(x) }
+    end
     self
   end
 
@@ -561,8 +663,84 @@ class Set
   def subtract(enum)
     check_frozen
     Set.check_enum(enum)
-    Set.elements(enum).each { |x| remove_member(x) }
+    elems = Set.elements(enum)
+    if @iter == 0 && elems.size >= 16 && (@index || (@ident && !walk_size?(@data.size)))
+      remove_members(elems)
+    else
+      elems.each { |x| remove_member(x) }
+    end
     self
+  end
+
+  # Many members leave at once. A member named by a builtin operand
+  # element (an exact Integer, Float, Symbol, String, nil, true or
+  # false, whose hash and eql? run no user code) is taken out of
+  # @index as it is met, and @data is rebuilt from @index in one pass
+  # instead of shifting once per member. Any other element is removed
+  # by remove_member, with @data synced from @index first so its hash
+  # and eql? see the live membership: a Set in its own operand hashes
+  # what it still holds, and a clear, replace or reset inside hash
+  # works on live data. Members are matched through @index, so a
+  # member changed after it joined is matched under the hash it joined
+  # with, as remove_member matches it. The rebuild runs even when
+  # remove_member raises partway, so the Set stays consistent, partly
+  # subtracted as CRuby's is. A walk in progress keeps the one-by-one
+  # removal, whose shifts the walk already accounts for.
+  def remove_members(elems)
+    if @ident
+      gone = {}.compare_by_identity
+      elems.each { |x| gone[x] = true }
+      kept = []
+      _i = 0
+      n = @data.size
+      while _i < n
+        e = @data[_i]
+        kept.push(e) unless gone.key?(e)
+        _i += 1
+      end
+      @data.replace(kept) if kept.size != n
+      return
+    end
+    removed = false
+    idx = @index
+    begin
+      _i = 0
+      while _i < elems.size
+        x = elems[_i]
+        if idx && (Integer === x || Float === x || Symbol === x || NilClass === x || TrueClass === x || FalseClass === x || (String === x && RecursionGuard.exact_string(x) != 0))
+          check_frozen
+          found = true
+          idx.delete(x) { found = false }
+          removed = true if found
+        else
+          if removed
+            @data.replace(idx.keys) if idx && @index.equal?(idx)
+            removed = false
+          end
+          remove_member(x)
+          idx = @index
+        end
+        _i += 1
+      end
+    ensure
+      @data.replace(idx.keys) if removed && idx && @index.equal?(idx)
+    end
+  end
+  private :remove_members
+
+  # Enumerable#to_set of a value of several types (the compiler's rewrite of
+  # `x.to_set`): one with no Enumerable behind it has no to_set at all, the
+  # NoMethodError CRuby raises, where Set.new said "value must be enumerable".
+  def self.__sp_to_set(x, &blk)
+    unless x.is_a?(Enumerable)
+      d = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : "an instance of #{x.class}"
+      raise NoMethodError.new("undefined method 'to_set' for #{d}", :to_set, receiver: x)
+    end
+    if Range === x
+      raise RangeError, "cannot convert endless range to a set" if x.end.equal?(nil)
+      raise TypeError, "can't iterate from NilClass" if x.begin.equal?(nil)
+    end
+    new(x, &blk)
   end
 
   # The combining ops reject a non-enumerable operand with ArgumentError rather
@@ -587,7 +765,16 @@ class Set
     return enum if Array === enum
     return enum.to_a if Set === enum || Struct === enum || !enum.is_a?(Enumerable)
     r = []
-    enum.each { |x| r << x }
+    # (one value a step, so no splat to allocate)
+    if Range === enum || Hash === enum
+      enum.each { |x| r << x }
+      return r
+    end
+    # (a step which yields several values is one member, as each_entry has it)
+    enum.each do |*x|
+      r << (x.size > 1 ? x : x[0])
+      nil # (a truthy value would end a find)
+    end
     r
   end
 
@@ -625,7 +812,7 @@ class Set
   def -(other)
     Set.check_enum(other)
     r = same_kind_copy
-    Set.elements(other).each { |x| r.delete(x) }
+    r.subtract(other)
     r
   end
   alias difference -
@@ -743,7 +930,11 @@ class Set
     else
       raise ArgumentError, "value must be enumerable" unless other.is_a?(Enumerable) || other.is_a?(Range)
     end
-    other.each { |x| return false if include?(x) }
+    if Array === other || Range === other || Hash === other
+      other.each { |x| return false if include?(x) }
+      return true
+    end
+    other.each { |*x| return false if include?(x.size > 1 ? x : x[0]) }
     true
   end
 
@@ -906,4 +1097,18 @@ class Set
     r
   end
   alias to_s inspect
+
+  # CRuby gives a direct subclass of Set the methods of this module, which print the class's own name
+  # (Fluxpinel includes it into each, fx_class_set_super; a compiled program does not)
+  module SubclassCompatible
+    def inspect
+      mark = RecursionGuard.enter_inspect(self)
+      return "#<#{self.class}: {...}>" if mark < 0
+      r = "#<#{self.class}: {" + @data.map { |x| x.inspect }.join(", ") + "}>"
+      RecursionGuard.leave(mark)
+      r
+    end
+    alias to_s inspect
+  end
+  private_constant :SubclassCompatible
 end

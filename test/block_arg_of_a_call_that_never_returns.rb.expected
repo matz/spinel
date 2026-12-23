@@ -1,0 +1,13 @@
+[RuntimeError, "stop"]
+[RuntimeError, "stop"]
+[RuntimeError, "stop"]
+side 2
+[RuntimeError, "stop"]
+[ArgumentError, "arg"]
+[RuntimeError, "stop"]
+[RuntimeError, "stop"]
+side 1
+[RuntimeError, "stop"]
+[RuntimeError, "stop"]
+[ArgumentError, "arg"]
+[RuntimeError, "stop"]

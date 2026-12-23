@@ -1,0 +1,182 @@
+# The targets
+
+A target is a small real app. The work makes one target run, then the
+next. The roadmap issue has the list of the targets and their state.
+This page has the results, the numbers and the causes of the open
+problems. Each set of numbers has its date and its commit.
+
+## 1. The measurement
+
+`make measure` builds and runs each program of
+`tools/measure_programs.tsv`. It tells if the output agrees with CRuby.
+It also tells the time and the peak memory of the run, and the time of
+the build.
+
+`make measure` runs a program in these forms:
+
+| Form       | What runs                                                      |
+|------------|----------------------------------------------------------------|
+| `cruby`    | CRuby                                                          |
+| `interp`   | the interpreter alone                                          |
+| `select`   | the binary of `xpin compile --select`                          |
+| `classes`  | the binary of `xpin compile --select --ext-class LIST`         |
+| `declared` | the binary of a build where the author names the native part   |
+
+## 2. A script that prints a CSV file as a table
+
+- Source: `test/targets/csvtable/table.rb` (8 lines, 4 lines of
+  input).
+- Gems: terminal-table, unicode-display_width, unicode-emoji.
+
+Results (2026-12-20, 563616f729):
+
+| Form      | Output         | Run            | Build  | Binary  | What the interpreter runs |
+|-----------|----------------|----------------|--------|---------|---------------------------|
+| `cruby`   |                | 0.09 s, 16 MB  |        |         |                           |
+| `interp`  | same as CRuby  | 0.07 s, 16 MB  |        |         | all of the app            |
+| `select`  | same as CRuby  | 0.02 s, 16 MB  | 40 s   | 14.7 MB | all of the app            |
+| `classes` | same as CRuby  | 0.02 s, 23 MB  | 66 s   | 20.6 MB | 4 places                  |
+
+The input is too small to show a difference in speed.
+
+The list of the `classes` form is
+`Unicode::DisplayWidth,Unicode::Emoji`. The interpreter runs these 4
+places:
+
+- The unicode-emoji gem has 1 `autoload` with a path that it makes at
+  run time.
+- The unicode-display_width gem reads the constants of that file in 3
+  places.
+
+Open problem: in the `select` form, the interpreter runs all of the
+app.
+
+- Cause: a build with no list lets the interpreter call each public
+  method of each class. Thus `spinel` compiles a method that the app
+  does not call.
+- `spinel` refuses one such method: `Style.defaults=` of the
+  terminal-table gem (`lib/terminal-table/style.rb`, line 276).
+- The build tells the classes to put in a list. A build with no list
+  needs a change of the compiler.
+
+## 3. logq
+
+- Source: `examples/logq`. The app reads a log of 1 million lines.
+  Then it runs a query script that it reads with `load`.
+- The `errors` query selects and counts the rows with the methods of
+  the library.
+- The `per_row_block` query calls a block of the script for each row.
+
+Results (2026-12-23, 1ffdcfe9b5):
+
+| Query           | `cruby`         | `interp`         | `select`        | `declared`      |
+|-----------------|-----------------|------------------|-----------------|-----------------|
+| `errors`        | 2.61 s, 204 MB  | 10.19 s, 547 MB  | 1.44 s, 483 MB  | 1.43 s, 491 MB  |
+| `per_row_block` | 2.48 s, 219 MB  | 7.22 s, 773 MB   | 4.50 s, 742 MB  | 4.68 s, 745 MB  |
+
+Each form gives the same output as CRuby.
+
+The `select` form needs no declaration of the author. Its build takes
+38 s and gives 4 places to the interpreter:
+
+- the `load` of the query script
+- the 2 `define_method` calls of `Query#method_missing`
+- the `send` of `Query#method_missing`, which asks the interpreter for
+  a method that the interpreter defined
+
+Open problem: the memory is 2 to 4 times that of CRuby. There are 2
+causes.
+
+The first cause is the garbage between two collections.
+
+- After a collection, the next collection starts when the app has
+  allocated as many bytes again as the bytes that stay in use.
+- The app holds about 300 MB after the load. The `per_row_block` query
+  makes one Hash for each row. Thus about 300 MB of garbage can stay.
+- The environment variable `SPINEL_GC_HEADROOM_KB` sets a limit for
+  such garbage. See [app_guide.md](app_guide.md), section 3.10.
+
+The numbers below are from a program that loads the log and runs the
+query with the block one time (2026-12-20, 8651ab0664):
+
+| `SPINEL_GC_HEADROOM_KB` | A binary of Spinel alone | The interpreter alone |
+|-------------------------|--------------------------|-----------------------|
+| not set                 | 712 MB, 1.08 s           | 912 MB, 6.16 s        |
+| 131072                  | 515 MB, 1.09 s           | 578 MB, 6.29 s        |
+| 32768                   | 347 MB, 1.45 s           | 392 MB, 6.88 s        |
+
+CRuby uses 233 MB for the same program.
+
+The second cause is the size of the data that stays in use.
+
+- After the load alone, the peak memory is 172 MB with CRuby, 434 MB
+  with a binary of Spinel alone, and 535 MB with the interpreter alone.
+- A binary of Spinel alone has no part of Fluxpinel. Thus most of the
+  difference from CRuby comes from the runtime (`lib/`).
+- An Array of the interpreter uses 16 bytes for each element. A typed
+  Array of compiled code uses 8 bytes.
+
+## 4. A script that converts Markdown to HTML
+
+- Source: `test/targets/kramdown/convert.rb` (7 lines, 48 lines of
+  input).
+- Gems: kramdown, rexml.
+
+Results (2026-12-22, fc782a4d42):
+
+| Form      | Output         | Run            | Build  | Binary  | What the interpreter runs |
+|-----------|----------------|----------------|--------|---------|---------------------------|
+| `cruby`   |                | 0.10 s, 19 MB  |        |         |                           |
+| `interp`  | same as CRuby  | 0.10 s, 22 MB  |        |         | all of the app            |
+| `select`  | same as CRuby  | 0.03 s, 23 MB  | 58 s   | 14.8 MB | all of the app            |
+
+The input is too small to show a difference in speed.
+
+Open problem: in the `select` form, the interpreter runs all of the
+app. The build finds a place that it has no rule for, and then it
+gives all of the app to the interpreter. These are the places, in the
+order that the build finds them:
+
+| Place                                                   | What the place has                            |
+|---------------------------------------------------------|-----------------------------------------------|
+| rexml, `lib/rexml/parsers/baseparser.rb`, line 13       | a `refine` in a branch for an old Ruby        |
+| rexml, `lib/rexml/source.rb`, line 12                   | a `refine` in a branch for an old strscan     |
+| kramdown, `lib/kramdown/converter/base.rb`, line 135    | `instance_eval { binding }`, for a template   |
+| kramdown, `lib/kramdown/utils/configurable.rb`, line 34 | a `define_method` with a name of the run time |
+
+- The build has a rule for one more place: the `require` of a path of
+  the run time in `lib/kramdown/document.rb` (line 130). That place
+  alone goes to the interpreter.
+- The 2 branches with a `refine` do not run on a current Ruby. `spinel`
+  refuses a `refine` that the source has, before the run.
+- `spinel` refuses the calls of the methods that `configurable`
+  defines (`lib/kramdown/converter/base.rb`, line 195).
+- kramdown has more places of the same kind after these 4. The
+  converter and the parser call a method by a name that they make from
+  the type of an element (`send`). The document finds a class by its
+  name (`const_get`), and `to_html` is a `method_missing`.
+
+Thus the gem itself stays with the interpreter. An app with a heavy
+part of its own needs a build that gives the gem to the interpreter and
+compiles the rest. Such a build needs a call from the compiled part to
+a method of a class of the interpreter, which is a change of the
+runtime (`lib/`).
+
+Open problem: with the rouge gem on the machine, a document with
+syntax highlighting stops in the `interp` form and the `select` form.
+
+- kramdown loads rouge when the machine has it. The script names no
+  syntax highlighter, so its output is the same on each machine.
+- Cause: `lib/rouge/lexers/apple_script.rb` (line 316) makes a regexp
+  with more than 32 capture groups. The regexp engine of Spinel has a
+  limit of 32 groups (`RE_MAX_CAPTURES`, `lib/regexp/re_internal.h`).
+
+## 5. The tests of Spinel
+
+`make regress` runs the tests of Spinel with the interpreter alone. The
+list of the tests that give the same output as CRuby has 12,763 tests
+(2026-12-17, d0fb732e8c).
+
+`spinel` refuses 691 tests of Spinel. `xpin compile` makes each of them
+a binary where the interpreter runs all of the app. For 521 of them,
+the output of the binary is the same as CRuby (2026-12-17, d0fb732e8c).

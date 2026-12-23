@@ -339,12 +339,16 @@ static int rtm_body_versions_only(Compiler *c, int k) {
    unless it is a lone one the record holds (cond_lone): the call asks its
    entry, which tests the def's cell where the call runs and answers
    Kernel's false when the def did not; so do defs that method bodies
-   make alone (rtm_body_versions_only). A version entry is no def of the
+   make alone (rtm_body_versions_only), and any versions of a name a call
+   may meet ahead of its def (elab_method_late), whose entry has a cell
+   for each. A version entry is no def of the
    program's, and is asked of none. So do
    a class object's call (a class's own `def self.respond_to_missing?` is
-   not asked), a top-level def and one on a singleton (`def
-   o.respond_to_missing?`, extend). */
-static int rtm_live_at(Compiler *c, int id) {
+   not asked), a top-level def and an extend's. One on an object's
+   singleton (`def o.respond_to_missing?`, not an extend's copy) is asked:
+   it answers once a def on the object has run, as the object's other
+   methods do. */
+static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (rtm_class_side(c, id, recv)) return 0;
   int cid = -1, exc = 0, exc_reach = 0;
@@ -357,6 +361,7 @@ static int rtm_live_at(Compiler *c, int id) {
     Scope *es = comp_scope_of(c, id);
     if (es && es->class_id >= 0) cid = es->class_id;
   }
+  int candidate = -1;
   for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0;
        s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *sc = &c->scopes[s];
@@ -365,25 +370,37 @@ static int rtm_live_at(Compiler *c, int id) {
     if (sc->class_id < 0 || (!held && !elab_def_applied(c, sc->def_node))) return 0;
     if (exc && !rtm_exc_may_reach(c, sc->class_id)) continue;
     exc_reach = 1;
-    if (!rtm_may_reach(c, cid, sc->class_id)) continue;
+    /* The per-class table can end before Object's reopening. */
+    if (sc->class_id != comp_core_class(c, CORE_OBJECT) && !rtm_may_reach(c, cid, sc->class_id)) continue;
+    /* Only a unique target can guard the whole probe. A held definition
+       or a dispatch among several hooks tests its own entries. */
+    candidate = !held && candidate == -1 ? s : -2;
     ElabMeet m; const LrDef *out[8];
     elab_call_meet(c, id, sc->class_id, RESPOND_TO_MISSING_NAME, 0, 0, &m, out, 8);
     if (m.at == ELAB_YES && m.d) continue;
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, id))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
-    if (held) continue;
-    if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
+    if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
+    if (m.n == ELAB_SPAN_ANY && (rtm_body_versions_only(c, sc->class_id) || elab_method_late(c, RESPOND_TO_MISSING_NAME))) continue;
     if (m.n < 1 || m.n > 8) return 0;
-    for (int i = 0; i < m.n; i++) if (!out[i]) return 0;
+    for (int i = 0; i < m.n; i++) if (!out[i]) {
+      /* (none made yet: the late entry's else arm is Kernel's false, elab_method_late) */
+      if (elab_method_late(c, RESPOND_TO_MISSING_NAME)) continue;
+      /* A call can straddle the installation of one placed definition.
+         The version cell distinguishes it from the absent arm. */
+      if (cid < 0 || m.n != 2 || !out[1 - i] || out[1 - i]->node != sc->def_node) return 0;
+      *guard = 1;
+    }
   }
   /* (Exception's own respond_to_missing? returns false: with no def an
      exception may reach, respond_to? is the method table's answer) */
+  if (*guard) *hook = candidate;
   return !exc || exc_reach;
 }
 /* Is call id's receiver written as a constant naming a class of the program whose class side has a
    respond_to_missing? of the program's own (`def self.respond_to_missing?`, one in a `class << self`, an extended
    module's)? CRuby's respond_to? on the class asks it. */
-static int rtm_class_own(Compiler *c, int id) {
+static int rtm_class_own(Compiler *c, int id, int *hook) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;
   int k = const_node_class_index(c, recv);
@@ -399,7 +416,9 @@ static int rtm_class_own(Compiler *c, int id) {
   }
   /* (a def applied whenever its body runs: one under a run-time condition is left to the method table) */
   int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
-  return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) && elab_def_applied(c, d);
+  if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+  *hook = mi;
+  return 1;
 }
 /* Beside a respond_to? of the program's own: may respond_to? call id run one? A call on self asks
    rto_user_answers_self. A receiver typed as an instance of class k runs one where k's chain or the chain of a
@@ -447,12 +466,15 @@ int desugar_respond_to_missing(Compiler *c) {
     NodeKind k0 = nt_kind(nt, argv[0]);
     const char *sym = k0 == NK_SymbolNode ? nt_str(nt, argv[0], "value")
                     : k0 == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
-    /* a name known only at run time (a local, `s.to_sym`) is asked as
-       `respond_to_missing?(name.to_sym, ...)`, the name held as the
-       receiver is: CRuby asks it whatever spelled the name */
+    /* Both the table lookup and respond_to_missing? use the same
+       symbol. Convert once, after evaluating the optional argument. */
     int computed = !sym && !nt_is_nonpos_arg_kind(k0);
-    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id) || rtm_class_own(c, id))) continue;
+    int hook = -1, guard = 0;
+    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
+    char cell[32];
+    int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, cell) : 0;
+    if (guard && !version) continue;
     char sbuf[256];
     if (sym && strlen(sym) >= sizeof sbuf) continue;
     snprintf(sbuf, sizeof sbuf, "%s", sym ? sym : "");   /* copy before realloc */
@@ -468,13 +490,22 @@ int desugar_respond_to_missing(Compiler *c) {
     int itemp = a1 >= 0 ? rtm_hold(c, nt, id, a1, ti, &iw) : 0;
     if (rtemp < 0 || ntemp < 0 || itemp < 0) continue;
     /* the method-table answer: the call as written, on the temps */
+    char ts[64];
+    int sw = -1;
+    if (computed) {
+      snprintf(ts, sizeof ts, "__rtm_s%s", comp_node_tag(c, id));
+      int key = rtm_read(c, nt, id, a0, tn, ntemp);
+      int conv = ast_call_args(nt, -1, "__rtm_method_name", &key, 1);
+      nt_mark_builtin_call(nt, conv);
+      sw = an_temp_node(nt, comp_scope_of(c, id), ts, conv);
+    }
     int keep = c->has_cm_builtin_alias ? an_record_alias_pred(c, id, 1) : -1;
     if (keep < 0) {
       keep = nt_clone_subtree(nt, id);
       nt_node_set_int(nt, keep, "rtm_or", 1);
       if (recv >= 0) nt_node_set_ref(nt, keep, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
       { int ka = nt_new_node(nt, "ArgumentsNode"), kv[2];
-        kv[0] = computed ? rtm_read(c, nt, id, a0, tn, ntemp) : nt_clone_subtree(nt, a0);
+        kv[0] = computed ? an_temp_node(nt, comp_scope_of(c, id), ts, -1) : nt_clone_subtree(nt, a0);
         if (a1 >= 0) kv[1] = rtm_read(c, nt, id, a1, ti, itemp);
         nt_node_set_arr(nt, ka, "arguments", kv, a1 >= 0 ? 2 : 1);
         nt_node_set_ref(nt, keep, "arguments", ka); }
@@ -482,11 +513,7 @@ int desugar_respond_to_missing(Compiler *c) {
     /* respond_to_missing?(:m, include_all as true or false) */
     int rr = recv >= 0 ? rtm_read(c, nt, id, recv, tr, rtemp) : nt_new_node(nt, "SelfNode");
     int sn;
-    if (computed) {
-      sn = nt_new_node(nt, "CallNode");
-      nt_node_set_str(nt, sn, "name", "to_sym");
-      nt_node_set_ref(nt, sn, "receiver", rtm_read(c, nt, id, a0, tn, ntemp));
-    }
+    if (computed) sn = an_temp_node(nt, comp_scope_of(c, id), ts, -1);
     else {
       sn = nt_new_node(nt, "SymbolNode");
       nt_node_set_str(nt, sn, "value", sbuf);
@@ -502,11 +529,22 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_node_set_str(nt, mc, "send_blind", "1");
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
-    nt_node_set_ref(nt, orn, "right", rtm_bool_of(nt, mc));
-    int stm[4], ns = 0;
+    int answer = rtm_bool_of(nt, mc);
+    if (version) {
+      int want = ast_int(nt, version);
+      int live = ast_call_args(nt, ast_gvar_read(nt, cell), "==", &want, 1);
+      nt_mark_builtin_call(nt, live);
+      int guarded = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, guarded, "left", live);
+      nt_node_set_ref(nt, guarded, "right", answer);
+      answer = guarded;
+    }
+    nt_node_set_ref(nt, orn, "right", answer);
+    int stm[5], ns = 0;
     if (rw >= 0) stm[ns++] = rw;
     if (nw >= 0) stm[ns++] = nw;
     if (iw >= 0) stm[ns++] = iw;
+    if (sw >= 0) stm[ns++] = sw;
     stm[ns++] = orn;
     int body = ast_stmts(nt, stm, ns);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

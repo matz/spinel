@@ -54,7 +54,7 @@ class Date
       end
 
       h = {}
-      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
+      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})[Tt\s](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
         h[:year]  = m[1].to_i
         h[:mon]   = m[2].to_i
         h[:mday]  = m[3].to_i
@@ -226,7 +226,7 @@ class Date
         h[:min]    = m[6].to_i
         h[:sec]    = m[7].to_i if m[7]
         h[:zone]   = m[8]
-        h[:offset] = fast_zone_offset(m[8])
+        h[:offset] = sp_zone_to_diff(m[8])
       end
       h
     end
@@ -506,7 +506,7 @@ class Date
           return {
             wday: wday, mday: m[2].to_i, mon: mon, year: m[4].to_i,
             hour: m[5].to_i, min: m[6].to_i, sec: m[7].to_i,
-            zone: zone, offset: fast_zone_offset(zone)
+            zone: zone, offset: sp_zone_to_diff(zone)
           }
         end
       end
@@ -630,7 +630,7 @@ class Date
       # (String() answers the zone itself; it tells the compiler what the
       # hash's value is)
       if h[:zone] && !h.key?(:offset)
-        h[:offset] = fast_zone_offset(String(h[:zone]))
+        h[:offset] = sp_zone_to_diff(String(h[:zone]))
       end
 
       h
@@ -673,7 +673,7 @@ class Date
     # Related: Date._parse (returns a hash).
     def parse(string = '-4712-01-01', comp = true, start = ITALY, limit: 128)
       hash = _parse(string, comp, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
 
     # ------------------------------------------------------------------
@@ -699,7 +699,7 @@ class Date
     # Related: Date._iso8601 (returns a hash).
     def iso8601(string = '-4712-01-01', start = ITALY, limit: 128)
       hash = _iso8601(string, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
 
     # call-seq:
@@ -721,7 +721,7 @@ class Date
     # Related: Date._rfc3339 (returns a hash).
     def rfc3339(string = '-4712-01-01T00:00:00+00:00', start = ITALY, limit: 128)
       hash = _rfc3339(string, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
 
     # call-seq:
@@ -742,7 +742,7 @@ class Date
     # Related: Date._xmlschema (returns a hash).
     def xmlschema(string = '-4712-01-01', start = ITALY, limit: 128)
       hash = _xmlschema(string, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
 
     # call-seq:
@@ -764,9 +764,13 @@ class Date
     # Related: Date._rfc2822 (returns a hash).
     def rfc2822(string = 'Mon, 1 Jan -4712 00:00:00 +0000', start = ITALY, limit: 128)
       hash = _rfc2822(string, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
-    alias rfc822 rfc2822
+
+    def rfc822(string = 'Mon, 1 Jan -4712 00:00:00 +0000', start = ITALY, limit: 128)
+      hash = _rfc2822(string, limit: limit)
+      fast_new_date(hash, validated_start(start))
+    end
 
     # call-seq:
     #   Date.httpdate(string = 'Mon, 01 Jan -4712 00:00:00 GMT', start = Date::ITALY, limit: 128) -> date
@@ -787,7 +791,7 @@ class Date
     # Related: Date._httpdate (returns a hash).
     def httpdate(string = 'Mon, 01 Jan -4712 00:00:00 GMT', start = ITALY, limit: 128)
       hash = _httpdate(string, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
 
     # call-seq:
@@ -812,7 +816,7 @@ class Date
     # Related: Date._jisx0301 (returns a hash).
     def jisx0301(string = '-4712-01-01', start = ITALY, limit: 128)
       hash = _jisx0301(string, limit: limit)
-      fast_new_date(hash, start)
+      fast_new_date(hash, validated_start(start))
     end
 
     private
@@ -836,38 +840,11 @@ class Date
     def parse_zone_and_offset(zone_str, hash)
       return unless zone_str
       hash[:zone] = zone_str
-      hash[:offset] = fast_zone_offset(zone_str)
+      hash[:offset] = sp_zone_to_diff(zone_str)
     end
 
     def parse_sec_fraction(frac_str)
       Rational(frac_str.to_i, 10 ** frac_str.length)
-    end
-
-    # Fast zone offset calculation for common patterns.
-    # Handles: Z/z, +HH:MM/-HH:MM, +HHMM/-HHMM, short named zones.
-    # Falls back to sp_zone_to_diff for complex cases.
-    def fast_zone_offset(zone_str)
-      len = zone_str.length
-
-      # Z/z
-      return 0 if len == 1 && (zone_str[0] == 'Z' || zone_str[0] == 'z')
-
-      if zone_str[0] == '+' || zone_str[0] == '-'
-        sc = StringScanner.new(zone_str.dup)
-        if sc.scan(/([+-])(\d{2}):?(\d{2})\z/)
-          sign = sc[1] == '-' ? -1 : 1
-          return sign * (sc[2].to_i * 3600 + sc[3].to_i * 60)
-        end
-      end
-
-      # Short named zones: gmt, utc, est, etc.
-      if len <= 3
-        off = sp_zone_lookup(zone_str.downcase)
-        return off if off
-      end
-
-      # Fall back to full parser
-      sp_zone_to_diff(zone_str)
     end
 
     # ------------------------------------------------------------------
@@ -1356,7 +1333,7 @@ class Date
             end
             if off_s
               off_s = "+#{off_s}" unless off_s.start_with?('+') || off_s.start_with?('-')
-              h[:offset] = fast_zone_offset(off_s)
+              h[:offset] = sp_zone_to_diff(off_s)
             end
           else
             h[:zone] = zone

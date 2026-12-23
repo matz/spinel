@@ -465,4 +465,87 @@ module FileUtils
     end
     true
   end
+
+  OPT_TABLE = {
+    "uptodate?" => [],
+    "install" => [:mode, :owner, :group, :preserve, :noop, :verbose],
+    "remove_file" => [],
+    "ln" => [:force, :noop, :verbose],
+    "link_entry" => [],
+    "cp_lr" => [:noop, :verbose, :dereference_root, :remove_destination],
+    "ln_sr" => [:target_directory, :force, :noop, :verbose],
+    "makedirs" => [:mode, :noop, :verbose],
+    "ln_s" => [:force, :relative, :target_directory, :noop, :verbose],
+    "ln_sf" => [:noop, :verbose],
+    "mkpath" => [:mode, :noop, :verbose],
+    "safe_unlink" => [:noop, :verbose],
+    "rmtree" => [:noop, :verbose, :secure],
+    "cmp" => [],
+    "identical?" => [],
+    "chmod" => [:noop, :verbose],
+    "chown" => [:noop, :verbose],
+    "link" => [:force, :noop, :verbose],
+    "symlink" => [:force, :relative, :target_directory, :noop, :verbose],
+    "copy_file" => [],
+    "cp" => [:preserve, :noop, :verbose],
+    "copy" => [:preserve, :noop, :verbose],
+    "cp_r" => [:preserve, :noop, :verbose, :dereference_root, :remove_destination],
+    "copy_entry" => [],
+    "remove_entry_secure" => [],
+    "remove_entry" => [],
+    "copy_stream" => [],
+    "mv" => [:force, :noop, :verbose, :secure],
+    "rm_r" => [:force, :noop, :verbose, :secure],
+    "chdir" => [:verbose],
+    "getwd" => [],
+    "pwd" => [],
+    "rm_f" => [:noop, :verbose],
+    "mkdir" => [:mode, :noop, :verbose],
+    "rmdir" => [:parents, :noop, :verbose],
+    "rm" => [:force, :noop, :verbose],
+    "remove" => [:force, :noop, :verbose],
+    "rm_rf" => [:noop, :verbose, :secure],
+    "remove_dir" => [],
+    "compare_stream" => [],
+    "compare_file" => [],
+    "chmod_R" => [:noop, :verbose, :force],
+    "chown_R" => [:noop, :verbose, :force],
+    "move" => [:force, :noop, :verbose, :secure],
+    "touch" => [:noop, :verbose, :mtime, :nocreate],
+    "mkdir_p" => [:mode, :noop, :verbose],
+    "cd" => [:verbose]
+  }
+
+  def self.commands
+    OPT_TABLE.keys
+  end
+
+  def self.options
+    out = []
+    OPT_TABLE.each_value do |opts|
+      opts.each do |o|
+        s = o.to_s
+        out << s unless out.include?(s)
+      end
+    end
+    out
+  end
+
+  def self.have_option?(mid, opt)
+    li = OPT_TABLE[mid.to_s]
+    raise ArgumentError, "no such method: #{mid}" unless li
+    li.include?(opt)
+  end
+
+  def self.options_of(mid)
+    OPT_TABLE[mid.to_s].map { |o| o.to_s }
+  end
+
+  def self.collect_method(opt)
+    out = []
+    OPT_TABLE.each do |m, opts|
+      out << m if opts.include?(opt)
+    end
+    out
+  end
 end

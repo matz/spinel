@@ -47,9 +47,9 @@ static sp_StringLiteral sp_fz_empty_l, sp_fz_true_l, sp_fz_false_l;
 #define SP_FZ_LINK(l) ((sp_str_hdr *)((char *)&(l).s + 1))
 /* the cached Symbol spelling's header link (sp_str_is_sym_name) */
 const sp_str_hdr sp_sym_str_tag = { NULL, 0, 0, 0 };
-static struct { sp_str_hdr h; unsigned char m; char d[1]; } sp_fz_empty_s = { { SP_FZ_LINK(sp_fz_empty_l), 1 | SP_STR_SIZE_ASCII7, 0, 0 }, 0xf1, "" };
-static struct { sp_str_hdr h; unsigned char m; char d[5]; } sp_fz_true_s = { { SP_FZ_LINK(sp_fz_true_l), 5 | SP_STR_SIZE_ASCII7, 4, 0 }, 0xf1, "true" };
-static struct { sp_str_hdr h; unsigned char m; char d[6]; } sp_fz_false_s = { { SP_FZ_LINK(sp_fz_false_l), 6 | SP_STR_SIZE_ASCII7, 5, 0 }, 0xf1, "false" };
+static struct { sp_str_hdr h; unsigned char m; char d[1]; } sp_fz_empty_s = { { SP_FZ_LINK(sp_fz_empty_l), 1 | SP_STR_SIZE_ASCII7, 0, 0 }, SP_STR_MARKER_FROZEN, "" };
+static struct { sp_str_hdr h; unsigned char m; char d[5]; } sp_fz_true_s = { { SP_FZ_LINK(sp_fz_true_l), 5 | SP_STR_SIZE_ASCII7, 4, 0 }, SP_STR_MARKER_FROZEN, "true" };
+static struct { sp_str_hdr h; unsigned char m; char d[6]; } sp_fz_false_s = { { SP_FZ_LINK(sp_fz_false_l), 6 | SP_STR_SIZE_ASCII7, 5, 0 }, SP_STR_MARKER_FROZEN, "false" };
 static sp_StringLiteral sp_fz_empty_l = SP_STRING_LITERAL_INIT(sp_fz_empty_l, sp_fz_empty_s.d, 0);
 static sp_StringLiteral sp_fz_true_l = SP_STRING_LITERAL_INIT(sp_fz_true_l, sp_fz_true_s.d, 4);
 static sp_StringLiteral sp_fz_false_l = SP_STRING_LITERAL_INIT(sp_fz_false_l, sp_fz_false_s.d, 5);
@@ -485,6 +485,47 @@ SP_CONSTRUCTOR static void sp_alloc_install_hooks(void) {
   sp_alloc_floors_from_env();
 }
 
+#if SP_USE_FLOAT32
+/* With SP_USE_FLOAT32, the shortest digits that read back as the same float. sp_float_shortest
+   finds the shortest for a double, which for a float's value is its exact expansion
+   (0.10000000149011612 for 0.1f); this takes the fewest of its leading digits that
+   sp_read_float and a conversion to float turn back into f (at most 9, which always do). For
+   each count it tries the prefix rounded to nearest, then the other neighbour, since a float
+   whose interval of rounding is lopsided (a power of 2) may read back only from that one. */
+static int sp_float32_try(sp_float f, const char *digits, int p, int up, int exp,
+                          char *out, int *olen, int *oexp) {
+  char d[16]; int e = exp;
+  memcpy(d, digits, (size_t)p);
+  if (up) {
+    int i = p - 1;
+    while (i >= 0 && d[i] == '9') d[i--] = '0';
+    if (i >= 0) d[i]++;
+    else { memmove(d + 1, d, (size_t)(p - 1)); d[0] = '1'; e++; }
+  }
+  int q = p;
+  while (q > 1 && d[q - 1] == '0') q--;
+  char buf[32]; int o = 0;
+  buf[o++] = d[0]; buf[o++] = '.';
+  if (q > 1) { memcpy(buf + o, d + 1, (size_t)(q - 1)); o += q - 1; } else buf[o++] = '0';
+  snprintf(buf + o, sizeof buf - (size_t)o, "e%d", e);
+  double x = 0;
+  if (!sp_read_float(buf, NULL, &x) || (sp_float)x != f) return 0;
+  memcpy(out, d, (size_t)q); *olen = q; *oexp = e;
+  return 1;
+}
+static void sp_float32_shortest(sp_float f, char *digits, int *dlen, int *exp) {
+  for (int p = 1; p < *dlen && p <= 9; p++) {
+    char d[16]; int q, e;
+    int near = digits[p] >= '5';
+    if (sp_float32_try(f, digits, p, near, *exp, d, &q, &e) ||
+        sp_float32_try(f, digits, p, !near, *exp, d, &q, &e)) {
+      memcpy(digits, d, (size_t)q); digits[q] = 0; *dlen = q; *exp = e;
+      return;
+    }
+  }
+}
+#endif
+
 /* Float#to_s / #inspect (declared in sp_alloc.h): shortest round-trip decimal.
    sp_float_shortest gives the shortest significant digits + decimal exponent
    with no locale dependency (pure integer arithmetic; see sp_dtoa.c); the
@@ -503,6 +544,9 @@ size_t sp_float_format(sp_float f, char out[64]) {
   int neg = signbit(f);
   char digits[32]; int dlen;
   int exp = sp_float_shortest(neg ? -f : f, digits, &dlen);
+#if SP_USE_FLOAT32
+  sp_float32_shortest(neg ? -f : f, digits, &dlen, &exp);
+#endif
   int decpt = exp + 1;   /* number of digits before the decimal point in fixed form */
   int o = 0;
   if (neg) out[o++] = '-';

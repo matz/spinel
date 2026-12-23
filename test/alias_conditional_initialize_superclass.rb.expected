@@ -1,0 +1,14 @@
+[1, nil]
+2
+[2, nil]
+[nil, 1]
+2
+[nil, 2]
+9
+[nil, 9]
+[nil, [1, 2, nil]]
+[7, 8, 9]
+[nil, [7, 8, 9]]
+wrong number of arguments (given 0, expected 1..2)
+nil
+wrong number of arguments (given 1, expected 0)

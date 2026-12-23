@@ -1,0 +1,20 @@
+47
+true
+true
+true
+["dereference_root", "force", "group", "mode", "mtime", "nocreate", "noop", "owner", "parents", "preserve", "relative", "remove_destination", "secure", "target_directory", "verbose"]
+["preserve", "noop", "verbose"]
+["mode", "noop", "verbose"]
+[]
+true
+true
+false
+false
+[ArgumentError, "no such method: nope"]
+["copy", "cp", "cp_r", "install"]
+["move", "mv", "rm_r", "rm_rf", "rmtree"]
+[]
+[]
+[:preserve, :noop, :verbose]
+false
+true

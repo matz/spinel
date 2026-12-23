@@ -395,6 +395,89 @@ const char *sp_openssl_pbkdf2(const char *pass, const char *salt, sp_int iterati
   return sp_str_as_binary(out);
 }
 
+/* NUM2ULL for a numeric value: scrypt's N, r and p are unsigned 64-bit, and a
+   negative one wraps, as CRuby's does, for libcrypto to refuse. */
+static uint64_t sp_openssl_uint64(sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(value);
+  if (value.tag == SP_TAG_FLT) {
+    double f = value.v.f;
+    char message[64];
+    if (f >= -9223372036854775808.0 && f < 18446744073709551616.0)
+      return f < 0 ? (uint64_t)(int64_t)f : (uint64_t)f;
+    if (isnan(f)) sp_raise_cls("RangeError", "float NaN out of range of integer");
+    if (isinf(f)) sp_raise_cls("RangeError", f > 0 ? "float Inf out of range of integer"
+                                                   : "float -Inf out of range of integer");
+    snprintf(message, sizeof message, "float %.10g out of range of integer", f);
+    sp_raise_cls("RangeError", message);
+  }
+  if (value.tag == SP_TAG_INT) return (uint64_t)(int64_t)value.v.i;
+  if (value.tag != SP_TAG_BIGINT) sp_raise_cls("TypeError", "not an integer");
+  const char *decimal = sp_bigint_to_s((sp_Bigint *)value.v.p);
+  int negative = *decimal == '-';
+  errno = 0;
+  unsigned long long magnitude = strtoull(decimal + negative, NULL, 10);
+  if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long'");
+  if (!negative) return (uint64_t)magnitude;
+  if (magnitude > 1ULL << 63) sp_raise_cls("RangeError", "bignum out of range of unsigned long");
+  return 0 - (uint64_t)magnitude;
+}
+
+/* The range check alone, so that Ruby can convert the arguments in order. */
+sp_RbVal sp_openssl_uint64_arg(sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(value);
+  (void)sp_openssl_uint64(value);
+  return value;
+}
+
+/* scrypt (RFC 7914), with no memory limit of its own, as CRuby calls it. */
+const char *sp_openssl_scrypt(const char *pass, const char *salt, sp_RbVal cost,
+                              sp_RbVal block, sp_RbVal parallel, sp_int length) {
+#if defined(LIBRESSL_VERSION_NUMBER) || defined(OPENSSL_NO_SCRYPT)
+  (void)pass; (void)salt; (void)cost; (void)block; (void)parallel; (void)length;
+  sp_raise_cls("NotImplementedError", "OpenSSL::KDF.scrypt: this libcrypto has no EVP_PBE_scrypt");
+  return NULL;
+#else
+  SP_GC_ROOT_STR(pass);
+  SP_GC_ROOT_STR(salt);
+  SP_GC_ROOT_RBVAL(cost);
+  SP_GC_ROOT_RBVAL(block);
+  SP_GC_ROOT_RBVAL(parallel);
+  uint64_t n = sp_openssl_uint64(cost), r = sp_openssl_uint64(block), p = sp_openssl_uint64(parallel);
+  if (length < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  size_t pn = sp_str_byte_len(pass), sn = sp_str_byte_len(salt), size = pn + sn;
+  /* The derivation runs outside the world (sp_native_enter), where libcrypto
+     must touch only native storage: a collection may run meanwhile. */
+  unsigned char *buf = NULL;
+  if (size >= pn && (size_t)length < SIZE_MAX - size) {
+    size += (size_t)length;
+    buf = OPENSSL_malloc(size + 1);
+  }
+  if (!buf) {
+    ERR_clear_error();
+    sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  }
+  memcpy(buf, pass, pn);
+  memcpy(buf + pn, salt, sn);
+  unsigned char *key = buf + pn + sn;
+  ERR_clear_error();
+  sp_native_enter();
+  int ok = EVP_PBE_scrypt((const char *)buf, pn, buf + pn, sn, n, r, p, SIZE_MAX, key, (size_t)length);
+  sp_native_leave();
+  char *out = NULL;
+  if (ok == 1) {
+    out = sp_str_alloc((size_t)length);
+    memcpy(out, key, (size_t)length);
+  } else sp_openssl_error_reason("EVP_PBE_scrypt");
+  /* A refused length can be gigabytes nothing has touched; the key is empty then. */
+  OPENSSL_cleanse(buf, ok == 1 ? size : pn + sn);
+  OPENSSL_free(buf);
+  if (ok != 1) sp_raise_cls("OpenSSL::KDF::KDFError", sp_ssl_errbuf);
+  out[length] = 0;
+  sp_str_set_len(out, (size_t)length);
+  return sp_str_as_binary(out);
+#endif
+}
+
 sp_int sp_openssl_fixed_length_secure_compare(const char *a, const char *b) {
   /* Byte lengths include embedded NULs; libcrypto owns the constant-time loop. */
   size_t n = sp_str_byte_len(a);
@@ -485,6 +568,15 @@ else {
    8 Apr 2025", "LibreSSL 4.1.0"). */
 const char *sp_openssl_library_version(void) {
   return sp_str_dup_external(OpenSSL_version(OPENSSL_VERSION));
+}
+
+/* OpenSSL::OPENSSL_VERSION and OPENSSL_VERSION_NUMBER: those of the headers
+   the package was compiled with. */
+const char *sp_openssl_header_version(void) {
+  return sp_str_dup_external(OPENSSL_VERSION_TEXT);
+}
+sp_int sp_openssl_header_version_number(void) {
+  return (sp_int)OPENSSL_VERSION_NUMBER;
 }
 
 const char *sp_ssl_last_error(void) {
@@ -811,9 +903,7 @@ sp_int sp_ssl_proto_check(sp_int min, sp_int max) {
    not that, and not one rule: 3.x looks at the CN unless there is a DNS name
    (so beside an IP address too), and 4 never does unless asked. So the leaf
    is looked at before the chain is verified, and the check told which. */
-static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
-  (void)arg;
-  X509 *leaf = X509_STORE_CTX_get0_cert(sctx);
+static unsigned int sp_ssl_host_flags(X509 *leaf) {
   int named = 0;
   GENERAL_NAMES *gens = leaf ? X509_get_ext_d2i(leaf, NID_subject_alt_name, NULL, NULL) : NULL;
   for (int i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
@@ -821,10 +911,153 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
     if (type == GEN_DNS || type == GEN_IPADD) named = 1;
   }
   GENERAL_NAMES_free(gens);
+  return X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
+         (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT);
+}
+
+static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
+  (void)arg;
   X509_VERIFY_PARAM_set_hostflags(X509_STORE_CTX_get0_param(sctx),
-                                  X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
-                                  (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT));
+                                  sp_ssl_host_flags(X509_STORE_CTX_get0_cert(sctx)));
   return X509_verify_cert(sctx);
+}
+
+/* ---- SSLContext#verify_callback ----
+
+   OpenSSL calls the per-certificate verify callback for each certificate of
+   the chain with preverify_ok and the store context, and the answer it
+   gives is that certificate's result, whatever preverify_ok said. CRuby's
+   ossl_ssl_verify_callback does the same: a truthy answer accepts the
+   certificate, and a falsy one rejects it, with X509_V_ERR_CERT_REJECTED
+   where the certificate had passed. The Ruby side is reached through a
+   dispatcher given the token of the connection (a token of 0 is no
+   callback) and the address of a call record on this C stack. The record
+   holds the store context, preverify_ok and the answer, and the accessors
+   below read it by that address, so a callback that yields to another fiber
+   reads its own record. The record is valid only while its callback runs. */
+
+typedef struct {
+  X509_STORE_CTX *store;
+  int             ok;
+  int             result;
+} sp_ssl_vcall;
+
+static void (*sp_ssl_verify_dispatcher)(int64_t, int64_t);
+static int sp_ssl_verify_idx = -1;
+static SP_THREAD_LOCAL unsigned char *sp_ssl_vder;
+
+void sp_ssl_set_verify_dispatcher(void (*f)(int64_t, int64_t)) {
+  SP_ATOMIC_STORE(&sp_ssl_verify_dispatcher, f, __ATOMIC_RELEASE);
+}
+
+static int sp_ssl_verify_index(void) {
+  int idx = SP_ATOMIC_LOAD(&sp_ssl_verify_idx, __ATOMIC_ACQUIRE);
+  if (idx < 0) {
+    int fresh = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+    int none = -1;
+    if (SP_ATOMIC_CAS(&sp_ssl_verify_idx, &none, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) idx = fresh;
+    else idx = SP_ATOMIC_LOAD(&sp_ssl_verify_idx, __ATOMIC_ACQUIRE);
+  }
+  return idx;
+}
+
+typedef struct {
+  void    (*fn)(int64_t, int64_t);
+  int64_t   token;
+  int64_t   slot;
+} sp_ssl_verify_call;
+
+static void sp_ssl_verify_trampoline(void *p) {
+  sp_ssl_verify_call *a = (sp_ssl_verify_call *)p;
+  a->fn(a->token, a->slot);
+}
+
+static int sp_ssl_verify_cb(int ok, X509_STORE_CTX *sctx) {
+  SSL *ssl = X509_STORE_CTX_get_ex_data(sctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+  SSL_CTX *ctx = ssl ? SSL_get_SSL_CTX(ssl) : NULL;
+  int64_t token = ctx ? (int64_t)(intptr_t)SSL_CTX_get_ex_data(ctx, sp_ssl_verify_index()) : 0;
+  if (token == 0) return ok;
+  void (*dispatcher)(int64_t, int64_t) = SP_ATOMIC_LOAD(&sp_ssl_verify_dispatcher, __ATOMIC_ACQUIRE);
+  if (!dispatcher) {
+    if (ok) X509_STORE_CTX_set_error(sctx, X509_V_ERR_CERT_REJECTED);
+    return 0;
+  }
+  sp_ssl_vcall st = { sctx, ok, 0 };
+  sp_ssl_verify_call call = { dispatcher, token, (int64_t)(intptr_t)&st };
+  sp_exc_guard_state exit_state;
+  memset(&exit_state, 0, sizeof exit_state);
+  int exited = sp_exc_call_guarded(sp_ssl_verify_trampoline, &call, &exit_state);
+  if (!exited && st.result) {
+    if (X509_STORE_CTX_get_error(sctx) != X509_V_OK) X509_STORE_CTX_set_error(sctx, X509_V_OK);
+    return 1;
+  }
+  if (ok) X509_STORE_CTX_set_error(sctx, X509_V_ERR_CERT_REJECTED);
+  return 0;
+}
+
+/* The call record at address s, or NULL for a record that is no longer live */
+static sp_ssl_vcall *sp_ssl_vcall_at(sp_int s) {
+  return s ? (sp_ssl_vcall *)(intptr_t)s : NULL;
+}
+
+sp_int sp_ssl_vstore_ok(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? st->ok : 0;
+}
+
+sp_int sp_ssl_vstore_error(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? X509_STORE_CTX_get_error(st->store) : 0;
+}
+
+void sp_ssl_vstore_set_error(sp_int s, sp_int e) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  if (st) X509_STORE_CTX_set_error(st->store, (int)e);
+}
+
+const char *sp_ssl_vstore_error_string(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return X509_verify_cert_error_string(st ? X509_STORE_CTX_get_error(st->store) : 0);
+}
+
+sp_int sp_ssl_vstore_depth(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? X509_STORE_CTX_get_error_depth(st->store) : 0;
+}
+
+static const char *sp_ssl_vstore_der_out(X509 *x) {
+  int n = x ? i2d_X509(x, NULL) : 0;
+  if (n <= 0) { sp_ffi_bin_len = 0; return ""; }
+  unsigned char *buf = realloc(sp_ssl_vder, (size_t)n);
+  if (!buf) { sp_ffi_bin_len = 0; return ""; }
+  sp_ssl_vder = buf;
+  unsigned char *q = buf;
+  if (i2d_X509(x, &q) != n) { sp_ffi_bin_len = 0; return ""; }
+  sp_ffi_bin_len = n;
+  return (const char *)buf;
+}
+
+const char *sp_ssl_vstore_cert_der(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return sp_ssl_vstore_der_out(st ? X509_STORE_CTX_get_current_cert(st->store) : NULL);
+}
+
+sp_int sp_ssl_vstore_chain_len(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  STACK_OF(X509) *chain = st ? X509_STORE_CTX_get0_chain(st->store) : NULL;
+  return chain ? sk_X509_num(chain) : 0;
+}
+
+const char *sp_ssl_vstore_chain_der(sp_int s, sp_int i) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  STACK_OF(X509) *chain = st ? X509_STORE_CTX_get0_chain(st->store) : NULL;
+  if (!chain || i < 0 || i >= sk_X509_num(chain)) { sp_ffi_bin_len = 0; return ""; }
+  return sp_ssl_vstore_der_out(sk_X509_value(chain, (int)i));
+}
+
+void sp_ssl_vstore_set_result(sp_int s, sp_int r) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  if (st) st->result = r ? 1 : 0;
 }
 
 #if !defined(_WIN32)
@@ -1085,6 +1318,8 @@ static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **pat
           SSL_CTX_set_options(ctx, (uint64_t)strtoull(val, NULL, 10));
           break;
         case 't': SSL_CTX_set_timeout(ctx, strtol(val, NULL, 10)); break;
+        case 'd': SSL_CTX_set_verify_depth(ctx, (int)strtol(val, NULL, 10)); break;
+        case 'v': SSL_CTX_set_ex_data(ctx, sp_ssl_verify_index(), (void *)(intptr_t)strtoll(val, NULL, 10)); break;
         case 'm': SSL_CTX_set_session_cache_mode(ctx, strtol(val, NULL, 10)); break;
         case 'f': free(*file); *file = sp_ssl_unhex(val, NULL); break;
         case 'p': free(*path); *path = sp_ssl_unhex(val, NULL); break;
@@ -1230,7 +1465,7 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
         return -1;
       }
     }
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, sp_ssl_verify_cb);
   } else {
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
   }
@@ -1526,6 +1761,21 @@ const char *sp_ssl_peer_subject(sp_int h) {
    and SSLSocket#peer_cert answers nil for that, as CRuby's does. */
 static SP_TLS sp_x509_out sp_ssl_peer_out;
 
+/* SSLSocket#post_connection_check: does the peer's certificate name `host`, an
+   address or a DNS name? 0 also where the peer sent none. */
+sp_int sp_ssl_check_host(sp_int h, const char *host) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  size_t len = host ? sp_str_byte_len(host) : 0;
+  X509 *cert;
+  int ok;
+  /* (a leading "." reads as any subdomain to X509_check_host) */
+  if (!c || len == 0 || host[0] == '.' || memchr(host, '\0', len) != NULL || !(cert = SP_SSL_PEER_CERT(c->ssl))) return 0;
+  ok = X509_check_ip_asc(cert, host, 0) == 1 ||
+       X509_check_host(cert, host, len, sp_ssl_host_flags(cert), NULL) == 1;
+  X509_free(cert);
+  return ok;
+}
+
 const char *sp_ssl_peer_cert(sp_int h) {
   sp_ssl_conn *c = sp_ssl_at(h);
   X509 *cert;
@@ -1711,9 +1961,11 @@ static EC_POINT *sp_ec_peer(const EC_GROUP *g, const char *pub, int flen) {
 }
 
 const char *sp_ec_curve_name(const char *curve, sp_int aliases) {
-  int flen = 0;
-  /* EC keys accept OBJ_txt2nid spellings; Group.new accepts short names. */
-  EC_GROUP *group = aliases ? sp_ec_group(curve, &flen) : EC_GROUP_new_by_curve_name(OBJ_sn2nid(curve));
+  /* EC keys accept OBJ_txt2nid spellings; Group.new accepts short names.
+     Resolve the canonical short name directly without sp_ec_group's 66-byte
+     key-material buffer limit so wide curves like sect571r1 keep their name. */
+  int nid = aliases ? OBJ_txt2nid(curve) : OBJ_sn2nid(curve);
+  EC_GROUP *group = nid != NID_undef ? EC_GROUP_new_by_curve_name(nid) : NULL;
   const char *name = group ? OBJ_nid2sn(EC_GROUP_get_curve_name(group)) : NULL;
   if (!group) ERR_clear_error();
   EC_GROUP_free(group);
@@ -1766,8 +2018,8 @@ static const char *sp_openssl_integer_decimal(sp_RbVal value) {
   return decimal;
 }
 
-/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
-sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
+/* NUM2LONG for a numeric value: 0 for any other, whose to_int Ruby calls. */
+static int sp_openssl_long(sp_RbVal value, long long *out) {
   SP_GC_ROOT_RBVAL(value);
   long long number;
   char message[128];
@@ -1786,13 +2038,31 @@ sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
     errno = 0;
     number = strtoll(decimal, NULL, 10);
     if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  } else return sp_box_nil();
+  } else return 0;
+  *out = number;
+  return 1;
+}
+
+/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
+sp_RbVal sp_openssl_int_arg(sp_RbVal value) {
+  long long number;
+  char message[128];
+  if (!sp_openssl_long(value, &number)) return sp_box_nil();
   if (number < INT_MIN || number > INT_MAX) {
     snprintf(message, sizeof message, "integer %lld too %s to convert to 'int'", number,
              number < 0 ? "small" : "big");
     sp_raise_cls("RangeError", message);
   }
   return sp_box_int((sp_int)number);
+}
+
+/* NUM2LONG, for a length: a width sp_int lacks is no length either. */
+sp_int sp_openssl_long_arg(sp_RbVal value) {
+  long long number;
+  if (!sp_openssl_long(value, &number)) sp_raise_cls("TypeError", "not an integer");
+  if (number < INTPTR_MIN || number > INTPTR_MAX)
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return (sp_int)number;
 }
 
 static sp_int sp_openssl_bn_cmp_bigint_int(sp_Bigint *b, sp_int i) {
@@ -2490,6 +2760,82 @@ const char *sp_aes_ctr(const char *name, const char *key, const char *iv,
   sp_ctr_last_c = c;
   out[n] = 0;
   sp_str_set_len(out, n);
+  return sp_str_as_binary(out);
+}
+
+/* ---------- AES-CBC, one stateless call per block batch or final ----------
+
+   CBC encrypts or decrypts complete 16-byte blocks with padding disabled in
+   #update (passing the previous ciphertext block as the chaining IV), and
+   finishes the tail in #final with the caller's padding mode (PKCS#7 by
+   default). Returns 0x01 || output on success so an empty plaintext remains
+   distinct from "" (failure, with the reason in sp_ssl_last_error).
+
+   Same rule as sp_gcm_by_name and sp_ctr_by_name: the three names are the
+   gate, not whatever EVP knows. */
+static SP_TLS const EVP_CIPHER *sp_cbc_ciphers[3];
+static SP_TLS EVP_CIPHER_CTX *sp_cbc_ctx;
+
+static const EVP_CIPHER *sp_cbc_by_name(const char *name) {
+  int slot = -1;
+  if (strcmp(name, "aes-128-cbc") == 0) slot = 0;
+  else if (strcmp(name, "aes-192-cbc") == 0) slot = 1;
+  else if (strcmp(name, "aes-256-cbc") == 0) slot = 2;
+  else return NULL;
+  const EVP_CIPHER *c = sp_cbc_ciphers[slot];
+  if (!c) {
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
+    static const char *const names[3] = { "AES-128-CBC", "AES-192-CBC", "AES-256-CBC" };
+    c = EVP_CIPHER_fetch(NULL, names[slot], NULL);
+#else
+    c = slot == 0 ? EVP_aes_128_cbc() : slot == 1 ? EVP_aes_192_cbc() : EVP_aes_256_cbc();
+#endif
+    if (c) sp_cbc_ciphers[slot] = c;
+  }
+  return c;
+}
+
+const char *sp_aes_cbc(const char *name, const char *key, const char *iv,
+                       const char *data, sp_int encrypt, sp_int padding) {
+  SP_GC_ROOT_STR(key);
+  SP_GC_ROOT_STR(iv);
+  SP_GC_ROOT_STR(data);
+  const EVP_CIPHER *c = sp_cbc_by_name(name);
+  size_t n = sp_str_byte_len(data);
+  EVP_CIPHER_CTX *ctx;
+  char *out;
+  int ulen = 0, flen = 0, ok;
+
+  sp_ssl_errbuf[0] = 0;
+  if (!c) { sp_ssl_note("unsupported cipher"); return sp_str_from_bytes("", 0); }
+  if ((int)sp_str_byte_len(key) != EVP_CIPHER_key_length(c) || sp_str_byte_len(iv) != 16) {
+    sp_ssl_note("key or iv is not the cipher's length");
+    return sp_str_from_bytes("", 0);
+  }
+  if (n > INT_MAX - 16) {
+    sp_ssl_note("AES-CBC length out of range");
+    return sp_str_from_bytes("", 0);
+  }
+  if (!sp_cbc_ctx && !(sp_cbc_ctx = EVP_CIPHER_CTX_new())) {
+    sp_ssl_note("EVP_CIPHER_CTX_new");
+    return sp_str_from_bytes("", 0);
+  }
+  ctx = sp_cbc_ctx;
+  out = sp_str_alloc(n + 17);
+  out[0] = 1;
+  ok = EVP_CipherInit_ex(ctx, c, NULL, (const unsigned char *)key, (const unsigned char *)iv, encrypt ? 1 : 0) &&
+       EVP_CIPHER_CTX_set_padding(ctx, padding ? 1 : 0) &&
+       (n == 0 || EVP_CipherUpdate(ctx, (unsigned char *)out + 1, &ulen, (const unsigned char *)data, (int)n)) &&
+       EVP_CipherFinal_ex(ctx, (unsigned char *)out + 1 + ulen, &flen);
+  if (!ok) {
+    EVP_CIPHER_CTX_reset(ctx);
+    OPENSSL_cleanse(out, n + 17);
+    sp_ssl_note(encrypt ? "AES-CBC encrypt failed" : "bad decrypt");
+    return sp_str_from_bytes("", 0);
+  }
+  size_t total = (size_t)ulen + (size_t)flen;
+  out[total + 1] = 0;
+  sp_str_set_len(out, total + 1);
   return sp_str_as_binary(out);
 }
 
@@ -4122,7 +4468,7 @@ static SSL_CTX *sp_ssl_build_server_ctx(const char *chain, const char *curve, co
   if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return NULL; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return NULL; }
-  SSL_CTX_set_verify(ctx, (int)verify, NULL);
+  SSL_CTX_set_verify(ctx, (int)verify, sp_ssl_verify_cb);
   if (cert_store.tag != SP_TAG_NIL) {
     sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
     if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);

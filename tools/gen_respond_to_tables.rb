@@ -75,15 +75,14 @@ module GenRespondToTables
   # - Numeric#singleton_method_added: raises TypeError on Numeric subclasses;
   #   excluded on boxed Complex/Rational to match existing respond_to? surface
   # - Rational#step: left out until boxed dispatch supports it
-  # - Enumerator#+, #feed, #with_object: boxed Enumerator does not run them yet
-  #   (with_object runs only with a block)
+  # - Enumerator#+: boxed Enumerator does not run it yet
   # - Enumerator::Chain / Enumerator::Product: CRuby also undefines next,
   #   next_values, peek, peek_values, and feed
   CORE_EXCLUDES = {
     "Proc"             => %w[ruby2_keywords],
     "Complex"          => %w[singleton_method_added],
     "Rational"         => %w[singleton_method_added step],
-    "Enumerator"       => %w[+ feed with_object],
+    "Enumerator"       => %w[+],
     "Enumerator_Chain" => %w[+ feed with_object next next_values peek peek_values],
   }.freeze
 
@@ -188,7 +187,32 @@ module GenRespondToTables
       names_by_family[family] << name
     end
     names_by_family.each_value { |names| names.sort!.uniq! }
-    render(base_by_family.merge(names_by_family).merge(core_by_family)) + render_class_side(csm_text)
+    "#ifdef SP_CORE_METHODS\n" + render_instance_methods(ccm_text) + "#else\n" +
+      render(base_by_family.merge(names_by_family).merge(core_by_family)) + render_class_side(csm_text) + "#endif\n"
+  end
+
+  # method_defined? needs all visibilities and where lookup stops. Store
+  # each class's own entries once. An undef (zero) stops the ancestor walk.
+  def render_instance_methods(text)
+    own = Hash.new { |h, cls| h[cls] = [] }
+    text.scan(/CCM\("([^"]+)", "([^"]+)", ([124])\)/) { |cls, name, vis| own[cls] << [name, vis] }
+    core_undef_methods(text).each { |cls, names| names.each { |m| own[cls] << [m, 0] } }
+    chains = text.scan(/CCA\("([^"]+)", "([^"]+)"\)/).sort
+    index = chains.map(&:first).each_with_index.to_h
+    methods = []
+    ancestors = []
+    classes = chains.map do |cls, chain|
+      first = methods.size
+      methods.concat(own[cls].sort)
+      start = ancestors.size
+      ancestors.concat(chain.split.map { |c| index.fetch(c) })
+      "  { #{cls.dump}, #{first}, #{methods.size}, #{start}, #{ancestors.size} },\n"
+    end
+    out = +"static const struct { const char *name; int vis; } sp_core_methods[] = {\n"
+    methods.each { |name, vis| out << "  { #{name.dump}, #{vis} },\n" }
+    out << "};\nstatic const int sp_core_ancestors[] = { #{ancestors.join(', ')} };\n"
+    out << "static const struct { const char *name; int first, end, chain, limit; } sp_core_classes[] = {\n"
+    out << classes.join << "};\n"
   end
 
   # Each core class's or module's public methods as a value, beyond Class's

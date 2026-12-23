@@ -28,7 +28,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
 int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0);
-int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
+int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int cls_reader_is_boxed(Compiler *c, int id);
@@ -165,9 +165,9 @@ void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv)
 extern const char *const enumerable_names[];
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
-int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
+void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
 /* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's method mn (on side sg): CRuby's
@@ -403,12 +403,15 @@ static inline int ctor_blk_tmp_of(int id) {
   return g_cg.fn.ctor_block.call == id ? g_cg.fn.ctor_block.tmp : -1;
 }
 int struct_nil_fills(const ClassInfo *k);
+/* The arm of a Class-value `new` for a keyword_init Struct given no argument or a sole one (codegen_call_ctor.c) */
+void emit_struct_kw_init_cv_arm(Compiler *c, int ci, int argc, const int *atmp, int rt2, Buf *b);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);
 void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
 /* The test a reopened Class's or Module's method's arm takes (cls the class value; raise, a switch's NoMethodError):
    0 for none (the caller's case label), 1 for the switch's default or a ternary's test, 2 for a case label it wrote */
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls, const char *raise, Buf *b);
+int reopen_arm_answers(Compiler *c, int kmi, const char *name);
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */
 int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, const int *argv, char *am, size_t n);
@@ -436,6 +439,13 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b);
 int refl_names_may_list(Compiler *c, const ReflNames *r);
 void refl_at(ReflNames *r, int id, int cls, unsigned side);
 void refl_free(ReflNames *r);
+/* Module#instance_methods or a kin of it (name) at the end of class method s's super chain (super id): the list of
+   the receiving class the sp_Class text cls holds, its inherited one where the C truth inherit holds and its own
+   where it does not ("1" or "0" where the super's argument fixes it), as an sp_PolyArray. The classes s may run on
+   are its own and, where it takes its receiving class, those below it. 0, emitting nothing, where a class's list is
+   not known ahead of time. */
+int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
+                                    const char *inherit, Buf *b);
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);
@@ -444,32 +454,17 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b);
 int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b);
 void emit_top_recv_effect(Compiler *c, int recv);
-/* `fmt % args` where the format is a String made where it is written (an
-   interpolation, a call's result) and the arguments allocate: nothing holds
-   the format while they are built, and C does not say which of the two is
-   built first. Opens the call with the format in a rooted temp ahead of the
-   arguments, `({ const char *_tN = fmt; SP_GC_ROOT_STR(_tN);
-   sp_str_format_polyarr(_tN`, with the nil check where `fck` names the
-   temp, and answers the text that closes it after the arguments. NULL, with
-   nothing written, for a format something else holds while the arguments
-   are built (a literal, a read that cannot allocate, a read out of a slot)
-   and whose building allocates nothing that could collect the arguments'
-   list made ahead of it (`(Object.new; "%d") % [42]` is held),
-   and for a call's answer beside an argument `arg` that runs code: that
-   code may append to the String the call answered, which a temp read
-   ahead of it would miss. The caller then emits the call as before. */
 /* Record the format this call needs and return the unit's formatter.
    Only a unit whose formats are all known to exclude float conversions
    can leave the float parser and printer out of the link. */
 const char *str_format_fn(Compiler *c, int recv);
 /* the same for a format string the codegen holds (NULL: the full body) */
 const char *str_format_fn_lit(const char *fmt);
-const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b);
-/* That last case: the format is a call's answer and `arg` runs code, so the
-   whole `recv % arg` is emitted as it was before the format was held. */
-int str_format_left_alone(Compiler *c, int recv, int arg);
+/* Reserve a String handle across code that may mutate the format, or
+   just its bytes when only the lifetime of the buffer is at issue. */
+typedef enum { FMT_DIRECT, FMT_BYTES, FMT_HANDLE } FormatHold;
+FormatHold str_format_hold(Compiler *c, int recv, int arg);
 int reopen_yields_container(Compiler *c, Scope *m);
-int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *b);
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b);
 int parse_named_format(const char *fmt, Buf *rew, const char **names, int *name_len, int maxn);
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b);
@@ -544,11 +539,6 @@ int bind_user_owner(Compiler *c, int target);   /* the class of the program an i
 int builtin_method_arity(const char *cls, const char *m, int *out);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_method_known(const char *cls, const char *m);
-int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner);   /* codegen_call_class.c */
-/* The builtin class at the root of program class ci's chain, whose rows answer the methods the program defines none of
-   (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at
-   the root, "" for a superclass the rows cannot read (codegen_call_class.c) */
-const char *refl_builtin_root(Compiler *c, int ci);
 int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call_refl.c */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs);   /* codegen_call_refl.c */
@@ -557,9 +547,15 @@ int builtin_comparable_arity(const char *m);
 int builtin_numeric_owns(const char *cls, const char *m);
 int builtin_numeric_arity(const char *m, int *out);
 void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, Buf *b);
+void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b);
+void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b);
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym, const int *argv, int argc, Buf *b);
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b);
-int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b);
+int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, const int *argv, int argc, Buf *b);
+/* The arms of method mi, a dispatcher of defs a run-time condition chooses, that a Method captured of it may hold
+   (each taking and answering as mi does), in arms[], each one's cell test in preds[]; 0 for any other method
+   (codegen_call_method.c) */
+int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap);
 void emit_bm_abi_args(Buf *b, const char *rb, int abi, const char *sig, int fixed, int rest, int ret, int poly, int pfixed, const char *thunk, int tmin, int tmax);
 int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, Buf *b);
 int method_obj_of_native_func(Compiler *c, int recv, const char *sym);
@@ -571,6 +567,7 @@ int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, si
 int method_node_recv_class(Compiler *c, int recv, int dflt);
 int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *out_ret);
 int method_scope_arity(Compiler *c, int target, int *out);
+int scope_params_node(Compiler *c, int mi);
 void emit_bm_legacy_ok(Buf *b, int tmp, int argc, const char *arg_sig);
 void emit_int_recv_named(Compiler *c, int recv, const char *name, Buf *b);
 void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b);

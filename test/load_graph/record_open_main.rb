@@ -16,7 +16,7 @@ class Gate
   if ARGV.empty?
     def run_time = :run_time
   end
-  [1].each { def from_block = :block }
+  [1, 2].each { def from_block = :block }
   begin
     def first_in_begin = :first
     Integer("1")

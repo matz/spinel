@@ -1,0 +1,4 @@
+[:obj, [:module_mm, Object, 1]]
+[:obj, [:module_mx, Object, 7]]
+"Module#mname Object"
+[:objc, [:class_cc, Object]]

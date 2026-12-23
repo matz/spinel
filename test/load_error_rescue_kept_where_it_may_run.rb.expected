@@ -1,0 +1,3 @@
+[:caught, "raiser: a library it needs is missing"]
+:splat_caught
+nil

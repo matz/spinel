@@ -1,0 +1,26 @@
+["own", 1]
+[1, "own"]
+["own", "pet", "Rex"]
+["own", nil]
+"own"
+"Rex 2"
+"Rexown"
+["own", ["Rex", "Rex"]]
+["own", "Rex"]
+["own", "Rex"]
+["own", "Rex"]
+"Rex"
+"Rex"
+"Rex"
+"own"
+["Rex", "own"]
+["own", nil]
+["own", 1]
+["own", "Rex"]
+["own", "Rex"]
+["own", "pet"]
+["own", "Rex"]
+"Rex"
+"Rex"
+1
+"Rexown2"

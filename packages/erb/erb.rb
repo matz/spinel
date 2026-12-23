@@ -134,6 +134,10 @@ class ERB
     out
   end
 
+  module Native
+    native_func :html_escape, [:string], :string, "sp_str_html_escape"
+  end
+
   # ERB::Escape, as `require "erb/escape"` gives it: html_escape alone,
   # which erubi and roda's erb_h take with
   # `define_method(:h, ERB::Escape.instance_method(:html_escape))`.
@@ -148,47 +152,10 @@ class ERB
     HTML_ESCAPE = { "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&#39;" }
     HEX_DIGITS = "0123456789ABCDEF"
 
-    # The five bytes CRuby escapes are ASCII, so the scan is per byte
-    # and the text between escapes is copied in one slice, where a
-    # regexp gsub with a block allocates per match. The result keeps
-    # the argument's encoding, as the gsub's did.
+    # The five bytes CRuby escapes are ASCII, so lib/sp_str.c scans bytes
+    # directly, keeping the argument's encoding (including invalid UTF-8).
     def html_escape(s)
-      s = s.to_s
-      # Text that is not valid in its encoding is scanned as binary:
-      # CRuby escapes it byte by byte, where a regexp on the text
-      # itself raises ArgumentError and a slice starting on a stray
-      # continuation byte is refused.
-      scan = s.valid_encoding? ? s : s.dup.force_encoding(Encoding::BINARY)
-      # Nothing to escape is the common case for text that is already
-      # safe, and the regexp scan that answers it runs in C where the
-      # byte loop below would walk every byte in Ruby.
-      return s.dup unless scan.match?(/[&<>"']/)
-      out = +""
-      n = scan.bytesize
-      start = 0
-      i = 0
-      while i < n
-        b = scan.getbyte(i)
-        if b == 38 || b == 34 || b == 60 || b == 62 || b == 39 # & " < > '
-          out << scan.byteslice(start, i - start) if i > start
-          if b == 38
-            out << "&amp;"
-          elsif b == 34
-            out << "&quot;"
-          elsif b == 60
-            out << "&lt;"
-          elsif b == 62
-            out << "&gt;"
-          else
-            out << "&#39;"
-          end
-          start = i + 1
-        end
-        i += 1
-      end
-      out << scan.byteslice(start, n - start) if start < n
-      out.force_encoding(s.encoding)
-      out
+      ERB::Native.html_escape(s.to_s)
     end
 
     # A byte the escape keeps (alphanumerics and `-_.~`) is copied in

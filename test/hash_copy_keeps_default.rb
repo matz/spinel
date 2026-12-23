@@ -44,3 +44,22 @@ t[:boot] << "b"
 p t[:boot]
 p t[:other]
 p t
+
+# A boxed replace passes through a polymorphic copy. Its compiled default
+# must store the new entry in the target, leaving the source untouched.
+source = Hooks.table
+dest = {old: []}
+boxed = [dest, nil][ARGV.size]
+boxed.replace(source)
+GC.start
+p dest[:boot], dest, source
+
+module StringHooks
+  #: () -> Hash[String, untyped]
+  def self.table = Hash.new { |h, k| h[k] = [] }
+end
+names = StringHooks.table
+values = {"old" => []}
+[values, 0][ARGV.size].replace(names)
+GC.start
+p values["boot"], values, names

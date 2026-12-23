@@ -1,0 +1,16 @@
+test/warn_uplevel_type_copy.rb:24: warning: invalid start is ignored
+true
+test/warn_uplevel_type_copy.rb:25: warning: invalid start is ignored
+true
+true
+test/warn_uplevel_type_copy.rb:34: warning: scaled is deprecated
+6
+test/warn_uplevel_type_copy.rb:35: warning: scaled is deprecated
+3.0
+2
+test/warn_uplevel_type_copy.rb:51: warning: put is deprecated
+2.5
+test/warn_uplevel_type_copy.rb:46: warning: put is deprecated
+0.5
+test/warn_uplevel_type_copy.rb:53: warning: put is deprecated
+test/warn_uplevel_type_copy.rb:53: warning: put is deprecated

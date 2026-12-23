@@ -1,0 +1,18 @@
+:convert
+"can't convert Empty to Hash (Empty#to_hash gives NilClass)"
+:convert
+"can't convert Target::Wrong to Hash (Target::Wrong#to_hash gives Integer)"
+:convert
+"can't convert Target::Wrong to Hash (Target::Wrong#to_hash gives Integer)"
+:convert
+{}
+:convert
+42
+:operand
+:convert
+"can't convert Parent to Hash (Parent#to_hash gives Integer)"
+:operand
+:convert
+"can't convert Child to Hash (Child#to_hash gives Integer)"
+"can't convert ChildError to Hash (ChildError#to_hash gives Array)"
+"can't convert #<Class:...> to Hash (#<Class:...>#to_hash gives #<Class:...>)"

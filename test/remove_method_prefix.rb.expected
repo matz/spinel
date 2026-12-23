@@ -1,0 +1,17 @@
+:left
+:middle
+"method 'left' not defined in Series"
+:left
+Series
+false
+false
+3
+:right
+Child
+4
+"no_such_entry_xyz"
+Quiet
+:Object
+6
+[:item, :item]
+7

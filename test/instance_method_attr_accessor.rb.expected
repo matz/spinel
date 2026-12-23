@@ -1,0 +1,20 @@
+#<UnboundMethod: D#y() test/instance_method_attr_accessor.rb:10>
+:y
+D
+0
+[]
+["test/instance_method_attr_accessor.rb", 10]
+3
+#<UnboundMethod: D#y=(_) test/instance_method_attr_accessor.rb:10>
+1
+[[:req]]
+7
+7
+#<UnboundMethod: D#y() test/instance_method_attr_accessor.rb:10>
+#<UnboundMethod: M#q() test/instance_method_attr_accessor.rb:6>
+M
+#<UnboundMethod: D#y() test/instance_method_attr_accessor.rb:10>
+:y=
+#<Method: D(M)#q() test/instance_method_attr_accessor.rb:6>
+#<Method: E(D)#y() test/instance_method_attr_accessor.rb:10>
+#<Method: E(M)#q() test/instance_method_attr_accessor.rb:6>

@@ -71,6 +71,9 @@ static const char *const sp_gen_boot_builtins_process_fork[] = {
 static const char *const sp_gen_boot_builtins_rbconfig[] = {
   "c:RbConfig"
 };
+static const char *const sp_gen_boot_builtins_ruby_module[] = {
+  "c:Ruby"
+};
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
 };
@@ -113,6 +116,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/process_detach", sp_gen_boot_builtins_process_detach, 3 },
   { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
+  { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_map", sp_gen_boot_builtins_weak_map, 1 },

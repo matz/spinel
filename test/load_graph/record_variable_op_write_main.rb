@@ -3,11 +3,11 @@
 # for a call's name, so a class method that does one with a method that
 # defines, called while a class body runs, is code it cannot follow: the span
 # of the class method's versions over the call is unknown (--dump-load-record,
-# record_variable_op_write_main.rb.load-record, "seen="). A global's setter
-# (`$g = 1`) may call back as well (`$stdout = w` asks w respond_to?), so a
-# write of one is code it cannot follow. A write of an instance variable alone
-# (Pl) is not, and its span is the first def. An operator write of a local, or
-# through a call or an index, is answered as before.
+# record_variable_op_write_main.rb.load-record, "seen="). A runtime global's
+# setter may call back (`$stdout = w` asks w respond_to?): code it cannot follow.
+# A write of the program's own global (Gv's `$g = 1`) or of an instance variable
+# alone (Pl) is not, and its span is the first def. An operator write of a
+# local, or through a call or an index, is answered as before.
 class N1
   def **(o) = (class << self; def w = 1; end; self)
 end

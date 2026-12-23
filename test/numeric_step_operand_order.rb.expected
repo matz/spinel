@@ -1,0 +1,37 @@
+:start
+:limit
+:stride
+1.0
+:start
+:limit
+:by
+1.0
+:start
+:to
+:stride
+1.0
+:start
+:limit
+:stride
+1.0
+:start
+:stride
+:limit
+1.0
+:limit
+:stride
+1.0
+:start
+:finite
+:stride_nil
+"step must be numeric"
+:start
+:finite
+:stride_nil
+1.0
+:start
+:invalid
+"step must be numeric"
+:start
+:invalid
+"step can't be 0"

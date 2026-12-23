@@ -9,16 +9,6 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
-/* A method in `cid`'s chain that reflection must not report: a
-   compiler-synthesized helper, or a generated Struct iterator on a Data
-   class. */
-int method_hidden_from_reflection(Compiler *c, int cid, const char *m) {
-  if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, cid, m)) return 1;
-  if (class_struct_kind(c, cid) != 2) return 0;
-  int mi = comp_method_in_chain(c, cid, m, NULL);
-  return mi >= 0 && scope_is_struct_synth(c, mi);
-}
-
 /* ReflNames: codegen_call_arms.h */
 
 /* (1 where m is new to r) */
@@ -81,7 +71,7 @@ int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m) {
 /* A candidate of a method list (cplan_list_candidates), noted shown where
    its visibility is one the form asks. A list leaves out the helpers the
    compiler synthesizes (name_is_synth_method), whatever the tables hold. */
-typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv; } ReflCand;
+typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv, cls, own; } ReflCand;
 /* (the visibilities a list shows, as ReflNames.vis_mask holds them) */
 static int refl_vis_mask(int pub, int prot, int priv) { return (!!pub) | ((!!prot) << 1) | ((!!priv) << 2); }
 static void refl_cand_note(void *ud, const char *nm, int vis) {
@@ -260,6 +250,9 @@ void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, Re
    runs (cplan_cmethod_list_vis), where that is one the form asks. */
 static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   const ReflCand *n = ud;
+  /* (a name only defs that never run define, `def make = (def K.v = 1)` with make never called: no cell of it
+     says it is live, and the list shows it nowhere) */
+  if (cplan_cmethod_never_defined(n->c, n->cls, n->own, nm)) return;
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_cand_note(ud, nm, vis);
 }
@@ -267,7 +260,7 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
    accessors) of the visibilities asked, then with `all` those of its
    superclasses and extended modules. */
 static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot, int priv, ReflNames *r) {
-  ReflCand n = { c, r, pub, prot, priv };
+  ReflCand n = { c, r, pub, prot, priv, ci, !all };
   r->vis_mask = (!!pub) | ((!!prot) << 1) | ((!!priv) << 2);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, CT_CMETHOD | (all ? 0 : CT_OWN), refl_cmethod_cand_note, &n);
@@ -466,7 +459,13 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                              argc > 0 ? argv[0] : -1, b);
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " default: break; } if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
+  buf_puts(b, " default: break; }");
+  /* (nil, true, false, an Integer, a Float or a Symbol has no singleton method: its singleton list is empty) */
+  if (sg)
+    buf_printf(b, " if (!_t%d && (_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT ||"
+                  " _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_SYM)) _t%d = sp_PolyArray_new();",
+               ta, tv, tv, tv, tv, tv, tv, ta);
+  buf_printf(b, " if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
   if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);
   else buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
   return 1;

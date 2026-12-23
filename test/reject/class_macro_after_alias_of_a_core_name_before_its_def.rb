@@ -18,7 +18,7 @@ class Base
   extend Macros
   def self.sfx = "a"
   def self.switch
-    Base.define_singleton_method(:sfx) { "b" }
+    define_singleton_method(:sfx) { "b" }
     1
   end
   def self.declare(n) = (REG.look(n) if n == :body)

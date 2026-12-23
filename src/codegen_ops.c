@@ -4,7 +4,9 @@
    row's emitter. It sits where the receiver families it covers sat in
    emit_call_body, so the chain above it still claims what it claimed. */
 
+#include <assert.h>
 #include "codegen_internal.h"
+#include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
@@ -125,6 +127,33 @@ static int op_operand_is_plain_read(Compiler *c, int id) {
   }
 }
 
+/* Expand a zero-arg BuiltinOp row satisfying bop_is_zero_template() for a
+   pre-rendered receiver expression. want_handle=0 emits the row's native
+   return face (unwrapped; still sp_String * when bop_returns_handle(row) is
+   true); want_handle=1 promotes a bytes-face TY_STRING result to sp_String *
+   via sp_strface_h_bytes(). */
+void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
+                            const char *recv_handle, int want_handle, Buf *b) {
+#ifndef NDEBUG
+  int uh = 0;
+  assert(bop_is_zero_template(row, &uh));
+  assert(uh ? recv_handle != NULL : recv_bytes != NULL);
+#endif
+  int wrap_handle = (want_handle && row->result == TY_STRING && !bop_returns_handle(row));
+  if (wrap_handle) buf_puts(b, "sp_strface_h_bytes(");
+  const char *p = row->arg, *seg = p;
+  for (; *p; p++) {
+    if (*p == '$' && (p[1] == 'r' || p[1] == 'S')) {
+      if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
+      buf_puts(b, p[1] == 'r' ? recv_bytes : recv_handle);
+      p++;
+      seg = p + 1;
+    }
+  }
+  if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
+  if (wrap_handle) buf_puts(b, ")");
+}
+
 static int op_row_boxed(Compiler *c, const BopCtx *x);
 static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   static const char tnames[] = "tuvwxyz";
@@ -135,9 +164,8 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
     call_args(c->nt, x->id, &pargc);
     if (plain && pargc == 0 && int_value_plain(c, x->recv)) tmpl = plain;   /* to_s(2) keeps its row */
   }
-  /* the plain form of a sub! / gsub! named in g_sub_bang_id enters the
-     runtime through its wrapper (sub_bang_reenters) */
-  if (g_sub_bang.id == x->id) {
+  /* Isolate the match from substitutions in the operands. */
+  if (view_own_match(c, x->id)) {
     if (sp_streq(tmpl, "sp_str_sub($r, $s0, $s1)")) tmpl = "sp_str_sub_own($r, $s0, $s1)";
     else if (sp_streq(tmpl, "sp_str_gsub($r, $s0, $s1)")) tmpl = "sp_str_gsub_own($r, $s0, $s1)";
   }
@@ -162,6 +190,29 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
               !strstr(tmpl, "$[") && !strstr(tmpl, "$<") && !strstr(tmpl, "$O") && !strstr(tmpl, "$N") &&
               !strstr(tmpl, "oint") && !strstr(tmpl, "_o(") && !strstr(tmpl, "_opt");
   if (tlift) buf_printf(b, "%s(", oint_of(x->op->result));
+  int uses_handle = 0;
+  if (tmpl == x->op->arg && argc == 0 && !held &&
+      bop_is_zero_template(x->op, &uses_handle)) {
+    Buf rb = {0};
+    if (uses_handle) {
+      if (x->rtext) buf_printf(&rb, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
+      else emit_str_form_handle(c, x->recv, &rb);
+    }
+    else if (x->rtext) {
+      buf_puts(&rb, x->rtext);
+    }
+    else if (x->rt == TY_STRING) {
+      emit_expr_face(c, x->recv, TY_STRING, &rb);
+    }
+    else {
+      emit_expr(c, x->recv, &rb);
+    }
+    const char *rs = rb.p ? rb.p : "";
+    bop_emit_zero_template(x->op, uses_handle ? "" : rs, uses_handle ? rs : "", 0, b);
+    free(rb.p);
+    if (tlift) buf_puts(b, ")");
+    return 1;
+  }
   for (const char *p = tmpl; *p; p++) {
     const char *tk = p[0] == '$' && p[1] ? strchr(tnames, p[1]) : NULL;
     if (p[0] == '$' && p[1] == 'r') {
@@ -602,6 +653,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_HASH_REHASH] = emit_op_hash_rehash,
   [BOPE_HASH_REPLACE] = emit_op_hash_replace,
   [BOPE_HASH_SET_DEFAULT] = emit_op_hash_set_default,
+  [BOPE_HASH_MERGE_SOURCES] = emit_op_hash_merge_sources,
   [BOPE_HASH_MERGE_BANG_MANY] = emit_op_hash_merge_bang_many,
   [BOPE_HASH_SHIFT] = emit_op_hash_shift,
   [BOPE_HASH_DELETE] = emit_op_hash_delete,
@@ -668,6 +720,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_METHOD_SUPER_METHOD] = emit_op_method_super_method,
   [BOPE_METHOD_BIND] = emit_op_method_bind,
   [BOPE_METHOD_TO_PROC] = emit_op_method_to_proc,
+  [BOPE_METHOD_NAME] = emit_op_method_name,
   [BOPE_METHOD_ORIGINAL_NAME] = emit_op_method_original_name,
   [BOPE_METHOD_SOURCE_LOCATION] = emit_op_method_source_location,
   [BOPE_METHOD_PARAMETERS] = emit_op_method_parameters,
@@ -705,6 +758,16 @@ static int emit_absent_method_reader(Compiler *c, const BopCtx *x, Buf *b) {
   if (bop_family_of(x->rt) != TY_METHOD || x->op->emit == BOPE_TEMPLATE || x->recv < 0) return 0;
   CallPlan p = cplan_method_call(c, x->id);
   if (!p.absent && !p.closed) return 0;
+  /* These readers evaluate the capture themselves, including its
+     visibility check. A second evaluation would repeat its effects. */
+  if (p.closed == CP_CLOSED_RUN) {
+    switch (x->op->emit) {
+      case BOPE_METHOD_NAME: case BOPE_METHOD_ORIGINAL_NAME:
+      case BOPE_METHOD_UNBIND: case BOPE_METHOD_RECEIVER: case BOPE_METHOD_SUPER_METHOD:
+        return 0;
+      default: break;
+    }
+  }
   size_t at = b->len;
   buf_puts(b, "((void)(");
   emit_expr_for_effect(c, x->recv, b);
@@ -731,6 +794,22 @@ static int emit_selected_op(Compiler *c, const BopCtx *x, int observe, Buf *b) {
   return 1;
 }
 
+/* Boxed receivers can reach a builtin through either a dispatch fallback
+   or a staged operation. Both must deliver the representation the caller reads. */
+static int emit_boxed_result(Compiler *c, int id, int recv, const char *name, const BuiltinOp *op,
+                             int argc, const char *rtext, TyKind slot, int observe, Buf *b) {
+  int ret_h = bop_returns_handle(op);
+  int slot_h = slot == TY_STRING && native_handle_wanted(c, id);
+  TyKind result = bop_native_result(op, TY_POLY);
+  BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
+  if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, observe, b);
+  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "sp_strbuf_read(");
+  else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
+  emit_selected_op(c, &x, observe, b);
+  buf_puts(b, ")");
+  return 1;
+}
+
 /* A row rendered while the node is the builtin arm of its own boxed send
    split (emit_send_blind) is one arm of that dispatch. The node answers
    what the dispatch answers, so do not compare that row with it. */
@@ -741,6 +820,12 @@ static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const ch
   if (rt == TY_STRING && name && sp_streq(name, "chars") && node_is_grapheme(c->nt, id)) return 0;
   int argc = 0;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, stage, &argc);
+  if (rt == TY_POLY && stage && op && bop_returns_handle(op)) {
+    Repr r = repr_of(c, id);
+    TyKind slot = r.kind == RK_BOXED ? TY_POLY : r.as_ty;
+    if (slot == TY_POLY || slot == TY_STRING)
+      return emit_boxed_result(c, id, recv, name, op, argc, rtext, slot, observe && g_arm.send_split != id, b);
+  }
   BopCtx x = { id, recv, argc, rt, name, op, rtext, t0 };
   return emit_selected_op(c, &x, observe && g_arm.send_split != id, b);
 }
@@ -750,11 +835,9 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   int argc;
   call_args(c->nt, id, &argc);
   const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);
-  /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
-     the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
-  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) &&
-      (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
-       cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)))
+  /* a receiverless call shadowed by self's chain, an undef, or a block-carrying
+     top-level def stands down (cplan_kernel_fn_unshadowed; parser's END stays Kernel's) */
+  if (!cplan_kernel_fn_unshadowed(c, id, recv, g_cg.self.ie_class_id, g_cg.self.emitting_class_id))
     return 0;
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */
@@ -809,16 +892,7 @@ int emit_builtin_boxed_fallback(Compiler *c, int id, int recv, const char *name,
   int argc;
   const BuiltinOp *op = cplan_boxed_fallback_row(c, id, name, slot, &argc);
   if (!op) return 0;
-  int ret_h = bop_returns_handle(op);
-  int slot_h = slot == TY_STRING && native_handle_wanted(c, id);
-  TyKind result = bop_native_result(op, TY_POLY);
-  BopCtx x = { id, recv, argc, TY_POLY, name, op, rtext, 0 };
-  if (ret_h ? (slot == TY_STRING && slot_h) : (!slot_h && result == slot)) return emit_selected_op(c, &x, 0, b);
-  if (ret_h) buf_puts(b, slot == TY_POLY ? "sp_strface_box_h(" : "sp_strbuf_read(");
-  else buf_puts(b, slot_h ? "sp_poly_as_strbuf(" : "sp_poly_to_s(");
-  emit_selected_op(c, &x, 0, b);
-  buf_puts(b, ")");
-  return 1;
+  return emit_boxed_result(c, id, recv, name, op, argc, rtext, slot, 0, b);
 }
 
 int emit_builtin_op_text(Compiler *c, int id, int recv, TyKind rt, const char *name,
@@ -832,6 +906,32 @@ int emit_builtin_op_text(Compiler *c, int id, int recv, TyKind rt, const char *n
 int emit_builtin_op_arm_text(Compiler *c, int id, int recv, TyKind rt, const char *name,
                              const char *rtext, int t0, Buf *b) {
   return emit_builtin_op_ex(c, id, recv, rt, name, rtext, t0, 0, 0, b);
+}
+
+/* With no class-side switch, the Class row takes the dispatch's held
+   operands. Only a row asking for a Class reads one out of a box. The
+   boxed Module#include? row must see nil so it can raise TypeError. */
+void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b) {
+  int recv = nt_ref(c->nt, T->id, "receiver"), argc;
+  if (recv < 0) return;
+  const BuiltinOp *op = cplan_builtin_op_row(c, T->id, TY_CLASS, name, 0, &argc);
+  if (!op || op->emit == BOPE_NONE || argc != T->pos_argc) return;
+  char crt[48];
+  snprintf(crt, sizeof crt, "sp_unbox_class(_t%d)", T->tv);
+  BopCtx x = { T->id, recv, argc, TY_CLASS, name, op, crt, T->tv };
+  int mark = g_argov.n;
+  for (int i = 0; i < argc; i++) {
+    BopKinds guard = i == 0 ? op->arg0 : i == 1 ? op->arg1 : 0;
+    if (guard == BOP_K(TY_CLASS) && T->atmp_ty[i] == TY_POLY)
+      view_bind_temp_read(T->argv[i], "sp_unbox_class", T->atmp[i]);
+    else view_bind_temp(T->argv[i], T->atmp[i]);
+  }
+  Buf cb = {0};
+  if (emit_selected_op(c, &x, 0, &cb))
+    buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s;\nelse ", T->tv, T->tr,
+               T->ret == TY_POLY ? "sp_box_bool(" : "", cb.p ? cb.p : "0", T->ret == TY_POLY ? ")" : "");
+  view_unbind(mark);
+  free(cb.p);
 }
 
 /* A row rendered as one arm of a boxed dispatch whose answer is a boxed

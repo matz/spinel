@@ -1,0 +1,14 @@
+:right
+FrozenError
+nil
+nil
+:divide
+ZeroDivisionError
+nil
+:fill
+FrozenError
+nil
+7
+:replace
+FrozenError
+7

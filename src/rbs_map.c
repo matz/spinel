@@ -305,6 +305,8 @@ static bool map_type_arg(rbs_parser_t *p, rbs_node_t *node,
      * element/key/value needs the boxed representation; resolving first
      * preserves a user class such as Local::Time and aliases of it. */
     if (runtime_type_arg(out->buf)) sbuf_set(out, "poly", 4);
+    /* a union of classes is boxed in a container, as any union is */
+    if (strncmp(out->buf, "objunion_", 9) == 0) sbuf_set(out, "poly", 4);
     return true;
 }
 
@@ -742,6 +744,39 @@ else {
                 for (rbs_node_list_node_t *e = u->types->head; e; e = e->next)
                     if (e->node->type != RBS_TYPES_CLASS_SINGLETON) { all_cls = false; break; }
                 if (all_cls) { sbuf_set(out, "class", 5); return true; }
+            }
+            /* A union of two or more class instances (`A | B`) is
+             * objunion_A|B: the analyzer leaves the slot to inference where
+             * the classes are the program's own under one base of it, and
+             * reads it as poly otherwise -- the token every such union was.
+             * A nil member changes neither (`A | B | nil` was poly too, not
+             * poly?), so it is left out. Only plain names: a member with
+             * type arguments makes the union poly, without mapping them.
+             * (A token too long for the seed buffers is poly here.) */
+            if (u->types != NULL && u->types->length >= 2) {
+                sbuf_t tok, m;
+                sbuf_init(&tok); sbuf_init(&m);
+                sbuf_set(&tok, "objunion_", 9);
+                int nobj = 0;
+                bool ok = true;
+                bool sv_unresolved = g_alias_unresolved;
+                for (rbs_node_list_node_t *e = u->types->head; e && ok; e = e->next) {
+                    if (e->node->type == RBS_TYPES_BASES_NIL) continue;
+                    if (e->node->type != RBS_TYPES_CLASS_INSTANCE ||
+                        (((rbs_types_class_instance_t *) e->node)->args != NULL &&
+                         ((rbs_types_class_instance_t *) e->node)->args->length > 0) ||
+                        !map_class_instance(p, (rbs_types_class_instance_t *) e->node, enclosing_scope, &m) ||
+                        m.len <= 4 || strncmp(m.buf, "obj_", 4) != 0 ||
+                        memchr(m.buf, '?', m.len) != NULL || memchr(m.buf, '|', m.len) != NULL ||
+                        (m.len >= 10 && strcmp(m.buf + m.len - 10, "_ptr_array") == 0)) { ok = false; break; }
+                    if (nobj++) sbuf_append_cstr(&tok, "|");
+                    sbuf_append(&tok, m.buf + 4, m.len - 4);
+                }
+                g_alias_unresolved = sv_unresolved;
+                if (ok && nobj >= 2 && tok.len < 120) sbuf_set(out, tok.buf, tok.len);
+                else ok = false;
+                sbuf_free(&tok); sbuf_free(&m);
+                if (ok) return true;
             }
             if (u->types != NULL && u->types->length == 2) {
                 rbs_node_t *a = u->types->head->node;

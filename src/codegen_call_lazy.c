@@ -119,6 +119,12 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
     const char *wn = nt_str(nt, w, "name");
     if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
   }
+  /* nor a method's last statement: the write's value is what the method answers (`def lz; x = a.lazy;
+     end`), and suppressed it answered nil */
+  if (sc && sc->def_node >= 0 && sc->body >= 0) {
+    int bn = 0; const int *bs = nt_arr(nt, sc->body, "body", &bn);
+    if (bs && bn > 0 && bs[bn - 1] == write) return 0;
+  }
   /* every read must be the receiver of a fusion-capable forcing terminal */
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     const char *rn = nt_str(nt, r, "name");
@@ -394,7 +400,7 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
   if (src_is_range) {
     if (endless) buf_puts(&lenb, "INTPTR_MAX");
     else if (range_lit) { buf_puts(&lenb, "("); emit_int_expr(c, hi, &lenb); buf_puts(&lenb, " - "); emit_int_expr(c, lo, &lenb); buf_printf(&lenb, " + %d)", 1 - excl); }
-    else buf_printf(&lenb, "(_t%d.last - _t%d.first + 1 - (sp_int)_t%d.excl)", trange, trange, trange);
+    else buf_printf(&lenb, "(_t%d.noend ? (sp_int)INTPTR_MAX : _t%d.last - _t%d.first + 1 - (sp_int)_t%d.excl)", trange, trange, trange, trange);
   }
   else {
     buf_puts(&lenb, "sp_poly_length("); emit_boxed(c, lazy_src, &lenb); buf_puts(&lenb, ")");
@@ -417,7 +423,10 @@ int emit_lazy_size_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "; _t%d = _t%d > _n ? _t%d - _n : 0; }\n", tsz, tsz, tsz);
     }
   }
-  buf_printf(b, "_t%d", tsz);
+  /* (a Range value that may be endless answers Infinity when it is, boxed) */
+  if (trange >= 0 && !has_take && repr_of(c, id).kind == RK_BOXED)
+    buf_printf(b, "(_t%d.noend ? sp_box_float(SP_FLT(1.0)/SP_FLT(0.0)) : sp_box_int(_t%d))", trange, tsz);
+  else buf_printf(b, "_t%d", tsz);
   return 1;
 }
 

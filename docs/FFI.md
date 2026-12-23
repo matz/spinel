@@ -99,6 +99,12 @@ generated program's function bodies. Use `ffi_cflags` and `ffi_lib` for any
 headers and libraries it needs. Because this is native C, it has the same trust
 and portability implications as a package-carried `.c` file.
 
+Under `SP_USE_FLOAT32` (a Float as a C float, `lib/sp_types.h`), a `<math.h>`
+function the fragment calls with a float is its float version, as `<tgmath.h>`
+has it (`lib/sp_float32_math.h`); with a double it is the double one. The specs
+keep their C types: `:double` is a double, `:float_array` a `const double *`
+(there a double copy of the Array, made for the call).
+
 An `ffi_func` does not declare its function for the fragment: its `extern` is
 under a private name (see below). A fragment that calls a C function, an
 `ffi_func`'s included, declares it itself or includes the header that does,
@@ -269,8 +275,12 @@ it is for calls that wait, not for short ones. `offload: true` implies
 `blocking: true` (a collection does not wait for the call). A `#raise` or
 `#kill` sent to the waiting thread is delivered once the call has returned.
 A variadic function, and a program with an `ffi_callback` (the offload thread
-cannot run Ruby), are refused. Without the threaded runtime the call runs in
-place.
+cannot run Ruby), are refused. A callback a bundled package declares counts
+only once the program reaches the call that registers it, and one it declares
+`package_only: true` (OpenSSL's ALPN, SNI and `verify_callback` callbacks, which
+C calls back only inside the package's own handshake) refuses only an offload a
+package declares, not the program's own. Without the threaded runtime the call
+runs in place.
 
 ### Passing an `IO::Buffer`
 

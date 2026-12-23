@@ -1,0 +1,15 @@
+[1]..[2]
+{a: 1}..{a: 1}
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+[9, 9]..[1, 2, 3]
+true
+false
+true
+[[2, 2], [3, 3, 3], [4, 4, 4, 4]]
+[3, 3, 3]
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"

@@ -1,0 +1,11 @@
+[:base, :tail, :own]
+[[:mm, :word], :t2, :own]
+[:none, :said, :own]
+[:none, :a1, :a2, :own]
+[:none, :again, :own, :own]
+[:none, :none, :none, false, false, :none]
+[:look, :look, :look, true, true, :look]
+[:own, :own, :own, true, true, :own]
+:none
+1
+2

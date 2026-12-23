@@ -88,9 +88,23 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
        a %s when flags came before it. */
     named_v = sp_box_nil();
     sp_bool have_named = FALSE, brace_named = FALSE;
+    /* one width and one precision per conversion, as CRuby's sprintf
+       checks them: a second width (`%**s`, `%5*s`, `%*5s`) is "width given
+       twice", a second `.` "precision given twice", and a width after the
+       precision "width after precision" */
+    int fw_seen = 0, fprec = 0, in_width_run = 0, after_dot = 0;
     while (p < pend && sl < sizeof(spec) - 8) {
       char c = *p;
       if (c == '*') {
+        in_width_run = 0;
+        /* the precision's star stands right after the `.` (not `%.<n>*s`) */
+        int prec_star = after_dot && spec[sl - 1] == '.';
+        if (prec_star) after_dot = 0;
+        else {
+          if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width given twice"); }
+          if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width after precision"); }
+          fw_seen = 1;
+        }
         /* dynamic width / precision: the next positional argument supplies the
            number (a negative width left-justifies, like printf) */
         /* `*N$` takes the Nth argument (1-based), as a numbered reference */
@@ -123,14 +137,15 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
                                                 wnum, wnum < 0 ? "small" : "big"));
         }
         /* a negative PRECISION is ignored (a negative width left-justifies) */
-        if (wnum < 0 && sl > 0 && spec[sl - 1] == '.') { sl--; p++; continue; }
+        if (wnum < 0 && prec_star) { sl--; p++; continue; }
         char wbuf[24]; int wl = snprintf(wbuf, sizeof wbuf, "%lld", wnum);
         if (sl + (size_t)wl < sizeof(spec) - 8) { memcpy(spec + sl, wbuf, (size_t)wl); sl += (size_t)wl; }
         p++;
       }
       /* `N$` after the flags, width or precision (`%*1$.*2$3$d`): the
-         argument the conversion takes, a numbered reference */
-      else if (c >= '1' && c <= '9' && !this_numbered && ({
+         argument the conversion takes, a numbered reference. Digits right
+         after the `.` are the precision, and a `$` past them is malformed */
+      else if (c >= '1' && c <= '9' && !this_numbered && !after_dot && ({
                  const char *dq = p; while (dq < pend && *dq >= '0' && *dq <= '9') dq++;
                  dq < pend && *dq == '$'; })) {
         sp_int argnum = 0;
@@ -141,7 +156,31 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         idx = argnum - 1;
         used_numbered = TRUE; this_numbered = TRUE;
       }
-      else if (c == '-' || c == '+' || c == ' ' || c == '#' || c == '0' || c == '.' || (c >= '0' && c <= '9')) { spec[sl++] = c; p++; }
+      else if (c == '.') {
+        if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "precision given twice"); }
+        fprec = 1; after_dot = 1; in_width_run = 0;
+        spec[sl++] = c; p++;
+      }
+      else if (c >= '0' && c <= '9') {
+        /* a run of digits is the precision after the `.`, the width when
+           it starts with 1-9, and a leading `0` the zero flag */
+        if (!after_dot && !in_width_run && c != '0') {
+          if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width given twice"); }
+          if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width after precision"); }
+          fw_seen = 1; in_width_run = 1;
+        }
+        else if (!after_dot && !in_width_run) {   /* the zero flag */
+          if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after width"); }
+          if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after precision"); }
+        }
+        spec[sl++] = c; p++;
+      }
+      else if (c == '-' || c == '+' || c == ' ' || c == '#') {
+        /* a flag comes ahead of the width and the precision */
+        if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after width"); }
+        if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after precision"); }
+        in_width_run = 0; after_dot = 0; spec[sl++] = c; p++;
+      }
       else if ((c == '<' || c == '{') && !have_named) {
         char nclose = (c == '<') ? '>' : '}';
         char nm[64]; size_t nl = 0; const char *q = p + 1;
@@ -149,6 +188,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         nm[nl] = 0;
         if (*q != nclose) break;
         p = q + 1;
+        in_width_run = 0; after_dot = 0;   /* digits past the name are a width of their own */
         if (used_numbered || used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("named%c%s%c after unnumbered(1)", c, nm, nclose)); }
         named_v = sp_fmt_named_ref(a, nm, nclose, buf == sb ? NULL : buf);
         have_named = TRUE;
@@ -221,6 +261,11 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       /* a String argument converts the way Integer() does, so unparseable text
          is an ArgumentError rather than a silent zero (#3554) */
       else if (text) lv = (long long)sp_str_to_i_strict(text);
+      /* a user object converts through its #to_int, then #to_str or #to_i, as Integer() does */
+      else if (sp_poly_is_user_obj(v)) {
+        SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
+        lv = (long long)sp_poly_Integer_ex(v, 0, 1).v;
+      }
       /* Anything else is not a number at all, and formatting it as 0 was a
          quiet wrong answer where CRuby refuses (#4010). Same wording and same
          value spelling as Integer() uses. */

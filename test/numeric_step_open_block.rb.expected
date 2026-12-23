@@ -1,0 +1,29 @@
+0.5
+1.5
+2.5
+1.0
+1.5
+2.0
+Float
+Float
+1.0
+0.0
+-1.0
+1.0
+2.0
+3.0
+(1/1)
+(3/2)
+(2/1)
+1
+3
+5
+1.0
+2.0
+"no implicit conversion to float from string"
+1.0
+"step must be numeric"
+"0 can't be coerced into Complex"
+1
+(1/2)
+"step can't be 0"

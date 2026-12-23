@@ -1,0 +1,5 @@
+def plain(o, m, *a) = o.send(m, *a)
+p plain({x: 1}, :merge, {x: 2}, {y: 3}, {x: 4})
+p plain({x: 1}, :merge, {x: 2})
+p plain({x: 1}, :merge)
+p plain({x: 1}, :merge, {"k" => 2}, {y: 3})

@@ -88,7 +88,10 @@ class Base
   def self.step77 = step78
   def self.step78 = step79
   def self.step79 = step80
-  def self.step80 = Base.define_singleton_method(:sfx) { "b" }
+  def self.step80
+    define_singleton_method(:sfx) { "b" }
+    nil
+  end
   attribute :title
   switch
   attribute :body

@@ -405,8 +405,8 @@ static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_P
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
 /* A method supplied by the program can yield without rebinding self.
    Its body, not the spelling of the call, determines the target. */
-static int ie_builtin_class_runner(Compiler *c, int id, int sci) {
-  return sci < 0 || call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, NULL) < 0;
+static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml) {
+  return sci < 0 ? -1 : call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, ml);
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
@@ -676,6 +676,12 @@ int ie_own_recv_block(Compiler *c, int call) {
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block");
   if (!nm || !is_instance_eval_family(nm) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || blk < 0) return -1;
+  /* a receiver whose class writes its own instance_exec runs that method,
+     which yields as any method does: the block keeps its self */
+  if (an_user_defines_method(c, nm)) {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt) && call_target(c, call, ty_object_class(rt), nm, 0, NULL) >= 0) return -1;
+  }
   if (nt_kind(nt, blk) != NK_BlockArgumentNode) return blk;
   int x = nt_ref(nt, blk, "expression");
   if (x < 0) return -1;
@@ -1374,7 +1380,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && ie_builtin_class_runner(c, id, sci)) {
+    if (is_instance_eval_family(nm) && ie_class_runner_target(c, id, sci, NULL) < 0) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -1522,7 +1528,9 @@ static int ie_untraced_site(Compiler *c, int id) {
       /* (...or to a String, an Array, an Integer: no class of the program
          is the block's self there. So is the boxed self of a method added
          to Object, which a builtin's value may be; another boxed receiver
-         is dispatched by class, each class's body the block's) */
+         is dispatched by class, each class's body the block's). A boxed
+         receiver a class_eval tested is a class value (cvce_block_arg) */
+      if (nt_int(nt, id, "ie_on_module", 0)) return 1;
       int r = nt_ref(nt, id, "receiver");
       TyKind rt = infer_type(c, r);
       return rt == TY_CLASS || (rt == TY_POLY ? nt_kind(nt, r) == NK_SelfNode : ie_builtin_recv(c, r));
@@ -1602,6 +1610,12 @@ static int ie_rself_cmethod_call(Compiler *c, int n) {
   if (!nm || is_kernel_module_function(nm) || nt_int(nt, n, "rself_maker", 0)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
+  /* (and a class-side alias's new name: `class << self; alias saved orig; end`) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int a = 0; a < ci->naliases; a++)
+      if (ci->alias_sg && ci->alias_sg[a] && ci->alias_new[a] && sp_streq(ci->alias_new[a], nm)) return 1;
+  }
   return 0;
 }
 
@@ -1809,8 +1823,13 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
                 (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
+  /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
+     rebound self, which the call reads at run time (protected_rself_cond) */
+  int prot = direct && k == NK_CallNode && nt_ref(nt, n, "receiver") >= 0 &&
+             nt_kind(nt, nt_ref(nt, n, "receiver")) != NK_SelfNode && nt_str(nt, n, "name") &&
+             elab_method_may_be_protected(c, nt_str(nt, n, "name"));
   int r0 = missing && direct ? 1 : missing ? (nested == IE_IN_ITERATOR ? IE_ITER_IVAR : IE_SELF_NESTED) :
-           selfish ? (direct ? 1 : 2) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin;
+           selfish ? (direct ? 1 : 2) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin || prot;
   int in = nested, r = r0;
   if (k == NK_LambdaNode)
     in = direct || nested == IE_IN_LAMBDA ? IE_IN_LAMBDA : IE_IN_BLOCK;
@@ -2469,7 +2488,7 @@ static void ie_mark_ccls_tree(Compiler *c, int node, int enc, const unsigned cha
   if (nt_is_scope_owner_kind(k)) return;
   int cur = c->ie_map.ccls[node];
   int next = (cur == 0 || cur == enc) ? enc : 1;
-  if (cur != next) { c->ie_map.ccls[node] = next; if (touch) comp_touch_node(c, node); }
+  if (cur != next) { c->ie_map.ccls[node] = next; c->ie_map.cls_ver++; if (touch) comp_touch_node(c, node); }
   int skip = (k == NK_CallNode && nt_name_is2(nt, node, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) ? nt_ref(nt, node, "block") : -1;
   for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) {
     int ch = nt_ref_at(nt, node, i);
@@ -2787,7 +2806,9 @@ void build_ie_map(Compiler *c) {
         ie_rself_mark_literals(c);
       }
       if (cls == -1) continue;
-      if (ty_is_object(rt) && !is_instance_eval_family(nm)) {
+      /* (an instance_eval or instance_exec the receiver's class writes
+         itself is such a method too: its yield keeps the block's self) */
+      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || call_target(c, id, cls, nm, 0, NULL) >= 0)) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);
@@ -2890,6 +2911,7 @@ void build_ie_map(Compiler *c) {
     c->ie_map.rb_ver++;
   }
   free(rb_new);
+  int ccls_ch = 0;
   if (has_ccls_pend) {
     int *ccls_mid = sp_xmalloc(sizeof(int) * (size_t)pend_n);
     memcpy(ccls_mid, c->ie_map.ccls, sizeof(int) * (size_t)pend_n);
@@ -2897,14 +2919,17 @@ void build_ie_map(Compiler *c) {
     for (int i = 0; i < pend_n; i++)
       if (ccls_pend[i]) ie_mark_ccls(c, i, ccls_pend[i] - 2, c->ie_map.rb, rb_n, 0);
     for (int i = 0; i < pend_n; i++)
-      if (c->ie_map.ccls[i] != ccls_old[i] || c->ie_map.ccls[i] != ccls_mid[i])
+      if (c->ie_map.ccls[i] != ccls_old[i] || c->ie_map.ccls[i] != ccls_mid[i]) {
         comp_touch_node(c, i);
+        ccls_ch = 1;
+      }
     free(ccls_mid);
   }
   else {
     for (int i = 0; i < pend_n; i++)
-      if (c->ie_map.ccls[i] != ccls_old[i]) comp_touch_node(c, i);
+      if (c->ie_map.ccls[i] != ccls_old[i]) { comp_touch_node(c, i); ccls_ch = 1; }
   }
+  if (ccls_ch) c->ie_map.cls_ver++;
   free(ccls_old);
   free(ccls_pend);
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
@@ -2936,7 +2961,12 @@ static int ie_class_block_caller(Compiler *c, int call, int blk) {
   int sci = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
   const char *name = nt_str(nt, call, "name");
   if (sci < 0) return own || is_eval_exec_family(name) ? -1 : -2;
-  if (is_instance_eval_family(name) && ie_builtin_class_runner(c, call, sci)) return sci;
+  if (is_instance_eval_family(name)) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = ie_class_runner_target(c, call, sci, &ml);
+    if (ml.unsure) return -1;
+    if (mi < 0) return sci;
+  }
   int rb = 0, target = -1;
   int t = ie_forward_target(c, call, sci, 1, name, recv < 0, &rb);
   if (t == -1) return own ? sci : -2;

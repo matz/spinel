@@ -112,7 +112,8 @@ typedef struct sp_thread {
   struct sp_thread **wait_head;  /* head of an I/O or sleep wait list, so #kill/#raise can unpark it */
   struct sp_thread *io_prev;     /* the waiter before it on the I/O waiter list, for an O(1) unlink */
   struct sp_thread *all_next, *all_prev;  /* registry of live threads (GC roots) */
-  void             *tls;         /* thread-local storage (Thread#[] / #[]=); lazily allocated */
+  void             *tls;         /* fiber-local storage (Thread#[] / #[]=); lazily allocated */
+  void             *tvars;       /* thread-local variables (Thread#thread_variable_*); lazily allocated */
   /* (the two words read and written atomically are aligned to their size: a
      32-bit target aligns a uint64_t to 4, where clang makes each access a
      call into libatomic, which the runtime does not link) */
@@ -236,6 +237,9 @@ const char *sp_Thread_inspect(sp_thread *t); /* #inspect / #to_s */
 sp_RbVal   sp_Thread_tls_get(sp_thread *t, sp_sym k);              /* Thread#[] */
 sp_RbVal   sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v);  /* Thread#[]= */
 sp_bool   sp_Thread_tls_key(sp_thread *t, sp_sym k);             /* Thread#key? */
+sp_RbVal   sp_Thread_tvar_get(sp_thread *t, sp_sym k);             /* Thread#thread_variable_get */
+sp_RbVal   sp_Thread_tvar_set(sp_thread *t, sp_sym k, sp_RbVal v); /* Thread#thread_variable_set */
+sp_bool   sp_Thread_tvar_key(sp_thread *t, sp_sym k);            /* Thread#thread_variable? */
 
 /* Run any remaining runnable threads to completion. Emitted at the end of
    main() so a fire-and-forget Thread still runs its body. */

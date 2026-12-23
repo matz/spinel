@@ -1,0 +1,32 @@
+NoMethodError
+undefined method 'slice' for nil
+NoMethodError
+undefined method 'slice' for an instance of Integer
+"l"
+30
+{2 => :two}
+NoMethodError
+undefined method 'slice' for nil
+"ll"
+[30, 40]
+NoMethodError
+undefined method 'slice' for nil
+NoMethodError
+undefined method 'slice' for an instance of Integer
+TypeError
+no implicit conversion from nil to integer
+TypeError
+no implicit conversion from nil to integer
+{nil => :none}
+NoMethodError
+undefined method 'slice' for nil
+TypeError
+no implicit conversion from nil to integer
+TypeError
+no implicit conversion from nil to integer
+NoMethodError
+[:recv, :idx, :idx]
+TypeError
+[:recv, :idx, :idx]
+{nil => 1}
+[:recv, :idx, :idx]

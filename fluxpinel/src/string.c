@@ -52,7 +52,9 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   SP_GC_ROOT(s);
   char plain[32];
   snprintf(plain, sizeof plain, "%.*s", (int)strlen(name) - 1, name);
-  sp_RbVal t = fx_send(r, plain, argc, argv);
+  /* the builtin plain form, not a send: a singleton method of the plain name does not change the bang's result */
+  sp_RbVal t;
+  if (!fx_builtin_call_1(r, plain, argc, argv, NULL, &t)) t = fx_send(r, plain, argc, argv);
   SP_GC_ROOT_RBVAL(t);
   const char *ts = sp_poly_recv_s(t, name);
   int changed = !sp_str_eq(s, ts);
@@ -128,7 +130,7 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
     SP_GC_ROOT(kw);
-    for (sp_int i = 0; i < kw->len; i++) {
+    for (sp_int i = 0; i < SP_HLEN(kw); i++) {
       sp_RbVal k = kw->keys[kw->order[i]];
       const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
       sp_RbVal v = sp_PolyPolyHash_get(kw, k);
@@ -259,6 +261,33 @@ static sp_RbVal fx_byteindex_re(sp_RbVal r, const char *name, int argc, sp_RbVal
   return o.nil ? sp_box_nil() : sp_box_int(o.v);
 }
 
+/* strip, lstrip and rstrip with selector arguments (Ruby 4.0): the
+   generated table handles the zero-argument whitespace form. Unused blocks
+   are ignored, as in CRuby. */
+static int fx_str_strip_sets(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (argc < 1 || !(FX_IS("strip") || FX_IS("lstrip") || FX_IS("rstrip"))) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_StrArray *sa = sp_StrArray_new();
+  SP_GC_ROOT(sa);
+  for (int i = 0; i < argc; i++) fx_strs_push(sa, sp_poly_arg_str_chk(argv[i]));
+  const char *s = sp_poly_recv_s(r, name);
+  SP_GC_ROOT_STR(s);
+  const char *sbuf[16];
+  void *hsets = NULL;
+  SP_GC_ROOT(hsets);
+  const char **sets = sbuf;
+  if (argc > 16) {
+    hsets = sp_gc_alloc(sizeof(const char *) * (size_t)argc, NULL, NULL);
+    sets = (const char **)hsets;
+  }
+  for (int i = 0; i < argc; i++) sets[i] = SP_SEB(sa->data[i]);
+  const char *res = FX_IS("lstrip") ? sp_str_lstrip_n(s, sets, argc)
+                  : FX_IS("rstrip") ? sp_str_rstrip_n(s, sets, argc)
+                                    : sp_str_strip_n(s, sets, argc);
+  *out = sp_box_str_new(res);
+  return 1;
+}
+
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
@@ -266,6 +295,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if ((FX_IS("index") || FX_IS("rindex") || FX_IS("byteindex") || FX_IS("byterindex")) && (argc < 1 || argc > 2))
     fx_arity_error(argc, 1, 1, 0);
   if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
+  if (fx_str_strip_sets(r, name, argc, argv, out)) return 1;
   if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;
@@ -288,8 +318,8 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     sp_RbVal kw = sp_box_nil();
     if (n && fx_is_hash(argv[n - 1]) && argv[n - 1].v.p == L.kwhash) kw = argv[--n];
     if (n > 1) fx_arity_error(n, 0, 1, 0);
-    *out = sp_box_nullable_obj((void *)sp_poly_string_lines(r, n == 1 ? argv[0] : sp_box_nil(), kw, n, name),
-                               SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)sp_poly_string_lines(r, n == 1 ? argv[0] : sp_box_nil(), kw, n, name),
+                                               SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   /* each_line(sep, chomp:) with no block: an Enumerator over the lines */
@@ -344,7 +374,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       (argc < 2 || argv[1].tag == SP_TAG_INT)) {
     const char *s = sp_poly_recv_s(r, name);
     SP_GC_ROOT_STR(s);
-    *out = sp_box_nullable_obj(fx_str_split_ws(s, argc == 2 ? argv[1].v.i : 0), SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj(fx_str_split_ws(s, argc == 2 ? argv[1].v.i : 0), SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   /* scan and split with a pattern of no kind: TypeError, as CRuby words it */
@@ -362,9 +392,10 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("dup")) { *out = sp_poly_dup(r, 0); return 1; }
     if (FX_IS("to_str")) { *out = r; return 1; }
     if (FX_IS("clone")) { *out = sp_poly_dup(r, 1); return 1; }
-    /* -s: s itself when frozen, else a frozen copy */
+    /* -s: deduplicate plain Strings even when frozen (matching CRuby 3+);
+       a frozen subclass or singleton-extended String keeps its own object. */
     if (FX_IS("-@") || FX_IS("dedup")) {
-      *out = sp_poly_frozen(r) ? r : sp_poly_neg_chk(r);
+      *out = (sp_poly_frozen(r) && (r.cls_id != SP_BUILTIN_STRBUF || fx_singleton_of(r, 0))) ? r : sp_poly_neg_chk(r);
       return 1;
     }
     if (FX_IS("freeze")) { *out = sp_poly_freeze(r); return 1; }
@@ -438,8 +469,8 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     }
     if (fx_is_string(a) && (FX_IS("partition") || FX_IS("rpartition"))) {
       const char *s = sp_poly_recv_s(r, name), *x = sp_poly_recv_s(a, name);
-      *out = sp_box_nullable_obj(name[0] == 'r' ? sp_str_rpartition(s, x) : sp_str_partition(s, x),
-                                 SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj(name[0] == 'r' ? sp_str_rpartition(s, x) : sp_str_partition(s, x),
+                                                 SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     /* casecmp and casecmp?: the rows of the table are emitters of spinel;
@@ -460,7 +491,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
-    if (FX_IS("replace")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
+    if (FX_IS("replace") || FX_IS("initialize_copy")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
     if (FX_IS("force_encoding")) {
       /* a frozen String raises before a bad argument does, as in
          emit_strbuf_force_encoding_mode */
@@ -500,7 +531,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("clamp")) { *out = sp_poly_clamp(r, a, b); return 1; }
     if (fx_is_string(a) && b.tag == SP_TAG_INT && FX_IS("split") && strcmp(sp_poly_recv_s(a, name), " ")) {
       sp_StrArray *p = sp_str_split_limit(sp_poly_recv_s(r, name), sp_poly_recv_s(a, name), b.v.i);
-      *out = sp_box_nullable_obj(p, SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj(p, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     if (FX_IS("setbyte")) {
@@ -527,13 +558,13 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = argv[2];
     return 1;
   }
-  /* bytesplice(start, len, str) and bytesplice(start, len, str, sstart, slen) */
-  if ((argc == 3 || argc == 5) && FX_IS("bytesplice") && argv[0].tag == SP_TAG_INT && argv[1].tag == SP_TAG_INT &&
-      fx_is_string(argv[2])) {
-    const char *s = fx_str_mut(r, name), *v = sp_poly_recv_s(argv[2], name);
-    sp_int vb = argc == 5 ? sp_poly_arg_int_chk(argv[3]) : 0;
-    sp_int vl = argc == 5 ? sp_poly_arg_int_chk(argv[4]) : (sp_int)sp_str_byte_len(v);
-    sp_poly_str_become_enc(r, sp_str_bytesplice5(s, argv[0].v.i, argv[1].v.i, v, vb, vl));
+  /* bytesplice(start, len, str[, sstart, slen]) and bytesplice(range, str[, srange]) */
+  if (FX_IS("bytesplice")) {
+    if (argc < 2 || argc > 5 || argc == 4)
+      sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %s)", argc,
+                                               argc == 4 ? "2, 3, or 5" : "2..5"));
+    fx_str_mut(r, name);
+    sp_String_bytesplice_vals((sp_String *)r.v.p, argc, argv);
     *out = r;
     return 1;
   }

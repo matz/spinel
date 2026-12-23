@@ -1,0 +1,14 @@
+"<body:5:2"
+"<body:5:6"
+"clause:5"
+10
+"'5'"
+"body:5"
+"<body:1:2"
+"clause:1"
+2
+"|1|"
+"body:1other:2"
+[true, true, true, true]
+false
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]

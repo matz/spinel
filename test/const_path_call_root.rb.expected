@@ -1,0 +1,44 @@
+called 1
+1
+called 2
+Outer::Inner
+called 3
+2
+called 4
+[1]
+called 5
+3
+called 6
+"hi"
+called 7
+Outer::Inner
+called 8
+called 9
+called 10
+[5, 6, 7]
+called 11
+"constant"
+called 12
+nil
+called 13
+"constant"
+called 14
+called 14
+"constant"
+called 15
+called 15
+nil
+called 16
+nil
+nil
+1
+nil
+2
+nil
+4
+nil
+2
+nil
+3
+"constant"
+5

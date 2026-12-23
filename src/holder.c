@@ -6,11 +6,6 @@
 #include "codegen_internal.h"
 #include "analyze_internal.h"
 
-static int is_const_path_write_kind(NodeKind k) {
-  uint32_t t = nt_kind_traits(k);
-  return (t & NTK_CPATH) != 0 && (t & NTK_ASSIGN_W) != 0;
-}
-
 HolderKind holder_kind_of(NodeKind k) {
   uint32_t t = nt_kind_traits(k);
   if (t & NTK_LOCAL)      return HK_LOCAL;
@@ -283,7 +278,7 @@ static int holder_of_node_impl(const Compiler *c, int node, int body, int bare, 
   Compiler *mc = (Compiler *)c;
   NodeKind nk = node >= 0 ? nt_kind(c->nt, node) : NK_NONE;
   HolderKind hk = holder_kind_of(nk);
-  int key_node = is_const_path_write_kind(nk) ? nt_ref(c->nt, node, "target") : node;
+  int key_node = nt_slot_node(c->nt, node);
   const char *nm = hk != HK_NONE && key_node >= 0 ? key_name(c, key_node) : NULL;
   /* *out is defined on every answer: a caller may spell it whatever this
      answered */
@@ -403,7 +398,7 @@ int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b) {
     if (!b) return 1;
     int cptr = view_const_slot(c, h->node);   /* its slot, held by emit_const_recv_wrap */
     if (cptr) buf_printf(b, "(*_p%d)", cptr);
-    else emit_const_slot_read(c, h->node, h->lv, h->lv->name, 0, 0, b);
+    else if (!emit_const_cmx_slot_read(c, h->node, h->lv, b)) emit_const_slot_read(c, h->node, h->lv, h->lv->name, 0, 0, b);
     return 1;
   }
   case HK_CVAR:

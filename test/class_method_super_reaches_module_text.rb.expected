@@ -1,0 +1,14 @@
+"M"
+"<M>"
+"M?"
+"[M?]"
+"C!C"
+"c"
+"#C"
+"C!D"
+"d"
+"#D"
+true
+true
+TypeError
+["wrong number of arguments (given 1, expected 0)", "E", "wrong number of arguments (given 1, expected 0)"]

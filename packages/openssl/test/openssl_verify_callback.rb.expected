@@ -1,0 +1,32 @@
+nil
+nil
+1
+4
+Proc
+  ok=false error=18 depth=0 message=self-signed certificate subject=/CN=default.example chain=1
+  ok=true error=0 depth=0 message=ok subject=/CN=default.example chain=1
+untrusted, callback accepts: connected
+  ok=false error=18 depth=0 message=self-signed certificate subject=/CN=default.example chain=1
+untrusted, callback refuses: OpenSSL::SSL::SSLError
+  ok=false error=18 depth=0 message=self-signed certificate subject=/CN=default.example chain=1
+untrusted, callback nil: OpenSSL::SSL::SSLError
+untrusted, no callback: OpenSSL::SSL::SSLError
+  ok=true error=0 depth=0 message=ok subject=/CN=default.example chain=1
+trusted, callback accepts: connected
+  ok=true error=0 depth=0 message=ok subject=/CN=default.example chain=1
+trusted, callback refuses: OpenSSL::SSL::SSLError
+untrusted, callback raises: OpenSSL::SSL::SSLError
+store context kept: connected
+RuntimeError: STORE_CTX is out of scope!
+RuntimeError: STORE_CTX is out of scope!
+RuntimeError: STORE_CTX is out of scope!
+RuntimeError: STORE_CTX is out of scope!
+RuntimeError: STORE_CTX is out of scope!
+dup in callback: undefined method 'initialize_copy' for an instance of OpenSSL::X509::StoreContext
+clone in callback: undefined method 'initialize_copy' for an instance of OpenSSL::X509::StoreContext
+dup in callback: undefined method 'initialize_copy' for an instance of OpenSSL::X509::StoreContext
+clone in callback: undefined method 'initialize_copy' for an instance of OpenSSL::X509::StoreContext
+store context copied: connected
+frozen after callback: STORE_CTX is out of scope!
+depth 4294967296: RangeError: integer 4294967296 too big to convert to 'int'
+depth -2147483649: RangeError: integer -2147483649 too small to convert to 'int'

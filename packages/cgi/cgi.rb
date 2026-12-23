@@ -137,45 +137,21 @@ class CGI
 
   # The five CRuby writes. `'` is `&#39;` and not `&apos;` -- the named
   # form is not in HTML 4, which is the grammar CRuby escapes to, and
-  # the numeric one is read by everything.
+  # the numeric one is read by everything. Implemented in lib/sp_str.c.
+  module Native
+    native_func :html_escape, [:string], :string, "sp_str_html_escape"
+  end
+
   def self.escapeHTML(string)
-    out = +""
-    n = string.bytesize
-    start = 0
-    i = 0
-    while i < n
-      b = string.getbyte(i)
-      if b == 38 || b == 34 || b == 60 || b == 62 || b == 39
-        out << string.byteslice(start, i - start) if i > start
-        if b == 38
-          out << "&amp;"
-        elsif b == 34
-          out << "&quot;"
-        elsif b == 60
-          out << "&lt;"
-        elsif b == 62
-          out << "&gt;"
-        else
-          out << "&#39;"
-        end
-        start = i + 1
-      end
-      i += 1
-    end
-    if start == 0
-      out << string
-    elsif start < n
-      out << string.byteslice(start, n - start)
-    end
-    out
+    Native.html_escape(string)
   end
 
   def self.escape_html(string)
-    escapeHTML(string)
+    Native.html_escape(string)
   end
 
   def self.h(string)
-    escapeHTML(string)
+    Native.html_escape(string)
   end
 
   # A codepoint as UTF-8 bytes. `Integer#chr` takes no encoding here, so

@@ -47,8 +47,11 @@ An applied annotation uses the existing RBS seed trust model:
    [Contradictions](rbs-extract.md#contradictions).
 2. **A seeded parameter converts its argument** on a dynamic call.
    Conversion depends on the parameter type. For example, an `Integer`
-   parameter converts a boxed String with `String#to_i`. A seeded object
-   or pointer parameter can raise `TypeError` on a failed type check.
+   parameter of an `--ext-entry` or `--ext-class` method converts a boxed
+   String with `String#to_i`. In another method, an `Integer` parameter
+   that a boxed argument reaches takes the box: the box can hold an
+   Integer past the 64-bit slot. A seeded object or pointer parameter can
+   raise `TypeError` on a failed type check.
    The same conversions apply to a boxed subject passed by `when` or a
    pin to the program's `===` or to the `==` called by `Kernel#===`.
 3. **With `-DSP_RBS_CHECK`**, boxed values that narrow into pinned slots
@@ -241,7 +244,7 @@ without its closing colon), ordinary documentation tags,
 magic comments, and `# spinel:` directives are not annotations. Strings,
 heredocs, regexps, and `=begin`/`=end` blocks do not supply annotations.
 
-The compiler links the vendored ruby/rbs 4.0.1 grammar after `make deps`.
+The compiler links the vendored ruby/rbs 4.3.0 grammar after `make deps`.
 A build without that parser warns once and skips inline annotations.
 
 ## With `--rbs`

@@ -997,7 +997,7 @@ void sp_FloatArray_unshift_nil(sp_FloatArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a
 sp_float sp_float_step_size(sp_float beg,sp_float end,sp_float unit,sp_int excl){
   if(isinf(unit))return unit>0?beg<=end:beg>=end;
   sp_float n=(end-beg)/unit;
-  sp_float err=(fabs(beg)+fabs(end)+fabs(end-beg))/fabs(unit)*DBL_EPSILON;
+  sp_float err=(fabs(beg)+fabs(end)+fabs(end-beg))/fabs(unit)*SP_FLT_EPSILON;
   if(err>0.5)err=0.5;
   if(excl){
     if(n<=0)return 0;
@@ -1144,7 +1144,7 @@ typedef struct { uint64_t *k; unsigned char *used; size_t mask; int has_nil; } s
 static inline uint64_t sp_fset_key(sp_float v) {
   if (v == 0.0) return 0ULL;
   uint64_t u;
-  memcpy(&u, &v, sizeof(u));
+  SP_FLT_BITS(u, v);
   return u;
 }
 static void sp_fset_init(sp_fset *t, sp_int n) {
@@ -1378,6 +1378,25 @@ void sp_PtrArray_rotate_bang(sp_PtrArray*a,sp_int n){
     memcpy(d,t,sizeof(void*)*(size_t)rest);
   }
   if(t!=stackbuf)sp_pl_free(t);
+}
+void sp_PtrArray_insert_n(sp_PtrArray *a, const char *name, sp_int i, void *const *v, sp_int n) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv(name);
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY); return; }
+  sp_int pos = i;
+  if (pos < 0) {
+    pos += a->len + 1;
+    if (pos < 0)
+      sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld",
+                                            (long long)i, (long long)(-(a->len + 1))));
+  }
+  if (n <= 0) return;
+  if (pos > SP_ARY_MAX_SIZE - n) sp_ary_size_too_big();
+  sp_gc_wb((void *)a);
+  /* the gap first, as pushes of nil; then room for the n values */
+  while (a->len < pos) sp_PtrArray_push(a, NULL);
+  for (sp_int k = 0; k < n; k++) sp_PtrArray_push(a, NULL);
+  memmove(a->data + pos + n, a->data + pos, sizeof(void *) * (size_t)(a->len - n - pos));
+  for (sp_int k = 0; k < n; k++) a->data[pos + k] = v[k];
 }
 sp_PtrArray*sp_PtrArray_dup(sp_PtrArray*a){if(!a)return NULL;SP_GC_ROOT(a);sp_PtrArray*b=a->len>0?sp_PtrArray_new_scan_cap(a->scan_elem,a->len):sp_PtrArray_new_scan(a->scan_elem);if(a->len>0){memcpy(b->data,a->data,sizeof(void*)*(size_t)a->len);b->len=a->len;}return b;}
 sp_PtrArray*sp_PtrArray_slice(sp_PtrArray*a,sp_int start,sp_int len){SP_GC_ROOT(a);if(start<0)start+=a->len;if(start<0)start=0;if(start>=a->len||len<=0)return sp_PtrArray_new_scan(a->scan_elem);if(len>a->len-start)len=a->len-start;sp_PtrArray*b=sp_PtrArray_new_scan_cap(a->scan_elem,len);memcpy(b->data,a->data+start,sizeof(void*)*(size_t)len);b->len=len;return b;}
@@ -1891,7 +1910,15 @@ const int64_t *sp_IntArray_ffi_data(sp_IntArray *a) {
   for (sp_int i = 0; i < a->len; i++) buf[i] = (int64_t)a->data[a->start + i];
   return buf;
 }
-const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) { return a ? (const double *)a->data : (const double *)0; }
+const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) {
+  if (!a) return (const double *)0;
+  if (sizeof(sp_float) == sizeof(double)) return (const double *)a->data;
+  if (a->len <= 0) return (const double *)0;   /* SP_USE_FLOAT32: :float_array is still a const double * */
+  SP_GC_ROOT(a);
+  double *buf = (double *)sp_gc_alloc_nogc((size_t)a->len * sizeof(double), NULL, NULL);
+  for (sp_int i = 0; i < a->len; i++) buf[i] = (double)a->data[i];
+  return buf;
+}
 sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
@@ -2405,8 +2432,8 @@ void sp_PtrArray_fin(void *p) {
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_fwd_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FWD_LOCK()   pthread_mutex_lock(&sp_fwd_lock)
-#define SP_FWD_UNLOCK() pthread_mutex_unlock(&sp_fwd_lock)
+#define SP_FWD_LOCK()   sp_mutex_rt_lock(&sp_fwd_lock)
+#define SP_FWD_UNLOCK() sp_mutex_rt_unlock(&sp_fwd_lock)
 #else
 #define SP_FWD_LOCK()   ((void)0)
 #define SP_FWD_UNLOCK() ((void)0)

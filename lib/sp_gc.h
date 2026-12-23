@@ -24,6 +24,7 @@
 #define SP_TAG_OBJ 5
 /* Not 0xfd: 0xfd marks a handle payload, which sp_gc_mark follows to its owner. */
 #define SP_STATIC_GUARD 0xff
+_Static_assert(SP_STATIC_GUARD == SP_STR_MARKER_STATIC, "the collector skips a guarded static object as it skips static String bytes");
 /* The main thread and root fiber need the header's frozen bit even though
    the last byte tells the collector to skip them. */
 typedef union { sp_gc_hdr hdr; unsigned char bytes[sizeof(sp_gc_hdr)]; } sp_static_gc_hdr;
@@ -318,12 +319,12 @@ extern void *sp_gc_pinned[SP_GC_PINNED_MAX];
 extern int sp_gc_npinned;
 extern int sp_gc_pin_overflow;
 static inline int sp_gc_is_non_hdr_marker(unsigned char pm) {
-  return pm == 0xfd || pm == 0xf9 || pm == 0xff || pm == 0xf1 ||
-         pm == 0xfe || pm == 0xfb || pm == 0xfa;
+  return pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_FROZEN ||
+         pm == SP_STR_MARKER_HEAP || pm == SP_STR_MARKER_STATIC_HDR || pm == SP_STR_MARKER_HEAP_FROZEN;
 }
-static inline void sp_gc_wb(void *obj) {
+static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #ifdef SP_GC_NONE
-  (void)obj;   /* no collection reads the remembered set (#10699) */
+  (void)obj; (void)may_be_null;   /* no collection reads the remembered set (#10699) */
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
@@ -337,7 +338,7 @@ static inline void sp_gc_wb(void *obj) {
        to touch anyway, so the call is paid only by a store that actually
        records something. The tag byte says whether there is a header at all
        (the same protocol sp_gc_wb_slow and sp_gc_mark read). */
-    if (!obj) return;
+    if (may_be_null && !obj) return;
     if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
     const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
     if (!h->old || h->dirty) return;
@@ -345,6 +346,13 @@ static inline void sp_gc_wb(void *obj) {
   }
 #endif
 }
+static inline void sp_gc_wb(void *obj) { sp_gc_wb_test(obj, 1); }
+/* The barrier of a store the program has just made through `obj`
+   (`o->f = v; sp_gc_wb_stored(o)`, codegen.c): the store has read through
+   it, so it is not NULL. The generated C keeps every NULL test
+   (-fno-delete-null-pointer-checks), and this one was what gcc used to drop
+   after the store: 3% of the instructions of an allocation-heavy program. */
+static inline void sp_gc_wb_stored(void *obj) { sp_gc_wb_test(obj, 0); }
 /* --gc=none: the store itself, with no barrier around it. */
 #ifdef SP_GC_NONE
 #undef SP_WBO
@@ -689,6 +697,9 @@ extern double sp_gc_ph_mk_roots, sp_gc_ph_mk_fibers,
 extern int sp_gc_ph_on;
 #endif
 void sp_gc_collect(void);
+/* (a collection and the runtime's locks count themselves in it: a
+   fault there is not raised as a call on nil, sp_fiber.c) */
+extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
@@ -761,6 +772,10 @@ void *sp_ivtbl_get(const void *obj);
 void sp_ivtbl_tables_lock(void);
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
+/* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same
+   entry: a dup is another object and has none, and the mark goes with the object (sp_core_extend) */
+int sp_ivtbl_ext_get(const void *obj);
+void sp_ivtbl_ext_put(const void *obj, int ext);
 #ifdef SP_CEXT
 /* The same for the names a C extension sets without the @ (rb_iv_set(obj,
    "-x", v)), in a table of their own no Ruby code reads (lib/sp_poly_cold.c) */
@@ -799,6 +814,46 @@ extern void (*sp_json_hpair_fn)(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
 extern sp_RbVal (*sp_json_mk_hash_fn)(void);
 extern sp_sym (*sp_json_sym_intern_fn)(const char *);  /* symbolize_names key interner (TU-installed) */
 extern sp_sym (*sp_sym_intern_n_fn)(const char *, size_t);  /* counted symbol interner (TU-installed) */
+/* A unit's symbol table. Its first `base` ids are the names the compiler
+   saw, in names[] and laid out in htab (mask hmask; NULL when there are
+   none); the ids after them are the pool of Symbols minted at run time
+   (String#to_sym, :"#{interp}"). The generated TU owns the table and its
+   first blocks, sized by SP_DYN_SYMS_MAX: each unit of an extension host has
+   its own, as its ids are its own. The code that finds and adds a name is
+   lib/sp_cold.c's, compiled once rather than in every program. syms holds n
+   names in a block of cap; ix is the open-addressing index over it (ix[0] the
+   mask, then two words a slot: pool index + 1 and the hash), ix0 the TU's
+   static first index, which is never freed. */
+#ifdef SP_THREADS
+#include <pthread.h>
+/* A runtime lock is held in a region a fault is not raised out of: the jump
+   would leave the lock held (sp_sig_fault_unsafe, sp_fiber.c). The runtime's
+   own locks are taken through these. */
+static inline int sp_mutex_rt_lock(pthread_mutex_t *m) { sp_sig_fault_unsafe++; return pthread_mutex_lock(m); }
+static inline int sp_mutex_rt_unlock(pthread_mutex_t *m) { int r = pthread_mutex_unlock(m); sp_sig_fault_unsafe--; return r; }
+#endif
+typedef struct sp_DsymTab {
+  const char *const *names;
+  const uint64_t *htab;
+  uint32_t hmask;
+  int base;
+  const char **syms;
+  int cap, n;
+  uint32_t *ix, *ix0;
+#ifdef SP_THREADS
+  pthread_mutex_t mu;   /* taken by an add; a lookup takes none */
+#endif
+} sp_DsymTab;
+#ifdef SP_THREADS
+#define SP_DSYM_TAB_INIT(names, htab, hmask, base, syms0, ix0) \
+  { (names), (htab), (hmask), (base), (syms0), SP_DYN_SYMS_MAX, 0, (ix0), (ix0), PTHREAD_MUTEX_INITIALIZER }
+#else
+#define SP_DSYM_TAB_INIT(names, htab, hmask, base, syms0, ix0) \
+  { (names), (htab), (hmask), (base), (syms0), SP_DYN_SYMS_MAX, 0, (ix0), (ix0) }
+#endif
+/* The Symbol named by s[0,n), added to the pool when new. */
+sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n);
+void sp_dsym_mark(sp_DsymTab *t);
 extern void (*sp_json_hash_set_fn)(sp_RbVal, const char *, sp_RbVal);
 /* symbolize_names: the parsed tree with every Hash re-keyed by Symbol
    (the generated TU owns the Symbol-keyed hash type). */
@@ -885,6 +940,9 @@ extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's
    rb_get_path); NULL when the class defines none. */
 extern const char *(*sp_obj_to_path_fn)(int cls_id, void *p);
+/* The program's #to_int (which 0), #to_str (1) or #to_path (2) at the roots (a top-level def, a reopened Object's), on
+   a value whose class has none of its own; *found 0 where the program defines none */
+extern sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found);
 /* Kernel#Integer / Kernel#Float on a boxed user object: the class's #to_int,
    #to_i, #to_f or #to_str (`which`, in that order; 4 is #to_f for a Math
    argument, 5 #to_hash for a `**` operand), WHATEVER the method's
@@ -900,6 +958,18 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
+/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+   = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
+   order in *c and whether it compares in *ok, 0 for a value whose class the
+   program gives none. NULL in a program that reopens neither with one. */
+extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
+/* the hash of an instance of a Time subclass by the class's own hash: TRUE
+   with it in *h, FALSE where the instant decides. Raises for an uninitialized
+   instance. NULL in a program with no such class. */
+extern sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h);
+/* raises where one of two boxed Times being compared is an uninitialized
+   instance of a subclass. NULL in a program with no such class. */
+extern void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b);
 /* is program class cls_id a blank slate (class X < BasicObject) that lacks
    method m: Object's universal names are not its (generated
    sp_blank_slate_rt). NULL in a program with no such class. */
@@ -937,7 +1007,7 @@ static inline void sp_mark_string(const char *s) {
   if (!s) return;
   /* 0xfe or 0xfa in one compare: a second branch in this layout-sensitive
      inline costs optcarrot's mark (#1449) */
-  if (((unsigned char)s[-1] | 0x04) == 0xfe) {
+  if (((unsigned char)s[-1] | 0x04) == SP_STR_MARKER_HEAP) {
     sp_gc_mark_str(s);
     return;
   }
@@ -945,17 +1015,17 @@ static inline void sp_mark_string(const char *s) {
      in front of it: marking the bytes alone leaves the handle unreferenced,
      and its finalizer frees the bytes this container still points at. The
      payload's `next` field carries that handle (sp_fd_own). */
-  if ((unsigned char)s[-1] == 0xfd) {
+  if ((unsigned char)s[-1] == SP_STR_MARKER_PAYLOAD) {
     void *owner = (void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
     if (owner) sp_gc_mark(owner);
   }
   /* one representation: a String born inside its handle and frozen by
      .freeze (0xf1) lives as the handle's GC object too */
-  else if ((unsigned char)s[-1] == 0xf1) {
+  else if ((unsigned char)s[-1] == SP_STR_MARKER_FROZEN) {
     void *o = SP_STR_BORN_LINK(((const sp_str_hdr *)(s - 1)) - 1);
     if (o && (const char *)o + sizeof(struct sp_String_s) == (const char *)(((const sp_str_hdr *)(s - 1)) - 1)) sp_gc_mark(o);
   }
-  else if ((unsigned char)s[-1] == 0xf9) sp_gc_mark((void *)s);
+  else if ((unsigned char)s[-1] == SP_STR_MARKER_RETIRED) sp_gc_mark((void *)s);
 }
 static inline void sp_mark_rbval(sp_RbVal v) {
   /* A class boxed by name holds its name: a Method's owner is named with a
@@ -976,7 +1046,7 @@ static inline void sp_mark_rbval(sp_RbVal v) {
    some live object, marked a cycle longer than needed, which is harmless. */
 static inline void sp_mark_rbval_scratch(sp_RbVal v) {
   const void *h = NULL;
-  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) { if (v.v.s && ((unsigned char)v.v.s[-1] | 0x04) == 0xfe) h = ((const sp_str_hdr *)(v.v.s - 1)) - 1; }
+  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) { if (v.v.s && ((unsigned char)v.v.s[-1] | 0x04) == SP_STR_MARKER_HEAP) h = ((const sp_str_hdr *)(v.v.s - 1)) - 1; }
   else if ((v.tag == SP_TAG_OBJ && v.cls_id != SP_BUILTIN_FOREIGN_PTR && v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_ARGF && v.cls_id != SP_BUILTIN_ENV) || v.tag == SP_TAG_BIGINT) { if (v.v.p) h = (const char *)v.v.p - sizeof(sp_gc_hdr); }
   /* (a String born inside its handle: the handle's GC object is the slot) */
   if (h && v.tag != SP_TAG_OBJ && v.tag != SP_TAG_BIGINT) {

@@ -1,0 +1,7 @@
+[]
+[Outer]
+[Outer::Outer, Outer]
+[Outer::Inner::Deep::Leaf]
+[Outer::Inner, Outer]
+[[Outer::Inner::Deep, Outer::Inner, Outer]]
+[]

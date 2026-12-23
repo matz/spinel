@@ -139,7 +139,16 @@ class PP < PrettyPrint
     breakable
   end
 
-  def seplist(list, sep = nil)
+  # iter_method is :each or :each_pair here: a send of any name would keep
+  # each method of the program in the binary
+  def seplist(list, sep = nil, iter_method = :each)
+    if iter_method == :each_pair
+      pairs = []
+      list.each_pair { |k, v| pairs << [k, v] }
+      list = pairs
+    elsif iter_method != :each
+      raise NotImplementedError, "PP#seplist over #{iter_method}"
+    end
     first = true
     list.each do |v|
       if first

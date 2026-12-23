@@ -31,39 +31,27 @@
    takes sixteen whatever it then holds. */
 static inline sp_int sp_hash_cap_for(sp_int n){sp_int c=4;while(c<2*n-1)c*=2;return c;}
 
-/* A Hash's insertion order without the entry a delete takes out. The order
-   holds what the table holds for the entry -- the key pointer a String-keyed
-   Hash stored, the key of an Integer- or Symbol-keyed one, a PolyPolyHash's
-   slot -- so the entry is found by that value, not by comparing key bytes,
-   and the entries after it move down: a few in a loop, more in one memmove,
-   whose call costs more than a short loop. len is the order's length
-   before the delete. */
-static inline void sp_order_drop_str(const char **order, sp_int len, const char *k) {
-  sp_int i = 0;
-  while (i < len && order[i] != k) i++;
-  if (len - 1 - i > 16) memmove(order + i, order + i + 1, sizeof *order * (size_t)(len - 1 - i));
-  else for (; i + 1 < len; i++) order[i] = order[i + 1];
-}
-static inline void sp_order_drop_int(sp_int *order, sp_int len, sp_int k) {
-  sp_int i = 0;
-  while (i < len && order[i] != k) i++;
-  if (len - 1 - i > 16) memmove(order + i, order + i + 1, sizeof *order * (size_t)(len - 1 - i));
-  else for (; i + 1 < len; i++) order[i] = order[i + 1];
-}
-
 SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);
 /* CRuby refuses a new key while the Hash is being iterated, before the key
    goes in. The loop's frame is on the recursion path, so a raise, a throw or
    a break that longjmps out of the loop drops it as the landing restores the
    path, and a return or a C break pops it by the cleanup. */
 SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void);
+int sp_hash_iter_suspended(const void *h);
+void sp_hash_iter_forget(const void *h);
+/* Relocate each live or suspended cursor as order entries move. The
+   callback runs under the context lock and may only read its argument. */
+void sp_hash_iter_relocate(const void *h, sp_int (*next)(sp_int, const void *), const void *arg);
+static inline int sp_hash_iter_active(const void *h) {
+  return sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL) || sp_hash_iter_suspended(h);
+}
 static inline void sp_hash_iter_check_add(const void *h) {
-  if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_hash_iter_add();
+  if (SP_UNLIKELY(sp_hash_iter_active(h))) sp_raise_hash_iter_add();
 }
 /* Reject structural operations before they clear entries or change how
    existing keys are found. Replacing a Hash with itself is a no-op. */
 static inline void sp_hash_iter_check_change(const void *h, const char *message) {
-  if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_cls("RuntimeError", message);
+  if (SP_UNLIKELY(sp_hash_iter_active(h))) sp_raise_cls("RuntimeError", message);
 }
 static inline void sp_hash_iter_check_replace(const void *h, const void *other) {
   if (h != other) sp_hash_iter_check_change(h, "can't replace hash during iteration");

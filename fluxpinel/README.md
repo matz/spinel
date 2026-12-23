@@ -270,6 +270,10 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   takes about a second.
 - `docs/design.md`, section 3.3.22, has the way of the choice and its
   limits.
+- [docs/app_guide.md](docs/app_guide.md) tells how to write an app so
+  that the interpreter runs a small part of it.
+- [docs/targets.md](docs/targets.md) has the results and the numbers
+  of the target apps.
 
 `--with-irb` puts IRB in the binary with the interpreter. The binary runs
 the program as before. With `--irb` as its first argument, it loads the
@@ -286,6 +290,8 @@ irb(main):001> Formula.value("6 * 7")
   on a machine with no Ruby.
 - The arguments after `--irb` are options of IRB.
 - The binary is about 3.5 MB larger.
+- A binary with the interpreter links libssl, libcrypto, libffi, libz
+  and libzstd as shared libraries, with or without IRB.
 - The option takes a program that spinel refuses. For a program that
   spinel compiles, the command fails: such a binary has no interpreter.
 
@@ -479,14 +485,15 @@ build/fluxpinel -v
   function of spinel where one exists.
 - A plain String literal is frozen, as in the code that spinel compiles.
   A change of such a String raises a FrozenError. Two literals of the same
-  text are one object. A `# frozen_string_literal: false` comment changes
-  nothing, as in spinel. `--disable=frozen-string-literal` gives the
-  mutable literals of `ruby`.
+  text are one object. A file with a `# frozen_string_literal: false`
+  comment keeps mutable literals, as in `ruby`. spinel ignores the
+  comment. `--disable=frozen-string-literal` gives the mutable literals of
+  `ruby` to each file with no comment.
 - An Integer that overflows becomes a Bignum, as in CRuby (the promote
   mode of spinel). `make INT_OVERFLOW=RAISE` builds an interpreter that
-  raises a RangeError on an overflow. A host build (`make host`) raises by
-  default, as the code that spinel compiles does: its mode is
-  `HOST_INT_OVERFLOW`, for Fluxpinel and the kernel together.
+  raises a RangeError on an overflow. A host build (`make host`) has the
+  promote mode by default too. Its mode is `HOST_INT_OVERFLOW`, for
+  Fluxpinel and the kernel together.
 - [optcarrot](https://github.com/mame/optcarrot), an NES emulator and a
   common benchmark of Ruby, runs. `make optcarrot` runs it under CRuby and
   Fluxpinel, and compares the checksums. On 180 frames, Fluxpinel runs at
@@ -518,6 +525,8 @@ neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
 newest version that has the file, and adds its lib directory to
 `$LOAD_PATH`. It does not read the versions of a Gemfile, and it does not
 load a gem with a C extension. `--disable=gems` turns the gems off.
+`Gem.find_files` lists the files of `$LOAD_PATH` and of each version of
+the gems in the same directories.
 
 The libraries `irb`, `reline`, `prism`, `rdoc` and `did_you_mean` are
 pure Ruby, and Fluxpinel runs them. The file `IRB_LIBS` names the version
@@ -572,8 +581,9 @@ This section is for work on Fluxpinel itself. Fluxpinel is the directory
 `fluxpinel` of the repository of spinel. Run the commands of this section
 in that directory. A build from a checkout needs git, a C compiler, libffi
 and Ruby for the build tools. `make deps` builds the spinel of the
-repository in place. On macOS, install libffi and OpenSSL with Homebrew
-(`brew install libffi openssl`); the Makefile finds them there.
+repository in place. On macOS, the SDK provides libffi and OpenSSL comes
+from Homebrew (`brew install openssl`); the Makefile finds Homebrew kegs
+(including libffi, if installed) there.
 
 `make deps` then runs `make libs`. `make libs` fetches the libraries of
 `--irb` into `deps/libs`:

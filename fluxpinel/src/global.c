@@ -44,6 +44,7 @@ static const char *fx_gvar_canon(const char *name) {
 static void fx_gvar_alias(sp_sym from, const char *old) {
   const char *to = fx_gvar_canon(old);
   if (!strcmp(sp_sym_to_s(from), to)) return;
+  fx_gvar_alias_gen++;
   for (int i = 0; i < L.nglobals; i++)
     if (L.globals[i].name == from) { L.globals[i] = L.globals[--L.nglobals]; break; }
   for (int i = 0; i < L.ngvar_aliases; i++)
@@ -241,7 +242,7 @@ static sp_RbVal fx_env_hash(void) {
 static void fx_env_update(sp_RbVal hv, int replace) {
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(hv);
   SP_GC_ROOT(h);
-  for (sp_int i = 0; i < h->len; i++)
+  for (sp_int i = 0; i < SP_HLEN(h); i++)
     sp_env_aset(h->keys[h->order[i]], h->vals[h->order[i]], 1);
   if (!replace) return;
   sp_StrStrHash *s = sp_env_to_h();
@@ -358,12 +359,14 @@ static void fx_builtin_consts(void) {
     { "CREAT", O_CREAT }, { "EXCL", O_EXCL }, { "TRUNC", O_TRUNC },
     { "APPEND", O_APPEND }, { "NONBLOCK", O_NONBLOCK }, { "NOFOLLOW", O_NOFOLLOW },
     { "NOCTTY", O_NOCTTY }, { "SYNC", O_SYNC }, { "DSYNC", O_DSYNC }, { "BINARY", 0 },
+    { "SHARE_DELETE", 0 },
     { "LOCK_SH", LOCK_SH }, { "LOCK_EX", LOCK_EX }, { "LOCK_UN", LOCK_UN }, { "LOCK_NB", LOCK_NB },
     { "FNM_NOESCAPE", SP_FNM_NOESCAPE }, { "FNM_PATHNAME", SP_FNM_PATHNAME },
     { "FNM_DOTMATCH", SP_FNM_DOTMATCH }, { "FNM_CASEFOLD", SP_FNM_CASEFOLD },
     { "FNM_EXTGLOB", SP_FNM_EXTGLOB }, { "FNM_SYSCASE", 0 }, { "FNM_SHORTNAME", 0 },
   };
   FxClass *fconst = fx_builtin("File::Constants");
+  fx_const_set(fconst, sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
   for (size_t i = 0; i < sizeof file_ints / sizeof file_ints[0]; i++)
     fx_const_set(fconst, sp_sym_intern(file_ints[i].name), sp_box_int(file_ints[i].v));
 
@@ -402,6 +405,9 @@ static void fx_global_init(void) {
   /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
      a lazy chain to a loop and has no Lazy object in its runtime. */
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
+  /* Enumerator::Chain: lib/fluxpinel/chain.rb of Fluxpinel. The chain of
+     the runtime reads its sources to the end when it is made. */
+  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), FX_LIB_DIR "/fluxpinel/chain.rb");
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
   fx_autoload_builtin(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */
@@ -428,9 +434,20 @@ static void fx_global_init(void) {
     { "RUBY_COPYRIGHT", FX_RUBY_COPYRIGHT },
     { "RUBY_DESCRIPTION", FX_DESCRIPTION },
   };
-  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++)
-    fx_const_set(L.object, sp_sym_intern(engine[i][0]), fx_frozen_cstr(engine[i][1]));
+  /* a host build's kernel that reopens Ruby has its class already, with the entries (fx_host_init) */
+  FxClass *ruby_mod = NULL;
+  for (int i = 0; i < L.nbuiltins && !ruby_mod; i++)
+    if (!strcmp(L.builtins[i]->name, "Ruby")) ruby_mod = L.builtins[i];
+  if (!ruby_mod) ruby_mod = fx_class_new("Ruby", 1, NULL, NULL);
+  fx_const_set(L.object, sp_sym_intern("Ruby"), fx_class_box(ruby_mod));
+  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++) {
+    sp_RbVal val = fx_frozen_cstr(engine[i][1]);
+    SP_GC_ROOT_RBVAL(val);
+    fx_const_set(L.object, sp_sym_intern(engine[i][0]), val);
+    fx_const_set(ruby_mod, sp_sym_intern(engine[i][0] + 5), val);
+  }
   fx_const_set(L.object, sp_sym_intern("RUBY_PATCHLEVEL"), sp_box_int(0));
+  fx_const_set(ruby_mod, sp_sym_intern("PATCHLEVEL"), sp_box_int(0));
   fx_builtin_consts();
   /* the modules that a nonblocking error includes, which the class table
      of the runtime does not name */
@@ -463,10 +480,10 @@ static sp_File *fx_hook_to_io(sp_RbVal v) {
 
 /* IO.select and Kernel#select(read, write = nil, error = nil, timeout =
    nil), as codegen emits the boxed form (emit_io_select): each set nil or
-   an Array, the timeout nil (no limit) or an interval. The interval reads
-   as sp_io_wait_interval reads it, so a negative one is ArgumentError, as
-   in CRuby, and does not mean "no limit". Answers [readers, writers,
-   errors], or nil at the timeout. */
+   an Array, the timeout nil (no limit), Float::INFINITY (no limit), or an
+   interval. The interval reads through sp_io_select_interval, so a negative
+   value raises ArgumentError and NaN raises RangeError. Returns
+   [readers, writers, errors], or nil at the timeout. */
 static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   sp_PolyArray *sets[3] = { NULL, NULL, NULL };
   for (int k = 0; k < 3 && k < argc; k++) {
@@ -478,7 +495,7 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
   SP_GC_ROOT(sets[0]);
   SP_GC_ROOT(sets[1]);
   SP_GC_ROOT(sets[2]);
-  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(argv[3]);
+  double timeout = argc < 4 || argv[3].tag == SP_TAG_NIL ? -1.0 : sp_io_select_interval(argv[3]);
   sp_RbVal r;
   FX_UNLOCKED_ROOT(r = sp_io_select(sets[0], sets[1], sets[2], timeout), SP_GC_ROOT_RBVAL(r));
   return r;
@@ -499,7 +516,7 @@ static __attribute__((noreturn)) void fx_tty_raise(void) {
 /* the keywords of IO#raw and IO#raw! */
 static void fx_tty_opts(sp_RbVal kw, int *min, int *time, int *intr) {
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
-  for (sp_int i = 0; i < h->len; i++) {
+  for (sp_int i = 0; i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     sp_RbVal v = sp_PolyPolyHash_get(h, k);
@@ -677,6 +694,13 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   /* freeze and frozen?: the runtime keeps the flag of a handle in the
      handle, not in the header of the collector that Object#frozen? reads */
   if (argc == 0 && FX_IS("frozen?")) { *out = sp_box_bool(io->frozen); return 1; }
+  if (FX_IS("chown") && fx_is_a(r, fx_builtin("File"))) {
+    if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+    sp_int id[2];
+    for (int i = 0; i < 2; i++) id[i] = argv[i].tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(argv[i]);
+    *out = sp_box_int(sp_File_chown(io, id[0], id[1]));
+    return 1;
+  }
   if (argc == 0 && FX_IS("freeze")) { sp_io_freeze(io); *out = r; return 1; }
 #ifndef FX_KERNEL
   /* flock that waits: one OS thread runs every thread of a standalone
@@ -979,7 +1003,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
       if (!s) break;
       fx_strs_push(lines, s);
     }
-    *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   if (FX_IS("sync=") && argc == 1) {
@@ -1069,7 +1093,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     SP_GC_ROOT(a);
     for (const char *s; (s = fx_argf_gets(sep, limit, chomp)) != NULL;) fx_strs_push(a, s);
     if (FX_IS("readlines") || FX_IS("to_a")) {
-      *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     sp_RbVal items = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);

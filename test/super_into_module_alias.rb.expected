@@ -1,0 +1,18 @@
+"T a 1 on_a"
+"C b+T a 2 on_a"
+"C x+T a 3 on_a"
+"C+T+Base 4"
+"T+Base 5"
+"D a"
+"D b+T a 3 on_a"
+"T a 3 on_a"
+"E b"
+"T a 2 on_a"
+T
+"own+last"
+"own+first"
+"own+last"
+"own+last own"
+"own+reader"
+[5, nil, 5]
+"own+last"

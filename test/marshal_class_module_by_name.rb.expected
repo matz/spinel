@@ -1,0 +1,15 @@
+String
+Comparable
+10
+"\x04\bm\x0FComparable"
+true
+true
+true
+[String, Point, String, 1]
+true
+"\x04\b[\ac\nPoint@\x06"
+TypeError
+"undefined class/module NoSuch"
+"Comparable does not refer to class"
+"String does not refer to module"
+String

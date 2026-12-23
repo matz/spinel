@@ -75,6 +75,10 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
+  [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode },
+    desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a bare `super` in a `define_method` block" },
+  [LW_SEQ_OPERAND] = { "desugar_seq_operand", 0, { NK_ParenthesesNode, NK_BeginNode },
+    desugar_seq_operand_at, desugar_seq_operand_left, "`(f; x).m`, `v = (f; x)`: a sequence its owner evaluates first", NULL, 8 },
   [LW_CONST_PICKED_VALUE] = { "desugar_const_picked_value", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode },
     desugar_const_picked_value_at, desugar_const_picked_value_left,
     "`X = [v, 1][0]`, `X = (1; v)`: a constant written an element picked by a literal" },
@@ -123,9 +127,13 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_PAREN_BLOCK_ARG] = { "desugar_paren_block_arg", 0, { NK_BlockArgumentNode },
     desugar_paren_block_arg_at, desugar_paren_block_arg_left, "`&(e)`: a block argument in parentheses" },
   [LW_PAREN_OPERANDS] = { "desugar_paren_operands", 0,
-    { NK_CallNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_ClassVariableWriteNode, NK_ConstantWriteNode },
-    desugar_paren_operands_at, desugar_paren_operands_left, "`(e).m`, `x = (e)`: a receiver or value in parentheses",
+    { NK_CallNode, NK_SingletonClassNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode,
+      NK_ClassVariableWriteNode, NK_ConstantWriteNode },
+    desugar_paren_operands_at, desugar_paren_operands_left, "`(e).m`, `class << (e)`, `x = (e)`: a receiver or value in parentheses",
     NULL, 8 },
+  [LW_OWN_METHODS_LIST] = { "desugar_own_methods_list", 0, { NK_CallNode },
+    desugar_own_methods_list_at, desugar_own_methods_list_left, "`v.methods(false)`: the receiver's singleton methods",
+    desugar_own_methods_list_gate },
   [LW_SEND_CLASS_MAKERS] = { "desugar_send_class_makers", 0, { NK_CallNode },
     desugar_send_class_makers_at, desugar_send_class_makers_left, "`Struct.send(:new, ..)`, `Data.send(:define, ..)`" },
   [LW_CLASS_VALUE_RECORD_BUILDERS] = { "desugar_class_value_record_builders", 0, { NK_CallNode },
@@ -155,7 +163,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_bind_member_helpers_at, desugar_bind_member_helpers_left, "a Struct.new member an `instance_method(:x)` names", desugar_bind_attr_helpers_gate },
   [LW_MARK_SYM_PROC_BLOCKS] = { "mark_sym_proc_blocks", LF_MARKS, { NK_BlockNode },
     mark_sym_proc_blocks_at, NULL, NULL },
-  [LW_BUILDER_BLOCK_PARAM] = { "desugar_builder_block_param", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode },
+  [LW_BUILDER_BLOCK_PARAM] = { "desugar_builder_block_param", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_LocalVariableWriteNode },
     desugar_builder_block_param_at, desugar_builder_block_param_left, "a class builder's block parameter `|k|`" },
   [LW_BODY_LOCAL_SCOPES] = { "desugar_body_local_scopes", LF_SCOPE | LF_FRAMES, { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_body_local_scopes_at, NULL, "a local of a class body" },
@@ -214,7 +222,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_define_method_proc_arg_eval_at, NULL, "`define_method(:m, proc)` in a `K.class_eval` block" },
   [LW_DEFINE_METHOD_CAPTURES] = { "desugar_define_method_captures", LF_FRAMES, { NK_ProgramNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_define_method_captures_at, NULL, "a body local a define_method block captures" },
-  [LW_DEFINE_METHOD_KEYWORDS] = { "desugar_define_method_keywords", LF_STMT | LF_FRAMES, { NK_SingletonClassNode },
+  [LW_DEFINE_METHOD_KEYWORDS] = { "desugar_define_method_keywords", LF_STMT | LF_FRAMES, { NK_SingletonClassNode, NK_ProgramNode },
     desugar_define_method_keywords_at, NULL, "a `define_method` block with keyword or rest parameters" },
   [LW_NAME_ANON_BLOCK_KWREST] = { "name_anon_block_kwrest", 0, { NK_BlockNode, NK_LambdaNode },
     name_anon_block_kwrest_at, name_anon_block_kwrest_left, "an anonymous `**` block parameter" },
@@ -316,7 +324,7 @@ static void lower_scratch_reset(LowerCtx *lc) {
   /* a span's row keeps what the step's first span made it ask of the whole
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
-    for (int i = 0; i < 4; i++) lc->prog_memo[i] = -1;
+    for (int i = 0; i < 5; i++) lc->prog_memo[i] = -1;
   }
   if (!lc->span) free(lc->ids);   /* a span's are its gate's, kept for the step (span_ids) */
   lc->ids = NULL;

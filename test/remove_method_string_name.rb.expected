@@ -1,0 +1,14 @@
+"dead_removal_name_xyz"
+:live_removal_name_xyz
+:unused_removal_name_xyz
+"bare_removal_predicate_xyz"
+:wrapped_removal_predicate_xyz
+:"&&"
+"dynamic_removal_name_xyz"
+:dynamic_removal_name_xyz
+1
+"compound_removal_name_xyz"
+"eval_removal_name_xyz"
+:eval_removal_name_xyz
+"later_def_eval_xyz"
+:writer_source_xyz=

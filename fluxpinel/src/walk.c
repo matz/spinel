@@ -4015,7 +4015,7 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
   sp_RbVal v;
   if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
     sp_sym name = fx_sym(((const pm_constant_read_node_t *)n)->name);
-    if (!fx_const_lookup_frame(f, name, &v)) fx_const_missing(f->cref, name);
+    if (!fx_const_lookup_frame(f, name, &v)) return fx_const_missed(f->cref, name);
     return v;
   }
   const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
@@ -4028,7 +4028,7 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
   fx_const_check_private(scope, name);
-  if (!fx_const_path(scope, name, &v)) fx_const_missing(scope, name);
+  if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
   return v;
 }
 
@@ -4096,7 +4096,7 @@ static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n, int share) 
     scope = f->cref, name = fx_sym(id);
     hit = fx_const_lookup_frame(f, name, &cur);
   }
-  if (!hit && kind != 1) fx_const_missing(scope, name);
+  if (!hit && kind != 1) cur = fx_const_missed(scope, name);
   SP_GC_ROOT_RBVAL(cur);
   if (kind == 1 && sp_poly_truthy(cur)) return cur;
   if (kind == 2 && !sp_poly_truthy(cur)) return cur;

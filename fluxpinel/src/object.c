@@ -684,6 +684,7 @@ static sp_int fx_builtin_id(const char *name) {
 static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v);   /* the constants section */
 static int fx_const_scoped(const FxClass *scope, sp_sym name, sp_RbVal *out);
 static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_sym name);
+static sp_RbVal fx_const_missed(const FxClass *scope, sp_sym name);
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects section */
 static const char *fx_name_arg(sp_RbVal v);
 static const char *fx_gem_roots_read(void);   /* load.c */
@@ -2308,7 +2309,7 @@ static const FxClass *fx_const_walk(const FxClass *scope, const char *path, int 
     sp_RbVal v;
     int ok = !inherit ? fx_const_own_read(scope, s, &v) : *first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
     if (!ok && peek) return NULL;
-    if (!ok) fx_const_missing(scope, s);
+    if (!ok) v = fx_const_missed(scope, s);
     const FxClass *next = fx_class_value(v);
     if (!next) sp_raise_cls("TypeError", sp_sprintf("%s does not refer to class/module", path));
     scope = next;
@@ -2324,7 +2325,7 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
   scope = fx_const_walk(scope, path, is_sym, inherit, 0, &s, &first);
   sp_RbVal v;
   int ok = !inherit ? fx_const_own_read(scope, s, &v) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
-  if (!ok) fx_const_missing(scope, s);
+  if (!ok) v = fx_const_missed(scope, s);
   return v;
 }
 
@@ -2389,6 +2390,16 @@ static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_
   fx_trace_missing("const#", shown, 0);
   sp_exc_stage_recv(fx_class_box((FxClass *)scope));
   sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s", shown));
+}
+
+/* A constant that no lookup found: the const_missing of the program for the
+   scope, else the NameError. */
+static sp_RbVal fx_const_missed(const FxClass *scope, sp_sym name) {
+  if (!scope) scope = L.object;
+  FxMethod *m = fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"));
+  if (!m) fx_const_missing(scope, name);
+  sp_RbVal arg = sp_box_sym(name);
+  return fx_invoke(m, fx_class_box((FxClass *)scope), 1, &arg);
 }
 
 /* ---- objects and instance variables ---- */
@@ -4956,6 +4967,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sp_box_poly_array(a);
     return 1;
   }
+  if (argc == 1 && !strcmp(name, "const_missing")) fx_const_missing(k, sp_sym_intern(fx_name_arg(argv[0])));
   if (argc == 0 && (!strcmp(name, "ancestors") || !strcmp(name, "included_modules"))) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

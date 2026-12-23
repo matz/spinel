@@ -1606,7 +1606,10 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     Scope *m = &c->scopes[mi];
     int takes = m->yields || (m->blk_param && m->blk_param[0]);
     if (takes && quant == 2) return 0;
-    if (takes || quant || is_string_index(name)) owned = 1;
+    /* (a method that takes no block answers for the class's instances all
+       the same: the element loop would walk the object as a container) */
+    (void)takes;
+    owned = 1;
   }
   /* (a reopened Array or Hash, or a module it prepends, whose method of the name takes no block: the boxed
      Array's or Hash's answer is that method's, which only the dispatch has an arm for) */

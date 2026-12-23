@@ -22563,33 +22563,33 @@ static int widen_reaching_literals_poly(Compiler *c, int ref) {
   return ctx.changed;
 }
 
-/* True when `ref` resolves along a single straight-line path (a literal,
-   single-expression parentheses, or a chain of single-write non-param
-   locals) to one proc literal with no run-time choice. */
-static int single_static_proc(Compiler *c, int ref) {
+/* The proc literal `ref` resolves to along a single straight-line path (the
+   literal itself, single-expression parentheses, or a chain of single-write
+   non-param locals) with no run-time choice, or -1. */
+static int static_proc_literal(Compiler *c, int ref) {
   const NodeTable *nt = c->nt;
   for (int d = 0; d <= 16 && ref >= 0; d++) {
     ref = nt_paren_single(nt, ref);
     NodeKind k = nt_kind(nt, ref);
-    if (k == NK_LambdaNode || is_proc_create(c, ref)) return 1;
+    if (k == NK_LambdaNode || is_proc_create(c, ref)) return ref;
     if (k == NK_LocalVariableReadNode) {
       Scope *sc = comp_scope_of(c, ref);
       const char *nm = nt_str(nt, ref, "name");
-      if (!sc || !nm) return 0;
+      if (!sc || !nm) return -1;
       LocalVar *lv = scope_local(sc, nm);
-      if (lv && (lv->is_param || lv->is_block_param)) return 0;
+      if (lv && (lv->is_param || lv->is_block_param)) return -1;
       int si = (int)(sc - c->scopes), val = -1, nw = 0;
       for (int wi = comp_lvw_first_valued(c, si, nm); wi >= 0; wi = comp_lvw_next_valued(c, wi, si, nm)) {
-        if (++nw > 1 || nt_kind(nt, wi) != NK_LocalVariableWriteNode) return 0;
+        if (++nw > 1 || nt_kind(nt, wi) != NK_LocalVariableWriteNode) return -1;
         val = nt_ref(nt, wi, "value");
       }
-      if (nw != 1 || val < 0) return 0;
+      if (nw != 1 || val < 0) return -1;
       ref = val;
       continue;
     }
-    return 0;
+    return -1;
   }
-  return 0;
+  return -1;
 }
 
 /* `m(&pr)` where `pr` is not a single static proc literal (chosen at run time
@@ -22608,7 +22608,17 @@ static int bind_proc_block_arg(Compiler *c, int id) {
   TyKind bt = infer_type(c, expr);
   if (bt != TY_POLY && bt != TY_PROC) return 0;
   int changed = bt == TY_POLY && widen_proc_params_poly(c, expr);
-  if (!single_static_proc(c, expr)) changed |= widen_reaching_literals_poly(c, expr);
+  int lit = static_proc_literal(c, expr);
+  if (lit < 0) return changed | widen_reaching_literals_poly(c, expr);
+  /* `q = pr; m(&q)`: one literal, but read out of a second local. The
+     program's own method calls the Proc it is handed with boxed arguments,
+     as for `m(&pr)` (a_proc_forwarded_with_amp); a builtin iterator types the
+     parameters from the elements it walks. */
+  if (lit != nt_paren_single(nt, expr)) {
+    int recv = nt_ref(nt, id, "receiver");
+    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+    if (rt == TY_POLY || cplan_user(c, id).mi >= 0) changed |= widen_proc_params_poly(c, lit);
+  }
   return changed;
 }
 

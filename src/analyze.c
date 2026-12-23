@@ -51504,6 +51504,139 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* `(f; x).m(a)` -> `(f; x.m(a))`, `v = (f; x)` -> `f; v = x`, `p((f; x))`
+   -> `f; p(x)`: a sequence in the place its owner evaluates first. Its
+   statements run before anything else the owner does, so they move out ahead
+   of the owner and the last expression takes the sequence's place, where
+   every shape check and every root decision below reads it as it reads the
+   plain form. The move repeats outward, and a sequence that ends up a
+   statement is taken apart into the statements around it. An operand that is
+   not evaluated first keeps its sequence: moving it would change the order. */
+static int seq_stmts(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  int st = -1, n = 0;
+  if (k == NK_ParenthesesNode) st = nt_ref(nt, id, "body");
+  else if (k == NK_BeginNode && nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0 &&
+           nt_ref(nt, id, "ensure_clause") < 0)
+    st = nt_ref(nt, id, "statements");
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return -1;
+  const int *b = nt_arr(nt, st, "body", &n);
+  return b && n > 1 ? st : -1;
+}
+/* a value nothing the sequence runs can change, and whose evaluation does nothing */
+static int seq_inert(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return nt_is_simple_literal_kind(k) || k == NK_SelfNode;
+}
+static int seq_first_of(const NodeTable *nt, int owner, const char *field, int id) {
+  int n = 0; const int *v = nt_arr(nt, owner, field, &n);
+  for (int i = 0; v && i < n; i++) {
+    if (v[i] == id) return 1;
+    if (!seq_inert(nt, v[i])) return 0;
+  }
+  return 0;
+}
+/* The expression that evaluates `id` before anything else it does, or -1 */
+static int seq_owner(const NodeTable *nt, const int *par, int id) {
+  int up = par[id];
+  for (int d = 0; up >= 0 && d < 8; d++, id = up, up = par[up]) {
+    switch (nt_kind(nt, up)) {
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
+      return nt_ref(nt, up, "value") == id ? up : -1;
+    case NK_AndNode: case NK_OrNode:
+      return nt_ref(nt, up, "left") == id ? up : -1;
+    case NK_CallNode: {
+      int r = nt_ref(nt, up, "receiver");
+      if (r == id) return up;
+      /* (`&.` tests the receiver first. A `&expr` whose to_proc is the program's may change what an argument reads:
+         the arguments keep the form their order is planned on) */
+      if (nt_safe_nav(nt, up) || nt_kind(nt, nt_ref(nt, up, "block")) == NK_BlockArgumentNode) return -1;
+      return nt_ref(nt, up, "arguments") == id && (r < 0 || seq_inert(nt, r)) ? up : -1;
+    }
+    case NK_YieldNode: case NK_SuperNode: case NK_ReturnNode:
+      return nt_ref(nt, up, "arguments") == id ? up : -1;
+    case NK_ArrayNode:
+      return seq_first_of(nt, up, "elements", id) ? up : -1;
+    case NK_HashNode:
+      return seq_first_of(nt, up, "elements", id) ? up : -1;
+    case NK_KeywordHashNode:
+      if (!seq_first_of(nt, up, "elements", id)) return -1;
+      break;
+    case NK_ArgumentsNode:
+      if (!seq_first_of(nt, up, "arguments", id)) return -1;
+      break;
+    case NK_AssocNode:
+      if (nt_ref(nt, up, "key") != id && !(nt_ref(nt, up, "value") == id && seq_inert(nt, nt_ref(nt, up, "key")))) return -1;
+      break;
+    default: return -1;
+    }
+  }
+  return -1;
+}
+static int seq_operand_owner(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  int st = seq_stmts(nt, id);
+  if (st < 0) return -1;
+  const int *par = lower_parents(c, lc);
+  if (id >= lc->parent_n || par[id] < 0) return -1;
+  int n = 0; const int *b = nt_arr(nt, st, "body", &n);
+  /* a class, a module or a def in the sequence: the load record reads where it stands */
+  for (int i = 0; i + 1 < n; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return -1;
+  }
+  /* `self.m` may call a private method; `(f; self).m` may not */
+  if (nt_kind(nt, b[n - 1]) == NK_SelfNode) return -1;
+  int o = seq_owner(nt, par, id);
+  if (o < 0 || par[o] < 0) return -1;
+  /* what these read is the owner's own shape, not its value */
+  int up = par[o];
+  while (up >= 0 && (nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_ParenthesesNode)) up = par[up];
+  NodeKind pk = nt_kind(nt, up);
+  return pk == NK_DefinedNode || pk == NK_MatchWriteNode ? -1 : o;
+}
+int desugar_seq_operand_left(Compiler *c, LowerCtx *lc, int id) {
+  return seq_operand_owner(c, lc, id) >= 0;
+}
+int desugar_seq_operand_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int did = 0, o;
+  while ((o = seq_operand_owner(c, lc, id)) >= 0) {
+    int *par = (int *)lower_parents(c, lc);   /* kept true to the moves below */
+    int st = seq_stmts(nt, id), n = 0;
+    const int *b = nt_arr(nt, st, "body", &n);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)n);
+    memcpy(nb, b, sizeof(int) * (size_t)n);
+    int last = nb[n - 1], in = par[id], out = par[o], inert = 1;
+    for (int i = 0; i + 1 < n && inert; i++) inert = seq_inert(nt, nb[i]);
+    nt_replace_child(nt, in, id, last);
+    /* statements that do nothing go: `(nil; x).m` is `x.m` */
+    if (inert) { par[last] = in; free(nb); nt_node_set_arr(nt, st, "body", NULL, 0); return 1; }
+    nb[n - 1] = o;
+    nt_node_set_arr(nt, st, "body", nb, n);
+    free(nb);
+    nt_replace_child(nt, out, o, id);
+    par[last] = in; par[o] = st; par[id] = out;
+    did = 1;
+  }
+  int up = did ? lower_parents(c, lc)[id] : -1;
+  if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) {
+    int *par = (int *)lower_parents(c, lc);
+    int st = seq_stmts(nt, id), n = 0, m = 0, w = 0;
+    const int *b = nt_arr(nt, st, "body", &n), *u = nt_arr(nt, up, "body", &m);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + m));
+    for (int i = 0; i < m; i++) {
+      if (u[i] != id) { nb[w++] = u[i]; continue; }
+      for (int j = 0; j < n; j++) { nb[w++] = b[j]; par[b[j]] = up; }
+    }
+    nt_node_set_arr(nt, up, "body", nb, w);
+    nt_node_set_arr(nt, st, "body", NULL, 0);
+    free(nb);
+  }
+  return did;
+}
+
 /* `v.methods(false)` (or `methods(nil)`) is `v.singleton_methods(false)` for every receiver: CRuby's
    Kernel#methods with a false argument answers the singleton list itself. A receiver whose class the run gives (a
    Class value that may be nil) had the singleton list's arms and not this form's, and the call raised
@@ -52613,6 +52746,7 @@ static void an_phase_desugar_register(Compiler *c) {
      `def_delegator(s)` -> forwarding defs, all ahead of class_eval grafting
      so both initial and spliced bodies lower uniformly */
   lower_run(c, &lc, LW_DEFINE_METHOD_ZSUPER);   /* define_method(:m) { super } -> define_method(:m) { raise RuntimeError, ... } */
+  lower_run(c, &lc, LW_SEQ_OPERAND);   /* (f; x).m -> (f; x.m), v = (f; x) -> f; v = x */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);   /* X = [Foo, 1][0] -> X = Foo, so X names the class to every pass */
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);

@@ -4049,6 +4049,16 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_range_num_end(sp_RbVal v) {
     if (!ok) sp_raise_cls("ArgumentError", "bad value for range");
     sp_raise_cls("NotImplementedError", "a Range with a program object bound decided at run time is not supported by spinel");
   }
+  /* a builtin that is no number -- an Array, a Hash, a Time -- beside the
+     Integer end: CRuby's "bad value for range", where sp_poly_to_i read it
+     as 0 (Range.new([1], 5) built 0..5). One whose reopened <=> does answer
+     against an Integer has nowhere to live here, as a program object. */
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.v.p && !sp_poly_tower_p(v))) {
+    sp_bool ok = TRUE;
+    sp_poly_cmp(v, sp_box_int(0), &ok);
+    if (!ok) sp_raise_cls("ArgumentError", "bad value for range");
+    sp_raise_cls("NotImplementedError", "a Range with a builtin object bound decided at run time is not supported by spinel");
+  }
   return v;
 }
 /* A boxed Rational or Complex bound of an Integer-represented Range: the

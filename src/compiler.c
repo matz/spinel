@@ -4072,6 +4072,15 @@ int comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name)
   return mi >= 0 && ml.def_class == ci && c->scopes[mi].name && sp_streq(c->scopes[mi].name, name) ? mi : -1;
 }
 
+/* Whether the program defines the operator `op` a number of kind t runs. A
+   method of a reopened Rational or Complex is filed on Object. */
+int comp_number_op_reopened(Compiler *c, int id, TyKind t, const char *op) {
+  if (cplan_builtin_call(c, id)) return 0;
+  if (t == TY_RATIONAL || t == TY_COMPLEX)
+    return call_target(c, id, comp_core_class(c, CORE_OBJECT), op, 0, NULL) >= 0;
+  return comp_builtin_kind_reopen_mi(c, id, t, op) >= 0;
+}
+
 /* Whether any builtin kind's own class is reopened with a method of `name`
    (comp_builtin_kind_reopen_mi for some kind). A yield site typed per site
    needs every site's answer once one of them is a reopen's, which the

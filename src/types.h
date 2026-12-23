@@ -245,6 +245,10 @@ int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
    destructured into it. */
 const char *ty_slot_check_fn(TyKind t);
 TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
+/* What an arithmetic operator (`+ - * / %`) answers for two unboxed Integer,
+   Float, Rational or Complex operands; TY_UNKNOWN for any other pair, and for
+   a Complex `%`, which has none. */
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b);
 /* Can a seeded fold (sum(seed), inject(seed, :op)) keep the element's C type?
    Ruby's accumulator is the SEED's object and every step is the seed's own
    operator, so only a seed of the element's own class stays in that slot --

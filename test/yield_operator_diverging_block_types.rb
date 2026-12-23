@@ -62,3 +62,45 @@ p mapped { 0.5 }
 def pair = [yield + yield, yield]
 p pair { "a" }
 p pair { 2 }
+
+# the yield as the right operand
+def quotient(x) = 12 / yield(x)
+p quotient(1) { 5 }
+p quotient(1) { 5.0 }
+p quotient(1) { 5r }
+p quotient(1) { |x| next 5 if x == 1; 5.0 }
+
+def chained(x) = 1 + (20 - yield(x)) * 2
+p chained(3) { |x| x }
+p chained(3) { |x| x + 0.5 }
+
+def kept(x)
+  r = 10 * (yield(x))
+  r
+end
+p kept(3) { |x| x + 0.25 }
+p kept(3) { |x| x }
+
+# a block's value the caller holds boxed, beside an Integer block
+def run(f) = f.call(5)
+puts quotient(3) { |y| y - 1 }
+puts run(proc { |y| quotient(y) { |z| 1 } })
+
+# the block's value an operand of its own next call
+def nested(x, &b) = b.call(x / b.call(x))
+puts nested(5) { |y| y + 1 }
+puts nested(6) { |y| 7 }
+
+# a method called on such an operator
+def settled(x) = [(10 - yield(x)).floor, (yield(x) + 1 - yield(x)).round, (10 - yield(x)) ** 2 > 60]
+p settled(1) { |x| x + 0.25 }
+p settled(2) { |x| x }
+
+# an Array on the left keeps the call's own rules
+def joined(x) = [1] + yield(x)
+p joined(2) { |x| [x] }
+begin
+  p joined(2) { |x| x }
+rescue TypeError => e
+  puts "TypeError: #{e.message}"
+end

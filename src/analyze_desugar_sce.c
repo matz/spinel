@@ -1943,6 +1943,10 @@ static void dmu_inline_kwsplats(NodeTable *nt, int node) {
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dmu_inline_kwsplats(nt, _ch); }
 }
+/* (kept for one run of dmu_unroll_loops: each loop with an own local asks, and a walk per loop grew as the
+   loops times the program. The one name a run can add is a copy's folded one, dmu_fold_names) */
+static int dmu_runs_code = -1;
+static int dmu_hook_name(const char *n) { return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added")); }
 /* A define_method or const_set in an unrolled copy whose name is now a
    literal written in pieces (`"on_#{:red}"`, `"#{"Load"}Error"`): the name as
    one Symbol, as a literal name is */
@@ -1963,6 +1967,7 @@ static void dmu_fold_names(Compiler *c, int node) {
           nt_node_set_int(nt, sym, "node_line", nt_int(nt, av[0], "node_line", 0));
           nt_node_set_int(nt, sym, "node_file", nt_int(nt, av[0], "node_file", 0));
           nt_replace_child(nt, args, av[0], sym);
+          if (dmu_hook_name(nm)) dmu_runs_code = 1;
           comp_grow_node_arrays(c);
         }
         free(nm);
@@ -2926,14 +2931,15 @@ static int dmu_own_ok(const NodeTable *nt, int node, const DmuOwn *o, int nest, 
    anywhere (`def method_added`, `alias_method :method_added, :m`), or a
    define_method of the program's own? */
 static int dmu_define_runs_code(const NodeTable *nt) {
+  if (dmu_runs_code >= 0) return dmu_runs_code;
   static const NodeKind K[] = { NK_DefNode, NK_SymbolNode, NK_StringNode };
   static const char *const KEY[] = { "name", "value", "content" };
   for (int q = 0; q < 3; q++)
     NT_FOREACH_KIND(nt, K[q], id) {
       const char *n = nt_str(nt, id, KEY[q]);
-      if (n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added") || (!q && sp_streq(n, "define_method")))) return 1;
+      if (dmu_hook_name(n) || (!q && n && sp_streq(n, "define_method"))) return dmu_runs_code = 1;
     }
-  return 0;
+  return dmu_runs_code = 0;
 }
 /* Is value v of literals and local reads alone, so that it runs no method
    (`"#{n}_b"`, `[n, 0]`)? text: v is interpolated, and its to_s must be a
@@ -3282,6 +3288,8 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   /* the block leaves the program: a pass that walks the table by id must
      not read its definers or locals as the program's */
   nt_subtree_blank(nt, blk);
+  /* (the block may have held the only mention of a hook: the next ask looks again) */
+  if (dmu_runs_code == 1) dmu_runs_code = -1;
   return 1;
 }
 static int dmu_unroll_loops_run(Compiler *c, int want);
@@ -3334,6 +3342,7 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
     }
     dmu_macro_names = &macros;
   }
+  dmu_runs_code = -1;
   for (int round = 0; round < 8; round++) {
     int any = 0;
     int n0 = nt->count;

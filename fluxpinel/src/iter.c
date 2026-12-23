@@ -314,6 +314,19 @@ static sp_RbVal fx_collect_done(int k, sp_PolyArray *acc) {
 
 static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out);
 
+/* The pairs of the step of an endless Range of objects (with_index,
+   each_with_index, each_with_object) have no size in CRuby, though the step
+   itself counts to Infinity */
+static int fx_endless_step(const sp_Enumerator *src) {
+  const sp_RbVal s = src->is_aseq ? sp_aseq_receiver((sp_Enumerator *)src) : src->source;
+  return s.tag == SP_TAG_OBJ && s.cls_id == SP_BUILTIN_OBJ_RANGE && s.v.p && ((const sp_ObjRange *)s.v.p)->last.tag == SP_TAG_NIL;
+}
+
+static sp_RbVal fx_indexed_enum(const sp_Enumerator *src, sp_Enumerator *e) {
+  if (fx_endless_step(src)) sp_enum_size_nil(e);
+  return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+}
+
 /* each_with_object with no block: the Enumerator of enum_for, which calls the method when a block reaches
    it. Not taken: a lazy Enumerator, whose own is lazy, and an Array, Hash or Range with an each of the
    program */
@@ -327,6 +340,7 @@ static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if ((fx_is_array(r) || fx_is_hash(r) || fx_is_range(r)) && fx_find_hook(r, "each")) return 0;
   if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
   int sized = !own || fx_record_of(fx_class_of(r)) || fx_find_hook(r, "size");
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && fx_endless_step((const sp_Enumerator *)r.v.p)) sized = 0;
   *out = fx_to_enum_memo(r, argv[0], sized);
   return 1;
 }
@@ -338,7 +352,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   /* Enumerator#with_index(offset) with no block: the pairs [element, index] */
   if (FX_IS("with_index") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p &&
       (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT))) {
-    *out = sp_box_obj(sp_Enumerator_with_index((sp_Enumerator *)r.v.p, argc ? argv[0].v.i : 0), SP_BUILTIN_ENUMERATOR);
+    *out = fx_indexed_enum((sp_Enumerator *)r.v.p, sp_Enumerator_with_index((sp_Enumerator *)r.v.p, argc ? argv[0].v.i : 0));
     return 1;
   }
   /* Enumerator#include? and member?: each of it, stopped at the hit, so
@@ -364,7 +378,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   }
   /* Enumerator#each_with_index with no block: the pairs */
   if (FX_IS("each_with_index") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc == 0) {
-    *out = sp_box_obj(sp_Enumerator_ewi((sp_Enumerator *)r.v.p), SP_BUILTIN_ENUMERATOR);
+    *out = fx_indexed_enum((sp_Enumerator *)r.v.p, sp_Enumerator_ewi((sp_Enumerator *)r.v.p));
     return 1;
   }
   /* tally(hash = {}): element counts into a new Hash or into hash */
@@ -1681,6 +1695,122 @@ static int fx_orange_walk(sp_RbVal r, const FxBlock *blk, sp_PolyArray *acc, sp_
   return 1;
 }
 
+/* Is v a number, one that CRuby's Range#step counts? */
+static int fx_orange_real(sp_RbVal v) {
+  return v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(v);
+}
+
+/* The count of values of a blockless step with a Rational end or step, for
+   which spinel has no arithmetic sequence: CRuby's arith_seq_size */
+static sp_RbVal fx_orange_count(sp_RbVal first, sp_RbVal last, sp_RbVal step, int excl) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(first);
+  SP_GC_ROOT_RBVAL(last);
+  SP_GC_ROOT_RBVAL(step);
+  if (first.tag == SP_TAG_NIL) return sp_box_nil();
+  if (last.tag == SP_TAG_NIL) return sp_box_float(INFINITY);
+  if (first.tag == SP_TAG_FLT || last.tag == SP_TAG_FLT || step.tag == SP_TAG_FLT) {
+    double fn = sp_float_step_size(sp_poly_to_f(first), sp_poly_to_f(last), sp_poly_to_f(step), excl);
+    return isnan(fn) ? sp_box_nil() : isinf(fn) ? sp_box_float(fn) : sp_box_f_to_int(fn);
+  }
+  sp_RbVal diff = fx_send(last, "-", 1, &first);
+  SP_GC_ROOT_RBVAL(diff);
+  sp_RbVal n = fx_send(diff, "div", 1, &step);
+  SP_GC_ROOT_RBVAL(n);
+  sp_RbVal zero = sp_box_int(0), one = sp_box_int(1);
+  if (fx_orange_cmp(n, zero) < 0) return zero;
+  if (excl) {
+    sp_RbVal at = fx_send(step, "*", 1, &n);
+    SP_GC_ROOT_RBVAL(at);
+    at = fx_send(first, "+", 1, &at);
+    if (fx_orange_cmp(at, last) == 0) return n;
+  }
+  return fx_send(n, "+", 1, &one);
+}
+
+/* step and % of a Range with a numeric end: Integers, Bignums and Floats
+   are spinel's arithmetic sequence, and a Rational walks as any other value
+   with its count as the size of a blockless call. Answers 0 for a Range or
+   a step that is no number. */
+static int fx_orange_num_step(sp_RbVal r, const char *name, sp_RbVal step, const FxBlock *blk, sp_RbVal *out) {
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  sp_RbVal first = g->first, last = g->last;
+  const int excl = g->excl != 0;
+  if (!fx_orange_real(step) || !(fx_orange_real(first) || first.tag == SP_TAG_NIL) ||
+      !(fx_orange_real(last) || last.tag == SP_TAG_NIL) || (first.tag == SP_TAG_NIL && (last.tag == SP_TAG_NIL || blk)))
+    return 0;
+  if (fx_orange_cmp(step, sp_box_int(0)) == 0) sp_raise_cls("ArgumentError", "step can't be 0");
+  if (!sp_poly_is_rat_kind(first) && !sp_poly_is_rat_kind(last) && !sp_poly_is_rat_kind(step)) {
+    sp_RbVal seq = sp_box_obj(sp_aseq_new(r, step, sp_box_nil(), SP_ASEQ_RANGE | 1 | (FX_IS("%") ? SP_ASEQ_PCT : 0)),
+                              SP_BUILTIN_ENUMERATOR);
+    if (!blk) { *out = seq; return 1; }
+    SP_GC_ROOT_RBVAL(seq);
+    fx_send_b(seq, "each", 0, NULL, blk);
+    *out = L.ctl == FX_CTL_NONE ? r : sp_box_nil();
+    return 1;
+  }
+  if (blk) return 0;
+  SP_GC_ROOT_RBVAL(step);
+  sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern(name)), step };
+  sp_RbVal en = fx_to_enum(r, 2, ea);
+  SP_GC_ROOT_RBVAL(en);
+  sp_RbVal n = fx_orange_count(first, last, step, excl);
+  sp_Enumerator *e = (sp_Enumerator *)en.v.p;
+  sp_gc_wb(e);
+  e->size = n;
+  e->size_nil = FALSE;   /* sp_enum_with_src set it for a Range of objects */
+  *out = en;
+  return 1;
+}
+
+/* The nanoseconds from first to last, two Times, as an Integer: Time#- gives
+   a Float, which rounds past 2**53 seconds */
+static sp_RbVal fx_time_span_ns(sp_RbVal first, sp_RbVal last) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(first);
+  SP_GC_ROOT_RBVAL(last);
+  sp_RbVal a = fx_send(first, "to_i", 0, NULL);
+  SP_GC_ROOT_RBVAL(a);
+  sp_RbVal sec = fx_send(last, "to_i", 0, NULL);
+  SP_GC_ROOT_RBVAL(sec);
+  sec = fx_send(sec, "-", 1, &a);
+  sp_RbVal billion = sp_box_int(1000000000);
+  sec = fx_send(sec, "*", 1, &billion);
+  a = fx_send(first, "nsec", 0, NULL);
+  sp_RbVal ns = fx_send(last, "nsec", 0, NULL);
+  ns = fx_send(ns, "-", 1, &a);
+  return fx_send(sec, "+", 1, &ns);
+}
+
+/* Whether step(n) of a Range of Times or of numbers yields more than its
+   begin, told by the sign of n before an addition: -1 nothing to yield (a
+   Float sum may round to the far side of the begin), 1 the begin alone (n
+   is longer than the Range of Times by over a second, and begin + n may be
+   past what a Time holds), 0 walk: within a second the addition decides,
+   as a Time cuts n to its own precision. */
+static int fx_orange_step_reach(sp_RbVal first, sp_RbVal last, sp_RbVal step, int dir) {
+  const int time = first.tag == SP_TAG_OBJ && first.cls_id == SP_BUILTIN_TIME;
+  if (!fx_orange_real(step) || !(time || (fx_orange_real(first) && fx_orange_real(last)))) return 0;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(first);
+  SP_GC_ROOT_RBVAL(last);
+  SP_GC_ROOT_RBVAL(step);
+  /* a Time takes no step that is not finite: the addition raises */
+  if (time && step.tag == SP_TAG_FLT && !isfinite(step.v.f)) return 0;
+  int way = fx_orange_cmp(step, sp_box_int(0));
+  if (way == 0 || way != -dir) return -1;
+  if (!time) return 0;
+  sp_RbVal span = fx_time_span_ns(first, last);
+  SP_GC_ROOT_RBVAL(span);
+  sp_RbVal by = fx_send(step, "to_r", 0, NULL), billion = sp_box_int(1000000000);
+  SP_GC_ROOT_RBVAL(by);
+  by = fx_send(by, "*", 1, &billion);
+  sp_RbVal second = sp_box_int(way * 1000000000);
+  span = fx_send(span, "+", 1, &second);
+  int c = fx_orange_cmp(span, by);
+  return c != 0 && c != way ? 1 : 0;
+}
+
 /* The walk of step(n), as CRuby's: toward the end only. Nothing when begin + n
    is on the other side of begin from the end, or is begin; a Range of one
    value yields it. Answers 0 when the block left the walk. */
@@ -1698,6 +1828,12 @@ static int fx_orange_step(sp_RbVal r, const FxBlock *blk, sp_RbVal step) {
     if (dir == 2) return 1;
     if (dir == 0) {
       if (!excl) fx_y1(blk, v);
+      return L.ctl == FX_CTL_NONE;
+    }
+    const int reach = fx_orange_step_reach(v, last, step, dir);
+    if (reach < 0) return 1;
+    if (reach > 0) {
+      fx_y1(blk, v);
       return L.ctl == FX_CTL_NONE;
     }
     sp_RbVal next = fx_send(v, "+", 1, &step);
@@ -1785,6 +1921,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
      is no number and no String; with no block, an Enumerator over step so
      an endless Range does not loop forever */
   if (argc == 1 && (FX_IS("step") || FX_IS("%"))) {
+    if (fx_orange_num_step(r, name, argv[0], blk, out)) return 1;
     if (g->first.tag == SP_TAG_NIL)
       sp_raise_cls("ArgumentError", blk ? "#step iteration for beginless ranges is meaningless"
                                         : "#step for non-numeric beginless ranges is meaningless");
@@ -1792,7 +1929,7 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       *out = fx_orange_step(r, blk, argv[0]) ? r : sp_box_nil();
       return 1;
     }
-    sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern("step")), argv[0] };
+    sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern(name)), argv[0] };
     *out = fx_to_enum(r, 2, ea);
     return 1;
   }

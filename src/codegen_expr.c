@@ -5112,6 +5112,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
              vk == NK_InterpolatedRegularExpressionNode ||
              vk == NK_SourceFileNode || vk == NK_SourceLineNode ||
              vk == NK_SourceEncodingNode || vk == NK_ForNode ||
+             /* a jump is not taken: `defined?(break)`, `defined?(return x)` */
+             vk == NK_BreakNode || vk == NK_NextNode || vk == NK_RedoNode ||
+             vk == NK_RetryNode || vk == NK_ReturnNode ||
              nt_is_while_or_until_kind(vk))
       res = "expression";
   }

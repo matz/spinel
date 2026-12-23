@@ -4,6 +4,7 @@
 "ArgumentError: bad value for range"
 "ArgumentError: bad value for range"
 "ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
 [9, 9]..[1, 2, 3]
 true
 false

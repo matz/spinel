@@ -22788,7 +22788,8 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       /* (an Array before its reopening's `<=>` is defined: the builtin's,
          element by element; a Hash's is Object's, the arm below) */
       else if (bcase && sp_streq(c->classes[k].name, "Array"))
-        buf_puts(b, ")) return sp_poly_arr_cmp(a, b, comparable);\n");
+        buf_puts(b, ")) { if (!(b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id))) { *comparable = FALSE; return 0; }"
+                    " return sp_poly_arr_cmp(a, b, comparable); }\n");
       else {
         CplanCells eq_live;
         int has_eq_live = 0;

@@ -359,7 +359,9 @@ static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
   FX_ANCESTRY_UNLOCK();
 }
 
+static const char *fx_name_dup(const char *s);
 static void fx_class_set_name(FxClass *c, const char *name) {
+  const char *old = c->name;
   FX_ANCESTRY_LOCK();
   if (c->name && c->name != name) {
     const char **on = realloc(c->old_names, sizeof *on * (size_t)(c->nold_names + 1));
@@ -371,6 +373,14 @@ static void fx_class_set_name(FxClass *c, const char *name) {
   }
   c->name = name;
   FX_ANCESTRY_UNLOCK();
+  /* a singleton class made before the name names the class by it now, as
+     CRuby's #<Class:B> does */
+  if (c->meta && c->meta->name && old && old != name && strncmp(c->meta->name, "#<Class:", 8) == 0) {
+    size_t n = strlen(old);
+    const char *mn = c->meta->name + 8;
+    if (strncmp(mn, old, n) == 0 && mn[n] == '>' && mn[n + 1] == 0)
+      fx_class_set_name(c->meta, fx_name_dup(sp_sprintf("#<Class:%s>", name)));
+  }
 }
 
 static void fx_class_set_super(FxClass *c, FxClass *super) {

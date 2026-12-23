@@ -7693,15 +7693,14 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-static int class_answers_size(Compiler *c, int id, int ci);
-/* ...or may it have one that only the run finds, by an alias (`alias size count`) or its method_missing? */
+static int class_has_size(Compiler *c, int id, int k);
+/* ...or may its method_missing give one? (An aliased size is the count of the walk.) */
 static int class_may_answer_size(Compiler *c, int id, int ci) {
-  if (class_answers_size(c, id, ci) || call_target(c, id, ci, "method_missing", 0, NULL) >= 0) return 1;
-  for (int k = 0; k < c->nclasses; k++)   /* (of a module, or of a class above it, too) */
-    for (int i = 0; i < c->classes[k].naliases; i++) if (sp_streq(c->classes[k].alias_new[i], "size")) return 1;
-  return 0;
+  int sized = class_has_size(c, id, ci);
+  return sized == 1 || sized == -1;
 }
-static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, int may, Buf *b);
+static int some_class_sizeless(Compiler *c, int id);
+static void emit_user_nosize_mark(Compiler *c, int id, const char *nm, int tv, int te, Buf *b);
 /* Does the builtin iterator nm on receiver node r, of its own class's method, run a number of rounds that is known to
    end: over an Array or a Hash an ivar holds or a literal is, a Range written with both ends Integers, an Integer? */
 static int finite_builtin_walk(Compiler *c, int id, const char *nm, int r) {
@@ -7803,7 +7802,7 @@ static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, Bu
   if (lab) buf_printf(b, "_t%d = sp_enum_named(sp_poly_each_enum_over(_t%d, _t%d, \"%s\"), SPL(\"%s\")); } ", te, tv, tw, lab, lab);
   else buf_printf(b, "_t%d = sp_enum_sizeless_copy(sp_poly_each_enum_over(_t%d, _t%d, \"each\")); } ", te, tv, tw);
   buf_printf(b, "if (_t%d && (void *)_t%d != _t%d.v.p) { ", te, te, tr);
-  emit_user_nosize_mark(c, id, tv, te, 1, b);
+  emit_user_nosize_mark(c, id, lab, tv, te, b);
   buf_printf(b, "} _t%d ? sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, tr);
   return 1;
 }
@@ -7972,7 +7971,13 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
-    buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
+    if (repr_of(c, argv[1]).kind == RK_BOXED && some_class_sizeless(c, id)) {
+      int te = ++g_tmp;
+      buf_printf(b, "; sp_Enumerator *_t%d = sp_enum_pairs_ewo(_t%d, _t%d, _t%d); ", te, tp, ts, tm);
+      emit_user_nosize_mark(c, id, NULL, ts, te, b);
+      buf_printf(b, "_t%d; })", te);
+    }
+    else buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
     return 1;
   }
   if (argc == 2 && an_builtin_enum_item_call(nt, id)) {
@@ -20576,13 +20581,96 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* Does class ci answer size: a method of the program's, or a Struct's own (a class above it may be the Struct)? */
-static int class_answers_size(Compiler *c, int id, int ci) {
-  if (call_answers(c, id, ci, "size", 0, NULL)) return 1;
-  if (cplan_undef_stops(c, id, ci, "size")) return 0;
-  for (int k = ci, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++)
-    if (c->classes[k].is_struct && !c->classes[k].is_data) return 1;
+/* Does the program write an alias named size (`alias size count`, `alias_method :size, :count`)? */
+static int size_alias_written(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode && sp_streq(nt_str(nt, nn, "value"), "size")) return 1;
+  }
+  for (int x = an_calls_named_first(c, "alias_method"); x >= 0; x = an_calls_named_next(x)) {
+    int an = 0;
+    const int *av = nt_call_args(nt, x, &an);
+    const char *v = !an ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                  : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (v && sp_streq(v, "size")) return 1;
+  }
   return 0;
+}
+/* Is class k below BasicObject, and the aliased size of the program only that of a module included at the top level,
+   which is Object's? */
+static int size_alias_above_basic(Compiler *c, int k) {
+  int top = 0;
+  if (class_builtin_parent(c, k) != builtin_class_id("BasicObject")) return 0;
+  for (int p = 0; p < c->nclasses; p++)
+    for (int a = 0; a < c->classes[p].naliases; a++) {
+      if (c->classes[p].alias_sg[a] || !sp_streq(c->classes[p].alias_new[a], "size")) continue;
+      for (int q = k; q >= 0; q = c->classes[q].parent) if (comp_mixes_in(c, q, p, 1)) return 0;
+      for (int q = 0; q < c->ntoplevel_includes; q++) top |= comp_mixes_in(c, c->toplevel_includes[q], p, 1);
+    }
+  return top;
+}
+/* Is the Enumerator call id makes asked its size there and then (`o.each_entry.size`)? */
+static int enum_size_read_now(Compiler *c, int id) {
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  int p = id < np ? par[id] : -1;
+  return p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_ref(c->nt, p, "receiver") == id && sp_streq(nt_str(c->nt, p, "name"), "size");
+}
+/* Has an instance of class k a size that is an alias of a builtin's method (`alias size count`, in the class or a mixin)
+   where call id runs, and until the program ends for an Enumerator that is kept: -2, always; 0, never; -3, not certain */
+static int class_size_aliased(Compiler *c, int id, int k) {
+  const LrDef *ds[8];
+  ElabWindow w;
+  if (!size_alias_written(c) || size_alias_above_basic(c, k)) return 0;
+  if (elab_call_window(c, id, &w) != ELAB_YES) return -3;
+  if (!enum_size_read_now(c, id)) elab_window_open(c, &w);
+  ElabVersion vs[16];
+  int from = elab_method_made_at(c, k, "size", w.from), to = elab_method_made_at(c, k, "size", w.to);
+  int nv = elab_chain_versions(c, k, 0, "size", vs, 16), kept = nv >= 0 && nv < 16;
+  for (int i = 0; kept && i < nv; i++) kept = vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE;
+  if (from == ELAB_YES && kept) return -2;   /* (nothing takes it away) */
+  int n = elab_method_span(c, k, "size", 0, &w, ds, 8);
+  if (from != to || from == ELAB_UNKNOWN || n < 0 || n > 8) return -3;
+  if (from == ELAB_YES) return n == 1 ? -2 : -3;
+  for (int i = 0; i < n; i++) if (ds[i] && ds[i]->kind != LR_UNDEF && ds[i]->kind != LR_REMOVE) return -3;
+  return 0;
+}
+/* Does a class of the program take an alias named size, for certain? */
+static int size_alias_made(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].naliases; i++) if (sp_streq(c->classes[k].alias_new[i], "size")) return 1;
+  return 0;
+}
+/* Has an instance of class k a size: 1, a method of the program's, or that of a Struct or another builtin class it
+   inherits from; 0, none; -1, a method_missing's; -2 or -3, an alias's (class_size_aliased) */
+static int class_has_size(Compiler *c, int id, int k) {
+  /* (each_with_object's Enumerator is made in a method of the compiler's: asked where that is called) */
+  const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  if (nm && sp_streq(nm, "__enum_pairs")) {
+    const Scope *s = comp_scope_of(c, id);
+    int sized = 0, n = 0;
+    if (s && s->name && strncmp(s->name, "__enum_each_with_object", 23) == 0)
+      for (int x = an_calls_named_first(c, s->name); x >= 0; x = an_calls_named_next(x)) {
+        int one = class_has_size(c, x, k);
+        if (n++ && one != sized) return -3;
+        sized = one;
+      }
+    if (n) return sized;
+  }
+  if (c->classes[k].is_native_class || call_answers(c, id, k, "size", 0, NULL)) return 1;
+  if (cplan_undef_stops(c, id, k, "size")) return class_size_aliased(c, id, k);
+  if (builtin_class_id_has(class_builtin_parent(c, k), "size")) return 1;
+  for (int p = k; p >= 0; p = c->classes[p].parent) if (c->classes[p].is_struct && !c->classes[p].is_data) return 1;
+  if (call_answers(c, id, k, "method_missing", 0, NULL)) return -1;
+  return class_size_aliased(c, id, k);
+}
+/* The class of the object whose member Array (`__enum_to_a`) n is, or -1 */
+static int enum_hop_class(Compiler *c, int n) {
+  const char *rn = n >= 0 && nt_kind(c->nt, n) == NK_CallNode ? nt_str(c->nt, n, "name") : NULL;
+  int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(c->nt, n, "receiver") : -1;
+  TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
+  return ty_is_object(it) ? ty_object_class(it) : -1;
 }
 /* Is call id on the member Array (__enum_to_a) of an object whose class has no
    size? Enumerable's blockless call answers an Enumerator with no size then. */
@@ -20596,17 +20684,16 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
   const int *av = recv < 0 && nt_str(c->nt, id, "name") && strncmp(nt_str(c->nt, id, "name"), "__enum_", 7) == 0
                 ? nt_call_args(c->nt, id, &an) : NULL;
   if (av && an > 0) recv = av[0];
-  const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
-  int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(c->nt, recv, "receiver") : -1;
-  TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
-  return ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
-         !class_answers_size(c, id, ty_object_class(it));
+  int k = enum_hop_class(c, recv);
+  int sized = k >= 0 ? class_has_size(c, id, k) : 1;
+  return sized == 0 || sized == -1 || sized == -3;
 }
 /* A blockless call on a String Range, or on a Range of the program's
    objects, that desugar_str_range_methods or desugar_obj_range_via_a lowered
    to the same call on the Range's member Array (range_enum_nosize): when it
    answers an Enumerator, that Enumerator has no size, as the Range's own is
-   nil. The Enumerators built on it inherit that (sp_enum_inherit_size). */
+   nil, and so has one over the members of an object with none. The
+   Enumerators built on it inherit that (sp_enum_inherit_size). */
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
   if ((!nt_int(c->nt, id, "range_enum_nosize", 0) && !enum_over_sizeless_obj(c, id)) || repr_as_ty(c, id) != TY_ENUMERATOR ||
       repr_of(c, id).kind == RK_BOXED) return 0;
@@ -21396,9 +21483,20 @@ void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *a
   if (boxed) buf_puts(b, ", SP_BUILTIN_ENUMERATOR)");
   buf_puts(b, "; })");
 }
-/* A blockless Enumerable walk on a boxed receiver: the Enumerator's size is the receiver's own size, so an
-   instance of a class of the program that has no size answers nil (Enumerable#map and the others call
-   size only where it exists). may: a class that may have one is left with the size of the walk */
+/* Has a class of the program an each and no size, or none for certain? */
+static int some_class_sizeless(Compiler *c, int id) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_native_class && call_answers(c, id, k, "each", 0, NULL)) {
+      int sized = class_has_size(c, id, k);
+      if (sized == 0 || sized == -3) return 1;
+    }
+  return 0;
+}
+/* The Enumerator of a walk that has no size in CRuby, whatever the object has */
+static int enum_name_sizeless(const char *nm) {
+  return sp_streq(nm, "find") || sp_streq(nm, "detect") || sp_streq(nm, "find_index") || sp_streq(nm, "index") ||
+         sp_streq(nm, "take_while") || sp_streq(nm, "drop_while");
+}
 /* An Enumerator a blockless call makes on the member Array (__enum_to_a) of an object whose #each made it, held in
    _t<te>: it shows the object, `#<Enumerator: #<K>:map>`, as CRuby's does, not the Array. The object is read again,
    so only one no read of which runs anything (a local, an ivar, self). */
@@ -21413,11 +21511,49 @@ static void emit_enum_hop_insp(Compiler *c, int recv, int te, const char *name, 
   buf_puts(b, "{ "); emit_root_boxed_node(c, hr, ts, " ", b);
   buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 0, sp_box_nil()); } ", te, ts, name);
 }
-static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, int may, Buf *b) {
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
-  for (int k = 0; k < c->nclasses; k++)
-    if (!c->classes[k].is_native_class && (may ? class_may_answer_size : class_answers_size)(c, id, k))
-      buf_printf(b, " && _t%d.cls_id != %d", tv, k);
+/* A blockless Enumerable walk on a boxed receiver: the Enumerator's size is the receiver's own size, so an
+   instance of a class of the program that has no size answers nil (Enumerable#map and the others call
+   size only where it exists). An aliased size is the count of the members. Where it is not certain that the object has
+   it there, each_with_object (nm NULL) keeps that count, each_entry and its kin where a class takes such an alias for
+   certain, and the others are nil. A class whose method_missing may give one (`@a.size`, of a class that hands calls on
+   to its Array) keeps the count in each_entry and its kin. A long list of classes is one function's. */
+static void emit_user_nosize_mark(Compiler *c, int id, const char *nm, int tv, int te, Buf *b) {
+  int counted = !nm || is_each_walk(nm), made = size_alias_made(c), n = 0;
+  unsigned long h = 5381;
+  Buf l; memset(&l, 0, sizeof l);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].is_native_class) continue;
+    int sized = nm && enum_name_sizeless(nm) ? call_answers(c, id, k, "size", 0, NULL) : class_has_size(c, id, k);
+    if (sized == 0 || (sized == -1 && !counted) || (sized == -3 && nm && !(counted && made))) continue;
+    buf_printf(&l, " && cls != %d", k);
+    h = h * 33 + (unsigned long)k; n++;
+  }
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && ", tv);
+  if (n > 3) {
+    /* (two lists may share a count and a hash: a function is reused only where its body is this list's) */
+    char fn[80];
+    for (int i = 0;; i++) {
+      snprintf(fn, sizeof fn, "sp_cls_sizeless_%d_%lx_%d(", n, h & 0xffffffffUL, i);
+      Buf d; memset(&d, 0, sizeof d);
+      buf_printf(&d, "static sp_bool %ssp_int cls) { return cls >= 0%s; }\n", fn, l.p);
+      int taken = g_pbuf.pd_defs.p && strstr(g_pbuf.pd_defs.p, fn);
+      int same = taken && strstr(g_pbuf.pd_defs.p, d.p);
+      if (!taken) {
+        buf_printf(&g_pbuf.pd_protos, "static sp_bool %ssp_int);\n", fn);
+        buf_puts(&g_pbuf.pd_defs, d.p);
+      }
+      free(d.p);
+      if (same || !taken) break;
+    }
+    buf_printf(b, "%s_t%d.cls_id)", fn, tv);
+  }
+  else {
+    buf_printf(b, "_t%d.cls_id >= 0", tv);
+    for (const char *p = l.p; p && *p; ) {
+      buf_printf(b, " && _t%d.cls_id != %ld", tv, strtol(p + 11, (char **)&p, 10));
+    }
+  }
+  free(l.p);
   buf_printf(b, ") _t%d->size_nil = TRUE; ", te);
 }
 
@@ -21499,7 +21635,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int te = ++g_tmp, tv = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
     buf_printf(b, "sp_Enumerator *_t%d = sp_poly_each_enum(_t%d, \"%s\"); ", te, tv, name);
-    emit_user_nosize_mark(c, id, tv, te, 1, b);
+    emit_user_nosize_mark(c, id, name, tv, te, b);
     buf_printf(b, "_t%d; })", te);
     return 1;
   }
@@ -21513,7 +21649,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_blockless_enum(_t%d, \"%s\", %d); _t%d->meth = SPL(\"%s\"); ",
                tv, te, tv, name, is_select_reject(name), te, name);
-    emit_user_nosize_mark(c, id, tv, te, 0, b);
+    emit_user_nosize_mark(c, id, name, tv, te, b);
     emit_enum_hop_insp(c, recv, te, name, b);
     buf_printf(b, "_t%d; })", te);
     return 1;
@@ -21528,7 +21664,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_enum_named(_t%d, SPL(\"%s\")); ",
                tv, te, tv, name);
-    emit_user_nosize_mark(c, id, tv, te, 0, b);
+    emit_user_nosize_mark(c, id, name, tv, te, b);
     buf_printf(b, "_t%d; })", te);
     return 1;
   }
@@ -21567,7 +21703,9 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_printf(b, ", %s); _t%d->meth = SPL(\"%s\"); ",
                  search ? "\"bsearch_index\"" : sp_streq(name, "rindex") ? "1" : "0", te, lab ? lab : name);
       /* (the member Array of an object of a class with no size: Enumerable's blockless walk has no size) */
-      if (enum_over_sizeless_obj(c, id)) buf_printf(b, "_t%d->size_nil = TRUE; ", te);
+      { int k = enum_hop_class(c, recv);
+        if (k >= 0 && !(enum_name_sizeless(name) ? call_answers(c, id, k, "size", 0, NULL) : class_has_size(c, id, k) > 0))
+          buf_printf(b, "_t%d->size_nil = TRUE; ", te); }
       if (!lab) emit_enum_hop_insp(c, recv, te, name, b);
       buf_printf(b, "_t%d; })", te);
       return 1;

@@ -8183,7 +8183,9 @@ static int mm_held(Compiler *c, int id, int cls, int sg, int want) {
    before it, leaves the answer unknown. Where the chain has none, main's among them, Object's and main's are asked of
    their own histories: a span of ci's chain runs into Object's def without the points where Object's history
    changes */
+static int mm_program_has_any(Compiler *c, int cmethod);
 static int mm_run_at(Compiler *c, int id, int ci, int cmethod) {
+  if (!mm_program_has_any(c, cmethod)) return MM_NOT_RUN;
   int oc = comp_core_class(c, CORE_OBJECT), own = cplan_mm_chain(c, ci, cmethod), blank = !cmethod && ci >= 0 && class_is_blank_slate(c, ci);
   int mm = own >= 0 || blank ? mm_held(c, id, ci, cmethod, own) : MM_NOT_RUN;
   if (mm == MM_RAN || blank) return mm;
@@ -25323,6 +25325,28 @@ int cplan_visibility_class(Compiler *c, int id, int ci) {
    method_missing), and for ct_main_builtin_undef, which is the same test
    as ct_main_stopped's. cplan_mm_chain stays on the tables: its one caller
    is MmOwner.run's (mm_run_at), which reads the record. */
+/* Does the program define any method_missing anywhere (an instance method on
+   any class or module, a top-level or main singleton method, a version in the
+   load record, or—when cmethod is set—a class-side method)? Uses the chain
+   memo's O(1) responder index when active; when the memo is unavailable (e.g.
+   before freeze or inside scope-move), falls back conservatively to 1 so
+   callers use their normal O(depth) per-class lookup instead of scanning all
+   classes. */
+static int mm_program_has_any(Compiler *c, int cmethod) {
+  if (elab_method_versions(c, METHOD_MISSING_NAME) > 0) return 1;
+  int n = -1;
+  comp_name_responders(c, METHOD_MISSING_NAME, 0, &n);
+  if (n != 0) return 1;
+  if (cmethod) {
+    n = -1;
+    comp_name_responders(c, METHOD_MISSING_NAME, 1, &n);
+    if (n != 0) return 1;
+  }
+  mtab_enter(c);
+  int top = comp_method_index(c, METHOD_MISSING_NAME) >= 0 || comp_main_method(c, METHOD_MISSING_NAME) >= 0;
+  mtab_leave(c);
+  return top;
+}
 static int mm_table_hook(Compiler *c, int id, int ci, int cmethod, int *past) {
   *past = 0;
   if (ci >= 0 && !cmethod && cplan_undef_before(c, id, ci, METHOD_MISSING_NAME)) return -1;
@@ -25330,8 +25354,11 @@ static int mm_table_hook(Compiler *c, int id, int ci, int cmethod, int *past) {
   if (t >= 0 || (!cmethod && ci >= 0 && class_is_blank_slate(c, ci))) return t;
   *past = ci >= 0;
   int obj = comp_core_class(c, CORE_OBJECT);
-  if (obj >= 0 && (t = call_target(c, id, obj, METHOD_MISSING_NAME, CT_REACH, NULL)) >= 0) return t;
-  return call_target(c, id, -1, METHOD_MISSING_NAME, CT_REACH | CT_TOP, NULL);
+  if (obj >= 0 && (cmethod || obj != ci) && (t = call_target(c, id, obj, METHOD_MISSING_NAME, CT_REACH, NULL)) >= 0) return t;
+  mtab_enter(c);
+  int has_top = comp_method_index(c, METHOD_MISSING_NAME) >= 0 || comp_main_method(c, METHOD_MISSING_NAME) >= 0;
+  mtab_leave(c);
+  return has_top || c->nver_pins ? call_target(c, id, -1, METHOD_MISSING_NAME, CT_REACH | CT_TOP, NULL) : -1;
 }
 /* See call_plan.h. */
 int cplan_mm_lowers(MmOwner o) { return o.hook >= 0 && (o.run == MM_RAN || o.run == MM_UNKNOWN || o.cells); }
@@ -25341,15 +25368,19 @@ int cplan_mm_hook_def(const char *name, int sg) { return !sg && is_method_missin
    is found past ci's chain, Object's or main's) */
 static MmOwner mm_owner_find(Compiler *c, int id, int ci, int cmethod, int *def, int *past) {
   MmOwner a = { MM_NONE, -1, MM_UNASKED, 0, 0 };
+  *def = -1;
+  *past = 0;
+  if (!mm_program_has_any(c, cmethod)) return a;
   int l0 = c->nver_late, t = mm_table_hook(c, id, ci, cmethod, past), bo = comp_core_class(c, CORE_BASIC_OBJECT);
   mm_late_keep(c, id, l0);
   /* (a top-level def is a function of main's, which the split's call reaches only on self or past visibility: of a
      call with no receiver or with self's, of one that enforces none, a send's (mm_call's), or, asked with no call,
      of some call. Cells: the hook's entry, or the one the owner's ask kept for the call's request) */
-  int r = id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
-  if (t >= 0)
-    a.kind = MM_HOOK, a.hook = t, a.cells = c->scopes[t].entry != ENTRY_NONE || mm_late_kept(c, id),
+  if (t >= 0) {
+    int r = c->scopes[t].class_id < 0 && id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+    a.kind = MM_HOOK; a.hook = t; a.cells = c->scopes[t].entry != ENTRY_NONE || mm_late_kept(c, id);
     a.call = c->scopes[t].class_id >= 0 || r < 0 || nt_kind(c->nt, r) == NK_SelfNode || !cplan_call_enforces_vis(c, id);
+  }
   else if (bo >= 0 && (t = call_target(c, id, bo, METHOD_MISSING_NAME, CT_REACH, NULL)) >= 0) a.kind = MM_BASIC;
   *def = t;
   return a;
@@ -25365,6 +25396,7 @@ MmOwner cplan_mm_owner(Compiler *c, int id, int ci, int cmethod) {
 MmOwner cplan_mm_owner_run(Compiler *c, int id, int ci, int cmethod) {
   int t, past;
   MmOwner a = mm_owner_find(c, id, ci, cmethod, &t, &past);
+  if (t < 0) { a.run = MM_NOT_RUN; return a; }
   if (id >= 0) {   /* (inside the call's plan frame, as its own lookup asks) */
     int framed = elab_plan_enter(c, id);
     a.run = mm_run_at(c, id, ci, cmethod);

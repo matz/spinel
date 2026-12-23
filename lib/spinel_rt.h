@@ -11927,7 +11927,8 @@ static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
    the landing, and snapshotting the stack there replaced the frames below
    with the landing's own -- a debug build's backtrace named the rescuing
    method and up, never the statement that raised (#5084). The pass-through
-   sets this so the raise keeps the snapshot it already has. */
+   sets this so the raise keeps the snapshot it already has, and the cause
+   it was raised with. */
 extern SP_TLS int sp_bt_keep;
 /* `raise ..., cause: exc`: the explicit cause overrides the implicit
    currently-handled exception for exactly one raise. The `_set` flag records
@@ -12130,6 +12131,7 @@ static inline void sp_exc_match_end(sp_Exception *e, const char *cls, const char
   sp_exc_cls[sp_exc_top] = cls;
   sp_exc_msg[sp_exc_top] = msg;
   sp_last_exc_cls = cls;
+  sp_pending_cause = NULL;   /* e holds its own: one here is the operand's */
 }
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
 /* Print an uncaught exception in CRuby's tail format. Factored out because two

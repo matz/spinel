@@ -1,0 +1,3 @@
+test/exception_uncaught_detailed_message_other_class.rb:8:in 'block in <main>': first line (RuntimeError)
+second
+test/exception_uncaught_detailed_message_other_class.rb:9:in '<main>': other's message (Other)

@@ -1,0 +1,4 @@
+test/exception_uncaught_own_detailed_message.rb:7:in 'block in <main>': own false {}
+second line
+test/exception_uncaught_own_detailed_message.rb:9:in '<main>': own false {}
+second line

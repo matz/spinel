@@ -1,0 +1,5 @@
+[package]
+name = "detailed_message"
+boot = "detailed_message"   # no require in CRuby: a def of the name brings it in (tools/gen_package_facts.rb)
+
+# Pre-installed spin package: ships with the compiler, versioned with it.

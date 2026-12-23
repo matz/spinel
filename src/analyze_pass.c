@@ -28622,24 +28622,36 @@ int widen_dig_walk_params(Compiler *c) {
   return changed;
 }
 
-/* A user `<=>` shared by multiple classes (a Comparable base with several
-   subclasses) must take its operand boxed: the cmp-hook dispatch hands it
-   any sibling in the hierarchy, and a monomorphic call site would otherwise
-   specialize the param to one subclass, failing cross-subclass sorts closed
-   (and calling that subclass's methods on a sibling cast). */
+/* A user `<=>`, `==` or `eql?` the runtime calls on its own (sort, an Array's
+   == and include?, a Hash's lookup) is handed another object of the class,
+   whatever the program's own calls hand it. One shared by several classes (a
+   Comparable base with several subclasses) takes its operand boxed: the
+   dispatch hands it any sibling in the hierarchy, and a monomorphic call site
+   would otherwise specialize the parameter to one subclass, failing
+   cross-subclass sorts closed (and calling that subclass's methods on a
+   sibling cast). So does one whose operand the call sites type as something
+   else than the class: `v == 3` made it an Integer, and the dispatch, guarded
+   on that, passed the method over for `[v] == [w]`. */
 int widen_shared_cmp_params(Compiler *c) {
   int changed = 0;
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *m = &c->scopes[mi];
-    if (!is_spaceship_name(m->name) || m->class_id < 0) continue;
-    if (m->nparams < 1) continue;
-    int users = 0;
-    for (int k = 0; k < c->nclasses && users < 2; k++)
-      if (call_target(c, -1, k, "<=>", CT_METHODS | CT_SHARED, NULL) == mi) users++;
-    if (users < 2) continue;
+    if (!m->name || m->class_id < 0 || m->nparams < 1) continue;
+    int cmp = is_spaceship_name(m->name);
+    if (!cmp && (m->is_cmethod || (!sp_streq(m->name, "==") && !sp_streq(m->name, "eql?")))) continue;
     int api = arm_arg_param(c, m);   /* the operand's parameter, as the dispatch binds it */
-    LocalVar *p = api >= 0 ? scope_local(m, m->pnames[api]) : NULL;
-    if (p && p->type != TY_POLY) { lv_set_type(p, TY_POLY); changed = 1; }
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    if (!p || p->type == TY_POLY) continue;
+    if (!cmp && (p->type == TY_UNKNOWN || p->rbs_seeded || api == m->rest_idx)) continue;
+    int users = 0, user = -1;
+    for (int k = 0; k < c->nclasses && users < 2; k++)
+      if (call_target(c, -1, k, m->name, CT_METHODS | CT_SHARED, NULL) == mi) { users++; user = k; }
+    /* (a reopened builtin's own values are of no program class) */
+    int other = users == 1 && p->type != TY_UNKNOWN && !p->rbs_seeded && api != m->rest_idx && !m->is_cmethod &&
+                !is_builtin_reopen(c->classes[user].name) && p->type != ty_object(user);
+    if (users < 2 && !other) continue;
+    lv_set_type(p, TY_POLY);
+    changed = 1;
   }
   return changed;
 }

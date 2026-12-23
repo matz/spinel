@@ -32753,9 +32753,23 @@ static int bi_keeps_receiverless(const NodeTable *nt, BiRoots *br, const char *c
 /* does any DefNode among the program's own nodes carry this name? (the
    scopes are not built when desugar_builtins runs) */
 static int program_defines_name(const NodeTable *nt, int n0, const char *name) {
-  for (int id = 0; id < n0; id++)
-    if (nt_kind(nt, id) == NK_DefNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), name)) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    if (id >= n0) break;
+    const char *dn = nt_str(nt, id, "name");
+    if (dn && sp_streq(dn, name)) return 1;
+  }
   return 0;
+}
+/* Has the program a def of nm, one of the six block forms of eval? Read once
+   for a name and kept in own, which a pass clears where it starts. */
+typedef struct { signed char known[6]; } EvalDefs;
+static int program_defines_eval(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+  static const char *const names[6] = { "class_eval", "class_exec", "module_eval", "module_exec", "instance_eval", "instance_exec" };
+  int k = 0;
+  while (k < 6 && !sp_streq(nm, names[k])) k++;
+  if (k == 6) return program_defines_name(nt, n0, nm);
+  if (!own->known[k]) own->known[k] = program_defines_name(nt, n0, nm) ? 1 : -1;
+  return own->known[k] > 0;
 }
 
 /* is def a statement of a file's top level (or one a visibility call
@@ -48070,6 +48084,7 @@ static int sce_module_guard(Compiler *c, NodeTable *nt, int like, const char *nm
    instances) raises CRuby's NoMethodError first. A receiverless
    `instance_exec { }` / `instance_eval { }` is `self.`'s. */
 int desugar_self_class_eval_blocks(Compiler *c) {
+  EvalDefs own_eval = {{0}};
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
@@ -48091,7 +48106,7 @@ int desugar_self_class_eval_blocks(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (cls && sce_defines(nt, body)) continue;
     /* (a method of the program's own of either name is the one the call or its rewrite would run) */
-    if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, "instance_exec")) continue;
+    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_exec", &own_eval)) continue;
     if (!parent) parent = an_parent_map(nt);
     if (!parent) continue;
     int d = parent[id], in_block = 0;
@@ -48248,6 +48263,7 @@ static int def_in_proc_block(const NodeTable *nt, int n0, const int *parent) {
    at run time (ie_untraced_site). A program with a method of its own of
    either name keeps its calls. */
 int desugar_self_eval_block_args(Compiler *c) {
+  EvalDefs own_eval = {{0}};
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
@@ -48263,8 +48279,8 @@ int desugar_self_eval_block_args(Compiler *c) {
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
     /* (the eval forms with arguments take a String) */
     if (an > 0 && !is_class_exec_name(nm) && !sp_streq(nm, "instance_exec")) continue;
-    if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, "instance_eval") ||
-        program_defines_name(nt, n0, "instance_exec")) continue;
+    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_eval", &own_eval) ||
+        program_defines_eval(nt, n0, "instance_exec", &own_eval)) continue;
     int on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r));
     if (!on_class) {
       if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
@@ -48522,6 +48538,7 @@ static int cvce_cmp_int(const void *a, const void *b) {
   return (x > y) - (x < y);
 }
 int desugar_class_value_class_eval(Compiler *c) {
+  EvalDefs own_eval = {{0}};
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, proc_defs[2] = { -1, -1 };
   static const char *const ce_names[4] = { "class_eval", "module_eval", "class_exec", "module_exec" };
@@ -48558,7 +48575,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (!exec && an > 0) continue;
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
       const char *to = exec ? "instance_exec" : "instance_eval";
-      if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
+      if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
       TyKind rt = infer_type(c, r);
       if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
@@ -48576,7 +48593,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
-    if (program_defines_name(nt, n0, nm) || program_defines_name(nt, n0, to)) continue;
+    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
     TyKind rt = infer_type(c, r);
     if (rt != TY_CLASS && rt != TY_POLY) continue;
     if (cvce_program_makes_classes(c)) continue;

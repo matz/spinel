@@ -8948,6 +8948,12 @@ enum { BAM_VARIADIC = -2 };
    `if (__bam_b)` arm it rides in on proves given? */
 static int string_edit_ignores_block(const NodeTable *nt, int id, const char *name);
 int an_block_param_written(Compiler *c, const Scope *s, const char *xn);
+/* Is it raise on a receiver r typed a Fiber or a Thread? */
+static int splat_fiber_raise(Compiler *c, int r, const char *name) {
+  if (r < 0 || !sp_streq(name, "raise")) return 0;
+  TyKind t = infer_type(c, r);
+  return t == TY_FIBER || t == TY_THREAD;
+}
 /* `&v` of a local that is not the method's unwritten block: the call stays whole, as only that form converts it where
    the count is rejected */
 static int splat_blk_other_local(Compiler *c, int id, int blk) {
@@ -43412,6 +43418,12 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     if (hi) *hi = h;
     return 1;
   }
+  /* a Fiber's or a Thread's raise takes what Kernel's does */
+  if (splat_fiber_raise(c, r, name)) {
+    if (lo) *lo = 0;
+    if (hi) *hi = 3;
+    return 1;
+  }
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     const char *cn = const_recv_builtin_name(c, r);
     /* (a reopening of the builtin takes the name only where it defines it) */
@@ -44809,6 +44821,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       /* (a delegator's forward to the same name of a name only the tables
          give counts for: what it reaches decides, splat_builtin_spec_range) */
       if (spec && splat_fw_same_scope(nt, s)) continue;
+      /* (nor is a raise no Fiber or Thread reaches) */
+      if (splat_fiber_raise(c, recv, cnm) && !an_fiber_raise_scope(c, si)) continue;
       /* (so does the dispatcher a def under a run-time condition is lowered to, desugar_conditional_defs: its arms
          are the methods `name#__condN` of its class) */
       int cdisp = s->def_node >= 0 && nt_int(nt, s->def_node, "cond_dispatch", 0) && s->entry == ENTRY_NONE;
@@ -45580,6 +45594,10 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        `&` is dropped, and the splat spreads as it does without one */
     if ((sp_streq(cnm, "raise") || sp_streq(cnm, "fail")) && nt_ref(nt, id, "receiver") < 0 &&
         call_target(c, id, -1, cnm, CT_TOP, NULL) < 0 && splat_own_block_param(nt, id))
+      nt_node_set_ref(nt, id, "block", -1);
+    /* (nor does a Fiber's or a Thread's raise) */
+    if (splat_fiber_raise(c, nt_ref(nt, id, "receiver"), cnm) && splat_own_block_param(nt, id) &&
+        !splat_blk_other_local(c, id, nt_ref(nt, id, "block")) && !an_fiber_raise_defined(c))
       nt_node_set_ref(nt, id, "block", -1);
     /* (a Proc's or a Method's `[]` is its call, which spreads a splat of
        any length as `call(*a)` does: an Array's index counts are not its) */

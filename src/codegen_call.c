@@ -6467,6 +6467,8 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                 "const char *_%cm%d = (&(\"\\xff\")[1]); void *_%co%d = NULL; "
                 "SP_GC_ROOT_STR(_%cm%d); SP_GC_ROOT(_%co%d); ",
              ctype, pfx, t, rtext, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
+  /* no operand: a RuntimeError with an empty message, as CRuby's (not the class's name) */
+  if (argc == 0) buf_printf(b, "_%cm%d = sp_exc_msg_given(sp_str_empty); ", pfx, t);
   if (argc >= 1 && arg0_exc) {
     buf_printf(b, "sp_Exception *_%ce%d = (sp_Exception *)(", pfx, t); emit_expr(c, argv[0], b);
     int ctor = nt_kind(nt, nt_paren_single(c->nt, argv[0])) == NK_CallNode &&
@@ -6478,12 +6480,17 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
   }
   else if (argc >= 1 && !arg0_const && a0tr.kind == RK_BOXED) {
+    /* a String is a message where it is the only operand; any other value is no exception */
+    char lone_str[48] = "";
+    if (argc < 2) snprintf(lone_str, sizeof lone_str, " && !sp_rbval_is_string(_ca%d)", t);
     buf_printf(b, "sp_RbVal _ca%d = ", t); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_ca%d); int _cc%d = _ca%d.tag == SP_TAG_CLASS; ", t, t, t);
     buf_printf(b, "if (_ca%d.tag == SP_TAG_OBJ && _ca%d.v.p && (_ca%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_ca%d.cls_id))) { "
                   "sp_Exception *_%ce%d = (sp_Exception *)_ca%d.v.p; _%co%d = _%ce%d; _%cc%d = sp_exc_class_name(_%ce%d); _%cm%d = sp_exc_message(_%ce%d); } "
-                  "else { _%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
-               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, t, t, pfx, t, t);
+                  "else { if (!_cc%d%s) sp_raise_cls(\"TypeError\", \"exception class/object expected\"); "
+                  "_%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
+               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t,
+               t, lone_str, pfx, t, t, t, pfx, t, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_printf(b, " : sp_poly_to_s(_ca%d); } ", t);
   }
@@ -6508,6 +6515,12 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
     buf_printf(b, "); _%cm%d = ", pfx, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_puts(b, "; ");
+  }
+  else if (argc >= 1 && (argc > 1 || a0t != TY_STRING)) {
+    /* a value that is no exception, nor a String alone: Kernel#raise's TypeError, once the operands ran */
+    for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_boxed(c, argv[k], b); buf_puts(b, "); "); }
+    if (cause_node >= 0) { buf_puts(b, "(void)("); emit_boxed(c, cause_node, b); buf_puts(b, "); "); }
+    buf_puts(b, "sp_raise_cls(\"TypeError\", \"exception class/object expected\"); ");
   }
   else if (argc >= 1) {
     buf_printf(b, "_%cm%d = ", pfx, t);

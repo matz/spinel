@@ -22949,6 +22949,51 @@ static int raise_name_program_defined(Compiler *c, const char *name) {
     if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 1;
   return 0;
 }
+/* Is class k Fiber or Thread, or a class below one? */
+static int class_below_fiber(Compiler *c, int k) {
+  for (int n = 0; k >= 0 && n <= c->nclasses; k = c->classes[k].parent, n++) {
+    const char *cn = c->classes[k].name;
+    int sup = class_def_super(c->nt, c->classes[k].def_node);
+    const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, sup)) ? nt_str(c->nt, sup, "name") : NULL;
+    if ((cn && (sp_streq(cn, "Fiber") || sp_streq(cn, "Thread"))) ||
+        (sn && c->classes[k].parent < 0 && (sp_streq(sn, "Fiber") || sp_streq(sn, "Thread")))) return 1;
+  }
+  return 0;
+}
+/* Does mixing in module mod (-1: one the record does not know) bring module want, itself or by a mixin of its own? seen
+   marks the modules asked already, so a lattice of includes is walked once. */
+static int mixin_brings(Compiler *c, int mod, int want, char *seen) {
+  if (mod < 0 || mod == want) return 1;
+  if (seen[mod]) return 0;
+  seen[mod] = 1;
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod, &n);
+  for (int i = 0; i < n; i++) if (mixin_brings(c, elab_mixin_module(c, &mx[i]), want, seen)) return 1;
+  return 0;
+}
+/* May the method of scope si answer a call on a Fiber or a Thread: an instance method of a reopen of one, or of a
+   module where one mixes any in? (Their own raise comes ahead of Object's and Kernel's.) */
+int an_fiber_raise_scope(Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (s->is_cmethod || s->class_id < 0) return 0;
+  if (!comp_class_is_module(c, &c->classes[s->class_id])) return class_below_fiber(c, s->class_id);
+  char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int found = 0;
+  for (int k = 0; k < c->nclasses && !found; k++) {
+    if (!class_below_fiber(c, k)) continue;
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &n);
+    for (int i = 0; i < n && !found; i++) found = mixin_brings(c, elab_mixin_module(c, &mx[i]), s->class_id, seen);
+  }
+  free(seen);
+  return found;
+}
+/* Does the program define such a method named raise? */
+int an_fiber_raise_defined(Compiler *c) {
+  for (int i = 1; i < c->nscopes; i++)
+    if (c->scopes[i].name && sp_streq(c->scopes[i].name, "raise") && an_fiber_raise_scope(c, i)) return 1;
+  return 0;
+}
 /* Does class ci answer `raise ci, m` with a class method `exception` of the
    program's, one Spinel can call wherever the raise at `id` runs? */
 static int raise_own_exception_ok(Compiler *c, int id, int ci) {
@@ -23524,6 +23569,169 @@ int desugar_raise_own_exception(Compiler *c) {
   return changed;
 }
 
+/* Is e an element of a splat's held list, `__spl...[0]`, as the arms of its dispatch on length read it, or a read of
+   the keyword hash concurrency_raise_kwsplat made, `h[:cause]` or `h.except(:cause)`? */
+static int spl_held_elem_read(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, e) == NK_CallNode ? nt_str(nt, e, "name") : NULL;
+  int r = nm && (sp_streq(nm, "[]") || sp_streq(nm, "except")) ? nt_ref(nt, e, "receiver") : -1;
+  int n = 0; const int *a = nt_call_args(nt, e, &n);
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || n != 1) return 0;
+  if (nt_kind(nt, a[0]) == NK_SymbolNode) return cplan_builtin_call(c, e);
+  if (!sp_streq(nm, "[]") || nt_kind(nt, a[0]) != NK_IntegerNode) return 0;
+  /* (a splat of a local alone is dispatched on the local itself, `a[0]`) */
+  return !strncmp(nt_str(nt, r, "name"), "__spl", 5) ||
+         (fwd_stable_operand(c, r) && ty_is_array(infer_type(c, r)) && !elab_reopen_answers(c, "Array", "[]"));
+}
+/* `f.raise(*args, **h)` on a Fiber or a Thread, each operand a read that runs nothing. CRuby takes :cause out of the
+   hash, passes no keywords where it is empty, and any other as one more operand:
+     h.empty? ? f.raise(*args)
+     : !h.key?(:cause) ? f.raise(*args, h)
+     : h.size == 1 ? f.raise(*args, cause: h[:cause]) : f.raise(*args, h.except(:cause), cause: h[:cause]) */
+static int concurrency_raise_kwsplat(Compiler *c, int id, int recv, const int *av, int ac) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (ac < 1 || ac > 3 || nt_kind(nt, av[ac - 1]) != NK_KeywordHashNode || !fwd_stable_operand(c, recv)) return 0;
+  int kn = 0;
+  const int *kel = nt_arr(nt, av[ac - 1], "elements", &kn);
+  int h = kn == 1 && nt_kind(nt, kel[0]) == NK_AssocSplatNode ? nt_ref(nt, kel[0], "value") : -1;
+  if (h < 0 || nt_kind(nt, h) != NK_LocalVariableReadNode || !ty_is_hash(infer_type(c, h))) return 0;
+  for (int j = 0; j < ac - 1; j++) {
+    int e = nt_kind(nt, av[j]) == NK_SplatNode ? nt_ref(nt, av[j], "expression") : av[j];
+    if (e < 0 || (!fwd_stable_operand(c, e) && !spl_held_elem_read(c, e))) return 0;
+  }
+  int base = nt->count, pos[2] = { av[0], ac > 2 ? av[1] : -1 }, arm[4];
+  for (int k = 0; k < 4; k++) {
+    int args[4], n = 0, held[2], nh = 0;   /* (the Hash of the call's own is held first: a Thread's rewrite reads it past alive?) */
+    for (int j = 0; j < ac - 1; j++) args[n++] = nt_clone_subtree(nt, pos[j]);
+    if (k == 3) {
+      int left = fwd_new_call(nt, nt_clone_subtree(nt, h), "except", ast_sym(nt, "cause"));
+      nt_mark_builtin_call(nt, left);
+      args[n++] = fwd_hoist_temp(c, id, 6, left, held, &nh);
+    }
+    if (k == 1 || k == 3) {
+      int key = fwd_new_call(nt, nt_clone_subtree(nt, h), "[]", ast_sym(nt, "cause"));
+      int as = fwd_new_node_like(nt, id, "AssocNode"), kh = fwd_new_node_like(nt, id, "KeywordHashNode");
+      nt_mark_builtin_call(nt, key);
+      nt_node_set_ref(nt, as, "key", ast_sym(nt, "cause"));
+      nt_node_set_ref(nt, as, "value", key);
+      nt_node_set_arr(nt, kh, "elements", &as, 1);
+      args[n++] = kh;
+    }
+    else if (k == 2) {   /* (a Hash of the call's own) */
+      int copy = fwd_new_call(nt, nt_clone_subtree(nt, h), "dup", -1);
+      nt_mark_builtin_call(nt, copy);
+      args[n++] = fwd_hoist_temp(c, id, 5, copy, held, &nh);
+    }
+    int al = nt_new_node(nt, "ArgumentsNode");
+    arm[k] = fwd_new_call(nt, nt_clone_subtree(nt, recv), "raise", -1);
+    nt_node_set_arr(nt, al, "arguments", args, n);
+    if (n) nt_node_set_ref(nt, arm[k], "arguments", al);
+    nt_copy_loc(nt, arm[k], id);
+    if (nh) { held[nh++] = arm[k]; arm[k] = ast_paren(nt, ast_stmts(nt, held, nh)); }
+  }
+  int none = fwd_new_call(nt, nt_clone_subtree(nt, h), "empty?", -1);
+  int has = fwd_new_call(nt, nt_clone_subtree(nt, h), "key?", ast_sym(nt, "cause"));
+  nt_mark_builtin_call(nt, none);
+  nt_mark_builtin_call(nt, has);
+  int one = nt_new_node(nt, "IntegerNode");
+  nt_node_set_int(nt, one, "value", 1);
+  int size = fwd_new_call(nt, nt_clone_subtree(nt, h), "size", -1);
+  nt_mark_builtin_call(nt, size);
+  int lone = fwd_new_call(nt, size, "==", one);
+  int st = raise_kw_split_if(nt, none, arm[0], raise_kw_split_if(nt, has, raise_kw_split_if(nt, lone, arm[1], arm[3]), arm[2]));
+  raise_kw_finish(c, nt, id, base, &st, 1);
+  expand_static_splat_args(c, base, nt->count);   /* (the splat on each arm, by its length) */
+  return 1;
+}
+
+/* `f.raise(x, m, cause: z)` or `f.raise(x, **h)` on a Fiber or a Thread, where the lowerings below read an operand
+   more than once and evaluating one runs code: the receiver and every operand are held first, in order. */
+static int concurrency_raise_hold(Compiler *c, int id, int recv, const int *av, int ac) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (an arm of concurrency_raise_value's split is held already: a call made anew here would be split again) */
+  if (nt_int(nt, id, "raise_held", 0) || nt_int(nt, id, "raise_own_kept", 0) || ac < 1 || ac > 3 ||
+      nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  int kw = nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode ? av[ac - 1] : -1, np = ac - (kw >= 0), kn = 0, act = 0;
+  const int *kel = kw >= 0 ? nt_arr(nt, kw, "elements", &kn) : NULL;
+  int spread = kn == 1 && nt_kind(nt, kel[0]) == NK_AssocSplatNode;
+  if (np < 1 || (kw >= 0 && !spread && !raise_kw_cause_only(nt, kw))) return 0;
+  int cref = nt_is_const_ref_kind(nt_kind(nt, av[0]));
+  TyKind xt = infer_type(c, av[0]);
+  /* (a class named outright reads a message past its cause: alone) */
+  if (!spread && (cref ? kw < 0 || np < 2 : xt != TY_POLY && xt != TY_CLASS)) return 0;
+  int kv = kw >= 0 ? nt_ref(nt, kel[0], "value") : -1;
+  if (kw >= 0 && (kv < 0 || (spread && !ty_is_hash(infer_type(c, kv))))) return 0;
+  if (!fwd_stable_operand(c, recv) || (kv >= 0 && !fwd_stable_operand(c, kv)) ||
+      (spread && nt_kind(nt, kv) != NK_LocalVariableReadNode)) act = 1;
+  for (int j = 0; j < np; j++) act |= !fwd_stable_operand(c, av[j]) && !spl_held_elem_read(c, av[j]);
+  if (!act) return 0;
+  int base = nt->count, stm[6], ns = 0, args[3], n = 0;
+  int r = fwd_hoist_temp(c, id, 0, recv, stm, &ns);
+  for (int j = 0; j < np; j++) args[n++] = j == 0 && cref ? av[0] : fwd_hoist_temp(c, id, 1 + j, av[j], stm, &ns);
+  if (kw >= 0) {
+    nt_node_set_ref(nt, kel[0], "value", fwd_hoist_temp(c, id, 4, kv, stm, &ns));
+    args[n++] = kw;
+  }
+  int al = nt_new_node(nt, "ArgumentsNode"), call = fwd_new_call(nt, r, "raise", -1);
+  nt_node_set_arr(nt, al, "arguments", args, n);
+  nt_node_set_ref(nt, call, "arguments", al);
+  nt_node_set_int(nt, call, "raise_held", 1);
+  nt_copy_loc(nt, call, id);
+  stm[ns++] = call;
+  return raise_kw_finish(c, nt, id, base, stm, ns);
+}
+
+/* `f.raise(x, m)` or `f.raise(x)` on a Fiber or a Thread, x a value whose class the run time knows:
+     x.is_a?(Class) && x <= Exception ? f.raise(x.exception(m)) : f.raise(x, m)
+   so a class of the program's runs its initialize. Where the program has one that takes an operand. */
+static int concurrency_raise_value(Compiler *c, int id, int recv, const int *av, int ac, int kw) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int npos = ac - (kw >= 0), own = 0;
+  if (npos < 1 || npos > 2 || nt_int(nt, id, "raise_own_kept", 0) || nt_is_const_ref_kind(nt_kind(nt, av[0])) ||
+      nt_argv_has(nt, av, npos, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING | NT_ARG_KEYWORDS) ||
+      !fwd_stable_operand(c, recv)) return 0;
+  for (int k = 0; k < c->nclasses && !own; k++)
+    own = class_is_exc_subclass(c, k) && !class_is_builtin_reopen(c, k) && call_target(c, -1, k, "initialize", 0, NULL) >= 0;
+  TyKind xt = own ? infer_type(c, av[0]) : TY_UNKNOWN;
+  if (xt != TY_POLY && xt != TY_CLASS) return 0;
+  for (int j = 0; j < npos; j++)
+    if (!fwd_stable_operand(c, av[j]) && !spl_held_elem_read(c, av[j])) return 0;
+  int x = av[0], m = npos > 1 ? av[1] : -1, base = nt->count;
+  int cls = fwd_new_node_like(nt, id, "ConstantReadNode"), exc = fwd_new_node_like(nt, id, "ConstantReadNode");
+  nt_node_set_str(nt, cls, "name", "Class");
+  nt_node_set_str(nt, exc, "name", "Exception");
+  int both = nt_new_node(nt, "AndNode");
+  nt_node_set_ref(nt, both, "left", fwd_new_call(nt, nt_clone_subtree(nt, x), "is_a?", cls));
+  nt_node_set_ref(nt, both, "right", fwd_new_call(nt, nt_clone_subtree(nt, x), "<=", exc));
+  if (infer_type(c, recv) == TY_THREAD) {   /* (one that has ended takes no exception, and none is made for it) */
+    int live = fwd_new_call(nt, nt_clone_subtree(nt, recv), "alive?", -1), all = nt_new_node(nt, "AndNode");
+    nt_mark_builtin_call(nt, live);
+    nt_node_set_ref(nt, all, "left", live);
+    nt_node_set_ref(nt, all, "right", both);
+    both = all;
+  }
+  int made = fwd_new_call(nt, nt_clone_subtree(nt, x), "exception", m >= 0 ? nt_clone_subtree(nt, m) : -1);
+  nt_copy_loc(nt, made, id);
+  nt_set_ignore_visibility(nt, made, 1);
+  int arm[2];
+  for (int k = 0; k < 2; k++) {
+    int args[3], n = 0, al = nt_new_node(nt, "ArgumentsNode");
+    if (k == 0) args[n++] = made;
+    else {
+      args[n++] = nt_clone_subtree(nt, x);
+      if (m >= 0) args[n++] = nt_clone_subtree(nt, m);
+    }
+    if (kw >= 0) args[n++] = nt_clone_subtree(nt, kw);
+    arm[k] = fwd_new_call(nt, nt_clone_subtree(nt, recv), "raise", -1);
+    nt_node_set_arr(nt, al, "arguments", args, n);
+    nt_node_set_ref(nt, arm[k], "arguments", al);
+    nt_node_set_int(nt, arm[k], "raise_own_kept", 1);
+    nt_copy_loc(nt, arm[k], id);
+  }
+  int st = raise_kw_split_if(nt, both, arm[0], arm[1]);
+  return raise_kw_finish(c, nt, id, base, &st, 1);
+}
+
 /* `th.raise(K)` / `fiber.raise(K)` on a class K of the program that is an
    exception: CRuby delivers what `K.exception` answers, as `raise K` does.
    Spell the call so (`th.raise(K.exception)`), and the exception is built by
@@ -23542,30 +23750,79 @@ int desugar_concurrency_raise_class(Compiler *c) {
   int owned = -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (id >= c->node_cap || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    if (id >= c->node_cap || nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), ac = 0;
+    if (nt_ref(nt, id, "block") >= 0) {
+      /* (the method's own `&b` handed on, a Proc or nil: raise takes no block) */
+      TyKind kt = recv >= 0 && !g_infer_optimistic && an_call_blk_is_own_param(c, id) &&
+                  !an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, nt_ref(nt, nt_ref(nt, id, "block"), "expression"), "name"))
+                  ? infer_type(c, recv) : TY_UNKNOWN;
+      if (kt != TY_THREAD && kt != TY_FIBER) continue;
+      if (owned < 0) owned = an_fiber_raise_defined(c);
+      if (owned) continue;
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+    }
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    /* (`cause:` alone may follow the class) */
+    if (recv >= 0 && ac > 0 && !g_infer_optimistic) {
+      TyKind kt = infer_type(c, recv);
+      if (kt == TY_THREAD || kt == TY_FIBER) {
+        if (owned < 0) owned = an_fiber_raise_defined(c);
+        if (!owned && concurrency_raise_hold(c, id, recv, av, ac)) { changed = 1; continue; }
+      }
+    }
+    if (recv >= 0 && ac > 0 && !g_infer_optimistic && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) {
+      TyKind kt = infer_type(c, recv);
+      if (kt == TY_THREAD || kt == TY_FIBER) {
+        if (owned < 0) owned = an_fiber_raise_defined(c);
+        if (!owned && concurrency_raise_kwsplat(c, id, recv, av, ac)) { changed = 1; continue; }
+      }
+    }
+    /* (a splat the early pass left, the receiver not typed yet beside another class's own raise(*a)) */
+    if (recv >= 0 && nt_argv_has_splat(nt, av, ac) && !g_infer_optimistic) {
+      TyKind kt = infer_type(c, recv);
+      if (kt == TY_THREAD || kt == TY_FIBER) {
+        int before = nt->count;
+        expand_static_splat_args(c, id, id + 1);
+        if (nt->count > before) { changed = 1; continue; }
+      }
+    }
+    /* (`cause:` alone may follow the class, or its message) */
     int kw = -1;
-    if (ac == 2 && nt_kind(nt, av[1]) == NK_KeywordHashNode) {
+    if ((ac == 2 || ac == 3) && nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode) {
       int kn = 0, as = 0;
-      const int *kel = nt_arr(nt, av[1], "elements", &kn);
+      const int *kel = nt_arr(nt, av[ac - 1], "elements", &kn);
       if (kn == 1 && nt_kind(nt, kel[0]) == NK_AssocNode) as = nt_ref(nt, kel[0], "key");
       if (as > 0 && nt_kind(nt, as) == NK_SymbolNode && nt_str(nt, as, "value") && sp_streq(nt_str(nt, as, "value"), "cause"))
-        kw = av[1];
+        kw = av[ac - 1];
     }
-    if (recv < 0 || ac != (kw >= 0 ? 2 : 1) ||
-        nt_argv_has(nt, av, 1, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) continue;
+    if (recv >= 0 && ac > 0 && !g_infer_optimistic) {
+      TyKind kt = infer_type(c, recv);
+      if (kt == TY_THREAD || kt == TY_FIBER) {
+        if (owned < 0) owned = an_fiber_raise_defined(c);
+        int lone_kw = kw >= 0 || (nt_kind(nt, av[ac - 1]) == NK_KeywordHashNode && raise_kw_cause_only(nt, av[ac - 1]) &&
+                                  (raise_kw_cause_stable(c, av[ac - 1]) ||
+                                   spl_held_elem_read(c, nt_ref(nt, nt_arr(nt, av[ac - 1], "elements", &(int){0})[0], "value"))));
+        if (!owned && concurrency_raise_value(c, id, recv, av, ac, lone_kw ? av[ac - 1] : -1)) { changed = 1; continue; }
+      }
+    }
+    /* (or a message, which K.exception takes) */
+    int msg = ac == 2 + (kw >= 0) ? av[1] : -1;
+    if (recv < 0 || ac != 1 + (kw >= 0) + (msg >= 0) ||
+        nt_argv_has(nt, av, msg >= 0 ? 2 : 1, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) continue;
     if (!nt_is_const_ref_kind(nt_kind(nt, av[0]))) continue;
     int ci = class_recv_static_ci(c, av[0]);
     if (ci < 0 || !class_is_exc_subclass(c, ci) || class_is_builtin_reopen(c, ci)) continue;
     if (g_infer_optimistic) continue;
     TyKind rt = infer_type(c, recv);
     if (rt != TY_THREAD && rt != TY_FIBER) continue;
-    if (owned < 0) owned = raise_name_program_defined(c, "raise");
-    if (owned) break;
+    /* (an ended Thread's branch runs no message, and a cause: is read ahead of it: only one reading runs nothing goes
+       there) */
+    if (msg >= 0 && (rt == TY_THREAD || kw >= 0) && !fwd_stable_operand(c, msg)) continue;
+    if (owned < 0) owned = an_fiber_raise_defined(c);
+    if (owned) continue;
     int base = nt->count;
-    int ex = fwd_new_call(nt, av[0], "exception", -1);
+    int ex = fwd_new_call(nt, av[0], "exception", msg);
     nt_copy_loc(nt, ex, id);
     nt_set_ignore_visibility(nt, ex, 1);
     int moved[2] = { ex, kw };

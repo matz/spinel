@@ -616,6 +616,31 @@ static sp_RbVal fx_hook_class_to_str(sp_Class c, int *found) {
   return r;
 }
 
+/* A class with a to_s or an inspect of the program, where the runtime
+   prints a Class value ("#{k}", p k, [k].join): found is 0 for a class with
+   none, which prints its name. */
+static sp_RbVal fx_hook_class_text(sp_Class c, const char *name, int *found) {
+  sp_RbVal v = sp_box_class(c), r = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  FX_HOOKED({
+    FxClass *k = fx_class_value(v);
+    int undef;
+    FxMethod *m = k ? fx_module_method(k, sp_sym_intern(name), &undef) : NULL;
+    *found = m != NULL;
+    if (m) r = fx_invoke(m, v, 0, NULL);
+    /* a to_s that returns no String leaves the text of Object#to_s, and an
+       inspect that returns none is converted with to_s */
+    if (m && !fx_is_string(r))
+      r = name[0] == 'i' ? sp_poly_to_s_box(r)
+                         : sp_box_str_new(sp_sprintf("#<%s:0x%016llx>", k->is_module ? "Module" : "Class",
+                                                     (unsigned long long)(uintptr_t)k));
+  });
+  return r;
+}
+
+static sp_RbVal fx_hook_class_to_s(sp_Class c, int *found) { return fx_hook_class_text(c, "to_s", found); }
+static sp_RbVal fx_hook_class_inspect(sp_Class c, int *found) { return fx_hook_class_text(c, "inspect", found); }
+
 /* The answer of a class's <=> as sort reads it (rb_cmpint): nil stays nil, an Integer or a Bignum by its sign, any
    other value by its > 0 and < 0 (a Float, a Rational; a NaN is 0), which raises for a value with no such order. */
 static sp_RbVal fx_class_cmp_int(sp_RbVal c) {
@@ -732,6 +757,8 @@ static void fx_array_init(void) {
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_class_user_to_str_fn = fx_hook_class_to_str;
+  sp_class_user_to_s_fn = fx_hook_class_to_s;
+  sp_class_user_inspect_fn = fx_hook_class_inspect;
   sp_class_cmp_fn = fx_hook_class_cmp;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;

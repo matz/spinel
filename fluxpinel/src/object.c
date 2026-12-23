@@ -1764,11 +1764,11 @@ static const char *fx_const_full(const FxClass *scope, sp_sym name) {
   return scope == L.object ? sp_sym_to_s(name) : sp_sprintf("%s::%s", scope->name, sp_sym_to_s(name));
 }
 
-/* The const_added of c: a method of the program on the singleton class of
-   c, on a module or a superclass of it, or on Class or Module (for example
-   Module.prepend). NULL with *undef when an undef hides it. */
-static FxMethod *fx_const_added_hook(FxClass *c, int *undef) {
-  sp_sym sym = sp_sym_intern("const_added");
+/* The method sym that the program gives to the class or module c, ahead of
+   the builtin one of Module: on the singleton class of c, on a module or a
+   superclass of it, or on Class or Module (for example Module.prepend).
+   NULL with *undef when an undef hides it. */
+static FxMethod *fx_module_method(FxClass *c, sp_sym sym, int *undef) {
   FxMethod *hook = fx_find_smethod(c, sym);
   *undef = !hook && fx_undef_in(c, sym, 1);
   if (hook || *undef) return hook;
@@ -1784,6 +1784,10 @@ static FxMethod *fx_const_added_hook(FxClass *c, int *undef) {
     if (e->mod == module) break;
   }
   return NULL;
+}
+
+static FxMethod *fx_const_added_hook(FxClass *c, int *undef) {
+  return fx_module_method(c, sp_sym_intern("const_added"), undef);
 }
 
 /* Module#const_added(name): fires after a constant or autoload is set on c

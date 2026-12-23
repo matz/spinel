@@ -119,3 +119,13 @@ module N2
   class Later; end
 end
 p N2::Kid.new.later
+
+# a class inside its superclass
+class Around
+  def round = :around
+  class In < Around
+    def round = 1 if ENV["SPINEL_TEST_UNSET_VARIABLE"]
+    def round = 2 if ENV["SPINEL_TEST_UNSET_VARIABLE_2"]
+  end
+end
+p Around::In.new.round

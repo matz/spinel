@@ -345,7 +345,10 @@ static void fx_builtin_consts(void) {
   for (int k = 0; k < 2; k++)
     for (int i = 0; i < 3; i++) fx_const_set(ios[k], sp_sym_intern(seeks[i]), sp_box_int(i));
 
-  fx_const_set(file, sp_sym_intern("SEPARATOR"), fx_frozen_cstr("/"));
+  sp_RbVal sep = fx_frozen_cstr("/");
+  SP_GC_ROOT_RBVAL(sep);
+  fx_const_set(file, sp_sym_intern("SEPARATOR"), sep);
+  fx_const_set(file, sp_sym_intern("Separator"), sep);
   fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(":"));
   /* the null device is IO's, and File's through it; the File of Fluxpinel is
      no subclass of IO, so both are set, as the seek whences above */

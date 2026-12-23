@@ -15645,6 +15645,12 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm) {
   }
 }
 
+/* may the receiver recv hold a class object of the program's? */
+static int dsend_may_hold_class(Compiler *c, int recv) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k)) return 1;
+  return 0;
+}
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -15769,6 +15775,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int obj_recv = -1;       /* the class an object receiver is known to have */
     int builtin_recv = 0;   /* the arms are a builtin class's methods */
     int nprog = -1;         /* a boxed receiver's: how many of its arms the program names */
+    unsigned class_only = 0;   /* which of name, superclass and ancestors are a class value's arm only */
     int no_lit_relower = 0; /* a computed send whose arms do not depend on newly-spelled literals */
     /* A name that is not computed -- a variable, a parameter, a table read
        (`send(type, ...)`, `send(*DISPATCH[op])`) -- holds one of the names
@@ -15948,6 +15955,19 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             int core = builtin_core_class_slot(held[k]);
             if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
             dsend_add_builtin_names(c, held[k], &own, &nown, &cap, &seen);
+          }
+        }
+        /* A send that splats its arguments, to a receiver that may hold a class object of the program's, takes
+           Class's readers too (`k.send(n, *a)` of `name`): these alone, as each arm costs C code at the send.
+           One no other list named is a class value's arm only (dsend_class_only): the others go to the default. */
+        if (!plain && splat_src < 0 && nt_ref(nt, id, "block") < 0 && nt_kind(nt, recv) != NK_SelfNode &&
+            !dsend_has_keywords(nt, argv, argc) && dsend_may_hold_class(c, recv)) {
+          static const char *const readers[] = { "name", "superclass", "ancestors" };
+          nprog = nown;
+          for (int q = 0; q < 3; q++) {
+            int before = nown;
+            dsend_add_name(&own, &nown, &cap, &seen, readers[q]);
+            if (nown > before) class_only |= 1u << q;
           }
         }
         /* A send that carries a block (a forwarder's `o.send(m, *args, &blk)`) takes the builtins' block iterators
@@ -16336,6 +16356,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
+      if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||
+          (class_only & 4u && sp_streq(use[k], "ancestors"))) nt_node_set_int(nt, call, "dsend_class_only", 1);
       comp_sym_intern(c, use[k]);
       /* (a Hash's transform_keys! / transform_values! { } arm lowers as the
          call written does, once its receiver is typed a Hash (desugar_transform_wait): the transformed

@@ -5522,9 +5522,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     const char *miss = NULL;
     for (int g = 0; g < DSEND_MISS_MAX && !miss && dn; g++)
       if (miss_go[g].p && anh_has(&miss_names[g], dn)) miss = miss_go[g].p;
+    /* (a reader added for class values: another receiver goes to the default before the arm counts) */
+    Buf only = {0, 0, 0};
+    if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && nt_int(nt, arms[k], "dsend_class_only", 0)) {
+      Buf rv = {0, 0, 0};
+      /* (the send's receiver: an arm a splat's length splits has none of its own) */
+      emit_boxed(c, recv, &rv);
+      buf_printf(&only, "if ((%s).tag != SP_TAG_CLASS) goto _sp_dflt%d; %s", rv.p, t, miss ? miss : "");
+      free(rv.p);
+    }
     int was_seen = nseen;
-    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, miss, b);
-    if (miss && nseen > was_seen) miss_used = dflt_label = 1;
+    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, b);
+    if (miss && nseen > was_seen) miss_used = 1;
+    if ((miss || only.p) && nseen > was_seen) dflt_label = 1;
+    free(only.p);
     mtab_pop(c, mt_was);
   }
   for (int g = 0; g < DSEND_MISS_MAX; g++) {

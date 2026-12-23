@@ -1,0 +1,15 @@
+{nil => 1}
+{nil => 1}
+{"a" => 0, nil => 2}
+2
+true
+true
+[true, true, true]
+true
+true
+false
+false
+true
+true
+false
+{nil => "in parentheses"}

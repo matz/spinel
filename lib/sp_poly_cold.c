@@ -5288,8 +5288,12 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
 
 sp_int sp_rbval_hash_key(sp_RbVal v) {
   switch (v.tag) {
-    case SP_TAG_INT: case SP_TAG_BOOL: case SP_TAG_NIL: case SP_TAG_SYM:
+    case SP_TAG_INT: case SP_TAG_SYM:
       return (sp_int)v.v.i;
+    /* nil, false and true are apart from each other and from the small
+       Integers */
+    case SP_TAG_NIL: return (sp_int)0x5e1f9a3c71b24d07ULL;
+    case SP_TAG_BOOL: return v.v.b ? (sp_int)0x2c8b64f19d03a7e5ULL : (sp_int)0x71d40b8e5a96c239ULL;
     case SP_TAG_BIGINT:
       return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
     case SP_TAG_ENCODING:

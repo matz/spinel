@@ -455,7 +455,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
       (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) ||
        (r.tag == SP_TAG_OBJ && r.v.p &&
         (r.cls_id == SP_BUILTIN_ENUMERATOR || r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_FLOAT_RANGE)) ||
-       (fx_is_fx_object(r) && fx_is_a(r, fx_builtin("Enumerable"))))) {
+       ((fx_is_fx_object(r) || r.tag == SP_TAG_CLASS) && fx_is_a(r, fx_builtin("Enumerable"))))) {
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal lazy;
     if (!fx_const_scoped(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), &lazy)) return 0;

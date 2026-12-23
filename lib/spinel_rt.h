@@ -10869,6 +10869,18 @@ static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
   return name;
 }
+/* class_variable_get / _defined? of a computed name: CRuby's TypeError and
+   NameError for one that is none */
+static SP_O0_INLINE const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klass) {
+  SP_GC_ROOT_RBVAL(value);
+  const char *name = sp_poly_to_name(value);
+  SP_GC_ROOT_STR(name);
+  if (name[0] != '@' || name[1] != '@' || !sp_sym_plain_name_p(name + 2, FALSE) ||
+      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
+    sp_raise_cls("NameError", (sp_exc_stage_recv(klass), sp_exc_stage_name(name),
+                               sp_sprintf("'%s' is not allowed as a class variable name", name)));
+  return name;
+}
 /* The member of the `n` a Struct constructor's keyword key that is not a
    Symbol or String indexes, as CRuby's rb_struct_pos takes one: converted
    as an Integer argument is (a Float truncating, nil a TypeError, a Bignum

@@ -2676,6 +2676,8 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
   if (cvar_has_read_modify_write(c, nm)) return 1;
+  /* (class_variables lists the ones set) */
+  if (an_calls_named_first(c, "class_variables") >= 0) return 1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (kk == NK_NONE) continue;
@@ -2695,6 +2697,8 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
       int an = 0; int aa = nt_ref(nt, k, "arguments");
       const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
       if (an < 1) continue;
+      /* (a computed name may be any of them) */
+      if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
       const char *at = nt_type(nt, av[0]);
       NodeKind ak = nt_kind(nt, av[0]);
       const char *s = !at ? NULL : ak == NK_SymbolNode ? nt_str(nt, av[0], "value")

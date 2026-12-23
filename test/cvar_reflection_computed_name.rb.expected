@@ -1,0 +1,35 @@
+["x", true, false]
+["y", true, false]
+["m", true, true]
+["n", false, true]
+["q", false, false]
+1
+[3]
+"mod"
+2
+"mod"
+NameError: uninitialized class variable @@q in N
+[:@@x]
+[:@@y, :@@m, :@@x]
+[:@@m]
+[:@@n, :@@m]
+[:@@x]
+[:@@y, :@@m, :@@x]
+[:@@n, :@@m]
+false
+true
+true
+[:@@z]
+NameError: 'z' is not allowed as a class variable name
+NameError: '@z' is not allowed as a class variable name
+NameError: '@@1' is not allowed as a class variable name
+NameError: '@@' is not allowed as a class variable name
+NameError: 'x' is not allowed as a class variable name
+TypeError: 1 is not a symbol nor a string
+TypeError: nil is not a symbol nor a string
+[:@@now]
+[]
+false
+[:@@after, :@@later, :@@now]
+[:@@later]
+[:@@after, :@@later]

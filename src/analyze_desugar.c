@@ -19142,7 +19142,11 @@ int desugar_cmethod_cvar_reflection(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_self", 0))) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
-    if (an < 1 || !vis_arg_name(nt, av[0])) continue;
+    if (an < 1) continue;
+    /* (a computed name is compared at run time by get and defined?) */
+    if (!vis_arg_name(nt, av[0]) &&
+        (an != 1 || is_cvar_set_name(name) || is_cvar_remove_name(name) || nt_kind(nt, av[0]) == NK_SplatNode ||
+         nt_kind(nt, av[0]) == NK_BlockArgumentNode)) continue;
     Scope *s = comp_scope_of(c, id);
     if (!s || ie_class_of(c, id) != -1) continue;
     int cid = s->class_id < 0 ? elab_self_at(c, id) : -1;

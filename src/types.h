@@ -389,7 +389,7 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
     static const char *const ADDRINFO[] = {
       "ip_address", "unix_path", "afamily", "pfamily", "afamily_name",
       "ip_port", "socktype", "protocol", "ipv4?", "ipv6?", "unix?", "ip?",
-      "to_sockaddr", "inspect_sockaddr",
+      "to_sockaddr", "inspect_sockaddr", "ip_unpack", "ipv6_to_ipv4", "canonname",
       "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
       "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
       "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",

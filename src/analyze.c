@@ -17188,7 +17188,9 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     nt_node_set_int(nt, hc, "enum_stream_split", 1);
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     hcalls[a] = hc;
-    int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[arms[a]].name)), -1);
+    /* (a Range's subclass walks Range's #each as a Range does) */
+    const char *tm = arms[a] == comp_core_class(c, CORE_RANGE) ? "is_a?" : "instance_of?";
+    int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
     if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
     int ifn = es_if(nt, test, &hc, 1);
@@ -17321,29 +17323,52 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
    reads such a value as the Hash or Array it is, so a method its class has
    from Enumerable, not of its own (an_builtin_root_enum), takes an arm over
    the elements #each yields. 1 if split. */
+static int enum_root_split(Compiler *c, int id, DemrPass *ctx);
+/* Does a boxed receiver's call id (an Enumerable name qn) take an arm for a Range whose #each the program writes: the
+   name Range has from Enumerable, not of its own nor of a reopening, with that #each the one the call meets, fixed
+   (no other version, no undef: an_guard_range_each's forms on a typed Range; so an Enumerator the call makes meets
+   it too where it is read), and the receiver may be a Range? */
+static int enum_range_poly_arm(Compiler *c, int id, const char *qn, int rcid) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || sp_streq(nm, "each") || (sp_streq(nm, "each_with_index") && nt_ref(c->nt, id, "block") >= 0)) return 0;
+  if (cplan_range_each(c, id) != RANGE_EACH_RUBY) return 0;
+  if (!an_range_uses_each(c, id, qn) || core_method_vis("Enumerable", qn, 0, NULL) != 1 ||
+      an_reopen_owner(c, id, CORE_RANGE) >= 0) return 0;
+  ElabVersion vs[2];
+  if (elab_history_versions(c, rcid, 0, "each", vs, 2) != 1 || vs[0].v->kind != LR_DEF || vs[0].v->may ||
+      vs[0].v->unplaced) return 0;
+  if (call_target(c, id, rcid, enum_source_helper(c, id, rcid, nm), CT_METHODS, NULL) < 0) return 0;
+  return poly_recv_may_be(c, id, rcid);
+}
 static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!demr_root_classes(c, ctx)) return 0;
   if (nt_int(nt, id, "enum_stream_split", 0) || nt_int(nt, id, "enum_super", 0) ||
       nt_int(nt, id, "enum_in_copy", -1) >= 0 || cplan_builtin_call(c, id)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
   int to_each = an > 0 && enum_each_args_name(nm);
-  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) ||
-      (!to_each && enum_copy_takes(nt, id, nm, an))) return 0;
+  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) return 0;
   /* (enum_lazy_source's) */
   if (sp_streq(nm, "lazy")) return 0;
   if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;
   const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->root_n), narms = 0;
-  for (int i = 0; i < ctx->root_n; i++) {
+  /* (a Range, where the program's Range#each is the one the call meets: the Enumerable methods Range has from
+     Enumerable walk it, as on a value known to be a Range; the copy of builtins/enumerable.rb never sees one, as the
+     run time reads a boxed Range by its members) */
+  int rcid = comp_core_class(c, CORE_RANGE);
+  int range = rcid >= 0 && !to_each && enum_range_poly_arm(c, id, qn, rcid);
+  int subs = demr_root_classes(c, ctx) && (to_each || !enum_copy_takes(nt, id, nm, an));
+  if (!range && !subs) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)(ctx->root_n + 1)), narms = 0;
+  for (int i = 0; subs && i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
     if (!an_builtin_root_enum_each(c, k, qn) ||
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
         !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
+  if (range) arms[narms++] = rcid;
   int split = narms && enum_split_build(c, id, NULL, EW_NONE, arms, narms);
   free(arms);
   return split;

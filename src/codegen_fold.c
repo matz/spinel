@@ -14901,9 +14901,10 @@ else {
 
 /* Number of distinct implementations of call `call`'s `name` across cid's
    subtree (cid + all descendants). >1 means a self/obj call needs runtime
-   dispatch. */
+   dispatch. A subclass's alias may name another method of the class that
+   defines `name`, so the methods are told apart, not only their classes. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
-  int impls[256], n = 0;
+  int impls[256], mis[256], n = 0;
   if (cid < 0 || cid >= c->nclasses) return 0;
   /* cid and its descendants (comp_descendants, less the unreferenced ones
      is_descendant leaves out), not every class with its parent chain: the
@@ -14914,10 +14915,11 @@ int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
     int k = di < 0 ? cid : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (cplan_method_target(c, call, k, name, 0, &ml) < 0) continue;
+    int mi = cplan_method_target(c, call, k, name, 0, &ml);
+    if (mi < 0) continue;
     int seen = 0;
-    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class) seen = 1;
-    if (!seen && n < 256) impls[n++] = ml.def_class;
+    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class && mis[j] == mi) seen = 1;
+    if (!seen && n < 256) { impls[n] = ml.def_class; mis[n++] = mi; }
   }
   return n;
 }

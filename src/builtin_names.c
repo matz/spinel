@@ -353,7 +353,7 @@ static void bn_trait_init(void) {
     "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc",
     "raise", "fail", "exit", "exit!", "abort", "at_exit",
     "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
-    "block_given?", "catch", "throw", "caller", "binding", "__method__",
+    "block_given?", "catch", "throw", "caller", "binding", "__method__", "global_variables",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
     "select", "trap",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");

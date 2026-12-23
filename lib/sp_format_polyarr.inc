@@ -128,8 +128,15 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
           SP_FMT_FREE(); sp_float_arg_check(wv.v.f);
         }
-        long long wnum = (wv.tag == SP_TAG_INT) ? (long long)wv.v.i
-                       : (wv.tag == SP_TAG_FLT) ? (long long)wv.v.f : 0;
+        long long wnum = 0;
+        if (wv.tag == SP_TAG_INT) wnum = (long long)wv.v.i;
+        else if (wv.tag == SP_TAG_FLT) wnum = (long long)wv.v.f;
+        /* anything else converts as NUM2INT does, through #to_int, and is
+           CRuby's TypeError without one (nil, a String), not a width of 0 */
+        else {
+          SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
+          wnum = (long long)sp_poly_arg_int_chk(wv);
+        }
         /* an Integer past what a C int holds is CRuby's RangeError, not a size */
         if (wv.tag == SP_TAG_INT && (wnum > INT32_MAX || wnum < INT32_MIN)) {
           SP_FMT_FREE();
@@ -228,6 +235,13 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     if (conv == 'd' || conv == 'i' || conv == 'x' || conv == 'X' || conv == 'o' ||
         conv == 'b' || conv == 'B') {
       long long lv = 0;
+      /* a program object converts as Integer() does (its #to_int, then its
+         #to_i), boxed: a Bignum answer takes the Bignum arm below. The
+         conversion may allocate. */
+      if (sp_poly_is_user_obj(v)) {
+        SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
+        v = sp_kernel_Integer_val(v, 0, 1);
+      }
       /* A BIGNUM does not fit the long long the conversions below format, and
          truncating it printed 0 for every value past 64 bits. Render its own
          digits in the requested base and lay them out as the binary
@@ -531,6 +545,11 @@ else if (conv == 'c') {
         else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
         else if (v.tag == SP_TAG_NIL) { SP_FMT_FREE(); sp_raise_nil_to_int(0); }
         else if (v.tag == SP_TAG_BIGINT) { SP_FMT_FREE(); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
+        /* a program object converts through its #to_int */
+        else if (sp_poly_is_user_obj(v)) {
+          SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
+          cp = (long long)sp_poly_arg_int_chk(v);
+        }
         else {
           SP_FMT_FREE();
           sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));

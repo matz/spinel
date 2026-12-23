@@ -14741,8 +14741,20 @@ static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayU
 
   Buf call = {0};
   const char *blk = mi >= 0 ? bridge_blk_arg(c, mi) : "";
-  buf_printf(&call, "%s(", obj_str_fn_of(c, cid, mi, inspect));
-  if (mi >= 0 && display_self_boxed(c, owner, cid)) {
+  /* (a method that still takes parameters has no `__noarg` sibling: the dispatcher a `prepend` or a conditional def
+     makes. It is called as a call with no argument is, and answers boxed) */
+  int zero = mi >= 0 && c->scopes[mi].nparams > 0 && !c->scopes[mi].yields;
+  if (zero) handle = 0;
+  else buf_printf(&call, "%s(", obj_str_fn_of(c, cid, mi, inspect));
+  if (zero) {
+    Buf at = {0};
+    if (display_self_boxed(c, owner, cid)) emit_boxed_text(c, self_ty, self, &at);
+    else if (owner != cid) buf_printf(&at, "((sp_%s *)%s)", c->classes[owner].c_name, self);
+    else buf_puts(&at, self);
+    emit_zero_arg_boxed_call(c, mi, at.p, &call);
+    free(at.p);
+  }
+  else if (mi >= 0 && display_self_boxed(c, owner, cid)) {
     emit_boxed_text(c, self_ty, self, &call);
     buf_printf(&call, "%s)", blk);
   }
@@ -14757,7 +14769,8 @@ static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayU
                  retain ? "" : "sp_String_cstr(", v, retain ? "" : ")");
     else {
       buf_printf(b, "({ sp_RbVal _t%d = ", v);
-      emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
+      if (zero) buf_puts(b, call.p);
+      else emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", v);
     }
     if (inspect) {

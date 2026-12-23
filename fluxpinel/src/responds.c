@@ -93,11 +93,19 @@ static void fx_rs_private_names(sp_PolyArray *a, const char *cls) {
   for (int i = 0; row && row->priv[i]; i++) fx_names_push(a, sp_sym_intern(row->priv[i]));
 }
 
+/* The classes to which did_you_mean gives original_message before a program
+   starts, and so their subclasses. The rows do not list it. */
+static int fx_rs_correctable(const char *cls) {
+  return !strcmp(cls, "NameError") || !strcmp(cls, "NoMethodError") || !strcmp(cls, "KeyError") ||
+         !strcmp(cls, "NoMatchingPatternKeyError") || !strcmp(cls, "LoadError");
+}
+
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
 static int fx_rs_instance(const char *cls, const char *mn) {
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
+  if (!strcmp(mn, "original_message") && fx_rs_correctable(cls)) return 1;
   if (fx_rs_has(row->inst, row->feat_inst, mn)) return 1;
   for (int i = 0; row->anc[i]; i++) {
     const FxRespondRow *a = fx_rs_row(row->anc[i]);

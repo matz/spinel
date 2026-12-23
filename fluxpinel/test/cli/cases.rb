@@ -98,7 +98,7 @@ CLI_CASES = [
   { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
-    out: /\Aoriginal_message: super\ncorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
+    out: /\Acorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
   # a redirection of a descriptor past 2 to a descriptor of the child
   # ([:child, fd]) is a form Fluxpinel does not make: a gap, not the
   # TypeError of a path

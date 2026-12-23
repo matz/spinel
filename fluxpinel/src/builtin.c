@@ -853,6 +853,9 @@ static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", 
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
+  if (fx_is_numeric_obj(r))
+    for (int i = 0; fx_numeric_names[i]; i++)
+      if (!strcmp(name, fx_numeric_names[i])) return 1;
   /* an instance of a subclass of Thread::Queue (fiber.c) */
   if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
     int kind = fx_queue_kind(fx_class_of(r));

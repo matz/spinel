@@ -3765,7 +3765,91 @@ static sp_RbVal fx_clone_kwargs(sp_RbVal h) {
   return fz;
 }
 
+/* The class of an object of the program under Numeric. */
+static int fx_is_numeric_obj(sp_RbVal r) {
+  if (!fx_is_fx_object(r)) return 0;
+  for (const FxClass *k = fx_class_of(r)->super; k; k = k->super)
+    if (k->cls_id < 0) return !strcmp(k->name, "Numeric");
+  return 0;
+}
+
+static sp_RbVal fx_call1(sp_RbVal r, const char *name, sp_RbVal a) { return fx_send(r, name, 1, &a); }
+
+static const char *const fx_numeric_names[] = {
+  "zero?", "nonzero?", "positive?", "negative?", "integer?", "real?", "real", "imaginary", "imag", "finite?", "infinite?",
+  "-@", "+@", "abs", "magnitude", "abs2", "to_int", "conj", "conjugate", "rect", "rectangular", "polar", "arg", "angle",
+  "phase", "div", "%", "modulo", "divmod", "remainder", NULL };
+
+/* The methods of Numeric on an object of a subclass that the program
+   writes, by the operators of the object, as CRuby's Numeric calls them. */
+static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  int hit = 0;
+  for (int i = 0; fx_numeric_names[i] && !hit; i++) hit = !strcmp(name, fx_numeric_names[i]);
+  if (!hit || !fx_is_numeric_obj(r)) return 0;
+  const sp_RbVal zero = sp_box_int(0);
+  SP_GC_ROOT_RBVAL(r);
+  int want = !strcmp(name, "div") || !strcmp(name, "%") || !strcmp(name, "modulo") || !strcmp(name, "divmod") || !strcmp(name, "remainder");
+  if (argc != want) fx_arity_error(argc, want, 0, 0);
+#define FX_N(s) (!strcmp(name, (s)))
+  if (want) {
+    if (FX_N("div")) {
+      if (sp_poly_truthy(fx_call1(zero, "==", argv[0]))) sp_raise_cls("ZeroDivisionError", "divided by 0");
+      *out = fx_send(fx_call1(r, "/", argv[0]), "floor", 0, NULL);
+    }
+    else if (FX_N("%") || FX_N("modulo")) {
+      sp_RbVal q = fx_call1(r, "div", argv[0]);
+      *out = fx_call1(r, "-", fx_call1(argv[0], "*", q));
+    } else if (FX_N("divmod")) {
+      sp_RbVal q = fx_call1(r, "div", argv[0]);
+      SP_GC_ROOT_RBVAL(q);
+      sp_RbVal m = fx_call1(r, "%", argv[0]);
+      SP_GC_ROOT_RBVAL(m);
+      sp_PolyArray *a = sp_PolyArray_new();
+      SP_GC_ROOT(a);
+      sp_PolyArray_push(a, q);
+      sp_PolyArray_push(a, m);
+      *out = sp_box_poly_array(a);
+    } else {
+      sp_RbVal m = fx_call1(r, "%", argv[0]);
+      SP_GC_ROOT_RBVAL(m);
+      int neg = sp_poly_truthy(fx_call1(r, "<", zero)), oneg = sp_poly_truthy(fx_call1(argv[0], "<", zero));
+      *out = !sp_poly_truthy(fx_call1(m, "==", zero)) && neg != oneg ? fx_call1(m, "-", argv[0]) : m;
+    }
+    return 1;
+  }
+  if (FX_N("zero?")) *out = sp_box_bool(sp_poly_truthy(fx_call1(r, "==", zero)));
+  else if (FX_N("nonzero?")) *out = sp_poly_truthy(fx_send(r, "zero?", 0, NULL)) ? sp_box_nil() : r;
+  else if (FX_N("positive?")) *out = fx_call1(r, ">", zero);
+  else if (FX_N("negative?")) *out = sp_box_bool(sp_poly_truthy(fx_call1(r, "<", zero)));   /* a Boolean, where positive? is the value of > */
+  else if (FX_N("integer?")) *out = sp_box_bool(0);
+  else if (FX_N("real?") || FX_N("finite?")) *out = sp_box_bool(1);
+  else if (FX_N("infinite?")) *out = sp_box_nil();
+  else if (FX_N("imaginary") || FX_N("imag")) *out = zero;
+  else if (FX_N("to_int")) *out = fx_send(r, "to_i", 0, NULL);
+  else if (FX_N("abs2")) *out = fx_call1(r, "*", r);
+  else if (FX_N("abs") || FX_N("magnitude")) *out = sp_poly_truthy(fx_call1(r, "<", zero)) ? fx_send(r, "-@", 0, NULL) : r;
+  else if (FX_N("arg") || FX_N("angle") || FX_N("phase"))
+    *out = sp_poly_truthy(fx_call1(r, "<", zero)) ? sp_box_float(3.141592653589793) : zero;
+  else if (FX_N("-@")) {
+    /* 0 - r, as the coerce of r converts the 0 */
+    sp_RbVal p = fx_call1(r, "coerce", zero);
+    SP_GC_ROOT_RBVAL(p);
+    if (!fx_is_array(p) || sp_poly_length(p) != 2) sp_raise_cls("TypeError", "coerce must return [x, y]");
+    *out = fx_call1(sp_poly_arr_get(p, 0), "-", sp_poly_arr_get(p, 1));
+  } else if (FX_N("rect") || FX_N("rectangular") || FX_N("polar")) {
+    int polar = name[0] == 'p';
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, polar ? fx_send(r, "abs", 0, NULL) : r);
+    sp_PolyArray_push(a, polar ? fx_send(r, "arg", 0, NULL) : zero);
+    *out = sp_box_poly_array(a);
+  } else *out = r;   /* +@, real, conj */
+#undef FX_N
+  return 1;
+}
+
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (fx_is_fx_object(r) && fx_numeric_core(r, name, argc, argv, out)) return 1;
   if (argc == 2 && !strcmp(name, "respond_to?")) {
     *out = fx_respond_to(r, argv[0], argv[1]);
     return 1;

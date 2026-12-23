@@ -32453,31 +32453,70 @@ static int cdef_body_defines(const NodeTable *nt, int cls, const char *name) {
   }
   return 0;
 }
+/* The class or module body the definition at id is written in, -1 at the top level. *guarded is set where something
+   on the way out (a condition, a rescue, a def, a block) may keep it from running */
+static int cdef_outer_class(const NodeTable *nt, const int *parent, int id, int *guarded) {
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode) return p;
+    if (k == NK_StatementsNode || k == NK_ProgramNode || (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") < 0)) continue;
+    *guarded = 1;
+  }
+  return -1;
+}
+/* Do the definitions at a and b open one class, by the bare names they and the bodies around them are written with?
+   (One written under a path, `class A::B`, is not told: 0) */
+static int cdef_same_class(const NodeTable *nt, const int *parent, int a, int b) {
+  int g = 0;
+  for (; a >= 0 && b >= 0 && a != b; a = cdef_outer_class(nt, parent, a, &g), b = cdef_outer_class(nt, parent, b, &g)) {
+    const char *an = class_def_bare_name(nt, a), *bn = class_def_bare_name(nt, b);
+    if (!an || !bn || !sp_streq(an, bn)) return 0;
+  }
+  return a == b;
+}
 /* Does a superclass of the class at cls answer instance method name whatever the run does: a class of the program's
    whose body defines it under no condition (1), or a builtin class, Object at the last, with a method of the
-   name (2)? 0 where none does
-   or the class bodies do not tell (a superclass written as an expression, two that disagree) */
-static int cdef_parent_answers(const NodeTable *nt, int cls, const char *name) {
+   name (2)? 0 where none does or the class bodies do not tell (a superclass written as an expression, two that
+   disagree, two classes of one name) */
+static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
+  const int *parent = nt_parents(nt);
   const char *cn = class_def_name(nt, cls);
+  int from = cls;   /* a definition of the class cn is read from: itself, then the one below it */
   for (int depth = 0; cn && depth < 64; depth++) {
     const char *sup = NULL;
+    int first = depth ? -1 : cls, g = 0;
     for (int id = 0; id < nt->count; id++) {
-      if (!class_def_is_class(nt, id) || !sp_streq(class_def_name(nt, id), cn)) continue;
-      if (depth && cdef_body_defines(nt, id, name)) return 1;
+      if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
+      /* two classes of the name, or a module: which one the superclass is takes the constant lookup */
+      if (!class_def_is_class(nt, id) || (first >= 0 && !cdef_same_class(nt, parent, first, id))) return 0;
+      if (first < 0) {
+        /* one written where the class below does not see it by the bare name */
+        int o = cdef_outer_class(nt, parent, id, &g), in = o < 0;
+        for (int e = cdef_outer_class(nt, parent, from, &g); e >= 0 && !in; e = cdef_outer_class(nt, parent, e, &g))
+          in = cdef_same_class(nt, parent, o, e);
+        if (!in || !class_def_bare_name(nt, id)) return 0;
+        first = id;
+      }
+      int guarded = 0;
+      for (int o = id; o >= 0; o = cdef_outer_class(nt, parent, o, &guarded)) ;
+      if (depth && !guarded && cdef_body_defines(nt, id, name)) return 1;
       int sc = class_def_super(nt, id);
       if (sc < 0) continue;
       const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
-      if (!sn || (sup && !sp_streq(sup, sn))) return 0;
+      if (!sn || (depth && guarded) || (sup && !sp_streq(sup, sn))) return 0;
       sup = sn;
     }
     if (!sup) {
       const char *an;
-      if (depth && is_builtin_exception_name(cn) && builtin_owns_instance_method("Exception", name) && !is_initialize_hook_name(name)) return 2;
-      if (depth && is_builtin_class_name(cn))
+      int builtin = depth && (first < 0 || cdef_outer_class(nt, parent, first, &g) < 0);
+      if (is_initialize_hook_name(name)) return 0;
+      if (builtin && is_builtin_exception_name(cn) && builtin_owns_instance_method("Exception", name)) return 2;
+      if (builtin && is_builtin_class_name(cn))
         for (int i = 0; (an = builtin_ancestor_at(cn, i)) != NULL; i++)
-          if (builtin_method_known(an, name) && !is_initialize_hook_name(name)) return 2;
-      return is_object_method_name(name) && !is_initialize_hook_name(name) && !sp_streq(cn, "BasicObject") ? 2 : 0;
+          if (builtin_method_known(an, name)) return 2;
+      return is_object_method_name(name) && !sp_streq(cn, "BasicObject") ? 2 : 0;
     }
+    if (first >= 0) from = first;
     cn = sup;
   }
   return 0;
@@ -32595,7 +32634,8 @@ int desugar_conditional_defs(Compiler *c) {
     /* a class whose superclass answers the name: where no arm ran, that method does (a builtin's not for one that
        takes a block, whose answer beside the arms' would type their yields, nor through the rest of arms of several
        arities), so a question about the name is true either way */
-    int parent = !g[0].cm && g[0].cls >= 0 && class_def_is_class(nt, g[0].cls) ? cdef_parent_answers(nt, g[0].cls, base) : 0;
+    int parent = !g[0].cm && g[0].cls >= 0 && class_def_is_class(nt, g[0].cls) && !oa_name_may_be_removed(c, base)
+                   ? cdef_parent_answers(nt, g[0].cls, base) : 0;
     if (parent == 2 && (blk || ar < 0)) parent = 0;
     int lone_at = ng == 1 && !parent;
     if (lone_at || (ng > 1 && !cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&

@@ -619,6 +619,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_poly_array(a);
     return 1;
   }
+  if (!blk && fx_blockless_memo(r, name, argc, argv, out)) return 1;
   if (fx_record_enum(name)) {
     v = sp_box_poly_array(fx_record_values(r, rk));
     *out = fx_send_b(v, name, argc, argv, blk);

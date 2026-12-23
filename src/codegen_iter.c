@@ -3445,7 +3445,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && bn3 > 0 && !nx_tail_stmt &&
-           ((nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
+           (stmt_form_drops_value(c, bd3[bn3 - 1]) ||
+            (nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
              ((repr_of(c, bd3[bn3 - 1]).opt_producer && tail_iter_receiver(c, bd3[bn3 - 1]) < 0) ||
               sn_guard_pending(c, bd3[bn3 - 1]) ||
               (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||

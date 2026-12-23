@@ -987,7 +987,7 @@ static int cplan_top_def_live_hist(Compiler *c, const char *name, int *cell) {
   if (nv < 1 || vs[0].cell < 0) return 0;
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) return 0;
-    if ((vs[i].v->kind == LR_DEF || vs[i].v->kind == LR_ALIAS) &&
+    if ((vs[i].v->kind == LR_DEF || vs[i].v->kind == LR_DEFINE_METHOD || vs[i].v->kind == LR_ALIAS) &&
         elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE) return 0;
   }
   if (cell) *cell = vs[0].cell;
@@ -1060,6 +1060,7 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
   if (rm < 0 || c->scopes[rm].class_id >= 0) return -1;
   int enforce = !boxed_method_forward(c, call, name) && !nt_int(c->nt, call, "implied_conv", 0);
+  if (v == -1 && cplan_top_lone_vis(c, name, 0, NULL) == SP_VIS_PUBLIC) v = SP_VIS_PUBLIC;
   if (enforce && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) return -1;
   /* (a public method of a builtin of the name answers the call, as it did
      before: the program's def of a builtin's name, which has no self but
@@ -20437,6 +20438,43 @@ static const char remove_method_why[] =
 const char *cplan_undef_method_why(void) { return undef_method_why; }
 const char *cplan_remove_method_why(void) { return remove_method_why; }
 
+/* Is name a method main's define_method makes, Object's public one, whose liveness only the run tells at call id
+   (main_unsure_hist)? Main's own readers answer by its history's cell (pres_main_cells); the others answer as if no
+   version had run. */
+static int ver_main_unsure_dm(Compiler *c, int id, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = name ? elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS) : 0, dm = 0;
+  for (int i = 0; i < nv; i++) dm |= vs[i].v->kind == LR_DEFINE_METHOD;
+  return dm && main_unsure_hist(c, id, name, NULL) == 0;
+}
+/* Does presence query id (respond_to? or method_defined? and its kin), asked off main, name such a method? */
+static int ver_main_unsure_named(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name"), *q = method_sym_arg(c, id);
+  return q && nm && (is_method_defined_query(nm) || sp_streq(nm, RESPOND_TO_NAME)) && !ct_runs_on_main(c, id) &&
+         ver_main_unsure_dm(c, id, q);
+}
+/* ...and does list call id (instance_methods, methods and their kin), asked off main of a receiver that may be Object
+   or under it, list any such method? */
+static int ver_main_unsure_listed(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int r = nt_ref(c->nt, id, "receiver");
+  if (!nm || is_singleton_method_list(nm) || ct_runs_on_main(c, id)) return 0;
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, r))) {   /* (-1: Object, elab_class_ref_at) */
+    int core = -1, k = cplan_const_recv_class(c, id, r, &core);
+    const char *cn = core >= 0 ? core_class_name(core) : NULL;
+    if (k >= 0 ? comp_class_is_module(c, &c->classes[k]) || k == comp_core_class(c, CORE_BASIC_OBJECT)
+               : core == CORE_BASIC_OBJECT || (cn && is_builtin_module_name(cn)))
+      return 0;
+    if (ver_list_own(c->nt, id) && k != -1 && k != comp_core_class(c, CORE_OBJECT) && core != CORE_OBJECT) return 0;
+  }
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id < 0 && !s->is_cmethod && s->name && s->def_node >= 0 && !prog_is_top_scope(c, s) &&
+        ver_main_unsure_dm(c, id, comp_scope_user_name(s)))
+      return 1;
+  }
+  return 0;
+}
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -20451,9 +20489,10 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
     return cond_def_override_why(0);
   int pq = is_method_presence_query(name);
   /* (not mms_rewrite's visibility check, which only words the error) */
-  if (!nt_int(nt, id, "mm_vis_query", 0) && (nt_int(nt, id, "cond_def_reflect", 0) || (pq == 1 && ver_refl_named(c, id)) ||
+  if (!nt_int(nt, id, "mm_vis_query", 0) && (nt_int(nt, id, "cond_def_reflect", 0) || (pq == 1 && (ver_refl_named(c, id) || ver_main_unsure_named(c, id))) ||
        ((pq == 2 ? (ver_list_own(nt, id) ? ver_list_held(c, id) : c->nver_refl || c->ncond_lone_disp || (c->ncond_disp && ver_list_held(c, id)))
-                 : pq == 3 && ver_list_held(c, id)) && !cplan_recv_own_member(c, id, name))) &&
+                 : pq == 3 && ver_list_held(c, id)) && !cplan_recv_own_member(c, id, name)) ||
+       (pq >= 2 && ver_main_unsure_listed(c, id))) &&
       cplan_reachable(c, id))
     return "a method defined under a condition only the run time decides is not answered for by "
            "respond_to?, method_defined?, instance_methods and their kin (it would answer as if "

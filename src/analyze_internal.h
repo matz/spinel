@@ -1758,6 +1758,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c);
 int desugar_builtin_reopen_const_reads(Compiler *c);
 int desugar_builtin_qualified_const_reads(Compiler *c);
 int desugar_builtin_reopen_self_calls(Compiler *c);
+int note_root_names_both(Compiler *c);
 int desugar_builtin_reopen_methods(Compiler *c);
 int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);

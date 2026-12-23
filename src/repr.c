@@ -101,10 +101,11 @@ typedef struct {
   int io_skip_node;    /* -1 when plain */
   int pd_skip;         /* -1 when plain */
   const char *arm_cls; /* NULL when plain */
+  int root_split;      /* 0 when plain */
 } ReprQueryCtx;
 
 static inline ReprQueryCtx repr_ctx_plain(void) {
-  return (ReprQueryCtx){ -1, 0, -1, -1, -1, -1, NULL };
+  return (ReprQueryCtx){ -1, 0, -1, -1, -1, -1, NULL, 0 };
 }
 
 static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
@@ -116,6 +117,7 @@ static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
     .io_skip_node = c->io_builtin_node,
     .pd_skip = g_arm.builtin_arm ? g_arm.pd_skip : -1,
     .arm_cls = g_arm.arm_cls,
+    .root_split = g_arm.root_split,
   };
 }
 
@@ -538,7 +540,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       /* ... unless the arm's call reaches the program's Object method,
          which answers in its own form (in a String's arm, a name String
          answers is String's own: cplan_arm_object_target) */
-      if (ctx.pd_skip == node) {
+      if (ctx.pd_skip == node && ctx.root_split != node + 1) {
         int omi = cplan_arm_object_target(c, node, ctx.arm_cls);
         if (omi >= 0 && method_ret_is_oint(&c->scopes[omi])) return 1;
       }

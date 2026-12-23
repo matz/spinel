@@ -2008,6 +2008,8 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
      the program defines the method on its own Kernel */
   int recv = nt_ref(nt, last, "receiver");
   if (recv >= 0) {
+    /* (so is a send whose target is Kernel's function, `1.send(:raise, k, "m")`: the bare call, emit_kernel_fn) */
+    if (cplan_send_kernel_fn(c, last)) return 1;
     const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
     return is_kernel_module_name(rn) && is_kernel_module_function(nm) && cplan_const_user(c, last, recv, 1).mi < 0;
   }

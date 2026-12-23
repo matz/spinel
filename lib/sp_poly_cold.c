@@ -13604,6 +13604,12 @@ static void sp_copy_range_run(void *ctx) {
   if (!c->in && c->offset >= 0 && c->length != 0)
     sp_raise_cls("ArgumentError", "cannot specify src_offset for non-IO");
 
+#ifdef __APPLE__
+  if (c->in && c->out && c->offset >= 0 && c->length > 0) {
+    sp_io_flush_pending(c->in);
+    c->total = sp_io_sendfile(c->in, c->out, c->offset, c->length);
+  }
+#endif
   while (c->length < 0 || c->total < c->length) {
     sp_int n = 65536;
     if (c->length >= 0 && c->length - c->total < n) n = c->length - c->total;

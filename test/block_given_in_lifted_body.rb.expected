@@ -1,0 +1,28 @@
+fib: false true
+fibn: false true
+thr: false true
+thrn: false true
+lam: false true
+lamn: false true
+prc: false true
+arr: [false] [true]
+en: [false] [true]
+enn: [false] [true]
+lz: false true
+nst: [false] [true]
+yl: :none 1
+df: nil "yield"
+false
+true
+:n
+2
+false
+true
+[5]
+[:no]
+[4]
+[0]
+[9]
+2
+[0, 1]
+[0, -1]

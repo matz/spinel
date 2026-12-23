@@ -155,6 +155,13 @@ ID sp_cext_scanned_sym2id(VALUE);
 #define SYM2ID(v) ((ID)((VALUE)(v) >> RUBY_SPECIAL_SHIFT))
 #endif
 #define RB_GC_GUARD(v) (v)
+#if defined(__GNUC__) || defined(__clang__)
+#define RB_LIKELY(x) __builtin_expect(!!(x), 1)
+#define RB_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define RB_LIKELY(x) (x)
+#define RB_UNLIKELY(x) (x)
+#endif
 #define RUBY_FUNC_EXPORTED
 void ruby_xfree(void *);
 #define xfree ruby_xfree
@@ -192,11 +199,22 @@ void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
 VALUE rb_obj_freeze(VALUE);
+VALUE rb_obj_frozen_p(VALUE);
+#define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
+#define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
+/* the class of the value; a singleton class is not told apart */
+#define rb_class_of(v) rb_obj_class((VALUE)(v))
+const char *rb_obj_classname(VALUE);
+VALUE rb_obj_is_kind_of(VALUE, VALUE);
+VALUE rb_class_inherited_p(VALUE, VALUE);
+/* a literal name and length, as rb_intern2; the encoding is not kept */
+#define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_mark(VALUE);
+void rb_gc_mark_locations(const VALUE *, const VALUE *);
 void rb_gc_mark_movable(VALUE);
 VALUE rb_gc_location(VALUE);
 void rb_gc_register_address(VALUE *);
@@ -303,6 +321,7 @@ long sp_cext_array_len(VALUE);
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 extern VALUE rb_eNotImpError;
+extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);

@@ -27496,6 +27496,8 @@ static int program_tests_protected_self(Compiler *c) {
   return 0;
 }
 static int program_needs_class_machinery(Compiler *c) {
+  /* a C extension asks the class of any value and how two classes are ordered */
+  if (c->n_cext_extensions) return 1;
   if (program_tests_protected_self(c)) return 1;
   /* A user exception class is matched by rescue through the bank's
      sp_user_exc_parent; any other class needs it only for the
@@ -32355,7 +32357,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
       buf_puts(b, "  if (!strcmp(name, "); emit_str_literal(b, class_ruby_name(c, k));
       buf_printf(b, ")) return ((sp_RbVal){SP_TAG_CLASS,%d,{.i=%d}});\n", k, k);
     }
-    static const char *const cbuiltin[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", NULL};
+    static const char *const cbuiltin[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", "Symbol", "Numeric", NULL};
     for (int i = 0; cbuiltin[i]; i++)
       buf_printf(b, "  if (!strcmp(name, \"%s\")) return sp_box_class_name((&(\"\\xff\" \"%s\")[1]));\n", cbuiltin[i], cbuiltin[i]);
     buf_puts(b, "  sp_raise_cls(\"NameError\", \"unknown C extension class\");\n}\n"

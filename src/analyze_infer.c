@@ -14107,8 +14107,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      the pipeline into an Array and an Array literal took it unboxed (#9137). */
   if (rt == TY_POLY && recv >= 0 && argc <= 1 &&
       (sp_streq(name, "to_a") || sp_streq(name, "force") || sp_streq(name, "first")) &&
-      (chain_is_lazy_valued(c, recv) ||
-       (nt_kind(nt, recv) == NK_LocalVariableReadNode && chain_is_lazy_valued(c, lazy_alias_chain(c, recv)))) &&
+      recv_is_lazy_chain(c, recv) &&
       !an_user_recv_defines_method(c, "lazy"))
     { TyKind r; if (infer_range_lazy_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 

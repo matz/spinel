@@ -9861,6 +9861,37 @@ sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind) {SP_GC_ROOT(
     timeout = sp_io_trap_left(timeout, until);
   }
 }
+/* IO#wait's readiness: which of the IO::READABLE (1), PRIORITY (2) and
+   WRITABLE (4) bits hold once one of `events` does or the descriptor has an
+   error or a hang-up, or -1 at the timeout. As CRuby reads poll(2), an error
+   is readable and writable and a hang-up readable, asked for or not. The
+   wait itself is sp_io_wait_events's where that has a kind for the events,
+   and a poll after it reads the bits; when another thread took what was
+   ready meanwhile, the rest of the timeout is waited. */
+int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
+  int kind = events == 1 ? 0 : events == 4 ? 1 : events == 5 ? 3 : -1;
+#ifdef __APPLE__
+  if (events == 2) return sp_io_wait_events(f, timeout, 2) ? 2 : -1;   /* (POLLPRI: see above) */
+#endif
+  double end = sp_io_now() + timeout, left = timeout;
+  for (;;) {
+    int waited = kind >= 0 && left != 0.0;
+    if (waited && !sp_io_wait_events(f, left, kind)) return -1;
+    SP_IO_OPEN(f);
+    struct pollfd pf;
+    pf.fd = sp_io_readiness_fd(f, NULL); pf.revents = 0;
+    pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
+    double until;
+    int n = sp_io_poll_timed(&pf, 1, waited ? 0.0 : left, &until);
+    if (n > 0)
+      return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
+             (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);
+    if (n < 0 && errno != EINTR) sp_raise_cls("IOError", "select failed");
+    if (n == 0 && !waited) return -1;
+    if (n < 0) sp_sig_after_wait();
+    if (timeout >= 0.0) { left = end - sp_io_now(); if (left < 0.0) left = 0.0; }
+  }
+}
 
 /* IO.select(read, write, error, timeout) -> [ready_read, ready_write,
    ready_error], or nil when the timeout expires first. A nil array stands for

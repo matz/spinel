@@ -63,6 +63,7 @@ enum {
 _Static_assert(BN_TRAIT_COUNT <= 192, "bn trait bitset fits in three uint64_t words");
 BnTraits bn_traits_of(const char *s);
 int bn_has(const char *s, unsigned bit);
+int bn_has_any2(const char *s, unsigned b1, unsigned b2);
 
 static inline int is_zip_name(const char *n) { return n && sp_streq(n, "zip"); }       /* zip: tuple-yielding iteration */
 static inline int is_dig_name(const char *n) { return n && sp_streq(n, "dig"); }       /* dig: a path through containers */

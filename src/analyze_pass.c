@@ -25505,7 +25505,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (recv < 0 && name && sp_streq(name, "raise")) changed |= bind_raise_params(c, id);
     if (recv >= 0 && name && is_object_copy(name)) changed |= bind_copy_hook(c, id, recv);
 
-    if (recv >= 0 && name && is_proc_invoke(name) &&
+    if (recv >= 0 && name && (nt_name_has(nt, id, BN_CALL_OR_YIELD) || sp_streq(name, "===")) &&
         bind_method_invocation(c, id, recv, name, &caps, &ctmi, &ncaps, &changed)) continue;
 
     if (recv >= 0 && is_bind_call(name) &&

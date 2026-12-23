@@ -12617,10 +12617,12 @@ static int is_poly_exc_boxed_call(Compiler *c, int id, const char *name, int arg
 int an_push_widens_fresh(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
+  int push = nt_name_has(nt, id, BN_P_IS_PUSH_ALIAS);
   const char *nm = nt_str(nt, id, "name");
+  int cat = !push && nm && sp_streq(nm, "concat");
+  if (!nm || !(push || cat)) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  int cat = nm && sp_streq(nm, "concat");
-  if (!nm || recv < 0 || !(is_push_alias(nm) || cat) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   TyKind rt = infer_type(c, recv);
   /* `(a; fresh)` answers its last statement's Array, held by nothing else either */
   while (nt_kind(nt, recv) == NK_ParenthesesNode) {

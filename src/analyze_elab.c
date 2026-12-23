@@ -15380,7 +15380,7 @@ int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
    and before main's top level's, which a `def inherited` there does not
    shadow */
 static int lr_sg_tail_end(const char *name) {
-  return name && (is_module_hook_name(name) || is_hook_protocol_name(name)) ? 2 : 5;
+  return name && bn_has_any2(name, BN_MODULE_HOOK_NAME, BN_P_IS_HOOK_PROTOCOL_NAME) ? 2 : 5;
 }
 static int lr_sg_tail_m(Compiler *c, int cls, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned flags, LrModMemo *memo) {
   int tail[LR_TAIL_N];

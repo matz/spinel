@@ -1,0 +1,54 @@
+# blog.rb -- an app of Spinatra: the posts of a blog, in memory.
+
+require_relative "lib/spinatra"
+
+class Forbidden < StandardError; end
+
+class Blog < Spinatra::Base
+  POSTS = { "1" => "Hello", "2" => "Spinel", "3" => "Fluxpinel" }
+
+  before { content_type "text/plain" }
+
+  before("/admin/*") do
+    raise Forbidden, "no key" unless params["key"] == "secret"
+  end
+
+  after { headers["x-posts"] = POSTS.size.to_s }
+
+  get("/") { "posts: #{POSTS.keys.join(' ')}" }
+
+  get("/posts/:id") do
+    pass if params["id"] == "new"
+    title = POSTS[params["id"]]
+    halt 404, "no post #{params["id"]}" unless title
+    "post #{params["id"]}: #{title}"
+  end
+
+  get("/posts/new") { "a form for a new post" }
+
+  post("/posts/:id") do
+    status 201
+    "made post #{params["id"]} with #{params["title"]}"
+  end
+
+  get("/old/:id") { redirect "/posts/#{params["id"]}" }
+
+  get("/admin/stats") { "#{POSTS.size} posts" }
+
+  get("/boom") { Integer("x") }
+
+  get("/stop") { halt "stopped" }
+
+  not_found { "no page #{request_path}" }
+
+  error(Forbidden) { |e| halt 403, "forbidden: #{e.message}" }
+  error(ArgumentError) { |e| "bad argument: #{e.class}" }
+end
+
+# An app on top of the blog: it has the routes, the filters and the
+# handlers of Blog too.
+class Site < Blog
+  before { headers["x-site"] = "1" }
+
+  get("/about") { "about the site" }
+end

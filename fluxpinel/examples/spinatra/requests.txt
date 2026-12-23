@@ -1,0 +1,14 @@
+GET /
+GET /posts/2
+GET /posts/2/
+GET /posts/9
+GET /posts/new
+POST /posts/9 title=Nine
+GET /old/3
+GET /admin/stats
+GET /admin/stats key=secret
+GET /boom
+GET /stop
+GET /about
+GET /nothing
+DELETE /posts/1

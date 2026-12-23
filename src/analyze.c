@@ -3786,7 +3786,7 @@ int desugar_const_set_write_left(Compiler *c, LowerCtx *lc, int id) {
   if (!nt_name_is(nt, id, SYM_CONST_SET) || nt_ref(nt, id, "block") >= 0 || ac != 2) return 0;
   const char *n = vis_arg_name(nt, av[0]);
   NodeKind vk = nt_kind(nt, av[1]);
-  if (!n || n[0] < 'A' || n[0] > 'Z' || !is_c_ident(n) || vk == NK_SplatNode || vk == NK_KeywordHashNode) return 0;
+  if (!n || !const_initial_ok(n) || !is_c_ident_u8(n) || vk == NK_SplatNode || vk == NK_KeywordHashNode) return 0;
   int rv = nt_ref(nt, id, "receiver");
   if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
     /* self is the class where the body runs (in a `class << x` body, the

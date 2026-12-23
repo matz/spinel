@@ -2229,7 +2229,7 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
       buf_puts(b, "), sp_raise_cls(\"NameError\", ");
-      if (cg_qm[0] >= 'A' && cg_qm[0] <= 'Z') {
+      if (const_initial_ok(cg_qm)) {
         /* Qualify by the receiver's full Ruby name when it resolves to a known
            class/module (M, or nested M::N); a builtin like Object resolves to no
            user-class index and stays unqualified, matching CRuby. */

@@ -458,7 +458,15 @@ static inline sp_bool sp_bm_held_recv_same(void *a, void *b) {
    spellings of one method compare unequal across the representations, as they
    always did, and equal within one. */
 static inline sp_bool sp_bm_cross_same(const sp_BoundMethod *h, const sp_BoundMethod *u) {
-  if (!u->ident || !h->name || !u->name) return 0;
+  if (!h->name || !u->name) return 0;
+  /* a class method of the program's bound on a class value read back out of
+     a box (`k.method(:read)` beside `Source.method(:read)`): one receiver
+     class under one name as written is one method, as two held binds are */
+  if (!u->ident && !u->definition && u->self_kind == SP_BM_SELF_CLASS) {
+    sp_RbVal x = sp_bm_held_recv(h->self);
+    return x.tag == SP_TAG_CLASS && strcmp(u->name, h->name) == 0 && sp_bm_recv_same(x, sp_bm_self_boxed(u));
+  }
+  if (!u->ident) return 0;
   if (strcmp(u->name, h->name) != 0) {
     /* another spelling of the typed method's own alias group (size, length) */
     if (!u->aliases) return 0;
@@ -585,6 +593,15 @@ static inline sp_int sp_bm_hash(const sp_BoundMethod *m) {
     : (m->self_kind == SP_BM_SELF_RBVAL || m->self_kind == SP_BM_SELF_CLASS)
       ? (uintptr_t)sp_bm_self_boxed(m).v.i * 31
     : (uintptr_t)m->self * 31;
+  /* A Method of a class receiver may be equal across the two representations
+     with no key both know (sp_bm_cross_same: a held one has its name, a typed
+     one its function, and an alias shares the function): the receiver and
+     the class id alone, so every == pair hashes alike */
+  if (!m->definition && !m->ident && !m->held_target &&
+      (m->held ? sp_bm_held_recv(m->self).tag == SP_TAG_CLASS : m->self_kind == SP_BM_SELF_CLASS)) {
+    sp_RbVal r = m->held ? sp_bm_held_recv(m->self) : sp_bm_self_boxed(m);
+    return (sp_int)(h + (uintptr_t)(r.cls_id + 1) * 1000003u);
+  }
   /* Equal Methods may be held or typed, and spell an alias differently: a
      held one knows its name and neither the definition nor the owner. So all
      of them add the number every spelling of the name shares. */

@@ -7643,6 +7643,7 @@ static void mf_copy_entries(Compiler *c) {
 
 void settle_mixin_aliases(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
+  int copied = 0;
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *cls = &c->classes[k];
     if (comp_class_is_module(c, cls) || is_builtin_reopen(cls->name)) continue;
@@ -7728,6 +7729,7 @@ void settle_mixin_aliases(Compiler *c) {
          it that no later def or subclass takes */
       const char *bc = alias_body_copy(c, k, want, od);
       if (bc) {
+        copied = 1;
         free(cls->alias_old[i]);
         cls->alias_old[i] = sp_xstrdup(bc);
         comp_class_shape_changed();
@@ -7741,6 +7743,8 @@ void settle_mixin_aliases(Compiler *c) {
       unsupported_feature(c, at, msg);
     }
   }
+  /* the copies' locals (register_locals ran before them) */
+  if (copied) register_locals(c);
   mtab_leave(c);
 }
 

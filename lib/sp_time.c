@@ -392,6 +392,9 @@ static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int
   if (h  < 0 || h  > 24) sp_raise_cls("ArgumentError", "hour out of range");
   if (mi < 0 || mi > 59) sp_raise_cls("ArgumentError", "min out of range");
   if (s  < 0 || s  > 60) sp_raise_cls("ArgumentError", "sec out of range");
+  /* 24:00:00 alone is the next midnight */
+  if (h == 24 && mi) sp_raise_cls("ArgumentError", "min out of range");
+  if (h == 24 && s) sp_raise_cls("ArgumentError", "sec out of range");
 }
 
 static int64_t sp_time_civil_epoch(int64_t y, int64_t mo, int64_t d,

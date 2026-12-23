@@ -1,0 +1,32 @@
+"\a"
+"s"
+"\a"
+IndexError: offset 7 too large for struct(size:2)
+IndexError: offset 7 too large for struct(size:2)
+nil
+2
+1
+IndexError: offset 5 too large for struct(size:2)
+#<struct S x=9, y=2>
+2
+IndexError: offset 7 too large for struct(size:2)
+IndexError: offset 7 too large for struct(size:2)
+IndexError: offset 7 too large for struct(size:2)
+TypeError: no implicit conversion from nil to integer
+2
+7
+7
+7
+7
+7
+7
+7
+TypeError: can't convert nil into Integer
+7
+7
+7
+nil
+7
+7
+1
+7

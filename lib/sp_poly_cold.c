@@ -5677,7 +5677,7 @@ int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   sp_RbVal hh = sp_obj_to_h_fn(recv);
   if (!(hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH)) return 0;
   sp_SymPolyHash *sh = (sp_SymPolyHash *)hh.v.p;
-  if (idx.tag == SP_TAG_FLT) idx = sp_box_int(sp_float_arg_i(idx.v.f));
+  idx = sp_struct_key_off(idx);
   if (idx.tag == SP_TAG_SYM || sp_rbval_is_string(idx)) {
     const char *nm = idx.tag == SP_TAG_SYM ? NULL : sp_rbval_string_bytes(idx);
     sp_sym k = idx.tag == SP_TAG_SYM ? (sp_sym)idx.v.i : sp_sym_intern(nm ? nm : "");
@@ -5691,6 +5691,15 @@ int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   sp_struct_key_miss(idx, sh->len, dig);
   *out = sp_box_nil();
   return 1;
+}
+
+/* A Struct key that names no member as an offset: a Float cut to its Integer, any other value but nil, a Symbol, a
+   String or an Integer converted through #to_int (rb_struct_pos's NUM2LONG) */
+sp_RbVal sp_struct_key_off(sp_RbVal key) {
+  if (key.tag == SP_TAG_FLT) return sp_box_int(sp_float_arg_i(key.v.f));
+  if (key.tag == SP_TAG_INT || key.tag == SP_TAG_NIL || key.tag == SP_TAG_BIGINT || key.tag == SP_TAG_SYM ||
+      sp_rbval_is_string(key)) return key;
+  return sp_box_int(sp_poly_arg_int_chk(key));
 }
 
 /* The same miss for a typed Struct's read or write by a key no member
@@ -8129,6 +8138,9 @@ sp_int sp_poly_Integer(sp_RbVal v) {
   }
   /* a user object converts through its own #to_int / #to_str / #to_i */
   if (sp_poly_is_user_obj(v)) return sp_poly_Integer_ex(v, 0, 1).v;   /* raise: never nil */
+  /* (any other value but nil converts through the program's #to_int at the roots, as CRuby's rb_check_to_int) */
+  sp_RbVal r;
+  if (v.tag != SP_TAG_NIL && sp_root_conv(v, 0, &r) && r.tag == SP_TAG_INT) return r.v.i;
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Integer", sp_convert_src_name(v)));
   return 0;
 }
@@ -10011,6 +10023,8 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
         sp_complex_re_f(c) >= -(sp_float)INTPTR_MIN || sp_complex_re_f(c) < (sp_float)INTPTR_MIN) return sp_box_nil();
     return sp_box_int((sp_int)sp_complex_re_f(c));
   }
+  sp_RbVal r;
+  if (v.tag != SP_TAG_NIL && sp_root_conv(v, 0, &r) && r.tag == SP_TAG_INT) return r;
   return sp_box_nil();
 }
 

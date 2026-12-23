@@ -16,6 +16,8 @@
 #define FX_IS(s) (!strcmp(name, (s)))
 #define FX_STOP() do { if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; } } while (0)
 
+static int fx_const_path_p(const char *s);
+
 /* The record class that k is or inherits from, or NULL. */
 static const FxClass *fx_record_of(const FxClass *k) {
   for (; k; k = k->super)
@@ -73,23 +75,36 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
     argc--;
     anon = 1;
   }
-  if (kind == FX_REC_STRUCT && !anon && argc > 0 && fx_is_string(argv[0]))
-    fx_gap("Struct.new with a class name");
+  /* Struct.new("Name", :a): the class is the constant Name of the receiver */
+  sp_RbVal cname = sp_box_nil();
+  SP_GC_ROOT_RBVAL(cname);
+  if (kind == FX_REC_STRUCT && !anon && argc > 0 && argv[0].tag != SP_TAG_SYM) {
+    cname = fx_is_string(argv[0]) ? argv[0] : fx_to_str_arg(argv[0]);
+    if (!fx_is_string(cname))
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(cname)));
+    argv++;
+    argc--;
+  }
   sp_sym *members = malloc(sizeof *members * (size_t)(argc > 0 ? argc : 1));
   for (int i = 0; i < argc; i++) {
     sp_RbVal a = argv[i];
     if (a.tag == SP_TAG_SYM) members[i] = (sp_sym)a.v.i;
     else if (fx_is_string(a)) members[i] = sp_sym_intern(sp_poly_recv_s(a, "new"));
-    else if (kind == FX_REC_STRUCT && !anon && i == 0)
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(a)));
     else sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(a)));
     for (int j = 0; j < i; j++)
       if (members[j] == members[i])
         sp_raise_cls("ArgumentError", sp_sprintf("duplicate member: %s", sp_sym_to_s(members[i])));
   }
+  const char *cn = cname.tag == SP_TAG_NIL ? NULL : sp_poly_recv_s(cname, "new");
+  if (cn && (strchr(cn, ':') || !fx_const_path_p(cn)))
+    sp_raise_cls("NameError", sp_sprintf("identifier %s needs to be constant", cn));
   FxClass *k = fx_class_anon(0, super, f ? f->cref : L.object);
   sp_RbVal kv = fx_class_box(k);
   SP_GC_ROOT_RBVAL(kv);
+  if (cn) {
+    fx_const_set(super, sp_sym_intern(cn), kv);
+    fx_const_added(super, sp_sym_intern(cn), kv);
+  }
   FxMethod *hook = super->cls_id >= 0 ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
   if (hook) fx_invoke(hook, fx_class_box(super), 1, &kv);
   k->record = kind;

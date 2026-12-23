@@ -72,7 +72,7 @@ typedef struct {
   char **crefs;      /* the lexical names of the classes and modules flagged reads are written in, as an error shows them */
   int ncrefs, ccrefs;
   int hooks;         /* a definition can run a hook of the program's */
-  int reopened;      /* a builtin class is reopened: its operators may be the program's */
+  int reopened;      /* a builtin class is reopened, with more than new names (cw_header_adds_names): its operators may be the program's */
   int math_own;      /* the program defines on Math or reaches its singleton: its functions may be the program's */
   int native_own;    /* the program defines a method named as a native declaration, or method_missing: such a call may run it */
 } ConstWalk;
@@ -387,12 +387,61 @@ static void mark_subclass_presence_read(Compiler *c, const char *rn) {
   }
 }
 
+/* Does the header of a builtin class or module hold only defs of names no
+   core method has (`module Kernel; private; def JSON(o) = ...; end`)? Such
+   a method answers nothing a builtin operator or constructor calls, the
+   conversions and hooks included, as each is a core method's name.
+   Any other statement may change one, and so may a name a pass made of
+   another (`#`, `__`). */
+static int cw_header_adds_names(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  int body = nt_ref(nt, id, "body"), n = 0;
+  if (body < 0) return 1;
+  if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *ids = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    const char *nm = nt_str(nt, ids[i], "name");
+    NodeKind sk = nt_kind(nt, ids[i]);
+    if (!nm) return 0;
+    /* a bare `private` */
+    if (sk == NK_CallNode && visibility_of_name(nm) && nt_ref(nt, ids[i], "receiver") < 0 &&
+        nt_ref(nt, ids[i], "arguments") < 0 && nt_ref(nt, ids[i], "block") < 0)
+      continue;
+    if (sk != NK_DefNode || nt_ref(nt, ids[i], "receiver") >= 0 || strchr(nm, '#') || strstr(nm, "__") ||
+        builtin_core_method_name(nm))
+      return 0;
+  }
+  return 1;
+}
+
+/* May main's top level, a method of every value, answer a core method's name,
+   by a def there or a module it includes? The names a program defines are
+   those of its defs and its symbols (an alias's, define_method's); a
+   computed one may be any. An include at the top level is Object's in the
+   record, one in a block main's. */
+static int cw_main_answers_core(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ANameHash asked = {0};
+  int found = 0;
+  for (int id = 0; id < nt->count && !found; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (!nm || anh_has(&asked, nm)) continue;
+    anh_add(&asked, nm);
+    found = builtin_core_method_name(nm) && (elab_main_answers(c, nm) || elab_reopen_answers(c, "Object", nm));
+  }
+  anh_free(&asked);
+  return found;
+}
+
 /* Mark the constants some assignment can follow a read of: LocalVar.const_early
    (see the header comment). */
 void an_const_presence(Compiler *c) {
   const NodeTable *nt = c->nt;
   ConstWalk w = { .c = c, .nt = nt, .clean = 1, .par = comp_parent_map(c) };
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1), nc = (size_t)(c->nconsts > 0 ? c->nconsts : 1);
+  int new_names = 0;   /* a builtin's header adds new names only */
   w.settled = sp_xcalloc(nn, 1);
   w.seen = sp_xcalloc(nc, 1);
   w.plain = sp_xcalloc(nc, 1);
@@ -405,7 +454,10 @@ void an_const_presence(Compiler *c) {
     }
     else if (nt_is_class_or_mod_kind(k)) {
       const char *cn = class_def_key(c, id);
-      if (cn && (is_builtin_class_name(cn) || is_builtin_reopen_name(cn))) w.reopened = 1;
+      if (cn && (is_builtin_class_name(cn) || is_builtin_reopen_name(cn))) {
+        if (cw_header_adds_names(nt, id)) new_names = 1;
+        else w.reopened = 1;
+      }
       if (is_math_module_name(cn)) w.math_own = 1;
     }
     /* def Math.f, class << Math, Math.define_singleton_method ... */
@@ -416,6 +468,7 @@ void an_const_presence(Compiler *c) {
         w.math_own = 1;
     }
   }
+  if (new_names && !w.reopened) w.reopened = cw_main_answers_core(c);
   prog_top_stmts(c, cw_top_stmt, &w);   /* the files' top levels, in load order */
   char *first_settled = sp_xcalloc(nc, 1), *early_reads = sp_xcalloc(nc, 1);
   for (int i = 0; i < c->nconsts; i++) {

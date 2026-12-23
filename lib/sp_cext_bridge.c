@@ -905,6 +905,30 @@ VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
     sp_cext_hash_set(sp_cext_rbval(hash),sp_cext_rbval(key),sp_cext_rbval(value));
     return value;
 }
+size_t sp_cext_hash_size(VALUE hash) { return (size_t)sp_cext_hash_len(sp_cext_rbval(hash)); }
+VALUE rb_hash_lookup2(VALUE hash,VALUE key,VALUE fallback) {
+    sp_RbVal value;
+    return sp_cext_hash_find(sp_cext_rbval(hash),sp_cext_rbval(key),&value) ? sp_cext_value(value) : fallback;
+}
+VALUE rb_hash_lookup(VALUE hash,VALUE key) { return rb_hash_lookup2(hash,key,Qnil); }
+VALUE rb_hash_dup(VALUE hash) {
+    return sp_cext_value(sp_cext_hash_copy(sp_cext_rbval(hash)));
+}
+VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
+VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
+void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
+    sp_int len=sp_cext_hash_len(sp_cext_rbval(hash));
+    for(sp_int i=0;i<len;i++) {
+        sp_RbVal key,value;
+        sp_cext_hash_entry(sp_cext_rbval(hash),i,&key,&value);
+        VALUE k=sp_cext_value(key);
+        VALUE v=sp_cext_value(value);
+        int answer=each(k,v,arg);
+        if(answer==ST_STOP)break;
+        if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_DELETE and ST_REPLACE are not supported");
+        if(sp_cext_hash_len(sp_cext_rbval(hash))!=len)rb_raise(rb_eRuntimeError,"hash modified during iteration");
+    }
+}
 VALUE rb_ary_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative array size");
     /* Capacity is a reservation hint; clamp huge hints safely while honoring normal pre-sizing. */

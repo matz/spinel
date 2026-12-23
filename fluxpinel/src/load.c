@@ -121,9 +121,10 @@ static const char *fx_embed_bytes(const char *path, size_t *len) {
 }
 
 /* realpath(path, NULL): for a path of the libraries in the binary, the
-   path with no "." and ".." when the table has it. */
+   path with no "." and ".." when the table has it. A search asks for many
+   paths that do not exist, and access finds that in one system call. */
 static char *fx_real_path(const char *path) {
-  if (!fx_path_embedded(path)) return realpath(path, NULL);
+  if (!fx_path_embedded(path)) return access(path, F_OK) ? NULL : realpath(path, NULL);
   const char *clean = fx_path_clean(path);
   return fx_embed_find(clean) >= 0 ? strdup(clean) : NULL;
 }
@@ -1500,6 +1501,26 @@ static int fx_feature_running(const char *feat) {
   return 0;
 }
 
+/* The real path of entry i of $LOAD_PATH, or NULL for a directory that does
+   not exist. As CRuby does, the paths are kept until $LOAD_PATH changes; a
+   relative or missing directory is read each time. */
+static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
+  static struct { char *dir, *real; } *kept;
+  static sp_int nkept;
+  const char *dir = sp_StrArray_get(lp, i);
+  if (nkept != lp->len || (kept[i].dir && strcmp(kept[i].dir, dir))) {
+    for (sp_int j = 0; j < nkept; j++) { free(kept[j].dir); free(kept[j].real); }
+    free(kept);
+    kept = calloc((size_t)lp->len, sizeof *kept);
+    nkept = lp->len;
+  }
+  if (kept[i].dir && kept[i].real && dir[0] == '/') return kept[i].real;
+  free(kept[i].dir);
+  free(kept[i].real);
+  kept[i].dir = strdup(dir);
+  return kept[i].real = fx_real_path(dir);
+}
+
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
@@ -1518,14 +1539,12 @@ static int fx_autoload_provided(const char *path) {
   int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
   sp_StrArray *lp = sp_get_load_path();
   for (sp_int i = 0; lp && i < lp->len; i++) {
-    const char *dir = sp_StrArray_get(lp, i);
-    if (!dir) continue;
+    if (!sp_StrArray_get(lp, i)) continue;
     /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
-    char *rd = fx_real_path(dir);
+    const char *rd = fx_load_path_real(lp, i);
     if (!rd) continue;
     const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
     SP_GC_ROOT_STR(feat);
-    free(rd);
     if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
   return 0;

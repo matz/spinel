@@ -10691,8 +10691,12 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
       return (str_in(rn, sockets) && !io_family_name(rn)) ? NULL : rn;
     }
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && sci < 0 ? const_single_write(c, nm) : -1;
-    return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
+    const char *key = top ? nm : const_key_at(c, sc);   /* (`M::Impl` by the constant it reads) */
+    int w = key && depth < 8 && sci < 0 ? const_single_write(c, key) : -1;
+    const char *v = w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
+    /* (by a path, only a builtin that may be subclassed: a subclass of one
+       of the others, using its own methods alone, builds as a plain object) */
+    return top || is_embedding_builtin(v) ? v : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
   if (k == NK_ConstantPathNode) {

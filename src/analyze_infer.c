@@ -4334,8 +4334,10 @@ static TyKind an_user_read_ty(Compiler *c, int id, const char *name, int argc) {
    accumulates them all in one C temp, so the call's type has to be one both can
    hold: `Tags#include?` answering an index came back through an sp_bool slot as
    true/false, and `0` -- truthy in Ruby -- arrived as false (#4072). */
-int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want) {
-  if (!name) return 0;
+int an_user_ret_disagrees(Compiler *c, int id, const char *name, TyKind want) {
+  /* (an alias of the builtin, `alias blank? nil?`, runs the builtin alone: no method of the program's
+     answers it) */
+  if (!name || cplan_builtin_call(c, id)) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     /* a native class answers by its declared bindings, as the dispatch
        arms do (#4504) -- unless the program constructs it and a def the
@@ -6420,7 +6422,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
        C temp. Typed from the builtin alone, its answer was crammed into an
        sp_Enumerator * -- so when the two disagree the call is poly, which
        is the only thing that holds either. */
-    if (an_user_ret_disagrees(c, name, TY_ENUMERATOR)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+    if (an_user_ret_disagrees(c, id, name, TY_ENUMERATOR)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
     { *out = an_poly_concrete(c, id, name, TY_ENUMERATOR); return 1; }
   }
   /* `merge` needs no container precondition either: a boxed receiver can
@@ -6917,7 +6919,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
        every_site family (K-024/K-025b), not this arm, so the site's bare
        `bool` landed in the poly slot unboxed and the C did not compile. */
     if (rt == TY_POLY && (is_membership_alias(name)) &&
-        an_user_ret_disagrees(c, name, TY_BOOL))
+        an_user_ret_disagrees(c, id, name, TY_BOOL))
       { *out = TY_POLY; return 1; }   /* the user arm answers something a bool cannot hold */
     /* a user comparison operator answering something other than a bool
        (ruby-vips' Image#> builds an image) makes the boxed call's answer
@@ -6957,7 +6959,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
        so does its != (`w.!=(1, 2)` to a `def !=(*a)`), which the dispatch
        calls with the arguments written */
     if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name) || sp_streq(name, "!=")) &&
-        an_user_ret_disagrees(c, name, TY_BOOL))
+        an_user_ret_disagrees(c, id, name, TY_BOOL))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||
         sp_streq(name, ">=") || sp_streq(name, "==") || sp_streq(name, "!=") ||
@@ -7214,7 +7216,7 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         /* a user class owning the name puts its own arm in the dispatch, and
            both arms share one C temp: type the call for what both can hold */
         TyKind u1 = an_unpack1_lit_type(nt, argv[0]);
-        { *out = an_user_ret_disagrees(c, name, u1) ? TY_POLY : u1; return 1; }
+        { *out = an_user_ret_disagrees(c, id, name, u1) ? TY_POLY : u1; return 1; }
       }
       /* poly.delete(chars): String#delete on a value that widened to poly
          (`data[offset, 8].delete("\x00").upcase` stripping NUL padding off a
@@ -13436,6 +13438,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   int args = nt_ref(nt, id, "arguments");
   int argc;
   const int *argv = nt_call_args(nt, id, &argc);
+  /* `alias code hash` runs the builtin alone, so no `hash` of the program's answers it */
+  if (recv >= 0 && argc == 0 && sp_streq(name, "hash") && cplan_builtin_call(c, id) && infer_type(c, recv) == TY_POLY)
+    return TY_INT;
   /* a boxed value's enum_for no generator serves (desugar_to_enum) */
   if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
   /* a Range of Times answers from its rows, ahead of the Range rules below */

@@ -255,7 +255,7 @@ int an_poly_raw_argc(const char *name);
 /* 1 when a user class defines `name` as an instance method whose return is not
    `want`: the poly dispatch accumulates its arm beside the builtin ones in one
    C temp, so the call must be typed for what both can hold. */
-int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want);
+int an_user_ret_disagrees(Compiler *c, int id, const char *name, TyKind want);
 /* str.unpack(fmt): can the Integer Array its literal format answers hold a
    nil (a counted directive past the end of the String)? */
 int an_unpack_lit_may_pad(const NodeTable *nt, int arg);

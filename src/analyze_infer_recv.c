@@ -2455,7 +2455,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      type, which was the point. */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "empty?") && argc == 0 &&
       !has_blk)
-    { *out = an_user_ret_disagrees(c, name, TY_BOOL) || cls_fact_may_ostruct(c, recv) ? TY_POLY : TY_BOOL; return 1; }
+    { int user = an_user_ret_disagrees(c, id, name, TY_BOOL) ||
+                 (!cplan_builtin_call(c, id) && cls_fact_may_ostruct(c, recv));
+      *out = user ? TY_POLY : TY_BOOL; return 1; }
   /* poly.merge(other) { |k, old, new| } -- a Hash reached through a container.
      The conflict-block form builds the same general boxed-key/value hash the
      blockless one does; without a type it stayed unresolved. */

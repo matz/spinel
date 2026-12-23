@@ -1402,14 +1402,16 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
          arm an instance of it took the raise (#5101) */
       int obj_pf = (argc == 0 && c->scopes[obj_mi].yields && nt_ref(nt, id, "block") >= 0)
                    ? scope_proc_form_of(c, obj_mi) : -1;
-      if (obj_pf >= 0 && (c->scopes[obj_pf].nparams != 0 || c->scopes[obj_pf].rest_idx >= 0))
-        obj_pf = -1;
+      if (obj_pf >= 0 && c->scopes[obj_pf].nrequired != 0) obj_pf = -1;
       if (obj_pf >= 0 && (*blk_tmp0) < 0) {
         int cblk3 = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
         if (cblk3 < 0) obj_pf = -1;
         else (*blk_tmp0) = hoist_block_proc(c, cblk3);
       }
-      if (obj_pf >= 0) {
+      /* (one with an optional, rest or keyword parameter takes the defaults below, as a plain method does) */
+      int pf_defaults = obj_pf >= 0 && (c->scopes[obj_pf].nparams != 0 || c->scopes[obj_pf].rest_idx >= 0);
+      int fill_mi = pf_defaults ? obj_pf : obj_mi;
+      if (obj_pf >= 0 && !pf_defaults) {
         Buf oc; memset(&oc, 0, sizeof oc);
         buf_puts(&oc, mc_method(c, &c->scopes[obj_pf]));
         if (has_self) buf_printf(&oc, "(_t%d, _t%d)", tv, (*blk_tmp0));
@@ -1437,7 +1439,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         done = 1;
         if (g_plan_check) pa_observe(PA_PROC_FORM, PA_KEY_DEFAULT, obj_mi, pr, pconv);
       }
-      else if (c->scopes[obj_mi].nrequired == 0 && scope_has_callable_symbol(c, obj_mi)) {
+      else if (pf_defaults || (c->scopes[obj_mi].nrequired == 0 && scope_has_callable_symbol(c, obj_mi))) {
         /* an optional parameter takes its default, spelled with the
            boxed receiver as self. What a default puts ahead of the call (a
            temp of its own, an earlier parameter it reads) is this arm's
@@ -1446,7 +1448,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
            declared. A default that reads an earlier parameter reads it
            from that parameter's temp (emit_pd_param_bind), as a direct
            call's does. */
-        Scope *om = &c->scopes[obj_mi];
+        Scope *om = &c->scopes[fill_mi];
         Buf ob = {0}, apre = {0};
         if (has_self) buf_printf(&ob, "%s(_t%d", mc_method(c, om), tv);
         else buf_printf(&ob, "%s(", mc_method(c, om));
@@ -1487,29 +1489,29 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
         if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
         int pconv = PC_SAME;
-        if (method_is_void(&c->scopes[obj_mi])) { buf_puts(b, ocall); pconv = PC_VOID; }
+        if (method_is_void(&c->scopes[fill_mi])) { buf_puts(b, ocall); pconv = PC_VOID; }
         else {
           TyKind oslot = is_scalar_ret(ret) ? ret : TY_INT;
           int so = plan_slot_oint(c, id, ret);
           buf_printf(b, "_t%d = ", tr);
-          if (ret == TY_POLY && c->scopes[obj_mi].ret != TY_POLY) {
-            emit_boxed_ret_call(c, &c->scopes[obj_mi], ocall, b);
+          if (ret == TY_POLY && c->scopes[fill_mi].ret != TY_POLY) {
+            emit_boxed_ret_call(c, &c->scopes[fill_mi], ocall, b);
             pconv = PC_BOX;
           }
-          else if (ret != TY_POLY && c->scopes[obj_mi].ret == TY_POLY) {
+          else if (ret != TY_POLY && c->scopes[fill_mi].ret == TY_POLY) {
             plan_put_boxed(c, so, oslot, ocall, b);
             pconv = PC_UNBOX;
           }
-          else if (so && method_ret_is_oint(&c->scopes[obj_mi])) buf_puts(b, ocall);
-          else if (method_ret_is_oint(&c->scopes[obj_mi])) buf_printf(b, "%s(%s)", oint_arg(c->scopes[obj_mi].ret), ocall);
-          else plan_put_value(c, so, ret, c->scopes[obj_mi].ret, ocall, b);
+          else if (so && method_ret_is_oint(&c->scopes[fill_mi])) buf_puts(b, ocall);
+          else if (method_ret_is_oint(&c->scopes[fill_mi])) buf_printf(b, "%s(%s)", oint_arg(c->scopes[fill_mi].ret), ocall);
+          else plan_put_value(c, so, ret, c->scopes[fill_mi].ret, ocall, b);
         }
         if (apre.p && apre.p[0]) buf_puts(b, "; }");
         buf_puts(b, "; break;");
         free(apre.p);
         free(ob.p);
         done = 1;
-        if (g_plan_check) pa_observe(PA_USER, PA_KEY_DEFAULT, obj_mi, repr_method_ret_ty(&c->scopes[obj_mi]), pconv);
+        if (g_plan_check) pa_observe(pf_defaults ? PA_PROC_FORM : PA_USER, PA_KEY_DEFAULT, obj_mi, repr_method_ret_ty(&c->scopes[fill_mi]), pconv);
       }
       /* ... and one that needs arguments refuses them for any receiver */
       else { char oexp[600];

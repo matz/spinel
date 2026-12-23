@@ -2256,7 +2256,7 @@ typedef struct {
   struct VerVisAfter { int node, cell, v, elem, cls, entry; } *ver_vis_after;
   int nver_vis_after;
   /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
-     cplan_top_def_live_cell_var), one per call and cell: the history's name,
+     cplan_top_def_live), one per call and cell: the history's name,
      its cell, the call; written: its cell's writes are placed; live: reads
      the version cell (`$__spinel_ver_N`) for liveness rather than visibility
      (call_plan.c, ver_cells_put) */

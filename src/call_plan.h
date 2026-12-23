@@ -962,12 +962,6 @@ void ver_cells_settle(Compiler *c);
    (CallPlan.vis_cell): an Integer, SP_VIS_PRIVATE where the live version is private. NULL
    for a call with no guard, and for a cell no emitted code reads (ver_cells_settle) */
 const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
-/* The global holding the version cell (`$__spinel_ver_N`, 0 until defined)
-   of a private top-level def whose liveness at `call` is only known at run
-   time, so visibility-refusal raises distinguish "undefined method" (0) from
-   "private method" (non-zero). NULL when surely live, surely absent, or
-   dropped. */
-const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name);
 /* Does a module Object includes have a method `name` of its own, which answers a call on any object while a private
    top-level def of the name has not run? */
 int cplan_object_mixin_answers(Compiler *c, const char *name);
@@ -1041,6 +1035,20 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags);
    VER_MAX_ARMS + 1; an open history's else arm, which calls none, as its
    last version (the method a Method object of it captured before) */
 enum { VER_MAX_ARMS = 64 };
+/* Whether a private top-level def whose liveness at `call` is only known at
+   run time is live, so visibility-refusal raises distinguish "undefined
+   method" from "private method": its history's version cell
+   (`$__spinel_ver_N`, 0 until a version is placed), and for each version
+   that is a conditional def's dispatcher, which the cell names once its
+   statement ran whether or not an arm's branch did, its number in the cell
+   and the selector global its arms test (live only where some arm ran).
+   0 (cell NULL) when surely live, surely absent, or the cell is dropped. */
+typedef struct {
+  const LocalVar *cell;
+  int nd;
+  struct { int n; const char *selector; } disp[VER_MAX_ARMS];
+} CplanTopLive;
+int cplan_top_def_live(Compiler *c, int call, const char *name, CplanTopLive *out);
 int ver_entry_targets(const Compiler *c, int e, int *out, int *tests);
 /* Does target t of a call run method mi: t itself, or one of the methods
    the arms of t call where t is a version entry (ver_entry_targets), or

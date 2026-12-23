@@ -16883,6 +16883,18 @@ static void emit_selector_test(Compiler *c, const char *selector, const int *arm
     buf_puts(b, ")");
   }
 }
+/* ...the test that a private top-level def is live where its liveness is only known at run time (cplan_top_def_live):
+   its version cell names a version, and not a dispatcher's whose arms have none run; an operand of `&&` */
+static void emit_top_def_live_test(Compiler *c, const CplanTopLive *lv, Buf *b) {
+  int boxed = repr_slot_kind(c, lv->cell) == RK_BOXED;
+  buf_printf(b, boxed ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lv->cell->name);
+  for (int i = 0; i < lv->nd; i++) {
+    buf_printf(b, boxed ? " && (!sp_poly_eq(gv_%s, sp_box_int(%dLL)) || " : " && (gv_%s != %dLL || ",
+               lv->cell->name, lv->disp[i].n);
+    emit_selector_test(c, lv->disp[i].selector, NULL, -1, b);
+    buf_puts(b, ")");
+  }
+}
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
   const char *selector = undefined ? NULL : cplan_conditional_entry_selector(c, mi);
   if (selector) {
@@ -20693,8 +20705,8 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
   int boxed = vr->boxed, named = vr->named, any_class = vr->any_class;
   const char *vnm = vr->vnm, *cname = vr->cname;
   const char *kind = vis == SP_VIS_PRIVATE ? "private" : "protected";
-  const LocalVar *live_g = (!guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE)
-                             ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
+  CplanTopLive lv;
+  int live_g = !guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE && cplan_top_def_live(c, id, vnm, &lv);
   /* a module Object includes answers the call until the def runs: the private method's error once the cell
      says it has, else the call as the lookup finds it then (the refusal raises and never answers, so it runs
      for its effect ahead of the call, which keeps the expression's value and C type) */
@@ -20706,8 +20718,7 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
     emit_expr(c, id, &call);
     g_vis_skip_call = sv;
     buf_puts(b, "((");
-    buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL",
-               live_g->name);
+    emit_top_def_live_test(c, &lv, b);
     buf_printf(b, " ? (void)%s : (void)0), %s)", refuse.p, call.p);
     free(refuse.p); free(call.p);
     return;
@@ -20718,17 +20729,17 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
   if (boxed) {
     /* (a BasicObject reaches no Object method: undefined method's error;
        a late top-level def not yet defined: undefined method's error) */
-    if (any_class && live_g)
-      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
-                      ? "(sp_poly_kind_of_builtin(_t%d, \"Object\") && !sp_poly_eq(gv_%s, sp_box_int(0LL))) ? "
-                      : "(sp_poly_kind_of_builtin(_t%d, \"Object\") && gv_%s != 0LL) ? ",
-                 tv, live_g->name);
+    if (any_class && live_g) {
+      buf_printf(b, "(sp_poly_kind_of_builtin(_t%d, \"Object\") && ", tv);
+      emit_top_def_live_test(c, &lv, b);
+      buf_puts(b, ") ? ");
+    }
     else if (any_class) buf_printf(b, "sp_poly_kind_of_builtin(_t%d, \"Object\") ? ", tv);
-    else if (live_g)
-      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
-                      ? "(!sp_poly_eq(gv_%s, sp_box_int(0LL))) ? "
-                      : "(gv_%s != 0LL) ? ",
-                 live_g->name);
+    else if (live_g) {
+      buf_puts(b, "(");
+      emit_top_def_live_test(c, &lv, b);
+      buf_puts(b, ") ? ");
+    }
     emit_vis_msg_boxed(vis, vnm, tv, args.p, b);
     if ((any_class || live_g) && staged) buf_printf(b, " : sp_nomethod_msg_args(\"%s\", _t%d, %s)", vnm, tv, args.p);
     else if (any_class || live_g) buf_printf(b, " : sp_nomethod_msg(\"%s\", _t%d)", vnm, tv);
@@ -20737,11 +20748,11 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
     char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ", kind, vnm);
     char uhead[200]; snprintf(uhead, sizeof uhead, "undefined method '%s' for an instance of ", vnm);
     buf_puts(b, staged ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
-    if (live_g)
-      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
-                      ? "(!sp_poly_eq(gv_%s, sp_box_int(0LL)) ? "
-                      : "(gv_%s != 0LL ? ",
-                 live_g->name);
+    if (live_g) {
+      buf_puts(b, "(");
+      emit_top_def_live_test(c, &lv, b);
+      buf_puts(b, " ? ");
+    }
     if (named)
       buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s\")[1])", kind, vnm, cname);
     else if (!(vcid >= 0 && anon_class_text(c, vcid, NULL, head, b)))
@@ -20898,18 +20909,17 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   free(rv.p); free(av.p);
   {
     TyKind vrt = repr_as_ty(c, id);
-    const LocalVar *live_g = (!guard && at_main && vis == SP_VIS_PRIVATE)
-                               ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
+    CplanTopLive lv;
+    int live_g = !guard && at_main && vis == SP_VIS_PRIVATE && cplan_top_def_live(c, id, vnm, &lv);
     char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
                              vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
     buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
     /* nil is named as nil, as CRuby names it */
     int for_nil = !at_main && vcid == comp_core_class(c, CORE_NILCLASS);
     if (live_g) {
-      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED
-                      ? "(!sp_poly_eq(gv_%s, sp_box_int(0LL)) ? "
-                      : "(gv_%s != 0LL ? ",
-                 live_g->name);
+      buf_puts(b, "(");
+      emit_top_def_live_test(c, &lv, b);
+      buf_puts(b, " ? ");
       buf_printf(b, "(&(\"\\xff\" \"private method '%s' called for main\")[1]) : "
                     "(&(\"\\xff\" \"undefined method '%s' for main\")[1])))",
                  vnm, vnm);
@@ -21092,11 +21102,11 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   free(ob.p);
   /* (a private top-level def the run has not made yet refuses nothing: the dispatch finds what answers
      before it, a module Object includes, or raises undefined method) */
-  { const LocalVar *live_g = c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE
-                               ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
-    if (live_g)
-      buf_printf(b, repr_slot_kind(c, live_g) == RK_BOXED ? " && !sp_poly_eq(gv_%s, sp_box_int(0LL))" : " && gv_%s != 0LL",
-                 live_g->name); }
+  CplanTopLive lv;
+  if (c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE && cplan_top_def_live(c, id, vnm, &lv)) {
+    buf_puts(b, " && ");
+    emit_top_def_live_test(c, &lv, b);
+  }
   /* (a BasicObject reaches no Object method) */
   buf_printf(b, " && sp_poly_kind_of_builtin(_t%d, \"Object\")) { ", tv);
   emit_vis_raise_boxed(vis, vnm, tv, b);
@@ -23788,7 +23798,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   /* a public top-level def is Object's method, which CRuby runs on this receiver */
   if (recv >= 0 && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) {
     int vis = cplan_top_def_vis(c, id, name);
-    if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) refuse_top_def_on_other_self(c, id, name);
+    /* (nor a private one the run may not have made yet, whose visibility answers -1: closed to the call either way) */
+    if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED && !cplan_top_def_closed(c, id, name)) refuse_top_def_on_other_self(c, id, name);
   }
   /* `m & 1`, `m | x`, `m ^ x` on a typed receiver that may be nil (a String, a Hash or nil; an Array or nil for
      `^`): its class has no such method, and NilClass's answers for nil (false, and the argument's truth), as
@@ -32607,10 +32618,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
       /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry
          raises naming main, so the raise where its version cell is still unset names this self) */
-      const LocalVar *lg = ecls0 >= 0 ? cplan_top_def_live_cell_var(c, id, bn0) : NULL;
-      if (lg) {
+      CplanTopLive lv;
+      if (ecls0 >= 0 && cplan_top_def_live(c, id, bn0, &lv)) {
         buf_puts(b, "((");
-        buf_printf(b, repr_slot_kind(c, lg) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lg->name);
+        emit_top_def_live_test(c, &lv, b);
         buf_puts(b, ") ? (");
         emit_method_call(c, id, b);
         buf_puts(b, ") : (");

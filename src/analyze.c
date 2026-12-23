@@ -53157,6 +53157,9 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
   AN_STEP_V("desugar_define_method_numbered_params", desugar_define_method_numbered_params(c));   /* ...and the blocks the two rows above made */
+  /* (and its dead rescue LoadError dropped once here, ahead of the scope walk: a module_function of a method one
+     def of which is in the clause took the clause's for a second live def and was refused) */
+  desugar_dead_load_error_rescue(c);
   /* (a define_method of another module's method is a def by now) */
   AN_STEP_V("desugar_rescued_module_function", desugar_rescued_module_function(c));   /* begin; def h; rescue; def h; end; module_function :h -> def self.h beside each, private :h */
   lower_run(c, &lc, LW_DEFINE_METHOD_CAPTURES);     /* class body local a define_method reads -> a global */
@@ -55185,6 +55188,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_record_value_aliases", desugar_record_value_aliases(c));
     ch |= AN_PASS("desugar_core_initialize_calls", desugar_core_initialize_calls(c));   /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
     ch |= AN_PASS("desugar_random_number_calls", desugar_random_number_calls(c));   /* Random.random_number(10) -> Random.rand(10) */
+    ch |= AN_PASS("desugar_dead_load_error_rescue", desugar_dead_load_error_rescue(c));   /* begin; true; K = ::A; rescue LoadError; K = ::B; end -> begin; true; K = ::A; end */
     ch |= AN_PASS("desugar_class_value_builtin_cmethod", desugar_class_value_builtin_cmethod(c));   /* k.now on a boxed Time -> k.equal?(Time) ? Time.now : k.now */
     ch |= AN_PASS("desugar_class_value_class_eval", desugar_class_value_class_eval(c));   /* k.class_eval { } on a Class value -> k.instance_eval { } */
     ch |= AN_PASS("desugar_symbol_string_methods", desugar_symbol_string_methods(c));    /* :sym.match(re) -> :sym.to_s.match(re) */

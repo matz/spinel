@@ -1751,6 +1751,7 @@ int desugar_builtin_alias_calls(Compiler *c);
 int desugar_core_initialize_calls(Compiler *c);
 int desugar_random_number_calls(Compiler *c);
 int desugar_rescued_module_function(Compiler *c);
+int desugar_dead_load_error_rescue(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);

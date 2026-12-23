@@ -434,9 +434,20 @@ static void fx_global_init(void) {
     { "RUBY_COPYRIGHT", FX_RUBY_COPYRIGHT },
     { "RUBY_DESCRIPTION", FX_DESCRIPTION },
   };
-  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++)
-    fx_const_set(L.object, sp_sym_intern(engine[i][0]), fx_frozen_cstr(engine[i][1]));
+  /* a host build's kernel that reopens Ruby has its class already, with the entries (fx_host_init) */
+  FxClass *ruby_mod = NULL;
+  for (int i = 0; i < L.nbuiltins && !ruby_mod; i++)
+    if (!strcmp(L.builtins[i]->name, "Ruby")) ruby_mod = L.builtins[i];
+  if (!ruby_mod) ruby_mod = fx_class_new("Ruby", 1, NULL, NULL);
+  fx_const_set(L.object, sp_sym_intern("Ruby"), fx_class_box(ruby_mod));
+  for (size_t i = 0; i < sizeof engine / sizeof engine[0]; i++) {
+    sp_RbVal val = fx_frozen_cstr(engine[i][1]);
+    SP_GC_ROOT_RBVAL(val);
+    fx_const_set(L.object, sp_sym_intern(engine[i][0]), val);
+    fx_const_set(ruby_mod, sp_sym_intern(engine[i][0] + 5), val);
+  }
   fx_const_set(L.object, sp_sym_intern("RUBY_PATCHLEVEL"), sp_box_int(0));
+  fx_const_set(ruby_mod, sp_sym_intern("PATCHLEVEL"), sp_box_int(0));
   fx_builtin_consts();
   /* the modules that a nonblocking error includes, which the class table
      of the runtime does not name */

@@ -180,3 +180,8 @@ end
 # A thread at the top level: the init of the kernel starts the scheduler,
 # as a server does, before Fluxpinel starts (src/fiber.c, fx_sched_start)
 FxKernel::STARTED = Thread.new { :started }.value
+
+# CRuby's Ruby module, which the kernel opens again (test/host/ruby_reopen.rb)
+module Ruby
+  def self.kernel_probe(n) = "kernel #{n}"
+end

@@ -41163,6 +41163,14 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     }
   }
   changed |= ivar_nullable_across_parents(c);
+  /* an ivar remove_instance_variable names reads nil after the removal */
+  ANameHash removed = {0};
+  for (int i = 0; i < c->pres.n; i++)
+    if (c->pres.flags[i] & PRES_REMOVED) anh_add(&removed, c->pres.names[i]);
+  for (int k = 0; removed.n && k < c->nclasses; k++)
+    for (int iv = 0; iv < c->classes[k].nivars; iv++)
+      if (anh_has(&removed, c->classes[k].ivars[iv])) changed |= ivar_slot_mark_nullable(&c->classes[k], iv);
+  anh_free(&removed);
   return changed;
 }
 

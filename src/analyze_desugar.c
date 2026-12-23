@@ -26793,6 +26793,21 @@ static int fwd_caller_channels(const NodeTable *nt, const char *name, int want, 
   return shape & want;
 }
 
+/* The keyword and block channels a call of a missing method may hand a
+   method_missing: the call spells another name, so these are the ones any
+   call of the program uses */
+static int fwd_missing_channels(const NodeTable *nt) {
+  int shape = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", 0)) == SP_LIB_BUILTIN) continue;
+    if (nt_ref(nt, id, "block") >= 0) shape |= 4;
+    int ac;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (nt_argv_kwh(nt, av, ac) >= 0) shape |= 2;
+    if (shape == 6) break;
+  }
+  return shape;
+}
 /* a name whose builtin takes any arguments: a proc's call, a send */
 static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
@@ -28909,6 +28924,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
      program-sized array on the C stack overflows it on a large input. One
      buffer serves every forwarder, allocated at the first. */
   int *calls = NULL;
+  int missing = -1;   /* (fwd_missing_channels, asked once for the pass) */
   for (int def = 0; def < n0; def++) {
     if (nt_kind(nt, def) != NK_DefNode) continue;
     int pn = nt_ref(nt, def, "parameters");
@@ -29002,7 +29018,11 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
            here makes a zero-argument builtin look like a unary call. */
         if (arity == -2 && !nlead && (is_to_integer(dname) || is_numeric_conversion(dname)))
           arity = 0;
-        if (arity < 0 && via) {
+        if (via && sp_streq(dname, "method_missing")) {
+          if (missing < 0) missing = fwd_missing_channels(nt) | fwd_caller_channels(nt, dname, 6, 0);
+          sh = 1 | missing;
+        }
+        else if (arity < 0 && via) {
           /* A callee that takes anything and sorts it out itself -- a proc's
              `.call`, a `__send__` (the deprecation proxy's method_missing),
              an instance_exec handing it to its block (activerecord's

@@ -20,3 +20,8 @@ ArgumentError: comparison of Symbol with 0 failed
 NoMethodError: undefined method '>' for true
 ArgumentError: comparison of String with 0 failed
 ArgumentError: comparison of Symbol with 0 failed
+false
+true
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of Symbol with 0 failed
+NoMethodError: undefined method '>' for true

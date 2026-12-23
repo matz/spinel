@@ -12688,8 +12688,9 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
     /* a call whose raise stages self as its receiver (emit_missing_raise) */
     if (cplan_bare_raise_names_self(c, id)) return 1;
     /* a top-level def the run may not have made yet: where it has not, the
-       raise names self (emit_call_inner's cplan_top_def_live_cell_var arm) */
-    if (class_id >= 0 && nm && cplan_top_def_live_cell_var(c, id, nm)) return 1;
+       raise names self (emit_call_inner's cplan_top_def_live arm) */
+    CplanTopLive lv;
+    if (class_id >= 0 && nm && cplan_top_def_live(c, id, nm, &lv)) return 1;
     /* an attr_reader is not a method in the chain -- it reads the ivar
        directly off self, which the body needs captured all the same (#3750) */
     if (nm && call_attr_target(c, id, class_id, nm, CT_ATTR, NULL)) return 1;

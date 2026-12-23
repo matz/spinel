@@ -971,13 +971,14 @@ static int cplan_top_lone_vis(Compiler *c, const char *name, int sg, int *cell) 
 }
 /* Has main's def of `name` surely run where call `call` runs, as its one
    version, never to be undefined again? Placed in the load, the record's
-   own answer, no condition between; with no place, at every state of the
-   statements it may run in (cplan_root_def_ran). */
+   own answer, no condition between, and no conditional def's dispatcher,
+   live only where an arm's branch ran (LrDef.arm1); with no place, at
+   every state of the statements it may run in (cplan_root_def_ran). */
 static int cplan_top_def_surely_live(Compiler *c, int call, const char *name) {
   const LrDef *d = NULL;
   LoadPoint p = elab_point_of(c, call);
   if (p.region < 0) return cplan_root_def_ran(c, call, -1, name);
-  return elab_method_at(c, -1 /* main */, name, 0, p, &d) == ELAB_YES && d && !d->may;
+  return elab_method_at(c, -1 /* main */, name, 0, p, &d) == ELAB_YES && d && !d->may && !d->arm1;
 }
 /* Is main's history of `name` a private top-level def (no Object twin, no
    builtin on Object/Kernel/BasicObject, no `undef`) whose version cell *cell
@@ -26223,13 +26224,17 @@ static int object_protected_open(Compiler *c, int id) {
    load (a method body, a closure), as the record proves it: at every
    state of the statements it may run in (ct_every_span)? One that may run
    before every def finds none there: its NoMethodError is the undefined
-   method's, not a private one's. */
+   method's, not a private one's. A conditional def's dispatcher (arm1)
+   makes the method only where an arm's branch ran, which its selector
+   tells at run time: no proof. */
 static int cplan_root_def_ran(Compiler *c, int call, int k, const char *name) {
   const LrDef *ds[8];
   int framed = elab_plan_enter(c, call);
   int n = ct_every_span(c, call, k >= 0 ? k : -1 /* main */, name, 0, ds, 8, NULL);
   if (framed) elab_plan_leave(c);
-  return n > 0;
+  for (int i = 0; i < n && i < 8; i++)
+    if (!ds[i]->arm1) return 1;
+  return 0;
 }
 /* Root k's visibility vis of `name` as call `call` meets it: a protected
    one of Object's, Kernel's or main's is open wherever self is an Object,
@@ -31705,14 +31710,25 @@ static void ver_vcall_twins(Compiler *c) {
   }
   free(vn);
 }
+/* Does a call of `name` that enforces visibility run on cls (side sg) where no method_missing of the program's takes it
+   (the owner's answer at the call, cplan_mm_lowers): none in the program, or one that has surely not run there */
+static int ver_face_unhooked(Compiler *c, int cls, int sg, const char *name) {
+  MmOwner o = cplan_mm_owner(c, -1, cls, sg);
+  if (o.kind == MM_NONE) return 1;
+  if (o.kind != MM_HOOK) return 0;
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
+    if (cplan_call_enforces_vis(c, id) && !cplan_mm_lowers(cplan_mm_owner_run(c, id, cls, sg))) return 1;
+  return 0;
+}
 /* The private face twin of a class's or module's conditional def's dispatcher (desugar_conditional_defs,
    cond_raise_els) of which some arm is a private version and none one of another visibility than public, for a call
    that enforces visibility (ver_face_called): a clone whose arm of such a version raises the private method's
    NoMethodError, its else arm the NoMethodError of no method and other arms the dispatcher's, over the dispatcher's
    cells (twin_arms), as the open history's face twin is (ver_named_face_twin). Not main's: its root lookup reads the
-   history's cell (cplan_top_def_live_cell). Not where a method_missing answers the call (cplan_mm_owner): the
-   dispatcher then calls it for every arm as CRuby does for a private method, and the hook's super tells the private
-   method by the table, which answers as if the def ran. Such a call binds it (ver_face_twin_of), and it is an entry of that face
+   history's cell (cplan_top_def_live_cell). Not where a method_missing of the program's takes every such call
+   (ver_face_unhooked): the dispatcher then calls it for every arm as CRuby does for a private method, and the hook's
+   super tells the private method by the table, which answers as if the def ran; a call the hook takes where it has
+   run is lowered to it ahead of the twin. Such a call binds it (ver_face_twin_of), and it is an entry of that face
    (VerEntry.face), so the call takes no raise of the visibility the table gives the name as if the def ran
    (cplan_guarded_call_visibility): the cells tell the run's. A module's dispatcher is copied to each class that
    includes it and to its own class side under `extend self` (origin_module_ci), the copies sharing its def node:
@@ -31733,7 +31749,7 @@ static void ver_disp_face_twins(Compiler *c) {
       int v = elab_version_vis(c, &vs[i]);
       priv = v == SP_VIS_PRIVATE ? 1 : v == SP_VIS_PUBLIC ? priv : -1;
     }
-    if (priv <= 0 || cplan_mm_owner(c, -1, cls, sg).kind != MM_NONE || !ver_face_called(c, name)) continue;
+    if (priv <= 0 || !ver_face_called(c, name) || !ver_face_unhooked(c, cls, sg, name)) continue;
     int def = nt_clone_subtree(nt, dn), st = ver_first_stmt(nt, nt_ref(nt, def, "body"));
     for (int i = 0; st >= 0 && nt_kind(nt, st) == NK_IfNode; st = nt_ref(nt, st, "subsequent"), i++) {
       if (elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE) continue;
@@ -33917,13 +33933,24 @@ int cplan_object_mixin_answers(Compiler *c, const char *name) {
         call_target(c, -1, k, name, CT_OWN, NULL) >= 0) return 1;
   return 0;
 }
-const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name) {
+/* See call_plan.h. */
+int cplan_top_def_live(Compiler *c, int call, const char *name, CplanTopLive *out) {
   char cell[32];
   int cid = -1;
-  if (!cplan_top_def_live_cell(c, call, name, &cid) || cid < 0) return NULL;
+  memset(out, 0, sizeof *out);
+  if (!cplan_top_def_live_cell(c, call, name, &cid) || cid < 0) return 0;
   ver_cell_name(cid, cell);
   const LocalVar *g = comp_gvar(c, cell + 1);
-  return g && !cplan_cell_dropped(c, g) ? g : NULL;
+  if (!g || cplan_cell_dropped(c, g)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
+  for (int i = 0; i < nv; i++) {
+    const char *sel = vs[i].v->arm1 ? cond_disp_selector(c->nt, vs[i].v->node) : NULL;
+    if (vs[i].v->arm1 && !sel) return 0;
+    if (sel) out->disp[out->nd].n = vs[i].n, out->disp[out->nd++].selector = sel;
+  }
+  out->cell = g;
+  return 1;
 }
 /* Are the arguments of visibility word wn names written as literals (Symbols, Strings, an Array of them), which
    run nothing as they are read? */

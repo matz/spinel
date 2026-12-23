@@ -31601,6 +31601,61 @@ int desugar_feature_hook_removes(Compiler *c) {
   return done;
 }
 
+/* The def a statement `c && (def m ...)` (`c and def m`) or `c || (def m ...)` of a class or module body makes when
+   its condition lets it run, -1 for another statement */
+static int and_or_def(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  if (k != NK_AndNode && k != NK_OrNode) return -1;
+  int r = nt_ref(nt, s, "right");
+  if (r >= 0 && nt_kind(nt, r) == NK_ParenthesesNode) {
+    int pb = nt_ref(nt, r, "body"), pn = 0;
+    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    r = pn == 1 ? ps[0] : -1;
+  }
+  if (r < 0 || nt_kind(nt, r) != NK_DefNode) return -1;
+  int rv = nt_ref(nt, r, "receiver");
+  return rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? r : -1;
+}
+/* `c && (def m ...)` as a statement of a class or module body whose value nothing reads (not the body's last) ->
+   `if c; def m ...; end` (`||`: `unless c`), the branch the conditional defs below choose an arm from, as they do the
+   if's: left as it was, the def was a version the run may make beside the arms of the others, and a module_function
+   over them asked for an arm the module did not have. */
+int desugar_and_or_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  const int *par = NULL;
+  for (int m = 0; m < n0; m++) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, m))) continue;
+    int body = class_def_body(nt, m), bn = 0;
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (!b) continue;
+    /* (the body's last statement too where the class's own value is dropped: a statement of the program, or one
+       ahead of another) */
+    par = nt_parents(nt);   /* (asked again after an edit: the map follows the tree) */
+    int ps = par[m], pn = 0, last = bn - 1;
+    const int *pb = ps >= 0 && nt_kind(nt, ps) == NK_StatementsNode ? nt_arr(nt, ps, "body", &pn) : NULL;
+    if (pb && (pb[pn - 1] != m || (par[ps] >= 0 && nt_kind(nt, par[ps]) == NK_ProgramNode))) last = bn;
+    for (int i = 0; i < last; i++) {
+      int s = b[i], d = and_or_def(nt, s);
+      if (d < 0) continue;
+      int or = nt_kind(nt, s) == NK_OrNode, pred = nt_ref(nt, s, "left");
+      int ifn = fwd_new_node_like(nt, s, or ? "UnlessNode" : "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", pred);
+      int st = ast_stmts(nt, &d, 1);
+      nt_copy_loc(nt, st, d);
+      nt_node_set_ref(nt, ifn, "statements", st);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+      memcpy(nb, b, sizeof(int) * (size_t)bn);
+      nb[i] = ifn;
+      nt_node_set_arr(nt, body, "body", nb, bn);
+      free(nb);
+      b = nt_arr(nt, body, "body", &bn);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;

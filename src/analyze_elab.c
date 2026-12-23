@@ -26986,6 +26986,54 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
   ids[0] = rz;
   lr_span_add(out, ids, 1, NULL, NULL);
 }
+/* The spliced copy `clone` of hook def dn's body, with what the hook's other
+   parameters take ahead of it: the mixin passes only the class, so an
+   optional parameter or a keyword takes its default, a rest an empty Array
+   and a keyword rest an empty Hash (CRuby's call binds them so). */
+static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
+  int ps = nt_ref(nt, dn, "parameters");
+  if (ps < 0) return clone;
+  int on = 0, kn = 0;
+  const int *os = nt_arr(nt, ps, "optionals", &on);
+  const int *ks = nt_arr(nt, ps, "keywords", &kn);
+  int *w = sp_xmalloc(sizeof(int) * (size_t)(on + kn + 2)), n = 0, none = 0;
+  for (int i = 0; i < on + kn; i++) {
+    int pn = i < on ? os[i] : ks[i - on], dv = nt_ref(nt, pn, "value");
+    const char *nm = nt_str(nt, pn, "name");
+    if (!nm || dv < 0) continue;   /* (a required keyword: the call raises, which no splice says) */
+    int wr = lr_made(nt, pn, "LocalVariableWriteNode");
+    nt_node_set_str(nt, wr, "name", nm);
+    nt_node_set_int(nt, wr, "depth", 0);
+    nt_node_set_ref(nt, wr, "value", nt_clone_subtree(nt, dv));
+    w[n++] = wr;
+  }
+  const char *rk[2] = { "rest", "keyword_rest" }, *rt[2] = { "ArrayNode", "HashNode" };
+  for (int q = 0; q < 2; q++) {
+    int rp = nt_ref(nt, ps, rk[q]);
+    const char *nm = rp >= 0 ? nt_str(nt, rp, "name") : NULL;
+    if (!nm) continue;
+    int e = lr_made(nt, rp, rt[q]), wr = lr_made(nt, rp, "LocalVariableWriteNode");
+    nt_node_set_arr(nt, e, "elements", &none, 0);
+    nt_node_set_str(nt, wr, "name", nm);
+    nt_node_set_int(nt, wr, "depth", 0);
+    nt_node_set_ref(nt, wr, "value", e);
+    w[n++] = wr;
+  }
+  if (n) {
+    int bn = 0;
+    const int *bb = nt_kind(nt, clone) == NK_StatementsNode ? nt_arr(nt, clone, "body", &bn) : NULL;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + bn + 1));
+    memcpy(nb, w, sizeof(int) * (size_t)n);
+    if (bb) memcpy(nb + n, bb, sizeof(int) * (size_t)bn);
+    else nb[n] = clone, bn = 1;
+    if (!bb) clone = lr_made(nt, clone, "StatementsNode");
+    nt_node_set_arr(nt, clone, "body", nb, n + bn);
+    free(nb);
+  }
+  free(w);
+  return clone;
+}
+
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -27037,8 +27085,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (sole) d = sole;
   int dn = d ? d->node : -1;
   /* spliced: the module's own `def self.<hook>(base)` or `class << self` /
-     `class << M` `def <hook>(base)`, one required parameter (a keyword or a
-     block parameter beside it is ignored: the mixin passes neither) */
+     `class << M` `def <hook>(base)`, one required parameter (the mixin
+     passes no other argument and no block: an optional parameter or a
+     keyword beside it takes its default, lr_hook_param_defaults) */
   int ps = dn >= 0 && nt_kind(nt, dn) == NK_DefNode ? nt_ref(nt, dn, "parameters") : -1, rn = 0;
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   const LrStmt *ds = dn >= 0 ? lr_stmt_of(c->lrec, dn) : NULL;
@@ -27172,6 +27221,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  clone = lr_hook_param_defaults(nt, dn, clone);
   /* (a statement that mixes in several modules fires their hooks in turn,
      the last module's first, before the walk records any: a guard of one may
      ask after another's include, so only a lone module's hook is folded;

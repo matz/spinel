@@ -5286,6 +5286,11 @@ static SP_O0_INLINE int sp_poly_numeric_obj_f(sp_RbVal v, sp_float *f) {
    any non-numeric raises TypeError -- where the lenient sp_poly_to_f coerced
    nil to 0.0 and a String cast was a C compile error. */
 sp_float sp_num_to_f(sp_RbVal v);
+/* Math.log, .log2, .log10 and .log(x, base) of a value that may be a Bignum */
+sp_float sp_poly_math_log(sp_RbVal v);
+sp_float sp_poly_math_log2(sp_RbVal v);
+sp_float sp_poly_math_log10(sp_RbVal v);
+sp_float sp_poly_math_log_base(sp_RbVal v, sp_RbVal base);
 /* Math.sqrt of a boxed value: a Complex returns a Complex (rb_math_sqrt) */
 static inline sp_RbVal sp_poly_math_sqrt(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return sp_box_complex(sp_complex_math_sqrt(sp_poly_as_complex(v)));

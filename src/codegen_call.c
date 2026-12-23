@@ -17291,10 +17291,10 @@ void emit_math_arg(Compiler *c, int node, Buf *out) {
     buf_puts(out, "sp_bigint_to_double("); emit_expr(c, node, out); buf_puts(out, ")");
     return;
   }
-  /* a Complex has no real conversion for a Math function: RangeError (#2571) */
+  /* a Complex converts by its #to_f: RangeError unless its imaginary part is
+     an exact zero (#2571) */
   if (t == TY_COMPLEX) {
-    buf_puts(out, "((void)("); emit_expr_for_effect(c, node, out);
-    buf_puts(out, "), (sp_raise_cls(\"RangeError\", \"can't convert Complex into Float\"), 0.0))");
+    buf_puts(out, "sp_complex_to_f("); emit_expr(c, node, out); buf_puts(out, ")");
     return;
   }
   buf_puts(out, "sp_num_to_f("); emit_boxed(c, node, out); buf_puts(out, ")");

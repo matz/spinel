@@ -1695,6 +1695,13 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   buf_printf(b, "sp_io_select(_t%d, _t%d, _t%d, _t%d); })", arrays[0], arrays[1], arrays[2], timeout);
   return 1;
 }
+/* May a Math argument be a Bignum at run time? An Integer slot, a Float and
+   a Rational convert to a double in range; a Bignum or a boxed value may be
+   past it. */
+static int math_arg_may_be_big(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return r.big || r.as_ty == TY_POLY;
+}
 
 int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* StringIO is a native-bound package class; .open is Ruby in the package. */
@@ -2114,6 +2121,18 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            sub-expression that hoists (an array-literal builder for `[..].max`)
            writes to g_pre AHEAD of this declaration rather than inline into
            the middle of it (#2453). */
+        if (math_arg_may_be_big(c, argv[0]) || math_arg_may_be_big(c, argv[1])) {
+          /* a Bignum past a Float's range is split, not read as Infinity */
+          for (int i = 0; i < 2; i++) {
+            Buf av; memset(&av, 0, sizeof av); emit_boxed(c, argv[i], &av);
+            emit_indent(g_pre, g_indent);
+            buf_printf(g_pre, "sp_RbVal _t%d = %s; ", i ? t1 : t0, av.p ? av.p : "sp_box_nil()"); free(av.p);
+            emit_gc_root_tmp(c, TY_POLY, i ? t1 : t0, g_pre);
+            buf_puts(g_pre, "\n");
+          }
+          buf_printf(b, "sp_poly_math_log_base(_t%d, _t%d)", t0, t1);
+          return 1;
+        }
         Buf a0; memset(&a0, 0, sizeof a0); emit_math_arg(c, argv[0], &a0);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_float _t%d = %s;\n", t0, a0.p ? a0.p : "0"); free(a0.p);
@@ -2148,6 +2167,10 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     BopMathOp mop = bop_math_lookup(name, argc);
     const char *mfn = mop != BMATH_NONE ? bop_math_c_fn(mop) : NULL;
+    if ((mop == BMATH_LOG || mop == BMATH_LOG2 || mop == BMATH_LOG10) && math_arg_may_be_big(c, argv[0])) {
+      buf_printf(b, "sp_poly_math_%s(", name); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
     if (mfn) {
       buf_printf(b, "%s(", mfn);
       emit_math_arg(c, argv[0], b);

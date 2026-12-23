@@ -1,6 +1,5 @@
 class body: NotImplementedError: spinel: Module#class_variables is not supported
 main: NotImplementedError: spinel: Kernel#local_variables is not supported
-main global: NotImplementedError: spinel: Kernel#global_variables is not supported
 eval false
 instance method: NotImplementedError: spinel: Kernel#private_methods is not supported
 class method: NotImplementedError: spinel: Kernel#local_variables is not supported
@@ -9,12 +8,12 @@ explicit Integer receiver: NotImplementedError: spinel: Kernel#singleton_methods
 eval false
 builtin class value: NotImplementedError: spinel: Module#instance_methods is not supported
 module value: NotImplementedError: spinel: Module#constants is not supported
-module function: NotImplementedError: spinel: Kernel.global_variables is not supported
+module function: NotImplementedError: spinel: Kernel.local_variables is not supported
 send: NotImplementedError: spinel: Kernel#local_variables is not supported
 not a NameError: NotImplementedError
 not a NoMethodError: NotImplementedError
 made public: NotImplementedError: spinel: Kernel#global_variables is not supported
-operand of a builtin arm: NotImplementedError: spinel: Kernel#global_variables is not supported
+operand of a builtin arm: NotImplementedError: spinel: Kernel#local_variables is not supported
 3
 block through new: answered
 1
@@ -26,10 +25,10 @@ name an alias adds: answered
 package method: answered
 pp method: NotImplementedError: spinel: Module#instance_method is not supported
 slice
-gap in a spliced block: NotImplementedError: spinel: Kernel#global_variables is not supported
+gap in a spliced block: NotImplementedError: spinel: Kernel#local_variables is not supported
 slice
 a
-gap in a String iterator's block: NotImplementedError: spinel: Kernel#global_variables is not supported
+gap in a String iterator's block: NotImplementedError: spinel: Kernel#local_variables is not supported
 pick 0
 block argument 0: NotImplementedError: spinel: Kernel#singleton_methods is not supported
 pick 1

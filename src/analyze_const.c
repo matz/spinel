@@ -475,7 +475,10 @@ void an_const_presence(Compiler *c) {
      the wrong NameError. A constant no read can reach before its
      assignment, only a `constants` listing, keeps its flag there: the
      listing leaves it out until it is assigned, as CRuby's does, and no
-     read tests it early. */
+     read tests it early. (One that a read may also reach first loses the
+     flag for the listing too: `P::K` after a loop that may not write K
+     leaves a listing before the loop naming K. Keeping it there needs a
+     flag of the listings' own, apart from the reads'.) */
   for (int i = 0; i < c->nconsts; i++)
     if (c->consts[i].const_early &&
         ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))

@@ -1,0 +1,45 @@
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+Range
+Range
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+"ZeroDivisionError: divided by 0"
+"ZeroDivisionError: divided by 0"
+"ZeroDivisionError: divided by 0"
+"ZeroDivisionError: divided by 0"
+"ZeroDivisionError: divided by 0"
+(0/1)
+Infinity
+"TypeError: not a real"
+"TypeError: not a real"
+"TypeError: not a real"
+"TypeError: not a real"
+"TypeError: not a real"
+"TypeError: not a real"
+"TypeError: not a real"
+"TypeError: not a real"
+(1+2i)
+(1+0.0i)
+true
+true
+"ArgumentError: bad value for range"
+"ArgumentError: bad value for range"
+true
+true
+"TypeError: not a real"
+[2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+[false, false, false, false, false, false, false]
+true
+2.5
+2
+1.5
+1.225
+TypeError
+"NoMethodError: undefined method '<=>' for an instance of Blank"
+5
+"ArgumentError: bad value for range"

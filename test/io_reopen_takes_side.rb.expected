@@ -1,0 +1,10 @@
+"ab"
+"xy\n"
+"piped"
+"<STDIN> can't change access mode from \"r\" to \"w\""
+"<STDOUT> can't change access mode from \"w\" to \"r\""
+"<STDERR> can't change access mode from \"w\" to \"r\""
+"<STDOUT> can't change access mode from \"w\" to \"r\""
+"<STDIN> can't change access mode from \"r\" to \"w\""
+"xy\n"
+done

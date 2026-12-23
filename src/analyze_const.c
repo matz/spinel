@@ -596,13 +596,23 @@ static int header_in_unplaced_file(Compiler *c, int ci) {
   int node = c->classes[ci].def_node;
   return node >= 0 && elab_point_from(c, node).region > 0;
 }
-/* Is a class/module header node conditional under a branch or loop (either
+/* Is header node in a block or a lambda, which may run no time however the
+   record places the call that takes it (`0.times { class K; end }`)? */
+static int header_in_block(Compiler *c, int node) {
+  const int *par = comp_parent_map(c);
+  for (int p = par[node]; p >= 0; p = par[p])
+    if (nt_is_block_kind(nt_kind(c->nt, p))) return 1;
+  return 0;
+}
+/* Is a class/module header node conditional under a branch, a loop or a
+   block or lambda (header_in_block) (either
    directly in its own file, e.g. `class K; end if flag`, or in a file loaded
    under a non-rescue branch)? Files loaded only inside a rescue clause keep
    the existing static load-model reachability behavior. */
 static int header_under_branch(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || !elab_point_may(c, node)) return 0;
+  if (node < 0 || header_in_block(c, node)) return node >= 0;
+  if (!elab_point_may(c, node)) return 0;
   const int *par = comp_parent_map(c);
   for (int v = node, p = par[v]; p >= 0; v = p, p = par[p]) {
     NodeKind k = nt_kind(nt, p);
@@ -628,6 +638,20 @@ static int header_under_branch(Compiler *c, int node) {
   }
   return 0;
 }
+/* Is header node in a body that runs later than its statement, if at all: a lambda's, or a block kept to run later
+   (`proc { class K; end }`, elab_block_runs)? The class is there once the body has run, and a read ahead of it
+   raises NameError, as one ahead of a header under a branch does */
+static int header_in_deferred_body(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = node >= 0 ? par[node] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+    if (k == NK_LambdaNode) return 1;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode && elab_block_runs(c, par[p]) == ELAB_BLK_LATER) return 1;
+  }
+  return 0;
+}
 int an_class_needs_presence(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   /* A builtin already exists; a later header only reopens it. */
@@ -643,6 +667,7 @@ int an_class_needs_presence(Compiler *c, int ci) {
   /* A method defined before a record builder can read the class before its assignment. */
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantWriteNode && (class_def_record(c->nt, node) >= 0 || elab_point_may(c, node))) return 1;
   if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_under_branch(c, node)) return 1;
+  if (node >= 0 && nt_is_class_or_mod_kind(nt_kind(c->nt, node)) && header_in_deferred_body(c, node)) return 1;
   return c->classes[ci].path_ns || header_in_unplaced_file(c, ci);
 }
 /* A class of the program's own that only plain headers (`class K`, `module
@@ -762,7 +787,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
        method or a proc made before it), or after one that may not have run
        (under a condition), asks its flag */
     LoadPoint rp = elab_point_from(c, id);
-    return rp.region >= 0 && (elab_point_may(c, def) || elab_cmp(rp, elab_point_of(c, def)) != PROG_AFTER) ? ci + 1 : 0;
+    return rp.region >= 0 && (elab_point_may(c, def) || header_in_block(c, def) || elab_cmp(rp, elab_point_of(c, def)) != PROG_AFTER) ? ci + 1 : 0;
   }
   /* a read the record places after the write completes reads the class,
      unless the write may not have run (under a condition, in a file loaded

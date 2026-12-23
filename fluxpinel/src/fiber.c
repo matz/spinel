@@ -25,6 +25,7 @@ typedef struct {
   const char *meth;
   int kw;                /* to_enum: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
+  unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
 } FxFiberData;
 
 static void fx_fiber_data_scan(void *p) {
@@ -55,7 +56,20 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->kind = kind;
   d->recv = sp_box_nil();
   d->meth = NULL;
+  d->is_waiter = 0;
   return d;
+}
+
+static void fx_thread_set_waiter(sp_RbVal thr, sp_int pid) {
+  sp_thread *t = (sp_thread *)thr.v.p;
+  if (t->fiber && t->fiber->user_data) ((FxFiberData *)t->fiber->user_data)->is_waiter = 1;
+  sp_Thread_tls_set(t, sp_sym_intern("pid"), sp_box_int(pid));
+}
+
+static int fx_is_waiter_thread(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_THREAD || !r.v.p) return 0;
+  sp_thread *t = (sp_thread *)r.v.p;
+  return t->fiber && t->fiber->user_data && ((FxFiberData *)t->fiber->user_data)->is_waiter;
 }
 
 /* The value that resume, Fiber.yield and the like pass: nil, the one
@@ -154,8 +168,29 @@ static void fx_sched_end(void) {
 }
 
 /* The exception object that Fiber#raise and Thread#raise inject: no
-   argument, a message, a class with an optional message, or an object. */
+   argument, a message, a class with an optional message, or an object,
+   plus an optional cause: keyword argument. */
 static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
+  int has_cause = 0;
+  sp_RbVal cause = sp_box_nil();
+  SP_GC_ROOT_RBVAL(cause);
+  sp_RbVal rest = sp_box_nil();
+  SP_GC_ROOT_RBVAL(rest);
+  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash) {
+    sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[argc - 1]);
+    sp_RbVal key = sp_box_sym(sp_sym_intern("cause"));
+    if (kw && sp_PolyPolyHash_has_key(kw, key)) {
+      cause = sp_PolyPolyHash_get(kw, key);
+      has_cause = 1;
+      /* the other keywords are one Hash argument, as CRuby passes them */
+      sp_PolyPolyHash *others = sp_PolyPolyHash_dup(kw);
+      rest = sp_box_obj(others, SP_BUILTIN_POLY_POLY_HASH);
+      sp_PolyPolyHash_delete(others, key);
+      if (others->len == 0) argc--;
+      else argv[argc - 1] = rest;
+    }
+    if (has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
+  }
   sp_RbVal e;
   if (argc == 0) {
     sp_RbVal m = fx_new_string((const uint8_t *)"unhandled exception", 19);
@@ -169,7 +204,15 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     e = argv[0];
   }
   if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception class/object expected");
-  return (sp_Exception *)e.v.p;
+  void *cz = NULL;
+  if (has_cause) {
+    if (cause.tag != SP_TAG_NIL && !fx_is_exc(cause)) sp_raise_cls("TypeError", "exception object expected");
+    cz = cause.tag == SP_TAG_NIL ? NULL : cause.v.p;
+  }
+  SP_GC_ROOT(cz);
+  sp_Exception *ex = (sp_Exception *)e.v.p;
+  SP_GC_ROOT(ex);
+  return sp_exc_prepare_cause(ex->cls_name, sp_exc_message(ex), ex, has_cause, cz);
 }
 
 /* The block of C that to_enum's method yields to: each value goes to the
@@ -187,15 +230,21 @@ static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
    (#<Enumerator: io:each_line(chomp: true)>); an empty set is no
    argument, as `**{}` passes none. Also the Enumerator of a builtin
    iterator with no block (IO#each_line, global.c). */
+/* The method and receiver of r where it is an Enumerator of to_enum, else NULL */
+static FxFiberData *fx_toenum_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  return d->kind == FX_FIB_TOENUM ? d : NULL;
+}
+
 /* each with a block on an Enumerator of to_enum: the method of the
    receiver with that block, as Enumerator#each calls it. The answer of
    the method is the answer of the call (`a.to_enum.each { }` is a). */
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
-  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
-  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
-  if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
-  FxFiberData *d = (FxFiberData *)e->gen_cap;
-  if (d->kind != FX_FIB_TOENUM) return 0;
+  FxFiberData *d = fx_toenum_data(r);
+  if (!d) return 0;
   SP_GC_ROOT(d);
   sp_PolyArray *args = sp_PolyArray_new();
   SP_GC_ROOT(args);
@@ -204,6 +253,36 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   *out = fx_send_b(d->recv, d->meth, (int)args->len, args->data, blk);
   L.kwhash = NULL;
   return 1;
+}
+
+/* (on the heap: a method that binds &b keeps a Proc of this block, which may be called after the call has
+   returned) */
+typedef struct {
+  FxProc *blk;   /* the block of with_index */
+  sp_int idx;
+} FxWithIndexCtx;
+
+static void fx_with_index_scan(void *p) { sp_gc_mark(((FxWithIndexCtx *)p)->blk); }
+
+static sp_RbVal fx_with_index_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxWithIndexCtx *wi = (FxWithIndexCtx *)ctx;
+  SP_GC_ROOT(wi);
+  sp_RbVal v = fx_fiber_pack(argc, argv);
+  SP_GC_ROOT_RBVAL(v);
+  return fx_y2(&wi->blk->b, v, sp_box_int(wi->idx++));
+}
+
+static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_toenum_data(r)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal pv = fx_block_proc(blk);
+  SP_GC_ROOT_RBVAL(pv);
+  FxWithIndexCtx *wi = (FxWithIndexCtx *)sp_gc_alloc(sizeof *wi, NULL, fx_with_index_scan);
+  SP_GC_ROOT(wi);
+  wi->blk = (FxProc *)pv.v.p;
+  wi->idx = from;
+  FxBlock wblk = { .cfn = fx_with_index_step, .ctx = wi };
+  return fx_toenum_each(r, &wblk, out);
 }
 
 typedef struct {
@@ -418,6 +497,8 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     }
     return 0;
   }
+  if (!strcmp(cn, "Thread") && FX_IS("each_caller_location"))
+    return fx_each_caller_location(argc, argv, blk, out);
   /* the main thread exists once the scheduler runs */
   if (!strncmp(cn, "Thread", 6)) fx_sched_start();
   if (!strcmp(cn, "Thread")) {
@@ -527,6 +608,14 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   return 0;
+}
+
+/* a thread made as the runtime makes it, for the waiter of Process.detach:
+   a Thread.new that the program redefines is not called */
+static sp_RbVal fx_thread_spawn(const FxBlock *blk) {
+  sp_RbVal out = sp_box_nil();
+  fx_fiber_class(fx_builtin("Thread"), "new", 0, NULL, blk, &out);
+  return out;
 }
 
 /* ---- an instance of a subclass of Thread::Queue or Thread::SizedQueue ---- */
@@ -649,6 +738,11 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_THREAD: {
     sp_thread *t = (sp_thread *)r.v.p;
+    if (FX_IS("pid") && fx_is_waiter_thread(r)) {
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = sp_Thread_tls_get(t, sp_sym_intern("pid"));
+      return 1;
+    }
     if (FX_IS("raise")) {
       sp_Exception *e = fx_fiber_exc(argc, argv);
       SP_GC_ROOT(e);
@@ -795,6 +889,8 @@ static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
     *out = sp_box_int(0);
     return 1;
   }
+  if (fx_timesub_of(argv[0]))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", fx_class_of(argv[0])->name));
   sp_float s = sp_poly_to_f(argv[0]);
   if (s < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
   FX_UNLOCKED(sp_sleep(s));

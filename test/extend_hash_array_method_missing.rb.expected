@@ -1,0 +1,20 @@
+[:gfoo, true, false, true, true]
+[:zork, 1, 2]
+[1, 2, 3]
+"zap"
+:nope
+[3, 1, 2, 9]
+:hello
+undefined method 'hello' for an instance of Hash
+FrozenError
+"can't modify frozen Array: [1]"
+FrozenError
+"can't modify frozen Hash: {a: 1}"
+true
+[:puts, 1]
+:any
+true
+"S"
+:gg
+0
+:still

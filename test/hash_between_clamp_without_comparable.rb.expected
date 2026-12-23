@@ -1,0 +1,6 @@
+NoMethodError: undefined method 'between?' for an instance of Hash
+NoMethodError: undefined method 'clamp' for an instance of Hash
+NoMethodError: undefined method 'between?' for an instance of Hash
+NoMethodError: undefined method 'clamp' for an instance of Hash
+:str
+:int

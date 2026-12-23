@@ -255,6 +255,7 @@ const char *sp_exc_cur_cls(void);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
 int sp_exc_cls_matches(const char *raised, const char *target);   /* lib/sp_exc.c */
 
 static inline sp_RbVal sp_box_nil(void) { sp_RbVal r; r.tag = SP_TAG_NIL; r.cls_id = 0; r.v.i = 0; return r; }
@@ -378,6 +379,7 @@ SP_TLS sp_Fiber *sp_fiber_current = NULL;              /* set by sp_fiber_worker
 #else
 SP_TLS sp_Fiber *sp_fiber_current = &sp_fiber_root;    /* extern: read by the generated TU */
 #endif
+SP_TLS unsigned char sp_main_asking_name;
 
 /* Adopt the calling OS thread's root fiber as its current coroutine. Called once
    per worker before it runs any green thread (worker 0 from sp_sched_init; helper
@@ -439,8 +441,111 @@ static void (*sp_fiber_fault_chain)(int) = 0;
 static void sp_fiber_fault_flush(void) {
   if (ftrylockfile(stdout) == 0) { fflush(stdout); funlockfile(stdout); }
 }
+/* ---- a call on nil that faulted (sp_sig_null_raise_fn) ---------------
+   A release build does not test a receiver it typed as an object, a Hash or
+   a Struct before using it, and nil is the NULL there: an @ivar read before
+   the method that assigns it has run faults on the first load or store
+   through it. CRuby raises NoMethodError, and so does this, from the fault,
+   under all of these:
+     - the address is within SP_NULL_WINDOW of NULL, above it (a field) or
+       below it (the GC header in front of an object): not a wild pointer;
+     - the kernel reports a fault of the address (SEGV_MAPERR / ACCERR,
+       BUS_ADRERR), not a protection trap: an x86-64 non-canonical address
+       comes as SI_KERNEL with si_addr 0;
+     - the faulting instruction is in the program's code or the runtime's
+       (sp_fiber_null_bounds): not libc (malloc, stdio and their locks),
+       a shared library, a C extension or a --link object;
+     - the runtime is not in a region a jump would leave half done
+       (sp_sig_fault_unsafe: a collection, a held runtime lock). The
+       allocator's slow path is not counted: its malloc is libc's, which
+       the text test leaves out, and counting it cost every refill.
+   The raise is the stack overflow's: plain stores and a longjmp, nothing
+   that allocates or locks, so it is safe from the handler. A fault in the
+   handler itself is not re-entered: SIGSEGV is blocked while it runs, and
+   the kernel ends the process. */
+#define SP_NULL_WINDOW ((uintptr_t)64 << 10)
+static uintptr_t sp_fiber_text_lo, sp_fiber_text_hi, sp_fiber_ext_lo, sp_fiber_ext_hi;
+static int sp_fiber_null_ok = 0;
+#if defined(__APPLE__)
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#endif
+#if (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
+/* (the C runtime's entry, first in the main text, after the cold, startup
+   and hot sections the linker gathers from every input) */
+extern char _start[] __attribute__((weak));
+#endif
+/* The code a fault on nil is raised out of: the program's and the
+   runtime's, [start of the main text, sp_fiber_text_end) less
+   [sp_fiber_ext_begin, sp_fiber_ext_end), the C from outside the program
+   (lib/textmark/sp_fiber_text_end.c has the link order). The start is
+   _start on ELF, below which lie every input's cold, startup and hot
+   sections, libc's and an extension's among them; on Mach-O it is the
+   start of __TEXT,__text. Each of the program's and the runtime's own
+   cold or startup functions falls below it too, and a fault there stays a
+   crash. A link without the three markers, with them out of that order,
+   or with malloc inside the range (libc linked in ahead of the end),
+   converts nothing. */
+static void sp_fiber_null_bounds(void) {
+  uintptr_t lo = 0;
+#if defined(__APPLE__) && (defined(__x86_64__) || defined(__arm64__) || defined(__aarch64__))
+  unsigned long sz = 0;
+  lo = (uintptr_t)getsectiondata(&_mh_execute_header, "__TEXT", "__text", &sz);
+#elif (defined(__linux__) || defined(__FreeBSD__)) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
+  lo = (uintptr_t)_start;
+#endif
+  uintptr_t xb = sp_fiber_text_marks[0], xe = sp_fiber_text_marks[1], hi = sp_fiber_text_marks[2];
+  uintptr_t m = (uintptr_t)(void *)&malloc;
+  if (!lo || !(lo < xb && xb < xe && xe < hi) || (m >= lo && m < hi)) return;
+  sp_fiber_text_lo = lo; sp_fiber_text_hi = hi;
+  sp_fiber_ext_lo = xb; sp_fiber_ext_hi = xe;
+  sp_fiber_null_ok = 1;
+}
+static uintptr_t sp_fiber_fault_pc(void *uctx) {
+  if (!uctx) return 0;
+  ucontext_t *uc = (ucontext_t *)uctx;
+  (void)uc;
+#if defined(__APPLE__) && defined(__x86_64__)
+  return (uintptr_t)uc->uc_mcontext->__ss.__rip;
+#elif defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
+  return (uintptr_t)__darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+#elif defined(__linux__) && defined(__x86_64__)
+  return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#elif defined(__linux__) && defined(__aarch64__)
+  return (uintptr_t)uc->uc_mcontext.pc;
+#elif defined(__FreeBSD__) && defined(__x86_64__)
+  return (uintptr_t)uc->uc_mcontext.mc_rip;
+#elif defined(__FreeBSD__) && defined(__aarch64__)
+  return (uintptr_t)uc->uc_mcontext.mc_gpregs.gp_elr;
+#elif defined(__linux__) && defined(__i386__)
+  return (uintptr_t)uc->uc_mcontext.gregs[REG_EIP];
+#elif defined(__FreeBSD__) && defined(__i386__)
+  return (uintptr_t)uc->uc_mcontext.mc_eip;
+#else
+  return 0;
+#endif
+}
+static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
+  if (!sp_sig_null_raise_fn || !sp_fiber_null_ok || !si || sp_sig_fault_unsafe) return 0;
+  if (sig == SIGSEGV) {
+#if defined(SEGV_MAPERR) && defined(SEGV_ACCERR)
+    if (si->si_code != SEGV_MAPERR && si->si_code != SEGV_ACCERR) return 0;
+#else
+    return 0;   /* (the wasi-libc shim has no fault codes) */
+#endif
+  } else {
+#ifdef BUS_ADRERR
+    if (si->si_code != BUS_ADRERR) return 0;
+#else
+    return 0;
+#endif
+  }
+  uintptr_t a = (uintptr_t)si->si_addr;
+  if (!(a < SP_NULL_WINDOW || a >= (uintptr_t)0 - SP_NULL_WINDOW)) return 0;
+  uintptr_t pc = sp_fiber_fault_pc(uctx);
+  return pc >= sp_fiber_text_lo && pc < sp_fiber_text_hi && !(pc >= sp_fiber_ext_lo && pc < sp_fiber_ext_hi);
+}
 static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
-  (void)uctx;
   sp_Fiber *f = sp_fiber_current;
   char *a = si ? (char *)si->si_addr : NULL;
   /* The thread's own stack ran past its end: the fault lands in the OS guard
@@ -473,6 +578,18 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
 #endif
     sp_stack_overflow_raise_fn();   /* returns only if no handler is armed */
   }
+  if (!thread_overflow && !fiber_overflow && sp_fiber_null_fault_here(sig, si, uctx)) {
+    sp_sig_unblock(SIGSEGV, SIGBUS);
+#ifdef __APPLE__
+    { extern int __sigreturn(void *, int, uintptr_t);
+      __sigreturn(NULL, 0x80000000 /* UC_RESET_ALT_STACK */, 0); }
+#endif
+    sp_sig_null_raise_fn();   /* returns only if no handler is armed */
+    /* uncaught: CRuby's report of it, and its status */
+    sp_fiber_fault_flush();
+    sp_fiber_fault_write(SP_NULL_FAULT_MSG " (NoMethodError)\n");
+    _exit(1);
+  }
   if (thread_overflow) {
     /* Nothing to rescue it: report it as the uncaught exception it is and
        leave, rather than letting the default disposition kill the process on
@@ -496,6 +613,11 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
 }
 #endif
 void (*sp_stack_overflow_raise_fn)(void) = 0;
+void (*sp_sig_null_raise_fn)(void) = 0;   /* (see sp_fiber_null_fault_here) */
+/* the addresses of the link's three markers (sp_fiber_ext_begin,
+   sp_fiber_ext_end, sp_fiber_text_end), each set by its own object's
+   constructor: 0 for one the link left out (lib/textmark/) */
+uintptr_t sp_fiber_text_marks[3];
 SP_TLS char *sp_thread_stack_lo = 0;
 SP_TLS char *sp_thread_stack_hi = 0;
 
@@ -602,6 +724,7 @@ static void sp_fiber_fault_arm(void) {
   /* the allocator's slow paths check the stack left through these */
   SP_ATOMIC_STORE(&sp_stack_headroom_low_fn, sp_stack_headroom_low, __ATOMIC_RELAXED);
   SP_ATOMIC_STORE(&sp_stack_too_deep_fn, sp_stack_too_deep, __ATOMIC_RELAXED);
+  sp_fiber_null_bounds();
   int sigs[2] = { SIGSEGV, SIGBUS };
   for (int i = 0; i < 2; i++) {
     struct sigaction cur;
@@ -1196,7 +1319,7 @@ static int sp_fiber_inject_next(sp_Fiber*f,struct sp_fiber_inj**out){
    first so a rescue/retry does not re-fire it. */
 /* (an exception raised into a wait ends it: sp_sched_wait_span's mark) */
 void sp_sched_wait_span(int on);
-static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
+static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise_inject(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
 
 /* Thread #kill / #raise support: the scheduler sets a pending inject on a target
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that

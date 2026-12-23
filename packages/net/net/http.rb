@@ -1334,9 +1334,13 @@ module Net
         proxy_tunnel if via_proxy
         begin
           context = OpenSSL::SSL::SSLContext.new
-          context.verify_mode = @verify_mode unless @verify_mode.nil?
-          context.verify_hostname = @verify_hostname unless @verify_hostname.nil?
-          context.cert_store = @cert_store
+          # CRuby's ssl_parameters: set_params with the settings the program gave, which leaves VERIFY_PEER and
+          # verify_hostname for the ones it did not
+          params = {}
+          params[:verify_mode] = @verify_mode unless @verify_mode.nil?
+          params[:verify_hostname] = @verify_hostname unless @verify_hostname.nil?
+          params[:cert_store] = @cert_store unless @cert_store.nil?
+          context.set_params(params)
           tls = OpenSSL::SSL::SSLSocket.new(@socket, context)
         rescue NameError
           raise "net/http: an https request needs the openssl package (require \"openssl\")"
@@ -1354,6 +1358,9 @@ module Net
           ready = step == :wait_readable ? IO.select([@socket], nil, nil, remaining) : IO.select(nil, [@socket], nil, remaining)
           raise OpenTimeout if ready.nil?
         end
+        # CRuby's: the name is checked unless verify_mode is VERIFY_NONE itself, so a mode such as 0.5, which
+        # OpenSSL takes as 0, checks it too
+        tls.post_connection_check(@address) if context.verify_mode != OpenSSL::SSL::VERIFY_NONE && context.verify_hostname
       end
       @fresh = true
       nil
@@ -1578,7 +1585,7 @@ module Net
     def proxy_uri
       return nil unless @proxy_from_env
       unless @proxy_uri_found
-        @proxy_uri = URI::HTTP.new("http", nil, address, port, "", nil, nil).find_proxy
+        @proxy_uri = URI::HTTP.new("http", nil, address, port, nil, "", nil, nil, nil).find_proxy
         @proxy_uri_found = true
       end
       @proxy_uri

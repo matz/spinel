@@ -39,13 +39,14 @@ static sp_RbVal mk_nil(void)        { sp_RbVal r; r.tag = SP_TAG_NIL;  r.cls_id 
 static sp_RbVal mk_bool(sp_bool b) { sp_RbVal r; r.tag = SP_TAG_BOOL; r.cls_id = 0; r.v.i = (b != 0); return r; }  /* full union word: bool equality reads v.i */
 static sp_RbVal mk_int(sp_int n)   { sp_RbVal r; r.tag = SP_TAG_INT;  r.cls_id = 0; r.v.i = n; return r; }
 static sp_RbVal mk_float(sp_float f){ sp_RbVal r; r.tag = SP_TAG_FLT;  r.cls_id = 0; r.v.f = f; return r; }
-/* A Complex part as Marshal writes it: an Integer part (no Float flag) that
-   fits the slot as an Integer, anything else as a Float */
-static sp_RbVal sp_mar_cplx_part(sp_float v, int is_f) {
-  if (!is_f && v == floor(v) && v >= -9223372036854775808.0 && v < 9223372036854775808.0 &&
-      (sp_float)(sp_int)(int64_t)v == v)
-    return mk_int((sp_int)(int64_t)v);
-  return mk_float(v);
+/* A Complex part as Marshal writes it, its own kind: an Integer, a Float,
+   or a Rational (a new boxed one, which the caller roots) */
+static sp_RbVal sp_mar_cplx_part(const sp_Complex *c, int im) {
+  unsigned fbit = im ? SP_CPLX_IM_F : SP_CPLX_RE_F, rbit = im ? SP_CPLX_IM_R : SP_CPLX_RE_R;
+  sp_CplxPart p = im ? sp_complex_im_part(*c) : sp_complex_re_part(*c);
+  if (c->fl & fbit) return mk_float(p.f);
+  if (c->fl & rbit) return sp_marshal_v.box_rational(p.r.num, p.r.den);
+  return mk_int(p.i);
 }
 static sp_RbVal mk_sym(sp_sym s)    { sp_RbVal r; r.tag = SP_TAG_SYM;  r.cls_id = 0; r.v.i = (sp_int)s; return r; }
 static sp_RbVal mk_strbuf(void *h)  { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id = SP_BUILTIN_STRBUF; r.v.p = h; return r; }
@@ -325,6 +326,7 @@ static int sp_mar_written(sp_mar_buf *b, void *ptr) {
     if (b->links[slot].ptr == ptr) return 1;
   return 0;
 }
+void sp_mar_remember(sp_mar_buf *b, void *ptr) { sp_mar_seen(b, ptr); }
 /* A Time, as CRuby's _dump writes it: `Iu:Time`, the record of its UTC civil
    fields (sp_time_mar_parts) with the years past them after it, and the
    instance variables beside the record (nano_num, nano_den, submicro,
@@ -584,8 +586,10 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         /* each part as its own kind, as CRuby writes it: an Integer part as
            an Integer, so Complex(1, 2) loads back as (1+2i), eql? to it */
-        sp_mar_w(b, sp_mar_cplx_part(sp_complex_re_f(*c), sp_complex_re_is_f(*c)));
-        sp_mar_w(b, sp_mar_cplx_part(sp_complex_im_f(*c), sp_complex_im_is_f(*c)));
+        sp_RbVal re = sp_mar_cplx_part(c, 0); SP_GC_ROOT_RBVAL(re);
+        sp_mar_w(b, re);
+        sp_RbVal im = sp_mar_cplx_part(c, 1); SP_GC_ROOT_RBVAL(im);
+        sp_mar_w(b, im);
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
         if (sp_mar_seen(b, v.v.p)) break;
@@ -613,6 +617,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
           if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_marshal_v.exceptions && sp_marshal_v.obj_dump && sp_marshal_v.obj_dump(b, v.cls_id, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
         }
         else if (v.cls_id >= 0) {  /* user object */
@@ -641,6 +646,19 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       sp_mar_long(b, (long)nwords);
       sp_mar_raw(b, (const char *)buf, outbytes);  /* LE, padded */
       if (buf != sbuf) free(buf);
+      break;
+    }
+    case SP_TAG_CLASS: {
+      /* (an id is no heap address: odd, so no object's link takes it) */
+      void *key = v.cls_id == SP_CLASS_BY_NAME ? (void *)v.v.s : (void *)(uintptr_t)(((uint64_t)(uint32_t)v.v.i << 3) | 1);
+      if (sp_mar_seen(b, key)) break;
+      if (!sp_marshal_v.cls_name) mar_raise("TypeError", "unsupported value for Marshal.dump");
+      int mod = 0;
+      const char *shown = "";
+      const char *cn = sp_marshal_v.cls_name(v, &mod, &shown);
+      if (!cn) mar_raise("TypeError", sp_sprintf("can't dump anonymous %s %s", mod ? "module" : "class", shown));
+      sp_mar_b(b, mod ? 'm' : 'c');
+      sp_mar_bytes(b, cn, sp_str_byte_len(cn));
       break;
     }
     default:
@@ -724,8 +742,8 @@ typedef struct sp_mar_rd_s {
 static sp_mar_rd *sp_mar_active = NULL;
 #ifdef SP_THREADS
 static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_MAR_LOCK()   pthread_mutex_lock(&sp_mar_lock)
-#define SP_MAR_UNLOCK() pthread_mutex_unlock(&sp_mar_lock)
+#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
+#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
 #else
 #define SP_MAR_LOCK()   ((void)0)
 #define SP_MAR_UNLOCK() ((void)0)
@@ -1106,6 +1124,32 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       }
       return inner;
     }
+    case 'c': case 'm': case 'M': {
+      long n = sp_mar_rlong(r);
+      if (n < 0 || (size_t)n > r->len - r->pos) {
+        mar_raise("ArgumentError", "marshal data too short");
+        return mk_nil();
+      }
+      int id = sp_mar_reg(r);
+      const char *cn = sp_str_from_bytes(r->s + r->pos, (size_t)n);
+      SP_GC_ROOT_STR(cn);
+      r->pos += (size_t)n;
+      sp_RbVal k = mk_nil();
+      int mod = 0;
+      if (!sp_marshal_v.cls_of_name || !sp_marshal_v.cls_of_name(cn, &k, &mod)) {
+        /* (CRuby names the path up to the first segment that names nothing, with the `::` after it) */
+        const char *e = cn;
+        while ((e = strstr(e, "::")) != NULL) {
+          const char *pre = sp_str_from_bytes(cn, (size_t)(e - cn));
+          if (!sp_marshal_v.cls_of_name || !sp_marshal_v.cls_of_name(pre, &k, &mod)) break;
+          e += 2;
+        }
+        mar_raise("ArgumentError", sp_sprintf("undefined class/module %.*s", (int)(e ? e - cn + 2 : (long)strlen(cn)), cn));
+      }
+      if (t == 'c' && mod) mar_raise("ArgumentError", sp_sprintf("%s does not refer to class", cn));
+      if (t == 'm' && !mod) mar_raise("ArgumentError", sp_sprintf("%s does not refer to module", cn));
+      return r->objs[id] = k;
+    }
     case 'C': return sp_mar_r_bsub(r, 0);
     case 'u': return sp_mar_r_user(r, 0);
     case '@': {
@@ -1116,15 +1160,26 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'U': {
       int id = sp_mar_reg(r);
       sp_RbVal sym = sp_mar_r(r);
-      sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
       const char *cn = (sym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)sym.v.i) : "";
-      sp_RbVal a0 = mk_nil(), a1 = mk_nil();
-      if (data.tag == SP_TAG_OBJ) { a0 = sp_json_aref_fn(data, 0); a1 = sp_json_aref_fn(data, 1); }
-      sp_RbVal v;
-      if (!strcmp(cn, "Complex")) v = sp_marshal_v.box_complex(poly_f(a0), poly_f(a1), (a0.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0) | (a1.tag == SP_TAG_FLT ? SP_CPLX_IM_F : 0));
-      else if (!strcmp(cn, "Rational")) v = sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
-      else { mar_raise("ArgumentError", "unsupported user class in Marshal.load"); v = mk_nil(); }
-      r->objs[id] = v; return v;
+      if (!strcmp(cn, "Complex") || !strcmp(cn, "Rational")) {
+        sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
+        sp_RbVal a0 = mk_nil(), a1 = mk_nil();
+        if (data.tag == SP_TAG_OBJ) { a0 = sp_json_aref_fn(data, 0); a1 = sp_json_aref_fn(data, 1); }
+        sp_RbVal v = !strcmp(cn, "Complex")
+          ? sp_marshal_v.box_complex(a0, a1)
+          : sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
+        r->objs[id] = v; return v;
+      }
+      if (!sp_marshal_v.user_load) {
+        mar_raise("ArgumentError", "unsupported user class in Marshal.load");
+        return mk_nil();
+      }
+      sp_RbVal v = sp_marshal_v.user_load(cn, mk_nil(), mk_nil());
+      SP_GC_ROOT_RBVAL(v);
+      r->objs[id] = v;
+      sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
+      sp_marshal_v.user_load(cn, v, data);
+      return v;
     }
     case 'S': {
       /* a Struct or Data: the class, then each member's name and value; a host

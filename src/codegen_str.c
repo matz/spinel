@@ -67,8 +67,13 @@ void str_box_handle_tmp(Buf *b, int tmp) {
   str_box_close(b);
 }
 
+/* Render a file-scope slot directly. The prefix and Ruby name together
+   can be longer than a fixed scratch buffer. */
+void str_read_named_handle(Buf *b, const char *prefix, const char *name) {
+  buf_printf(b, "sp_strbuf_read(%s%s)", prefix, name);
+}
 void str_read_handle(Buf *b, const char *h) {
-  buf_printf(b, "sp_strbuf_read(%s)", h ? h : "NULL");
+  str_read_named_handle(b, "", h ? h : "NULL");
 }
 void str_read_handle_tmp(Buf *b, int tmp) {
   buf_printf(b, "sp_strbuf_read(_t%d)", tmp);

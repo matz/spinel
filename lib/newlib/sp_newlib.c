@@ -92,8 +92,10 @@ SP_NEWLIB_WEAK char *realpath(const char *p, char *r) { (void)p; (void)r; errno 
 SP_NEWLIB_WEAK mode_t umask(mode_t m) { (void)m; return 022; }
 SP_NEWLIB_WEAK int access(const char *p, int m) { (void)p; (void)m; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK int lstat(const char *p, struct stat *st) { return stat(p, st); }
+#ifndef __PICOLIBC__
 SP_NEWLIB_WEAK ssize_t getline(char **b, size_t *n, FILE *fp) { return __getline(b, n, fp); }
 SP_NEWLIB_WEAK ssize_t getdelim(char **b, size_t *n, int d, FILE *fp) { return __getdelim(b, n, d, fp); }
+#endif
 
 SP_NEWLIB_WEAK DIR *opendir(const char *p) { (void)p; errno = ENOSYS; return NULL; }
 SP_NEWLIB_WEAK DIR *fdopendir(int fd) { (void)fd; errno = ENOSYS; return NULL; }

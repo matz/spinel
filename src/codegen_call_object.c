@@ -191,8 +191,7 @@ void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi
 int str_cmp_bound_foreign(Compiler *c, int n) {
   TyKind t = repr_as_ty(c, n);
   NodeKind k = nt_kind(c->nt, n);
-  return ty_is_object(t) || t == TY_POLY || t == TY_INT|| t == TY_FLOAT || t == TY_NIL || t == TY_BOOL || t == TY_SYMBOL ||
-         t == TY_BIGINT || t == TY_RANGE || ty_is_hash(t) || ty_is_array(t) || k == NK_ArrayNode || k == NK_HashNode;
+  return t == TY_POLY || k == NK_ArrayNode || k == NK_HashNode || (t != TY_STRING && !ty_is_unknown_or_void(t));
 }
 
 /* String#between?'s compare of the receiver _t<tv> with a String bound
@@ -373,7 +372,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        this path; between? was missing it (#3170). A class of the program
        that defines between? itself takes the call's dispatch instead, whose
        builtin arm comes back here. */
-    if (rt == TY_POLY && !user_defines_or_reads(c, name)) {
+    if ((rt == TY_POLY || (ty_is_hash(rt) && cplan_hash_comparable(c))) && !user_defines_or_reads(c, name)) {
       int ts = hoist_boxed_rooted(c, recv);
       int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
       /* nil has no #between?, and the checked comparison below would call it
@@ -879,7 +878,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     if (nrt == TY_CLASS) {
       int rci = class_recv_static_ci(c, recv);
       if (rci < 0) rci = self_class_static_ci(c, recv);
-      if (rci >= 0 && call_target(c, id, rci, name, CT_CMETHOD, NULL) >= 0) own_cm = 1;
+      if (rci >= 0 && cplan_has_method(c, id, rci, name, CT_CMETHOD)) own_cm = 1;
     }
     if (!own_cm && !ty_is_object(nrt)) nblk = resolve_forwarded_block(c, nblk);
     int nblk_fwd = (nblk != orig_blk);
@@ -1119,19 +1118,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         is_descendant(c, g_cg.self.emitting_class_id, ie_self_cls))
       ie_self_cls = g_cg.self.emitting_class_id;
   }
-  if (!ie_direct && recv >= 0 && nt_ref(nt, id, "block") >= 0 && ty_is_object(repr_as_ty(c, recv)))
-    ie_tramp = comp_trampoline_kind(c, call_target(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0, NULL));
-  /* a RECEIVERLESS call to a trampoline method inside an instance method:
-     self is the receiver (`go { ... }` where `def go(&b) = instance_exec(&b)`).
-     Without this the call lowers to the real method, whose body is the
-     unreachable stub, and the literal block is silently dropped. */
-  if (!ie_direct && !ie_tramp && recv < 0 && nt_ref(nt, id, "block") >= 0) {
-    Scope *trs = comp_scope_of(c, id);
-    if (trs && trs->class_id >= 0 && !trs->is_cmethod) {
-      ie_tramp = comp_trampoline_kind(c, call_target(c, id, trs->class_id, name, 0, NULL));
-      if (ie_tramp) ie_self_cls = trs->class_id;
-    }
-  }
+  if (!ie_direct)
+    ie_tramp = cplan_ie_trampoline(c, id, recv, name, &ie_self_cls);
   if (ie_direct || ie_tramp) {
     int blk = nt_ref(nt, id, "block");
     /* the block forwarded is the enclosing method's own, whose sites' blocks
@@ -1168,7 +1156,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     TyKind rtype = ie_self_cls >= 0 ? ty_object(ie_self_cls) : repr_as_ty(c, recv);
     if (blk >= 0 && ty_is_object(rtype) &&
-        (ie_tramp || call_target(c, id, ty_object_class(rtype), name, 0, NULL) < 0)) {
+        (ie_tramp || !cplan_has_method(c, id, ty_object_class(rtype), name, 0))) {
       int blk_body = nt_ref(nt, blk, "body");
       int ie_bn = 0; const int *ie_bb = blk_body >= 0 ? nt_arr(nt, blk_body, "body", &ie_bn) : NULL;
       int cls_id = ty_object_class(rtype);
@@ -1442,6 +1430,16 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else if (scalar_res) buf_printf(b, "_t%d", tres);
       else if (ie_call_repr.kind == RK_BOXED && (ty_is_nil_or_void(body_ty))) buf_puts(b, "sp_box_nil()");
+      /* a block whose last statement returns never answers here: the call
+         ends the method, and the value the C still wants after it is the
+         call's own type's (the receiver did not build where the method
+         answers another kind: `def m(b) = b.instance_exec { return 7 }`) */
+      else if (ie_bn > 0 && nt_kind(nt, ie_bb[ie_bn - 1]) == NK_ReturnNode) {
+        TyKind ct = repr_as_ty(c, id);
+        if (ct == rtype) buf_printf(b, "_t%d", tr);
+        else if (ty_is_nil_or_void(ct) || ct == TY_UNKNOWN) buf_puts(b, "0");
+        else emit_ie_param_default(c, ct, b);
+      }
       else buf_printf(b, "_t%d", tr);  /* statement use: value is the receiver */
       return 1;
     }
@@ -1477,6 +1475,177 @@ static int emit_cext_copy(Compiler *c, int recv, int cid, int freeze_mode, const
   return 1;
 }
 
+/* the supers a hook's def writes, the rewritten ones included */
+static NtWalkAction count_copy_super(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  /* (defined?(super) calls nothing) */
+  if (nt_kind(nt, id) == NK_DefinedNode) {
+    int v = nt_ref(nt, id, "value");
+    if (v >= 0 && nt_is_super_kind(nt_kind(nt, v))) return NT_WALK_SKIP;
+  }
+  if (nt_is_super_kind(nt_kind(nt, id)) || nt_int(nt, id, "copy_super_any", 0)) ++*(int *)ud;
+  return NT_WALK_CONTINUE;
+}
+
+/* Is copy hook scope s of the one shape run on a StringIO subclass's copy:
+   one required parameter (initialize_clone's `freeze:`, with a literal
+   default, beside it),
+   and a super of that parameter as the body's first statement, so the
+   binding's own copy is made ahead of anything done to the copy */
+static int stringio_copy_hook_shape(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int def = c->scopes[s].def_node;
+  if (def < 0 || nt_kind(nt, def) != NK_DefNode) return 0;
+  int ps = nt_ref(nt, def, "parameters");
+  if (ps < 0) return 0;
+  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  const int *req = nt_arr(nt, ps, "requireds", &nreq);
+  nt_arr(nt, ps, "optionals", &nopt);
+  nt_arr(nt, ps, "posts", &npost);
+  const int *kw = nt_arr(nt, ps, "keywords", &nkw);
+  if (nreq != 1 || nopt || npost || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
+      nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, req[0]) != NK_RequiredParameterNode) return 0;
+  for (int k = 0; k < nkw; k++) {
+    if (!sp_streq(c->scopes[s].name, "initialize_clone") || nt_kind(nt, kw[k]) != NK_OptionalKeywordParameterNode ||
+        !sp_streq(nt_str(nt, kw[k], "name"), "freeze")) return 0;
+    /* (a default that runs code would run it on the copy ahead of super) */
+    NodeKind dk = nt_kind(nt, nt_ref(nt, kw[k], "value"));
+    if (dk != NK_NilNode && dk != NK_TrueNode && dk != NK_FalseNode) return 0;
+  }
+  /* (a second super would copy over what was done to the copy since the first) */
+  int supers = 0;
+  nt_walk_preorder(nt, def, count_copy_super, &supers);
+  if (supers != 1) return 0;
+  int body = nt_ref(nt, def, "body"), n = 0;
+  if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) {
+    const int *st = nt_arr(nt, body, "body", &n);
+    body = n > 0 ? st[0] : -1;
+  }
+  if (body < 0) return 0;
+  /* (desugar_copy_hook_supers marks the super it rewrote) */
+  if (nt_int(nt, body, "copy_super_node", 0)) return 1;
+  return nt_is_super_kind(nt_kind(nt, body)) && super_passes_copy_original(c, body, c->scopes[s].pnames[0]);
+}
+
+static int stringio_copy_hook_fn(Compiler *c, int id, int cid, const char *hook, int *defcls) {
+  int def = -1, m = cplan_copy_hook_fn(c, id, cid, hook, &def);
+  if (defcls) *defcls = def;
+  return m;
+}
+
+/* the module whose def copy hook scope s runs, or -1 (an including class's scope is its own) */
+static int copy_hook_module(Compiler *c, int s) {
+  for (int k = 0; k < c->nscopes; k++)
+    if (c->scopes[k].def_node == c->scopes[s].def_node && c->scopes[k].class_id >= 0 &&
+        comp_class_is_module(c, &c->classes[c->scopes[k].class_id])) return c->scopes[k].class_id;
+  return -1;
+}
+
+/* Why a dup or clone of a StringIO subclass (cid) cannot run its copy hooks as
+   CRuby does, or NULL where it can: the hooks run only where the program's
+   code is all of the shape above and the class they are chosen by is the
+   object's, or the copy would skip a hook or run one on a copy CRuby leaves
+   uninitialized. */
+static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const char *name, int argc) {
+  int root = c->classes[cid].nsub_root - 1;
+  if (root < 0 || root == cid || !sp_streq(c->classes[root].name, "StringIO")) return NULL;
+  const char *hooks[2] = { sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", "initialize_copy" };
+  int own[2], odef[2];
+  for (int h = 0; h < 2; h++) own[h] = stringio_copy_hook_fn(c, id, cid, hooks[h], &odef[h]);
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == cid || !is_descendant(c, d, cid)) continue;
+    for (int h = 0; h < 2; h++)
+      if (stringio_copy_hook_fn(c, id, d, hooks[h], NULL) != own[h])
+        return "dup or clone of a StringIO subclass whose own subclass has another copy hook";
+  }
+  if (own[0] < 0 && own[1] < 0) {
+    /* (a hook that takes no one object, `(*)`, is not found above) */
+    int cls = -1;
+    for (int k = cid; k >= 0 && k != root && cls < 0; k = c->classes[k].parent)
+      for (int s = 1; s < c->nscopes; s++) {
+        const Scope *sc = &c->scopes[s];
+        if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
+            (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+            (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]))) { cls = k; break; }
+      }
+    if (cls < 0) return NULL;
+  }
+  if (argc > 0) return "clone with arguments of a StringIO subclass that has a copy hook";
+  int ok = 1;
+  for (int k = cid; k >= 0 && k != root; k = c->classes[k].parent) {
+    for (int h = 0; h < 2; h++) {
+      int m = stringio_copy_hook_fn(c, id, k, hooks[h], NULL);
+      if (m >= 0) ok = ok && stringio_copy_hook_shape(c, m);
+    }
+    /* (a hook of the class or of a module it includes, which a super may reach) */
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
+          (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+          (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1])))
+        ok = ok && stringio_copy_hook_shape(c, s);
+    }
+  }
+  if (!ok) return "dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement";
+  /* (a module's super was rewritten for the module, not for the class that includes it: with another hook def
+     beside it, one of the two is skipped) */
+  int ndefs = 0, def0 = -1, in_module = 0;
+  for (int k = cid; k >= 0 && k != root && ndefs < 2; k = c->classes[k].parent)
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
+          (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+          (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]))) {
+        if (sc->def_node == def0) continue;
+        if (ndefs++ == 0) def0 = sc->def_node;
+        in_module |= copy_hook_module(c, s) >= 0;
+      }
+    }
+  if (ndefs > 1 && in_module) return "dup or clone of a StringIO subclass with a module's copy hook beside another copy hook";
+  /* (a parent's initialize_dup or initialize_clone, rewritten to the initialize_copy its class has) */
+  /* (and a module's, whose super was rewritten for the module, not for the class that includes it) */
+  if (own[0] >= 0 && own[1] >= 0 && own[0] != own[1] && odef[0] != odef[1] && is_descendant(c, odef[1], odef[0]))
+    return "dup or clone of a StringIO subclass whose initialize_copy is below its initialize_dup or initialize_clone";
+  return NULL;
+}
+
+/* A copy whose receiver's type is the subclass is refused at compile time, one
+   no probe of an arm may drop: the arm left out would copy the object by
+   another route, past its hooks. A boxed copy is made as any boxed object's. */
+void check_stringio_sub_copy(Compiler *c, int id, int cid, const char *name, int argc) {
+  const char *why = stringio_sub_copy_refusal(c, id, cid, name, argc);
+  if (!why) return;
+  g_unsup.probe = 0;
+  unsupported_feature(c, id, why);
+}
+
+/* The copy hook of a subclass of a native class, run on the copy the binding
+   made: `initialize_dup` / `initialize_clone`, else `initialize_copy`. The
+   copy is complete here, so the super that reaches the binding's own copy
+   does nothing. */
+void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b) {
+  int defcls = -1, pi;
+  int ic = cplan_copy_hook_fn(c, id, cid, sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", &defcls);
+  if (ic < 0) return;
+  Scope *m = &c->scopes[ic];
+  LocalVar *original = arm_arg_local(c, m, &pi);
+  TyKind ictp = original ? original->type : TY_UNKNOWN;
+  if (!ty_is_object(ictp) && ictp != TY_POLY) {
+    if (sp_streq(c->classes[c->classes[cid].nsub_root - 1].name, "StringIO"))
+      unsupported_feature(c, id, "dup or clone of a StringIO subclass whose copy hook takes no object");
+    return;
+  }
+  char copyself[64], a0[96];
+  snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
+  if (ictp == TY_POLY) snprintf(a0, sizeof a0, "sp_box_obj(_t%d, _t%d->cls_id)", ts, ts);
+  else snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, ts);
+  buf_printf(b, " SP_GC_ROOT(_t%d); ", td);
+  /* (the freeze: keyword of clone, as a boxed clone hands it: 2 true, 3 false) */
+  char mode[96];
+  snprintf(mode, sizeof mode, "(_t%d.tag == SP_TAG_BOOL ? (sp_poly_truthy(_t%d) ? 2 : 3) : 0)", tz, tz);
+  emit_init_copy_call(c, id, m, copyself, pi, a0, -1, tz >= 0 ? mode : NULL, b);
+}
+
 /* `_t<td> = ` a copy of the object _t<to> points at, as a class cid
    receiver: the struct of its run-time class, which a method of cid
    inherited by a subclass (Base#with's `dup` on a Var) reaches, and which
@@ -1504,6 +1673,89 @@ static void emit_obj_struct_copy(Compiler *c, int cid, int to, int td, Buf *b) {
              class_needs_scan(dci) ? "__gc_scan" : "", td, to);
   if (any) buf_puts(b, "} } ");
 }
+
+/* A copy hook that takes `*` alone gets the original in an Array. */
+int init_copy_takes_star(const Scope *m) { return m && m->nparams == 1 && m->rest_idx == 0; }
+void init_copy_star_arg(const char *boxed, char *out, size_t n) {
+  snprintf(out, n, "({ sp_PolyArray *_ia = sp_PolyArray_new(); SP_GC_ROOT(_ia); sp_PolyArray_push(_ia, %s); _ia; })", boxed);
+}
+
+/* The hook ic (defined at defcls) on the copy _t<td> of the original _t<to>, an instance of class cid. */
+static void emit_copy_hook_on(Compiler *c, int id, int ic, int defcls, int cid, int to, int td, int freeze, Buf *b) {
+  if (ic < 0) return;
+  Scope *m = &c->scopes[ic];
+  int pi;
+  LocalVar *original = arm_arg_local(c, m, &pi);
+  TyKind ictp = original ? original->type : TY_UNKNOWN;
+  int star = init_copy_takes_star(m);
+  /* (a parameter the seeding pass typed as any object class: it unifies to a common ancestor when both a
+     parent and a subclass are dup'd, and the original is cast to it. TY_POLY: boxed) */
+  if (!star && !ty_is_object(ictp) && ictp != TY_POLY) return;
+  char self[160], a0[320], boxed[64];
+  snprintf(self, sizeof self, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
+  /* (the object's own class, which a subclass that inherits the hook carries; an exception's cls_id is not set,
+     and its hook runs only on an object of exactly cid) */
+  if (class_is_exc_subclass(c, cid)) snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, %d)", to, cid);
+  else snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, _t%d->cls_id)", to, to);
+  if (star) init_copy_star_arg(boxed, a0, sizeof a0);
+  else if (ictp == TY_POLY) snprintf(a0, sizeof a0, "%s", boxed);
+  else snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
+  emit_init_copy_call(c, id, m, self, pi, a0, freeze, NULL, b);
+}
+
+/* The copy's hook, picked by the class the object has: a subclass of cid may define its own, which a dup
+   in an inherited method runs. */
+static void emit_copy_hooks(Compiler *c, int id, const char *hook, int cid, int ic, int defcls, int to, int td,
+                            int freeze, Buf *b) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *kc = &c->classes[k];
+    if (k == cid || !kc->instantiated || kc->is_value_type || kc->is_native_class || kc->is_singleton_of ||
+        !is_descendant(c, k, cid) || comp_class_is_module(c, kc)) continue;
+    int kdef = -1, ki = cplan_copy_hook_fn(c, id, k, hook, &kdef);
+    if (ki == ic) continue;
+    if (!any) buf_printf(b, "switch (_t%d->cls_id) { ", td);
+    any = 1;
+    buf_printf(b, "case %d: ", k);
+    emit_copy_hook_on(c, id, ki, kdef, k, to, td, freeze, b);
+    buf_puts(b, " break; ");
+  }
+  if (any) buf_puts(b, "default: ");
+  emit_copy_hook_on(c, id, ic, defcls, cid, to, td, freeze, b);
+  if (any) buf_puts(b, " break; } ");
+}
+
+/* A dup (clone 0) or clone of an exception on a receiver typed as a subclass with a copy hook: the exception's
+   copy, then the hook on it. Only an object of exactly that class runs it: one of a subclass, held there (self
+   in a parent's method), is copied without, since the hook would see it as the parent. 0 for no hook. */
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b) {
+  TyKind rt = repr_of(c, recv).as_ty;
+  if (!ty_is_object(rt) || !class_is_exc_subclass(c, ty_object_class(rt))) return 0;
+  int cid = ty_object_class(rt), defcls = -1, below = 0;
+  int ic = cplan_copy_hook_fn(c, id, cid, clone ? "initialize_clone" : "initialize_dup", &defcls);
+  if (ic < 0) return 0;
+  for (int k = 0; k < c->nclasses && !below; k++) below = k != cid && is_descendant(c, k, cid);
+  int to = ++g_tmp, td = ++g_tmp;
+  const char *cn = c->classes[cid].c_name, *rn = class_ruby_name(c, cid);
+  buf_printf(b, "({ sp_%s *_t%d = ", cn, to);
+  emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%s *_t%d = (sp_%s *)sp_exc_dup((sp_Exception *)_t%d); SP_GC_ROOT(_t%d); "
+                "if (_t%d", to, cn, td, cn, to, td, td);
+  /* (the object's class by name: its cls_id is not set for a class of the program's) */
+  if (below) {
+    buf_printf(b, " && !strcmp(_t%d->cls_name, ", td);
+    emit_str_literal(b, rn ? rn : c->classes[cid].name);
+    buf_puts(b, ")");
+  }
+  buf_puts(b, ") { ");
+  emit_copy_hook_on(c, id, ic, defcls, cid, to, td, -1, b);
+  buf_puts(b, "} ");
+  /* (clone keeps the frozen state, set once the hook has written the copy) */
+  if (clone) buf_printf(b, "if (_t%d && sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", td, to, td);
+  buf_printf(b, "_t%d; })", td);
+  return 1;
+}
+
 int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
   enum {
     FDM_NONE = 0,
@@ -1638,6 +1890,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
     Repr drr = repr_of(c, recv);
     TyKind drt = drr.as_ty;
+    /* a StringIO that carries singleton methods: the binding's copy has the native part only */
+    if (ty_is_object(drt) && drr.kind != RK_VOBJ && c->classes[ty_object_class(drt)].is_singleton_of &&
+        c->classes[ty_object_class(drt)].nsub_root > 0 &&
+        sp_streq(c->classes[c->classes[ty_object_class(drt)].nsub_root - 1].name, "StringIO"))
+      unsupported_feature(c, id, "dup or clone of an instance of a native class that has singleton methods");
     /* clone(freeze: true/false): -1 = not given (copy the receiver's state),
        0 = false, 1 = true. Only a single `freeze:` keyword arg is accepted. */
     int freeze_mode = -1, dkw_ok = (dargc == 0);
@@ -1755,10 +2012,6 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int defcls = -1;
         const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
         int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
-        Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
-        int pi;
-        LocalVar *original = arm_arg_local(c, m, &pi);
-        TyKind ictp = original ? original->type : TY_UNKNOWN;
         int to = ++g_tmp, td = ++g_tmp;
         /* A receiver that may be nil is NULL then, and nil's dup and clone
            answer nil itself: the struct copy read through NULL (SIGSEGV).
@@ -1791,20 +2044,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            table come along, as its declared ivars do (#8219) */
         if (dci->computed_ivar_set || c->classes[ty_object_class(drt)].computed_ivar_set)
           buf_printf(b, "sp_bivar_copy_obj((const void *)_t%d, (const void *)_t%d); ", to, td);
-        /* Invoke the hook when its param was typed by the seeding pass to any
-           object class -- it unifies to a common ancestor when both a parent and
-           a subclass are dup'd, so accept ty_is_object, casting the original to
-           the param's class. TY_POLY -> box it. */
-        if (ic >= 0 && (ty_is_object(ictp) || ictp == TY_POLY)) {
-          char copyself[64];
-          snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
-          char a0[96];
-          if (ictp == TY_POLY) snprintf(a0, sizeof a0, "sp_box_obj(_t%d, %d)", to, cid);
-          else if (ty_object_class(ictp) != cid)
-            snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
-          else snprintf(a0, sizeof a0, "_t%d", to);
-          emit_init_copy_call(c, id, m, copyself, pi, a0, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
-        }
+        emit_copy_hooks(c, id, hook, dup_cls, ic, defcls, to, td, fdm == FDM_CLONE ? freeze_mode : -1, b);
         /* clone copies the receiver's frozen state (dup never does); an
            explicit `freeze:` overrides (#2625, #2626). A Data instance is
            frozen by construction and stays so through EVERY copy -- CRuby's
@@ -1901,6 +2141,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        hash exclusion below is for freeze/dup/clone, which need real
        handling on the reference types */
     if (argc0 == 0 && is_itself_name(name)) { emit_expr_as_value_of(c, recv, id, b); return 1; }
+    /* a Class or Module's dup and clone are a new anonymous class or module
+       with the receiver's methods, which a compiled program cannot make */
+    if (is_dup_clone && recv_t == TY_CLASS && recv_tr.kind != RK_BOXED)
+      unsupported_feature(c, id, "dup or clone of a Class or Module (a new anonymous copy of it)");
     /* a Time is a reference: dup and clone answer a new Time, which a later
        localtime / utc changes apart from the receiver */
     if (is_dup_clone && recv_t == TY_TIME && recv_tr.kind != RK_BOXED) {
@@ -2061,7 +2305,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      here */
   if (recv >= 0 && (is_then_alias(name)) &&
       !(ty_is_object(repr_as_ty(c, recv)) &&
-        call_target(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0, NULL) >= 0) &&
+        cplan_has_method(c, id, ty_object_class(repr_as_ty(c, recv)), name, 0)) &&
       !(repr_as_ty(c, recv) == TY_POLY && !g_arm.builtin_arm && user_defines_or_reads(c, name))) {
     int blk = nt_ref(nt, id, "block");
     /* with NO block, an enumerator of one element -- the receiver (#4028),
@@ -2169,16 +2413,6 @@ static int sn_reflective_name(const char *s) {
   for (int i = 0; names[i]; i++) if (sp_streq(names[i], s)) return 1;
   return 0;
 }
-/* Does the program give a builtin class, or Object, Kernel or Comparable, a
-   method named nm? A call of a builtin on plain values runs it then. */
-static int sn_builtin_reopened_defines(Compiler *c, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *cn = c->classes[k].name;
-    if (!cn || !(is_builtin_reopen(cn) || is_builtin_method_host_name(cn))) continue;
-    if (comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL)) return 1;
-  }
-  return 0;
-}
 static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int *wrote) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
@@ -2219,7 +2453,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
                     nt_kind(nt, recv) == NK_GlobalVariableReadNode || nt_kind(nt, recv) == NK_ConstantReadNode) &&
                    !any_class_defines(c, "[]") && !prog_has_hash_default_block(c));
       if (!plain && (!cn || recv < 0 || sn_reflective_name(cn) || !ty_runs_no_code(repr_as_ty(c, recv)) ||
-                     call_target(c, n, -1, cn, CT_TOP, NULL) >= 0 || sn_builtin_reopened_defines(c, cn)))
+                     cplan_has_method(c, n, -1, cn, CT_TOP) || cplan_builtin_reopened_defines(c, cn)))
         return 0;
       int ac; const int *av = nt_call_args(nt, n, &ac);
       if (!sn_runs_no_code(c, recv, rk, nm, wrote)) return 0;
@@ -2746,9 +2980,7 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   /* The condition path also reads scalar and nullable answers by their truth. */
   int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
                                               mi, c->scopes[mi].ret, -1));
-  int target = view_push_target(c, id, "==");
-  emit_cond(c, id, b);
-  view_pop(c, target);
+  emit_as_equality(c, id, 1, b);
   view_pop(c, ret);
   buf_puts(b, ")");
   return 1;
@@ -2763,7 +2995,7 @@ static int emit_blank_slate_defined_ask(Compiler *c, int id, int recv, int ci, B
   const char *m = ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
   CplanPresence pr = { 0 };
   if (m) cplan_table_presence(c, ci, CT_REACH, m, &pr);
-  int yes = m && ((call_target(c, -1, ci, m, CT_METHODS, NULL) >= 0 && pr.vis == SP_VIS_PUBLIC) ||
+  int yes = m && ((cplan_has_method(c, -1, ci, m, CT_METHODS) && pr.vis == SP_VIS_PUBLIC) ||
                   call_attr_target(c, -1, ci, m, 0, NULL) || call_attr_target(c, -1, ci, m, CT_ATTR | CT_WRITER, NULL) ||
                   (basicobject_own_method(m) && !is_initialize_name(m) && !is_method_missing_method(m)));
   /* (a receiver that may hold nil answers by NilClass there) */
@@ -2855,7 +3087,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int ic_c; const int *ic_v = nt_call_args(nt, id, &ic_c);
     if (ic_r >= 0 && ic_n && is_initialize_copy_name(ic_n) && ic_c == 1 &&
         ty_is_object(repr_as_ty(c, ic_r)) &&
-        call_target(c, id, ty_object_class(repr_as_ty(c, ic_r)), "initialize_copy", CT_METHODS, NULL) < 0) {
+        !cplan_has_method(c, id, ty_object_class(repr_as_ty(c, ic_r)), "initialize_copy", CT_METHODS)) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, ic_v[0], b); buf_puts(b, "), ");
       emit_expr(c, ic_r, b); buf_puts(b, ")");
       return 1;
@@ -2873,7 +3105,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         ty_is_object(repr_as_ty(c, nr2))) {
       int nd = ty_object_class(repr_as_ty(c, nr2));
       MethodLookup ml = { .def_class = nd };
-      int nmi2 = call_target(c, id, nd, nn2, 0, &ml);
+      int nmi2 = cplan_method_target(c, id, nd, nn2, 0, &ml);
       /* The arguments go straight into the parameters only when there is
          one plain parameter per argument; any other layout (a rest, an
          optional, a keyword) or count binds them as every call does
@@ -2928,6 +3160,14 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (eqr >= 0 && eqn && is_equal_name(eqn) && eqc == 1 && eqv &&
         repr_as_ty(c, eqr) == TY_FLOAT && repr_as_ty(c, eqv[0]) == TY_FLOAT) {
       int t1 = ++g_tmp, t2 = ++g_tmp;
+      /* (a Float that may be nil, `q = nil` before a later `q ||= 1.5`: nil is the same object only as nil) */
+      if (repr_of(c, eqr).kind == RK_OPT || repr_of(c, eqv[0]).kind == RK_OPT) {
+        buf_printf(b, "({ sp_ofloat _t%d = ", t1); emit_oint_expr(c, eqr, TY_FLOAT, b);
+        buf_printf(b, "; sp_ofloat _t%d = ", t2); emit_oint_expr(c, eqv[0], TY_FLOAT, b);
+        buf_printf(b, "; (sp_bool)((_t%d.nil || _t%d.nil) ? (_t%d.nil && _t%d.nil) : memcmp(&_t%d.v, &_t%d.v, sizeof _t%d.v) == 0); })",
+                   t1, t2, t1, t2, t1, t2, t1);
+        return 1;
+      }
       buf_printf(b, "({ sp_float _t%d = ", t1); emit_expr(c, eqr, b);
       buf_printf(b, "; sp_float _t%d = ", t2); emit_expr(c, eqv[0], b);
       buf_printf(b, "; (sp_bool)(memcmp(&_t%d, &_t%d, sizeof _t%d) == 0); })", t1, t2, t1);
@@ -2972,13 +3212,11 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       int eac = 0; call_args(nt, id, &eac);
       TyKind ert = repr_as_ty(c, erecv);
       if (eac == 1 && ty_is_object(ert) &&
-          call_target(c, id, ty_object_class(ert), enm, CT_METHODS, NULL) < 0 &&
+          !cplan_has_method(c, id, ty_object_class(ert), enm, CT_METHODS) &&
           (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(ert), "==="))) {
         if (emit_case_eq_identity(c, id, erecv, b)) return 1;
         if (emit_delegated_equality(c, id, 0, b)) return 1;
-        int target = view_push_target(c, id, "==");
-        emit_cond(c, id, b);
-        view_pop(c, target);
+        emit_as_equality(c, id, 1, b);
         return 1;
       }
     }
@@ -3054,11 +3292,11 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
           elab_class_includes_kernel(c, singleton_visible_ci(c, bsci))) bsci = -1;
       if (bsci >= 0 && class_is_blank_slate(c, bsci) && nt_int(nt, id, "defined_ask", 0) &&
-          call_target(c, id, bsci, bsnm, 0, NULL) < 0)
+          !cplan_has_method(c, id, bsci, bsnm, 0))
         return emit_blank_slate_defined_ask(c, id, bsrecv, bsci, b);
       if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
           !basicobject_own_method(bsnm) &&
-          call_target(c, id, bsci, bsnm, 0, NULL) < 0 &&
+          !cplan_has_method(c, id, bsci, bsnm, 0) &&
           /* (nor an accessor of the name that has run where the call runs) */
           !call_attr_target(c, id, bsci, bsnm, CT_ATTR, NULL) &&
           !call_attr_target(c, id, bsci, bsnm, CT_ATTR | CT_WRITER, NULL)) {
@@ -3378,7 +3616,16 @@ static void emit_bivar_name(Compiler *c, int arg, Buf *b) {
   }
   int tn = ++g_tmp;
   buf_puts(b, "({ "); tn = hold_operand(c, arg, TY_POLY, 1, tn, 1, " ", b);
-  buf_printf(b, "sp_ivar_name_check(_t%d); sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn);
+  buf_printf(b, "sp_sym_intern(sp_ivar_name_check(_t%d)); })", tn);
+}
+
+/* Both arguments have run. Validate the held name once and publish its
+   ID before either the map store or the frozen receiver's exception. */
+static void emit_bivar_set_name(Compiler *c, int id, int arg, int tn, const char *key, Buf *b) {
+  buf_printf(b, "sp_sym %s = sp_sym_intern(sp_ivar_name_check(_t%d)); ", key, tn);
+  NodeKind k = nt_kind(c->nt, arg);
+  if (k == NK_StringNode) emit_ivar_set_id(c, id, b);
+  else if (k != NK_SymbolNode) emit_computed_ivar_ids(c, key, b);
 }
 
 /* An ivar access the runtime's map answers (sp_bivar_*): the receiver, the
@@ -3391,15 +3638,21 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, x->recv, TY_POLY, 1, tv, 1, " ", b);
   if (op == 'l') { buf_printf(b, "sp_bivar_list(_t%d); })", tv); return 1; }
-  buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
-  if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
   char res[48];
   if (op == 's') {
-    buf_printf(b, "sp_RbVal _v%d = ", tv); emit_boxed(c, argv[1], b);
-    buf_printf(b, "; sp_bivar_set(_t%d, _k%d, _v%d); ", tv, tv, tv);
-    snprintf(res, sizeof res, "_v%d", tv);
+    int tn = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    int val = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    char key[32];
+    snprintf(key, sizeof key, "_k%d", tv);
+    emit_bivar_set_name(c, id, argv[0], tn, key, b);
+    buf_printf(b, "sp_bivar_set(_t%d, %s, _t%d); ", tv, key, val);
+    snprintf(res, sizeof res, "_t%d", val);
   }
-  else snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+  else {
+    buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
+    if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
+    snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+  }
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_text(c, rp.as_ty, res, b);
   else buf_puts(b, res);
@@ -3457,9 +3710,15 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
   }
-  if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
+  if (tn >= 0 && is_set) {
+    char syv[32];
+    snprintf(syv, sizeof syv, "_sy%d", tn);
+    emit_bivar_set_name(c, id, argv[0], tn, syv, b);
+  }
+  else if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
   /* a literal name that is no ivar name is NameError before anything else */
   if (argc >= 1 && sym && !ivar_name_ok(sym)) { emit_ivar_name_error(c, b, sym, argv[0]); buf_puts(b, "; "); }
+  if (is_set && sym) emit_ivar_set_id(c, id, b);
   /* the prefix is rooted: the receiver's inspect allocates before the
      message is built, and a collection there freed it */
   if (is_set)
@@ -3789,13 +4048,39 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   else buf_printf(b, "_t%d; })", tv);
 }
 
+static void emit_ivar_id_cell(Compiler *c, const LocalVar *g, Buf *b) {
+  buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "gv_%s = sp_box_int(1LL); " : "gv_%s = 1LL; ", g->name);
+}
+
+/* CRuby interns a valid name after evaluating both arguments, before
+   checking whether the receiver accepts the write. */
+void emit_ivar_set_id(Compiler *c, int id, Buf *b) {
+  const LocalVar *g = cplan_ivar_id_write(c, id);
+  if (g) emit_ivar_id_cell(c, g, b);
+}
+
+/* Compare the validated name without interning the other candidates. */
+void emit_computed_ivar_ids(Compiler *c, const char *syv, Buf *b) {
+  int cursor = 0;
+  const char *name;
+  const LocalVar *g;
+  while ((g = cplan_next_computed_ivar_id(c, &cursor, &name))) {
+    buf_printf(b, "if (!strcmp(sp_sym_to_s(%s), \"", syv);
+    emit_c_escaped_n(b, name, strlen(name));
+    buf_puts(b, "\")) ");
+    emit_ivar_id_cell(c, g, b);
+  }
+}
+
 static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid, Buf *b) {
   const char *dn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   int td = ++g_tmp;
   buf_puts(b, "({ "); td = hold_operand(c, recv, TY_POLY, 1, td, 1, " ", b);
   buf_puts(b, "(void)(");
   emit_boxed(c, value, b);
-  buf_printf(b, "); sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); ", td, dn);
+  buf_puts(b, "); ");
+  emit_ivar_set_id(c, id, b);
+  buf_printf(b, "sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); ", td, dn);
   Repr rp = repr_of(c, id);
   TyKind rt9 = rp.as_ty;
   buf_printf(b, "%s; })", rp.kind == RK_BOXED || rp.kind == RK_NONE ? "sp_box_nil()" : default_value(rt9));
@@ -3861,6 +4146,7 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   snprintf(obj, sizeof obj, "_t%d", tr);
   snprintf(val, sizeof val, "_t%d", tv);
   emit_gc_root_var_h(c, mt, mt_h, val, b);
+  emit_ivar_set_id(c, id, b);
   emit_frozen_obj_guard(c, cid, obj, b);
   char mk[300];
   const char *mark = ivar_set_mark(c, cid, sym, obj, "->", mk, sizeof mk);
@@ -3968,37 +4254,11 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
       int mt_h = repr_storage_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
       if (is_set) {
-        if (mt_h || ivar_set_kind(c, cid, sym) == 3) {
+        /* A frozen check and ID publication both need the value held
+           before the store. Share reflection's operand ordering. */
+        if (mt_h || ivar_set_kind(c, cid, sym) == 3 || (!is_val && c->classes[cid].freeze_observed) ||
+            cplan_ivar_id_write(c, id)) {
           emit_reflect_ivar_set(c, id, recv, argv[1], cid, sym, mt, is_val, ptr_self, b);
-          return 1;
-        }
-        /* the write is a mutation like any other: a frozen receiver raises
-           FrozenError rather than taking it (#3872) */
-        if (!is_val && c->classes[cid].freeze_observed) {
-          int tf9 = ++g_tmp;
-          buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tf9);
-          emit_ivar_set_recv(c, recv, cid, tf9, recv_lvalue, b);
-          char selft[32]; snprintf(selft, sizeof selft, "_t%d", tf9);
-          emit_frozen_obj_guard(c, cid, selft, b);
-          if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
-            char objp[40]; snprintf(objp, sizeof objp, "_t%d->", tf9);
-            buf_printf(b, "%siv_%s = ", objp, iv_c(c->classes[cid].ivars[mi] + 1));
-            emit_ivar_value_nilbit(c, cid, mi, objp, argv[1], b);
-            emit_nilbit_store_answer(c, id, cid, mi, objp, b);
-            return 1;
-          }
-          /* the value is built before the store: the barrier the
-             write-barrier pass puts on the store goes ahead of it, and a
-             collection the value's allocation runs would clear that record
-             before the young value lands in the old holder */
-          int tv9 = ++g_tmp;
-          buf_printf(b, "__typeof__(_t%d->iv_%s) _t%d = ", tf9, iv_c(sym + 1), tv9);
-          if (mt == TY_POLY) emit_boxed(c, argv[1], b);
-          else if (nt_kind(nt, argv[1]) == NK_NilNode && nil_value(mt)) buf_puts(b, nil_value(mt));
-          else if (emit_array_into_poly_slot(c, mt, argv[1], b)) { }
-          else emit_coerce(c, argv[1], mt, CO_HOLD, "an instance variable write", b);
-          buf_printf(b, "; _t%d->iv_%s = _t%d; ", tf9, iv_c(sym + 1), tv9);
-          buf_puts(b, "})");
           return 1;
         }
         if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi) && (!is_val || ptr_self)) {
@@ -4101,7 +4361,9 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         char val[24]; snprintf(val, sizeof val, "_t%d", ts);
         buf_puts(b, "({ "); int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
         buf_printf(b, "sp_RbVal %s = ", val); emit_boxed(c, argv[1], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", val, tr, sym, val);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); ", val);
+        emit_ivar_set_id(c, id, b);
+        buf_printf(b, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", tr, sym, val);
         if (rp.kind == RK_BOXED || rp.kind == RK_NONE) buf_puts(b, val);
         else if (oint_kind(rp.as_ty)) { oint_open(c, id, rp.as_ty, b); buf_printf(b, "%s(%s)", oint_unbox(rp.as_ty), val); oint_close(c, id, b); }
         else emit_unbox_text(c, rp.as_ty, val, b);
@@ -4138,8 +4400,7 @@ if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
       if (argc == 1) return emit_object_ivar_get_computed(c, id, NULL, recv, cid, argv[0], b);
       break;
     case IVC_DEFINED_P:
-      if (argc == 1 && repr_of(c, recv).kind != RK_VOBJ)
-        return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
+      if (argc == 1) return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
       break;
     case IVC_SET:
       if (argc == 2) return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);

@@ -993,6 +993,75 @@ static int fx_gem_version_cmp(const char *a, const char *b) {
   return 0;
 }
 
+static const char *fx_gem_roots(void);
+
+/* The gems whose require paths are not lib alone, from the second line of
+   each gemspec, which RubyGems writes on install:
+     # stub: concurrent-ruby 1.3.5 ruby lib/concurrent-ruby
+   A NUL separates the paths. Read once, at the first name that no lib
+   directory has. */
+typedef struct { char *dir, *path; } FxGemPath;   /* ROOT/gems/NAME-VERSION, lib/concurrent-ruby */
+static FxGemPath *fx_gem_paths;
+static int fx_ngem_paths = -1;
+
+static void fx_gem_paths_read(const char *root, int rn, const char *sub) {
+  char specs[PATH_MAX], file[PATH_MAX];
+  if ((size_t)snprintf(specs, sizeof specs, "%.*s/specifications%s", rn, root, sub) >= sizeof specs) return;
+  DIR *d = opendir(specs);
+  for (struct dirent *e; d && (e = readdir(d));) {
+    size_t en = strlen(e->d_name);
+    if (en <= 8 || strcmp(e->d_name + en - 8, ".gemspec")) continue;
+    if ((size_t)snprintf(file, sizeof file, "%s/%s", specs, e->d_name) >= sizeof file) continue;
+    FILE *f = fopen(file, "r");
+    if (!f) continue;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, f);
+    if (n > 0) n = getline(&line, &cap, f);
+    fclose(f);
+    if (n > 0 && line[n - 1] == '\n') line[--n] = 0;
+    /* past the name, the version and the platform */
+    char *p = n > 8 && !strncmp(line, "# stub: ", 8) ? line + 8 : NULL;
+    for (int i = 0; p && i < 3; i++) if ((p = strchr(p, ' '))) p++;
+    for (; p && p < line + n; p += strlen(p) + 1) {
+      if (!*p || !strcmp(p, "lib")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%.*s/gems/%.*s", rn, root, (int)en - 8, e->d_name) >= sizeof file) break;
+      fx_gem_paths = realloc(fx_gem_paths, sizeof *fx_gem_paths * (size_t)(fx_ngem_paths + 1));
+      fx_gem_paths[fx_ngem_paths++] = (FxGemPath){ strdup(file), strdup(p) };
+    }
+    free(line);
+  }
+  if (d) closedir(d);
+}
+
+/* The require path, other than lib, of the newest gem that has the file
+   name (with ext after it), into best. */
+static void fx_gem_path_find(const char *name, const char *ext, char *best, size_t size) {
+  if (fx_ngem_paths < 0) {
+    fx_ngem_paths = 0;
+    for (const char *r = fx_gem_roots(); *r;) {
+      size_t n = strcspn(r, ":");
+      if (n) {
+        fx_gem_paths_read(r, (int)n, "");
+        fx_gem_paths_read(r, (int)n, "/default");
+      }
+      r += n + (r[n] ? 1 : 0);
+    }
+  }
+  const char *base = NULL;
+  for (int i = 0; i < fx_ngem_paths; i++) {
+    const FxGemPath *g = &fx_gem_paths[i];
+    const char *b = strrchr(g->dir, '/') + 1;
+    char file[PATH_MAX];
+    struct stat st;
+    if ((size_t)snprintf(file, sizeof file, "%s/%s/%s%s", g->dir, g->path, name, ext) >= sizeof file) continue;
+    if (stat(file, &st) || !S_ISREG(st.st_mode)) continue;
+    if (base && fx_gem_version_cmp(b, base) <= 0) continue;
+    snprintf(best, size, "%s/%s", g->dir, g->path);
+    base = b;
+  }
+}
+
 /* The directories of the gems of RubyGems, as a list ("a:b"). GEM_HOME
    and GEM_PATH name them. With neither, the ruby of PATH tells its own,
    once: a program that runs under that ruby then finds the same gems
@@ -1017,6 +1086,17 @@ static const char *fx_gem_roots(void) {
   buf[n] = 0;
   roots = strdup(buf);
   return roots;
+}
+
+/* Gem.__fx_gem_roots__ of lib/fluxpinel/gem.rb: the gem directories that a
+   require reads. A binary of `xpin compile` reads none, and
+   --disable=gems turns the gems off. */
+static const char *fx_gem_roots_read(void) {
+#ifdef FX_PROGRAM_NAME
+  return "";
+#else
+  return fx_gems ? fx_gem_roots() : "";
+#endif
 }
 
 /* The lib directory of the gem of RubyGems that has the file of require
@@ -1050,6 +1130,7 @@ static const char *fx_gem_lib_find(const char *name) {
     if (d) closedir(d);
     r += n + (r[n] ? 1 : 0);
   }
+  if (!best[0]) fx_gem_path_find(name, rb ? "" : ".rb", best, sizeof best);
   return best[0] ? sp_str_dup(sp_sprintf("%s", best)) : NULL;
 #endif
 }
@@ -1101,6 +1182,7 @@ static sp_RbVal fx_require_lib(const char *name) {
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
+  if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1137,6 +1219,8 @@ static sp_RbVal fx_require_lib(const char *name) {
     if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
     if (ran && !strcmp(name, "etc")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/etc.rb"), NULL);
+    /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
+    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
@@ -1152,6 +1236,7 @@ static sp_RbVal fx_require_lib(const char *name) {
   if (fx_lib_in(name, builtin)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
+    fx_methods_gen++;
     /* rbconfig and rubygems: CRuby has RbConfig and Gem before the program,
        so a require answers false, and the autoloads of fx_global_init
        define them at the first read. With --disable-gems it has neither,
@@ -1169,6 +1254,7 @@ static sp_RbVal fx_require_lib(const char *name) {
         real = fx_real_path(FX_BUILTINS_DIR "/gem.rb");
         if (!real) sp_raise_load_error(name);
         ran = fx_load_once(real, NULL);
+        if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/gem.rb");
       }
       if (!ran) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1196,20 +1282,44 @@ static sp_RbVal fx_require_lib(const char *name) {
   sp_raise_load_error(name);
 }
 
-/* Whether the file that an autoload names has run: its source is loaded.
+/* Whether a require runs the file of the feature now. */
+static int fx_feature_running(const char *feat) {
+  for (int i = 0; i < L.nsources; i++) {
+    const FxSource *s = L.sources[i];
+    if (s->loaded == 1 && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
+  }
+  return 0;
+}
+
+/* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
 static int fx_autoload_provided(const char *path) {
-  char *real;
+  sp_StrArray *feats = sp_get_loaded_features();
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
-    real = fx_real_path(n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path));
+    const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
+    SP_GC_ROOT_STR(file);
+    if (feats) fx_feats_seen(feats);
+    /* the path as it is written: a ".." or a symlink in it is no feature that a require listed */
+    return (feats && fx_feature_listed(feats, file)) || fx_feature_running(file);
   }
-  else real = fx_load_path_find(path);
-  if (!real) return 0;
-  int found = fx_source_held(real);
-  free(real);
-  return found;
+  if (feats) fx_feats_seen(feats);
+  size_t nl = strlen(path);
+  int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; lp && i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    if (!dir) continue;
+    /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
+    char *rd = fx_real_path(dir);
+    if (!rd) continue;
+    const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
+    SP_GC_ROOT_STR(feat);
+    free(rd);
+    if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
+  }
+  return 0;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
@@ -1221,14 +1331,29 @@ static int fx_autoload_provided(const char *path) {
    "(rbconfig)", with the path as a string literal; CONFIG stays as it is. */
 static void fx_autoload_ran(const char *path) {
   /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
-     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read */
+     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read.
+     each_object is in a file of Fluxpinel too, as spinel has none */
   if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
       fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
       fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+      fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/object_space.rb"), NULL);
     }
+    return;
+  }
+  /* Gem.find_files over the gems on the disk (lib/fluxpinel/gem.rb) */
+  if (!strcmp(path, FX_BUILTINS_DIR "/gem.rb")) {
+    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/gem.rb"), NULL);
+    return;
+  }
+  if (!strcmp(path, FX_LIB_DIR "/fluxpinel/warning.rb")) {
+    sp_RbVal w;
+    if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &w)) return;
+    for (int i = 0; i < FX_WARN_N; i++)
+      if (fx_warn_cats[i] >= 0)
+        fx_send(w, "[]=", 2, (sp_RbVal[]){ sp_box_sym(sp_sym_intern(fx_warn_names[i])), sp_box_bool(fx_warn_cats[i]) });
     return;
   }
   if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
@@ -1321,3 +1446,20 @@ static void fx_require_exact(const char *path) {
 }
 
 #undef FX_IS
+
+/* Whether the class or module k is one of a package of spinel or of lib/
+   of Fluxpinel: a native class, or one with a method from those files. */
+static int fx_library_class(const FxClass *k) {
+  if (k->native) return 1;
+  const FxMethodTable *tables[] = { &k->methods, &k->smethods };
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  for (int t = 0; t < 2; t++)
+    for (int i = 0; i < tables[t]->n; i++) {
+      const FxMethod *m = tables[t]->items[i];
+      if (m->kind != FX_M_DEF || !m->def) continue;
+      const char *path = fx_source_of(&m->def->base)->real;
+      for (int d = 0; path && d < 3; d++)
+        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+    }
+  return 0;
+}

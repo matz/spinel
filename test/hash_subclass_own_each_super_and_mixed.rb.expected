@@ -1,0 +1,153 @@
+super map: [[2, 1], [4, 3]]
+super sort_by: [[3, 4], [1, 2]]
+super min_by: [3, 4]
+super group_by: {2 => [[1, 2]], 4 => [[3, 4]]}
+super inject: 14
+super count: 2
+super first: [[1, 2]]
+super include?: true
+super select: {real: 1}
+super to_a: [[:real, 1], [:other, 2]]
+[[1, 2], [3, 4]]
+super each_slice: Own
+send to super: [3, 7]
+break out of super: 1
+send: [1, 3]
+public_send: [[1, 2]]
+no each map: [[1, :a]]
+no each count: 1
+Pairs
+map: [[1, 2], [3, 4]]
+find_all: [[1, 2], [3, 4]]
+sort_by: [[1, 2], [3, 4]]
+sum: 4
+inject(init): [[1, 2], [3, 4]]
+each_slice: [[[1, 2]], [[3, 4]]]
+each_slice block: [[[1, 2], [3, 4]]]
+each_with_index: [[[1, 2], 0], [[3, 4], 1]]
+each_entry: [[1, 2], [3, 4]]
+first: [1, 2]
+first(1): [[1, 2]]
+sort: [[1, 2], [3, 4]]
+min: [1, 2]
+count: 2
+drop: [[3, 4]]
+zip: [[[1, 2], 0], [[3, 4], 1]]
+reverse_each: [[3, 4], [1, 2]]
+chunk_while: [[[1, 2], [3, 4]]]
+partition: [[[1, 2], [3, 4]], []]
+to_a: [[:real, 1], [:other, 2]]
+Items
+map: [9, 9]
+find_all: [7, 8]
+sort_by: [7, 8]
+sum: 2
+inject(init): [7, 8]
+each_slice: [[7], [8]]
+each_slice block: [[7, 8]]
+each_with_index: [[7, 0], [8, 1]]
+each_entry: [7, 8]
+first: 9
+first(1): [9]
+sort: [7, 8]
+min: 9
+count: 2
+drop: [9]
+zip: [[9, 0], [9, 1]]
+reverse_each: [9, 9]
+chunk_while: [[7, 8]]
+partition: [[7, 8], []]
+to_a: [9, 9]
+Nums
+map: [[5, 6]]
+find_all: [[5, 6]]
+sort_by: [[5, 6]]
+sum: 2
+inject(init): [[5, 6]]
+each_slice: [[[5, 6]]]
+each_slice block: [[[5, 6]]]
+each_with_index: [[[5, 6], 0]]
+each_entry: [[5, 6]]
+first: [5, 6]
+first(1): [[5, 6]]
+sort: [[5, 6]]
+min: [5, 6]
+count: 1
+drop: []
+zip: [[[5, 6], 0]]
+reverse_each: [[5, 6]]
+chunk_while: [[[5, 6]]]
+partition: [[[5, 6]], []]
+to_a: [[5, 6]]
+Hash
+map: [[:z, 0]]
+find_all: [[:z, 0]]
+sort_by: [[:z, 0]]
+sum: 2
+inject(init): [[:z, 0]]
+each_slice: [[[:z, 0]]]
+each_slice block: [[[:z, 0]]]
+each_with_index: [[[:z, 0], 0]]
+each_entry: [[:z, 0]]
+first: [:z, 0]
+first(1): [[:z, 0]]
+sort: [[:z, 0]]
+min: [:z, 0]
+count: 1
+drop: []
+zip: [[[:z, 0], 0]]
+reverse_each: [[:z, 0]]
+chunk_while: [[[:z, 0]]]
+partition: [[[:z, 0]], []]
+to_a: [[:z, 0]]
+Array
+map: [[10, 11]]
+find_all: [[10, 11]]
+sort_by: [[10, 11]]
+sum: 2
+inject(init): [[10, 11]]
+each_slice: [[[10, 11]]]
+each_slice block: [[[10, 11]]]
+each_with_index: [[[10, 11], 0]]
+each_entry: [[10, 11]]
+first: [10, 11]
+first(1): [[10, 11]]
+sort: [[10, 11]]
+min: [10, 11]
+count: 1
+drop: []
+zip: [[[10, 11], 0]]
+reverse_each: [[10, 11]]
+chunk_while: [[[10, 11]]]
+partition: [[[10, 11]], []]
+to_a: [[10, 11]]
+skip
+recv arg [[1, 2]]
+recv arg [4, 5]
+[1, 2]
+arg [[1, 2]]
+[2, 4]
+nil
+nil
+known first: 7
+known take: [7]
+mixed first: 7
+mixed first(1): [7]
+mixed entries: RuntimeError: late
+mixed first: 1
+mixed first(1): [1]
+mixed entries: [1]
+entries(3): [3, 4]
+reverse_each(3): [4, 3]
+each_with_index(3): [[3, 0], [4, 1]]
+self: true
+with_index: [[1, [1, 2]], [2, [3, 4]]]
+zip block: [[[1, 2], 1], [[3, 4], 2]]
+self: true
+with_index: [[1, [5, 6]], [2, [7, 8]]]
+zip block: [[[5, 6], 1], [[7, 8], 2]]
+self: true
+with_index: [[1, [:z, 0]]]
+zip block: [[[:z, 0], 1]]
+lazy: [[5, 6]]
+arg nil? of its own: [[1, 2]]

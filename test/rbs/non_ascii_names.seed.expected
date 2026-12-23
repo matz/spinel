@@ -1,0 +1,5 @@
+class Tree
+ivar @âge int
+ivar récolte int
+meth compter_arbres_été int int,où:string
+meth 数 string -

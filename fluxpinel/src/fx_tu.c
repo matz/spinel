@@ -31,6 +31,7 @@ static struct {
   sp_RbVal (*obj_inspect)(int cls_id, void *p, int *found);
   int (*class_is_module)(sp_Class c);
   int (*class_kind_of_name)(int cls_id, const char *name);
+  sp_RbVal (*class_cmp)(sp_RbVal a, sp_RbVal b);
   const char *(*exc_parent)(const char *name);
   sp_RbVal (*to_ary)(sp_RbVal v);
   sp_RbVal (*to_a)(sp_RbVal v);
@@ -368,6 +369,23 @@ static void fx_mark_globals(void) {
   if (fx_mark_hook) fx_mark_hook();
 }
 
+static sp_RbVal fx_json_new_hash(void) {
+  return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+}
+
+static void fx_json_hash_set(sp_RbVal h, const char *k, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(h);
+  SP_GC_ROOT_STR(k);
+  SP_GC_ROOT_RBVAL(v);
+  if (h.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+    sp_StrPolyHash_set((sp_StrPolyHash *)h.v.p, k, v);
+    return;
+  }
+  sp_RbVal ks = sp_box_str_new(k);
+  SP_GC_ROOT_RBVAL(ks);
+  sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, ks, v);
+}
+
 /* The hooks of the runtime: Fluxpinel keeps those of the kernel and sets
    its own. Only fx_start calls it, so it runs once and no two threads run
    it: a second run would keep the hooks of Fluxpinel as those of the
@@ -381,6 +399,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.obj_inspect = sp_obj_inspect_fn;
   fx_kernel_hooks.class_is_module = sp_class_is_module_fn;
   fx_kernel_hooks.class_kind_of_name = sp_class_kind_of_name_fn;
+  fx_kernel_hooks.class_cmp = sp_class_cmp_fn;
   fx_kernel_hooks.exc_parent = sp_user_exc_parent_fn;
   fx_kernel_hooks.to_ary = sp_obj_to_ary_fn;
   fx_kernel_hooks.to_a = sp_obj_to_a_fn;
@@ -397,6 +416,8 @@ void fx_tu_hooks(void) {
   sp_json_sym_intern_fn = sp_sym_intern;
   sp_sym_intern_n_fn = sp_sym_intern_n;
 #endif
+  sp_json_mk_hash_fn = fx_json_new_hash;
+  sp_json_hash_set_fn = fx_json_hash_set;
   sp_class_name_fn = fx_class_to_s;
   sp_gc_mark_globals_hook = fx_mark_globals;
 }

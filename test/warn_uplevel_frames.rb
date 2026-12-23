@@ -54,3 +54,20 @@ for i1 in [1]
   end
  end
 end
+
+# The parent never yields. The break still moves super into the prelude.
+class Parent
+  def value(&block)
+    warn "parent", uplevel: 1
+    7
+  end
+end
+
+class Child < Parent
+  def value
+    n = super { break 42 }
+    p n
+  end
+end
+
+Child.new.value

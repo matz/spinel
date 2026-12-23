@@ -3,3 +3,4 @@ test/warn_uplevel_frames.rb:17: warning: brk
 test/warn_uplevel_frames.rb:20: warning: 1
 2
 test/warn_uplevel_frames.rb:22: warning: nested
+test/warn_uplevel_frames.rb:68: warning: parent

@@ -1,0 +1,9 @@
+undefined method 'num_pub' for an instance of Integer
+undefined method 'num_pub' for an instance of Float
+:num_pub
+undefined method 'm' for an instance of A
+A
+undefined method 'm' for an instance of B
+B
+undefined method 'k' for class A
+undefined method 'pick' for an instance of Array

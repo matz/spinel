@@ -350,6 +350,7 @@ static inline sp_Enumerator *sp_enum_size_nil(sp_Enumerator *e) {
   return e;
 }
 
+sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e);
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
 /* An Enumerator built on `e` (with_index, each_slice, cycle, ...) has the size
    its source has: unknown, when the source's is. */

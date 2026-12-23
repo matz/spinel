@@ -1,0 +1,5 @@
+nil
+4
+7
+NameError
+"undefined method 'x' for class 'Integer'"

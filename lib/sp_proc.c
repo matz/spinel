@@ -21,6 +21,16 @@ sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen) {
   return r;
 }
 sp_Proc *sp_proc_new(void *fn, void *cap, void (*cap_scan)(void *)) { return sp_proc_new_meta(fn, cap, cap_scan, 0, FALSE, 0, NULL, NULL); }
+/* Call a proc with the sp_int-slot calling convention: argc values in args
+   (NULL for none), the result in the return value or _sp_proc_poly_ret. The
+   generated unit keeps this body for inlining (spinel_rt.h, SP_ARCHIVE_INLINE)
+   and calls this one where it does not; the archive calls it too. A call that
+   enters the body this way passes it no block. */
+extern SP_TLS sp_Proc *_sp_proc_blk;   /* the generated unit's (spinel_rt.h) */
+sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args) { if (!p || !p->fn) return 0; _sp_proc_blk = NULL; if (!args) { sp_int noargs[16] = {0}; return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, 0, noargs); } return ((sp_int (*)(void *, sp_int, sp_int *))p->fn)(p->cap, argc, args); }
+/* A Proc as a boxed value: the program boxes one where it hands a proc on
+   as a value, which allocated it already */
+sp_RbVal sp_box_proc(void *p) { return sp_box_obj(p, SP_BUILTIN_PROC); }
 sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
   if (!p || v.tag != SP_TAG_OBJ || !v.v.p) return p;
   if (v.cls_id == SP_BUILTIN_PROC) { p->shape_of = (sp_Proc *)v.v.p; sp_gc_wb((void *)p); return p; }
@@ -37,17 +47,19 @@ sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
 /* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file
    and line of the block or lambda it was built from (sp_proc_at), a
    Symbol's to_proc its name; one with neither (a Method's to_proc, a
-   curry) prints the address alone */
+   curry) prints the address alone. The String is BINARY, as CRuby's
+   rb_block_to_s builds it. */
+static const char *sp_proc_inspect_bin(const char *s) { sp_str_mark_binary((char *)s); return s; }
 const char *sp_proc_inspect(sp_Proc *p) {SP_GC_ROOT(p);
   if (!p) return SPL("nil");
   /* (a Symbol's to_proc: its name, line -1, `#<Proc:0x...(&:upcase) (lambda)>`) */
   if (p->src_file && p->src_line < 0)
-    return sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file));
+    return sp_proc_inspect_bin(sp_sprintf("#<Proc:0x%016llx(&%s) (lambda)>", (unsigned long long)(uintptr_t)p, sp_sym_inspect_name(p->src_file)));
   if (p->src_file && !(p->cap_scan == sp_method_proc_scan && p->cap))
-    return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
-                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line);
-  return sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
-                    (unsigned long long)(uintptr_t)p);
+    return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx %s:%lld (lambda)>" : "#<Proc:0x%016llx %s:%lld>",
+                      (unsigned long long)(uintptr_t)p, p->src_file, (long long)p->src_line));
+  return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
+                    (unsigned long long)(uintptr_t)p));
 }
 /* A curried Proc keeps its target's lambda-ness (#3052), as Proc#inspect
    shows it */
@@ -381,7 +393,8 @@ sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args) {
 }
 sp_Proc *sp_method_to_proc(sp_BoundMethod *m) {
   SP_GC_ROOT(m);   /* `&method(:m)` hands over a Method nothing else holds */
-  return sp_proc_new_meta((void *)sp_method_proc_tramp, m, sp_method_proc_scan, 1, TRUE, 0, NULL, NULL);
+  /* (the proc's arity is the Method's: CRuby's method(:m).to_proc.arity) */
+  return sp_proc_new_meta((void *)sp_method_proc_tramp, m, sp_method_proc_scan, m->arity, TRUE, 0, NULL, NULL);
 }
 /* For Signal.trap (lib/sp_cold.c): a Method handler's proc, a proc around a
    C function, and the Method a handler proc was made from */
@@ -398,7 +411,48 @@ void sp_BoundMethod_scan(void *p) {
   /* A boxed receiver can supply the class name at run time. The
      description survives unbind, even when there is no self to mark. */
   sp_mark_string(m->desc);
+  sp_mark_string(m->desc_tpl);
   if (!m->self) return;
+  /* (a self of a builtin the collector does not allocate, a Regexp, is no object to mark, as sp_mark_rbval
+     leaves it) */
+  if (m->self_kind == SP_BM_SELF_OBJ && (m->self_cls == SP_BUILTIN_REGEX || m->self_cls == SP_BUILTIN_FOREIGN_PTR ||
+                                         m->self_cls == SP_BUILTIN_ARGF || m->self_cls == SP_BUILTIN_ENV))
+    return;
   if (m->self_kind == SP_BM_SELF_OBJ || m->self_kind == SP_BM_SELF_RBVAL) sp_gc_mark(m->self);
   else if (m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_CLASS) sp_mark_string((const char *)m->self);
+}
+
+extern const char *(*sp_class_display_fn)(sp_Class);
+
+/* A Method's rendering with its run-time parts: \x02<class id>; is a Class.new class as Class#inspect
+   writes it, \x03<class name>\x04 the receiver as Object#inspect writes it (a singleton method's owner) */
+const char *sp_bm_desc_tpl(void *bmp) {
+  sp_BoundMethod *bm = (sp_BoundMethod *)bmp;
+  if (!bm->desc_tpl) return sp_sprintf("#<Method: %s>", bm->name ? bm->name : "?");
+  SP_GC_ROOT(bm);   /* (sp_class_display_fn allocates, and a fresh Method's caller holds it nowhere else) */
+  const char *d = bm->desc_tpl + 1; void *self = bm->self;   /* (past the \x01 that marks it) */
+  size_t cap = strlen(d) + 160, n = 0;
+  char *out = (char *)malloc(cap);
+  for (const char *p = d; *p;) {
+    char piece[160]; const char *add = NULL; size_t al = 0;
+    if (*p == 2) {
+      char *e; long id = strtol(p + 1, &e, 10);
+      add = sp_class_display_fn ? sp_class_display_fn((sp_Class){(sp_int)id, NULL}) : "#<Class:0x0>";
+      al = strlen(add); p = *e == ';' ? e + 1 : e;
+    }
+    else if (*p == 3) {
+      const char *e = strchr(p + 1, 4);
+      size_t cl = e ? (size_t)(e - p - 1) : strlen(p + 1);
+      snprintf(piece, sizeof piece, "#<%.*s:0x%016llx>", (int)cl, p + 1, (unsigned long long)(uintptr_t)self);
+      add = piece; al = strlen(piece); p = e ? e + 1 : p + 1 + cl;
+    }
+    else { add = p; al = 1; p++; }
+    if (n + al + 1 > cap) { cap = (n + al + 1) * 2; out = (char *)realloc(out, cap); }
+    memcpy(out + n, add, al); n += al;
+  }
+  out[n] = 0;
+  if (bm->unbound && strncmp(out, "#<Method: ", 10) == 0) { memmove(out + 17, out + 10, n - 10 + 1); memcpy(out, "#<UnboundMethod: ", 17); }
+  const char *r = sp_sprintf("%s", out);
+  free(out);
+  return r;
 }

@@ -1,0 +1,16 @@
+["h", "é", "l"]
+[]
+["h", "é", "l", "l", "o", ",", " ", "w", "ö", "r", "l", "d"]
+[]
+["h", "é"]
+"attempt to take negative size"
+"no implicit conversion of String into Integer"
+["h", "é", "l", "l"]
+600
+["h", "é", "l", "l", "o", "!"]
+"héllo, wörld"
+["h", "é"]
+["h", "é", "l", "l"]
+"no implicit conversion from nil to integer"
+"no implicit conversion of String into Integer"
+"no implicit conversion of Symbol into Integer"

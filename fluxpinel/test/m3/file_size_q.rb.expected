@@ -1,0 +1,39 @@
+6
+nil
+nil
+false
+true
+false
+false
+true
+false
+6
+true
+false
+6
+false
+false
+nil
+true
+true
+Integer
+false
+false
+true
+true
+true
+[:size?, TypeError]
+[:size?, ArgumentError]
+[:zero?, TypeError]
+[:zero?, ArgumentError]
+[:empty?, TypeError]
+[:empty?, ArgumentError]
+[:size?, "path name contains null byte"]
+[:size?, "path name contains null byte"]
+[:size?, "path name contains null byte"]
+[:zero?, "path name contains null byte"]
+[:zero?, "path name contains null byte"]
+[:zero?, "path name contains null byte"]
+[:empty?, "path name contains null byte"]
+[:empty?, "path name contains null byte"]
+[:empty?, "path name contains null byte"]

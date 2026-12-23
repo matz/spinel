@@ -691,10 +691,23 @@ enum {
 _Static_assert(SYM__COUNT <= 256, "well-known symbols fit in NtSymTable.seen_wk[4]");
 
 NodeTable *nt_new_table(void);
+/* A local's name as the compiler holds it: the name as written up to NT_NAME_BOUND bytes, a longer one its first
+   bytes and a hash of the whole (the same text always the same name, two texts never one), so every C name made
+   of it fits the emitters' buffers. nt_name_written answers the text written for a held name. */
+#define NT_NAME_BOUND 64
+const char *nt_name_bounded(const char *s, size_t len, size_t *olen);
+const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
+SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
+}
+/* A name held across edits that add or reset nodes, whatever its length: the
+   text of its interned symbol, which the table neither moves nor frees. (A
+   copy into a fixed buffer cut a long method name short.) */
+static inline const char *nt_name_hold(NodeTable *nt, const char *s) {
+  return s ? nt_sym_cstr(nt, nt_sym_intern(nt, s, strlen(s))) : NULL;
 }
 static inline size_t nt_sym_len(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_len[sym] : 0;
@@ -1200,6 +1213,8 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_SG_UNTRACED_REFUSED (UINT64_C(1) << 11)
 #define NT_PF_MASGN_EV            (UINT64_C(1) << 12)
 #define NT_PF_DIR_AREF            (UINT64_C(1) << 13)  /* a Dir.glob call written as Dir[] */
+#define NT_PF_YIELDER_WAIT        (UINT64_C(1) << 14)  /* recheck << after constructor registration */
+#define NT_PF_TO_H_PAIRS          (UINT64_C(1) << 15)  /* a to_h lowered from a Hash's, a Range's or an Enumerator's block form */
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */
@@ -1248,6 +1263,7 @@ static inline void nt_set_itself_call(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "itself_readback", 1);
   nt_set_ignore_visibility(nt, id, 1);
   nt_mark_builtin_call(nt, id);
+  if (nt_int(nt, id, "bx_copy", -1) >= 0) nt_node_set_int(nt, id, "bx_copy", -1);
 }
 #define NT_HREF_COUNT 6
 extern const char *const NT_HREF_KEYS[NT_HREF_COUNT];
@@ -1280,6 +1296,12 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
     if (nd->nr < 249) return -1;
   }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
+}
+/* The node that names a slot. A constant path assignment carries
+   the path on its target, other writes carry the name themselves. */
+static inline int nt_slot_node(const NodeTable *nt, int id) {
+  uint32_t t = nt_kind_traits(nt_kind(nt, id));
+  return (t & NTK_CPATH) && (t & NTK_ASSIGN_W) ? nt_ref(nt, id, "target") : id;
 }
 /* Is `id` a constant reference whose parent chain contains only constant
    references (no computed parent expression such as `(expr)::D`)? */

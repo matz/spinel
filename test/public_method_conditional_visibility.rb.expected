@@ -1,0 +1,12 @@
+method 'm' for class 'K' is private
+:n
+2
+method 'q' for class 'K' is protected
+:r
+4
+method 'm' for class 'L' is private
+method 'm' for class 'K' is private
+:n
+2
+:m
+1

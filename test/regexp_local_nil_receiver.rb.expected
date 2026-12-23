@@ -1,0 +1,40 @@
+true
+nil
+NoMethodError: undefined method 'match?' for nil
+NoMethodError: undefined method 'match' for nil
+NoMethodError: undefined method 'source' for nil
+TypeError: wrong argument type nil (expected Regexp)
+TypeError: wrong argument type nil (expected Regexp)
+nil
+TypeError: wrong argument type nil (expected Regexp)
+TypeError: wrong argument type nil (expected Regexp)
+TypeError: wrong argument type nil (expected Regexp)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion from nil to integer
+["a", "b", "c"]
+["a", "b  c"]
+true
+NoMethodError: undefined method 'match?' for nil
+TypeError: wrong argument type nil (expected Regexp)
+false
+0
+true
+#<MatchData "a">
+"a"
+true
+#<MatchData "a">
+0
+"xb"
+"xb"
+["a"]
+0
+0
+true
+"a"
+["a", "b", "", "c"]
+["a", "b  c"]
+false
+true
+"ax"

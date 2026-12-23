@@ -203,7 +203,7 @@ module BuiltinRowGen
   # generator than CRuby's on purpose (test/i898.rb), so a seed answers
   # other numbers.
   SKIP_ONLY = { "to_i" => "File", "fileno" => "File", "ctime" => "File", "rand" => "Random",
-                "bytes" => "Random" }.freeze
+                "bytes" => "Random", "random_number" => "Random" }.freeze
 
   # The rows: kind, name, argc_min, argc_max (127: any), block form and the
   # line of src/builtin_ops.c (or builtin_zero_ops.inc) that holds it.

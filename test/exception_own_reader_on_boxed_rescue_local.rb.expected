@@ -1,0 +1,7 @@
+:y
+[:z, 5]
+:z
+NoMethodError
+NoMethodError
+:return
+String

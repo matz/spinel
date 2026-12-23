@@ -385,6 +385,7 @@ static void sp_pm_parser_init_at(pm_parser_t *parser, const char *src, size_t le
   pm_parser_init(parser, (const uint8_t *)src, len, &opts);
   pm_options_free(&opts);
 }
+static void sp_kw_names_scan(const pm_parser_t *p, const pm_node_t *root);
 static void sp_pm_parser_init(pm_parser_t *parser, const char *src, size_t len,
                               const char *path) {
   sp_pm_parser_init_at(parser, src, len, path, 1);
@@ -415,6 +416,7 @@ static void sp_src_file_parse(SpSrcFile *f, const char *text, size_t len, const 
   f->shown = NULL;
   sp_pm_parser_init(&f->parser, text, len, path);
   f->root = pm_parse(&f->parser);
+  sp_kw_names_scan(&f->parser, f->root);
   { SpShebang sw; if (sp_shebang_switches(path, text, len, &sw) && f->root) {
     if (sw.flags & (PM_OPTIONS_COMMAND_LINE_N | PM_OPTIONS_COMMAND_LINE_P)) {
       sp_wrap_gets(&f->parser, f->root);
@@ -705,9 +707,49 @@ static void emit_const_name(int id, const char *field, pm_constant_id_t cid) {
   }
   nt_put_str_sym(out_nt, id, field, sym);
 }
+/* The long names of keyword parameters in the program: such a name is also the keyword's key, so its local keeps
+   the name as written (sp_kw_names_scan, after each parse whose tree is flattened) */
+static char **sp_long_kw_names;
+static size_t sp_long_kw_n, sp_long_kw_cap;
+static int sp_long_kw_name(const uint8_t *s, size_t len) {
+  for (size_t i = 0; i < sp_long_kw_n; i++)
+    if (strlen(sp_long_kw_names[i]) == len && memcmp(sp_long_kw_names[i], s, len) == 0) return 1;
+  return 0;
+}
+static bool sp_kw_names_visit(const pm_node_t *node, void *data) {
+  const pm_parser_t *p = data;
+  pm_constant_id_t cid = 0;
+  if (PM_NODE_TYPE(node) == PM_REQUIRED_KEYWORD_PARAMETER_NODE) cid = ((const pm_required_keyword_parameter_node_t *)node)->name;
+  else if (PM_NODE_TYPE(node) == PM_OPTIONAL_KEYWORD_PARAMETER_NODE) cid = ((const pm_optional_keyword_parameter_node_t *)node)->name;
+  if (cid) {
+    const pm_constant_t *c = sp_pm_constant(p, cid);
+    if (c->length > NT_NAME_BOUND && !sp_long_kw_name(c->start, c->length)) {
+      if (sp_long_kw_n == sp_long_kw_cap) {
+        sp_long_kw_cap = sp_long_kw_cap ? sp_long_kw_cap * 2 : 8;
+        sp_long_kw_names = sp_xrealloc(sp_long_kw_names, sp_long_kw_cap * sizeof *sp_long_kw_names);
+      }
+      char *w = sp_xmalloc(c->length + 1);
+      memcpy(w, c->start, c->length); w[c->length] = '\0';
+      sp_long_kw_names[sp_long_kw_n++] = w;
+    }
+  }
+  return true;
+}
+static void sp_kw_names_scan(const pm_parser_t *p, const pm_node_t *root) {
+  if (root) pm_visit_node(root, sp_kw_names_visit, (void *)p);
+}
+/* A local's name as the compiler holds it (nt_name_bounded): the name written, or for a long one, unless it is a
+   keyword's too, the bounded one */
+static const char *sp_local_held(const pm_parser_t *p, pm_constant_id_t cid) {
+  const pm_constant_t *c = sp_pm_constant(p, cid);
+  if (c->length <= NT_NAME_BOUND || sp_long_kw_name(c->start, c->length)) return NULL;
+  return nt_name_bounded((const char *)c->start, c->length, NULL);
+}
 static void emit_local(int id, pm_constant_id_t name, int depth) {
   int d = nt_build_scope_at(out_nt, depth);
-  emit_const_name(id, "name", name);
+  const char *held = name ? sp_local_held(g_parser, name) : NULL;
+  if (held) emit_str(id, "name", held);
+  else emit_const_name(id, "name", name);
   if (d >= 0) emit_int(id, "decl", d);
 }
 static void emit_float(int id, double val) {
@@ -817,8 +859,11 @@ static void out_scope_locals(int id, const pm_constant_id_list_t *locals) {
     pm_constant_id_t cid = locals->ids[li];
     if (cid) {
       const pm_constant_t *c = sp_pm_constant(g_parser, cid);
-      memcpy(w, c->start, c->length);
-      w += c->length;
+      /* (a long name as held, never longer than the written one) */
+      const char *held = sp_local_held(g_parser, cid);
+      size_t hl = held ? strlen(held) : c->length;
+      memcpy(w, held ? (const uint8_t *)held : c->start, hl);
+      w += hl;
     }
   }
   *w = '\0';
@@ -967,6 +1012,40 @@ static const pm_node_t *sp_sym_proc_source(const pm_node_t *e) {
       !sp_name_buf(g_parser, c->name, name, sizeof name) || !is_to_proc_name(name)) return e;
   return c->receiver;
 }
+/* The receiver of `class << e` with the wrappers that change nothing taken off: parentheses and a begin with no
+   rescue, else or ensure around one statement, when that statement is self or a constant (`class <<
+   (begin; self; end)` is `class << self`). Any other e as it is. */
+static const pm_node_t *sp_sclass_plain_expression(const pm_node_t *e) {
+  const pm_node_t *in = e;
+  for (int d = 0; in && d < 64; d++) {
+    const pm_node_t *body;
+    if (PM_NODE_TYPE(in) == PM_PARENTHESES_NODE) body = ((const pm_parentheses_node_t *)in)->body;
+    else if (PM_NODE_TYPE(in) == PM_BEGIN_NODE) {
+      const pm_begin_node_t *bn = (const pm_begin_node_t *)in;
+      if (bn->rescue_clause || bn->else_clause) return e;
+      if (bn->ensure_clause && bn->ensure_clause->statements) {
+        /* (an ensure that runs nothing: nil, true, false or self statements) */
+        const pm_node_list_t *el = &bn->ensure_clause->statements->body;
+        for (size_t i = 0; i < el->size; i++) {
+          pm_node_type_t et = PM_NODE_TYPE(el->nodes[i]);
+          if (et != PM_NIL_NODE && et != PM_TRUE_NODE && et != PM_FALSE_NODE && et != PM_SELF_NODE) return e;
+        }
+      }
+      body = (const pm_node_t *)bn->statements;
+    }
+    else break;
+    if (!body) return e;
+    if (PM_NODE_TYPE(body) == PM_STATEMENTS_NODE) {
+      if (((const pm_statements_node_t *)body)->body.size != 1) return e;
+      body = ((const pm_statements_node_t *)body)->body.nodes[0];
+    }
+    in = body;
+  }
+  if (in && (PM_NODE_TYPE(in) == PM_SELF_NODE || PM_NODE_TYPE(in) == PM_CONSTANT_READ_NODE ||
+             PM_NODE_TYPE(in) == PM_CONSTANT_PATH_NODE)) return in;
+  return e;
+}
+
 /* The name of the Symbol block argument `node` that LW_SYM_PROC_BLOCK lowers
    to `{ |_spx| _spx.name }` (its length, the bytes in *s); 0 for any other
    node. Used read-only by sp_pm_args_fit (SPINEL_LOWER_ROWS_CHECK) to match
@@ -1912,8 +1991,11 @@ static void sp_dead_local_add(SpDeadLocalWalk *w, pm_constant_id_t cid) {
     w->buf = nb; w->cap = ncap;
   }
   if (w->len) w->buf[w->len++] = ',';
-  memcpy(w->buf + w->len, nm->start, nm->length);
-  w->len += nm->length;
+  /* (a long name as held, never longer than the written one) */
+  const char *held = sp_local_held(w->p, cid);
+  size_t hl = held ? strlen(held) : nm->length;
+  memcpy(w->buf + w->len, held ? (const uint8_t *)held : nm->start, hl);
+  w->len += hl;
   w->buf[w->len] = '\0';
 }
 
@@ -2682,7 +2764,7 @@ static int flatten_node(const pm_node_t *node) {
        so analysis can file its methods on the right singleton class. */
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
-    R("expression", n->expression);
+    R("expression", sp_sclass_plain_expression(n->expression));
     flat_scoped(id, "body", n->body);
     break;
   }
@@ -2717,6 +2799,8 @@ static int flatten_node(const pm_node_t *node) {
     R("receiver", n->receiver);
     R("arguments", n->arguments);
     R("block", n->block);
+    /* (an `&value` block: a later rewrite may leave a BlockNode in its place) */
+    if (n->block && PM_NODE_TYPE(n->block) == PM_BLOCK_ARGUMENT_NODE) I("block_arg", 1);
     emit_call_flags(id, node);
     /* `__dir__` in a required file is that file's directory: carry the file
        for the compile-time folds, which otherwise see only the entry script */
@@ -3862,6 +3946,10 @@ int g_require_unread = 0;
 static int sp_has_non_boot_feature = 0;
 int sp_requires_non_boot_feature(void) {
   return sp_has_non_boot_feature;
+}
+static int sp_has_fileless_feature = 0;
+int sp_requires_fileless_feature(void) {
+  return sp_has_fileless_feature;
 }
 
 /* Note a single live flattened node of a non-builtin graph file for
@@ -5151,6 +5239,33 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
 /* Is the file whose names are being read one of the program's own, not a
    library's (sp_graph_scan_sites sets it)? */
 static int sp_names_program_file = 1;
+/* An assignment of a constant named Ruby, in any form and at any depth,
+   makes the name the program's own: builtins/ruby_module.rb is then left
+   out, and the program compiles as without it. */
+static void sp_names_ruby_assigned(SpNamesWalk *w, pm_constant_id_t id) {
+  if (sp_pm_name_is(w->p, id, "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
+}
+
+/* Is n the Symbol or the String text? */
+static int sp_names_literal(const pm_node_t *n, const char *text) {
+  const pm_string_t *s = PM_NODE_TYPE(n) == PM_SYMBOL_NODE   ? &((const pm_symbol_node_t *)n)->unescaped
+                         : PM_NODE_TYPE(n) == PM_STRING_NODE ? &((const pm_string_node_t *)n)->unescaped
+                                                             : NULL;
+  return s && pm_string_length(s) == strlen(text) && !memcmp(pm_string_source(s), text, strlen(text));
+}
+
+/* `const_set(:Ruby, x)` assigns it as `Ruby = x` does, also through send. */
+static void sp_names_ruby_const_set(SpNamesWalk *w, const pm_call_node_t *cn) {
+  if (!cn->arguments) return;
+  const pm_node_list_t *a = &cn->arguments->arguments;
+  size_t at = 0;
+  if (!sp_pm_name_is(w->p, cn->name, "const_set")) {
+    if (a->size == 0 || !sp_names_literal(a->nodes[0], "const_set")) return;
+    at = 1;
+  }
+  if (a->size == at + 2 && sp_names_literal(a->nodes[at], "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5161,6 +5276,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       /* `Class.new(Numeric)` subclasses as `class X < Numeric` does */
       const pm_call_node_t *cn = (const pm_call_node_t *)n;
       const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
+      sp_names_ruby_const_set(w, cn);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
@@ -5224,7 +5340,42 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       sp_names_const(w, "c:", ((const pm_constant_read_node_t *)n)->name);
       break;
     }
-    case PM_CONSTANT_WRITE_NODE: sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name); break;
+    case PM_CONSTANT_WRITE_NODE:
+      sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name);
+      sp_names_ruby_assigned(w, ((const pm_constant_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_TARGET_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_target_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_OPERATOR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_operator_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_OR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_or_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_AND_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_and_write_node_t *)n)->name);
+      break;
+    case PM_CONSTANT_PATH_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_operator_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_OR_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_or_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_AND_WRITE_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_and_write_node_t *)n)->target->name);
+      break;
+    case PM_CONSTANT_PATH_TARGET_NODE:
+      sp_names_ruby_assigned(w, ((const pm_constant_path_target_node_t *)n)->name);
+      break;
+    case PM_PRE_EXECUTION_NODE:
+      /* a BEGIN block runs before the constants of builtins/ruby_module.rb
+         are set, so a program with one is left without them */
+      sp_names_add(w->s, "w:", "Ruby", 4);
+      break;
     case PM_CONSTANT_PATH_NODE: {
       /* `A::B` names A (its own read) and the path, not a top-level B */
       const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
@@ -7254,6 +7405,7 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
     for (int i = 0; i < nlib && ok; i++) {
       SpBootLib *b = &libs[i];
       if (b->loaded || !sp_boot_lib_named(facts, b, dyn)) continue;
+      if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);
@@ -7367,10 +7519,15 @@ static char *sp_au_reg_name(const SpGraphSite *st) {
     else if (PM_NODE_TYPE(a) == PM_CLASS_NODE) path = ((const pm_class_node_t *)a)->constant_path;
     else if (PM_NODE_TYPE(a) == PM_SINGLETON_CLASS_NODE) { free(full); return NULL; }
     if (!path) continue;
+    /* (`module ::A::B` names A::B from Object; a relative `module A::B`
+       nested in another reads A lexically, which the name cannot tell) */
+    const pm_node_t *lead = path;
+    while (PM_NODE_TYPE(lead) == PM_CONSTANT_PATH_NODE && ((const pm_constant_path_node_t *)lead)->parent)
+      lead = ((const pm_constant_path_node_t *)lead)->parent;
+    int abs = PM_NODE_TYPE(lead) == PM_CONSTANT_PATH_NODE;
+    if (!abs && *full && PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE) { free(full); return NULL; }
     char *t = sp_const_path_text(path);
     if (!t) { free(full); return NULL; }
-    /* (`module ::A` names A from Object) */
-    int abs = PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)path)->parent;
     char *nx = sp_xmalloc(strlen(full) + strlen(t) + 3);
     sprintf(nx, "%s%s%s", abs ? "" : full, !abs && *full ? "::" : "", t);
     free(full); free(t);
@@ -7381,10 +7538,43 @@ static char *sp_au_reg_name(const SpGraphSite *st) {
   free(full);
   return nx;
 }
+/* Is file t the file of an autoload registration of constant `name`, or
+   of one whose name the analysis cannot tell? (While t loads, by that
+   autoload, another of the same file or a plain require, `defined?` of
+   the constant answers nil.) */
+static int sp_au_file_of(const SpLoadGraph *g, int t, const char *name) {
+  for (int f = 0; f < g->nfile; f++) {
+    const SpGraphFile *r = g->gf[f];
+    for (int i = 0; r && i < r->nsite; i++) {
+      const SpGraphSite *st = &r->site[i];
+      if (!st->au || st->edge < 0 || g->edge[st->edge].to != t) continue;
+      const pm_parser_t *saved = g_parser;
+      g_parser = &r->src.parser;
+      char *nm = sp_au_reg_name(st);
+      g_parser = saved;
+      int hit = !nm || strcmp(nm, name) == 0;
+      free(nm);
+      if (hit) return 1;
+    }
+  }
+  return 0;
+}
+/* Does statement s of file f run inside the load of a file an autoload of
+   constant `name` registers (where `defined?` of it answers nil)? Yes
+   where it cannot tell. */
+static int sp_load_in_autoload_of(const SpLoadGraph *g, int f, int s, const char *name) {
+  enum { CAP = 64 };
+  int fs[CAP], ss[CAP];
+  int n = sp_load_path(g, f, s, fs, ss, CAP);
+  if (!n || n == CAP) return 1;
+  for (int i = 0; i < n; i++) if (sp_au_file_of(g, fs[i], name)) return 1;
+  return 0;
+}
 /* Does require edge e, a `require ... unless defined?(C)`, never run:
    an autoload registration of C runs before it (C is defined from then
-   on, as an autoload's constant is before its file loads)? Not where the
-   program may remove a constant. */
+   on, as an autoload's constant is before its file loads), and it runs
+   inside the load of no file an autoload of C registers (where C is not
+   yet defined)? Not where the program may remove a constant. */
 static int sp_load_guard_skips(const SpLoadGraph *g, int e) {
   const SpLoadEdge *x = &g->edge[e];
   const SpGraphFile *xr = g->gf[x->from];
@@ -7396,14 +7586,15 @@ static int sp_load_guard_skips(const SpLoadGraph *g, int e) {
     const SpGraphFile *r = g->gf[f];
     for (int i = 0; r && i < r->nsite; i++) {
       const SpGraphSite *st = &r->site[i];
-      if (!st->au || st->au_out != AU_OUT_REG || g->edge[st->edge].begin_block) continue;
+      if (!st->au || st->deferred || st->au_out != AU_OUT_REG || g->edge[st->edge].begin_block) continue;
       const pm_parser_t *saved = g_parser;
       g_parser = &r->src.parser;
       char *nm = sp_au_reg_name(st);
       g_parser = saved;
       int hit = nm && strcmp(nm, guard) == 0;
       free(nm);
-      if (hit && sp_load_point_before(g, f, r->stmt_x2 ? st->au_stmt * 2 + 1 : st->au_stmt, x->from, x->stmt)) return 1;
+      if (hit && sp_load_point_before(g, f, r->stmt_x2 ? st->au_stmt * 2 + 1 : st->au_stmt, x->from, x->stmt))
+        return !sp_load_in_autoload_of(g, x->from, x->stmt, guard);
     }
   }
   return 0;
@@ -8335,6 +8526,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   memset(&g, 0, sizeof g);
   g_require_unread = 0;
   sp_has_non_boot_feature = 0;
+  sp_has_fileless_feature = 0;
   sp_lib_dir(argv0, g.lib_dir, sizeof g.lib_dir);
   sp_graph_builtin_names(g.lib_dir);
   out_nt = nt_new_table();
@@ -8404,7 +8596,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
   if (ok) {
     sp_load_order_export(&g);
-    sp_has_non_boot_feature = g.has_native_or_core;
+    sp_has_non_boot_feature = sp_has_fileless_feature = g.has_native_or_core;
     for (int f = 1; f < g.nfile && !sp_has_non_boot_feature; f++)
       if (!(*sp_load_flags(&g, f) & (SP_FILE_BOOT | SP_FILE_BUILTIN)))
         sp_has_non_boot_feature = 1;
@@ -8499,6 +8691,7 @@ static NodeTable *sp_parse_snippet_impl(const char *src, const SnipFrame *f, int
   pm_parser_t parser;
   pm_parser_init(&parser, (const uint8_t *)src, strlen(src), &opts);
   pm_node_t *root = pm_parse(&parser);
+  sp_kw_names_scan(&parser, root);
   if (parser.error_list.size == 0 && (!check_graftable || sp_snippet_graftable(&parser, root))) {
     g_parser = &parser;
     out_nt = nt_new_table(); node_counter = 0;

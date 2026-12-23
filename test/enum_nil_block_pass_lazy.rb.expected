@@ -1,0 +1,17 @@
+map: Enumerator
+select: Enumerator
+reject: Enumerator
+sort_by: Enumerator
+collect: Enumerator
+find_all: Enumerator
+filter: Enumerator
+each_with_index: Enumerator
+made map
+each called
+[1, 2]
+made each_with_index
+each called
+[[1, 0], [2, 1]]
+made select
+each called
+[1, 2]

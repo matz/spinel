@@ -1,0 +1,47 @@
+[1.0, :v]
+[1, :v]
+[2.0, :y]
+["a", 1]
+nil
+[:a, 1]
+nil
+[nil, 1]
+[1.0, :v]
+["s", 2]
+[nil, 3]
+nil
+["s", 2]
+nil
+[2, :b]
+[2, :b]
+nil
+nil
+:two
+nil
+"TypeError: wrong default_proc type Integer (expected Proc)"
+"TypeError: wrong default_proc type String (expected Proc)"
+"TypeError: wrong default_proc type Array (expected Proc)"
+"TypeError: default_proc takes two arguments (2 for 1)"
+"TypeError: default_proc takes two arguments (2 for 3)"
+"TypeError: default_proc takes two arguments (2 for 0)"
+1
+2
+3
+7
+8
+9
+true
+"s"
+nil
+nil
+"TypeError: wrong default_proc type Integer (expected Proc)"
+"TypeError: default_proc takes two arguments (2 for 1)"
+"abab"
+"TypeError: wrong default_proc type Float (expected Proc)"
+:ok
+"FrozenError: can't modify frozen Hash: {a: 1}"
+"TypeError: default_proc takes two arguments (2 for 1)"
+:ok
+1
+2
+-1

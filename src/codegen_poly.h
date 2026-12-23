@@ -70,6 +70,7 @@ int  poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat, cha
 int  poly_kw_splat_ok(Compiler *c, int el);
 int  poly_kw_any_key(Compiler *c, int kwh);
 int  obj_class_unrelated(Compiler *c, int a, int b);
+int  native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str);
 int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int *argv,
                           const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
@@ -119,6 +120,7 @@ typedef struct {
   int kwh_tmp;          /* the keyword Hash a callable arm takes, declared ahead
                            of the pre-arms (emit_poly_callable_kwh_decl); 0 for none */
 } PolyTemps;
+void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b);
 int  emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                  const PolyKw *kw, Buf *b);
 void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);

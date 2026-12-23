@@ -1,0 +1,52 @@
+[[]]
+[["h1", "h2"]]
+[["h1", "h2"], ["a", "b"]]
+[[], [], ["h1", "h2"], ["a", "b"]]
+[["a", "b"], ["1", "2"]]
+[["a", "b"], ["1", "2"]]
+["a", "x"]
+"a"
+[nil, nil]
+true
+false
+"a"
+["b", "2"]
+"new"
+["h1", "h2", "h3"]
+nil
+["new", nil]
+[["h1", "h2"], false, {"h1" => "x", "h2" => "y"}]
+["new", "other"]
+[["h1", "h2", "h3", "changed"], "value", nil]
+["value", ["value", nil]]
+[["renamed", "h2"], ["h1", "h2"], nil, "a", ["renamed", "h2"], "x", nil]
+[["h1", "h2"], ["h1", "h2"]]
+[true, true]
+[{"a" => "1", "b" => "2"}, {"z" => "3", "b" => "4"}]
+{"n" => "a", "v" => 1}
+{"n" => "b", "v" => 2}
+"1"
+true
+false
+[nil, "1", ["a", "b"]]
+[nil, "1"]
+[nil, "a", false, {"h1" => "a", "h2" => "b"}]
+[nil, "b"]
+["added", nil]
+["h1", "h2", "h_new"]
+["a", true]
+[[nil, nil], [nil, nil], [[nil, nil], ["a", "b"], ["1", "2"]]]
+[["a", nil, nil], "2"]
+[[nil, nil], 1, [[nil, nil], ["1", "2"]]]
+["a", nil]
+[["h1", nil, nil], "2", "5"]
+[["h1", nil], [["h1", "4"], [nil, "5"]]]
+[["h1", nil, nil, nil], [["h1", "3"], [nil, "4"], [nil, "5"], [nil, "6"]]]
+[[["h1", "1"], [nil, "2"], ["h9", "x"]], [["h1", "3"], [nil, "4"], [nil, "5"], [nil, "6"], ["h9", "y"]]]
+["1", nil, nil]
+true
+true
+true
+FrozenError
+true
+false

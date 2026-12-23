@@ -1507,4 +1507,48 @@ sleep 1.1; touch bin/testedit.rb
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) fail "testedit: a bin edit did not rebuild" ;; esac
 
+# --- a locked commit is fetched alone, whichever object format it has ----------
+# `git fetch --depth 1` of a pinned commit needs a repository in the commit's
+# object format. spin falls back to a full clone, which gives the same lockfile
+# and package, so the git commands spin runs are what is checked.
+mkdir -p "$WORK/of/bin"
+cat > "$WORK/of/bin/git" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/of/git.log"
+case "\$SPIN_E2E_OLD_GIT \$*" in "1 "*--object-format*) exit 129 ;; esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$WORK/of/bin/git"
+shallow_case() { # shallow_case <package format> <default format> [old-git]
+  c="$WORK/of/$1-$2$3"
+  url="file://$c/pkg"
+  mkdir -p "$c/pkg" "$c/app"
+  (
+    export GIT_DEFAULT_HASH="$1"
+    cd "$c/pkg"
+    git init -q
+    printf '[package]\nname = "dep"\n' > spin.toml
+    git add spin.toml
+    git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm init
+  )
+  printf '[package]\nname = "app"\n\n[dependencies]\ndep = { git = "%s" }\n' "$url" > "$c/app/spin.toml"
+  (
+    export GIT_DEFAULT_HASH="$2" PATH="$WORK/of/bin:$PATH" SPIN_E2E_OLD_GIT="${3:+1}"
+    cd "$c/app"
+    XDG_CACHE_HOME="$c/lock-cache" "$SPIN" lock >/dev/null 2>&1 || fail "object format $1/$2$3: lock"
+    : > "$WORK/of/git.log"
+    XDG_CACHE_HOME="$c/fetch-cache" "$SPIN" fetch >/dev/null 2>&1 || fail "object format $1/$2$3: fetch"
+  )
+  grep -q "fetch -q --depth 1 $url " "$WORK/of/git.log" || fail "object format $1/$2$3: no shallow fetch"
+  if grep -q "clone.* $url " "$WORK/of/git.log"; then fail "object format $1/$2$3: cloned the package"; fi
+}
+shallow_case sha1 sha1
+# a git before 2.29 has no --object-format
+shallow_case sha1 sha1 -old
+if git init -q --object-format=sha256 "$WORK/of/probe" 2>/dev/null; then
+  shallow_case sha256 sha1
+  shallow_case sha1 sha256
+  shallow_case sha256 sha256
+fi
+
 echo "spin-e2e: ALL GREEN"

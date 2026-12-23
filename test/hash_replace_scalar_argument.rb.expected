@@ -1,0 +1,17 @@
+TypeError: no implicit conversion of Integer into Hash
+TypeError: no implicit conversion of nil into Hash
+TypeError: no implicit conversion of String into Hash
+TypeError: no implicit conversion of Symbol into Hash
+TypeError: no implicit conversion of Float into Hash
+TypeError: no implicit conversion of true into Hash
+TypeError: no implicit conversion of Array into Hash
+TypeError: no implicit conversion of Integer into Hash
+TypeError: no implicit conversion of nil into Hash
+TypeError: no implicit conversion of Integer into Hash
+FrozenError: can't modify frozen Hash: {}
+{a: 1}
+{"a" => 1}
+{1 => 2}
+{1 => "x", "k" => :v}
+{b: 2}
+{b: 2}

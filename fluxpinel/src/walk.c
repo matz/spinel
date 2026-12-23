@@ -2694,7 +2694,19 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     /* (a record whose class has no each of the program: the members) */
     if (rk && !data_enum_to_h && fx_record_core(f->self, name, argc, argv, blk, &out)) return out;
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
-    if (blk && fx_super_has(f, name)) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+    /* the methods of Kernel and BasicObject that take the block: tap and then, instance_eval and instance_exec,
+       loop and catch, define_singleton_method, and send and its kin */
+    if (blk && fx_super_has(f, name)) {
+      /* lambda takes a block written at the call alone: a block handed on, by &blk or a bare super, is none */
+      if (!strcmp(name, "lambda") && !(bnode && PM_NODE_TYPE(bnode) == PM_BLOCK_NODE))
+        sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+      if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")))
+        return fx_send_v(f->self, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
+      if (fx_iter(f->self, name, argc, argv, blk, &out) || fx_eval_block(f->self, name, argc, argv, blk, &out) ||
+          fx_kernel_block(f, name, argc, argv, blk, &out) || fx_singleton_core(f->self, name, argc, argv, blk, &out))
+        return out;
+      fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+    }
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
     /* the builtin operator reads the values: on the instance it would run

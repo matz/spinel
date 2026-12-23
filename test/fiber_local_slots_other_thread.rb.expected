@@ -1,0 +1,25 @@
+1
+nil
+true
+false
+[:x]
+1
+9
+7
+true
+nil
+0
+false
+[:root]
+nil
+[[7, 1], 8, 0, [:root, :y]]
+0
+8
+nil
+[:root, :y]
+[nil, nil, true]
+[[2, nil, [:f]], 2]
+nil
+1
+nil
+[]

@@ -14508,7 +14508,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    if (hop_rest) {
+    int open = is_toproc || hop_rest ? 0 : sym_block_open(c, id);
+    if (open >= 2 && sym_block_arms(c, id, NULL, sym, 1, open)) npar = 0;
+    else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));
       int rp = nt_new_node(nt, "RestParameterNode");
@@ -14588,6 +14590,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       LocalVar *lv = scope_local_intern(sc2, pn[k]);
       if (lv) lv->is_block_param = 1;
     }
+    if (!is_toproc) nt_node_set_int(nt, nt_ref(nt, id, "block"), "stp_arity", 1);
     if (sc2 && is_toproc) {
       char rn[64];
       snprintf(rn, sizeof rn, "__svp_r_%s", comp_node_tag(c, id));
@@ -59415,6 +59418,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_sym_to_proc_call", lower_row_once(c, LW_SYM_TO_PROC_CALL));         /* :m.to_proc.call(r, a) -> r.m(a) */
     ch |= AN_PASS("desugar_reduce_method_symbol", desugar_reduce_method_symbol(c));     /* reduce(:gcd) -> reduce { |a,x| a.gcd(x) } */
     ch |= AN_PASS("desugar_unused_block_arg", desugar_unused_block_arg(c));         /* a.size(&b) -> a.size */
+    ch |= AN_PASS("desugar_open_sym_block", desugar_open_sym_block(c));                 /* m(&:+) -> m { |*r| r[0] + r[1] } */
     ch |= AN_PASS("desugar_symbol_var_block_arg", desugar_symbol_var_block_arg(c));     /* m(&sym_var) -> m { |x| x.public_send(sym_var) }; sym.to_proc -> a lambda */
     ch |= AN_PASS("desugar_poly_symbol_block_arg", desugar_poly_symbol_block_arg(c));    /* m(&poly) -> each literal Symbol its own proc */
     ch |= AN_PASS("desugar_poly_symbol_to_proc", desugar_poly_symbol_to_proc(c));    /* poly.to_proc -> a Symbol's lambda or its own to_proc */

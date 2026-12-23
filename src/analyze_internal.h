@@ -1791,6 +1791,9 @@ int program_name_makers(Compiler *c, int **out);
    frees *out); their number. */
 int name_mention_nodes(Compiler *c, const char *nm, int **out);
 int pum_name_is_callback(const char *nm);   /* a name builtin code may call unspelled */
+int sym_block_open(Compiler *c, int id);
+int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
+int desugar_open_sym_block(Compiler *c);
 int sym_block_values(Compiler *c, int id);
 void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */

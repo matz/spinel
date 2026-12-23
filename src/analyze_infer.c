@@ -17853,7 +17853,14 @@ static int an_rat_op_own1(Compiler *c, const char *cls, const char *op) {
 static int an_rat_op_own(Compiler *c, const char *cls, const char *op) {
   return an_rat_op_own1(c, cls, op) || an_rat_op_own1(c, "Object", op);
 }
-int an_rat_value(Compiler *c, int n) { return an_rat_value_d(c, n, 0); }
+int an_rat_value(Compiler *c, int n) {
+  if (n < 0) return 0;
+  /* Every base case of an_rat_value_d requires either a promote-boxed Rational
+     node (g_rat_boxed_cap > 0) or a `to_r` / `rationalize` call in the AST. */
+  if (!g_rat_boxed_cap && an_calls_named_first(c, "to_r") < 0 &&
+      an_calls_named_first(c, "rationalize") < 0) return 0;
+  return an_rat_value_d(c, n, 0);
+}
 /* `x.to_r` / `x.rationalize`: a Rational in each mode, boxed because x may
    hold a big one (unless the program defines the conversion itself) */
 static int an_rat_conversion(Compiler *c, int n) {

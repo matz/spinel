@@ -36,8 +36,10 @@ static void cext_exit_resume(CextExit e) {
     abort();
 }
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
+extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
+VALUE rb_cSymbol, rb_cNumeric;
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 void *(*sp_cext_object_alloc_fn)(int);
 void *(*sp_cext_class_alloc_fn)(int);
@@ -172,7 +174,8 @@ void rb_undef_method(VALUE o,const char *n) { (void)o;(void)n; }
 void rb_undef_alloc_func(VALUE o) { (void)o; }
 static const char *const recorder_builtins[] = {"BasicObject","Object","Class","Module","String","Array","Hash",
     "Integer","Float","IO","Exception","StandardError","RuntimeError","TypeError","ArgumentError","RangeError",
-    "NoMemoryError","SystemCallError","NotImplementedError",NULL};
+    "NoMemoryError","SystemCallError","NotImplementedError","Symbol","Numeric","EOFError",
+    "FrozenError",NULL};
 int rb_const_defined(VALUE outer,ID id) {
     const char *name=rb_id2name(id);
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");
@@ -198,6 +201,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     BUILTIN(rb_cString,"String");BUILTIN(rb_cArray,"Array");
     BUILTIN(rb_cHash,"Hash");BUILTIN(rb_cInteger,"Integer");
     BUILTIN(rb_cFloat,"Float");BUILTIN(rb_cIO,"IO");
+    BUILTIN(rb_cSymbol,"Symbol");BUILTIN(rb_cNumeric,"Numeric");
 #undef BUILTIN
     VALUE **addresses=extension->constant_count?malloc(extension->constant_count*sizeof(*addresses)):NULL;
     if(extension->constant_count && !addresses)rb_raise(rb_eNoMemError,"C extension Init root allocation failed");
@@ -392,6 +396,26 @@ int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size
     sp_RbVal number=sp_cext_rbval(value);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
     return sp_cext_integer_pack(number,words,numwords,wordsize);
+}
+VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
+const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
+VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
+    sp_RbVal k=sp_cext_rbval(klass);
+    if(k.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");
+    /* (the program's own is_a answers for a module extended onto the object) */
+    if(sp_poly_is_a_hook_lib && k.cls_id!=SP_CLASS_BY_NAME &&
+       sp_poly_is_a_hook_lib(sp_cext_rbval(value),(sp_Class){k.cls_id,NULL}))return Qtrue;
+    return rb_class_inherited_p(rb_obj_class(value),klass)==Qtrue ? Qtrue : Qfalse;
+}
+VALUE rb_class_inherited_p(VALUE a,VALUE b) {
+    sp_RbVal x=sp_cext_rbval(a),y=sp_cext_rbval(b);
+    if(x.tag!=SP_TAG_CLASS || y.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"compared with non class/module");
+    if(!sp_class_cmp_fn)sp_raise_cls("RuntimeError","C extension class hook is missing");
+    sp_RbVal order=sp_class_cmp_fn(x,y);
+    return order.tag!=SP_TAG_INT ? Qnil : order.v.i<=0 ? Qtrue : Qfalse;
+}
+void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
+    for(;start<end;start++)rb_gc_mark(*start);
 }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */

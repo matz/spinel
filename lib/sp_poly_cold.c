@@ -447,6 +447,7 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
 sp_RbVal sp_cext_object_class(sp_RbVal object) {
   return sp_box_class(sp_poly_class_val(object));
 }
+int sp_cext_frozen(sp_RbVal v) { return sp_poly_frozen(v); }
 sp_RbVal sp_cext_plain_object_new(void) {
   return sp_box_obj(sp_Object_new(),SP_BUILTIN_OBJECT);
 }

@@ -106,3 +106,8 @@ with the other packages'. Their CRuby oracle cases are
 `rb_utf8_str_new_static` and `rb_enc_interned_str` work on the bytes and the
 encoding of a shared String; `rb_utf8_str_new_static` copies the bytes. Their
 CRuby oracle case is `test/cext/compiler/string_copies`.
+
+`rb_class_of` is `rb_obj_class`: a singleton class is not told apart.
+`rb_intern3` takes a literal name and length, as `rb_intern2` does, and does
+not keep the encoding. A program with an extension always has the class
+tables, which `rb_class_inherited_p` and `rb_obj_is_kind_of` read.

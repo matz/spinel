@@ -1,0 +1,44 @@
+[false, false, false]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+[false, false, false]
+[true, true, true]
+[false, false, false]
+[true, true, true]
+[false, false, false]
+[true, true, true]
+[String, "String", true]
+[Symbol, "Symbol", false]
+[Integer, "Integer", false]
+[Float, "Float", false]
+[Array, "Array", false]
+[Hash, "Hash", false]
+[NilClass, "NilClass", false]
+[TrueClass, "TrueClass", false]
+[Derived, "Derived", false]
+true
+false
+true
+nil
+true
+false
+true
+true
+false
+true
+true
+true
+false
+true
+true
+true
+true
+"x"
+nil
+"from to_str"
+:abc
+:""
+[Symbol, Numeric, EOFError, FrozenError]
+[EOFError, "no more"]
+[FrozenError, "it is frozen"]

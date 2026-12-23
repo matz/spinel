@@ -10273,7 +10273,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   /* a splat into Object's own method (poly_default_obj_spreads) spreads the
      list the dispatch already flattened into its temp, a boxed Array: its
      operand is not read a second time */
-  int spread = gathered || poly_default_obj_spreads(c, id, name);
+  int spread = gathered || poly_default_obj_spreads(c, id, name) || root_mi >= 0;
   int last_splat = spread ? poly_last_splat(nt, argc, argv) : -1;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {

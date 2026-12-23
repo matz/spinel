@@ -1768,12 +1768,14 @@ static int fx_is_kernel(sp_RbVal v) {
 }
 
 /* The module functions of Kernel that read the frame of their call, on
-   Kernel as the receiver (Kernel.eval, Kernel.caller, Kernel.sleep): the
+   Kernel as the receiver (Kernel.eval, Kernel.caller,
+   Kernel.block_given?, Kernel.sleep): the
    same as with no receiver. require and binding have arms of their own
    (fx_load_call, fx_binding_call). */
 static int fx_kernel_frame_call(FxFrame *f, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (argc >= 1 && !strcmp(name, "eval")) { *out = fx_eval_string(f, argc, argv); return 1; }
-  if (!strcmp(name, "caller") || !strcmp(name, "caller_locations")) return fx_kernel_block(f, name, argc, argv, NULL, out);
+  if (!strcmp(name, "caller") || !strcmp(name, "caller_locations") || !strcmp(name, "block_given?"))
+    return fx_kernel_block(f, name, argc, argv, NULL, out);
   return fx_fiber_kernel(name, argc, argv, out);
 }
 

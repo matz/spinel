@@ -688,6 +688,7 @@ int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's,
 static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1; }
 int builtin_enumerable_owns(const char *cls, const char *name); /* Enumerable's, on Array or Hash, not the class's own */
 int builtin_enumerable_arity(const char *name, int *out);
+const char *builtin_enumerable_arity_name(int i);
 int builtin_numeric_owns(const char *cls, const char *name); /* Numeric's, on Integer or Float */
 int builtin_numeric_arity(const char *name, int *out);
 

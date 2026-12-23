@@ -1021,8 +1021,8 @@ static int nb_def_scope_from(Compiler *c, const char *name, int s) {
    a define_method or a method_missing can answer the call with a value no def's leaf shows. The defs are
    asked first: most calls are of a name the program defines nowhere (`e = method(:m)`). */
 static int nb_name_def_only(Compiler *c, const char *name) {
-  if (nb_def_scope_from(c, name, an_scopes_named_first(c, name)) < 0) return 0;
   if (nb_def_scope_from(c, "method_missing", an_scopes_named_first(c, "method_missing")) >= 0) return 0;
+  if (nb_def_scope_from(c, name, an_scopes_named_first(c, name)) < 0) return 0;
   nb_other_names_fill(c->nt);
   return !g_nb_other.any && !anh_has(&g_nb_other.names, name);
 }
@@ -1077,12 +1077,12 @@ static int nb_wrapper_markers(Compiler *c, int val, int depth) {
   int recv = nt_ref(c->nt, val, "receiver");
   int on_self = recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode;
   if (!name) return -1;
-  if (!on_self && !ty_is_object(infer_type(c, recv))) return -1;
   if (!nb_name_def_only(c, name)) return -1;
+  if (!on_self && !ty_is_object(infer_type(c, recv))) return -1;
   int bits = 0, found = 0;
-  for (int i = 0; i < c->nscopes; i++) {
-    const Scope *ms = &c->scopes[i];
-    if (!ms->name || !sp_streq(ms->name, name) || ms->def_node < 0) continue;
+  for (int i = nb_def_scope_from(c, name, an_scopes_named_first(c, name));
+       i >= 0;
+       i = nb_def_scope_from(c, name, an_scopes_named_next(c, name, i))) {
     int lv[NB_LEAVES], nl = nb_method_leaves(c, i, lv, NB_LEAVES);
     if (nl <= 0) return -1;
     found = 1;
@@ -1172,22 +1172,21 @@ static int nb_local_markers(Compiler *c, int val, int depth) {
 /* The markers of the values the writes of local nm of scope sc store, -1 where one is not proven. */
 static int nb_local_writes_markers(Compiler *c, Scope *sc, const char *nm, int depth) {
   const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes);
   int bits = 0, found = 0;
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+  for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, w) != sc) continue;
+    NodeKind wk = nt_kind(nt, w);
+    if (wk != NK_LocalVariableWriteNode) {
+      if (comp_is_local_write(wk)) return -1;
+      continue;
+    }
     int m = nb_value_markers(c, nt_ref(nt, w, "value"), depth + 1);
     if (m < 0) return -1;
     bits |= m;
     found = 1;
   }
-  const NodeKind others[] = { NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode,
-                              NK_LocalVariableAndWriteNode, NK_LocalVariableTargetNode };
-  for (int k = 0; k < 4; k++)
-    NT_FOREACH_KIND(nt, others[k], w) {
-      const char *wn = nt_str(nt, w, "name");
-      if (wn && sp_streq(wn, nm) && comp_scope_of(c, w) == sc) return -1;
-    }
   return found ? bits : -1;
 }
 
@@ -1203,22 +1202,32 @@ static int nb_value_markers(Compiler *c, int val, int depth) {
     const int *rv = ra >= 0 ? nt_arr(nt, ra, "arguments", &rn) : NULL;
     return rn == 1 ? nb_value_markers(c, rv[0], depth) : -1;
   }
-  if (nt_kind(nt, val) == NK_SymbolNode) return nb_sym_bits(nt, val) ? nb_sym_bits(nt, val) : -1;
-  if (nt_kind(nt, val) == NK_CallNode && nt_ref(nt, val, "block") >= 0) return -1;
-  /* (a raise or exit leaves no value) */
-  if (nt_kind(nt, val) == NK_CallNode && cplan_kernel_diverges(c, val, -1, -1)) return 0;
-  if (nt_kind(nt, val) == NK_IntegerNode) return 0;
-  if (nt_kind(nt, val) == NK_LocalVariableReadNode) return nb_local_markers(c, val, depth);
-  if (nt_kind(nt, val) != NK_CallNode) return -1;
-  if (nb_call_int_nonnil(c, val)) return 0;
+  NodeKind vk = nt_kind(nt, val);
+  if (vk == NK_SymbolNode) return nb_sym_bits(nt, val) ? nb_sym_bits(nt, val) : -1;
+  if (vk == NK_IntegerNode) return 0;
+  if (vk == NK_LocalVariableReadNode) return nb_local_markers(c, val, depth);
+  if (vk != NK_CallNode) return -1;
+  if (nt_ref(nt, val, "block") >= 0) return -1;
   const char *name = nt_str(nt, val, "name");
+  int is_write = name && sp_streq(name, "write_nonblock");
+  int is_conn = name && !is_write && sp_streq(name, "connect_nonblock");
+  /* At depth == 0, narrow_nonblock_guards only proceeds when the return value
+     is > 0 (a nonzero marker bitmask). A call that is neither write_nonblock /
+     connect_nonblock nor a def-only wrapper can only return 0 (diverging /
+     non-nil int) or -1, so skip the expensive cplan_kernel_diverges and
+     nb_call_int_nonnil checks. */
+  if (depth == 0) {
+    if (!name || nt_safe_nav(nt, val) || nt_attr_write(nt, val)) return -1;
+    if (!is_write && !is_conn && !nb_name_def_only(c, name)) return -1;
+  }
+  /* (a raise or exit leaves no value) */
+  if (cplan_kernel_diverges(c, val, -1, -1)) return 0;
+  if (nb_call_int_nonnil(c, val)) return 0;
   if (!name) return -1;
   /* (`io&.write_nonblock(..)` answers nil for a nil io, which passes the guard and is no Integer) */
   if (nt_safe_nav(nt, val)) return -1;
   /* (`w.piece = v` and `w[k] = v` are worth the assigned value, not what the setter returns) */
   if (nt_attr_write(nt, val)) return -1;
-  int is_write = sp_streq(name, "write_nonblock");
-  int is_conn = !is_write && sp_streq(name, "connect_nonblock");
   int recv = nt_ref(nt, val, "receiver");
   if ((!is_write && !is_conn) || recv < 0 || infer_type(c, recv) != TY_IO) return nb_wrapper_markers(c, val, depth);
   int an = 0; const int *av = nt_call_args(nt, val, &an);
@@ -1301,6 +1310,15 @@ int narrow_nonblock_guards(Compiler *c) {
   const NodeTable *nt = c->nt;
   int marked = 0;
   if (g_nb_nt != nt) { g_nb_nt = nt; g_nb_nmarks = 0; }
+  /* Only :wait_writable / :wait_readable symbols or write_nonblock /
+     connect_nonblock calls can produce nonzero nb_value_markers; skip the
+     full LocalVariableWriteNode scan when none exist and nothing was marked. */
+  if (g_nb_nmarks == 0 &&
+      an_calls_named_first(c, "write_nonblock") < 0 &&
+      an_calls_named_first(c, "connect_nonblock") < 0 &&
+      !nt_sym_lookup(nt, "wait_writable", 13) &&
+      !nt_sym_lookup(nt, "wait_readable", 13))
+    return 0;
   int nprev = g_nb_nmarks;
   int *prev = nprev ? malloc(sizeof(int) * (size_t)nprev) : NULL;
   if (prev) memcpy(prev, g_nb_marks, sizeof(int) * (size_t)nprev);

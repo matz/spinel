@@ -1079,13 +1079,9 @@ static int cf_scope_of(CF *f, int v) {
   int si = v >= 0 && v < f->nnodes ? f->c->nscope[v] : 0;
   return si < 0 || si >= f->c->nscopes ? 0 : si;
 }
-/* the element of local `nm` as node v's scope sees it, -1 for none */
-static int cf_lv(CF *f, int v, const char *nm) {
-  if (!nm) return -1;
-  int si = cf_scope_of(f, v);
-  Scope *s = &f->c->scopes[si];
-  LocalVar *lv = scope_local(s, nm);
+static int cf_lv_slot(CF *f, int si, LocalVar *lv) {
   if (!lv) return -1;
+  Scope *s = &f->c->scopes[si];
   if (lv->owner != si) { si = lv->owner; s = &f->c->scopes[si]; }
   int idx = (int)(lv - s->locals);
   if (idx < 0 || idx >= f->nlv[si]) return -1;
@@ -1096,19 +1092,25 @@ static int cf_lv(CF *f, int v, const char *nm) {
   if (f->lv_el[si][idx] < 0) f->lv_el[si][idx] = cf_new_el(f);
   return f->lv_el[si][idx];
 }
+/* the element of local `nm` as node v's scope sees it, -1 for none */
+static int cf_lv(CF *f, int v, const char *nm) {
+  if (!nm) return -1;
+  int si = cf_scope_of(f, v);
+  return cf_lv_slot(f, si, scope_local(&f->c->scopes[si], nm));
+}
+static int cf_lv_sym(CF *f, int v, SpSymId sym) {
+  if (!sym) return -1;
+  int si = cf_scope_of(f, v);
+  return cf_lv_slot(f, si, scope_local_sym(f->nt, &f->c->scopes[si], sym));
+}
+static int cf_lv_node(CF *f, int v) {
+  return cf_lv_sym(f, v, nt_name_sym(f->nt, v));
+}
 static int cf_lv_in(CF *f, int si, const char *nm) {
-  Scope *s = &f->c->scopes[si];
-  LocalVar *lv = nm ? scope_local(s, nm) : NULL;
-  if (!lv) return -1;
-  if (lv->owner != si) { si = lv->owner; s = &f->c->scopes[si]; }
-  int idx = (int)(lv - s->locals);
-  if (idx < 0 || idx >= f->nlv[si]) return -1;
-  if (!f->lv_el[si]) {
-    f->lv_el[si] = sp_xmalloc(sizeof(int) * (size_t)(f->nlv[si] + 1));
-    for (int k = 0; k < f->nlv[si]; k++) f->lv_el[si][k] = -1;
-  }
-  if (f->lv_el[si][idx] < 0) f->lv_el[si][idx] = cf_new_el(f);
-  return f->lv_el[si][idx];
+  return nm ? cf_lv_slot(f, si, scope_local(&f->c->scopes[si], nm)) : -1;
+}
+static int cf_lv_in_sym(CF *f, int si, SpSymId sym) {
+  return sym ? cf_lv_slot(f, si, scope_local_sym(f->nt, &f->c->scopes[si], sym)) : -1;
 }
 
 static unsigned cf_ent_hash(int cls, const char *name) {
@@ -1959,7 +1961,7 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
       NodeKind k = nt_kind(nt, t);
       if (pv) {
         int src = pv[i];
-        if (k == NK_LocalVariableTargetNode) { int lq = cf_lv(f, t, nt_str(nt, t, "name")); if (lq >= 0) cf_flow(f, src, lq); }
+        if (k == NK_LocalVariableTargetNode) { int lq = cf_lv_node(f, t); if (lq >= 0) cf_flow(f, src, lq); }
         else if (k == NK_InstanceVariableTargetNode) {
           int els[64]; int n = cf_ivar_els(f, t, nt_str(nt, t, "name"), els, 64);
           for (int j = 0; j < n; j++) if (cf_in_exec_block(f, t)) cf_all(f, els[j]); else cf_flow(f, src, els[j]);
@@ -1969,7 +1971,7 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
         continue;
       }
       if (k == NK_LocalVariableTargetNode) {
-        int lq = cf_lv(f, t, nt_str(nt, t, "name"));
+        int lq = cf_lv_node(f, t);
         if (lq < 0) continue;
         if (val < 0) { cf_all(f, lq); continue; }
         cf_flow(f, val, lq);
@@ -2011,7 +2013,7 @@ static void cf_masgn_targets(CF *f, int mw, int val, int depth, const int *pv) {
   int r = nt_ref(nt, mw, "rest");
   if (r >= 0 && nt_kind(nt, r) == NK_SplatNode) {
     int e = nt_ref(nt, r, "expression");
-    if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableTargetNode) cf_all(f, cf_lv(f, e, nt_str(nt, e, "name")));
+    if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableTargetNode) cf_all(f, cf_lv_node(f, e));
     else if (e >= 0 && nt_kind(nt, e) == NK_InstanceVariableTargetNode) {
       int els[64]; int n = cf_ivar_els(f, e, nt_str(nt, e, "name"), els, 64);
       for (int j = 0; j < n; j++) cf_all(f, els[j]);
@@ -5998,7 +6000,7 @@ static void cf_rescue(CF *f, int v) {
   if (ref < 0) return;
   int el = -1;
   NodeKind rk = nt_kind(nt, ref);
-  if (rk == NK_LocalVariableTargetNode) el = cf_lv(f, ref, nt_str(nt, ref, "name"));
+  if (rk == NK_LocalVariableTargetNode) el = cf_lv_node(f, ref);
   else if (rk == NK_InstanceVariableTargetNode) { int els[64]; int n = cf_ivar_els(f, ref, nt_str(nt, ref, "name"), els, 64); for (int i = 0; i < n; i++) cf_all(f, els[i]); return; }
   else if (rk == NK_CallTargetNode) { cf_target_any(f, ref); return; }
   else if (rk == NK_IndexTargetNode) {
@@ -6192,9 +6194,9 @@ static void cf_node(CF *f, int v) {
     /* a default: into the parameter it defaults */
     int owner = cf_owner_block(f, v, 0);
     int d = cf_owner_def(f, v, 1, NULL);
-    const char *nm = nt_str(nt, v, "name");
-    int el = owner >= 0 && nt_kind(nt, owner) == NK_BlockNode ? cf_lv(f, nt_ref(nt, owner, "body") >= 0 ? nt_ref(nt, owner, "body") : owner, nm)
-           : d >= 0 ? cf_lv_in(f, d, nm) : cf_lv(f, v, nm);
+    SpSymId sym = nt_name_sym(nt, v);
+    int el = owner >= 0 && nt_kind(nt, owner) == NK_BlockNode ? cf_lv_sym(f, nt_ref(nt, owner, "body") >= 0 ? nt_ref(nt, owner, "body") : owner, sym)
+           : d >= 0 ? cf_lv_in_sym(f, d, sym) : cf_lv_sym(f, v, sym);
     cf_flow(f, nt_ref(nt, v, "value"), el);
     return;
   }
@@ -6330,12 +6332,12 @@ static void cf_node(CF *f, int v) {
     /* the collection it walked, or what a break hands it */
     cf_flow(f, nt_ref(nt, v, "collection"), v);
     int idx = nt_ref(nt, v, "index");
-    if (idx >= 0 && nt_kind(nt, idx) == NK_LocalVariableTargetNode) cf_load(f, nt_ref(nt, v, "collection"), cf_lv(f, idx, nt_str(nt, idx, "name")));
+    if (idx >= 0 && nt_kind(nt, idx) == NK_LocalVariableTargetNode) cf_load(f, nt_ref(nt, v, "collection"), cf_lv_node(f, idx));
     return;
   }
   case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: {
     int val = nt_ref(nt, v, "value");
-    int el = cf_lv(f, v, nt_str(nt, v, "name"));
+    int el = cf_lv_node(f, v);
     cf_flow(f, val, v);
     if (el < 0) cf_all(f, v);
     else { cf_flow(f, val, el); if (k != NK_LocalVariableWriteNode) cf_flow(f, el, v); }
@@ -6347,7 +6349,7 @@ static void cf_node(CF *f, int v) {
        operator is called on reads it from this node (a Struct's `+` that
        answers another class is still x's) */
     int val = nt_ref(nt, v, "value");
-    int el = cf_lv(f, v, nt_str(nt, v, "name"));
+    int el = cf_lv_node(f, v);
     const char *op = nt_str(nt, v, "binary_operator");
     if (el < 0 || !op) { cf_all(f, v); return; }
     int argv1[1] = { val };
@@ -6363,11 +6365,11 @@ static void cf_node(CF *f, int v) {
     if (p >= 0 && (nt_kind(nt, p) == NK_RescueNode || nt_kind(nt, p) == NK_ForNode)) return;
     if (cf_destructured_block_param(f, v)) return;   /* bound with the block's parameters */
     if (cf_masgn_target(f, v)) return;               /* bound by its multiple assignment */
-    cf_all(f, cf_lv(f, v, nt_str(nt, v, "name")));
+    cf_all(f, cf_lv_node(f, v));
     return;
   }
   case NK_LocalVariableReadNode: {
-    int el = cf_lv(f, v, nt_str(nt, v, "name"));
+    int el = cf_lv_node(f, v);
     if (el < 0) { cf_all(f, v); return; }
     cf_flow(f, el, v);
     return;

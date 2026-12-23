@@ -260,6 +260,7 @@ static char *nt_sym_arena_dup(struct NtSymTable *t, const char *s, size_t len) {
 static void nt_sym_sync(NodeTable *nt, struct NtSymTable *t) {
   nt->sym_cstr = (const char *const *)t->cstr;
   nt->sym_len = t->len;
+  nt->sym_hash = t->hash;
   nt->sym_traits = t->traits;
   nt->sym_count = t->n;
 }
@@ -361,7 +362,9 @@ SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len) {
   t->cstr[nid] = nt_sym_arena_dup(t, s, len);
   t->len[nid] = len;
   t->hash[nid] = h;
-  t->traits[nid] = (len == 0 || memchr(s, '\0', len) == NULL)
+  int has_nul = len > 0 && memchr(s, '\0', len) != NULL;
+  if (has_nul) nt->has_nul_str = 1;
+  t->traits[nid] = !has_nul
                        ? bn_traits_of(t->cstr[nid])
                        : (BnTraits){ { 0, 0, 0 } };
   t->n = nid;

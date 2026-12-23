@@ -1312,10 +1312,11 @@ int narrow_nonblock_guards(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
     Scope *s = comp_scope_of(c, id);
     if (!s || s->cs_synth) continue;
-    const char *nm = nt_str(nt, id, "name");
+    SpSymId sym = nt_name_sym(nt, id);
+    const char *nm = nt_sym_cstr(nt, sym);
     int val = nt_ref(nt, id, "value");
     if (!nm || val < 0) continue;
-    LocalVar *lv = scope_local(s, nm);
+    LocalVar *lv = scope_local_sym(nt, s, sym);
     if (!lv || lv->type != TY_POLY || lv->is_param || lv->is_block_param ||
         lv->is_cell || lv->rbs_seeded) continue;
     /* (a guard marked since may change what infer_type answers, which the held answers read) */

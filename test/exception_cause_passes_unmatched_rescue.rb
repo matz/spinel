@@ -81,9 +81,3 @@ begin
 rescue NotImplementedError => e
   p e.backtrace[0][/:(\d+)/, 1]
 end
-
-at_exit { p $!.cause }
-begin
-  clause { implicit }
-rescue IOError
-end

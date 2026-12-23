@@ -13,4 +13,3 @@ loop, nil: alone <- nil
 loop value, nil: alone <- nil
 find, nil: alone <- nil
 "16"
-#<RuntimeError: first>

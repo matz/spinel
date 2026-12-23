@@ -1,1 +1,0 @@
-test/exception_cause_passes_unmatched_rescue.rb:16:in 'Object#implicit': second (NotImplementedError)

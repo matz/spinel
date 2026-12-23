@@ -4290,8 +4290,23 @@ int desugar_handle_ivars(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     int h = hiv_handle_class(c, nt, id), top = nt_kind(nt, id) == NK_ProgramNode;
     int body = h ? class_def_body(nt, id) : top ? nt_ref(nt, id, "statements") : -1;
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int i = 0; bb && i < bn; i++) {
+    int bn0 = 0; const int *bb0 = body >= 0 ? nt_arr(nt, body, "body", &bn0) : NULL;
+    /* (a mixin under a condition, `prepend M unless c`, is one of the class's too: the statements of an if or an
+       unless in the body are looked at as the body's own) */
+    int stv[256], bn = 0;
+    for (int i = 0; bb0 && i < bn0 && bn < 256; i++) {
+      NodeKind sk = nt_kind(nt, bb0[i]);
+      if (sk != NK_IfNode && sk != NK_UnlessNode) { stv[bn++] = bb0[i]; continue; }
+      int arms[2] = { nt_ref(nt, bb0[i], "statements"), nt_ref(nt, bb0[i], sk == NK_IfNode ? "subsequent" : "else_clause") };
+      if (arms[1] >= 0 && nt_kind(nt, arms[1]) == NK_ElseNode) arms[1] = nt_ref(nt, arms[1], "statements");
+      for (int a = 0; a < 2; a++) {
+        if (arms[a] < 0 || nt_kind(nt, arms[a]) != NK_StatementsNode) continue;
+        int an0 = 0; const int *ab = nt_arr(nt, arms[a], "body", &an0);
+        for (int k = 0; k < an0 && bn < 256; k++) stv[bn++] = ab[k];
+      }
+    }
+    const int *bb = stv;
+    for (int i = 0; i < bn; i++) {
       int r = nt_kind(nt, bb[i]) == NK_CallNode ? nt_ref(nt, bb[i], "receiver") : -1;
       /* `Fiber.prepend(M)` at the top level too: the load record takes it
          as one of the class's (mixin_by_record) */

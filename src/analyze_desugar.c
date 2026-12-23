@@ -16252,6 +16252,18 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int kbare = !kpriv && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) &&
                   !dsend_self_may_define(c, id, use[k]);
+      /* (a send of select in a method of Object or Kernel, whose self may be a collection: its own select then, and
+         on another self Kernel's, or a program class's as dsend_self_kernel_guard picks) */
+      int sel = -1;
+      Scope *sel_sc = !kpriv && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name && !sp_streq(nm, "public_send") &&
+                      sp_streq(use[k], "select") && self_chain_misses(c, id, use[k]) ? comp_scope_of(c, id) : NULL;
+      const char *sel_cn = sel_sc && sel_sc->class_id >= 0 && sel_sc->class_id < c->nclasses && !sel_sc->is_cmethod ?
+                           c->classes[sel_sc->class_id].name : NULL;
+      if (sel_cn && (sp_streq(sel_cn, "Object") || sp_streq(sel_cn, "Kernel"))) {
+        int en = mm_path_node(nt, id, "Enumerable");
+        sel = en >= 0 ? fwd_new_call(nt, recv, "is_a?", en) : -1;
+        if (sel >= 0) { nt_mark_builtin_call(nt, sel); kbare = 0; }
+      }
       nt_node_set_ref(nt, call, "receiver", kbare ? -1 : recv);
       if (kpriv) nt_node_set_int(nt, call, "dsend_kernel_priv", 1);
       /* (the self a receiverless send was given is the arm's too: the bare call it stands for, whose self's
@@ -16263,6 +16275,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       else if (recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name && !sp_streq(nm, "public_send") &&
                (is_kernel_module_function(use[k]) || kernel_private_method(use[k]))) {
         int kg = dsend_self_kernel_guard(c, id, recv, use[k]);
+        if (sel >= 0) {
+          int or = kg >= 0 ? nt_new_node(nt, "OrNode") : -1;
+          if (or >= 0) { nt_node_set_ref(nt, or, "left", sel); nt_node_set_ref(nt, or, "right", kg); }
+          kg = or >= 0 ? or : sel;
+          nt_node_set_int(nt, kg, "dsend_obj_guard", 1);
+        }
         int kc = kg >= 0 ? nt_new_node(nt, "CallNode") : -1;
         if (kc >= 0) {
           nt_node_set_ref(nt, kc, "receiver", -1);
@@ -21188,6 +21206,12 @@ static void fwd_move_call(Compiler *c, int id, int call, const char *kind) {
     nt_node_set_int(nt, id, "dyn_arm", 1);
     nt_node_set_str(nt, id, "dyn_name", nt_str(nt, call, "dyn_name"));
     if (nt_int(nt, call, "dyn_fwd", 0)) nt_node_set_int(nt, id, "dyn_fwd", nt_int(nt, call, "dyn_fwd", 0));
+    /* (an arm of select on self keeps its pick of the object's method or Kernel's function) */
+    int kg = nt_ref(nt, call, "dsend_kernel_guard"), ke = nt_ref(nt, call, "dsend_kernel_else");
+    if (kg >= 0 && ke >= 0 && nt_int(nt, kg, "dsend_obj_guard", 0)) {
+      nt_node_set_ref(nt, id, "dsend_kernel_guard", kg);
+      nt_node_set_ref(nt, id, "dsend_kernel_else", ke);
+    }
   }
   if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
   if (col >= 0) nt_node_set_int(nt, id, "node_col", col);

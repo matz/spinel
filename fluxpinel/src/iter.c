@@ -2185,6 +2185,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->bm.self = recv.v.p;
   mv->bm.name = sp_sym_to_s(name);
   mv->bm.unbound = unbound;
+  mv->bm.definition = m ? &m->defn : NULL;
   mv->recv = recv;
   mv->m = m;
   mv->at = NULL;
@@ -2864,10 +2865,11 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = fx_method_value_call(mv, argc, argv, blk);
     return 1;
   }
-  /* the same method of the same receiver */
+  /* the same method of the same receiver, by its name or an alias */
   if (argc == 1 && !blk && (FX_IS("==") || FX_IS("eql?"))) {
     const FxMethodValue *o = fx_is_method_value(argv[0]) ? (const FxMethodValue *)argv[0].v.p : NULL;
-    *out = sp_box_bool(o && o->m == mv->m && o->name == mv->name && o->recv.tag == mv->recv.tag &&
+    *out = sp_box_bool(o && (o->m && mv->m ? o->m->defn.id == mv->m->defn.id : o->m == mv->m && o->name == mv->name) &&
+                       o->recv.tag == mv->recv.tag &&
                        o->recv.cls_id == mv->recv.cls_id && o->recv.v.i == mv->recv.v.i &&
                        o->bm.unbound == mv->bm.unbound && fx_method_value_owner(o) == fx_method_value_owner(mv));
     return 1;

@@ -46,11 +46,19 @@ static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   t->items[t->n++] = m;
 }
 
+/* Makes m a definition of its own for Method#==. */
+static void fx_method_defn(FxMethod *m) {
+  static int last;
+  m->defn.id = ++last;
+  m->defn.hkey = last;
+}
+
 static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node_t *def,
                                    sp_sym ivar, FxClass *owner) {
   FxMethod *m = calloc(1, sizeof *m);
   *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner,
                    .builtin = FX_NO_SYM, .orig = FX_NO_SYM };
+  fx_method_defn(m);
   if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);
   return m;
 }
@@ -175,6 +183,9 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   FxMethod *c;
   if (m) {
     c = fx_method_copy(m, m->vis);
+    /* as in CRuby, an alias of a method that comes from a module is not ==
+       to it when another class makes the alias */
+    if (m->owner->is_module && m->owner != k) fx_method_defn(c);
   } else {
     const char *n = sp_sym_to_s(from);
     if (!singleton && fx_no_builtin_method(k, n))
@@ -4042,6 +4053,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", owner->name));
     }
     c = fx_method_copy(m, m->vis);
+    if (m->owner != k) fx_method_defn(c);
     c->orig = m->orig != FX_NO_SYM ? m->orig : m->name;
     /* the copy is a method of k: super goes on from k (fx_find_super), while
        the constants of the body stay those of where it was written */

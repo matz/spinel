@@ -58368,6 +58368,16 @@ static void biv_stmt_defs(Compiler *c, NodeTable *nt, int d, int mode) {
     biv_stmt_defs(c, nt, nt_ref(nt, d, k == NK_IfNode ? "subsequent" : "else_clause"), mode);
     return;
   }
+  /* (and in a begin's body, its rescues, its else and its ensure, each a def the class has where it ran) */
+  if (k == NK_BeginNode) {
+    biv_stmt_defs(c, nt, nt_ref(nt, d, "statements"), mode);
+    for (int rc = nt_ref(nt, d, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
+      biv_stmt_defs(c, nt, nt_ref(nt, rc, "statements"), mode);
+    biv_stmt_defs(c, nt, nt_ref(nt, d, "else_clause"), mode);
+    int en = nt_ref(nt, d, "ensure_clause");
+    if (en >= 0) biv_stmt_defs(c, nt, nt_ref(nt, en, "statements"), mode);
+    return;
+  }
   if (k == NK_ElseNode) biv_stmt_defs(c, nt, nt_ref(nt, d, "statements"), mode);
   else if (k == NK_ParenthesesNode) biv_stmt_defs(c, nt, nt_ref(nt, d, "body"), mode);
   else if (k == NK_AndNode || k == NK_OrNode) {

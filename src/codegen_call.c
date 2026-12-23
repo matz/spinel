@@ -28574,10 +28574,11 @@ static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver"), argc;
   const int *argv = call_args(nt, id, &argc);
   /* text the program writes out, a literal or an interpolation, keeps the
-     refusal, and so does a binding the program evals in */
+     refusal, and so does a binding the program evals in; in a method only a
+     send of a computed name can call (an_late_code_site) such text raises too */
   if (sp_streq(name, "eval")) {
     NodeKind k = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
-    if (argc == 0 || k == NK_StringNode || k == NK_InterpolatedStringNode) return 0;
+    if (argc == 0 || ((k == NK_StringNode || k == NK_InterpolatedStringNode) && !an_late_code_site(c, id))) return 0;
   }
   else {
     const int *par = nt_parents((NodeTable *)nt);

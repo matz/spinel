@@ -3444,6 +3444,12 @@ spinel: 1 refusal, nothing written
 == test/reject/eval_interpolated_constant_path.rb [promote] rc=1
 spinel: test/reject/eval_interpolated_constant_path.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/eval_text_method_called.rb [default] rc=1
+spinel: test/reject/eval_text_method_called.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/eval_text_method_called.rb [promote] rc=1
+spinel: test/reject/eval_text_method_called.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/exception_ivar_set_nil_numeric_slot.rb [default] rc=1
 spinel: test/reject/exception_ivar_set_nil_numeric_slot.rb:10: unsupported instance_variable_set of a value that may be nil into an exception's Integer or Float ivar: node N (CallNode `instance_variable_set`) recv=LocalVariableReadNode/ty17 argc=2 arg0ty7
 spinel: 1 refusal, nothing written

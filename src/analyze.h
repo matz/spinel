@@ -1254,6 +1254,8 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev);
    or any earlier statement can run program code. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_capture_undef(Compiler *c, const ElabVersion *ev);
+/* Did the record read a send of a spelled name, or an alias of a class method, on class cls as the call it makes? */
+int elab_class_followed(Compiler *c, int cls);
 /* Is ev a version of a method body no run of the program reaches? */
 int elab_version_never_runs(Compiler *c, const ElabVersion *ev);
 int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */

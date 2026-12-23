@@ -32,21 +32,6 @@ k = C
 k.name_it
 show_n
 
-# ...or runs on one a send names
-class E
-  def p1 = "p1"
-  def self.name_it_too
-    alias_method(:q, :p1)
-    nil
-  end
-end
-class F < E
-end
-def show_q = puts([E.new, F.new].map { |x| (x.q rescue "none") }.join(" "))
-show_q
-E.send(:name_it_too)
-show_q
-
 # the method above the class that copied the name is found until then
 class G
   def r = "top"

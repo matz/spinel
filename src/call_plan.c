@@ -22876,6 +22876,18 @@ static const char *cplan_call_version_unread(Compiler *c, int id, int host, int 
     if (!seen) ts[nts++] = tc;
   }
   const char *why = cplan_call_version_unread_in(c, id, host, cls, sg, nm, ts, nts);
+  /* (a class one of whose calls the record follows through a send or an alias: an alias there, and any definer of a
+     name a Method may be made of, stay refused, as a lookup beside them may still answer before the body runs) */
+  int fol = 0;
+  for (int ti = 0; ti < nts && !why && !fol; ti++) {
+    int up = 0;
+    for (int k = ts[ti]; k >= 0 && k < c->nclasses && !fol && up < 64; k = c->classes[k].parent, up++) fol = elab_class_followed(c, k);
+  }
+  if (fol) {
+    const char *cn = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+    if (nt_kind(c->nt, id) == NK_AliasMethodNode || (cn && is_alias_method_name(cn))) why = "a send or an alias runs that body";
+    else if (name_may_be_captured(c, -1, nm)) why = "a Method or UnboundMethod of it is made";
+  }
   free(ts);
   return why;
 }

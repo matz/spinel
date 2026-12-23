@@ -415,6 +415,7 @@ struct LoadRecord {
      once, at the first read after it opens (lr_bform_live), against the names the walk's index read (bnames) */
   struct LrBodyForm { const char *name, *via; int node, hdr, reach; unsigned char attr, gone, rsg; } *bform; int nbform, bform_n;
   struct LrBodyNames *bnames; int bform_pend;
+  unsigned char *followed; int nfollowed;   /* [nfollowed] by class: a send of a spelled name or an alias of a class method was read there as the call it makes (elab_class_followed) */
   unsigned char *walk_unheld; int nwalk_unheld;   /* [nwalk_unheld] by node: an entry the walk asked lr_body_held of and got no for (lr_walk_missed_held) */
   /* the definer call lr_body_call_barred last read the names of (node + 1; 0: none), and whether one of them is
      implicitly private: a call's entries are asked one name at a time (lr_bform_live), and each ask read every
@@ -9193,6 +9194,16 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   return o;
 }
 
+static void lr_follow(LoadRecord *r, int cls) {
+  if (cls < 0) return;
+  if (cls >= r->nfollowed) {
+    int n = cls + 16;
+    r->followed = sp_xrealloc(r->followed, (size_t)n);
+    memset(r->followed + r->nfollowed, 0, (size_t)(n - r->nfollowed));
+    r->nfollowed = n;
+  }
+  r->followed[cls] = 1;
+}
 /* Does owner k's opaque history hold code that may define (LR_OPAQUE_DEFINES)? */
 static int lr_opaque_defines(LoadRecord *r, int k) {
   const LrHist *op = lr_hist(r, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
@@ -9213,6 +9224,7 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
   for (int k = 0; o == ELAB_YES && d && d->kind == LR_ALIAS && k < LR_DEFINES_DEPTH; k++) {
     LoadPoint ap = elab_point_of(c, d->node);
     if (!d->target || d->owner < 0 || ap.region < 0) break;
+    lr_follow(c->lrec, cls);
     o = lr_search(c, d->owner, sg, d->target, -1, ap, 0, 0, &d, 0);
   }
   if (o == ELAB_NO) return LR_OPAQUE_DEFINES;   /* (an alias of a builtin) */
@@ -9249,6 +9261,7 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
      by then, a call of the Symbol's name. Any other block passed, a value
      the record does not follow, may define) */
   int o = on > top ? on : top, blk = nt_ref(nt, node, "block");
+  if (sent) lr_follow(c->lrec, cls);
   if (sent && !def && !o) return LR_OPAQUE_DEFINES;   /* (a builtin's; an accessor's writes, as its call does) */
   if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
     o = nt_kind(nt, blk) == NK_BlockNode ? lr_most(o, lr_node_defines(c, blk, 0, 0)) : LR_OPAQUE_DEFINES;
@@ -18181,6 +18194,11 @@ static int lr_version_extent(Compiler *c, const LrHist *h, const LrDef *v) {
 int elab_version_extent(Compiler *c, const ElabVersion *ev) {
   LoadRecord *r = c->lrec;
   return r && ev->hist >= 0 && ev->hist < r->nhist ? lr_version_extent(c, &r->hist[ev->hist], ev->v) : ev->v->body;
+}
+/* See analyze.h. */
+int elab_class_followed(Compiler *c, int cls) {
+  const LoadRecord *r = c->lrec;
+  return r && r->recorded && cls >= 0 && cls < r->nfollowed && r->followed[cls];
 }
 /* See analyze.h. */
 int elab_version_never_runs(Compiler *c, const ElabVersion *ev) {
@@ -31859,7 +31877,7 @@ void elab_free(Compiler *c) {
   free(r->prov.name); free(r->prov.of);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r);
   c->lrec = NULL;
 }
 

@@ -4074,6 +4074,7 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
   const char *hs = typed_elem_store_sfx(array_kind_ty(bk));
   const char *unbox = ki == 0 ? "sp_poly_elem_i" : hs[0] ? "sp_poly_elem_e" : "sp_poly_elem_s";
   const char *boxarr = ki == 0 ? "sp_box_int_array" : "sp_box_str_array";
+  if (ki == 2) unbox = "", boxarr = "sp_box_poly_array";
   if (!g_cgp.needs_proc_poly_argslot) {
     g_cgp.needs_proc_poly_argslot = 1;
     buf_puts(&g_pbuf.proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
@@ -4104,6 +4105,10 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
                    " sp_poly_arg_int_chk(sp_proc_arg(1)), _r);\n  }\n", boxarr);
     buf_puts(pb, "  else sp_raise_arity(argc, 2, 3, NULL);\n");
     free(en.p);
+  }
+  else if (ki == 2) {
+    buf_puts(pb, "  for (sp_int _i = 0; _i < argc; _i++) sp_PolyArray_push(_a, sp_proc_arg(_i));\n");
+    buf_puts(pb, "  _r = sp_box_nullable_obj(_a, SP_BUILTIN_POLY_ARRAY);\n");
   }
   else {
     Buf en = {0}; emit_elem_entry(&en, 0, array_kind_ty(bk), bk, ki == 0 ? "push_o" : "push", "");
@@ -4690,6 +4695,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     Repr br = repr_of(c, recv);
     const char *bk = ty_is_array(br.as_ty) ? array_kind(br.as_ty) : NULL;
     const char *bop = mi < 0 && bk && (br.elem == TY_INT || br.elem == TY_STRING) ? typed_array_adapter_op(sym) : NULL;
+    /* (under --int-overflow=promote an Integer Array the analysis typed may
+       be boxed by the end: the wrapper maker left its push to the adapter,
+       which takes the boxed Array as it is) */
+    if (!bop && mi < 0 && g_promote_mode && br.as_ty == TY_POLY_ARRAY && sp_streq(sym, "push")) { bop = "push"; bk = "Poly"; }
     /* (an adapter stands for Array's op, which CRuby writes in C) */
     int in_c = 1;
     if (bop) builtin_method_params("Array", sym, &in_c);
@@ -4796,8 +4805,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           mi_pfixed = bop_argc;
         }
         /* memoized per (kind, op): emit the adapter once */
-        static char bam_done[2][3];
-        int ki = br.elem == TY_INT ? 0 : 1;
+        static char bam_done[3][3];
+        int ki = sp_streq(bk, "Poly") ? 2 : br.elem == TY_INT ? 0 : 1;
         int oi = bop[0] == 'g' ? 0 : bop[0] == 's' ? 1 : 2;
         /* The non-promote adapter's Ruby return comes from the shared helper
            (which also drives the analyzer's inferred type): an IntArray
@@ -4822,11 +4831,19 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         for (int _q = 0; _q < bop_argc; _q++) abi_sig_token(TY_INT, bop_sig + 8 * _q);
         if (ki == 1 && oi == 1) abi_sig_token(TY_STRING, bop_sig + 8);
         else if (ki == 1 && oi == 2) abi_sig_token(TY_STRING, bop_sig);
+        else if (ki == 2) abi_sig_token(TY_POLY, bop_sig);
         bop_sig[8 * bop_argc] = 0;
         if (!bam_done[ki][oi]) {
           bam_done[ki][oi] = 1;
           const char *uncast = (ki == 0) ? "" : "(const char *)(uintptr_t)";
-          if (g_promote_mode) {
+          if (ki == 2) {
+            /* a boxed Array's push (promote only): the value goes in as it is */
+            buf_printf(&g_pbuf.proc_protos, "static sp_RbVal _bam_PolyArray_push(void *a, sp_RbVal v);\n");
+            buf_puts(&g_pbuf.procs, "static sp_RbVal _bam_PolyArray_push(void *a, sp_RbVal v) {\n"
+                                    "  sp_PolyArray_push((sp_PolyArray *)a, v);\n"
+                                    "  return sp_box_nullable_obj(a, SP_BUILTIN_POLY_ARRAY);\n}\n");
+          }
+          else if (g_promote_mode) {
             /* promote: bound methods are invoked through the poly ABI, so the
                adapter takes/returns sp_RbVal (boxing the int/string element). */
             /* an Integer element read that misses is nil: the oget's oint, boxed */
@@ -4902,7 +4919,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
            cannot take being its ArgumentError, where it declined with
            NoMethodError. The element store keeps the adapter's refusal of
            a value the typed array cannot hold. */
-        static char bmt_done[2][3];
+        static char bmt_done[3][3];
         if (!bmt_done[ki][oi]) {
           bmt_done[ki][oi] = 1;
           emit_adapter_thunk(bk, ki, oi);

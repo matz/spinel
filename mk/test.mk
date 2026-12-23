@@ -1038,6 +1038,15 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (--ext-class record host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/freeze_guard.rb -c --no-line-map --ext-init Init_ext_freeze \
+	      --ext-entry ExtFreeze.both,ExtFreeze.hit,ExtFreeze.touch --ext-class ExtFreeze::In -o "$$tmp/fz.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class freeze emission)"; ok=0; \
+	  else for k in In Out; do \
+	    awk "/sp_$${k}_bump\(sp_$${k} \*self\) \{/,/^}/" "$$tmp/fz.c" | grep -Fq sp_gc_is_frozen || \
+	      { echo "ext-test: FAIL (a store of $$k does not ask the frozen bit a host can set)"; ok=0; }; \
+	  done; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/unreached_return.rb -c --no-line-map --ext-init Init_ext_unreached \
 	      --ext-entry ExtUnreached.mk,ExtUnreached.add,ExtUnreached.open_ids -o "$$tmp/u.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (unreached_return emission)"; ok=0; \

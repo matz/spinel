@@ -59868,6 +59868,11 @@ static void an_phase_value_types(Compiler *c) {
      message the object's inspect) */
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) == NK_CallNode) vt_freeze_marks(c, id);
+  /* --ext-class: the host can freeze any object it gets (a script's
+     `obj.freeze`), one of a class the list leaves out too, and no call of
+     the program tells */
+  if (g_ext_classes && *g_ext_classes)
+    for (int q = 0; q < c->nclasses; q++) c->classes[q].freeze_observed = 1;
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) != NK_NONE) an_presence_observe(c, id);
   for (int k = 0; c->pres.removes_unbounded && k < c->nclasses; k++)

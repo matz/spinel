@@ -28207,12 +28207,20 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
         dmo_class_bind(nt, lc->owner, rn, rv[1], -1) != 0) return 0;
     return dmo_bind_type_error(nt, rc, rv[1]);
   }
-  /* the statements of a branch of the body (`if c; define_method(:m, pr); end`) */
+  /* the statements of a branch of the body (`if c; define_method(:m, pr); end`), of a loop's
+     (`while c; define_method(:m, pr); end`), or of a block whose self is the body's (`1.times { ... }`, not an
+     eval or exec form's nor a define_method's) */
   { NodeKind sk = nt_kind(nt, stmt);
-    if (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode) {
+    int loop = sk == NK_WhileNode || sk == NK_UntilNode, cblk = -1;
+    if (sk == NK_CallNode && nt_ref(nt, stmt, "block") >= 0 && nt_kind(nt, nt_ref(nt, stmt, "block")) == NK_BlockNode &&
+        nt_str(nt, stmt, "name") && !is_eval_exec_family(nt_str(nt, stmt, "name")) &&
+        !is_define_method_name(nt_str(nt, stmt, "name")) && !is_define_singleton_method_name(nt_str(nt, stmt, "name")))
+      cblk = nt_ref(nt, stmt, "block");
+    if (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode || loop || cblk >= 0) {
       int any = 0;
       for (int part = 0; part < 2; part++) {
-        int sb = part == 0 ? nt_ref(nt, stmt, "statements")
+        if (part == 1 && (loop || cblk >= 0)) break;
+        int sb = part == 0 ? nt_ref(nt, cblk >= 0 ? cblk : stmt, cblk >= 0 ? "body" : "statements")
                            : nt_ref(nt, stmt, sk == NK_IfNode ? "subsequent" : "else_clause");
         if (sb < 0) continue;
         if (part == 1) { any |= desugar_define_method_proc_arg_at(c, lc, sb); continue; }

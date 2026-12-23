@@ -6210,27 +6210,28 @@ static void cv_build(Compiler *c) {
     const char *nm = nt_str(nt, n, "name");
     int recv = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
     if (!nm) continue;
-    if (is_constant_or_object_reflection(nm)) all = 1;
+    if (nt_name_has(nt, n, BN_CONSTANT_OR_OBJECT_REFLECTION)) all = 1;
     /* Marshal.load can make any class's object; a program's own `load` is no
        such call */
     if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && is_marshal_load(key_name(c, recv), nm))
       all = 1;
     if (is_method_owner_query(nm)) owner = 1;
-    if (is_method_object_maker(nm)) methods = 1;
-    if (is_class_relatives_query(nm)) rel = 1;
+    if (nt_name_has(nt, n, BN_METHOD_OBJECT_MAKER)) methods = 1;
+    if (nt_name_has(nt, n, BN_CLASS_RELATIVES_QUERY)) rel = 1;
     if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n)) cls_call = 1;
     /* `x.send(:class)`: the same call, and a computed name may be "class" */
     if (is_send_family(nm)) {
       const char *sn = cv_send_literal_name(nt, n);
       if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) cls_call = 1;
     }
-    if (is_mixin_call(nm) || is_kind_query(nm) || is_raise_alias(nm)) cv_nonval_args(nt, nonval, n);
+    if (nt_name_has(nt, n, BN_P_IS_MIXIN_CALL) || nt_name_has(nt, n, BN_P_IS_KIND_QUERY) || is_raise_alias(nm))
+      cv_nonval_args(nt, nonval, n);
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
     if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode && rk != NK_SelfNode) continue;
     /* a receiver whose call answers no class object: a class method of its
        own (of any class the name may be), or a plain query; a block of its
        own runs elsewhere */
-    int plain = blk < 0 && is_class_plain_query(nm);
+    int plain = blk < 0 && nt_name_has(nt, n, BN_CLASS_PLAIN_QUERY);
     if (!plain && blk < 0 && rk != NK_SelfNode) {
       const char *cn = key_name(c, recv);
       for (int k = cv_leaf_next(c, cn, -1); k >= 0 && k < nk && !plain; k = cv_leaf_next(c, cn, k))
@@ -6249,8 +6250,10 @@ static void cv_build(Compiler *c) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     const char *nm = nt_str(nt, n, "name");
+    if (!nm || !(nt_name_has(nt, n, BN_CLASS_EVAL_FAMILY) || sp_streq(nm, "instance_eval") ||
+                 sp_streq(nm, "instance_exec") || sp_streq(nm, "define_singleton_method"))) continue;
     int recv = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
-    if (!nm || !is_self_rebinding_call(nm) || blk < 0 || !cv_self_value(nt, nonval, blk, 1)) continue;
+    if (blk < 0 || !cv_self_value(nt, nonval, blk, 1)) continue;
     if (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv))))
       cv_mark_name(c, v, nt_str(nt, recv, "name"));
     else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {

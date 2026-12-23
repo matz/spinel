@@ -26023,6 +26023,7 @@ static int oa_name_spelled(Compiler *c, OaSpelled *nm, const char *name) {
     /* Check first whether any computed send/Method/respond_to? marks every name
        as spelled: if so, skip building the full name hash table altogether. */
     NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      if (!nt_name_has(nt, k, BN_METHOD_NAME_REFLECTION)) continue;
       const char *v = nt_str(nt, k, "name");
       if (!v || !(is_method_handoff_name(v) || sp_streq(v, "respond_to?"))) continue;
       int an; const int *av = nt_call_args(nt, k, &an);
@@ -58011,6 +58012,7 @@ static int pw_name_held_as_value(Compiler *c, const char *name) {
     NT_FOREACH_KIND(nt, NK_SymbolNode, k) { const char *v = nt_str(nt, k, "value"); if (v && !anh_has(&g_pw_held.h, v)) anh_add(&g_pw_held.h, v); }
     NT_FOREACH_KIND(nt, NK_StringNode, k) { const char *v = nt_str(nt, k, "content"); if (v && !anh_has(&g_pw_held.h, v)) anh_add(&g_pw_held.h, v); }
     NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      if (!nt_name_has(nt, k, BN_METHOD_NAME_REFLECTION)) continue;
       const char *v = nt_str(nt, k, "name");
       if (!v || !(is_method_handoff_name(v) || sp_streq(v, "respond_to?"))) continue;
       int an; const int *av = nt_call_args(nt, k, &an);

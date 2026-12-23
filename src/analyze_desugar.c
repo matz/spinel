@@ -47428,13 +47428,36 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
   comp_stamp_scope_from(c, base, id);
   return 1;
 }
+static int cvce_cmp_int(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
 int desugar_class_value_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, proc_defs = -1;
-  for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
+  static const char *const ce_names[4] = { "class_eval", "module_eval", "class_exec", "module_exec" };
+  int small[16], *cands = small, nc = 0, cap = 16;
+  for (int i = 0; i < 4; i++)
+    for (int id = an_calls_named_first(c, ce_names[i]); id >= 0; id = an_calls_named_next(id)) {
+      if (id >= n0) continue;
+      if (nc == cap) {
+        int ncap = cap * 2;
+        if (cands == small) {
+          cands = sp_xmalloc(sizeof(int) * (size_t)ncap);
+          memcpy(cands, small, sizeof(int) * (size_t)nc);
+        } else {
+          cands = sp_xrealloc(cands, sizeof(int) * (size_t)ncap);
+        }
+        cap = ncap;
+      }
+      cands[nc++] = id;
+    }
+  if (nc > 1) qsort(cands, (size_t)nc, sizeof(int), cvce_cmp_int);
+  for (int ci = 0; ci < nc; ci++) {
+    int id = cands[ci];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_class_eval_family(nm) || nt_safe_nav(nt, id)) continue;
+    if (!nm || !nt_name_has(nt, id, BN_CLASS_EVAL_FAMILY) || nt_safe_nav(nt, id)) continue;
     int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (r < 0 || blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
     NodeKind rk = nt_kind(nt, r);
@@ -47481,6 +47504,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     nt_node_set_str(nt, id, "name", to);
     changed = 1;
   }
+  if (cands != small) free(cands);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

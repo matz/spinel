@@ -17832,7 +17832,15 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
      otherwise, obj_conv_takes_none); a default that runs first leads the
      call in a statement expression */
   Buf pre = {0}; CgPre sv = cg_pre_enter(&pre, 0);
+  /* (a default runs on the object converted: an instance variable or a call
+     of self in it reads that object, not the caller's self, which the
+     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
+  int bind = !vobj && !repr_self_boxed(c, mi) && !comp_class_is_module(c, &c->classes[defc]);
+  char selfx[192];
+  snprintf(selfx, sizeof selfx, "((sp_%s *)%s.v.p)", c->classes[defc].c_name, v);
+  CgSelfBind sv_self = bind ? cg_self_bind(selfx, "->", defc) : (CgSelfBind){ 0 };
   emit_args_filled(c, mi, -1, ", ", &cx);
+  if (bind) cg_self_unbind(sv_self);
   cg_pre_leave(sv);
   if (takes_blk) buf_puts(&cx, ", NULL");
   buf_puts(&cx, ")");

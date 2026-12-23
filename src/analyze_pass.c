@@ -11612,6 +11612,30 @@ int rejoin_local_writes(Compiler *c) {
      through the binder that typed it. */
   if (changed)
     for (int k = 0; k < 8; k++) if (!infer_block_params(c)) break;
+  /* A bound builtin's wrapper pins its receiver parameter to the receiver's
+     type when it is made (desugar_builtin_method_obj), as no call site
+     types it. A receiver widened since to a boxed Array (`@a = []` filled
+     from a method's Integer parameter under --int-overflow=promote) would
+     reach the wrapper through a typed array's slot: the pin follows it. */
+  for (int mn = an_calls_named_first(c, "method"); mn >= 0; mn = an_calls_named_next(mn)) {
+    int rcv = nt_ref(nt, mn, "receiver");
+    int an; const int *av = nt_call_args(nt, mn, &an);
+    if (rcv < 0 || an != 1 || !av || nt_kind(nt, av[0]) != NK_SymbolNode) continue;
+    const char *wn = nt_str(nt, av[0], "value");
+    if (!wn || strncmp(wn, "__bam_", 6) != 0) continue;
+    if (infer_type(c, rcv) != TY_POLY_ARRAY) continue;
+    /* (the wrapper is the compiler's own def, found by its name and mark: no
+       table ask, which a site-less reader would make) */
+    Scope *ws = NULL;
+    for (int si = 0; si < c->nscopes && !ws; si++) {
+      Scope *sc = &c->scopes[si];
+      if (sc->name && sc->def_node >= 0 && sp_streq(sc->name, wn) && nt_str(nt, sc->def_node, "bam_sym")) ws = sc;
+    }
+    LocalVar *plv = ws ? scope_local(ws, "__bam_r") : NULL;
+    if (!plv || plv->type == TY_POLY_ARRAY || !ty_is_array(plv->type)) continue;
+    lv_set_type(plv, TY_POLY_ARRAY);
+    changed = 1;
+  }
   return changed;
 }
 

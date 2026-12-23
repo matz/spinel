@@ -368,6 +368,25 @@ static int fx_marshal_kw(sp_RbVal v) {
   return fx_is_hash(v) && v.v.p == L.kwhash;
 }
 
+typedef struct { sp_RbVal proc; int freeze; } FxMarshalEach;
+
+/* The proc and the freeze: of Marshal.load, for each value read: the value
+   is frozen, but for a class or a module, and a String is the one of its
+   bytes that -str answers. The proc gets it then, a link too, and its
+   answer is not frozen. */
+static sp_RbVal fx_marshal_each(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) {
+  const FxMarshalEach *e = (const FxMarshalEach *)ctx;
+  SP_GC_ROOT_RBVAL(v);
+  if (e->freeze && !link && v.tag != SP_TAG_CLASS) {
+    if (fx_is_fx_object(v)) sp_gc_freeze(v.v.p);
+    else if (fx_is_string(v) && !fx_strsub_of(v)) FX_HOOKED(v = fx_send(v, "-@", 0, NULL));
+    else FX_HOOKED(fx_send(v, "freeze", 0, NULL));
+    *obj = v;
+  }
+  if (e->proc.tag != SP_TAG_NIL) FX_HOOKED(v = fx_send(e->proc, "call", 1, &v));
+  return v;
+}
+
 /* Marshal.dump(obj, limit = -1), Marshal.dump(obj, io, limit = -1),
    Marshal.load(source, proc = nil, freeze: false) and restore. A limit
    is not modeled: the dump has no depth limit. A source that is no String
@@ -392,16 +411,25 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     int kw = argc >= 2 && fx_marshal_kw(argv[argc - 1]);
     int n = argc - kw;
     if (n < 1 || n > 2) fx_arity_error(argc, 1, 1, 0);
-    if (n == 2 && argv[1].tag != SP_TAG_NIL) fx_gap("Marshal.load with a proc");
+    FxMarshalEach e = { .proc = n == 2 ? argv[1] : sp_box_nil() };
     if (kw) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      for (sp_int i = 0; i < SP_HLEN(h); i++)
-        if (sp_poly_truthy(h->vals[h->order[i]])) fx_gap("Marshal.load with freeze: true");
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
+        sp_RbVal k = h->keys[h->order[i]];
+        if (k.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)k.v.i), "freeze"))
+          sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+        e.freeze = sp_poly_truthy(h->vals[h->order[i]]);
+      }
     }
+    SP_GC_ROOT_RBVAL(e.proc);
     sp_RbVal src = argv[0];
     SP_GC_ROOT_RBVAL(src);
     if (!fx_is_string(src)) src = fx_send(src, "read", 0, NULL);
     const char *s = sp_poly_arg_str_chk(src);
+    if (e.freeze || e.proc.tag != SP_TAG_NIL) {
+      *out = sp_marshal_load_each(s, (sp_int)sp_str_byte_len(s), fx_marshal_each, &e);
+      return 1;
+    }
     *out = sp_marshal_load(s, (sp_int)sp_str_byte_len(s));
     return 1;
   }

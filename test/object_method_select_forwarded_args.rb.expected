@@ -1,0 +1,16 @@
+:tsel
+TypeError
+TypeError
+NilClass
+NilClass
+TypeError
+ArgumentError
+ArgumentError
+#<ArgumentError: time interval must not be negative>
+0
+0
+0
+0
+nil
+0
+ArgumentError

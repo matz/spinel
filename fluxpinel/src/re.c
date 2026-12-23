@@ -353,6 +353,11 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
     if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;
+    /* an eval of the method's binding can match: the registers are the method's own */
+    if (!strcmp(s, "binding") && !((const pm_call_node_t *)n)->receiver && !((const pm_call_node_t *)n)->arguments) {
+      sc->hit = 1;
+      return false;
+    }
     /* a search whose first argument is a literal that is no Regexp sets
        nothing: a[0], h[:k], s.index("x"). start_with? takes a Regexp at
        any place. */
@@ -652,6 +657,14 @@ static int fx_re_subst(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (!(FX_IS("sub") || FX_IS("gsub") || FX_IS("sub!") || FX_IS("gsub!"))) return 0;
   if (argc == 2 && fx_is_hash(argv[1])) return fx_re_subst_each(r, name, argv[0], argv[1], NULL, out);
   if (argc == 1 && blk) return fx_re_subst_each(r, name, argv[0], sp_box_nil(), blk, out);
+  /* gsub and gsub! with a pattern alone: the Enumerator of the call */
+  if (argc == 1 && name[0] == 'g') {
+    if (name[strlen(name) - 1] == '!') fx_str_mut(r, name);
+    sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern(name)), argv[0] };
+    *out = fx_to_enum(r, 2, ea);
+    return 1;
+  }
+  if (argc == 0 && name[0] == 'g') sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1..2)");
   if (argc != 2) return 0;
   int once = name[0] == 's', bang = name[strlen(name) - 1] == '!';
   const char *s = fx_re_subject(r, name);

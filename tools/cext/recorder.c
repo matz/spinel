@@ -336,6 +336,9 @@ VALUE rb_str_buf_new(long n) { (void)n;DENIED("rb_str_buf_new"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
+VALUE rb_str_substr(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_str_substr"); }
+VALUE rb_str_replace(VALUE v,VALUE f) { (void)v;(void)f;DENIED("rb_str_replace"); }
+VALUE rb_str_dup(VALUE v) { (void)v;DENIED("rb_str_dup"); }
 int sp_cext_enc_coderange(VALUE v) { (void)v;DENIED("ENC_CODERANGE"); }
 VALUE rb_enc_str_new(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_str_new"); }
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
@@ -439,7 +442,6 @@ void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,c*n); }
 int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
 int rb_utf8_encindex(void) { DENIED("rb_utf8_encindex"); }
 int rb_usascii_encindex(void) { DENIED("rb_usascii_encindex"); }
-int rb_ascii8bit_encindex(void) { DENIED("rb_ascii8bit_encindex"); }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
 rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
@@ -452,6 +454,8 @@ VALUE rb_str_export_to_enc(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_
 VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(void)o;DENIED("rb_str_encode"); }
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
+VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_interned_str"); }
+int rb_ascii8bit_encindex(void) { DENIED("rb_ascii8bit_encindex"); }
 
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {

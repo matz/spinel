@@ -463,6 +463,14 @@ static int fx_sig_release(FxFrameStack *s) {
   return 1;
 }
 
+static void fx_sig_release_run(FxFrameStack *s) {
+  extern void sp_sig_hold_end_run(void);
+  extern volatile int sp_sig_hold;
+  if (!s->sig_held) return;
+  s->sig_held = 0;
+  if (sp_sig_hold > 0) FX_UNLOCKED(sp_sig_hold_end_run());
+}
+
 /* A Fiber#raise into a method that yields is raised at the yield. The
    count of the fiber is given back once, also when the yield raises. */
 static int fx_defer_release(FxFrameStack *s) {
@@ -477,10 +485,9 @@ static void fx_defer_hold(FxFrameStack *s) {
   sp_fiber_defer_inject();
 }
 
-static int fx_bt_raise_end(FxFrameStack *s) {
+static void fx_bt_raise_end(FxFrameStack *s) {
   s->in_bt_raise = 0;
   fx_defer_release(s);
-  return fx_sig_release(s);
 }
 
 static void fx_exc_set_locs(sp_Exception *e, sp_RbVal locs) {
@@ -521,7 +528,6 @@ static void fx_bt_raise(sp_RbVal v) {
   s->in_bt_raise = 1;
   fx_defer_hold(s);
   if (sp_Thread_current() == sp_Thread_main()) fx_sig_hold(s);
-  volatile int held = 0;
   /* an error in one of the methods is dropped, as in CRuby */
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -531,19 +537,26 @@ static void fx_bt_raise(sp_RbVal v) {
       fx_invoke(m, v, 1, &bt);
     }
     sp_exc_top--;
-    held = fx_bt_raise_end(s);
+    fx_bt_raise_end(s);
   } else {
     FX_TRY_LANDED(depth);
-    held = fx_bt_raise_end(s);
-    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_bt_raise_end(s);
+    if (sp_unwind_kind != SP_UNWIND_NONE) { fx_sig_release(s); sp_unwind_resume(); }
     /* a fiber or thread that kills itself is no error to drop */
-    if (!strcmp(fx_caught().cls, "FiberKillSignal")) fx_reraise(fx_caught());
+    if (!strcmp(fx_caught().cls, "FiberKillSignal")) { fx_sig_release(s); fx_reraise(fx_caught()); }
   }
   /* (a set_backtrace of Strings, which super reaches, drops them) */
   if (told) fx_exc_set_locs(e, locs);
+  if (L.ctl != FX_CTL_NONE) { fx_sig_release(s); return; }
   /* what waited is raised in the place of v */
-  sp_fiber_fire_inject_at_check();
-  if (held && SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending();
+  if (sp_fiber_inject_pending(sp_fiber_current) || sp_fiber_pending_interrupt(NULL)) {
+    const int held = fx_sig_release(s);
+    sp_fiber_fire_inject_at_check();
+    if (held) FX_UNLOCKED(sp_sig_run_pending());
+  } else {
+    fx_sig_release_run(s);
+    sp_fiber_fire_inject_at_check();
+  }
 }
 
 /* A frame that ends pops its entry. A raise skips this cleanup; the
@@ -1014,9 +1027,12 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     /* a function of Kernel (puts, format, ...) under an alias */
     if (!blk && fx_kernel(name, argc, argv, &out)) return out;
     /* require and load of a path, which need no call node */
-    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load")) &&
-        fx_load_call(NULL, self, 1, name, argc, argv, &out))
-      return out;
+    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load") || !strcmp(name, "require_relative"))) {
+      /* require_relative reads from the file of the call that runs now */
+      const FxFrameStack *fs = fx_fs();
+      const pm_node_t *at = fs->depth > 0 ? fs->tr[fs->depth - 1].at : NULL;
+      if ((at || strcmp(name, "require_relative")) && fx_load_call(at, self, 1, name, argc, argv, &out)) return out;
+    }
     /* respond_to_missing? of Kernel, which a class under BasicObject has by
        define_method */
     if (!strcmp(name, "respond_to_missing?")) {
@@ -1326,6 +1342,21 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   return 1;
 }
 
+/* Calls a block as a compiled instance_eval or instance_exec of *r does:
+   self is *r, and the definee is that of fx_eval_block (a def defines a
+   singleton method of an object, and a class method of a class or a
+   module). mblk goes to the block parameter of b. */
+static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int argc, sp_RbVal *argv, const FxBlock *mblk) {
+  FxClass *k = fx_class_value(*r);
+  FxClass *definee = k ? k : fx_class_of(*r);
+  int sdefs = k ? 4 : 3;
+  if (k && k->attached) {
+    definee = k->attached;
+    sdefs = 1;
+  }
+  return fx_yield_in(b, argc, argv, 0, r, definee, sdefs, NULL, mblk);
+}
+
 static int fx_is_proc(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p;
 }
@@ -1386,9 +1417,12 @@ static FxProc *fx_proc_dup(FxProc *src) {
    last argument is keywords (kw is 2, _sp_proc_kwpos) and with the block
    of the caller (blk, or NULL for none). A jump that the call leaves
    pending goes to *ctl. */
-static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, FxCtl *ctl) {
+static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, const sp_RbVal *self,
+                                FxCtl *ctl) {
   L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
-  sp_RbVal r = fx_yield_xb(&p->b, argc, argv, blk);
+  /* self: the receiver of a compiled instance_eval or instance_exec, or
+     NULL */
+  sp_RbVal r = self ? fx_yield_instance(&p->b, self, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
   *ctl = L.ctl;
   L.ctl = FX_CTL_NONE;
   return r;
@@ -1417,7 +1451,11 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_SAVE();
   FxProc *p = (FxProc *)cap;
   SP_GC_ROOT(p);
-  const int kw = _sp_proc_kwpos;
+  /* the self that a compiled instance_eval bound (sp_ie_bind): taken
+     first, before anything enters another Proc */
+  const int bound = sp_ie_rself_bound();
+  sp_RbVal iself = sp_ie_rself(sp_box_nil());
+  SP_GC_ROOT_RBVAL(iself);  const int kw = _sp_proc_kwpos;
   _sp_proc_kwpos = 0;
   /* the block of the call, which the next call of a Proc replaces */
   sp_Proc *nblk = _sp_proc_blk;
@@ -1456,7 +1494,7 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;
-  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, &ctl));
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, &ctl));
   if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
   sp_proc_ret_set(r);
@@ -1474,6 +1512,8 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   p->p.fn = (void *)fx_proc_fn;
   p->p.cap = p;
   p->p.lambda_p = b->lambda ? TRUE : FALSE;
+  /* a compiled instance_eval hands its receiver to fx_proc_fn (sp_ie_bind) */
+  p->p.ie_cls = -1;
   p->b = *b;
   p->b.home = home;
   p->b.proc = p;
@@ -1744,12 +1784,14 @@ static int fx_is_kernel(sp_RbVal v) {
 }
 
 /* The module functions of Kernel that read the frame of their call, on
-   Kernel as the receiver (Kernel.eval, Kernel.caller, Kernel.sleep): the
+   Kernel as the receiver (Kernel.eval, Kernel.caller,
+   Kernel.block_given?, Kernel.sleep): the
    same as with no receiver. require and binding have arms of their own
    (fx_load_call, fx_binding_call). */
 static int fx_kernel_frame_call(FxFrame *f, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (argc >= 1 && !strcmp(name, "eval")) { *out = fx_eval_string(f, argc, argv); return 1; }
-  if (!strcmp(name, "caller") || !strcmp(name, "caller_locations")) return fx_kernel_block(f, name, argc, argv, NULL, out);
+  if (!strcmp(name, "caller") || !strcmp(name, "caller_locations") || !strcmp(name, "block_given?"))
+    return fx_kernel_block(f, name, argc, argv, NULL, out);
   return fx_fiber_kernel(name, argc, argv, out);
 }
 
@@ -1775,7 +1817,7 @@ static int fx_binding_call(FxFrame *f, const pm_node_t *n, int has_recv, sp_RbVa
   } else if (fx_find_method(fx_lookup_class(f->self), sp_sym_intern(name))) {
     return 0;
   }
-  *out = fx_binding_new(f, fx_source_of(n)->path, fx_line(n));
+  *out = fx_binding_new(f, sp_re_home(), fx_source_of(n)->path, fx_line(n));
   return 1;
 }
 
@@ -1822,7 +1864,7 @@ static int fx_using_call(FxFrame *f, const pm_node_t *n, int has_recv, const cha
   if (has_recv || argc != 1 || blk || name[0] != 'u' || strcmp(name, "using")) return 0;
   sp_RbVal self = f->self;
   FxClass *k = fx_class_value(self);
-  int top = fx_is_fx_object(self) && self.v.p == L.main.v.p;
+  int top = fx_main_like(self);
   if (!top && !k) return 0;
   if (k ? fx_find_smethod(k, sp_sym_intern(name)) != NULL : fx_find_method(fx_lookup_class(self), sp_sym_intern(name)) != NULL)
     return 0;
@@ -2007,36 +2049,74 @@ static sp_int fx_trap_fn(void *cap, sp_int argc, sp_int *args) {
   return 0;
 }
 
-#if !defined(FX_KERNEL) && defined(SP_THREADS)
-/* SIGINT and SIGTERM with no trap, in a program with a thread. The default
-   handler of the runtime (main.c) raises in the OS thread that gets the
-   signal, or records it for the next poll. With a second thread the main
-   thread can wait where neither holds (TCPServer#accept beside a thread
-   that sleeps), and the signal did nothing: the program did not end.
+#ifdef SP_THREADS
+/* SIGINT and SIGTERM with no trap, where the raise does not reach the main
+   thread. The standalone command raises in the OS thread that gets the
+   signal, or records it for the next poll (main.c). With a second thread the
+   main thread can wait where neither holds (TCPServer#accept beside a thread
+   that sleeps). A host build hands the raise to the main thread through the
+   trap thread of the runtime, and main does not take it inside a long C call
+   (a File#flock, the digits of a large Integer) or while another thread holds
+   the walker lock in one. The program did not end.
 
-   The first Thread.new starts a watch. The handler tells the watch of the
-   signal, then does what the handler of the runtime does. The watch is an
-   OS thread that is no thread of the runtime. It waits FX_SIG_WATCH_SEC,
-   and when the signal still waits for its raise, it ends the process with
-   the default of the system, as AOT code with a thread ends (a program
-   with threads keeps the default of the system there). A raise in that
-   time is the one of CRuby, and the watch does nothing. A trap of the
-   program takes the place of the handler.
+   A watch ends it: an OS thread that is no thread of the runtime. The handler
+   tells it of the signal. It looks at the program FX_SIG_WATCH_TICKS times in
+   FX_SIG_WATCH_SEC, and when the raise waited each time, it ends the process
+   with the default of the system. A raise in that time is the one of CRuby,
+   and the watch does nothing. It also does nothing while the program holds
+   the signal back: set_backtrace runs (fx_bt_raise), the block of a trap
+   runs, or a Thread.handle_interrupt mask is on.
 
-   The trap thread of the runtime could give the raise to the main thread,
-   but a thread that waits for signals stops the deadlock check of
-   Thread#join. */
+   The first Thread.new starts the watch of the standalone command, whose trap
+   thread could give the raise to the main thread, but a thread that waits for
+   signals stops the deadlock check of Thread#join. The watch of a host build
+   starts with Fluxpinel, since its kernel can compute with no poll, and again
+   in the child of a fork. */
 #define FX_SIG_WATCH_SEC 1
+#define FX_SIG_WATCH_TICKS 20
 static int fx_sig_watch_pipe[2] = { -1, -1 };
+static pid_t fx_sig_watch_owner;   /* the process of the watch: the child of a fork has none */
+enum { FX_SIG_REACHED, FX_SIG_WAITS, FX_SIG_HELD };
 
-static void fx_sig_watch_handler(int no) {
+static void fx_sig_watch_tell(int no) {
+  if (fx_sig_watch_owner != getpid()) return;
   int e = errno;
   char b = (char)no;
   ssize_t w = write(fx_sig_watch_pipe[1], &b, 1);
   (void)w;
   errno = e;
-  sp_sig_default_handler(no);
 }
+
+#ifdef FX_KERNEL
+extern int sp_sig_dflt_waits(int no);         /* lib/sp_cold.c */
+extern int sp_sig_trap_runs(void);
+extern int sp_sched_unreached(int ending);    /* lib/sp_sched.c */
+static volatile int fx_sig_told;   /* the last signal the watch was told of */
+static volatile int fx_sig_ending;
+static volatile unsigned fx_sig_tells;   /* how many times it was told, */
+static unsigned fx_sig_heard;            /* and how many of them it has read */
+
+static int fx_sig_state(int no) {
+  static unsigned turns;
+  if (SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) return FX_SIG_HELD;
+  /* a second signal ends a program whose trap block does not end */
+  if (sp_sig_trap_runs() && fx_sig_tells == fx_sig_heard) return FX_SIG_HELD;
+  if (sp_sig_dflt_waits(no)) return FX_SIG_WAITS;
+  int u = sp_sched_unreached(fx_sig_ending);
+  if (u) return u == 1 ? FX_SIG_WAITS : FX_SIG_HELD;
+  /* main has the raise and waits for the walker lock: a lock that goes from
+     thread to thread comes to main */
+  if (!SP_ATOMIC_LOAD(&fx_lock_main_waits, __ATOMIC_ACQUIRE)) return FX_SIG_REACHED;
+  unsigned was = turns;
+  turns = SP_ATOMIC_LOAD(&fx_lock_turns, __ATOMIC_ACQUIRE);
+  return turns == was ? FX_SIG_WAITS : FX_SIG_HELD;
+}
+#else
+static int fx_sig_state(int no) {
+  if (!sp_sig_default_pending[no == SIGTERM]) return FX_SIG_REACHED;
+  return SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST) ? FX_SIG_HELD : FX_SIG_WAITS;
+}
+#endif
 
 static void *fx_sig_watch_body(void *arg) {
   (void)arg;
@@ -2045,25 +2125,40 @@ static void *fx_sig_watch_body(void *arg) {
     ssize_t n = read(fx_sig_watch_pipe[0], &b, 1);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) return NULL;
-    struct timespec ts = { FX_SIG_WATCH_SEC, 0 };
-    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
-    int no = (unsigned char)b;
-    if (!sp_sig_default_pending[no == SIGTERM]) continue;
+#ifdef FX_KERNEL
+    fx_sig_heard++;
+#endif
+    int no = (unsigned char)b, waits = 0, reached = 0;
+    /* (a raise on its way is in no place for a moment, so one look that
+       finds none does not end the watch of this signal) */
+    while (waits < FX_SIG_WATCH_TICKS && reached < FX_SIG_WATCH_TICKS) {
+      struct timespec ts = { 0, FX_SIG_WATCH_SEC * 1000000000L / FX_SIG_WATCH_TICKS };
+      while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
+      int st = fx_sig_state(no);
+      waits = st == FX_SIG_WAITS ? waits + 1 : 0;
+      reached = st == FX_SIG_REACHED ? reached + 1 : 0;
+    }
+    if (!waits) continue;
     signal(no, SIG_DFL);
     kill(getpid(), no);
   }
 }
 
-static void fx_sig_defaults_threaded(void) {
-  /* once for each process: the child of a fork has no watch of its own,
-     and its pipe is the one of the parent */
-  static pid_t owner;
-  if (owner == getpid()) return;
-  if (owner) { close(fx_sig_watch_pipe[0]); close(fx_sig_watch_pipe[1]); }
-  owner = getpid();
-  if (pipe(fx_sig_watch_pipe) != 0) return;
-  for (int e = 0; e < 2; e++) fcntl(fx_sig_watch_pipe[e], F_SETFD, FD_CLOEXEC);
+/* Starts the watch once for each process; 0 when there is none. */
+static int fx_sig_watch_start(void) {
+  if (fx_sig_watch_owner == getpid()) return 1;
+  /* (the pipe of a child is the one of its parent) */
+  if (fx_sig_watch_owner) { close(fx_sig_watch_pipe[0]); close(fx_sig_watch_pipe[1]); }
+  fx_sig_watch_owner = 0;
+  if (pipe(fx_sig_watch_pipe) != 0) return 0;
+  for (int e = 0; e < 2; e++) {
+    /* out of the way of a program that names low descriptors (spawn with 3 => io) */
+    int up = fcntl(fx_sig_watch_pipe[e], F_DUPFD_CLOEXEC, 100);
+    if (up >= 0) { close(fx_sig_watch_pipe[e]); fx_sig_watch_pipe[e] = up; }
+    else fcntl(fx_sig_watch_pipe[e], F_SETFD, FD_CLOEXEC);
+  }
   fcntl(fx_sig_watch_pipe[1], F_SETFL, O_NONBLOCK);
+  fx_sig_watch_owner = getpid();
   /* the watch gets no signal: each one goes to a thread of the program */
   sigset_t all, old;
   sigfillset(&all);
@@ -2071,8 +2166,83 @@ static void fx_sig_defaults_threaded(void) {
   pthread_t th;
   int made = pthread_create(&th, NULL, fx_sig_watch_body, NULL) == 0;
   pthread_sigmask(SIG_SETMASK, &old, NULL);
-  if (!made) return;
-  pthread_detach(th);
+  if (made) pthread_detach(th);
+  return made;
+}
+
+#ifdef FX_KERNEL
+static void fx_sig_told_host(int no) {
+  fx_sig_told = no;
+  SP_ATOMIC_FETCH_ADD(&fx_sig_tells, 1, __ATOMIC_RELAXED);
+  fx_sig_watch_tell(no);
+}
+
+/* The end of the process. An at_exit block that ends by a SignalException
+   decides the end of the program, as in CRuby, by its signal and not by a
+   status. (One that main raised has ended the process before this.) */
+static void *fx_sig_end_parent;   /* what ended the parent of a fork, at the fork */
+static void fx_sig_exit(void) {
+  sp_Exception *e = (sp_Exception *)sp_at_exit_errinfo;
+  if (e && e != fx_sig_end_parent) sp_exc_resignal(sp_exc_signal_of(e->cls_name, e->msg, e));
+}
+
+static int fx_sig_owns_fd(int fd) {
+  return fx_sig_watch_owner && (fd == fx_sig_watch_pipe[0] || fd == fx_sig_watch_pipe[1]);
+}
+
+static void fx_sig_fork_child(void) {
+  fx_sig_told = 0;
+  fx_sig_tells = fx_sig_heard = 0;
+  fx_sig_end_parent = sp_at_exit_errinfo;
+  fx_sig_watch_start();
+}
+
+/* The end of the program kills the other threads and waits for them. After a
+   signal, the watch looks at that wait too: a thread in a long C call does
+   not take its kill. */
+static void (*fx_exc_kill_threads)(void);
+static void fx_sig_end_begin(void) {
+  fx_sig_ending = 1;
+  if (fx_sig_told) fx_sig_told_host(fx_sig_told);
+}
+static void fx_sig_kill_threads(void) {
+  fx_sig_end_begin();
+  if (fx_exc_kill_threads) fx_exc_kill_threads();
+}
+
+/* The threaded default of the runtime, with the watch. A trap that the kernel
+   set, an ignored signal, and a handler that C code of the kernel set with
+   sigaction stay. */
+static void fx_sig_defaults_host(void) {
+  extern void (*sp_sig_dflt_told_fn)(int);
+  extern void (*sp_sig_fork_child_fn)(void);
+  extern int (*sp_fd_owned_fn)(int);
+  extern int sp_fd_floor;
+  extern void (*sp_exc_kill_threads_fn)(void);
+  static const int sigs[] = { SIGINT, SIGTERM };
+  struct sigaction old[2];
+  for (int i = 0; i < 2; i++) sigaction(sigs[i], NULL, &old[i]);
+  if (fx_sig_watch_start()) {
+    sp_sig_dflt_told_fn = fx_sig_told_host;
+    fx_exc_kill_threads = sp_exc_kill_threads_fn;
+    sp_exc_kill_threads_fn = fx_sig_kill_threads;
+  }
+  sp_sig_fork_child_fn = fx_sig_fork_child;
+  sp_fd_owned_fn = fx_sig_owns_fd;
+  sp_fd_floor = 100;   /* the trap thread starts here, and not at the first Thread.new */
+  atexit(fx_sig_exit);
+  sp_sig_install_thread_defaults();
+  for (int i = 0; i < 2; i++)
+    if (old[i].sa_handler != SIG_DFL) sigaction(sigs[i], &old[i], NULL);
+}
+#else
+static void fx_sig_watch_handler(int no) {
+  fx_sig_watch_tell(no);
+  sp_sig_default_handler(no);
+}
+
+static void fx_sig_defaults_threaded(void) {
+  if (!fx_sig_watch_start()) return;
   static const int sigs[] = { SIGINT, SIGTERM };
   for (int i = 0; i < 2; i++) {
     struct sigaction sa;
@@ -2082,6 +2252,7 @@ static void fx_sig_defaults_threaded(void) {
     sigaction(sigs[i], &sa, NULL);
   }
 }
+#endif
 #endif
 
 /* trap(sig) { }, trap(sig, handler) and Signal.trap: the runtime keeps
@@ -2175,6 +2346,10 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     *out = fx_trap(argc, argv, blk);
     return 1;
   }
+  if (blk && !strcmp(name, "open")) {
+    *out = fx_kernel_open(argc, argv, blk);
+    return 1;
+  }
   /* proc and lambda with no block */
   if (!blk && argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda")))
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
@@ -2217,6 +2392,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
 /* A call with no receiver: a method of self, then Kernel, then a builtin
    method of self. In a class body or a class method, self is the class. */
 static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_enumerable_name(const char *name);
 
 /* Whether Math is among the ancestors of self, for a call; for a super
    from the instance method m, among those of the owner of m, as Math is
@@ -2244,45 +2420,70 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   L.vcall = 0;
   sp_sym s = fx_name_sym(name);
   sp_RbVal self = f->self, out;
+  /* an undefined loop is not Kernel's to run: a method the program still has, method_missing, or a NoMethodError */
+  if (!strcmp(name, "loop") && fx_undef_hides(self, s) &&
+      !(self.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(self), s) : fx_find_method(fx_lookup_class(self), s))) {
+    if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
+    fx_no_method_args(self, name, argc, argv, why);
+  }
   if (self.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(self);
     FxMethod *m = k ? fx_find_smethod(k, s) : NULL;
     if (m) return fx_invoke_b(m, self, argc, argv, blk);
+    /* Enumerable comes ahead of Module among the ancestors of the singleton class, for a module that extends it */
+    if ((!strcmp(name, "include?") || !strcmp(name, "member?")) && !fx_undef_hides(self, s) &&
+        fx_enum_core(self, name, argc, argv, blk, &out))
+      return out;
     if (fx_class_core(f, self, name, argc, argv, blk, &out)) return out;
   }
   FxMethod *m = fx_find_method(fx_lookup_class(self), s);
   if (m) return fx_invoke_b(m, self, argc, argv, blk);
   /* define_method, private, public and autoload of main act on Object, as
      a top-level def does; define_method there is public */
-  if (fx_is_fx_object(self) && self.v.p == L.main.v.p) {
-    if (!strcmp(name, "define_method")) return fx_define_proc_method(L.object, 0, FX_VIS_PUBLIC, argc, argv, blk);
+  if (fx_main_like(self)) {
+    FxClass *wrap = fx_wrap_of(self);
+    FxClass *target = wrap ? wrap : L.object;
+    if (!strcmp(name, "define_method")) return fx_define_proc_method(target, 0, FX_VIS_PUBLIC, argc, argv, blk);
     /* extend M at the top level: M among the ancestors of main's singleton
        class, ahead of the includes of Object */
-    if ((!strcmp(name, "extend") || !strcmp(name, "singleton_methods")) &&
+    if ((!strcmp(name, "singleton_methods") || (!strcmp(name, "extend") && !fx_undef_hides(self, s))) &&
         fx_singleton_core(self, name, argc, argv, blk, &out))
       return out;
     if ((!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "autoload") ||
          !strcmp(name, "autoload?") || !strcmp(name, "include") || !strcmp(name, "ruby2_keywords")) &&
-        fx_class_core(f, fx_class_box(L.object), name, argc, argv, blk, &out))
+        fx_class_core(f, fx_class_box(target), name, argc, argv, blk, &out))
       return out;
   }
   /* an instance of a subclass of BasicObject has no builtin method of
      Kernel or Object: method_missing, or a NoMethodError */
-  if (fx_basic_only(self, name)) {
+  if (fx_basic_only(self, name) &&
+      !(fx_enumerable_name(name) && fx_is_a(self, fx_builtin("Enumerable")) && !fx_undef_hides(self, s))) {
     if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
     fx_no_method_args(self, name, argc, argv, why);
   }
+  /* extend M in a method of an object, unless its class undefines extend */
+  if (!strcmp(name, "extend") && !fx_undef_hides(self, s) && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   /* a method of Queue, called on self in a subclass of Thread::Queue */
   if (fx_is_fx_object(self) && fx_class_by_id(self.cls_id)->qkind != 1 && fx_queue_delegate(self, name, argc, argv, blk, &out))
     return out;
   /* a method of a Struct or a Data, called on self in a class of the
      program below it (`to_a` in a method of class Opts < Struct) */
   if (fx_is_fx_object(self) && fx_record_own(self, name, argc, argv, blk, &out)) return out;
-  if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self)) && fx_enum_core(self, name, argc, argv, blk, &out)) return out;
+  /* a method of Enumerable, over the each of self: an object, or a class or module that extends Enumerable */
+  if ((fx_is_fx_object(self) || self.tag == SP_TAG_CLASS) && fx_enumerable_name(name) && !fx_undef_hides(self, s)) {
+    if (fx_enum_core(self, name, argc, argv, blk, &out)) return out;
+    /* lazy and chain are not over the Array of the values: the call with self as the receiver */
+    if ((!strcmp(name, "lazy") || !strcmp(name, "chain")) && fx_is_a(self, fx_builtin("Enumerable")))
+      return fx_send_b(self, name, argc, argv, blk);
+  }
+  /* singleton_class of self in a method of an object */
+  if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
   if (fx_kernel_block(f, name, argc, argv, blk, &out)) return out;
+  /* loop with no block (`loop(&nil)`): an Enumerator of self */
+  if (!blk && !argc && !strcmp(name, "loop")) return fx_loop_enum(self);
   /* Kernel#eval needs the frame of the call for its locals */
   if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, argc, argv);
   /* to_enum and enum_for of self (`return to_enum(:each) unless block_given?`) */
@@ -2406,6 +2607,24 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
   return fx_catch_break(f, outer, &lit, v);
 }
 
+/* The plain Times that dup and clone made and whose copy hook has not read
+   its source yet: super from that hook is Time's initialize_copy, which
+   fills a copy once. A ring, since a hook need not call super. */
+static const void *fx_time_fresh[16];
+static unsigned fx_time_fresh_n;
+
+static void fx_time_fresh_add(sp_RbVal t) { fx_time_fresh[fx_time_fresh_n++ % 16] = t.v.p; }
+
+static void fx_time_copy_super(sp_RbVal self, sp_RbVal from) {
+  unsigned i = 0;
+  while (i < 16 && fx_time_fresh[i] != self.v.p) i++;
+  if (i == 16) sp_raise_cls("TypeError", "already initialized Time");
+  if (!fx_is_plain_time(from)) sp_raise_cls("TypeError", "initialize_copy should take same class object");
+  if (from.v.p == self.v.p) sp_raise_cls("TypeError", "uninitialized Time");
+  *(sp_Time *)self.v.p = *(const sp_Time *)from.v.p;
+  fx_time_fresh[i] = NULL;
+}
+
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder) {
   SP_GC_SAVE();
@@ -2461,7 +2680,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     else if (fx_strsub_of(f->self)) fx_strsub_init(f->self, argc, argv, blk);
     else if (fx_timesub_of(f->self)) { fx_timesub_init(f->self, argc, argv, blk); return f->self; }
     else if (fx_is_fx_object(f->self) && fx_record_of(fx_class_of(f->self))) fx_record_init(f->self, argc, argv);
-    else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv);
+    else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv, blk);
     else if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self)->mod_class && !strcmp(name, "initialize")) {
       if (argc > 0) fx_arity_error(argc, 0, 0, 0);
       if (blk) {
@@ -2500,7 +2719,19 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     /* (a record whose class has no each of the program: the members) */
     if (rk && !data_enum_to_h && fx_record_core(f->self, name, argc, argv, blk, &out)) return out;
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
-    if (blk && fx_super_has(f, name)) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+    /* the methods of Kernel and BasicObject that take the block: tap and then, instance_eval and instance_exec,
+       loop and catch, define_singleton_method, and send and its kin */
+    if (blk && fx_super_has(f, name)) {
+      /* lambda takes a block written at the call alone: a block handed on, by &blk or a bare super, is none */
+      if (!strcmp(name, "lambda") && !(bnode && PM_NODE_TYPE(bnode) == PM_BLOCK_NODE))
+        sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+      if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")))
+        return fx_send_v(f->self, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
+      if (fx_iter(f->self, name, argc, argv, blk, &out) || fx_eval_block(f->self, name, argc, argv, blk, &out) ||
+          fx_kernel_block(f, name, argc, argv, blk, &out) || fx_singleton_core(f->self, name, argc, argv, blk, &out))
+        return out;
+      fx_gap(sp_sprintf("super with a block to the builtin %s", name));
+    }
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
     /* the builtin operator reads the values: on the instance it would run
@@ -2546,7 +2777,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
   int tsub = fx_timesub_of(f->self) != NULL;
-  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub) &&
+  /* (initialize_copy of a Time is Time's own, so not that of a plain one) */
+  const int ptime = fx_is_plain_time(f->self) && strcmp(name, "initialize_copy");
+  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self) || tsub || ptime) &&
       (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
     /* one argument, and for initialize_clone the keywords of clone after it */
     int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
@@ -2554,10 +2787,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (ckw) fx_clone_kwargs(argv[1]);
     /* initialize_dup and initialize_clone of Object call initialize_copy */
     /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
-    if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
-                            (tsub && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
+    if (name[12] != 'o' && ((!fx_is_fx_object(f->self) && !tsub && !ptime) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")) ||
+                            ((tsub || ptime) && fx_undef_in(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"), 0))))
       fx_send(f->self, "initialize_copy", 1, argv);
     else if (tsub) fx_timesub_copy_init(f->self, argv[0]);
+    else if (ptime) fx_time_copy_super(f->self, argv[0]);
     return f->self;
   }
   /* the same of a class or a module, for the copy that clone and dup make */
@@ -2580,6 +2814,12 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
        !strcmp(name, "singleton_method_undefined")))
     return sp_box_nil();
+  /* Object#<=>: 0 for the same object or an equal one, else nil */
+  if (!strcmp(name, "<=>") && fx_super_has(f, name)) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    int same = sp_poly_truthy(fx_send(f->self, "equal?", 1, argv)) || sp_poly_truthy(fx_send(f->self, "==", 1, argv));
+    return same ? sp_box_int(0) : sp_box_nil();
+  }
   if (fx_super_has(f, name)) {
     /* a builtin method that Fluxpinel lacks */
     fx_trace_missing("super#", name, argc);

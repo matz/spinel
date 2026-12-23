@@ -2802,7 +2802,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
        the dropped ones are those past the posts: counted back from the end,
        a post's own value ran twice and the last extra never did */
     for (int j = ps_static + Q; j < yc; j++) {
-      Buf vb; memset(&vb, 0, sizeof vb); emit_expr(c, yargs[j], &vb);
+      Buf vb; memset(&vb, 0, sizeof vb); emit_expr_for_effect(c, yargs[j], &vb);
       if (!as_expr) emit_indent(b, indent);
       buf_printf(b, "(void)(%s)%s", vb.p ? vb.p : "0", as_expr ? "; " : ";\n");
       free(vb.p);
@@ -7810,9 +7810,12 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     }
   }
 
-  /* poly_val.each { |v| ... }: runtime-dispatch over a boxed array or hash */
+  /* poly_val.each { |v| ... }: runtime-dispatch over a boxed array or hash.
+     Not where the program defines the name on Array or Hash (`class Array;
+     def each`): the walk never reaches that method, and the dispatch picks
+     it or the builtin by the value's class. */
   if (row && (row->flags & ITF_POLY_EACH_WALK) &&
-      rt == TY_POLY && block >= 0) {
+      rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0) {
     /* each/each_pair walk the elements (sp_poly_each_elem renders a hash
        entry as a boxed [k, v] pair); each_value/each_key bind one half of
        that pair (the receiver is a hash when these names dispatch);

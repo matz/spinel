@@ -37,21 +37,28 @@ static int builtin_gated_core_slot(const char *n) {
 
 /* a Process::RLIMIT_* constant of some platform's CRuby; its value, or the
    NameError where this platform has none, comes from the run time */
+static const char *const PROCESS_RLIMIT_NAMES[] = {
+  "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA", "RLIMIT_FSIZE",
+  "RLIMIT_MEMLOCK", "RLIMIT_MSGQUEUE", "RLIMIT_NICE", "RLIMIT_NOFILE",
+  "RLIMIT_NPROC", "RLIMIT_NPTS", "RLIMIT_RSS", "RLIMIT_RTPRIO", "RLIMIT_RTTIME",
+  "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
+static const char *const PROCESS_CLOCK_NAMES[] = {
+  "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
+  "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
 int process_rlimit_const(const char *n) {
-  static const char *const names[] = {
-    "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA", "RLIMIT_FSIZE",
-    "RLIMIT_MEMLOCK", "RLIMIT_MSGQUEUE", "RLIMIT_NICE", "RLIMIT_NOFILE",
-    "RLIMIT_NPROC", "RLIMIT_NPTS", "RLIMIT_RSS", "RLIMIT_RTPRIO", "RLIMIT_RTTIME",
-    "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
-  return n && str_in(n, names);
+  return n && str_in(n, PROCESS_RLIMIT_NAMES);
+}
+/* The i-th of the names process_rlimit_const and then process_clock_const
+   take; NULL past the last */
+const char *process_platform_const_at(int i) {
+  int nr = (int)(sizeof PROCESS_RLIMIT_NAMES / sizeof *PROCESS_RLIMIT_NAMES) - 1;
+  if (i < 0) return NULL;
+  return i < nr ? PROCESS_RLIMIT_NAMES[i] : PROCESS_CLOCK_NAMES[i - nr < 4 ? i - nr : 4];
 }
 /* a Process::CLOCK_* constant of some platform's CRuby whose clock other
    platforms lack; its value, or the NameError, comes from the run time */
 int process_clock_const(const char *n) {
-  static const char *const names[] = {
-    "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
-    "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
-  return n && str_in(n, names);
+  return n && str_in(n, PROCESS_CLOCK_NAMES);
 }
 
 int is_builtin_class_name(const char *n) {
@@ -2760,7 +2767,8 @@ int class_coerce_emittable(Compiler *c, int k) {
 int class_has_to_str_shape(Compiler *c, int site, int op, int k) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class) return 0;
   int mi = cplan_implied_target(c, site, op, k, "to_str", 0, NULL);
-  if (mi < 0) return 0;
+  /* (none on the chain: the roots', which the boxed object's bridge calls) */
+  if (mi < 0) return cplan_conv_root_method(c, site, k, "to_str") >= 0;
   Scope *m = &c->scopes[mi];
   /* Reachability seeds implicit protocols by the method's own name. An
      alias to a differently named body does not establish that body here. */
@@ -2838,6 +2846,30 @@ static int cvs_ci(Compiler *c, int node, const char **held, int nheld) {
     if (ci < 0) return -1;                   /* a non-class write: dynamic */
     if (found >= 0 && found != ci) return -1; /* two classes: dynamic */
     found = ci;
+  }
+  return found;
+}
+/* The builtin class or module a local read holds at compile time: every
+   write of the local in its scope assigns the same builtin by its constant
+   (`x = Float`), its name; NULL where a write may hold anything else. */
+const char *local_static_builtin(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_kind(nt, node) == NK_LocalVariableReadNode ? nt_str(nt, node, "name") : NULL;
+  if (!vn) return NULL;
+  Scope *sc = comp_scope_of(c, node);
+  if (!sc) return NULL;
+  const char *found = NULL;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return NULL;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || nt_kind(nt, val) != NK_ConstantReadNode || const_node_class_index(c, val) >= 0) return NULL;
+    const char *bn = const_node_builtin_name(c, val);
+    if (!bn) bn = nt_str(nt, val, "name");
+    if (!bn || !(is_builtin_class_name(bn) || is_builtin_module_name(bn))) return NULL;
+    if (found && !sp_streq(found, bn)) return NULL;
+    found = bn;
   }
   return found;
 }
@@ -7874,6 +7906,11 @@ int name_is_synth_method(Compiler *c, const char *m) {
      (cn_rt_body), known by the mark on its DefNode */
   for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
     if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
+  /* the method a hook block's def moves to (desugar_hook_defs), known by the
+     mark on its DefNode */
+  if (strncmp(m, "__spinel_hd_", 12) == 0)
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "hook_def_method", 0)) return 1;
   /* the streaming Enumerable helpers (synth_enum_stream), known by the mark
      on their DefNode */
   if (strncmp(m, "__enum_s_", 9) == 0)

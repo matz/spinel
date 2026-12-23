@@ -399,6 +399,11 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "sp_print_str_bin("); emit_expr(c, arg, b);
     buf_puts(b, ");\n");
   }
+  /* a String subclass instance is a String: print calls no to_s of its */
+  else if (ty_is_object(t) && comp_ary_is_str(c, ty_object_class(t))) {
+    buf_puts(b, "sp_print_str_bin("); emit_str_expr(c, arg, b);
+    buf_puts(b, ");\n");
+  }
   else if (t == TY_BIGINT) {
     /* a nil (NULL) prints as nothing, the way `print nil` does */
     int bv2 = ++g_tmp;
@@ -23065,6 +23070,13 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
         emit_sg_activate(c, id, sexpr, b, indent);
         return;
       }
+    }
+    if (cplan_late_sclass(c, id)) {
+      warn_unrouted_call(c, id, "`class << obj` in a method only a send of a computed name calls,");
+      emit_indent(b, indent);
+      buf_puts(b, "sp_raise_unrouted(\"NotImplementedError\", \"spinel: `class << obj` on an object of no known class "
+                  "is not supported (see docs/limitations.md)\");\n");
+      return;
     }
     unsupported(c, id, "singleton class on arbitrary object");
   }

@@ -1919,9 +1919,36 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
   return 0;
 }
 
+/* NameError#name of a "wrong constant name" raise: a Symbol, or for
+   const_set (as_given) the String a `"zz"` argument is, as CRuby gives it */
+static void emit_const_wrong_name_stage(Compiler *c, int arg, const char *nm, int as_given, Buf *b) {
+  buf_puts(b, as_given && nt_kind(c->nt, arg) == NK_StringNode ? "sp_exc_stage_name_str(" : "sp_exc_stage_name(");
+  emit_str_literal(b, nm);
+  buf_puts(b, ")");
+}
+
 static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
   if (recv >= 0 && argc == 2) {
     const char *cs_qm = vis_arg_name(c->nt, argv[0]);
+    if (cs_qm && const_name_is_wrong(cs_qm)) {
+      /* a literal name that is no constant's (`const_set(:zz, 1)`) is CRuby's
+         NameError where the call runs, after its operands */
+      int r = ++g_tmp, v = ++g_tmp;
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_puts(b, "({ ");
+      emit_root_boxed_node(c, recv, r, " ", b);
+      buf_printf(b, "(void)_t%d; __auto_type _t%d = ", r, v);
+      if (boxed) emit_boxed(c, argv[1], b); else emit_expr(c, argv[1], b);
+      buf_printf(b, "; sp_exc_stage_recv(_t%d); ", r);
+      emit_const_wrong_name_stage(c, argv[0], cs_qm, 1, b);
+      buf_puts(b, "; sp_raise_cls(\"NameError\", ");
+      Buf mb; memset(&mb, 0, sizeof mb);
+      buf_printf(&mb, "wrong constant name %s", cs_qm);
+      emit_str_literal(b, mb.p);
+      free(mb.p);
+      buf_printf(b, "); _t%d; })", v);
+      return 1;
+    }
     if (cs_qm) {
       /* The load stage made the call on a constant naming a class or module
          of the program a constant write (desugar_const_set_write); the call
@@ -2209,11 +2236,14 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         char bq[256];
         if (rnm) snprintf(bq, sizeof bq, "%s::%s", rnm, cg_qm);
         /* (a builtin class nested in the receiver: Process::Status) */
-        if (bt == TY_UNKNOWN && rnm && (builtin_class_id(bq) != 0 || is_builtin_class_name(bq) || is_builtin_module_name(bq)))
+        if (bt == TY_UNKNOWN && rnm && (builtin_class_id(bq) != 0 || is_builtin_class_name(bq) || is_builtin_module_name(bq) ||
+                                        is_builtin_exception_name(bq)))
           bt = TY_CLASS;
         if (bt != TY_UNKNOWN) {
           Buf vb = {0};
-          if (bt == TY_CLASS) emit_builtin_class_value(c, bq, &vb);
+          /* (Errno::EWOULDBLOCK is Errno::EAGAIN where the two share a number) */
+          const char *ecn = bt == TY_CLASS ? errno_canonical_name(bq) : NULL;
+          if (bt == TY_CLASS) emit_builtin_class_value(c, ecn ? ecn : bq, &vb);
           else emit_builtin_scoped_const(c, recv, rnm, cg_qm, &vb);
           emit_boxed_text(c, bt, vb.p, b);
           free(vb.p);
@@ -2228,8 +2258,10 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
          it, not nil; #name is recovered from the message (#3034) */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
-      buf_puts(b, "), sp_raise_cls(\"NameError\", ");
-      if (cg_qm[0] >= 'A' && cg_qm[0] <= 'Z') {
+      buf_puts(b, "), ");
+      if (!const_initial_ok(cg_qm)) { emit_const_wrong_name_stage(c, argv[0], cg_qm, 0, b); buf_puts(b, ", "); }
+      buf_puts(b, "sp_raise_cls(\"NameError\", ");
+      if (const_initial_ok(cg_qm)) {
         /* Qualify by the receiver's full Ruby name when it resolves to a known
            class/module (M, or nested M::N); a builtin like Object resolves to no
            user-class index and stays unqualified, matching CRuby. */
@@ -2291,7 +2323,11 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   if (!qm) return 0;
   if (const_name_is_wrong(qm)) {
     int effects = emit_const_lookup_effects(c, id, recv, argc, argv, b);
-    buf_puts(b, "(sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %s\", ");
+    buf_puts(b, "(");
+    /* (an inert or constant receiver read again as the NameError's #receiver) */
+    if (order_operand_inert(c, id, recv, 0) || nt_is_const_ref_kind(nt_kind(nt, recv))) { buf_puts(b, "sp_exc_stage_recv("); emit_boxed(c, recv, b); buf_puts(b, "), "); }
+    emit_const_wrong_name_stage(c, argv[0], qm, 0, b);
+    buf_puts(b, ", sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %s\", ");
     emit_str_literal(b, qm);
     buf_puts(b, ")), 0)");
     if (effects) buf_puts(b, ")");
@@ -6630,8 +6666,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket"))
           return emit_const_defined_call(c, id, b, recv, argc, argv);
         if (const_name_is_wrong(cn0)) {
-          buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
-          buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", ");
+          /* (the receiver, once, staged as the NameError's #receiver) */
+          buf_printf(b, "(sp_exc_stage_recv("); emit_boxed(c, recv, b);
+          buf_puts(b, "), ");
+          emit_const_wrong_name_stage(c, argv[0], cn0, 0, b);
+          buf_printf(b, ", sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", ");
           emit_str_literal(b, cn0);
           buf_printf(b, ")), 0)");
           return 1;
@@ -9341,10 +9380,16 @@ static int dedit_plain(Compiler *c, int id) {
          k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_SymbolNode || k == NK_StringNode;
 }
 /* Name argument a as a C string into b: 0 where it is not a Symbol or a String */
+/* The name a Symbol or String literal names: the one the program wrote where the literal now names a Method
+   wrapper (`public_method(:m)` reads `:__bam_<n>`, whose bam_sym is m) */
+static const char *dedit_literal_name(const NodeTable *nt, int a) {
+  const char *w = nt_str(nt, a, "bam_sym");
+  return w ? w : nt_str(nt, a, nt_kind(nt, a) == NK_SymbolNode ? "value" : "content");
+}
 static int dedit_emit_name(Compiler *c, int a, Buf *b) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, a) == NK_SymbolNode || nt_kind(nt, a) == NK_StringNode) {
-    const char *v = nt_str(nt, a, nt_kind(nt, a) == NK_SymbolNode ? "value" : "content");
+    const char *v = dedit_literal_name(nt, a);
     if (!v) return 0;
     buf_puts(b, "\""); emit_c_escaped(b, v); buf_puts(b, "\"");
     return 1;
@@ -9451,7 +9496,7 @@ static int dedit_observer_kind(Compiler *c, int id) {
   /* (a method an edit closed is no public one) */
   /* (a literal public_method is a `method` that captures a public one, desugar_public_method) */
   if ((sp_streq(nm, "public_method") || sp_streq(nm, "public_instance_method") ||
-       (sp_streq(nm, "method") && nt_int(nt, id, "public_capture", 0))) && an == 1 &&
+       ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_int(nt, id, "public_capture", 0))) && an == 1 &&
       (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)))
     return 4;
   return 0;
@@ -9479,13 +9524,13 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, in
   const NodeTable *nt = c->nt;
   const char *cnm = nt_str(nt, id, "name");
   int an; const int *av = nt_call_args(nt, id, &an);
-  int on_class = kind == 2 || (kind == 4 && sp_streq(cnm, "public_instance_method"));
+  int on_class = kind == 2 || (kind == 4 && (sp_streq(cnm, "public_instance_method") || sp_streq(cnm, "instance_method")));
   if (kind == 3) dedit_lister_mask(cnm, &on_class);
   int cell = -2, inh = 1, recv = nt_ref(nt, id, "receiver");
   if (kind != 3) {
     NodeKind ak = nt_kind(nt, av[0]);
     if (ak == NK_SymbolNode || ak == NK_StringNode) {
-      cell = dedit_cell(c, nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"));
+      cell = dedit_cell(c, dedit_literal_name(nt, av[0]));
       /* (a name no guarded method has: an undef of it is refused where it runs) */
       if (cell < 0) { g_de.read[id] = 1; return 0; }
     }

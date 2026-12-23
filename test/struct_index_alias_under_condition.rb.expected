@@ -10,3 +10,5 @@ true
 false
 6
 "undefined method 'never' for class Pair"
+true
+"Named"

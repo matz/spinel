@@ -75,13 +75,18 @@ module OpenSSL
     native_func :verify_digest_free, [:int], :void, "sp_openssl_verify_digest_free"
     native_func :hmac_bytes, [:string, :string, :string], :cbinstr, "sp_openssl_hmac"
     native_func :pbkdf2, [:string, :string, :int, :int, :string], :string, "sp_openssl_pbkdf2"
+    native_func :scrypt, [:string, :string, :any, :any, :any, :int], :string, "sp_openssl_scrypt"
     native_func :int_arg, [:any], :any, "sp_openssl_int_arg"
+    native_func :long_arg, [:any], :int, "sp_openssl_long_arg"
+    native_func :uint64_arg, [:any], :any, "sp_openssl_uint64_arg"
     native_func :fixed_length_secure_compare, [:string, :string], :int, "sp_openssl_fixed_length_secure_compare"
     native_func :pending,      [:int],                :int,    "sp_ssl_pending"
     native_func :close,        [:int],                :int,    "sp_ssl_close"
     native_func :discard,      [:int],                :int,    "sp_ssl_discard"
     native_func :last_error,   [],                    :string, "sp_ssl_last_error"
     native_func :library_version, [],                 :string, "sp_openssl_library_version"
+    native_func :header_version, [],                  :string, "sp_openssl_header_version"
+    native_func :header_version_number, [],           :int,    "sp_openssl_header_version_number"
     native_func :peer_subject, [:int],                :string, "sp_ssl_peer_subject"
     # The peer's leaf as its DER, "" for none; and the RFC 5705 exporter,
     # 0x01 || the bytes, or "" with the reason in last_error.
@@ -244,6 +249,10 @@ module OpenSSL
     ffi_func :sp_ssl_set_sni_dispatcher, [:alpn_dispatch_fn], :void
     ffi_func :sp_ssl_set_verify_dispatcher, [:alpn_dispatch_fn], :void
   end
+
+  # CRuby's: the version of the headers the package was compiled with.
+  OPENSSL_VERSION = Native.header_version.b.freeze
+  OPENSSL_VERSION_NUMBER = Native.header_version_number
 
   # CRuby's: the version text of the library the program runs with.
   OPENSSL_LIBRARY_VERSION = Native.library_version.b.freeze

@@ -98,7 +98,7 @@ CLI_CASES = [
   { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
-    out: /\Aoriginal_message: super\ncorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
+    out: /\Acorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
   # a redirection of a descriptor past 2 to a descriptor of the child
   # ([:child, fd]) is a form Fluxpinel does not make: a gap, not the
   # TypeError of a path
@@ -137,8 +137,7 @@ CLI_CASES = [
   { args: ["-e", "puts RbConfig.ruby"], out: /\A\/.*\/fluxpinel\n\z/ },
   { args: ["-e", "p RUBY_RELEASE_DATE, RUBY_REVISION.size, RUBY_COPYRIGHT.start_with?('ruby - Copyright')"],
     out: /\A"\d{4}-\d\d-\d\d"\n40\ntrue\n\z/ },
-  # SIGINT and SIGTERM with no trap, which the standalone command raises
-  # (the host build leaves the signals to its host)
+  # SIGINT and SIGTERM with no trap
   { args: ["signal_default.rb"] },
   { args: ["stdin_signal.rb"] },
   # a wrong command line
@@ -235,6 +234,12 @@ CLI_CASES = [
                  "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
     env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
     out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
+  # nor does a fragment that calls a function that nothing declares, which
+  # a C compiler may take with a warning alone
+  { args: ["-e", "module M; ffi_source 'long m_h(void) { return (long)m_undeclared(); }'; ffi_func :m_h, [], :long; end\n" \
+                 "begin; M.m_h; rescue NotImplementedError => e; puts e.message; end"],
+    env: { "FLUXPINEL_CACHE" => FFI_SOURCE_CACHE },
+    out: /\AFFI function m_h not found \(an ffi_source did not compile: / },
   # Marshal of a Time subclass with a dump or load hook is a gap: the form of
   # a plain Time would be the wrong data
   *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|

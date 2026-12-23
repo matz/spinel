@@ -100,6 +100,7 @@ sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
 const char *(*sp_bm_desc_fn)(void *bm) = NULL;
 const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
+sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found) = NULL;
 int (*sp_obj_conv_fn)(int cls_id, void *p, int which, sp_RbVal *out) = NULL;
 const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;
 int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;

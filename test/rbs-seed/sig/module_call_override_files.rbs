@@ -1,0 +1,3 @@
+module McfShared
+  def mcf_tagged: (Integer value) -> String
+end

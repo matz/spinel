@@ -4807,6 +4807,21 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   }
 }
 
+/* The `default:` arm of a boxed `[]` or `fetch` dispatch: the builtin read
+   `gen`, after the program's root method (an Object#[]) for every value no
+   builtin answers the name for ahead of Object (emit_poly_root_default). */
+static void emit_poly_aref_default(Compiler *c, int id, int recv, const char *name, const PolyTemps *T,
+                                   const char *gen, Buf *b) {
+  TyKind ret = T->ret;
+  buf_puts(b, " default:");
+  if (emit_poly_root_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h, ret, T->tv, T->tr, b) == 2)
+    return;
+  buf_printf(b, " _t%d = ", T->tr);
+  if (ret == TY_POLY) buf_puts(b, gen);
+  else emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
+  buf_puts(b, "; break;");
+}
+
 /* The numeric surface a poly receiver answers for ITSELF, when the poly
    method dispatch exists only because a user class happens to own the name.
    Each row is a name whose ordinary emitter declines a contested name (its
@@ -5353,10 +5368,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     }
     char gen[400];
     snprintf(gen, sizeof gen, "sp_poly_slice_or_call(_t%d, %s)", tv, ab2.p ? ab2.p : "sp_box_nil(), sp_box_nil()");
-    if (ret == TY_POLY) buf_printf(b, " default: _t%d = %s; break;", tr, gen);
-    else { buf_printf(b, " default: _t%d = ", tr);
-           emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
-           buf_puts(b, "; break;"); }
+    emit_poly_aref_default(c, id, recv, name, T, gen, b);
     free(ab2.p);
   }
   /* cover?: no builtin but a Range has the method; a receiver of another
@@ -5390,10 +5402,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                db.p ? db.p : "sp_box_nil()");
     else
       snprintf(gen, sizeof gen, "sp_poly_index_poly(_t%d, %s)", tv, kb.p ? kb.p : "sp_box_nil()");
-    if (ret == TY_POLY) buf_printf(b, " default: _t%d = %s; break;", tr, gen);
-    else { buf_printf(b, " default: _t%d = ", tr);
-           emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, gen, b);
-           buf_puts(b, "; break;"); }
+    emit_poly_aref_default(c, id, recv, name, T, gen, b);
     free(kb.p); free(db.p);
   }
   view_unbind(kwmark);

@@ -39,7 +39,7 @@ module Maybe
   def maybe = :maybe
 end
 
-# the block writes an ivar
+# the block writes an ivar, the class's: this one runs
 module Keeps
   extend Concern
   included do

@@ -161,8 +161,8 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
-  int qkind;                        /* 0 not known yet, 1 no Queue among the ancestors, 2 a subclass of
-                                       Thread::Queue, 3 of Thread::SizedQueue (fx_queue_kind) */
+  int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
+                                       the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
                                        anonymous module gave it the name */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
@@ -194,6 +194,7 @@ typedef struct FxClass {
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
   struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
+  struct FxClass *wrapof;         /* the singleton class of the self of a wrapped load: its wrap module */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -748,7 +749,10 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
-static int fx_memo_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_blockless_name(const char *name);
+static void fx_recv_size_attach(sp_Enumerator *e);
+static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons);
@@ -776,6 +780,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
 static int fx_process_status_core(sp_RbVal r, const char *name, int argc, sp_RbVal *out);
 
 /* file.c */
+static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_file_responds(sp_RbVal r, const char *name);
@@ -916,6 +921,7 @@ static int fx_class_copyable(const FxClass *k);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
+static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -943,7 +949,8 @@ static int fx_gems = 1;
 static const char *const fx_warn_names[] = { "deprecated", "experimental", "performance", "strict_unused_block" };
 #define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
 static int fx_warn_cats[] = { -1, -1, -1, -1 };
-static int fx_lib_exists(const char *name);
+static int fx_gem_known(const char *name);
+static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
@@ -956,6 +963,7 @@ static int fx_str_interned(sp_RbVal v);
 static FxClass *fx_class_of(sp_RbVal v);
 static FxClass *fx_class_value(sp_RbVal v);
 static sp_RbVal fx_class_box(const FxClass *c);
+static sp_RbVal fx_loop_enum(sp_RbVal recv);   /* walk.c */
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name);
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name);
 static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
@@ -970,6 +978,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                            const FxBlock *blk, sp_RbVal *out);
 static int fx_is_fx_object(sp_RbVal v);
 static sp_RbVal fx_bsub_unview(sp_RbVal v);
+static sp_RbVal fx_class_cmp_int(sp_RbVal c);   /* array.c */
+static __attribute__((noreturn)) void fx_range_expected(sp_RbVal g);   /* object.c */
 static int fx_is_kernel_object(sp_RbVal v);
 static int fx_basic_only(sp_RbVal r, const char *name);
 static sp_int fx_identity_hash(sp_RbVal v);
@@ -1039,6 +1049,9 @@ static int fx_undef_hit(const FxClass *k, sp_sym name);
 static void fx_set_subclass_compat(FxClass *c);
 static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out);
 static void fx_include_module(FxClass *k, FxClass *m);
+static FxClass *fx_wrap_of(sp_RbVal self);
+static int fx_main_like(sp_RbVal self);
+static int fx_is_kernel(sp_RbVal v);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);
@@ -1047,7 +1060,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
 /* Binding (binding.c) */
 static void fx_binding_init(void);
 static int fx_is_binding(sp_RbVal v);
-static sp_RbVal fx_binding_new(FxFrame *f, const char *path, int line);
+static sp_RbVal fx_binding_new(FxFrame *f, struct sp_re_home_box *re_home, const char *path, int line);
 static sp_RbVal fx_binding_eval(sp_RbVal bv, const char *src, const char *path, int line);
 static int fx_binding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
@@ -1085,7 +1098,14 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 
 /* fiber.c */
 static int fx_queue_kind(FxClass *k);
-static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv);
+static sp_RbVal fx_native_held(sp_RbVal v);
+static void fx_native_copy(sp_RbVal cp);
+static void fx_native_freeze(sp_RbVal v);
+static int fx_is_ostruct(sp_RbVal v);
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_native_own(const char *name);
+static int fx_native_hit(int kind, const char *name);
+static sp_RbVal fx_queue_inner(sp_RbVal self);
 static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
 

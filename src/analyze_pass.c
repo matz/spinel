@@ -148,6 +148,49 @@ static int int_walk_block_param(Compiler *c, int recv) {
   return (rt == TY_INT || rt == TY_BIGINT) && !an_user_defines_or_reads(c, cn);
 }
 
+/* A parameter of the literal block of a call whose target hands the block on
+   to a send of a name the run time picks (`def try(*a, &b) = public_send(*a,
+   &b)`): the values come from the run time's call, so a `<<` on it is no
+   evidence that they are Arrays. Read as a push,
+   a dead `x << 1.0` typed the parameter an Array of Float, and the Integer
+   that `map` hands it raised TypeError. */
+static int forwarded_block_param(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int blk = par[recv];
+  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, blk);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
+    blk = par[blk];
+  }
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
+  int named = 0;
+  for (int i = 0; i < 8 && !named; i++) {
+    const char *pi = block_param_name(c, blk, i);
+    named = pi && sp_streq(pi, rn);
+  }
+  if (!named) return 0;
+  /* (a method of the program's that hands its `&b` on to send, public_send
+     or __send__, whose target only the run time knows; a forward to a method
+     that yields, `def fwd(&b) = tap2(&b)`, is typed through that yield) */
+  const char *cn = nt_str(nt, call, "name");
+  if (cn)
+    for (int s = an_scopes_named_first(c, cn); s >= 0; s = an_scopes_named_next(c, cn, s)) {
+      if (!c->scopes[s].blk_param) continue;
+      for (int u = comp_scall_first(c, s); u >= 0; u = comp_scall_next(c, u)) {
+        const char *un = nt_kind(nt, u) == NK_CallNode ? nt_str(nt, u, "name") : NULL;
+        if (un && (sp_streq(un, "public_send") || sp_streq(un, "send") || sp_streq(un, "__send__")) &&
+            nt_call_block_arg(nt, u) >= 0)
+          return 1;
+      }
+    }
+  return 0;
+}
+
 static int int_enum_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
@@ -7604,7 +7647,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          receiver is a shift, so don't promote its slot to an array. push/append
          take any number of arguments; every one of them is element evidence. */
       if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv) ||
-                                   int_walk_block_param(c, recv))) return 0;
+                                   int_walk_block_param(c, recv) || forwarded_block_param(c, recv))) return 0;
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
@@ -8436,6 +8479,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         /* A merged hash's boxed keys or values are of kinds nothing here
            knows, not one boxed value the setter converts: evidence. */
         if (is_idx_write && !is_push && lv->type == TY_POLY) {
+          /* A boxed key that is no parameter of the method's (those are
+             checked call by call, param_src_misfits) is a key of the one
+             kind the program gives it, or of any: evidence for a caller's
+             Hash, which an Array's index is not read against. */
+          if (kt == TY_POLY && !is_merge && !is_splice && knode >= 0 && unassigned_param_read(c, lsc, knode) < 0) {
+            int fit = 0, how = boxed_store_of(c, knode, &fit);
+            if (how != BOXED_STORE_NONE)
+              changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
+          }
           /* A boxed value stored is an element of any kind for the caller's
              Array, as a pushed one is (under promote an Integer the
              promotion boxed is an Integer one) */
@@ -8453,15 +8505,6 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
             changed |= fold_store_kind(&lv->boxed_push_elem, TY_POLY);
             changed |= fold_store_kind(&lv->boxed_known_elem, TY_POLY);
             continue;
-          }
-          /* A boxed key that is no parameter of the method's (those are
-             checked call by call, param_src_misfits) is a key of the one
-             kind the program gives it, or of any: evidence for a caller's
-             Hash, which an Array's index is not read against. */
-          if (kt == TY_POLY && !is_merge && !is_splice && knode >= 0 && unassigned_param_read(c, lsc, knode) < 0) {
-            int fit = 0, how = boxed_store_of(c, knode, &fit);
-            if (how != BOXED_STORE_NONE)
-              changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
           }
           /* A Range key splices a caller's Array, but a caller's Hash takes
              the Range as a key and the value whole: evidence for it too,
@@ -8758,7 +8801,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       continue;
     }
     else if (is_idx_write && !is_push && !is_splice && rk == NK_SelfNode &&
-             infer_type(c, recv) == TY_POLY && !ty_is_untyped(kt) && vt != TY_UNKNOWN &&
+             infer_type(c, recv) == TY_POLY && kt != TY_UNKNOWN && vt != TY_UNKNOWN &&
              !g_infer_optimistic) {
       changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
       continue;
@@ -20219,9 +20262,8 @@ static int call_kwargs_fit(Compiler *c, Scope *m, int kwh) {
   return 1;
 }
 
-int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
+static int method_takes_args(Compiler *c, Scope *m, const int *av, int n) {
   const NodeTable *nt = c->nt;
-  int n; const int *av = nt_call_args(nt, call_id, &n);
   int pos = 0, splat = 0, kwh = -1;
   for (int i = 0; i < n; i++) {
     NodeKind k = nt_kind(nt, av[i]);
@@ -20243,6 +20285,10 @@ int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
   if (kws && !call_kwargs_fit(c, m, kwh)) return 0;
   if (pos >= req && pos <= max) return 1;
   return kwh >= 0 && !kws && pos + 1 >= req && pos + 1 <= max;
+}
+int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
+  int n; const int *av = nt_call_args(c->nt, call_id, &n);
+  return method_takes_args(c, m, av, n);
 }
 
 static int arr_box_other_form(Compiler *c, int v, TyKind seed);
@@ -22397,6 +22443,52 @@ int infer_params_from_ivar_hash_ops(Compiler *c) {
   return changed;
 }
 
+enum { PH_HASH = 0, PH_ARRAY = 1, PH_STRING = 2 };
+
+/* Mark scopes that hold at least one parameter eligible for a body-hint pass
+   (including define_method blocks whose env_host holds one). Returns NULL when
+   no scope is eligible so callers can skip the pass without allocating; when
+   non-NULL, callers skip calls in ineligible scopes before reading receiver
+   names or scanning method-name tables. */
+static unsigned char *param_hint_elig_scopes(const Compiler *c, int mode) {
+  int ns = c->nscopes;
+  unsigned char *elig = NULL;
+  for (int s = 0; s < ns; s++) {
+    const Scope *sc = &c->scopes[s];
+    int ok = 0;
+    for (int i = 0; i < sc->nlocals; i++) {
+      const LocalVar *lv = &sc->locals[i];
+      if (!lv->is_param) continue;
+      if (mode == PH_STRING) {
+        if (lv->type == TY_UNKNOWN) { ok = 1; break; }
+      }
+      else if (mode == PH_HASH) {
+        if (lv->type == TY_UNKNOWN && !lv->key_operand) { ok = 1; break; }
+      }
+      else {
+        if (!lv->rbs_seeded && !lv->key_operand &&
+            (lv->type == TY_UNKNOWN || ty_is_hash(lv->type))) {
+          ok = 1; break;
+        }
+      }
+    }
+    if (ok) {
+      if (!elig) elig = (unsigned char *)sp_xcalloc((size_t)ns, 1);
+      elig[s] = 1;
+    }
+  }
+  if (!elig) return NULL;
+  int grew = 1;
+  while (grew) {
+    grew = 0;
+    for (int s = 0; s < ns; s++) {
+      int eh = c->scopes[s].env_host - 1;
+      if (!elig[s] && eh >= 0 && eh < ns && elig[eh]) { elig[s] = 1; grew = 1; }
+    }
+  }
+  return elig;
+}
+
 /* Infer a still-unknown parameter as a typed hash when the body indexes
    it with a literal key: `param["key"]` → str_poly_hash,
    `param[:sym]` → sym_poly_hash. Runs in the fixpoint alongside
@@ -22404,6 +22496,9 @@ int infer_params_from_ivar_hash_ops(Compiler *c) {
    resolve their hash param type from body usage. */
 int infer_hash_params(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *elig = param_hint_elig_scopes(c, PH_HASH);
+  if (!elig) return 0;
   int changed = 0;
   static const char *const hash_only_meths[] = {
     "keys","values","each_pair","merge","merge!","update","has_key?","key?","fetch","store",
@@ -22411,28 +22506,29 @@ int infer_hash_params(Compiler *c) {
   };
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k == NK_NONE) continue;
+    if (ty_k != NK_CallNode && ty_k != NK_IndexOrWriteNode &&
+        ty_k != NK_IndexAndWriteNode && ty_k != NK_IndexOperatorWriteNode) continue;
+    Scope *s = comp_scope_of(c, id);
+    if (!s) continue;
+    int si = (int)(s - c->scopes);
+    if (si < ns && !elig[si]) continue;
     /* Index-or-write on an unknown param hash (h[k] ||= v / &&= / op=): infer the
        variant from the key + value types, mirroring the []= case below. These are
        not CallNodes, so the CallNode path never reaches them; without this a hash
        passed in empty (`{}` infers TY_UNKNOWN) stays unresolved and the method's
        return type degrades to poly, which the caller then rejects. */
-    if (ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode ||
-        ty_k == NK_IndexOperatorWriteNode) {
+    if (ty_k != NK_CallNode) {
       int wrecv = nt_ref(nt, id, "receiver");
-      if (wrecv < 0) continue;
-      NodeKind wrk = nt_kind(nt, wrecv);
-      if (wrk != NK_LocalVariableReadNode) continue;
+      if (wrecv < 0 || nt_kind(nt, wrecv) != NK_LocalVariableReadNode) continue;
       const char *wrnm = nt_str(nt, wrecv, "name");
       if (!wrnm) continue;
-      Scope *ws = comp_scope_of(c, id);
-      LocalVar *wlv = scope_local(ws, wrnm);
+      LocalVar *wlv = scope_local(s, wrnm);
       if (!wlv || !wlv->is_param || wlv->type != TY_UNKNOWN || wlv->key_operand) continue;
       /* The same wait the `[]=` path below makes: typed here, `t[k] += 1` on a
          parameter a caller hands `Hash.new(0)` made the call convert a copy,
          which had lost the default, and the writes never reached the caller's
          hash. */
-      if (named_param_gets_boxed_arg(c, ws, wrnm)) continue;
+      if (named_param_gets_boxed_arg(c, s, wrnm)) continue;
       int wan; const int *wargv = nt_call_args(nt, id, &wan);
       if (wan < 1) continue;
       TyKind wkt = infer_type(c, wargv[0]);
@@ -22445,20 +22541,17 @@ int infer_hash_params(Compiler *c) {
       lv_set_type(wlv, wwant); changed = 1;
       continue;
     }
-    if (ty_k != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN || lv->key_operand) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
-    Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = scope_local(s, nt_str(nt, recv, "name"));
-    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN || lv->key_operand) continue;
     /* a caller's boxed hash, or one not typed yet, is not this body's to
        decide: typed here, the call converted a copy and the callee's
        writes never reached the caller's hash */
-    if (named_param_gets_boxed_arg(c, s, nt_str(nt, recv, "name"))) continue;
+    if (named_param_gets_boxed_arg(c, s, rnm)) continue;
     /* Literal-key [] / fetch: infer specific variant */
     if (sp_streq(name, "[]") || sp_streq(name, "fetch")) {
       int args = nt_ref(nt, id, "arguments");
@@ -22492,10 +22585,9 @@ int infer_hash_params(Compiler *c) {
       continue;
     }
     /* Hash-only methods name no key kind: a String-keyed guess refuses the Symbol keys a caller hands in */
-    for (int k = 0; hash_only_meths[k]; k++) {
-      if (sp_streq(name, hash_only_meths[k])) { lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1; break; }
-    }
+    if (str_in(name, hash_only_meths)) { lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1; }
   }
+  free(elig);
   return changed;
 }
 
@@ -22505,6 +22597,9 @@ int infer_hash_params(Compiler *c) {
    Runs inside the fixpoint so array params without typed callers still resolve. */
 int infer_array_params(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *elig = param_hint_elig_scopes(c, PH_ARRAY);
+  if (!elig) return 0;
   /* Genuinely array-only names may override a caller-side hash widening
      (a param that receives push() is an array, not a hash); names Hash also
      answers (compact, flatten, each_with_index, each_with_object, zip) only
@@ -22518,24 +22613,25 @@ int infer_array_params(Compiler *c) {
   };
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    Scope *s = comp_scope_of(c, id);
+    if (!s) continue;
+    int si = (int)(s - c->scopes);
+    if (si < ns && !elig[si]) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+    if (!lv || !lv->is_param || lv->rbs_seeded || lv->key_operand ||
+        !(lv->type == TY_UNKNOWN || ty_is_hash(lv->type))) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
-    int strong = 0, weak = 0;
-    for (int k = 0; arr_only_meths[k]; k++) if (sp_streq(name, arr_only_meths[k])) { strong = 1; break; }
-    if (!strong)
-      for (int k = 0; arr_or_hash_meths[k]; k++) if (sp_streq(name, arr_or_hash_meths[k])) { weak = 1; break; }
-    if (!strong && !weak) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
-    Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = scope_local(s, nt_str(nt, recv, "name"));
-    if (lv && lv->is_param && !lv->rbs_seeded && !lv->key_operand &&
-        (lv->type == TY_UNKNOWN || (strong && ty_is_hash(lv->type)))) {
+    int match = str_in(name, arr_only_meths);
+    if (!match && lv->type == TY_UNKNOWN) match = str_in(name, arr_or_hash_meths);
+    if (match) {
       lv_set_type(lv, TY_POLY_ARRAY); changed = 1;
     }
   }
+  free(elig);
   return changed;
 }
 
@@ -22543,17 +22639,24 @@ int infer_array_params(Compiler *c) {
    String-only method on it (a param with no concrete-typed caller). */
 int infer_string_params(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  unsigned char *elig = param_hint_elig_scopes(c, PH_STRING);
+  if (!elig) return 0;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *name = nt_str(nt, id, "name");
-    int recv = nt_ref(nt, id, "receiver");
-    if (!name || recv < 0 || !is_string_only_method(name)) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk != NK_LocalVariableReadNode) continue;
     Scope *s = comp_scope_of(c, id);
-    LocalVar *lv = scope_local(s, nt_str(nt, recv, "name"));
-    if (lv && lv->is_param && lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_STRING); changed = 1; }
+    if (!s) continue;
+    int si = (int)(s - c->scopes);
+    if (si < ns && !elig[si]) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rnm = nt_str(nt, recv, "name");
+    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN) continue;
+    const char *name = nt_str(nt, id, "name");
+    if (name && is_string_only_method(name)) { lv_set_type(lv, TY_STRING); changed = 1; }
   }
+  free(elig);
   return changed;
 }
 
@@ -24466,6 +24569,9 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  /* (`o.instance_eval(&m)` calls the Method with o) */
+  int self = nt_ref(nt, id, "receiver");
+  if (nt_name_is(nt, id, SYM_INSTANCE_EVAL) && self >= 0) argv = &self, argc = 1;
   /* (a keyword hash may hold a boxed value: each target's layout says; a
      typed argument may be of another kind than a target's parameter: see
      below). Each argument up to the first boxed one is inferred, typed or
@@ -24503,7 +24609,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   for (int j = 0; (*ctmi)[j] >= 0; j++) {
     int tmi = (*ctmi)[j];
     Scope *m = &c->scopes[tmi];
-    if (!method_takes_call_args(c, m, id)) continue;
+    if (!method_takes_args(c, m, argv, argc)) continue;
     ArgLayout L;
     call_layout(c, m, argv, argc, &L);
     for (int i = 0; i < m->nparams; i++) {
@@ -25560,8 +25666,9 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       changed |= bind_proc_operation(c, id, recv, name);
     changed |= bind_proc_block_arg(c, id);
     /* `instance_exec(a, b, &obj.method(m))` with m only the run knows: the Method is called with instance_exec's
-       arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation) */
-    if (name && (sp_streq(name, "instance_exec") || sp_streq(name, "class_exec") || sp_streq(name, "module_exec"))) {
+       arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation);
+       instance_eval's receiver does the same */
+    if (name && (is_instance_eval_family(name) || sp_streq(name, "class_exec") || sp_streq(name, "module_exec"))) {
       int ba = nt_ref(nt, id, "block");
       int bx = ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
       TyKind bxt = bx >= 0 ? infer_type(c, bx) : TY_UNKNOWN;
@@ -36850,15 +36957,20 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
       class_arm = nt_str(nt, r, "name") && const_node_class_index(c, r) >= 0;
   }
   if (k0 == NK_CallNode && nm && names[0] == nm && !class_arm && nt_int(nt, id, "dyn_arm", 0) > 0) {
-    /* (an arm on a receiver typed as an instance of one of the program's
-       classes, whose class fact holds no Class object that answers the
-       name, runs an instance's method, as a literal-name call there does
-       below: not a class's macro of the name, which "\x02" admits on every
-       class the program names. Only such a receiver: the emitter's switch
-       over a Class value's classes, `c.class.send(nm)`, is not the class
-       fact's set, and may call a class method this would leave unreached) */
+    /* (an arm on a builtin value, or on an instance of one of the program's
+       classes whose class fact holds no Class object that answers the name,
+       runs an instance's method, as a literal-name call there does below: not
+       a class's macro of the name, which "\x02" admits on every class the
+       program names. Only such a receiver: a boxed one may be a class that
+       the class fact lost, as one stored by `a.method(:push).call(K)`, and
+       the emitter's switch over a Class value's classes, `c.class.send(nm)`,
+       is not the class fact's set: either may call a class method this would
+       leave unreached) */
     int r_arm = nt_ref(nt, id, "receiver");
-    int inst_arm = g_cr_typed && r_arm >= 0 && ty_is_object(comp_ntype(c, r_arm)) && cr_recv_holds_no_answering_class(c, id, nm);
+    TyKind rt_arm = r_arm >= 0 ? comp_ntype(c, r_arm) : TY_UNKNOWN;
+    int inst_arm = g_cr_typed && r_arm >= 0 &&
+                   (cr_ty_builtin_value(c, rt_arm) ||
+                    (ty_is_object(rt_arm) && cr_recv_holds_no_answering_class(c, id, nm)));
     names[0] = sp_namef(&arm_name, "%c%s", inst_arm ? '\x03' : '\x02', nm);
   }
   /* The names a method_missing is handed by a call written out, beside the

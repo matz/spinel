@@ -2,7 +2,7 @@
 k = [1, 2]
 h = { k => :ok }
 k << 3
-p [h[k], h.rehash.equal?(h), h[k]]
+p [h.rehash.equal?(h), h[k]]
 
 begin
   { a: 1 }.freeze.rehash

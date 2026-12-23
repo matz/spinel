@@ -19,10 +19,11 @@ static const char *const sp_gen_boot_builtins_enumerable[] = {
 static const char *const sp_gen_boot_builtins_enumerator[] = {
   "l:__enumw_each_cons", "l:__enumw_each_entry", "l:__enumw_each_slice",
   "l:__enumw_each_with_object", "l:__enumw_filter_map", "l:__enumw_inject0", "l:__enumw_inject1",
-  "l:__enumw_map", "l:__enumw_reject", "l:__enumw_select", "l:__enumw_str_bytes_with_index",
-  "l:__enumw_str_chars_with_index", "l:__enumw_str_codepoints_with_index",
-  "l:__enumw_str_lines_with_index", "l:__enumw_sum0", "l:__enumw_sum1", "l:__enumw_with_index",
-  "l:__quantc_all", "l:__quantc_any", "l:__quantc_none", "l:__quantc_one", "l:__strw_chain_all",
+  "l:__enumw_map", "l:__enumw_reject", "l:__enumw_select", "l:__enumw_sort_by",
+  "l:__enumw_str_bytes_with_index", "l:__enumw_str_chars_with_index",
+  "l:__enumw_str_codepoints_with_index", "l:__enumw_str_lines_with_index", "l:__enumw_sum0",
+  "l:__enumw_sum1", "l:__enumw_uniq", "l:__enumw_with_index", "l:__enumw_zip1", "l:__quantc_all",
+  "l:__quantc_any", "l:__quantc_none", "l:__quantc_one", "l:__strw_chain_all",
   "l:__strw_chain_all_p", "l:__strw_chain_any", "l:__strw_chain_any_p", "l:__strw_chain_find",
   "l:__strw_chain_find_index", "l:__strw_chain_find_index_of", "l:__strw_chain_first",
   "l:__strw_chain_first_n", "l:__strw_chain_include", "l:__strw_chain_none",
@@ -50,8 +51,11 @@ static const char *const sp_gen_boot_builtins_io_pipe[] = {
 static const char *const sp_gen_boot_builtins_io_popen[] = {
   "l:__sp_fd_number", "l:__sp_popen", "l:__sp_popen_io"
 };
+static const char *const sp_gen_boot_builtins_kernel_gem[] = {
+  "l:__sp_gem_names", "l:__sp_gem_of_feature", "l:__sp_kernel_gem"
+};
 static const char *const sp_gen_boot_builtins_monitor[] = {
-  "c:Monitor"
+  "m:new_cond"
 };
 static const char *const sp_gen_boot_builtins_monitor_mixin[] = {
   "c:MonitorMixin"
@@ -73,6 +77,9 @@ static const char *const sp_gen_boot_builtins_rbconfig[] = {
 };
 static const char *const sp_gen_boot_builtins_ruby_module[] = {
   "c:Ruby"
+};
+static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
+  "c:Socket::Ifaddr", "m:getifaddrs"
 };
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
@@ -103,12 +110,13 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "backtrace_locations", sp_gen_boot_backtrace_locations, 2 },
   { "builtins/comparable", sp_gen_boot_builtins_comparable, 3 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 33 },
-  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 59 },
+  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 62 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },
   { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 1 },
   { "builtins/io_popen", sp_gen_boot_builtins_io_popen, 3 },
+  { "builtins/kernel_gem", sp_gen_boot_builtins_kernel_gem, 3 },
   { "builtins/monitor", sp_gen_boot_builtins_monitor, 1 },
   { "builtins/monitor_mixin", sp_gen_boot_builtins_monitor_mixin, 1 },
   { "builtins/numeric", sp_gen_boot_builtins_numeric, 1 },
@@ -117,6 +125,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/process_fork", sp_gen_boot_builtins_process_fork, 2 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
+  { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_map", sp_gen_boot_builtins_weak_map, 1 },

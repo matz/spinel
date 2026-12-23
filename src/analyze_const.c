@@ -39,9 +39,9 @@
    assignment sets it, and a read that finds it clear raises NameError
    (codegen_util.c, const_has_flag). The walk reads no types, so the guard
    folds that decide `defined?(K)` before inference (comp_defined_guard_true)
-   can ask it. A program that defines const_missing, which spinel does not
-   call, flags only the constants a `constants` listing alone can see before
-   their assignment, and a name that is also a class's is not flagged.
+   can ask it. A name that is also a class's is not flagged. In a program
+   that defines const_missing the flag is what the hook's guard reads
+   (bc_guard_read: `defined?(X) ? X : K.const_missing(:X)`).
 
    A program that defines a method a definition runs (inherited, included,
    method_added ...) has its definitions counted as code of the program's
@@ -72,7 +72,6 @@ typedef struct {
   char **crefs;      /* the lexical names of the classes and modules flagged reads are written in, as an error shows them */
   int ncrefs, ccrefs;
   int hooks;         /* a definition can run a hook of the program's */
-  int cmissing;      /* the program defines const_missing, which spinel does not call */
   int reopened;      /* a builtin class is reopened: its operators may be the program's */
   int math_own;      /* the program defines on Math or reaches its singleton: its functions may be the program's */
   int native_own;    /* the program defines a method named as a native declaration, or method_missing: such a call may run it */
@@ -397,13 +396,11 @@ void an_const_presence(Compiler *c) {
   w.settled = sp_xcalloc(nn, 1);
   w.seen = sp_xcalloc(nc, 1);
   w.plain = sp_xcalloc(nc, 1);
-  char *listed_only = sp_xcalloc(nc, 1);      /* per constant: early only to a `constants` listing */
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {
       const char *dn = nt_str(nt, id, "name");
       if (dn && is_definition_hook_name(dn)) w.hooks = 1;
-      if (dn && is_const_missing_name(dn)) w.cmissing = 1;
       if (dn && (is_native_decl_name(dn) || is_method_missing_name(dn))) w.native_own = 1;
     }
     else if (nt_is_class_or_mod_kind(k)) {
@@ -463,21 +460,14 @@ void an_const_presence(Compiler *c) {
     }
   }
   for (int i = 0; i < c->nconsts; i++) {
-    if (c->consts[i].const_early || !early_reads[i]) continue;
+    if (!early_reads[i]) continue;
     c->consts[i].const_early = 1;
-    listed_only[i] = early_reads[i] == 2;
   }
   /* A name that is also a class's (an alias `Key = Impl::Key`) is one slot of
      the flat table for the value and the class, and a read of the class must
-     not wait for the value. A program that defines const_missing keeps
-     these reads unguarded: spinel does not call it, so a flag would raise
-     the wrong NameError. A constant no read can reach before its
-     assignment, only a `constants` listing, keeps its flag there: the
-     listing leaves it out until it is assigned, as CRuby's does, and no
-     read tests it early. */
+     not wait for the value. */
   for (int i = 0; i < c->nconsts; i++)
-    if (c->consts[i].const_early &&
-        ((w.cmissing && !listed_only[i]) || comp_class_c_name_exists(c, c->consts[i].name)))
+    if (c->consts[i].const_early && comp_class_c_name_exists(c, c->consts[i].name))
       c->consts[i].const_early = 0;
   /* the name a flagged read shows ahead of the constant: "" at the top
      level. Each mark is a string (nt_node_set_str); every mark is found
@@ -577,7 +567,7 @@ void an_const_presence(Compiler *c) {
   for (int i = 0; i < w.ncrefs; i++) free(w.crefs[i]);
   free(w.crefs);
   free(w.settled);
-  free(w.seen); free(w.plain); free(listed_only);
+  free(w.seen); free(w.plain);
   free(first_settled); free(early_reads);
 }
 

@@ -382,7 +382,8 @@ void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v) {
 /* A Hash: `{` and its pairs, or, with a default value, `}`, the pairs and
    the default after them, as CRuby writes it; a default proc cannot be
    written (CRuby's TypeError). */
-static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
+/* a Hash's record alone, with no wrapper */
+static void sp_mar_w_hash_rec(sp_mar_buf *b, sp_RbVal v) {
   int has_proc = 0;
   sp_RbVal d = sp_marshal_v.hash_default ? sp_marshal_v.hash_default(v, &has_proc) : mk_nil();
   if (has_proc) mar_raise("TypeError", "can't dump hash with default proc");
@@ -395,6 +396,17 @@ static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
     sp_mar_w(b, k); sp_mar_w(b, val);
   }
   if (d.tag != SP_TAG_NIL) sp_mar_w(b, d);
+}
+/* the flag of Hash.ruby2_keywords_hash is the ivar :K, as in CRuby */
+static int sp_mar_kwflagged(sp_RbVal v) {
+  return sp_marshal_v.hash_kwflagged && sp_json_kind_fn(v) == 2 && sp_marshal_v.hash_kwflagged(v);
+}
+static void sp_mar_w_kwflag(sp_mar_buf *b) { sp_mar_sym(b, "K"); sp_mar_b(b, 'T'); }
+static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
+  int kw = sp_mar_kwflagged(v);
+  if (kw) sp_mar_b(b, 'I');
+  sp_mar_w_hash_rec(b, v);
+  if (kw) { sp_mar_long(b, 1); sp_mar_w_kwflag(b); }
 }
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity);
 
@@ -526,10 +538,14 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
     if (!bin) { sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
     return;
   }
-  if (niv) sp_mar_b(b, 'I');
+  /* (the flag is one more ivar, ahead of those the caller writes, under the one `I`) */
+  int kw = sp_mar_kwflagged(v);
+  if (niv + kw) sp_mar_b(b, 'I');
   sp_mar_b(b, 'C'); sp_mar_sym(b, nm);
-  sp_mar_w_body(b, v);
-  if (niv) sp_mar_long(b, niv);
+  if (kw) sp_mar_w_hash_rec(b, v);
+  else sp_mar_w_body(b, v);
+  if (niv + kw) sp_mar_long(b, niv + kw);
+  if (kw) sp_mar_w_kwflag(b);
 }
 void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
   /* an Array or Hash subclass instance, boxed as its builtin (#7449): its
@@ -711,6 +727,8 @@ const char *sp_marshal_dump(sp_RbVal v) {
 }
 
 /* ---- load ---- */
+/* the objects whose records are being read, the innermost first */
+typedef struct sp_mar_open_s { long id; struct sp_mar_open_s *prev; } sp_mar_open;
 typedef struct sp_mar_rd_s {
   const char *s; size_t pos, len;
   sp_sym *syms; int nsym, csym;       /* symbol-link table (`;`) */
@@ -724,6 +742,8 @@ typedef struct sp_mar_rd_s {
   sp_RbVal *ob_v, *ob_iv; const char **ob_cn; int nob, cob;
   int *mk_tab; int mk_tabsz;          /* open-addressed index into mk_*, -1 empty */
   int *nlink;                         /* `@` links read to each object */
+  sp_mar_each_fn each; void *each_ctx;  /* sp_marshal_load_each */
+  sp_mar_open *open;
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
 } sp_mar_rd;
 /* The object-link table holds every object built so far, so a `@` back-
@@ -806,6 +826,7 @@ static int sp_mar_reg(sp_mar_rd *r) {
 }
 static sp_sym mar_intern(const char *name) { return sp_marshal_v.sym_intern ? sp_marshal_v.sym_intern(name) : 0; }
 static sp_RbVal sp_mar_r(sp_mar_rd *r);
+static sp_RbVal sp_mar_r0(sp_mar_rd *r);
 /* A user object whose ivars the load set from the pairs iv: kept while the
    load runs, for sp_mar_memo_fix */
 static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn) {
@@ -831,7 +852,7 @@ static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn
    elements go into its builtin through the kind's own push or store, and
    the loader then sets the ivars by name. */
 static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
-  sp_RbVal clssym = sp_mar_r(r);
+  sp_RbVal clssym = sp_mar_r0(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
   sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
   int ok = 0;
@@ -862,9 +883,14 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     }
   long n = ivars ? sp_mar_rlong(r) : 0;
   for (long i = 0; i < n; i++) {
-    sp_RbVal k = sp_mar_r(r); SP_GC_ROOT_RBVAL(k);
+    sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
     sp_RbVal val = sp_mar_r(r); SP_GC_ROOT_RBVAL(val);
     const char *kn = str && k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : NULL;
+    if (kind == 2 && sp_marshal_v.hash_kwflag && k.tag == SP_TAG_SYM && sp_sym_name_fn && val.tag == SP_TAG_BOOL &&
+        val.v.b && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K")) {
+      sp_marshal_v.hash_kwflag(v);
+      continue;
+    }
     /* (a String's encoding is no ivar: :E, or :encoding with its name) */
     if (kn && (!strcmp(kn, "E") || !strcmp(kn, "encoding"))) {
       const char *enc = !strcmp(kn, "encoding") ? sp_rbval_string_bytes(val) : NULL;
@@ -884,7 +910,7 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
    here: its loaded value takes the link id after the instance variables, as
    CRuby's does. */
 static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
-  sp_RbVal clssym = sp_mar_r(r);
+  sp_RbVal clssym = sp_mar_r0(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
   /* (another class's record is a Time subclass's: an instance of the program's class of the name, made
      before the record is read, as CRuby finds the class first, which takes its own ivars (`@`) after it) */
@@ -924,7 +950,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   r->pos += (size_t)n;
   long niv = ivars ? sp_mar_rlong(r) : 0;
   for (long i = 0; i < niv; i++) {
-    sp_RbVal k = sp_mar_r(r); SP_GC_ROOT_RBVAL(k);
+    sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
     sp_RbVal val = sp_mar_r(r); SP_GC_ROOT_RBVAL(val);
     const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
     if (sub && kn[0] == '@') { sp_marshal_v.arr_push(uiv, k); sp_marshal_v.arr_push(uiv, val); }
@@ -968,7 +994,7 @@ static sp_RbVal sp_mar_r_range(sp_mar_rd *r) {
   SP_GC_ROOT_RBVAL(bg); SP_GC_ROOT_RBVAL(ed);
   long n = sp_mar_rlong(r);
   for (long i = 0; i < n; i++) {
-    sp_RbVal k = sp_mar_r(r);
+    sp_RbVal k = sp_mar_r0(r);
     const char *kn = (k.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)k.v.i) : "";
     sp_RbVal val = sp_mar_r(r);
     if (!strcmp(kn, "excl")) excl = val.tag == SP_TAG_BOOL && val.v.i != 0;
@@ -999,7 +1025,35 @@ static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
   mar_raise("ArgumentError", "unsupported Range ends in Marshal.load");
   return mk_nil();
 }
+/* A value of the stream, then what the caller of sp_marshal_load_each does
+   with it. sp_mar_r0 reads with no such call: a class name, the name of a
+   member or an instance variable, and the record inside an `I`. A `;` link
+   and a link to an object still being read get no call, as in CRuby. */
 static sp_RbVal sp_mar_r(sp_mar_rd *r) {
+  if (!r->each) return sp_mar_r0(r);
+  int t = r->pos < r->len ? (unsigned char)r->s[r->pos] : 0, id = r->nobj;
+  if (t == ';') return sp_mar_r0(r);
+  if (t == '@') {
+    size_t at = r->pos++;
+    long to = sp_mar_rlong(r);
+    r->pos = at;
+    sp_RbVal v = sp_mar_r0(r);
+    for (sp_mar_open *o = r->open; o; o = o->prev) if (o->id == to) return v;
+    return r->each(r->each_ctx, v, 1, NULL);
+  }
+  sp_mar_open o = { id, r->open };
+  r->open = &o;
+  sp_RbVal v = sp_mar_r0(r);
+  SP_GC_ROOT_RBVAL(v);
+  r->open = o.prev;
+  sp_RbVal obj = v;
+  SP_GC_ROOT_RBVAL(obj);
+  v = r->each(r->each_ctx, v, 0, &obj);
+  /* a link to it answers the object the call kept in its place */
+  if (r->nobj > id) r->objs[id] = obj;
+  return v;
+}
+static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
   unsigned char t = sp_mar_rb(r);
   switch (t) {
     case '0': return mk_nil();
@@ -1080,13 +1134,13 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (r->pos < r->len && r->s[r->pos] == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
       int rec = r->pos < r->len && r->s[r->pos] == 'S';
-      sp_RbVal inner = sp_mar_r(r); SP_GC_ROOT_RBVAL(inner);
+      sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
       /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
       if (rec && inner.tag == SP_TAG_OBJ && inner.v.p && inner.cls_id >= 0 && sp_obj_cls_name_fn) {
         sp_RbVal siv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(siv);
         for (long i = 0; i < nivar; i++) {
-          sp_marshal_v.arr_push(siv, sp_mar_r(r));
+          sp_marshal_v.arr_push(siv, sp_mar_r0(r));
           sp_marshal_v.arr_push(siv, sp_mar_r(r));
         }
         int ok = 0;
@@ -1101,7 +1155,7 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       if (rk >= 0) {
         sp_RbVal riv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(riv);
         for (long i = 0; i < nivar; i++) {
-          sp_marshal_v.arr_push(riv, sp_mar_r(r));
+          sp_marshal_v.arr_push(riv, sp_mar_r0(r));
           sp_marshal_v.arr_push(riv, sp_mar_r(r));
         }
         int ok = 0;
@@ -1109,9 +1163,14 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
         return inner;
       }
       for (long i = 0; i < nivar; i++) {
-        sp_RbVal k = sp_mar_r(r);
+        sp_RbVal k = sp_mar_r0(r);
         sp_RbVal val = sp_mar_r(r);
-        if (!sp_rbval_is_string(inner) || k.tag != SP_TAG_SYM || !sp_sym_name_fn) continue;
+        if (k.tag != SP_TAG_SYM || !sp_sym_name_fn) continue;
+        if (!sp_rbval_is_string(inner)) {
+          if (sp_marshal_v.hash_kwflag && val.tag == SP_TAG_BOOL && val.v.b && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K"))
+            sp_marshal_v.hash_kwflag(inner);
+          continue;
+        }
         /* The encoding ivar is :E for text or :encoding with a name. */
         const char *kn = sp_sym_name_fn((sp_sym)k.v.i);
         if (strcmp(kn, "E")) {
@@ -1159,7 +1218,7 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     }
     case 'U': {
       int id = sp_mar_reg(r);
-      sp_RbVal sym = sp_mar_r(r);
+      sp_RbVal sym = sp_mar_r0(r);
       const char *cn = (sym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)sym.v.i) : "";
       if (!strcmp(cn, "Complex") || !strcmp(cn, "Rational")) {
         sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
@@ -1187,17 +1246,17 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
          by name (no `@`) */
       if (!sp_marshal_v.records) mar_raise("ArgumentError", "unsupported type in Marshal.load");
       int id = sp_mar_reg(r);
-      sp_RbVal clssym = sp_mar_r(r);
+      sp_RbVal clssym = sp_mar_r0(r);
       const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
       sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
       int ok = 0;
       sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
-      if (!ok) mar_raise("ArgumentError", "undefined class/module in Marshal.load");
+      if (!ok) mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
       SP_GC_ROOT_RBVAL(v);
       r->objs[id] = v;
       long n = sp_mar_rlong(r);
       for (long i = 0; i < n; i++) {
-        sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* member symbol */
+        sp_marshal_v.arr_push(iv, sp_mar_r0(r));   /* member symbol */
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* member value  */
       }
       sp_marshal_v.obj_load(cn, v, iv, &ok);
@@ -1207,18 +1266,18 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       /* the object is made and registered first, so an ivar that links back
          to it loads as the object itself; then its ivars are set */
       int id = sp_mar_reg(r);
-      sp_RbVal clssym = sp_mar_r(r);
+      sp_RbVal clssym = sp_mar_r0(r);
       const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
       if (!strcmp(cn, "Range")) { sp_RbVal rv = sp_mar_r_range(r); r->objs[id] = rv; return rv; }
       sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
       int ok = 0;
       sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
-      if (!ok) mar_raise("ArgumentError", "undefined class/module in Marshal.load");
+      if (!ok) mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
       SP_GC_ROOT_RBVAL(v);
       r->objs[id] = v;
       long n = sp_mar_rlong(r);
       for (long i = 0; i < n; i++) {
-        sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar symbol */
+        sp_marshal_v.arr_push(iv, sp_mar_r0(r));   /* ivar symbol */
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
       if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn); }
@@ -1502,7 +1561,8 @@ void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
   SP_MAR_UNLOCK();
   return dst;
 }
-sp_RbVal sp_marshal_load(const char *s, sp_int len) {
+sp_RbVal sp_marshal_load(const char *s, sp_int len) { return sp_marshal_load_each(s, len, NULL, NULL); }
+sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx) {
   /* The whole parse reads out of this buffer, and every object it builds
      allocates -- so the source string has to stay rooted for the duration.
      r->s is a plain field, not a root slot; the collector walks registered
@@ -1523,6 +1583,7 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len) {
     sp_mar_rd *r = (sp_mar_rd *)calloc(1, sizeof *r);
     if (!r) sp_oom_die();
     r->s = s ? s : ""; r->len = s ? (size_t)len : 0;
+    r->each = each; r->each_ctx = ctx;
     SP_MAR_LOCK();
     r->prev = sp_mar_active; sp_mar_active = r;
     SP_MAR_UNLOCK();

@@ -41,6 +41,8 @@ static struct {
   sp_user_binop_fn binop;
   sp_user_coerce_fn coerce;
   sp_obj_cmp_fn cmp;
+  sp_obj_hash_fn hash;
+  sp_obj_eql_fn eql;
 } fx_kernel_hooks;
 
 #ifndef FX_KERNEL
@@ -218,6 +220,10 @@ static void fx_lock_adopt(void) {
    the count stays at zero for a program whose threads wait on their own. */
 static volatile int fx_lock_waiters;
 static double fx_lock_slice_at;
+/* For the watch of a host build (walk.c): main waits for the lock, and how
+   many times a thread that waited has got it */
+static volatile int fx_lock_main_waits;
+static volatile unsigned fx_lock_turns;
 #define FX_LOCK_SLICE_SEC 0.01
 static double fx_mono_now(void) {
   struct timespec ts;
@@ -232,9 +238,13 @@ static void fx_lock(void) {
   if (in_trap) t->in_trap = 0;
   sp_thread *owner = SP_ATOMIC_LOAD(&fx_walker_lock->owner, __ATOMIC_RELAXED);
   int waits = owner && owner != t;
+  int is_main = t == sp_Thread_main();
   if (waits) SP_ATOMIC_FETCH_ADD(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
+  if (waits && is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 1, __ATOMIC_RELEASE);
   sp_Mutex_lock(fx_walker_lock);
+  if (is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 0, __ATOMIC_RELEASE);
   if (waits) {
+    SP_ATOMIC_FETCH_ADD(&fx_lock_turns, 1, __ATOMIC_RELEASE);
     SP_ATOMIC_FETCH_SUB(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
     fx_lock_slice_at = fx_mono_now();   /* the new holder's quantum starts */
   }
@@ -409,6 +419,8 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.binop = sp_user_binop_hook;
   fx_kernel_hooks.coerce = sp_user_coerce_hook;
   fx_kernel_hooks.cmp = sp_obj_cmp_hook;
+  fx_kernel_hooks.hash = sp_obj_hash_hook;
+  fx_kernel_hooks.eql = sp_obj_eql_hook;
 #else
   sp_sym_name_fn = sp_sym_to_s;
   sp_stack_overflow_raise_fn = sp_raise_stack_overflow;

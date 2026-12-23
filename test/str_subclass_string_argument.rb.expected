@@ -1,0 +1,54 @@
+"b.rb"
+"a/b"
+".rb"
+true
+true
+true
+"/b"
+["a", "b"]
+true
+"conv"
+"data"
+["data"]
+RuntimeError
+"boom"
+RuntimeError
+"frozen boom"
+ArgumentError
+"boom2"
+"ab"
+"ac"
+"aXc"
+"a-b"
+true
+true
+["a", "b"]
+1
+42
+1.5
+7
+nil
+1
+true
+1
+1
+2
+true
+true
+"3"
+"f|"
+:abc
+-1
+w
+p
+q
+r
+s
+"a"
+"aa"
+0
+"za"
+"zb"
+"no implicit conversion of nil into String"
+"xiny"
+"z"

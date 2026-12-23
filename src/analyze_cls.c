@@ -2940,6 +2940,8 @@ static void cf_splat_parts(CF *f, int a, int el) {
       if (tm < 0 || cf_prelude_scope(f, tm)) continue;
     }
     if (tm >= 0 && !cf_prelude_scope(f, tm)) { cf_load(f, f->ret_el[tm], el); continue; }
+    /* (a method_missing may answer to_a) */
+    if (tm < 0 && f->mm_mi[k] >= 0) cf_load(f, f->ret_el[f->mm_mi[k]], el);
     if (c->classes[k].is_struct) {
       for (int m = 0; m < c->classes[k].nreaders; m++) cf_flow(f, cf_member_el(f, k, c->classes[k].readers[m]), el);
       continue;

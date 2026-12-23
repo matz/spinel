@@ -353,7 +353,7 @@ static void bn_trait_init(void) {
     "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc",
     "raise", "fail", "exit", "exit!", "abort", "at_exit",
     "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
-    "block_given?", "catch", "throw", "caller", "binding", "__method__",
+    "block_given?", "catch", "throw", "caller", "binding", "__method__", "global_variables",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
     "select", "trap",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");
@@ -3276,6 +3276,16 @@ static int enc_const_spells(const char *name, const char *nm, int up) {
   }
   return !*name && !*nm;
 }
+/* See builtin_names.h. */
+int encoding_const_spelling_at(int k, int up, char *out, size_t n) {
+  if (k < 0 || !enc_const_names[k][0]) return -1;
+  const char *s = enc_const_names[k][0];
+  size_t i = 0;
+  for (; s[i] && i + 1 < n; i++)
+    out[i] = s[i] == '-' || s[i] == '.' ? '_' : up && s[i] >= 'a' && s[i] <= 'z' ? (char)(s[i] - 'a' + 'A') : s[i];
+  out[i] = 0;
+  return !s[i] && out[0] >= 'A' && out[0] <= 'Z';
+}
 const char *encoding_const_name(const char *nm) {
   if (!nm || !*nm) return NULL;
   for (int k = 0; enc_const_names[k][0]; k++)
@@ -3503,6 +3513,9 @@ static const LowerRow lower_rows[] = {
     "getifaddrs", "builtins/socket_ifaddr" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
+  /* gem "name": CRuby's Kernel#gem */
+  { LR_KERNEL_GEM, "gem", LR_RECV_NONE, NULL, NULL, NULL, 1, -1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, 0,
+    "__sp_kernel_gem", "builtins/kernel_gem" },
   /* e.backtrace_locations: Locations of the frames e.backtrace answers */
   { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "__sp_backtrace_locations", "backtrace_locations" },

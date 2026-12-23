@@ -397,10 +397,10 @@ static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVa
 }
 
 /* Comparable of an Integer or a Float: between?, clamp(min, max) and
-   clamp(range). A Range side may be open; an exclusive Range with an end
-   cannot clamp. */
+   clamp(range), and the clamp(range) of a Rational. A Range side may be
+   open; an exclusive Range with an end cannot clamp. */
 static int fx_num_cmp(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!fx_is_integer(r) && r.tag != SP_TAG_FLT) return 0;
+  if (!fx_is_integer(r) && r.tag != SP_TAG_FLT && !(argc == 1 && FX_IS("clamp") && sp_poly_is_rational(r))) return 0;
   if (argc == 2 && FX_IS("between?")) {
     *out = sp_box_bool(sp_poly_cmp_ck(r, argv[0]) >= 0 && sp_poly_cmp_ck(r, argv[1]) <= 0);
     return 1;
@@ -413,14 +413,15 @@ static int fx_num_cmp(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   sp_RbVal g = argv[0];
   if (g.tag != SP_TAG_OBJ || (g.cls_id != SP_BUILTIN_RANGE && g.cls_id != SP_BUILTIN_FLOAT_RANGE &&
                               g.cls_id != SP_BUILTIN_STR_RANGE))
-    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_poly_class_name(g)));
+    fx_range_expected(g);
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(g);
-  sp_RbVal lo = fx_send(g, "begin", 0, NULL);
+  /* the values that the Range holds, whatever its methods do */
+  sp_RbVal lo = sp_poly_range_begin_v(g);
   SP_GC_ROOT_RBVAL(lo);
-  sp_RbVal hi = fx_send(g, "end", 0, NULL);
+  sp_RbVal hi = sp_poly_range_end_v(g);
   SP_GC_ROOT_RBVAL(hi);
-  if (hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(g, "exclude_end?", 0, NULL)))
+  if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(g))
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
   /* a side that is not a number names itself in the error of <=> */
   if (lo.tag != SP_TAG_NIL && !sp_poly_tower_p(lo)) sp_poly_cmp_ck(r, lo);
@@ -709,7 +710,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
        with the same encoding */
     if (!strcmp(name, "+@") && fx_is_string(r)) {
       if (r.tag == SP_TAG_OBJ && !sp_gc_is_frozen(r.v.p)) { *out = r; return 1; }
-      *out = sp_box_str_new(sp_str_dup(sp_poly_recv_s(r, name)));
+      const FxStrSub *sub = fx_strsub_of(r);
+      *out = sub ? fx_strsub_bare_copy(r, sub) : sp_box_str_new(sp_str_dup(sp_poly_recv_s(r, name)));
       return 1;
     }
     if (!strcmp(name, "+@") && (fx_is_integer(r) || r.tag == SP_TAG_FLT)) { *out = r; return 1; }
@@ -781,6 +783,16 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       }
     }
     if (!strcmp(name, "<=>")) {
+      /* a number asks the #coerce of an object, as its other operators do */
+      sp_RbVal u;
+      /* NaN is unordered, and an infinite Float asks infinite? first */
+      if (r.tag == SP_TAG_FLT && isnan(r.v.f)) { *out = sp_box_nil(); return 1; }
+      if (SP_POLY_INFINITE_CMP_P(r, a)) {
+        sp_bool asked;
+        sp_oint n = sp_poly_spaceship_infinite(r, a, &asked);
+        if (asked) { *out = sp_box_oint(n); return 1; }
+      }
+      if (sp_poly_coerce_binop("<=>", r, a, &u)) { *out = u; return 1; }
       sp_bool comparable = FALSE;
       sp_int c = sp_poly_cmp(r, a, &comparable);
       /* Object#<=>: 0 for the same object or an == one, else nil */
@@ -832,6 +844,10 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
   return 0;
 }
 
+/* what an instance of a subclass of Fiber takes from the Fiber in it (fiber.c) */
+static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", "kill", "alive?", "storage", "storage=",
+                                                 "blocking?", "backtrace", "inspect", "to_s", NULL };
+
 /* Whether a builtin value answers a method, for respond_to?: a core
    method, a helper or a row of the generated table. It knows only the
    methods that Fluxpinel can call, so it answers false for a method of CRuby
@@ -839,11 +855,11 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
   /* an instance of a subclass of Thread::Queue (fiber.c) */
   if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
-    static const char *const qn[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
-                                      "size", "length", "num_waiting", "clear", NULL };
-    for (int i = 0; qn[i]; i++)
-      if (!strcmp(name, qn[i])) return 1;
-    if (fx_queue_kind(fx_class_of(r)) == 3 && (!strcmp(name, "max") || !strcmp(name, "max=")))
+    int kind = fx_queue_kind(fx_class_of(r));
+    if (kind >= 6) {
+      if (!fx_native_own(name) && fx_builtin_responds(fx_queue_inner(r), name)) return 1;
+    } else if (kind != 3 ? fx_native_hit(kind, name) && strcmp(name, "max") && strcmp(name, "max=")
+                         : fx_native_hit(kind, name))
       return 1;
   }
   /* io/console on an IO (global.c), once it is required; winsize is a row
@@ -1253,6 +1269,8 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   int with_object = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && !strcmp(name, "with_object");
   if (!with_object && !fx_enumerable_name(name)) return 0;
   if (fx_is_array(recv)) return 0;
+  /* (an Enumerator of these would be over the Array, not over recv) */
+  if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
   if (fx_is_range(recv)) {
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
   } else if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p) {
@@ -1277,7 +1295,7 @@ static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
   static const char *const names[] = {
     "start_with?", "end_with?",
     "push", "append", "unshift", "prepend", "concat", "slice", "[]", "clear", "replace", "eql?", "equal?",
-    "to_a", "entries", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
+    "to_a", "entries", "first", "last", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
     "downcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "casecmp", "casecmp?", "size",
     "length", NULL
   };
@@ -1505,7 +1523,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
        has: fx_send_v finds it after this call, unless the receiver or its
        class has undefined the name */
     if (fx_object_fallback_ok(recv, name) &&
-        fx_table_get(&L.object->methods, fx_name_sym(name)))
+        fx_find_method(L.object, fx_name_sym(name)))
       return 0;
     /* a private method of Kernel that the receiver has no public method
        for: the caller knows whether the call can reach it (fx_send_v) */
@@ -1536,6 +1554,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
         return 1;
       }
     }
+    /* first(n) and take(n) end the walk after n elements, with no call of the block */
+    if (!strcmp(name, "first") || !strcmp(name, "take")) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     if (fx_slice_via_array(recv, name, argc, argv, blk, out)) return 1;
     if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
     /* a method that does not read its block: the call with no block */
@@ -1597,9 +1617,9 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
                            sp_RbVal *out) {
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
   if (argc != ckw || blk || (strcmp(name, "dup") && strcmp(name, "clone")) ||
-      !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv)))
+      !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_plain_time(recv)))
     return fx_builtin_call_h(recv, name, argc, argv, blk, out);
-  /* the copy of an Array, a Hash or a String runs the initialize_dup or initialize_clone of the program, else its
+  /* the copy of an Array, a Hash, a String or a Time runs the initialize_dup or initialize_clone of the program, else its
      initialize_copy, as dup and clone of an object of the program do; clone keeps the singleton methods and the
      frozen flag, which freeze: sets or clears */
   SP_GC_SAVE();
@@ -1616,11 +1636,14 @@ static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *
   if (name[0] == 'c') fx_singleton_copy(recv, *out);
   FxClass *lk = fx_lookup_class(*out);
   const char *hook = name[0] == 'd' ? "initialize_dup" : "initialize_clone";
-  if (fx_find_method(lk, sp_sym_intern(hook))) {
+  /* (an undefined hook of a Time is sent too: NoMethodError, as for an instance of a subclass) */
+  const int ptime = fx_is_plain_time(recv);
+  if (ptime) fx_time_fresh_add(*out);
+  if (fx_find_method(lk, sp_sym_intern(hook)) || (ptime && fx_undef_in(lk, sp_sym_intern(hook), 0))) {
     sp_RbVal av[2] = { recv, ckw ? argv[0] : sp_box_nil() };
     if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
     fx_send(*out, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
-  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy"))) {
+  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || (ptime && fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0))) {
     fx_send(*out, "initialize_copy", 1, &recv);
   }
   if (refreeze) fx_builtin_call_0(*out, "freeze", 0, NULL, NULL, &tmp);
@@ -1882,7 +1905,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   /* an undef of the name hides the builtin method too */
   if (fx_undef_hides(recv, fx_name_sym(name))) {
     if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
-    fx_no_method(recv, name, FX_MISS_METHOD);
+    fx_no_method_args(recv, name, argc, argv, FX_MISS_METHOD);
   }
   /* an instance of a subclass of BasicObject has no builtin method of
      Kernel or Object: method_missing, or a NoMethodError */
@@ -1909,7 +1932,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      the receiver, which come first in its ancestors; a builtin class can
      have a class method of the name that Fluxpinel lacks (Time.at) */
   if (fx_object_fallback_ok(recv, name) &&
-      (m = fx_table_get(&L.object->methods, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
+      (m = fx_find_method(L.object, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
     if (recv.tag == SP_TAG_CLASS && fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0)) {
       if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
       fx_no_method(recv, name, FX_MISS_METHOD);
@@ -1928,6 +1951,9 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   /* fork { }: the self of any method of the program (an instance, a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);
+  if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
+  /* loop, by a send or on self; with no block (`&nil`) its Enumerator */
+  if (!check && priv && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize")) {
     fx_timesub_init(recv, argc, argv, blk);
     return recv;
@@ -1945,6 +1971,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
         fx_load_call(NULL, recv, 1, name, argc, argv, &out))
       return out;
   }
+  /* Kernel.send(:require, path) and Kernel.send(:load, path) */
+  if (!check && !blk && (!strcmp(name, "require") || !strcmp(name, "load")) && fx_is_kernel(recv) &&
+      fx_load_call(NULL, recv, 1, name, argc, argv, &out))
+    return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
@@ -2076,9 +2106,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   if (argc >= 1 && !strcmp(name, "gem") && fx_gems) {
     if (!fx_is_string(argv[0]))
       sp_raise_cls("ArgumentError", sp_sprintf("dependency name must be a String, was %s", sp_poly_inspect(argv[0])));
-    /* a gem whose library require finds is installed (its version is not checked) */
-    if (fx_lib_exists(sp_poly_recv_s(argv[0], name))) {
-      *out = sp_box_bool(1);
+    /* a gem of CRuby's default or bundled gems is found by its gem name, not by a library's name, and
+       activates once: true the first time, false after (a requirement's version is not checked) */
+    if (fx_gem_known(sp_poly_recv_s(argv[0], name))) {
+      *out = sp_box_bool(fx_gem_activate(sp_poly_recv_s(argv[0], name)));
       return 1;
     }
     sp_RbVal g;
@@ -2093,6 +2124,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   }
   if (argc == 0 && !strcmp(name, "global_variables")) {
     *out = fx_global_names();
+    return 1;
+  }
+  if (!strcmp(name, "open")) {
+    *out = fx_kernel_open(argc, argv, NULL);
     return 1;
   }
   /* Kernel#select is IO.select */

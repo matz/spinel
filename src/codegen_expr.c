@@ -3701,6 +3701,110 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   return 0;
 }
 
+/* The const_missing arms of node id (desugar_value_const_missing), each
+   ` if (sp_class_le(CLS, K)) _t<tr> = <its answer, boxed>; else`, the
+   nearest class first; the caller writes the miss after them */
+void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b) {
+  int na = 0;
+  const int *arms = nt_arr(c->nt, id, "cm_arms", &na);
+  for (int i = 0; i < na; i++) {
+    /* (the class as its constant reads: a builtin the program reopens is the builtin's value) */
+    int r = nt_ref(c->nt, arms[i], "receiver");
+    if (const_node_class_index(c, r) < 0) continue;
+    buf_printf(b, " if (sp_class_le(%s, ", cls);
+    emit_expr(c, r, b);
+    buf_printf(b, ")) _t%d = ", tr);
+    emit_boxed(c, arms[i], b);
+    buf_puts(b, "; else");
+  }
+}
+
+/* One row of builtin_const_table_fn: name nm of owner ow, answered where gate (a C condition) holds */
+static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gate, Buf *def) {
+  Buf vb = {0, 0, 0};
+  TyKind t = builtin_scoped_const_type(c, -1, ow, nm);
+  char qn[192];
+  snprintf(qn, sizeof qn, "%s::%s", ow, nm);
+  const char *opt = sp_streq(ow, "Process") && process_rlimit_const(nm) ? "rlimit" :
+                    sp_streq(ow, "Process") && process_clock_const(nm) ? "clock" : NULL;
+  if (t == TY_UNKNOWN) { t = TY_CLASS; emit_builtin_class_value(c, errno_canonical_name(qn), &vb); }
+  else if (sp_streq(ow, "Math") ? !emit_math_const(nm, &vb) : !emit_builtin_scoped_const(c, -1, ow, nm, &vb)) { free(vb.p); return; }
+  buf_printf(def, "  if (%s!strcmp(n, \"%s\")) { ", gate, nm);
+  /* (a clock or rlimit the platform may lack is defined where the run time has it) */
+  if (opt) buf_printf(def, "if (def) return sp_process_%s_defined(\"%s\"); ", opt, nm + (opt[0] == 'r' ? 7 : 6));
+  buf_puts(def, "if (!def) *out = ");
+  emit_boxed_text(c, t, vb.p ? vb.p : "0", def);
+  buf_puts(def, "; return 1; }\n");
+  free(vb.p);
+}
+/* ...its body: for each builtin builtin_owners_of_const asks, the names the literal form reads (Float::DIG,
+   Encoding::Shift_JIS, Process::RLIMIT_NOFILE, File::Stat), out of the same tables; Errno's from the run time's
+   (sp_errno_const_class). File's own are its separators and classes, IO's its seek and wait constants and classes:
+   File::Constants' and, for File, IO's are reached only with inherit. */
+static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  /* (a file-scope body: its frozen literals stay referenced whatever trial asked for it) */
+  int literals = fzl_mark();
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out);\n", fname);
+  buf_printf(def, "/* a builtin class's constant by a run-time name */\nstatic int sp_pd_%s(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out) {\n"
+                  "  (void)inherit; (void)def; (void)out;\n", fname);
+  for (int o = 0; builtin_const_owner_at(o); o++) {
+    const char *ow = builtin_const_owner_at(o);
+    int io = sp_streq(ow, "File") || sp_streq(ow, "IO");
+    Buf kv = {0, 0, 0};
+    emit_builtin_class_value(c, ow, &kv);
+    buf_printf(def, " if (sp_class_eq(k, %s)) {\n", kv.p);
+    free(kv.p);
+    if (sp_streq(ow, "Errno")) {
+      buf_puts(def, "  sp_Class e; if (!sp_errno_const_class(n, &e)) return 0; if (!def) *out = sp_box_class(e); return 1;\n }\n");
+      continue;
+    }
+    for (int i = 0; builtin_scoped_const_name_at(i); i++) {
+      const char *nm = builtin_scoped_const_name_at(i);
+      if (builtin_scoped_const_type(c, -1, ow, nm) == TY_UNKNOWN) continue;
+      bct_row(c, ow, nm, io && !builtin_io_const_own_name(c, ow, nm) ? "inherit && " : "", def);
+    }
+    if (sp_streq(ow, "Encoding")) {
+      /* each encoding name and alias, upcased and as written, once */
+      char **seen = NULL;
+      int ns = 0, cap = 0;
+      bct_row(c, ow, "UTF8", "", def);
+      bct_row(c, ow, "UNICODE_VERSION", "", def);
+      char sp[128];
+      for (int k = 0; encoding_const_spelling_at(k, 0, sp, sizeof sp) >= 0; k++)
+        for (int up = 0; up < 2; up++) {
+          if (encoding_const_spelling_at(k, up, sp, sizeof sp) <= 0) continue;
+          int dup = 0;
+          for (int j = 0; j < ns && !dup; j++) dup = sp_streq(seen[j], sp);
+          if (dup) continue;
+          SP_VEC_ENSURE(seen, cap, ns + 1, 64);
+          seen[ns++] = sp_xstrdup(sp);
+          bct_row(c, ow, sp, "", def);
+        }
+      for (int j = 0; j < ns; j++) free(seen[j]);
+      free(seen);
+    }
+    if (sp_streq(ow, "Process"))
+      for (int i = 0; process_platform_const_at(i); i++) bct_row(c, ow, process_platform_const_at(i), "", def);
+    /* the classes and modules under it, IO's for File too */
+    for (int pass = 0; pass < (sp_streq(ow, "File") ? 2 : 1); pass++) {
+      const char *hn = pass ? "IO" : ow;
+      size_t hl = strlen(hn);
+      const BuiltinClass *br;
+      for (int i = 0; (br = builtin_class_at(i)); i++)
+        if (br->name && !strncmp(br->name, hn, hl) && br->name[hl] == ':' && br->name[hl + 1] == ':' && !strstr(br->name + hl + 2, "::"))
+          bct_row(c, hn, br->name + hl + 2, pass ? "inherit && " : "", def);
+    }
+    buf_puts(def, "  return 0;\n }\n");
+  }
+  buf_puts(def, "  return 0;\n}\n");
+  fzl_publish(literals);
+}
+/* See codegen_internal.h. */
+const char *builtin_const_table_fn(Compiler *c) {
+  return pd_helper(c, "bconsttab", bct_make, NULL);
+}
+
 /* Returns 1 when par resolves to a program class whose Ruby name differs
    from pn, such as App::IO, and path id resolves to the class whose Ruby
    name is the parent's Ruby name followed by ::nm, such as
@@ -4230,16 +4334,73 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           return 1;
         }
       }
-      if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
+      /* (a parent a conditional include may answer, or else a builtin: cmx_bi, read as a value) */
+      int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_int(nt, par_idc, "cmx_bi", 0);
+      if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
         warn_undefined_constant(c, id, fullname);
       /* `klass::NM` on a Class value no class's NM answers: the value's class
          names it, Object's the constant alone, as the switch's default does.
          The value is read in the message operand, so the raise leads the
          text as it does for a read defined nowhere (const_raise_open). */
-      if (nm && par_idc >= 0 && !par_nmc && !nt_kind_is_constant(par_tyc_k)) {
+      if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi)) {
         Repr dr = repr_of(c, par_idc);
         if (dr.as_ty == TY_CLASS || dr.as_ty == TY_POLY) {
           int tk = ++g_tmp, obj_k = comp_core_class(c, CORE_OBJECT), oid = builtin_class_id("Object");
+          /* (a builtin that holds NM: a value that is that builtin answers its constant, `v = Float; v::INFINITY`,
+             each boxed where their types differ, builtin_owners_of_const) */
+          const char *ow[16]; TyKind ot[16], bt;
+          int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
+          /* (a local every write of which assigns the one builtin, `x = Float`: its constant, at compile time) */
+          const char *sb = no > 0 ? local_static_builtin(c, par_idc) : NULL;
+          int cm = 0;
+          nt_arr(nt, id, "cm_arms", &cm);
+          if (cm > 0) bt = TY_POLY;
+          for (int i = 0; sb && i < no; i++) {
+            if (!sp_streq(ow[i], sb)) continue;
+            char qn[192];
+            snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
+            if (ot[i] != TY_CLASS && sp_streq(ow[i], "Math") && emit_math_const(nm, b)) return 1;
+            if (emit_builtin_scoped_const(c, -1, ow[i], nm, b)) return 1;
+            const char *ecn = errno_canonical_name(qn);
+            emit_builtin_class_value(c, ecn ? ecn : qn, b);
+            return 1;
+          }
+          if (no > 0 || cm > 0) {
+            int tr = ++g_tmp;
+            buf_printf(b, "({ sp_Class _t%d = ", tk);
+            if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
+            else emit_expr(c, par_idc, b);
+            buf_puts(b, "; ");
+            emit_ctype(c, bt, b);
+            buf_printf(b, " _t%d = %s;", tr, default_value_from_compiler(c, bt));
+            for (int i = 0; i < no; i++) {
+              Buf v = {0};
+              char qn[192];
+              snprintf(qn, sizeof qn, "%s::%s", ow[i], nm);
+              if (ot[i] == TY_CLASS && !emit_builtin_scoped_const(c, -1, ow[i], nm, &v)) {
+                /* (Errno::EWOULDBLOCK is Errno::EAGAIN where the two share a number) */
+                const char *ecn = errno_canonical_name(qn);
+                emit_builtin_class_value(c, ecn ? ecn : qn, &v);
+              }
+              else if (ot[i] != TY_CLASS && !(sp_streq(ow[i], "Math") && emit_math_const(nm, &v)))
+                emit_builtin_scoped_const(c, -1, ow[i], nm, &v);
+              buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
+              emit_builtin_class_value(c, ow[i], b);
+              buf_printf(b, ")) _t%d = ", tr);
+              if (bt == TY_POLY) emit_boxed_repr(c, repr_rendered(c, ot[i], 0), v.p ? v.p : "", b);
+              else buf_puts(b, v.p ? v.p : "");
+              buf_puts(b, ";");
+              free(v.p);
+            }
+            if (no > 0) buf_puts(b, " else");
+            char tkn[24];
+            snprintf(tkn, sizeof tkn, "_t%d", tk);
+            emit_const_missing_arms(c, id, tkn, tr, b);
+            buf_printf(b, " sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
+                          "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))); _t%d; })",
+                       tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk, tr);
+            return 1;
+          }
           const_raise_open(b);
           buf_printf(b, "({ sp_Class _t%d = ", tk);
           if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
@@ -4556,7 +4717,17 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
   }
-  buf_printf(b, " default: break; } _t%d_r; })", tk);
+  /* (a builtin that holds the name: a value that is it, `v = Float; defined?(v::EPSILON)`, builtin_owners_of_const) */
+  const char *ow[16]; TyKind ot[16], bt;
+  int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
+  buf_puts(b, " default:");
+  for (int i = 0; i < no; i++) {
+    buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
+    emit_builtin_class_value(c, ow[i], b);
+    buf_printf(b, ")) _t%d_r = ", tk);
+    emit_defined_label(b, "constant"); buf_puts(b, ";");
+  }
+  buf_printf(b, " break; } _t%d_r; })", tk);
   return 1;
 }
 static int emit_defined_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
@@ -6937,6 +7108,19 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
       unsupported_feature(c, id, "a Range of a Time and an end of another class: CRuby raises ArgumentError (bad value for range)");
       return 1;
     }
+    /* a number beside a String, Symbol, true/false, Array or Hash: the two
+       do not compare, CRuby's "bad value for range" once both have run. The
+       Integer builder below took a String end as a conversion (TypeError). */
+    { int lno = lr.kind != RK_BOXED && (lt == TY_STRING || lt == TY_SYMBOL || lt == TY_BOOL || ty_is_array(lt) || ty_is_hash(lt));
+      int rno = rr2.kind != RK_BOXED && (rt2 == TY_STRING || rt2 == TY_SYMBOL || rt2 == TY_BOOL || ty_is_array(rt2) || ty_is_hash(rt2));
+      if (left >= 0 && right >= 0 && ((lno && ty_is_numeric(rt2)) || (rno && ty_is_numeric(lt)))) {
+        buf_puts(b, "({ ");
+        emit_expr_for_effect(c, left, b); buf_puts(b, "; ");
+        emit_expr_for_effect(c, right, b);
+        buf_printf(b, "; sp_raise_cls(\"ArgumentError\", \"bad value for range\"); sp_range_new(0, 0, %d); })", excl);
+        return 1;
+      }
+    }
     if (ty_is_object(lt) || ty_is_object(rt2)) {
       const char *ocn = NULL;
       int oci = ty_is_object(lt) ? ty_object_class(lt) : ty_object_class(rt2);
@@ -7949,6 +8133,13 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
     }
     return;
   }
+  /* (a class or module body whose value is taken keeps its form where the value cannot leave it: desugar_class_body_values) */
+  if (nt_is_class_or_mod_kind(ty_k))
+    unsupported_feature(c, id, "the value of a class or module definition whose body ends in a statement its value "
+                               "cannot be taken from: a write other than a constant's (`v = class K; @x = 1; end`), "
+                               "a declaration (`attr_reader`, `alias`, `private`), a body with `rescue`, or a constant's "
+                               "write in a definition nested in another's body or standing as an argument or an operand "
+                               "(`p(class K; X = 1; end)`)");
 
   unsupported(c, id, "expression");
 }

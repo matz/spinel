@@ -256,11 +256,12 @@ void emit_str_append_arg_immediate(Compiler *c, int arg, const char *rtext, Buf 
 
 /* A Float index is cut to the Integer it converts to, as CRuby's does (an
    error then names that offset); NaN and a Float outside the long range
-   raise its RangeError. `tk` is the key temp, `tk0` the copy kept for the
+   raise its RangeError. Any other key but a name converts through #to_int
+   (sp_struct_key_off). `tk` is the key temp, `tk0` the copy kept for the
    messages (sp_struct_key_miss). */
 static void emit_struct_float_offset(Buf *b, int tk, int tk0) {
-  buf_printf(b, " if (_t%d.tag == SP_TAG_FLT) _t%d = _t%d = sp_box_int(sp_float_arg_i(_t%d.v.f));",
-             tk, tk, tk0, tk);
+  buf_printf(b, " if (_t%d.tag != SP_TAG_INT && _t%d.tag != SP_TAG_SYM) _t%d = _t%d = sp_struct_key_off(_t%d);",
+             tk, tk, tk, tk0, tk);
 }
 
 /* A Struct / Data member's field text boxed for a poly consumer: an Integer
@@ -1377,9 +1378,8 @@ static int fetch_recv_in_slot(Compiler *c, int recv, int index, const char *rend
 
 /* The text argument of String#insert. A splat there (`s.insert(i, *r)`, left
    whole because Array#insert takes any count) has to hold exactly the text. */
-void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
+static void emit_str_splat_text(Compiler *c, int arg, int others, int expected, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
   int inner = nt_ref(nt, arg, "expression"), ts = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = ", ts);
   if (inner < 0) {
@@ -1391,9 +1391,20 @@ void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
     buf_puts(b, "))");
   }
   buf_printf(b, "; if (_t%d->len != 1) sp_raise_cls(\"ArgumentError\","
-                " sp_sprintf(\"wrong number of arguments (given %%lld, expected 2)\","
-                " (long long)(_t%d->len + 1))); sp_poly_arg_str_chk(_t%d->data[0]); })",
-             ts, ts, ts);
+                " sp_sprintf(\"wrong number of arguments (given %%lld, expected %d)\","
+                " (long long)(_t%d->len + %d))); sp_poly_arg_str_chk(_t%d->data[0]); })",
+             ts, expected, ts, others, ts);
+}
+void emit_str_insert_text(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
+  emit_str_splat_text(c, arg, 1, 2, b);
+}
+/* The format of unpack / unpack1 beside an offset: keyword. A splat there
+   (`unpack1(*a, offset: n)`, as a forwarding def leaves it) has to hold
+   exactly the format. */
+static void emit_unpack_fmt_text(Compiler *c, int arg, Buf *b) {
+  if (nt_kind(c->nt, arg) != NK_SplatNode) { emit_str_expr(c, arg, b); return; }
+  emit_str_splat_text(c, arg, 0, 1, b);
 }
 
 /* The arguments argv[0..argc) gathered, left to right, into a new rooted poly
@@ -8323,7 +8334,7 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int one = sp_streq(name, "unpack1");
     TyKind u1t = one ? repr_as_ty(c, id) : TY_POLY;
     if (one && oint_kind(u1t)) { oint_open(c, id, u1t, b); buf_printf(b, "%s(", oint_unbox(u1t)); }
-    buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_str_expr(c, argv[0], b);
+    buf_printf(b, "sp_str_unpack%s_off(%s, ", one ? "1" : "", r); emit_unpack_fmt_text(c, argv[0], b);
     buf_puts(b, ", "); emit_int_expr(c, offv, b); buf_puts(b, ")");
     if (one && oint_kind(u1t)) { buf_puts(b, ")"); oint_close(c, id, b); }
   }
@@ -11807,7 +11818,8 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     { *out = 1; return 1; }
   }
   if (!sc->is_data && (sp_streq(name, "[]") || sp_streq(name, "dig")) && argc >= 1 &&
-      (repr_as_ty(c, argv[0]) == TY_NIL || repr_as_ty(c, argv[0]) == TY_BOOL)) {
+      (repr_as_ty(c, argv[0]) == TY_NIL ||
+       (repr_as_ty(c, argv[0]) == TY_BOOL && !prog_has_root_conv(c, "to_int")))) {
     TyKind z1 = repr_as_ty(c, id);
     int zb = ++g_tmp;
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
@@ -14185,7 +14197,10 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
        under ruby/spec's `$~.should`): leave it to the Object reopening
        dispatch, which boxes the receiver -- a nil $~ included -- instead of
        refusing it as a MatchData method this table lacks */
-    else if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0) {
+    else if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
+             /* (a name MatchData does not have at all raises NoMethodError
+                when the call runs, emit_unresolved_call) */
+             cplan_missing_value_method(c, id, TY_MATCHDATA, name)) {
       free(rs.p);
       return 0;
     }
@@ -15756,6 +15771,29 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
     } }
   /* (an Enumerable face asks it after its own receiver hold, below) */
   if (zok && kind != PF_ENUM) rs = emit_face_accept(zok, name, rs, bx, sizeof bx, zhold, zargc, zab.p);
+  /* A mutator's arguments run ahead of its frozen check, as CRuby evaluates
+     them before the method runs: `frozen.merge!(*undefined)` raises the
+     argument's NameError, not FrozenError. An argument that does nothing is
+     read where the row reads it; otherwise every one runs first, after the
+     receiver is held. */
+  int argov0 = -1;
+  if ((kind == PF_HASH || (kind == PF_ARRAY && !live_read)) && (flags & PF_MUT)) {
+    int margc = 0;
+    const int *margv = call_args(nt, id, &margc);
+    int run = 0;
+    for (int i = 0; i < margc && !run; i++) run = !face_arg_plain(c, margv[i]);
+    if (run) {
+      if (rs != bx && rs != hb) {
+        int th = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        emit_root_rbval(g_pre, th, rs, "\n");
+        snprintf(bx, sizeof bx, "_t%d", th);
+        rs = bx;
+      }
+      argov0 = g_argov.n;
+      emit_args_in_source_order(c, margv, margc, g_pre);
+    }
+  }
   emit_indent(g_pre, g_indent);
   switch (kind) {
     /* A String mutator's receiver checks a shared handle's frozen flag
@@ -15960,7 +15998,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nv >= 0) view_pop(c, nv);
   view_pop(c, fv);
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
-  view_unbind(g_argov.n - 1);
+  view_unbind(argov0 >= 0 ? argov0 : g_argov.n - 1);
   const char *call = cb.p ? cb.p : "0";
   /* A typed emitter that declines the call's argument shape answers the
      unresolved gate's raise token, a poly value that never returns: hand it

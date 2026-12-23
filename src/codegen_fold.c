@@ -2291,7 +2291,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     Buf sb; memset(&sb, 0, sizeof sb); emit_iter_step_tail(c, &st, &sb);
     buf_puts(&vb, "sp_poly_to_s("); emit_boxed_text(c, gvt, sb.p, &vb); buf_puts(&vb, ")"); free(sb.p);
   }
-  else if (gvt != TY_STRING && gvt != TY_UNKNOWN) {
+  else if (gvt != TY_STRING && !st.slot) {
     buf_puts(&vb, "sp_poly_to_s("); emit_boxed(c, bb[bn - 1], &vb); buf_puts(&vb, ")");
   }
   else emit_iter_step_tail(c, &st, &vb);
@@ -13964,6 +13964,8 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
   /* an Integer or Float parameter that holds its nil takes the element
      with it; a plain one the checked conversion */
   if (oint_kind(pt) && !(sp && slot_is_oint(sp))) buf_printf(&eb, "%s(%s)", pt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", raw);
+  /* (a String handle's: a program object by its #to_str, sp_poly_param_strbuf) */
+  else if (pt == TY_STRING && pt_h) buf_printf(&eb, "sp_poly_param_strbuf(%s)", raw);
   /* (a parameter a signature types asserts it, as a splat's element passed to it does: emit_boxed_param_arg;
      not an Integer or Float one that holds its nil, whose slot takes the element as it is, nil and all) */
   else if (sp && sp->rbs_seeded && !ty_is_untyped(pt) && !(oint_kind(pt) && slot_is_oint(sp))) emit_boxed_param_arg(c, sp, repr_rendered(c, pt, pt_h), m->pnames[i], raw, &eb);

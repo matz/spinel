@@ -172,6 +172,8 @@ void *ruby_xrealloc2(void *, size_t, size_t);
 #define ALLOC(type) ((type *)ruby_xmalloc(sizeof(type)))
 #define ZALLOC_N(type,n) ((type *)ruby_xcalloc((size_t)(n),sizeof(type)))
 #define ZALLOC(type) ZALLOC_N(type,1)
+#define MEMCPY(to, from, type, n) memcpy((to), (from), sizeof(type) * (size_t)(n))
+#define MEMMOVE(to, from, type, n) memmove((to), (from), sizeof(type) * (size_t)(n))
 #define REALLOC_N(var,type,n) ((var)=(type *)ruby_xrealloc2((void *)(var),(size_t)(n),sizeof(type)))
 void *sp_cext_allocv(VALUE *, size_t, size_t);
 #define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
@@ -240,6 +242,12 @@ long sp_cext_string_len(VALUE);
 #define RSTRING_PTR(v) sp_cext_string_ptr(v)
 #define RSTRING_LEN(v) sp_cext_string_len(v)
 #define RSTRING_END(v) (RSTRING_PTR(v) + RSTRING_LEN(v))
+#define RSTRING_GETMEM(str, ptrvar, lenvar) \
+    do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
+/* characters of a UTF-8 String, bytes of a binary one; nil out of range */
+VALUE rb_str_substr(VALUE, long, long);
+VALUE rb_str_replace(VALUE, VALUE);
+VALUE rb_str_dup(VALUE);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */

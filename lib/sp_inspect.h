@@ -159,6 +159,11 @@ static inline void sp_poly_recur_drop_kind(int kind) {
    frame the runtime pushed for the same object or pair -- sp_poly_eql on two
    Sets reaches Set#== through the user hook -- is not mistaken for the Set
    walk's. */
+/* Comparable#== on a pair (sp_poly_cmp_eq): CRuby's cmp_equal runs `<=>`
+   under rb_exec_recursive_paired_outer, so a `<=>` that asks `==` of the
+   same pair again unwinds to the outermost one, which answers false. The
+   frame's hash_next holds that call's catch tag. */
+#define SP_POLY_RECUR_CMP_EQ      16
 #define SP_POLY_RECUR_SET_INSPECT 7
 #define SP_POLY_RECUR_SET_EQ      8
 #define SP_POLY_RECUR_SET_FLATTEN 9
@@ -175,6 +180,10 @@ static inline void sp_poly_recur_drop_kind(int kind) {
    non-local return restores it automatically */
 #define SP_POLY_RECUR_BHOOK       14
 #define SP_POLY_RECUR_FROZEN      15
+/* a pair of Hashes or Arrays a reopened <=> is comparing (sp_poly_cmp): the
+   same pair met again inside it -- its builtin fallback before the def --
+   compares as the builtin, while another pair still asks the method */
+#define SP_POLY_RECUR_BCMP_PAIR   16
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

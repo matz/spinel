@@ -209,7 +209,10 @@ module Fluxpinel
         end
         wants.each do |want|
           place = places[want.file]
-          found = place.locate.nodes(want.line, want.kind, want.name).filter_map { |node| want.rule.rewrite(node, place) }
+          found = place.locate.nodes(want.line, want.kind, want.name).filter_map do |node|
+            edit = want.rule.rewrite(node, place)
+            edit && [node, edit]
+          end
           return [nil, "the rewrite does not find the #{want.name} of #{want.label}"] if found.empty?
           # The place has no column. One of the nodes can be a call that
           # spinel compiles (a method of the program with that name), and
@@ -218,9 +221,18 @@ module Fluxpinel
             return [nil, "#{want.label} has #{found.size} calls of #{want.name}, " \
                          "and spinel does not tell which one it refuses"]
           end
-          edit = found.first
+          node, edit = found.first
           return [nil, "#{want.label}: #{edit.reason}"] if edit.is_a?(Skip)
           edits[want.file] << [edit, want.line]
+          # the nodes that change with the node (rules.rb)
+          next unless want.rule.respond_to?(:also)
+          want.rule.also(node, place).each do |more, line|
+            if more.is_a?(Skip)
+              edit.note = [edit.note, "the send of line #{line} stays compiled: #{more.reason}"].compact.join("; ")
+            else
+              edits[want.file] << [more, line]
+            end
+          end
         end
         given = first ? consts(stage) : {}
         parts = (edits.keys | given.keys).flat_map do |file|

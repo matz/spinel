@@ -1606,6 +1606,26 @@ static int io_select_timeout_numeric(Compiler *c, int node) {
 }
 int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
+  /* `select(*rest)`: the arguments are the elements of the splatted Array, up to four */
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+    int sa = ++g_tmp, tm = ++g_tmp, ar[3], vl[3];
+    buf_printf(b, "({ sp_PolyArray *_t%d = sp_poly_to_poly_array(", sa);
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, "); SP_GC_ROOT(_t%d); if (_t%d->len < 1 || _t%d->len > 4) sp_raise_arity(_t%d->len, 1, 4, 0); ", sa, sa, sa, sa);
+    /* the timeout is checked ahead of the arrays, as in the boxed branch below */
+    buf_printf(b, "double _t%d = _t%d->len > 3 && _t%d->data[3].tag != SP_TAG_NIL ? sp_io_select_interval(_t%d->data[3]) : -1.0; ",
+               tm, sa, sa, sa);
+    for (int k = 0; k < 3; k++) {
+      vl[k] = ++g_tmp; ar[k] = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = _t%d->len > %d ? _t%d->data[%d] : sp_box_nil(); "
+                    "sp_PolyArray *_t%d = _t%d.tag == SP_TAG_NIL ? NULL : "
+                    "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id) ? sp_poly_to_poly_array(_t%d) : "
+                    "(sp_bm_arg_mismatch(_t%d, \"Array\"), (sp_PolyArray *)NULL); SP_GC_ROOT(_t%d); ",
+                 vl[k], sa, k, sa, k, ar[k], vl[k], vl[k], vl[k], vl[k], vl[k], ar[k]);
+    }
+    buf_printf(b, "sp_io_select(_t%d, _t%d, _t%d, _t%d); })", ar[0], ar[1], ar[2], tm);
+    return 1;
+  }
   int direct = 1;
   for (int k = 0; k < 3 && k < argc; k++)
     if (!io_select_arg_direct(c, argv[k])) direct = 0;

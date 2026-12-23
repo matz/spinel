@@ -1,0 +1,24 @@
+"b"
+20
+[1]
+"ab"
+[2, 1]
+"axbc"
+[:z]
+1
+20
+30
+"b"
+20
+98
+"ab"
+"xobj<Bar>"
+"xown"
+true
+false
+["a-", "-b"]
+20
+20
+20
+20
+#<TypeError: no implicit conversion from nil to integer>

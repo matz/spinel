@@ -217,9 +217,14 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
 
 /* The block of C that to_enum's method yields to: each value goes to the
    Enumerator, as `y << v` does */
+/* (several values are marked as one step's, for next_values) */
 static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
   (void)ctx;
-  return sp_Fiber_yield(fx_fiber_pack(argc, argv));
+  if (argc < 2) return sp_Fiber_yield(fx_fiber_pack(argc, argv));
+  sp_PolyArray *a = sp_PolyArray_new_pack();
+  SP_GC_ROOT(a);
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  return sp_Fiber_yield(sp_box_poly_array(a));
 }
 
 /* Kernel#to_enum(meth = :each, *args, **kw) and enum_for: an Enumerator
@@ -296,6 +301,7 @@ static void fx_regroup_size_scan(void *p) {
   if (s->src) sp_gc_mark(s->src);
 }
 
+static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv);
 static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
   (void)argc;
   (void)args;
@@ -360,7 +366,7 @@ static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
 static int fx_is_size_proc(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_PROC || !v.v.p) return 0;
   const sp_Proc *p = (const sp_Proc *)v.v.p;
-  return p->fn == (void *)fx_toenum_size_fn || p->fn == (void *)fx_regroup_size_fn;
+  return p->fn == (void *)fx_toenum_size_fn || p->fn == (void *)fx_regroup_size_fn || p->fn == (void *)fx_recv_size_fn;
 }
 
 /* Enumerator#size of an Enumerator carrying a Fluxpinel size proc (from
@@ -433,11 +439,66 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, size);
   SP_GC_ROOT(e);
   sp_enum_with_src(e, recv, label);
+  e->yields_pair = SP_PAIR_PACKED;
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
 
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   return fx_to_enum_b(recv, argc, argv, NULL);
+}
+
+/* Enumerator#size of a blockless call: the size of the receiver, or of the Enumerator under a with_index */
+static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
+  (void)argc; (void)argv;
+  sp_RbVal r = ((FxFiberData *)cap)->recv, n;
+  if (fx_is_range(r)) {
+    const sp_Range *g = (const sp_Range *)r.v.p;
+    if (g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if (g->noend || (g->fe && g->fend == HUGE_VAL)) n = sp_box_float(HUGE_VAL);
+    else {
+      sp_int c = g->last - g->first + (g->excl ? 0 : 1);
+      n = sp_box_int(c > 0 ? c : 0);
+    }
+  } else n = fx_send(r, "size", 0, NULL);
+  sp_proc_ret_set(n);
+  return 0;
+}
+
+static void fx_recv_size_attach(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_RbVal size = sp_box_proc(sp_proc_new((void *)fx_recv_size_fn, e->gen_cap, sp_bm_cap_scan));
+  sp_gc_wb(e);
+  e->size = size;
+}
+
+/* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
+  SP_GC_ROOT_RBVAL(recv);
+  SP_GC_ROOT_RBVAL(memo);
+  sp_RbVal meth = sp_box_sym(sp_sym_intern("each_with_object"));
+  sp_RbVal e = fx_to_enum(recv, 1, &meth);
+  SP_GC_ROOT_RBVAL(e);
+  sp_Enumerator *en = (sp_Enumerator *)e.v.p;
+  sp_PolyArray_push(((FxFiberData *)en->gen_cap)->args, memo);
+  sp_enum_set_insp(en, recv, SPL("each_with_object"), 1, memo);
+  if (sized) fx_recv_size_attach(en);
+  return e;
+}
+
+/* with_index and each_with_index with no block on the Enumerator of an each_with_object, which does not
+   read what the block answers: an Enumerator of that call, so that each with a block answers the object */
+static int fx_memo_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!strcmp(name, "with_index") ? argc > 1 || (argc == 1 && argv[0].tag != SP_TAG_INT)
+      : strcmp(name, "each_with_index") || argc)
+    return 0;
+  const FxFiberData *d = fx_toenum_data(r);
+  while (d && (!strcmp(d->meth, "with_index") || !strcmp(d->meth, "each_with_index"))) d = fx_toenum_data(d->recv);
+  if (!d || strcmp(d->meth, "each_with_object")) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
+  *out = fx_to_enum(r, argc + 1, args);
+  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
 }
 
 /* ---- the class methods ---- */

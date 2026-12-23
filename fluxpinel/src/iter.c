@@ -314,6 +314,23 @@ static sp_RbVal fx_collect_done(int k, sp_PolyArray *acc) {
 
 static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out);
 
+/* each_with_object with no block: the Enumerator of enum_for, which calls the method when a block reaches
+   it. Not taken: a lazy Enumerator, whose own is lazy, and an Array, Hash or Range with an each of the
+   program */
+static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!FX_IS("each_with_object")) return 0;
+  int own = fx_is_fx_object(r);
+  /* (CRuby's Lazy answers a lazy one) */
+  if (own)
+    for (const FxClass *k = fx_lookup_class(r); k; k = k->super)
+      if (!strcmp(k->name, "Enumerator::Lazy")) return 0;
+  if ((fx_is_array(r) || fx_is_hash(r) || fx_is_range(r)) && fx_find_hook(r, "each")) return 0;
+  if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+  int sized = !own || fx_record_of(fx_class_of(r)) || fx_find_hook(r, "size");
+  *out = fx_to_enum_memo(r, argv[0], sized);
+  return 1;
+}
+
 /* A collector with no block: an Enumerator over the elements that
    remembers the method, so that with_index, with_object and each collect
    as the method does (fx_seq_iter). */
@@ -540,6 +557,9 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = fx_to_enum(r, argc + 1, args);
     return 1;
   }
+  if ((fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR)) &&
+      fx_blockless_memo(r, name, argc, argv, out))
+    return 1;
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyArray *a = fx_seq_array(r);
@@ -1501,6 +1521,9 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) ||
       (!fx_data_enum_to_h(r, name) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
     return 0;
+  if (!blk && fx_blockless_memo(r, name, argc, argv, out)) return 1;
+  /* (an Enumerator of the Array of the values would not be one over r) */
+  if (!blk && FX_IS("each_with_object")) return 0;
   SP_GC_ROOT_RBVAL(r);
   FxEnumWalk w = { .mode = FX_EN_COLLECT, .limit = -1, .arg = sp_box_nil(), .found = sp_box_nil() };
   w.acc = sp_PolyArray_new();
@@ -1889,6 +1912,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
               (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
       fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
     return 1;
+  if (!blk && fx_memo_chain(r, name, argc, argv, out)) return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {

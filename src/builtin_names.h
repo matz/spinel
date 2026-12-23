@@ -346,6 +346,7 @@ static inline int is_match_p_name(const char *n) { return n && sp_streq(n, "matc
 int is_record_class_builder(const char *recv, const char *meth); /* Struct.new, Data.define */
 int is_data_class_builder(const char *recv, const char *meth);   /* Data.define */
 int is_record_class_cmethod(const char *n, int data); /* new [] members inspect keyword_init? (not on a Data class) */
+const char *record_class_cmethod_name(int i, int data); /* the i-th of them beyond new and inspect, NULL after the last */
 static inline int is_record_class_cmethod_with_args(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "[]")); } /* new [] */
 static inline int is_record_block_self_cmethod(const char *n) { return n && (sp_streq(n, "members") || sp_streq(n, "keyword_init?")); } /* members keyword_init? */
 int is_class_new(const char *recv, const char *meth); /* Class.new */
@@ -834,6 +835,7 @@ int builtin_every_object_answers(const char *m, int cmeth); /* Object's own, Ker
 const char *builtin_class_name_of_id(int id);   /* the builtin class of cls_id id, NULL for none */
 int builtin_class_id_answers(int id, const char *m, int cmeth); /* the builtin class of cls_id id, or one above it, has m (cmeth: a class method) */
 int core_class_value_answers(const char *cls, const char *m); /* CRuby's core class or module cls (or "Class#"/"Module#": every one) answers m as a value */
+const char *core_class_value_name_next(const char *cls, int *it); /* those names of cls, one at each ask, from *it = 0; NULL after the last */
 int core_class_value_name_any(const char *m); /* some core class or module answers m as a value */
 /* One builtin class or module's row of CRuby's own method tables
    (builtin_method_tables.inc, generated): its own instance method names

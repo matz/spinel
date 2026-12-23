@@ -245,6 +245,7 @@ struct LoadRecord {
   unsigned char file_load_public;       /* lr_private_file_load's memo: 1 nothing may make Kernel's load / require public, nor give a constant a value by a name the source does not spell; 2 something may */
   char **reopens; int nreopens, creopens;   /* the builtin classes and modules a header of the program reopens, sorted (lr_reopens_take) */
   char **refl; int nrefl, crefl;        /* the names a reflection reader of the source names, sorted (lr_refl_take) */
+  char **body_word; int nbody_word, cbody_word, body_word_any; long body_word_nt;   /* the names a method body undefines, hides or defines, whichever class's, _any one the source does not tell; of node table version _nt - 1 (elab_side_may_undef) */
   char **refl_table[2]; int nrefl_table[2], crefl_table[2];   /* ...those a reader that answers from the table names, by the side it reports (lr_refl_sides) */
   char **refl_cell; int nrefl_cell, crefl_cell;      /* ...a respond_to? the version cells may answer */
   char **refl_capt; int nrefl_capt, crefl_capt;      /* ...a Method's maker that takes the entry, as a call */
@@ -13833,6 +13834,54 @@ int elab_method_body_word(Compiler *c, const char *name, int sg) {
   }
   return *m == 2;
 }
+/* (the names of an undef, a visibility word or a definer in a method body, id, into r's list) */
+static void lr_body_word_add(Compiler *c, LoadRecord *r, int id, const int *av, int ac) {
+  if (elab_point_of(c, id).region >= 0) return;
+  for (int i = 0; i < ac; i++) {
+    const char *nm = vis_arg_name(c->nt, av[i]);
+    if (nm) lr_refl_list(r, &r->body_word, &r->nbody_word, &r->cbody_word, nm);
+    else if (nt_kind(c->nt, av[i]) != NK_DefNode) r->body_word_any = 1;
+  }
+}
+static int lr_body_words(Compiler *c, LoadRecord *r, const char *name) {
+  if (r->body_word_nt != (long)c->nt->version + 1) {
+    int n = 0;
+    for (int i = 0; i < r->nbody_word; i++) free(r->body_word[i]);
+    r->nbody_word = r->body_word_any = 0;
+    r->body_word_nt = (long)c->nt->version + 1;
+    static const char *const words[] = { "undef_method", "private", "protected", "public", "private_class_method", "public_class_method",
+                                         "define_method", "define_singleton_method", "alias_method", "attr_reader", "attr_accessor", NULL };
+    for (int w = 0; words[w]; w++)
+      for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+        const int *av = nt_call_args(c->nt, id, &n);
+        lr_body_word_add(c, r, id, av, w >= 6 && w <= 8 && n > 1 ? 1 : n);
+      }
+    NT_FOREACH_KIND(c->nt, NK_DefNode, d) {
+      const char *nm = nt_str(c->nt, d, "name");
+      if (nm && d < r->n && r->at[d] >= 0 && elab_point_of(c, d).region < 0) lr_refl_list(r, &r->body_word, &r->nbody_word, &r->cbody_word, nm);
+    }
+    NT_FOREACH_KIND(c->nt, NK_AliasMethodNode, a) {
+      int an = nt_ref(c->nt, a, "new_name");
+      if (an >= 0) lr_body_word_add(c, r, a, &an, 1);
+    }
+    NT_FOREACH_KIND(c->nt, NK_UndefNode, u) {
+      const int *av = nt_arr(c->nt, u, "names", &n);
+      lr_body_word_add(c, r, u, av, n);
+    }
+    if (r->nbody_word > 1) qsort(r->body_word, (size_t)r->nbody_word, sizeof *r->body_word, lr_name_cmp);
+  }
+  return r->body_word_any || lr_refl_has(r->body_word, r->nbody_word, name);
+}
+/* May an undef take `name` from class cls's class side: a version on its chain, or one a method body runs? */
+static int lr_side_may_undef(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  ElabVersion vs[8];
+  if (!r || !r->recorded || !name || cls < 0) return 0;
+  if (lr_body_words(c, r, name)) return 1;
+  int n = elab_chain_versions(c, cls, 1, name, vs, 8);
+  for (int i = 0; i < n && i < 8; i++) if (!vs[i].v || vs[i].v->kind == LR_UNDEF) return 1;
+  return n < 0 || n > 8;
+}
 int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int desc) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded && name && cls >= 0 ? lr_vers(r, name) : NULL;
@@ -21072,6 +21121,37 @@ int elab_cmethod_before_call(Compiler *c, int id, int cls, const char *name) {
   int from = w.from.seq > bl ? w.from.seq : bl, lo = from + 1, hi = w.to.seq;
   while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, from, mid) > 0) hi = mid; else lo = mid + 1; }
   return lr_search_found(c, cls, 1, name, -1, (LoadPoint){ w.from.region, lo - 1, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;
+}
+/* Has an undef taken `name` from class cls's class side wherever call id may run? (The first statement that may run code of the program's, from where the call may first run on the class
+   on, comes after each undef.) */
+static int lr_undef_before_call(Compiler *c, int id, int cls, const char *name) {
+  ElabWindow w;
+  ElabVersion vs[8];
+  if (cls < 0 || elab_call_window(c, id, &w) != ELAB_YES || w.never || w.from.region < 0) return 0;
+  LoadRecord *r = c->lrec;
+  int nv = elab_chain_versions(c, cls, 1, name, vs, 8), bl = lr_live_from(c, cls, 1, w.from.region);
+  if (nv < 1 || nv > 8 || bl < 0) return 0;
+  /* (what a class's header runs, its superclass's expression, runs before the class is there) */
+  const LrClass *kc = lr_class(r, cls);
+  if (w.from.seq <= bl && kc && kc->nopen && nt_kind(c->nt, kc->open[0].node) == NK_ClassNode && elab_point_of(c, kc->open[0].node).seq == bl &&
+      !lr_class_hook(c, "inherited", 1)) bl++;
+  int from = w.from.seq > bl ? w.from.seq : bl, lo = from + 1, hi = w.to.seq;
+  while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, from, mid) > 0) hi = mid; else lo = mid + 1; }
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (!v || v->kind != LR_UNDEF || v->may || v->body) return 0;
+    /* (nor one a branch, a loop, an iterator's block or a rescued begin around its class body may skip) */
+    const LrStmt *st = lr_stmt_of(r, v->node);
+    if (!st || st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
+    LoadPoint p = elab_point_of(c, v->node);
+    if (p.region != w.from.region || p.seq >= lo) return 0;
+  }
+  return 1;
+}
+/* See analyze.h. */
+int elab_cside_undef_at(Compiler *c, int id, int cls, const char *name) {
+  if (!lr_side_may_undef(c, cls, name)) return ELAB_UNDEF_NONE;
+  return id >= 0 && !lr_body_words(c, c->lrec, name) && lr_undef_before_call(c, id, cls, name) ? ELAB_UNDEF_RAN : ELAB_UNDEF_MAY;
 }
 /* Is statement n of a class body a def, or an attr_* of literal names, an include or a visibility word on constants and
    literal names, which runs no code of the program's? */
@@ -32737,7 +32817,8 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nrefl_cell; i++) free(r->refl_cell[i]);
   for (int i = 0; i < r->nrefl_capt; i++) free(r->refl_capt[i]);
   for (int i = 0; i < r->nrefl_maker; i++) free(r->refl_maker[i]);
-  free(r->refl_cell); free(r->refl_capt); free(r->refl_maker);
+  for (int i = 0; i < r->nbody_word; i++) free(r->body_word[i]);
+  free(r->refl_cell); free(r->refl_capt); free(r->refl_maker); free(r->body_word);
   sp_strset_free_owned(&r->literal_ids);
   sp_strint_free_owned(&r->eval_ids);
   free(r->eval_sites);

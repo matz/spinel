@@ -504,6 +504,12 @@ int is_record_class_cmethod(const char *n, int data) {
   return bn_has(n, BN_RECORD_CLASS_CMETHOD) || (!data && sp_streq(n, "keyword_init?"));
 }
 
+/* See builtin_names.h. */
+const char *record_class_cmethod_name(int i, int data) {
+  static const char *const names[] = { "[]", "members", "keyword_init?", NULL };
+  return i < 0 || i > 2 || (data && i == 2) ? NULL : names[i];
+}
+
 /* Class.new: the builder of an anonymous class */
 int is_class_new(const char *recv, const char *meth) { return is_new_name(meth) && is_class_const_name(recv); }
 /* Module.new: the builder of an anonymous module */
@@ -1584,6 +1590,14 @@ int core_class_value_answers(const char *cls, const char *m) {
   }
   CoreSingletonRow key = { cls, m };
   return bsearch(&key, rows, N, sizeof rows[0], csm_cmp) != NULL;
+}
+/* See builtin_names.h. */
+const char *core_class_value_name_next(const char *cls, int *it) {
+  while (cls && core_singleton_methods[*it].cls) {
+    const CoreSingletonRow *r = &core_singleton_methods[(*it)++];
+    if (sp_streq(r->cls, cls)) return r->m;
+  }
+  return NULL;
 }
 /* See builtin_names.h. */
 static SpStrSet csm_mname_set;

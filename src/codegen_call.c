@@ -18023,6 +18023,11 @@ static void class_value_name(void *ud, const char *name, int vis) {
   const ClassValueNames *o = ud;
   if (!name_is_synth_method(o->c, name)) class_value_name_once(vis == SP_VIS_PUBLIC ? o->b : o->priv, o->seen, name);
 }
+/* the same for one class k has from a builtin, in neither list where an undef_method may take it away */
+static void class_value_builtin_name(ClassValueNames *o, int k, const char *name) {
+  int vis = cplan_class_builtin_vis(o->c, k, name);
+  if (vis >= 0) class_value_name_once(vis == SP_VIS_PUBLIC ? o->b : o->priv, o->seen, name);
+}
 void class_value_responds_runtime(int tv, Buf *b) {
   buf_printf(b, " || sp_class_value_responds(_t%d, _n%d, _a%d)", tv, tv, tv);
 }
@@ -18090,6 +18095,13 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
     memset(&seen, 0, sizeof seen);
     ClassValueNames cvn = { c, &nb, &pb, &seen };
     cplan_list_candidates(c, k, CT_CMETHOD, class_value_name, &cvn);
+    /* and those it has from the builtin class above it (String.try_convert) or as a record class (members) */
+    const char *above = cplan_class_builtin_above(c, k), *bn;
+    for (int it = 0; (bn = core_class_value_name_next(above, &it)); )
+      class_value_builtin_name(&cvn, k, bn);
+    int record = is_module ? 0 : class_struct_kind(c, k);
+    for (int i = 0; record && (bn = record_class_cmethod_name(i, record == 2)); i++)
+      class_value_builtin_name(&cvn, k, bn);
     free(seen.p);
     /* a class with no names of its own answers by the default's; a module
        answers neither Class's own methods nor the reopening's */

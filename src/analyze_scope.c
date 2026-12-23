@@ -11776,6 +11776,18 @@ static int class_declares_member(Compiler *c, int ci, const char *name) {
          !elab_removes_name(c, ci, name) && !class_removes_unread(c, ci);
 }
 
+/* Is src, a module's copy of a method of another module, of a module that the module whose own method the class's
+   earlier copy own copies brings (so that module sits behind it among the class's ancestors already)? */
+static int mixin_def_module(Compiler *c, Scope *src);
+static int include_copy_behind_own(Compiler *c, int own, Scope *src) {
+  int om = mixin_def_module(c, &c->scopes[own]), dm = mixin_def_module(c, src);
+  if (om < 0 || dm < 0 || om == dm) return 0;
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  int r = mixin_brings(c, om, dm, seen);
+  free(seen);
+  return r;
+}
+
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -11929,6 +11941,15 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       own = -1, guarded = 0, vguard = prev;
     }
     else if (prev >= 0 && !c->scopes[prev].shadow && sp_streq(c->scopes[prev].name, src->name)) own = -1, guarded = 0;
+    else if (own >= 0 && c->scopes[own].is_include_copy && !src->shadow && src->is_include_copy &&
+             include_copy_behind_own(c, own, src)) {
+      /* (the module's copy is of a method of a module the earlier copy's own module includes: that module is among
+         the ancestors already, behind the earlier module, so this include adds it nowhere, and the earlier copy stays
+         in front: `include EarlierLabel; include LaterLabel`, both including SharedLabel, where only EarlierLabel
+         overrides its method) */
+      src->is_transplanted_source = 1;
+      continue;
+    }
     else if (own >= 0 && c->scopes[own].is_include_copy) {
       /* An earlier include of another module put this name here. Ruby's MRO
          puts the LAST include first, so this module supersedes it: rename

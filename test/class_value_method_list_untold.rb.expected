@@ -1,0 +1,3 @@
+during the load: NotImplementedError: spinel: instance_methods of Reopened held in a value, whose methods a definition that may not have run changes, is not supported
+settled: [:only]
+in a handler: NotImplementedError: spinel: public_instance_methods of Grown held in a value, whose methods a definition that may not have run changes, is not supported

@@ -20,6 +20,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include "sp_marshal.h"   /* sp_marshal_vt -- the instance lives here (always linked) */
+SP_TLS int sp_sig_fault_unsafe = 0;
 void sp_str_lcache_clear(void);   /* lib/sp_alloc.c: this thread's string-length cache */
 /* ---- Globals shared with the generated TU (declared extern in sp_gc.h) ---- */
 SP_TLS void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */
@@ -102,6 +103,9 @@ const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
 int (*sp_obj_conv_fn)(int cls_id, void *p, int which, sp_RbVal *out) = NULL;
 const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;
 int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
+int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
+sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;
+void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b) = NULL;
 int (*sp_blank_slate_fn)(int cls_id, const char *m) = NULL;
 int (*sp_cls_visible_fn)(int cls_id) = NULL;
 int (*sp_cls_reopen_fn)(int bid) = NULL;
@@ -406,11 +410,11 @@ static void sp_gc_mark_spill_n(int out) {
   int i = 0, added = 0;
   int bot = sp_gc_mark_bot;
   sp_gc_mk_chunk *head = NULL, *tail = NULL;
-  pthread_mutex_lock(&sp_gc_mk_lock);
+  sp_mutex_rt_lock(&sp_gc_mk_lock);
   while (i < out) {
     sp_gc_mk_chunk *c = sp_gc_mk_free;
     if (c) sp_gc_mk_free = c->next;
-    else { pthread_mutex_unlock(&sp_gc_mk_lock); c = (sp_gc_mk_chunk *)malloc(sizeof *c); if (!c) sp_oom_die(); pthread_mutex_lock(&sp_gc_mk_lock); }
+    else { sp_mutex_rt_unlock(&sp_gc_mk_lock); c = (sp_gc_mk_chunk *)malloc(sizeof *c); if (!c) sp_oom_die(); sp_mutex_rt_lock(&sp_gc_mk_lock); }
     int n = out - i; if (n > SP_GC_MK_CHUNK) n = SP_GC_MK_CHUNK;
     memcpy(c->obj, sp_gc_mark_stack + bot + i, (size_t)n * sizeof(void *)); c->n = n; i += n;
     c->next = head; head = c;
@@ -422,7 +426,7 @@ static void sp_gc_mark_spill_n(int out) {
     sp_gc_ph_mk_spills += (unsigned long long)added;
     SP_ATOMIC_FETCH_ADD(&sp_gc_mk_nwork, added, __ATOMIC_RELEASE);
   }
-  pthread_mutex_unlock(&sp_gc_mk_lock);
+  sp_mutex_rt_unlock(&sp_gc_mk_lock);
   sp_gc_mark_bot = bot + out;
   if (sp_gc_mark_bot == sp_gc_mark_top) sp_gc_mark_bot = sp_gc_mark_top = 0;
 }
@@ -466,16 +470,16 @@ static int sp_gc_mark_take(void) {
   if (SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) == 0) return 0;
   if (SP_UNLIKELY(sp_gc_mark_top + SP_GC_MK_CHUNK > sp_gc_mark_cap))
     sp_gc_mark_stack_reserve(sp_gc_mark_top + SP_GC_MK_CHUNK);
-  pthread_mutex_lock(&sp_gc_mk_lock);
+  sp_mutex_rt_lock(&sp_gc_mk_lock);
   sp_gc_mk_chunk *c = sp_gc_mk_work;
-  if (!c) { pthread_mutex_unlock(&sp_gc_mk_lock); return 0; }
+  if (!c) { sp_mutex_rt_unlock(&sp_gc_mk_lock); return 0; }
   sp_gc_mk_work = c->next;
   SP_ATOMIC_FETCH_SUB(&sp_gc_mk_nwork, 1, __ATOMIC_RELAXED);
   sp_gc_ph_mk_takes++;
   int n = c->n;
   memcpy(sp_gc_mark_stack + sp_gc_mark_top, c->obj, (size_t)n * sizeof(void *));
   c->next = sp_gc_mk_free; sp_gc_mk_free = c;
-  pthread_mutex_unlock(&sp_gc_mk_lock);
+  sp_mutex_rt_unlock(&sp_gc_mk_lock);
   sp_gc_mark_top += n;
   return 1;
 }
@@ -1284,8 +1288,8 @@ volatile int sp_fin_pending_flag;   /* sp_gc.h: SP_FIN_POLL */
 static int sp_fin_running, sp_fin_exit_armed;
 #ifdef SP_THREADS
 static pthread_mutex_t sp_fin_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FIN_LOCK() pthread_mutex_lock(&sp_fin_lock)
-#define SP_FIN_UNLOCK() pthread_mutex_unlock(&sp_fin_lock)
+#define SP_FIN_LOCK() sp_mutex_rt_lock(&sp_fin_lock)
+#define SP_FIN_UNLOCK() sp_mutex_rt_unlock(&sp_fin_lock)
 #else
 #define SP_FIN_LOCK() ((void)0)
 #define SP_FIN_UNLOCK() ((void)0)
@@ -1421,18 +1425,19 @@ static void sp_fin_after_mark(int full) {
  * registry drops its own. The lock is the finalizer registry's rule: never
  * held across an allocation, so no collection stops a mutator inside it. */
 /* (hid, in a runtime built for C extensions: the table of the names an
-   extension sets without the @, which no Ruby code reads; sp_ivtbl_hidden_put) */
+   extension sets without the @, which no Ruby code reads; sp_ivtbl_hidden_put)
+   (ext: the module a Hash or an Array is extended with, 0 for none; sp_ivtbl_ext_put) */
 #ifdef SP_CEXT
-typedef struct { const void *obj; void *tbl; void *hid; } sp_ivt_ent;
+typedef struct { const void *obj; void *tbl; void *hid; int ext; } sp_ivt_ent;
 #else
-typedef struct { const void *obj; void *tbl; } sp_ivt_ent;
+typedef struct { const void *obj; void *tbl; int ext; } sp_ivt_ent;
 #endif
 static sp_ivt_ent *sp_ivt; static int sp_ivt_cap;   /* and sp_ivt_n, declared above sp_gc_verify_gen_run */
 static int *sp_ivt_ix; static int sp_ivt_icap;   /* entry index + 1; 0 empty; icap a power of two */
 #ifdef SP_THREADS
 static pthread_mutex_t sp_ivt_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_IVT_LOCK() pthread_mutex_lock(&sp_ivt_lock)
-#define SP_IVT_UNLOCK() pthread_mutex_unlock(&sp_ivt_lock)
+#define SP_IVT_LOCK() sp_mutex_rt_lock(&sp_ivt_lock)
+#define SP_IVT_UNLOCK() sp_mutex_rt_unlock(&sp_ivt_lock)
 #else
 #define SP_IVT_LOCK() ((void)0)
 #define SP_IVT_UNLOCK() ((void)0)
@@ -1472,12 +1477,12 @@ static pthread_mutex_t sp_ivt_tables_mu = PTHREAD_MUTEX_INITIALIZER;
 extern void sp_native_enter(void);
 extern void sp_native_leave(void);
 void sp_ivtbl_tables_lock(void) {
-  if (pthread_mutex_trylock(&sp_ivt_tables_mu) == 0) return;
+  if (pthread_mutex_trylock(&sp_ivt_tables_mu) == 0) { sp_sig_fault_unsafe++; return; }
   sp_native_enter();
-  pthread_mutex_lock(&sp_ivt_tables_mu);
+  sp_mutex_rt_lock(&sp_ivt_tables_mu);
   sp_native_leave();
 }
-void sp_ivtbl_tables_unlock(void) { pthread_mutex_unlock(&sp_ivt_tables_mu); }
+void sp_ivtbl_tables_unlock(void) { sp_mutex_rt_unlock(&sp_ivt_tables_mu); }
 #else
 void sp_ivtbl_tables_lock(void) {}
 void sp_ivtbl_tables_unlock(void) {}
@@ -1513,6 +1518,21 @@ void sp_ivtbl_put(const void *obj, void *tbl) {
   if (!obj) return;
   SP_IVT_LOCK();
   sp_ivt_entry(obj)->tbl = tbl;
+  SP_IVT_UNLOCK();
+}
+
+int sp_ivtbl_ext_get(const void *obj) {
+  int ext = 0;
+  SP_IVT_LOCK();
+  if (sp_ivt_n && obj) { int s = sp_ivt_slot(obj); if (sp_ivt_ix[s]) ext = sp_ivt[sp_ivt_ix[s] - 1].ext; }
+  SP_IVT_UNLOCK();
+  return ext;
+}
+
+void sp_ivtbl_ext_put(const void *obj, int ext) {
+  if (!obj) return;
+  SP_IVT_LOCK();
+  sp_ivt_entry(obj)->ext = ext;
   SP_IVT_UNLOCK();
 }
 
@@ -1670,7 +1690,13 @@ static void sp_fd_retired_sweep(void) {
   for (int w = 0; w < SP_FD_RETIRED_LISTS && !sp_fd_nretired; w++) sp_fd_nretired = sp_fd_retired[w].n > 0;
 }
 
+static void sp_gc_collect_body(void);
 void sp_gc_collect(void){
+  sp_sig_fault_unsafe++;
+  sp_gc_collect_body();
+  sp_sig_fault_unsafe--;
+}
+static void sp_gc_collect_body(void){
   /* The previous cycle's sweep may still be running beside the mutators:
      finish it before anything here walks a list or reads a live total. */
   double ph_top0 = sp_gc_ph_on ? sp_gc_stat_now() : 0;

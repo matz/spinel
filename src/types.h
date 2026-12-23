@@ -230,6 +230,10 @@ static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t 
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
 static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }
 static inline int ty_is_nil_void_or_unknown(TyKind t){ return t == TY_NIL || t == TY_UNKNOWN || t == TY_VOID; }
+/* Has the store `recv.attr op= v` makes at the ivar a form of the operator
+   for a slot of type t? An object's, a Time's or a Set's own operator, a
+   String's other than +, and an Array's under a boxed receiver have none. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv);
 static inline int ty_is_num_array(TyKind t)          { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY; }
 static inline int ty_is_prim_array(TyKind t)         { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY; }
 int ty_never_callable(TyKind t);       /* kind can never answer #call */
@@ -241,6 +245,10 @@ int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
    destructured into it. */
 const char *ty_slot_check_fn(TyKind t);
 TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
+/* What an arithmetic operator (`+ - * / %`) answers for two unboxed Integer,
+   Float, Rational or Complex operands; TY_UNKNOWN for any other pair, and for
+   a Complex `%`, which has none. */
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b);
 /* Can a seeded fold (sum(seed), inject(seed, :op)) keep the element's C type?
    Ruby's accumulator is the SEED's object and every step is the seed's own
    operator, so only a seed of the element's own class stays in that slot --

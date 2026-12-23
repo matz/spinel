@@ -1087,15 +1087,11 @@ static int sd_call(Compiler *c, int id) {
   }
   /* an attribute reader or writer of an instance variable */
   { size_t l = strlen(callee);
-    char iv[300];
-    if (l > 1 && callee[l - 1] == '=' && l < sizeof iv - 2) {
-      snprintf(iv, sizeof iv, "@%.*s", (int)(l - 1), callee);
-      if (am) sd_or(&g_sd.vars, iv, am);
+    if (l > 1 && callee[l - 1] == '=') {
+      if (am) sd_or(&g_sd.vars, ivar_name_of(name_keep(callee, l - 1)), am);
     }
-    else if (l < sizeof iv - 2 && !argc) {
-      snprintf(iv, sizeof iv, "@%s", callee);
-      mask |= sd_get(&g_sd.vars, iv);
-    } }
+    else if (!argc) mask |= sd_get(&g_sd.vars, ivar_name_of(callee));
+  }
   /* a Struct or Data member is the argument its object is made from */
   if (sp_streq(callee, "new") || sp_streq(callee, "[]")) mask |= am;
   if (!sd_safe_name(callee)) {
@@ -1114,11 +1110,11 @@ static int sd_call(Compiler *c, int id) {
     int bv = sd_tm(c, blk);
     { int bb = nt_ref(nt, blk, "body"); if (bb >= 0) mask |= sd_breaks(c, bb); }
     /* the block's value is the call's where the method is no def of the
-       program with a body the pass reads (then, catch, Array.new, fetch,
+       program with a body the pass reads, or is one that yields (then, catch, Array.new, fetch,
        sum, ...), except for the builtins whose result is not it */
-    int own = 0;
-    for (int si = an_scopes_named_first(c, callee); si >= 1 && !own; si = an_scopes_named_next(c, callee, si))
-      if (c->scopes[si].def_node >= 0) own = 1;
+    int own = 0, yd = 0;
+    for (int si = an_scopes_named_first(c, callee); si >= 1; si = an_scopes_named_next(c, callee, si))
+      if (c->scopes[si].def_node >= 0) { if (c->scopes[si].yields) yd = 1; else own = 1; }
     static const char *const noflow[] = {
       "each", "each_with_index", "each_pair", "each_key", "each_value", "each_char", "each_line", "each_byte",
       "times", "upto", "downto", "step", "tap", "loop", "any?", "all?", "none?", "one?", "count", "find_index",
@@ -1126,7 +1122,7 @@ static int sd_call(Compiler *c, int id) {
       "define_method", "define_singleton_method", "at_exit", "lambda", "proc", NULL };
     int nf = 0;
     for (int i = 0; noflow[i] && !nf; i++) nf = sp_streq(callee, noflow[i]);
-    if (!own && !nf) mask |= bv;
+    if (yd || (!own && !nf)) mask |= bv;
   }
   /* the object an each_with_object or an inject with a start value answers */
   if (argc >= 1 && (sp_streq(callee, "each_with_object") || sp_streq(callee, "inject") || sp_streq(callee, "reduce"))) mask |= am_each[0];
@@ -1325,7 +1321,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
   TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
-    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt; s->ret_rbs_type_nilable = ret_nilable != 0;
     /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
        carries nil as NULL, so the seed has to record it or the implicit
        nil arm returns the empty string instead (#4250). */
@@ -2162,8 +2158,8 @@ void apply_inline_rbs(Compiler *c) {
           const char *sym = nt_str(nt, av[j], "value");
           if (nt_kind(nt, av[j]) != NK_SymbolNode || !sym) continue;
           nsym++;
-          char ivn[300];
-          snprintf(ivn, sizeof ivn, "@%s", sym);
+          const char *ivn = NULL;
+          ivn = ivar_name_of(sym);
           if (!inline_pin_agrees(c, NULL, ci, ivn, ivt, NULL, where, 0)) continue;
           seed_class_ivar(c, ci, ivn, ivt);
           inline_pin_record(c, NULL, ci, ivn, ivt, NULL, where, head);
@@ -3012,6 +3008,23 @@ static int seed_call_target_strict(Compiler *c, int id, const char *name) {
   return -1;
 }
 
+/* A computed class's new binds its arguments to every compatible
+   initializer. Only a call that actually selects this class can contradict
+   its seed. Direct calls remain subject to the checks below. */
+static int speculative_new_widening(Compiler *c, const LocalVar *lv) {
+  const NodeTable *nt = c->nt;
+  int w = lv->why.node;
+  if (w < 0) return 0;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) continue;
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    for (int a = 0; a < argc; a++)
+      if (argv[a] == w) return seed_call_target_strict(c, id, "new") < 0;
+  }
+  return 0;
+}
+
 typedef struct { int cid; const char *nm; } StrictIvarMark;
 
 static void strict_ivar_mark_add(StrictIvarMark **marks, int *nmarks, int cid, const char *nm) {
@@ -3108,10 +3121,9 @@ static void strict_rbs_check_ivars(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver");
       if (!nm || recv < 0) continue;
       int an; const int *argv = nt_call_args(nt, id, &an);
-      char base[256];
-      if (an == 1 && argv && setter_base_name(nm, base, sizeof base)) {
-        char ivn[sizeof base + 1];
-        snprintf(ivn, sizeof ivn, "@%s", base);
+      const char *base = NULL;
+      if (an == 1 && argv && (base = setter_base(nm))) {
+        const char *ivn = ivar_name_of(base);
         int cid = -1, wside = 0;   /* (wside: the writer's variable is an instance's, or the class object's) */
         TyKind rt = infer_type(c, recv);
         if (ty_is_object(rt)) {
@@ -3328,7 +3340,34 @@ static void strict_rbs_check_returns(Compiler *c) {
   }
 }
 
+/* Check new(*[a, b], k: v) just as new(a, b, k: v), even if another,
+   speculative new widened the initializer. Keep the call's other arguments
+   in place and leave a splat of unknown length to the ordinary layout. */
+static const int *strict_new_args(const NodeTable *nt, const int *argv, int *argc, int **scratch) {
+  int n = 0;
+  size_t cap = 0;
+  for (int i = 0; i < *argc; i++) {
+    int count = 1;
+    const int *items = argv + i;
+    if (nt_kind(nt, argv[i]) == NK_SplatNode) {
+      int ary = nt_paren_single(nt, nt_ref(nt, argv[i], "expression"));
+      if (ary < 0 || nt_kind(nt, ary) != NK_ArrayNode || nt_array_has_splat(nt, ary)) return argv;
+      items = nt_arr(nt, ary, "elements", &count);
+    }
+    if (!count) continue;
+    if ((size_t)n + count > cap) {
+      cap = 2 * ((size_t)n + count);
+      *scratch = sp_xrealloc(*scratch, sizeof **scratch * cap);
+    }
+    memcpy(*scratch + n, items, sizeof **scratch * (size_t)count);
+    n += count;
+  }
+  *argc = n;
+  return n ? *scratch : NULL;
+}
+
 static void strict_rbs_check_calls(Compiler *c) {
+  int *expanded = NULL;
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];
   unsigned char *param_reported = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
@@ -3346,6 +3385,8 @@ static void strict_rbs_check_calls(Compiler *c) {
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
     int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (argv && sp_streq(name, "new") && nt_argv_has_splat(nt, argv, argc))
+      argv = strict_new_args(nt, argv, &argc, &expanded);
     if (!argv || (argc > m->nparams && m->rest_idx < 0 && m->kwrest_idx < 0)) continue;
     ArgLayout L;
     call_layout(c, m, argv, argc, &L);
@@ -3441,7 +3482,8 @@ static void strict_rbs_check_calls(Compiler *c) {
           rbs_state(c)->seed_bad = 1;
         }
       }
-      if (dropped && !(param_reported && i < 64 && param_reported[mi * 64 + i])) {
+      if (dropped && !(param_reported && i < 64 && param_reported[mi * 64 + i]) &&
+          !(m->name && sp_streq(m->name, "initialize") && !m->is_cmethod && speculative_new_widening(c, lv))) {
         const char *file = NULL; int ln = 0;
         seed_node_loc(nt, m->def_node, &file, &ln);
         fprintf(stderr,
@@ -3454,6 +3496,7 @@ static void strict_rbs_check_calls(Compiler *c) {
       }
     }
   }
+  free(expanded);
   free(param_reported);
 }
 
@@ -3558,9 +3601,10 @@ static void seed_dyn_writer_arm(Compiler *c, int id, const char *name) {
     cid = sc && !sc->is_cmethod ? sc->class_id : -1;
   }
   if (cid < 0 || cid >= c->nclasses) return;
-  char base[208], iv[212];
+  const char *iv = NULL;
+  char base[208];
   snprintf(base, sizeof base, "%.*s", (int)(ln - 1), name);
-  snprintf(iv, sizeof iv, "@%s", base);
+  iv = ivar_name_of(base);
   ClassInfo *ci = &c->classes[cid];
   int ix = class_ivar_pinned(ci, iv) ? comp_ivar_index(ci, iv) : -1;
   if (ix < 0) return;

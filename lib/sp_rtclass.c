@@ -34,7 +34,7 @@ static const char *sp_rtclass_text(const char *fmt, int is_module, const void *p
 
 sp_Class sp_rtclass_new(sp_int site, int is_module) {
 #ifdef SP_THREADS
-  pthread_mutex_lock(&sp_rtclass_lock);
+  sp_mutex_rt_lock(&sp_rtclass_lock);
 #endif
   sp_int n = sp_rtclass_count;
   sp_RtClass *chunk = n / SP_RTCLASS_CHUNK < SP_RTCLASS_CHUNKS ? sp_rtclass_chunks[n / SP_RTCLASS_CHUNK] : NULL;
@@ -46,7 +46,7 @@ sp_Class sp_rtclass_new(sp_int site, int is_module) {
      frame; the count stays, so a later call takes the same slot */
   if (!key) {
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&sp_rtclass_lock);
+    sp_mutex_rt_unlock(&sp_rtclass_lock);
 #endif
     sp_raise_cls("NoMemoryError", "failed to allocate a class");
   }
@@ -56,7 +56,7 @@ sp_Class sp_rtclass_new(sp_int site, int is_module) {
   /* (read without the lock, sp_class_freeze_id) */
   SP_ATOMIC_STORE(&sp_rtclass_frozen_fn, sp_rtclass_frozen_flag, __ATOMIC_RELEASE);
 #ifdef SP_THREADS
-  pthread_mutex_unlock(&sp_rtclass_lock);
+  sp_mutex_rt_unlock(&sp_rtclass_lock);
 #endif
   return (sp_Class){ SP_RTCLASS_BASE + n, NULL };
 }

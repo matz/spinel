@@ -12,6 +12,14 @@
 #                         refusal: the line of a refusal can have other
 #                         nodes of the same kind and name
 #
+# A rule can answer one more question:
+#
+#   also(node, place)     the other nodes that change with the node of a
+#                         refusal: an Edit or a Skip for each, with its
+#                         line. A Skip here leaves its node and does not
+#                         end the choice: the reason goes to the note of
+#                         the place
+#
 # A refusal names a line and no column. When two nodes of its line can be
 # the refused node, the rewrite of the wrong one changes what the program
 # does, so no rule gets such a line (select.rb).

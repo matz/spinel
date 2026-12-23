@@ -1,0 +1,12 @@
+["uninitialized constant ScmPipe::T", :T]
+["uninitialized constant ScmNamed::T", :T]
+["uninitialized constant ScmNamed::T", :T]
+["uninitialized constant ScmMod::T", :T]
+["uninitialized constant #<Class:XX>::T", :T]
+["uninitialized constant #<Class:XX>::T", :T]
+["uninitialized constant ScmLate::T", :T]
+["uninitialized constant ScmInspectChild::SCM_NONE", :SCM_NONE]
+42
+String
+3.14
+3.14

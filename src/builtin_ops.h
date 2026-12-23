@@ -276,7 +276,7 @@ typedef enum {
   /* IO's own methods, class-side rows (codegen_call_io.c) */
   BOPE_IO_FOR_FD,         /* IO.for_fd / IO.new(fd [, mode] [, autoclose:]) */
   BOPE_IO_SELECT,         /* IO.select(read [, write [, error [, timeout]]]) */
-  BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst) */
+  BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst [, length [, offset]]) */
   BOPE_IO_SYSOPEN,        /* IO.sysopen(path [, mode [, perm]]) */
   BOPE_IO_SET_WINSIZE,    /* IO#winsize= (io/console) with an Integer Array */
   /* Class.new / Module.new the call plan answers (cplan_class_new, codegen_call_class.c) */
@@ -496,6 +496,10 @@ typedef struct BuiltinOp {
 static inline int bop_returns_handle(const BuiltinOp *op) {
   return op && (op->flags & BOPF_RET_HANDLE) != 0;
 }
+/* True when row is a zero-argument BOPE_TEMPLATE whose C template uses only
+   $r or only $S (never both, no other placeholders, and $S only on TY_STRING).
+   Sets *uses_handle_out to 1 for $S, 0 for $r. */
+int bop_is_zero_template(const BuiltinOp *row, int *uses_handle_out);
 
 /* A row's recv may name a family of kinds rather than one; a caller looks
    the family up with the family's value. Not a TyKind any value has. */
@@ -730,13 +734,18 @@ TyKind bop_result(const BuiltinOp *op, TyKind rt);
 TyKind bop_result_args(const BuiltinOp *op, TyKind rt, int argc, BopArgKind arg_of, const void *ud, int facts);
 /* Facts about the call that no operand's kind carries, for bop_result_args */
 #define BOPX_PROMOTE 1  /* --int-overflow=promote */
+#define BOPX_TO_HASH_OTHER 8 /* a Hash literal's replace(obj) whose obj.to_hash
+                           answers a Hash of another kind (an_replace_to_hash_other):
+                           the general hash, which the literal is copied into */
 #define BOPX_KEPT    2  /* a blockless combination & co. whose position keeps
                            the tuples as an Array (an_blockless_tuples_kept) */
 #define BOPX_BOXED_USE 4 /* an index query of a typed Array or a String Range in a program
                            that reads an Integer with a call nil answers
                            otherwise -- `& | ^`, `method`, ...
-                           (an_int_nil_sensitive_use): it answers boxed, as it
-                           did before it answered the oint */
+                           (an_int_nil_sensitive_use), unless an `||` replaces
+                           its nil in a declared Integer return
+                           (an_index_nil_replaced): it answers boxed, as
+                           it did before it answered the oint */
 
 /* The BOPF_BOXED row of kind rt for `name`, or NULL. */
 const BuiltinOp *bop_find_boxed(TyKind rt, const char *name, int argc, int has_block);

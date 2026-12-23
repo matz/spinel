@@ -13,6 +13,11 @@ module OpenSSL
     # The length ceiling is the RFC's: expand emits 255 hash-lengths at most,
     # because the counter it appends is one octet.
     def self.hkdf(ikm, salt:, info:, length:, hash:)
+      # converted first, as CRuby does: a bad one raises TypeError even
+      # beside a bad length
+      ikm = OpenSSL.send(:comparison_string, ikm)
+      salt = OpenSSL.send(:comparison_string, salt)
+      info = OpenSSL.send(:comparison_string, info)
       algo = HMAC.algorithm(hash)
       hlen = Digest.length_of(algo)
       raise KDFError, "length must be positive" if length <= 0

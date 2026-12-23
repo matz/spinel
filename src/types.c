@@ -16,6 +16,7 @@ static const PolyFace ty_poly_face_tbl[] = {
      to String and keeps its existing dispatch. */
   {"rand", PF_RANDOM, 0, -1, -1},
   {"bytes", PF_RANDOM, 1, -1, -1},
+  {"random_number", PF_RANDOM, 1, 1, -1},
   {"seed", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
@@ -1044,6 +1045,16 @@ TyKind ty_promote_numeric(TyKind a, TyKind b) {
   return ty_unify(a, b);
 }
 
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b) {
+  static const TyKind wider[] = { TY_COMPLEX, TY_FLOAT, TY_RATIONAL, TY_INT };
+  int n = (int)(sizeof wider / sizeof wider[0]), ia = 0, ib = 0;
+  while (ia < n && wider[ia] != a) ia++;
+  while (ib < n && wider[ib] != b) ib++;
+  if (ia == n || ib == n) return TY_UNKNOWN;
+  TyKind r = wider[ia < ib ? ia : ib];
+  return r == TY_COMPLEX && sp_streq(op, "%") ? TY_UNKNOWN : r;
+}
+
 TyKind fold_seed_kind(TyKind resolved, const char *node_type) {
   if (resolved != TY_UNKNOWN) return resolved;
   if (node_type && sp_streq(node_type, "ArrayNode")) return TY_POLY_ARRAY;
@@ -1147,6 +1158,13 @@ int ty_object_protocol_family(TyKind t) {
    happened to be typed, answered "" and nil. The other heap handles keep
    their own to_s (Thread, Exception, Method) or are not audited here. */
 static int ty_object_protocol_io(TyKind t) { return t == TY_IO || t == TY_DIR; }
+
+/* See types.h. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv) {
+  if (t == TY_STRING) return op && sp_streq(op, "+");
+  if (ty_is_array(t)) return !boxed_recv;
+  return ty_is_nil_void_or_unknown(t) || t == TY_POLY || t == TY_BOOL || t == TY_BIGINT || ty_is_int_or_float(t);
+}
 
 int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc) {
   if (!name) return 0;

@@ -322,9 +322,9 @@ static inline int sp_gc_is_non_hdr_marker(unsigned char pm) {
   return pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_FROZEN ||
          pm == SP_STR_MARKER_HEAP || pm == SP_STR_MARKER_STATIC_HDR || pm == SP_STR_MARKER_HEAP_FROZEN;
 }
-static inline void sp_gc_wb(void *obj) {
+static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #ifdef SP_GC_NONE
-  (void)obj;   /* no collection reads the remembered set (#10699) */
+  (void)obj; (void)may_be_null;   /* no collection reads the remembered set (#10699) */
 #else
   /* Nothing reads the remembered set unless a minor mark runs, and whether one
      can is decided once, from the environment, before main. So with the
@@ -338,7 +338,7 @@ static inline void sp_gc_wb(void *obj) {
        to touch anyway, so the call is paid only by a store that actually
        records something. The tag byte says whether there is a header at all
        (the same protocol sp_gc_wb_slow and sp_gc_mark read). */
-    if (!obj) return;
+    if (may_be_null && !obj) return;
     if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
     const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
     if (!h->old || h->dirty) return;
@@ -346,6 +346,13 @@ static inline void sp_gc_wb(void *obj) {
   }
 #endif
 }
+static inline void sp_gc_wb(void *obj) { sp_gc_wb_test(obj, 1); }
+/* The barrier of a store the program has just made through `obj`
+   (`o->f = v; sp_gc_wb_stored(o)`, codegen.c): the store has read through
+   it, so it is not NULL. The generated C keeps every NULL test
+   (-fno-delete-null-pointer-checks), and this one was what gcc used to drop
+   after the store: 3% of the instructions of an allocation-heavy program. */
+static inline void sp_gc_wb_stored(void *obj) { sp_gc_wb_test(obj, 0); }
 /* --gc=none: the store itself, with no barrier around it. */
 #ifdef SP_GC_NONE
 #undef SP_WBO
@@ -690,6 +697,9 @@ extern double sp_gc_ph_mk_roots, sp_gc_ph_mk_fibers,
 extern int sp_gc_ph_on;
 #endif
 void sp_gc_collect(void);
+/* (a collection and the runtime's locks count themselves in it: a
+   fault there is not raised as a call on nil, sp_fiber.c) */
+extern SP_TLS int sp_sig_fault_unsafe;
 /* the collector the program installs; NULL under --gc=none (sp_alloc.c) */
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
@@ -762,6 +772,10 @@ void *sp_ivtbl_get(const void *obj);
 void sp_ivtbl_tables_lock(void);
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
+/* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same
+   entry: a dup is another object and has none, and the mark goes with the object (sp_core_extend) */
+int sp_ivtbl_ext_get(const void *obj);
+void sp_ivtbl_ext_put(const void *obj, int ext);
 #ifdef SP_CEXT
 /* The same for the names a C extension sets without the @ (rb_iv_set(obj,
    "-x", v)), in a table of their own no Ruby code reads (lib/sp_poly_cold.c) */
@@ -812,6 +826,11 @@ extern sp_sym (*sp_sym_intern_n_fn)(const char *, size_t);  /* counted symbol in
    static first index, which is never freed. */
 #ifdef SP_THREADS
 #include <pthread.h>
+/* A runtime lock is held in a region a fault is not raised out of: the jump
+   would leave the lock held (sp_sig_fault_unsafe, sp_fiber.c). The runtime's
+   own locks are taken through these. */
+static inline int sp_mutex_rt_lock(pthread_mutex_t *m) { sp_sig_fault_unsafe++; return pthread_mutex_lock(m); }
+static inline int sp_mutex_rt_unlock(pthread_mutex_t *m) { int r = pthread_mutex_unlock(m); sp_sig_fault_unsafe--; return r; }
 #endif
 typedef struct sp_DsymTab {
   const char *const *names;
@@ -936,6 +955,18 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
+/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+   = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
+   order in *c and whether it compares in *ok, 0 for a value whose class the
+   program gives none. NULL in a program that reopens neither with one. */
+extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
+/* the hash of an instance of a Time subclass by the class's own hash: TRUE
+   with it in *h, FALSE where the instant decides. Raises for an uninitialized
+   instance. NULL in a program with no such class. */
+extern sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h);
+/* raises where one of two boxed Times being compared is an uninitialized
+   instance of a subclass. NULL in a program with no such class. */
+extern void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b);
 /* is program class cls_id a blank slate (class X < BasicObject) that lacks
    method m: Object's universal names are not its (generated
    sp_blank_slate_rt). NULL in a program with no such class. */

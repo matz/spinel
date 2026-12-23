@@ -220,14 +220,39 @@ true
 []
 true
 -- refused
-TypeError: cannot store String into an Array[Item]: a typed array holds one kind of element
-TypeError: cannot store Integer into an Array[Item]: a typed array holds one kind of element
-TypeError: cannot store Symbol into an Array[Item]: a typed array holds one kind of element
-TypeError: cannot store String into an Array[Item]: a typed array holds one kind of element
-TypeError: cannot store String into an Array[Item]: a typed array holds one kind of element
-3
+Item(0)
+Item(1)
+Item(2)
+x
+Item(0)
+Item(1)
+Item(2)
+x
+1
+s
+Item(0)
+Item(1)
+Item(2)
+x
+1
+z
+s
+Item(0)
+Item(1)
+Item(2)
+x
+1
+z
+s
+Item(0)
+Item(1)
+Item(2)
+x
+1
+q
+8
 true
-FrozenError: can't modify frozen Array: [#<Item 1>, #<Item 1>, #<Item 2>]
+FrozenError: can't modify frozen Array: [:s, :s, #<Item 0>, #<Item 1>, #<Item 2>, "x", 1, "q"]
 true
 == n
 nil
@@ -238,7 +263,11 @@ true
 #<Item 9>
 Sub
 4
-TypeError: cannot store Integer into an Array[Item]: a typed array holds one kind of element
+Item(0)
+Item(1)
+Item(2)
+Item(9)
+3
 == nested
 [0, 42]
 [42, 2, 4]

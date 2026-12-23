@@ -1,0 +1,15 @@
+true
+false
+true
+true
+false
+true
+true
+false
+"own id"
+"own frozen"
+false
+true
+[:other, ["tag"]]
+[true, true]
+["tag", "b"]

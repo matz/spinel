@@ -2417,7 +2417,7 @@ static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, cons
     Buf cb; TyKind mret;
     /* (a reopening's own `<<` is sp_poly_shl's user arm) */
     if (k < 0 || k >= c->nclasses || !c->classes[k].is_native_class || !c->classes[k].instantiated ||
-        call_target(c, id, k, "<<", CT_METHODS, NULL) >= 0)
+        cplan_has_method(c, id, k, "<<", CT_METHODS))
       continue;
     if (ta < 0) { ta = ++g_tmp; tr = ++g_tmp; }
     if (!poly_native_arm_call(c, k, "<<", 1, argv, &ta, &aty, NULL, t, &cb, &mret, NULL)) continue;
@@ -2798,6 +2798,12 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           emit_gc_root_tmp_h(c, decl_type, vheld, tv, b); buf_puts(b, " ");
         }
         if (sblk >= 0) { emit_block_arg_check_staged(c, id, b); buf_puts(b, " "); }
+        /* (nil has no []=: NoMethodError once the key and the value have run) */
+        if (!recv_never_nil(c, recv)) {
+          const char *wn = nt_str(c->nt, id, "written_name");
+          buf_puts(b, "if (SP_UNLIKELY(!"); emit_node_or_tmp(c, recv, tr, b);
+          buf_printf(b, ")) sp_nil_recv(\"%s\"); ", wn && sp_streq(wn, "store") ? "store" : "[]=");
+        }
         buf_puts(b, "if (sp_gc_is_frozen("); emit_node_or_tmp(c, recv, tr, b);
         buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_node_or_tmp(c, recv, tr, b); buf_printf(b, ", %s); ", hash_box_cls(rt));
         buf_printf(b, "sp_%sHash_%s%s(", hn, voset || vboxo ? "oset" : "set", voset || vboxo ? "" : typed_elem_store_sfx(rt));
@@ -3091,7 +3097,7 @@ int frange_index_view(Compiler *c, int id, ViewMark *save) {
   for (int i = 0; i < n; i++) any |= repr_as_ty(c, argv[i]) == TY_FLOAT_RANGE;
   if (!any) return 0;
   int ci = comp_core_class(c, str ? CORE_STRING : CORE_ARRAY);
-  if (ci >= 0 && call_target(c, id, ci, nm, 0, NULL) >= 0) return 0;
+  if (ci >= 0 && cplan_has_method(c, id, ci, nm, 0)) return 0;
   ViewMark mark = view_mark();
   int held = subtree_is_pure_read(c, recv), done = 0;
   for (int i = 0; i < n; i++) {
@@ -3159,7 +3165,7 @@ int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int stat
   if (converts) {
     buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", tr, tr, tr);
     Buf index; memset(&index, 0, sizeof index);
-    int bind = optional ? view_bind_temp_o(idx, ti) : view_bind_temp(idx, ti);
+    int bind = view_bind_temp_form(idx, ti, optional);
     emit_int_expr(c, idx, &index);
     view_unbind(bind);
     ti = ++g_tmp;

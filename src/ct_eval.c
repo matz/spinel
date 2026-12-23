@@ -73,6 +73,7 @@ static CtLocal *ct_local(CtEnv *e, const char *name) {
 }
 
 static int ct_decides_on_rstr(const NodeTable *nt, CtEnv *e, int id);
+static int ct_mv_holds_rstr(const CtEnv *e, Mv m);
 static CtVal *ct_lookup(CtEnv *e, const char *name) {
   CtLocal *l = ct_local(e, name);
   return l ? &l->v : NULL;
@@ -306,9 +307,14 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
 
 /* A macro on self called for its value (`kind` reading what `kind :box`
    kept): its frame runs, and must have no effect but its own locals'
-   writes, which no statement of the call carries */
+   writes, which no statement of the call carries. Not known where an
+   argument, or an instance variable its body may read, holds a String a
+   statement left as written handed on (`s << "z"; ... if short?`) */
 static int ct_macro_value(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *out) {
-  int nfx = e->nfx, ok = ct_run_macro_as(nt, e, call, def, out);
+  if (ct_decides_on_rstr(nt, e, nt_ref(nt, call, "arguments"))) return 0;
+  for (int i = 0; i < e->nivar; i++) if (e->ivar[i].v.k == CT_VALUE && ct_mv_holds_rstr(e, e->ivar[i].v.mv)) return 0;
+  int nfx = e->nfx, ok = ct_run_macro_as(nt, e, call, def, out) && !e->raised;
+  e->raised = 0;
   for (int i = nfx; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_LOCAL;
   while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
   return ok;
@@ -644,6 +650,17 @@ static int ct_str_held(const CtEnv *e, const char *str, const char *except) {
   }
   return 0;
 }
+/* does anything but a local itself hold String object str: an instance
+   variable of self, or an Array or Hash a local or one of those holds
+   (`n = @tag`, `n = o[0]`) */
+static int ct_str_held_outside(const CtEnv *e, const char *str) {
+  for (int i = 0; i < e->nloc + e->nivar; i++) {
+    const CtVal *v = i < e->nloc ? &e->loc[i].v : &e->ivar[i - e->nloc].v;
+    int budget = 4096;
+    if (v->k == CT_VALUE && (i >= e->nloc || v->mv.k != MV_STR) && ct_mv_has_str(v->mv, str, 0, &budget)) return 1;
+  }
+  return 0;
+}
 /* is v a String the caller holds too: one object, which a fresh literal of
    its bytes would not be */
 static int ct_val_str_held(const CtEnv *e, CtVal v) {
@@ -931,6 +948,10 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
          does what CRuby's does (a `declare_attribute(name)` whose method
          writes the class's state, as a statement the caller can let run) */
       if (ok && left && !defines) {
+        if (e->raised) {
+          for (int i = nfx0; i < e->nfx; i++) e->raise_unsure |= e->fx[i].k == CT_FX_RESIDUAL && e->fx[i].site != e->raise_at;
+          e->raise_at = call;
+        }
         while (e->nfx > nfx0) ct_fx_clear(&e->fx[--e->nfx]);
         for (int i = 0; i < e->nrelied; i++) if (e->relied[i].after > nfx0) e->relied[i].after = nfx0;
         if (e->ivar_used > nfx0) e->ivar_used = nfx0;
@@ -1136,6 +1157,8 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     if (!nm || nt_int(nt, n, "depth", 0) != 0) return 0;   /* a local of the scope around the block */
     if (!ct_eval(nt, e, nt_ref(nt, n, "value"), &v)) return 0;
     if (e->self_macro) {   /* the caller may run it as written */
+      /* (a String something else holds is that object, not a new one of its bytes: ct_local_made) */
+      if (v.k == CT_VALUE && v.mv.k == MV_STR && !v.mv.frozen) v.shared |= ct_str_held_outside(e, v.mv.s);
       CtFx *f = ct_fx(e, CT_FX_LOCAL, n);
       f->name = ct_strdup(nm);
       f->val = v;
@@ -1592,19 +1615,29 @@ static void ct_residual_forgets(const NodeTable *nt, CtEnv *e, int stmt, int pla
   ct_residual_takes(nt, e, nt_ref(nt, stmt, "value"), in);
 }
 
+/* Is statement n Kernel#raise on self (`raise ArgumentError, "..."`)? What
+   the macro, and the macros that called it, hold after it does not run. */
+static int ct_raises(const NodeTable *nt, CtEnv *e, int n) {
+  const char *name = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  return !e->raise_plain && name && (strcmp(name, "raise") == 0 || strcmp(name, "fail") == 0) && nt_ref(nt, n, "block") < 0 &&
+         ct_self_core(nt, e, n, name);
+}
+
 int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
   if (stmts < 0) return 1;
   if (nt_kind(nt, stmts) != NK_StatementsNode) return 0;
   int n = 0;
   const int *b = nt_arr(nt, stmts, "body", &n);
-  for (int i = 0; i < n && !e->returning; i++) {
+  for (int i = 0; i < n && !e->returning && !e->raised; i++) {
     int nfx = e->nfx;
     if (ct_exec_one(nt, e, b[i])) continue;
     if (!e->self_macro || nt_kind(nt, b[i]) == NK_ReturnNode) return 0;   /* (a return is the frame's, not the class body's) */
     /* in a macro's frame, a statement not followed runs as written where
        the call stands, if the caller can let it: what it did here is undone */
     while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
+    e->raised = 0;
     ct_fx_snap(e, ct_fx(e, CT_FX_RESIDUAL, b[i]));
+    if (ct_raises(nt, e, b[i])) { e->raised = b[i] + 1; e->raise_at = b[i]; e->raise_unsure = 0; break; }
     ct_residual_forgets(nt, e, b[i], nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode);
     if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
   }

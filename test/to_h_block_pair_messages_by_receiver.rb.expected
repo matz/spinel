@@ -1,0 +1,33 @@
+{1 => 1, 2 => 1, 3 => 1}
+{p: 1}
+[Range, TypeError, "wrong element type String (expected array)"]
+[Range, ArgumentError, "element has wrong array length (expected 2, was 3)"]
+{a: 1, b: 1}
+{p: 1}
+[Hash, TypeError, "wrong element type String (expected array)"]
+[Hash, ArgumentError, "element has wrong array length (expected 2, was 3)"]
+[Array, "wrong element type Integer at 0 (expected array)"]
+{p: 1}
+[Array, TypeError, "wrong element type String at 0 (expected array)"]
+[Array, ArgumentError, "wrong array length at 0 (expected 2, was 3)"]
+[S, "wrong element type Integer (expected array)"]
+[S, "element has wrong array length (expected 2, was 1)"]
+{1 => :x, 2 => :y}
+[Hash, "wrong element type Integer (expected array)"]
+[Hash, "element has wrong array length (expected 2, was 1)"]
+{1 => :a}
+[Array, "wrong element type Integer at 0 (expected array)"]
+[Array, "wrong array length at 0 (expected 2, was 1)"]
+{2 => 1}
+[TypeError, "wrong element type nil (expected array)"]
+[TypeError, "wrong element type true (expected array)"]
+[TypeError, "wrong element type false (expected array)"]
+[TypeError, "wrong element type Integer (expected array)"]
+[TypeError, "wrong element type nil (expected array)"]
+[TypeError, "wrong element type true (expected array)"]
+[TypeError, "wrong element type false (expected array)"]
+[TypeError, "wrong element type Integer (expected array)"]
+[TypeError, "wrong element type nil (expected array)"]
+[TypeError, "wrong element type true (expected array)"]
+[TypeError, "wrong element type false (expected array)"]
+[TypeError, "wrong element type Integer (expected array)"]

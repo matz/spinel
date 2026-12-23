@@ -558,12 +558,26 @@ static double sp_c_num(const char *p, char **end) {
    does): the part-kind flag the Complex carries, so "1.0+2i".to_c is
    (1.0+2i) and eql? to Complex(1.0, 2). */
 static int sp_c_num_is_f(const char *p, const char *end) {
-  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E' || *p == '/') return 1;
+  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E') return 1;
   return 0;
 }
+/* A parsed part as a Complex part: a Float, an Integer, or ("n/d" of two
+   Integers) a Rational; bits are the part's F and R flags */
+static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f) {
+  sp_Complex z;
+  if (is_f) z = sp_complex_new(im ? 0.0 : (den ? v / den : v), im ? (den ? v / den : v) : 0.0, im ? SP_CPLX_IM_F : SP_CPLX_RE_F);
+  else if (den) {
+    if (!(fabs(v) < 9223372036854775808.0 && fabs(den) < 9223372036854775808.0)) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    sp_Rational q = sp_rational_new((sp_int)v, (sp_int)den), z0 = { 0, 1 };
+    z = im ? sp_complex_q(z0, q, SP_CPLX_IM_R) : sp_complex_q(q, z0, SP_CPLX_RE_R);
+  }
+  else z = sp_complex_new(im ? 0.0 : v, im ? v : 0.0, 0);
+  if (im) { c.im = z.im; c.im_den = z.im_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) | (z.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R))); }
+  else { c.re = z.re; c.re_den = z.re_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)) | (z.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R))); }
+  return c;
+}
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
-  double re = 0, im = 0;
-  unsigned char fl = 0;
+  sp_Complex c = sp_complex_ii(0, 0);
   int parsed = 0;
   const char *fin = s;   /* first byte NOT consumed by the parse */
   if (s) {
@@ -576,25 +590,26 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (end != p) {
       parsed = 1;
       /* rational-syntax component "n/d" */
-      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); a /= d; end = de; } }
+      double ad = 0;
+      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); ad = d; end = de; } }
       int af = sp_c_num_is_f(p, end);
-      if (*end == 'i') { im = a; fin = end + 1; if (af) fl |= SP_CPLX_IM_F; }
+      if (*end == 'i') { c = sp_c_part(c, 1, a, ad, af); fin = end + 1; }
       else {
-        re = a;
-        if (af) fl |= SP_CPLX_RE_F;
+        c = sp_c_part(c, 0, a, ad, af);
         const char *q = end;
         double b2 = sp_c_num(q, &end);
         if (end != q) {
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); b2 /= d; end = de; } }
-          if (*end == 'i') { im = b2; fin = end + 1; if (sp_c_num_is_f(q, end)) fl |= SP_CPLX_IM_F; }
+          double bd = 0;
+          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }
+          if (*end == 'i') { c = sp_c_part(c, 1, b2, bd, sp_c_num_is_f(q, end)); fin = end + 1; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
-        else if ((*q == '+' || *q == '-') && q[1] == 'i') { im = (*q == '-') ? -1.0 : 1.0; fin = q + 2; }
+        else if ((*q == '+' || *q == '-') && q[1] == 'i') { c = sp_c_part(c, 1, (*q == '-') ? -1.0 : 1.0, 0, 0); fin = q + 2; }
         else fin = q;        /* "1+" and other incomplete forms leave the operator unconsumed */
       }
     }
-    else if (*p == 'i') { im = 1; parsed = 1; fin = p + 1; }
-    else if ((*p == '+' || *p == '-') && p[1] == 'i') { im = (*p == '-') ? -1.0 : 1.0; parsed = 1; fin = p + 2; }
+    else if (*p == 'i') { c = sp_complex_ii(0, 1); parsed = 1; fin = p + 1; }
+    else if ((*p == '+' || *p == '-') && p[1] == 'i') { c = sp_complex_ii(0, (*p == '-') ? -1 : 1); parsed = 1; fin = p + 2; }
   }
   /* Kernel#Complex(str) must consume the whole string (only trailing
      whitespace allowed): an incomplete form like "1+" is invalid, not silently
@@ -613,7 +628,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
   }
-  return sp_complex_new((sp_float)re, (sp_float)im, fl);
+  return c;
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */
 sp_Complex sp_str_to_c(const char *s) { return sp_str_to_c_impl(s, 0); }
@@ -3263,7 +3278,9 @@ static int sp_bt_is_runtime(const char *n) {
     "orange_",
     /* the body of a required file's load, below the frame its Kernel
        method keeps (spinel_rt.h, sp_Kernel_require) */
-    "load_file", 0
+    "load_file",
+    /* the at_exit drain (lib/sp_exc.c), below a hook's frame */
+    "at_exit_", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);
@@ -3539,8 +3556,8 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 /* only the threaded runtime runs Ruby on more than one OS thread; the other
    links no libpthread (a -static link with an older glibc would miss it) */
 static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_BT_LINE_LOCK()   pthread_mutex_lock(&sp_bt_line_lock)
-#define SP_BT_LINE_UNLOCK() pthread_mutex_unlock(&sp_bt_line_lock)
+#define SP_BT_LINE_LOCK()   sp_mutex_rt_lock(&sp_bt_line_lock)
+#define SP_BT_LINE_UNLOCK() sp_mutex_rt_unlock(&sp_bt_line_lock)
 #else
 #define SP_BT_LINE_LOCK()   ((void)0)
 #define SP_BT_LINE_UNLOCK() ((void)0)
@@ -5376,8 +5393,9 @@ sp_StrArray *sp_dir_entries_enc(const char *path, int children, sp_RbVal enc) {S
 
 /* ---- Signal trap machinery + Enumerator cursor/generator ops moved from
    spinel_rt.h ----
-   Only tiny TU-defined helpers are linked from here (sp_proc_call, the boxed
-   proc constructor, the trap state, the proc argument/return slots): the heavy
+   Only tiny TU-defined helpers are linked from here (the trap state, the
+   proc argument/return slots; sp_proc_call and the boxed proc constructor
+   are lib/sp_proc.c's): the heavy
    poly/hash/render helpers (sp_enum_items_from, sp_poly_each_elem, ...) stay
    `static` in the generated TU so -O1 still prunes them from programs that
    never use them -- de-externing those measurably bloats every test compile. */
@@ -5524,7 +5542,7 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
   return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
-               strncmp(m, "cycle(", 6) == 0 || strncmp(m, "combination(", 12) == 0 ||
+               strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
                strncmp(m, "repeated_permutation(", 21) == 0 ||
@@ -5541,7 +5559,12 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
                strcmp(m, "reverse_each") == 0 || strncmp(m, "each_slice(", 11) == 0 ||
                strncmp(m, "each_cons(", 10) == 0);
 }
+/* cycle(n) walks its source n times and answers nil */
+int sp_enum_returns_nil(sp_Enumerator *e) {
+  return e->meth && strncmp(e->meth, "cycle(", 6) == 0;
+}
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -5567,6 +5590,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_G
     return sp_box_poly_array(mapped);
   /* (a sequence's source is not its receiver) */
   if (e->is_aseq) return sp_aseq_receiver(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -6818,10 +6842,17 @@ void sp_sig_trap_inline_begin(void) {
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
   sp_sig_trap_inline++;
 }
+static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];   /* (beside sp_sig_threads_default) */
+/* Fluxpinel's watch of a host build (fluxpinel/src/walk.c): the first is told
+   of a default SIGINT or SIGTERM in the handler, the second runs in the child
+   of a fork. NULL in a program that spinel compiles. */
+void (*sp_sig_dflt_told_fn)(int);
+void (*sp_sig_fork_child_fn)(void);
 void sp_sig_c_handler(int no) {
   if (no <= 0 || no >= SP_SIG_MAX) return;
   int e = errno;
   SP_ATOMIC_FETCH_ADD(&sp_sig_pending[no], 1, __ATOMIC_RELEASE);
+  if (sp_sig_dflt_told_fn && sp_sig_thr_dflt[no]) sp_sig_dflt_told_fn(no);
 #ifdef SP_THREADS
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
@@ -6861,6 +6892,12 @@ static void sp_sig_left_pending(void) {
 #endif
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 }
+/* Before the raise of a default signal: the trapped signals recorded beside it
+   run at the next safe point, whose flag the caller has cleared. */
+static void sp_sig_rest_pending(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) { sp_sig_left_pending(); return; }
+}
 /* The procs run on the main thread, where CRuby runs every trap, or on the
    trap thread, which hands a raise to main (sp_sig_thread_dispatch). Any
    other thread polls the same flag, and left to it would run the proc and
@@ -6883,15 +6920,60 @@ static int sp_sig_procs_here(void) {
    the proc's own: it waits in the count until the proc leaves, by a return
    or a jump (sp_trap_call), and runs then. */
 static int sp_sig_active[SP_SIG_MAX];
+int sp_trap_has_room(void);       /* lib/sp_exc.c */
 void sp_trap_check_depth(void);   /* lib/sp_exc.c */
+/* The signals sp_sig_hold_end_run has claimed in sp_sig_active and not run yet */
+static unsigned char sp_sig_claimed[SP_SIG_MAX];
+static int sp_sig_nclaimed;
+/* The signals sp_sig_claims_drop left and that have not run yet: a thread that
+   finds one running on another leaves the higher ones to it (sp_sig_run_pending) */
+static unsigned char sp_sig_dropped[SP_SIG_MAX];
 void sp_sig_proc_left(int no) {
+  int dropped = sp_sig_dropped[no];
+  if (dropped) sp_sig_dropped[no] = 0;
   SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
-  if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
+  if (!dropped && !SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE)) return;
   SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
 #ifdef SP_THREADS
   int wfd = SP_ATOMIC_LOAD(&sp_sig_wake[1], __ATOMIC_ACQUIRE);
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
 #endif
+}
+/* A raise leaves sp_sig_hold_end_run: what it claimed and has not run goes to
+   the next safe point or to the trap thread. All of it is free before the
+   hold ends, and sp_sig_drops tells a scan of the trap thread that has passed
+   one of them to start again, so the order stays. Called where a trap proc
+   leaves by a jump (sp_trap_call), so only main's jump counts. */
+static unsigned sp_sig_drops;
+void sp_sig_hold_begin(void);
+void sp_sig_hold_end(void);
+void sp_sig_claims_drop(void) {
+  if (!sp_sig_nclaimed) return;
+#ifdef SP_THREADS
+  if (sp_Thread_current() != sp_Thread_main()) return;
+#endif
+  sp_sig_hold_begin();
+  sp_sig_drops++;
+  sp_sig_nclaimed = 0;
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (sp_sig_claimed[no]) {
+      sp_sig_claimed[no] = 0;
+      sp_sig_dropped[no] = 1;
+      SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
+    }
+  sp_sig_left_pending();
+  sp_sig_hold_end();
+}
+static void sp_sig_run_one(int no, sp_Proc *p) {
+  sigset_t m; sigemptyset(&m); sigaddset(&m, no);
+#ifdef SP_THREADS
+  pthread_sigmask(SIG_BLOCK, &m, NULL);
+#elif !defined(SP_NO_SIGNALS)
+  sigprocmask(SIG_BLOCK, &m, NULL);
+#endif
+  sp_trap_call(p, no);
+  sp_sig_unblock(no, 0);
+  sp_sig_proc_left(no);
 }
 /* Run the procs of the signals delivered since the last call. Deliveries of
    one signal that arrive before its proc runs are one run, as the kernel
@@ -6908,9 +6990,11 @@ void sp_sig_run_pending(void) {
   sp_sig_take_end();
   sp_gc_poll_run();   /* (a collection sp_gc_alloc_nogc asked of this safe point) */
   /* a recorded default SIGINT / SIGTERM first: its raise leaves */
-  if (dno) sp_sig_default_raiser(dno);
+  if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
   if (!here) return;   /* (the flag stays up for main or the trap thread) */
+  unsigned drops = SP_ATOMIC_LOAD(&sp_sig_drops, __ATOMIC_ACQUIRE);
   for (int no = 1; no < SP_SIG_MAX; no++) {
+    if (sp_sig_dropped[no] && SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE)) return;
     if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
     /* the proc of this signal runs now: sp_sig_proc_left raises the flag again.
        The depth check sp_trap_call makes first is made here, before the
@@ -6927,20 +7011,19 @@ void sp_sig_run_pending(void) {
       if (SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) sp_sig_left_pending(); else sp_sig_proc_left(no);
       return;
     }
+    if (sp_sig_drops != drops) {   /* (a lower one that main had claimed is free) */
+      drops = sp_sig_drops;
+      SP_ATOMIC_STORE(&sp_sig_active[no], 0, __ATOMIC_RELEASE);
+      sp_sig_take_end();
+      no = 0;
+      continue;
+    }
     int n = SP_ATOMIC_EXCHANGE(&sp_sig_pending[no], 0, __ATOMIC_ACQUIRE);
     sp_sig_take_end();
     sp_Proc *p = n ? (sp_Proc *)sp_trap_proc[no] : NULL;
     /* (nothing to run: a delivery recorded since the exchange is re-signalled) */
     if (!p) { sp_sig_proc_left(no); continue; }
-    sigset_t m; sigemptyset(&m); sigaddset(&m, no);
-#ifdef SP_THREADS
-    pthread_sigmask(SIG_BLOCK, &m, NULL);
-#elif !defined(SP_NO_SIGNALS)
-    sigprocmask(SIG_BLOCK, &m, NULL);
-#endif
-    sp_trap_call(p, no);
-    sp_sig_unblock(no, 0);
-    sp_sig_proc_left(no);
+    sp_sig_run_one(no, p);
   }
 }
 /* SP_SIG_BLOCKING, with sp_sig_async_ok raised: a default signal recorded
@@ -6987,11 +7070,52 @@ void sp_sig_hold_end(void) {
   if (wfd >= 0) { char b = 0; ssize_t w = write(wfd, &b, 1); (void)w; }
 #endif
 }
+static int sp_sig_take_held_begin(void) {
+  SP_ATOMIC_FETCH_ADD(&sp_sig_taking, 1, __ATOMIC_SEQ_CST);
+  if (SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST) == 1) return 1;
+  SP_ATOMIC_FETCH_SUB(&sp_sig_taking, 1, __ATOMIC_SEQ_CST);
+  return 0;
+}
+/* Ends the caller's hold on the main thread and runs the signals that waited
+   for it right here. Each one is claimed before the hold drops, so the trap
+   thread cannot run one beside the caller or after the caller moves on. */
+void sp_sig_hold_end_run(void) {
+  if (!sp_sig_procs_here() || !sp_sig_take_held_begin()) {
+    sp_sig_hold_end();
+    return;
+  }
+  SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
+  int dno = sp_sig_default_raiser ? sp_sig_default_take() : 0;
+  for (int no = 1; !dno && no < SP_SIG_MAX; no++) {
+    int idle = 0;
+    if (!SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_RELAXED)) continue;
+    if (!SP_ATOMIC_CAS(&sp_sig_active[no], &idle, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+    sp_sig_claimed[no] = 1;
+    sp_sig_nclaimed++;
+  }
+  sp_sig_take_end();
+  sp_sig_hold_end();
+  sp_gc_poll_run();
+  if (dno) { sp_sig_rest_pending(); sp_sig_default_raiser(dno); }
+  for (int no = 1; sp_sig_nclaimed && no < SP_SIG_MAX; no++) {
+    if (!sp_sig_claimed[no]) continue;
+    if (!sp_trap_has_room()) { sp_sig_claims_drop(); sp_trap_check_depth(); return; }
+    sp_sig_claimed[no] = 0;
+    sp_sig_nclaimed--;
+    /* (read after the collection above, which could free a proc that another
+       thread has just replaced) */
+    int n = SP_ATOMIC_EXCHANGE(&sp_sig_pending[no], 0, __ATOMIC_ACQUIRE);
+    sp_Proc *p = n ? (sp_Proc *)sp_trap_proc[no] : NULL;
+    if (p) sp_sig_run_one(no, p); else sp_sig_proc_left(no);
+  }
+  sp_sig_run_pending();
+}
 /* The child of a fork made while another thread was in sp_process_spawn:
    that spawn is the parent's, and nothing in the child would end its hold. */
 void sp_sig_fork_child(void) {
   SP_ATOMIC_STORE(&sp_sig_hold, 0, __ATOMIC_SEQ_CST);
   SP_ATOMIC_STORE(&sp_sig_taking, 0, __ATOMIC_SEQ_CST);
+  if (sp_sig_fork_child_fn) sp_sig_fork_child_fn();
 }
 /* Is a proc set for a signal (EXIT aside)? A child wait of a program with
    one thread polls while one is, so the proc runs in the wait
@@ -7004,14 +7128,26 @@ int sp_sig_trap_set(void) {
 /* The threaded runtime's trap thread: parks on the wake pipe the handler
    writes, and runs the procs (sp_sig_thread_dispatch hands a raise out of
    one to the main thread, where CRuby raises it). */
+int sp_fd_up(int fd);   /* lib/sp_io.c */
+void sp_sched_sleep(double seconds);
 static void sp_sig_thread_body(sp_Fiber *f) {
   (void)f;
   sp_sig_trap_thread = sp_Thread_current();
   for (;;) {
     sp_io_wait_fd_readable(sp_sig_wake[0]);
     char buf[64];
-    while (SP_SIG_BLOCKING(read(sp_sig_wake[0], buf, sizeof buf)) > 0) {}
+    ssize_t n;
+    while ((n = SP_SIG_BLOCKING(read(sp_sig_wake[0], buf, sizeof buf))) > 0) {}
+    if (n == 0 || (errno != EAGAIN && errno != EINTR)) break;
     sp_sig_thread_dispatch();
+  }
+  /* C code of the program closed the pipe: the handler sets the flag again,
+     and this thread looks at it from time to time */
+  SP_ATOMIC_STORE(&sp_sig_wake[1], -1, __ATOMIC_RELEASE);
+  sp_sig_wake[0] = -1;
+  for (;;) {
+    sp_sig_thread_dispatch();
+    sp_sched_sleep(0.05);
   }
 }
 static int sp_sig_thread_started;
@@ -7019,7 +7155,7 @@ static void sp_sig_thread_start(void) {
   if (sp_sig_thread_started) return;
   int pf[2];
   if (sp_io_make_pipe(pf) != 0) return;
-  for (int e = 0; e < 2; e++) { int fl = fcntl(pf[e], F_GETFL, 0); if (fl >= 0) fcntl(pf[e], F_SETFL, fl | O_NONBLOCK); }
+  for (int e = 0; e < 2; e++) { pf[e] = sp_fd_up(pf[e]); int fl = fcntl(pf[e], F_GETFL, 0); if (fl >= 0) fcntl(pf[e], F_SETFL, fl | O_NONBLOCK); }
   sp_sig_wake[0] = pf[0];
   SP_ATOMIC_STORE(&sp_sig_wake[1], pf[1], __ATOMIC_RELEASE);   /* the handler writes it from here on */
   { extern int sp_sched_single_worker(void); SP_ATOMIC_STORE(&sp_sig_flag_main_too, sp_sched_single_worker(), __ATOMIC_RELAXED); }
@@ -7101,7 +7237,18 @@ static unsigned char sp_trap_method_given[SP_SIG_MAX];
    does. sp_sig_thr_dflt marks a signal whose proc is that one: it reads back
    as "DEFAULT", and a "DEFAULT" command puts it back. */
 static void (*sp_sig_thr_raiser)(int);
-static unsigned char sp_sig_thr_dflt[SP_SIG_MAX];
+int sp_sig_is_thr_dflt(int no) { return sp_sig_thr_dflt[no]; }
+/* A trap proc of the program runs, and the other signals wait for its end */
+int sp_sig_trap_runs(void) {
+  for (int no = 1; no < SP_SIG_MAX; no++)
+    if (SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE) && !sp_sig_thr_dflt[no]) return 1;
+  return 0;
+}
+/* A delivery of such a signal that no thread has turned into its raise yet */
+int sp_sig_dflt_waits(int no) {
+  return sp_sig_thr_dflt[no] && (SP_ATOMIC_LOAD(&sp_sig_pending[no], __ATOMIC_ACQUIRE) ||
+                                 SP_ATOMIC_LOAD(&sp_sig_active[no], __ATOMIC_ACQUIRE));
+}
 static sp_int sp_sig_thr_int_fn(void *cap, sp_int argc, sp_int *args) {
   (void)cap; (void)argc; (void)args;
   sp_sig_thr_raiser(SIGINT);
@@ -7997,8 +8144,8 @@ static const sp_LoadCand *sp_require_cand(const char *base, const sp_LoadCand *c
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_failed_loads_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FAILED_LOADS_LOCK()   pthread_mutex_lock(&sp_failed_loads_lock)
-#define SP_FAILED_LOADS_UNLOCK() pthread_mutex_unlock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_LOCK()   sp_mutex_rt_lock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_UNLOCK() sp_mutex_rt_unlock(&sp_failed_loads_lock)
 #else
 #define SP_FAILED_LOADS_LOCK()   ((void)0)
 #define SP_FAILED_LOADS_UNLOCK() ((void)0)
@@ -9287,7 +9434,7 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[2];
-  return spinel_re_exec(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
+  return sp_re_exec_ck(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
 }
 /* Issue #910: sub(string, hash) -- literal-substring pattern
    with a hash replacement. Replaces only the first match. */
@@ -9398,20 +9545,30 @@ sp_RbVal sp_complex_comp_v(sp_float v, int is_f) {
   }
   return sp_box_float(v);
 }
-/* CRuby Complex#abs: Integer only via the zero-component shortcut (|other|)
-   on an all-Integer complex; hypot is always a Float. #abs2 is Integer iff
-   both components are Integer-classed. */
+/* See sp_format.h */
+sp_RbVal sp_complex_part_box(sp_Complex z, int im) {
+  sp_int i = 0; sp_float f = 0; sp_Rational r = { 0, 1 };
+  int k = sp_complex_part(z, im, &i, &f, &r);
+  return k == 0 ? sp_box_int(i) : k == 1 ? sp_box_float(f) : sp_box_rational(r);
+}
+/* CRuby Complex#abs: with an exact zero part, the other part's magnitude
+   (a Float where either part is one); hypot is always a Float. #abs2 is
+   re * re + im * im by kind. */
 sp_RbVal sp_complex_abs_v(sp_Complex a) {
-  int ints = !sp_complex_re_is_f(a) && !sp_complex_im_is_f(a);
+  int fl = sp_complex_re_is_f(a) || sp_complex_im_is_f(a);
   sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a);
-  if (ints && im == 0) return sp_complex_comp_v(re < 0 ? -re : re, 0);
-  if (ints && re == 0) return sp_complex_comp_v(im < 0 ? -im : im, 0);
+  if (!fl && (im == 0 || re == 0)) {
+    sp_Complex c = a;
+    if (im != 0) { c.re = a.im; c.re_den = a.im_den; c.fl = (unsigned char)((a.fl & SP_CPLX_IM_R) ? SP_CPLX_RE_R : 0); }
+    c.im.i = 0; c.fl &= SP_CPLX_RE_R;
+    if (sp_complex_re_f(c) < 0) c = sp_complex_neg(c);
+    return sp_complex_re_box(c);
+  }
   return sp_box_float(sp_complex_abs(a));
 }
 sp_RbVal sp_complex_abs2_v(sp_Complex a) {
-  sp_float v = sp_complex_abs2(a);
-  if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
-  return sp_box_float(v);
+  if (a.fl == (SP_CPLX_RE_F | SP_CPLX_IM_F)) return sp_box_float(a.re.f * a.re.f + a.im.f * a.im.f);
+  return sp_complex_re_box(sp_complex_abs2_c(a));
 }
 unsigned char *(*sp_rtclass_frozen_fn)(sp_int id);
 sp_int (*sp_obj_rtclass_fn)(sp_RbVal v);
@@ -9471,7 +9628,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
     sp_int slot = 0;
 #ifdef SP_THREADS
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
+    sp_mutex_rt_lock(&lock);
 #endif
     int i = 0;
     while (i < n && strcmp(names[i], k.name) != 0) i++;
@@ -9486,7 +9643,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
       }
     }
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&lock);
+    sp_mutex_rt_unlock(&lock);
 #endif
     return slot;
   }
@@ -9524,12 +9681,28 @@ sp_PolyArray *sp_io_pipe(void) {
   sp_PolyArray_push(a, sp_box_obj(sp_io_pipe_writer(fds[1]), SP_BUILTIN_IO));
   return a;
 }
+/* A descriptor the runtime holds for itself, which IO.for_fd refuses as CRuby
+   does its own: a close would stop the scheduler or the trap thread, and
+   their bytes would go to the file that takes the number. */
+int (*sp_fd_owned_fn)(int);   /* Fluxpinel's own, or NULL */
+static int sp_fd_owned(int fd) {
+  if (fd < 0) return 0;
+#ifdef SP_THREADS
+  extern int sp_sched_owns_fd(int fd);
+  if (fd == sp_sig_wake[0] || fd == sp_sig_wake[1] || sp_sched_owns_fd(fd)) return 1;
+#endif
+  return sp_fd_owned_fn && sp_fd_owned_fn(fd);
+}
+void sp_io_check_fd(int fd) {
+  if (sp_fd_owned(fd)) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
+}
 /* IO.for_fd(fd, mode): wrap a descriptor the program already owns. autoclose
    false leaves the fd open when the handle is collected, which is the point of
    the call -- the fd usually belongs to something else. */
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROOT_STR(mode);
   if (fd < 0 || fcntl((int)fd, F_GETFD) < 0)
     sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+  sp_io_check_fd((int)fd);
   /* No mode given: derive it from the descriptor's own access mode, as
      CRuby does -- the old fixed "r" default made fdopen fail outright on a
      write-only fd (a sysopen'd O_WRONLY FIFO, #4208). */
@@ -10241,7 +10414,20 @@ double sp_brat_to_d(sp_BigRational *r) {SP_GC_ROOT(r);
 sp_RbVal sp_marv_arr_new(void) { return sp_box_poly_array(sp_PolyArray_new()); }
 void sp_marv_arr_push(sp_RbVal a, sp_RbVal v) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(v); sp_PolyArray_push((sp_PolyArray *)a.v.p, v); }
 /* a loaded Complex keeps each part's kind (fl), which its eql?, hash and inspect read */
-sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { return sp_box_complex(sp_complex_new(re, im, (unsigned)fl)); }
+sp_RbVal sp_marv_box_complex(sp_RbVal re, sp_RbVal im) {
+  /* each part as its kind */
+  sp_CplxPart p[2];
+  unsigned fl = 0;
+  sp_RbVal v[2] = { re, im };
+  for (int k = 0; k < 2; k++) {
+    p[k].r.num = 0; p[k].r.den = 0;
+    if (v[k].tag == SP_TAG_FLT) { p[k].f = v[k].v.f; fl |= k ? SP_CPLX_IM_F : SP_CPLX_RE_F; }
+    else if (v[k].tag == SP_TAG_OBJ && v[k].cls_id == SP_BUILTIN_RATIONAL && v[k].v.p) { p[k].r = *(sp_Rational *)v[k].v.p; fl |= k ? SP_CPLX_IM_R : SP_CPLX_RE_R; }
+    else if (v[k].tag == SP_TAG_INT) p[k].i = v[k].v.i;
+    else sp_raise_cls("RangeError", "Complex part out of sp_int range");
+  }
+  return sp_box_complex(sp_complex_parts(p[0], p[1], fl));
+}
 sp_RbVal sp_marv_box_rational(sp_int n, sp_int d) { return sp_box_rational(sp_rational_new(n, d)); }
 void sp_marv_raise(const char *cls, const char *msg) {SP_GC_ROOT_STR(msg); sp_raise_cls(cls, msg); }
 
@@ -10293,6 +10479,9 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
   sp_re_check_subject(str);
+  /* (a nil pattern raises before the scratch below is taken: the raise
+     would jump past its free) */
+  if (!pat) sp_re_nil_pattern();
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int str_bin = sp_str_is_binary(str) ? 1 : 0;
   /* malloc scratch (realloc-safe); exact-sized string emitted below. */
@@ -10329,7 +10518,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     } \
   } while (0)
   while (pos <= slen) {
-    int n = spinel_re_exec(pat, str, slen, pos, caps, 64, 0);
+    int n = sp_re_exec_ck(pat, str, slen, pos, caps, 64, 0);
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     if (sp_re_track_last) { lastn = n > 64 ? 64 : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
@@ -10400,7 +10589,7 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[64];
-  int n = spinel_re_exec(pat, str, slen, 0, caps, 64, 0);
+  int n = sp_re_exec_ck(pat, str, slen, 0, caps, 64, 0);
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t mlen = (size_t)(caps[1] - caps[0]);
@@ -11144,7 +11333,7 @@ void sp_mark_rt_roots(void) {
 #ifdef SP_THREADS
 #define SP_DSYM_LD(p) SP_ATOMIC_LOAD(p, __ATOMIC_ACQUIRE)
 #define SP_DSYM_ST(p, v) SP_ATOMIC_STORE(p, v, __ATOMIC_RELEASE)
-#define SP_DSYM_OOM(t) do { pthread_mutex_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
+#define SP_DSYM_OOM(t) do { sp_mutex_rt_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
 #else
 #define SP_DSYM_LD(p) (*(p))
 #define SP_DSYM_ST(p, v) ((void)(*(p) = (v)))
@@ -11221,16 +11410,16 @@ static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t 
 static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
   char *e = sp_str_alloc_nogc(n);
   if (n) memcpy(e, s, n);
-  pthread_mutex_lock(&t->mu);
+  sp_mutex_rt_lock(&t->mu);
   int f = sp_dsym_find(t, e, n, h);
-  if (f >= 0) { pthread_mutex_unlock(&t->mu); return f; }
+  if (f >= 0) { sp_mutex_rt_unlock(&t->mu); return f; }
   if (t->n >= t->cap) sp_dsym_syms_grow(t);
   if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
   int id = t->n;
   t->syms[id] = e;
   SP_ATOMIC_STORE(&t->n, id + 1, __ATOMIC_RELEASE);
   sp_dsym_ix_put(t, id, h);
-  pthread_mutex_unlock(&t->mu);
+  sp_mutex_rt_unlock(&t->mu);
   return id;
 }
 #else

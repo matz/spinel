@@ -811,9 +811,7 @@ sp_int sp_ssl_proto_check(sp_int min, sp_int max) {
    not that, and not one rule: 3.x looks at the CN unless there is a DNS name
    (so beside an IP address too), and 4 never does unless asked. So the leaf
    is looked at before the chain is verified, and the check told which. */
-static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
-  (void)arg;
-  X509 *leaf = X509_STORE_CTX_get0_cert(sctx);
+static unsigned int sp_ssl_host_flags(X509 *leaf) {
   int named = 0;
   GENERAL_NAMES *gens = leaf ? X509_get_ext_d2i(leaf, NID_subject_alt_name, NULL, NULL) : NULL;
   for (int i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
@@ -821,9 +819,14 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
     if (type == GEN_DNS || type == GEN_IPADD) named = 1;
   }
   GENERAL_NAMES_free(gens);
+  return X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
+         (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT);
+}
+
+static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
+  (void)arg;
   X509_VERIFY_PARAM_set_hostflags(X509_STORE_CTX_get0_param(sctx),
-                                  X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
-                                  (named ? X509_CHECK_FLAG_NEVER_CHECK_SUBJECT : X509_CHECK_FLAG_ALWAYS_CHECK_SUBJECT));
+                                  sp_ssl_host_flags(X509_STORE_CTX_get0_cert(sctx)));
   return X509_verify_cert(sctx);
 }
 
@@ -1665,6 +1668,21 @@ const char *sp_ssl_peer_subject(sp_int h) {
    peer sent none -- a client a server did not ask, or no handshake yet --
    and SSLSocket#peer_cert answers nil for that, as CRuby's does. */
 static SP_TLS sp_x509_out sp_ssl_peer_out;
+
+/* SSLSocket#post_connection_check: does the peer's certificate name `host`, an
+   address or a DNS name? 0 also where the peer sent none. */
+sp_int sp_ssl_check_host(sp_int h, const char *host) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  size_t len = host ? sp_str_byte_len(host) : 0;
+  X509 *cert;
+  int ok;
+  /* (a leading "." reads as any subdomain to X509_check_host) */
+  if (!c || len == 0 || host[0] == '.' || memchr(host, '\0', len) != NULL || !(cert = SP_SSL_PEER_CERT(c->ssl))) return 0;
+  ok = X509_check_ip_asc(cert, host, 0) == 1 ||
+       X509_check_host(cert, host, len, sp_ssl_host_flags(cert), NULL) == 1;
+  X509_free(cert);
+  return ok;
+}
 
 const char *sp_ssl_peer_cert(sp_int h) {
   sp_ssl_conn *c = sp_ssl_at(h);

@@ -9,16 +9,6 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
-/* A method in `cid`'s chain that reflection must not report: a
-   compiler-synthesized helper, or a generated Struct iterator on a Data
-   class. */
-int method_hidden_from_reflection(Compiler *c, int cid, const char *m) {
-  if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, cid, m)) return 1;
-  if (class_struct_kind(c, cid) != 2) return 0;
-  int mi = comp_method_in_chain(c, cid, m, NULL);
-  return mi >= 0 && scope_is_struct_synth(c, mi);
-}
-
 /* ReflNames: codegen_call_arms.h */
 
 /* (1 where m is new to r) */
@@ -469,7 +459,13 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                              argc > 0 ? argv[0] : -1, b);
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " default: break; } if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
+  buf_puts(b, " default: break; }");
+  /* (nil, true, false, an Integer, a Float or a Symbol has no singleton method: its singleton list is empty) */
+  if (sg)
+    buf_printf(b, " if (!_t%d && (_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT ||"
+                  " _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_SYM)) _t%d = sp_PolyArray_new();",
+               ta, tv, tv, tv, tv, tv, tv, ta);
+  buf_printf(b, " if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
   if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);
   else buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
   return 1;

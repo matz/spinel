@@ -1,0 +1,36 @@
+1
+1
+[:after, 1]
+1
+5
+1
+[2, 3]
+1
+1
+1
+1
+1
+[:ret, 9]
+[:ret, 9]
+:big
+[:inner, 9]
+[:arg, 9]
+[:a, [], 10]
+[:each_twice, [], 10]
+[:broke, 9]
+[:thrown, 9]
+"got 9"
+[:through, 9]
+[:a, [], 18]
+[:ret, 7]
+[:ret, 7]
+[:after, [:a, [], 7]]
+[:inner, 7]
+[:arg, 7]
+[:a, [], 8]
+[:each_twice, [], 8]
+[:broke, 7]
+[:thrown, 7]
+"got 7"
+[:through, 7]
+[:a, [], 14]

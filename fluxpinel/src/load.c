@@ -881,8 +881,31 @@ static int fx_source_held(const char *real) {
 
 /* Set while the file of a library CRuby has before the program (fx_require_lib's preloaded) loads */
 static int fx_load_preloaded;
+/* The Ruby side of a C extension that spinel compiles into a package
+   (racc/cparse, sqlite3) is declarations for the compiler. Fluxpinel
+   loads no C extension, so a require or a load of them is a LoadError,
+   which racc rescues for its parser in Ruby. */
+static int fx_cext_declarations(const char *buf) {
+  static const char mark[] = "# Generated C extension declarations";
+  return !strncmp(buf, mark, sizeof mark - 1);
+}
 
-static int fx_load_once_as(char *real, char *feature, const char *extra) {
+/* The LoadError of declarations read into buf from real, both freed. Its
+   path is the name that the require or the load gave (required), as for a
+   missing file (sp_raise_load_error), and real for NULL. */
+static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *required) {
+  const char *path = sp_sprintf("%s", required ? required : real);
+  SP_GC_ROOT_STR(path);
+  const char *msg = sp_sprintf("cannot load the C extension %s -- Fluxpinel loads no C extension", real);
+  SP_GC_ROOT_STR(msg);
+  free(buf);
+  free(real);
+  sp_exc_stage_key(sp_box_str_new(path));
+  sp_raise_cls("LoadError", msg);
+}
+
+/* required: the name of the require that runs the file, or NULL */
+static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
   fx_load_preloaded = 0;
 #ifdef FX_KERNEL_SOURCES
@@ -909,6 +932,10 @@ static int fx_load_once_as(char *real, char *feature, const char *extra) {
   if (!buf) {
     free(feature);
     sp_raise_load_error(real);
+  }
+  if (fx_cext_declarations(buf)) {
+    free(feature);
+    fx_raise_cext(real, buf, required);
   }
   char *xbuf = extra ? fx_read_file(extra, &xlen) : NULL;
   if (xbuf) {
@@ -963,7 +990,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra) {
 }
 
 static int fx_load_once(char *real, const char *extra) {
-  return fx_load_once_as(real, NULL, extra);
+  return fx_load_once_as(real, NULL, extra, NULL);
 }
 
 /* require_relative "x", and require "./x" or require "/x". Answers true
@@ -1018,7 +1045,12 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
     free(feature);
     feature = NULL;
   }
-  if (!fx_load_once_as(real, feature, NULL)) return sp_box_bool(0);
+  /* the name as the message of a missing file has it, with no .rb */
+  const char *name = rel ? path : arg;
+  size_t nlen = strlen(name);
+  if (nlen > 3 && !strcmp(name + nlen - 3, ".rb")) name = sp_sprintf("%.*s", (int)(nlen - 3), name);
+  SP_GC_ROOT_STR(name);
+  if (!fx_load_once_as(real, feature, NULL, name)) return sp_box_bool(0);
   return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
 }
 
@@ -1283,7 +1315,7 @@ static sp_RbVal fx_require_lib(const char *name) {
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
-    if (!fx_load_once_as(found, feature, NULL)) return sp_box_bool(0);
+    if (!fx_load_once_as(found, feature, NULL, name)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
   /* lib/<name>.rb of Fluxpinel: a feature that spinel writes at compile
@@ -1310,7 +1342,7 @@ static sp_RbVal fx_require_lib(const char *name) {
     /* (set and set.rb are one library) */
     const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
     fx_load_preloaded = pre;
-    int ran = fx_load_once(real, has_extra ? extra : NULL);
+    int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
     if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
@@ -1372,7 +1404,7 @@ static sp_RbVal fx_require_lib(const char *name) {
     fx_strs_push(sp_get_load_path(), gem);
     found = fx_load_path_find(name);
     if (found) {
-      if (!fx_load_once(found, NULL)) return sp_box_bool(0);
+      if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     }
   }
@@ -1498,6 +1530,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     char *buf = fx_read_file(path, &len);
     if (!buf) sp_raise_load_error(path);
     char *real = fx_real_path(path);
+    if (fx_cext_declarations(buf)) fx_raise_cext(real ? real : strdup(path), buf, path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
     if (err) sp_raise_cls("SyntaxError", err);

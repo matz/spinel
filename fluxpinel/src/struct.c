@@ -137,6 +137,17 @@ static sp_RbVal fx_record_new(FxClass *k, int argc, sp_RbVal *argv, const FxBloc
   return obj;
 }
 
+/* k.allocate for a record class k: each member is nil, and initialize does
+   not run. */
+static sp_RbVal fx_record_allocate(FxClass *k, int argc) {
+  if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+  const FxClass *rk = fx_record_of(k);
+  sp_RbVal obj = fx_new_object(k);
+  SP_GC_ROOT_RBVAL(obj);
+  for (int i = 0; i < rk->nmembers; i++) fx_rec_set(obj, rk, i, sp_box_nil());
+  return obj;
+}
+
 /* The member that a Symbol, a String or an index names, or -1. It raises
    for no key. */
 static int fx_record_find(const FxClass *rk, sp_RbVal key) {
@@ -339,6 +350,7 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
   }
   if (!rk) return 0;
   if (FX_IS("new") || FX_IS("[]")) { *out = fx_record_new(k, argc, argv, blk); return 1; }
+  if (FX_IS("allocate")) { *out = fx_record_allocate(k, argc); return 1; }
   if (FX_IS("members") && argc == 0) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

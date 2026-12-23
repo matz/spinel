@@ -21584,8 +21584,12 @@ const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep, int o
     const char *ps = sp_poly_recv_s(pat, once ? "sub" : "gsub");
     return once ? sp_str_sub(s, ps, rep) : sp_str_gsub(s, ps, rep);
   }
-  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(pat)));
+  sp_scan_bad_pattern(pat);
   return s;
+}
+/* A replacement's conversion alone, ahead of a bad pattern's TypeError: a Hash is taken as it is */
+void sp_repl_check(sp_RbVal r) {
+  if (!(r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))) (void)sp_poly_arg_str_chk(r);
 }
 const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(pat);
@@ -21596,7 +21600,10 @@ const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once
     const char *es = sp_re_escape(sp_poly_recv_s(pat, once ? "sub" : "gsub"));
     re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
   }
-  else sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(pat)));
+  else {
+    sp_repl_check(r);
+    sp_scan_bad_pattern(pat);
+  }
   return once ? sp_re_sub_v(re, s, r) : sp_re_gsub_v(re, s, r);
 }
 int64_t sp_time_unit_nsec(sp_RbVal u) {

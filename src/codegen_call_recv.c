@@ -9110,31 +9110,58 @@ static int str_arms_case_search(Compiler *c, Buf *b, const NodeTable *nt, const 
    Regexp value or a poly pattern, split by a regexp, and scan
    (emit_scalar_recv_arms's String chain; answers 1 when a branch was taken) */
 static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int argc, const int *argv, const char *r) {
-  /* a nil / true / false PATTERN in the regexp-expected family is CRuby's
-     TypeError ("wrong argument type nil (expected Regexp)") -- it used to
-     fall past every pattern-typed arm into NoMethodError, or silently
-     skip the substitution */
-  if ((sp_streq(name, "sub") || sp_streq(name, "sub!") ||
-            sp_streq(name, "gsub") || sp_streq(name, "gsub!") ||
-            sp_streq(name, "match") || sp_streq(name, "match?") ||
-            sp_streq(name, "scan")) && argc >= 1 &&
-           (repr_as_ty(c, argv[0]) == TY_NIL || repr_as_ty(c, argv[0]) == TY_BOOL)) {
+  /* a PATTERN of a class the regexp-expected family does not take (nil,
+     true, an Integer, a Symbol ...) is CRuby's TypeError ("wrong argument
+     type nil (expected Regexp)") -- it used to fall past every
+     pattern-typed arm into NoMethodError, or silently skip the
+     substitution. A substitution with the pattern alone and no block is
+     another call: sub's arity error, gsub's Enumerator. */
+  int pat_nil = argc >= 1 && repr_as_ty(c, argv[0]) == TY_NIL;
+  int pat_bool = argc >= 1 && repr_as_ty(c, argv[0]) == TY_BOOL;
+  const char *pat_cls = argc >= 1 && !pat_nil && !pat_bool && str_pattern_always_wrong(c, argv[0])
+                        && !(is_substitution(name) && argc == 1 && nt_ref(nt, id, "block") < 0)
+                        ? conv_wrong_cls_name(repr_as_ty(c, argv[0])) : NULL;
+  if ((is_substitution(name) || sp_streq(name, "match") || sp_streq(name, "match?") ||
+       sp_streq(name, "scan") || is_partition_family(name)) &&
+      (pat_nil || pat_bool || pat_cls)) {
+    /* a pattern that may be nil is named by what it holds at run time */
+    int pat_run = pat_cls && node_may_be_nil(c, argv[0]);
     TyKind prty = repr_as_ty(c, id);
     int prb = ++g_tmp;
     buf_printf(b, "({ (void)(%s); ", r);
     /* every argument evaluates in order before the raise, as a real
        dispatch would */
-    if (repr_as_ty(c, argv[0]) == TY_NIL) {
+    if (pat_run) {
+      buf_printf(b, "sp_RbVal _t%d = ", prb); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", prb);
+    }
+    else if (!pat_bool) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); ");
     }
     else {
       buf_printf(b, "int _t%d = (", prb); emit_expr(c, argv[0], b); buf_puts(b, "); ");
     }
-    for (int pa = 1; pa < argc; pa++) {
+    int rrep = is_substitution(name) && argc == 2 ? ++g_tmp : 0;
+    if (rrep) {
+      buf_printf(b, "sp_RbVal _t%d = ", rrep); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", rrep);
+    }
+    else for (int pa = 1; pa < argc; pa++) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[pa], b); buf_puts(b, "); ");
     }
-    if (repr_as_ty(c, argv[0]) == TY_NIL)
-      buf_puts(b, "sp_raise_cls(\"TypeError\", \"wrong argument type nil (expected Regexp)\");");
+    /* a `&expr` the call did not turn into a literal block runs ahead of the check too */
+    int blk = nt_ref(nt, id, "block");
+    int bex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (bex >= 0 && subtree_has_side_effect(c, bex)) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, bex, b); buf_puts(b, "); ");
+    }
+    /* (a substitution converts its replacement, unless a Hash, before it looks at the pattern) */
+    if (rrep) buf_printf(b, "sp_repl_check(_t%d); ", rrep);
+    if (pat_run)
+      buf_printf(b, "sp_scan_bad_pattern(_t%d);", prb);
+    else if (!pat_bool)
+      buf_printf(b, "sp_raise_cls(\"TypeError\", \"wrong argument type %s (expected Regexp)\");",
+                 pat_nil ? "nil" : pat_cls);
     else
       buf_printf(b, "sp_raise_cls(\"TypeError\", _t%d"
                     " ? \"wrong argument type true (expected Regexp)\""
@@ -21188,6 +21215,19 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
      arm below is: the plan is that switch, and a slot reading the call as
      the switch's String (repr_native_call_handle) took this arm's bytes;
      the dispatch's String arm comes back here. */
+  /* a boxed receiver's sub / gsub with a pattern of a class it does not
+     take: the String receiver's arm raises, on the receiver's bytes */
+  if (is_substitution(name) && (argc == 2 || (argc == 1 && nt_ref(nt, id, "block") >= 0)) &&
+      !user_defines_or_reads(c, name) &&
+      (repr_as_ty(c, argv[0]) == TY_NIL || str_pattern_always_wrong(c, argv[0]))) {
+    Buf rb; memset(&rb, 0, sizeof rb);
+    buf_puts(&rb, "sp_poly_recv_s(");
+    emit_expr(c, recv, &rb);
+    buf_printf(&rb, ", \"%s\")", name);
+    str_arms_pattern(c, id, b, nt, name, argc, argv, rb.p);
+    free(rb.p);
+    return 1;
+  }
   if ((is_substitution(name)) && argc == 2 && !user_defines_or_reads(c, name)) {
     if (re_lit_index(c, argv[0]) >= 0) {
       /* the replacement as the TY_STRING receiver's arm takes it: a boxed one

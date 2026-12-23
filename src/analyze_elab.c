@@ -13078,10 +13078,16 @@ static int lr_mod_includers_plain(Compiler *c, int mod, const char *name, int de
   for (int i = 0; km && i < km->nmix; i++) if (lr_mixin_class(c, &km->mix[i]) == mod) return 0;
   return 1;
 }
+/* Is n one of String's own bang methods (`upcase!`, `strip!`)? A reopening's def of it, made after a call, is late
+   as a boxed reader's is: the entry's else arm calls the builtin's on self (ver_named_kind's VK_BUILTIN) */
+static int lr_string_bang_known(const char *n) {
+  size_t len = n ? strlen(n) : 0;
+  return len > 1 && n[len - 1] == '!' && builtin_method_known("String", n);
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
-  int str_reader = !cside && h->a >= 0 && h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name);
+  int str_reader = !cside && h->a >= 0 && h->a == comp_core_class(c, CORE_STRING) && (is_string_boxed_reader(x->name) || lr_string_bang_known(x->name));
   const LrDef *fv = lr_first_version(h);
   if (!fv) return 0;
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a

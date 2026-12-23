@@ -48490,8 +48490,15 @@ static int bs_extras_read(Compiler *c, int blk, const char *const *names, int np
    reads as a store into a Hash, and `x = pair_or_nil` reads nil. Where a
    Hash and an Array yield a different count (the filters: the key and the
    value, or the element), or the yield is the receiver itself (tap, then),
-   the rewrite, which is for good, waits until those rounds are over. */
+   the rewrite, which is for good, waits until those rounds are over. It
+   waits too where the program defines the name: `[v, 1].first` reads
+   Integer while v has no type, and the value may yet be one that runs the
+   program's method, whose yield is its own. (Not where no such method runs
+   its block, nor on `x.map` with no block, an Enumerator, whose call
+   desugar_enum_walk_calls renames.) */
 static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
+  if ((g_infer_optimistic || ty_is_untyped(rt)) && !enum_call_blockless_enumerator(c->nt, recv) && def_exists_by_name(c->nt, nm) &&
+      !bs_defs_drop_block(c->nt, nm)) return 1;
   static const char *const two[] = {
     "select", "filter", "reject", "delete_if", "keep_if", "select!", "filter!", "reject!", NULL };
   if (!g_infer_optimistic || (!ty_is_hash(rt) && rt != TY_NIL)) return 0;

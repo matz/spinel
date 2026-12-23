@@ -1390,7 +1390,7 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
    (poly_class_reflect_arm): the arm is not its. It raises there, naming
    the call's position, where it ran the def for the class. Written ahead
    of the arm's statement; nothing for a name Module does not have. */
-static void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b) {
+void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b) {
   if (!cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name) || poly_class_reflect_arm(c, id, name, NULL)) return;
   /* (a record class's own members or keyword_init? is no Module method: the
      class arm ahead took a record class, and any other class value answers

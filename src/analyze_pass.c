@@ -35380,6 +35380,15 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            block typed from a user method's Symbol yields */
         if (rt0 == TY_POLY && !poly_enum_op_for(name) && poly_blk_prearm_name(name) && !sp_streq(name, "synchronize"))
           pre_ty = sp_streq(name, "each_line") || sp_streq(name, "each_char") ? TY_STRING : TY_INT;
+        /* ...and an Integer's upto and downto, and step, whose arms yield a Float, a Range's String or a Rational too */
+        /* (a second parameter reads nil beside the Integer) */
+        if (rt0 == TY_POLY && is_int_step(name)) {
+          BlockSig bs;
+          block_sig(c, nt_ref(nt, block, "parameters"), 0, &bs);
+          if (bs.P + bs.O + bs.Q + bs.nk > 1) bdflt = 1;
+          else pre_ty = TY_INT;
+        }
+        if (rt0 == TY_POLY && is_step_call(name)) bdflt = 1;
         /* ...and the Array block methods whose dispatch default re-enters
            the builtin (poly_ary_blk_default_name): that arm hands the block
            an Array's elements, which the adopted method's calls of its
@@ -35401,7 +35410,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
             lv2->is_block_param = 1;
             if (lv2->type != TY_POLY) { lv_set_type(lv2, TY_POLY); changed = 1; }
           }
-          return changed | 2;
+          /* (and the optional and trailing ones, which a yield of fewer values leaves nil) */
+          return changed | block_params_box(c, block) | 2;
         }
       }
     }

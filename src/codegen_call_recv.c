@@ -18408,11 +18408,11 @@ static void emit_ivar_name_check(const char *syv, Buf *b) {
    member is no ivar (#2849), and a name the class does not declare leaves
    `out` as it was, or reads the object-keyed table where a computed
    instance_variable_set can reach the class (`boxv` the boxed receiver). */
-void emit_ivar_get_by_name(Compiler *c, int k, const char *objp, const char *syv, const char *out, const char *boxv, Buf *b) {
+static void ivar_get_by_name_from(Compiler *c, int k, int first, const char *objp, const char *syv, const char *out, const char *boxv, Buf *b) {
   ClassInfo *ci = &c->classes[k];
   int any = 0;
   buf_printf(b, "{ const char *_n = sp_sym_to_s(%s); (void)_n; ", syv);
-  for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
+  for (int iv = first; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
     TyKind t = ci->ivar_types[iv];
@@ -18429,6 +18429,14 @@ void emit_ivar_get_by_name(Compiler *c, int k, const char *objp, const char *syv
   }
   if (boxv && ci->computed_ivar_set) buf_printf(b, "%s%s = sp_bivar_get(%s, %s); ", any ? "else " : "", out, boxv, syv);
   buf_puts(b, "}");
+}
+void emit_ivar_get_by_name(Compiler *c, int k, const char *objp, const char *syv, const char *out, const char *boxv, Buf *b) {
+  ivar_get_by_name_from(c, k, c->classes[k].is_struct ? c->classes[k].nmembers : 0, objp, syv, out, boxv, b);
+}
+/* the same with a Struct's or a Data's members, whose fields are named as
+   ivars are: an attr reader of one reads its member (emit_attr_ivar_thunk_body) */
+void emit_member_get_by_name(Compiler *c, int k, const char *objp, const char *syv, const char *out, const char *boxv, Buf *b) {
+  ivar_get_by_name_from(c, k, 0, objp, syv, out, boxv, b);
 }
 
 /* instance_variable_defined? with the name in sp_sym `syv` on an instance
@@ -18728,12 +18736,12 @@ static void emit_ivar_slot_value(Compiler *c, TyKind t, const char *val, Buf *b)
    the instance `obj` (a pointer's text) of class k, `boxv` the boxed
    receiver that keys the table. A frozen receiver raises first; a Struct
    member is no ivar (#2849). */
-void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b) {
+static void ivar_set_by_name_from(Compiler *c, int k, int first, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b) {
   ClassInfo *ci = &c->classes[k];
   int any = 0;
   buf_printf(b, "{ const char *_n = sp_sym_to_s(%s); (void)_n; ", syv);
   emit_frozen_obj_guard(c, k, obj, b);
-  for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
+  for (int iv = first; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
     TyKind t = ci->ivar_types[iv];
@@ -18754,6 +18762,13 @@ void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv,
     buf_puts(b, " }");
   }
   buf_printf(b, "%ssp_bivar_set(%s, %s, %s); }", any ? " else " : "", boxv, syv, val);
+}
+void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b) {
+  ivar_set_by_name_from(c, k, c->classes[k].is_struct ? c->classes[k].nmembers : 0, obj, syv, val, boxv, b);
+}
+/* the same with a Struct's members: an attr writer of one stores its member */
+void emit_member_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b) {
+  ivar_set_by_name_from(c, k, 0, obj, syv, val, boxv, b);
 }
 
 /* the same for main's ivars, in the top-level statics; a name main's

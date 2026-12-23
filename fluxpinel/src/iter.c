@@ -411,6 +411,21 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = fx_send(lazy, "new", 1, &r);
     return 1;
   }
+  /* chain(*others) of an Enumerable value, and + of an Enumerator:
+     Enumerator::Chain.new(self, *others), Enumerator::Chain autoloaded
+     (lib/fluxpinel/chain.rb) */
+  if (FX_IS("chain") ? fx_is_a(r, fx_builtin("Enumerable"))
+                     : argc == 1 && FX_IS("+") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal chain;
+    if (!fx_const_scoped(fx_builtin("Enumerator"), sp_sym_intern("Chain"), &chain)) return 0;
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, r);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    *out = fx_send(chain, "new", (int)a->len, a->data);
+    return 1;
+  }
   /* Range#to_a of a beginless Range cannot start, and of an endless one
      cannot end; drop(n) of a Range goes through its Array; sum(init) of
      a Range with no block */
@@ -1473,7 +1488,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!bound && fx_object_method_name(name) && !FX_IS("select")) return 0;
   /* lazy makes an Enumerator::Lazy of the object (fx_seq_collector), and
      an each with no end has no Array of all the values */
-  if (FX_IS("lazy")) return 0;
+  if (FX_IS("lazy") || FX_IS("chain")) return 0;
   /* a bound method that answers an Enumerator with no block: the Enumerator calls the method by name on the
      receiver. That is the method of Enumerable, which the Array of the values stands for, only where Enumerable is
      the first ancestor with the name (Array#map reads the storage; a NoMethodError in CRuby for a class with no

@@ -655,6 +655,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`src/object.c`). Its helper methods have names that start with
   `__fx_`, and `instance_methods` shows them, which is a difference from
   CRuby.
+- **Enumerator::Chain.** `Enumerator::Chain` is such a constant too, from
+  `lib/fluxpinel/chain.rb`. `chain` of an Enumerable value and `+` of an
+  Enumerator make `Enumerator::Chain.new(self, *others)` (`src/iter.c`).
+  The runtime of spinel has a chain that holds the values of its sources.
+  Fluxpinel does not use it, as a source with no end has no such Array.
 
 ### 3.3.7 FFI
 

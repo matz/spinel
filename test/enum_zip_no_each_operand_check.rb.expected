@@ -1,0 +1,9 @@
+[NoMethodError, "undefined method 'each' for an instance of Bag", :each]
+[NoMethodError, "undefined method 'each' for an instance of Bag", :each]
+[NoMethodError, "undefined method 'each' for an instance of Bag", :each]
+[TypeError, "wrong argument type NilClass (must respond to :each)", nil]
+second operand
+[TypeError, "wrong argument type Integer (must respond to :each)", nil]
+[NoMethodError, "undefined method 'each' for an instance of Bag", :each]
+[NoMethodError, "undefined method 'each' for an instance of Bag", :each]
+[[1, 3, 7], [2, 4, nil]]

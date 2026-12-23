@@ -4245,8 +4245,13 @@ int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg) {
     if (n < 0) { *msg = "attempt to take negative size"; return ENE_ARGERR; }
     return n == 0 ? ENE_EMPTY : ENE_EACH;
   }
+  /* (an operand that is not an Array literal is checked for an each first, a
+     TypeError, and the receiver's each is called after: desugar_enum_no_each_call) */
   if (sp_streq(name, "zip") && ac > 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
-    for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) != NK_ArrayNode) return ENE_NONE;
+    for (int i = 0; i < ac; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode) return ENE_NONE;
+    }
     return ENE_EACH;
   }
   if (ac == 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&

@@ -81,6 +81,9 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       return 1;
     }
     if (FX_IS("==") || FX_IS("===")) {
+      /* (an instance of a subclass compares by the OpenStruct it holds) */
+      sp_RbVal held = fx_native_held(a);
+      if (held.tag != SP_TAG_NIL) a = held;
       *out = sp_box_bool(fx_is_ostruct(a) && sp_OpenStruct_eq(o, (sp_OpenStruct *)a.v.p));
       return 1;
     }

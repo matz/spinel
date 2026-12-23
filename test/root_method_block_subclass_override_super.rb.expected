@@ -1,0 +1,19 @@
+1
+42
+1
+1
+42
+:ranger
+1
+42
+:belayed
+42
+43
+nil
+1
+7
+2
+[:object, {k: 2}, 1]
+[:object, {k: 2}, 1]
+[:hoarder, 0, [], 1, {k: 2}, 2]
+[:hoarder, 0, [], 1, {k: 2}, 2]

@@ -891,6 +891,8 @@ int elab_method_defs_only(Compiler *c, const char *name);
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
 /* does class cls's own body undef or remove name */
 int elab_removes_name(Compiler *c, int cls, const char *name);
+/* ...or a method's body, or a block? */
+int elab_takes_name(Compiler *c, int cls, const char *name);
 /* Can a module included or prepended by cls supply name through its chain? */
 int elab_mixin_has_method(Compiler *c, int cls, const char *name);
 /* Include the full superclass chain and implicit Object tail. */

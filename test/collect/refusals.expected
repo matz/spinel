@@ -5544,6 +5544,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/super_value_object_yielding_method.rb [default] rc=1
+spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
+== test/reject/super_value_object_yielding_method.rb [promote] rc=1
+spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
+spinel: 1 refusal, nothing written
 == test/reject/superclass_class_new_block_later.rb [default] rc=1
 spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later.rb [promote] rc=1

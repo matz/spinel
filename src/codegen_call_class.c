@@ -8172,7 +8172,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* (so does a class or module body's own class method, comp_cbody_call_mi) */
     if (!shadowed && g_cg.self.ie_class_id < 0 && ecls < 0 && comp_cbody_call_mi(c, id, name) >= 0) shadowed = 1;
     /* a descendant of self's class overrides the def (cplan_self_root_override) */
-    if (!shadowed && g_cg.self.ie_class_id < 0 && (g_cg.self.emitting_class_id < 0 || g_cg.self.emitting_class_id == ecls) &&
+    if (!shadowed && g_cg.self.ie_class_id < 0 && (g_cg.self.emitting_class_id < 0 || is_descendant(c, g_cg.self.emitting_class_id, ecls)) &&
         cplan_root_switch(c, id, ecls)) shadowed = 1;
     if (!shadowed && cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) shadowed = 1;
     /* Module#name on the class precedes a top-level def on Object.
@@ -8987,8 +8987,7 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
        self. Otherwise, when emitting a scope transplanted by include
        (g_emitting_class_id is set), dispatch through the emitting class so
        overrides are found correctly. */
-    int dispatch_cid = (g_cg.self.ie_class_id >= 0) ? g_cg.self.ie_class_id
-                     : (g_cg.self.emitting_class_id >= 0) ? g_cg.self.emitting_class_id : self->class_id;
+    int dispatch_cid = implicit_self_dispatch_cid(c, id, self);
     /* in a class method self is the class: its instances' methods are not
        its own, only one Object or Module gives every class */
     if (dispatch_cid >= 0 && self->is_cmethod && g_cg.self.ie_class_id < 0 &&

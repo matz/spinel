@@ -656,6 +656,7 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
          (cplan_self_root_override): the def is the free function the
          lookup names, Object's method no target of self's chain */
       int rcls = c->scopes[p.mi].class_id;
+      if (rcls < 0 && c->scopes[p.mi].yields) return 0;   /* (its arms take the block as a proc) */
       if (rcls < 0) { t->mi = p.mi; return 1; }
       if (rcls == comp_core_class(c, CORE_OBJECT) && rcls != ecls) return 0;
       t->mi = p.mi; t->implicit_self = 1;
@@ -720,6 +721,9 @@ static int inline_target_plan(Compiler *c, int id, const char *name, int recv, i
   return 0;
 }
 
+/* The call whose switch's default arm splices top-level def g_root_splice_mi
+   (emit_root_arm_splice), read by the splice's entry; -1 otherwise */
+static int g_root_splice_id = -1, g_root_splice_mi = -1;
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (g_plan_check) ucall_emitted(id);
   const NodeTable *nt = c->nt;
@@ -731,7 +735,10 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      the body ran on a nil receiver, where the call answers nil */
   if (sn_guard_pending(c, id)) return 0;
   InlineTarget it;
-  int served = inline_target_plan(c, id, name, recv, 0, &it);
+  int root_arm = g_root_splice_id == id;
+  g_root_splice_id = -1;
+  int served = root_arm || inline_target_plan(c, id, name, recv, 0, &it);
+  if (root_arm) it = (InlineTarget){ .mi = g_root_splice_mi, .recv_class = -1, .cm_class = -1 };
   if (g_plan_check && served) cplan_served("inline-call");
   int mi = it.mi, recv_class = it.recv_class, cm_class = it.cm_class;
   int cm_self_id = it.cm_self_id, implicit_self = it.implicit_self;
@@ -1239,6 +1246,39 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (g_inline_depth > 0) g_inline_depth--;
   free(yprocbuf.p);
   return 1;
+}
+
+/* See codegen_internal.h. */
+int emit_root_arm_splice(Compiler *c, int id, int mi, Repr slot, int rtmp, Buf *b) {
+  int value = is_scalar_ret(slot.ty);
+  Buf pre = {0}, body = {0};
+  CgPre sv_pre = cg_pre_enter(&pre, g_indent + 1);
+  int v = value ? view_push(c, id, slot.as_ty) : -1;
+  g_root_splice_id = id; g_root_splice_mi = mi;
+  int ok = emit_inline_call_x(c, id, &body, g_indent + 1, value);
+  g_root_splice_id = -1;
+  Repr from = repr_of(c, id);
+  int opt = oint_kind(slot.as_ty) && repr_opt_producer(c, id);
+  int bytes = slot.as_ty == TY_STRING && call_handle_read_as_bytes(c, id);
+  if (v >= 0) view_pop(c, v);
+  cg_pre_leave(sv_pre);
+  if (ok && value && (from.kind == RK_BOXED) != (slot.kind == RK_BOXED)) ok = 0;
+  if (ok) {
+    buf_puts(b, "{ ");
+    if (pre.p) buf_puts(b, pre.p);
+    if (!value) buf_printf(b, "%s _t%d = 0; ", body.p, rtmp);
+    else {
+      buf_printf(b, "_t%d = ", rtmp);
+      if (ty_is_string(slot.as_ty)) buf_printf(b, "%s%s%s", str_face_conv_open(!bytes, slot.handle), body.p, str_face_conv_close(!bytes, slot.handle));
+      else if (opt && slot.kind != RK_OPT) buf_printf(b, "%s(%s)", oint_arg(slot.as_ty), body.p);
+      else if (!opt && slot.kind == RK_OPT) buf_printf(b, "%s(%s)", oint_of(slot.as_ty), body.p);
+      else buf_puts(b, body.p);
+      buf_puts(b, "; ");
+    }
+    buf_puts(b, "break; }");
+  }
+  free(pre.p); free(body.p);
+  return ok;
 }
 
 int emit_inline_call(Compiler *c, int id, Buf *b, int indent) {
@@ -5980,7 +6020,8 @@ static int emit_iteration_stmt_sn(Compiler *c, int id, Buf *b, int indent) {
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent) {
   /* a reopened builtin's method of the name runs, through its proc form
      when it yields, as in CRuby: the builtin's loop is no answer for it */
-  { CallPlan pl = cplan_user(c, id); if (pl.mi >= 0 && pl.via == UC_REOPEN) return 0; }
+  { CallPlan pl = cplan_user(c, id);
+    if (pl.mi >= 0 && (pl.via == UC_REOPEN || cplan_plan_root_switch(c, &pl, pl.owner_ci))) return 0; }
   if (sn_guard_pending(c, id)) {
     /* a count the row refuses raises where the receiver is not nil: the call
        is left to the `&.` guard, whose non-nil arm carries the arity guard */

@@ -13170,6 +13170,86 @@ int iof_skip_has(const char *skip, int k) {
   }
   return 0;
 }
+int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
+                              const char *name, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (g_plan_check && mi >= 0) cplan_served("object-call");
+  cplan_check_missing(c, id, mi, cid, name, 0, "object-call");
+  /* A method returns the selected object directly, including a reader,
+     memoizing body or singleton guard delegating to a parent. */
+  if (mi < 0) return 0;
+  /* a value-type receiver is passed by value; an ordinary object by
+     pointer. For a value recv we hand emit_dispatch the value expression
+     (lvalue or hoisted temp); the method takes `self` by value. */
+  if (comp_ty_value_obj(c, rt)) {
+    /* The receiver's C text lives on the heap: a local's C name is as
+       long as its Ruby name, and a 64-byte buffer cut a 61-character
+       name down to another local's name with no diagnostic. */
+    Buf selfv; memset(&selfv, 0, sizeof selfv);
+    const char *rty = nt_type(nt, recv);
+    NodeKind rk = nt_kind(nt, recv);
+    if (rty && (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||
+                recv_bound_to_temp(recv)))
+      selfv = expr_buf(c, recv);
+    else {
+      int t = ++g_tmp;
+      Buf rb = expr_buf(c, recv);
+      emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
+      buf_printf(g_pre, " _t%d = ", t); buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";"); free(rb.p);
+      /* The rest of the statement may collect before it reads self. */
+      if (ty_gc_holds_refs(c, rt)) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, rt, t, g_pre); }
+      buf_puts(g_pre, "\n"); buf_printf(&selfv, "_t%d", t);
+    }
+    TyKind svt = TY_UNKNOWN;
+    size_t pre_at = g_pre->len;
+    int svo = 0;
+    int sv = setter_value_open(c, id, b, &svt, &svo);
+    emit_dispatch(c, cid, name, selfv.p ? selfv.p : "", nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
+    setter_value_close(c, id, svt, svo, b, sv);
+    recv_temp_named_if_preceded(recv, selfv.p, pre_at);
+    free(selfv.p);
+    return 1;
+  }
+  /* receiver is a pointer; reuse it directly if it's a simple lvalue,
+     else stash in a temp (the virtual-dispatch switch references it
+     multiple times) */
+  Buf selfptr; memset(&selfptr, 0, sizeof selfptr);   /* heap text, as above */
+  const char *rty = nt_type(nt, recv);
+  NodeKind rk = nt_kind(nt, recv);
+  if (rty && (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||
+              recv_bound_to_temp(recv)))
+    selfptr = expr_buf(c, recv);
+  else {
+    int t = ++g_tmp;
+    /* emit the receiver first so any setup it pushes into g_pre is fully
+       flushed before we write this temp's declaration line */
+    Buf rb = expr_buf(c, recv);
+    emit_indent(g_pre, g_indent);
+    emit_ctype(c, rt, g_pre);
+    buf_printf(g_pre, " _t%d = ", t);
+    buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
+    /* Root the hoisted receiver: a freshly constructed object (e.g.
+       Scene.new.render(...)) must survive any GC the call triggers. */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    buf_printf(&selfptr, "_t%d", t);
+  }
+  TyKind svt = TY_UNKNOWN;
+  size_t pre_at = g_pre->len;
+  int svo = 0;
+  int sv = setter_value_open(c, id, b, &svt, &svo);
+  /* the call's own method answers the call's slot, boxed where the
+     call is typed boxed (emit_dispatch_for_call) */
+  if (sv < 0 && sp_streq(name, nt_str(nt, id, "name")))
+    emit_dispatch_for_call(c, id, cid, mi, selfptr.p ? selfptr.p : "", b);
+  else
+    emit_dispatch(c, cid, name, selfptr.p ? selfptr.p : "", nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
+  setter_value_close(c, id, svt, svo, b, sv);
+  recv_temp_named_if_preceded(recv, selfptr.p, pre_at);
+  free(selfptr.p);
+  return 1;
+}
+
 int emit_object_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -13961,83 +14041,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     if (!sp_streq(name, nt_str(nt, id, "name")) ||
         !(opl.chain && opl.via == UC_INST && opl.owner_ci == cid))
       opl = cplan_user_in(c, id, cid, CPX_TARGET);
-    int mi = opl.mi;
-    if (g_plan_check && mi >= 0) cplan_served("object-call");
-    cplan_check_missing(c, id, mi, cid, name, 0, "object-call");
-    /* A method returns the selected object directly, including a reader,
-       memoizing body or singleton guard delegating to a parent. */
-    if (mi >= 0) {
-      /* a value-type receiver is passed by value; an ordinary object by
-         pointer. For a value recv we hand emit_dispatch the value expression
-         (lvalue or hoisted temp); the method takes `self` by value. */
-      if (comp_ty_value_obj(c, rt)) {
-        /* The receiver's C text lives on the heap: a local's C name is as
-           long as its Ruby name, and a 64-byte buffer cut a 61-character
-           name down to another local's name with no diagnostic. */
-        Buf selfv; memset(&selfv, 0, sizeof selfv);
-        const char *rty = nt_type(nt, recv);
-        NodeKind rk = nt_kind(nt, recv);
-        if (rty && (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||
-                    recv_bound_to_temp(recv)))
-          selfv = expr_buf(c, recv);
-        else {
-          int t = ++g_tmp;
-          Buf rb = expr_buf(c, recv);
-          emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-          buf_printf(g_pre, " _t%d = ", t); buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";"); free(rb.p);
-          /* The rest of the statement may collect before it reads self. */
-          if (ty_gc_holds_refs(c, rt)) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, rt, t, g_pre); }
-          buf_puts(g_pre, "\n"); buf_printf(&selfv, "_t%d", t);
-        }
-        TyKind svt = TY_UNKNOWN;
-        size_t pre_at = g_pre->len;
-        int svo = 0;
-        int sv = setter_value_open(c, id, b, &svt, &svo);
-        emit_dispatch(c, cid, name, selfv.p ? selfv.p : "", nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
-        setter_value_close(c, id, svt, svo, b, sv);
-        recv_temp_named_if_preceded(recv, selfv.p, pre_at);
-        free(selfv.p);
-        return 1;
-      }
-      /* receiver is a pointer; reuse it directly if it's a simple lvalue,
-         else stash in a temp (the virtual-dispatch switch references it
-         multiple times) */
-      Buf selfptr; memset(&selfptr, 0, sizeof selfptr);   /* heap text, as above */
-      const char *rty = nt_type(nt, recv);
-      NodeKind rk = nt_kind(nt, recv);
-      if (rty && (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode ||
-                  recv_bound_to_temp(recv)))
-        selfptr = expr_buf(c, recv);
-      else {
-        int t = ++g_tmp;
-        /* emit the receiver first so any setup it pushes into g_pre is fully
-           flushed before we write this temp's declaration line */
-        Buf rb = expr_buf(c, recv);
-        emit_indent(g_pre, g_indent);
-        emit_ctype(c, rt, g_pre);
-        buf_printf(g_pre, " _t%d = ", t);
-        buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
-        /* Root the hoisted receiver: a freshly constructed object (e.g.
-           Scene.new.render(...)) must survive any GC the call triggers. */
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
-        buf_printf(&selfptr, "_t%d", t);
-      }
-      TyKind svt = TY_UNKNOWN;
-      size_t pre_at = g_pre->len;
-      int svo = 0;
-      int sv = setter_value_open(c, id, b, &svt, &svo);
-      /* the call's own method answers the call's slot, boxed where the
-         call is typed boxed (emit_dispatch_for_call) */
-      if (sv < 0 && sp_streq(name, nt_str(nt, id, "name")))
-        emit_dispatch_for_call(c, id, cid, mi, selfptr.p ? selfptr.p : "", b);
-      else
-        emit_dispatch(c, cid, name, selfptr.p ? selfptr.p : "", nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
-      setter_value_close(c, id, svt, svo, b, sv);
-      recv_temp_named_if_preceded(recv, selfptr.p, pre_at);
-      free(selfptr.p);
-      return 1;
-    }
+    if (emit_object_dispatch_call(c, id, b, cid, opl.mi, name, recv, rt)) return 1;
   }
   return 0;
 }

@@ -23147,9 +23147,8 @@ static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi
 }
 
 static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
-  int defcls = c->scopes[mi].class_id;
-  int pf = defcls >= 0 && class_is_exc_reopen(c, defcls) ? scope_proc_form_of(c, mi) : -1;
-  if (pf >= 0) {
+  int defcls = c->scopes[mi].class_id, pf = scope_proc_form_of(c, mi);
+  if (pf >= 0 && defcls >= 0 && class_is_exc_reopen(c, defcls)) {
     Buf call = {0};
     buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[pf]), g_cg.self.self);
     emit_super_call_tail(c, id, s, pf, 1, &call);
@@ -23157,6 +23156,12 @@ static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Bu
     free(call.p);
     return;
   }
+  /* (a yielding method of Object's, or a top-level def, has no function but its proc form) */
+  if (pf >= 0 && !cplan_super_dropped(c, id)) {
+    emit_super_unsupported(c, id, "a super whose value is read, or with a block of its own, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0) mi = pf;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   /* A top-level def takes no self. */
   if (defcls < 0) {

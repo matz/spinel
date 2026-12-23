@@ -33534,6 +33534,14 @@ int elab_removes_name(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+int elab_takes_name(Compiler *c, int cls, const char *name) {
+  const LrHist *h = c->lrec && c->lrec->recorded ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  for (int i = 0; h && i < h->n; i++)
+    if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 1;
+  const ClassInfo *k = &c->classes[cls];
+  return (k->nremoves && name_list_has(k->removes, k->nremoves, name)) || (k->nundefs && name_list_has(k->undefs, k->nundefs, name));
+}
+
 int elab_mixin_module(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0) return m->mod;
   NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;

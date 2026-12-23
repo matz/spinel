@@ -269,6 +269,12 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
   return 0;
 }
 
+/* raise e, message, backtrace, for the exception e: the third argument goes
+   to set_backtrace, as in CRuby. A nil leaves the trace to the raise. */
+static void fx_exc_given_bt(sp_RbVal e, int argc, sp_RbVal *argv) {
+  if (argc >= 3) fx_send(e, "set_backtrace", 1, argv + 2);
+}
+
 /* Kernel#raise and #fail, throw, and exit and abort. */
 static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_exit_kernel(name, argc, argv)) return 1;
@@ -292,6 +298,7 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no message");
   }
   if (argc == 0) sp_raise_bare();
+  if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   sp_RbVal a = argv[0];
   if (fx_is_string(a)) {
     if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
@@ -299,7 +306,11 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     sp_raise_cls("RuntimeError", sp_exc_msg_given(sp_poly_recv_s(a, name)));
   }
   if (fx_is_exc(a)) {
-    if (argc >= 2) fx_exc_set_msg((sp_Exception *)a.v.p, argv[1]);
+    SP_GC_ROOT_RBVAL(a);
+    /* a message is for a copy, which Exception#exception makes */
+    if (argc >= 2) a = fx_send(a, "exception", 1, argv + 1);
+    if (!fx_is_exc(a)) sp_raise_cls("TypeError", "exception object expected");
+    fx_exc_given_bt(a, argc, argv);
     sp_raise_exc((sp_Exception *)a.v.p);
   }
   FxClass *k = fx_class_value(a);
@@ -307,6 +318,7 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
   sp_RbVal e = fx_send(a, "new", argc >= 2 ? 1 : 0, argv + 1);
   SP_GC_ROOT_RBVAL(e);
   if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception object expected");
+  fx_exc_given_bt(e, argc, argv);
   sp_raise_exc((sp_Exception *)e.v.p);
   return 1;   /* not reached */
 }

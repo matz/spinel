@@ -192,6 +192,7 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     if (has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
   }
   sp_RbVal e;
+  if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   if (argc == 0) {
     sp_RbVal m = fx_new_string((const uint8_t *)"unhandled exception", 19);
     SP_GC_ROOT_RBVAL(m);
@@ -202,8 +203,11 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     e = fx_send(argv[0], "new", argc > 1 ? 1 : 0, argv + 1);
   } else {
     e = argv[0];
+    if (argc > 1 && fx_is_exc(e)) e = fx_send(e, "exception", 1, argv + 1);
   }
   if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception class/object expected");
+  SP_GC_ROOT_RBVAL(e);
+  fx_exc_given_bt(e, argc, argv);
   void *cz = NULL;
   if (has_cause) {
     if (cause.tag != SP_TAG_NIL && !fx_is_exc(cause)) sp_raise_cls("TypeError", "exception object expected");

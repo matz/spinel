@@ -2417,6 +2417,12 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   L.vcall = 0;
   sp_sym s = fx_name_sym(name);
   sp_RbVal self = f->self, out;
+  /* an undefined loop is not Kernel's to run: a method the program still has, method_missing, or a NoMethodError */
+  if (!strcmp(name, "loop") && fx_undef_hides(self, s) &&
+      !(self.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(self), s) : fx_find_method(fx_lookup_class(self), s))) {
+    if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
+    fx_no_method_args(self, name, argc, argv, why);
+  }
   if (self.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(self);
     FxMethod *m = k ? fx_find_smethod(k, s) : NULL;
@@ -2471,6 +2477,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
   if (fx_kernel_block(f, name, argc, argv, blk, &out)) return out;
+  /* loop with no block (`loop(&nil)`): an Enumerator of self */
+  if (!blk && !argc && !strcmp(name, "loop")) return fx_loop_enum(self);
   /* Kernel#eval needs the frame of the call for its locals */
   if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, argc, argv);
   /* to_enum and enum_for of self (`return to_enum(:each) unless block_given?`) */

@@ -4726,6 +4726,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
        (blk && (!strcmp(name, "loop") || !strcmp(name, "catch") || !strcmp(name, "at_exit") || !strcmp(name, "open")))) &&
       fx_kernel_block(f, name, argc, argv, blk, out))
     return 1;
+  if (!blk && !argc && k->cls_id < 0 && k->is_module && !strcmp(k->name, "Kernel") && !strcmp(name, "loop")) {
+    *out = fx_loop_enum(fx_class_box(k));
+    return 1;
+  }
   /* ffi_func and its kin in a module body */
   if (!blk && fx_ffi_class(k, name, argc, argv, out)) return 1;
   /* Process.fork { } */

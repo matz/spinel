@@ -962,6 +962,7 @@ static int fx_str_interned(sp_RbVal v);
 static FxClass *fx_class_of(sp_RbVal v);
 static FxClass *fx_class_value(sp_RbVal v);
 static sp_RbVal fx_class_box(const FxClass *c);
+static sp_RbVal fx_loop_enum(sp_RbVal recv);   /* walk.c */
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name);
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name);
 static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,

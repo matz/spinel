@@ -4,3 +4,14 @@
 #<struct K a=3, b=4>
 #<data D a=1, b=2>
 #<data D a=3, b=4>
+#<struct P2 a=1.5, b="x">
+#<struct K2 a=1.5, b="x">
+#<data D2 a=1.5, b="x">
+#<struct P2 a=1, b=2>
+#<struct P2 a=:s, b=nil>
+#<struct P2 a=1, b={k: 2}>
+#<struct K2 a=[1], b=nil>
+#<data D2 a=1, b=:z>
+#<data D2 a="s", b=2>
+#<struct P2 a=1, b={b: "kw"}>
+#<struct K2 a=nil, b="kw">

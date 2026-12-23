@@ -4693,8 +4693,10 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
         continue;
       }
       buf_printf(b, " case %s: _t%d = sp_%sHash_has_key(%s, %s) ? ", hcls, tr, hn, hx, strarg);
-      /* (boxed: a String value as the Hash holds it, the handle's own box) */
-      if (ret == TY_POLY) emit_hash_val_box_text(c, ht, hx, strarg, b); else buf_puts(b, getx);
+      /* (boxed: a String value as the Hash holds it, the handle's own box; an Integer one with its nil,
+         which a Hash a store of nil marked holds beside it, whichever Hash the boxed receiver is) */
+      if (ret == TY_POLY && ty_hash_val(ht) == TY_INT) buf_printf(b, "sp_box_oint(sp_%sHash_vget(%s, %s))", hn, hx, strarg);
+      else if (ret == TY_POLY) emit_hash_val_box_text(c, ht, hx, strarg, b); else buf_puts(b, getx);
       buf_puts(b, " : ");
       if (is_fetch) emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b);
       else buf_puts(b, ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));

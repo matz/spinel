@@ -4680,12 +4680,12 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   }
   /* The module functions of Kernel that take the block of the call, on
      Kernel as the receiver: Kernel.proc { }, Kernel.lambda { },
-     Kernel.loop { }, Kernel.catch { } and Kernel.at_exit { }. None of
-     them reads the frame of the call. Kernel.proc and Kernel.lambda with
+     Kernel.loop { }, Kernel.catch { }, Kernel.at_exit { } and
+     Kernel.open { }. None of them reads the frame of the call. Kernel.proc and Kernel.lambda with
      no block go there too, for their ArgumentError. */
   if (k->cls_id < 0 && k->is_module && !strcmp(k->name, "Kernel") &&
       (!strcmp(name, "proc") || !strcmp(name, "lambda") ||
-       (blk && (!strcmp(name, "loop") || !strcmp(name, "catch") || !strcmp(name, "at_exit")))) &&
+       (blk && (!strcmp(name, "loop") || !strcmp(name, "catch") || !strcmp(name, "at_exit") || !strcmp(name, "open")))) &&
       fx_kernel_block(f, name, argc, argv, blk, out))
     return 1;
   /* ffi_func and its kin in a module body */

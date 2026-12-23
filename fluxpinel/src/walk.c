@@ -2199,6 +2199,10 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     *out = fx_trap(argc, argv, blk);
     return 1;
   }
+  if (blk && !strcmp(name, "open")) {
+    *out = fx_kernel_open(argc, argv, blk);
+    return 1;
+  }
   /* proc and lambda with no block */
   if (!blk && argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda")))
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");

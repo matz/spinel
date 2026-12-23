@@ -1930,6 +1930,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   /* fork { }: the self of any method of the program (an instance, a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);
+  if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize")) {
     fx_timesub_init(recv, argc, argv, blk);
     return recv;
@@ -2095,6 +2096,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   }
   if (argc == 0 && !strcmp(name, "global_variables")) {
     *out = fx_global_names();
+    return 1;
+  }
+  if (!strcmp(name, "open")) {
+    *out = fx_kernel_open(argc, argv, NULL);
     return 1;
   }
   /* Kernel#select is IO.select */

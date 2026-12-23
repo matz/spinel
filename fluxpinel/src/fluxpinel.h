@@ -779,6 +779,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
 static int fx_process_status_core(sp_RbVal r, const char *name, int argc, sp_RbVal *out);
 
 /* file.c */
+static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_file_responds(sp_RbVal r, const char *name);

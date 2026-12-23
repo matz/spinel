@@ -397,10 +397,10 @@ static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVa
 }
 
 /* Comparable of an Integer or a Float: between?, clamp(min, max) and
-   clamp(range). A Range side may be open; an exclusive Range with an end
-   cannot clamp. */
+   clamp(range), and the clamp(range) of a Rational. A Range side may be
+   open; an exclusive Range with an end cannot clamp. */
 static int fx_num_cmp(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!fx_is_integer(r) && r.tag != SP_TAG_FLT) return 0;
+  if (!fx_is_integer(r) && r.tag != SP_TAG_FLT && !(argc == 1 && FX_IS("clamp") && sp_poly_is_rational(r))) return 0;
   if (argc == 2 && FX_IS("between?")) {
     *out = sp_box_bool(sp_poly_cmp_ck(r, argv[0]) >= 0 && sp_poly_cmp_ck(r, argv[1]) <= 0);
     return 1;
@@ -413,14 +413,15 @@ static int fx_num_cmp(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   sp_RbVal g = argv[0];
   if (g.tag != SP_TAG_OBJ || (g.cls_id != SP_BUILTIN_RANGE && g.cls_id != SP_BUILTIN_FLOAT_RANGE &&
                               g.cls_id != SP_BUILTIN_STR_RANGE))
-    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_poly_class_name(g)));
+    fx_range_expected(g);
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(g);
-  sp_RbVal lo = fx_send(g, "begin", 0, NULL);
+  /* the values that the Range holds, whatever its methods do */
+  sp_RbVal lo = sp_poly_range_begin_v(g);
   SP_GC_ROOT_RBVAL(lo);
-  sp_RbVal hi = fx_send(g, "end", 0, NULL);
+  sp_RbVal hi = sp_poly_range_end_v(g);
   SP_GC_ROOT_RBVAL(hi);
-  if (hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(g, "exclude_end?", 0, NULL)))
+  if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(g))
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
   /* a side that is not a number names itself in the error of <=> */
   if (lo.tag != SP_TAG_NIL && !sp_poly_tower_p(lo)) sp_poly_cmp_ck(r, lo);
@@ -781,6 +782,16 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       }
     }
     if (!strcmp(name, "<=>")) {
+      /* a number asks the #coerce of an object, as its other operators do */
+      sp_RbVal u;
+      /* NaN is unordered, and an infinite Float asks infinite? first */
+      if (r.tag == SP_TAG_FLT && isnan(r.v.f)) { *out = sp_box_nil(); return 1; }
+      if (SP_POLY_INFINITE_CMP_P(r, a)) {
+        sp_bool asked;
+        sp_oint n = sp_poly_spaceship_infinite(r, a, &asked);
+        if (asked) { *out = sp_box_oint(n); return 1; }
+      }
+      if (sp_poly_coerce_binop("<=>", r, a, &u)) { *out = u; return 1; }
       sp_bool comparable = FALSE;
       sp_int c = sp_poly_cmp(r, a, &comparable);
       /* Object#<=>: 0 for the same object or an == one, else nil */

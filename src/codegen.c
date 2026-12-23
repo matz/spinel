@@ -6598,14 +6598,18 @@ static int fi_reaches(Compiler *c, int from, int target, unsigned char *seen,
 
 /* Every object has these, so a call of one never reaches method_missing */
 static int fi_every_object_answers(const char *nm) {
-  static const char *const names[] = { "respond_to?", "class", "nil?", "==", "!=", "!", "is_a?", "kind_of?", "equal?", "frozen?", "object_id", NULL };
+  static const char *const names[] = { "class", "nil?", "==", "!=", "!", "is_a?", "kind_of?", "equal?", "frozen?", "object_id", NULL };
   for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
 
-static int fi_is_method_missing(Compiler *c, int si) {
+/* (the hook a call may reach with no edge fi_callees lists: method_missing, or respond_to_missing? for a `respond_to?`) */
+static int fi_is_hook(Compiler *c, int si, const char *hook) {
   const Scope *m = &c->scopes[si];
-  return m->name && !m->is_cmethod && sp_streq(m->name, "method_missing");
+  return m->name && !m->is_cmethod && sp_streq(m->name, hook);
+}
+static int fi_is_method_missing(Compiler *c, int si) {
+  return fi_is_hook(c, si, "method_missing") || fi_is_hook(c, si, "respond_to_missing?");
 }
 
 /* A call on a boxed value, or of a name its receiver's class does not
@@ -6632,9 +6636,11 @@ static int fi_mm_reaches(Compiler *c, int from, int target, int via, unsigned ch
     }
     int rcv = nt_ref(nt, calls[i], "receiver");
     TyKind rt = rcv >= 0 ? repr_as_ty(c, rcv) : TY_UNKNOWN;
-    if (rcv < 0 || !(rt == TY_POLY || rt == TY_UNKNOWN || (ty_is_object(rt) && n2 == 0)) || fi_every_object_answers(nt_str(nt, calls[i], "name"))) continue;
+    const char *nm = nt_str(nt, calls[i], "name");
+    int asks = nm && sp_streq(nm, "respond_to?");
+    if (!asks && (rcv < 0 || !(rt == TY_POLY || rt == TY_UNKNOWN || (ty_is_object(rt) && n2 == 0)) || fi_every_object_answers(nm))) continue;
     for (int m = 0; m < c->nscopes; m++) {
-      if (!fi_is_method_missing(c, m)) continue;
+      if (!fi_is_hook(c, m, asks ? "respond_to_missing?" : "method_missing")) continue;
       if (m == target) return 1;
       if (fi_mm_reaches(c, m, target, 1, seen, depth + 1)) return 1;
     }

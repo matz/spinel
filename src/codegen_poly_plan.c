@@ -5258,7 +5258,19 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
        among them) takes the same conversion boxed: its pointer went into the
        sp_int parameter as it was, and the C did not compile. */
     Buf cx; memset(&cx, 0, sizeof cx);
-    if (atmp_ty[0] == TY_INT) buf_puts(&cx, nx);
+    /* Written keywords (`rows.first(id: 1)`) were split off for the user
+       arms and left no temp, so the count named `_t0`. The Hash is built
+       again here, after the receiver is known to be a collection. */
+    Buf kwb; memset(&kwb, 0, sizeof kwb);
+    int kw_block = 0, kw_count = kw && kw->kwh >= 0 && T->pos_argc == 0;
+    if (kw_count) {
+      if (is_first) buf_printf(&kwb, " (void)%s;", rv);
+      else buf_printf(&kwb, " (void)sp_poly_last_n(_t%d, 0);", tv);
+      buf_puts(&cx, "sp_poly_arg_int_chk(");
+      kw_block = poly_case_arg_boxed(c, T, kw, 0, &cx, &kwb);
+      buf_puts(&cx, ")");
+    }
+    else if (atmp_ty[0] == TY_INT) buf_puts(&cx, nx);
     else {
       buf_puts(&cx, "sp_poly_arg_int_chk(");
       if (atmp_ty[0] == TY_POLY) buf_puts(&cx, nx);
@@ -5269,9 +5281,10 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
              is_first ? "first" : "last", rv, cx.p ? cx.p : nx);
     free(cx.p);
     if (ret == TY_POLY) {
-      buf_printf(b, " default: _t%d = %s; break;", tr, gen);
+      buf_printf(b, " default:%s _t%d = %s;%s break;", kwb.p ? kwb.p : "", tr, gen, kw_block ? " }" : "");
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_FIRSTN, -1, TY_UNKNOWN, PC_SAME);
     }
+    free(kwb.p);
   }
   else if (is_pdelete || is_pdig || is_pvalues_at) {
     /* A splatted key list has a length only the run time knows, so the

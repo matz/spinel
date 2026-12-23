@@ -1829,6 +1829,13 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     int hidden;
     if (!m && k && check && !strcmp(name, "const_added") && !fx_const_added_hook(k, &hidden) && !hidden)
       return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+    /* inherited and its kin are private and do nothing, unless the program
+       defines or undefines one in Class or Module */
+    if (!m && k && fx_class_hook_name(k, name) && !fx_find_hook(recv, name) && !fx_undef_hides(recv, fx_name_sym(name))) {
+      if (check) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      return sp_box_nil();
+    }
     if (!m) {
       /* a method of a builtin class itself is in the backtrace too */
       int singleton = 0;

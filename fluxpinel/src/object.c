@@ -200,6 +200,17 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   c->single = single;
 }
 
+/* The private hooks of Class and Module that do nothing by default, on the
+   class or module k. inherited is a hook of Class, which a module does not
+   have. const_added has a lookup of its own (fx_const_added_hook). */
+static int fx_class_hook_name(const FxClass *k, const char *name) {
+  static const char *const names[] = { "included", "extended", "prepended", "method_added", "method_removed",
+                                       "method_undefined", NULL };
+  if (!strcmp(name, "inherited")) return !k->is_module;
+  for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
 static int fx_basic_private(const char *name);

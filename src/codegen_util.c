@@ -6064,7 +6064,7 @@ static int body_is_call_on_raise(Compiler *c, int mi) {
 }
 
 /* Does a class below mi's own define `nm`, which a self call in mi's class may dispatch to? */
-static int overridden_below(Compiler *c, int id, int mi, const char *nm) {
+int overridden_below(Compiler *c, int id, int mi, const char *nm) {
   int owner = c->scopes[mi].class_id;
   if (owner < 0) return 0;
   for (int ci = 0; ci < c->nclasses; ci++) {

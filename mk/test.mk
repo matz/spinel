@@ -1677,6 +1677,11 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/ffi_struct_header_type.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsh" >"$$tmp/r.out" 2>&1 || ! grep -q 'ffi_struct div_t.rem type mismatch' "$$tmp/r.out"; then \
 	  echo "reject-test: FAIL (ffi_struct field mismatch)"; head -5 "$$tmp/r.out"; ok=0; fi; \
+	t=test/reject/nilable_integer_aset_in_masgn.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
+	  echo "reject-test: FAIL (nilable_integer_aset_in_masgn compiled)"; ok=0; \
+	else grep -q "unsupported multiple assignment index target non-array/hash" "$$tmp/r.out" || \
+	  { echo "reject-test: FAIL (nilable_integer_aset_in_masgn rejected without saying why)"; head -5 "$$tmp/r.out"; ok=0; }; fi; \
 	t=test/reject/ffi_source_undeclared_call.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsu" >"$$tmp/r.out" 2>&1; then \
 	  echo "reject-test: FAIL (an ffi_source call to an undeclared function built)"; ok=0; \

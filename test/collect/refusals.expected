@@ -4086,6 +4086,10 @@ spinel: 1 refusal, nothing written
 == test/reject/new_receiver_class_method_still_reached.rb [promote] rc=1
 spinel: test/reject/new_receiver_class_method_still_reached.rb:6: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written
+== test/reject/nilable_integer_aset_in_masgn.rb [default] rc=1
+spinel: test/reject/nilable_integer_aset_in_masgn.rb:4: unsupported multiple assignment index target non-array/hash: node N (MultiWriteNode)
+spinel: 1 refusal, nothing written
+== test/reject/nilable_integer_aset_in_masgn.rb [promote] rc=0
 == test/reject/object_builtin_alias_late_include.rb [default] rc=1
 spinel: test/reject/object_builtin_alias_late_include.rb:9: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_builtin_alias_late_include.rb [promote] rc=1

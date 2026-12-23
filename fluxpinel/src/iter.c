@@ -2925,9 +2925,15 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = mv->m && mv->m->kind == FX_M_DEF ? fx_script_lines((const pm_node_t *)mv->m->def) : sp_box_nil();
     return 1;
   }
+  /* source_location: the file and the line of the def, or of the block of
+     define_method; nil for a method with neither */
   if (FX_IS("source_location")) {
-    if (!mv->m || mv->m->kind != FX_M_DEF) { *out = sp_box_nil(); return 1; }
-    const pm_node_t *d = (const pm_node_t *)mv->m->def;
+    const pm_node_t *d = mv->m && mv->m->kind == FX_M_DEF ? (const pm_node_t *)mv->m->def : NULL;
+    if (mv->m && mv->m->kind == FX_M_PROC && mv->m->proc) {
+      const FxBlock *b = &((const FxProc *)mv->m->proc)->b;
+      if (!b->cfn) d = b->node;
+    }
+    if (!d) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_of(d)->path)));

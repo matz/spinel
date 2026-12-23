@@ -2102,9 +2102,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   if (argc >= 1 && !strcmp(name, "gem") && fx_gems) {
     if (!fx_is_string(argv[0]))
       sp_raise_cls("ArgumentError", sp_sprintf("dependency name must be a String, was %s", sp_poly_inspect(argv[0])));
-    /* a gem whose library require finds is installed (its version is not checked) */
-    if (fx_lib_exists(sp_poly_recv_s(argv[0], name))) {
-      *out = sp_box_bool(1);
+    /* a gem of CRuby's default or bundled gems is found by its gem name, not by a library's name, and
+       activates once: true the first time, false after (a requirement's version is not checked) */
+    if (fx_gem_known(sp_poly_recv_s(argv[0], name))) {
+      *out = sp_box_bool(fx_gem_activate(sp_poly_recv_s(argv[0], name)));
       return 1;
     }
     sp_RbVal g;

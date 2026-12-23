@@ -57926,6 +57926,37 @@ static int an_hash_changed_since(Compiler *c, const NodeTypes *before) {
     if (ty_is_hash(before->ty[id]) && infer_type(c, id) != before->ty[id]) return 1;
   return 0;
 }
+/* A local the backstop just made poly holds its value boxed, so a block
+   parameter a `yield` of it binds, typed meanwhile by what the block does
+   with it (`t[:a] = 1` made it a Hash[Symbol, untyped]), is that box too: read
+   as the typed container it was a copy of the box's, and what the block
+   stored never reached the method's local. */
+static void late_poly_yield_block_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int mi = call_user_yield_mi(c, id);
+    if (mi < 0) continue;
+    Scope *bsc = comp_scope_of(c, nt_ref(nt, blk, "body") >= 0 ? nt_ref(nt, blk, "body") : blk);
+    if (!bsc) continue;
+    NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+      if (c->nscope[y] != mi) continue;
+      int yn; const int *yv = nt_call_args(nt, y, &yn);
+      for (int q = 0; q < yn; q++) {
+        if (nt_kind(nt, yv[q]) != NK_LocalVariableReadNode) continue;
+        const char *vn = nt_str(nt, yv[q], "name");
+        LocalVar *src = vn ? scope_local(&c->scopes[mi], vn) : NULL;
+        if (!src || src->is_param || src->type != TY_POLY) continue;
+        const char *bp = block_param_name(c, blk, q);
+        LocalVar *bl = bp ? scope_local(bsc, bp) : NULL;
+        if (bl && !bl->rbs_seeded && (ty_is_hash(bl->type) || ty_is_array(bl->type)))
+          lv_set_type(bl, TY_POLY);
+      }
+    }
+  }
+}
 /* Only a still-nil parameter needs the late nil-only decision revisited.
    Follow its bound argument across calls until no further slot widens. */
 static void widen_late_nil_params(Compiler *c, const NodeTypes *before) {
@@ -58040,12 +58071,14 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
     /* Bind the widened arguments before marking the remaining slots nil-only. */
     widen_late_nil_params(c, &before);
   }
+  int nlate = 0;
   for (int s = 0; s < c->nscopes; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       LocalVar *blv = &c->scopes[s].locals[i];
-      if (!blv->is_param && blv->type == TY_UNKNOWN) lv_set_type(blv, TY_POLY);
+      if (!blv->is_param && blv->type == TY_UNKNOWN) { lv_set_type(blv, TY_POLY); nlate++; }
     }
   free(nonnil);
+  if (nlate) late_poly_yield_block_params(c);
 
   /* Propagate a producer's widened return before nil-only slots acquire
      the same boxed representation. */

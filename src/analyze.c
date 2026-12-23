@@ -33467,12 +33467,16 @@ static int name_runs_by_hook(const char *name) {
   return str_in(name, lifecycle);
 }
 /* May s be copied at all (make_type_clones's shape and name rules)? */
-static int ts_copyable(const Scope *src) {
+static int ts_copyable(const NodeTable *nt, const Scope *src) {
   if (src->body < 0 || !src->name || src->yields || src->is_proc_form || src->ts_source || src->pf_clone ||
       src->versioned || src->replaced || src->entry || src->mixin_guarded || src->is_transplanted_source ||
       src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
       src->nparams < 1 || src->cs_synth)
     return 0;
+  /* (a body that defines a method: a copy's def would be another version of
+     the method, written after the program's own, and the later def of the
+     name the table answers) */
+  if (nt_subtree_has_kind(nt, src->body, NK_DefNode)) return 0;
   /* (a builtin written in Ruby -- builtins/*.rb, desugared under a "__"
      name -- is written for every representation of its receiver, an
      Integer's Bignum among them: it keeps its one body) */
@@ -33494,7 +33498,7 @@ int make_type_clones(Compiler *c) {
   for (int s = 0; s < n0; s++) {
     tested[s] = -1;
     Scope *src = &c->scopes[s];
-    if (s == 0 || !ts_copyable(src)) continue;
+    if (s == 0 || !ts_copyable(nt, src)) continue;
     for (int p = 0; p < src->nparams && tested[s] < 0; p++) {
       LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
       int count = 0;
@@ -33505,7 +33509,7 @@ int make_type_clones(Compiler *c) {
   for (int s = 0; s < n0; s++) {
     fwd[s] = tested[s];
     Scope *src = &c->scopes[s];
-    if (s == 0 || tested[s] >= 0 || !ts_copyable(src)) continue;
+    if (s == 0 || tested[s] >= 0 || !ts_copyable(nt, src)) continue;
     for (int p = 0; p < src->nparams && fwd[s] < 0; p++) {
       LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
       int count = 0;

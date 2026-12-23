@@ -10664,8 +10664,9 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
                t, t, t, t, t, t, t, t, t, vword, t, t);
     /* (none: CRuby's warning, as `private` with no argument in a method gives) */
     int wl; const char *wf = unsup_pos(c, id, &wl);
+    char mapped[SP_OUT_PATH_MAX];
     buf_printf(b, "if (_dva%d->len == 0) fputs(\"", t);
-    emit_c_escaped(b, wf);
+    emit_c_escaped(b, codegen_out_path(wf, mapped, sizeof mapped));
     buf_printf(b, ":%d: warning: calling %s without arguments inside a method may not have the intended effect\\n\", stderr); ",
                wl, vword);
     if (rr.kind == RK_BOXED || rr.as_ty == TY_POLY)

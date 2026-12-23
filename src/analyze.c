@@ -16,6 +16,7 @@
 #include "value_pos.h"
 #include "builtin_names.h"
 #include "holder.h"
+#include "codegen.h"
 
 static int narrow_int_table_ivars(Compiler *c, int in_round);  /* declared early: the fixpoint calls it */
 int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
@@ -61287,7 +61288,9 @@ static int upl_line_text(Compiler *c, const int *par, int id, const char *sep, c
   /* a required file's absolute path, as its __FILE__ (sp_required_file_path) */
   char *abs = nt->source_file && !sp_streq(fp, nt->source_file) ? realpath(fp, NULL) : NULL;
   size_t len = strlen(out);
-  int w = snprintf(out + len, cap - len, "%s%s:%lld: warning: ", sep, abs ? abs : fp, nt_int(nt, at, "node_line", 0));
+  char mapped[SP_OUT_PATH_MAX];   /* (--file-prefix-map, as every other path the C holds) */
+  int w = snprintf(out + len, cap - len, "%s%s:%lld: warning: ", sep, codegen_out_path(abs ? abs : fp, mapped, sizeof mapped),
+                   nt_int(nt, at, "node_line", 0));
   free(abs);
   return w > 0 && (size_t)w < cap - len;
 }
@@ -61430,7 +61433,8 @@ static void mark_warn_uplevel(Compiler *c) {
     if (!ok && nblk == 0) {
       int at = id;
       while (at >= 0 && nt_int(nt, at, "node_line", 0) <= 0) at = par[at];
-      if (at < 0) ok = snprintf(t, tcap, "%s:0: warning: ", nt->source_file ? nt->source_file : "-") > 0;
+      char mapped[SP_OUT_PATH_MAX];
+      if (at < 0) ok = snprintf(t, tcap, "%s:0: warning: ", nt->source_file ? codegen_out_path(nt->source_file, mapped, sizeof mapped) : "-") > 0;
     }
     for (int j = 0; ok && j < 2 * nblk; j++) ok = upl_line_text(c, par, blk[j / 2], "\x01", t, tcap);
     if (!ok || (tail == 0 && nneed[k] > 1 + 2 * nblk)) {

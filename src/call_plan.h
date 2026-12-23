@@ -3494,10 +3494,25 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap);
 int cplan_class_singleton_has_module(Compiler *c, int ci, int mod);
 int cplan_class_extends_any(Compiler *c, int ci);
 /* Whether an implied callback has a live definition in its version entry.
-   The caller supplies its own fallback when there is no definition. */
+   The caller supplies its own fallback when there is no definition, and
+   where a cell of the entry is one no reader kept (ver_cells_settle: the
+   entry reached only from code the plan does not see, a dynamic send's
+   arm), whose writes the C leaves out. Asked by codegen, after the cells
+   settle. */
 int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *out);
+/* ...the cells under which a call of version entry mi counts its arguments
+   (CRuby finds the method first): a version that is a def, but a private
+   face twin's private one (VerEntry.face), whose arm raises or calls the
+   hook ahead of any count; and els, whether the else arm the call runs
+   while none is live runs a method it finds (VerEntry.finds). 1 with them in
+   *out; 0 where the count is always taken (every answer 1) or the cells are
+   not there to read (as cplan_implied_entry_cells): the check is then
+   unguarded. */
+int cplan_count_cells(Compiler *c, int mi, CplanCells *out);
 /* A lowered conditional dispatcher's selector. It holds a positive arm
-   number once any of its definitions has run. NULL for other scopes. */
+   number once any of its definitions has run. A twin of the dispatcher
+   (a variable-like call's, a private face's) answers the dispatcher's,
+   which its arms test. NULL for other scopes. */
 const char *cplan_conditional_entry_selector(Compiler *c, int mi);
 int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int mask, int own, CplanCells *out);
 int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out);

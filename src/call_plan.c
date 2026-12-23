@@ -9923,15 +9923,19 @@ static int ver_first_stmt(const NodeTable *nt, int stmts);
 
 /* The selector made by conditional def lowering uses positive arm
    numbers. Before any definition runs the slot has no arm selected. */
-const char *cplan_conditional_entry_selector(Compiler *c, int mi) {
-  if (mi < 0) return NULL;
-  const NodeTable *nt = c->nt;
-  int def = c->scopes[mi].def_node;
-  if (def < 0 || !nt_int(nt, def, "cond_lone_disp", 0)) return NULL;
+/* (the selector global the first arm of dispatcher def `def` tests) */
+static const char *disp_arms_selector(const NodeTable *nt, int def) {
   int first = ver_first_stmt(nt, nt_ref(nt, def, "body"));
   int predicate = nt_ref(nt, first, "predicate");
   int selector = nt_ref(nt, predicate, "receiver");
   return nt_kind(nt, selector) == NK_GlobalVariableReadNode ? nt_str(nt, selector, "name") : NULL;
+}
+/* (a dispatcher's twin, ver_vcall_twins, is no dispatcher of its own, but its arms test the original's selector:
+   twin_arms) */
+const char *cplan_conditional_entry_selector(Compiler *c, int mi) {
+  int def = mi < 0 ? -1 : c->scopes[mi].def_node;
+  if (def < 0 || (!nt_int(c->nt, def, "cond_lone_disp", 0) && !nt_int(c->nt, def, "twin_arms", 0))) return NULL;
+  return disp_arms_selector(c->nt, def);
 }
 
 /* See call_plan.h. */
@@ -9951,32 +9955,55 @@ int cplan_conditional_live(Compiler *c, int mi) {
   return 1;
 }
 
-/* See call_plan.h. */
-int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *out) {
-  if (mi < 0) return 0;
+/* (entry mi's version cells, each answering whether its version is a def, or with undefined an undef, in *out, and
+   the entry in *ep: -1 where there are none to read, else whether any answers; count: a call's count's, where a
+   private face twin's private version answers as none, its arm raising the private method's NoMethodError or calling
+   the program's method_missing ahead of any count as CRuby's lookup does, ver_named_face_twin) */
+static int ver_entry_cells(Compiler *c, int mi, int undefined, int count, CplanCells *out, const struct VerEntry **ep) {
+  if (mi < 0) return -1;
   memset(out, 0, sizeof *out);
   const Scope *scope = &c->scopes[mi];
-  if (scope->entry != ENTRY_DISPATCH && scope->entry != ENTRY_NAMED) return 0;
+  if (scope->entry != ENTRY_DISPATCH && scope->entry != ENTRY_NAMED) return -1;
   const struct VerEntry *entry = NULL;
   for (int i = 0; i < c->nver_entries && !entry; i++)
     if (c->ver_entries[i].scope == mi) entry = &c->ver_entries[i];
-  if (!entry || (entry->guard != VER_ENTRY_CHAIN && entry->guard != VER_ENTRY_HISTORY)) return 0;
+  if (!entry || (entry->guard != VER_ENTRY_CHAIN && entry->guard != VER_ENTRY_HISTORY)) return -1;
+  *ep = entry;
   ElabVersion versions[VER_MAX_ARMS];
   int n = entry->guard == VER_ENTRY_HISTORY
         ? elab_history_versions(c, entry->cls, entry->sg, entry->name, versions, VER_MAX_ARMS)
         : elab_chain_versions(c, entry->from ? entry->from - 1 : entry->cls,
                               entry->from ? 0 : entry->sg, entry->name, versions, VER_MAX_ARMS);
-  if (n <= 0 || n > VER_MAX_ARMS) return 0;
+  if (n <= 0 || n > VER_MAX_ARMS) return -1;
   int any = 0;
   for (int i = 0; i < n; i++) {
     if (versions[i].v->kind == LR_REMOVE) continue;
     int k = out->n++;
     ver_cell_name(versions[i].cell, out->cell[k]);
+    /* (a cell no reader of the program kept, ver_cells_settle, has no writes in the C: nothing to test, as for an
+       entry the codegen reaches alone, a dynamic send's arm) */
+    if (cplan_cell_dropped(c, comp_gvar(c, out->cell[k] + 1))) return -1;
     out->val[k] = versions[i].n;
     out->ans[k] = (versions[i].v->kind == LR_UNDEF) == undefined;
+    if (count && entry->face == VF_PRIVATE && elab_version_vis(c, &versions[i]) == SP_VIS_PRIVATE) out->ans[k] = 0;
     any |= out->ans[k];
   }
   return any;
+}
+/* See call_plan.h. */
+int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *out) {
+  const struct VerEntry *entry;
+  return ver_entry_cells(c, mi, undefined, 0, out, &entry) > 0;
+}
+/* See call_plan.h. */
+int cplan_count_cells(Compiler *c, int mi, CplanCells *out) {
+  const struct VerEntry *entry;
+  if (ver_entry_cells(c, mi, 0, 1, out, &entry) < 0) return 0;
+  /* (the else arm, which the call runs while none is live, takes the count where it runs a method it finds
+     (ver_else_finds): not where it finds none, raising NoMethodError or calling method_missing, nor a private face
+     twin's, which raises for the private method it finds) */
+  out->els = entry->finds != VER_FINDS_NONE && !(entry->face == VF_PRIVATE && entry->finds == VER_FINDS_PRIVATE);
+  return !(cplan_cells_fixed(out) && out->els);
 }
 
 /* A trailing version with the fallback answer needs no test. An
@@ -29325,8 +29352,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   int e = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, w->blk, spliced, arm, to, NULL, w->refuse ? 0 : nv, last, els, 0);
   if (e >= 0 && !w->refuse) ver_else_core_ctor(c, w->cls, w->sg, w->name, els);
   c->scopes[e].entry = ENTRY_NAMED;
-  /* (its else arm raises NoMethodError: where no version is live, a call of any count raises that, not ArgumentError,
-     arity_conditional_dispatch) */
+  /* (its else arm raises NoMethodError: where no version is live there is no method to call, cplan_conditional_live) */
   if (!w->refuse && w->els == VK_NOMETHOD) nt_node_set_int(nt, c->scopes[e].def_node, "ver_els_nomethod", 1);
   if (!w->refuse && w->els == VK_BASIC_MM) {
     nt_node_set_int(nt, c->scopes[e].def_node, "vk_basic_mm", 1);

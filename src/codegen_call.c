@@ -16840,6 +16840,12 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
   while (open-- > 0) buf_puts(b, ")");
   return 1;
 }
+/* See codegen_internal.h. */
+int emit_count_guard_test(Compiler *c, int mi, Buf *b) {
+  if (cplan_conditional_entry_selector(c, mi)) return emit_implied_entry_test(c, mi, 0, b);
+  CplanCells cells;
+  return cplan_count_cells(c, mi, &cells) && emit_cells_answer(c, &cells, b);
+}
 
 /* See codegen_call_arms.h. */
 static int emit_guarded_cells_answer(Compiler *c, const CplanCells *cs, const int *prepend, Buf *b) {

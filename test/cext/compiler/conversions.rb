@@ -11,6 +11,12 @@ end
 p CextConv.numbers(42)
 p CextConv.numbers(-3)
 p CextConv.numbers(2.75)
+p CextConv.numbers(-(2**63))[0]
+[2**63, -(2**63) - 1].each do |n|
+  CextConv.numbers(n)
+rescue RangeError => e
+  p e.message
+end
 [0, 1, -1, 2**40, -(2**40), 2**62, 2**63, -(2**63), 2**64 + 5].each { |n| p [n, CextConv.pack(n)] }
 begin
   CextConv.numbers("x")

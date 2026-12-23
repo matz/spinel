@@ -1581,7 +1581,18 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   }
   /* a site the table does not answer, beside a reopen on the chain: the
      answer the analysis recorded for this site's kind */
-  return an_yield_site_builtin_answer((Compiler *)c, id, rt, out);
+  if (an_yield_site_builtin_answer((Compiler *)c, id, rt, out)) return 1;
+  /* inspect or to_s of a builtin value is its String, which the call emits
+     at this site as it does for the value's own kind. The analysis answers
+     a numeric site so; a String site, reached through a block that yields
+     again (`t { yield }` over `tt { 1 }` and `tt { "x" }`), was left as the
+     poly node, and its String went unboxed into a boxed slot. */
+  if (ac == 0 && (sp_streq(op, "inspect") || sp_streq(op, "to_s")) && rt != TY_POLY &&
+      !ty_is_object(rt) && !ty_is_unknown_or_void(rt)) {
+    *out = TY_STRING;
+    return 1;
+  }
+  return 0;
 }
 
 /* Is `id` an untyped call to a method that yields? Such a method has no

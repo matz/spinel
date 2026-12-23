@@ -1640,9 +1640,27 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The interpreter defines the method, and the interpreter alone has
     it. Code that the interpreter runs calls the method.
   - The compiled part does not see the method. A call there raises
-    `NoMethodError`, and so does a `send`. `respond_to?` answers false,
-    and `instance_methods` does not list the method.
+    `NoMethodError`, or goes to `method_missing`, and so does a `send`.
+    `respond_to?` answers false, and `instance_methods` does not list
+    the method.
   - The command tells that limit on the line of the place.
+  - A `send` of the class or the module around the `define_method` asks
+    the interpreter first (`select/sends.rb`). spinel refuses no such
+    `send`, so the rule of `define_method` names them. They are the
+    calls of `send` and `__send__` in a `def` of the class with no
+    receiver, to no receiver or to `self`, with a local variable as the
+    name.
+  - Such a `send(name, a)` becomes
+    `(::Fluxpinel.defines?(self, name.to_s) ? ::Fluxpinel.call(self, name.to_s, [a]) : send(name, a))`.
+    `Fluxpinel.defines?` tells whether the interpreter runs the method
+    itself. The compiled `send` takes any other name, as with no
+    rewrite: the interpreter does not reach each method that a compiled
+    `send` reaches. A private method is one such method.
+  - These sends stay compiled: a `public_send`, a `send` with a block
+    or with keywords, a `send` on more than one line or with a heredoc,
+    a `send` in the arguments of another one, and a `send` whose name
+    is another expression. The command tells the line and the reason
+    of each.
   - The rule leaves a `define_method` with no block of its own, such as
     one with `&blk`. Such a body can be a block of the compiled part.
 - **The rule of `autoload`.** spinel compiles an `autoload` whose path
@@ -2283,6 +2301,11 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.eval(src)` does the same for a String.
 - `Fluxpinel.call(obj, name, args)` calls a method of a value of Fluxpinel. The poly
   dispatch of AOT code does not know the classes of Fluxpinel.
+- `Fluxpinel.defines?(obj, name)` tells whether Fluxpinel runs the
+  method `name` of `obj` itself. `obj` is an object of a class of the
+  kernel. The method is a `def` or a `define_method` of code that
+  Fluxpinel ran, in a class other than `Object`. A compiled `send` does
+  not see such a method (section 3.3.22).
 - `Fluxpinel.constant(mod, name, value)` gives a constant of the module
   `mod` to Fluxpinel. A constant of the kernel is a C variable, and
   Fluxpinel reads none of them (section 3.3.22).

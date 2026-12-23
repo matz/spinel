@@ -1,0 +1,41 @@
+"77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"
+"fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640"
+"7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887"
+[#<Encoding:BINARY (ASCII-8BIT)>, 8, "13a6893eaa50d093"]
+[#<Encoding:BINARY (ASCII-8BIT)>, 8, "78faeb8c31fe5b8c"]
+[#<Encoding:BINARY (ASCII-8BIT)>, 8, "191646d9b4353fb5"]
+[#<Encoding:BINARY (ASCII-8BIT)>, 0, ""]
+[#<Encoding:BINARY (ASCII-8BIT)>, 8, "13a6893eaa50d093"]
+[#<Encoding:BINARY (ASCII-8BIT)>, 8, "13a6893eaa50d093"]
+OpenSSL::KDF::KDFError: EVP_PBE_scrypt
+OpenSSL::KDF::KDFError: EVP_PBE_scrypt
+OpenSSL::KDF::KDFError: EVP_PBE_scrypt
+OpenSSL::KDF::KDFError: EVP_PBE_scrypt
+OpenSSL::KDF::KDFError: EVP_PBE_scrypt
+OpenSSL::KDF::KDFError: EVP_PBE_scrypt
+ArgumentError: negative string size (or size too big)
+RangeError: bignum too big to convert into 'unsigned long'
+RangeError: bignum too big to convert into 'unsigned long'
+RangeError: bignum out of range of unsigned long
+RangeError: float 1e+30 out of range of integer
+RangeError: float NaN out of range of integer
+RangeError: bignum too big to convert into 'unsigned long'
+RangeError: bignum too big to convert into 'unsigned long'
+RangeError: bignum too big to convert into 'long'
+RangeError: float 1e+30 out of range of integer
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of true into Integer
+TypeError: can't convert BadCost to Integer (BadCost#to_int gives String)
+TypeError: no implicit conversion from nil to integer
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of String into Integer
+ArgumentError: negative string size (or size too big)
+missing keywords: :salt, :N, :r, :p, :length
+missing keyword: :length
+unknown keyword: :z
+unknown keywords: :z, :y

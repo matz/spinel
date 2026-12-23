@@ -194,7 +194,8 @@ list of libssl's algorithms), `OpenSSL::HMAC` (the algorithm by name or as
 a Digest), and `OpenSSL::KDF.hkdf` are there. HMAC-MD5 is unsupported.
 The digest and HMAC objects keep the running hash state between updates.
 `OpenSSL::KDF.pbkdf2_hmac` and `OpenSSL::PKCS5.pbkdf2_hmac` use the system
-libcrypto's PBKDF2 implementation. `Cipher` (aes-gcm and
+libcrypto's PBKDF2 implementation, and `OpenSSL::KDF.scrypt` its scrypt
+(LibreSSL has none: `NotImplementedError`). `Cipher` (aes-gcm and
 aes-ctr) and `PKey::EC` are subsets,
 each described in its file under `packages/openssl/openssl/`. Cipher updates
 return each call's bytes. An aes-gcm Cipher's final verifies the

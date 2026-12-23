@@ -12104,6 +12104,9 @@ static int desugar_str_range_methods(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
     if (range_object_face(nm)) continue;
+    /* a Method is bound to the Range, not to its member Array: bound to the
+       Array, #size answered the count and #receiver had no Range to give */
+    if (is_method_object_maker(nm)) continue;
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
         rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||

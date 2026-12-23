@@ -1,0 +1,45 @@
+nil
+nil
+nil
+"a".."c"
+"a".."c"
+["a", "b", "c"]
+["a", "b", "c"]
+true
+true
+"a"
+["a", "b"]
+"c"
+["b", "c"]
+"a"
+"c"
+"a"
+"c"
+3
+"abc"
+["a", "b", "c"]
+["a", "c"]
+"a..c"
+"\"a\"..\"c\""
+true
+["a", "c"]
+Range
+Range
+:to_a
+0
+["A", "B", "C"]
+["b", "c"]
+abc
+[true, false]
+nil
+nil
+nil
+nil
+["a", "b"]
+["b", "c"]
+abc
+[1, 2]
+[2, 3]
+123
+0
+-1

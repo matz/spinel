@@ -14333,7 +14333,14 @@ int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
   if (id < 0 || ci < 0 || ci >= c->nclasses || !name || !elab_name_has_undef(c, name) || ct_meet_after(c, id)) return 0;
   int framed = elab_plan_enter(c, id);
   LoadPoint p = elab_point_of(c, id);
-  int st = !elab_in_unplaced_block(c, id) && elab_cmethod_stops_at(c, ci, name, p);
+  int st = elab_cmethod_stops_at(c, ci, name, p);
+/* a block a method of the program's is given may run later than its point: the undef stops the call where it
+   holds at the load's end too */
+if (st && elab_in_unplaced_block(c, id)) {
+  ElabWindow w = { .from = p };
+  if (elab_in_record_kept_block(c, id)) st = 0;
+  else { elab_window_open(c, &w); st = elab_cmethod_stops_at(c, ci, name, w.to); }
+}
   if (framed) elab_plan_leave(c);
   return st;
 }

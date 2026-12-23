@@ -16085,6 +16085,8 @@ void specialize_inherited_cls_new(Compiler *c) {
        the thunk of the defining class's row is emitted against this source */
     if (!called_direct && ext_scope_host_callable(c, s)) called_direct = 1;
     free(cmemo);
+    /* ... or if it is a class's `name`, which a NoMethodError's text asks from no call the program writes */
+    if (src->name && sp_streq(src->name, "name") && src->nparams == 0) called_direct = 1;
     if (!called_direct) src->is_transplanted_source = 1;
   }
   free(ccall); free(ccrc); free(ccres); free(ccnm);

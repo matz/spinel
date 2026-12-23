@@ -56247,12 +56247,44 @@ int desugar_body_ivars(Compiler *c) {
       civ_ensure_accessor(nt, m, iv, 1);
       if (kind == 2) civ_ensure_accessor(nt, m, iv, 2);
     }
-    for (int h = 0; h < nhits; h++) cbi_rewrite_access(nt, hits[h], cn);
+    for (int h = 0; h < nhits; h++) {
+      const char *iv0;
+      int kind = cbi_access_kind(nt, hits[h], &iv0);
+      cbi_rewrite_access(nt, hits[h], cn);
+      if (kind >= 0 && nt_kind(nt, hits[h]) == NK_CallNode) nt_node_set_int(nt, hits[h], "civ_body_kind", kind + 1);
+    }
     free(hits);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+/* The accessor calls under node that desugar_body_ivars made of a body's own
+   ivars, each as the ivar it was: a copy of the code that runs as another
+   class's (a stored block a mixin hook runs on the class) */
+void body_ivars_restore(NodeTable *nt, int node) {
+  if (node < 0) return;
+  int kind = nt_kind(nt, node) == NK_CallNode ? (int)nt_int(nt, node, "civ_body_kind", 0) - 1 : -1;
+  if (kind >= 0) {
+    char iv[256];
+    size_t skip = strlen(class_ivar_accessor_fmt[kind]) - 2;   /* (less its `%s`) */
+    snprintf(iv, sizeof iv, "@%s", nt_str(nt, node, "name") + skip);
+    int v = kind == 1 ? nt_call_args(nt, node, NULL)[0] : -1;
+    if (kind == 2) {
+      v = fwd_new_node_like(nt, node, "InstanceVariableReadNode");
+      nt_node_set_str(nt, v, "name", iv);
+    }
+    nt_node_reset_keep_loc(nt, node, kind == 0 ? "InstanceVariableReadNode" : kind == 1 ? "InstanceVariableWriteNode" : "DefinedNode");
+    if (kind != 2) nt_node_set_str(nt, node, "name", iv);
+    if (v >= 0) nt_node_set_ref(nt, node, "value", v);
+    if (kind != 1) return;
+  }
+  for (int i = 0, n = nt_num_refs(nt, node); i < n; i++) body_ivars_restore(nt, nt_ref_at(nt, node, i));
+  for (int i = 0, n = nt_num_arrs(nt, node); i < n; i++) {
+    int m = 0;
+    nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) { int q = 0; body_ivars_restore(nt, nt_arr_at(nt, node, i, &q)[j]); }
+  }
 }
 
 /* ---- instance variables in a builtin class's methods ----------------------

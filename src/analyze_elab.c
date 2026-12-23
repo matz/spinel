@@ -23925,16 +23925,19 @@ static int lr_feat_outer_local(const NodeTable *nt, int node, int level) {
 }
 /* Does node hold an ivar of the body it was written in, which is a call of
    that module's accessor by now (desugar_const_ivar_access)? Run as the
-   class's, the block reads the class's. */
-static int lr_feat_body_ivar(const NodeTable *nt, int node) {
+   class's, the block reads the class's: the copy a mixin hook runs has its
+   ivars back (body_ivars_restore), and a call on a named module stays that
+   module's, so only a body that is moved bars them. */
+static int lr_feat_body_ivar(const NodeTable *nt, int node, int moved) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || class_def_opens_frame(nt, node) || k == NK_SingletonClassNode) return 0;
   const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
-  if (nm && !strncmp(nm, "__spinel_civ", 12)) return 1;
+  int rc = nm && !strncmp(nm, "__spinel_civ", 12) ? nt_ref(nt, node, "receiver") : -1;
+  if (nm && !strncmp(nm, "__spinel_civ", 12) && (moved || rc < 0 || !nt_is_const_ref_kind(nt_kind(nt, rc)))) return 1;
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    if (lr_feat_body_ivar(nt, ch)) return 1;
+    if (lr_feat_body_ivar(nt, ch, moved)) return 1;
   return 0;
 }
 /* Is def d a method that keeps its block in the ivar by the write w, each
@@ -24186,7 +24189,7 @@ static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, Load
     *lit = blk;
     *frame = s->frame;
   }
-  if (count == 1 && (lr_feat_outer_local(nt, nt_ref(nt, *lit, "body"), 0) || lr_feat_body_ivar(nt, nt_ref(nt, *lit, "body")) || lr_feat_jump_in(c, nt_ref(nt, *lit, "body"), NULL, 0, 1)))
+  if (count == 1 && (lr_feat_outer_local(nt, nt_ref(nt, *lit, "body"), 0) || lr_feat_body_ivar(nt, nt_ref(nt, *lit, "body"), 0) || lr_feat_jump_in(c, nt_ref(nt, *lit, "body"), NULL, 0, 1)))
     return 0;
   return count == 1 ? 1 : count == 0 ? 2 : 0;
 }
@@ -25527,7 +25530,7 @@ static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   }
   else if (o != ELAB_NO) return 0;
   int body = nt_ref(nt, blk, "body");
-  if (lr_cmod_blk_moves(nt, body, 0) || lr_feat_outer_local(nt, body, 0) || lr_feat_body_ivar(nt, body)) return 0;
+  if (lr_cmod_blk_moves(nt, body, 0) || lr_feat_outer_local(nt, body, 0) || lr_feat_body_ivar(nt, body, 1)) return 0;
   lr_cmod_end_at_exit(nt, body);
   int cp = lr_made(nt, node, "ConstantReadNode");
   nt_node_set_str(nt, cp, "name", name);
@@ -26012,6 +26015,7 @@ static void lr_feat_blk_put(Compiler *c, int node) {
     nt_node_set_int(nt, node, "feat_blk_put", 0);
     int b = nt_clone_subtree(nt, c->lrec->feat.blit);
     if (b < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    body_ivars_restore(nt, b);   /* (its ivars are the class's) */
     /* (its constants are looked up from the body it is written in) */
     lr_mark_hook_cref(nt, b, c->lrec->feat.bframe);
     nt_node_set_ref(nt, node, "block", b);

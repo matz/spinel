@@ -1,0 +1,9 @@
+included in A, @flag is nil
+included in B, @flag is 10
+[A, 4, ["A"], :first, 8, :module]
+[B, 104, ["B"], :first, 8, :module]
+[Below, nil, nil, nil, nil, nil]
+:hooked
+:hooked
+:module
+nil

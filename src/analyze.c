@@ -38272,6 +38272,13 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
        a receiver of no class of the program's has none: nil */
     if (ie_nonobj_node(c, v)) return 1;
     if (ie_class_of(c, v) >= 0) cid = ie_class_of(c, v);
+    /* a class or module body's own ivar, nil until its first write */
+    int bcid = -1;
+    if (cid < 0 && s && !s->is_cmethod && holder_ivar_side(c, v, &bcid) == IVS_CLASS && bcid >= 0 && bcid != c->toplevel_class) {
+      int biv = comp_ivar_index(&c->classes[bcid], nt_str(nt, v, "name"));
+      return biv >= 0 && (ty_is_int_or_float(c->classes[bcid].ivar_types[biv]) || c->classes[bcid].ivar_types[biv] == TY_POLY) &&
+             !nn_ivar_read_nonnil(c, v);
+    }
     if (cid < 0) cid = c->toplevel_class;
     if (cid < 0 || cid >= c->nclasses) return 0;
     ClassInfo *ci = &c->classes[cid];

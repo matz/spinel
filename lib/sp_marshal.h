@@ -96,6 +96,12 @@ extern sp_marshal_vt sp_marshal_v;
 
 const char *sp_marshal_dump(sp_RbVal v);
 sp_RbVal sp_marshal_load(const char *s, sp_int len);
+/* the same, with a call for each value once its record is read, whose
+   answer takes the value's place in what holds it. link: the value is an
+   `@` link to an object read before. Else *obj is the value, and what the
+   call leaves there is what a later link answers. */
+typedef sp_RbVal (*sp_mar_each_fn)(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
+sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx);
 /* the typed copy this load already made of loaded container v for ivar kind `kind`, or NULL */
 void *sp_mar_memo_get(sp_RbVal v, int kind);
 /* records dst as that copy, which bx boxes (from the address of a slot that

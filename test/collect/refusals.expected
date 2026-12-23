@@ -2738,17 +2738,41 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_loop_array_reader_redefined.rb [promote] rc=1
 spinel: test/reject/define_method_loop_array_reader_redefined.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/define_method_loop_block_local_captured.rb [default] rc=1
-spinel: test/reject/define_method_loop_block_local_captured.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/define_method_loop_block_local_captured.rb [promote] rc=1
-spinel: test/reject/define_method_loop_block_local_captured.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/define_method_loop_freeze_redefined.rb [default] rc=1
 spinel: test/reject/define_method_loop_freeze_redefined.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_method_loop_freeze_redefined.rb [promote] rc=1
 spinel: test/reject/define_method_loop_freeze_redefined.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_outer_local.rb [default] rc=1
+spinel: test/reject/define_method_loop_outer_local.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_outer_local.rb [promote] rc=1
+spinel: test/reject/define_method_loop_outer_local.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_called.rb [default] rc=1
+spinel: test/reject/define_method_loop_own_local_called.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_called.rb [promote] rc=1
+spinel: test/reject/define_method_loop_own_local_called.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_changed.rb [default] rc=1
+spinel: test/reject/define_method_loop_own_local_changed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_changed.rb [promote] rc=1
+spinel: test/reject/define_method_loop_own_local_changed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_hook.rb [default] rc=1
+spinel: test/reject/define_method_loop_own_local_hook.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_own_local_hook.rb [promote] rc=1
+spinel: test/reject/define_method_loop_own_local_hook.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_singleton_of_singleton.rb [default] rc=1
+spinel: test/reject/define_method_loop_singleton_of_singleton.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/define_method_loop_singleton_of_singleton.rb [promote] rc=1
+spinel: test/reject/define_method_loop_singleton_of_singleton.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_method_name_class_method.rb [default] rc=1
 spinel: test/reject/define_method_name_class_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

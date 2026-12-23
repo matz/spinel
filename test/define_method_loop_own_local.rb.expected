@@ -1,0 +1,30 @@
+"s_x"
+"s_y"
+["s_x=", 1]
+false
+true
+"s_x!"
+"s_y"
+[:s_x, :s_x=, :s_x?, :s_x_add, :s_y, :s_y=, :s_y?, :s_y_add]
+[1, 1, 1, 1]
+["z", "z", "z"]
+5
+1
+["A_X", "A_X_B"]
+"a_ya_y_b"
+:x
+:y
+0
+"k_c"
+"j_d"
+7
+"k_dTwiceSub"
+"j_c"
+200
+0
+["s_x", "v0"]
+[["s_y", 2]]
+:s_x
+"s_y"
+"s_xs_x"
+:s_x

@@ -923,6 +923,12 @@ static int fx_autoload_provided(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+/* The categories of warnings that -w, -W and -W:category set, in the order
+   of the names: -1 for one that they leave as it is, 0 off, 1 on
+   (fx_options of main.c). Warning takes them when it loads. */
+static const char *const fx_warn_names[] = { "deprecated", "experimental", "performance", "strict_unused_block" };
+#define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
+static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_lib_exists(const char *name);
 static int fx_frozen_literals = 1;
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);

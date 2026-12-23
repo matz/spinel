@@ -320,7 +320,19 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   }
   if ((FX_IS("utime") || FX_IS("lutime")) && argc >= 3) {
     int32_t an = 0, mn = 0;
-    int64_t as = fx_utime_arg(argv[0], &an), ms = fx_utime_arg(argv[1], &mn);
+    int64_t as, ms;
+    /* two nils are the time of the call; one nil is no time */
+    if (argv[0].tag == SP_TAG_NIL && argv[1].tag == SP_TAG_NIL) {
+      struct timespec now;
+      clock_gettime(CLOCK_REALTIME, &now);
+      as = ms = now.tv_sec;
+      an = mn = (int32_t)now.tv_nsec;
+    } else {
+      if (argv[0].tag == SP_TAG_NIL || argv[1].tag == SP_TAG_NIL)
+        sp_raise_cls("TypeError", "can't convert NilClass into time");
+      as = fx_utime_arg(argv[0], &an);
+      ms = fx_utime_arg(argv[1], &mn);
+    }
     for (int i = 2; i < argc; i++) {
       const char *path = sp_poly_arg_path(argv[i]);
       SP_GC_ROOT_STR(path);

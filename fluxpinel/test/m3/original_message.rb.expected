@@ -1,0 +1,20 @@
+[NameError, true]
+[NoMethodError, true]
+[KeyError, true]
+[NoMatchingPatternKeyError, true]
+[LoadError, true]
+[ArgumentError, false]
+[StopIteration, false]
+[FrozenError, false]
+"key not found: :b"
+"q"
+"no: r"
+"own"
+"mine"
+true
+false
+true
+true
+"k"
+"n"
+undefined method 'original_message' for an instance of ArgumentError

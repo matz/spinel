@@ -1538,6 +1538,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
         return 1;
       }
     }
+    /* first(n) and take(n) end the walk after n elements, with no call of the block */
+    if (!strcmp(name, "first") || !strcmp(name, "take")) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     if (fx_slice_via_array(recv, name, argc, argv, blk, out)) return 1;
     if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
     /* a method that does not read its block: the call with no block */

@@ -1528,7 +1528,9 @@ static int ie_untraced_site(Compiler *c, int id) {
       /* (...or to a String, an Array, an Integer: no class of the program
          is the block's self there. So is the boxed self of a method added
          to Object, which a builtin's value may be; another boxed receiver
-         is dispatched by class, each class's body the block's) */
+         is dispatched by class, each class's body the block's). A boxed
+         receiver a class_eval tested is a class value (cvce_block_arg) */
+      if (nt_int(nt, id, "ie_on_module", 0)) return 1;
       int r = nt_ref(nt, id, "receiver");
       TyKind rt = infer_type(c, r);
       return rt == TY_CLASS || (rt == TY_POLY ? nt_kind(nt, r) == NK_SelfNode : ie_builtin_recv(c, r));

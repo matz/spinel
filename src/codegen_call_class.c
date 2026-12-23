@@ -5296,6 +5296,50 @@ void emit_class_value_constants(Compiler *c, const char *cv, int inherit, Buf *b
   buf_printf(b, "sp_pd_%s(%s)", fn, cv);
 }
 
+/* The class variables Ruby's ancestors of class or module `cid` declare:
+   its own, those of the modules it prepends and includes (and theirs), the
+   superclass's and so on, a name once, with the class that holds it.
+   names and owners have room for `cap`. */
+static void cvar_visible_walk(Compiler *c, int cid, const char **names, int *owners, int *n, int cap, int depth) {
+  if (cid < 0 || cid >= c->nclasses || depth > 64) return;
+  const ClassInfo *ci = &c->classes[cid];
+  for (int i = ci->nprepended_mods - 1; i >= 0; i--)
+    cvar_visible_walk(c, ci->prepended_mods[i], names, owners, n, cap, depth + 1);
+  for (int q = 0; q < ci->ncvars; q++) {
+    int seen = 0;
+    for (int i = 0; i < *n && !seen; i++) seen = sp_streq(names[i], ci->cvars[q]);
+    if (!seen && *n < cap) { names[*n] = ci->cvars[q]; owners[(*n)++] = cid; }
+  }
+  for (int i = ci->nincluded_mods - 1; i >= 0; i--)
+    cvar_visible_walk(c, ci->included_mods[i], names, owners, n, cap, depth + 1);
+}
+static int cvar_visible(Compiler *c, int cid, const char ***names, int **owners) {
+  int cap = 0, n = 0;
+  for (int k = 0; k < c->nclasses; k++) cap += c->classes[k].ncvars;
+  *names = sp_xmalloc(sizeof **names * (size_t)(cap + 1));
+  *owners = sp_xmalloc(sizeof **owners * (size_t)(cap + 1));
+  for (int k = cid, d = 0; k >= 0 && d < 4096; k = c->classes[k].parent, d++)
+    cvar_visible_walk(c, k, *names, *owners, &n, cap, 0);
+  return n;
+}
+static int emit_cvar_list_push(Compiler *c, int cid, int ta, Buf *b) {
+  const char **names; int *owners;
+  int n = cvar_visible(c, cid, &names, &owners);
+  for (int i = 0; b && i < n; i++) {
+    /* (a variable is listed once it is set, and until it is removed) */
+    int owner = comp_cvar_owner(c, cid, names[i]);
+    HolderRef ch;
+    if (!holder_cvar(c, owner, names[i], &ch)) owner = owners[i];
+    if (holder_cvar(c, owner, names[i], &ch) && cvar_defined_probed(c, names[i]))
+      buf_printf(b, " if (cvar_%s_%s__set)", c->classes[owner].name, names[i] + 2);
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+    emit_str_literal(b, names[i]);
+    buf_puts(b, ")));");
+  }
+  free(names); free(owners);
+  return n;
+}
+
 /* Module#class_variables of the class value CV (a C expression of
    sp_Class): a switch on its class id over the program's classes and
    modules, each listing the class variables it and its ancestors hold, as
@@ -5310,16 +5354,9 @@ void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b) {
   free(cvp.p);
   for (int k = 0; k < c->nclasses; k++) {
     if (c->classes[k].is_native_class) continue;
-    int any = 0;
-    for (int k9 = k; k9 >= 0 && !any; k9 = c->classes[k9].parent) any = c->classes[k9].ncvars > 0;
-    if (!any) continue;
+    if (!emit_cvar_list_push(c, k, ta, NULL)) continue;
     buf_printf(b, " case %d:", k);
-    for (int k9 = k; k9 >= 0; k9 = c->classes[k9].parent)
-      for (int q9 = 0; q9 < c->classes[k9].ncvars; q9++) {
-        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-        emit_str_literal(b, c->classes[k9].cvars[q9]);
-        buf_puts(b, ")));");
-      }
+    emit_cvar_list_push(c, k, ta, b);
     buf_puts(b, " break;");
   }
   buf_printf(b, " default: break; } _t%d; })", ta);
@@ -5374,6 +5411,40 @@ static int cvar_owner_is_ancestor(Compiler *c, int cid, int owner) {
   }
   return 0;
 }
+/* class_variable_get / _defined? of a name the run computes, on a class
+   known here: the name is checked as CRuby checks it, then compared with
+   each class variable the class's ancestors declare */
+static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, int arg) {
+  int cid = nt_is_const_ref_kind(nt_kind(c->nt, recv)) ? const_node_class_index(c, recv) : -1;
+  if (cid < 0) cid = view_class_is(c, recv, ELAB_GAIN_CVARS);
+  if (cid < 0) return 0;
+  const char **names; int *owners;
+  int n = cvar_visible(c, cid, &names, &owners);
+  int tn = ++g_tmp;
+  const char *cn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
+  buf_printf(b, "({ const char *_t%d = sp_cvar_name_check(", tn);
+  emit_boxed(c, arg, b);
+  buf_printf(b, ", sp_box_class((sp_Class){%d})); SP_GC_ROOT_STR(_t%d); ", cid, tn);
+  for (int i = 0; i < n; i++) {
+    int owner = comp_cvar_owner(c, cid, names[i]);
+    HolderRef ch;
+    if (!holder_cvar(c, owner, names[i], &ch)) { owner = owners[i]; if (!holder_cvar(c, owner, names[i], &ch)) continue; }
+    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", c->classes[owner].name, names[i] + 2);
+    buf_printf(b, "(%s__set && strcmp(_t%d, ", ref, tn);
+    emit_str_literal(b, names[i]);
+    buf_puts(b, ") == 0) ? ");
+    if (get) emit_cvar_boxed(c, &ch.r, ref, b);
+    else buf_puts(b, "TRUE");
+    buf_puts(b, " : ");
+  }
+  if (get)
+    buf_printf(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), sp_exc_stage_name(_t%d), "
+                  "sp_sprintf(\"uninitialized class variable %%s in %s\", _t%d))), sp_box_nil()); })", cid, tn, cn, tn);
+  else buf_puts(b, "FALSE; })");
+  free(names); free(owners);
+  return 1;
+}
+
 /* class-variable reflection (class_variable_get, _set, _defined?) with a
    literal @@name on a constant class receiver: resolve to the cvar's C
    global (#2694). 1 when emitted. */
@@ -5383,6 +5454,9 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   NodeKind aty2_k = nt_kind(nt, argv[0]);
   const char *cvn = (aty2_k == NK_SymbolNode) ? nt_str(nt, argv[0], "value")
                   : (aty2_k == NK_StringNode) ? nt_str(nt, argv[0], "content") : NULL;
+  if (!cvn && argc == 1 && (is_cvar_get_name(name) || is_cvar_defined_name(name)) && aty2_k != NK_SplatNode &&
+      aty2_k != NK_BlockArgumentNode && nt_ref(nt, id, "block") < 0 && class_recv_user_cmethod(c, id, recv, name) < 0)
+    return emit_cvar_computed(c, id, b, recv, is_cvar_get_name(name), argv[0]);
   NodeKind rty2_k = nt_kind(nt, recv);
   int ccid = nt_is_const_ref_kind(rty2_k) ? const_node_class_index(c, recv) : -1;
   /* (a class-tag arm's: a set, a get or a defined? reads what the run
@@ -6938,12 +7012,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (rci9 >= 0) {
         int ta = ++g_tmp;
         buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
-        for (int k9 = rci9; k9 >= 0; k9 = c->classes[k9].parent)
-          for (int q9 = 0; q9 < c->classes[k9].ncvars; q9++) {
-            buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-            emit_str_literal(b, c->classes[k9].cvars[q9]);
-            buf_puts(b, ")));");
-          }
+        emit_cvar_list_push(c, rci9, ta, b);
         buf_printf(b, " _t%d; })", ta);
         return 1;
       }

@@ -1,0 +1,21 @@
+:kn
+:kn
+:time
+:nil
+1
+1
+[false, true, true, :sym, :sym, :none, :sym, :raised]
+[true, true, true, :nil, :nil, :nil, :nil, :nil]
+[false, 4, 4, "3", 3]
+[true, :none, :guard, "nil", nil]
+3.0
+"nil"
+true
+[true, true, true, false]
+false
+[false, false, true, true]
+[3, false]
+[nil, true]
+4
+:none
+true

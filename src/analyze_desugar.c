@@ -16553,7 +16553,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0, dn = 0;
     if (args >= 0) nt_arr(nt, args, "arguments", &argc);
     nt_arr(nt, id, "dyn_send_arms", &dn);
-    if (argc != 1 || dn > 0 || method_sym_arg(c, id)) continue;
+    if (argc != 1 || method_sym_arg(c, id)) continue;
+    /* (arms made while the receiver was of one type, which the inference has since widened, lack the methods of the
+       others: made again) */
+    if (dn > 0) {
+      TyKind was = (TyKind)nt_int(nt, id, "dyn_method_recv", TY_POLY), now = was != TY_POLY && recv >= 0 ? infer_type(c, recv) : was;
+      if (now == was || (now != TY_POLY && !(ty_is_object(was) && ty_is_object(now) &&
+                                             is_descendant(c, ty_object_class(was), ty_object_class(now))))) continue;
+    }
     if (recv < 0) {
       /* A receiverless `method(name)` in a method is `self.method(name)`, as
          a receiverless send is (desugar_dynamic_send): hashie's
@@ -16641,6 +16648,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       free(own[k]);
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, nown);
+    nt_node_set_int(nt, id, "dyn_method_recv", (int)rt);
     free(arms); free(own);
     comp_stamp_nodes_from(c, base, id);
     changed = 1;

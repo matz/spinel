@@ -4296,7 +4296,8 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
   if (sp_rbval_is_string(v)) {
     /* an empty String writes nothing, on a closed handle too */
     const char *bytes = sp_rbval_string_bytes(v);
-    if (bytes && sp_str_byte_len(bytes)) { SP_IO_OPEN(f); sp_File_put_byte(f, bytes[0]); }
+    size_t len = bytes ? sp_str_byte_len(bytes) : 0;
+    if (len) { SP_IO_OPEN(f); sp_File_put_char(f, bytes, len); }
     return v;
   }
   SP_IO_OPEN(f);

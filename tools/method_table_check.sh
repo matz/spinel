@@ -72,6 +72,12 @@
 # program compiled in two trees, or by two builds, hashes the same. The PR
 # clerk compares them with the base's: a program whose C changed is built and
 # run. Unset, the check writes no C at all, as before.
+# METHOD_TABLE_CHECK_NAMES=<identifiers file> with METHOD_TABLE_CHECK_NAMED=<file>
+# (and METHOD_TABLE_CHECK_HASHES): also writes `<program> <identifiers>` to the
+# second file, sorted, for each program whose C names one of the identifiers
+# (one per line in the first file), with the ones it names. The PR clerk gives
+# it the runtime functions an item changes in lib/: their C is the same, so
+# the hashes alone do not pick the programs that call them.
 #
 # The counters are summed in awk (doubles), so none wraps.
 set -u
@@ -151,6 +157,20 @@ if [ -n "$HASHES" ]; then
     stop 2 "cannot create hash directory"
   }
 fi
+# the programs naming one of METHOD_TABLE_CHECK_NAMES, in a directory of their own (the C is kept with the hashes)
+NAMES=${METHOD_TABLE_CHECK_NAMES:-}
+NAMED=${METHOD_TABLE_CHECK_NAMED:-}
+NDIR=""
+if [ -n "$NAMES" ] || [ -n "$NAMED" ]; then
+  if [ -z "$NAMES" ] || [ -z "$NAMED" ] || [ -z "$HDIR" ] || [ ! -f "$NAMES" ]; then
+    rm -rf "${PARTS:?}"
+    if [ -n "$HDIR" ]; then rm -rf "${HDIR:?}"; fi
+    rm -f "$OUT"
+    stop 2 "METHOD_TABLE_CHECK_NAMES needs METHOD_TABLE_CHECK_NAMED and METHOD_TABLE_CHECK_HASHES, and a file"
+  fi
+  NDIR="$HDIR/named"
+  mkdir "$NDIR" || stop 2 "cannot create the named directory"
+fi
 # one file per program: the parallel jobs' lines must not interleave. The
 # paths go NUL-delimited, so a quote or a space in one stays in it.
 { if [ -n "$LIST" ]; then cat "$LIST"
@@ -163,9 +183,9 @@ fi
     if [ -n "$path" ]; then printf '%s\0' "$path"; fi
   done |
   xargs -0 -P "$JOBS" -n 8 sh -c '
-    sp=$1 T=$3 L=$4 H=$5 R=$6
+    sp=$1 T=$3 L=$4 H=$5 R=$6 NI=$7 ND=$8
     dir=$(mktemp -d "$2/batch.XXXXXX") || exit 1
-    shift 6
+    shift 8
     # cksum as one word: its sum and length
     sum() { cksum | awk "{ print \$1 \"-\" \$2 }"; }
     # Share the shell, not the timeout or the diagnostics, across programs.
@@ -186,6 +206,10 @@ fi
         else hc=none; fi
         ho=$(printf "%s\n" "$out" | grep -v "^Wrote " | sed -e "s#$R/#ROOT/#g" -e "s#$dir/#DIR/#g" | sum)
         printf "%s %s %s %s\n" "$path" "$rc" "$hc" "$ho" > "$H/${dir##*/}.$n" || exit 1
+        if [ -n "$ND" ] && [ -f "$c" ]; then
+          nm=$(grep -owFf "$NI" "$c" | LC_ALL=C sort -u | tr "\n" " ")
+          if [ -n "$nm" ]; then printf "%s %s\n" "$path" "${nm% }" > "$ND/${dir##*/}.$n" || exit 1; fi
+        fi
         rm -f "$c"
       else
         out=$(lim "$sp" -c --no-line-map "$mode" --method-table-check "$path" -o /dev/null 2>&1); rc=$?
@@ -201,12 +225,20 @@ fi
       fi
       printf "%s\n" "$path" "$status" "$out" > "$dir/$n" || exit 1
     done
-  ' _ "$SP" "$PARTS" "$TO" "$LIMIT" "$HDIR" "$ROOT"
+  ' _ "$SP" "$PARTS" "$TO" "$LIMIT" "$HDIR" "$ROOT" "$NAMES" "$NDIR"
 if [ $? -ne 0 ]; then
   rm -rf "${PARTS:?}"
   if [ -n "$HDIR" ]; then rm -rf "${HDIR:?}"; fi
   rm -f "$OUT"
   stop 2 "a compile job could not run"
+fi
+if [ -n "$NDIR" ]; then
+  find "$NDIR" -type f -exec cat {} + | LC_ALL=C sort > "$NAMED" || {
+    rm -rf "${PARTS:?}" "${HDIR:?}"
+    rm -f "$OUT"
+    stop 2 "could not write $NAMED"
+  }
+  rm -rf "${NDIR:?}"
 fi
 if [ -n "$HDIR" ]; then
   find "$HDIR" -type f -exec cat {} + | LC_ALL=C sort > "$HASHES" || {

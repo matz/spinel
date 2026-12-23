@@ -1627,7 +1627,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       cg_loop_leave(sv_loop);
       emit_indent(g_pre, ind); buf_puts(g_pre, "}\n");
       if (frame) {
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
+        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "SP_EXC_POP(1);\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");

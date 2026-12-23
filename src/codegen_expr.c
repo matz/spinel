@@ -4987,7 +4987,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       if (boxed) { buf_printf(b, "_dr%d = ", t); emit_boxed(c, root, b); buf_printf(b, "; _dk%d = _dr%d.tag == SP_TAG_CLASS; ", t, t); }
       else { buf_puts(b, "(void)("); emit_expr_for_effect(c, root, b); buf_printf(b, "); _dk%d = 1; ", t); }
       if (pk >= 0) { buf_printf(b, "if (_dk%d) { (void)(", t); emit_expr_for_effect(c, root, b); buf_puts(b, "); } "); }
-      buf_printf(b, "sp_exc_top--; } else { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top]; if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); _dk%d = 0; } ", t);
+      buf_printf(b, "SP_EXC_POP(1); } else { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top]; if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); _dk%d = 0; } ", t);
       /* (the name is there when its flag or pointer is set, or its class opened: as the value path tests it) */
       buf_printf(b, "if (_dk%d", t);
       if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) buf_printf(b, " && cst_%s__set", c->consts[ci2].name);
@@ -6736,7 +6736,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     /* restore the handled-exception depth too: a body that exits by raising
        out of its own rescue leaves its push behind, and `$!` would keep
        reading it long after the handler is gone (#3726) */
-    buf_puts(b, " sp_exc_top--;\n}\nelse {\n  sp_exc_top--;\n  sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n  "
+    buf_puts(b, " SP_EXC_POP(1);\n}\nelse {\n  sp_exc_top--;\n  sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n  "
                 "sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n  "
                 "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n  "
                 /* a bare rescue catches StandardError and its descendants only:

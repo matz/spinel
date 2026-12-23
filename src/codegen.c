@@ -23888,8 +23888,9 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
     if (h.mi < 0) continue;
     int mi = h.mi, defcls = h.def_class;
     char self[160];
-    snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "",
-             c->classes[defcls].c_name);
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
+    else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "",
+                  c->classes[defcls].c_name);
     buf_printf(b, "    case %d: if (probe) return sp_box_nil(); return ", k);
     /* (with the defaults of a succ whose parameters all have them) */
     emit_zero_arg_boxed_call(c, mi, self, b);

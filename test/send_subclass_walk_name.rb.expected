@@ -1,0 +1,14 @@
+[4, Home]
+undefined method 'step' for an instance of Page
+[4, Home]
+undefined method 'inject' for an instance of Page
+[4, Home]
+undefined method 'scan' for an instance of Page
+[4, Home]
+undefined method 'combination' for an instance of Page
+[4, Home]
+undefined method 'permutation' for an instance of Page
+[4, Home]
+undefined method 'product' for an instance of Page
+[4, Home]
+undefined method 'zip' for an instance of Page

@@ -1,0 +1,9 @@
+[1, 2]
+undefined method 'a=' for nil
+undefined method 'a=' for nil
+"s"
+undefined method 'label=' for an instance of Integer
+3
+undefined method 'a=' for nil
+[:a, "q"]
+undefined method 'w=' for an instance of Small

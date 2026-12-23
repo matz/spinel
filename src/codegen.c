@@ -16640,7 +16640,7 @@ static void obj_to_json_args(Compiler *c, int mi, Buf *pre, Buf *b) {
     LocalVar *lv = scope_local(m, m->pnames[i]);
     int t = ++g_tmp;
     if (i == m->kwrest_idx)
-      emit_root_new(pre, "sp_SymPolyHash", t, " ");
+      emit_root_new(pre, lv && lv->type == TY_POLY_POLY_HASH ? "sp_PolyPolyHash" : "sp_SymPolyHash", t, " ");
     else if (i == m->rest_idx) {
       emit_root_ptr(pre, "sp_PolyArray", t, sc >= 0 && !given ? "sp_json_hook_args(w)" : "sp_PolyArray_new()", " ");
       if (opts && !given)

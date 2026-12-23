@@ -3232,6 +3232,12 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        answered `m.call(3)`), so invoke it once per value, materializing the
        full (fixed + splatted) argument list for a runtime count. */
     if (adapter_push && (any_splat_arg || argc != 1)) {
+      /* (a frozen Array refuses push with no value too, as CRuby's does: the
+         adapter, which checks, is called once per value) */
+      const char *fk = array_kind(adapter_ty);
+      if (fk)
+        buf_printf(b, "{ sp_%sArray *_f = (sp_%sArray *)_t%d->self; if (_f && _f->frozen) sp_raise_frozen_array_at(_f, %s); } ",
+                   fk, fk, tr, adapter_ty == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY" : "SP_BUILTIN_INT_ARRAY");
       if (any_splat_arg) {
         int tflat = emit_bm_flat_args(c, argv, argc, b);
         int ti = ++g_tmp;
@@ -4086,6 +4092,11 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
                "  _sp_proc_kwpos = 0; _sp_proc_blk = NULL;\n");
   buf_printf(pb, "  sp_%sArray *_a = (sp_%sArray *)_m->self;\n", bk, bk);
   buf_puts(pb, "  sp_RbVal _r = sp_box_nil();\n");
+  /* (push with no value still refuses a frozen Array, as CRuby's does: the
+     store, which checks, is not reached then) */
+  if (oi == 2)
+    buf_printf(pb, "  if (_a && _a->frozen) sp_raise_frozen_array_at(_a, %s);\n",
+               ki == 2 ? "SP_BUILTIN_POLY_ARRAY" : ki == 0 ? "SP_BUILTIN_INT_ARRAY" : "SP_BUILTIN_STR_ARRAY");
   if (oi == 0) {
     buf_printf(pb, "  if (argc == 1) _r = sp_poly_index_poly(%s(_a), sp_proc_arg(0));\n", boxarr);
     buf_printf(pb, "  else if (argc == 2) _r = sp_poly_slice(%s(_a), sp_poly_arg_int_chk(sp_proc_arg(0)),"

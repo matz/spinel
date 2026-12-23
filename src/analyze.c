@@ -37145,7 +37145,8 @@ static const char *const nn_opnd_raises[] = { "+", "-", "*", "/", "%", "**", "&"
    number, ahead of the builtin's method (elab_reopen_answers)? So may the
    methods an operator or an index calls on a nil it is handed, and
    method_missing. A reopening that holds other names only leaves the nil's
-   raise as it is. */
+   raise as it is. A def at main's top level is Object's method too, which
+   elab_reopen_answers does not read. */
 static int nn_operators_answered(Compiler *c) {
   static const char *const hooks[] = { "coerce", "to_int", METHOD_MISSING_NAME, NULL };
   static const char *const *const names[] = { nn_recv_raises, nn_opnd_raises, hooks };
@@ -37154,6 +37155,10 @@ static int nn_operators_answered(Compiler *c) {
     for (int s = 0; s < 3; s++)
       for (int i = 0; names[s][i]; i++)
         if (elab_reopen_answers(c, classes[k], names[s][i])) return 1;
+  for (int s = 0; s < 3; s++)
+    for (int i = 0; names[s][i]; i++)
+      for (int cls, sg, h = -1; (h = elab_method_holder(c, names[s][i], h, &cls, &sg)) >= 0;)
+        if (cls == -1 && !sg) return 1;
   return 0;
 }
 /* A call that raises on a nil it is handed: the receiver of an arithmetic
@@ -38147,7 +38152,7 @@ static void nn_global_flags_sync(Compiler *c) {
       if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
       if (elab_core_class_unrecorded(c, reopen[i])) nn_operators_open = 1;
     }
-    if (nn_numeric_reopened && !nn_operators_open) nn_operators_open = nn_operators_answered(c);
+    if (!nn_operators_open) nn_operators_open = nn_operators_answered(c);
     nn_nattrs = 0;
     nn_polls_run_code = 0;
     nn_hash_procs_static = 0;

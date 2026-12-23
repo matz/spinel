@@ -18736,6 +18736,60 @@ static int gem_activation_of(NodeTable *nt, int ld) {
   return call;
 }
 
+/* Does operand id run no code of its own: a literal or a read? */
+static int def_operand_runs_nothing(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+  case NK_SymbolNode: case NK_StringNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode:
+  case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: case NK_LocalVariableReadNode:
+  case NK_ConstantReadNode: case NK_DefNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
+/* A def written as a call's operand after a receiver or an operand that runs
+   code (`m((x; :a), def b = 1)`) is made when its turn comes, after those ran:
+   the def stands in its own parentheses, a statement list of its own, so what
+   records that it has been made is written there and not after the whole call,
+   which may raise first. */
+static void desugar_def_operand_parens(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int args = nt_ref(nt, id, "arguments");
+    if (args < 0) continue;
+    int ac = 0;
+    const int *av = nt_arr(nt, args, "arguments", &ac);
+    int recv = nt_ref(nt, id, "receiver"), runs = recv >= 0 && !def_operand_runs_nothing(nt, recv), any = 0;
+    for (int i = 0; i < ac && !any; i++) {
+      any = runs && nt_kind(nt, av[i]) == NK_DefNode;
+      runs |= !def_operand_runs_nothing(nt, av[i]);
+    }
+    if (!any) continue;
+    int *na = sp_xmalloc(sizeof(int) * (size_t)ac);
+    memcpy(na, av, sizeof(int) * (size_t)ac);
+    runs = recv >= 0 && !def_operand_runs_nothing(nt, recv);
+    for (int i = 0; i < ac; i++) {
+      if (runs && nt_kind(nt, na[i]) == NK_DefNode) {
+        int d = na[i];
+        int st = nt_new_node(nt, "StatementsNode");
+        nt_node_set_arr(nt, st, "body", &d, 1);
+        int pn = nt_new_node(nt, "ParenthesesNode");
+        nt_node_set_ref(nt, pn, "body", st);
+        nt_node_set_int(nt, st, "node_line", nt_int(nt, d, "node_line", 0));
+        nt_node_set_int(nt, st, "node_file", nt_int(nt, d, "node_file", 0));
+        nt_node_set_int(nt, pn, "node_line", nt_int(nt, d, "node_line", 0));
+        nt_node_set_int(nt, pn, "node_file", nt_int(nt, d, "node_file", 0));
+        na[i] = pn;
+      }
+      runs |= !def_operand_runs_nothing(nt, na[i]);
+    }
+    nt_node_set_arr(nt, args, "arguments", na, ac);
+    free(na);
+  }
+}
+
 /* A require activates the gem of its feature, in a program that calls Kernel#gem: __sp_gem_of_feature("x") goes
    ahead of a require statement, and a require whose value is read becomes (__sp_gem_of_feature("x"); require "x"). */
 static void desugar_gem_requires(Compiler *c) {
@@ -53312,6 +53366,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
+  desugar_def_operand_parens(c);   /* m((f; :a), def b = 1) -> m((f; :a), (def b = 1)), ahead of LW_SEQ_OPERAND */
   LowerCtx lc;
   lower_begin(c, &lc);
   /* `&:name` -> `{ |_spx| _spx.name }`, `def m(...)` with bare `super` in a

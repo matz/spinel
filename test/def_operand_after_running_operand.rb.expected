@@ -1,0 +1,8 @@
+NoMethodError
+3
+[:y, :made2, 5]
+4
+NameError
+[3, 4]
+"protected method 'n' called for an instance of K"
+[:m, :n]

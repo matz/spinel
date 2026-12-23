@@ -8858,7 +8858,10 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
    own, which a module's instances never answer (a module function is a
    private instance method too: Math.sqrt) and a class's do not where they
    answer m themselves (`t.utc`): a boxed receiver is far more often the
-   instance? */
+   instance? Thread.pending_interrupt? is one such name left unsplit: a
+   Thread instance answers it too, so `k = Thread; k.pending_interrupt?`
+   on a value that may be another class is not given the Thread arm here
+   and goes to the class-value dispatch as it is. */
 static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char *bn);
 static int cvb_builtin_takes(const char *bn, const char *m) {
   return builtin_cmethod_known(bn, m) && (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m));

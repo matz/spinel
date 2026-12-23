@@ -39098,7 +39098,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
           int argc, n, has_arm = 0;
           const int *argv = nt_call_args(nt, v, &argc);
           int splat = nt_argv_splat_count(nt, argv, argc);
-          const PolyCand *arms = comp_cmethod_candidates(c, cn, &n);
+          const PolyCand *arms = comp_self_class_root(c, rcv) >= 0 ? comp_cmethod_candidates_at(c, v, cn, &n)
+                                                                  : comp_cmethod_candidates(c, cn, &n);
           for (int i = 0; i < n; i++) {
             if (!comp_cv_arm_class(c, arms[i].cls)) continue;
             int kmi = cplan_cand_target(c, v, cn, &arms[i], CT_CMETHOD);

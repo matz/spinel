@@ -23017,7 +23017,13 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   }
   /* a typed Array parameter of the four boxed kinds: a reopened Array#<=>
      that is only ever called with Arrays, as `sort` asks it */
-  else if (pt == TY_INT_ARRAY || pt == TY_FLOAT_ARRAY || pt == TY_STR_ARRAY || pt == TY_POLY_ARRAY) {
+  /* (a general Array parameter -- Array[untyped] seeded, or inferred --
+     takes an Array of any kind, converted as emit_boxed_param_arg does) */
+  else if (pt == TY_POLY_ARRAY) {
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.v.p && sp_poly_is_array_kind(%s.cls_id)", v, v, v);
+    snprintf(arg, asz, "sp_poly_as_poly_array(%s)", v);
+  }
+  else if (pt == TY_INT_ARRAY || pt == TY_FLOAT_ARRAY || pt == TY_STR_ARRAY) {
     char bid[48];
     embedded_box_id(pt, bid, sizeof bid);
     snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s", v, v, v, bid);

@@ -2098,6 +2098,12 @@ spinel: test/reject/class_reopens_queue_in_object.rb:5: reopening the builtin cl
 spinel: test/reject/class_reopens_sized_queue.rb:3: reopening the builtin class SizedQueue is not supported
 == test/reject/class_reopens_sized_queue.rb [promote] rc=1
 spinel: test/reject/class_reopens_sized_queue.rb:3: reopening the builtin class SizedQueue is not supported
+== test/reject/class_shift_param_called.rb [default] rc=1
+spinel: test/reject/class_shift_param_called.rb:6: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
+== test/reject/class_shift_param_called.rb [promote] rc=1
+spinel: test/reject/class_shift_param_called.rb:6: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
 == test/reject/class_subclasses_monitor.rb [default] rc=1
 spinel: test/reject/class_subclasses_monitor.rb:5: class A::Monitor < Monitor: subclassing Monitor is not supported yet (a subclass would answer differently from CRuby); wrap a Monitor in an instance variable instead
 == test/reject/class_subclasses_monitor.rb [promote] rc=1

@@ -8394,7 +8394,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (whole == TY_UNKNOWN && node_is_empty_container(c, vnode)) whole = TY_POLY;
       if (whole != TY_UNKNOWN) changed |= boxed_store_hash_subclass_evidence(c, TY_RANGE, whole);
     }
-    if (is_push && !is_splice && !is_idx_write && infer_type(c, recv) == TY_POLY)
+    if (is_push && !is_splice && !is_idx_write && infer_type(c, recv) == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
       changed |= boxed_push_array_subclass_evidence(c, id, (TyKind)vt);
     if ((is_push || is_idx_write) && !elem_splat_index &&
         arysub_container_evidence(c, id, recv, is_push, is_splice, (TyKind)kt, (TyKind)vt, &changed)) continue;

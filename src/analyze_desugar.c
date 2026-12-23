@@ -47920,6 +47920,25 @@ static int cvce_param_defaults(const NodeTable *nt, int blk) {
   nt_arr(nt, pn, "keywords", &nk);
   return no > 0 || nk > 0;
 }
+/* Does a parameter default read self's own, by an instance variable or a
+   call with no receiver? The receiver's class reaches the block's body, not
+   the defaults, which would read the caller's: such a call is left alone. */
+static int cvce_default_reads_self(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_ivar_kind(k) || (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (cvce_default_reads_self(nt, _ch)) return 1; }
+  return 0;
+}
+/* Does the block write an instance variable? The exec call this would make
+   refuses that on a held class, where the call as written raises. */
+static int cvce_writes_ivar(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_ivar_kind(k) && k != NK_InstanceVariableReadNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (cvce_writes_ivar(nt, _ch)) return 1; }
+  return 0;
+}
 /* Does the program have a class a Class.new (or another class builder)
    makes? Such a class may stand for every evaluation of its site, and a
    block run on it is the site's own (class_eval_site_local), so a
@@ -48025,17 +48044,11 @@ static int cvce_param_shared(Compiler *c, NodeTable *nt, int id, int x) {
   }
   return 0;
 }
-static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt, int shared) {
-  const char *nm = nt_str(nt, id, "name");
-  int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
-  TyKind xt = x >= 0 ? infer_type(c, x) : TY_UNKNOWN;
-  if (xt != TY_PROC && xt != TY_POLY) return 0;
-  if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
-  NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
-  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
-      (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
+/* Make call `id` `(raise unless Module === r; r.to ...)`, so the test runs
+   ahead of what the call binds. The receiver is read twice: a variable. */
+static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to, int shared) {
   int base = nt->count;
-  int g = cvce_module_guard(c, nt, id, nm, r);
+  int g = cvce_module_guard(c, nt, id, nt_str(nt, id, "name"), nt_ref(nt, id, "receiver"));
   int call = fwd_new_node_like(nt, id, "CallNode");
   fwd_move_call(c, id, call, "ParenthesesNode");
   nt_node_set_str(nt, call, "name", to);
@@ -48047,6 +48060,28 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
     if (line > 0 && nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, base, id);
+}
+/* Can the arguments of call id run after a test ahead of the call: none,
+   or each a literal or a local, which neither raises nor writes? */
+static int cvce_args_inert(const NodeTable *nt, int id) {
+  int n = 0; const int *av = nt_call_args(nt, id, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k != NK_IntegerNode && k != NK_FloatNode && k != NK_StringNode && k != NK_SymbolNode && k != NK_NilNode &&
+        k != NK_TrueNode && k != NK_FalseNode && k != NK_LocalVariableReadNode) return 0;
+  }
+  return 1;
+}
+static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt, int shared) {
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
+  TyKind xt = x >= 0 ? infer_type(c, x) : TY_UNKNOWN;
+  if (xt != TY_PROC && xt != TY_POLY) return 0;
+  if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
+  NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
+  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
+      (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
+  cvce_guard_ahead(c, nt, id, to, shared);
   return 1;
 }
 static int cvce_cmp_int(const void *a, const void *b) {
@@ -48113,7 +48148,14 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (rt != TY_CLASS && rt != TY_POLY) continue;
     if (cvce_program_makes_classes(c)) continue;
     if (rt == TY_POLY) {
-      if (cvce_param_defaults(nt, blk)) continue;
+      /* (a default runs ahead of the body: the test goes ahead of the call) */
+      if (cvce_param_defaults(nt, blk)) {
+        if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) || !cvce_args_inert(nt, id) ||
+            cvce_default_reads_self(nt, nt_ref(nt, blk, "parameters")) || cvce_writes_ivar(nt, body)) continue;
+        cvce_guard_ahead(c, nt, id, to, 0);
+        changed = 1;
+        continue;
+      }
       int bn = 0;
       const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
       if (body >= 0 && !bb) continue;

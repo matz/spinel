@@ -40,3 +40,12 @@ if ARGV.size > 5
   end
 end
 p Late.run
+
+L = Logged
+class Named
+  class << self
+    prepend L if ARGV.size > 5
+    def run = "named"
+  end
+end
+p Named.run

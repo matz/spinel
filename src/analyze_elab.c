@@ -9320,7 +9320,7 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
   if (!nested && !x->unplaced && sg && (!m->applied || m->cond) && cls >= 0 && cls < x->c->nclasses &&
       m->open >= 0 && nt_kind(nt, m->open) == NK_SingletonClassNode && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
       (m->kind == LR_EXTEND || m->kind == LR_SG_PREPEND) && !is_extend_name(nt_str(nt, node, "name")) &&
-      m->mod >= 0 && m->mod < x->c->nclasses && lr_stmt_in_begin(x->c, lr_frame_body(nt, m->open), node, 1))
+      elab_mixin_module(x->c, m) >= 0 && elab_mixin_module(x->c, m) < x->c->nclasses && lr_stmt_in_begin(x->c, lr_frame_body(nt, m->open), node, 1))
     nt_node_set_int((NodeTable *)nt, node, "sg_mixin_may_not_run", cls + 1);
   if (nested || x->unplaced || !m->applied || m->cond || cls < 0 || cls >= x->c->nclasses) return 0;
   const char *cn = x->c->classes[cls].name;

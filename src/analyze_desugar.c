@@ -1486,6 +1486,78 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
   return changed;
 }
 
+/* Could the program answer to_a or to_ary by another way than a definition the class record lists: a
+   method_missing or respond_to_missing?, or a definer whose name is not written (a computed define_method or
+   send, a text given to eval)? */
+static int to_a_may_come_unnamed(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (sp_streq(dn, "method_missing") || sp_streq(dn, "respond_to_missing?"))) return 1;
+  }
+  /* (named: whether the call defines what its first argument names; else it runs a text) */
+  static const struct { const char *name; int named; } by[] = {
+    { "define_method", 1 }, { "define_singleton_method", 1 }, { "alias_method", 1 }, { "attr", 1 },
+    { "attr_reader", 1 }, { "attr_accessor", 1 }, { "send", 1 }, { "__send__", 1 }, { "public_send", 1 },
+    { "eval", 0 }, { "class_eval", 0 }, { "module_eval", 0 }, { "instance_eval", 0 },
+  };
+  for (size_t k = 0; k < sizeof by / sizeof *by; k++)
+    for (int id = an_calls_named_first(c, by[k].name); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (!an) continue;
+      if (!by[k].named) return 1;
+      const char *lit = an_literal_name(nt, av[0]);
+      if (!lit || sp_streq(lit, "method_missing") || sp_streq(lit, "respond_to_missing?")) return 1;
+      /* (`send(:define_method, name)`) */
+      if (an > 1 && (sp_streq(lit, "define_method") || sp_streq(lit, "define_singleton_method") ||
+                     sp_streq(lit, "alias_method")) && !an_literal_name(nt, av[1])) return 1;
+    }
+  return 0;
+}
+
+/* Is cid, or a class above it, a Struct, whose own to_a is Struct's? */
+static int struct_in_chain(Compiler *c, int cid) {
+  for (; cid >= 0; cid = c->classes[cid].parent)
+    if (c->classes[cid].is_struct && !c->classes[cid].is_data) return 1;
+  return 0;
+}
+
+/* `Array(o)` at a point of the load where o's class has neither to_ary nor to_a yet, both defined further on,
+   is `[o]`, as CRuby finds it there. Code run later (a method, a block) has no point and keeps the call. */
+int desugar_array_before_to_a(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, cap = 0, *hit = NULL;
+  /* (every call is asked before one is rewritten: an edit makes the next query read the load again) */
+  for (int id = an_calls_named_first(c, "Array"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || an != 1 || id >= c->node_cap) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && sc->def_node >= 0) continue;
+    int arg = av[0];
+    TyKind t = infer_type(c, arg);
+    if (!ty_is_object(t) || nt_kind(nt, arg) == NK_SplatNode) continue;
+    int cid = ty_object_class(t);
+    int own = call_target(c, id, cid, "to_a", 0, NULL) >= 0, ary = call_target(c, id, cid, "to_ary", 0, NULL) >= 0;
+    if ((!own && !ary) || call_target(c, id, -1, "Array", CT_TOP, NULL) >= 0 || cplan_kernel_owned_in_tree(c, id) ||
+        elab_runs_later(c, id) || elab_in_record_kept_block(c, id) || struct_in_chain(c, cid) || comp_ary_root(c, cid) >= 0 ||
+        cplan_class_builtin_has(c, cid, "to_a") || cplan_class_builtin_has(c, cid, "to_ary")) continue;
+    LoadPoint p = elab_point_of(c, id);
+    if (p.region < 0 || elab_method_at(c, cid, "to_a", 0, p, NULL) != ELAB_NO ||
+        elab_method_at(c, cid, "to_ary", 0, p, NULL) != ELAB_NO) continue;
+    SP_VEC_ENSURE(hit, cap, n + 1, 8);
+    hit[n++] = id;
+  }
+  if (n && to_a_may_come_unnamed(c)) n = 0;
+  for (int i = 0; i < n; i++) {
+    int ac = 0; const int *av = nt_call_args(nt, hit[i], &ac);
+    int one = av[0];
+    nt_node_reset_keep_loc(nt, hit[i], "ArrayNode");
+    nt_node_set_arr(nt, hit[i], "elements", &one, 1);
+  }
+  free(hit);
+  return n > 0;
+}
+
 /* A receiverless require or require_relative in a method of a class
    that has a method of the name calls that method, as CRuby does: the
    parse made it a LoadNode before the classes were known, and it becomes

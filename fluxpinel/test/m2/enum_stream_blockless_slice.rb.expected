@@ -1,0 +1,22 @@
+[3, nil]
+[3, nil]
+[[[3, nil], 0], [[1], 1]]
+1
+2
+ArgumentError
+[3, nil]
+true
+false
+false
+true
+true
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)
+wrong number of arguments (given 0, expected 1)

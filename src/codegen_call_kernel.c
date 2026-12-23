@@ -386,7 +386,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          Infinity are nil, CRuby's FloatDomainError swallowed), a Rational or
          a Complex converts through the runtime's Kernel#Integer path, nil for every
          failure */
-      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1)) {
+      /* (any value but nil may convert through the program's #to_int at the roots) */
+      if (ty_is_object(at0) || at0 == TY_POLY || ((at0 == TY_FLOAT || at0 == TY_RATIONAL || at0 == TY_COMPLEX) && ac == 1) ||
+          (ac == 1 && at0 != TY_NIL && prog_has_root_conv(c, "to_int"))) {
         /* the runtime answers an sp_oint for an Integer-typed call */
         int ko = repr_of(c, id).as_ty == TY_INT;
         if (ko) oint_open(c, id, TY_INT, b);
@@ -464,6 +466,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         if (ko) buf_puts(b, "sp_oint_arg(");
         emit_kconv_call(c, id, av, ac, 1, b);
         if (ko) buf_puts(b, ")");
+      }
+      else if (at != TY_NIL && prog_has_root_conv(c, "to_int")) {
+        /* (unless the program defines one at the roots, which the runtime calls) */
+        buf_puts(b, "sp_poly_Integer("); emit_boxed(c, av[0], b); buf_puts(b, ")");
       }
       else {
         /* an Array, Hash, Range or Symbol has no to_int: CRuby's TypeError,

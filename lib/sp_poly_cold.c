@@ -1476,6 +1476,11 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
     sp_PolyArray *r = sp_MatchData_aref_len((sp_MatchData *)a.v.p, start, len);
     return r ? sp_box_poly_array(r) : sp_box_nil();
   }
+  /* a Data has members but no [] */
+  if (a.cls_id >= 0 && sp_obj_is_data_fn && sp_obj_is_data_fn(a.cls_id)) sp_raise_poly_nomethod("[]", a);
+  /* a Hash's, a Thread's and a Struct's [] take one key */
+  if (sp_poly_is_hash_kind(a.cls_id) || a.cls_id == SP_BUILTIN_THREAD || sp_poly_struct_size(a) >= 0)
+    sp_raise_cls("ArgumentError", "wrong number of arguments (given 2, expected 1)");
   /* arr[start, negative] is nil in CRuby (the slice helpers would return []) */
   if (len < 0 && sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
   /* ...and so is a start past the end or before the beginning; one at the
@@ -4455,8 +4460,22 @@ static sp_RbVal sp_class_arg_string(sp_RbVal v) {
   sp_raise_no_str_conversion(v);
 }
 
+int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out) {
+  if (!sp_root_conv_fn) return 0;
+  int found = 0;
+  SP_GC_ROOT_RBVAL(v);
+  *out = sp_root_conv_fn(which, v, &found);
+  return found;
+}
+
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
+  /* a builtin value has no #to_str but the program's at the roots, which CRuby calls (`"x" + 1` with a top-level
+     `def to_str`) */
+  if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 1, &r)) return sp_obj_to_str_answer(r, sp_poly_class_name(v));
+  }
   if (v.tag == SP_TAG_NIL)
     sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   if (v.tag == SP_TAG_BOOL)
@@ -4480,6 +4499,18 @@ sp_int sp_poly_arg_int_chk_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return sp_float_arg_i(v.v.f);
   if (v.tag == SP_TAG_NIL)
     sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  /* a builtin value with no #to_int of its own converts through the program's at the roots, as CRuby's rb_to_int
+     finds Object's (nil alone is refused first) */
+  if (sp_root_conv_fn && v.tag != SP_TAG_CLASS && v.tag != SP_TAG_BIGINT &&
+      !(v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || sp_poly_is_rational(v) || sp_poly_is_brat(v) ||
+                                v.cls_id == SP_BUILTIN_COMPLEX || v.cls_id == SP_BUILTIN_TIME))) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 0, &r)) {
+      if (r.tag == SP_TAG_INT) return r.v.i;
+      const char *n = sp_poly_class_name(v);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer (%s#to_int gives %s)", n, n, sp_poly_class_name(r)));
+    }
+  }
   if (v.tag == SP_TAG_BOOL)
     sp_raise_cls("TypeError", v.v.b ? "no implicit conversion of true into Integer"
                                     : "no implicit conversion of false into Integer");
@@ -5528,6 +5559,8 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
     sp_RbVal x = sp_box_int(i);
     sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 1, &x));
   }
+  /* a Thread's key is a Symbol or a String: an Integer is its TypeError */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_THREAD) (void)sp_thread_local_key(sp_box_int(i));
   /* MatchData#[i]: the group, nil where it did not match */
   if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_MATCHDATA) {
     const char *g = sp_MatchData_aref((sp_MatchData *)a.v.p, i);
@@ -5647,11 +5680,13 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
 void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   if (!(recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_obj_to_h_fn)) return 0;
+  /* a Data has members but no [] */
+  if (!dig && sp_obj_is_data_fn && sp_obj_is_data_fn(recv.cls_id)) sp_raise_poly_nomethod("[]", recv);
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
   sp_RbVal hh = sp_obj_to_h_fn(recv);
   if (!(hh.tag == SP_TAG_OBJ && hh.cls_id == SP_BUILTIN_SYM_POLY_HASH)) return 0;
   sp_SymPolyHash *sh = (sp_SymPolyHash *)hh.v.p;
-  if (idx.tag == SP_TAG_FLT) idx = sp_box_int(sp_float_arg_i(idx.v.f));
+  idx = sp_struct_key_off(idx);
   if (idx.tag == SP_TAG_SYM || sp_rbval_is_string(idx)) {
     const char *nm = idx.tag == SP_TAG_SYM ? NULL : sp_rbval_string_bytes(idx);
     sp_sym k = idx.tag == SP_TAG_SYM ? (sp_sym)idx.v.i : sp_sym_intern(nm ? nm : "");
@@ -5665,6 +5700,15 @@ int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out) {
   sp_struct_key_miss(idx, sh->len, dig);
   *out = sp_box_nil();
   return 1;
+}
+
+/* A Struct key that names no member as an offset: a Float cut to its Integer, any other value but nil, a Symbol, a
+   String or an Integer converted through #to_int (rb_struct_pos's NUM2LONG) */
+sp_RbVal sp_struct_key_off(sp_RbVal key) {
+  if (key.tag == SP_TAG_FLT) return sp_box_int(sp_float_arg_i(key.v.f));
+  if (key.tag == SP_TAG_INT || key.tag == SP_TAG_NIL || key.tag == SP_TAG_BIGINT || key.tag == SP_TAG_SYM ||
+      sp_rbval_is_string(key)) return key;
+  return sp_box_int(sp_poly_arg_int_chk(key));
 }
 
 /* The same miss for a typed Struct's read or write by a key no member
@@ -5759,7 +5803,9 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
       !(idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_RANGE)) {
     if (idx.tag == SP_TAG_FLT) sp_float_arg_check(idx.v.f);
     if (idx.tag == SP_TAG_FLT) return sp_poly_arr_get_hash(recv, (sp_int)idx.v.f);
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(idx)));
+    /* (any other kind converts as an Integer argument does: the program's #to_int at the roots, else TypeError) */
+    SP_GC_ROOT_RBVAL(recv);
+    return sp_poly_arr_get_hash(recv, sp_poly_arg_int_chk(idx));
   }
   /* heterogeneous-key hash: any key kind (incl. Method) looks up directly. */
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH)
@@ -5891,6 +5937,11 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
     if (sp_bigint_sign((sp_Bigint *)idx.v.p) < 0) return sp_box_int(0);
     return sp_box_int(recv.tag == SP_TAG_INT ? (recv.v.i < 0) : recv.v.p && sp_bigint_sign((sp_Bigint *)recv.v.p) < 0);
   }
+  /* ...and any other key converts as an Integer argument, or is its TypeError
+     (a Bignum words nil's as rb_num2long does) */
+  if (recv.tag == SP_TAG_BIGINT && idx.tag == SP_TAG_NIL) sp_raise_nil_to_int(0);
+  if (recv.tag == SP_TAG_INT || recv.tag == SP_TAG_BIGINT)
+    return sp_box_int(sp_poly_int_bit(recv, sp_poly_bit_index_arg(idx)));
   /* a Bignum index into an Array, a String or a Symbol is a C long it does
      not fit, CRuby's RangeError: it read element 0 */
   if (idx.tag == SP_TAG_BIGINT && ((recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) ||
@@ -8101,6 +8152,9 @@ sp_int sp_poly_Integer(sp_RbVal v) {
   }
   /* a user object converts through its own #to_int / #to_str / #to_i */
   if (sp_poly_is_user_obj(v)) return sp_poly_Integer_ex(v, 0, 1).v;   /* raise: never nil */
+  /* (any other value but nil converts through the program's #to_int at the roots, as CRuby's rb_check_to_int) */
+  sp_RbVal r;
+  if (v.tag != SP_TAG_NIL && sp_root_conv(v, 0, &r) && r.tag == SP_TAG_INT) return r.v.i;
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Integer", sp_convert_src_name(v)));
   return 0;
 }
@@ -8636,7 +8690,7 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 
 /* `o[k]` on a boxed program object whose class has no `[]` (the call
    takes this helper only when no program class defines one) and that is
-   no Struct or Data, whose members the read answers: CRuby's
+   no Struct, whose members the read answers: CRuby's
    NoMethodError, where the read answered nil. */
 static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
@@ -8644,6 +8698,8 @@ static void sp_poly_obj_aref_chk(sp_RbVal v) {
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
   if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", "no implicit conversion of Symbol into Integer");
   if (sp_poly_is_warning(v)) return sp_box_bool(sp_warning_aref(sp_warning_sym_name(key)));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
@@ -8784,6 +8840,8 @@ sp_RbVal sp_poly_delete_at_any(sp_RbVal v, sp_RbVal i) {
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
   /* (as sp_poly_get_sym: a bare Object.new has no #[]) */
   if (sp_poly_plain_obj_misses(v, "[]")) { SP_GC_ROOT_RBVAL(v); sp_RbVal k = sp_box_str_new(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", "no implicit conversion of String into Integer");
   if (sp_poly_is_warning(v)) { sp_warning_str_cat(); return sp_box_nil(); }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v);
@@ -9983,6 +10041,8 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
         sp_complex_re_f(c) >= -(sp_float)INTPTR_MIN || sp_complex_re_f(c) < (sp_float)INTPTR_MIN) return sp_box_nil();
     return sp_box_int((sp_int)sp_complex_re_f(c));
   }
+  sp_RbVal r;
+  if (v.tag != SP_TAG_NIL && sp_root_conv(v, 0, &r) && r.tag == SP_TAG_INT) return r;
   return sp_box_nil();
 }
 

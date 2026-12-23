@@ -33,6 +33,7 @@ class Delegator
       super(m, *args, &block)
     end
   end
+  ruby2_keywords :method_missing
 
   def respond_to_missing?(m, include_private)
     has = true
@@ -197,6 +198,7 @@ def DelegateClass(superclass, &block)
       define_method(name) do |*args, &blk|
         __getobj__.__send__(name, *args, &blk)
       end
+      ruby2_keywords name
       protected name if protected_names.include?(name)
     end
   end

@@ -37,6 +37,53 @@ end
 # Characters CRuby strips from prefix/suffix to keep paths portable.
 UNUSABLE_CHARS = "^,-.0-9A-Z_a-z~"
 
+class Dir
+  # CRuby's Dir::Tmpname, which makes a name and hands it to the block to
+  # create; an Errno::EEXIST out of the block asks for another name.
+  module Tmpname
+    UNUSABLE_CHARS = "^,-.0-9A-Z_a-z~"
+
+    def self.tmpdir
+      Dir.tmpdir
+    end
+
+    def self.create(basename, tmpdir = nil, max_try: nil, **options)
+      if tmpdir
+        origdir = tmpdir = File.path(tmpdir)
+        raise ArgumentError, "empty parent path" if tmpdir.empty?
+      else
+        tmpdir = Dir.tmpdir
+      end
+      prefix, suffix = basename
+      prefix = (String.try_convert(prefix) or raise ArgumentError, "unexpected prefix: #{prefix.inspect}")
+      prefix = prefix.delete(UNUSABLE_CHARS)
+      if suffix
+        suffix = (String.try_convert(suffix) or raise ArgumentError, "unexpected suffix: #{suffix.inspect}")
+        suffix = suffix.delete(UNUSABLE_CHARS)
+      end
+      # false, then an Integer: a block that takes the path alone leaves the
+      # count over, and a nil-or-Integer one raises there.
+      n = false
+      path = nil
+      begin
+        date = Time.now.strftime("%Y%m%d")
+        # CRuby draws below 36**6, which an Integer of a 32-bit target does
+        # not hold: the six digits are drawn as two halves of three.
+        high, low = Array.new(2) { (Random.urandom(4).unpack1("l") & 0x3FFFFFFF) % 36**3 }
+        random = high.zero? ? low.to_s(36) : high.to_s(36) + low.to_s(36).rjust(3, "0")
+        path = File.join(tmpdir, "#{prefix}#{date}-#{Process.pid}-#{random}#{n ? "-#{n}" : ""}#{suffix || ""}")
+        yield(path, n || nil, options, origdir)
+      rescue Errno::EEXIST
+        n ||= 0
+        n += 1
+        retry if !max_try or n < max_try
+        raise "cannot generate temporary name using '#{basename}' under '#{tmpdir}'"
+      end
+      path
+    end
+  end
+end
+
 # Plain Ruby surface on top of the C binding. Dir is a class in spinel
 # (not a module), so reopen it directly and add the singleton methods.
 class Dir

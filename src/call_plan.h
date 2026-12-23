@@ -1255,6 +1255,11 @@ int cplan_window_version(Compiler *c, int id, int cls, const char *name, int sg,
    (Object with the top-level defs, Kernel, BasicObject; a blank slate's
    chain ends at BasicObject). -1 where a builtin answers or none does. */
 int cplan_instance_method(Compiler *c, int id, int cid, const char *name);
+/* The method an implicit conversion `conv` (to_int, to_str, to_path) of an instance of program class cid reaches at
+   the roots where cid's own chain has none: a top-level def or a reopened Object's, as CRuby's rb_check_funcall finds
+   it whatever its visibility. cid -1 is a plain Object (main, Object.new). Only a method the conversion can call
+   with no argument and no block; -1 for none, and for a blank slate, whose chain ends at BasicObject. */
+int cplan_conv_root_method(Compiler *c, int site, int cid, const char *conv);
 /* Where the program's def of `name` that an instance of cid meets (cplan_instance_method) stands at
    site id: the scope of the version that holds at every state the site may
    run in (cplan_window_version, not the table's, which a later reopening
@@ -1872,6 +1877,7 @@ int cplan_limits_cleared(Compiler *c, int id);
 void cplan_limits_clear(Compiler *c, int id);
 /* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
+int cplan_late_sclass(Compiler *c, int sclass);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
    run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);

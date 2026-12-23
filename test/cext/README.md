@@ -101,3 +101,8 @@ the bundled packages `packages/sqlite3` and `packages/racc`, whose
 extensions `make` builds (`make bundled-cext`) and whose tests the gate runs
 with the other packages'. Their CRuby oracle cases are
 `test/cext/compiler/{hidden_ivars,raise_program_class,conversions,spread_sends}`.
+
+`RSTRING_GETMEM`, `rb_str_substr`, `rb_str_replace`, `rb_str_dup`,
+`rb_utf8_str_new_static` and `rb_enc_interned_str` work on the bytes and the
+encoding of a shared String; `rb_utf8_str_new_static` copies the bytes. Their
+CRuby oracle case is `test/cext/compiler/string_copies`.

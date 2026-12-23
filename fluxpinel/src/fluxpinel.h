@@ -161,8 +161,8 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
-  int qkind;                        /* 0 not known yet, 1 no Queue or Fiber among the ancestors, 2 a subclass of
-                                       Thread::Queue, 3 of Thread::SizedQueue, 4 of Fiber (fx_queue_kind) */
+  int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
+                                       the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
                                        anonymous module gave it the name */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
@@ -194,6 +194,7 @@ typedef struct FxClass {
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
   struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
+  struct FxClass *wrapof;         /* the singleton class of the self of a wrapped load: its wrap module */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -948,7 +949,8 @@ static int fx_gems = 1;
 static const char *const fx_warn_names[] = { "deprecated", "experimental", "performance", "strict_unused_block" };
 #define FX_WARN_N ((int)(sizeof fx_warn_names / sizeof fx_warn_names[0]))
 static int fx_warn_cats[] = { -1, -1, -1, -1 };
-static int fx_lib_exists(const char *name);
+static int fx_gem_known(const char *name);
+static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
@@ -1046,6 +1048,9 @@ static int fx_undef_hit(const FxClass *k, sp_sym name);
 static void fx_set_subclass_compat(FxClass *c);
 static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out);
 static void fx_include_module(FxClass *k, FxClass *m);
+static FxClass *fx_wrap_of(sp_RbVal self);
+static int fx_main_like(sp_RbVal self);
+static int fx_is_kernel(sp_RbVal v);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);
@@ -1092,7 +1097,14 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 
 /* fiber.c */
 static int fx_queue_kind(FxClass *k);
+static sp_RbVal fx_native_held(sp_RbVal v);
+static void fx_native_copy(sp_RbVal cp);
+static void fx_native_freeze(sp_RbVal v);
+static int fx_is_ostruct(sp_RbVal v);
 static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_native_own(const char *name);
+static int fx_native_hit(int kind, const char *name);
+static sp_RbVal fx_queue_inner(sp_RbVal self);
 static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
 

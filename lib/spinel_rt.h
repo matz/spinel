@@ -3272,6 +3272,10 @@ static SP_O0_INLINE sp_int sp_poly_slot_kinds(sp_RbVal v, int strs, int c0, int 
 sp_int sp_poly_arg_int_obj(sp_RbVal v);
 sp_IntArray *sp_poly_winsize_arg(sp_RbVal v);
 sp_String *sp_poly_arg_str_obj(sp_RbVal v);
+/* A builtin value's conversion (sp_root_conv_fn's which) through the program's method at the roots, its answer in
+   *out; 0 where the program has none */
+int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out);
+static const char *sp_obj_to_str_answer(sp_RbVal r, const char *cn);
 /* A boxed value entering a `const char *` ARGUMENT slot. sp_poly_to_s cannot
    carry the protocol the way sp_poly_to_i does: its object arm renders through
    #to_s, which is right for interpolation and for `puts`, so the argument
@@ -3280,6 +3284,10 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
    compatibility question from this protocol, deliberately left alone. */
 static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_str_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_String_cstr_nil(sp_poly_arg_str_obj(v));
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && sp_root_conv_fn) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 1, &r)) return sp_obj_to_str_answer(r, "Object");
+  }
   return sp_poly_to_s(v);
 }
 sp_RbVal sp_rbs_str_arg_obj(sp_RbVal v);
@@ -3326,6 +3334,8 @@ static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
   v = sp_poly_bsub_obj(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
     return sp_poly_check_str_obj(v);
+  sp_RbVal r;
+  if (sp_root_conv_fn && v.tag != SP_TAG_CLASS && sp_root_conv(v, 1, &r)) return r;
   return sp_box_nil();
 }
 static inline sp_RbVal sp_kernel_string_to_s_result(sp_RbVal v, sp_RbVal s) {
@@ -3579,6 +3589,9 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
     if (r) return r;
   }
+  sp_RbVal pr;
+  if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS && sp_root_conv(v, 2, &pr))
+    return sp_poly_arg_str_chk(pr);
   return sp_poly_arg_str_chk_slow(v);
 }
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
@@ -5310,6 +5323,7 @@ extern SP_TLS const char *sp_pending_exc_name;
 SP_TLS const char *sp_pending_exc_name;
 #endif
 SP_COLD void sp_exc_stage_name(const char *nm);
+SP_COLD void sp_exc_stage_name_str(const char *nm);
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */
@@ -7185,6 +7199,26 @@ sp_RbVal sp_poly_remainder(sp_RbVal a, sp_RbVal b);
 sp_RbVal sp_poly_coerce(sp_RbVal a, sp_RbVal b);
 sp_RbVal sp_poly_quo_m(sp_RbVal a, sp_RbVal b, const sp_PolyModeOps *ops);
 static inline sp_RbVal sp_poly_quo(sp_RbVal a, sp_RbVal b) { return sp_poly_quo_m(a, b, sp_poly_mode_ops()); }
+/* A Complex receiver's + - * / quo (op) with an operand only the run time
+   types: a number as the typed rows take it; any other value the boxed
+   operator's, which coerces a user object and raises CRuby's "Foo can't be
+   coerced into Complex" for the rest. Here, not in sp_poly_cold.c: the
+   boxed operators depend on the overflow mode. */
+static SP_O0_INLINE SP_UNUSED sp_Complex sp_complex_op_poly(sp_Complex a, sp_RbVal b, int op) {
+  if (sp_poly_tower_p(b)) {
+    switch (op) {
+    case '+': return sp_complex_add(a, sp_poly_as_complex(b));
+    case '-': return sp_complex_sub(a, sp_poly_as_complex(b));
+    case '*': return sp_complex_mul_poly(a, b);
+    default:  return sp_complex_div_poly(a, b);
+    }
+  }
+  SP_GC_ROOT_RBVAL(b);
+  sp_RbVal ab = sp_box_complex(a); SP_GC_ROOT_RBVAL(ab);
+  sp_RbVal r = op == '+' ? sp_poly_add(ab, b) : op == '-' ? sp_poly_sub(ab, b) :
+               op == '*' ? sp_poly_mul(ab, b) : op == 'q' ? sp_poly_quo(ab, b) : sp_poly_div(ab, b);
+  return sp_poly_as_complex(r);
+}
 /* Comparable#clamp on boxed numerics, faithful to CRuby: the result is the
    applied operand returned UNCHANGED, so an in-range Integer receiver stays
    Integer while a Float bound that clamps stays Float (5.clamp(1.0, 3.0) is
@@ -9880,6 +9914,7 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
    when the Array and key reached this step through boxed containers. */
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out);
 void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
+sp_RbVal sp_struct_key_off(sp_RbVal key);
 static SP_O0_INLINE sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(recv);
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key);

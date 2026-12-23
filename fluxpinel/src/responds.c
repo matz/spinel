@@ -93,11 +93,19 @@ static void fx_rs_private_names(sp_PolyArray *a, const char *cls) {
   for (int i = 0; row && row->priv[i]; i++) fx_names_push(a, sp_sym_intern(row->priv[i]));
 }
 
+/* The classes to which did_you_mean gives original_message before a program
+   starts, and so their subclasses. The rows do not list it. */
+static int fx_rs_correctable(const char *cls) {
+  return !strcmp(cls, "NameError") || !strcmp(cls, "NoMethodError") || !strcmp(cls, "KeyError") ||
+         !strcmp(cls, "NoMatchingPatternKeyError") || !strcmp(cls, "LoadError");
+}
+
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
 static int fx_rs_instance(const char *cls, const char *mn) {
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
+  if (!strcmp(mn, "original_message") && fx_rs_correctable(cls)) return 1;
   if (fx_rs_has(row->inst, row->feat_inst, mn)) return 1;
   for (int i = 0; row->anc[i]; i++) {
     const FxRespondRow *a = fx_rs_row(row->anc[i]);
@@ -313,28 +321,30 @@ static int fx_rs_known(sp_RbVal r, const char *mn) {
 /* The names that CRuby has on a core class and the rows do not list: those
    of RubyGems, did_you_mean and error_highlight, which CRuby loads at its
    start, and those that a library of Fluxpinel adds. A super of one stops
-   whatever the class of the receiver is. */
+   when a builtin class or module under Object is after the method; a super
+   of one that CRuby has on every object stops whatever the receiver is. */
+static const char *const fx_rs_unlisted_object_names[] = {
+   "BigDecimal", "CSV", "DelegateClass", "Digest", "JSON", "URI", "callcc", "gem", "gem_original_require", "j",
+   "jj", "pretty_inspect", "pretty_print", "pretty_print_cycle", "pretty_print_inspect",
+   "pretty_print_instance_variables", "to_json", "to_yaml", NULL };
 static const char *const fx_rs_unlisted_names[] = {
-   "BigDecimal", "CSV", "DelegateClass", "Digest", "JSON", "URI", "__send", "__send!", "_activated", "_dump",
-   "_dump_all", "_dump_shapes", "_load", "abbrev", "allocation_class_path", "allocation_generation",
-   "allocation_method_id", "allocation_sourcefile", "allocation_sourceline", "alphanumeric", "apply_offset",
-   "base64", "callcc", "choose", "connect_internal", "convert", "corrections", "count_imemo_objects",
-   "count_nodes", "count_objects_size", "count_symbols", "count_tdata_objects", "current_clock_time", "dump",
-   "dump_all", "dump_shapes", "each_prime", "encode_with", "expired?", "find", "force_zone!",
-   "from_prime_division", "gem", "gem_original_require", "gen_random", "generate_snippet", "hex", "init_with",
-   "internal_class_of", "internal_super_of", "ip_address?", "ip_sockets_port0", "iseuc", "isjis", "issjis",
-   "isutf8", "j", "jj", "kconv", "left", "make_time", "memsize_of", "memsize_of_all", "miller_rabin_bases",
+   "__send", "__send!", "_activated", "_dump", "_dump_all", "_dump_shapes", "_load", "abbrev",
+   "allocation_class_path", "allocation_generation", "allocation_method_id", "allocation_sourcefile",
+   "allocation_sourceline", "alphanumeric", "apply_offset", "base64", "choose", "connect_internal", "convert",
+   "corrections", "count_imemo_objects", "count_nodes", "count_objects_size", "count_symbols",
+   "count_tdata_objects", "current_clock_time", "dump", "dump_all", "dump_shapes", "each_prime", "encode_with",
+   "expired?", "find", "force_zone!", "from_prime_division", "gen_random", "generate_snippet", "hex",
+   "init_with", "internal_class_of", "internal_super_of", "ip_address?", "ip_sockets_port0", "iseuc", "isjis",
+   "issjis", "isutf8", "kconv", "left", "make_time", "memsize_of", "memsize_of_all", "miller_rabin_bases",
    "miller_rabin_test", "mktmpdir", "month_days", "nonblock", "nonblock=", "nonblock?", "original_message",
-   "parse_csv", "path", "pathconf", "pretty_inspect", "pretty_print", "pretty_print_cycle",
-   "pretty_print_inspect", "pretty_print_instance_variables", "prime?", "prime_division", "random_bytes",
-   "random_number", "reachable_objects_from", "reachable_objects_from_root", "resolve_hostname", "rmtree",
-   "second_to_timeout", "shellescape", "shelljoin", "shellsplit", "spell_checker", "state",
-   "tcp_server_sockets_port0", "tcp_with_fast_fallback", "tcp_without_fast_fallback", "tmpdir", "to_bn",
-   "to_csv", "to_d", "to_json", "to_yaml", "toeuc", "tojis", "tolocale", "tosjis", "toutf16", "toutf32",
-   "toutf8", "trace_object_allocations", "trace_object_allocations_clear",
-   "trace_object_allocations_debug_start", "trace_object_allocations_start", "trace_object_allocations_stop",
-   "unix_socket_abstract_name?", "urlsafe_base64", "uuid", "uuid_v4", "uuid_v7", "yaml_tag", "zone_utc?",
-  NULL };
+   "parse_csv", "path", "pathconf", "prime?", "prime_division", "random_bytes", "random_number",
+   "reachable_objects_from", "reachable_objects_from_root", "resolve_hostname", "rmtree", "second_to_timeout",
+   "shellescape", "shelljoin", "shellsplit", "spell_checker", "state", "tcp_server_sockets_port0",
+   "tcp_with_fast_fallback", "tcp_without_fast_fallback", "tmpdir", "to_bn", "to_csv", "to_d", "toeuc", "tojis",
+   "tolocale", "tosjis", "toutf16", "toutf32", "toutf8", "trace_object_allocations",
+   "trace_object_allocations_clear", "trace_object_allocations_debug_start", "trace_object_allocations_start",
+   "trace_object_allocations_stop", "unix_socket_abstract_name?", "urlsafe_base64", "uuid", "uuid_v4",
+   "uuid_v7", "yaml_tag", "zone_utc?", NULL };
 
 /* Whether the row has name, with the methods of its feature, loaded or not. */
 static int fx_rs_row_has(const FxRespondRow *row, const char *name) {
@@ -365,7 +375,8 @@ static int fx_row_singleton(const char *cls, const char *name) {
    super from m searches. Such a super never reaches method_missing. */
 static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                   const char *name) {
-  if (fx_rs_in(fx_rs_unlisted_names, name)) return 1;
+  if (fx_rs_in(fx_rs_unlisted_object_names, name)) return 1;
+  int unlisted = fx_rs_in(fx_rs_unlisted_names, name);
   for (const FxEntry *e = fx_super_start(c, m, at, gen); e; e = fx_entry_up(e)) {
     if (e->bare) continue;
     const FxClass *k = e->mod, *of = k->attached ? k->attached : k;
@@ -373,8 +384,13 @@ static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEnt
       /* a class that Fluxpinel or spinel writes in Ruby can lack a method
          that the class of CRuby has. What a library adds to a core class
          (json to Object) is in fx_rs_unlisted_names. */
-      if (e->holder->cls_id >= 0 && fx_library_class(of)) return 1;
+      /* (the Delegator of delegate has each method of CRuby's: a miss goes on to its method_missing) */
+      if (e->holder->cls_id >= 0 && fx_library_class(of) && strcmp(of->name, "Delegator") &&
+          strcmp(of->name, "SimpleDelegator"))
+        return 1;
     } else if (k->attached ? fx_row_singleton(of->name, name) : fx_row_method(k->name, name)) return 1;
+    else if (unlisted && strcmp(of->name, "Object") && strcmp(of->name, "Kernel") && strcmp(of->name, "BasicObject"))
+      return 1;
   }
   /* the modules of a reopened builtin class, which may have no entry */
   const FxRespondRow *row = m->owner->cls_id < 0 && !m->owner->is_module ? fx_rs_row(m->owner->name) : NULL;

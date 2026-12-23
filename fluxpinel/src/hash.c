@@ -875,6 +875,8 @@ static sp_int fx_hook_hash(int cls_id, void *p) {
   if (!fx_is_fx_object(obj)) return fx_identity_hash(obj);
   SP_GC_ROOT_RBVAL(obj);
   FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("hash"));
+  sp_RbVal held = m ? sp_box_nil() : fx_native_held(obj);
+  if (held.tag != SP_TAG_NIL && fx_is_ostruct(held)) return sp_rbval_hash_key(held);
   int rec = !m && fx_record_of(fx_class_of(obj));   /* a Struct hashes by its members */
   if (!m && !rec) return fx_identity_hash(obj);
   sp_RbVal h = rec ? fx_send(obj, "hash", 0, NULL) : fx_invoke(m, obj, 0, NULL);
@@ -890,6 +892,12 @@ static sp_bool fx_hook_eql(int cls_id, void *a, void *b) {
   SP_GC_ROOT_RBVAL(x);
   SP_GC_ROOT_RBVAL(y);
   FxMethod *m = fx_find_method(fx_lookup_class(x), sp_sym_intern("eql?"));
+  sp_RbVal held = m ? sp_box_nil() : fx_native_held(x);
+  if (held.tag != SP_TAG_NIL && fx_is_ostruct(held)) {
+    sp_RbVal other = fx_native_held(y);
+    return other.tag != SP_TAG_NIL && fx_is_ostruct(other) &&
+           sp_OpenStruct_eql((sp_OpenStruct *)held.v.p, (sp_OpenStruct *)other.v.p);
+  }
   if (!m && fx_record_of(fx_class_of(x))) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
   if (!m) return FALSE;
   return sp_poly_truthy(fx_invoke(m, x, 1, &y)) ? TRUE : FALSE;

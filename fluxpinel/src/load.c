@@ -478,7 +478,10 @@ static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
    one each. The key is the text, the path, the line and the names of the
    scopes around the code, which the parse reads. Not kept: code that
    defines a method or a class (a block runs again as one in a loop does),
-   has a regexp literal with /o, a flip-flop, BEGIN or END, or calls using, and a parse with a warning, which the next one repeats. */
+   has a regexp literal whose object is kept by node (one with no
+   interpolation, or with /o: each eval has its own), a flip-flop, BEGIN or
+   END, or calls using, and a parse with a warning, which the next one
+   repeats. */
 typedef struct {
   FxSource *s;
   char *key;
@@ -493,7 +496,7 @@ static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
   int *no = data;
   switch (PM_NODE_TYPE(n)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
-  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE:
     *no = 1;
     break;
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
@@ -706,15 +709,47 @@ static void fx_fill_kernel(void) {
    before them, as in CRuby, so a library can read it. One run takes it. */
 static void (*fx_before_main)(void);
 
+static sp_RbVal fx_run_source_in(const FxSource *s, int main, sp_RbVal self, FxClass *cref);
+
+/* The source s run under the wrap module: self is a copy of main that the
+   module extends, and the module is the scope of its constants and defs. */
+static sp_RbVal fx_run_wrapped(const FxSource *s, FxClass *wrap) {
+  sp_RbVal wself = fx_new_object(L.object);
+  SP_GC_ROOT_RBVAL(wself);
+  /* (a clone of main has main's instance variables) */
+  const FxObject *m = (const FxObject *)L.main.v.p;
+  if (m->iv) {
+    sp_PolyArray *iv = sp_PolyArray_dup(m->iv);
+    sp_gc_wb(wself.v.p);
+    ((FxObject *)wself.v.p)->iv = iv;
+    if (m->iv_order) {
+      sp_IntArray *ord = sp_IntArray_dup(m->iv_order);
+      sp_gc_wb(wself.v.p);
+      ((FxObject *)wself.v.p)->iv_order = ord;
+    }
+  }
+  FxClass *sc = fx_singleton_of(wself, 1);
+  sc->wrapof = wrap;
+  fx_include_module(sc, wrap);
+  return fx_run_source_in(s, 0, wself, wrap);
+}
+
 static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
+  return fx_run_source_in(s, main, L.main, L.object);
+}
+
+/* The source s with self and the cref of its top level: the main object and
+   Object, or the clone of main and the module of a load with a wrap. */
+static sp_RbVal fx_run_source_in(const FxSource *s, int main, sp_RbVal self, FxClass *cref) {
   static int toplevel;
 #ifdef FX_KERNEL_SOURCES
   if (main) fx_fill_kernel();
 #endif
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
-  FX_FRAME(top, &prog->locals, L.main, L.object);
+  FX_FRAME(top, &prog->locals, self, cref);
   top.vis = FX_VIS_PRIVATE;   /* a top-level def is a private method of Object */
+  if (cref != L.object) top.nest = fx_nest(cref, NULL);   /* a wrapped load: the wrap is the scope */
   /* a backtrace names the top level of a file that a require or a load
      runs "<top (required)>" (levels of a FX_TR_TOP entry, fx_bt_label) */
   if (!main) fx_frame_tag(&top, FX_TR_TOP, NULL, NULL, NULL, 0, 1);
@@ -881,8 +916,31 @@ static int fx_source_held(const char *real) {
 
 /* Set while the file of a library CRuby has before the program (fx_require_lib's preloaded) loads */
 static int fx_load_preloaded;
+/* The Ruby side of a C extension that spinel compiles into a package
+   (racc/cparse, sqlite3) is declarations for the compiler. Fluxpinel
+   loads no C extension, so a require or a load of them is a LoadError,
+   which racc rescues for its parser in Ruby. */
+static int fx_cext_declarations(const char *buf) {
+  static const char mark[] = "# Generated C extension declarations";
+  return !strncmp(buf, mark, sizeof mark - 1);
+}
 
-static int fx_load_once_as(char *real, char *feature, const char *extra) {
+/* The LoadError of declarations read into buf from real, both freed. Its
+   path is the name that the require or the load gave (required), as for a
+   missing file (sp_raise_load_error), and real for NULL. */
+static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *required) {
+  const char *path = sp_sprintf("%s", required ? required : real);
+  SP_GC_ROOT_STR(path);
+  const char *msg = sp_sprintf("cannot load the C extension %s -- Fluxpinel loads no C extension", real);
+  SP_GC_ROOT_STR(msg);
+  free(buf);
+  free(real);
+  sp_exc_stage_key(sp_box_str_new(path));
+  sp_raise_cls("LoadError", msg);
+}
+
+/* required: the name of the require that runs the file, or NULL */
+static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
   fx_load_preloaded = 0;
 #ifdef FX_KERNEL_SOURCES
@@ -909,6 +967,10 @@ static int fx_load_once_as(char *real, char *feature, const char *extra) {
   if (!buf) {
     free(feature);
     sp_raise_load_error(real);
+  }
+  if (fx_cext_declarations(buf)) {
+    free(feature);
+    fx_raise_cext(real, buf, required);
   }
   char *xbuf = extra ? fx_read_file(extra, &xlen) : NULL;
   if (xbuf) {
@@ -963,7 +1025,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra) {
 }
 
 static int fx_load_once(char *real, const char *extra) {
-  return fx_load_once_as(real, NULL, extra);
+  return fx_load_once_as(real, NULL, extra, NULL);
 }
 
 /* require_relative "x", and require "./x" or require "/x". Answers true
@@ -1018,7 +1080,12 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
     free(feature);
     feature = NULL;
   }
-  if (!fx_load_once_as(real, feature, NULL)) return sp_box_bool(0);
+  /* the name as the message of a missing file has it, with no .rb */
+  const char *name = rel ? path : arg;
+  size_t nlen = strlen(name);
+  if (nlen > 3 && !strcmp(name + nlen - 3, ".rb")) name = sp_sprintf("%.*s", (int)(nlen - 3), name);
+  SP_GC_ROOT_STR(name);
+  if (!fx_load_once_as(real, feature, NULL, name)) return sp_box_bool(0);
   return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
 }
 
@@ -1232,21 +1299,6 @@ static const char *fx_gem_lib_find(const char *name) {
 #endif
 }
 
-/* Whether require "name" finds a library to load, as fx_require_lib looks
-   for one, without loading it: a file of $LOAD_PATH, a lib of Fluxpinel, a
-   package of spinel, a feature of the runtime or a gem of RubyGems. */
-static int fx_lib_exists(const char *name) {
-  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
-                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", "set", NULL };
-  if (fx_load_path_find(name)) return 1;
-  if (fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name))) return 1;
-  size_t nl = strlen(name), first = strcspn(name, "/");
-  if (first > nl) first = nl;
-  if (fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)first, name, name))) return 1;
-  return fx_lib_in(name, builtin) || fx_gem_lib_find(name) != NULL;
-}
-
 /* The classes of mod_name::names[i] that the runtime has (lib/sp_exc.c), set
    as constants of the module of the package, which a program reads
    (`rescue JSON::ParserError`). The module of the program is left alone. */
@@ -1274,7 +1326,67 @@ static void fx_pkg_exc_consts(const char *mod_name, const char *const *names) {
    - Any other name is a LoadError. (spinel refuses it at compile time.)
    A require of set answers false, as Set is loaded before the program in
    CRuby. */
+/* The gems of CRuby 4.0: its default gems and its bundled gems, by gem name (io-console, not io/console;
+   there is no gem of set, which is core). Kernel#gem answers by these names, as RubyGems does, and a gem is
+   activated once: the first gem or require of one that gem names is true, a later gem of it false. CRuby has
+   activated error_highlight, did_you_mean and syntax_suggest before the program. */
+static const char *const fx_gem_names[] = {
+  "abbrev", "base64", "benchmark", "bigdecimal", "bundler", "csv", "date", "debug", "delegate", "did_you_mean",
+  "digest", "drb", "english", "erb", "error_highlight", "etc", "fcntl", "fiddle", "fileutils", "find", "forwardable",
+  "getoptlong", "io-console", "io-nonblock", "io-wait", "ipaddr", "irb", "json", "logger", "matrix", "minitest",
+  "mutex_m", "net-ftp", "net-http", "net-imap", "net-pop", "net-protocol", "net-smtp", "nkf", "observer",
+  "open-uri", "open3", "openssl", "optparse", "ostruct", "power_assert", "pp", "prettyprint", "prime", "prism",
+  "pstore", "psych", "racc", "rake", "rbs", "rdoc", "readline", "reline", "repl_type_completor", "resolv",
+  "resolv-replace", "rexml", "rinda", "rss", "ruby2_keywords", "rubygems-update", "securerandom", "shellwords",
+  "singleton", "stringio", "strscan", "syntax_suggest", "syslog", "tempfile", "test-unit", "time", "timeout",
+  "tmpdir", "tsort", "typeprof", "un", "uri", "weakref", "yaml", "zlib", NULL };
+static char **fx_gem_active;
+static int fx_gem_active_n, fx_gem_active_init;
+static int fx_gem_known(const char *name) {
+  for (int i = 0; fx_gem_names[i]; i++)
+    if (!strcmp(fx_gem_names[i], name)) return 1;
+  return 0;
+}
+/* Activates the gem of the name: 1 when it was not active, 0 when it was */
+static int fx_gem_activate(const char *name) {
+  if (!fx_gem_active_init) {
+    static const char *const boot[] = { "error_highlight", "did_you_mean", "syntax_suggest" };
+    fx_gem_active_init = 1;
+    for (int i = 0; i < 3; i++) {
+      fx_gem_active = realloc(fx_gem_active, sizeof(char *) * (size_t)(fx_gem_active_n + 1));
+      fx_gem_active[fx_gem_active_n++] = strdup(boot[i]);
+    }
+  }
+  for (int i = 0; i < fx_gem_active_n; i++)
+    if (!strcmp(fx_gem_active[i], name)) return 0;
+  fx_gem_active = realloc(fx_gem_active, sizeof(char *) * (size_t)(fx_gem_active_n + 1));
+  fx_gem_active[fx_gem_active_n++] = strdup(name);
+  return 1;
+}
+/* A require of a feature of a default gem activates that gem: the feature with its slashes as hyphens
+   (io/console is io-console), or its first segment (json/add/core is json) */
+static void fx_gem_of_feature(const char *feature) {
+  size_t n = strlen(feature);
+  if (n > 3 && !strcmp(feature + n - 3, ".rb")) n -= 3;
+  char *buf = strndup(feature, n);
+  for (char *q = buf; *q; q++) if (*q == '/') *q = '-';
+  if (fx_gem_known(buf)) fx_gem_activate(buf);
+  else {
+    size_t first = strcspn(feature, "/");
+    if (first > n) first = n;
+    buf[first] = 0;
+    if (fx_gem_known(buf)) fx_gem_activate(buf);
+  }
+  free(buf);
+}
+static sp_RbVal fx_require_lib_run(const char *name);
 static sp_RbVal fx_require_lib(const char *name) {
+  sp_RbVal r = fx_require_lib_run(name);
+  fx_gem_of_feature(name);
+  return r;
+}
+
+static sp_RbVal fx_require_lib_run(const char *name) {
   static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
@@ -1283,7 +1395,7 @@ static sp_RbVal fx_require_lib(const char *name) {
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
-    if (!fx_load_once_as(found, feature, NULL)) return sp_box_bool(0);
+    if (!fx_load_once_as(found, feature, NULL, name)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
   /* lib/<name>.rb of Fluxpinel: a feature that spinel writes at compile
@@ -1310,7 +1422,7 @@ static sp_RbVal fx_require_lib(const char *name) {
     /* (set and set.rb are one library) */
     const int pre = fx_lib_in(sp_sprintf("%.*s", (int)nl, name), preloaded);
     fx_load_preloaded = pre;
-    int ran = fx_load_once(real, has_extra ? extra : NULL);
+    int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
     if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
@@ -1372,7 +1484,7 @@ static sp_RbVal fx_require_lib(const char *name) {
     fx_strs_push(sp_get_load_path(), gem);
     found = fx_load_path_find(name);
     if (found) {
-      if (!fx_load_once(found, NULL)) return sp_box_bool(0);
+      if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     }
   }
@@ -1487,8 +1599,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);
   /* load(path): the file runs at each call, from the path as given, which
-     is relative to the current directory. A true wrap is not modeled. */
-  if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
+     is relative to the current directory. */
+  if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
     if (!fx_is_string(argv[0]))
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                                            argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
@@ -1502,7 +1614,33 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
     if (err) sp_raise_cls("SyntaxError", err);
     s->file = 1;
-    fx_run_source(s);
+    /* the wrap is the module given, else a module of its own; self is a copy
+       of main that the wrap extends, so a def of the file is callable there */
+    FxClass *wrap = fx_class_value(argv[1]);
+    if (!wrap || !wrap->is_module) wrap = fx_class_anon(1, NULL, NULL);
+    fx_run_wrapped(s, wrap);
+    *out = L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
+    return 1;
+  }
+  if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
+    if (!fx_is_string(argv[0]))
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
+    const char *path = sp_poly_recv_s(argv[0], name);
+    SP_GC_ROOT_STR(path);
+    size_t len;
+    char *buf = fx_read_file(path, &len);
+    if (!buf) sp_raise_load_error(path);
+    char *real = fx_real_path(path);
+    if (fx_cext_declarations(buf)) fx_raise_cext(real ? real : strdup(path), buf, path);
+    FxSource *s;
+    const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
+    if (err) sp_raise_cls("SyntaxError", err);
+    s->file = 1;
+    /* a load inside a wrapped load keeps the wrap and its self */
+    FxClass *inner = fx_wrap_of(self);
+    if (inner) fx_run_source_in(s, 0, self, inner);
+    else fx_run_source(s);
     *out = L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     return 1;
   }

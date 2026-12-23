@@ -2759,7 +2759,7 @@ int gvar_defined_probed(Compiler *c, const char *canon) {
   NT_FOREACH_KIND(nt, NK_AliasGlobalVariableNode, k) {
     int nn = nt_ref(nt, k, "new_name"), on = nt_ref(nt, k, "old_name");
     const char *nw = nn >= 0 ? nt_str(nt, nn, "name") : NULL, *old = on >= 0 ? nt_str(nt, on, "name") : NULL;
-    int joined = nw && old && nw[0] == '$' && old[0] == '$' && is_c_ident(nw + 1) && is_c_ident(old + 1);
+    int joined = nw && old && nw[0] == '$' && old[0] == '$' && is_c_ident_u8(nw + 1) && is_c_ident_u8(old + 1);
     if (!joined && (gvar_names_canon(c, nw, canon) || gvar_names_canon(c, old, canon))) return 0;
   }
   const int *par = NULL;

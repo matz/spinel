@@ -563,6 +563,14 @@ int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
   return cplan_root_method(c, id, cid >= 0 && class_is_blank_slate(c, cid) ? "BasicObject" : "Object", name, NULL);
 }
 /* See call_plan.h. */
+int cplan_conv_root_method(Compiler *c, int site, int cid, const char *conv) {
+  if (cid >= c->nclasses || (cid >= 0 && (class_is_blank_slate(c, cid) || cplan_class_answers_ahead_of_object(c, site, cid, conv))))
+    return -1;
+  int mi = cplan_root_method(c, site, core_class_name(CORE_OBJECT), conv, NULL);
+  if (mi < 0 || !conv_takes_no_args(c, mi) || c->scopes[mi].yields) return -1;
+  return mi;
+}
+/* See call_plan.h. */
 int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name) {
   if (cplan_builtin_call(c, id)) return 0;
   /* an attr_reader is the class's own method too */
@@ -1051,7 +1059,7 @@ static int cplan_root_top_def(Compiler *c, int call, const char *name, const cha
   if (cplan_top_name_reads_self(c, name)) return -1;
   int v = -1, rm = cplan_root_method(c, call, cls, name, &v);
   if (rm < 0 || c->scopes[rm].class_id >= 0) return -1;
-  int enforce = !boxed_method_forward(c, call, name);
+  int enforce = !boxed_method_forward(c, call, name) && !nt_int(c->nt, call, "implied_conv", 0);
   if (v == -1 && cplan_top_lone_vis(c, name, 0, NULL) == SP_VIS_PUBLIC) v = SP_VIS_PUBLIC;
   if (enforce && (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED)) return -1;
   /* (a public method of a builtin of the name answers the call, as it did
@@ -20732,6 +20740,14 @@ const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap) {
   const char *why = feature_limit(c, id, &stop, &lx, buf, cap);
   return why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why) ? why : NULL;
 }
+/* Is sclass a `class << k` of a local, in a method only a send of a computed
+   name calls? k has no type there, as in late_mixin_limit; the statement
+   raises where it runs. */
+int cplan_late_sclass(Compiler *c, int sclass) {
+  int ex = nt_ref(c->nt, sclass, "expression");
+  int sc = sclass < c->node_cap ? c->nscope[sclass] : -1;
+  return ex >= 0 && nt_kind(c->nt, ex) == NK_LocalVariableReadNode && sc > 0 && an_scope_send_only(c, sc);
+}
 int cplan_refused_at(const Compiler *c, int id) {
   int at = (int)nt_int(c->nt, id, "core_extend_site", 0) - 1;
   return at >= 0 ? at : id;
@@ -23917,6 +23933,9 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
   cpoly_cases_n(c, id, name, argc, argv, ret, atmp_ty, &ps, splat_a, p, cap);
   /* (a root default no class answers ahead of is the whole default: no tail after it) */
   int root_whole = cplan_poly_has_family(p, PB_ND_GENERIC) && cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
+  /* ...and the [] and fetch defaults, which take it ahead of their builtin read (emit_poly_aref_default) */
+  if (cplan_poly_has_family(p, PB_ND_AREF2) || cplan_poly_has_family(p, PB_ND_AREF))
+    (void)cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
   if (cplan_poly_has_family(p, PB_ND_GENERIC) && !root_whole && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
       !cplan_poly_has_family(p, PB_ND_UPTO) &&
       !cplan_poly_has_family(p, PB_ND_ROUND) && !cplan_poly_has_family(p, PB_ND_NUM) &&
@@ -26468,6 +26487,7 @@ int cplan_block_arg_to_proc(Compiler *c, int blk, int fe, int cls) {
   /* (Object's, Kernel's or a top-level def's, which a class that is no blank slate inherits) */
   int objk = class_is_blank_slate(c, cls) ? -1 : comp_core_class(c, CORE_OBJECT);
   if (objk >= 0 && cplan_implied_target(c, blk, fe, objk, "to_proc", 0, &oml) >= 0) return BTP_CONVERTS;
+  if (cplan_conv_root_method(c, blk, cls, "to_proc") >= 0) return BTP_CONVERTS;
   int none = ml.kind == ML_NONE && ml.why == MLW_RECORD && oml.kind == ML_NONE && oml.why == MLW_RECORD;
   /* (nor where an instance of a subclass may answer: its to_proc, or its method_missing, which rules out none as a
      program method_missing of cls's own does, ct_implied_at) */

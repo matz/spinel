@@ -427,7 +427,7 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if (sp_streq(name, "<=>")) { *out = TY_INT; return 1; }
   }
   /* (a Rational --int-overflow=promote holds boxed walks the same way) */
-  if (rt == TY_POLY && recv >= 0 && an_rat_value(c, recv) && sp_streq(name, "step")) {
+  if (rt == TY_POLY && recv >= 0 && sp_streq(name, "step") && an_rat_value(c, recv)) {
     if (nt_ref(nt, id, "block") >= 0) { *out = rt; return 1; }
     { *out = TY_POLY_ARRAY; return 1; }
   }

@@ -1179,10 +1179,23 @@ static FxClass *fx_class_of(sp_RbVal v) {
   return c ? c : L.object;
 }
 
+/* The wrap module of the self of a wrapped load (a copy of main that the
+   module extends), else NULL. */
+static FxClass *fx_wrap_of(sp_RbVal self) {
+  if (!fx_is_fx_object(self) || self.v.p == L.main.v.p) return NULL;
+  const FxClass *sc = fx_singleton_of(self, 0);
+  return sc ? sc->wrapof : NULL;
+}
+
+/* main, or the self of a wrapped load, which CRuby makes a copy of main. */
+static int fx_main_like(sp_RbVal self) {
+  return fx_is_fx_object(self) && (self.v.p == L.main.v.p || fx_wrap_of(self));
+}
+
 /* The receiver in the words of CRuby: "main", "nil", "class C", "an
    instance of C". */
 static const char *fx_recv_words(sp_RbVal self) {
-  if (fx_is_fx_object(self) && self.v.p == L.main.v.p) return "main";
+  if (fx_main_like(self)) return "main";
   if (self.tag == SP_TAG_NIL) return "nil";
   if (self.tag == SP_TAG_BOOL) return self.v.b ? "true" : "false";
   if (self.tag == SP_TAG_CLASS) {
@@ -1474,6 +1487,11 @@ static void fx_class_names(sp_PolyArray *a, const FxClass *c, int mask) {
    them. A class value lists its singleton methods, those of its
    superclasses and of the modules they extend, and the methods of Class
    or Module: with all the ancestors of Class or Module too. */
+/* (CRuby's OpenStruct lists its members' accessors and @table, which the object that holds one does not) */
+static void fx_ostruct_list_gap(sp_RbVal r) {
+  if (fx_is_fx_object(r) && fx_queue_kind(fx_class_of(r)) == 6) fx_gap("list of a subclass of OpenStruct's members");
+}
+
 static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -1493,8 +1511,10 @@ static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all)
     if (all) for (const FxEntry *e = fx_anc_first(meta); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
     else fx_class_names(a, meta, mask);
   } else if (all) {
+    fx_ostruct_list_gap(r);
     for (const FxEntry *e = fx_anc_first(fx_lookup_class(r)); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
   } else {
+    fx_ostruct_list_gap(r);
     FxClass *sg = fx_singleton_of(r, 0);
     for (const FxEntry *e = !sg ? NULL : own ? sg->chain->origin : sg->chain; e; e = own ? NULL : e->next)
       if (!e->bare) fx_class_names(a, e->mod, mask);
@@ -1504,7 +1524,7 @@ static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all)
   /* the private methods of the main object of CRuby */
   static const char *const mainp[] = { "define_method", "include", "private", "public", "ruby2_keywords", "using",
                                        NULL };
-  if (!k && ((mask >> FX_VIS_PRIVATE) & 1) && fx_is_fx_object(r) && r.v.p == L.main.v.p)
+  if (!k && ((mask >> FX_VIS_PRIVATE) & 1) && fx_main_like(r))
     for (int i = 0; mainp[i]; i++) fx_names_push(a, sp_sym_intern(mainp[i]));
   return fx_names_done(a);
 }
@@ -2578,6 +2598,20 @@ static void fx_strsub_fill(sp_RbVal to, sp_RbVal from) {
   sp_String_set_bin_enc(&((FxStrSub *)to.v.p)->s, bytes);
 }
 
+/* -s and +s of an instance of a subclass of String: a String of the same
+   class with the same bytes, and with no ivars and no singleton methods,
+   as CRuby's str_duplicate */
+static sp_RbVal fx_strsub_bare_copy(sp_RbVal v, const FxStrSub *from) {
+  SP_GC_ROOT_RBVAL(v);
+  FxStrSub *s = (FxStrSub *)sp_gc_alloc(sizeof *s, sp_String_fin, fx_strsub_scan);
+  s->t.inst_id = from->t.inst_id;
+  s->t.ivars = sp_box_nil();
+  sp_String_init_embedded(&s->s);
+  sp_RbVal to = sp_box_obj(s, SP_BUILTIN_STRBUF);
+  fx_strsub_fill(to, v);
+  return to;
+}
+
 /* String#initialize on an instance (super in its initialize, or a class
    with none): the bytes of String.new with the same arguments. */
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk) {
@@ -3125,7 +3159,7 @@ static const char *fx_user_string(sp_RbVal obj, const char *name) {
 
 /* Object#to_s and Object#inspect, in the format of CRuby and spinel. */
 static const char *fx_default_to_s(int cls_id, void *p) {
-  if (p == L.main.v.p) return SPL("main");
+  if (fx_main_like(sp_box_obj(p, cls_id))) return SPL("main");
   if (fx_record_of(fx_class_by_id(cls_id))) return fx_record_inspect(sp_box_obj(p, cls_id));
   return sp_sprintf("#<%s:0x%016llx>", fx_hook_class_name(cls_id), (unsigned long long)(uintptr_t)p);
 }
@@ -3150,7 +3184,7 @@ static int fx_ivar_names_has(const sp_PolyArray *a, sp_sym s) {
 }
 
 static const char *fx_default_inspect(int cls_id, void *p) {
-  if (p == L.main.v.p) return SPL("main");
+  if (fx_main_like(sp_box_obj(p, cls_id))) return SPL("main");
   FxClass *c = fx_class_by_id(cls_id);
   if (fx_record_of(c)) return fx_record_inspect(sp_box_obj(p, cls_id));
   if (c->native) {
@@ -3221,7 +3255,7 @@ static const char *fx_obj_text(int cls_id, void *p, const char *name) {
     sp_RbVal r = sp_box_nil();
     if (fx_location_core(obj, name, 0, NULL, NULL, &r)) return sp_poly_to_s(r);
   }
-  const char *s = p == L.main.v.p ? NULL : fx_user_string(obj, name);
+  const char *s = fx_main_like(obj) ? NULL : fx_user_string(obj, name);
   if (s) return s;
   return name[0] == 't' ? fx_default_to_s(cls_id, p) : fx_default_inspect(cls_id, p);
 }
@@ -3252,6 +3286,16 @@ static sp_RbVal fx_hook_obj_text(int cls_id, void *p, const char *name, int *fou
   if (k && fx_is_bsub_class(k)) {
     FX_HOOKED(r = fx_bsub_text(k, p, name, found));
     return r;
+  }
+  /* a subclass of OpenStruct with no method of its own shows its members, as inspect on it does */
+  if (k && (fx_queue_kind(k) == 6 || (fx_queue_kind(k) == 7 && !strcmp(name, "inspect"))) && !fx_find_method(k, sp_sym_intern(name))) {
+    sp_RbVal out = sp_box_nil();
+    int hit = 0;
+    FX_HOOKED(hit = fx_queue_delegate(sp_box_obj(p, cls_id), name, 0, NULL, NULL, &out));
+    if (hit) {
+      *found = 1;
+      return out;
+    }
   }
   const char *s;
   FX_HOOKED(s = fx_obj_text(cls_id, p, name));
@@ -3758,7 +3802,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       FxClass *k = fx_class_value(r);
       if (k) k->frozen = 1;
       else if (fx_is_fx_object(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_EXCEPTION && r.v.p))
-        sp_gc_freeze(r.v.p);
+        { sp_gc_freeze(r.v.p); fx_native_freeze(r); }
       else if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_PROC && r.v.p) ((FxProc *)r.v.p)->p.frozen = 1;
       /* a Thread, a Fiber, a Mutex and a ConditionVariable keep the bit in
          the header of the runtime; the main thread and the root fiber are
@@ -3793,6 +3837,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
           ((FxObject *)cp.v.p)->iv_order = ord;
         }
       }
+      fx_native_copy(cp);
       sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
       if (name[0] == 'c') fx_singleton_copy(r, cp);
       FxClass *lk = fx_lookup_class(cp);
@@ -3805,7 +3850,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         fx_send(cp, "initialize_copy", 1, &r);
       }
       int data = fx_record_of(c) && fx_record_of(c)->record == FX_REC_DATA;
-      if (data || (name[0] == 'c' && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(r.v.p) : fz.v.b))) sp_gc_freeze(cp.v.p);
+      if (data || (name[0] == 'c' && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(r.v.p) : fz.v.b))) { sp_gc_freeze(cp.v.p); fx_native_freeze(cp); }
       *out = cp;
       return 1;
     }
@@ -3839,6 +3884,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (!strcmp(name, "instance_variables")) {
+      fx_ostruct_list_gap(r);
 #ifdef FX_KERNEL_IVARS
       const sp_insp_cls *d = fx_kernel_ivrow(r);
       if (d) { *out = fx_kernel_ivars(d, r); return 1; }
@@ -4576,6 +4622,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   }
   if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
   if (argc <= 1 && !blk && !strcmp(name, "singleton_methods")) {
+    fx_ostruct_list_gap(r);
     int all = argc == 0 || sp_poly_truthy(argv[0]);
     const FxClass *k = fx_singleton_of(r, 0);
     sp_PolyArray *a = sp_PolyArray_new();
@@ -4754,6 +4801,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (!blk && fx_symbol_class(k, name, argc, out)) return 1;
   /* Range.new, which takes no notice of a block, as CRuby's does */
   if (fx_range_class(k, name, argc, argv, out)) return 1;
+  /* Kernel.send(:require, path) and its kin: the loaders need no call node */
+  if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && (!strcmp(name, "require") || !strcmp(name, "load")) &&
+      fx_load_call(NULL, r, 1, name, argc, argv, out))
+    return 1;
   /* Kernel.format, Kernel.puts, ...: a module function of Kernel */
   if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && fx_kernel(name, argc, argv, out)) return 1;
   /* X[a, b] of a subclass X of Array: an instance of the elements; of a

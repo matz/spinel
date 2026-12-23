@@ -1386,6 +1386,7 @@ static const char *bridge_blk_param(Compiler *c, int mi) { return bridge_has_blk
 const char *bridge_blk_arg(Compiler *c, int mi)          { return bridge_has_blk(c, mi) ? ", NULL" : ""; }
 
 static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *out);
+static int root_conv_arm_method(Compiler *c, int k, const char *conv);
 /* The direct call of conversion method `mi` on `self`, with no arguments:
    its receiver taken first (rooted when `root`, a pointer the defaults may
    outlive a collection of), then each default in declaration order
@@ -1443,12 +1444,24 @@ static int obj_conv_method_typed(Compiler *c, int op, TyKind t, const char *conv
    Hash#merge). Answers the container kind, or TY_UNKNOWN when the class has
    no such method -- the method's own return type is the answer, so there is
    nothing to search the kind space for. */
+/* See codegen_internal.h. */
+int refuse_root_container_conv(Compiler *c, int op, int cid, const char *conv) {
+  if (cplan_conv_root_method(c, ic_operand_host(c, op), cid, conv) < 0) return 0;
+  char msg[320];
+  const char *cn = class_ruby_name(c, cid);
+  snprintf(msg, sizeof msg, "an implicit conversion of a value of class %s through the #%s a top-level def or a "
+           "reopened Object defines is not supported: the conversion would not call it; define #%s in %s or call "
+           "it explicitly here (see docs/limitations.md)", cn ? cn : "Object", conv, conv, cn ? cn : "the class");
+  unsupported_feature(c, op, msg);
+  return 1;
+}
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def) {
   if (!ty_is_object(t)) return TY_UNKNOWN;
   int cid = ty_object_class(t);
   if (cid < 0 || cid >= c->nclasses) return TY_UNKNOWN;
   MethodLookup ml;
   int mi = cplan_implied_target(c, ic_operand_host(c, op), op, cid, conv, 0, &ml), d = ml.def_class;
+  if (mi < 0 && refuse_root_container_conv(c, op, cid, conv)) return TY_UNKNOWN;
   if (mi < 0 || !conv_takes_no_args(c, mi)) return TY_UNKNOWN;
   TyKind ret = c->scopes[mi].ret;
   if (sp_streq(conv, "to_hash") ? !ty_is_hash(ret) : !ty_is_array(ret)) return TY_UNKNOWN;
@@ -1462,10 +1475,11 @@ TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *
    inside a per-pixel loop, where the object test is real work rather than a
    cold arm, and measured 6.7% more instructions on optcarrot. A program that
    defines no conversion method can never take that arm, so it pays nothing. */
+int prog_has_root_conv(Compiler *c, const char *conv) { return root_conv_arm_method(c, -1, conv) >= 0; }
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want) {
   for (int i = 0; i < c->nclasses; i++)
     if (obj_conv_method(c, op, ty_object(i), conv, want, NULL) >= 0) return 1;
-  return 0;
+  return root_conv_arm_method(c, -1, conv) >= 0;
 }
 
 /* The direct call of a compiled conversion method on a statically-typed
@@ -1689,6 +1703,25 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
     emit_obj_conv_call(c, node, t, def, mi, conv, nil_w, b);
     return 1;
   }
+  /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
+     calls and judges (emit_root_conv_arms) */
+  if (cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
+    if (root_conv_arm_method(c, cid, conv) < 0) {
+      char rmsg[256];
+      snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
+               "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
+               "reopened Object (see docs/limitations.md)", conv, conv);
+      unsupported_feature(c, node, rmsg);
+    }
+    int to_int = want == TY_INT, tmp = 0;
+    if (to_int) g_conv.emitted++;
+    Buf *hb = to_int ? NULL : conv_hold_begin(b, &tmp), *ob = hb ? hb : b;
+    buf_puts(ob, to_int ? "sp_poly_arg_int_chk(" : "sp_poly_arg_str_chk(");
+    emit_boxed(c, node, ob);
+    buf_puts(ob, ")");
+    if (hb) conv_hold_end(tmp);
+    return 1;
+  }
   /* The class is static and settled here, so a missing #to_str / #to_int
      can only ever raise: CRuby's TypeError, where the conversion runs (the
      raw object pointer must not land in the scalar slot). */
@@ -1801,6 +1834,21 @@ const char *conv_cls_name_of_node(Compiler *c, int node) {
 static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil_ok,
                                      int wording, Buf *b) {
   TyKind t = repr_as_ty(c, node);
+  /* a builtin value with no conversion of its own (nil none to an Integer) converts through the program's at the
+     roots, which the runtime calls (sp_root_conv) */
+  int wrong = t == TY_BOOL || (t == TY_NIL ? want == TY_STRING && !nil_ok
+                                           : conv_wrong_cls_name(t) && !(want == TY_STRING && ty_is_string(t)) &&
+                                             !(want == TY_INT && ty_is_numeric(t)));
+  if (wrong && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
+    if (want == TY_INT) g_conv.emitted++;
+    int tmp = 0;
+    Buf *hb = want == TY_INT ? NULL : conv_hold_begin(b, &tmp), *ob = hb ? hb : b;
+    buf_puts(ob, want == TY_STRING ? "sp_poly_arg_str_chk(" : "sp_poly_arg_int_chk(");
+    emit_boxed(c, node, ob);
+    buf_puts(ob, ")");
+    if (hb) conv_hold_end(tmp);
+    return 1;
+  }
   if (t != TY_NIL && t != TY_BOOL) {
     /* any other statically-known wrong kind: CRuby's class-naming TypeError
        ("no implicit conversion of Integer into String"). Every kind raised
@@ -2635,6 +2683,17 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
     MethodLookup pml = { .def_class = -1 };
     mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_path", 0, &pml);
     def = pml.def_class;
+    /* none on the class's chain, but the roots' #to_path, or their #to_str where the chain has none either: the boxed
+       object's bridges call them, #to_path first (emit_root_conv_arms) */
+    if (mi < 0 && (cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_path") >= 0 ||
+                   (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, NULL) < 0 &&
+                    cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0))) {
+      int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+      Buf *ob = hb ? hb : b;
+      buf_puts(ob, "sp_poly_arg_path("); emit_boxed(c, node, ob); buf_puts(ob, ")");
+      if (hb) conv_hold_end(tmp);
+      return;
+    }
     if (mi >= 0) {
       /* a #to_path the analysis could not pin to String -- one backed by an
          accessor, or with a nil branch -- answers a boxed value. CRuby checks
@@ -2746,7 +2805,8 @@ void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b) {
   if (!str_cmp_conv_shape(c, node)) { buf_puts(b, "NULL"); return; }
   MethodLookup lookup = { .def_class = ty_object_class(t) };
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, ty_object_class(t), "to_str", 0, &lookup);
-  if (mi < 0) { buf_puts(b, "NULL"); return; }
+  /* (the roots' #to_str, through the boxed object's bridge: emit_root_conv_arms) */
+  if (mi < 0) { buf_printf(b, "sp_poly_check_str(_t%d)", tmp); return; }
   Scope *m = &c->scopes[mi];
   Buf call = {0};
   char self[160];
@@ -17347,7 +17407,7 @@ static int obj_to_ary_any(Compiler *c) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
     CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
-    if (h.mi >= 0 || msg[0]) return 1;
+    if (h.mi >= 0 || msg[0] || root_conv_arm_method(c, i, "to_ary") >= 0) return 1;
   }
   return 0;
 }
@@ -17383,6 +17443,14 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
     char msg[512];
     CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
     int mi = h.mi, defc = h.def_class;
+    int rm = mi < 0 && !msg[0] ? root_conv_arm_method(c, i, "to_ary") : -1;
+    if (rm >= 0) {
+      /* (none on the chain: the roots', a top-level def's or a reopened Object's) */
+      buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); return ", i);
+      emit_zero_arg_boxed_call(c, rm, c->scopes[rm].class_id < 0 ? NULL : "v", b);
+      buf_puts(b, ";\n");
+      continue;
+    }
     if (mi < 0) {
       /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
          the runtime's question whether the class answers to_ary at all (a
@@ -17888,10 +17956,16 @@ static int class_has_obj_arm(Compiler *c, int i) {
   if (ci->instantiated) return 1;
   return ci->inst_below && !repr_dyn_cls(c, ty_object(i));
 }
+/* Does a value with no conversion of its own reach the program's #to_int, #to_str or #to_path at the roots? */
+static int program_has_root_conv(Compiler *c) {
+  return root_conv_arm_method(c, -1, "to_int") >= 0 || root_conv_arm_method(c, -1, "to_str") >= 0 ||
+         root_conv_arm_method(c, -1, "to_path") >= 0;
+}
 static int program_has_obj_arm(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++)
     if (class_has_obj_arm(c, i)) return 1;
-  return 0;
+  /* (main and Object.new convert through the roots' #to_int, #to_str or #to_path) */
+  return program_has_root_conv(c);
 }
 /* The block argument a direct call of a class's #to_s or #inspect passes:
    a C extension method always takes one. */
@@ -17986,6 +18060,52 @@ static void conv_bridge_self(Compiler *c, int tmi, int callee, char *out, size_t
   if (repr_self_boxed(c, tmi)) snprintf(out, n, "sp_box_obj(p, cls_id)");
   else snprintf(out, n, "(sp_%s *)p", c->classes[callee].c_name);
 }
+/* The method a bridge's arm for class k (-1: a plain Object, main or Object.new) calls where k's chain has no `conv`:
+   the roots' (cplan_conv_root_method). A top-level def that reads self is called on main alone: its lowering takes
+   main's self */
+static int root_conv_arm_method(Compiler *c, int k, const char *conv) {
+  int rm = cplan_conv_root_method(c, -1, k, conv);
+  return rm >= 0 && c->scopes[rm].class_id < 0 && k >= 0 && cplan_top_name_reads_self(c, conv) ? -1 : rm;
+}
+/* The body of that arm, up to its answer: rm called on the boxed object (cls_id `k`), or with no self for a
+   top-level def, into a rooted `r` */
+static void emit_root_conv_call(Compiler *c, int rm, const char *k, Buf *b) {
+  char self[64];
+  snprintf(self, sizeof self, "sp_box_obj(p, %s)", k);
+  buf_puts(b, "sp_RbVal r = ");
+  emit_zero_arg_boxed_call(c, rm, c->scopes[rm].class_id < 0 ? NULL : self, b);
+  buf_puts(b, "; SP_GC_ROOT_RBVAL(r); ");
+}
+/* The arms of the #to_int and #to_path bridges for the classes that convert through the roots' method */
+static void emit_root_conv_arms(Compiler *c, Buf *b, const char *mname, TyKind want) {
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_has_obj_arm(c, i) || cplan_conv_bridge_hook(c, i, mname, want, want == TY_STRING ? 0 : 2, NULL).def_class >= 0)
+      continue;
+    int rm = root_conv_arm_method(c, i, mname);
+    if (rm < 0) continue;
+    buf_printf(b, "    case %d: { ", i);
+    emit_root_conv_call(c, rm, "cls_id", b);
+    buf_puts(b, want == TY_INT ? "*ok = 1; return sp_obj_to_int_answer(cls_id, r); }\n" : "return sp_poly_unbox_s(r); }\n");
+  }
+}
+static const char *const root_conv_names[] = { "to_int", "to_str", "to_path" };
+/* sp_root_conv_fn: a builtin value's conversion (main's and Object.new's included) through the roots' method, which
+   CRuby's lookup reaches from a class with none of its own; a top-level def that reads self only on main, whose self
+   its lowering takes */
+static void emit_root_conv_fn(Compiler *c, Buf *b) {
+  buf_puts(b, "static sp_RbVal sp_root_conv_rt(int which, sp_RbVal self, int *found) {\n  *found = 1; switch (which) {\n");
+  for (int w = 0; w < 3; w++) {
+    int rm = root_conv_arm_method(c, -1, root_conv_names[w]);
+    if (rm < 0) continue;
+    buf_printf(b, "    case %d: { ", w);
+    if (c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, root_conv_names[w]))
+      buf_puts(b, "if (self.tag != SP_TAG_OBJ || self.v.p != sp_main_self().v.p) break; ");
+    buf_puts(b, "sp_RbVal r = ");
+    emit_zero_arg_boxed_call(c, rm, c->scopes[rm].class_id < 0 ? NULL : "self", b);
+    buf_puts(b, "; return r; }\n");
+  }
+  buf_puts(b, "  }\n  *found = 0; return sp_box_nil();\n}\n");
+}
 static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want,
                              const char *sig, TyKind result,
                              const char *dflt) {
@@ -18050,6 +18170,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
                i, with_ok ? "*ok = 1; " : "", oret ? "sp_oint_arg(" : "", cl.p, oret ? ")" : "");
     free(cl.p);
   }
+  emit_root_conv_arms(c, b, mname, want);
   buf_printf(b, "    default: %s\n  }\n}\n", dflt);
 }
 
@@ -18129,6 +18250,15 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, &reader);
   int tmi = h.mi, callee = h.def_class;
   if (callee < 0) {
+    /* (#to_int's and #to_str's rows: the roots', where the chain has none: emit_root_conv_arms) */
+    int rm = !reader.name && (w == 0 || w == 3) ? root_conv_arm_method(c, i, kconv_name(w)) : -1;
+    if (rm >= 0) {
+      if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      buf_printf(b, "      case %d: if (out) { ", w);
+      emit_root_conv_call(c, rm, "cls_id", b);
+      buf_puts(b, "*out = r; } return 1;\n");
+      return;
+    }
     HolderRef field;
     if (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field)) return;
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
@@ -18632,7 +18762,15 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     CplanConvReader reader;
     HolderRef field;
     CplanClassHook h = cplan_to_str_hook(c, k, &probe_only, &reader);
-    if (h.mi < 0 && (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field))) continue;
+    if (h.mi < 0 && (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field))) {
+      int rm = reader.name ? -1 : root_conv_arm_method(c, k, "to_str");
+      if (rm >= 0) {
+        buf_printf(b, "    case %d: { if (!p) return sp_box_bool(1); ", k);
+        emit_root_conv_call(c, rm, "k", b);
+        buf_puts(b, "return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
+      }
+      continue;
+    }
     /* (a NULL object is a probe: true, the class has a #to_str, which
        String#== asks before it calls the operand's ==; the probe calls
        nothing, so a #to_str this bridge cannot call still answers it) */
@@ -18823,6 +18961,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   emit_conv_bridge(c, b, "to_path", TY_STRING,
                    "static const char *sp_obj_to_path_sw(int cls_id, void *p)",
                    TY_STRING, "return NULL;");
+  if (program_has_root_conv(c)) emit_root_conv_fn(c, b);
   if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv) emit_kconv_bridge(c, b);
   emit_obj_cls_name_rt(c, b);
   /* the switch is built aside: the walk's table, built with it, comes first */
@@ -23017,7 +23156,13 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   }
   /* a typed Array parameter of the four boxed kinds: a reopened Array#<=>
      that is only ever called with Arrays, as `sort` asks it */
-  else if (pt == TY_INT_ARRAY || pt == TY_FLOAT_ARRAY || pt == TY_STR_ARRAY || pt == TY_POLY_ARRAY) {
+  /* (a general Array parameter -- Array[untyped] seeded, or inferred --
+     takes an Array of any kind, converted as emit_boxed_param_arg does) */
+  else if (pt == TY_POLY_ARRAY) {
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.v.p && sp_poly_is_array_kind(%s.cls_id)", v, v, v);
+    snprintf(arg, asz, "sp_poly_as_poly_array(%s)", v);
+  }
+  else if (pt == TY_INT_ARRAY || pt == TY_FLOAT_ARRAY || pt == TY_STR_ARRAY) {
     char bid[48];
     embedded_box_id(pt, bid, sizeof bid);
     snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s", v, v, v, bid);
@@ -24782,6 +24927,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_int_fn = sp_obj_to_int_sw;\n");
     buf_puts(b, "  sp_obj_to_str_fn = sp_obj_to_str_sw;\n");
     buf_puts(b, "  sp_obj_to_path_fn = sp_obj_to_path_sw;\n");
+    if (program_has_root_conv(c)) buf_puts(b, "  sp_root_conv_fn = sp_root_conv_rt;\n");
     if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
@@ -27844,6 +27990,9 @@ static void scan_prologue_features(Compiler *c) {
       /* any dig: a Struct's, typed or not, can reach the runtime walk, whose
          receiver check asks this dispatch (sp_poly_dig_recv_ok) */
       if (nm && rv >= 0 && sp_streq(nm, "dig")) reached = 1;
+      /* a two-argument [], which a Struct refuses (sp_poly_slice) */
+      { int argc = 0; call_args(c->nt, id, &argc);
+        if (nm && rv >= 0 && argc == 2 && sp_streq(nm, "[]") && repr_of(c, rv).kind == RK_BOXED) reached = 1; }
       /* a block walk a class of the program's takes by name too, a Struct's over its members */
       if (nm && rv >= 0 && nt_ref(c->nt, id, "block") >= 0 && repr_of(c, rv).kind == RK_BOXED)
         for (int k = 0, walks = 0, user = 0; k < c->nclasses && !reached; k++) {
@@ -33086,7 +33235,8 @@ static void emit_object_prototypes(Compiler *c, Buf *b) {
     if (obj_kernel_inspect_used(c)) buf_puts(b, "static const char *sp_obj_kernel_inspect(int cls_id, void *p) SP_COLD SP_NOINLINE;\n");
     buf_puts(b, "static sp_int sp_obj_to_int_sw(int cls_id, void *p, int *ok) SP_COLD SP_NOINLINE;\n");
     buf_puts(b, "static sp_RbVal sp_obj_to_str_sw(int cls_id, void *p, int *found) SP_COLD SP_NOINLINE;\n");
-    buf_puts(b, "static const char *sp_obj_to_path_sw(int cls_id, void *p) SP_COLD SP_NOINLINE;\n");
+    buf_printf(b, "static const char *sp_obj_to_path_sw(int cls_id, void *p) SP_COLD SP_NOINLINE;\n%s", program_has_root_conv(c) ?
+               "static sp_RbVal sp_root_conv_rt(int which, sp_RbVal self, int *found) SP_COLD SP_NOINLINE;\n" : "");
     if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv)
       buf_puts(b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) SP_COLD SP_NOINLINE;\n");
   }

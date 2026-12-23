@@ -1,0 +1,13 @@
+7
+true
+8
+true
+"uninitialized constant Inner::YY"
+false
+"uninitialized constant Inner::QQ"
+false
+"wrong constant name zz"
+"wrong constant name zz"
+9
+9
+true

@@ -710,7 +710,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
        with the same encoding */
     if (!strcmp(name, "+@") && fx_is_string(r)) {
       if (r.tag == SP_TAG_OBJ && !sp_gc_is_frozen(r.v.p)) { *out = r; return 1; }
-      *out = sp_box_str_new(sp_str_dup(sp_poly_recv_s(r, name)));
+      const FxStrSub *sub = fx_strsub_of(r);
+      *out = sub ? fx_strsub_bare_copy(r, sub) : sp_box_str_new(sp_str_dup(sp_poly_recv_s(r, name)));
       return 1;
     }
     if (!strcmp(name, "+@") && (fx_is_integer(r) || r.tag == SP_TAG_FLT)) { *out = r; return 1; }
@@ -853,15 +854,12 @@ static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", 
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
   /* an instance of a subclass of Thread::Queue (fiber.c) */
-  if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) == 4) {
-    for (int i = 0; fx_fibersub_names[i]; i++)
-      if (!strcmp(name, fx_fibersub_names[i])) return 1;
-  } else if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
-    static const char *const qn[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
-                                      "size", "length", "num_waiting", "clear", NULL };
-    for (int i = 0; qn[i]; i++)
-      if (!strcmp(name, qn[i])) return 1;
-    if (fx_queue_kind(fx_class_of(r)) == 3 && (!strcmp(name, "max") || !strcmp(name, "max=")))
+  if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
+    int kind = fx_queue_kind(fx_class_of(r));
+    if (kind >= 6) {
+      if (!fx_native_own(name) && fx_builtin_responds(fx_queue_inner(r), name)) return 1;
+    } else if (kind != 3 ? fx_native_hit(kind, name) && strcmp(name, "max") && strcmp(name, "max=")
+                         : fx_native_hit(kind, name))
       return 1;
   }
   /* io/console on an IO (global.c), once it is required; winsize is a row
@@ -1525,7 +1523,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
        has: fx_send_v finds it after this call, unless the receiver or its
        class has undefined the name */
     if (fx_object_fallback_ok(recv, name) &&
-        fx_table_get(&L.object->methods, fx_name_sym(name)))
+        fx_find_method(L.object, fx_name_sym(name)))
       return 0;
     /* a private method of Kernel that the receiver has no public method
        for: the caller knows whether the call can reach it (fx_send_v) */
@@ -1934,7 +1932,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      the receiver, which come first in its ancestors; a builtin class can
      have a class method of the name that Fluxpinel lacks (Time.at) */
   if (fx_object_fallback_ok(recv, name) &&
-      (m = fx_table_get(&L.object->methods, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
+      (m = fx_find_method(L.object, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
     if (recv.tag == SP_TAG_CLASS && fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0)) {
       if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
       fx_no_method(recv, name, FX_MISS_METHOD);
@@ -1971,6 +1969,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
         fx_load_call(NULL, recv, 1, name, argc, argv, &out))
       return out;
   }
+  /* Kernel.send(:require, path) and Kernel.send(:load, path) */
+  if (!check && !blk && (!strcmp(name, "require") || !strcmp(name, "load")) && fx_is_kernel(recv) &&
+      fx_load_call(NULL, recv, 1, name, argc, argv, &out))
+    return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
@@ -2102,9 +2104,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   if (argc >= 1 && !strcmp(name, "gem") && fx_gems) {
     if (!fx_is_string(argv[0]))
       sp_raise_cls("ArgumentError", sp_sprintf("dependency name must be a String, was %s", sp_poly_inspect(argv[0])));
-    /* a gem whose library require finds is installed (its version is not checked) */
-    if (fx_lib_exists(sp_poly_recv_s(argv[0], name))) {
-      *out = sp_box_bool(1);
+    /* a gem of CRuby's default or bundled gems is found by its gem name, not by a library's name, and
+       activates once: true the first time, false after (a requirement's version is not checked) */
+    if (fx_gem_known(sp_poly_recv_s(argv[0], name))) {
+      *out = sp_box_bool(fx_gem_activate(sp_poly_recv_s(argv[0], name)));
       return 1;
     }
     sp_RbVal g;

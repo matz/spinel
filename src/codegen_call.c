@@ -5888,6 +5888,12 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int ts = -1;
   if (sv.p) { ts = ++g_tmp; buf_printf(b, "sp_Class _t%d = %s; ", ts, sv.p); }
   const char *memo = sv.p ? "\001self" : rvk == NK_SelfNode ? NULL : (rnm ? rnm : "");
+  /* NameError#name of the "wrong constant name" miss is the argument: the
+     Symbol or the String it is (none for a name typed only at run time);
+     the arms' function is shared only between sites that stage it alike */
+  const char *wstage = st == TY_SYMBOL ? "sp_exc_stage_name" : st == TY_STRING ? "sp_exc_stage_name_str" : NULL;
+  char mbuf[300];
+  if (memo && wstage) { snprintf(mbuf, sizeof mbuf, "%s%s", st == TY_SYMBOL ? "\002" : "\003", memo); memo = mbuf; }
   if (cbt && kv < 0)
     unsupported(c, id, "const_get with a name known only at run time and no class or module receiver");
   const char *had = memo && narm > 0 && cm <= 0 ? cg_armfn_find(arms[0], narm, def, memo) : NULL;
@@ -5940,8 +5946,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   TyKind nty = TY_STRING;
   if (def) {
-    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); "
-                  "_t%d = 0; } ", t, t, tr);
+    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) { ", t);
+    if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
+    buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } "
+                  "_t%d = 0; } ", t, tr);
     int dpid[2] = { t, ts };
     TyKind dpty[2] = { nty, TY_CLASS };
     if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
@@ -5953,7 +5961,9 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   buf_puts(b, "{ ");
   if (cm > 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
-  buf_printf(b, "if (!sp_const_initial_p(_t%d)) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); ", t, t);
+  buf_printf(b, "if (!sp_const_initial_p(_t%d)) { ", t);
+  if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
+  buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } ", t);
   /* (a path, "Outer::NOPE", is named as it was written: its first segment
      is read from the top, as the arms read it) */
   buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); else", t, t);
@@ -10139,6 +10149,19 @@ static int arm_raises_nomethod_for(const char *text, const char *name) {
    bound to _t<tv> (emit_poly_builtin_default_at): the arm's text into nb,
    what it hoists into *arm_pre. 0 when the probe declined. */
 static int poly_default_obj_spreads(Compiler *c, int id, const char *name);
+/* Does the typed emitter behind the boxed face spread this call's operands
+   itself, in a row for the spread call alone (PF_SPREAD_ONLY: merge)? The
+   default arm then re-enters it over the list the dispatch holds, ahead of
+   the generic entry (bi_generic_fn), which writes out a few counts and which
+   a program that reopens a builtin class may not have. Not a mutator's row,
+   whose write-back through the box only the face does (emit_face_arm), nor a
+   call with a block, whose re-entry reads the list as one operand. */
+static int poly_default_face_spreads(Compiler *c, int id, const char *name, int argc) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") >= 0 || nt_call_args_plain(nt, id)) return 0;
+  unsigned fl = ty_poly_face_owners(name, argc, 0, 0, 0);
+  return (fl & PF_SPREAD_ONLY) && !(fl & PF_MUT);
+}
 
 /* A program method can keep Array#at from being lowered to [] in
    desugaring. Only the builtin arm reads it as an index. The node keeps
@@ -10304,7 +10327,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      predicates' loop answers a Boolean, boxed into a call answering a box
      (a class's own `none?` beside a Hash's). */
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
-  int gathered = row && (row->flags & BOPF_ARGV);
+  /* (an operand row that takes the list, or the face's own spread row) */
+  int gathered = (row && (row->flags & BOPF_ARGV)) || poly_default_face_spreads(c, id, name, argc);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name) ||
          /* A zero-argument spread arm can use the boxed Enumerable driver

@@ -1,0 +1,30 @@
+["a\x00b", 3]
+[0, 2, "hé", "UTF-8"]
+[1, 3, "éll", "UTF-8"]
+[-2, 2, "lo", "UTF-8"]
+[-5, 5, "héllo", "UTF-8"]
+[-6, 1, nil, ""]
+[5, 1, "", "UTF-8"]
+[6, 1, nil, ""]
+[1, -1, nil, ""]
+[1, 0, "", "UTF-8"]
+[3, 100, "lo", "UTF-8"]
+"\xC3\xA9"
+"ASCII-8BIT"
+["hé?", false, "héllo"]
+["néw\u0000x", 6, "UTF-8", true]
+["raw\xFF", "ASCII-8BIT"]
+195
+true
+195
+FrozenError
+["d\xC3\xBCp", "ASCII-8BIT", false, false]
+["d\xC3\xBCp", "d\xC3\xBCp!"]
+"sté!"
+["word", true, "UTF-8"]
+["w\xC3\xB6rd", true, "ASCII-8BIT"]
+1
+["\xC3\xA9", "ASCII-8BIT"]
+true
+false
+[1, 1, 2, 3]

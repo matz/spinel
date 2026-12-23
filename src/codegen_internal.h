@@ -1736,6 +1736,9 @@ const char *conv_cls_name_of(Compiler *c, TyKind t);
 /* conv_cls_name_of of a node's settled kind, or the class of an unsettled `[]` / `{}` / `Array.new` / `Hash.new`;
    NULL for a boxed or unsettled value */
 const char *conv_cls_name_of_node(Compiler *c, int node);
+/* Refuse, at operand op, an object of class cid whose chain has no #to_ary / #to_hash (conv) but the roots' (a top-level
+   def's, a reopened Object's), which a direct container conversion cannot call: 1 when refused */
+int refuse_root_container_conv(Compiler *c, int op, int cid, const char *conv);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
 void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b);
@@ -2117,6 +2120,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 /* 1 iff any class defines a usable #to_int / #to_str -- see codegen.c. id and
    op as obj_conv_method's. */
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
+/* Does the program define #to_int, #to_str or #to_path at the roots (a top-level def, a reopened Object's)? */
+int prog_has_root_conv(Compiler *c, const char *conv);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
 int scope_dmp_gread(Compiler *c, int mi);
@@ -2676,7 +2681,7 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
 /* A block's function `body`, about to go at the end of procs after its parameter
    tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
-   same but for its id and temps (those then blanked, the body not to be written), else NULL. */
+   same but for its id and temps (those then taken out, the body not to be written), else NULL. */
 const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);

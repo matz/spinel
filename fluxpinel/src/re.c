@@ -619,6 +619,8 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   SP_GC_ROOT_RBVAL(v);
   int64_t slen = (int64_t)sp_str_byte_len(s), pos = 0;
   int caps[64], matched = 0;
+  sp_re_kept_match last = {0};
+  SP_GC_ROOT_STR(last.str);
   sp_re_clear_last_match();
   while (pos <= slen) {
     int n = spinel_re_exec(pat, s, slen, pos, caps, 64, sp_str_is_binary(s));
@@ -627,6 +629,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     int b = caps[0], e = caps[1];
     fx_re_subst_piece(&st, acc, s + pos, (size_t)(b - pos), sbin);
     sp_re_set_last_match(pat, s, caps, n);
+    if (!once) sp_re_keep_match(&last);
     m = fx_new_string_like(s, (const uint8_t *)s + b, (size_t)(e - b));
     if (blk) v = fx_y1(blk, m);
     else v = fx_send(hash, "[]", 1, &m);
@@ -642,13 +645,15 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     if (once) break;
   }
   if (pos < slen) fx_re_subst_piece(&st, acc, s + pos, (size_t)(slen - pos), sbin);
+  /* gsub leaves $~ at its own last match, whatever the block matched; sub
+     leaves the match of the block */
+  sp_re_put_back_match(&last);
   /* the result, a String of its own, binary when the pieces made it so */
   size_t rl = (size_t)acc->len;
   char *res = sp_str_alloc(rl);
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
   if (st == 1) sp_str_mark_binary(res);
-  /* the block's own matches leave $~ at the last match of the call */
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 

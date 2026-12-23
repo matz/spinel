@@ -2209,6 +2209,9 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      (sp_re_match_next). Only a program that reads them pays for it. */
   const char *re_next = g_cgp.reads_match_regs ? "sp_re_match_next" : "sp_re_match_at";
   if (g_cgp.reads_match_regs) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_re_clear_last_match();\n"); }
+  /* (a gsub's: a sub leaves what its block matched) */
+  int tkm = !once && block_may_set_match(c, block) ? ++g_tmp : 0;
+  if (tkm) { emit_indent(g_pre, g_indent); emit_kept_match(tkm, g_pre); buf_puts(g_pre, "\n"); }
   if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = 0;\n", tsm); }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
@@ -2256,6 +2259,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = sp_re_caps[0] - _t%d;\n", tms, tpos);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = sp_re_caps[1] - _t%d;\n", tme, tpos);
   }
+  if (tkm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_re_keep_match(&_t%d);\n", tkm); }
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d, _t%d));\n", tout, ts, tpos, tms);
   if (p0) {
     Scope *ps = comp_scope_of(c, block);
@@ -2321,6 +2325,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "else { _t%d += _t%d; }\n", tpos, tme);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (tkm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_re_put_back_match(&_t%d);\n", tkm); }
   /* the result of a binary subject is binary, as CRuby's gsub and the
      non-block form's (sp_re_gsub) */
   emit_indent(g_pre, g_indent);

@@ -553,6 +553,21 @@ void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end) {
   sp_re_last_lit = 1;
 }
 
+void sp_re_keep_match(sp_re_kept_match *k) {
+  k->gen = sp_re_last_gen;
+  if (!k->gen) return;
+  k->str = sp_re_last_str;
+  k->pat = sp_re_last_pat;
+  k->lit = sp_re_last_lit;
+  k->ncap = sp_re_last_ncap < 32 ? sp_re_last_ncap : 32;
+  memcpy(k->caps, sp_re_caps, sizeof(int) * 2 * (size_t)k->ncap);
+}
+void sp_re_put_back_match(const sp_re_kept_match *k) {
+  if (!k->gen || k->gen == sp_re_last_gen) return;
+  sp_re_set_last_match(k->pat, k->str, k->caps, k->ncap * 2);
+  sp_re_last_lit = k->lit;
+}
+
 /* $` -- everything before the last match. */
 const char *sp_re_pre_match(void) {
   if (sp_re_match_pre || sp_re_pp_span[0] < 0 || !sp_re_last_str) return sp_re_match_pre;
@@ -1340,6 +1355,22 @@ static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
   }
   sp_re_set_last_match(pat, snap, caps, n);
   it->kept_gen = hd ? sp_re_last_gen : 0;
+  it->last_pos = it->pos;
+  it->last_gen = sp_re_last_gen;
+}
+/* The bytes are the ones the last match was recorded over: a write in place
+   bumps the payload's generation, and one to a shared payload moves it. */
+static int sp_re_scan_subject_same(const sp_re_scan_it *it) {
+  const char *str = it->h->data;
+  return str == it->data && (!it->kept_gen || sp_str_fd_gen((const sp_str_hdr *)sp_fd_base(str)) == it->hv);
+}
+/* Past the last match: `$~` is nil when there was none, and that match
+   searched for again when a block wrote the registers or the String after it. */
+static void sp_re_scan_end(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
+  if (!sp_re_track_last) return;
+  if (it->found && it->last_gen == sp_re_last_gen && sp_re_scan_subject_same(it)) return;
+  sp_re_clear_last_match();
+  if (it->found) sp_re_match_next(pat, it->h->data, it->last_pos);
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
   sp_String *h = it->h;
@@ -1353,11 +1384,11 @@ const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
   int64_t slen = h->len;
   if (!it->started) sp_re_check_subject(str);
   it->started = 1;
-  if (it->pos > slen) return NULL;
+  if (it->pos > slen) { sp_re_scan_end(pat, it); return NULL; }
   int caps[64];
   int n = sp_re_exec_ck(pat, str, slen, it->pos, caps, 64, sp_str_is_binary(str));
   if (n <= 0 || caps[0] < 0) {
-    if (!it->found && sp_re_track_last) sp_re_clear_last_match();
+    sp_re_scan_end(pat, it);
     it->pos = slen + 1; return NULL;
   }
   it->found = 1;
@@ -1393,11 +1424,11 @@ sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
   int64_t slen = h->len;
   if (!it->started) sp_re_check_subject(str);
   it->started = 1;
-  if (it->pos > slen) return NULL;
+  if (it->pos > slen) { sp_re_scan_end(pat, it); return NULL; }
   int caps[64];
   int n = sp_re_exec_ck(pat, str, slen, it->pos, caps, 64, sp_str_is_binary(str));
   if (n <= 0 || caps[0] < 0) {
-    if (!it->found && sp_re_track_last) sp_re_clear_last_match();
+    sp_re_scan_end(pat, it);
     it->pos = slen + 1; return NULL;
   }
   it->found = 1;

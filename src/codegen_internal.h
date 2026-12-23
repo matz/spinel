@@ -748,6 +748,10 @@ int node_may_reassign_state(Compiler *c, int id);
 int subtree_may_run_proc(Compiler *c, int id);
 /* a builtin reading a value of kind t runs no program code */
 int ty_runs_no_code(TyKind t);
+/* the match a gsub or a scan with a block leaves in the registers
+   (codegen_iter.c) */
+void emit_kept_match(int t, Buf *b);
+void emit_scan_kept_match(int t, Buf *b, char *end, size_t n);
 /* a watched scan's handle and length before its loop, and
    the loop step that raises "string modified" (codegen_iter.c) */
 void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n);
@@ -1875,6 +1879,7 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
    caller's registers) */
 int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
+int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
 int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);

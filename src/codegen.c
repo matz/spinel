@@ -4286,6 +4286,27 @@ static int subtree_performs_match(Compiler *c, int id) {
   return 0;
 }
 
+/* Whether code under `id` assigns `$~` */
+static int subtree_assigns_match(Compiler *c, int id) {
+  const char *nm = nt_kind(c->nt, id) == NK_GlobalVariableWriteNode ? nt_str(c->nt, id, "name") : NULL;
+  if (nm && sp_streq(nm, "$~")) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
+    if (subtree_assigns_match(c, ch)) return 1;
+  return 0;
+}
+
+/* Whether a turn of `block` may leave another match in the registers, in a
+   program that reads them: a match of its own, an assignment to `$~`, or a
+   proc it runs, which may share its frame. */
+int block_may_set_match(Compiler *c, int block) {
+  if (!g_cgp.reads_match_regs || block < 0) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, block); nt_child_next(c->nt, &ci, &ch); )
+    if (subtree_performs_match(c, ch) || subtree_may_run_proc(c, ch) || subtree_assigns_match(c, ch)) return 1;
+  return 0;
+}
+
 int args_perform_match(Compiler *c, const int *argv, int argc) {
   for (int i = 0; i < argc; i++)
     if (subtree_performs_match(c, argv[i])) return 1;

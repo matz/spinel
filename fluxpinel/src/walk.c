@@ -409,11 +409,11 @@ static int fx_bt_top_builtin(const FxFrameStack *s, int top, const char *name) {
    its own). The runtime raises by name with no object: fx_caught_obj
    makes the object later and takes the trace from L.bt. e is the object
    of the landed exception, or NULL for a raise by name. */
-static void fx_bt_land(sp_Exception *e) {
+static void fx_bt_land(sp_Exception *e, const char *cls) {
   /* a raise by name that an inner landing raised again (fx_reraise): the
      trace of that landing has the frames that are cut by now */
-  int keep = L.bt_keep && !e && L.bt;
-  L.bt_keep = 0;
+  int keep = L.bt_keep && L.bt_keep == cls && !e && L.bt;
+  L.bt_keep = NULL;
   if (keep) return;
   L.bt = NULL;
   L.bt_locs = sp_box_nil();
@@ -4534,7 +4534,7 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
 
 /* Raises a caught exception again, the same object. */
 static __attribute__((noreturn)) void fx_reraise(FxCaught c) {
-  if (!c.obj) L.bt_keep = 1;
+  L.bt_keep = c.obj ? NULL : c.cls;
   sp_pending_exc_obj = c.obj;
   sp_bt_keep = 1;
   sp_raise_cls(c.cls, c.msg);

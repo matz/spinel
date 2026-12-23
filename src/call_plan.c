@@ -29420,10 +29420,10 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (mmk) return mmk > 0 ? VK_MM : VK_KEEP;
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
-  /* (not a top-level history with a def in a block: kept, its bare calls took the table's last def, one a block
-     that may run no time makes, `ARGV.each { def f = 2 }`; its entry answers by the cells, and NoMethodError, not a
-     bare call's NameError, where no version has run) */
-  return q && !acc && (cls >= 0 || !ver_top_def_in_block(c, to, nv)) && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
+  /* (not a history with a def in a block, top-level or a class's: kept, its bare calls took the table's last def,
+     one a block that may run no time makes, `ARGV.each { def f = 2 }`; its entry answers by the cells, and
+     NoMethodError, not a bare call's NameError, where no version has run) */
+  return q && !acc && !ver_top_def_in_block(c, to, nv) && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
 }
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a
@@ -35081,6 +35081,23 @@ static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *r
   }
 }
 
+/* A method that a call passing one positional argument binds with nothing
+   more, as the numeric coerce protocol calls #coerce with the other operand:
+   the first parameter is a positional one, and each after it is one that
+   conv_takes_no_args admits (a default reading neither self nor a local, a
+   rest, a keyword with a default). The caller fills those defaults with
+   emit_arm_args_text. */
+int conv_takes_one_arg(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  if (s->nparams == 1) return s->rest_idx < 0;
+  if (s->nparams < 1 || s->rest_idx == 0 || s->kwrest_idx == 0 || s->def_node < 0) return 0;
+  if (s->nrequired > 1 || !s->pdefault || callee_param_is_declared_kwarg(c, s, s->pnames[0])) return 0;
+  for (int i = 1; i < s->nparams; i++)
+    if (i != s->rest_idx && i != s->kwrest_idx &&
+        (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s, 0, s->pdefault[i]))) return 0;
+  return 1;
+}
+
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader) {
   if (reader) *reader = (CplanConvReader){ -1, NULL };
   CplanClassHook none = { -1, -1 };
@@ -35237,6 +35254,15 @@ CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvR
     return (CplanClassHook){ mi, -1 };
   }
   if (comp_class_is_module(c, &c->classes[def])) def = k;
+  return (CplanClassHook){ mi, def };
+}
+
+CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name) {
+  CplanClassHook none = { -1, -1 };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, name, CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || ml.def_class < 0) return none;
+  int def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
   return (CplanClassHook){ mi, def };
 }
 

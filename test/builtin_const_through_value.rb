@@ -9,7 +9,7 @@ p i::SEEK_SET
 fl = [File, Integer][ARGV.size]
 p fl::SEPARATOR, fl::RDONLY, fl::SEEK_END
 pr = [Process, Integer][ARGV.size]
-p pr::CLOCK_MONOTONIC, pr::Status
+p pr::CLOCK_MONOTONIC == Process::CLOCK_MONOTONIC, pr::Status   # (the number is the platform's: 1 on Linux, 6 on macOS)
 e = [Errno::ENOENT, Integer][ARGV.size]
 p e::Errno
 f = [Float, Integer][ARGV.size]

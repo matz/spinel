@@ -4844,11 +4844,23 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_method_lookup.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver_by_string.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_error_receiver_by_string.rb [promote] rc=1
 spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_kept.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_kept.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_kept.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_kept.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_long_local_chain.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)

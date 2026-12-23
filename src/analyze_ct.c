@@ -3499,18 +3499,19 @@ static int ct_def_named(const NodeTable *nt, const char *name, const char *on) {
   return 0;
 }
 /* A node that may raise or leave the statement it is in: any but literals,
-   Strings that interpolate, writes of locals and constants, reads of a local
-   (of the one ud names, if it does: the error a rescue took; another's to_s
-   may raise), its message, inspect, to_s and class, and puts, p, print and
-   warn; but for the error's, only where no def of the program's has the
-   name. */
+   Strings that interpolate, writes of constants and locals (but the one ud
+   names, if it does: the error a rescue took), reads of a local (of that one
+   alone: another's to_s may raise), its message, inspect, to_s and class, and
+   puts, p, print and warn; but for the error's, only where no def of the
+   program's has the name. */
 static NtWalkAction ct_may_leave_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
   switch (nt_kind(nt, id)) {
   case NK_StatementsNode: case NK_ArgumentsNode: case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode:
   case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-  case NK_LocalVariableWriteNode: case NK_ConstantWriteNode:
     return NT_WALK_CONTINUE;
+  case NK_LocalVariableWriteNode: return ud && sp_streq(nt_str(nt, id, "name"), ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  case NK_ConstantWriteNode: return NT_WALK_CONTINUE;
   case NK_LocalVariableReadNode: return !ud || sp_streq(nt_str(nt, id, "name"), ud) ? NT_WALK_CONTINUE : NT_WALK_STOP;
   case NK_CallNode: {
     int rv = nt_ref(nt, id, "receiver"), ac = 0;
@@ -3525,6 +3526,19 @@ static NtWalkAction ct_may_leave_cb(const NodeTable *nt, int id, int depth, void
   }
   default: return sp_streq(nt_type(nt, id), "EmbeddedStatementsNode") ? NT_WALK_CONTINUE : NT_WALK_STOP;
   }
+}
+/* Does builtin class `name` stay as it is built: the program opens neither
+   it nor its singleton class, and has no def on it (`def TypeError.===`)? */
+static int ct_class_as_built(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (!elab_builtin_class_stays(c, name) || ct_def_named(nt, NULL, name)) return 0;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
+  for (int i = 0; i < n; i++) {
+    int x = nt_ref(nt, v[i], "expression");
+    if (nt_is_const_ref_kind(nt_kind(nt, x)) && sp_streq(nt_str(nt, x, "name"), name)) return 0;
+  }
+  return 1;
 }
 /* Does begin `beg` take the error of `raise`, and go on after it: a
    raise of ArgumentError, TypeError, RuntimeError or StandardError with at
@@ -3542,17 +3556,9 @@ static int ct_rescue_takes(Compiler *c, int beg, int raise) {
   int msg = nt_kind(nt, av[0]) == NK_ConstantReadNode ? (ac == 2 ? av[1] : -1) : av[0];
   for (int i = 0; nm && i < 4; i++) known |= sp_streq(nm, standard[i]);
   if (!known) return 0;
-  /* (what makes and matches the error: no body opens these, no def is on them) */
-  const char *made[] = { nm, "StandardError", "Exception", "Module" };
-  int sn = 0;
-  const int *sv = nt_nodes_of_kind(nt, NK_SingletonClassNode, &sn);
-  for (int i = 0; i < 4; i++) {
-    if (!elab_builtin_class_stays(c, made[i]) || ct_def_named(nt, NULL, made[i])) return 0;
-    for (int j = 0; j < sn; j++) {
-      int x = nt_ref(nt, sv[j], "expression");
-      if (nt_is_const_ref_kind(nt_kind(nt, x)) && sp_streq(nt_str(nt, x, "name"), made[i])) return 0;
-    }
-  }
+  /* (what makes and matches the error) */
+  if (!ct_class_as_built(c, nm) || !ct_class_as_built(c, "StandardError") || !ct_class_as_built(c, "Exception") ||
+      !ct_class_as_built(c, "Module")) return 0;
   if (msg >= 0 && ((nt_kind(nt, msg) != NK_StringNode && nt_kind(nt, msg) != NK_InterpolatedStringNode) ||
                    nt_walk_preorder(nt, msg, ct_may_leave_cb, NULL))) return 0;
   for (int r = nt_ref(nt, beg, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent")) {
@@ -3564,7 +3570,7 @@ static int ct_rescue_takes(Compiler *c, int beg, int raise) {
     if (nt_walk_preorder(nt, nt_ref(nt, r, "statements"), ct_may_leave_cb, (void *)(err ? err : ""))) return 0;
     if (!en) takes = 1;
     for (int i = 0; i < en; i++) {
-      if (nt_kind(nt, ev[i]) != NK_ConstantReadNode || !elab_builtin_class_stays(c, nt_str(nt, ev[i], "name"))) return 0;
+      if (nt_kind(nt, ev[i]) != NK_ConstantReadNode || !ct_class_as_built(c, nt_str(nt, ev[i], "name"))) return 0;
       takes |= sp_streq(nt_str(nt, ev[i], "name"), nm);
     }
   }

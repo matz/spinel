@@ -14120,6 +14120,7 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_flatten(sp_RbVal v) { return sp_poly_f
 const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep, int once);
 /* ...and with a Hash replacement r (boxed): each match looked up in it. A
    String pattern matches its own text, as Regexp.escape quotes it. */
+void sp_repl_check(sp_RbVal r);
 const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once);
 static inline const char *sp_poly_pat_gsub_v_own(sp_RbVal pat, const char *s, sp_RbVal r, int once) { sp_re_sub_matched = 0; return sp_poly_pat_gsub_v(pat, s, r, once); }
 /* Time.at(sec, num, unit) with the unit known only at run time: the

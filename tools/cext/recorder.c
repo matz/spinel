@@ -440,8 +440,9 @@ void *ruby_xcalloc(size_t c,size_t n) { return alloc(c*n); }
 void *ruby_xrealloc(void *p,size_t n) { void *q=realloc(p,n); if(!q)refuse("xrealloc","out of memory"); return q; }
 void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,c*n); }
 int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
-int rb_utf8_encindex(void) { DENIED("rb_utf8_encindex"); }
-int rb_usascii_encindex(void) { DENIED("rb_usascii_encindex"); }
+/* a constant of the build, as the bridge answers it */
+int rb_utf8_encindex(void) { return 1; }
+int rb_usascii_encindex(void) { return 2; }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
 rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
@@ -455,7 +456,8 @@ VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
 VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_interned_str"); }
-int rb_ascii8bit_encindex(void) { DENIED("rb_ascii8bit_encindex"); }
+/* a constant of the build, as the bridge answers it */
+int rb_ascii8bit_encindex(void) { return 0; }
 
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {

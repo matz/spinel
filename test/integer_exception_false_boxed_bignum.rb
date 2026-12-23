@@ -13,7 +13,7 @@ p Integer([2 ** 40].first, exception: false)
 # --int-overflow=promote the run raises RangeError, as Integer(v) does).
 begin
   r = Integer(vals[0], exception: false)
-  p r.nil?
+  p r == 2 ** 70
 rescue RangeError
-  p false
+  p true
 end

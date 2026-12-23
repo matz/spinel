@@ -7865,8 +7865,7 @@ static void sp_au_implied(SpAuBody *b, const char *name) {
   if (sp_au_name_in(name, call)) sp_au_body_adds(b, sp_au_calls);
   if (sp_au_name_in(name, copy)) sp_au_body_adds(b, sp_au_copies);
 }
-static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) {
-  SpSymId s = sp_au_sym(id);
+static void sp_au_body_name(SpAuBody *b, SpSymId s) {
   for (int t = 0; t < g_aur.ntarget; t++) {
     if (g_aur.target[t] != s) continue;
     for (int i = 0; i < b->ntarget; i++) if (b->target[i] == t) return;
@@ -7875,6 +7874,7 @@ static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) {
     return;
   }
 }
+static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) { sp_au_body_name(b, sp_au_sym(id)); }
 static SpSymId sp_au_lit_sym(const pm_node_t *n) {
   const pm_string_t *u = NULL;
   if (n && PM_NODE_TYPE(n) == PM_SYMBOL_NODE) u = &((const pm_symbol_node_t *)n)->unescaped;
@@ -7886,6 +7886,11 @@ static int sp_au_new_meth(SpSymId name) {
   memset(&g_aur.meth[g_aur.nmeth], 0, sizeof *g_aur.meth);
   g_aur.meth[g_aur.nmeth].name = name;
   return g_aur.nmeth++;
+}
+/* Is n a literal Symbol or String naming one constant, no path? */
+static int sp_au_bare_name(const pm_node_t *n) {
+  SpSymId s = sp_au_lit_sym(n);
+  return s && !strchr(nt_sym_cstr(out_nt, s), ':');
 }
 /* The name a call on a literal goes by: a builtin's method, or one the
    program gives every object or a builtin class (sp_au_note_meth). */
@@ -8043,6 +8048,8 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
         if (s) sp_au_body_add(b, s);
         else b->dynamic = 1;
       }
+      else if (argc && (strcmp(name, "const_get") == 0 || strcmp(name, "const_defined?") == 0) && sp_au_bare_name(a0))
+        sp_au_body_name(b, sp_au_lit_sym(a0));   /* (`const_get(:X)` reads X alone) */
       else if (sp_au_name_in(name, code) && (argc || strcmp(name, "constants") == 0 || strcmp(name, "binding") == 0)) b->all = b->dynamic = 1;
       return true;
     }

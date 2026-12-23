@@ -23,3 +23,13 @@ p (V.new(1)...V.new(3)).map(&:n)
 p (W.new(0)..W.new(5)).to_a
 p (V.new(1)..V.new(9)).first(2)
 p (V.new(1)..V.new(3)).include?(V.new(2))
+
+# a default that reads the object
+class Rd
+  include Comparable
+  attr_reader :n
+  def initialize(n) = @n = n
+  def succ(d = @n) = Rd.new(d + 1)
+  def <=>(o) = n <=> o.n
+end
+p (Rd.new(1)..Rd.new(3)).map(&:n)

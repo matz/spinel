@@ -15212,7 +15212,12 @@ static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const 
   }
   int pd_uid = call_defaults_ordered(c, m, &L) ? ++g_tmp : 0, pd_base = g_ren.n;
   CgPre sv_pre = cg_pre_enter(pre, 0);
-  ArmDflt sv_arm = arm_dflt_enter(armself, m);
+  /* a default that reads an instance variable spells it as a field of armself, a cast
+     (`(sp_P *)v.v.p`) or a value object (`*(sp_P *)v.v.p`, `.`) */
+  Buf dself = {0};
+  if (armself) buf_printf(&dself, "(%s)", armself);
+  const char *deref = repr_scope_abi(c, mi).self_deref;
+  ArmDflt sv_arm = arm_dflt_enter_with_deref(dself.p, deref ? deref : "->", m);
   /* the arguments a rest takes are boxed in rooted temps, which
      emit_ctor_arm_param packs into the rest's Array */
   int *atmp = sp_xcalloc(argc > 0 ? argc : 1, sizeof *atmp);
@@ -15246,6 +15251,7 @@ static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const 
   g_ren.n = pd_base;
   cg_pre_leave(sv_pre);
   arm_dflt_leave(sv_arm);
+  free(dself.p);
   free(atmp);
   arg_layout_free(&L);
   if (builds) *builds = built || (pre->p && pre->p[0]);

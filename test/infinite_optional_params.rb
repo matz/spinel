@@ -20,3 +20,11 @@ p Float::INFINITY <=> NegInf.new
 p(-Float::INFINITY <=> NegInf.new)
 p Float::INFINITY <=> Fin.new
 p 1.0 <=> Inf.new
+
+# a default that reads the object
+class Rd
+  def initialize(s) = @s = s
+  def infinite?(x = @s) = x
+  def coerce(o) = [o, 1.0]
+end
+p Float::INFINITY <=> Rd.new(1)

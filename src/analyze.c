@@ -53322,6 +53322,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_sclass_readers_through_class", desugar_sclass_readers_through_class(c)); /* class << self; attr_reader :x read as obj.class.x -> def x = @x */
   AN_STEP_V("desugar_fiber_prepended_init", desugar_fiber_prepended_init(c));       /* a prepended Fiber#initialize -> __spinel_init run on the new fiber */
   AN_STEP_V("desugar_handle_ivars", desugar_handle_ivars(c));               /* @x in a Fiber / Thread reopening or its mixin -> the same store */
+  raise_late_def_over_enumerable(c);     /* Bag.dbl ahead of def Bag.map, which dbl calls */
   desugar_constant_path_self_alias(c);   /* A::B::C = remove_const(:C) (C a class) -> dropped */
   /* builtins/enumerable.rb, boot-loaded by the load graph: its definitions become
      the receiver-taking top-level functions before any scope is built */

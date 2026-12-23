@@ -4690,6 +4690,316 @@ int desugar_fiber_prepended_init(Compiler *c) {
   return 1;
 }
 
+/* ---- `p Bag.dbl` ahead of `def Bag.map` ------------------------------------
+   Bag extends an Enumerable the program reopened with `def dbl = map {}`.
+   Enumerable's own map has no copy on Bag, so dbl's `map` compiles to the
+   later `def Bag.map`, also for a call of dbl that runs ahead of it, where
+   CRuby still has Enumerable's. Such a call raises NotImplementedError.
+
+   Only the plain shape, so that no program that runs right is touched: the
+   call is a statement of the top level or an argument of a `p` or `puts`
+   there, on the constant, with literals and local reads at most; the later
+   def stands alone, at the top level or as all of its class body; and dbl
+   has the one def. */
+static const char *const ld_enumerable[] = {
+  "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat", "compact",
+  "count", "cycle", "detect", "drop", "drop_while", "each_cons", "each_entry", "each_slice",
+  "each_with_index", "each_with_object", "entries", "filter", "filter_map", "find", "find_all", "find_index",
+  "first", "flat_map", "grep", "grep_v", "group_by", "include?", "inject", "lazy",
+  "map", "max", "max_by", "member?", "min", "min_by", "minmax", "minmax_by",
+  "none?", "one?", "partition", "reduce", "reject", "reverse_each", "select", "slice_after",
+  "slice_before", "slice_when", "sort", "sort_by", "sum", "take", "take_while", "tally",
+  "to_a", "to_h", "to_set", "uniq", "zip",
+  NULL };
+_Static_assert(sizeof ld_enumerable / sizeof *ld_enumerable <= 65, "a def's calls are one bit each");
+typedef struct { int *v; int n, cap; } LdIds;
+static void ld_push(LdIds *l, int id) {
+  SP_VEC_ENSURE(l->v, l->cap, l->n + 1, 8);
+  l->v[l->n++] = id;
+}
+static void cn_neutralize(NodeTable *nt, int node);
+/* node `id` becomes `raise NotImplementedError, msg`, at its own place */
+static void ld_raise_at(NodeTable *nt, int id, const char *msg) {
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
+            col = nt_int(nt, id, "node_col", 0);
+  cn_neutralize(nt, id);
+  nt_node_reset(nt, id, "CallNode");
+  nt_node_set_int(nt, id, "node_line", line);
+  nt_node_set_int(nt, id, "node_file", file);
+  nt_node_set_int(nt, id, "node_col", col);
+  nt_node_set_str(nt, id, "name", "raise");
+  int args = fwd_new_node_like(nt, id, "ArgumentsNode");
+  int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
+  int str = nt_new_str_like(nt, id, msg);
+  if (args < 0 || ex < 0 || str < 0) return;
+  nt_node_set_str(nt, ex, "name", "NotImplementedError");
+  int av[2] = { ex, str };
+  nt_node_set_arr(nt, args, "arguments", av, 2);
+  nt_node_set_ref(nt, id, "arguments", args);
+}
+enum { LD_DEF, LD_CALL, LD_UNREAD, LD_CLASS };
+typedef struct { const char *k, *name; int kind, at, node; } LdRec;
+typedef struct { LdRec *v; int n, cap; LdIds ext; const NodeTable *nt; } Ld;
+typedef struct { const char *name; uint64_t calls; } LdDef;
+
+static int ld_const_is(const NodeTable *nt, int n, const char *name) {
+  return n >= 0 && nt_kind(nt, n) == NK_ConstantReadNode && sp_streq(nt_str(nt, n, "name"), name);
+}
+static const int *ld_body(const NodeTable *nt, int holder, const char *ref, int *n) {
+  int body = nt_ref(nt, holder, ref);
+  *n = 0;
+  return body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", n) : NULL;
+}
+static int ld_enum_index(const char *m) {
+  for (int i = 0; ld_enumerable[i]; i++)
+    if (sp_streq(m, ld_enumerable[i])) return i;
+  return -1;
+}
+static int ld_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+/* the extending classes, by name: is n one of them? */
+static const char *ld_extender(const Ld *l, const char *const *ext, int next, int n) {
+  if (n < 0 || nt_kind(l->nt, n) != NK_ConstantReadNode) return NULL;
+  const char *name = nt_str(l->nt, n, "name");
+  const char *const *hit = bsearch(&name, ext, (size_t)next, sizeof *ext, ld_name_cmp);
+  return hit ? *hit : NULL;
+}
+static void ld_add(Ld *l, const char *k, int kind, const char *name, int at, int node) {
+  SP_VEC_ENSURE(l->v, l->cap, l->n + 1, 16);
+  l->v[l->n++] = (LdRec){ .k = k, .name = name, .kind = kind, .at = at, .node = node };
+}
+/* may a call under n give an extending class a singleton method that is not read here? */
+static void ld_walk(Ld *l, const char *const *ext, int next, int n, int at) {
+  const NodeTable *nt = l->nt;
+  if (n < 0 || nt_kind(nt, n) == NK_DefNode) return;
+  const char *k = nt_kind(nt, n) == NK_CallNode ? ld_extender(l, ext, next, nt_ref(nt, n, "receiver")) : NULL;
+  if (k) {
+    static const char *const adds[] = { "extend", "define_singleton_method", "singleton_class", "instance_eval",
+                                        "instance_exec", "send", "__send__", "public_send", NULL };
+    const char *cn = nt_str(nt, n, "name");
+    for (int i = 0; adds[i]; i++)
+      if (sp_streq(cn, adds[i])) ld_add(l, k, LD_UNREAD, cn, at, n);
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) ld_walk(l, ext, next, ch, at);
+}
+/* the one statement of a body, what desugar_extend_enumerable put there apart; -1 where it has not one */
+static int ld_only(const NodeTable *nt, int holder) {
+  int n = 0; const int *st = ld_body(nt, holder, "body", &n);
+  int only = -1;
+  for (int j = 0; j < n; j++) {
+    if (nt_int(nt, st[j], "enum_made", 0)) continue;
+    if (only >= 0) return -1;
+    only = st[j];
+  }
+  return only;
+}
+/* the body of `class << k`; `alone`: the body it stands in holds nothing else */
+static void ld_sclass(Ld *l, const char *k, int d, int at, int alone) {
+  const NodeTable *nt = l->nt;
+  int n = 0; const int *st = ld_body(nt, d, "body", &n);
+  for (int j = 0; j < n; j++) {
+    if (nt_kind(nt, st[j]) != NK_DefNode || nt_ref(nt, st[j], "receiver") >= 0) ld_add(l, k, LD_UNREAD, NULL, at, -1);
+    else ld_add(l, k, LD_DEF, nt_str(nt, st[j], "name"), at, alone && n == 1 ? st[j] : -1);
+  }
+}
+static int ld_literal(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode || k == NK_FloatNode ||
+         k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode;
+}
+/* may class body statement d give the class's singleton a method that is not read here? */
+static int ld_unread(const NodeTable *nt, int d) {
+  NodeKind kind = nt_kind(nt, d);
+  if (kind == NK_ConstantWriteNode) return !ld_literal(nt, nt_ref(nt, d, "value"));
+  if (kind != NK_CallNode || nt_ref(nt, d, "receiver") >= 0 || nt_ref(nt, d, "block") >= 0) return 1;
+  /* the calls of a class body that give its singleton no method */
+  static const char *const harmless[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "include",
+                                          "private", "public", "protected", "private_constant", NULL };
+  const char *cn = nt_str(nt, d, "name");
+  int ac = 0; const int *av = nt_call_args(nt, d, &ac);
+  if (sp_streq(cn, "extend")) {
+    for (int a = 0; a < ac; a++)
+      if (!ld_const_is(nt, av[a], "Enumerable")) return 1;
+    return 0;
+  }
+  for (int i = 0; harmless[i]; i++) {
+    if (!sp_streq(cn, harmless[i])) continue;
+    for (int a = 0; a < ac; a++)
+      if (!ld_literal(nt, av[a]) && nt_kind(nt, av[a]) != NK_ConstantReadNode && nt_kind(nt, av[a]) != NK_DefNode) return 1;
+    return 0;
+  }
+  return 1;
+}
+/* a call on an extending class, its arguments literals or local reads */
+static void ld_call(Ld *l, const char *const *ext, int next, int n, int at) {
+  const NodeTable *nt = l->nt;
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return;
+  const char *k = ld_extender(l, ext, next, nt_ref(nt, n, "receiver"));
+  if (!k) return;
+  int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+  for (int a = 0; a < ac; a++)
+    if (!ld_literal(nt, av[a]) && nt_kind(nt, av[a]) != NK_LocalVariableReadNode) return;
+  ld_add(l, k, LD_CALL, nt_str(nt, n, "name"), at, n);
+}
+/* what the at-th top-level statement s does to the extending classes' singletons */
+static void ld_statement(Ld *l, const char *const *ext, int next, int s, int at) {
+  const NodeTable *nt = l->nt;
+  NodeKind kind = nt_kind(nt, s);
+  if (kind == NK_DefNode) {
+    const char *k = ld_extender(l, ext, next, nt_ref(nt, s, "receiver"));
+    if (k) ld_add(l, k, LD_DEF, nt_str(nt, s, "name"), at, s);
+    return;
+  }
+  if (kind == NK_SingletonClassNode) {
+    const char *k = ld_extender(l, ext, next, nt_ref(nt, s, "expression"));
+    if (k) ld_sclass(l, k, s, at, 1);
+    return;
+  }
+  const char *k = kind == NK_ClassNode ? ld_extender(l, ext, next, nt_ref(nt, s, "constant_path")) : NULL;
+  if (k) {
+    int n = 0; const int *st = ld_body(nt, s, "body", &n);
+    int only = ld_only(nt, s);
+    ld_add(l, k, LD_CLASS, NULL, at, -1);
+    for (int j = 0; j < n; j++) {
+      if (nt_int(nt, st[j], "enum_made", 0)) continue;   /* (desugar_extend_enumerable's) */
+      int d = st[j], r = nt_kind(nt, d) == NK_DefNode ? nt_ref(nt, d, "receiver") : -1;
+      if (nt_kind(nt, d) == NK_DefNode) {
+        if (r >= 0 && (nt_kind(nt, r) == NK_SelfNode || ld_const_is(nt, r, k)))
+          ld_add(l, k, LD_DEF, nt_str(nt, d, "name"), at, d == only ? d : -1);
+      }
+      else if (nt_kind(nt, d) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, d, "expression")) == NK_SelfNode)
+        ld_sclass(l, k, d, at, d == only);
+      else if (ld_unread(nt, d)) ld_add(l, k, LD_UNREAD, NULL, at, -1);
+    }
+  }
+  else if (kind == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "block") < 0 &&
+           (sp_streq(nt_str(nt, s, "name"), "p") || sp_streq(nt_str(nt, s, "name"), "puts"))) {
+    int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+    for (int a = 0; a < ac; a++) ld_call(l, ext, next, av[a], at);
+  }
+  else ld_call(l, ext, next, s, at);
+  ld_walk(l, ext, next, s, at);
+}
+static void ld_self_calls(const NodeTable *nt, int n, uint64_t *mask) {
+  if (n < 0 || nt_kind(nt, n) == NK_DefNode) return;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    int r = nt_ref(nt, n, "receiver");
+    int m = r < 0 || nt_kind(nt, r) == NK_SelfNode ? ld_enum_index(nt_str(nt, n, "name")) : -1;
+    if (m >= 0) *mask |= (uint64_t)1 << m;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) ld_self_calls(nt, ch, mask);
+}
+static int ld_rec_cmp(const void *a, const void *b) {
+  const LdRec *x = a, *y = b;
+  int c = strcmp(x->k, y->k);
+  return c ? c : (x->at > y->at) - (x->at < y->at);
+}
+void raise_late_def_over_enumerable(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* the reopened Enumerable's methods that have one def and call one of its names, and the classes that extend it */
+  LdDef *defs = NULL;
+  int ndefs = 0, dcap = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, md) {
+    if (!ld_const_is(nt, nt_ref(nt, md, "constant_path"), "Enumerable")) continue;
+    int n = 0; const int *st = ld_body(nt, md, "body", &n);
+    for (int j = 0; j < n; j++) {
+      /* (another statement may give a name a second def) */
+      if (nt_kind(nt, st[j]) != NK_DefNode) { free(defs); return; }
+      uint64_t mask = 0;
+      ld_self_calls(nt, nt_ref(nt, st[j], "body"), &mask);
+      SP_VEC_ENSURE(defs, dcap, ndefs + 1, 8);
+      defs[ndefs++] = (LdDef){ .name = nt_str(nt, st[j], "name"), .calls = mask };
+    }
+  }
+  if (ndefs) qsort(defs, (size_t)ndefs, sizeof *defs, ld_name_cmp);
+  int kept = 0;
+  for (int i = 0, j = 0; i < ndefs; i = j) {
+    for (j = i + 1; j < ndefs && sp_streq(defs[j].name, defs[i].name); j++) ;
+    if (j == i + 1 && defs[i].calls) defs[kept++] = defs[i];
+  }
+  ndefs = kept;
+  if (!ndefs) { free(defs); return; }
+  const char **ext = NULL, **subs = NULL;   /* (a subclass may inherit the called name) */
+  int next = 0, ecap = 0, nsubs = 0, scap = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, cl) {
+    int cp = nt_ref(nt, cl, "constant_path"), n = 0;
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
+    if (nt_ref(nt, cl, "superclass") >= 0) {
+      SP_VEC_ENSURE(subs, scap, nsubs + 1, 8);
+      subs[nsubs++] = nt_str(nt, cp, "name");
+    }
+    const int *st = ld_body(nt, cl, "body", &n);
+    for (int j = 0; j < n; j++) {
+      if (nt_kind(nt, st[j]) != NK_CallNode || !sp_streq(nt_str(nt, st[j], "name"), "extend")) continue;
+      int ac = 0; const int *av = nt_call_args(nt, st[j], &ac);
+      for (int a = 0; a < ac; a++) {
+        if (!ld_const_is(nt, av[a], "Enumerable")) continue;
+        SP_VEC_ENSURE(ext, ecap, next + 1, 8);
+        ext[next++] = nt_str(nt, cp, "name");
+      }
+    }
+  }
+  if (!next) { free(defs); free(ext); free(subs); return; }
+  if (nsubs) qsort(subs, (size_t)nsubs, sizeof *subs, ld_name_cmp);
+  qsort(ext, (size_t)next, sizeof *ext, ld_name_cmp);
+  Ld l = { .nt = nt };
+  int ntop = 0;
+  const int *top = NULL;
+  NT_FOREACH_KIND(nt, NK_ProgramNode, p) top = ld_body(nt, p, "statements", &ntop);
+  LdIds tops = { 0 };   /* the class statements of the top level, by node */
+  for (int i = 0; i < ntop; i++) {
+    if (nt_kind(nt, top[i]) == NK_ClassNode) ld_push(&tops, top[i]);
+    ld_statement(&l, ext, next, top[i], i);
+  }
+  /* (a body of the class written below another statement is not read for its order) */
+  int t = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, cl) {
+    while (t < tops.n && tops.v[t] < cl) t++;
+    if (t < tops.n && tops.v[t] == cl) continue;
+    const char *k = ld_extender(&l, ext, next, nt_ref(nt, cl, "constant_path"));
+    if (k) ld_add(&l, k, LD_UNREAD, NULL, -1, -1);
+  }
+  if (l.n) qsort(l.v, (size_t)l.n, sizeof *l.v, ld_rec_cmp);
+  LdIds early = { 0 };
+  int *own = sp_xcalloc((size_t)ndefs, sizeof *own);   /* the class group that defines the def's name itself */
+  for (int from = 0, to = 0; from < l.n; from = to) {
+    while (to < l.n && sp_streq(l.v[to].k, l.v[from].k)) to++;
+    /* for each name, the statement of the first def that replaces nothing of the class's own */
+    int late[64], unread = ntop, made = ntop;   /* (ahead of the class, the constant is not there) */
+    uint64_t seen = 0;
+    memset(late, 0, sizeof late);
+    for (int r = from; r < to; r++) {
+      if (l.v[r].kind == LD_UNREAD && l.v[r].at < unread) unread = l.v[r].at;
+      if (l.v[r].kind == LD_CLASS && l.v[r].at < made) made = l.v[r].at;
+      int m = l.v[r].kind == LD_DEF ? ld_enum_index(l.v[r].name) : -1;
+      if (m < 0 || (seen >> m & 1)) continue;
+      seen |= (uint64_t)1 << m;
+      if (unread >= l.v[r].at && l.v[r].node >= 0) late[m] = l.v[r].at;
+    }
+    if (!seen || (nsubs && bsearch(&l.v[from].k, subs, (size_t)nsubs, sizeof *subs, ld_name_cmp))) continue;
+    for (int r = from; r < to; r++) {
+      if (l.v[r].kind != LD_DEF || !l.v[r].name) continue;
+      const LdDef *d = bsearch(&l.v[r].name, defs, (size_t)ndefs, sizeof *defs, ld_name_cmp);
+      if (d) own[d - defs] = from + 1;
+    }
+    for (int r = from; r < to; r++) {
+      if (l.v[r].kind != LD_CALL) continue;
+      const LdDef *d = bsearch(&l.v[r].name, defs, (size_t)ndefs, sizeof *defs, ld_name_cmp);
+      if (!d || own[d - defs] == from + 1 || l.v[r].at <= made) continue;
+      for (int m = 0; ld_enumerable[m]; m++)
+        if ((d->calls >> m & 1) && l.v[r].at < late[m]) { ld_push(&early, l.v[r].node); break; }
+    }
+  }
+  for (int i = 0; i < early.n; i++)
+    ld_raise_at(nt, early.v[i], "spinel: a method of a reopened Enumerable called ahead of a singleton "
+                                "method it calls, defined later, is not supported");
+  free(own); free(subs);
+  free(defs); free(ext); free(l.v); free(tops.v); free(early.v);
+}
+
 /* ---- `Other::Path::C = remove_const(:C)` -----------------------------------
    activesupport's core_ext/enumerable.rb moves a class it defined out of
    Enumerable:
@@ -25954,6 +26264,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     nt_free(tmp);
     if (na != nwant) { free(add); continue; }
     nt_node_set_int(nt, add[0], "enum_twin", 1);   /* no constant of the class's (class_body_constants) */
+    for (int j = 0; j < na; j++) nt_node_set_int(nt, add[j], "enum_made", 1);
     int cls = v[i].node, body = ee_body_stmts(nt, cls);
     if (body < 0) { free(add); continue; }
     int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);

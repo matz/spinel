@@ -13033,7 +13033,7 @@ static int desugar_str_range_methods(Compiler *c) {
        BasicObject (`def should_not` in a reopened Object): through to_a it
        ran with the member Array as self. The call plan, asked at the call,
        names the program's method the call finds. */
-    if (cplan_user(c, id).mi >= 0) continue;
+    if (cplan_user(c, id).mi >= 0 || an_enum_reopen_serves(c, id, TY_STR_RANGE, nm)) continue;
     int toa = an_interpose_recv_call(c, id, "to_a", -1);
     if (toa < 0) continue;
     nt_node_set_int(nt, toa, "made_to_a", 1);
@@ -13168,7 +13168,7 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "receiver") < 0) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_reduce_alias(nm)) continue;
+    if (!nm || !is_reduce_alias(nm) || an_enum_reopen_ran(c, id)) continue;
     int argn = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
     if (!av || an < 1 || an > 2) continue;
@@ -13294,7 +13294,8 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_reduce_alias(nm))) continue;
     if (nt_int(nt, id, "rrs_pending", 0)) { changed |= rrs_hold_operator(c, id); continue; }
-    if (nt_ref(nt, id, "block") >= 0) continue;
+    /* (a reopened Enumerable's method is passed the Symbol too) */
+    if (nt_ref(nt, id, "block") >= 0 || an_enum_reopen_ran(c, id)) continue;
     int argn = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
@@ -16027,7 +16028,7 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      the Range as self, as range_enum_redispatch leaves it: through to_a
      the blockless map answered the member Array's Enumerator) */
   if (rac == 0 && rrecv >= 0 && demr_recv_ty(c, rty) == TY_RANGE &&
-      an_reopen_owner(c, id, CORE_RANGE) < 0) {
+      an_reopen_owner(c, id, CORE_RANGE) < 0 && !an_enum_reopen_serves(c, id, TY_RANGE, nt_str(nt, id, "name"))) {
     /* Iterator changes are observed at consumption, even if the native
        iterator is still live at creation. */
     if (cplan_range_each_deferred(c, id) || cplan_range_each(c, id) == RANGE_EACH_MISSING) return 0;
@@ -16073,6 +16074,7 @@ static int demr_rewrite_reduce_indexed(Compiler *c, NodeTable *nt, int id, DemrR
      (#4321). Interpose to_a, exactly as the reverse_each sibling above does;
      the fold's answer is its own, so this hop needs no `enum_recv` marker. */
   if (nt_ref(nt, id, "block") < 0) return 0;
+  if (an_enum_reopen_serves(c, id, demr_recv_ty(c, rty), nt_str(nt, id, "name"))) return 0;
   int fr = rty->recv;
   if (fr >= 0 && nt_kind(nt, fr) == NK_CallNode && nt_ref(nt, fr, "block") < 0) {
     const char *frn = nt_str(nt, fr, "name");
@@ -16142,7 +16144,6 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   return 0;
 }
 
-static int demr_user_method_ignores_block(Compiler *c, int er);
 /* Does Hash#store leave call id's block unused, so the call is []= without
    it: one written at the call, or a `&` operand that hands a Proc or nil
    (call_block_arg_callable) and runs no code, a local read, nil or a
@@ -16186,6 +16187,11 @@ static int demr_bang_enum_source(Compiler *c, int recv) {
     any = 1;
   }
   return any;
+}
+/* Is call id, an each_entry, a reopened Enumerable's method? */
+static int demr_each_entry_reopened(Compiler *c, int id) {
+  int r = nt_ref(c->nt, id, "receiver");
+  return r >= 0 && an_enum_reopen_serves(c, id, infer_type(c, r), "each_entry");
 }
 
 /* May receiver node recv hold an Enumerator (which materializes as its
@@ -16353,7 +16359,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
          through the Enumerator's member Array answered that Array (the two names yield the same values there) */
       if (trecv >= 0 && nt_kind(nt, trecv) == NK_CallNode && nt_ref(nt, trecv, "block") < 0 &&
           nt_ref(nt, trecv, "arguments") < 0 && !nt_safe_nav(nt, trecv) &&
-          (nt_name_is(nt, trecv, SYM_EACH) || sp_streq(nt_str(nt, trecv, "name"), "each_entry"))) {
+          (nt_name_is(nt, trecv, SYM_EACH) ||
+           (sp_streq(nt_str(nt, trecv, "name"), "each_entry") && !demr_each_entry_reopened(c, trecv)))) {
         int n = nt_ref(nt, trecv, "receiver");
         TyKind nty = n >= 0 ? infer_type(c, n) : TY_UNKNOWN;
         if (nty == TY_RANGE || ty_is_array(nty) || ty_is_hash(nty)) {
@@ -16374,7 +16381,8 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         int lt = pn > 0 && pn <= 16 ? ps[pn - 1] : -1;
         if (lt >= 0 && nt_kind(nt, lt) == NK_CallNode && nt_ref(nt, lt, "block") < 0 &&
             nt_ref(nt, lt, "arguments") < 0 && !nt_safe_nav(nt, lt) &&
-            (nt_name_is(nt, lt, SYM_EACH) || sp_streq(nt_str(nt, lt, "name"), "each_entry"))) {
+            (nt_name_is(nt, lt, SYM_EACH) ||
+             (sp_streq(nt_str(nt, lt, "name"), "each_entry") && !demr_each_entry_reopened(c, lt)))) {
           int n = nt_ref(nt, lt, "receiver");
           TyKind nty = n >= 0 ? infer_type(c, n) : TY_UNKNOWN;
           if (nty == TY_RANGE || ty_is_array(nty) || ty_is_hash(nty)) {
@@ -17650,10 +17658,25 @@ static int demr_def_takes_block(const NodeTable *nt, int def) {
     return 1;
   return demr_def_body_takes_block(nt, nt_ref(nt, def, "body"));
 }
+/* Does node n hold a call that makes an Enumerator of a method (to_enum, enum_for, Enumerator.new)? */
+static int demr_makes_enumerator(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    int r = nt_ref(nt, n, "receiver");
+    if (is_enumerator_maker(nt_str(nt, n, "name")) ||
+        (r >= 0 && nt_name_is(nt, n, SYM_NEW) && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Enumerator")))
+      return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (demr_makes_enumerator(nt, ch)) return 1;
+  return 0;
+}
 /* Is call `er` (`recv.m`, no block) one of the program's methods that takes
    no block: on an object of a program class, that class's m; on a value
-   known only at run time, an m some class of the program defines so. */
-static int demr_user_method_ignores_block(Compiler *c, int er) {
+   known only at run time, an m some class of the program defines so; on
+   another value, a reopened Enumerable's m, unless it makes an Enumerator
+   of itself where it is given none (`return to_enum(:m) unless block_given?`). */
+int demr_user_method_ignores_block(Compiler *c, int er) {
   const NodeTable *nt = c->nt;
   const char *m = nt_str(nt, er, "name");
   int src = nt_ref(nt, er, "receiver");
@@ -17668,7 +17691,10 @@ static int demr_user_method_ignores_block(Compiler *c, int er) {
       if (name_list_has(c->classes[k].readers, c->classes[k].nreaders, m)) return 1;
     return 0;
   }
-  if (st != TY_POLY) return 0;
+  if (st != TY_POLY) {
+    int copy = an_enum_reopen_copy(c, er, st, m);
+    return copy >= 0 && !(demr_def_takes_block(nt, copy) && demr_makes_enumerator(nt, nt_ref(nt, copy, "body")));
+  }
   for (int k = 0; k < c->nclasses; k++) {
     int mi = call_target(c, er, k, m, CT_OWN, NULL);
     if (mi >= 0 && !demr_def_takes_block(nt, c->scopes[mi].def_node)) return 1;
@@ -18727,7 +18753,7 @@ static int desugar_enum_method_recv(Compiler *c) {
           const char *frn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
           int may_aseq = !frn || sp_streq(frn, "step") || sp_streq(frn, "%") ||
                          sp_streq(frn, "__aseq_step") || sp_streq(frn, "each");
-          if (fac == 0 && !may_aseq) {
+          if (fac == 0 && !may_aseq && !an_enum_reopen_serves(c, id, rt, nm)) {
             int one = nt_new_node(nt, "IntegerNode");
             nt_node_set_int(nt, one, "value", 1);
             int targs = ast_args(nt, &one, 1);
@@ -18809,7 +18835,7 @@ static int desugar_enum_method_recv(Compiler *c) {
         }
       }
       if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&
-          !sp_streq(nm, "size")) {
+          !sp_streq(nm, "size") && !an_enum_reopen_serves(c, id, rt, nm)) {
         int wrap2 = an_interpose_recv_call(c, id, "to_a", -1);
         if (wrap2 >= 0) {
           nt_node_set_int(nt, wrap2, "made_to_a", 1);
@@ -18830,7 +18856,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       if ((!recv_is_index_enum || enum_regroup || (blk >= 0 && is_each_window(nm) && !recv_is_slice_enum) ||
            (is_each_name(nm) && blk >= 0 && recv_is_slice_enum)) &&
           !enum_lazy_driven && !sp_streq(nm, "to_a") && !sp_streq(nm, "entries") &&
-          !an_enum_prog_method(c, nm) &&   /* a program's Enumerable method answers an Enumerator */
+          !an_enum_prog_method(c, nm) && !an_enum_reopen_serves(c, id, rt, nm) &&   /* a program's Enumerable method answers an Enumerator */
           (blk >= 0 || enum_terminal || enum_regroup)) {
         /* Route block-form each_slice / each_cons on an Enumerator through the
            regrouping Enumerator's streaming `.each` so generator yields
@@ -18989,7 +19015,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        it through the member array's blockless #each, which materializes the
        enumerator. (each_entry was already renamed to each upstream.) */
     if (c->classes[cid].is_struct && nt_ref(nt, id, "block") < 0 &&
-        (sp_streq(nm, "each") || sp_streq(nm, "each_entry"))) {
+        (sp_streq(nm, "each") || (sp_streq(nm, "each_entry") && !an_enum_reopen_serves(c, id, rt, nm)))) {
       if (an_interpose_recv_call(c, id, "__enum_to_a", -1) < 0) continue;
       /* the array's blockless #each yields the Enumerator; each_entry keeps its
          own name (array #each_entry with no block also materializes one) */
@@ -19007,6 +19033,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        module (whose own minmax builtins/enumerable.rb also answers); a class with a
        bare #each keeps its NoMethodError, and a conditional mixin guards the
        rewrite with is_a?(Enumerable) at run time. */
+    if (an_enum_reopen_serves(c, id, rt, nm) && comp_enum_reaches(c, cid)) continue;   /* its self is the receiver */
     if (nt_int(nt, id, "enum_guard_skip", 0)) continue;
     if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {
       int er = an_enum_reaches(c, cid);

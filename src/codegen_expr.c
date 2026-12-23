@@ -2805,6 +2805,11 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        poly-keyed reads typed */
     else if (lv && nt_kind(nt, v) == NK_HashNode && (nt_arr(nt, v, "elements", &ven), ven == 0) &&
              ty_is_hash(lv->type) && emit_empty_literal_as(c, v, lv->type, b)) { }
+    /* ...and a `Hash.new(capacity: e)` whose e runs, at the slot's variant with e evaluated, as the statement
+       form builds it (`u = (h = Hash.new(5, capacity: (p 2; 3)))`) */
+    else if (lv && ty_hash_cname(lv->type) && nt_kind(nt, nt_paren_single(nt, v)) == NK_CallNode &&
+             nt_ref(nt, nt_paren_single(nt, v), "hash_capacity") >= 0 &&
+             emit_empty_container_for_slot(c, nt_paren_single(nt, v), lv->type, b)) { }
     else if (lv && lv->type == TY_POLY_ARRAY && ty_is_array(vr.as_ty) &&
              vr.elem != TY_POLY) {
       /* a typed array into a poly-array slot: convert, as emit_assign does

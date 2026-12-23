@@ -15987,9 +15987,25 @@ sp_bool sp_orange_cover(const sp_ObjRange *r, sp_RbVal v) {
     if (r->last.tag != SP_TAG_NIL && o->last.tag == SP_TAG_NIL) return FALSE;
     if (o->first.tag != SP_TAG_NIL && o->last.tag != SP_TAG_NIL && !sp_orange_le(o->first, o->last, (int)o->excl)) return FALSE;
     if (o->first.tag != SP_TAG_NIL && !sp_orange_cover(r, o->first)) return FALSE;
-    if (r->last.tag == SP_TAG_NIL) return TRUE;
-    if (r->excl == o->excl || !r->excl) return sp_orange_le(o->last, r->last, 0);
-    return sp_orange_le(o->last, r->last, 1);
+    /* two open ends are equal: an excluded one covers only an excluded one */
+    if (r->last.tag == SP_TAG_NIL) return !(o->last.tag == SP_TAG_NIL && r->excl && !o->excl);
+    sp_bool ok = FALSE;
+    sp_int c = sp_orange_cmp(r->last, o->last, &ok);
+    if (!ok) return FALSE;
+    if (r->excl && !o->excl) return c > 0;
+    if (c >= 0) return TRUE;
+    if (r->excl || !o->excl) return FALSE;
+    /* o excludes an end past r's: its greatest member decides, and one that
+       cannot be walked (CRuby's rescued TypeError) has none */
+    if (o->first.tag != SP_TAG_NIL) {
+      ok = FALSE;
+      if (sp_obj_succ_hook && o->first.tag == SP_TAG_OBJ && o->first.cls_id >= 0) sp_obj_succ_hook(o->first, 1, &ok);
+      if (!ok) return FALSE;
+    }
+    sp_RbVal m = sp_orange_max(o); SP_GC_ROOT_RBVAL(m);
+    if (m.tag == SP_TAG_NIL) return FALSE;
+    c = sp_orange_cmp(r->last, m, &ok);
+    return ok && c >= 0;
   }
   if (r->first.tag != SP_TAG_NIL && !sp_orange_le(r->first, v, 0)) return FALSE;
   if (r->last.tag == SP_TAG_NIL) return TRUE;

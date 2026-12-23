@@ -499,6 +499,10 @@ def probe_calls(label, mname, counts, build_recv, own: nil, elems: false, own_ro
     # a container of the receiver's own shape as the one argument: two
     # containers compare element by element (Hash#== asks a value's ==)
     shapes << [->(mk) { [like.(mk)] }, nil] if like && n == 1 && %w[== != eql? ===].include?(mname.to_s)
+    # a Range that excludes an end past the receiver's is covered when its
+    # greatest member is: cover? walks it by succ (r_cover_range_p's max), or
+    # as Strings where the ends have a to_str
+    shapes << [->(mk) { [Range.new(mk.(:elem, without: %w[to_str]), mk.(:elem, without: %w[to_str]), true)] }, nil] if label == "Range" && like && mname == :cover?
     # chunk compares consecutive block keys with rb_equal, which skips `==`
     # when both keys are the same object: alternate two distinct :block probes
     shapes << [->(_mk) { [] }, ->(mk) { a, b = mk.(:block), mk.(:block); i = 0; proc { |*| (i += 1).odd? ? a : b } }] if mname == :chunk && n == 0

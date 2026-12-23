@@ -14716,6 +14716,16 @@ static int lr_stmt_repeats(const LoadRecord *r, const NodeTable *nt, LoadPoint p
    it where the statement runs again (`[(K.m rescue 0), (class K; def
    self.m; end)]` in a block a loop runs). */
 static int lr_version_order(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p, int late);
+/* Does node stand in the statement of point p: its own, or a statement of a body that statement runs in a value,
+   `x = (c ? Struct.new(:a) { def self.z = 1 } : K).z`, which the record numbers after it (a builder's block under
+   the ternary, which is no frame of the statement's: lr_frame_call), at a top-level statement p's? */
+static int lr_in_point_stmt(const LoadRecord *r, int node, LoadPoint p) {
+  int e = node >= 0 && node < r->n ? r->at[node] : -1;
+  if (e == p.seq) return 1;
+  if (e < 0 || p.seq < 0 || p.seq >= r->nst || r->st[p.seq].top != p.seq || e <= p.seq) return 0;
+  const LrStmt *s = &r->st[e];
+  return s->top == p.seq && s->region == r->st[p.seq].region && !s->kept && s->rep < 0 && s->frame > p.seq;
+}
 static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
   int unsure = 0;
   LoadRecord *r = c->lrec;
@@ -14734,7 +14744,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
         const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
         const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
         if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
-        int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
+        int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
         int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
         int other = in && v->node != p.node;
         if (o == PROG_UNKNOWN && !other) o = lr_version_order(c, vh, v, p, late);
@@ -14777,7 +14787,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
     const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
     if (take && v->unplaced) r->cand_bad = 1;
     if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
-    int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
+    int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
     int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
     /* (one asked at its own node is ordered by the statement; one after the node in a statement that runs again
        has run there on its last run) */

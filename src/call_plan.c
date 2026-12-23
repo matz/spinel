@@ -19150,6 +19150,51 @@ static int core_mixin_no_hook(const NodeTable *nt, int cref) {
   const char *cn = nt_str(nt, cref, "name");
   return cn && str_in(cn, core);
 }
+/* Does the subtree at n hold a def of `name` (a nested class's or module's included)? */
+static int cmr_subtree_defs(const NodeTable *nt, int n, const char *name, int depth) {
+  if (n < 0 || depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) { const char *dn = nt_str(nt, n, "name"); if (!dn || sp_streq(dn, name)) return 1; }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (cmr_subtree_defs(nt, ch, name, depth + 1)) return 1;
+  return 0;
+}
+/* Does program module m have a method `name`, or a hook that runs when it is mixed in? */
+static int cmr_module_may_give(Compiler *c, int m, const char *name) {
+  static const char *const hooks[] = { "included", "extended", "prepended", "append_features",
+                                       "extend_object", "prepend_features", NULL };
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (sc->class_id != m || !sc->name || sc->def_node < 0) continue;
+    if (sp_streq(sc->name, name) || str_in(sc->name, hooks)) return 1;
+  }
+  return 0;
+}
+/* Is mixin call id's every argument a module that gives no method `name`: a `Module.new` whose block defines
+   none (`prepend(Module.new do end)`), or a module of the program's that has none and no mixin hook? A
+   definer inside such a block is a call of its own, which the scan below meets as well. */
+static int cmr_mixin_of_fresh_modules_without(Compiler *c, const NodeTable *nt, int id, const char *name) {
+  const char *cn = nt_str(nt, id, "name");
+  if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac < 1) return 0;
+  for (int a = 0; a < ac; a++) {
+    int m = nt_paren_single(nt, av[a]);
+    if (m >= 0 && nt_is_const_ref_kind(nt_kind(nt, m))) {
+      int mk = const_node_class_index(c, m);
+      if (mk < 0 || !comp_class_is_module(c, &c->classes[mk]) || cmr_module_may_give(c, mk, name)) return 0;
+      continue;
+    }
+    const char *mn = m >= 0 && nt_kind(nt, m) == NK_CallNode ? nt_str(nt, m, "name") : NULL;
+    int mr = mn ? nt_ref(nt, m, "receiver") : -1;
+    const char *rn = mr >= 0 && nt_kind(nt, mr) == NK_ConstantReadNode ? nt_str(nt, mr, "name") : NULL;
+    if (!mn || !sp_streq(mn, "new") || !rn || !sp_streq(rn, "Module") || nt_ref(nt, m, "arguments") >= 0) return 0;
+    int blk = nt_ref(nt, m, "block");
+    if (blk >= 0 && (nt_kind(nt, blk) != NK_BlockNode || cmr_subtree_defs(nt, blk, name, 0))) return 0;
+  }
+  return 1;
+}
 /* May the program give a class or module a class method of `name` while it runs, by a way the compiler does
    not compile: a definer that names it, or names a method it computes (`define_singleton_method(name, ...)`,
    `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
@@ -19180,6 +19225,7 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
     /* The owner arm of a split calls a user method. Its body and
        the builtin arm are scanned separately for actual definitions. */
     if (is_send_family(cn) && (skip_sends || nt_int(nt, ids[i], "user_send_split", 0))) continue;
+    if (cmr_mixin_of_fresh_modules_without(c, nt, ids[i], name)) continue;
     Scope *sc = comp_scope_of(c, ids[i]);
     if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
     int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
@@ -19197,7 +19243,11 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
   }
   /* (a singleton class opened or a singleton def made in a method body) */
   const int *ss = nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
-  for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
+  /* (a def of the name there; the definers it runs are calls the scan above met) */
+  for (int i = 0; i < n; i++) {
+    Scope *sc = comp_scope_of(c, ss[i]);
+    if (sc && sc->def_node >= 0 && cmr_subtree_defs(nt, nt_ref(nt, ss[i], "body"), name, 0)) return 1;
+  }
   return 0;
 }
 

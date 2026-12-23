@@ -1,0 +1,5 @@
+[NoMethodError, "undefined method 'lazy' for module SpmnReg"]
+[NoMethodError, "undefined method 'zork' for module SpmnReg"]
+[NoMethodError, "undefined method 'lazy' for module Plain"]
+[NoMethodError, "undefined method 'lazy' for module Plain"]
+"undefined method 'lazy' for module Plain"

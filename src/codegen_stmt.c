@@ -343,6 +343,10 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
        constant's read raises NameError before the call, as CRuby's does */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, "); putchar('\\n');\n");
   }
+  else if (t == TY_UNKNOWN && nt_kind(c->nt, arg) == NK_YieldNode) {
+    /* a yield no block gives a value to (each raises, `try { M.nope }`): it runs, and raises before the line */
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
+  }
   else if (t == TY_ENUMERATOR) {
     /* an Enumerator's to_s is Object's (class name and address) */
     buf_puts(b, "{ sp_Enumerator *_pe = ("); emit_expr(c, arg, b);

@@ -21913,6 +21913,111 @@ static int ver_main_unsure_listed(Compiler *c, int id) {
   }
   return 0;
 }
+/* Does extend of module r bring module m: r is m, or includes it? */
+static int anon_reflect_brings(Compiler *c, int r, int m, int depth) {
+  if (r < 0 || r >= c->nclasses || depth > 64) return 0;
+  if (r == m) return 1;
+  for (int i = 0; i < c->classes[r].nincluded_mods; i++)
+    if (anon_reflect_brings(c, c->classes[r].included_mods[i], m, depth + 1)) return 1;
+  return 0;
+}
+/* Is each use of module m in the program the name of its own `module`, or an argument of extend or include
+   (also by send)? Any other use may hand m to a class no route records. */
+static int anon_reflect_only_mixed(Compiler *c, int m) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const NodeKind refs[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, refs[q], n) {
+      if (const_node_class_index(c, n) != m) continue;
+      int p = par[n];
+      if (p < 0) continue;
+      NodeKind pk = nt_kind(nt, p);
+      if ((pk == NK_ModuleNode && nt_ref(nt, p, "constant_path") == n) || pk == NK_ConstantPathNode) continue;
+      int call = pk == NK_ArgumentsNode ? par[p] : -1;
+      const char *nm = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (nm && is_send_or_method(nm) && !sp_streq(nm, "method")) {
+        int ac = 0;
+        const int *av = nt_call_args(nt, call, &ac);
+        nm = ac >= 2 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+      }
+      if (!nm || !(sp_streq(nm, "extend") || sp_streq(nm, "include"))) return 0;
+    }
+  return 1;
+}
+/* May the program bind a module's method to another receiver: it calls bind or bind_call, and can take the
+   UnboundMethod of a singleton class's copy, by unbind or by instance_method on a receiver that is no constant?
+   (instance_method of the module itself is a use anon_reflect_only_mixed refuses.) */
+static int anon_reflect_rebinds(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int binds = 0, takes = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (sp_streq(nm, "bind") || sp_streq(nm, "bind_call")) binds = 1;
+    else if (sp_streq(nm, "unbind") || ((sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method")) &&
+                                        (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))))) takes = 1;
+  }
+  return binds && takes;
+}
+/* Is module m used by extend and include alone, extended by a class, and by neither a class below an anonymous one
+   nor a class above such a one? */
+static int anon_reflect_module_clear(Compiler *c, int m) {
+  if (anon_reflect_rebinds(c)) return 0;
+  char *ext = sp_xcalloc((size_t)c->nclasses, 1);
+  int any = 0, ok = 1;
+  for (int t = 0; t < c->nscopes; t++) {
+    const Scope *o = &c->scopes[t];
+    if (o->origin_module_ci == m + 1 && o->is_cmethod && o->class_id >= 0) ext[o->class_id] = 1;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx && !ext[k]; i++)
+      if (mx[i].kind == LR_EXTEND && anon_reflect_brings(c, elab_mixin_module(c, &mx[i]), m, 0)) ext[k] = 1;
+  }
+  for (int k = 0; k < c->nclasses && ok; k++) {
+    if (!ext[k]) continue;
+    any = 1;
+    const char *cn = c->classes[k].name;
+    if (cn && (is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME))) ok = 0;
+  }
+  for (int k = 0; k < c->nclasses && ok; k++) {
+    if (!anon_super_class(c, k)) continue;
+    for (int a = k, g = 0; a >= 0 && a < c->nclasses && g < 256 && ok; a = c->classes[a].parent, g++)
+      if (ext[a]) ok = 0;
+  }
+  ok = ok && any && anon_reflect_only_mixed(c, m);
+  free(ext);
+  return ok;
+}
+
+/* Does call id, `superclass` or `ancestors` on self in a module's method, run on no class below an anonymous one
+   (anon_reflect_module_clear, asked once a module)? */
+static int anon_reflect_extenders_named(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  for (int n = par[id]; n >= 0 && nt_kind(nt, n) != NK_DefNode; n = par[n])
+    if (nt_kind(nt, n) == NK_BlockNode || nt_kind(nt, n) == NK_LambdaNode) return 0;   /* (self may be another) */
+  Scope *s = comp_scope_of(c, id);
+  if (!s || !s->name) return 0;
+  int m = s->origin_module_ci ? s->origin_module_ci - 1 : s->class_id;
+  if (m < 0 || m >= c->nclasses || !comp_class_is_module(c, &c->classes[m])) return 0;
+  static const Compiler *of;
+  static int ncls, nsc;
+  static signed char *known;
+  if (of != c || ncls != c->nclasses || nsc != c->nscopes) {
+    free(known);
+    of = c, ncls = c->nclasses, nsc = c->nscopes;
+    known = sp_xcalloc((size_t)ncls, 1);
+  }
+  if (!known[m]) known[m] = anon_reflect_module_clear(c, m) ? 1 : -1;
+  return known[m] > 0;
+}
+
 static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *buf, size_t cap) {
   *stop = 1;
   *lx = LX_NONE;
@@ -21970,7 +22075,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
      a user method is that method's, not Class#superclass (RDoc's
      ClassModule#superclass beside `class Rule < Struct.new(:weight)`). */
   int anon_reflect = (int)nt_int(nt, id, "anon_reflect", 0);
-  if (anon_reflect && cplan_reachable(c, id) && !anon_reflect_own_reader(c, id, anon_reflect == 1 ? "superclass" : "ancestors")) {
+  if (anon_reflect && cplan_reachable(c, id) && !anon_reflect_own_reader(c, id, anon_reflect == 1 ? "superclass" : "ancestors") &&
+      !anon_reflect_extenders_named(c, id)) {
     *lx = LX_BINDING;
     snprintf(buf, cap, "unsupported `%s` that can reach a class whose superclass is an anonymous "
              "class (Class.new, Struct.new or Data.define as the superclass): spinel has no class "

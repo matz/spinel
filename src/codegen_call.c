@@ -29586,6 +29586,9 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
       else if (ivt == TY_POLY) emit_boxed(c, argv[0], b);
       else if (!ivt_h && repr_as_ty(c, argv[0]) == ivt) emit_expr(c, argv[0], b);
+      else if (ivt == TY_BIGINT) {   /* (a boxed nil is the slot's NULL) */
+        buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      }
       else {
         Buf ab2; memset(&ab2, 0, sizeof ab2);
         emit_boxed(c, argv[0], &ab2);

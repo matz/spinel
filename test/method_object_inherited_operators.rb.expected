@@ -1,0 +1,13 @@
+int_eqq [true, false, 1, Integer]
+float_eqq [true, false]
+range_eqq [true, false, 1, Range]
+float_range_eqq [true, false]
+str_range_eqq [true, false]
+map [[true, false], [true, false], [true]]
+any [true, false, true]
+select [[1], 6]
+case_obj [true, true, false]
+not [false, false, BasicObject]
+spaceship [-1, 1, 0, nil]
+not_match_method [Kernel, 1]
+:=~

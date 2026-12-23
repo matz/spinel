@@ -2802,7 +2802,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
        the dropped ones are those past the posts: counted back from the end,
        a post's own value ran twice and the last extra never did */
     for (int j = ps_static + Q; j < yc; j++) {
-      Buf vb; memset(&vb, 0, sizeof vb); emit_expr(c, yargs[j], &vb);
+      Buf vb; memset(&vb, 0, sizeof vb); emit_expr_for_effect(c, yargs[j], &vb);
       if (!as_expr) emit_indent(b, indent);
       buf_printf(b, "(void)(%s)%s", vb.p ? vb.p : "0", as_expr ? "; " : ";\n");
       free(vb.p);

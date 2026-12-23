@@ -14383,10 +14383,28 @@ static int dsend_subclass_cmethod(Compiler *c, int id, int cls, const char *nm) 
     if (d != cls && is_descendant(c, d, cls) && call_target(c, id, d, nm, CT_CMETHOD, NULL) >= 0) return 1;
   return 0;
 }
+/* Is self the class at `send`: in a `def self.` method, or a `def` written in a `class << self` body. A
+   Module's instance method that a class takes on is none: self there is whichever class calls it */
+static int dsend_in_cmethod(Compiler *c, int send) {
+  const Scope *s = comp_scope_of(c, send);
+  if (an_in_def_self(c, send)) return 1;
+  if (!s || !s->is_cmethod || s->is_module_function || s->class_id < 0 || s->def_node < 0 ||
+      nt_kind(c->nt, s->def_node) != NK_DefNode || nt_ref(c->nt, s->def_node, "receiver") >= 0) return 0;
+  const int *par = comp_parent_map(c);
+  for (int p = par[s->def_node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(c->nt, p, "expression");
+      return e >= 0 && nt_kind(c->nt, e) == NK_SelfNode;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode) return 0;
+  }
+  return 0;
+}
 static int dsend_class_recv(Compiler *c, int send, int recv) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_SelfNode && an_in_def_self(c, send)) return comp_scope_of(c, send)->class_id;
+  if (rk == NK_SelfNode && dsend_in_cmethod(c, send)) return comp_scope_of(c, send)->class_id;
   /* (self in a class or module body is that class, as a constant naming it is) */
   if (rk == NK_SelfNode) return class_body_self_ci(c, recv);
   /* `self.class` in an instance method is its class or a subclass, whose
@@ -16054,7 +16072,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          arm's call on self resolves, and the copy for a class that lacks
          the name raises NoMethodError when the arm runs
          (emit_call_const_cmethod_unanswered), as CRuby's lookup does. */
-      int self_sub = class_recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && an_in_def_self(c, id) &&
+      int self_sub = class_recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && dsend_in_cmethod(c, id) &&
                      !comp_class_is_module(c, &c->classes[class_recv]);
       if (class_recv >= 0) {
         int whole = !shaped, oc = comp_builtin_class_named(c, "Object");
@@ -56903,12 +56921,44 @@ int desugar_body_ivars(Compiler *c) {
       civ_ensure_accessor(nt, m, iv, 1);
       if (kind == 2) civ_ensure_accessor(nt, m, iv, 2);
     }
-    for (int h = 0; h < nhits; h++) cbi_rewrite_access(nt, hits[h], cn);
+    for (int h = 0; h < nhits; h++) {
+      const char *iv0;
+      int kind = cbi_access_kind(nt, hits[h], &iv0);
+      cbi_rewrite_access(nt, hits[h], cn);
+      if (kind >= 0 && nt_kind(nt, hits[h]) == NK_CallNode) nt_node_set_int(nt, hits[h], "civ_body_kind", kind + 1);
+    }
     free(hits);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+/* The accessor calls under node that desugar_body_ivars made of a body's own
+   ivars, each as the ivar it was: a copy of the code that runs as another
+   class's (a stored block a mixin hook runs on the class) */
+void body_ivars_restore(NodeTable *nt, int node) {
+  if (node < 0) return;
+  int kind = nt_kind(nt, node) == NK_CallNode ? (int)nt_int(nt, node, "civ_body_kind", 0) - 1 : -1;
+  if (kind >= 0) {
+    char iv[256];
+    size_t skip = strlen(class_ivar_accessor_fmt[kind]) - 2;   /* (less its `%s`) */
+    snprintf(iv, sizeof iv, "@%s", nt_str(nt, node, "name") + skip);
+    int v = kind == 1 ? nt_call_args(nt, node, NULL)[0] : -1;
+    if (kind == 2) {
+      v = fwd_new_node_like(nt, node, "InstanceVariableReadNode");
+      nt_node_set_str(nt, v, "name", iv);
+    }
+    nt_node_reset_keep_loc(nt, node, kind == 0 ? "InstanceVariableReadNode" : kind == 1 ? "InstanceVariableWriteNode" : "DefinedNode");
+    if (kind != 2) nt_node_set_str(nt, node, "name", iv);
+    if (v >= 0) nt_node_set_ref(nt, node, "value", v);
+    if (kind != 1) return;
+  }
+  for (int i = 0, n = nt_num_refs(nt, node); i < n; i++) body_ivars_restore(nt, nt_ref_at(nt, node, i));
+  for (int i = 0, n = nt_num_arrs(nt, node); i < n; i++) {
+    int m = 0;
+    nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) { int q = 0; body_ivars_restore(nt, nt_arr_at(nt, node, i, &q)[j]); }
+  }
 }
 
 /* ---- instance variables in a builtin class's methods ----------------------

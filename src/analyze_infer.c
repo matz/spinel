@@ -16404,6 +16404,17 @@ static TyKind infer_super(Compiler *c, int id) {
   an_user_call_record(c, id, mi, UC_SUPER, ml.from);
   return brk ? TY_POLY : super_target_ret(c, s, mi, id);
 }
+/* An exec or eval call on the own self of a class method or a class body,
+   directly or in another such block: its block's ivars are the ones written
+   there (emit_call_instance_eval_arms' own_self) */
+static int ie_own_self_call(Compiler *c, int call) {
+  int recv = nt_ref(c->nt, call, "receiver");
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return 0;
+  Scope *s = comp_scope_of(c, call);
+  if (!(s->is_cmethod && s->class_id >= 0) && self_class_body(c, call) < 0) return 0;
+  int outer = ie_class_of(c, call);
+  return outer == -1 || (outer < -1 && ie_own_self_call(c, -2 - outer));
+}
 /* The ivar nm at node id inside an instance_eval/exec block on a boxed
    receiver: the meeting of the slots of the classes the receiver can be,
    nil for one without the slot (*out); 0 when the receiver is not boxed. A
@@ -16413,6 +16424,7 @@ static int ie_poly_ivar_ty(Compiler *c, int id, const char *nm, int read, TyKind
   int v = ie_class_of(c, id);
   if (v >= -1) return 0;
   int call = -2 - v;
+  if (ie_own_self_call(c, call)) return 0;
   if (read && c->ie_map.poly_else == call + 1) { *out = TY_NIL; return 1; }
   int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
   TyKind pr = read && npk > 0 && poly_recv_builtin(c, call) ? TY_NIL : TY_UNKNOWN;

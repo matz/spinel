@@ -279,7 +279,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     int r = nt_ref(nt, node, "receiver");
     TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
     int a2 = nt_ref(nt, node, "arguments"), an2 = 0;
-    if (a2 >= 0) nt_arr(nt, a2, "arguments", &an2);
+    const int *av2 = a2 >= 0 ? nt_arr(nt, a2, "arguments", &an2) : NULL;
+    /* (a splat, keywords or `...` may hold nothing: an attr reader then reads
+       its field, as with no argument; a block is not run) */
+    int reads_field = an2 == 0 || nt_argv_has(nt, av2, an2, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
     /* Kernel's then and tap, where the plan binds the call to no method of
        the program's (an Object or a class method of the name answers in
        its own form, below) */
@@ -375,7 +378,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     /* the builtin a reopened IO class overrides, emitted as that builtin
        (emit_io_builtin_call): the builtin's own rules below */
     int io_bi = (ctx.io_skip_node == node);
-    int src = r < 0 && !io_bi && an2 == 0 && blk < 0 ? implicit_self_reader_cid(c, node) : -1;
+    int src = r < 0 && !io_bi && reads_field ? implicit_self_reader_cid(c, node) : -1;
     if (io_bi) ;
     /* a bare call of the class's own attr reader: the oint where the ivar
        carries a nil bit or a subclass's override can answer nil (the read
@@ -391,7 +394,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
          carries a nil bit, the plain field otherwise (whatever the reader's
          own return mark says: the field has no other form) -- unless a
          method written out nearer in the chain overrides the reader */
-      if (an2 == 0 && blk < 0 && mi < 0 && ml.kind == ML_ATTR)
+      if (reads_field && mi < 0 && ml.kind == ML_ATTR)
         return reader_ivar_has_nilbit(c, cid, nm) || dispatch_answers_nil(c, node, cid, nm, -1);
       /* a class with no method of the name while classes below it have one
          (#4023): the boxed dispatch's answer, whose nil the analysis marks

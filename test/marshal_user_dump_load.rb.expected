@@ -1,0 +1,11 @@
+"\x04\bU:\nPoint[\ai\x06i\a"
+[Point, 1, 2]
+true
+3
+7
+[Point3, 5, 6]
+"abc"
+"ABC"
+"\x04\bU:\rDumpOnlyi\x06"
+"instance of DumpOnly needs to have method 'marshal_load'"
+[Pair, 1, 2]

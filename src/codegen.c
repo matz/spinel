@@ -19621,6 +19621,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "}\n", SP_IVAR_UNSET_MARK);
   buf_printf(b,
     "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {\n"
+    "  if (sp_mar_user_dump(b, cls_id, p)) return 1;\n"
     "%s"
     "  const sp_mar_cls *d = cls_id >= 0 && cls_id < %d ? sp_mar_tab[cls_id] : NULL;\n"
     "  if (!d) return 0;\n"
@@ -19772,8 +19773,85 @@ static void emit_marshal_class_hooks(Compiler *c, Buf *b) {
               "  *out = sp_box_class(c);\n"
               "  return 1;\n}\n");
 }
+/* The classes whose objects Marshal writes through their own marshal_dump
+   and reads back through their marshal_load, as CRuby does: a `U` record of
+   the class and what marshal_dump answers. A class of no name has none (it
+   takes the `o` record's anonymous-class error), nor has a value type. */
+static int marshal_user_class(Compiler *c, int i) {
+  return class_has_obj_arm(c, i) && !comp_class_anonymous(c, i) && !comp_ty_value_obj(c, ty_object(i)) &&
+         !c->classes[i].is_native_class && !c->classes[i].cext_extension && !marshal_sg_raises(c, i);
+}
+/* self of method mi of class def's, on the object pointer p of class id k */
+static void marshal_user_self(Compiler *c, int mi, int def, int k, char *out, size_t n) {
+  if (repr_self_boxed(c, mi)) snprintf(out, n, "sp_box_obj(p, %d)", k);
+  else snprintf(out, n, "((sp_%s *)p)", c->classes[def].c_name);
+}
+static void emit_marshal_user_hooks(Compiler *c, Buf *b) {
+  buf_puts(b, "static int sp_mar_user_dump(sp_mar_buf *b, int cls_id, void *p) {\n  SP_GC_ROOT(p);\n  switch (cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!marshal_user_class(c, i)) continue;
+    CplanClassHook h = cplan_marshal_hook(c, i, "marshal_dump");
+    if (h.mi < 0) continue;
+    const char *nm = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
+    char self[160];
+    marshal_user_self(c, h.mi, h.def_class, i, self, sizeof self);
+    buf_printf(b, "    case %d: { sp_RbVal _d = ", i);
+    emit_zero_arg_boxed_call(c, h.mi, self, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_d); sp_mar_b(b, 'U'); sp_mar_sym(b, \"%s\"); sp_mar_w(b, _d); return 1; }\n", nm);
+  }
+  buf_puts(b, "    default: return 0;\n  }\n}\n");
+  /* the class a `U` record names: one with a marshal_load; one with a
+     marshal_dump and no marshal_load raises CRuby's TypeError */
+  buf_puts(b, "static sp_RbVal sp_mar_user_alloc(const char *cn) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!marshal_user_class(c, i)) continue;
+    int load = cplan_marshal_hook(c, i, "marshal_load").mi >= 0;
+    if (!load && cplan_marshal_hook(c, i, "marshal_dump").mi < 0) continue;
+    const char *nm = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
+    buf_printf(b, "  if (!strcmp(cn, \"%s\")) {", nm);
+    if (!load)
+      buf_printf(b, " sp_raise_cls(\"TypeError\", \"instance of %s needs to have method 'marshal_load'\"); }\n", nm);
+    else {
+      buf_puts(b, " return sp_box_obj((void *)");
+      emit_obj_alloc_expr(c, i, NULL, b);
+      buf_printf(b, ", %d); }\n", i);
+    }
+  }
+  buf_puts(b, "  (void)cn; sp_raise_cls(\"ArgumentError\", sp_sprintf(\"undefined class/module %s\", cn)); return sp_box_nil();\n}\n");
+  /* sp_marshal_v.user_load: with a nil `obj`, a new object of the class
+     named; then that object, given the record's data */
+  buf_puts(b, "static sp_RbVal sp_mar_user_load(const char *cn, sp_RbVal obj, sp_RbVal data) {\n"
+              "  if (obj.tag != SP_TAG_OBJ) return sp_mar_user_alloc(cn);\n"
+              "  SP_GC_ROOT_RBVAL(obj); SP_GC_ROOT_RBVAL(data);\n  void *p = obj.v.p; (void)p;\n  switch (obj.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!marshal_user_class(c, i)) continue;
+    CplanClassHook h = cplan_marshal_hook(c, i, "marshal_load");
+    if (h.mi < 0) continue;
+    Scope *m = &c->scopes[h.mi];
+    char self[160];
+    marshal_user_self(c, h.mi, h.def_class, i, self, sizeof self);
+    /* the data, as the parameter that takes it holds it (a rest boxed) */
+    Repr pr = m->nparams > 0 && m->rest_idx != 0 ? scope_param_repr(c, m, 0) : (Repr){ .kind = RK_BOXED, .as_ty = TY_POLY };
+    Buf at = {0};
+    if (pr.kind == RK_BOXED) buf_puts(&at, "data");
+    else emit_unbox_repr(c, pr, "data", &at);
+    const char *arg = at.p;
+    Buf pre = {0}, args = {0};
+    char raise[640] = {0};
+    int bound = emit_arm_args_text(c, h.mi, self, &arg, 1, &pre, &args, NULL, raise, sizeof raise);
+    buf_printf(b, "    case %d: { ", i);
+    if (!bound) buf_printf(b, "%s } break;\n", raise);
+    else {
+      buf_drain_to(&pre, b);
+      buf_printf(b, "(void)%s(%s%s); } break;\n", mc_method(c, m), self, args.p ? args.p : "");
+    }
+    free(pre.p); free(args.p); free(at.p);
+  }
+  buf_puts(b, "    default: break;\n  }\n  return obj;\n}\n");
+}
 static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   emit_cext_marshal_check(c, b);
+  emit_marshal_user_hooks(c, b);
   buf_puts(b,
     "typedef struct { int name, arg; unsigned short off; short nb, setoff;\n"
     "  unsigned char set : 4, mark : 2, obj : 2; unsigned char wb : 1, init : 2; } sp_mar_iv;\n"
@@ -24979,6 +25057,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_printf(b, "%ssp_sym sp_sym_intern(const char *s);\n", g_ext_init_name ? "" : "static ");
     buf_puts(b,
       "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p);\n"
+      "static sp_RbVal sp_mar_user_load(const char *cn, sp_RbVal obj, sp_RbVal data);\n"
       "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv, int *ok);\n"
       "static const char *sp_mar_cls_name(sp_RbVal v, int *mod, const char **shown);\n"
       "static int sp_mar_cls_of_name(const char *n, sp_RbVal *out, int *mod);\n");
@@ -25297,6 +25376,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.box_rational = sp_marv_box_rational;\n"
       "  sp_marshal_v.obj_dump = sp_marshal_obj_dump;\n"
       "  sp_marshal_v.obj_load = sp_marshal_obj_load;\n"
+      "  sp_marshal_v.user_load = sp_mar_user_load;\n"
       "  sp_marshal_v.records = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n");
     buf_puts(b, "  sp_marshal_v.cls_name = sp_mar_cls_name;\n  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");

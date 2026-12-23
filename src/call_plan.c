@@ -35257,6 +35257,15 @@ CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvR
   return (CplanClassHook){ mi, def };
 }
 
+CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name) {
+  CplanClassHook none = { -1, -1 };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, name, CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || ml.def_class < 0) return none;
+  int def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
+  return (CplanClassHook){ mi, def };
+}
+
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i) {
   CplanClassHook none = { -1, -1 };
   MethodLookup ml = { .def_class = -1 };

@@ -1578,6 +1578,10 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
   return f;
 }
 
+/* See analyze_internal.h. */
+int ct_macro_made(const HostStep *h, const char *name) {
+  return h && h->ct && elab_made_has(&h->ct->made, name);
+}
 static int ct_ran_changed(Compiler *c, struct CtMacroFacts *f, const CtRan *ran, int n) {
   for (int i = 0; i < n; i++) {
     if (elab_made_has(&f->made, ran[i].meth)) return 1;
@@ -5166,6 +5170,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   /* run it: self the class, the parameters the call's values; the macros
      it calls in turn run in frames of their own */
   CtMacroHost mh = { c, cls, p, h, 0, more };
+  if (ct_macro_def(&mh, name) < 0) return -1;
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;

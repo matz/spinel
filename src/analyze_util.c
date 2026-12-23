@@ -10015,6 +10015,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int first_w = -1;
     for (int id = comp_lvw_first_sc(c, si, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
@@ -10026,6 +10027,7 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     int res = 0;
     for (int id = first_w; id >= 0 && !res; id = comp_lvw_next_sc(c, id)) {
       if (nt_kind(nt, id) != NK_LocalVariableWriteNode || comp_scope_of(c, id) != sc) continue;
+      if (nt_int(nt, id, "feat_ck_conv", 0)) continue;
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, vn)) continue;
       /* a local bound to an element (`step = PLAN[i]; send(step)`) or another

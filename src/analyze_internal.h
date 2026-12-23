@@ -1431,6 +1431,7 @@ const char *handle_attr_decl(const NodeTable *nt, int call);   /* analyze_desuga
 int sc_declaration(const char *nm);   /* analyze_desugar.c: a declaration a class body makes by a call (attr_*, define_method, alias_method, a visibility word, a mixin, a removal) */
 int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file);   /* analyze_desugar.c: `Thread.attr_accessor :x` reached by the walk (statement j of list, run there when now, in file): the reopening in its place (its first statement), -2 at the file's end, -1 none */
 void ct_macro_facts_free(struct CtMacroFacts *f);
+int ct_macro_made(const HostStep *h, const char *name);   /* analyze_ct.c: has a text the walk's macros spliced so far defined a method `name`? */
 struct HostStep *elab_walk_host(Compiler *c);   /* analyze_elab.c: the host a walk-time form splices through, while the walk runs */
 int mf_arm_base_len(const char *nm);   /* analyze_scope.c: the length of the name a conditional def's arm (`m#__condN`) stands for, -1 when nm is no arm */
 int elab_fire_after(Compiler *c, int list, int j);   /* analyze_elab.c: the hook calls the versions statement j of `list` added, spliced after it (the number) */
@@ -1632,6 +1633,7 @@ int desugar_guarded_mixins(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);
 int desugar_sclass_body_new(Compiler *c);
+int desugar_feat_name_checks(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 void desugar_singleton_method_copy(Compiler *c);

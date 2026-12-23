@@ -1,0 +1,21 @@
+:first
+3
+5
+:ok
+11
+21
+:dummy
+1
+1
+5
+9
+"SimpleMod"
+"DepConcern"
+"DepConcern"
+true
+[:counter_send, "SimpleMod", 1]
+[:counter_fwd, "SimpleMod", 1]
+[:counter_splat, "SimpleMod", 1, true]
+[:counter_frozen_splat, "SimpleMod", 1]
+[:flip_send, "SimpleMod", 1]
+[:flip_splat, "SimpleMod", 1, true]

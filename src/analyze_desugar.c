@@ -32619,8 +32619,13 @@ int desugar_conditional_defs(Compiler *c) {
     for (int q = 0; kfn_frame[q]; q++) if (sp_streq(base, kfn_frame[q])) kfn_ok = 0;
     int kfn = kfn_ok && !g[0].cm && !blk && is_object_method_name(base) &&
               (!cn || sp_streq(cn, "Kernel") || sp_streq(cn, "Object"));
-    if (bclass && !blk) {
+    /* (and a class method of a reopened builtin class the builtin has, `def self.new` in `class Thread`: the
+       builtin's, on the class) */
+    int bcm = g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && (builtin_cmethod_known(cn, base) || sp_streq(base, "new"));
+    if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
+      /* (the class side's call names the class, as a call of the builtin written in the program does) */
+      if (bcm && !bclass && nt_kind(nt, els) == NK_CallNode) nt_node_set_ref(nt, els, "receiver", ast_const_read(nt, cn));
       nt_mark_builtin_call(nt, els);
     }
     else if (kfn) {
@@ -32664,7 +32669,7 @@ int desugar_conditional_defs(Compiler *c) {
     nt_node_set_int(nt, def, "cond_lone_disp", 1);
     /* (its else arm raises NoMethodError; a variable-like call's twin raises
        NameError: ver_vcall_twins) */
-    if (!(g[0].cm && is_module_hook_name(base)) && !(bclass && !blk)) nt_node_set_int(nt, def, "cond_raise_els", 1);
+    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk)) nt_node_set_int(nt, def, "cond_raise_els", 1);
     /* the arms in order: the dispatcher links the first, each arm the next
        (the readers of the record walk them, no scan of every def) */
     nt_node_set_int(nt, def, "cond_first_arm", g[0].def);

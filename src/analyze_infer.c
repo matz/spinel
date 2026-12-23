@@ -1957,7 +1957,9 @@ int an_poly_str_upto(Compiler *c, int id) {
   if (!name || !(is_upto_name(name) || down) || recv < 0 || an < 1 || an > (down ? 1 : 2)) return 0;
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   if (nt_call_has_block_arg(nt, id)) return 0;
-  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, name)) return 0;
+  /* (the program's own name first: emission asks too, and inferring a receiver a re-entry
+     holds boxed would write its object type over that view) */
+  if (an_user_defines_or_reads(c, name) || infer_type(c, recv) != TY_POLY) return 0;
   TyKind lt = infer_type(c, av[0]);
   return an == 2 || lt == TY_STRING || lt == TY_POLY || lt == TY_BIGINT;
 }

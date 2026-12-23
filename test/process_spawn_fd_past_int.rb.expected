@@ -1,0 +1,88 @@
+err 1267650600228229401496703205376: ArgumentError wrong exec redirect action
+in 1267650600228229401496703205376: ArgumentError wrong exec redirect action
+key 1267650600228229401496703205376: ArgumentError wrong exec option
+value 1267650600228229401496703205376: ArgumentError wrong exec redirect action
+child 1267650600228229401496703205376: ArgumentError wrong exec redirect
+past child 1267650600228229401496703205376: ArgumentError wrong exec redirect
+group 1267650600228229401496703205376: ArgumentError wrong exec redirect action
+system 1267650600228229401496703205376: ArgumentError wrong exec redirect action
+err -1267650600228229401496703205376: ArgumentError wrong exec redirect action
+in -1267650600228229401496703205376: ArgumentError wrong exec redirect action
+key -1267650600228229401496703205376: ArgumentError wrong exec option
+value -1267650600228229401496703205376: ArgumentError wrong exec redirect action
+child -1267650600228229401496703205376: ArgumentError wrong exec redirect
+past child -1267650600228229401496703205376: ArgumentError wrong exec redirect
+group -1267650600228229401496703205376: ArgumentError wrong exec redirect action
+system -1267650600228229401496703205376: ArgumentError wrong exec redirect action
+err 18446744073709551616: ArgumentError wrong exec redirect action
+in 18446744073709551616: ArgumentError wrong exec redirect action
+key 18446744073709551616: ArgumentError wrong exec option
+value 18446744073709551616: ArgumentError wrong exec redirect action
+child 18446744073709551616: ArgumentError wrong exec redirect
+past child 18446744073709551616: ArgumentError wrong exec redirect
+group 18446744073709551616: ArgumentError wrong exec redirect action
+system 18446744073709551616: ArgumentError wrong exec redirect action
+err 9223372036854775808: ArgumentError wrong exec redirect action
+in 9223372036854775808: ArgumentError wrong exec redirect action
+key 9223372036854775808: ArgumentError wrong exec option
+value 9223372036854775808: ArgumentError wrong exec redirect action
+child 9223372036854775808: ArgumentError wrong exec redirect
+past child 9223372036854775808: ArgumentError wrong exec redirect
+group 9223372036854775808: ArgumentError wrong exec redirect action
+system 9223372036854775808: ArgumentError wrong exec redirect action
+err 4611686018427387904: ArgumentError wrong exec redirect action
+in 4611686018427387904: ArgumentError wrong exec redirect action
+key 4611686018427387904: ArgumentError wrong exec option
+value 4611686018427387904: ArgumentError wrong exec redirect action
+child 4611686018427387904: ArgumentError wrong exec redirect
+past child 4611686018427387904: ArgumentError wrong exec redirect
+group 4611686018427387904: ArgumentError wrong exec redirect action
+system 4611686018427387904: ArgumentError wrong exec redirect action
+err -4611686018427387905: ArgumentError wrong exec redirect action
+in -4611686018427387905: ArgumentError wrong exec redirect action
+key -4611686018427387905: ArgumentError wrong exec option
+value -4611686018427387905: ArgumentError wrong exec redirect action
+child -4611686018427387905: ArgumentError wrong exec redirect
+past child -4611686018427387905: ArgumentError wrong exec redirect
+group -4611686018427387905: ArgumentError wrong exec redirect action
+system -4611686018427387905: ArgumentError wrong exec redirect action
+err 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+in 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+key 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+value 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+child 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+past child 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+group 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+system 4611686018427387903: RangeError integer 4611686018427387903 too big to convert to 'int'
+err -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+in -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+key -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+value -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+child -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+past child -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+group -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+system -4611686018427387904: RangeError integer -4611686018427387904 too small to convert to 'int'
+err 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+in 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+key 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+value 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+child 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+past child 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+group 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+system 1099511627776: RangeError integer 1099511627776 too big to convert to 'int'
+err 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+in 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+key 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+value 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+child 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+past child 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+group 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+system 2147483648: RangeError integer 2147483648 too big to convert to 'int'
+err -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+in -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+key -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+value -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+child -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+past child -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+group -2147483649: RangeError integer -2147483649 too small to convert to 'int'
+system -2147483649: RangeError integer -2147483649 too small to convert to 'int'

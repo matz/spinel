@@ -187,7 +187,7 @@ accepts any certificate silently. `Net::HTTP` and `Net::SMTP` call
 `alpn_protocols`, `servername_cb`, `verify_depth` and `verify_callback` to their
 writers, and reads no other key.
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
-with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")`,
+with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")` or of another Digest,
 `update` / `<<`, `digest` / `hexdigest` / `base64digest` and their `!` forms,
 `digest_length` / `length` / `size` / `block_length`, `new`, `to_s` / `inspect` / `==`, and
 `file` from a path, a File or a Tempfile; not `OpenSSL::Digest.digests`, the

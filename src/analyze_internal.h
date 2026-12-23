@@ -863,7 +863,7 @@ int class_is_comparable(Compiler *c, int cid);                   /* codegen_call
 const int *call_args(const NodeTable *nt, int id, int *argc);    /* codegen_call.c */
 int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name);  /* codegen_fold.c */
 int is_exc_name(const char *n);                                  /* codegen.c */
-/* Is call id a respond_to? by a literal Symbol, with a literal include_all if
+/* Is call id a respond_to? by a literal Symbol or String, with a literal include_all if
    any (on any receiver: a class value's arms read the cells of each class it
    may hold, cplan_class_value_presence)? */
 int respond_to_literal_shape(const NodeTable *nt, int id);

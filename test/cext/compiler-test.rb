@@ -158,6 +158,7 @@ cruby_oracle('hash_queries')
 cruby_oracle('unsigned_longs')
 cruby_oracle('assembly_sources', assembly: ['assembly_answer.S'])
 cruby_oracle('util_strdup')
+cruby_oracle('integer_queries')
 cruby_oracle('string_constants')
 cruby_oracle('opened_consts')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

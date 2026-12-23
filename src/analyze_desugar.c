@@ -26147,6 +26147,18 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     int i = ee_find(v, nv, own);
     if (i >= 0) v[i].shadow[ni] = 1;
   }
+  /* ...and those a `class << self` the body runs under a condition or in a begin declares (`attr_accessor :count`
+     there): one written as a statement of the body is read in its place below, with the extends it holds */
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc) {
+    int ct = ee_sclass_owner(nt, parent, sc), sb = nt_ref(nt, sc, "body");
+    if (ct < 0 || parent[sc] < 0 || (nt_kind(nt, parent[sc]) == NK_StatementsNode && parent[parent[sc]] == ct)) continue;
+    char own[512];
+    ee_own_key(nt, ct, own, sizeof own);
+    int i = ee_find(v, nv, own), sn = 0;
+    const int *ss = i >= 0 && sb >= 0 ? nt_arr(nt, sb, "body", &sn) : NULL;
+    for (int q = 0; q < sn; q++)
+      if (!ee_extend_form(nt, ss[q], 1)) ee_mark_stmt(nt, parent, v, i, v[i].node, ss[q], 1, 1);
+  }
   unsigned char *ee_done = sp_xcalloc((size_t)n0 + 1, 1);
   for (int id = 0; id < n0; id++) {
     if (ee_done[id]) continue;
@@ -26201,7 +26213,8 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
       ee_mark_stmt(nt, parent, v, i, id, st, 0, ee_ahead(&v[i], st_ef == 2));
       if (ee_extends_enumerable(nt, st, 0) || ee_hook_extends_enumerable(nt, parent, st, 0))
         ee_note_enumerable(&v[i], st_ef == 2 && ee_args_enumerable(nt, st));
-      if (ee_sclass_owner(nt, parent, st) < 0) continue;
+      /* (a `class << self` statement of this body, whatever a parent map built before a pass moved it says) */
+      if (nt_kind(nt, st) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, st, "expression")) != NK_SelfNode) continue;
       int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, st, "body"), "body", &sn);
       /* (an include in the singleton's body is an extend at its point) */
       for (int q = 0; q < sn; q++) {

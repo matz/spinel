@@ -3554,13 +3554,13 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     k = fx_class_value(own->value);
     if (!k || k->is_module != is_module) fx_raise_not_kind(own, cname, is_module);
   } else if (scope == L.object) {
-    k = fx_builtin(cname);   /* reopen a builtin class */
+    k = fx_builtin_in(scope, name);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
   } else if (fx_kernel_cls(scope->cls_id)) {
     /* A class of the kernel nested in another one is no constant of
        scope: the kernel names it by its full name, as a read of the
        constant finds it (fx_const_read). The body reopens that class. */
-    k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
+    k = fx_builtin_in(scope, name);
   }
   /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
   if (k && k->cls_id < FX_CLS_BASE && !fx_fill && !k->is_module != !is_module)

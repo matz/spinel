@@ -124,6 +124,20 @@ with its `owner` (below).
   `file:line:col: message` lines the compile prints on stderr (where the
   column is 1-based, as an editor reads it; the JSON's is 0-based).
 
+With `--warn-conditional-def`, `diagnostics` also holds one record per
+definition the run decides (a method, a constant, a mixin, a visibility
+word or a class body that may not run once as the program loads), at the
+definition: `"kind":"conditional_def"`, `definition` its text (`def m`,
+`include`), `when` one of `condition`, `iterator`, `kept_block` (the
+block of a call that may keep it) and `later` (a method body, a lambda,
+a proc), and `why` the construct that holds it. The same warnings go to
+stderr during any compile:
+
+```
+spinel: app.rb:3:5: warning: `def area` runs only under a condition: the run decides what it defines, not the compiler
+spinel: app.rb:2:3: note: the `if` holds it
+```
+
 A plain compile says nothing about a widened slot. `--warn-widen` prints
 the same warnings on stderr during any compile, one per slot at the
 slot, in the form the other warnings take, and under each the *why*:

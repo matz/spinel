@@ -280,6 +280,15 @@ int elab_map_builds(const Compiler *c);
 long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
 void elab_dump(Compiler *c, FILE *out);
+/* --warn-conditional-def (analyze_elab.c): a definition the load phase may not run, or not as often as it is written,
+   as the record places it. node: the form (a def, an attr or visibility word, an alias, a mixin, a constant write, a
+   class body); what: its text; how: when it runs; why_line, why_col, why_file, why: what decides that (why NULL where
+   no one construct does). Lines are 1-based, columns 0-based. */
+typedef enum { CDH_COND, CDH_ITER, CDH_KEPT, CDH_LATER } CdWhen;
+typedef struct { int node, file, line, col, end_line, end_col, why_file, why_line, why_col; CdWhen how; char *what, *why; } CdWarn;
+extern CdWarn *g_cond_defs;
+extern int g_ncond_defs;
+void elab_note_conditional_defs(Compiler *c);   /* fills g_cond_defs, in source order, from the finished record */
 void elab_free(Compiler *c);
 void elab_note_method_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */

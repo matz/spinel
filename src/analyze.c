@@ -53220,6 +53220,7 @@ static void an_phase_desugar_register(Compiler *c) {
   prog_refuse_loads(c);
   an_work_step(c, "elab_const_keys", elab_const_keys);
   if (g_dump_load_record) { elab_dump(c, stdout); exit(0); }   /* the load phase's points, as the walk leaves them */
+  if (g_opt_warn_conditional_def) elab_note_conditional_defs(c);
   AN_STEP_V("expand_static_splat_args", expand_static_splat_args(c, 0, c->nt->count));
   AN_STEP_V("register_singleton_defs", register_singleton_defs(c));   /* def CONST.m / def x.m -> synthesized subclass */
   register_structs(c);

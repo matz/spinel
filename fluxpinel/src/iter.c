@@ -345,6 +345,26 @@ static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 1;
 }
 
+/* Methods which run the block on each element, build their answer from what it answers and change nothing,
+   so that enum_for stands for a call with no block */
+static int fx_blockless_name(const char *name) {
+  return FX_IS("partition") || FX_IS("group_by") || FX_IS("transform_keys") || FX_IS("transform_values");
+}
+
+static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
+  int own = FX_IS("transform_keys") || FX_IS("transform_values");
+  if (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r)))
+    return 0;
+  if (fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) return 0;
+  /* (an Enumerator of enum_for passes by an each of the program, and Enumerable's size calls size) */
+  if (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size"))) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
+  *out = fx_to_enum(r, 1, &sym);
+  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
+
 /* A collector with no block: an Enumerator over the elements that
    remembers the method, so that with_index, with_object and each collect
    as the method does (fx_seq_iter). */
@@ -574,6 +594,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if ((fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR)) &&
       fx_blockless_memo(r, name, argc, argv, out))
     return 1;
+  if (argc == 0 && fx_blockless(r, name, out)) return 1;
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyArray *a = fx_seq_array(r);
@@ -1592,6 +1613,8 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   sp_RbVal a = sp_box_poly_array(w.acc);
   SP_GC_ROOT_RBVAL(a);
   if (FX_IS("to_a") || FX_IS("entries")) { *out = a; return 1; }
+  /* (an Enumerator of these would be over the Array, not over r) */
+  if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
   /* each_with_index { } and its kin answer the receiver, as CRuby does;
      each_with_object answers the memo */
   sp_RbVal v = fx_send_b(a, FX_IS("each_entry") ? "each" : name, argc, argv, blk);
@@ -2049,7 +2072,8 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
               (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
       fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
     return 1;
-  if (!blk && fx_memo_chain(r, name, argc, argv, out)) return 1;
+  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+  if (blk && argc == 1 && FX_IS("with_object") && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {

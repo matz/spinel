@@ -55899,6 +55899,22 @@ static int cev_own_ivar_rec(const NodeTable *nt, int node, int no_procs,
   return 0;
 }
 
+/* Is node in a block or a proc that a call runs with another self, or may? */
+int node_in_rebound_block(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int blk = 0;   /* a block crossed, and no call since */
+  for (int from = node, up = par[node], hops = 0; up >= 0 && hops < 256; from = up, up = par[up], hops++) {
+    NodeKind k = nt_kind(nt, up);
+    if (nt_is_scope_owner_kind(k)) return 0;
+    if (nt_is_block_kind(k)) blk = 1;
+    if (k != NK_CallNode) continue;
+    if (blk && nt_ref(nt, up, "receiver") != from && cev_self_changing_block(nt, up) && !class_eval_on_body_self(c, up)) return 1;
+    blk = 0;
+  }
+  return 0;
+}
+
 int cev_body_has_own_ivar(Compiler *c, int body) {
   const NodeTable *nt = c->nt;
   if (body < 0) return 0;

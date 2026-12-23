@@ -832,13 +832,20 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
   return 0;
 }
 
+/* what an instance of a subclass of Fiber takes from the Fiber in it (fiber.c) */
+static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", "kill", "alive?", "storage", "storage=",
+                                                 "blocking?", "backtrace", "inspect", "to_s", NULL };
+
 /* Whether a builtin value answers a method, for respond_to?: a core
    method, a helper or a row of the generated table. It knows only the
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
   /* an instance of a subclass of Thread::Queue (fiber.c) */
-  if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
+  if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) == 4) {
+    for (int i = 0; fx_fibersub_names[i]; i++)
+      if (!strcmp(name, fx_fibersub_names[i])) return 1;
+  } else if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
     static const char *const qn[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
                                       "size", "length", "num_waiting", "clear", NULL };
     for (int i = 0; qn[i]; i++)

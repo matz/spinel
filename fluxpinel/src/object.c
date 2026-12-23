@@ -4577,7 +4577,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
 
 /* The builtin classes whose singleton methods (try_convert, sqrt, exist?) answer the same for a subclass */
 static int fx_inherit_singleton_ok(const char *cls) {
-  static const char *const ok[] = { "Array", "Hash", "IO", "File", "Dir", "Integer", "Random", "Regexp", NULL };
+  static const char *const ok[] = { "Array", "Hash", "IO", "File", "Dir", "Integer", "Random", "Regexp", "Fiber", NULL };
   for (int i = 0; ok[i]; i++)
     if (!strcmp(cls, ok[i])) return 1;
   return 0;
@@ -4813,7 +4813,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
        builtin part */
     int lazy = 0;
     for (const FxClass *s = k; s && !lazy; s = s->super) lazy = !strcmp(s->name, "Enumerator::Lazy") || !strcmp(s->name, "Enumerator::Chain");
-    /* a subclass of Thread::Queue holds a Queue of the runtime (fiber.c) */
+    /* a subclass of Thread::Queue or Fiber holds one of the runtime (fiber.c) */
     int qsub = fx_queue_kind(k) != 1;
     lazy |= qsub;
     /* Numeric keeps no state in its instance: an object of the program
@@ -4826,7 +4826,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
       if (init) fx_invoke_b(init, obj, argc, argv, blk);
-      else if (qsub) fx_queue_init(obj, argc, argv);
+      else if (qsub) fx_queue_init(obj, argc, argv, blk);
       else if (argc > 0)
         sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
     }

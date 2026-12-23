@@ -81,6 +81,8 @@ typedef struct {
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
   unsigned char bound_mod;    /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
                                  bound=1, FX_BOUND_CMP is Comparable#== (fx_comparable_eq); 0 otherwise */
+  sp_MethodDef defn;          /* the definition, which an alias shares: two Methods with one
+                                 id are ==, in the interpreter and as Hash keys of the runtime */
 } FxMethod;
 
 #define FX_DATA_TO_H_DATA 1
@@ -279,7 +281,8 @@ typedef struct {
 /* A Method value (obj.method(:name)), or an UnboundMethod
    (Mod.instance_method(:name), Method#unbind) when bm.unbound is set. It
    starts with a spinel sp_BoundMethod, so that the runtime hashes and
-   compares it by the receiver and the name, as a Hash key needs, and
+   compares it by the receiver and the definition (or the name of a
+   builtin method), as a Hash key needs, and
    names its class. Its fn is 0: Fluxpinel answers every call. m is the
    method of the program that the name found, or NULL for a builtin
    method, which a call sends by name. */

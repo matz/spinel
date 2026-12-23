@@ -6509,6 +6509,52 @@ static int fi_reaches(Compiler *c, int from, int target, unsigned char *seen,
   return fi_op_write_reaches(c, from, target, seen, cand, depth);
 }
 
+/* Every object has these, so a call of one never reaches method_missing */
+static int fi_every_object_answers(const char *nm) {
+  static const char *const names[] = { "respond_to?", "class", "nil?", "==", "!=", "!", "is_a?", "kind_of?", "equal?", "frozen?", "object_id", NULL };
+  for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+
+static int fi_is_method_missing(Compiler *c, int si) {
+  const Scope *m = &c->scopes[si];
+  return m->name && !m->is_cmethod && sp_streq(m->name, "method_missing");
+}
+
+/* A call on a boxed value, or of a name its receiver's class does not
+   define, dispatches to method_missing, an edge fi_callees does not list:
+   `k.to_sym` on a boxed k may call the program's method_missing. gcc may
+   inline any function of such a cycle, forced or not, and refuses
+   always_inline on the recursion. Does `from` reach `target` again through a
+   method_missing, over every method of the program? `seen` has two entries
+   per scope: reached before a method_missing, and after one. */
+static int fi_mm_reaches(Compiler *c, int from, int target, int via, unsigned char *seen, int depth) {
+  if (depth > 64) return 1;
+  if (seen[2 * from + via]) return 0;
+  seen[2 * from + via] = 1;
+  const NodeTable *nt = c->nt;
+  int calls[512]; int nc = 0;
+  fi_collect_calls(c, c->scopes[from].body, calls, &nc, 512, 0);
+  for (int i = 0; i < nc; i++) {
+    int cal[32]; int n2 = 0;
+    fi_callees(c, calls[i], cal, &n2, 32);
+    for (int j = 0; j < n2; j++) {
+      int v = via || fi_is_method_missing(c, cal[j]);
+      if (cal[j] == target && v) return 1;
+      if (fi_mm_reaches(c, cal[j], target, v, seen, depth + 1)) return 1;
+    }
+    int rcv = nt_ref(nt, calls[i], "receiver");
+    TyKind rt = rcv >= 0 ? repr_as_ty(c, rcv) : TY_UNKNOWN;
+    if (rcv < 0 || !(rt == TY_POLY || rt == TY_UNKNOWN || (ty_is_object(rt) && n2 == 0)) || fi_every_object_answers(nt_str(nt, calls[i], "name"))) continue;
+    for (int m = 0; m < c->nscopes; m++) {
+      if (!fi_is_method_missing(c, m)) continue;
+      if (m == target) return 1;
+      if (fi_mm_reaches(c, m, target, 1, seen, depth + 1)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* A body that runs its own loop is not a "small leaf": the call it saves is
    already negligible against the work inside, and absorbing a loop nest into a
    bigger function costs register allocation. Forcing those cost matmul 2x,
@@ -6674,14 +6720,22 @@ static void fi_build(Compiler *c) {
   if (ncand > 0 && ncand <= 2048) {
     unsigned char *seen = (unsigned char *)malloc((size_t)c->nscopes);
     g_fi_dseen = (unsigned char *)malloc((size_t)c->nscopes);
+    unsigned char *mm = NULL;
+    for (int si = 0; si < c->nscopes && !mm; si++)
+      if (fi_is_method_missing(c, si)) mm = (unsigned char *)malloc(2 * (size_t)c->nscopes);
     for (int si = 0; si < c->nscopes && seen && g_fi_dseen; si++) {
       if (!cand[si]) continue;
       memset(seen, 0, (size_t)c->nscopes);
       memset(g_fi_dseen, 0, (size_t)c->nscopes);
       if (fi_reaches(c, si, si, seen, cand, 0)) cand[si] = 0;   /* on a cycle */
+      if (cand[si] && mm) {
+        memset(mm, 0, 2 * (size_t)c->nscopes);
+        if (fi_mm_reaches(c, si, si, fi_is_method_missing(c, si), mm, 0)) cand[si] = 0;
+      }
     }
     free(seen);
     free(g_fi_dseen); g_fi_dseen = NULL;
+    free(mm);
   }
   else {
     for (int si = 0; si < c->nscopes; si++) cand[si] = 0;

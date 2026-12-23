@@ -14217,6 +14217,15 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
      the mismatched C type flow into the return. */
   else if (raises && !ty_is_untyped(g_cg.fn.ret_type))
     buf_printf(b, "({ (void)%s; %s; })", full, default_value_from_compiler(c, g_cg.fn.ret_type));
+  /* a tail yield is boxed as its join over every block is, where this inline's slot is its own block's
+     scalar (`def run = yield` with `run { next 5 if c; ... }` beside a block answering true or a String):
+     only a spliced block's value, which emit_spliced_block_value gives as the join's; a forwarded block's
+     (emit_forwarded_block_value) and a lowered yield's come at the slot's type already */
+  else if (nt_kind(c->nt, un) == NK_YieldNode && repr_as_ty(c, un) == TY_POLY && g_cg.fn.res.var &&
+           g_cg.yield.block_id >= 0 && !g_cg.yield.proc_ref && !g_cg.fn.current_scope_is_lowered &&
+           is_scalar_ret(g_cg.fn.res.ty) && !ty_is_nil_void_or_unknown(g_cg.fn.res.ty) && g_cg.fn.res.ty != TY_POLY &&
+           !g_cg.fn.res.poly)
+    emit_unbox_text(c, g_cg.fn.res.ty, full, b);
   else buf_puts(b, full);
   free(tmp.p);
 }

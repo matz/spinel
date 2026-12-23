@@ -44088,6 +44088,24 @@ static void refuse_deferred_splat_forwards(Compiler *c) {
 static int splat_printf_io(Compiler *c, int id, int r) {
   return infer_type(c, r) == TY_IO && io_reopen_class(c, id, "printf") < 0;
 }
+/* Does the class (or its class side) whose method makes the receiverless printf call id define printf, itself, on
+   its chain or in a module the chain mixes in? */
+static int splat_printf_own(Compiler *c, int id) {
+  const Scope *es = comp_scope_of(c, id);
+  if (!es || es->class_id < 0) return 0;
+  if (es->is_cmethod) return call_target(c, id, es->class_id, "printf", CT_CMETHOD, NULL) >= 0;
+  if (call_target(c, id, es->class_id, "printf", 0, NULL) >= 0) return 1;
+  for (int cur = es->class_id, d = 0; cur >= 0 && cur < c->nclasses && d < 64; cur = c->classes[cur].parent, d++) {
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &n);
+    for (int i = 0; i < n; i++) {
+      int mod = mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND ? elab_mixin_module(c, &mx[i]) : -1;
+      if (mod >= 0 && call_target(c, id, mod, "printf", 0, NULL) >= 0) return 1;
+    }
+    if (c->classes[cur].parent == cur) break;
+  }
+  return 0;
+}
 static void splat_printf_as_format(Compiler *c, int id, const int *argv, int argc, int sp_at) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver");
@@ -44095,6 +44113,9 @@ static void splat_printf_as_format(Compiler *c, int id, const int *argv, int arg
   /* (the builtin's: not a top-level printf of the program's, nor another receiver's) */
   int io = r >= 0 && !(nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL));
   if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0 : io && !splat_printf_io(c, id, r)) return;
+  /* (nor the printf of the class whose method makes the call, or of a module its chain mixes in:
+     `def go(...) = printf(...)`) */
+  if (r < 0 && splat_printf_own(c, id)) return;
   for (int k = 0; k < argc; k++)
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode || nt_kind(nt, argv[k]) == NK_BlockArgumentNode) return;
   int ex = nt_ref(nt, argv[sp_at], "expression");

@@ -2314,6 +2314,7 @@ static void emit_env_arity_err(Compiler *c, int id, int eac, const int *eav, con
 int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (emit_kernel_fn(c, id, recv, name, 1, b)) return 1;
   /* eval(string) / Kernel.eval(string): a hard AOT boundary (see helper). */
+  if (emit_text_eval_hole(c, id, b)) return 1;
   if (diagnose_eval_call(c, id)) return 1;
   /* Fiber[:k] / Fiber.current[:k] -> sp_Fiber_storage_get */
   if (recv >= 0 && argc == 1 && is_aref_name(name) && fiber_storage_recv(c, nt, recv)) {

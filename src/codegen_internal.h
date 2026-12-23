@@ -3821,6 +3821,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b);
 int str_pattern_always_wrong(Compiler *c, int node);
 int emit_boxed_recv_call(Compiler *c, int id, Buf *b);
 int diagnose_eval_call(Compiler *c, int id);
+int emit_text_eval_hole(Compiler *c, int id, Buf *b);
 int diagnose_unsupported_call(Compiler *c, int id);
 int cls_value_owns_name(Compiler *c, int id, const char *name);
 int diag_user_defines(Compiler *c, int id, const char *name);

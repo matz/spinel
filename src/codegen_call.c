@@ -28622,6 +28622,30 @@ static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* An instance_eval, class_eval or module_eval of a String only the run knows
+   has no compiled form: the call raises NotImplementedError where it runs,
+   after its operands. Under --defer-refusals the statement's own refusal
+   stands. */
+int emit_text_eval_hole(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (g_unsup.probe || defer_refusals_at(c, id) || !cplan_runtime_text_eval(c, id)) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  warn_unrouted_call(c, id, name);
+  TyKind ret = repr_of(c, id).as_ty;
+  int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
+  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
+  buf_puts(b, "\"NotImplementedError\", ({ ");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !order_operand_inert(c, id, recv, 1))
+    emit_missing_operand(c, recv, 0, b);
+  for (int k = 0; k < argc; k++)
+    if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  buf_printf(b, "\"spinel: %s of a String known only at run time is not supported\"; }))", name);
+  if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, ret));
+  return 1;
+}
+
 /* A mixin or define_method call a documented limit would refuse, in a method only a send of
    a computed name can call, or for a define_method a guess (comp_scope_only_sent) (cplan_late_mixin_why): the NotImplementedError
    of the limit's text, raised where the call runs, into b in a slot of the
@@ -29117,6 +29141,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;
   if (emit_reflection_hole(c, id, b)) return;
+  if (emit_text_eval_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {

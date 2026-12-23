@@ -1887,6 +1887,7 @@ CallPlan cplan_refuse(Compiler *c, int id);
 /* Does emit_call_object_arms resolve this extend / define_singleton_method
    call onto a compile-time singleton subclass (sg_activates / sg_resolved)? */
 int cplan_singleton_edit_resolved(Compiler *c, int id);
+int cplan_runtime_text_eval(Compiler *c, int id);
 
 /* Shared classifiers and reopen predicates used by both cplan_call_shape_why
    (CP_REFUSE) and the matching emitters so plan and emission cannot drift. */

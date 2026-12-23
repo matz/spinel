@@ -1,17 +1,11 @@
-{z: 2}
-{z: 2}
-{"b" => 3}
-{"b" => 3}
-{z: 2}
-{z: 2}
-{"b" => 3}
-{"b" => 3}
-"can't convert W to Hash (W#to_hash gives NilClass)"
-{a: 1}
-"can't convert W to Hash (W#to_hash gives Integer)"
-{a: 1}
-"cd"
-[2, 3]
-{r: 2}
-nil
-TypeError
+to_hash
+{b: 2}
+"can't convert Bad to Hash (Bad#to_hash gives Integer)"
+"no implicit conversion of None into Hash"
+"no implicit conversion of nil into Hash"
+"no implicit conversion of Integer into Hash"
+{b: 2}
+FrozenError
+to_hash
+{b: 2}
+1

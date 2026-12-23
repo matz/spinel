@@ -61,11 +61,15 @@ static const char *fx_rec_names(sp_PolyArray *names, int colon) {
 
 /* ---- the record classes ---- */
 
+static void fx_only_keyword(sp_PolyPolyHash *kw, sp_RbVal fk);   /* object.c */
+static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
+
 /* Struct.new(:a, :b, keyword_init: true) { body } and Data.define(:a, :b). */
 static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc, sp_RbVal *argv, const FxBlock *blk) {
   int kw_init = 0;
   if (argc > 0 && fx_is_kwhash(argv[argc - 1])) {
     sp_RbVal key = sp_box_sym(sp_sym_intern("keyword_init"));
+    if (kind == FX_REC_STRUCT) fx_only_keyword(sp_poly_as_poly_poly_hash(argv[argc - 1]), key);
     sp_RbVal ki = fx_send(argv[--argc], "[]", 1, &key);
     if (kind == FX_REC_STRUCT && ki.tag != SP_TAG_NIL) kw_init = sp_poly_truthy(ki) ? 1 : -1;
   }
@@ -96,8 +100,16 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
         sp_raise_cls("ArgumentError", sp_sprintf("duplicate member: %s", sp_sym_to_s(members[i])));
   }
   const char *cn = cname.tag == SP_TAG_NIL ? NULL : sp_poly_recv_s(cname, "new");
-  if (cn && (strchr(cn, ':') || !fx_const_path_p(cn)))
-    sp_raise_cls("NameError", sp_sprintf("identifier %s needs to be constant", cn));
+  if (cn && (strlen(cn) != sp_str_byte_len(cn) || strchr(cn, ':') || !fx_const_path_p(cn))) {
+    const char *msg = sp_str_concat3(SPL("identifier "), cn, SPL(" needs to be constant"));
+    SP_GC_ROOT_STR(msg);
+    free(members);
+    sp_raise_cls("NameError", sp_exc_msg_given(msg));
+  }
+  if (cn && super->frozen) {
+    free(members);
+    fx_raise_frozen(fx_class_box(super));
+  }
   FxClass *k = fx_class_anon(0, super, f ? f->cref : L.object);
   sp_RbVal kv = fx_class_box(k);
   SP_GC_ROOT_RBVAL(kv);

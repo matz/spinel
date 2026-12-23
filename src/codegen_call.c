@@ -19200,6 +19200,8 @@ static int class_answers_size(Compiler *c, int id, int ci) {
    size? Enumerable's blockless call answers an Enumerator with no size then. */
 static int enum_over_sizeless_obj(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver"), an = 0;
+  /* (a block's answer is no Enumerator of the call's; Struct#each counts the members) */
+  if (nt_ref(c->nt, id, "block") >= 0 || nt_int(c->nt, id, "struct_own_each", 0)) return 0;
   /* (a builtins/ copy, `__enum_group_by(ary)`, takes the Array first) */
   const int *av = recv < 0 && nt_str(c->nt, id, "name") && strncmp(nt_str(c->nt, id, "name"), "__enum_", 7) == 0
                 ? nt_call_args(c->nt, id, &an) : NULL;

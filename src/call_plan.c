@@ -27260,6 +27260,8 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
        own def stands in front of where nothing reaches it behind that def.) */
     if (s < 0 || c->scopes[s].is_transplanted_source || (!c->scopes[s].replaced && scope_is_shadowed(c, s))) {
       if (ver_always_shadowed(c, vs, nv, i) || (s < 0 && ver_copy_unmet(c, &vs[i], into, sg, name))) continue;
+      /* (nor is one of a method body that never runs, which the build may make no method of) */
+      if (s < 0 && elab_version_never_runs(c, &vs[i])) continue;
       /* (an instance method of Module, Class, Object or Kernel the program reopens, or a top-level def, behind a class's own class method
          of the name: a call on the class's side that meets none of the class's versions would reach it, and no
          call is made to it there, so it is no arm, and the entry the class's versions need is made) */

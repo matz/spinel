@@ -289,6 +289,7 @@ typedef struct {
   unsigned *kind_gen;
   int kind_count;
   int *kind_moved, nkind_moved, ckind_moved;
+  unsigned char *kind_dirty;   /* a noted node leaves or joins the kind: an ask of another kind leaves the notes */
   int kind_live;
   int **kind_retired, nkind_retired, ckind_retired;
   /* the strings an edit replaced (a string field's value or key, a type, a

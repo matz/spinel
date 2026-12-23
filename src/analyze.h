@@ -2198,6 +2198,7 @@ int curry_count_max(Compiler *c, int recv);
 int an_program_builds_methods(Compiler *c);   /* the program builds Method objects at all */
 int an_program_names_name_error(Compiler *c);   /* the program names NameError or NoMethodError */
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
+int an_program_names_path_exc(Compiler *c);   /* the program names LoadError, SyntaxError or ScriptError */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);

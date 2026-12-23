@@ -6650,10 +6650,10 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   /* Dir#seek answers itself; IO#seek answers 0. Keep either in a box. */
   if (sp_streq(name, "seek") && argc == 1 && an_program_makes_dir(c))
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-  /* an exception of the program defines #path: LoadError#path,
-     SyntaxError#path and the program's #path can be read from the same
-     receiver, so the result is boxed */
-  if (sp_streq(name, "path") && argc == 0 && exc_subclass_defines(c, "path"))
+  /* an exception of the program defines #path, or the program names
+     LoadError or SyntaxError: their #path and an IO's can be read from
+     the same receiver, so the result is boxed */
+  if (sp_streq(name, "path") && argc == 0 && (exc_subclass_defines(c, "path") || an_program_names_path_exc(c)))
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   static const AnPolyRule AN_POLY_IO_RULES[] = {
     { "read_nonblock",     0, APR_AC_ANY, 0,                          TY_STRING    },
@@ -12653,7 +12653,7 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
    ones sp_poly_exc_acc answers with a boxed value. */
 static int is_poly_exc_boxed_accessor(Compiler *c, int id, const char *name) {
   return (an_exc_um_reentry(id) && exc_um_only_acc(name)) || exc_own_acc(c, name) || sp_streq(name, "backtrace") || sp_streq(name, "result") || sp_streq(name, "errno") ||
-         sp_streq(name, "error_code") || sp_streq(name, "key") || sp_streq(name, "receiver") ||
+         sp_streq(name, "error_code") || sp_streq(name, "key") || sp_streq(name, "receiver") || sp_streq(name, "matchee") ||
          sp_streq(name, "args") || sp_streq(name, "private_call?") ||
          sp_streq(name, "signo") || sp_streq(name, "signm") ||
          sp_streq(name, "line") || sp_streq(name, "column") ||

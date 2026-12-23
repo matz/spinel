@@ -328,7 +328,7 @@ static int exc_poly_acc_known(Compiler *c, const char *m) {
     "message", "result", "errno", "error_code", "line", "column",
     "source_encoding_name", "destination_encoding_name", "source_encoding", "destination_encoding",
     "error_char", "error_bytes", "readagain_bytes", "incomplete_input?",
-    "key", "receiver", "args", "private_call?", "signo", "signm",
+    "key", "receiver", "matchee", "args", "private_call?", "signo", "signm",
     "backtrace", "cause", "full_message", "detailed_message", NULL
   };
   if (!m) return 0;

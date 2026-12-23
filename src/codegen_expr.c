@@ -3701,6 +3701,24 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   return 0;
 }
 
+/* The const_missing arms of node id (desugar_value_const_missing), each
+   ` if (sp_class_le(CLS, K)) _t<tr> = <its answer, boxed>; else`, the
+   nearest class first; the caller writes the miss after them */
+void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b) {
+  int na = 0;
+  const int *arms = nt_arr(c->nt, id, "cm_arms", &na);
+  for (int i = 0; i < na; i++) {
+    /* (the class as its constant reads: a builtin the program reopens is the builtin's value) */
+    int r = nt_ref(c->nt, arms[i], "receiver");
+    if (const_node_class_index(c, r) < 0) continue;
+    buf_printf(b, " if (sp_class_le(%s, ", cls);
+    emit_expr(c, r, b);
+    buf_printf(b, ")) _t%d = ", tr);
+    emit_boxed(c, arms[i], b);
+    buf_puts(b, "; else");
+  }
+}
+
 /* One row of builtin_const_table_fn: name nm of owner ow, answered where gate (a C condition) holds */
 static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gate, Buf *def) {
   Buf vb = {0, 0, 0};
@@ -4334,6 +4352,9 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           int no = builtin_owners_of_const(c, nm, ow, ot, 16, &bt);
           /* (a local every write of which assigns the one builtin, `x = Float`: its constant, at compile time) */
           const char *sb = no > 0 ? local_static_builtin(c, par_idc) : NULL;
+          int cm = 0;
+          nt_arr(nt, id, "cm_arms", &cm);
+          if (cm > 0) bt = TY_POLY;
           for (int i = 0; sb && i < no; i++) {
             if (!sp_streq(ow[i], sb)) continue;
             char qn[192];
@@ -4344,7 +4365,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
             emit_builtin_class_value(c, ecn ? ecn : qn, b);
             return 1;
           }
-          if (no > 0) {
+          if (no > 0 || cm > 0) {
             int tr = ++g_tmp;
             buf_printf(b, "({ sp_Class _t%d = ", tk);
             if (dr.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
@@ -4371,7 +4392,11 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
               buf_puts(b, ";");
               free(v.p);
             }
-            buf_printf(b, " else sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
+            if (no > 0) buf_puts(b, " else");
+            char tkn[24];
+            snprintf(tkn, sizeof tkn, "_t%d", tk);
+            emit_const_missing_arms(c, id, tkn, tr, b);
+            buf_printf(b, " sp_raise_cls(\"NameError\", _t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
                           "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))); _t%d; })",
                        tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk, tr);
             return 1;

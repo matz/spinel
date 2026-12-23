@@ -30333,19 +30333,21 @@ static int cdef_chain_branches(const NodeTable *nt, int top, int *out, int cap, 
    exactly one of the group's defs as a statement of its own? Then the name
    is defined whichever way the condition goes once the body has run. */
 static int cdef_group_exhaustive(const NodeTable *nt, const CondDef *g, int ng) {
-  enum { CDEF_MAX_BRANCHES = 64 };
-  int br[CDEF_MAX_BRANCHES + 1], closed = 0;
-  if (ng < 2 || ng > CDEF_MAX_BRANCHES || g[0].top < 0) return 0;
+  int closed = 0;
+  if (ng < 2 || g[0].top < 0) return 0;
   for (int k = 0; k < ng; k++)
     if (g[k].top != g[0].top || g[k].br < 0 || g[k].st != g[k].br) return 0;
-  int n = cdef_chain_branches(nt, g[0].top, br, ng + 1, &closed);
-  if (!closed || n != ng) return 0;
-  for (int i = 0; i < n; i++) {
+  /* (as many branches as the group has defs, and one more to tell a longer chain: no fixed ceiling, which would
+     read a long complete chain as an incomplete one) */
+  int *br = sp_xmalloc(sizeof(int) * (size_t)(ng + 1));
+  int n = cdef_chain_branches(nt, g[0].top, br, ng + 1, &closed), ok = closed && n == ng;
+  for (int i = 0; ok && i < n; i++) {
     int hits = 0;
     for (int k = 0; k < ng; k++) hits += g[k].br == br[i];
-    if (hits != 1) return 0;
+    ok = hits == 1;
   }
-  return 1;
+  free(br);
+  return ok;
 }
 
 /* Does class body cls reopen a builtin class (a top-level `class Array`)

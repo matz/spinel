@@ -1688,6 +1688,33 @@ static int poly_kind_arm_wanted(int id, TyKind k) {
   return g_arm.pd_skip != id || (k != TY_STRING && k != TY_POLY_ARRAY && k != TY_POLY_POLY_HASH);
 }
 
+/* The arm of call id for a value of kind k, held in _t<tv>, from k's row. Declined where the row refuses the call or
+   stages code ahead of the statement, which would run for every value, ahead of the tag test: the call is re-entered
+   then (poly_reentry_arm), its prelude inside its own arm. An operand is converted inside the arm for the same
+   reason, not held ahead of the call (ConvHold). */
+static int poly_row_arm(Compiler *c, int id, int recv, TyKind k, const char *name, int tv, Buf *b) {
+  char box[24]; snprintf(box, sizeof box, "_t%d", tv);
+  Buf rd; memset(&rd, 0, sizeof rd);
+  Buf pre; memset(&pre, 0, sizeof pre);
+  emit_unbox_text(c, k, box, &rd);
+  int sv_argov = g_argov.n;
+  volatile int ok = 0;
+  ArmProbe ap; arm_probe_begin(c, &ap, &pre);
+  g_conv.hold = NULL;
+  if (setjmp(g_unsup.recover) == 0) {
+    argov_reserve();
+    view_bind(recv, "%s", rd.p);
+    int fv = view_push_typed_face(c, recv, k, 0);
+    ok = emit_builtin_op_arm_boxed(c, id, recv, k, name, b) && pre.len == 0;
+    view_pop(c, fv);
+  }
+  else arm_probe_dropped(&ap);
+  arm_probe_end(c, &ap, ok);
+  view_unbind(sv_argov);
+  free(rd.p); free(pre.p);
+  return ok;
+}
+
 /* A boxed value of one of poly_row_kinds reaches a call no target of the program and
    no family of the boxed dispatch answers. CRuby calls the value's own
    method, and the typed receiver of that kind answers it from its row, so
@@ -1722,25 +1749,7 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
     int row = poly_kind_row(c, p->kind, name, argc, blk) != NULL;
     if (!row && !poly_kind_answers(c, p, name)) continue;
     Buf one; memset(&one, 0, sizeof one);
-    int ok = 0;
-    if (row) {
-      char box[24]; snprintf(box, sizeof box, "_t%d", tv);
-      Buf rd; memset(&rd, 0, sizeof rd);
-      emit_unbox_text(c, p->kind, box, &rd);
-      argov_reserve();
-      int slot = g_argov.n;
-      view_bind(recv, "%s", rd.p);
-      free(rd.p);
-      int fv = view_push_typed_face(c, recv, p->kind, 0);
-      /* (what an emitter stages ahead of the statement would run for every
-         value, ahead of the tag test: such a row is re-entered below, its
-         prelude inside its own arm) */
-      size_t pre = g_pre->len;
-      ok = emit_builtin_op_arm_boxed(c, id, recv, p->kind, name, &one) && g_pre->len == pre;
-      if (g_pre->len != pre) buf_erase(g_pre, pre, g_pre->len - pre);
-      view_pop(c, fv);
-      view_unbind(slot);
-    }
+    int ok = row && poly_row_arm(c, id, recv, p->kind, name, tv, &one);
     if (!ok) { free(one.p); memset(&one, 0, sizeof one); ok = poly_reentry_arm(c, id, p->kind, tv, &one); }
     if (ok) {
       buf_puts(&ab, "(");

@@ -1525,7 +1525,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
        has: fx_send_v finds it after this call, unless the receiver or its
        class has undefined the name */
     if (fx_object_fallback_ok(recv, name) &&
-        fx_table_get(&L.object->methods, fx_name_sym(name)))
+        fx_find_method(L.object, fx_name_sym(name)))
       return 0;
     /* a private method of Kernel that the receiver has no public method
        for: the caller knows whether the call can reach it (fx_send_v) */
@@ -1934,7 +1934,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      the receiver, which come first in its ancestors; a builtin class can
      have a class method of the name that Fluxpinel lacks (Time.at) */
   if (fx_object_fallback_ok(recv, name) &&
-      (m = fx_table_get(&L.object->methods, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
+      (m = fx_find_method(L.object, fx_name_sym(name))) && m->kind != FX_M_UNDEF) {
     if (recv.tag == SP_TAG_CLASS && fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0)) {
       if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
       fx_no_method(recv, name, FX_MISS_METHOD);

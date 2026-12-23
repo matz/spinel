@@ -16473,6 +16473,14 @@ int elab_autoload_shadow(Compiler *c, int id) {
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name) {
   return lr_reopen_answers(c, cls, name);
 }
+/* ...and may main's top level answer it, as a method every value has: by a
+   def there, or by a module it includes, in a block or under a condition too? */
+int elab_main_answers(Compiler *c, const char *name) {
+  if (!c->lrec || !c->lrec->recorded) return 1;
+  LrVers_ v = { c, name, NULL, 0, 0 };
+  LrWalker w = { .own = lr_ro_own, .mixin = lr_vv_mixin, .tail_end = LR_TAIL_N };
+  return lr_walk_one(c, &w, &v, LR_MAIN, 0, 0) != 0;
+}
 /* Does the program have a class for builtin slot (CORE_*) that the record
    holds as no reopening: made for its singleton (`def Integer.m`, `class <<
    Integer`) or for a method captured from it? elab_reopen_answers reads none

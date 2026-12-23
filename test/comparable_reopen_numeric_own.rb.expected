@@ -1,0 +1,38 @@
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+false
+2
+1
+false
+false
+1.5
+:cmp_clamp
+:cmp_between
+:cmp_clamp
+:cmp_between
+[:cmp_extra, false]
+[:cmp_extra, false]
+false
+false
+false
+false
+3
+[3, 2]
+3
+:cmp_gt
+false
+false

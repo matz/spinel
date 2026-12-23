@@ -1,6 +1,7 @@
-# OpenSSL::KDF.hkdf -- HKDF (RFC 5869) -- and OpenSSL::KDF.pbkdf2_hmac /
-# OpenSSL::PKCS5.pbkdf2_hmac -- PBKDF2 (RFC 8018), CRuby's spellings and keywords.
-# HKDF uses the package's raw HMAC. PBKDF2 uses libcrypto directly.
+# OpenSSL::KDF.hkdf -- HKDF (RFC 5869) -- OpenSSL::KDF.scrypt (RFC 7914) and
+# OpenSSL::KDF.pbkdf2_hmac / OpenSSL::PKCS5.pbkdf2_hmac -- PBKDF2 (RFC 8018),
+# CRuby's spellings and keywords. HKDF uses the package's raw HMAC. PBKDF2 and
+# scrypt use libcrypto directly.
 module OpenSSL
   module KDF
     class KDFError < OpenSSLError
@@ -51,10 +52,44 @@ module OpenSSL
       Native.pbkdf2(pass, salt, pbkdf2_int(iterations), pbkdf2_int(length), algo)
     end
 
+    # scrypt (RFC 7914). CRuby's keyword for the cost is `N`, a constant's
+    # name, which no parameter can have: the keywords are read from a Hash and
+    # checked here, with the messages a method's own keywords would give.
+    def self.scrypt(pass, **opts)
+      names = [:salt, :N, :r, :p, :length]
+      missing = names.reject { |name| opts.key?(name) }
+      unless missing.empty?
+        raise ArgumentError, "missing keyword#{"s" if missing.size > 1}: #{missing.map(&:inspect).join(", ")}"
+      end
+      unknown = opts.keys - names
+      unless unknown.empty?
+        raise ArgumentError, "unknown keyword#{"s" if unknown.size > 1}: #{unknown.map(&:inspect).join(", ")}"
+      end
+
+      pass = OpenSSL.send(:comparison_string, pass)
+      salt = OpenSSL.send(:comparison_string, opts[:salt])
+      # converted in this order, as CRuby does: the first bad one raises
+      cost = scrypt_int(opts[:N])
+      block = scrypt_int(opts[:r])
+      parallel = scrypt_int(opts[:p])
+      length = Native.long_arg(to_integer(opts[:length], "no implicit conversion from nil to integer"))
+      Native.scrypt(pass, salt, cost, block, parallel, length)
+    end
+
     def self.pbkdf2_int(value)
-      number = Native.int_arg(value)
-      return number unless number.nil?
-      raise TypeError, "no implicit conversion from nil to integer" if value.nil?
+      Native.int_arg(to_integer(value, "no implicit conversion from nil to integer"))
+    end
+    private_class_method :pbkdf2_int
+
+    def self.scrypt_int(value)
+      Native.uint64_arg(to_integer(value, "no implicit conversion of nil into Integer"))
+    end
+    private_class_method :scrypt_int
+
+    # An Integer or a Float as it is, another object by its to_int.
+    def self.to_integer(value, nil_message)
+      return value if ::Integer === value || ::Float === value
+      raise TypeError, nil_message if value.nil?
       unless value.respond_to?(:to_int, true)
         kind = true.equal?(value) || false.equal?(value) ? value.inspect : value.class
         raise TypeError, "no implicit conversion of #{kind} into Integer"
@@ -63,9 +98,9 @@ module OpenSSL
       unless ::Integer === converted
         raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{converted.class})"
       end
-      Native.int_arg(converted)
+      converted
     end
-    private_class_method :pbkdf2_int
+    private_class_method :to_integer
   end
 
   # CRuby's older spelling of the same derivation: positional arguments, the

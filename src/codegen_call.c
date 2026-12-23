@@ -2506,7 +2506,8 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
           LocalVar *kp = e >= 0 ? scope_local(ks, kpn) : NULL;
           TyKind kpt = kp ? kp->type : TY_POLY;
           if (e >= 0 && !ty_is_untyped(kpt) && kw->kwty[e] != TY_POLY &&
-              kw->kwty[e] != TY_UNKNOWN && kpt != kw->kwty[e]) incompat8 = 1;
+              kw->kwty[e] != TY_UNKNOWN && kpt != kw->kwty[e] &&
+              !(kpt == TY_BIGINT && kw->kwty[e] == TY_INT)) incompat8 = 1;
           continue;
         }
         LocalVar *pp = kpn ? scope_local(ks, kpn) : NULL;
@@ -8921,6 +8922,11 @@ static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const Poly
     /* a String keyword the arm holds as the shared handle */
     else if (at == TY_STRING && kpt_h)
       emit_poly_kw_handle(kw, e_found, tn, pa);
+    /* an Integer into a keyword that also takes a Bignum is made one, and held */
+    else if (kpt == TY_BIGINT && at == TY_INT) {
+      buf_printf(pa, "sp_bigint_new_int(%s)", tn);
+      effect = AA_ROOT;
+    }
     else { emit_obj_upcast_prefix(c, kpt, at, pa); buf_puts(pa, tn); }
   }
   else effect = AA_MISSING;  /* Use the same default path as a positional. */

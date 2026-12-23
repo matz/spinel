@@ -29513,6 +29513,13 @@ static void anc_cell_test(Compiler *c, int cell, char *out, size_t cap) {
   if (gh.r.as_ty == TY_INT) snprintf(out, cap, "gv_%s==1", name + 1);
   else if (gh.r.as_ty == TY_POLY) snprintf(out, cap, "sp_poly_eq(gv_%s,sp_box_int(1LL))", name + 1);
 }
+/* The C test that a conditional mixin's cell says it ran; 1 where the plan
+   dropped the cell, so the mixin counts as run */
+void emit_mixin_cell_test(Compiler *c, int cell, Buf *b) {
+  char t[96];
+  anc_cell_test(c, cell, t, sizeof t);
+  buf_puts(b, t[0] ? t : "1");
+}
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b) {
   int stack_cells[64], *cells = stack_cells;
   int nc = cplan_extend_guard_cells(c, cls, mod, stack_cells, 64);

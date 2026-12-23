@@ -2542,7 +2542,18 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
     sp_PolyArray_push(out, *fx_local(f, n, ((const pm_required_parameter_node_t *)ps->posts.nodes[i])->name, 0));
   /* **rest, then the keywords with their current values, which replace its
      entries, as CRuby orders them */
-  if (!ps->keywords.size && !kr) return NULL;
+  if (!ps->keywords.size && !kr) {
+    /* the flagged Hash of a ruby2_keywords method is the keywords again */
+    if (!fx_r2k_used || !ps->rest || ps->posts.size || !out->len || !fx_r2k_flagged(out->data[out->len - 1])) return NULL;
+    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    if (sp_poly_length(kv) == 0) {
+      out->len--;
+      return NULL;
+    }
+    out->data[out->len - 1] = kv;
+    sp_gc_wb(out);
+    return kv.v.p;
+  }
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   sp_RbVal kwrest = sp_box_nil();

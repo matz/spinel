@@ -12098,6 +12098,10 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
        reading NilClass (#3395). */
     if (enumerable_recv && is_each_walk_or_with_index(name))
       { *out = rt; return 1; }
+    /* (an empty `[]` whose element type nothing has told yet: the walk answers that Array, which is an Array
+       whatever its kind, and a parameter it is handed is bound to it, `f([].each { |z| z })`) */
+    if (rt == TY_UNKNOWN && is_each_walk_or_with_index(name) && is_empty_array_literal(nt, recv, nt->count))
+      { *out = TY_POLY_ARRAY; return 1; }
     /* A poly receiver answers `each` with itself, exactly as the typed kinds
        do -- that is the receiver's own type, so claiming it says nothing the
        receiver did not already say. Left UNKNOWN, a chained

@@ -1525,8 +1525,14 @@ module Net
     end
     private :send_entity
 
+    # A constant, not a literal in the signature: where some caller hands the
+    # request classes a Hash of mixed keys, the literal widened with them and
+    # the parameter did not, and every one-argument delete was refused.
+    DELETE_HEADERS = { "Depth" => "Infinity" }.freeze
+    private_constant :DELETE_HEADERS
+
     # Sends Depth: Infinity unless headers are given, as in CRuby.
-    def delete(path, headers = { "Depth" => "Infinity" })
+    def delete(path, headers = DELETE_HEADERS)
       request(Delete.new(path, headers))
     end
 

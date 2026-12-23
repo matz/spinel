@@ -5926,8 +5926,25 @@ static int an_index_nil_replaced(Compiler *c, int id) {
   return 0;
 }
 
+/* Is call id a Hash literal's replace(obj) whose obj.to_hash answers a Hash
+   of another kind than the literal ({a: 1}.replace(o), o.to_hash =
+   {"b" => 2})? The row reads only obj's own kind, an object, and kept the
+   literal's, which could not hold the pairs. Only a literal: a receiver
+   held elsewhere is replaced in place and returned, as it is. */
+static int an_replace_to_hash_other(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0 || argc != 1 || nt_kind(nt, recv) != NK_HashNode) return 0;
+  TyKind at = infer_type(c, argv[0]), rt = infer_type(c, recv);
+  if (!ty_is_object(at) || !ty_is_hash(rt)) return 0;
+  int hmi = cplan_implied_target(c, id, argv[0], ty_object_class(at), "to_hash", 0, NULL);
+  TyKind hr = hmi >= 0 ? (TyKind)c->scopes[hmi].ret : TY_UNKNOWN;
+  return ty_is_hash(hr) && hr != rt;
+}
 int an_bop_facts(Compiler *c, const BuiltinOp *op, int id) {
   return (g_promote_mode ? BOPX_PROMOTE : 0) |
+         (op->result == BOPR_HASH_REPLACE && an_replace_to_hash_other(c, id) ? BOPX_TO_HASH_OTHER : 0) |
          (op->result == BOPR_ARRAY_TUPLES && an_blockless_tuples_kept(c, id) ? BOPX_KEPT : 0) |
          (op->result == BOPR_ARRAY_INDEX && an_int_nil_sensitive_use(c) && !an_index_nil_replaced(c, id) ? BOPX_BOXED_USE : 0);
 }

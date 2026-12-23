@@ -2422,6 +2422,7 @@ typedef struct LrChain {
 } LrChain;
 
 static LrClass *lr_class(LoadRecord *r, int cls);
+static const char *lr_record_root(Compiler *c, int cls);
 static int lr_super(Compiler *c, int cls);
 static int lr_chain_bound(Compiler *c);
 static int lr_mixin_class(Compiler *c, LrMixin *m);
@@ -14870,10 +14871,14 @@ static int lr_super(Compiler *c, int cls) {
   LrClass *k = lr_class(c->lrec, cls);
   if (k && k->has_sup && lr_later(c, &k->sup, k->sup_ref) >= 0) return k->sup;   /* the record's, which it has while it is made */
   if (c->classes[cls].parent >= 0) return c->classes[cls].parent;
-  /* (a Struct.new or Data.define class: Struct or Data, where the program reopens it) */
-  if (c->classes[cls].is_struct || c->classes[cls].is_data) {
-    int b = comp_core_class(c, c->classes[cls].is_data ? CORE_DATA : CORE_STRUCT);
-    if (b >= 0 && b != cls && !c->classes[b].is_struct && !c->classes[b].is_data) return b;
+  /* (a Struct.new or Data.define class: Struct or Data, where the program reopens it; the definition says
+     so ahead of is_struct, which is set once the walk is done, and is read only where one is reopened) */
+  int st = comp_core_class(c, CORE_STRUCT), da = comp_core_class(c, CORE_DATA);
+  if (st >= 0 || da >= 0) {
+    int rec = c->classes[cls].is_struct || c->classes[cls].is_data;
+    const char *root = rec ? NULL : lr_record_root(c, cls);
+    int b = c->classes[cls].is_data || (root && root[0] == 'D') ? da : st;
+    if ((rec || root) && b >= 0 && b != cls && !c->classes[b].is_struct && !c->classes[b].is_data) return b;
   }
   return comp_class_is_module(c, &c->classes[cls]) ? LR_UNKNOWN_CLASS : LR_MAIN;
 }

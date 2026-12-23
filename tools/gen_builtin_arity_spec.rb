@@ -248,7 +248,8 @@ CLASS_TARGETS = {
 # harmless to call, so the run also probes them and aborts unless the probe
 # finds no count to enforce, which catches a future check in them.
 #   Hash.[], Array.[], Regexp.union  variadic constructors, nothing to enforce
-CLASS_UNCOUNTED = { "Hash" => %w[[]], "Array" => %w[[]], "Regexp" => %w[union] }
+#   File.join                        any number of path parts
+CLASS_UNCOUNTED = { "Hash" => %w[[]], "Array" => %w[[]], "Regexp" => %w[union], "File" => %w[join] }
 # CLASS_UNCOUNTED_UNCALLED rows are the same, for names the probe cannot
 # call: the [[:rest]] parameters check is all there is for them. Without the
 # row a class value that may be nil (`k = Fiber; k = nil if c; k.yield(5)`)

@@ -26725,6 +26725,17 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     LocalVar *ep = scope_local(&c->scopes[emi], c->scopes[emi].pnames[0]);
     if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
   }
+  /* So is the eql? of a class with a #hash of its own, the Hash key idiom: a
+     Hash, a uniq or a Set compares a key of it with whatever key has its
+     hash (`[+"abc", k].uniq` calls k.eql?("abc")), whatever the calls the
+     program writes pass. */
+  for (int k = 0; k < c->nclasses; k++) {
+    int emi = cplan_op_hook(c, k, "eql?", 1).mi;
+    if (emi < 0 || c->scopes[emi].nparams < 1 || c->scopes[emi].rest_idx == 0 ||
+        cplan_op_hook(c, k, "hash", 0).mi < 0) continue;
+    LocalVar *ep = scope_local(&c->scopes[emi], c->scopes[emi].pnames[0]);
+    if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
+  }
   changed |= bind_case_eqq_subjects(c, &changed, &any);
   changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);

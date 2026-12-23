@@ -25729,6 +25729,18 @@ static void env_box_arm(Compiler *c, int id, int rv, const char *bound, Buf *b) 
   else buf_printf(b, "({ %s%s; })", tpre.p, tval.p ? tval.p : "0");
   free(tpre.p); free(tval.p);
 }
+/* does the call, emitted on the receiver as `bound` reads it, only raise? Its prelude is dropped */
+static int env_box_only_raises(Compiler *c, int id, int rv, const char *bound) {
+  Buf pre = {0}, val = {0};
+  CgPre sv_pre = cg_pre_enter(&pre, 0);
+  int mk = bound ? view_bind(rv, "%s", bound) : -1;
+  emit_call(c, id, &val);
+  if (bound) view_unbind(mk);
+  cg_pre_leave(sv_pre);
+  int raises = val.p && strncmp(past_open_parens(val.p), "sp_raise", 8) == 0;
+  free(pre.p); free(val.p);
+  return raises;
+}
 static int env_box_str_key_arg(Compiler *c, int id, const char *nm) {
   static const char *const K[] = { "key?", "has_key?", "include?", "member?", "[]", "fetch", "delete", "assoc", "key", NULL };
   int named = 0;
@@ -25773,9 +25785,17 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
     CgPre sv_pre = cg_pre_enter(&opre, 0);
     emit_call(c, id, &ob);
     cg_pre_leave(sv_pre);
-    int raise_only = (!opre.p || !*opre.p) && ob.p && strncmp(past_open_parens(ob.p), "sp_raise", 8) == 0;
+    int raise_only = ob.p && strncmp(past_open_parens(ob.p), "sp_raise", 8) == 0;
+    int held = raise_only && opre.p && *opre.p;
+    /* a raise behind a prelude (a Hash face's conversion) is the call as it stands too, when ENV's arm raises */
+    if (held) {
+      char probe[32];
+      snprintf(probe, sizeof probe, "_t%d", ++g_tmp);
+      raise_only = env_box_only_raises(c, id, rv, probe);
+    }
     if (raise_only) {
-      buf_puts(b, ob.p);
+      if (held) emit_call(c, id, b);
+      else buf_puts(b, ob.p);
       free(ob.p); free(opre.p); free(rb.p);
       g_env_read_skip = sv;
       return 1;

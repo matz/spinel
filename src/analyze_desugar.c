@@ -32312,6 +32312,43 @@ int desugar_feature_hook_removes(Compiler *c) {
     nt_node_set_int(nt, id, "feat_rm_mark", 1);
     done++;
   }
+  /* An `extend` statement of a module's body, where the program defines a feature hook as an instance method a
+     module can give: a mark after it, `$__spinel_featextN = true`, which tells an include whose hook the extend
+     may give it, which the record cannot place (the extend under a condition, or the module opened under one),
+     whether the extend ran (lr_feat_left_raise) */
+  int hooks = 0;
+  int ndefs = 0;
+  const int *defs = nt_nodes_of_kind(nt, NK_DefNode, &ndefs);
+  for (int i = 0; i < ndefs && !hooks; i++) {
+    const char *dn = nt_str(nt, defs[i], "name");
+    hooks = nt_ref(nt, defs[i], "receiver") < 0 && dn &&
+            (sp_streq(dn, "append_features") || sp_streq(dn, "prepend_features") || sp_streq(dn, "extend_object"));
+  }
+  for (int i = 0; hooks && i < cnt; i++) {
+    int id = calls[i], ac = 0, rv = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "extend") || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0) continue;
+    nt_call_args(nt, id, &ac);
+    if (ac < 1) continue;
+    if (!par) { par = nt_parents(nt); np = nt->count; }
+    int st = par && id < np ? par[id] : -1, fr = st;
+    while (fr >= 0 && fr < np && !nt_is_class_mod_def_kind(nt_kind(nt, fr)) && nt_kind(nt, fr) != NK_SingletonClassNode &&
+           !nt_is_block_kind(nt_kind(nt, fr)) && nt_kind(nt, fr) != NK_LambdaNode) fr = par[fr];
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || fr < 0 || nt_kind(nt, fr) != NK_ModuleNode) continue;
+    char mark[48];
+    snprintf(mark, sizeof mark, "$__spinel_featext%d", id);
+    int bn = 0;
+    const int *b = nt_arr(nt, st, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), m = 0;
+    for (int q = 0; q < bn; q++) {
+      nb[m++] = b[q];
+      if (b[q] == id) nb[m++] = ast_gvar_write(nt, mark, nt_new_node(nt, "TrueNode"));
+    }
+    nt_node_set_arr(nt, st, "body", nb, m);
+    free(nb);
+    nt_node_set_int(nt, id, "feat_ext_mark", 1);
+    done++;
+  }
   free(calls);
   return done;
 }

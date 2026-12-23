@@ -3395,6 +3395,12 @@ static int fx_is_any_range(sp_RbVal v) {
          (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE);
 }
 
+/* The same, with a Range of Times or of other objects. */
+static int fx_is_overlap_range(sp_RbVal v) {
+  return fx_is_any_range(v) || (v.tag == SP_TAG_OBJ && v.v.p &&
+                                (v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE));
+}
+
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_range_cmp(sp_RbVal a, sp_RbVal b) {
   sp_RbVal c = fx_send(a, "<=>", 1, &b);
@@ -3412,7 +3418,7 @@ static int fx_range_empty(sp_RbVal b, sp_RbVal e, int excl) {
 /* Range#overlap?: neither Range is empty, and each begins before the
    other ends. */
 static sp_RbVal fx_range_overlap(sp_RbVal r, sp_RbVal o) {
-  if (!fx_is_any_range(o))
+  if (!fx_is_overlap_range(o))
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_poly_class_name(o)));
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(o);
@@ -3469,7 +3475,8 @@ static sp_RbVal fx_range_cover_range(sp_RbVal r, sp_RbVal o) {
     return sp_box_bool(0);
   if (ob.tag != SP_TAG_NIL && oe.tag != SP_TAG_NIL && fx_range_empty(ob, oe, ox)) return sp_box_bool(0);
   if (ob.tag != SP_TAG_NIL && !fx_range_covers(b, e, x, ob)) return sp_box_bool(0);
-  if (e.tag == SP_TAG_NIL) return sp_box_bool(1);
+  /* (3...nil).cover?(3..nil): two endless Ranges compare by exclude_end? */
+  if (e.tag == SP_TAG_NIL) return sp_box_bool(oe.tag != SP_TAG_NIL || !x || ox);
   int c = fx_range_cmp(e, oe);
   if (c == 2) return sp_box_bool(0);
   if (x == ox) return sp_box_bool(c >= 0);
@@ -3484,13 +3491,13 @@ static sp_RbVal fx_range_cover_range(sp_RbVal r, sp_RbVal o) {
 }
 
 static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc == 1 && FX_IS("overlap?") && fx_is_any_range(r)) {
+  if (argc == 1 && FX_IS("overlap?") && fx_is_overlap_range(r)) {
     *out = fx_range_overlap(r, argv[0]);
     return 1;
   }
   /* cover?(range) with a side that is not an Integer; an Integer Range
      given an Integer Range takes the path below */
-  if (argc == 1 && FX_IS("cover?") && fx_is_any_range(r) && fx_is_any_range(argv[0]) &&
+  if (argc == 1 && FX_IS("cover?") && fx_is_overlap_range(r) && fx_is_overlap_range(argv[0]) &&
       !(fx_is_range(r) && fx_is_range(argv[0]) && !((const sp_Range *)r.v.p)->fe &&
         !((const sp_Range *)argv[0].v.p)->fe)) {
     *out = fx_range_cover_range(r, argv[0]);
@@ -3557,7 +3564,7 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     const sp_Range *o = (const sp_Range *)argv[0].v.p;
     sp_int olast = o->excl ? o->last - 1 : o->last;
     int lo = g->nobeg || (!o->nobeg && o->first >= g->first);
-    int hi = g->noend || (!o->noend && olast <= last);
+    int hi = g->noend ? !(o->noend && g->excl && !o->excl) : !o->noend && olast <= last;
     *out = sp_box_bool(lo && hi && (o->nobeg || o->noend || o->first <= olast));
     return 1;
   }

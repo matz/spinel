@@ -5323,6 +5323,7 @@ extern SP_TLS const char *sp_pending_exc_name;
 SP_TLS const char *sp_pending_exc_name;
 #endif
 SP_COLD void sp_exc_stage_name(const char *nm);
+SP_COLD void sp_exc_stage_name_str(const char *nm);
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */

@@ -12372,6 +12372,7 @@ typedef struct {
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
   int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
   int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
+  signed char *class_name_kept;   /* 0 unasked, 1 `class` and `name` are Ruby's own for a literal, -1 not; NULL: not asked here */
 } PreNtCtx;
 
 static int pre_nt_is_core_op_owner(const char *nm) {
@@ -12461,6 +12462,95 @@ static const char *pre_nt_const_name(NodeTable *nt, int id, int allow_bare) {
   return NULL;
 }
 
+/* The classes and modules a literal's `class`, and that class's `name`, are
+   looked up through. */
+static int pre_nt_on_literal_chain(const char *nm) {
+  static const char *const k[] = { "BasicObject", "Object", "Kernel", "Module", "Class", "Comparable", "Enumerable",
+    "Numeric", "Integer", "Float", "String", "Symbol", "Array", "Hash", "NilClass", "TrueClass", "FalseClass",
+    "Range", "Regexp", NULL };
+  for (int i = 0; nm && k[i]; i++) if (sp_streq(nm, k[i])) return 1;
+  return 0;
+}
+
+/* Does a write of `class` or `name` at node `id` reach a literal? One in the
+   body of a class or module of the program's own does not, unless a module
+   is mixed into a core class; a top-level `name` is behind Module#name. */
+static int pre_nt_write_reaches_literal(NodeTable *nt, int id, const char *mn, int core_mixed) {
+  if (!mn || (!sp_streq(mn, "class") && !sp_streq(mn, "name"))) return 0;
+  int on = nt_kind(nt, id) == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+  if (on >= 0 && nt_kind(nt, on) != NK_SelfNode) return pre_nt_on_literal_chain(pre_nt_const_name(nt, on, 1));
+  const int *par = nt_parents(nt);
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BlockNode || pk == NK_SingletonClassNode) return 1;
+    if (pk == NK_ClassNode) return pre_nt_on_literal_chain(class_def_name(nt, p));
+    if (pk == NK_ModuleNode) return pre_nt_on_literal_chain(class_def_name(nt, p)) || (core_mixed && on < 0);
+  }
+  return sp_streq(mn, "class");
+}
+
+static int pre_nt_class_name_kept(NodeTable *nt, const PreNtCtx *ctx) {
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
+      continue;
+    NodeKind k = nt_kind(nt, id);
+    int hit = 0;
+    if (k == NK_DefNode) hit = pre_nt_write_reaches_literal(nt, id, nt_str(nt, id, "name"), ctx->core_mixed);
+    else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      hit = nn >= 0 && pre_nt_write_reaches_literal(nt, id, nt_str(nt, nn, "value"), ctx->core_mixed);
+    }
+    else if (k == NK_UndefNode) {
+      int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+      for (int i = 0; i < un; i++) hit |= pre_nt_write_reaches_literal(nt, id, nt_str(nt, uv[i], "value"), ctx->core_mixed);
+    }
+    else if (k == NK_CallNode) {
+      int ac = 0, via = 0;
+      const int *av = call_args(nt, id, &ac);
+      const char *cn = call_sent_name(nt, id, &via);
+      if (cn && (sp_streq(cn, "attr") || sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_accessor") ||
+                 sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") || sp_streq(cn, "undef_method") ||
+                 sp_streq(cn, "remove_method") || sp_streq(cn, "define_singleton_method"))) {
+        int attr = strncmp(cn, "attr", 4) == 0;
+        for (int i = via; i < (attr ? ac : ac > via ? via + 1 : ac); i++)
+          hit |= pre_nt_write_reaches_literal(nt, id, vis_arg_name(nt, av[i]), ctx->core_mixed);
+        /* `Integer.define_singleton_method(:name)`, or of a name read at run time */
+        const char *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
+        if (sp_streq(cn, "define_singleton_method") && pre_nt_on_literal_chain(rn) &&
+            (ac <= via || !vis_arg_name(nt, av[via]) || sp_streq(vis_arg_name(nt, av[via]), "name") ||
+             sp_streq(vis_arg_name(nt, av[via]), "class"))) hit = 1;
+      }
+    }
+    if (hit) return 0;
+  }
+  return 1;
+}
+
+/* The class name of a literal, or NULL for a node that is not one (an Array
+   or Hash with elements runs them, so only the empty ones count). */
+static const char *pre_nt_literal_class(NodeTable *nt, int id) {
+  while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, id, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    id = bn == 1 ? bb[0] : -1;
+  }
+  if (id < 0) return NULL;
+  int n = 0;
+  switch (nt_kind(nt, id)) {
+    case NK_IntegerNode: return "Integer";
+    case NK_FloatNode: return "Float";
+    case NK_StringNode: return "String";
+    case NK_SymbolNode: return "Symbol";
+    case NK_NilNode: return "NilClass";
+    case NK_TrueNode: return "TrueClass";
+    case NK_FalseNode: return "FalseClass";
+    case NK_RegularExpressionNode: return "Regexp";
+    case NK_ArrayNode: nt_arr(nt, id, "elements", &n); return n ? NULL : "Array";
+    case NK_HashNode: nt_arr(nt, id, "elements", &n); return n ? NULL : "Hash";
+    default: return NULL;
+  }
+}
+
 static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, Mv *out, int *used_const, int depth) {
   if (id < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -12533,6 +12623,23 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       if (nt_ref(nt, id, "block") >= 0) return 0;
       if (ctx->core_ops_reopened) return 0;
       const char *op = nt_str(nt, id, "name");
+      /* `1.class.name`: the literal's class, unless the program writes `class` or `name` */
+      int klass = nt_ref(nt, id, "receiver"), nac = 0;
+      call_args(nt, id, &nac);
+      if (ctx->class_name_kept && op && sp_streq(op, "name") && nac == 0 && !nt_safe_nav(nt, id) &&
+          klass >= 0 && nt_kind(nt, klass) == NK_CallNode && nt_str(nt, klass, "name") &&
+          sp_streq(nt_str(nt, klass, "name"), "class") && nt_ref(nt, klass, "block") < 0) {
+        int kac = 0;
+        call_args(nt, klass, &kac);
+        const char *cn = kac == 0 ? pre_nt_literal_class(nt, nt_ref(nt, klass, "receiver")) : NULL;
+        if (cn) {
+          if (!*ctx->class_name_kept) *ctx->class_name_kept = pre_nt_class_name_kept(nt, ctx) ? 1 : -1;
+          if (*ctx->class_name_kept < 0) return 0;
+          *used_const = 1;
+          *out = (Mv){ .k = MV_STR, .s = (char *)cn, .slen = strlen(cn) };
+          return 1;
+        }
+      }
       if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
       int recv = nt_ref(nt, id, "receiver");
       int ac = 0; const int *av = call_args(nt, id, &ac);
@@ -13232,6 +13339,7 @@ static int pre_nt_in_def_block(NodeTable *nt, int id) {
 
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
+  ctx->class_name_kept = NULL;
   ctx->allow_engine = 1;
   ctx->allow_platform = sp_pre_target_platform_known();
   ctx->allow_version = 1;
@@ -13417,6 +13525,7 @@ int desugar_engine_branches(Compiler *c) {
     }
   }
   PreNtCtx pctx;
+  signed char class_name_kept = 0;
   pre_nt_scan_ctx(nt, n0, &pctx);
   if (pre_nt_fold_cli_defined_guards(nt, n0, in_pat, in_bo, &pctx)) {
     changed = 1;
@@ -13424,6 +13533,7 @@ int desugar_engine_branches(Compiler *c) {
     free((void *)pctx.match_hot);
     pre_nt_scan_ctx(nt, n0, &pctx);
   }
+  pctx.class_name_kept = &class_name_kept;
   int eng = pctx.allow_engine, ver = pctx.allow_version;
   /* every guard is decided against the load record as the first question
      finds it: a fold rewrites a predicate and moves no statement, and a

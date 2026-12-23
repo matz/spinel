@@ -561,8 +561,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     neither, the `ruby` of `PATH` tells its `Gem.path`, once. The search
     reads `gems/NAME-VERSION/lib` of each directory, and takes the newest
     version that has the file. The lib directory joins `$LOAD_PATH`, so
-    the other files of the gem load from it. The search reads no gemspec
-    and no Gemfile. A binary of `xpin compile` does not search: the
+    the other files of the gem load from it. For a file that no
+    `lib` has, the search takes the require paths of each gem from the
+    `# stub:` line of its gemspec (`lib/concurrent-ruby`). The search reads
+    no Gemfile. A binary of `xpin compile` does not search: the
     build finds the gems, and the binary has their files (section
     3.3.21).
   - Any other name is a LoadError. spinel refuses it at compile time under

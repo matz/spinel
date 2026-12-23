@@ -993,6 +993,75 @@ static int fx_gem_version_cmp(const char *a, const char *b) {
   return 0;
 }
 
+static const char *fx_gem_roots(void);
+
+/* The gems whose require paths are not lib alone, from the second line of
+   each gemspec, which RubyGems writes on install:
+     # stub: concurrent-ruby 1.3.5 ruby lib/concurrent-ruby
+   A NUL separates the paths. Read once, at the first name that no lib
+   directory has. */
+typedef struct { char *dir, *path; } FxGemPath;   /* ROOT/gems/NAME-VERSION, lib/concurrent-ruby */
+static FxGemPath *fx_gem_paths;
+static int fx_ngem_paths = -1;
+
+static void fx_gem_paths_read(const char *root, int rn, const char *sub) {
+  char specs[PATH_MAX], file[PATH_MAX];
+  if ((size_t)snprintf(specs, sizeof specs, "%.*s/specifications%s", rn, root, sub) >= sizeof specs) return;
+  DIR *d = opendir(specs);
+  for (struct dirent *e; d && (e = readdir(d));) {
+    size_t en = strlen(e->d_name);
+    if (en <= 8 || strcmp(e->d_name + en - 8, ".gemspec")) continue;
+    if ((size_t)snprintf(file, sizeof file, "%s/%s", specs, e->d_name) >= sizeof file) continue;
+    FILE *f = fopen(file, "r");
+    if (!f) continue;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, f);
+    if (n > 0) n = getline(&line, &cap, f);
+    fclose(f);
+    if (n > 0 && line[n - 1] == '\n') line[--n] = 0;
+    /* past the name, the version and the platform */
+    char *p = n > 8 && !strncmp(line, "# stub: ", 8) ? line + 8 : NULL;
+    for (int i = 0; p && i < 3; i++) if ((p = strchr(p, ' '))) p++;
+    for (; p && p < line + n; p += strlen(p) + 1) {
+      if (!*p || !strcmp(p, "lib")) continue;
+      if ((size_t)snprintf(file, sizeof file, "%.*s/gems/%.*s", rn, root, (int)en - 8, e->d_name) >= sizeof file) break;
+      fx_gem_paths = realloc(fx_gem_paths, sizeof *fx_gem_paths * (size_t)(fx_ngem_paths + 1));
+      fx_gem_paths[fx_ngem_paths++] = (FxGemPath){ strdup(file), strdup(p) };
+    }
+    free(line);
+  }
+  if (d) closedir(d);
+}
+
+/* The require path, other than lib, of the newest gem that has the file
+   name (with ext after it), into best. */
+static void fx_gem_path_find(const char *name, const char *ext, char *best, size_t size) {
+  if (fx_ngem_paths < 0) {
+    fx_ngem_paths = 0;
+    for (const char *r = fx_gem_roots(); *r;) {
+      size_t n = strcspn(r, ":");
+      if (n) {
+        fx_gem_paths_read(r, (int)n, "");
+        fx_gem_paths_read(r, (int)n, "/default");
+      }
+      r += n + (r[n] ? 1 : 0);
+    }
+  }
+  const char *base = NULL;
+  for (int i = 0; i < fx_ngem_paths; i++) {
+    const FxGemPath *g = &fx_gem_paths[i];
+    const char *b = strrchr(g->dir, '/') + 1;
+    char file[PATH_MAX];
+    struct stat st;
+    if ((size_t)snprintf(file, sizeof file, "%s/%s/%s%s", g->dir, g->path, name, ext) >= sizeof file) continue;
+    if (stat(file, &st) || !S_ISREG(st.st_mode)) continue;
+    if (base && fx_gem_version_cmp(b, base) <= 0) continue;
+    snprintf(best, size, "%s/%s", g->dir, g->path);
+    base = b;
+  }
+}
+
 /* The directories of the gems of RubyGems, as a list ("a:b"). GEM_HOME
    and GEM_PATH name them. With neither, the ruby of PATH tells its own,
    once: a program that runs under that ruby then finds the same gems
@@ -1050,6 +1119,7 @@ static const char *fx_gem_lib_find(const char *name) {
     if (d) closedir(d);
     r += n + (r[n] ? 1 : 0);
   }
+  if (!best[0]) fx_gem_path_find(name, rb ? "" : ".rb", best, sizeof best);
   return best[0] ? sp_str_dup(sp_sprintf("%s", best)) : NULL;
 #endif
 }

@@ -2241,6 +2241,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
 /* A call with no receiver: a method of self, then Kernel, then a builtin
    method of self. In a class body or a class method, self is the class. */
 static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_enumerable_name(const char *name);
 
 /* Whether Math is among the ancestors of self, for a call; for a super
    from the instance method m, among those of the owner of m, as Math is
@@ -2304,7 +2305,13 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* a method of a Struct or a Data, called on self in a class of the
      program below it (`to_a` in a method of class Opts < Struct) */
   if (fx_is_fx_object(self) && fx_record_own(self, name, argc, argv, blk, &out)) return out;
-  if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self)) && fx_enum_core(self, name, argc, argv, blk, &out)) return out;
+  /* a method of Enumerable, over the each of self: an object, or a class or module that extends Enumerable */
+  if ((fx_is_fx_object(self) || self.tag == SP_TAG_CLASS) && fx_enumerable_name(name)) {
+    if (fx_enum_core(self, name, argc, argv, blk, &out)) return out;
+    /* lazy and chain are not over the Array of the values: the call with self as the receiver */
+    if ((!strcmp(name, "lazy") || !strcmp(name, "chain")) && fx_is_a(self, fx_builtin("Enumerable")))
+      return fx_send_b(self, name, argc, argv, blk);
+  }
   /* singleton_class of self in a method of an object */
   if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;

@@ -6645,7 +6645,9 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     else if (rself && lr_body_header(nt, par, n, id) >= 0) ani_add(&x->sites, cn, lr_body_header(nt, par, n, id));
     else anh_add(&x->unsure, cn);
     if (is_send_family(cn) || is_method_object_maker(cn)) {
-      if (a0) anh_add(&x->unsure, a0);
+      /* (a send on a constant is a call of the name there, lr_opaque_call) */
+      if (a0 && rl && is_send_family(cn)) ani_add(&x->sites, a0, rv);
+      else if (a0) anh_add(&x->unsure, a0);
       else x->dyn = 1;
     }
     if (rl && ((is_class_new(rl, cn) && ac > 0) || is_object_copy(cn))) x->anon = 1;
@@ -18756,6 +18758,16 @@ static void lr_rta_node(LrRta *t, int id) {
     case NK_PostExecutionNode:
       lr_rta_handler(t, id);
       return;
+    /* (the calls an assignment makes: `B.cfg, x = 1, 2` runs cfg=, `B.n += 1` runs n and n=) */
+    case NK_CallTargetNode: case NK_CallOperatorWriteNode: case NK_CallOrWriteNode: case NK_CallAndWriteNode:
+    case NK_IndexTargetNode: case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: {
+      NtImplied rows[8];
+      int nr = nt_implied_calls(nt, id, rows, 8);
+      for (int i = 0; i < nr && i < 8; i++) lr_rta_call(t, rows[i].name, RQ_INST | RQ_CLASS);
+      if (nr > 8) lr_rta_all(t, 0);
+      lr_rta_all(t, 1);
+      return;
+    }
     case NK_LoadNode:
       lr_rta_loads(t, id, 1);
       /* fallthrough */

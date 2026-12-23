@@ -437,7 +437,7 @@ typedef enum {
   SOCK_OP_ADDR_OBJ, SOCK_OP_GETNAME, SOCK_OP_CONNECT_NB, SOCK_OP_SETSOCKOPT,
   SOCK_OP_GETSOCKOPT, SOCK_OP_RECV, SOCK_OP_SEND, SOCK_OP_ACCEPT,
   SOCK_OP_ACCEPT_NB, SOCK_OP_ADDR_ARR, SOCK_OP_DNRL, SOCK_OP_SET_DNRL,
-  SOCK_OP_SHUTDOWN,
+  SOCK_OP_SHUTDOWN, SOCK_OP_LIST,
 } SockOp;
 
 typedef struct { const char *name; SockOp op; const char *fn; int flag; } SockArm;
@@ -466,6 +466,7 @@ static const SockArm *sock_arm_find(const char *name) {
     { "do_not_reverse_lookup",  SOCK_OP_DNRL,       NULL,              0 },
     { "do_not_reverse_lookup=", SOCK_OP_SET_DNRL,   NULL,              0 },
     { "shutdown",               SOCK_OP_SHUTDOWN,   NULL,              0 },
+    { "recvfrom_nonblock",      SOCK_OP_LIST,       "sp_sock_recvfrom_nb_args", 0 },
   };
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
     if (sp_streq(name, tbl[i].name)) return &tbl[i];
@@ -789,6 +790,38 @@ static int boxed_accept_nb_ok(const NodeTable *nt, const SockArm *sa, int argc, 
   return ne == 1 && kwh_lookup(nt, argv[0], "exception") >= 0;
 }
 
+/* The socket calls whose runtime entry (sa->fn) takes its positional
+   arguments as a list, which checks their count and converts them as CRuby
+   does: any number of them, a splat among them, and of keywords those the
+   method takes, each written as a literal key */
+static int socket_list_call(const NodeTable *nt, const SockArm *sa, int argc, const int *argv) {
+  if (!sa || sa->op != SOCK_OP_LIST) return 0;
+  int kwh = nt_argv_kwh(nt, argv, argc), ne = 0;
+  if (kwh < 0) return 1;
+  nt_arr(nt, kwh, "elements", &ne);
+  return ne == 1 && kwh_lookup(nt, kwh, "exception") >= 0;
+}
+
+/* Such a call of the socket in C expression r. The receiver, the arguments
+   and then the `exception:` value are evaluated in that order, each held
+   rooted. A call that may answer the wait marker (an_nonblock_no_exception)
+   takes it from the entry's flag. */
+static void emit_io_socket_list_call(Compiler *c, const NodeTable *nt, const SockArm *sa, const char *r,
+                                     int argc, const int *argv, Buf *b) {
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  int exc = kwh >= 0 ? kwh_lookup(nt, kwh, "exception") : -1;
+  int ts = ++g_tmp, ta = ++g_tmp, tw = ++g_tmp, tv = ++g_tmp, te = -1;
+  buf_puts(b, "({ ");
+  emit_root_ptr(b, "sp_File", ts, r, " ");
+  emit_root_new(b, "sp_PolyArray", ta, " ");
+  emit_push_arg_list(c, argv, kwh >= 0 ? argc - 1 : argc, ta, b);
+  if (exc >= 0) te = hold_operand(c, exc, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  buf_printf(b, "sp_bool _t%d; sp_RbVal _t%d = %s(_t%d, _t%d, ", tw, tv, sa->fn, ts, ta);
+  if (te >= 0) buf_printf(b, "_t%d", te);
+  else buf_puts(b, "sp_box_bool(1)");
+  buf_printf(b, ", &_t%d); _t%d ? sp_box_sym(sp_sym_intern(\"wait_readable\")) : _t%d; })", tw, tw, tv);
+}
+
 /* Does a boxed socket call match the poly IO arm's guard? */
 static int sock_poly_matches(const NodeTable *nt, const SockArm *sa, int argc, const int *argv) {
   if (!sa || !sp_feature_required("socket")) return 0;
@@ -805,6 +838,7 @@ static int sock_poly_matches(const NodeTable *nt, const SockArm *sa, int argc, c
   case SOCK_OP_SHUTDOWN:   return argc <= 1 && nosplat;
   case SOCK_OP_SEND:       return socket_send_call(nt, sa, argc, argv);
   case SOCK_OP_RECV:       return socket_recv_call(sa, argc) && nosplat;
+  case SOCK_OP_LIST:       return socket_list_call(nt, sa, argc, argv);
   case SOCK_OP_BIND:
   case SOCK_OP_CONNECT:
   case SOCK_OP_LISTEN:
@@ -881,6 +915,11 @@ static int emit_poly_socket_arm(Compiler *c, int id, const NodeTable *nt, const 
     return 1;
   case SOCK_OP_ACCEPT_NB:
     emit_io_accept_nb(c, nt, sa->name, tio, 1, argc, argv, b);
+    return 1;
+  case SOCK_OP_LIST:
+    if (!socket_list_call(nt, sa, argc, argv)) return 0;
+    emit_io_socket_list_call(c, nt, sa, tio, argc, argv, b);
+    buf_puts(b, "; })");
     return 1;
   case SOCK_OP_DNRL:
     buf_printf(b, "sp_sock_dnrl(_t%d); })", tio2);
@@ -965,6 +1004,10 @@ static int emit_io_socket_typed(Compiler *c, int id, const NodeTable *nt, const 
   case SOCK_OP_RECV:
     if (!socket_recv_call(sa, argc)) return 0;
     emit_io_socket_recv_call(c, sa->name, r, argc, argv, b);
+    return 1;
+  case SOCK_OP_LIST:
+    if (!socket_list_call(nt, sa, argc, argv)) return 0;
+    emit_io_socket_list_call(c, nt, sa, r, argc, argv, b);
     return 1;
   case SOCK_OP_SHUTDOWN:
     if (argc > 1) return 0;

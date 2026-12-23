@@ -5186,6 +5186,15 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
     return s;
   }
 }
+/* The sender as an Addrinfo of the receiving socket's type stype: the
+   empty-sockaddr one for a call that reports none (fam AF_UNSPEC) */
+static sp_RbVal sp_sock_sender_addrinfo(int fam, const char *addr, int alen, int port, int stype) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
+  if (fam == AF_UNSPEC) return sp_box_addrinfo(sp_addrinfo_empty(stype));
+  if (fam == AF_UNIX) return sp_box_addrinfo(sp_addrinfo_unix_bytes(addr, (size_t)alen, stype));
+  return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(addr, strlen(addr)), port, stype, 0));
+}
 /* The sender row #recvfrom pairs a payload with, as CRuby builds it from
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
    ["AF_UNIX", path] (an unbound or unreported sender's path is empty), and
@@ -5195,14 +5204,8 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
    empty-sockaddr one for no sender), as CRuby's Socket#recvfrom does. */
 static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen, int port,
                                  int sock_fam, int stream) {
-  if (strcmp(sp_io_kind_name(f), "Socket") == 0) {
-    extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-    extern sp_Addrinfo *sp_addrinfo_empty(sp_int stype);
-    sp_int stype = stream ? SOCK_STREAM : SOCK_DGRAM;
-    if (fam == AF_UNSPEC) return sp_box_addrinfo(sp_addrinfo_empty(stype));
-    const char *a = sp_str_from_bytes(addr, (size_t)(fam == AF_UNIX ? alen : (int)strlen(addr)));
-    return sp_box_addrinfo(sp_addrinfo_new(a, fam == AF_UNIX ? 0 : port, stype, fam == AF_UNIX));
-  }
+  if (strcmp(sp_io_kind_name(f), "Socket") == 0)
+    return sp_sock_sender_addrinfo(fam, addr, alen, port, stream ? SOCK_STREAM : SOCK_DGRAM);
   if (fam == AF_UNSPEC && sock_fam != AF_UNIX) return sp_box_nil();
   sp_PolyArray *from = sp_PolyArray_new();
   SP_GC_ROOT(from);
@@ -6391,6 +6394,72 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
   }
   if (is_recv) sp_sock_raise_errno("recvfrom(2)");
   sp_io_raise_path_errno(f, "io_read_nonblock");
+}
+/* The receiver of recvfrom_nonblock, which of the socket classes only a
+   Socket and a UDPSocket have: NoMethodError for any other, ahead of what
+   its arguments raise */
+void sp_sock_recvfrom_nb_require(sp_File *f) {SP_GC_ROOT(f);
+  const char *k = sp_io_kind_name(f);
+  if (!f || !f->is_sock || (strcmp(k, "Socket") != 0 && strcmp(k, "UDPSocket") != 0))
+    sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'recvfrom_nonblock' for an instance of %s", k));
+}
+/* recvfrom_nonblock(len, flags, buffer): the payload and its sender as
+   #recvfrom pairs them, or nil for a stream at its end. When it would block
+   and exc is 0 it answers nil with *wait set, for :wait_readable. The payload goes into `out` when there is one, which keeps its
+   encoding and is what the pair holds; one that would block leaves it alone.
+   Bytes a read already buffered are not a datagram's: CRuby's IOError. */
+sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, sp_String *out, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);SP_GC_ROOT(out);
+  *wait = 0;
+  int fl = sp_sock_int_arg(flags), ilen = sp_sock_int_arg(len);
+  if (ilen < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  if (out && sp_String_is_immutable(out)) sp_raise_frozen_str(out->data);
+  if ((size_t)ilen > SP_IO_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  SP_IO_OPEN(f);
+  char addr[128];
+  int port = 0, fam = AF_UNSPEC, sock_fam = AF_UNSPEC, stype = 0;
+  char *buf = sp_str_alloc(ilen > 0 ? (size_t)ilen : 1);
+  SP_GC_ROOT_STR(buf);
+  FILE *fp = sp_io_try_use(f);
+  if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
+  if (sp_io_pending(f) > 0) {
+    sp_io_unuse(f);
+    sp_raise_cls("IOError", "recvfrom for buffered IO");
+  }
+  int fd = fileno(fp);
+#if defined(MSG_DONTWAIT) && !defined(_WIN32)
+  int n = sp_net_recv_from_addr_now(fd, buf, ilen, fl | MSG_DONTWAIT, addr, (int)sizeof addr, &port, &fam);
+  int e = errno;
+#else
+  int saved = sp_io_nb_begin(fd);
+  int n = sp_net_recv_from_addr_now(fd, buf, ilen, fl, addr, (int)sizeof addr, &port, &fam);
+  int e = errno;
+  sp_io_nb_end(fd, saved);
+#endif
+  if (n >= 0) {
+    socklen_t sl = sizeof stype;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &sl) != 0) stype = 0;
+    sock_fam = sp_net_fd_family(fd);
+  }
+  sp_io_unuse(f);
+  if (n < 0) {
+    errno = e;
+    if (sp_sock_would_block()) {
+      if (!exc) { *wait = 1; return sp_box_nil(); }
+      sp_sock_raise_wait(0, "recvfrom(2)");
+    }
+    sp_sock_raise_errno("recvfrom(2)");
+  }
+  if (n == 0 && stype != SOCK_DGRAM) return sp_box_nil();
+  if (n > ilen) n = ilen;   /* MSG_TRUNC reports the real datagram size */
+  buf[n] = 0;
+  sp_str_set_len(buf, (size_t)n);
+  if (out) sp_String_set_bin(out, buf);
+  else out = sp_String_from_cbinstr(buf, n);
+  sp_RbVal payload = sp_box_obj(out, SP_BUILTIN_STRBUF);
+  SP_GC_ROOT_RBVAL(payload);
+  return sp_box_poly_array(sp_sock_recvfrom_pair(payload,
+      strcmp(sp_io_kind_name(f), "Socket") == 0 ? sp_sock_sender_addrinfo(fam, addr, port, port, stype)
+                                                : sp_sock_from_row(f, fam, addr, port, port, sock_fam, 0)));
 }
 /* write_nonblock -> the byte count, or nil when it would block.
    Paired like sp_File_write: the _bin entry sizes with the header length and

@@ -701,7 +701,8 @@ address or options; they answer a `Socket`, as CRuby's do).
 `#optname`, `#family`, `#inspect`.
 
 **Non-blocking.** `#accept_nonblock`, `#connect_nonblock`, `#recv_nonblock`,
-`#read_nonblock`, `#write_nonblock`. Would-block raises the CRuby exception --
+`#recvfrom_nonblock` (of a `Socket` and a `UDPSocket`), `#read_nonblock`,
+`#write_nonblock`. Would-block raises the CRuby exception --
 `IO::EAGAINWaitReadable` and friends, which answer to `IO::WaitReadable`, to
 `Errno::EAGAIN` and to `SystemCallError` alike -- or, with `exception: false`,
 returns the `:wait_readable` / `:wait_writable` marker.
@@ -737,10 +738,10 @@ before each `read(2)`.
 - `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
   answer the `Socket`; their block forms, which close it after the block, are
   refused. `Addrinfo.foreach` and `#marshal_dump` are missing.
-- `#recvfrom_nonblock`, `#sendmsg` and `#recvmsg` are missing; the rest of
-  the non-blocking family (`#accept_nonblock`, `#connect_nonblock`,
-  `#recv_nonblock`, `#read_nonblock`, `#write_nonblock`, and their
-  `exception: false` forms) is supported.
+- `#sendmsg` and `#recvmsg` are missing, with their non-blocking forms; the
+  rest of the non-blocking family (`#accept_nonblock`, `#connect_nonblock`,
+  `#recv_nonblock`, `#recvfrom_nonblock`, `#read_nonblock`,
+  `#write_nonblock`, and their `exception: false` forms) is supported.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
 - Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at

@@ -6801,6 +6801,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     if (sp_streq(name, "recv_nonblock") && !nt_argv_has_splat(nt, argv, argc) &&
         argc - (nt_argv_kwh(nt, argv, argc) >= 0) == 1)
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_STRING); return 1; }
+    /* the pair, nil at a stream's end, or the wait marker */
+    if (sp_streq(name, "recvfrom_nonblock")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
     if (sp_streq(name, "accept_nonblock"))
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) || program_makes_socket_class(c)
                                               ? TY_POLY : TY_IO); return 1; }
@@ -8323,6 +8325,7 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
                : sp_streq(name, "accept_nonblock") ? (program_makes_socket_class(c) ? TY_POLY : TY_IO)
                : sp_streq(name, "recv_nonblock") ? TY_STRING : TY_INT; return 1; }
       if (sp_streq(name, "recv") && (argc == 1 || argc == 2)) { *out = TY_STRING; return 1; }
+      if (sp_streq(name, "recvfrom_nonblock")) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "recvfrom") && (argc == 1 || argc == 2)) { *out = TY_POLY_ARRAY; return 1; }
       /* bind and connect take a host and a port, or (Socket's) a packed
          sockaddr */

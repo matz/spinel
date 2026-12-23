@@ -973,6 +973,28 @@ int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbu
     }
     return (int)n;
 }
+/* The sender the kernel wrote into ss, sl bytes of it: see
+   sp_net_recv_from_addr. */
+static void sp_net_sender_addr(const struct sockaddr_storage *ss, socklen_t sl, char *addrbuf, int addrcap,
+                               int *port_out, int *fam_out) {
+    if (sl == 0 || sl == sizeof *ss || addrcap <= 0) return;
+    int fam = sp_net_sa_ip((const struct sockaddr *)ss, addrbuf, addrcap, port_out);
+    if (fam >= 0) {
+        *fam_out = fam;
+    }
+    else if (ss->ss_family == AF_UNIX) {
+        int off = (int)offsetof(struct sockaddr_un, sun_path);
+        int len = (int)sl > off ? (int)sl - off : 0;
+        const char *p = ((const struct sockaddr_un *)ss)->sun_path;
+        /* a pathname ends at its NUL; an abstract name runs the length */
+        if (len > 0 && p[0] != '\0') len = (int)strnlen(p, (size_t)len);
+        if (len >= addrcap) len = addrcap - 1;
+        memcpy(addrbuf, p, (size_t)len);
+        addrbuf[len] = '\0';
+        *port_out = len;
+        *fam_out = AF_UNIX;
+    }
+}
 /* recvfrom(2) that tells the sender's family in *fam_out: AF_INET or
    AF_INET6 with the numeric address in addrbuf and the port in *port_out,
    AF_UNIX with the path in addrbuf and its length in *port_out (an
@@ -993,23 +1015,26 @@ int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, 
     do { n = SP_SIG_BLOCKING(recvfrom(fd, buf, (size_t)cap, flags, (struct sockaddr *)&ss, &sl)); }
     while (n < 0 && errno == EINTR);
     if (n < 0) return -1;
-    if (sl == 0 || sl == sizeof ss || addrcap <= 0) return (int)n;
-    int fam = sp_net_sa_ip((const struct sockaddr *)&ss, addrbuf, addrcap, port_out);
-    if (fam >= 0) {
-        *fam_out = fam;
-    }
-    else if (ss.ss_family == AF_UNIX) {
-        int off = (int)offsetof(struct sockaddr_un, sun_path);
-        int len = (int)sl > off ? (int)sl - off : 0;
-        const char *p = ((struct sockaddr_un *)&ss)->sun_path;
-        /* a pathname ends at its NUL; an abstract name runs the length */
-        if (len > 0 && p[0] != '\0') len = (int)strnlen(p, (size_t)len);
-        if (len >= addrcap) len = addrcap - 1;
-        memcpy(addrbuf, p, (size_t)len);
-        addrbuf[len] = '\0';
-        *port_out = len;
-        *fam_out = AF_UNIX;
-    }
+    sp_net_sender_addr(&ss, sl, addrbuf, addrcap, port_out, fam_out);
+    return (int)n;
+}
+/* The same, for a call that does not wait (MSG_DONTWAIT in flags, or a
+   non-blocking descriptor): no signal raises inside it, so the caller's use
+   of the handle, or its lock (sp_io_nb_begin), is always given back */
+int sp_net_recv_from_addr_now(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
+                              int *port_out, int *fam_out) {
+    *fam_out = AF_UNSPEC;
+    *port_out = 0;
+    if (addrcap > 0) addrbuf[0] = '\0';
+    if (fd < 0 || cap < 0) return -1;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof ss);
+    socklen_t sl;
+    ssize_t n;
+    do { sl = sizeof ss; n = recvfrom(fd, buf, (size_t)cap, flags, (struct sockaddr *)&ss, &sl); }
+    while (n < 0 && errno == EINTR);
+    if (n < 0) return -1;
+    sp_net_sender_addr(&ss, sl, addrbuf, addrcap, port_out, fam_out);
     return (int)n;
 }
 

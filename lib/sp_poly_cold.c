@@ -4149,7 +4149,7 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   static const char *const ipm[] = { "addr", "peeraddr", NULL };
   static const char *const ipm_t[] = { "recvfrom", NULL };
   static const char *const ipm_b[] = { NULL };
-  static const char *const udpm[] = { NULL };
+  static const char *const udpm[] = { "recvfrom_nonblock", NULL };
   static const char *const udpm_t[] = { "bind", "connect", NULL };
   static const char *const udpm_b[] = { NULL };
   static const char *const unixm[] = { "addr", "peeraddr", NULL };
@@ -4159,7 +4159,7 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   static const char *const serverm_t[] = { "accept", "accept_nonblock", "listen",
     NULL };
   static const char *const serverm_b[] = { NULL };
-  static const char *const socketm[] = { NULL };
+  static const char *const socketm[] = { "recvfrom_nonblock", NULL };
   static const char *const socketm_t[] = { "accept", "accept_nonblock",
     "connect_nonblock", "listen", "recvfrom", NULL };
   static const char *const socketm_b[] = { NULL };
@@ -19274,6 +19274,20 @@ sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
     return NULL;
   }
   return out ? out : sp_String_new_shared(bytes);
+}
+
+/* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's
+   among them) and its `exception:` value: converted in the order CRuby
+   converts them, the flags ahead of the length */
+sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_sock_recvfrom_nb_require(f);
+  sp_arity_check(a->len, 1, 3, NULL);
+  sp_int flags = a->len > 1 ? sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 1))) : 0;
+  sp_int len = sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 0)));
+  sp_RbVal buffer = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
+  sp_String *out = sp_poly_nil_p(buffer) ? NULL : sp_poly_arg_str_handle(buffer);
+  return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
 }
 
 sp_RbVal sp_poly_iter_walk(sp_RbVal v) {

@@ -2242,38 +2242,68 @@ static int fx_const_name_upper(const char *s) {
   return strcmp(sp_str_downcase(own), own) != 0;
 }
 
-static __attribute__((noreturn)) void fx_const_wrong_name(const char *s) {
-  sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
+/* A name that a constant can have: such a letter, then letters, digits and _. */
+static int fx_const_name_ok(const char *s) {
+  if (!fx_const_name_upper(s) || strlen(s) != sp_str_byte_len(s)) return 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+    if (*p < 0x80 && !isalnum(*p) && *p != '_') return 0;
+  return 1;
 }
 
-/* Module#const_get: each segment of a path is read in the module the
-   segment before it names. The first segment reads the ancestors of the
-   receiver and Object (inherit), the later ones the ancestors of their
-   module but not Object, as for A::B. */
-static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is_sym, int inherit) {
+static __attribute__((noreturn)) void fx_const_wrong_name(const FxClass *scope, const char *s) {
+  SP_GC_ROOT_STR(s);
+  const char *msg = sp_str_concat(SPL("wrong constant name "), s);
+  SP_GC_ROOT_STR(msg);
+  sp_exc_stage_recv(fx_class_box((FxClass *)scope));
+  sp_exc_stage_name(s);
+  sp_raise_cls("NameError", sp_exc_msg_given(msg));
+}
+
+/* The path of const_get, const_defined? and const_source_location: each
+   segment is read in the module that the segment before it gives. The first
+   segment reads the ancestors of the receiver and Object (inherit), the later
+   ones the ancestors of their module but not Object, as for A::B. Answers the
+   module of the last segment, and the name of that segment in *last; *first
+   tells whether the path has one segment. A segment before the last that has
+   no constant answers NULL with peek, and raises without. */
+static const FxClass *fx_const_walk(const FxClass *scope, const char *path, int is_sym, int inherit, int peek,
+                                    sp_sym *last, int *first) {
   SP_GC_ROOT_STR(path);
+  if (strlen(path) != sp_str_byte_len(path)) fx_const_wrong_name(scope, path);
   const char *p = path;
-  if (!is_sym && p[0] == ':' && p[1] == ':') { scope = L.object; p += 2; }
-  int first = 1;
+  if (!is_sym && p[0] == ':' && p[1] == ':' && p[2]) { scope = L.object; p += 2; }
+  *first = 1;
   for (;;) {
     const char *e = p;
     while (*e && !(e[0] == ':' && e[1] == ':')) e++;
     size_t len = (size_t)(e - p);
-    if (!len || (is_sym && *e)) fx_const_wrong_name(path);
+    if (!len || (*e && (is_sym || !e[2]))) fx_const_wrong_name(scope, path);
     const char *seg = sp_sprintf("%.*s", (int)len, p);
     SP_GC_ROOT_STR(seg);
-    if (!fx_const_name_upper(seg)) fx_const_wrong_name(seg);
+    if (!fx_const_name_ok(seg)) fx_const_wrong_name(scope, seg);
     sp_sym s = sp_sym_intern(seg);
+    if (!*e) { *last = s; return scope; }
     sp_RbVal v;
-    int ok = !inherit ? fx_const_own_read(scope, s, &v) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
+    int ok = !inherit ? fx_const_own_read(scope, s, &v) : *first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
+    if (!ok && peek) return NULL;
     if (!ok) fx_const_missing(scope, s);
-    if (!*e) return v;
     const FxClass *next = fx_class_value(v);
     if (!next) sp_raise_cls("TypeError", sp_sprintf("%s does not refer to class/module", path));
     scope = next;
     p = e + 2;
-    first = 0;
+    *first = 0;
   }
+}
+
+/* Module#const_get */
+static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is_sym, int inherit) {
+  sp_sym s;
+  int first;
+  scope = fx_const_walk(scope, path, is_sym, inherit, 0, &s, &first);
+  sp_RbVal v;
+  int ok = !inherit ? fx_const_own_read(scope, s, &v) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
+  if (!ok) fx_const_missing(scope, s);
+  return v;
 }
 
 /* A constant as a bare name reads it: the lexical scopes nest from the
@@ -5154,13 +5184,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_set(name, value): a constant name starts with a capital */
   if (argc == 2 && !strcmp(name, "const_set")) {
     const char *cn = fx_name_arg(argv[0]);
-    /* (a NUL byte: the name would end there) */
-    if (!isupper((unsigned char)cn[0]) || strlen(cn) != sp_str_byte_len(cn))
-    {
-      const char *msg = sp_str_concat(SPL("wrong constant name "), cn);
-      SP_GC_ROOT_STR(msg);
-      sp_raise_cls("NameError", sp_exc_msg_given(msg));
-    }
+    if (!fx_const_name_ok(cn)) fx_const_wrong_name(kc, cn);
     sp_sym sym = sp_sym_intern(cn);
     sp_RbVal val = argv[1];
     fx_const_set(kc, sym, val);
@@ -5171,25 +5195,27 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_defined?(name, inherit = true): without inherit, the own
      constants of k; an autoload constant counts, and its file stays unread */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_defined?")) {
-    const char *cn = fx_name_arg(argv[0]);
-    if (!isupper((unsigned char)cn[0])) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", cn));
-    sp_sym s = sp_sym_intern(cn);
+    sp_sym s;
     sp_RbVal v;
-    int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    *out = sp_box_bool(inherit ? fx_const_scoped_peek(kc, s, &v) : fx_const_find(kc, s, 0) != NULL);
+    int first, inherit = argc == 1 || sp_poly_truthy(argv[1]);
+    const FxClass *in = fx_const_walk(kc, fx_name_arg(argv[0]), argv[0].tag == SP_TAG_SYM, inherit, 1, &s, &first);
+    *out = sp_box_bool(in && (inherit ? fx_const_in(in, s, &v, first || in == L.object, 0) : fx_const_find(in, s, 0) != NULL));
     return 1;
   }
   /* const_source_location(name, inherit = true): the file and the line
      where the program made the constant; an empty Array for a constant
      with no place in the program (a builtin class); nil for no constant */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_source_location")) {
-    sp_sym s = sp_sym_intern(fx_name_arg(argv[0]));
-    int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    const FxConst *found = inherit ? NULL : fx_const_find(kc, s, 0);
-    for (const FxEntry *e = inherit ? fx_anc_first(kc) : NULL; e && !found; e = fx_anc_next(e))
+    sp_sym s;
+    int first, inherit = argc == 1 || sp_poly_truthy(argv[1]);
+    const FxClass *in = fx_const_walk(kc, fx_name_arg(argv[0]), argv[0].tag == SP_TAG_SYM, inherit, 1, &s, &first);
+    if (!in) { *out = sp_box_nil(); return 1; }
+    const FxConst *found = inherit ? NULL : fx_const_find(in, s, 0);
+    int top = first || in == L.object;
+    for (const FxEntry *e = inherit ? fx_anc_first(in) : NULL; e && !found && (top || e->mod != L.object); e = fx_anc_next(e))
       found = fx_const_find(e->mod, s, 0);
     sp_RbVal v;
-    if (!found && !(inherit ? fx_const_scoped_peek(kc, s, &v) : 0)) { *out = sp_box_nil(); return 1; }
+    if (!found && !(inherit ? fx_const_in(in, s, &v, top, 0) : 0)) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     if (found && found->at) {

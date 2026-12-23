@@ -617,7 +617,7 @@ int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth) {
   if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && m->class_id >= 0) {
     const char *cn = nt_str(nt, node, "name");
     if (cn && (is_method_object_maker(cn) ||
-               call_target(c, node, m->class_id, cn, 0, NULL) >= 0 ||
+               cplan_has_method(c, node, m->class_id, cn, 0) ||
                call_attr_target(c, -1, m->class_id, cn, CT_ATTR, NULL) ||
                builtin_instance_method_known(c->classes[m->class_id].name, cn))) return 1;
   }
@@ -788,8 +788,9 @@ static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, cons
 int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *argv) {
   return ctor_arm_incompat_as(c, is, L, argv, 0);
 }
-/* upcast: an object of a subclass fits a parameter of its ancestor's class, as a layout from the call's own
-   nodes passes it (the hoisted arms' unbox reads the boxed object by the parameter's exact class) */
+/* The layout from the call's nodes can upcast. For hoisted boxes the
+   checked pointer unbox also accepts descendants (sp_poly_unbox_cls_slow).
+   A value object instead needs its own layout. */
 static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast) {
   for (int j = 0; is && argv && j < is->nparams; j++) {
     if (L->from[j] != ARG_NODE) continue;
@@ -808,7 +809,8 @@ static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, cons
       ReprKind pk = repr_of_slot(c, cp).kind;
       if (pk == RK_OPT || (pk == RK_PTR && (!ty_is_object(ptc) || cp->obj_nilable))) continue;
     }
-    if (upcast && ty_is_object(ptc) && ty_is_object(atc) &&
+    if (ty_is_object(ptc) && ty_is_object(atc) &&
+        (upcast || (!comp_ty_value_obj(c, ptc) && !comp_ty_value_obj(c, atc))) &&
         is_descendant(c, ty_object_class(atc), ty_object_class(ptc))) continue;
     if (!ty_is_untyped(ptc) && !ty_is_untyped(atc) && ptc != atc)
       return 1;
@@ -1326,6 +1328,31 @@ static void emit_struct_spread_kw(ClassInfo *cls, int kw_init, int ta, int kt, B
   if (kw_init) buf_printf(ab, " }\nelse sp_raise_arity(_t%d->len + 1, 0, 0, NULL); }", ta);
   else buf_printf(ab, " }\nelse sp_PolyArray_push(_t%d, _t%d); }", ta, kt);
   if (kw_init) buf_printf(ab, "\nelse sp_arity_check(_t%d->len, 0, 0, NULL);", ta);
+}
+/* The arm of a Class-value `new` for a keyword_init Struct given no
+   argument or one, the argument's value in the boxed temp _t<atmp[0]>:
+   none is every member nil, as the static `S.new` builds it; a sole
+   argument is the keywords when it is a Hash (CRuby takes a sole Hash as
+   them, `k.new({a: 1})` and `k.new(h)`), checked and bound by name, and
+   CRuby's "wrong number of arguments (given 1, expected 0)" otherwise. The
+   positional arm laid out no arm for either, and the class value's `new`
+   fell to the NoMethodError default. The object, boxed, into _t<rt2>. */
+void emit_struct_kw_init_cv_arm(Compiler *c, int ci, int argc, const int *atmp, int rt2, Buf *b) {
+  ClassInfo *cls = &c->classes[ci];
+  int ta = ++g_tmp;
+  buf_printf(b, "case %d: { sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ci, ta, ta);
+  if (argc == 1) {
+    buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id))) sp_raise_arity(1, 0, 0, NULL);",
+               atmp[0], atmp[0]);
+    emit_struct_spread_kw(cls, 1, ta, atmp[0], b);
+  }
+  char arr[32]; snprintf(arr, sizeof arr, "_t%d", ta);
+  Buf val = {0};
+  emit_struct_spread_new(c, cls, arr, 0, &val);
+  buf_printf(b, " _t%d = ", rt2);
+  emit_boxed_text(c, ty_object(ci), val.p ? val.p : "0", b);
+  buf_puts(b, "; } break;");
+  free(val.p);
 }
 /* `X.new(0, *rest)` / `X.new(*mid, last)`: positionals beside a splat. The
    count is still only known at run time, so gather every argument into one
@@ -2697,6 +2724,11 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
   DnSet decl = { 0 }; decl.s = s;
   /* (and the labels it defines, `name:` past a `goto name` it jumps by) */
   DnSet lab = { 0 }; lab.s = s;
+  /* (and the locals a mention reaches outside the block that declares them: one arm's own `sp_RbVal lv_x`
+     declares nothing for another arm's `lv_x`, which is the site's) */
+  DnSet outer = { 0 }; outer.s = s;
+  struct { DnSpan name; int depth; } *open_decl = NULL;
+  int nopen = 0, copen = 0;
   { DnSpan p2 = {0}, p1 = {0}; int k2 = 0, k1 = 0, k;
     /* (in a declaration: `int _a = x, _b = y;` declares _b after the comma, at the declaration's own depth) */
     int in_decl = 0, depth = 0, decl_depth = 0;
@@ -2705,7 +2737,11 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       if (k == 2) {
         char ch = s[t.at];
         if (ch == '(' || ch == '[' || ch == '{') depth++;
-        else if (ch == ')' || ch == ']' || ch == '}') { depth--; if (depth < decl_depth) in_decl = 0; }
+        else if (ch == ')' || ch == ']' || ch == '}') {
+          depth--; if (depth < decl_depth) in_decl = 0;
+          /* (a brace closes the block: `for (T lv_x = ..; ..)` declares for the body that follows its `)`) */
+          while (ch == '}' && nopen > 0 && open_decl[nopen - 1].depth > depth) nopen--;
+        }
         else if (ch == ';' && depth == decl_depth) in_decl = 0;
       }
       if (k == 1) {
@@ -2716,6 +2752,19 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
                          (k1 == 2 && s[p1.at] == ')' && dn_cleanup_close(s, p1.at));
         int listed = in_decl && depth == decl_depth && k1 == 2 && (s[p1.at] == ',' || (s[p1.at] == '*' && k2 == 2 && s[p2.at] == ','));
         int wb = t.n > 3 && (memcmp(s + t.at, "_wb", 3) == 0 || memcmp(s + t.at, "_wv", 3) == 0);
+        if (t.n > 3 && memcmp(s + t.at, "lv_", 3) == 0 &&
+            !(k1 == 2 && (s[p1.at] == '.' || (s[p1.at] == '>' && p1.at > 0 && s[p1.at - 1] == '-')))) {
+          if (follows && (after_type || listed)) {
+            SP_VEC_ENSURE(open_decl, copen, nopen + 1, 16);
+            open_decl[nopen].name = t; open_decl[nopen++].depth = depth;
+          }
+          else {
+            int in = 0;
+            for (int q = 0; q < nopen && !in; q++)
+              in = open_decl[q].name.n == t.n && memcmp(s + open_decl[q].name.at, s + t.at, t.n) == 0;
+            if (!in) dn_set_add(&outer, t.at, t.n);
+          }
+        }
         if ((follows && (after_type || listed)) || wb) {
           dn_set_add(&decl, t.at, t.n);
           if (!in_decl) { in_decl = 1; decl_depth = depth; }
@@ -2748,6 +2797,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       }
       if (dn_is(w, t.n, "return") || dn_is(w, t.n, "continue") ||
           dn_is(w, t.n, "__label__") || dn_is(w, t.n, "_gcf")) { ok = 0; break; }
+      if (dn_set_has(&decl, w, t.n) && dn_set_has(&outer, w, t.n)) { ok = 0; break; }
       if (dn_set_has(&decl, w, t.n) || dn_set_has(&par, w, t.n) || dn_set_has(&lab, w, t.n)) continue;
       /* (a local of the site, or self, is passed in where the switch only reads it: the site's own stays rooted) */
       int site_var = dn_is(w, t.n, "self") || (t.n > 3 && memcmp(w, "lv_", 3) == 0);
@@ -2781,7 +2831,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       buf_printf(&ks, " %s", ty);
       np++;
     } }
-  free(decl.v); free(par.v); free(lab.v);
+  free(decl.v); free(par.v); free(lab.v); free(outer.v); free(open_decl);
   if (!ok) { free(sig.p); free(args.p); free(ks.p); return; }
   const char *sg = sig.p ? sig.p : "void";
   char *key = dn_key(s, n, ks.p);
@@ -3000,6 +3050,16 @@ static int struct_kw_splat_ok(Compiler *c, int id, int ci, int initm, int argc, 
   int plain_pos = sole_splat < 0 && kw_splat < 0 &&
                   !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
   if (initm >= 0) return 0;
+  /* a Struct taking positionals (keyword_init false or unspecified) given
+     positionals and keywords: the keywords are its next member, a Hash, as
+     the static `S.new("a", b: "b")` takes them (emit_struct_new_call); the
+     arm was laid out for a sole keyword hash only, and `k.new("a", b: "b")`
+     through a class value fell to the NoMethodError default */
+  if (!k->is_data && k->kw_init <= 0 && argc >= 2 && sole_splat < 0 && kw_splat < 0 &&
+      nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && argc <= k->nmembers &&
+      !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK) &&
+      dynamic_new_may_reach(c, id, ci))
+    return 1;
   if (plain_pos) {
     if (!dynamic_new_may_reach(c, id, ci)) return 0;
     if ((k->is_data && argc != k->nmembers) || (!k->is_data && k->kw_init > 0 && argc > 0) ||
@@ -5029,7 +5089,8 @@ static int emit_thread_family_new(Compiler *c, int id, const char *cn, int argc,
   return 1;
 }
 
-/* Is call id's `&` argument a value typed nil (`&(log(x); nil)`)? It
+/* Is call id's `&` argument a value typed nil (`&(log(x); nil)`), or a call
+   that never returns (typed void, `&stop` of a def that always raises)? It
    passes no block: Array.new builds as with none, and a count is checked
    as the bare call's (arity_call_block); the operand still runs, after the
    arguments (emit_array_new_blk_effect, emit_builtin_arity_guard). The
@@ -5039,7 +5100,7 @@ int block_arg_typed_nil(Compiler *c, int id) {
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk, "expression");
-  return fe >= 0 && repr_as_ty(c, fe) == TY_NIL;
+  return fe >= 0 && ty_is_nil_or_void(repr_as_ty(c, fe));
 }
 /* Does that nil-typed `&` operand of call id run anything at the arm:
    code bound as written, or a check that does not go ahead of the call
@@ -5635,7 +5696,7 @@ static int array_new_size_hold(Compiler *c, int size, int fill, int after, int t
    converted into the sp_int _t<tn> where CRuby converts it; then the
    indent of the line after it. */
 static void array_new_size_convert(Compiler *c, int size, int form, int ts, int tn) {
-  int slot = form == 2 ? view_bind_temp_o(size, ts) : view_bind_temp(size, ts);
+  int slot = view_bind_temp_form(size, ts, form == 2);
   Buf nb; memset(&nb, 0, sizeof nb); emit_int_expr(c, size, &nb);
   view_unbind(slot);
   buf_printf(g_pre, "sp_int _t%d = %s;\n", tn, nb.p ? nb.p : "0");

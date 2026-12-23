@@ -3,17 +3,21 @@
 # Only lower these numbers; never raise them without explicit architectural justification.
 cg_infer_calls            0  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
 cg_comp_ntype             0  # comp_ntype() reads in codegen bypassing Repr
+cg_settled               66  # comp_ntype_settled() reads in codegen
+cg_repr_as_ty          2973  # storage type reads via repr_as_ty() or the as_ty field
+cg_node_create            0  # node construction, cloning or import in codegen
+cg_node_mut              55  # node setters, replacements, swaps and restores in codegen
 cg_node_is_oint           0  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
-cg_call_target          274  # call_target() lookups in codegen bypassing CallPlan
+cg_call_target          239  # call_target() lookups in codegen bypassing CallPlan
 cg_holder_bypass          0  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
 cg_type_mut               0  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
-cg_view_push            213  # view_push*() overrides in codegen
+cg_view_push            204  # view_push*() overrides in codegen
 cg_view_bind            261  # view_bind*() text overrides in codegen
-cg_unsupported          205  # unsupported() refusals remaining in codegen instead of CP_REFUSE
-cg_name_streq          2750  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
-cg_gc_root             1886  # manual SP_GC_ROOT*() sites emitted by codegen
-cg_globals              276  # g_* emission globals declared in src/codegen_internal.h
-src_big_funcs             8  # C functions exceeding 1,000 lines across src/*.c
+cg_unsupported          199  # unsupported() refusals remaining in codegen instead of CP_REFUSE
+cg_name_streq          1629  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
+cg_gc_root             1359  # manual SP_GC_ROOT*() sites emitted by codegen
+cg_globals               39  # g_* emission globals declared in src/codegen_internal.h
+src_big_funcs             1  # C functions exceeding 1,000 lines across src/*.c
 cg_one_held               0  # g_one_held references in codegen
 cg_sp_str_to              0  # SP_STR_TO / one_str_to_open sites in codegen
 cg_dual_face_h            0  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen

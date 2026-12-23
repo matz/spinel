@@ -2,7 +2,8 @@
 #define SP_NEWLIB_ARPA_INET_H
 #if __has_include_next(<arpa/inet.h>)
 #include_next <arpa/inet.h>
-#else
+#endif
+#if !__has_include_next(<arpa/inet.h>) || (defined(__PICOLIBC__) && defined(__ARPA_INET_H__))
 #include <netinet/in.h>
 #include <errno.h>
 static inline const char *inet_ntop(int af, const void *src, char *dst, socklen_t n) {

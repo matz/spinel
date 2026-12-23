@@ -611,11 +611,17 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   return 0;
 }
 
-/* Float#fdiv and #remainder, which have no generated wrapper: the helpers
-   of a boxed number, and the error of a coerce for a value that is not a
-   real number. */
+/* Float#numerator, #fdiv, #remainder and #coerce, which have no generated
+   wrapper: the helpers of a boxed number, and the error of a coerce for a
+   value that is not a real number. */
 static int fx_float_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (r.tag != SP_TAG_FLT || argc != 1 || !(FX_IS("fdiv") || FX_IS("remainder") || FX_IS("coerce"))) return 0;
+  if (r.tag != SP_TAG_FLT) return 0;
+  if (FX_IS("numerator")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    *out = sp_float_numerator_v(r.v.f);
+    return 1;
+  }
+  if (argc != 1 || !(FX_IS("fdiv") || FX_IS("remainder") || FX_IS("coerce"))) return 0;
   sp_RbVal a = argv[0];
   if (FX_IS("coerce")) { *out = sp_poly_coerce(r, a); return 1; }
   if (!fx_is_integer(a) && a.tag != SP_TAG_FLT && !sp_poly_is_rat_kind(a)) *out = sp_poly_binop_bad(name, r, a);

@@ -168,8 +168,9 @@ int resolve_forwarded_block(Compiler *c, int block) {
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b) {
   Repr fr = repr_of(c, fe);
   TyKind t = fr.as_ty;
-  /* A nil result means no block. The expression producing it still runs. */
-  if (t == TY_NIL && nt_kind(c->nt, fe) != NK_NilNode) {
+  /* A nil result means no block, as does a call that never returns (typed void). The expression producing it
+     still runs. */
+  if (ty_is_nil_or_void(t) && nt_kind(c->nt, fe) != NK_NilNode) {
     buf_puts(b, "((void)(");
     emit_expr_for_effect(c, fe, b);
     buf_puts(b, "), (sp_Proc *)NULL)");
@@ -4289,6 +4290,10 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (acc_ty == TY_POLY_ARRAY && repr_of(c, init).elem != TY_POLY) {
       buf_puts(b, "sp_poly_to_poly_array("); emit_boxed(c, init, b); buf_puts(b, ")");
     }
+    /* an Integer seed of an accumulator a Bignum write widened (even one
+       that never runs) starts as that Bignum */
+    else if (acc_ty == TY_BIGINT && repr_as_ty(c, init) != TY_BIGINT)
+      emit_coerce(c, init, acc_ty, CO_CONVERT, "the reduce seed", b);
     else emit_expr(c, init, b);
     buf_puts(b, "; "); start = 0;
   }
@@ -8286,8 +8291,8 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
       const char *vn = nt_str(nt, av[k], "name");
       if (!vn || !sp_streq(vn, name)) continue;
       Scope *cs = &c->scopes[mi];
-      int tmi = cs->class_id >= 0 ? call_target(c, q, cs->class_id, cnm, 0, NULL) : -1;
-      if (tmi < 0) tmi = call_target(c, q, -1, cnm, CT_TOP, NULL);
+      int tmi = cs->class_id >= 0 ? cplan_method_target(c, q, cs->class_id, cnm, 0, NULL) : -1;
+      if (tmi < 0) tmi = cplan_method_target(c, q, -1, cnm, CT_TOP, NULL);
       if (tmi < 0 || k >= c->scopes[tmi].nparams || !c->scopes[tmi].pnames[k]) continue;
       /* (a callee that first binds its parameter to a new Array mutates
          that one, as the method asked about would: param_rebound_first) */
@@ -9723,7 +9728,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       if (at == TY_UNKNOWN && emit_self_class_body(c, provided) >= 0) {
         if (nt_kind(c->nt, provided) == NK_CallNode && nt_ref(c->nt, provided, "receiver") < 0) {
           const char *bn = nt_str(c->nt, provided, "name");
-          int bsmi = bn ? call_target(c, provided, g_cg.self.class_body_id, bn, CT_CMETHOD, NULL) : -1;
+          int bsmi = bn ? cplan_method_target(c, provided, g_cg.self.class_body_id, bn, CT_CMETHOD, NULL) : -1;
           if (bsmi >= 0) at = (TyKind)c->scopes[bsmi].ret;
         }
       }
@@ -11706,6 +11711,44 @@ void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, 
   for (int i = 0; i < nv; i++) {
     int rb = value_rebound(c, vals, ds, nv, i, after, nafter);
     emit_arg_first(c, vals[i], rb, b);
+  }
+  g_pre = sv_pre;
+  free(vals); free(ds);
+}
+
+/* See codegen_internal.h. */
+void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int nv = 0; char *ds = NULL;
+  int *vals = source_values(nt, argv, argc, &nv, &ds);
+  /* none matches or reads them: the values run where the binds read them, in the block's frame */
+  int touches = 0, last_effect = -1;
+  for (int i = 0; i < nv; i++) {
+    touches |= subtree_touches_match_regs(c, vals[i]);
+    if (subtree_has_side_effect(c, vals[i])) last_effect = i;
+  }
+  Buf *sv_pre = g_pre; g_pre = b;
+  for (int i = 0; touches && i < nv; i++) {
+    /* a value ahead of one that does something is taken where it stands: a splat's elements and a `**`'s
+       pairs as copies */
+    int held = i < last_effect || value_rebound(c, vals, ds, nv, i, NULL, 0) ||
+               subtree_reads_match_regs(c, vals[i]);
+    emit_arg_first(c, vals[i], held, b);
+    int t = ds[i] == 1 && i < last_effect ? ran_first_temp_of(vals[i]) : -1;
+    if (t >= 0) {
+      TyKind ht = repr_as_ty(c, vals[i]);
+      const char *dup = ht == TY_POLY ? "sp_poly_dup" : ht == TY_SYM_POLY_HASH ? "sp_SymPolyHash_dup" :
+                        ht == TY_STR_POLY_HASH ? "sp_StrPolyHash_dup" : ht == TY_POLY_POLY_HASH ? "sp_PolyPolyHash_dup" :
+                        ht == TY_STR_INT_HASH ? "sp_StrIntHash_dup" : ht == TY_STR_STR_HASH ? "sp_StrStrHash_dup" :
+                        ht == TY_INT_STR_HASH ? "sp_IntStrHash_dup" : ht == TY_INT_INT_HASH ? "sp_IntIntHash_dup" : NULL;
+      if (dup) {
+          emit_indent(g_pre, g_indent);
+          /* (a boxed one is copied where it is a Hash: another value keeps the bind's TypeError) */
+          if (ht == TY_POLY)
+            buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) _t%d = sp_poly_dup(_t%d, 0);\n", t, t, t, t);
+          else buf_printf(g_pre, "_t%d = %s(_t%d);\n", t, dup, t);
+        }
+    }
   }
   g_pre = sv_pre;
   free(vals); free(ds);
@@ -14580,7 +14623,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(at), ht, hb.p ? hb.p : oint_nil(at));
         free(hb.p);
-        view_bind_temp_o(argv[k], ht);
+        view_bind_temp_form(argv[k], ht, 1);
         continue;
       }
       if (at == TY_STRING) emit_strbuf_handle_of(c, argv[k], &hb);
@@ -14746,7 +14789,7 @@ int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
     int k = di < 0 ? cid : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, call, k, name, 0, &ml) < 0) continue;
+    if (cplan_method_target(c, call, k, name, 0, &ml) < 0) continue;
     int seen = 0;
     for (int j = 0; j < n; j++) if (impls[j] == ml.def_class) seen = 1;
     if (!seen && n < 256) impls[n++] = ml.def_class;
@@ -14821,7 +14864,7 @@ int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name) {
   for (int k = 0; k < c->nclasses; k++) {
     if (!is_descendant(c, k, cid)) continue;
     MethodLookup ml = { .def_class = -1 };
-    int kmi = dispatch_arm_scope(c, call_target(c, call, k, name, 0, &ml));
+    int kmi = dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, &ml));
     if (kmi < 0) continue;
     Scope *s = &c->scopes[kmi];
     /* a clone always takes the block, which the shared path never passes; nor
@@ -14858,7 +14901,7 @@ int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name) {
 static Scope *dispatch_first_arm(Compiler *c, int call, int cid, const char *name) {
   for (int k = 0; k < c->nclasses; k++) {
     if (!is_descendant(c, k, cid)) continue;
-    int kmi = call_target(c, call, k, name, 0, NULL);
+    int kmi = cplan_method_target(c, call, k, name, 0, NULL);
     if (kmi >= 0 && scope_has_callable_symbol(c, kmi)) return &c->scopes[kmi];
   }
   return NULL;
@@ -14890,7 +14933,7 @@ static int dispatch_accessor_answers(Compiler *c, int call, int cid, const char 
   const char *wbase = NULL;
   int is_wr = (wbase = setter_base(name)) != NULL;
   for (int k = 0; k < c->nclasses; k++) {
-    if (!is_descendant(c, k, cid) || dispatch_arm_scope(c, call_target(c, call, k, name, 0, NULL)) >= 0) continue;
+    if (!is_descendant(c, k, cid) || dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, NULL)) >= 0) continue;
     if (call_attr_target(c, -1, k, name, CT_ATTR, NULL) || (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL))) return 1;
   }
   return 0;
@@ -15209,7 +15252,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   for (int k = 0; k < c->nclasses && !want_blk; k++) {
     if (!is_descendant(c, k, cid) || disp_no_self(c, k)) continue;
     MethodLookup ml = { .def_class = -1 };
-    int kmi = dispatch_arm_scope(c, call_target(c, g_nd.call_id, k, name, 0, &ml));
+    int kmi = dispatch_arm_scope(c, cplan_method_target(c, g_nd.call_id, k, name, 0, &ml));
     if (kmi >= 0 && arm_takes_blk(&c->scopes[kmi])) want_blk = 1;
   }
   int blk_tmp = -1;
@@ -15233,7 +15276,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
     for (int k = 0; k < c->nclasses; k++) {
       if (!is_descendant(c, k, cid) || disp_no_self(c, k) || (held && (pass ? held[k] : !held[k]))) continue;
       MethodLookup ml = { .def_class = -1 };
-      int kmi0 = call_target(c, g_nd.call_id, k, name, 0, &ml);
+      int kmi0 = cplan_method_target(c, g_nd.call_id, k, name, 0, &ml);
       int kmi = dispatch_arm_scope(c, kmi0);
       if (kmi < 0) continue;
       nd_callee(c, g_nd.call_id, kmi0, ml.def_class, 1);
@@ -15586,7 +15629,7 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
   for (int k = 0; k < c->nclasses; k++) {
     if (!is_descendant(c, k, cid) || disp_no_self(c, k) || (held && !all && (pass ? held[k] : !held[k]))) continue;
     MethodLookup ml = { .def_class = -1 };
-    int kmi = call_target(c, g_nd.call_id, k, name, 0, &ml);
+    int kmi = cplan_method_target(c, g_nd.call_id, k, name, 0, &ml);
     if (kmi < 0) continue;
     /* A `case` arm calling an override with no standalone definition (DCE-pruned
        or yield-inlined) would reference an absent symbol and dangle at link; the
@@ -15696,7 +15739,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
          boxed value */
       else if (mi < 0) {
         MethodLookup bl = { .def_class = -1 };
-        mi = call_target(c, g_nd.call_id, cid, name, 0, &bl);
+        mi = cplan_method_target(c, g_nd.call_id, cid, name, 0, &bl);
         if (mi >= 0 && bl.def_class >= 0) defcls = bl.def_class;
       }
     }
@@ -15713,7 +15756,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   if (!m && blk_node >= 0)
     for (int k = 0; k < c->nclasses; k++) {
       if (k == cid || !is_descendant(c, k, cid)) continue;
-      int kmi = call_target(c, g_nd.call_id, k, name, 0, NULL);
+      int kmi = cplan_method_target(c, g_nd.call_id, k, name, 0, NULL);
       if (kmi >= 0 && c->scopes[kmi].yields) {
         const char *cn = class_ruby_name(c, cid);
         Buf msg;

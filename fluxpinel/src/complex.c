@@ -73,6 +73,23 @@ static sp_RbVal fx_complex_cmp(sp_Complex a, sp_Complex b) {
    lifted to a Complex, then the operation of two Complexes. Answers 1 and
    sets *out when it handles the call. */
 static int fx_real_complex_op(sp_RbVal r, const char *name, sp_RbVal c, sp_RbVal *out) {
+  int cmp = FX_IS("==") || FX_IS("===") || FX_IS("!=") || FX_IS("<=>");
+  if (!cmp && !FX_IS("+") && !FX_IS("-") && !FX_IS("*") && !FX_IS("/") && !FX_IS("quo") && !FX_IS("fdiv") && !FX_IS("**"))
+    return 0;
+  /* (a Bignum or a big Rational is no Complex part, sp_poly_as_complex's
+     RangeError: it compares with the Complex as the runtime's boxed
+     comparison does, by the real part where the imaginary one is zero) */
+  if (cmp && (r.tag == SP_TAG_BIGINT || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_BIG_RATIONAL))) {
+    if (FX_IS("<=>")) {
+      sp_oint o = sp_poly_spaceship(r, c);
+      *out = o.nil ? sp_box_nil() : sp_box_int(o.v);
+    }
+    else {
+      int eq = sp_poly_eq(r, c);
+      *out = sp_box_bool(name[0] == '!' ? !eq : eq);
+    }
+    return 1;
+  }
   sp_Complex a = fx_complex_lift(r), b = *(sp_Complex *)c.v.p;
   if (FX_IS("+")) *out = sp_box_complex(sp_complex_add(a, b));
   else if (FX_IS("-")) *out = sp_box_complex(sp_complex_sub(a, b));

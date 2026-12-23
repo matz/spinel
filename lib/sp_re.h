@@ -122,6 +122,7 @@ sp_StrArray *sp_re_rpartition(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int pos);
 sp_bool sp_re_case_eq(mrb_regexp_pattern *pat, sp_RbVal v);
+sp_bool sp_re_case_eq_cstr(mrb_regexp_pattern *pat, const char *s);   /* a pattern NULL for nil: NilClass#=== */
 /* poly-operand match forms: either side may carry the pattern (#3961) */
 mrb_regexp_pattern *sp_poly_as_pattern(sp_RbVal v);
 sp_bool sp_poly_match_p(sp_RbVal a, sp_RbVal b);
@@ -250,6 +251,7 @@ void sp_re_frame_pop(sp_re_frame *f);
    the top level), which keeps the frame's registers once it has returned:
    a proc called after runs in those, as CRuby's keeps its home's svar. */
 sp_re_home_box *sp_re_home(void);
+sp_re_home_box *sp_re_home_detached(void);
 void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *home);
 /* A block a method that has a frame of its own runs where it yields (the
    method spliced at its call): the block is its caller's, so it runs in the

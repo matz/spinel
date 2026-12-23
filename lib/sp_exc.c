@@ -751,8 +751,8 @@ sp_Exception *sp_exc_new(const char *cls_name, const char *msg) {
   if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
   return sp_exc_new_impl(cls_name, msg, _one_h, 1);
 }
-/* Exception#==: same class and message (CRuby value equality); #equal?
-   stays pointer identity at the emit site. */
+/* Exception#==: same class, message and backtrace (CRuby value equality);
+   #equal? stays pointer identity at the emit site. */
 sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
   if (a == b) return 1;
   if (!a || !b) return 0;
@@ -761,7 +761,16 @@ sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
      UncaughtThrowError alone leaves its stored message nil and renders
      "uncaught throw :tag" lazily, so Ruby sees two of them as equal whatever
      the tag. We keep the rendered text in ->msg, so skip it for that class
-     (#3098). Backtraces are empty here by design, see docs/limitations.md. */
+     (#3098). */
+  /* the backtraces as #backtrace answers them (one set by #set_backtrace,
+     a raised one's frame, none): CRuby compares them with ==, so an
+     exception given a backtrace differs from one given none, and two
+     raised at different lines differ; compared by class and message alone,
+     `one.set_backtrace [..]; one == two` was true */
+  { SP_GC_ROOT(a); SP_GC_ROOT(b);
+    sp_StrArray *ab = sp_exc_backtrace(a); SP_GC_ROOT(ab);
+    sp_StrArray *bb = sp_exc_backtrace(b);
+    if (!sp_StrArray_eq(ab, bb)) return 0; }
   if (a->cls_name && strcmp(a->cls_name, "UncaughtThrowError") == 0) return 1;
   /* a deferred message is CRuby's NameError::message, equal to another for the
      same receiver and name, without building either text */
@@ -2380,10 +2389,10 @@ void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
    landing pad reads the class and message from the slots, and restores the
    root watermark itself. With no handler armed there is nothing to jump to,
    so the caller's report stands and the process dies as before. */
-void sp_raise_stack_overflow(void) {
+static void sp_raise_from_fault(const char *cls, const char *msg) {
   if (sp_exc_top <= 0) return;   /* nothing armed: let the handler report */
-  sp_exc_msg[sp_exc_top-1] = (&("\xff" "stack level too deep")[1]);
-  sp_exc_cls[sp_exc_top-1] = "SystemStackError";
+  sp_exc_msg[sp_exc_top-1] = msg;
+  sp_exc_cls[sp_exc_top-1] = cls;
   sp_exc_obj[sp_exc_top-1] = NULL;
   sp_pending_exc_obj = NULL;
   sp_pending_cause = NULL;
@@ -2391,7 +2400,7 @@ void sp_raise_stack_overflow(void) {
   sp_inflight_cause = NULL;
   sp_explicit_cause = NULL;
   sp_explicit_cause_set = 0;
-  sp_last_exc_cls = "SystemStackError";
+  sp_last_exc_cls = cls;
   sp_unwind_kind = SP_UNWIND_NONE;
   sp_handler_stacks_unwind();
   sp_poly_recur_unwind();
@@ -2407,6 +2416,17 @@ void sp_raise_stack_overflow(void) {
   }
 #endif
   longjmp(sp_exc_stack[sp_exc_top-1], 1);
+}
+void sp_raise_stack_overflow(void) {
+  sp_raise_from_fault("SystemStackError", (&("\xff" "stack level too deep")[1]));
+}
+/* A release build read or wrote through nil's NULL in the program's or the
+   runtime's own code (the fault handler in sp_fiber.c decides that): the
+   call on nil CRuby rejects with NoMethodError. The handler knows neither
+   the method nor the receiver's expression, so the message names neither;
+   a --debug build checks the receiver before the call and names it. */
+void sp_raise_null_fault(void) {
+  sp_raise_from_fault("NoMethodError", (&("\xff" SP_NULL_FAULT_MSG)[1]));
 }
 /* Whether `obj` is on the cause chain that starts at `c` (c itself
    included). The walk stops at a cycle that does not pass through `obj`. */

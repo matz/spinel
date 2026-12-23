@@ -1796,6 +1796,14 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
           return 1;
         }
       }
+      /* a class value: its probe is typed when any class has the method (a
+         class method of one, `def self.m`), so only the run time tells which
+         class the value holds and whether that one has it. Asked by the
+         value's class, as a name read at run time is. */
+      if (recv >= 0 && rt == TY_CLASS && cplan_respond_to_runtime_reaches(c, id, rt)) {
+        emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
+        return 1;
+      }
       /* a class value the probe answers for: nil (the slot's own nil) responds
          to nothing, so the answer is the value's non-nilness */
       if (recv >= 0 && rt == TY_CLASS) {
@@ -4010,6 +4018,15 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
   /* the initialize the plan answers at the site: none before the class
      defines one (emit_ctor_arm_case allocates for it) */
   int initm = cplan_new_arm_initialize(c, id, ci);
+  /* a keyword_init Struct given no argument (every member nil) or one (the
+     keywords when it is a Hash, else CRuby's arity error): the exact count
+     test below gave it no arm, and the arity test took the one argument as
+     too many ahead of knowing it a Hash */
+  if (c->classes[ci].is_struct && !c->classes[ci].is_data && c->classes[ci].kw_init > 0 && initm < 0 &&
+      argc <= 1 && class_has_ctor(&c->classes[ci]) && dynamic_new_may_reach(c, id, ci)) {
+    emit_struct_kw_init_cv_arm(c, ci, argc, atmp, rt2, b);
+    return;
+  }
   /* a class whose constructor takes some other count: CRuby's
      ArgumentError, where the default arm raised NoMethodError */
   { char am[256];
@@ -4366,6 +4383,13 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_inherited_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       int initm = cplan_new_arm_initialize(c, id, ci);
+      /* a keyword_init Struct given no argument or one, as in the
+         Class-valued form above (emit_cv_positional_new_arm) */
+      if (c->classes[ci].is_struct && !c->classes[ci].is_data && c->classes[ci].kw_init > 0 && initm < 0 &&
+          argc <= 1 && class_has_ctor(&c->classes[ci]) && dynamic_new_may_reach(c, id, ci)) {
+        emit_struct_kw_init_cv_arm(c, ci, argc, atmp, rt2, b);
+        continue;
+      }
       { char am[256];   /* as in the Class-valued form above */
         if (ctor_arity_error(c, ci, initm, argc, am, sizeof am)) {
           ctor_arity_add(&aerr, ci, am);
@@ -6587,9 +6611,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
     }
-    if (argc == 0 && (sp_streq(name, "freeze") || sp_streq(name, "frozen?")) &&
+    if (argc == 0 && is_freeze_family(name) &&
         class_recv_user_cmethod(c, id, recv, name) < 0) {
-      emit_class_frozen_call(c, id, recv, -1, sp_streq(name, "freeze"), b);
+      emit_class_frozen_call(c, id, recv, -1, is_freeze_name(name), b);
       return 1;
     }
     /* const_defined?(:NAME) with a literal name answers at compile time from
@@ -7503,6 +7527,10 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
    among it -- runs in the arm, not before the switch. */
 static void emit_sibling_cmethod_call(Compiler *c, int id, Scope *encl, int smi, int cls, int owner, int arm, Buf *b) {
   const NodeTable *nt = c->nt;
+  /* a yielding method the call did not splice (its `&b` is a cell, a block of the body capturing it): the
+     proc-form clone, which takes the block as its last parameter, is the function there is */
+  int pfi = c->scopes[smi].yields ? scope_unspliced_fn(c, smi) : -1;
+  if (pfi >= 0) smi = pfi;
   Scope *ms = &c->scopes[smi];
   if (g_plan_check) ucall_observe(c, id, smi, owner, 0);
   Buf cb = {0}, apre = {0};
@@ -8126,27 +8154,6 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     return 1;
   }
   return 0;
-}
-
-/* `name`, or self.name / self.to_s / self.inspect, in a class method body
-   with no class method of that name: codegen answers the class's name as
-   bytes (sp_class_name_or_nil, or a literal), never a String handle, even
-   where the plan took the call for a dispatch over the program's own
-   instance methods of that name (an implicit self typed as a boxed value). */
-int call_is_cmethod_class_name(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  call_args(nt, id, &argc);
-  if (!name || argc != 0) return 0;
-  if (recv < 0 ? !is_class_name_name(name) :
-      !(is_name_reader(name) && nt_kind(nt, recv) == NK_SelfNode &&
-        !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE)))   /* a singleton class's is its own */
-    return 0;
-  Scope *encl = comp_scope_of(c, id);
-  return encl && encl->is_cmethod && encl->class_id >= 0 &&
-         cplan_cmethod_target(c, id, encl->class_id, name, 0) < 0;
 }
 
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);

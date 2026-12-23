@@ -181,15 +181,6 @@ class DateTime < Date
   end
 
   # call-seq:
-  #    dt >> n  ->  date_time
-  #
-  # Returns a new DateTime object representing the time +n+ months later;
-  # the time of day and offset are preserved. (Date#<< delegates to this.)
-  def >>(n)
-    self.class.__send__(:_new_dt_from_jd_time, month_shifted_jd(n), @hour, @min, @sec, @sec_fraction, @of, @start)
-  end
-
-  # call-seq:
   #   new_start(start = Date::ITALY]) -> new_date
   #
   # Returns a copy of +self+ with the given +start+ value:

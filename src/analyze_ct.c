@@ -1707,7 +1707,7 @@ static int ct_local_taken(const CtBind *b, const char *nm) {
 }
 
 /* May frame local l, named nm, be written in the call's statements, so
-   the code reads the object there: a statement of the macro's body wrote
+   the code reads the object there: a statement the run followed wrote
    it, once. The statements of one call share their locals, so a local of
    another frame's name is written under a name of its own (as). */
 static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
@@ -1716,9 +1716,11 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
     if (b->prom[i].frame == b->frame && sp_streq(b->prom[i].name, nm)) return 1;
     other |= sp_streq(b->prom[i].name, nm);
   }
-  int body = nt_ref(b->nt, b->e->frames[b->frame].def, "body"), sn = 0, top = 0;
-  const int *ss = l->wr >= 0 && body >= 0 ? nt_arr(b->nt, body, "body", &sn) : NULL;
-  for (int i = 0; i < sn && !top; i++) top = ss[i] == l->wr;
+  /* (a write in a branch the run took, `mode = m.to_s unless m.nil?`, is an
+     effect as one of the body's own statements is; one the run undid is not) */
+  int top = 0;
+  for (int i = 0; l->wr >= 0 && i < b->e->nfx && !top; i++)
+    top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && b->e->fx[i].site == l->wr;
   /* a parameter holding an Array or a Hash the kept code reads, or a String
      no one else holds: the call's statements write it once, as a literal of
      its values (ct_param_holder) */
@@ -2550,9 +2552,11 @@ static int ct_fx_code(const CtFx *f, const NodeTable *nt) {
    object its value answers, which that value, run where the call stands,
    answers again. One a promoted local held (`s = t`) is written as a read of
    that local: the same object. A holder nothing reads (a parameter) shows no
-   identity, and the write keeps `+"bytes"`. */
+   identity, and the write keeps `+"bytes"`. One an instance variable, an
+   Array or a Hash held, or the calling macro (shared), is that object too:
+   the write runs its own value (`n = @tag`). */
 static int ct_local_made(const CtBind *b, const CtFx *f) {
-  if (f->val.k != CT_VALUE || f->val.mv.k != MV_STR || f->val.mv.frozen) return 0;
+  if (f->val.k != CT_VALUE || f->val.mv.k != MV_STR || f->val.mv.frozen || f->val.shared) return 0;
   for (int i = 0; i < f->nsnap; i++)
     if (strcmp(f->snap[i].name, f->name) != 0 && ct_same_string(&f->snap[i].v, &f->val) &&
         ct_promoted(b, f->frame, f->snap[i].name))

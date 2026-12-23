@@ -8847,7 +8847,7 @@ static int str_hold_operands(Compiler *c, int id, int argc, const int *argv, Buf
         buf_drain_to(&pre, b);
         buf_printf(b, "%s _t%d = %s; ", oint_ctype(r.as_ty), t, (ov.p && ov.p[0]) ? ov.p : oint_nil(r.as_ty));
         free(ov.p);
-        view_bind_temp_o(v, t);
+        view_bind_temp_form(v, t, 1);
         continue;
       }
       int t = hold_operand(c, v, r.as_ty, 0, ++g_tmp, 1, " ", b);
@@ -10298,7 +10298,7 @@ static int setter_value_open(Compiler *c, int id, Buf *b, TyKind *vt_out, int *s
   if (boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tv); }
   else if (comp_ty_value_obj(c, vt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, vt, tv, g_pre); buf_puts(g_pre, "\n"); }
   else if (needs_root(vt)) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tv); }
-  if (so) view_bind_temp_o(argv[0], tv);
+  if (so) view_bind_temp_form(argv[0], tv, 1);
   /* a nil operand reads as nil's C value, as a hoisted one does: bound to
      the boxed temp, an `Origin?` parameter was initialized from an sp_RbVal
      (the operand already ran into the temp) */
@@ -17248,7 +17248,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       else {
         snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", ta, ta, th);
-        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", ta, ta, ti, th, ti);
+        /* (sp_codepoints_walk_at raises at a broken sequence's mark, after the valid prefix's turns) */
+        snprintf(elem, sizeof elem, "(_t%d ? sp_codepoints_walk_at(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", ta, ta, ti, th, ti);
       }
       if (an_program_makes_io(c)) {
         int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
@@ -17287,6 +17288,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         else
           buf_printf(b, " sp_int lv_%s = %s;", ebpn, elem);
       }
+      /* (with no parameter the element is still read: a broken sequence raises before its turn) */
+      else if (!bytes) buf_printf(b, " (void)%s;", elem);
       emit_iter_step_lead(c, ebody, ebn, b, 0);
       buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
       *out = 1; return 1;
@@ -17599,7 +17602,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          builtin default re-entering this call ran its own: g_pd_skip) */
       buf_puts(b, " ");
       if (g_arm.pd_skip != id) emit_poly_vis_precheck(c, id, tv, b);
-      buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+      buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       /* (an empty container each attr arm builds at its field's kind, and
@@ -19695,8 +19698,7 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
       ta[i] = boxed ? hold_operand_pre(c, argv[i], TY_POLY, 1, ++g_tmp, 1)
                     : hold_operand_pre_repr(c, argv[i], r, ++g_tmp, 1);
       if (boxed) views[i] = view_push(c, argv[i], TY_POLY);
-      if (!boxed && r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(argv[i], ta[i]);
-      else view_bind_temp(argv[i], ta[i]);
+      view_bind_temp_form(argv[i], ta[i], !boxed && r.kind == RK_OPT && oint_kind(r.as_ty));
     }
     emit_face_miss_args(c, "sp_poly_face_str_ok", name, tr, argc, argv);
     int ts = ++g_tmp;
@@ -20051,7 +20053,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           else args[i] = hold_slice_operand(c, argv[i], b);
         }
         for (int i = 0; held && i < argc; i++) {
-          int slot = oargs[i] ? view_bind_temp_o(argv[i], args[i].tmp) : view_bind_temp(argv[i], args[i].tmp);
+          int slot = view_bind_temp_form(argv[i], args[i].tmp, oargs[i]);
           if (args[i].rooted) view_hold(slot);
         }
         int tkeys = -1;

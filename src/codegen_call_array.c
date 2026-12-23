@@ -3165,7 +3165,7 @@ int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int stat
   if (converts) {
     buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", tr, tr, tr);
     Buf index; memset(&index, 0, sizeof index);
-    int bind = optional ? view_bind_temp_o(idx, ti) : view_bind_temp(idx, ti);
+    int bind = view_bind_temp_form(idx, ti, optional);
     emit_int_expr(c, idx, &index);
     view_unbind(bind);
     ti = ++g_tmp;

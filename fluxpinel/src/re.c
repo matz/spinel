@@ -481,6 +481,17 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     *out = argc == 0 || m.tag == SP_TAG_NIL ? m : sp_poly_md_group((sp_MatchData *)m.v.p, argv[0]);
     return 1;
   }
+  if (FX_IS("linear_time?")) {
+    if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+    if (!fx_is_regexp(argv[0])) {
+      const char *s = sp_poly_arg_str_chk(argv[0]);
+      SP_GC_ROOT_STR(s);
+      uint32_t fl = argc == 2 ? sp_re_opts_from_poly(argv[1]) : 0;
+      (void)fx_re_compile(s, (int64_t)(s ? sp_str_byte_len(s) : 0), fl);
+    }
+    *out = sp_box_bool(sp_poly_re_linear_time(argv[0]));
+    return 1;
+  }
   return 0;
 }
 

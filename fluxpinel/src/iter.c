@@ -350,6 +350,44 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_box_obj(sp_Enumerator_ewi((sp_Enumerator *)r.v.p), SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  /* tally(hash = {}): element counts into a new Hash or into hash */
+  if (FX_IS("tally") &&
+      (fx_is_array(r) || fx_is_hash(r) ||
+       (r.tag == SP_TAG_OBJ && r.v.p &&
+        (r.cls_id == SP_BUILTIN_RANGE || r.cls_id == SP_BUILTIN_STR_RANGE || r.cls_id == SP_BUILTIN_FLOAT_RANGE)))) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal arr = fx_is_array(r) ? r : fx_send(r, "to_a", 0, NULL);
+    SP_GC_ROOT_RBVAL(arr);
+    sp_PolyArray *a = sp_poly_to_poly_array(arr);
+    SP_GC_ROOT(a);
+    sp_RbVal res;
+    sp_PolyPolyHash *h;
+    if (argc == 1) {
+      sp_RbVal target = argv[0];
+      if (!fx_is_hash(target))
+        sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash",
+                                             target.tag == SP_TAG_NIL || target.tag == SP_TAG_BOOL ? sp_poly_inspect(target)
+                                                                                                   : sp_poly_class_name(target)));
+      h = fx_hash_mut(target, "tally");
+      res = target;
+    } else {
+      h = sp_PolyPolyHash_new();
+      res = fx_hash_box(h);
+    }
+    SP_GC_ROOT(h);
+    SP_GC_ROOT_RBVAL(res);
+    for (sp_int i = 0; i < a->len; i++) {
+      sp_RbVal e = a->data[i];
+      sp_bool found = FALSE;
+      sp_RbVal c = sp_poly_hash_probe(res, e, &found);
+      if (found && !fx_is_integer(c))
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Integer)", sp_poly_class_name(c)));
+      sp_PolyPolyHash_set(h, e, found ? sp_poly_add(c, sp_box_int(1)) : sp_box_int(1));
+    }
+    *out = res;
+    return 1;
+  }
   /* to_set: Set.new(self), Set autoloaded */
   if (FX_IS("to_set") && argc == 0 &&
       (fx_is_array(r) || fx_is_hash(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p))) {
@@ -1760,9 +1798,40 @@ static int fx_range_to_set(sp_RbVal r, const char *name, int argc, const FxBlock
   return 1;
 }
 
+static int fx_str_upto_cb(const char *s, void *arg) {
+  const FxBlock *blk = (const FxBlock *)arg;
+  sp_RbVal v = sp_box_str_new(s);
+  SP_GC_ROOT_RBVAL(v);
+  fx_y1(blk, v);
+  return L.ctl != FX_CTL_NONE;
+}
+
+/* String#upto(other, exclusive = false): yields strings via sp_str_upto_each,
+   or returns an Enumerator when called without a block. */
+static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_is_string(r) || !FX_IS("upto")) return 0;
+  if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+  SP_GC_ROOT_RBVAL(r);
+  if (!blk) {
+    sp_RbVal ea[3] = { sp_box_sym(sp_sym_intern("upto")), argv[0], argc == 2 ? argv[1] : sp_box_bool(0) };
+    *out = fx_to_enum(r, argc + 1, ea);
+    return 1;
+  }
+  const char *s = sp_poly_recv_s(r, name);
+  SP_GC_ROOT_STR(s);
+  const char *e = sp_poly_arg_str_chk(argv[0]);
+  SP_GC_ROOT_STR(e);
+  sp_int excl = argc == 2 && sp_poly_truthy(argv[1]);
+  sp_str_upto_each(s, e, excl, fx_str_upto_cb, (void *)blk);
+  FX_STOP();
+  *out = r;
+  return 1;
+}
+
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
@@ -1834,6 +1903,7 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 
 static int fx_proc_arity(const FxBlock *b) {
   if (b->cfn == fx_method_value_step) return fx_method_value_arity((const FxMethodValue *)b->ctx);
+  if (b->cfn == fx_hash_proc_step) return 1;
   if (b->cfn == fx_curry_step || b->cfn == fx_compose_step) return -1;
   if (!b->node) return -2;   /* &:sym, as CRuby answers for a lambda from a Symbol */
   const pm_constant_id_list_t *locals;
@@ -2635,6 +2705,12 @@ static sp_RbVal fx_block_params(const FxBlock *b) {
 static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda) {
   if (b->cfn == fx_method_value_step) return fx_method_value_params((const FxMethodValue *)b->ctx);
   sp_PolyArray *a;
+  if (b->cfn == fx_hash_proc_step) {
+    a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    fx_param_push(a, as_lambda ? "req" : "opt", 0, NULL);
+    return sp_box_poly_array(a);
+  }
   /* a Symbol proc, as fx_yield_run tells it: sym can be the id 0 */
   if (!b->node && !b->cfn) {
     a = sp_PolyArray_new();

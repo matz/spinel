@@ -449,9 +449,9 @@ wrong by hand:
 - **An override is invisible.** Every one is on the stack, and `repr_of`
   stays a pure read of it, which `--repr-check` relies on.
 
-So codegen changes how a node reads for one emission only through a view,
-and never writes the node table or the analysis's answers itself. A fact a
-view cannot yet carry gets a new kind of view.
+Use a view when a node needs a different answer during one emission.
+Some older paths still edit and
+restore the node table. Move those edits to views as the paths change.
 
 ## Reading a diff for the old way
 
@@ -476,6 +476,25 @@ already answers, or should:
   pass quadratic in the program (#10422, #10490);
 - a list of names, or a walk over class bodies, collected for a fact the
   load record holds (`elab_names_method`, `elab_defines`, `elab_entries`).
+
+## Measuring remaining emission work
+
+`make arch-kpi-report` shows source counts, their ceilings and the files
+with the most occurrences. Run `make arch-kpi-check` to check the ceilings
+in `tools/arch_kpi.baseline`. Both are standalone checks.
+The following counters cover `src/codegen*.c`.
+
+- `cg_settled` counts direct reads through `comp_ntype_settled`.
+  `cg_repr_as_ty` counts both the cheap `repr_as_ty` projection and reads
+  of the `as_ty` field. Review what the caller does with the type. A
+  diagnostic can need the type itself. An emitter choosing a target
+  needs a plan.
+- `cg_node_create` counts calls that construct, clone or import nodes.
+  `cg_node_mut` counts calls to node editing helpers, including both a
+  swap and its restore. A shared unwind path can restore several swaps.
+
+The counts measure occurrences in the source. A single occurrence can
+run many times or belong to an unused path.
 
 ## The verifiers
 

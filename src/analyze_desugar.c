@@ -37086,7 +37086,7 @@ static int disp_raise_parts_named(Compiler *c, const char *name, int name_node, 
   /* ::NoMethodError, spelled as desugar_root_scoped_constants left it for the
      program's own: a path where a class or module body defines the name */
   int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, cls);
-  int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode"), sym = name ? nt_new_node(nt, "SymbolNode") : name_node;
+  int ec = shadowed ? nt_new_node(nt, "ConstantPathNode") : nt_new_const_read(nt, cls), sym = name ? nt_new_node(nt, "SymbolNode") : name_node;
   int forwarded = !vcall && args < 0;
   if (forwarded) args = nt_new_node(nt, "ArrayNode");
   int key = nt_new_node(nt, "SymbolNode"), as = nt_new_node(nt, "AssocNode"), kh = nt_new_node(nt, "KeywordHashNode");
@@ -37104,8 +37104,10 @@ static int disp_raise_parts_named(Compiler *c, const char *name, int name_node, 
     }
     nt_node_set_arr(nt, args, "elements", ev, ne);
   }
-  nt_node_set_str(nt, ec, "name", cls);
-  if (shadowed) nt_node_set_ref(nt, ec, "parent", -1);   /* ::NoMethodError, which a nested definition of the name must not capture */
+  if (shadowed) {   /* ::NoMethodError, which a nested definition of the name must not capture */
+    nt_node_set_str(nt, ec, "name", cls);
+    nt_node_set_ref(nt, ec, "parent", -1);
+  }
   if (name) nt_node_set_str(nt, sym, "value", name);
   nt_node_set_str(nt, key, "value", "receiver");
   nt_node_set_int(nt, key, "key_only", 1);   /* never a value of the program: not interned for the Symbol table */
@@ -53588,10 +53590,17 @@ int desugar_toplevel_cond_include(Compiler *c) {
 int desugar_mixin_args_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int hooked = 0;
+  static const char *const HOOKS[] = { "append_features", "prepend_features", "extend_object", "included", "prepended", "extended", NULL };
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && (sp_streq(dn, "append_features") || sp_streq(dn, "prepend_features") || sp_streq(dn, "extend_object"))) hooked = 1;
+    if (dn && str_in(dn, HOOKS)) hooked = 1;
   }
+  /* (or made by an alias or a define_method) */
+  if (!hooked)
+    NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+      const char *v = nt_str(nt, y, "value");
+      if (v && str_in(v, HOOKS)) hooked = 1;
+    }
   if (!hooked) return 0;
   int changed = 0, n0 = nt->count, own[3] = { 0, 0, 0 };
   MixSplit m = { .nt = nt };
@@ -53622,6 +53631,7 @@ int desugar_mixin_args_split(Compiler *c) {
         nt_node_set_ref(nt, call, "block", -1);
         nt_node_set_arr(nt, args, "arguments", &arg[a], 1);
         nt_node_set_ref(nt, call, "arguments", args);
+        nt_node_set_int(nt, call, "mixin_list", s + 1);   /* (the statement the calls were: mixin_cond_brought) */
         out[at] = call;
       }
       st = nt_arr(nt, list, "body", &n);   /* the node table may have moved */

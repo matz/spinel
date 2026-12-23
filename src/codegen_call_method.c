@@ -5014,6 +5014,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
           emit_instance_arm_match(c, a, b);
           buf_puts(b, ") { ");
         }
+        else if (j) buf_puts(b, " else { ");
         if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(c, id, &reported, b);
         else if (a->kind == CP_IM_METHOD) {
           buf_printf(b, "_t%d = ", tr);
@@ -5031,7 +5032,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
             if (!owners.items[f].cell[0]) break;
           }
         }
-        if (a->cell[0]) buf_puts(b, " }");
+        if (a->cell[0] || j) buf_puts(b, " }");
       }
       /* An undef stops even a builtin. Falling off the chain after
          remove_method can still expose a builtin ancestor. */

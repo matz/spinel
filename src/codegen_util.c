@@ -8174,6 +8174,32 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   }
   return 0;
 }
+/* The ancestry cell a call's include or prepend writes, 0 for none. Once the load's mixins ran (sp_anc_left is 0) one
+   that a hook asks about is as good as fixed: g_anc_form 1 leaves such a cell out, 2 is the form for the load itself. */
+static int g_anc_form;
+static int module_has_load_mixin(Compiler *c, int mod);
+static int mixin_open_cell(Compiler *c, const LrMixin *m) {
+  int cell = m->node >= 0 ? (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0) : 0;
+  return cell && g_anc_form == 1 && nt_int(c->nt, m->node, "mixin_anc_load", 0) ? 0 : cell;
+}
+/* A test of a value against module mod, written by emit(ud): where a mixin of the load brings mod, the fixed test behind
+   the load's count, the cells' ahead of it. 0 where one form does (the caller writes it). */
+int emit_anc_forms(Compiler *c, int mod, int (*emit)(Compiler *, void *, Buf *), void *ud, Buf *b, int *wrote) {
+  if (g_anc_form || !module_has_guarded_mixin(c, mod) || !module_has_load_mixin(c, mod)) return 0;
+  Buf t = {0};
+  g_anc_form = 1;
+  int ok = emit(c, ud, &t);
+  g_anc_form = 2;
+  if (ok) {
+    buf_printf(b, "(SP_LIKELY(!sp_anc_left) ? (%s) : (", t.p ? t.p : "0");
+    ok = emit(c, ud, b);
+    buf_puts(b, "))");
+  }
+  g_anc_form = 0;
+  free(t.p);
+  *wrote = ok;
+  return 1;
+}
 /* Is program module `mod` brought into any class by a guarded (conditional or
    method-body) include or prepend (with a mixin_anc_cell)? */
 int module_has_guarded_mixin(Compiler *c, int mod) {
@@ -8184,10 +8210,38 @@ int module_has_guarded_mixin(Compiler *c, int mod) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
-      if (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0)) continue;
+      if (!mixin_open_cell(c, &mx[i])) continue;
       int em = elab_mixin_module(c, &mx[i]);
       if (em >= 0 && cplan_mod_reaches(c, em, mod)) return 1;
     }
+  }
+  return 0;
+}
+/* ...by one of the load's ("mixin_anc_load")? */
+static int module_has_load_mixin(Compiler *c, int mod) {
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].node < 0 || (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) || !nt_int(c->nt, mx[i].node, "mixin_anc_load", 0)) continue;
+      int em = elab_mixin_module(c, &mx[i]);
+      if (em >= 0 && cplan_mod_reaches(c, em, mod)) return 1;
+    }
+  }
+  return 0;
+}
+/* ...into class k, or a superclass, so that whether an instance of k is one of `mod` is the run's to tell? */
+int class_module_guarded(Compiler *c, int k, int mod) {
+  if (!c->n_prepend_cells || !comp_class_is_module(c, &c->classes[mod])) return 0;
+  for (int p = k, d = 0; p >= 0 && p < c->nclasses && d < c->nclasses; p = c->classes[p].parent, d++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, p, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if ((mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) || !mixin_open_cell(c, &mx[i])) continue;
+      int em = elab_mixin_module(c, &mx[i]);
+      if (em >= 0 && cplan_mod_reaches(c, em, mod)) return 1;
+    }
+    if (p == c->classes[p].parent) break;
   }
   return 0;
 }

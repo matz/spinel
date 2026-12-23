@@ -1575,7 +1575,7 @@ static CFByName *cf_byname_for_known_slot(CF *f, CFByName *e, int nnew) {
   return NULL;
 }
 
-/* A super in an instance method of class k reaches the methods of its name on k's chain: its classes into ch (cap
+/* A super in an instance method, or a class method, of class k reaches the methods of its name on k's chain: its classes into ch (cap
    long), their count; 0 where the super keeps every method of the name: a class the tables do not chain (a module, an
    object's singleton class, an anonymous class on the way), or a chain longer than cap */
 static int cf_super_chain(CF *f, int k, int *ch, int cap) {
@@ -6886,9 +6886,10 @@ static void cf_node(CF *f, int v) {
     int blk = nt_ref(nt, v, "block");
     if (s->is_cmethod && sp_streq(name, "new") && s->class_id >= 0) cf_add_set(f, v, f->desc[s->class_id]);
     /* the ancestors' methods of the name: by name, which is a superset, narrowed to the chain of a class's own
-       method (cf_super_chain): n classes' supers of a name, a guarded mixin's arms, bound n * n methods */
+       method, or class method (cf_super_chain): n classes' supers of a name, a guarded mixin's arms, bound n * n
+       methods */
     CFByName *b = cf_byname(f, name);
-    int ch[CF_SUPER_CHAIN], nch = s->is_cmethod ? 0 : cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
+    int ch[CF_SUPER_CHAIN], nch = cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
     int argv2[256], argc2 = 0;
     if (k == NK_SuperNode) {
       int a = nt_ref(nt, v, "arguments"), an = 0;

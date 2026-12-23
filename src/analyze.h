@@ -439,8 +439,11 @@ typedef enum { LR_INCLUDE, LR_EXTEND, LR_PREPEND, LR_SG_PREPEND } LrMixKind;   /
    is no point the call runs at. may: it may not run where its
    statement does (a body in a value in a rescued begin, behind a part
    that may raise, lr_nested_body), as a may LrDef of LR_MAY_IN;
-   elab_mixin_may reads it with the statement's. */
-typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced, may; int body; } LrMixin;
+   elab_mixin_may reads it with the statement's. asked: code that may ask
+   whether the class has the module, or call one of its methods on the
+   class's objects, runs ahead of it in the body that made the class
+   (lr_asked_settle). */
+typedef struct { int node, kind, mod, ref; unsigned char dup, cond, applied; int open; unsigned char early, unplaced, may, asked; int body; } LrMixin;
 typedef enum { ELAB_GVAR, ELAB_MAIN_IVAR, ELAB_CONST } ElabVar;
 struct HostStep;
 /* ELAB_UNKNOWN for an unresolved receiver, ELAB_YES for possible shadowing on a resolved chain. */
@@ -1088,6 +1091,13 @@ int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one 
    body that did not make cls (a reopening, `K.include(M)`), which a query on cls itself (`K.ancestors`, `K < M`) can
    run ahead of with no object of cls */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m);
+/* Does a superclass of class cls surely have module mod, and its methods (elab_mixin_lost), where statement stmt runs?
+   asked: only where code ahead of an
+   include or prepend among the superclasses' may ask about it (LrMixin.asked) */
+int elab_super_mixed(Compiler *c, int cls, int mod, int stmt, int asked);
+/* Does class cls have module mod, by a mixin of its own or of a superclass, only by a prepend inside a prepended
+   module, whose methods the class gets no copy of? */
+int elab_mixin_lost(Compiler *c, int cls, int mod);
 /* Does the lookup of instance method nm on cls, from node, meet an include or prepend that may not run where its
    statement does (LrMixin.may: behind a part of its statement that may raise first) in a module that cls or a
    superclass mixes in, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? (One

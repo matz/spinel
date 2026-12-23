@@ -1,0 +1,39 @@
+false
+1
+true
+2
+false
+[:parse, "a"]
+[:parse, "b"]
+[:parse, "c"]
+[:parse, "d"]
+[:parse, "e"]
+[:parse, "f"]
+[:parse, "g"]
+[:parse, "h"]
+true
+true
+true
+High true true
+NoMethodError
+[:high, :top]
+NoMethodError
+[:top, [:high, :top]]
+[:low, :none]
+[:low, [:base, [:outer, :none]]]
+[:low, :none]
+[:low, [:base, [:outer, :none]]]
+false
+[:low, :none]
+[:low, :none]
+true
+[:top, [:high, :top]]
+[:top, [:high, :top]]
+[:who, :end]
+[:who, :end]
+false
+[:who, [:whom, :end]]
+[Lower, Upper, Who, Whom]
+false
+[:whose, [:whose, [:who, :end]]]
+[:whose, [:who, :end]]

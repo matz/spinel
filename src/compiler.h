@@ -1140,6 +1140,7 @@ typedef struct {
   char **xcm_vis_names;
   int  *xcm_vis_kinds;
   int nxcm_vis, cxcm_vis;
+  int *xcm_vis_ix, xcm_vis_ix_cap;   /* as vis_ix */
   /* class << self attr_accessor/reader/writer: singleton-level accessors
      stored in static globals (cst_<Class>_<field>), not in per-instance ivars */
   char **sg_readers;   /* singleton reader names */
@@ -2456,6 +2457,9 @@ typedef struct {
      `to` their count and then they are, 0 for a scope not asked yet;
      dropped with ver_memo */
   struct GuardMemo { int *at, nat, *to, nto, cto; } guard_memo, pos_memo, posv_memo, pnext_memo;   /* (call_plan.c: a late layer's runs, pos_runs_front; its versions, pos_versions; the position behind it, pos_next; each dropped when the scope index's generation, a scope's shape edit, a class's shape or mixin record, or the copies made, posv_ns, change (posv_key), and the first and last when the entries are made) */
+  /* the builtin's mixins a class reaches, by class and side (call_plan.c, other_builtin_mixins): at[2 * class + side] - 1
+     is where in `to` they are; of the record's histories, the constants and the classes it was made for */
+  struct OtherMixins { int *at, *to, n, cap, ncls; unsigned const_ver; unsigned long hgen; } other_mixins;
   /* a mixin pass's cell writes, recorded together at its end, and the 0
      seeds it puts ahead of a file's first statement, placed there together,
      one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */

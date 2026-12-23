@@ -732,7 +732,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->removes, ci->nremoves);
   free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds); free(ci->vis_ix);
   free_str_vec(ci->cm_vis_names, ci->ncm_vis); free(ci->cm_vis_kinds);
-  free_str_vec(ci->xcm_vis_names, ci->nxcm_vis); free(ci->xcm_vis_kinds);
+  free_str_vec(ci->xcm_vis_names, ci->nxcm_vis); free(ci->xcm_vis_kinds); free(ci->xcm_vis_ix);
   free_str_vec(ci->sg_readers, ci->nsg_readers);
   free_str_vec(ci->sg_writers, ci->nsg_writers);
   free_str_vec(ci->sg_civ, ci->nsg_civ);
@@ -4708,41 +4708,46 @@ static void vis_table_set(char ***names, int **kinds, int *n, int *cap, const ch
   (*n)++;
 }
 
-/* The place of `name` in a class's instance visibility table, or -1: from the table's index by name, which
-   comp_method_vis_set, the table's one writer, keeps (a name has one entry, and none is removed). A scan of
-   the table per ask and per entry set grew as the square of a class's methods (test/scale/splices.sh). */
-static int vis_ix_find(const ClassInfo *ci, const char *name) {
-  if (!ci->vis_ix) return -1;
-  unsigned mask = (unsigned)ci->vis_ix_cap - 1, j = sp_strhash(name) & mask;
-  for (; ci->vis_ix[j] >= 0; j = (j + 1) & mask)
-    if (sp_streq(ci->vis_names[ci->vis_ix[j]], name)) return ci->vis_ix[j];
+/* The place of `name` in a class's visibility table (its instance methods', or its extend copies'), or -1: from the
+   table's index by name, which vis_table_set_ix, the table's one writer, keeps (a name has one entry, and none is
+   removed). A scan of the table per ask and per entry set grew as the square of a class's methods
+   (test/scale/splices.sh). */
+static int vis_ix_find(char **names, const int *ix, int cap, const char *name) {
+  if (!ix) return -1;
+  unsigned mask = (unsigned)cap - 1, j = sp_strhash(name) & mask;
+  for (; ix[j] >= 0; j = (j + 1) & mask)
+    if (sp_streq(names[ix[j]], name)) return ix[j];
   return -1;
 }
-static void vis_ix_put(ClassInfo *ci, int i) {
-  unsigned mask = (unsigned)ci->vis_ix_cap - 1, j = sp_strhash(ci->vis_names[i]) & mask;
-  while (ci->vis_ix[j] >= 0) j = (j + 1) & mask;
-  ci->vis_ix[j] = i;
+static void vis_ix_put(char **names, int *ix, int cap, int i) {
+  unsigned mask = (unsigned)cap - 1, j = sp_strhash(names[i]) & mask;
+  while (ix[j] >= 0) j = (j + 1) & mask;
+  ix[j] = i;
 }
+static void vis_table_set_ix(char ***names, int **kinds, int *n, int *cap, int **ix, int *ixcap, const char *name, int kind) {
+  if (!name) return;
+  int i = vis_ix_find(*names, *ix, *ixcap, name);
+  if (i >= 0) { (*kinds)[i] = kind; return; }
+  if (*n >= *cap) {
+    *cap = *cap ? *cap * 2 : 8;
+    *names = sp_xrealloc(*names, sizeof(char *) * (size_t)*cap);
+    *kinds = sp_xrealloc(*kinds, sizeof(int) * (size_t)*cap);
+  }
+  (*names)[*n] = sp_xstrdup(name);
+  (*kinds)[*n] = kind;
+  ++*n;
+  if (*n * 2 > *ixcap) {   /* (the index grows with the table: made again over every entry) */
+    *ixcap = *ixcap ? *ixcap * 2 : 16;
+    *ix = sp_xrealloc(*ix, sizeof(int) * (size_t)*ixcap);
+    for (int k = 0; k < *ixcap; k++) (*ix)[k] = -1;
+    for (int k = 0; k < *n; k++) vis_ix_put(*names, *ix, *ixcap, k);
+  }
+  else vis_ix_put(*names, *ix, *ixcap, *n - 1);
+}
+static int vis_find(const ClassInfo *ci, const char *name) { return vis_ix_find(ci->vis_names, ci->vis_ix, ci->vis_ix_cap, name); }
 void comp_method_vis_set(ClassInfo *ci, const char *name, int kind) {
   comp_vis_gen++;
-  if (!name) return;
-  int i = vis_ix_find(ci, name);
-  if (i >= 0) { ci->vis_kinds[i] = kind; return; }
-  if (ci->nvis >= ci->cvis) {
-    ci->cvis = ci->cvis ? ci->cvis * 2 : 8;
-    ci->vis_names = sp_xrealloc(ci->vis_names, sizeof(char *) * (size_t)ci->cvis);
-    ci->vis_kinds = sp_xrealloc(ci->vis_kinds, sizeof(int) * (size_t)ci->cvis);
-  }
-  ci->vis_names[ci->nvis] = sp_xstrdup(name);
-  ci->vis_kinds[ci->nvis] = kind;
-  ci->nvis++;
-  if (ci->nvis * 2 > ci->vis_ix_cap) {   /* (the index grows with the table: made again over every entry) */
-    ci->vis_ix_cap = ci->vis_ix_cap ? ci->vis_ix_cap * 2 : 16;
-    ci->vis_ix = sp_xrealloc(ci->vis_ix, sizeof(int) * (size_t)ci->vis_ix_cap);
-    for (int k = 0; k < ci->vis_ix_cap; k++) ci->vis_ix[k] = -1;
-    for (int k = 0; k < ci->nvis; k++) vis_ix_put(ci, k);
-  }
-  else vis_ix_put(ci, ci->nvis - 1);
+  vis_table_set_ix(&ci->vis_names, &ci->vis_kinds, &ci->nvis, &ci->cvis, &ci->vis_ix, &ci->vis_ix_cap, name, kind);
 }
 
 void comp_cmethod_vis_set(ClassInfo *ci, const char *name, int kind) {
@@ -4752,7 +4757,7 @@ void comp_cmethod_vis_set(ClassInfo *ci, const char *name, int kind) {
 
 void comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind) {
   comp_vis_gen++;
-  vis_table_set(&ci->xcm_vis_names, &ci->xcm_vis_kinds, &ci->nxcm_vis, &ci->cxcm_vis, name, kind);
+  vis_table_set_ix(&ci->xcm_vis_names, &ci->xcm_vis_kinds, &ci->nxcm_vis, &ci->cxcm_vis, &ci->xcm_vis_ix, &ci->xcm_vis_ix_cap, name, kind);
 }
 
 /* On each class, the class body's entry comes before an extend copy's. The
@@ -4774,8 +4779,8 @@ int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *
     ClassInfo *ci = &c->classes[cid];
     for (int i = 0; i < ci->ncm_vis; i++)
       if (sp_streq(ci->cm_vis_names[i], name)) { dc = cid; v = ci->cm_vis_kinds[i]; goto done; }
-    for (int i = 0; i < ci->nxcm_vis; i++)
-      if (sp_streq(ci->xcm_vis_names[i], name)) { dc = cid; v = ci->xcm_vis_kinds[i]; goto done; }
+    int x = vis_ix_find(ci->xcm_vis_names, ci->xcm_vis_ix, ci->xcm_vis_ix_cap, name);
+    if (x >= 0) { dc = cid; v = ci->xcm_vis_kinds[x]; goto done; }
     if (comp_cmethod_in_class(c, cid, name) >= 0) break;
   }
 done:
@@ -4786,7 +4791,7 @@ done:
 
 int comp_method_vis(ClassInfo *ci, const char *name) {
   if (!name) return SP_VIS_PUBLIC;
-  int i = vis_ix_find(ci, name);
+  int i = vis_find(ci, name);
   return i >= 0 ? ci->vis_kinds[i] : SP_VIS_PUBLIC;
 }
 
@@ -4803,14 +4808,14 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
   int root = -1;
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
-    int i = vis_ix_find(ci, name);
+    int i = vis_find(ci, name);
     if (i >= 0) { if (at) *at = cid; return ci->vis_kinds[i]; }
     root = cid;
   }
   /* (and the reopenings of the builtins above the chain's builtin superclass, chain_lookup_core_above) */
   int ks[32], n = core_above_classes(c, class_id, root, ks, 32);
   for (int j = 0; j < n; j++) {
-    int i = vis_ix_find(&c->classes[ks[j]], name);
+    int i = vis_find(&c->classes[ks[j]], name);
     if (i >= 0) { if (at) *at = ks[j]; return c->classes[ks[j]].vis_kinds[i]; }
   }
   return -1;

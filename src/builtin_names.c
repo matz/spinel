@@ -2110,6 +2110,9 @@ BownKind builtin_owner_kind(const char *owner) {
   return BOWN_OTHER;
 }
 /* Does CRuby's method tables hold class or module name, in a library the program has? */
+int builtin_methods_named(const char *cls) {
+  return cls && (bmt_find(cls) || builtin_core_class_slot(cls) >= 0 || is_builtin_reopen_name(cls));
+}
 int builtin_table_known(const char *name) {
   const BuiltinMethodTable *t = bmt_find(name);
   return t && (t->flags & bmt_loaded());

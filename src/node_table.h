@@ -916,6 +916,8 @@ void nt_elab_ext_watch(NodeTable *nt);
    BasicObject) names the node by nt_node_set_str instead, which bumps it.
    -1 on OOM. */
 int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
+/* ...and a new ConstantReadNode `name`, on the same terms. */
+int  nt_new_const_read(NodeTable *nt, const char *name);
 /* The table's version when an index was built, with its rename count.
    nt_stamp_holds answers whether every version bump since was, with renames,
    a call's name swapped or restored: an index that reads no call's name (or

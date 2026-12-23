@@ -1,0 +1,10 @@
+included Leaf
+[:root]
+included Shown
+:bar
+extended Opened
+:bar
+[:low]
+[:two]
+[:top, :two]
+added baz

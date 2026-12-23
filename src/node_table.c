@@ -1623,6 +1623,14 @@ int nt_appended_only_local_reads(const NodeTable *nt, int from) {
     if (nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
   return 1;
 }
+int nt_new_const_read(NodeTable *nt, const char *name) {
+  unsigned cv = nt->const_ver;
+  int id = nt_new_node(nt, "ConstantReadNode");
+  if (id < 0) return -1;
+  nt_node_set_str(nt, id, "name", name);
+  nt->const_ver = cv;
+  return id;
+}
 int nt_new_const_path(NodeTable *nt, int like, const char *name, int parent) {
   unsigned cv = nt->const_ver;
   int id = nt_new_node(nt, "ConstantPathNode");

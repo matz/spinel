@@ -25583,6 +25583,11 @@ int emit_class_tests_or(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+struct IsaTest { const char *cn, *v; int cid; };
+static int isa_test_form(Compiler *c, void *ud, Buf *b) {
+  const struct IsaTest *t = ud;
+  return emit_poly_isa_test(c, t->cn, t->cid, t->v, 0, b);
+}
 /* The runtime test for `<poly value v> is_a? <class named cn>` (exact: the
    instance_of? form, no ancestry). Shared by is_a?/kind_of?/instance_of? and by
    `Klass === poly`, which used to carry its own shorter copy of the table and
@@ -25591,6 +25596,9 @@ int emit_class_tests_or(Compiler *c, int id, Buf *b) {
    not a class at all. */
 int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b) {
   if (!cn) return 0;
+  struct IsaTest it = { cn, v, cid };
+  int wrote;
+  if (cid >= 0 && !exact && emit_anc_forms(c, cid, isa_test_form, &it, b, &wrote)) return wrote;
   /* A non-builtin program class (including one nested in a namespace that
      shadows a builtin leaf name, such as `Box::String`, or a reassigned
      constant like `BasicObject = Class.new`) must NOT take the builtin tag
@@ -25669,8 +25677,10 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
          `A.new` read out of a mixed array answers is_a?(Greet) as the typed
          receiver does */
       /* (an object's singleton class is an instance_of? the class it stands on: visible_as_target) */
+      /* (one a guarded mixin brings the module is left to the ancestor walk below) */
+      int guarded = !exact && module_has_guarded_mixin(c, cid);
       for (int k = 0; k < c->nclasses; k++)
-        if (k == cid || (exact ? visible_as_target(c, k, cid) : class_isa_user(c, k, cid))) {
+        if (k == cid || (exact ? visible_as_target(c, k, cid) : class_isa_user(c, k, cid) && !(guarded && class_module_guarded(c, k, cid)))) {
           /* an Array subclass instance is boxed as its Array (#7449) */
           if (c->classes[k].ary_root > 0)
             buf_printf(b, "%ssp_bsub_cls_of(%s) == %d", first ? "" : " || ", v, k);
@@ -25698,7 +25708,7 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
       /* a module a builtin's reopening or a guarded (conditional/method-body)
          mixin includes: ask the ancestor walk, which reads those reopenings
          and link cells */
-      if (!exact && (builtin_reopen_includes_module(c, cid) || module_has_guarded_mixin(c, cid)))
+      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", v, cid);
       /* the program reopens a builtin module (`module Comparable; def m;
          end`): a builtin value that includes it (3, "s", [1]) has no

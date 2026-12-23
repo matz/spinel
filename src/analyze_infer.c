@@ -6996,6 +6996,10 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
       if (argc == 0 && recv >= 0 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "count") &&
           cls_fact_may_hold_builtin(c, recv, CORE_RANGE) && an_program_makes_open_range(c))
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+      /* (a store takes no block: its `&` operand passed over, emit_boxed_sets_or_store) */
+      if (argc == 2 && sp_streq(name, "store") && nt_ref(nt, id, "block") >= 0 &&
+          nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)
+        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       if (argc >= 1 && nt_ref(nt, id, "block") < 0) {
         if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
         if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))

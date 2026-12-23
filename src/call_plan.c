@@ -2008,6 +2008,8 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
      the program defines the method on its own Kernel */
   int recv = nt_ref(nt, last, "receiver");
   if (recv >= 0) {
+    /* (so is a send whose target is Kernel's function, `1.send(:raise, k, "m")`: the bare call, emit_kernel_fn) */
+    if (cplan_send_kernel_fn(c, last)) return 1;
     const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
     return is_kernel_module_name(rn) && is_kernel_module_function(nm) && cplan_const_user(c, last, recv, 1).mi < 0;
   }
@@ -4750,6 +4752,10 @@ static int ver_takes(Compiler *c, int s, int n) {
 static int ct_builtin_mixin_has(Compiler *c, int cid, const char *m) {
   for (int i = 0; i < BUILTIN_MIXIN_MODULE_COUNT; i++) {
     int mod = builtin_mixin_module_ids[i];
+    /* (not an `include Kernel` that changes nothing, in a class under Object: the method a call meets with no
+       version made is the one Object's chain gives it, as without the include) */
+    const char *mn = builtin_class_name_of_id(mod);
+    if (mn && sp_streq(mn, "Kernel") && comp_include_held(c, cid, mn)) continue;
     if (class_mixes_in(c, cid, mod, 0) && builtin_id_has_instance_method(mod, m))
       return 1;
   }

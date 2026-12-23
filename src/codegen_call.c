@@ -17292,10 +17292,10 @@ void emit_math_arg(Compiler *c, int node, Buf *out) {
     buf_puts(out, "sp_bigint_to_double("); emit_expr(c, node, out); buf_puts(out, ")");
     return;
   }
-  /* a Complex has no real conversion for a Math function: RangeError (#2571) */
+  /* a Complex converts by its #to_f: RangeError unless its imaginary part is
+     an exact zero (#2571) */
   if (t == TY_COMPLEX) {
-    buf_puts(out, "((void)("); emit_expr_for_effect(c, node, out);
-    buf_puts(out, "), (sp_raise_cls(\"RangeError\", \"can't convert Complex into Float\"), 0.0))");
+    buf_puts(out, "sp_complex_to_f("); emit_expr(c, node, out); buf_puts(out, ")");
     return;
   }
   buf_puts(out, "sp_num_to_f("); emit_boxed(c, node, out); buf_puts(out, ")");
@@ -22815,9 +22815,15 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
    The one-set count and delete take different paths. */
 static int emit_boxed_sets_or_store(Compiler *c, int id, int recv, const char *name, int argc,
                                      const int *argv, Repr rr, Buf *b) {
-  if (!name || !argv || argc < 1 || argc > 8 || nt_ref(c->nt, id, "block") >= 0) return 0;
+  if (!name || !argv || argc < 1 || argc > 8) return 0;
   int op = sp_streq(name, "count") ? 0 : sp_streq(name, "delete") ? 1 : sp_streq(name, "squeeze") ? 2 : -1;
   if (op < 0 ? !(argc == 2 && sp_streq(name, "store")) : (argc == 1 && op != 2)) return 0;
+  /* (a store takes no block: a `&` operand that runs nothing, whose conversion the call's check ahead made
+     (emit_call_non_proc_block), is passed over, `x.store(k, v, &fs[1])`) */
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk >= 0 && !(op < 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode &&
+                    np_operand_pure(c, nt_ref(c->nt, blk, "expression"))))
+    return 0;
   if (nt_argv_has_splat(c->nt, argv, argc)) return 0;
   TyKind ret = rr.as_ty;
   Buf hb; memset(&hb, 0, sizeof hb);

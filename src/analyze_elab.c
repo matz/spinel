@@ -13078,10 +13078,16 @@ static int lr_mod_includers_plain(Compiler *c, int mod, const char *name, int de
   for (int i = 0; km && i < km->nmix; i++) if (lr_mixin_class(c, &km->mix[i]) == mod) return 0;
   return 1;
 }
+/* Is n one of String's own bang methods (`upcase!`, `strip!`)? A reopening's def of it, made after a call, is late
+   as a boxed reader's is: the entry's else arm calls the builtin's on self (ver_named_kind's VK_BUILTIN) */
+static int lr_string_bang_known(const char *n) {
+  size_t len = n ? strlen(n) : 0;
+  return len > 1 && n[len - 1] == '!' && builtin_method_known("String", n);
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
-  int str_reader = !cside && h->a >= 0 && h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name);
+  int str_reader = !cside && h->a >= 0 && h->a == comp_core_class(c, CORE_STRING) && (is_string_boxed_reader(x->name) || lr_string_bang_known(x->name));
   const LrDef *fv = lr_first_version(h);
   if (!fv) return 0;
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a
@@ -15273,9 +15279,10 @@ static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref) {
    methods: one whose every module is such a module lacking the name (lr_builtin_mixin_lacks) or one of the program's,
    which the record holds as a mixin, defines no method of the name. Nor does, for a call on a class whose own
    history holds the name (behind: lr_own_holds_from), an `include` of a builtin module that has it: the module
-   stands behind the class's own method (`def ==` in a class that includes Comparable). */
+   stands behind the class's own method (`def ==` in a class that includes Comparable). Nor an `include` of one k's
+   ancestry holds already (comp_include_held: `include Kernel` in a class under Object), which CRuby skips. */
 /* ...the one entry of it at node */
-static int lr_opaque_node_defines(Compiler *c, int node, const char *name, int behind) {
+static int lr_opaque_node_defines(Compiler *c, int k, int node, const char *name, int behind) {
   const char *nm = node >= 0 && nt_kind(c->nt, node) == NK_CallNode ? nt_str(c->nt, node, "name") : NULL;
   if (nm && is_mixin_call(nm)) {
     int ac;
@@ -15283,7 +15290,7 @@ static int lr_opaque_node_defines(Compiler *c, int node, const char *name, int b
     int ok = ac > 0;
     for (int q = 0; q < ac && ok; q++) {
       const char *bn = lr_unreopened_builtin_mixin_ref(c, av[q]);
-      ok = bn ? lr_builtin_mixin_lacks(bn, name) || (behind && sp_streq(nm, "include")) : lr_class_ref_at(c, av[q], NULL) >= 0;
+      ok = bn ? lr_builtin_mixin_lacks(bn, name) || (sp_streq(nm, "include") && (behind || comp_include_held(c, k, bn))) : lr_class_ref_at(c, av[q], NULL) >= 0;
     }
     if (ok) return 0;
   }
@@ -15292,7 +15299,7 @@ static int lr_opaque_node_defines(Compiler *c, int node, const char *name, int b
 static int lr_opaque_defines_name(Compiler *c, int k, const char *name, int behind) {
   const LrHist *op = lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
   for (int j = 0; op && j < op->n; j++)
-    if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_opaque_node_defines(c, op->v[j].node, name, behind)) return 1;
+    if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_opaque_node_defines(c, k, op->v[j].node, name, behind)) return 1;
   return 0;
 }
 static int lr_mixin_class(Compiler *c, LrMixin *m);
@@ -17590,6 +17597,14 @@ static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, Loa
   }
   return held;
 }
+/* Is mixin m of class k an include of a builtin module k's ancestry holds already (comp_include_held: Kernel under
+   Object, String's Comparable)? CRuby skips it, so it moves no chain, whether it runs or not. */
+static int lr_include_held(Compiler *c, int k, LrMixin *m) {
+  if (m->kind != LR_INCLUDE || k < 0 || k >= c->nclasses) return 0;
+  int mc = lr_mixin_class(c, m);
+  const char *mn = mc < 0 ? lr_builtin_mixin_name(mc) : mc < c->nclasses ? c->classes[mc].name : NULL;
+  return mn && comp_include_held(c, k, mn);
+}
 static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, const char *name, const LrMixin *m) {
   if (cls == LR_MAIN && !sg && lr_main_def_hides_include(c, k, name, m)) return 1;
   return !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) &&
@@ -17615,6 +17630,7 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
+      if (lr_include_held(c, k, m)) continue;
       /* (an unreopened builtin module that lacks the name moves nothing for it, as elab_chain_settled reads it) */
       if (lr_mixin_lacks(c, m, name)) continue;
       /* (a module's one version that its one mixin makes a method of the class: a change point of the span,
@@ -17627,7 +17643,7 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
     /* (an opaque mixin of builtin modules lacking the name defines none of it, lr_opaque_node_defines) */
     for (int j = 0; op && j < op->n; j++)
       if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_inside(c, op->v[j].node, p0, p1) &&
-          lr_opaque_node_defines(c, op->v[j].node, name, held && !sg)) return 1;
+          lr_opaque_node_defines(c, k, op->v[j].node, name, held && !sg)) return 1;
   }
   return 0;
 }
@@ -17648,9 +17664,16 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     const LrClass *kc = lr_class(r, k);
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, end)) continue;
     if (lr_opaque_defines_name(c, k, name, held && !sg)) return 0;
+    /* (a class the singleton's chain holds by its singleton alone, cls or a superclass that is not one of Class's
+       ancestors: its include or prepend gives its instances the module, not the class) */
+    int sg_only = sg && k >= 0 && lr_under(c, cls, k) && k != comp_core_class(c, CORE_OBJECT) &&
+                  k != comp_core_class(c, CORE_BASIC_OBJECT) && k != comp_core_class(c, CORE_MODULE) &&
+                  k != comp_core_class(c, CORE_CLASS);
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
+      if (sg_only && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND)) continue;
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
+      if (lr_include_held(c, k, m)) continue;
       if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
@@ -26963,6 +26986,54 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
   ids[0] = rz;
   lr_span_add(out, ids, 1, NULL, NULL);
 }
+/* The spliced copy `clone` of hook def dn's body, with what the hook's other
+   parameters take ahead of it: the mixin passes only the class, so an
+   optional parameter or a keyword takes its default, a rest an empty Array
+   and a keyword rest an empty Hash (CRuby's call binds them so). */
+static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
+  int ps = nt_ref(nt, dn, "parameters");
+  if (ps < 0) return clone;
+  int on = 0, kn = 0;
+  const int *os = nt_arr(nt, ps, "optionals", &on);
+  const int *ks = nt_arr(nt, ps, "keywords", &kn);
+  int *w = sp_xmalloc(sizeof(int) * (size_t)(on + kn + 2)), n = 0, none = 0;
+  for (int i = 0; i < on + kn; i++) {
+    int pn = i < on ? os[i] : ks[i - on], dv = nt_ref(nt, pn, "value");
+    const char *nm = nt_str(nt, pn, "name");
+    if (!nm || dv < 0) continue;   /* (a required keyword: the call raises, which no splice says) */
+    int wr = lr_made(nt, pn, "LocalVariableWriteNode");
+    nt_node_set_str(nt, wr, "name", nm);
+    nt_node_set_int(nt, wr, "depth", 0);
+    nt_node_set_ref(nt, wr, "value", nt_clone_subtree(nt, dv));
+    w[n++] = wr;
+  }
+  const char *rk[2] = { "rest", "keyword_rest" }, *rt[2] = { "ArrayNode", "HashNode" };
+  for (int q = 0; q < 2; q++) {
+    int rp = nt_ref(nt, ps, rk[q]);
+    const char *nm = rp >= 0 ? nt_str(nt, rp, "name") : NULL;
+    if (!nm) continue;
+    int e = lr_made(nt, rp, rt[q]), wr = lr_made(nt, rp, "LocalVariableWriteNode");
+    nt_node_set_arr(nt, e, "elements", &none, 0);
+    nt_node_set_str(nt, wr, "name", nm);
+    nt_node_set_int(nt, wr, "depth", 0);
+    nt_node_set_ref(nt, wr, "value", e);
+    w[n++] = wr;
+  }
+  if (n) {
+    int bn = 0;
+    const int *bb = nt_kind(nt, clone) == NK_StatementsNode ? nt_arr(nt, clone, "body", &bn) : NULL;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + bn + 1));
+    memcpy(nb, w, sizeof(int) * (size_t)n);
+    if (bb) memcpy(nb + n, bb, sizeof(int) * (size_t)bn);
+    else nb[n] = clone, bn = 1;
+    if (!bb) clone = lr_made(nt, clone, "StatementsNode");
+    nt_node_set_arr(nt, clone, "body", nb, n + bn);
+    free(nb);
+  }
+  free(w);
+  return clone;
+}
+
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -27014,8 +27085,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (sole) d = sole;
   int dn = d ? d->node : -1;
   /* spliced: the module's own `def self.<hook>(base)` or `class << self` /
-     `class << M` `def <hook>(base)`, one required parameter (a keyword or a
-     block parameter beside it is ignored: the mixin passes neither) */
+     `class << M` `def <hook>(base)`, one required parameter (the mixin
+     passes no other argument and no block: an optional parameter or a
+     keyword beside it takes its default, lr_hook_param_defaults) */
   int ps = dn >= 0 && nt_kind(nt, dn) == NK_DefNode ? nt_ref(nt, dn, "parameters") : -1, rn = 0;
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   const LrStmt *ds = dn >= 0 ? lr_stmt_of(c->lrec, dn) : NULL;
@@ -27149,6 +27221,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   }
   int clone = nt_clone_subtree(nt, hb);
   if (clone < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  clone = lr_hook_param_defaults(nt, dn, clone);
   /* (a statement that mixes in several modules fires their hooks in turn,
      the last module's first, before the walk records any: a guard of one may
      ask after another's include, so only a lone module's hook is folded;

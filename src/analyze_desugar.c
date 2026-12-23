@@ -5883,7 +5883,12 @@ int desugar_array_op_to_ary(Compiler *c) {
         continue;
       }
     }
-    if (mi < 0 || c->scopes[mi].nparams != 0 || !ty_is_array(c->scopes[mi].ret)) continue;
+    /* (CRuby calls to_ary with no argument: one whose parameters are all
+       optional takes the call as well, its defaults run) */
+    int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+    if (mi < 0 || !ty_is_array(c->scopes[mi].ret)) continue;
+    if (c->scopes[mi].nparams != 0 &&
+        (dn < 0 || nt_kind(nt, dn) != NK_DefNode || !def_params_all_optional(nt, nt_ref(nt, dn, "parameters")))) continue;
     int base = nt->count;
     int tp = nt_new_node(nt, "CallNode");
     int na = nt_new_node(nt, "ArgumentsNode");
@@ -28207,12 +28212,20 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
         dmo_class_bind(nt, lc->owner, rn, rv[1], -1) != 0) return 0;
     return dmo_bind_type_error(nt, rc, rv[1]);
   }
-  /* the statements of a branch of the body (`if c; define_method(:m, pr); end`) */
+  /* the statements of a branch of the body (`if c; define_method(:m, pr); end`), of a loop's
+     (`while c; define_method(:m, pr); end`), or of a block whose self is the body's (`1.times { ... }`, not an
+     eval or exec form's nor a define_method's) */
   { NodeKind sk = nt_kind(nt, stmt);
-    if (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode) {
+    int loop = sk == NK_WhileNode || sk == NK_UntilNode, cblk = -1;
+    if (sk == NK_CallNode && nt_ref(nt, stmt, "block") >= 0 && nt_kind(nt, nt_ref(nt, stmt, "block")) == NK_BlockNode &&
+        nt_str(nt, stmt, "name") && !is_eval_exec_family(nt_str(nt, stmt, "name")) &&
+        !is_define_method_name(nt_str(nt, stmt, "name")) && !is_define_singleton_method_name(nt_str(nt, stmt, "name")))
+      cblk = nt_ref(nt, stmt, "block");
+    if (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode || loop || cblk >= 0) {
       int any = 0;
       for (int part = 0; part < 2; part++) {
-        int sb = part == 0 ? nt_ref(nt, stmt, "statements")
+        if (part == 1 && (loop || cblk >= 0)) break;
+        int sb = part == 0 ? nt_ref(nt, cblk >= 0 ? cblk : stmt, cblk >= 0 ? "body" : "statements")
                            : nt_ref(nt, stmt, sk == NK_IfNode ? "subsequent" : "else_clause");
         if (sb < 0) continue;
         if (part == 1) { any |= desugar_define_method_proc_arg_at(c, lc, sb); continue; }
@@ -30657,6 +30670,9 @@ static int ccm_held_k(Compiler *c, int k, const char *mod, int ext) {
   }
   if (comp_class_is_module(c, &c->classes[k])) return 0;
   if (sp_streq(mod, "Kernel")) return !class_is_blank_slate(c, k) || (p >= 0 && comp_chain_includes_core(c, p, mod));
+  /* (a reopened builtin class that mixes the module in itself: String's Comparable) */
+  if (c->classes[k].is_builtin_const && c->classes[k].name && builtin_class_mixes_module(builtin_class_id(c->classes[k].name), mod))
+    return 1;
   if (p >= 0 && comp_chain_includes_core(c, p, mod)) return 1;
   if (p >= 0 && sp_streq(mod, "Enumerable") && comp_enum_behind(c, p)) return 1;
   for (int q = p, d = 0; sp_streq(mod, "Comparable") && q >= 0 && q < c->nclasses && d < c->nclasses; q = c->classes[q].parent, d++)
@@ -30678,6 +30694,11 @@ static int ccm_held_k(Compiler *c, int k, const char *mod, int ext) {
     }
   int bp = class_builtin_parent(c, k);
   return bp != 0 && builtin_class_mixes_module(bp, mod);
+}
+/* See analyze.h. */
+int comp_include_held(Compiler *c, int k, const char *mod) {
+  if (k < 0 || k >= c->nclasses || !mod || !is_builtin_module_name(mod)) return 0;
+  return ccm_held_k(c, k, mod, 0);
 }
 /* An include or extend of a builtin module under a run-time condition (kept
    by cdef_refuse_no_use) is refused at compile time unless the ancestry
@@ -49260,6 +49281,60 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
 static void scg_add_def(NodeTable *nt, int cls, const char *cname, int like, const char *mname) {
   scg_add_def_body(nt, cls, cname, like, 0, NULL, mname);
 }
+/* Every binding of the name is at the top level -- a constant write or
+   multiple-assignment target outside any class or module body, `::X =` or
+   `Object::X =`, or a top-level class or module of the name -- and there is
+   one; no const_set names it and no const_missing is defined */
+static int scg_bound_only_toplevel(const NodeTable *nt, const int *parent, const char *cname, int n0) {
+  if (!parent) return 0;
+  int any = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *wn = NULL;
+    int path = -1;   /* (a path, whose parent must be none or Object) */
+    if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+        k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode)
+      wn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantPathTargetNode) {
+      wn = nt_str(nt, id, "name");
+      path = id;
+    }
+    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode) {
+      int t = nt_ref(nt, id, "target");
+      wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      path = t;
+    }
+    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, id, "constant_path");
+      wn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) path = cp;
+    }
+    else if (k == NK_DefNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_missing")) return 0;
+    else if (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_set")) {
+      int a = nt_ref(nt, id, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (an < 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 0;
+      wn = nt_str(nt, av[0], "value");
+      if (wn && sp_streq(wn, cname)) return 0;
+      continue;
+    }
+    if (!wn || !sp_streq(wn, cname)) continue;
+    if (path >= 0) {
+      int pp = nt_ref(nt, path, "parent");
+      if (pp >= 0 && !((nt_kind(nt, pp) == NK_ConstantReadNode ||
+                        (nt_kind(nt, pp) == NK_ConstantPathNode && nt_ref(nt, pp, "parent") < 0)) &&
+                       nt_str(nt, pp, "name") && sp_streq(nt_str(nt, pp, "name"), "Object"))) return 0;
+    }
+    for (int p = parent[id]; p >= 0; p = parent[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode || pk == NK_DefNode) return 0;
+      if (pk == NK_CallNode && nt_ref(nt, p, "block") >= 0) return 0;   /* (a Class.new or class_eval block, say) */
+    }
+    any = 1;
+  }
+  return any;
+}
 /* `::A::B::cname` for `from` "A::B" */
 static int scg_path_node(NodeTable *nt, int like, const char *from, const char *cname) {
   int par = -1;
@@ -49797,7 +49872,17 @@ int desugar_self_const_get(Compiler *c) {
       continue;
     }
     const char *holder = found < 0 ? scg_private_holder(nt, parent, &q, q.grp[owner], cname, seen) : NULL;
-    if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
+    /* (a name the program binds only at the top level, which a path through a class or module does not
+       reach: the reader reads it by the class's own path, `::Pipe::T`, which raises where the lexical read
+       would find the top-level one -- where no builtin holds the name, which a builtin ancestor, Math's PI,
+       could answer. The reader has a name of its own: const_get does reach the top level, by the other) */
+    const char *bo[1]; TyKind bt[1], brt;
+    if (cpath && !others && found == 0 && q.qn[owner] && scg_bound_only_toplevel(nt, parent, cname, n0) &&
+        builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname)) {
+      snprintf(mname, sizeof mname, "__spinel_cgt_%s", cname);
+      scg_add_def_body(nt, owner, cname, id, 0, q.qn[owner], mname);
+    }
+    else if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
     else scg_add_def_body(nt, owner, cname, id, holder ? 4 : 1, holder, mname);
     if (cpath) {
       int line = (int)nt_int(nt, id, "node_line", 0);

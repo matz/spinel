@@ -2805,6 +2805,11 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        poly-keyed reads typed */
     else if (lv && nt_kind(nt, v) == NK_HashNode && (nt_arr(nt, v, "elements", &ven), ven == 0) &&
              ty_is_hash(lv->type) && emit_empty_literal_as(c, v, lv->type, b)) { }
+    /* ...and a `Hash.new(capacity: e)` whose e runs, at the slot's variant with e evaluated, as the statement
+       form builds it (`u = (h = Hash.new(5, capacity: (p 2; 3)))`) */
+    else if (lv && ty_hash_cname(lv->type) && nt_kind(nt, nt_paren_single(nt, v)) == NK_CallNode &&
+             nt_ref(nt, nt_paren_single(nt, v), "hash_capacity") >= 0 &&
+             emit_empty_container_for_slot(c, nt_paren_single(nt, v), lv->type, b)) { }
     else if (lv && lv->type == TY_POLY_ARRAY && ty_is_array(vr.as_ty) &&
              vr.elem != TY_POLY) {
       /* a typed array into a poly-array slot: convert, as emit_assign does
@@ -3881,6 +3886,25 @@ static int builtin_path_has_scope(Compiler *c, int id) {
   return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
 }
 
+/* The NameError of a read in the body of `self::X`'s reader
+   (desugar_self_const_get), in a class method that takes the class the call
+   runs on: CRuby's message names that class, which the builtin display
+   prints (a program's own inspect is not called). MN is the name the
+   message would give, whose last segment is the constant's. 0 where the
+   read is not in such a reader. */
+static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) {
+  Scope *rs = comp_scope_of(c, id);
+  const char *leaf = mn ? strrchr(mn, ':') : NULL;
+  if (!(rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
+        (rs->yields || cmethod_takes_self_cls(c, rs)))) return 0;
+  const_raise_open(b);
+  buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
+  emit_c_escaped(b, leaf + 1);
+  buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
+  const_raise_close(b);
+  return 1;
+}
+
 /* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
    `checks` holds the parents' presence checks of a path: the raise of an
    undefined path takes them and empties the buffer, any other form leaves
@@ -3932,22 +3956,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
             warn_undefined_constant(c, id, nm);
           char mname[512];
-          /* the body of `self::X`'s reader (desugar_self_const_get) in a class
-             method that takes the class the call runs on: CRuby's message
-             names that class, which the builtin display prints (a program's
-             own inspect is not called) */
-          Scope *rs = comp_scope_of(c, id);
           const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
-          const char *leaf = strrchr(mn, ':');
-          if (rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
-              (rs->yields || cmethod_takes_self_cls(c, rs))) {
-            const_raise_open(b);
-            buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
-            emit_c_escaped(b, leaf + 1);
-            buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
-            const_raise_close(b);
-          }
-          else emit_const_undefined_raise(b, NULL, mn);
+          if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(b, NULL, mn);
         }
       }
       emit_const_read_close(c, id, NULL, b);
@@ -4441,7 +4451,10 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           const char *ln = nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name") : nt_str(nt, id, "name");
           if (rn && ln && !is_object_root(rn)) snprintf(fullname, sizeof fullname, "%s::%s", rn, ln);
         } }
-      emit_const_undefined_raise(b, checks->p, fullname);
+      /* (`self::X`'s reader of a name only the top level binds reads it by the class's own path, which misses:
+         the message names the class the call runs on, desugar_self_const_get) */
+      if (!(!(checks->p && checks->p[0]) && const_node_class_index(c, par_idc) >= 0 && emit_scg_receiver_raise(c, id, fullname, b)))
+        emit_const_undefined_raise(b, checks->p, fullname);
       checks->len = 0;
     }
     return 1;
@@ -5099,6 +5112,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
              vk == NK_InterpolatedRegularExpressionNode ||
              vk == NK_SourceFileNode || vk == NK_SourceLineNode ||
              vk == NK_SourceEncodingNode || vk == NK_ForNode ||
+             /* a jump is not taken: `defined?(break)`, `defined?(return x)` */
+             vk == NK_BreakNode || vk == NK_NextNode || vk == NK_RedoNode ||
+             vk == NK_RetryNode || vk == NK_ReturnNode ||
              nt_is_while_or_until_kind(vk))
       res = "expression";
   }
@@ -7501,6 +7517,14 @@ static void emit_call_value(Compiler *c, int id, Buf *b) {
     if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) { emit_brk_wrapped_call(c, id, b); return; }
     emit_spliced_block_value(c, id, b);
     return;
+  }
+  /* A call of a program's method that runs its proc form (a reopened
+     builtin's yielding method, `"a".m { break 1 }`) takes the break
+     wrapper too: the lifted block's break throws to the scope the wrapper
+     opens, where it was a bare C `break` in a function with no loop. */
+  if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) {
+    CallPlan bp = cplan_user(c, id);
+    if (bp.mi >= 0 && scope_proc_form_of(c, bp.mi) >= 0) { emit_brk_wrapped_call(c, id, b); return; }
   }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has

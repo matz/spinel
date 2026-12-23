@@ -2388,7 +2388,9 @@ void compute_reachable(Compiler *c, int typed) {
      counts, and the program is marked as one that converts at all. Float
      formatting directives also call a user object's #to_f (a def or a
      define_method of it in the program) implicitly; format, sprintf, printf
-     and a String's % keep that conversion and its bridge. */
+     and a String's % keep that conversion and its bridge. Their Integer
+     directives (%d and its kin) convert as Integer() does, through a user
+     object's #to_int or #to_i, the same bridge. */
   {
     int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_kenc = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0;
     NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
@@ -2416,6 +2418,10 @@ void compute_reachable(Compiler *c, int typed) {
                sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
       else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
       else if (sp_streq(nm, "Complex")) has_kcpx = 1;
+      if (!has_kint && (is_format_alias(nm) || is_printf_name(nm) ||
+                        (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
+          (SN_FIRST("to_int") >= 0 || an_prog_names_method("to_int") ||
+           SN_FIRST("to_i") >= 0 || an_prog_names_method("to_i"))) has_kint = 1;
     }
     /* a Numeric of the program's own converts through its #to_f wherever a
        Float argument is taken (Math.sqrt(big_decimal)): the same bridge */
@@ -33495,12 +33501,16 @@ static int name_runs_by_hook(const char *name) {
   return str_in(name, lifecycle);
 }
 /* May s be copied at all (make_type_clones's shape and name rules)? */
-static int ts_copyable(const Scope *src) {
+static int ts_copyable(const NodeTable *nt, const Scope *src) {
   if (src->body < 0 || !src->name || src->yields || src->is_proc_form || src->ts_source || src->pf_clone ||
       src->versioned || src->replaced || src->entry || src->mixin_guarded || src->is_transplanted_source ||
       src->rest_idx >= 0 || src->kwrest_idx >= 0 || (src->blk_param && src->blk_param[0]) ||
       src->nparams < 1 || src->cs_synth)
     return 0;
+  /* (a body that defines a method: a copy's def would be another version of
+     the method, written after the program's own, and the later def of the
+     name the table answers) */
+  if (nt_subtree_has_kind(nt, src->body, NK_DefNode)) return 0;
   /* (a builtin written in Ruby -- builtins/*.rb, desugared under a "__"
      name -- is written for every representation of its receiver, an
      Integer's Bignum among them: it keeps its one body) */
@@ -33522,7 +33532,7 @@ int make_type_clones(Compiler *c) {
   for (int s = 0; s < n0; s++) {
     tested[s] = -1;
     Scope *src = &c->scopes[s];
-    if (s == 0 || !ts_copyable(src)) continue;
+    if (s == 0 || !ts_copyable(nt, src)) continue;
     for (int p = 0; p < src->nparams && tested[s] < 0; p++) {
       LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
       int count = 0;
@@ -33533,7 +33543,7 @@ int make_type_clones(Compiler *c) {
   for (int s = 0; s < n0; s++) {
     fwd[s] = tested[s];
     Scope *src = &c->scopes[s];
-    if (s == 0 || tested[s] >= 0 || !ts_copyable(src)) continue;
+    if (s == 0 || tested[s] >= 0 || !ts_copyable(nt, src)) continue;
     for (int p = 0; p < src->nparams && fwd[s] < 0; p++) {
       LocalVar *lv = src->pnames[p] ? scope_local(src, src->pnames[p]) : NULL;
       int count = 0;
@@ -50986,9 +50996,8 @@ static void reject_exc_abort_constructs(Compiler *c) {
   }
 }
 
-/* Does a def's parameter list take no argument it must be given: no
-   required or post-splat positional, no required keyword? */
-static int def_params_all_optional(const NodeTable *nt, int pn) {
+/* See analyze.h. */
+int def_params_all_optional(const NodeTable *nt, int pn) {
   if (pn < 0) return 1;
   int n = 0;
   nt_arr(nt, pn, "requireds", &n);

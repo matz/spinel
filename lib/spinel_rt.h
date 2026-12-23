@@ -3479,6 +3479,11 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
    would answer "" for it. */
 static SP_INLINE sp_String *sp_poly_param_strbuf(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && !sp_rbval_is_string(v)) return sp_poly_arg_str_obj(v);
+  /* (a builtin value that is not a String, an Integer or a Symbol, has no
+     #to_str but a program's at the roots: sp_poly_arg_str_chk_slow calls that
+     one or raises CRuby's TypeError, where sp_poly_as_strbuf would answer "") */
+  if (SP_UNLIKELY(!sp_rbval_is_string(v) && !sp_poly_nil_p(v)))
+    return sp_String_new(sp_poly_arg_str_chk_slow(v));
   return sp_poly_as_strbuf(v);
 }
 /* An ENV argument uses the original String or its implicit conversion. */
@@ -5281,6 +5286,11 @@ static SP_O0_INLINE int sp_poly_numeric_obj_f(sp_RbVal v, sp_float *f) {
    any non-numeric raises TypeError -- where the lenient sp_poly_to_f coerced
    nil to 0.0 and a String cast was a C compile error. */
 sp_float sp_num_to_f(sp_RbVal v);
+/* Math.log, .log2, .log10 and .log(x, base) of a value that may be a Bignum */
+sp_float sp_poly_math_log(sp_RbVal v);
+sp_float sp_poly_math_log2(sp_RbVal v);
+sp_float sp_poly_math_log10(sp_RbVal v);
+sp_float sp_poly_math_log_base(sp_RbVal v, sp_RbVal base);
 /* Math.sqrt of a boxed value: a Complex returns a Complex (rb_math_sqrt) */
 static inline sp_RbVal sp_poly_math_sqrt(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return sp_box_complex(sp_complex_math_sqrt(sp_poly_as_complex(v)));

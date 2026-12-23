@@ -353,8 +353,8 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
         sp_Bigint *b=(sp_Bigint *)number.v.p;
         int negative=sp_bigint_sign(b)<0;
         /* (a negative Bignum is a magnitude here: -(2**63), which a Bignum may hold, still wraps) */
-        if(sp_bigint_bit_length(b)>64)
-            rb_raise(rb_eRangeError,negative ? "bignum out of range of %s" : "bignum too big to convert into '%s'",type);
+        /* (the magnitude's size: -(2**64) has a bit length of 64) */
+        if(rb_absint_size(value,NULL)>8)rb_raise(rb_eRangeError,"bignum too big to convert into '%s'",type);
         unsigned char bytes[8]={0};
         sp_bigint_to_le_bytes(b,bytes,sizeof bytes);
         unsigned long long n=0;
@@ -376,6 +376,58 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
     }
     return (unsigned long long)rb_num2long(value);
 }
+static sp_RbVal integer(VALUE value) {
+    sp_RbVal number=sp_cext_rbval(value);
+    if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)rb_raise(rb_eTypeError,"expected an Integer");
+    return number;
+}
+int sp_cext_integer_sign(VALUE value) {
+    sp_RbVal number=integer(value);
+    if(number.tag==SP_TAG_BIGINT)return sp_bigint_sign((sp_Bigint *)number.v.p);
+    return number.v.i<0 ? -1 : number.v.i>0;
+}
+size_t rb_absint_size(VALUE value,int *leading_zero_bits) {
+    sp_RbVal number=integer(value);
+    size_t size;
+    unsigned char top=0;
+    if(number.tag==SP_TAG_BIGINT) {
+        sp_Bigint *b=(sp_Bigint *)number.v.p;
+        /* (the bit length of a negative one is that of its magnitude less one) */
+        size_t room=(size_t)sp_bigint_bit_length(b)/8+2;
+        unsigned char *bytes=calloc(room,1);
+        if(!bytes)rb_raise(rb_eNoMemError,"Integer size allocation failed");
+        sp_bigint_to_le_bytes(b,bytes,room);
+        for(size=room;size && !bytes[size-1];size--);
+        if(size)top=bytes[size-1];
+        free(bytes);
+    }
+    else {
+        uint64_t magnitude=number.v.i<0 ? 0-(uint64_t)number.v.i : (uint64_t)number.v.i;
+        for(size=0;magnitude;size++,magnitude>>=8)top=(unsigned char)magnitude;
+    }
+    if(leading_zero_bits) {
+        int zeros=0;
+        if(size)while(!(top & (0x80>>zeros)))zeros++;
+        *leading_zero_bits=zeros;
+    }
+    return size;
+}
+long long rb_big2ll(VALUE value) {
+    sp_RbVal number=integer(value);
+    if(number.tag==SP_TAG_INT)return (long long)number.v.i;
+    int leading,negative=sp_cext_integer_sign(value)<0;
+    size_t size=rb_absint_size(value,&leading);
+    unsigned long long low=0;
+    if(size<=8) {
+        unsigned char bytes[8]={0};
+        sp_bigint_to_le_bytes((sp_Bigint *)number.v.p,bytes,sizeof bytes);
+        for(int i=7;i>=0;i--)low=(low<<8)|bytes[i];
+    }
+    if(size>8 || low>(unsigned long long)INT64_MAX+(negative ? 1 : 0))
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
+    return negative ? (long long)(0ULL-low) : (long long)low;
+}
+unsigned long long rb_big2ull(VALUE value) { integer(value); return num2unsigned(value,"unsigned long long"); }
 unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
 unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {

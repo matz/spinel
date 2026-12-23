@@ -138,6 +138,13 @@ VALUE rb_ull2inum(unsigned long long);
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))
 #define SIZET2NUM(v) ULL2NUM((size_t)(v))
+/* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
+   RangeError when the value does not fit */
+int sp_cext_integer_sign(VALUE);
+#define RBIGNUM_POSITIVE_P(v) (sp_cext_integer_sign((VALUE)(v)) >= 0)
+size_t rb_absint_size(VALUE, int *);
+long long rb_big2ll(VALUE);
+unsigned long long rb_big2ull(VALUE);
 double rb_num2dbl(VALUE);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
 /* CRuby's integer pack flags; rb_integer_pack takes two's complement in the

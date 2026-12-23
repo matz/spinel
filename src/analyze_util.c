@@ -2776,8 +2776,8 @@ int class_has_to_str_shape(Compiler *c, int site, int op, int k) {
   /* Reachability seeds implicit protocols by the method's own name. An
      alias to a differently named body does not establish that body here. */
   if (!sp_streq(m->name, "to_str")) return 0;
-  return m->nparams == 0 && m->rest_idx < 0 &&
-         (m->ret == TY_STRING || m->ret == TY_POLY);
+  /* (its parameters all taking their defaults, which emit_conv_call fills) */
+  return conv_takes_no_args(c, mi) && (m->ret == TY_STRING || m->ret == TY_POLY);
 }
 int is_eq_op(const char *op) {
   static const char *const set[] = {"==", "!=", "===", NULL};

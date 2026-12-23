@@ -24002,7 +24002,7 @@ sp_Complex sp_real_pow_complex(sp_float base, sp_Complex e) {
 sp_bool sp_poly_lacks_builtin_method(sp_RbVal v, const char *m) {
   static const char *const known[] = {
     "NilClass", "TrueClass", "FalseClass", "String", "Array", "Hash",
-    "Integer", "Float", NULL };
+    "Integer", "Float", "Range", NULL };
   /* a boxed exception lacks a class-gated accessor (KeyError#key, LoadError#path)
      that its class does not define */
   if (m && v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_EXCEPTION && sp_exc_acc_gated_name(m))

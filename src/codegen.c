@@ -12316,14 +12316,22 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
        [nil]. When it isn't known (-1: a splat, or a Thread's argument) nil is
        empty, an array is the list, and anything else a one-element list. */
     const char *bpn = rename_local(bp_rest);
-    buf_printf(pb, "    sp_PolyArray *lv_%s = ({ sp_RbVal _rv = _fb->resumed_value; int _pn = _fb->pass_argc;"
+    /* (boxed where the body writes the param a value of another kind, `|*r| r = [1]`) */
+    LocalVar *rlv = encl ? scope_local(encl, bp_rest) : NULL;
+    int boxed = rlv && rlv->type == TY_POLY;
+    buf_printf(pb, boxed ? "    sp_RbVal lv_%s = sp_box_nullable_obj((void *)" : "    sp_PolyArray *lv_%s = ", bpn);
+    buf_printf(pb, "({ sp_RbVal _rv = _fb->resumed_value; int _pn = _fb->pass_argc;"
                    " _pn > 1 ? sp_poly_to_poly_array(_rv)"
                    " : _pn == 0 || (_pn < 0 && _rv.tag == SP_TAG_NIL) ? sp_PolyArray_new()"
                    " : (_pn < 0 && _rv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_rv.cls_id))"
                    " ? sp_poly_to_poly_array(_rv)"
-                   " : ({ sp_PolyArray *_ra = sp_PolyArray_new(); sp_PolyArray_push(_ra, _rv); _ra; }); });\n", bpn);
-    buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", bpn);
-    emit_fiber_rest_cell(encl, bp_rest, &caps, pb);
+                   " : ({ sp_PolyArray *_ra = sp_PolyArray_new(); sp_PolyArray_push(_ra, _rv); _ra; }); })%s;\n",
+               boxed ? ", SP_BUILTIN_POLY_ARRAY)" : "");
+    buf_printf(pb, boxed ? "    SP_GC_ROOT_RBVAL(lv_%s);\n" : "    SP_GC_ROOT(lv_%s);\n", bpn);
+    if (boxed && rlv->is_cell && !nameset_has(&caps, bp_rest))
+      buf_printf(pb, "    sp_RbVal *_cell_%s = (sp_RbVal *)sp_gc_alloc(sizeof(sp_RbVal), NULL, sp_cell_scan_rbval);\n"
+                     "    SP_GC_ROOT(_cell_%s);\n    *_cell_%s = lv_%s;\n", bp_rest, bp_rest, bp_rest, bpn);
+    else if (!boxed) emit_fiber_rest_cell(encl, bp_rest, &caps, pb);
   }
   else if (bp0) {
     const char *bpn = rename_local(bp0);
@@ -12362,6 +12370,8 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       if (!lv->name) continue;
       { int is_bp = full_bind && nameset_has(&fbp.names, lv->name);
         for (int bi = 0; bi < nbp; bi++) if (sp_streq(lv->name, bp_names[bi])) { is_bp = 1; break; }
+        /* (and the rest param a body writes, `|*r| r = t`) */
+        if (rest_bind && bp_rest && sp_streq(lv->name, bp_rest)) is_bp = 1;
         if (is_bp) continue; }   /* block params declared above */
       if (nameset_has(&caps, lv->name)) continue;
       if (!nameset_has(&fib_locals, lv->name) && !nameset_has(&fib_decls, lv->name)) continue;

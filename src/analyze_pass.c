@@ -5265,7 +5265,7 @@ static int boxed_push_array_subclass_evidence(Compiler *c, int id, TyKind vt) {
   int changed = 0;
   for (int i = 0; i < nroots; i++) {
     int k = roots[i];
-    if (nm && call_target(c, -1, k, nm, CT_METHODS | CT_SHARED, NULL) >= 0) continue;
+    if (nm && call_target(c, id, k, nm, CT_METHODS, NULL) >= 0) continue;
     TyKind was = c->classes[k].ary_kind, now = was;
     if (now == TY_UNKNOWN) continue;
     fold_evidence(&now, 1, 0, TY_INT, vt);

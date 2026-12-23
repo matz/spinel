@@ -30449,19 +30449,21 @@ static int cdef_chain_branches(const NodeTable *nt, int top, int *out, int cap, 
    exactly one of the group's defs as a statement of its own? Then the name
    is defined whichever way the condition goes once the body has run. */
 static int cdef_group_exhaustive(const NodeTable *nt, const CondDef *g, int ng) {
-  enum { CDEF_MAX_BRANCHES = 64 };
-  int br[CDEF_MAX_BRANCHES + 1], closed = 0;
-  if (ng < 2 || ng > CDEF_MAX_BRANCHES || g[0].top < 0) return 0;
+  int closed = 0;
+  if (ng < 2 || g[0].top < 0) return 0;
   for (int k = 0; k < ng; k++)
     if (g[k].top != g[0].top || g[k].br < 0 || g[k].st != g[k].br) return 0;
-  int n = cdef_chain_branches(nt, g[0].top, br, ng + 1, &closed);
-  if (!closed || n != ng) return 0;
-  for (int i = 0; i < n; i++) {
+  /* (as many branches as the group has defs, and one more to tell a longer chain: no fixed ceiling, which would
+     read a long complete chain as an incomplete one) */
+  int *br = sp_xmalloc(sizeof(int) * (size_t)(ng + 1));
+  int n = cdef_chain_branches(nt, g[0].top, br, ng + 1, &closed), ok = closed && n == ng;
+  for (int i = 0; ok && i < n; i++) {
     int hits = 0;
     for (int k = 0; k < ng; k++) hits += g[k].br == br[i];
-    if (hits != 1) return 0;
+    ok = hits == 1;
   }
-  return 1;
+  free(br);
+  return ok;
 }
 
 /* Does class body cls reopen a builtin class (a top-level `class Array`)
@@ -31065,13 +31067,17 @@ static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, con
   }
   return 1;
 }
-static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g0, const char *base, int d0) {
+/* Does a method other than the defs of group g (ng of them, g[0] its first) answer base where none of them ran? */
+static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g, int ng, const char *base) {
+  const CondDef *g0 = &g[0];
   /* (cdef_name_inherited's defs, but those another class side holds that no call on g0's class reaches) */
   int other = 0;
-  for (int id = 0; id < nt->count && !other; id++)
-    if (nt_kind(nt, id) == NK_DefNode && id != d0 && sp_streq(nt_str(nt, id, "name"), base) &&
-        !cdef_other_class_side_unreached(c, nt, g0, id))
-      other = 1;
+  for (int id = 0; id < nt->count && !other; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), base)) continue;
+    int arm = 0;
+    for (int k = 0; k < ng && !arm; k++) arm = id == g[k].def;
+    if (!arm && !cdef_other_class_side_unreached(c, nt, g0, id)) other = 1;
+  }
   /* (a module's own mixin hook: Module's answers where the def did not run) */
   if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
     return 1;
@@ -31100,7 +31106,7 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
     used += r->ng;
     const CondDef *g0 = &cg->g[r->off];
     r->left = g0->cls == -2 || (r->ng == 1 && !g0->here);
-    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, r->base, r->d0)) r->left = 2;
+    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
   c->cond_groups = cg;
@@ -31778,13 +31784,33 @@ int desugar_and_or_defs(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* Is base the name of group g's defs (ng of them) alone: no other def of the program, of any class or side, and no
+   builtin class's instance or class method? A question about the name on another receiver then finds no method
+   either way */
+static int cdef_group_name_alone(const NodeTable *nt, const CondDef *g, int ng, const char *base) {
+  if (builtin_method_known_any(base) || builtin_cmethod_name_any(base) || is_object_method_name(base)) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), base)) continue;
+    int arm = 0;
+    for (int k = 0; k < ng && !arm; k++) arm = id == g[k].def;
+    if (!arm) return 0;
+  }
+  return 1;
+}
+/* Is every def of group g (ng of them) under a run-time condition (CondDef.cond)? One that is not defines the name
+   whichever way the conditions go */
+static int cdef_group_all_cond(const CondDef *g, int ng) {
+  for (int k = 0; k < ng; k++)
+    if (!g[k].cond) return 0;
+  return 1;
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;
   if (!cg) return 0;   /* (no groups: nothing to lower) */
   CondDef *v = cg->v;
   int serial = 0, groups = 0;
-  char **lone = NULL;   /* the names a single def under a run-time condition defines */
+  char **lone = NULL;   /* the names a single def under a run-time condition defines, or several none of which may run */
   char (*lsel)[64] = NULL;   /* (and the cell each one's branch writes) */
   int nlone = 0;
   for (int gx = 0; gx < cg->ngrp; gx++) {
@@ -31829,7 +31855,12 @@ int desugar_conditional_defs(Compiler *c) {
       continue;
     }
     if (bad || (ng >= 2 && same)) continue;
-    if (ng == 1) {
+    /* (so too several defs, each under a run-time condition and not one of every branch of one chain, of a name
+       nothing else answers: none of them may have run, where the dispatcher still answers the name. The refusal
+       reads the name alone, whatever the question's receiver, so only a name no other def of the program and no
+       builtin has: cdef_group_name_alone) */
+    if (ng == 1 || (!cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
+                    cdef_group_name_alone(nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
       lsel[nlone][0] = '\0';

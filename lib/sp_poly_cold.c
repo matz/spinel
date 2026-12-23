@@ -14152,6 +14152,8 @@ sp_float sp_num_to_f(sp_RbVal v) {
   if (v.tag == SP_TAG_BIGINT) return sp_bigint_to_double((sp_Bigint *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p)
     return sp_rational_to_f(*(sp_Rational *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p)
+    return sp_complex_to_f(*(sp_Complex *)v.v.p);   /* (RangeError where it has an imaginary part) */
   /* a Numeric of the program's own converts through its #to_f */
   { sp_float f; if (sp_poly_numeric_obj_f(v, &f)) return f; }
   const char *w = v.tag == SP_TAG_NIL ? "nil"
@@ -14159,6 +14161,40 @@ sp_float sp_num_to_f(sp_RbVal v) {
                 : sp_poly_class_name(v);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", w));
   return 0.0;
+}
+
+/* A Bignum past a Float's range as a double in range and the power of two
+   taken out of it, as CRuby's get_double_rshift; its logarithm is finite
+   where the Bignum read as a Float is Infinity. */
+static sp_float sp_math_log_split(sp_RbVal v, sp_int *shift) {
+  *shift = 0;
+  if (v.tag == SP_TAG_BIGINT && v.v.p && sp_bigint_sign((sp_Bigint *)v.v.p) > 0) {
+    sp_int bits = sp_bigint_bit_length((sp_Bigint *)v.v.p);
+    if (bits > 1023) {
+      *shift = bits - 53;
+      return sp_bigint_to_double(sp_bigint_shr((sp_Bigint *)v.v.p, *shift));
+    }
+  }
+  return sp_num_to_f(v);
+}
+sp_float sp_poly_math_log(sp_RbVal v) {
+  sp_int n; sp_float d = sp_math_log(sp_math_log_split(v, &n));
+  return n ? fma((sp_float)n, 0.693147180559945309417232121458176568, d) : d;
+}
+sp_float sp_poly_math_log2(sp_RbVal v) {
+  sp_int n; sp_float d = sp_math_log2(sp_math_log_split(v, &n));
+  return n ? d + (sp_float)n : d;
+}
+sp_float sp_poly_math_log10(sp_RbVal v) {
+  sp_int n; sp_float d = sp_math_log10(sp_math_log_split(v, &n));
+  return n ? fma((sp_float)n, 0.301029995663981195213738894724493027, d) : d;
+}
+sp_float sp_poly_math_log_base(sp_RbVal v, sp_RbVal base) {
+  sp_int n, nb; sp_float x = sp_math_log_split(v, &n), b = sp_math_log_split(base, &nb);
+  if ((!n && !nb) || x <= 0.0 || b <= 0.0) return sp_math_log_base(x, b);
+  sp_float lb = log2(b);
+  if (!nb) return log2(x) / lb + (sp_float)n / lb;
+  return (log2(x) + (sp_float)n) / (lb + (sp_float)nb);
 }
 
 sp_RbVal sp_poly_to_i_meth_v(sp_RbVal v) { v = sp_arr_res(v);

@@ -2409,7 +2409,7 @@ runs is decided when the program is compiled:
   calls a method whose body names `X`, followed through the calls of the
   program's own methods. Calls are followed by name: a method of any class
   with that name counts. A call the compiler cannot follow (a `send` of a
-  computed name, an `eval` of a String, `const_get`) counts as reaching
+  computed name, an `eval` of a String, `const_get` of a computed name) counts as reaching
   `X`, so the file loads earlier rather than later.
 - A file-level `autoload` under a condition (`autoload :X, path if cond`)
   loads at the same place, and only when the call ran.

@@ -3321,6 +3321,29 @@ static __attribute__((noreturn)) void fx_cmp_failed(sp_RbVal a, sp_RbVal b) {
                                            special ? sp_poly_inspect(b) : sp_poly_class_name(b)));
 }
 
+/* Comparable#clamp(min, max) and clamp(range) on a Fluxpinel object. A nil
+   side is open, and an exclusive Range with an end cannot clamp. */
+static sp_RbVal fx_object_clamp(sp_RbVal r, int argc, sp_RbVal *argv) {
+  sp_RbVal lo = argv[0], hi = argc == 2 ? argv[1] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(lo);
+  SP_GC_ROOT_RBVAL(hi);
+  if (argc == 1) {
+    sp_RbVal g = argv[0];
+    if (!fx_is_a(g, fx_builtin("Range")))
+      sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", fx_lookup_class(g)->name));
+    hi = fx_send(g, "end", 0, NULL);
+    if (hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(g, "exclude_end?", 0, NULL)))
+      sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
+    lo = fx_send(g, "begin", 0, NULL);
+  }
+  if (lo.tag != SP_TAG_NIL && hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(lo, ">", 1, &hi)))
+    sp_raise_cls("ArgumentError", "min argument must be less than or equal to max argument");
+  if (lo.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(r, "<", 1, &lo))) return lo;
+  if (hi.tag != SP_TAG_NIL && sp_poly_truthy(fx_send(r, ">", 1, &hi))) return hi;
+  return r;
+}
+
 /* Comparable on a Fluxpinel object: an operator that the class does not define
    answers from its <=>. Answers 0 when it does not apply: a class with a <=>
    that does not include Comparable has no such operator. */
@@ -3829,13 +3852,12 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   }
   /* Comparable#between? and #clamp from the operators, which answer from
      <=> (fx_comparable) */
-  if (argc == 2 && fx_is_fx_object(r) && (!strcmp(name, "between?") || !strcmp(name, "clamp")) &&
-      fx_is_a(r, fx_builtin("Comparable"))) {
-    sp_RbVal lo = argv[0], hi = argv[1];
-    int below = sp_poly_truthy(fx_send(r, "<", 1, &lo));
-    int above = sp_poly_truthy(fx_send(r, ">", 1, &hi));
-    if (name[0] == 'b') *out = sp_box_bool(!below && !above);
-    else *out = below ? lo : above ? hi : r;
+  if (argc == 2 && fx_is_fx_object(r) && !strcmp(name, "between?") && fx_is_a(r, fx_builtin("Comparable"))) {
+    *out = sp_box_bool(!sp_poly_truthy(fx_send(r, "<", 1, &argv[0])) && !sp_poly_truthy(fx_send(r, ">", 1, &argv[1])));
+    return 1;
+  }
+  if ((argc == 1 || argc == 2) && fx_is_fx_object(r) && !strcmp(name, "clamp") && fx_is_a(r, fx_builtin("Comparable"))) {
+    *out = fx_object_clamp(r, argc, argv);
     return 1;
   }
   if (argc == 2 && !strcmp(name, "instance_variable_set")) {

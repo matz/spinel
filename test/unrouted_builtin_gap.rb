@@ -24,13 +24,13 @@ class K
 end
 
 attempt("main") { local_variables }
-attempt("main global") { global_variables }
+attempt("main private") { private_methods }
 attempt("instance method") { K.new.im }
 attempt("class method") { K.cm }
 attempt("explicit Integer receiver") { 5.singleton_methods(trace(false)) }
 attempt("builtin class value") { String.instance_methods(trace(false)) }
 attempt("module value") { Comparable.constants }
-attempt("module function") { Kernel.global_variables }
+attempt("module function") { Kernel.local_variables }
 attempt("send") { send(:local_variables) }
 
 begin
@@ -55,14 +55,14 @@ end
 
 # A builtin method a program class makes public, which CRuby still answers
 # with the builtin's
-class Pub; public :global_variables; end
-attempt("made public") { Pub.new.global_variables }
+class Pub; public :local_variables; end
+attempt("made public") { Pub.new.local_variables }
 
 # A gap in an argument of a call a program class also defines raises where
 # the argument runs, for an Array as for the program's class
 class Cycler; def cycle(n) = yield(n); end
 cy = ARGV.size > 5 ? Cycler.new : [1, 2]
-attempt("operand of a builtin arm") { cy.cycle(global_variables.size > 0 ? 2 : 1) { |s| s } }
+attempt("operand of a builtin arm") { cy.cycle(local_variables.size > 0 ? 2 : 1) { |s| s } }
 
 # What the refusals of such a call used to pin: a block that may be nil
 # handed on through a program `new`'s super (whose min runs blockless where
@@ -109,7 +109,7 @@ class Slicer
 end
 def slicer(i) = i > 0 ? Slicer.new : [1, 2, 3, 4]
 sl = slicer(ARGV.size)
-attempt("gap in a spliced block") { sl.each_slice(2) { |x| puts "slice"; global_variables } }
+attempt("gap in a spliced block") { sl.each_slice(2) { |x| puts "slice"; local_variables } }
 slicer(1).each_slice(3) { |x| puts "slice" }
 
 # ...and so does a String's iterator beside a program class's: the String
@@ -121,7 +121,7 @@ class Graphemes
   end
 end
 def graphemes(i) = i > 0 ? Graphemes.new : "ab"
-attempt("gap in a String iterator's block") { graphemes(ARGV.size).each_grapheme_cluster { |g| puts g; global_variables } }
+attempt("gap in a String iterator's block") { graphemes(ARGV.size).each_grapheme_cluster { |g| puts g; local_variables } }
 
 # A boxed `&` argument is taken as a proc before the gap raises, as CRuby
 # converts it before the method runs, and is read once: nil, a Symbol, a

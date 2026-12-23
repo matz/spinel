@@ -1,8 +1,8 @@
 14
 NoMethodError: private method 'puts' called for an instance of Object
 NoMethodError: private method 'local_variables' called for an instance of Integer
-NoMethodError: private method 'global_variables' called for class Integer
-NoMethodError: private method 'global_variables' called for module Comparable
+NoMethodError: private method 'local_variables' called for class Integer
+NoMethodError: private method 'local_variables' called for module Comparable
 NameError: undefined local variable or method 'fooo' for main
 NoMethodError: undefined method 'zork' for an instance of Object
 NoMethodError: undefined method 'zork' for class String

@@ -14356,6 +14356,103 @@ static int desugar_kernel_recv(Compiler *c) {
   return changed;
 }
 
+/* Kernel#global_variables -> an Array literal of the names: the ones CRuby holds
+   from the start that a program can read here, the ones the program reads,
+   writes or aliases, and $1..$9 where the last match has that group (CRuby
+   lists those off `$~`). A global the program names is listed whether or not
+   it has run yet. A program's own `global_variables` keeps its call. */
+static int gvars_listed_name(const char *n) {
+  /* the compiler's own cells */
+  static const char *const own[] = { "$__spinel_", "$__sp_", "$__cond_", "$__init_", "$__dmcap", "$__cn_branch" };
+  if (!n || n[0] != '$') return 0;
+  for (size_t i = 0; i < sizeof own / sizeof own[0]; i++)
+    if (!strncmp(n, own[i], strlen(own[i]))) return 0;
+  return 1;
+}
+
+static int desugar_global_variables(Compiler *c) {
+  static const char *const initial[] = {
+    "$-i", "$*", "$-v", "$!", "$;", "$$", "$VERBOSE", "$?", "$-w", "$PROGRAM_NAME", "$DEBUG", "$:", "$-I",
+    "$LOAD_PATH", "$\"", "$LOADED_FEATURES", "$-d", "$0", "$&", "$`", "$'", "$+", "$stdin", "$stdout",
+    "$stderr", "$,", "$_", "$~", "$/", "$FILENAME",
+  };
+  static const NodeKind named[] = {
+    NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode,
+    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableTargetNode,
+  };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, *calls = NULL, ncalls = 0, cap = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], recv = nt_ref(nt, id, "receiver"), argc = 0;
+    if (!nt_str_is(nt, id, "name", "global_variables") || nt_ref(nt, id, "block") >= 0) continue;
+    nt_call_args(nt, id, &argc);
+    if (argc) continue;
+    if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && nt_ignore_visibility(nt, id))) {
+      /* (a BasicObject self has no Kernel: left to raise) */
+      if (std_stream_bare_call_own(c, id, "global_variables") ||
+          cplan_self_may_lack_kernel(c, "global_variables")) continue;
+    }
+    else {
+      const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
+      if (!rn || !sp_streq(rn, "Kernel") || nt_int(nt, id, "rt_probe", 0) ||
+          cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    }
+    SP_VEC_ENSURE(calls, cap, ncalls + 1, 8);
+    calls[ncalls++] = id;
+  }
+  if (!ncalls) return 0;
+  const char **names = NULL;
+  int nnames = 0, cnames = 0;
+  for (size_t k = 0; k < sizeof initial / sizeof initial[0]; k++) {
+    SP_VEC_ENSURE(names, cnames, nnames + 1, 64);
+    names[nnames++] = initial[k];
+  }
+  for (size_t k = 0; k < sizeof named / sizeof named[0]; k++) {
+    NT_FOREACH_KIND(nt, named[k], g) {
+      const char *gn = nt_str(nt, g, "name");
+      if (!gvars_listed_name(gn)) continue;
+      int seen = 0;
+      for (int j = 0; j < nnames && !seen; j++) seen = sp_streq(names[j], gn);
+      if (seen) continue;
+      SP_VEC_ENSURE(names, cnames, nnames + 1, 64);
+      names[nnames++] = gn;
+    }
+  }
+  /* (copies: new nodes may move the strings the table holds) */
+  for (int j = 0; j < nnames; j++) names[j] = strdup(names[j]);
+  int *el = sp_xmalloc(sizeof *el * (size_t)(nnames + 9));
+  for (int i = 0; i < ncalls; i++) {
+    int id = calls[i], base = nt->count, ne = 0;
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    for (int j = 0; j < nnames; j++) el[ne++] = ast_sym(nt, names[j]);
+    for (int g = 1; g <= 9; g++) {
+      char sym[4];
+      snprintf(sym, sizeof sym, "$%d", g);
+      int ref = nt_new_node(nt, "NumberedReferenceReadNode"), one = ast_sym(nt, sym);
+      nt_node_set_int(nt, ref, "number", g);
+      int ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", ref);
+      nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &one, 1));
+      el[ne++] = ifn;
+    }
+    int all = ast_call(nt, ast_array(nt, el, ne), "compact", -1);
+    nt_mark_builtin_call(nt, all);
+    int body = ast_stmts(nt, &all, 1);
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
+    nt_node_set_ref(nt, id, "body", body);
+    nt_node_set_int(nt, id, "node_line", line);
+    nt_node_set_int(nt, id, "node_file", file);
+    comp_stamp_nodes_from(c, base, id);
+    for (int j = base; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+  }
+  for (int j = 0; j < nnames; j++) free((char *)names[j]);
+  free(el);
+  free(names);
+  free(calls);
+  return 1;
+}
+
 /* The bare output calls once the program assigns $stdout. Kernel#puts is
    `$stdout.puts`, Kernel#print writes through `$stdout`, Kernel#p writes
    the inspected value with `$stdout.write` and Kernel#printf the formatted
@@ -54850,6 +54947,7 @@ static const char *const an_tree_only_passes[] = {
   "desugar_implicit_send",
   "desugar_include_math",
   "desugar_kernel_recv",
+  "desugar_global_variables",
   "desugar_lazy_method_call",
   "desugar_lazy_terminal",
   "desugar_main_self_call",
@@ -55408,6 +55506,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     int mmch = 0;
     mmch |= AN_PASS("desugar_super_method_missing", desugar_super_method_missing(c));   /* super no method above answers -> method_missing(:name, args, &blk) */
     ch |= AN_PASS("desugar_self_kernel_call", desugar_self_kernel_call(c));         /* self.puts(a) Kernel answers on every self -> puts(a) */
+    ch |= AN_PASS("desugar_global_variables", desugar_global_variables(c));     /* global_variables -> [:$a, ...] */
     ch |= AN_PASS("desugar_bare_main_split", desugar_bare_main_split(c));           /* m(a) in Object's method -> (self.equal?(main) ? m(a) : m(a)) */
     mmch |= AN_PASS("desugar_missing_cmethod_calls", desugar_missing_cmethod_calls(c)); /* K.m(a) no class method answers, K's own method_missing -> K.method_missing(:m, a) */
     mmch |= AN_PASS("desugar_missing_method_calls", desugar_missing_method_calls(c));   /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */

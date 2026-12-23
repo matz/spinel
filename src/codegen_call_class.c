@@ -2304,9 +2304,12 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
 static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
   if (emit_sclass_const_reflect(c, id, b, recv, argc, argv, 0)) return 1;
-  if (recv < 0 || argc < 1 || nt_kind(nt, recv) != NK_ConstantReadNode ||
+  /* a path (`Outer::Inner`) comes here with the inherit flag; without it, the
+     class-value arm of emit_call_class_value_arms answers */
+  int path = recv >= 0 && nt_kind(nt, recv) == NK_ConstantPathNode;
+  if (recv < 0 || argc < 1 || (path ? argc != 2 : nt_kind(nt, recv) != NK_ConstantReadNode) ||
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
-  if (nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
+  if (!path && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
     if (argc > 2) return 0;
     /* Hold the name across the flag. The runtime validates both literal
        and converted names after evaluation, preserving their byte length. */
@@ -2334,6 +2337,9 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
     return 1;
   }
   int cd_rk = const_get_recv_class(c, id, recv);
+  /* a builtin nested in another (File::Constants, Enumerator::Lazy): the
+     tables lack some of its constants, so a miss there is no answer */
+  if (path && cd_rk <= CG_UNTABLED && nt_ref(nt, recv, "parent") >= 0 && const_node_builtin_name(c, recv)) return 0;
   /* const_defined?(name, false) restricts the search to the receiver's own
      constants, so an inherited one does not count (#3762). A flag only
      the run time knows (a local or a parameter holding false) picks
@@ -2341,8 +2347,9 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
   /* a receiver the call names no class or module by (a constant no code
-     defines, whose read raises its NameError) is read ahead of the answer */
-  if (cd_rk == CG_NONE || cd_rk == CG_UNTABLED) {
+     defines, whose read raises its NameError) is read ahead of the answer,
+     and so is a path, whose scope may be an expression */
+  if (path || cd_rk == CG_NONE || cd_rk == CG_UNTABLED) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
     if (!const_flag_literal(fk)) {
       buf_puts(b, "("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");

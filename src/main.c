@@ -1662,8 +1662,8 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }
   /* --warn-boxed-builtin places each warning at its call, the same way */
   if (o->warn_boxed_builtin) { g_opt_line_map = 1; g_opt_warn_boxed_builtin = 1; }
-  /* --warn-conditional-def places each warning at its definition, the same way */
-  if (o->warn_conditional_def) { g_opt_line_map = 1; g_opt_warn_conditional_def = 1; }
+  /* --warn-conditional-def places its warnings by the parser's own positions: the C, and --no-line-map, stay as they are */
+  if (o->warn_conditional_def) g_opt_warn_conditional_def = 1;
   /* --check-stores reports each store at its Ruby line, so it needs them too */
   if (o->check_stores) { g_opt_line_map = 1; g_opt_check_stores = 1; }
   /* A decision key names its site by position: forced the same way. */

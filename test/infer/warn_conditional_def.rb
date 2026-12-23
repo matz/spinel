@@ -24,6 +24,9 @@ class Shape
   x = ARGV.empty? || (def spare = 8)
   proc { private }
   ->{ attr_writer :late }
+  ->{ self.private }
+  STEP ||= 10 if ARGV.empty?
+  Shape::PATH = 11 if ARGV.empty?
   EXTRA = 6 if ARGV.size > 99
 end
 begin

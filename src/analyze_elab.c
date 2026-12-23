@@ -31115,7 +31115,10 @@ static char *lr_def_text(Compiler *c, int node) {
     elab_header_class(c, node, NULL, &leaf);
     nm = leaf ? leaf : cp >= 0 ? nt_key_name(nt, cp) : NULL; pre = k == NK_ClassNode ? "class " : "module ";
   }
-  else nm = nt_key_name(nt, node);
+  else {
+    int t = nt_ref(nt, node, "target");   /* (`A::K = v`: the path it writes) */
+    nm = nt_key_name(nt, t >= 0 && nt_kind(nt, t) == NK_ConstantPathNode ? t : node);
+  }
   if (!nm) return NULL;
   if (len < 0) len = (int)strlen(nm);
   size_t n = strlen(pre) + (size_t)len + 1;
@@ -31198,9 +31201,9 @@ void elab_note_conditional_defs(Compiler *c) {
       NodeKind k = nt_kind(nt, v->node);
       /* (a dispatcher over a conditional def's arms is no def of the program's: its arms are) */
       if (k == NK_DefNode && (nt_int(nt, v->node, "cond_lone_disp", 0) || nt_int(nt, v->node, "bind_helper", 0))) continue;
-      /* (`K ||= v` leaves K set whether it writes or not) */
-      if (k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode) continue;
-      lr_cond_def(c, v->node, v->body, v->may);
+      /* (`K ||= v` leaves K set whether it writes or not: only what holds it decides) */
+      int or_w = k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode;
+      lr_cond_def(c, v->node, v->body, v->may && !or_w);
     }
   }
   for (int ci = LR_MAIN; ci + 1 < r->ncls; ci++) {
@@ -31208,10 +31211,13 @@ void elab_note_conditional_defs(Compiler *c) {
     for (int i = 0; k && i < k->nmix; i++) lr_cond_def(c, k->mix[i].node, k->mix[i].body, k->mix[i].may);
     for (int i = 0; k && i < k->nopen; i++) lr_cond_def(c, k->open[i].node, 0, 0);
   }
-  /* a declaration in a lambda or a proc of a class body: one the record holds no entry of */
-  NT_FOREACH_KIND(nt, NK_CallNode, id)
-    if (id < r->n && (r->bits[id] & (LR_LATE | LR_BODY)) == LR_LATE && nt_ref(nt, id, "receiver") < 0 && sc_declaration(nt_str(nt, id, "name")))
+  /* a declaration in a lambda or a proc of a class body, bare or on `self`: one the record holds no entry of */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (id < r->n && (r->bits[id] & (LR_LATE | LR_BODY)) == LR_LATE && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+        sc_declaration(nt_str(nt, id, "name")))
       lr_cond_def(c, id, 0, 0);
+  }
   if (g_ncond_defs) qsort(g_cond_defs, (size_t)g_ncond_defs, sizeof *g_cond_defs, lr_cond_cmp);
 }
 

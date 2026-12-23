@@ -16,7 +16,13 @@ spinel: test/infer/warn_conditional_def.rb:25:10: warning: `private` runs when t
 spinel: test/infer/warn_conditional_def.rb:25:3: note: the block of `proc` holds it
 spinel: test/infer/warn_conditional_def.rb:26:7: warning: `attr_writer` runs when the body holding it does, not as the program loads: the run decides what it defines, not the compiler
 spinel: test/infer/warn_conditional_def.rb:26:3: note: the lambda holds it
-spinel: test/infer/warn_conditional_def.rb:27:3: warning: `EXTRA` runs only under a condition: the run decides what it defines, not the compiler
-spinel: test/infer/warn_conditional_def.rb:27:3: note: the `if` holds it
-spinel: test/infer/warn_conditional_def.rb:32:3: warning: `class Late` runs only under a condition: the run decides what it defines, not the compiler
-spinel: test/infer/warn_conditional_def.rb:29:1: note: the `begin` with a `rescue` clause holds it
+spinel: test/infer/warn_conditional_def.rb:27:7: warning: `private` runs when the body holding it does, not as the program loads: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:27:3: note: the lambda holds it
+spinel: test/infer/warn_conditional_def.rb:28:3: warning: `STEP` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:28:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:29:3: warning: `PATH` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:29:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:30:3: warning: `EXTRA` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:30:3: note: the `if` holds it
+spinel: test/infer/warn_conditional_def.rb:35:3: warning: `class Late` runs only under a condition: the run decides what it defines, not the compiler
+spinel: test/infer/warn_conditional_def.rb:32:1: note: the `begin` with a `rescue` clause holds it

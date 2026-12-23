@@ -22687,18 +22687,31 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
     return;
   }
 
-  /* A boxed Integer or Float can still answer from its kind's row. Keep
+  /* A boxed value can still answer from its kind's row. Keep
      sp_raise_nomethod at the front for coercions that recognize the token. */
   PolyKindArms psa = {0};
-  if (boxed && plain && rt == TY_POLY && rr.kind == RK_BOXED) poly_kind_arms_open(c, id, &psa, b);
-  buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
+  Buf arms; memset(&arms, 0, sizeof arms);
+  if (plain && rt == TY_POLY) poly_kind_arms_open(c, id, &psa, &arms);
   if (rt == TY_METHOD && nt_call_block_arg(nt, id) >= 0) plain = 0;
-  emit_gate_msg(c, id, nm, NULL, recv, 0, plain, argc, argv, b);
-  if (boxed) {
-    buf_puts(b, ")");
-    poly_kind_arms_close(&psa, b);
+  if (psa.arms && !boxed) {
+    /* the arms answer boxed values, the miss among them, and the call's slot
+       reads the one it holds */
+    buf_puts(&arms, "sp_raise_nomethod(");
+    emit_gate_msg(c, id, nm, NULL, recv, 0, plain, argc, argv, &arms);
+    buf_puts(&arms, ")");
+    poly_kind_arms_close(&psa, &arms);
+    if (rr.kind == RK_OPT && rr.opt_producer) buf_printf(b, "%s(%s)", oint_unbox(ret), arms.p);
+    else emit_unbox_repr(c, rr, arms.p, b);
+    free(arms.p);
+    return;
   }
+  if (arms.p) buf_puts(b, arms.p);
+  free(arms.p);
+  buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
+  emit_gate_msg(c, id, nm, NULL, recv, 0, plain, argc, argv, b);
+  if (boxed) buf_puts(b, ")");
   else buf_printf(b, "), %s)", scalar ? default_value_from_compiler(c, ret) : dflt);
+  poly_kind_arms_close(&psa, b);
 }
 
 /* Keep all operands rooted while the following ones are evaluated.

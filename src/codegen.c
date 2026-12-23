@@ -23952,7 +23952,8 @@ static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
     Scope *m = &c->scopes[mi];
     const char *dcn = c->classes[defcls].c_name;
     char self[160];
-    snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "", dcn);
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
+    else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "", dcn);
     /* the defaults of a to_io whose parameters all have them, and NULL for
        a non-yielding &block (emit_method_signature gives it a slot) */
     Buf pre = {0}, args = {0};

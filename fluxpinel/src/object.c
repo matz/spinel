@@ -5011,6 +5011,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   }
   if (!strcmp(name, "define_method") || !strcmp(name, "define_singleton_method")) {
     int own = name[7] == 's';
+    /* after module_function, as a def: a private instance method and a public copy for the module */
+    if (!own && !meta && f && f->singleton_defs == 2) {
+      *out = fx_define_proc_method(k, 0, FX_VIS_PRIVATE, argc, argv, blk);
+      FxMethod *m = fx_table_get(&k->methods, (sp_sym)out->v.i);
+      if (m) fx_define_method(k, fx_method_copy(m, FX_VIS_PUBLIC), 1);
+      return 1;
+    }
     *out = fx_define_proc_method(k, own || meta || (f && f->singleton_defs == 1), own ? FX_VIS_PUBLIC : fx_scope_vis(f),
                                  argc, argv, blk);
     return 1;

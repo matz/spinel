@@ -1,0 +1,14 @@
+"posts/post"
+"a/b"
+["a/b/c", 5]
+3
+3
+[nil, 2]
+["a/b/c", 5]
+[:a, :b]
+["a/b/c", 8]
+["Post", "other"]
+2
+["Post", 0]
+FrozenError
+["Post", 0]

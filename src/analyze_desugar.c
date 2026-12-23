@@ -43353,6 +43353,10 @@ static int lerr_enclosing_body(NodeTable *nt, int id, int *sg) {
    program gives a class such a hook other than by a def of its name (nh -1) */
 static int lerr_def_hooked(NodeTable *nt, int id, const int *hooks, int nh) {
   if (nh <= 0) return nh < 0;
+  /* (`def Target.m` in another body runs Target's singleton_method_added, which the enclosing body does not name) */
+  if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 &&
+      nt_kind(nt, nt_ref(nt, id, "receiver")) != NK_SelfNode)
+    return 1;
   int sg;
   int e = lerr_enclosing_body(nt, id, &sg);
   if (e < 0 || sg) return 1;
@@ -43408,8 +43412,8 @@ static int lerr_literal_arg(const NodeTable *nt, int a) {
 }
 /* A class body's declaration word Module answers on self, of literal arguments, which runs no code of the
    program's: an attr word, a visibility word (of literal names or a def), alias_method, private_constant,
-   native_func's FFI declaration; not where the program defines a method of the word's name, and not an attr word
-   or alias_method a method_added hook may see (lerr_def_hooked) */
+   native_func's FFI declaration; not where the program defines a method of the word's name, and not one but
+   private_constant and public_constant where a method_added hook may see it (lerr_def_hooked) */
 static int lerr_decl_word(LerrCx *cx, int id) {
   static const char *const words[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "alias_method",
     "private", "public", "protected", "module_function", "private_constant", "public_constant",
@@ -43423,7 +43427,9 @@ static int lerr_decl_word(LerrCx *cx, int id) {
   int w = 0;
   while (words[w] && !sp_streq(words[w], nm)) w++;
   if (!words[w]) return 0;
-  if ((w <= 4) && lerr_def_hooked(nt, id, cx->hooks, cx->nh)) return 0;
+  /* (every word but the constant ones makes or changes a method entry, which a hook may see: module_function a
+     singleton method, a visibility word an inherited method's entry in self) */
+  if (w != 9 && w != 10 && lerr_def_hooked(nt, id, cx->hooks, cx->nh)) return 0;
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   for (int i = 0; i < an; i++)
     if (!lerr_literal_arg(nt, av[i]) && !(w >= 5 && w <= 8 && nt_kind(nt, av[i]) == NK_DefNode)) return 0;
@@ -43473,6 +43479,16 @@ static int lerr_runs_code(LerrCx *cx, int id) {
         if (e >= 0 && nt_kind(nt, e) != NK_IntegerNode && nt_kind(nt, e) != NK_NilNode) return 1;
       }
       return 0;
+    }
+    /* (a hash literal calls each key's hash: one not a literal of a builtin may run the program's) */
+    case NK_HashNode: case NK_KeywordHashNode: {
+      int n = 0; const int *el = nt_arr(nt, id, "elements", &n);
+      for (int i = 0; i < n; i++) {
+        if (nt_kind(nt, el[i]) != NK_AssocNode) continue;
+        int ky = nt_ref(nt, el[i], "key");
+        if (ky >= 0 && !lerr_literal_arg(nt, ky)) return 1;
+      }
+      break;
     }
     case NK_BlockArgumentNode: {
       int e = nt_ref(nt, id, "expression");

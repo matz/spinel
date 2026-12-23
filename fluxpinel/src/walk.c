@@ -2414,6 +2414,16 @@ static int fx_math_self(sp_RbVal self, const FxMethod *m, const char *name, int 
   return !blk && fx_math_in(self, m) && fx_math_fn(name, argc, argv, out);
 }
 
+/* The builtin classes with no new, as CRuby 4.0 has them. */
+static int fx_class_without_new(const FxClass *k) {
+  static const char *const names[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
+    "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
+    "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(k->name, names[i])) return 1;
+  return 0;
+}
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
@@ -2435,6 +2445,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
         fx_enum_core(self, name, argc, argv, blk, &out))
       return out;
     if (fx_class_core(f, self, name, argc, argv, blk, &out)) return out;
+    /* new of a builtin class, in a class method that the program gives it */
+    if (k && k->cls_id < 0 && !k->is_module && !strcmp(name, "new") && !fx_class_without_new(k)) return fx_send_b(self, name, argc, argv, blk);
   }
   FxMethod *m = fx_find_method(fx_lookup_class(self), s);
   if (m) return fx_invoke_b(m, self, argc, argv, blk);

@@ -3651,6 +3651,7 @@ static int fx_hook_class_is_module(sp_Class c) {
 }
 
 static void fx_hook_mark(void) {
+  fx_time_zones_mark();
   for (int i = 0; i < L.nclasses; i++)
     for (int j = 0; j < L.classes[i]->nconsts; j++) sp_mark_rbval(L.classes[i]->consts[j].value);
   for (int i = 0; i < L.nbuiltins; i++)

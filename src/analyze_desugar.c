@@ -5883,7 +5883,12 @@ int desugar_array_op_to_ary(Compiler *c) {
         continue;
       }
     }
-    if (mi < 0 || c->scopes[mi].nparams != 0 || !ty_is_array(c->scopes[mi].ret)) continue;
+    /* (CRuby calls to_ary with no argument: one whose parameters are all
+       optional takes the call as well, its defaults run) */
+    int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+    if (mi < 0 || !ty_is_array(c->scopes[mi].ret)) continue;
+    if (c->scopes[mi].nparams != 0 &&
+        (dn < 0 || nt_kind(nt, dn) != NK_DefNode || !def_params_all_optional(nt, nt_ref(nt, dn, "parameters")))) continue;
     int base = nt->count;
     int tp = nt_new_node(nt, "CallNode");
     int na = nt_new_node(nt, "ArgumentsNode");

@@ -736,6 +736,8 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
 static int fx_exc_matches(const char *cls, sp_RbVal ev, sp_RbVal target) {
   FxClass *k = fx_class_value(target);
   if (!k) sp_raise_cls("TypeError", "class or module required for rescue clause");
+  /* a === of the program decides, as CRuby asks it for each class */
+  if (fx_find_smethod(k, sp_sym_intern("==="))) return sp_poly_truthy(fx_send(target, "===", 1, &ev));
   if (k->is_module) return fx_is_a(ev, k);
   return sp_exc_cls_matches(cls, k->name);
 }

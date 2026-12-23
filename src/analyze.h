@@ -302,6 +302,7 @@ extern int g_dump_load_record;   /* --dump-load-record */
    before p is UNKNOWN. A p with no point (a method body) asks as of the
    end of the load phase. */
 enum { ELAB_NO, ELAB_YES, ELAB_UNKNOWN };
+int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *inner_w, int *outer_w);
 /* (an answer of the method lookups that read an undef: the lookup stops
    there, the name is undefined: elab_main_singleton_at) */
 enum { ELAB_STOP = 3 };

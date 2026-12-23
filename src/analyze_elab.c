@@ -22265,6 +22265,45 @@ int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site) {
   return o != ELAB_NO && d ? d->owner : -1;
 }
 
+/* A lexical read whose nearest scope holds the name only by a write that may not have run (a
+   constant written under a condition) and whose outer scope, or Object, holds it for certain:
+   the read finds the inner constant where it was written and the outer one where it was not.
+   1 with the two owners (class indexes, LR_MAIN for Object's); 0 for any other read. */
+int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *inner_w, int *outer_w) {
+  LoadRecord *r = elab_fresh(c);
+  int e = node >= 0 && node < r->n ? r->at[node] : -1;
+  const char *name = node >= 0 && nt_kind(c->nt, node) == NK_ConstantReadNode ? lr_written_name(c->nt, node) : NULL;
+  if (e < 0 || !name || lr_root_read(c->nt, node)) return 0;
+  LoadPoint p = elab_point_of(c, node);
+  int late = p.region < 0, first = LR_MAIN, in = LR_UNKNOWN_CLASS, iw = -1, hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = lr_cref_step(c, r->st[e].frame, hc, &switched); g >= 0; g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
+    NodeKind k = nt_kind(c->nt, r->st[g].node);
+    if (k == NK_SingletonClassNode) return 0;
+    if (!nt_is_class_or_mod_kind(k)) continue;
+    int ci = elab_header_class(c, r->st[g].node, NULL, NULL);
+    if (ci < 0) return 0;
+    if (first == LR_MAIN) first = ci;
+    /* (a BasicObject subclass does not look in Object: elab_const_unset_key has its lexical fallback) */
+    if (class_below_object(c, first)) return 0;
+    const LrDef *d = NULL;
+    int o = lr_owner_last(c, LR_KEY_CONST, lr_const_owner(ci), name, p, late, &d);
+    if (o == ELAB_NO) continue;
+    if (in != LR_UNKNOWN_CLASS) {
+      if (o != ELAB_YES || !d) return 0;
+      *inner = in; *outer = ci; *inner_w = iw; *outer_w = d->node;
+      return 1;
+    }
+    /* (a class or module header with no condition on it runs where its body is reached: no fall-out) */
+    if (o != ELAB_UNKNOWN || !d || (!d->may && nt_is_class_or_mod_kind(nt_kind(c->nt, d->node)))) return 0;
+    in = ci; iw = d->node;
+  }
+  const LrDef *od = NULL;
+  if (in == LR_UNKNOWN_CLASS || lr_const_in(c, first, name, p, late, 1, NULL, 0, LR_KEY_CONST) != ELAB_YES ||
+      lr_const_in(c, LR_MAIN, name, p, late, 1, &od, 0, LR_KEY_CONST) != ELAB_YES || !od) return 0;
+  *inner = in; *outer = LR_MAIN; *inner_w = iw; *outer_w = od->node;
+  return 1;
+}
+
 /* What constant `name` of class owner's own (LR_MAIN: Object's) was
    before p, as CRuby's `class X` asks its cbase (rb_const_defined_at): no
    lexical scope's and no ancestor's. *out: on ELAB_YES the write or header

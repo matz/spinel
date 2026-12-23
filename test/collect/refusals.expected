@@ -3278,6 +3278,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/general_array_returned_from_declared_param.rb:13: a general Array is passed to `same`'s parameter `a`, declared Array[String], which the method returns, the caller then holding the copy: the argument would be copied into an Array[String], so the mutation would not reach the caller's array. Build the argument as an Array[String], or declare the parameter as Array[untyped].
 spinel: 1 refusal, nothing written
 == test/reject/general_array_returned_from_declared_param.rb [promote] rc=0
+== test/reject/guard_alias_instance_before.rb [default] rc=1
+spinel: test/reject/guard_alias_instance_before.rb:12: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/guard_alias_instance_before.rb [promote] rc=1
+spinel: test/reject/guard_alias_instance_before.rb:12: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/hash_values_obj_array_arg_runs_code.rb [default] rc=1
 spinel: test/reject/hash_values_obj_array_arg_runs_code.rb:14: unsupported call: node N (CallNode `last`) recv=CallNode/ty1000002 argc=1 arg0ty3
 spinel: 1 refusal, nothing written

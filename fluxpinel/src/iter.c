@@ -57,6 +57,15 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
   return e->source;
 }
 
+/* The same after a walk to the end, whose Enumerator is src: that of
+   Enumerator.new answers what its block did. */
+static sp_RbVal fx_walk_answer(sp_RbVal r, sp_RbVal src) {
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && ((const sp_Enumerator *)r.v.p)->gen &&
+      src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR && src.v.p)
+    return ((const sp_Enumerator *)src.v.p)->gen_result;
+  return fx_each_answer(r);
+}
+
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->src = r;
   s->i = 0;
@@ -653,7 +662,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     while (fx_seq_next(&s, &v)) { fx_y1(blk, v); FX_STOP(); }
     /* each_entry is a method of Enumerable: it answers its receiver, an
        Enumerator too */
-    *out = FX_IS("each_entry") ? r : fx_each_answer(r);
+    *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
     return 1;
   }
   /* each_with_index, and Enumerator#with_index(offset) */
@@ -661,7 +670,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) {
     sp_int from = argc == 1 ? argv[0].v.i : 0;
     for (sp_int i = from; fx_seq_next(&s, &v); i++) { fx_y2(blk, v, sp_box_int(i)); FX_STOP(); }
-    *out = fx_each_answer(r);
+    *out = fx_walk_answer(r, s.src);
     return 1;
   }
   if (argc == 0 && FX_IS("reverse_each")) {

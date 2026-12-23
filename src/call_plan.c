@@ -5812,25 +5812,92 @@ static unsigned ver_mix(unsigned h) {
    (elab_versions_late), kept by (class, side, name) for the record as it
    stands (elab_stamp): every call asked of every class of a name asks it,
    and the answer is the chain's. The names are its own copies, as in the
-   other version tables (Compiler.ver_entries). */
-struct VerChain { struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; unsigned char removed; } *slot; int cap, used; ElabStamp stamp; };
+   other version tables (Compiler.ver_entries). With them, by name, the
+   classes whose instance chain holds a version (ver_next_class). */
+struct VerChain {
+  struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; unsigned char removed; } *slot;
+  int cap, used;
+  ElabStamp stamp;
+  ANameHash names;
+  struct VerNameClasses { char *name; int *cls, n, nclasses; } *of;   /* [names.n] */
+};
 void ver_chain_free(Compiler *c) {
   if (!c->ver_chain) return;
   for (int i = 0; i < c->ver_chain->cap; i++) free(c->ver_chain->slot[i].name);
   free(c->ver_chain->slot);
+  for (int i = 0; i < c->ver_chain->names.n; i++) { free(c->ver_chain->of[i].name); free(c->ver_chain->of[i].cls); }
+  free(c->ver_chain->of);
+  anh_free(&c->ver_chain->names);
   free(c->ver_chain);
   c->ver_chain = NULL;
 }
 static unsigned ver_chain_hash(const char *name, int rcls, int sg) {
   return ver_mix(sp_strhash(name) + (unsigned)rcls * 0x9E3779B1u + (unsigned)sg * 0x85EBCA6Bu);
 }
-static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, const char *name) {
+static struct VerChain *ver_chain_sync(Compiler *c) {
   struct VerChain *m = c->ver_chain;
   if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { ver_chain_free(c); m = NULL; }
   if (!m) {
     c->ver_chain = m = sp_xcalloc(1, sizeof *m);
     m->stamp = elab_stamp(c);
   }
+  return m;
+}
+static int ver_class_holds(Compiler *c, int k, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  return elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS) > 0;
+}
+/* SP_VER_CHECK: each answer of ver_next_class is compared with the record's. */
+static int ver_check_on(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("SP_VER_CHECK") != NULL;
+  return on;
+}
+/* The first class after `after` whose instance chain holds a version of name,
+   or -1. Asked again for each class: what the caller does with one may move
+   the record, and the classes behind it are then the moved record's. */
+static int ver_next_class(Compiler *c, const char *name, int after) {
+  struct VerChain *m = ver_chain_sync(c);
+  int ix = anh_find(&m->names, name);
+  if (ix < 0) {
+    ix = m->names.n;
+    m->of = sp_xrealloc(m->of, sizeof *m->of * (size_t)(ix + 1));
+    m->of[ix] = (struct VerNameClasses){ sp_xstrdup(name), NULL, 0, -1 };
+    anh_add(&m->names, m->of[ix].name);
+  }
+  struct VerNameClasses *l = &m->of[ix];
+  if (l->nclasses != c->nclasses) {
+    int cap = 0;
+    free(l->cls);
+    l->cls = NULL;
+    l->n = 0;
+    l->nclasses = c->nclasses;
+    for (int k = 0; k < l->nclasses; k++) {
+      if (!ver_class_holds(c, k, name)) continue;
+      SP_VEC_ENSURE(l->cls, cap, l->n + 1, 8);
+      l->cls[l->n++] = k;
+    }
+  }
+  int lo = 0, hi = l->n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (l->cls[mid] <= after) lo = mid + 1;
+    else hi = mid;
+  }
+  int next = lo < l->n ? l->cls[lo] : -1;
+  if (ver_check_on()) {
+    int k = after + 1;
+    while (k < c->nclasses && !ver_class_holds(c, k, name)) k++;
+    if (next != (k < c->nclasses ? k : -1)) {
+      fprintf(stderr, "spinel: SP_VER_CHECK: the class after %d with a version of %s is %d, kept as %d\n",
+              after, name, k < c->nclasses ? k : -1, next);
+      exit(1);
+    }
+  }
+  return next;
+}
+static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, const char *name) {
+  struct VerChain *m = ver_chain_sync(c);
   if (2 * (m->used + 1) > m->cap) {   /* grown: every kept answer moves */
     struct VerChainSlot *old = m->slot;
     int ocap = m->cap;
@@ -9389,9 +9456,7 @@ static void md_query_classes(Compiler *c, int id, int r, const char *rn, const c
     return;
   }
   /* Dynamic class value (local var, param, etc.): every class whose chain has versions of qm. */
-  ElabVersion vs[VER_MAX_ARMS];
-  for (int k = 0; k < c->nclasses; k++)
-    if (elab_chain_versions(c, k, 0, qm, vs, VER_MAX_ARMS) > 0) fn(c, id, qm, k, 0, arg);
+  for (int k = -1; (k = ver_next_class(c, qm, k)) >= 0;) fn(c, id, qm, k, 0, arg);
 }
 static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;

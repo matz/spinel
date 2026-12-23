@@ -90,6 +90,7 @@ void sp_curry_scan(void *p);
 sp_Curry *sp_curry_new(sp_Proc *p);
 sp_Curry *sp_curry_new_n(sp_Proc *p, sp_int n, sp_int max);
 sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
+sp_Curry *sp_curry_apply_ary(sp_Curry *c, sp_PolyArray *args);
 
 /* ---- BoundMethod (Method object): sp_bound_method_new is hot in
    optcarrot (69 uses), so it stays static inline here -- pure textual

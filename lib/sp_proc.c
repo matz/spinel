@@ -181,6 +181,23 @@ sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg) {
   return n;
 }
 
+/* The arguments a splat gathered, appended at once: one accumulator however
+   many there are. */
+sp_Curry *sp_curry_apply_ary(sp_Curry *c, sp_PolyArray *args) {
+  if (!c || !args || args->len == 0) return c;
+  SP_GC_ROOT(c); SP_GC_ROOT(args);
+  size_t k = (size_t)c->nargs, m = (size_t)args->len;
+  if (m >= (SIZE_MAX - sizeof(sp_Curry)) / sizeof(sp_RbVal) - k) {
+    fprintf(stderr, "spinel: out of memory\n");
+    abort();
+  }
+  sp_Curry *n = (sp_Curry *)sp_gc_alloc(sizeof(sp_Curry) + sizeof(sp_RbVal) * (k + m), NULL, sp_curry_scan);
+  n->target = c->target; n->arity = c->arity; n->nargs = (sp_int)(k + m);
+  if (k) memcpy(n->args, c->args, sizeof(sp_RbVal) * k);
+  memcpy(n->args + k, args->data, sizeof(sp_RbVal) * m);
+  return n;
+}
+
 /* Method#to_proc: wrap the bound method in a Proc whose trampoline forwards
    through the (void *self, sp_int...) ABI (the arity dispatches the cast). */
 void sp_bm_cap_scan(void *p) { sp_gc_mark(p); }

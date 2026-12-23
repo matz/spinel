@@ -2464,6 +2464,10 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
     while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
     const char *so = b ? fx_rs_sing_owner_name(b->name, mn) : NULL;
     if (so) { const FxClass *sc = fx_builtin(so); if (sc) return fx_meta_of((FxClass *)sc); }
+    /* Module has these of its own, ahead of those of Kernel */
+    static const char *const module[] = { "<=>", "==", "===", "freeze", "inspect", "to_s", NULL };
+    for (int i = 0; module[i]; i++)
+      if (!strcmp(mn, module[i])) return fx_builtin("Module");
   }
   const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
   if (start) {
@@ -2479,6 +2483,41 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
     if (io) return io;
   }
   return fx_class_of(mv->recv);
+}
+
+/* super_method: the method that a super from this one reaches, or nil. A
+   method of the program comes first, then a builtin one of a class after
+   the owner. */
+static sp_RbVal fx_method_value_super(const FxMethodValue *mv) {
+  const FxClass *owner = fx_method_value_owner(mv);
+  const FxClass *rk = !mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
+  const FxClass *c = mv->bm.unbound ? (mv->klass ? mv->klass : owner) : rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(mv->recv);
+  const FxEntry *found = NULL;
+  const FxMethod *s = mv->m ? fx_find_super(c, mv->m, mv->at, fx_methods_gen, &found) : NULL;
+  if (s) {
+    sp_RbVal v = fx_method_value_make(mv->recv, s, mv->name, mv->bm.unbound ? c : NULL, mv->bm.unbound);
+    ((FxMethodValue *)v.v.p)->at = found;
+    return v;
+  }
+  if (rk) {
+    /* the builtin method that the class has under those of the program */
+    const char *mn = sp_sym_to_s(mv->name);
+    if (mv->m) return fx_rs_responds(mv->recv, mn) ? fx_method_value_make(mv->recv, NULL, mv->name, NULL, 0) : sp_box_nil();
+    if (fx_object_method_name(mn) || fx_kernel_private(mn)) fx_gap(sp_sprintf("super_method of the builtin %s of a class", mn));
+    return sp_box_nil();
+  }
+  const FxEntry *e = fx_anc_first(c);
+  while (e && e->mod != owner) e = fx_anc_next(e);
+  for (e = e ? fx_anc_next(e) : NULL; e; e = fx_anc_next(e)) {
+    const FxMethod *u = fx_table_get(fx_entry_table(e), mv->name);
+    if (u) return sp_box_nil();
+    const FxClass *b = e->mod->cls_id < 0 || e->mod == L.object ? fx_builtin_method_owner(e->mod, mv->name, 0) : NULL;
+    if (!b) continue;
+    sp_RbVal v = fx_method_value_make(mv->recv, NULL, mv->name, b, mv->bm.unbound);
+    ((FxMethodValue *)v.v.p)->bowner = b;
+    return v;
+  }
+  return sp_box_nil();
 }
 
 /* Whether v can be the receiver of a method of k (UnboundMethod#bind):
@@ -3138,6 +3177,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     return 1;
   }
   if (FX_IS("receiver")) { *out = mv->recv; return 1; }
+  if (FX_IS("super_method")) { *out = fx_method_value_super(mv); return 1; }
   if (FX_IS("owner")) { *out = fx_class_box(fx_method_value_owner(mv)); return 1; }
   /* the lines of the source that holds the def, for the
      RubyVM::InstructionSequence of lib/fluxpinel/irb_script_lines.rb */

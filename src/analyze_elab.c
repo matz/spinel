@@ -17679,7 +17679,11 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
       /* (one whose version's cell its statement writes, lr_hist_mixed_at: the versions tell it apart) */
       if (!sg && m->node >= 0 && lr_hist_mixed_at(c, lr_hist(r, m->mod, 0, name, 0)) == m->node) continue;
-      if (elab_mixin_may(c, m) || elab_cmp(elab_point_of(c, m->node), p) != PROG_BEFORE) return 0;
+      int before = elab_cmp(elab_point_of(c, m->node), p) == PROG_BEFORE;
+      /* (the class's own include under a condition, run or not ahead of p: behind the class's own history, whose
+         entry's else arm reaches the module's method by its guard, as a super does) */
+      if (before && !sg && k == cls && m->kind == LR_INCLUDE && lr_hist(r, cls, 0, name, 0)) continue;
+      if (elab_mixin_may(c, m) || !before) return 0;
     }
   }
   return 1;

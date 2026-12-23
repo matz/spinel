@@ -27355,6 +27355,18 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
       vc[k][0] = rcall; vv[k][0] = avis[k].raise; vn[k] = 1;
     }
   }
+  /* (an arm of a copy of an include that may not have run, `include X if c` behind the class's own def: the module's
+     version where the include has run as well, its guard cell, as the copy's guard entry tells a call that meets it
+     alone; the arms behind it, and the else arm, where it has not) */
+  for (int k = 0, at = ver_first_stmt(nt, body); k < na; k++, at = nt_ref(nt, at, "subsequent")) {
+    if (to[k] < 0 || !c->scopes[to[k]].is_include_copy || !c->scopes[to[k]].mixin_guarded) continue;
+    char gs[32];
+    ver_prepend_cell_name(c->scopes[to[k]].mixin_guarded, gs);
+    const LocalVar *gl = comp_gvar(c, gs + 1);
+    if (!gl || cplan_cell_dropped(c, gl)) continue;   /* (no cell the run writes: the version cells tell the include, mixin_cells_set) */
+    int gv = c->scopes[to[k]].mixin_guard_value;
+    nt_node_set_ref(nt, at, "predicate", disp_cell_and(nt, nt_ref(nt, at, "predicate"), gs, gv ? gv : 1));
+  }
   /* walked as the def it is, beside that def: its scope, its receiver and
      parameters in it (e captured after any recursive VK_MM entry build above) */
   int e = c->nscopes;
@@ -29917,6 +29929,8 @@ int ver_entry_targets(const Compiler *c, int e, int *out, int *tests) {
   int n = 0, at = ver_first_stmt(nt, nt_ref(nt, c->scopes[e].def_node, "body"));
   for (; at >= 0 && n <= VER_MAX_ARMS; at = nt_kind(nt, at) == NK_IfNode ? nt_ref(nt, at, "subsequent") : -1) {
     if (tests) tests[n] = nt_kind(nt, at) == NK_IfNode ? nt_ref(nt, at, "predicate") : -1;
+    /* (an arm that tests an include's guard beside its version's cell: the version's test, ver_entry_emit) */
+    if (tests && tests[n] >= 0 && nt_kind(nt, tests[n]) == NK_AndNode) tests[n] = nt_ref(nt, tests[n], "left");
     int pin = ct_pin_of(c, ver_first_stmt(nt, nt_ref(nt, at, "statements")));
     out[n++] = pin < 0 ? -1 : pin;
   }

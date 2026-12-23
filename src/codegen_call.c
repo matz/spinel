@@ -10149,6 +10149,19 @@ static int arm_raises_nomethod_for(const char *text, const char *name) {
    bound to _t<tv> (emit_poly_builtin_default_at): the arm's text into nb,
    what it hoists into *arm_pre. 0 when the probe declined. */
 static int poly_default_obj_spreads(Compiler *c, int id, const char *name);
+/* Does the typed emitter behind the boxed face spread this call's operands
+   itself, in a row for the spread call alone (PF_SPREAD_ONLY: merge)? The
+   default arm then re-enters it over the list the dispatch holds, ahead of
+   the generic entry (bi_generic_fn), which writes out a few counts and which
+   a program that reopens a builtin class may not have. Not a mutator's row,
+   whose write-back through the box only the face does (emit_face_arm), nor a
+   call with a block, whose re-entry reads the list as one operand. */
+static int poly_default_face_spreads(Compiler *c, int id, const char *name, int argc) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") >= 0 || nt_call_args_plain(nt, id)) return 0;
+  unsigned fl = ty_poly_face_owners(name, argc, 0, 0, 0);
+  return (fl & PF_SPREAD_ONLY) && !(fl & PF_MUT);
+}
 
 /* A program method can keep Array#at from being lowered to [] in
    desugaring. Only the builtin arm reads it as an index. The node keeps
@@ -10314,7 +10327,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      predicates' loop answers a Boolean, boxed into a call answering a box
      (a class's own `none?` beside a Hash's). */
   const BuiltinOp *row = cplan_builtin_op_row(c, id, BOP_BOXED_FALLBACK, name, 0, NULL);
-  int gathered = row && (row->flags & BOPF_ARGV);
+  /* (an operand row that takes the list, or the face's own spread row) */
+  int gathered = (row && (row->flags & BOPF_ARGV)) || poly_default_face_spreads(c, id, name, argc);
   if (nt_ref(nt, id, "block") >= 0 && argc == 0 && !omit_block && !gathered && !iter_hands_recv(name) &&
       !((poly_block_mutator_name(name) || poly_ary_blk_default_name(name, 0) || is_quantifier(name) ||
          /* A zero-argument spread arm can use the boxed Enumerable driver

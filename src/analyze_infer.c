@@ -6003,6 +6003,33 @@ static int an_prog_extends_builtin(Compiler *c) {
   return ans;
 }
 
+/* Does the dispatch's default write out every count builtin `name` takes
+   (emit_poly_builtin_default_spread, up to two)? Those arms convert an
+   object of the program's and take an Array, Hash or String subclass, which
+   the generic entry refuses. */
+static int an_spread_takes_counts(const char *name) {
+  int lo, hi;
+  return builtin_name_arity_span(name, 0, &lo, &hi) && hi >= 0 && hi <= 2 && lo <= hi;
+}
+
+/* May builtin `name`, called at `id`, run a method the program gives a
+   builtin class or module: `name` itself, or one it calls back on the values
+   it is handed (`<=>` for sort, to_str for center: builtin_callbacks.inc)?
+   json's to_json or an Integer#minutes is neither. A builtin the table does
+   not cover may call anything. */
+static int an_prog_reopens_into(Compiler *c, int id, const char *name) {
+  const BopCallback *cbs;
+  int n = bop_name_callbacks(name, &cbs);
+  if (n < 0 || !bop_core_name(name)) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].is_builtin_const) continue;
+    if (call_target(c, id, k, name, 0, NULL) >= 0) return 1;
+    for (int i = 0; i < n; i++)
+      if (call_target(c, id, k, cbs[i].name, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
 /* A call on a boxed receiver whose only argument is a splat, of a name a
    builtin answers when called with a receiver: where a user class also
    owns the name, the class-id dispatch's builtin default cannot read the
@@ -6034,11 +6061,14 @@ int an_bi_generic_splat(Compiler *c, int id) {
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].ary_root > 0 && call_target(c, id, k, name, 0, NULL) >= 0) return 0;
   /* a name the program aliases, undefines, hides or defines by a Symbol
-     (`alias center ljust`, `private :center`), and any name in a program
-     that gives a builtin class or module a method of its own (String,
+     (`alias center ljust`, `private :center`), and one whose builtin may run
+     a method the program gives a builtin class or module (String,
      Comparable, Kernel ...): CRuby's builtin then answers through that
-     method (an Integer's own `<=>`), which the entry's arms do not call */
-  if (an_prog_meta_names_method(name) || an_prog_extends_builtin(c)) return 0;
+     method (an Integer's own `<=>`), which the entry's arms do not call.
+     In any program that gives one a method, a name the count arms serve
+     keeps them */
+  if (an_prog_meta_names_method(name) ||
+      (an_prog_extends_builtin(c) && (an_spread_takes_counts(name) || an_prog_reopens_into(c, id, name)))) return 0;
   int lo, hi;
   return builtin_recv_arity_span(name, &lo, &hi);
 }

@@ -1,0 +1,14 @@
+{"a" => 1}
+{"a" => 2}
+{"a" => 2, "b" => 3}
+{"a" => 1, "b" => 2, "c" => 2, "d" => 2, "e" => 2, f: 2}
+{"a" => 1, "t" => 9}
+TypeError: no implicit conversion of nil into Hash
+TypeError: no implicit conversion of Integer into Hash
+once
+{"a" => 1, "s" => 1}
+{"a" => 1, "z" => 2}
+NoMethodError: undefined method 'merge' for nil
+NoMethodError: undefined method 'merge' for an instance of String
+NoMethodError: undefined method 'merge' for an instance of Integer
+{"a" => 1}

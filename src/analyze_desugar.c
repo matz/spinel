@@ -5193,9 +5193,27 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       if (dn > 0) { if (shareable) cg_share_add(&sh, &key, da, dn); continue; } }
     NodeKind k0 = nt_kind(nt, argv[0]);
     if (nt_is_str_or_sym_kind(k0)) continue;
+    /* A call no constant of the program can answer, only a builtin's own
+       (`v.const_get(name, false)` where v may be Float, a builtin constant
+       or a value), has no arms: codegen asks the table of the builtins'
+       constants (builtin_const_table_fn) and misses as an arm-less call */
+    NodeKind rvk0 = nt_kind(nt, recv);
+    int own_only = argc == 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode);
+    int rk1 = const_get_recv_class(c, id, recv);
+    int cbt = (argc == 1 || own_only) && rvk0 != NK_SelfNode && (rk1 < 0 || (rk1 < c->nclasses && c->classes[rk1].is_builtin_const)) &&
+              (!nt_is_const_ref_kind(rvk0) || (rvk0 == NK_ConstantReadNode && builtin_owner_named(nt_str(nt, recv, "name"))));
     /* a const_defined? arm that does not build is dropped, which would answer
        false: only the one-argument form, whose arms all build, is taken */
-    if (sp_streq(nm, "const_defined?") && argc != 1) continue;
+    if (sp_streq(nm, "const_defined?") && argc != 1) {
+      if (cbt && own_only && !nt_int(nt, id, "dyn_cbt", 0)) {
+        free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
+        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
+          nt_node_set_int(nt, id, "dyn_cbt", 1);
+          changed = 1;
+        }
+      }
+      continue;
+    }
     if (nrest > 8) continue;
     CgShared *got = shareable ? cg_share_find(&sh, &key) : NULL;
     if (got) {
@@ -5281,7 +5299,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         if (!dup) cand[ncand++] = (char *)wn;
       }
     }
-    if (ncand == 0) continue;
+    if (ncand == 0) {
+      if (cbt && !nt_int(nt, id, "dyn_cbt", 0)) { nt_node_set_int(nt, id, "dyn_cbt", 1); changed = 1; }
+      continue;
+    }
     int base = nt->count;
     int nextra = bstart ? bstart[nbase] : 0;
     int *arms = sp_xmalloc(sizeof(int) * (size_t)(ncand + nextra));

@@ -3701,6 +3701,92 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   return 0;
 }
 
+/* One row of builtin_const_table_fn: name nm of owner ow, answered where gate (a C condition) holds */
+static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gate, Buf *def) {
+  Buf vb = {0, 0, 0};
+  TyKind t = builtin_scoped_const_type(c, -1, ow, nm);
+  char qn[192];
+  snprintf(qn, sizeof qn, "%s::%s", ow, nm);
+  const char *opt = sp_streq(ow, "Process") && process_rlimit_const(nm) ? "rlimit" :
+                    sp_streq(ow, "Process") && process_clock_const(nm) ? "clock" : NULL;
+  if (t == TY_UNKNOWN) { t = TY_CLASS; emit_builtin_class_value(c, errno_canonical_name(qn), &vb); }
+  else if (sp_streq(ow, "Math") ? !emit_math_const(nm, &vb) : !emit_builtin_scoped_const(c, -1, ow, nm, &vb)) { free(vb.p); return; }
+  buf_printf(def, "  if (%s!strcmp(n, \"%s\")) { ", gate, nm);
+  /* (a clock or rlimit the platform may lack is defined where the run time has it) */
+  if (opt) buf_printf(def, "if (def) return sp_process_%s_defined(\"%s\"); ", opt, nm + (opt[0] == 'r' ? 7 : 6));
+  buf_puts(def, "if (!def) *out = ");
+  emit_boxed_text(c, t, vb.p ? vb.p : "0", def);
+  buf_puts(def, "; return 1; }\n");
+  free(vb.p);
+}
+/* ...its body: for each builtin builtin_owners_of_const asks, the names the literal form reads (Float::DIG,
+   Encoding::Shift_JIS, Process::RLIMIT_NOFILE, File::Stat), out of the same tables; Errno's from the run time's
+   (sp_errno_const_class). File's own are its separators and classes, IO's its seek and wait constants and classes:
+   File::Constants' and, for File, IO's are reached only with inherit. */
+static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  /* (a file-scope body: its frozen literals stay referenced whatever trial asked for it) */
+  int literals = fzl_mark();
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out);\n", fname);
+  buf_printf(def, "/* a builtin class's constant by a run-time name */\nstatic int sp_pd_%s(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out) {\n"
+                  "  (void)inherit; (void)def; (void)out;\n", fname);
+  for (int o = 0; builtin_const_owner_at(o); o++) {
+    const char *ow = builtin_const_owner_at(o);
+    int io = sp_streq(ow, "File") || sp_streq(ow, "IO");
+    Buf kv = {0, 0, 0};
+    emit_builtin_class_value(c, ow, &kv);
+    buf_printf(def, " if (sp_class_eq(k, %s)) {\n", kv.p);
+    free(kv.p);
+    if (sp_streq(ow, "Errno")) {
+      buf_puts(def, "  sp_Class e; if (!sp_errno_const_class(n, &e)) return 0; if (!def) *out = sp_box_class(e); return 1;\n }\n");
+      continue;
+    }
+    for (int i = 0; builtin_scoped_const_name_at(i); i++) {
+      const char *nm = builtin_scoped_const_name_at(i);
+      if (builtin_scoped_const_type(c, -1, ow, nm) == TY_UNKNOWN) continue;
+      bct_row(c, ow, nm, io && !builtin_io_const_own_name(c, ow, nm) ? "inherit && " : "", def);
+    }
+    if (sp_streq(ow, "Encoding")) {
+      /* each encoding name and alias, upcased and as written, once */
+      char **seen = NULL;
+      int ns = 0, cap = 0;
+      bct_row(c, ow, "UTF8", "", def);
+      bct_row(c, ow, "UNICODE_VERSION", "", def);
+      char sp[128];
+      for (int k = 0; encoding_const_spelling_at(k, 0, sp, sizeof sp) >= 0; k++)
+        for (int up = 0; up < 2; up++) {
+          if (encoding_const_spelling_at(k, up, sp, sizeof sp) <= 0) continue;
+          int dup = 0;
+          for (int j = 0; j < ns && !dup; j++) dup = sp_streq(seen[j], sp);
+          if (dup) continue;
+          SP_VEC_ENSURE(seen, cap, ns + 1, 64);
+          seen[ns++] = sp_xstrdup(sp);
+          bct_row(c, ow, sp, "", def);
+        }
+      for (int j = 0; j < ns; j++) free(seen[j]);
+      free(seen);
+    }
+    if (sp_streq(ow, "Process"))
+      for (int i = 0; process_platform_const_at(i); i++) bct_row(c, ow, process_platform_const_at(i), "", def);
+    /* the classes and modules under it, IO's for File too */
+    for (int pass = 0; pass < (sp_streq(ow, "File") ? 2 : 1); pass++) {
+      const char *hn = pass ? "IO" : ow;
+      size_t hl = strlen(hn);
+      const BuiltinClass *br;
+      for (int i = 0; (br = builtin_class_at(i)); i++)
+        if (br->name && !strncmp(br->name, hn, hl) && br->name[hl] == ':' && br->name[hl + 1] == ':' && !strstr(br->name + hl + 2, "::"))
+          bct_row(c, hn, br->name + hl + 2, pass ? "inherit && " : "", def);
+    }
+    buf_puts(def, "  return 0;\n }\n");
+  }
+  buf_puts(def, "  return 0;\n}\n");
+  fzl_publish(literals);
+}
+/* See codegen_internal.h. */
+const char *builtin_const_table_fn(Compiler *c) {
+  return pd_helper(c, "bconsttab", bct_make, NULL);
+}
+
 /* Returns 1 when par resolves to a program class whose Ruby name differs
    from pn, such as App::IO, and path id resolves to the class whose Ruby
    name is the parent's Ruby name followed by ::nm, such as

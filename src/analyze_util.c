@@ -37,21 +37,28 @@ static int builtin_gated_core_slot(const char *n) {
 
 /* a Process::RLIMIT_* constant of some platform's CRuby; its value, or the
    NameError where this platform has none, comes from the run time */
+static const char *const PROCESS_RLIMIT_NAMES[] = {
+  "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA", "RLIMIT_FSIZE",
+  "RLIMIT_MEMLOCK", "RLIMIT_MSGQUEUE", "RLIMIT_NICE", "RLIMIT_NOFILE",
+  "RLIMIT_NPROC", "RLIMIT_NPTS", "RLIMIT_RSS", "RLIMIT_RTPRIO", "RLIMIT_RTTIME",
+  "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
+static const char *const PROCESS_CLOCK_NAMES[] = {
+  "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
+  "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
 int process_rlimit_const(const char *n) {
-  static const char *const names[] = {
-    "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA", "RLIMIT_FSIZE",
-    "RLIMIT_MEMLOCK", "RLIMIT_MSGQUEUE", "RLIMIT_NICE", "RLIMIT_NOFILE",
-    "RLIMIT_NPROC", "RLIMIT_NPTS", "RLIMIT_RSS", "RLIMIT_RTPRIO", "RLIMIT_RTTIME",
-    "RLIMIT_SBSIZE", "RLIMIT_SIGPENDING", "RLIMIT_STACK", NULL };
-  return n && str_in(n, names);
+  return n && str_in(n, PROCESS_RLIMIT_NAMES);
+}
+/* The i-th of the names process_rlimit_const and then process_clock_const
+   take; NULL past the last */
+const char *process_platform_const_at(int i) {
+  int nr = (int)(sizeof PROCESS_RLIMIT_NAMES / sizeof *PROCESS_RLIMIT_NAMES) - 1;
+  if (i < 0) return NULL;
+  return i < nr ? PROCESS_RLIMIT_NAMES[i] : PROCESS_CLOCK_NAMES[i - nr < 4 ? i - nr : 4];
 }
 /* a Process::CLOCK_* constant of some platform's CRuby whose clock other
    platforms lack; its value, or the NameError, comes from the run time */
 int process_clock_const(const char *n) {
-  static const char *const names[] = {
-    "CLOCK_MONOTONIC_RAW", "CLOCK_MONOTONIC_RAW_APPROX",
-    "CLOCK_UPTIME_RAW", "CLOCK_UPTIME_RAW_APPROX", NULL };
-  return n && str_in(n, names);
+  return n && str_in(n, PROCESS_CLOCK_NAMES);
 }
 
 int is_builtin_class_name(const char *n) {

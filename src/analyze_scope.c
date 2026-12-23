@@ -6851,26 +6851,19 @@ static int body_assigns_civ(Compiler *c, int ci, const char *ivname) {
     for (int k = 0; k < n; k++)
       if (body_stmt_assigns_civ(c, c->nt, st[k], ivname)) return 1;
   }
-  /* ...or inside a statement whose value is read (`y = (@x = 9)`,
-     `(@x = 9).tap { }`): a write whose way up to the body crosses no
-     def, class, module or block, whose self is another */
+  /* ...or anywhere else in it whose write is the class's own: in a
+     statement whose value is read (`y = (@x = 9)`, `(@x = 9).tap { }`), or
+     in a block that keeps the body's self (`Thread.new { @x = 9 }`) */
   static const NodeKind kinds[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
-                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
+                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                    NK_InstanceVariableTargetNode };
   const NodeTable *nt = c->nt;
-  const int *par = NULL;
   for (size_t q = 0; q < sizeof kinds / sizeof kinds[0]; q++)
     NT_FOREACH_KIND(nt, kinds[q], id) {
       const char *nm = nt_str(nt, id, "name");
-      if (!nm || !sp_streq(nm, ivname)) continue;
-      if (!par) par = comp_parent_map(c);
-      for (int up = par[id], hops = 0; up >= 0 && hops < 64; up = par[up], hops++) {
-        NodeKind uk = nt_kind(nt, up);
-        if (uk == NK_DefNode || uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode ||
-            uk == NK_BlockNode || uk == NK_LambdaNode || uk == NK_ProgramNode) break;
-        int hit = 0;
-        for (int b = 0; b < nb && !hit; b++) hit = o[b].body == up;
-        if (hit) return 1;
-      }
+      int cid;
+      if (nm && sp_streq(nm, ivname) && holder_ivar_side(c, id, &cid) == IVS_CLASS && cid == ci &&
+          !node_in_rebound_block(c, id)) return 1;
     }
   return 0;
 }

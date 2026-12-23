@@ -1744,6 +1744,7 @@ int desugar_body_ivars(Compiler *c);
 void body_ivars_restore(NodeTable *nt, int node);
 int desugar_const_ivar_access(Compiler *c);
 int desugar_class_eval_ivars(Compiler *c);
+int node_in_rebound_block(Compiler *c, int node);
 int cev_body_has_own_ivar(Compiler *c, int body);
 int desugar_builtin_ivars(Compiler *c);
 int desugar_builtin_ivars_subclasses(Compiler *c);

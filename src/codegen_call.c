@@ -5888,6 +5888,12 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int ts = -1;
   if (sv.p) { ts = ++g_tmp; buf_printf(b, "sp_Class _t%d = %s; ", ts, sv.p); }
   const char *memo = sv.p ? "\001self" : rvk == NK_SelfNode ? NULL : (rnm ? rnm : "");
+  /* NameError#name of the "wrong constant name" miss is the argument: the
+     Symbol or the String it is (none for a name typed only at run time);
+     the arms' function is shared only between sites that stage it alike */
+  const char *wstage = st == TY_SYMBOL ? "sp_exc_stage_name" : st == TY_STRING ? "sp_exc_stage_name_str" : NULL;
+  char mbuf[300];
+  if (memo && wstage) { snprintf(mbuf, sizeof mbuf, "%s%s", st == TY_SYMBOL ? "\002" : "\003", memo); memo = mbuf; }
   if (cbt && kv < 0)
     unsupported(c, id, "const_get with a name known only at run time and no class or module receiver");
   const char *had = memo && narm > 0 && cm <= 0 ? cg_armfn_find(arms[0], narm, def, memo) : NULL;
@@ -5940,8 +5946,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   TyKind nty = TY_STRING;
   if (def) {
-    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); "
-                  "_t%d = 0; } ", t, t, tr);
+    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) { ", t);
+    if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
+    buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } "
+                  "_t%d = 0; } ", t, tr);
     int dpid[2] = { t, ts };
     TyKind dpty[2] = { nty, TY_CLASS };
     if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
@@ -5953,7 +5961,9 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   buf_puts(b, "{ ");
   if (cm > 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
-  buf_printf(b, "if (!sp_const_initial_p(_t%d)) sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); ", t, t);
+  buf_printf(b, "if (!sp_const_initial_p(_t%d)) { ", t);
+  if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
+  buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } ", t);
   /* (a path, "Outer::NOPE", is named as it was written: its first segment
      is read from the top, as the arms read it) */
   buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); else", t, t);

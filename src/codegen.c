@@ -24867,7 +24867,8 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
 
 /* The emitted user `==` scope for class k in emit_obj_valeq_dispatch, or -1 if none. */
 static int obj_valeq_user_scope(Compiler *c, int k, int *defcls_out, int *obj_param_out, TyKind *pt_out) {
-  if (!c->classes[k].instantiated) return -1;
+  /* (no value of a reopened builtin carries its class index: a Symbol has no sp_Symbol to be cast to) */
+  if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return -1;
   CplanClassHook h = cplan_op_hook(c, k, "==", 1);
   int mi = h.mi, defcls = h.def_class;
   if (mi < 0 || !c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return -1;

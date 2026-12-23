@@ -2329,6 +2329,20 @@ static FxTimeSub *fx_timesub_of(sp_RbVal v) {
   return h->scan == fx_timesub_scan ? (FxTimeSub *)v.v.p : NULL;
 }
 
+/* The bytes of v on the heap, for ObjectSpace.memsize_of (lib/objspace.rb
+   binds it with native_func): the object with its header, which counts the
+   buffer of an Array or a Hash, and the bytes of a String. 0 for a value
+   with no object, as in CRuby. */
+__attribute__((used)) sp_int fx_memsize_of(sp_RbVal v) {
+  if (v.tag == SP_TAG_CLASS) return (sp_int)sizeof(FxClass);
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return 0;
+  sp_int n = (sp_int)sizeof(sp_gc_hdr);
+  if (fx_is_string(v)) return n + (sp_int)sizeof(sp_String) + (sp_int)sp_str_byte_len(sp_rbval_string_bytes(v)) + 1;
+  if (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || fx_is_fx_object(v))
+    n += (sp_int)((const sp_gc_hdr *)v.v.p - 1)->size;
+  return n;
+}
+
 /* The class and the ivars of an instance of a subclass of Array, Hash,
    String or Time, or NULL for any other value. */
 static FxSubTail *fx_bsub_tail(sp_RbVal v) {

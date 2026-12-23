@@ -13547,6 +13547,8 @@ static void extend_alias_refuse_own(Compiler *c, int mod_id, int ci, const char 
   ClassInfo *m = &c->classes[mod_id];
   for (int i = 0; i < m->naliases; i++) {
     if ((m->alias_sg && m->alias_sg[i]) || !sp_streq(m->alias_old[i], name)) continue;
+    /* (one with a def of its own is copied as any method is: ensure_module_alias_defs) */
+    if (comp_name_responder(c, mod_id, m->alias_new[i], CT_OWN) >= 0) continue;
     /* the class's own class method of the alias's name answers instead; a
        copy an earlier extend made does not, this module coming first */
     int own = comp_cmethod_in_class(c, ci, m->alias_new[i]);
@@ -13753,11 +13755,33 @@ static int alias_def_names_itself(const NodeTable *nt, int n) {
   { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (alias_def_names_itself(nt, ch)) return 1; }
   return 0;
 }
-/* A module's `alias new old` for a conditional include: the include's copies are the module's method scopes, guarded
+/* The one instance method `root` of module mod_id whose def, copied under the new name nw, answers as the module's
+   alias at node an does: the only def of the name in the module, before the alias in the same module body, with no
+   super or __method__ in it; -1 where there is none. */
+int module_alias_def_source(Compiler *c, int mod_id, int an, const char *nw, const char *root) {
+  const NodeTable *nt = c->nt;
+  if (an < 0 || !nw || !root || sp_streq(nw, root)) return -1;
+  int src = -1, ndefs = 0;
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].class_id == mod_id && !c->scopes[i].is_cmethod && c->scopes[i].name &&
+        sp_streq(c->scopes[i].name, root))
+      ndefs++, src = i;
+  if (ndefs != 1) return -1;
+  int dn = c->scopes[src].def_node;
+  if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || dn > an || alias_def_names_itself(nt, dn)) return -1;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
+    int b = nt_ref(nt, d, "body"), bn = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    int sa = 0, sd = 0;
+    for (int i = 0; i < bn; i++) sa |= bs[i] == an, sd |= bs[i] == dn;
+    if (sa && sd) return src;
+  }
+  return -1;
+}
+/* A module's `alias new old` for a conditional include or extend: the copies are the module's method scopes, guarded
    by its cell, while an alias is an entry of the class's table (register_include_attrs) that no cell guards; so a
-   copy of old's def under the new name, as the alias makes it. Only where the copy answers as the alias does: one
-   instance def of the name in the module, before the alias, a statement of a module body, no super or __method__
-   in it, and no method of the new name in the module. */
+   copy of old's def under the new name, as the alias makes it, where one answers as the alias does
+   (module_alias_def_source) and the module has no method of the new name. */
 static void ensure_module_alias_defs(Compiler *c, int mod_id) {
   if (mod_id < 0 || mod_id >= c->nclasses || !c->classes[mod_id].naliases) return;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -13765,25 +13789,11 @@ static void ensure_module_alias_defs(Compiler *c, int mod_id) {
     ClassInfo *mod = &c->classes[mod_id];
     if ((mod->alias_sg && mod->alias_sg[a]) || !mod->alias_node) continue;
     int an = mod->alias_node[a];
-    const char *nw = mod->alias_new[a], *root = module_alias_root(mod, mod->alias_old[a]);
-    if (an < 0 || !nw || !root || sp_streq(nw, root) || comp_name_responder(c, mod_id, nw, CT_OWN) >= 0) continue;
-    int src = -1, ndefs = 0;
-    for (int i = 0; i < c->nscopes; i++)
-      if (c->scopes[i].class_id == mod_id && !c->scopes[i].is_cmethod && c->scopes[i].name &&
-          sp_streq(c->scopes[i].name, root))
-        ndefs++, src = i;
-    if (ndefs != 1) continue;
+    const char *nw = mod->alias_new[a];
+    if (!nw || comp_name_responder(c, mod_id, nw, CT_OWN) >= 0) continue;
+    int src = module_alias_def_source(c, mod_id, an, nw, module_alias_root(mod, mod->alias_old[a]));
+    if (src < 0) continue;
     int dn = c->scopes[src].def_node;
-    if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || dn > an || alias_def_names_itself(nt, dn)) continue;
-    int stmt = 0;
-    NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
-      int b = nt_ref(nt, d, "body"), bn = 0;
-      const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
-      int sa = 0, sd = 0;
-      for (int i = 0; i < bn; i++) sa |= bs[i] == an, sd |= bs[i] == dn;
-      if (sa && sd) { stmt = 1; break; }
-    }
-    if (!stmt) continue;
     int cp = nt_clone_subtree(nt, dn);
     if (cp < 0) continue;
     nt_node_set_int(nt, cp, "alias_src", dn + 1);   /* (alias_src_def) */
@@ -13800,6 +13810,7 @@ static void ensure_module_alias_defs(Compiler *c, int mod_id) {
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   ensure_module_attr_defs(c, mod_id);
+  if (body_ext) ensure_module_alias_defs(c, mod_id);
   int did_clone = 0;
   int snap = c->nscopes;
   int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));

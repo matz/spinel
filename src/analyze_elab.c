@@ -10766,7 +10766,7 @@ static int lr_mod_closure(Compiler *c, int m, int use_elab, LrModMemo *out) {
 typedef struct {
   int nc, ns, nhist;
   unsigned char *has_desc;
-  unsigned char *mod_blocks_hist;
+  unsigned char *mod_blocks_hist, *mod_alias;
   int *im_head, *im_next;
   int *ov_head, *ov_next;
   int *cm_head, *cm_next;
@@ -10786,6 +10786,7 @@ static void lr_body_idx_init(LrBodyModIdx *ix) {
 static void lr_body_idx_free(LrBodyModIdx *ix) {
   free(ix->has_desc);
   free(ix->mod_blocks_hist);
+  free(ix->mod_alias);
   free(ix->im_head); free(ix->im_next);
   free(ix->ov_head); free(ix->ov_next);
   free(ix->cm_head); free(ix->cm_next);
@@ -10846,6 +10847,15 @@ static void lr_body_idx_ensure_scopes(LrBodyModIdx *ix, Compiler *c) {
   ix->scopes_built = 1;
 }
 
+/* The method module mod's alias target nm names at last, through its aliases of aliases */
+static const char *lr_alias_first_name(Compiler *c, int mod, const char *nm) {
+  for (int hops = 0; nm && hops < 16; hops++) {
+    const LrHist *h = lr_hist(c->lrec, mod, 0, nm, 0);
+    if (!h || h->n != 1 || h->v[0].kind != LR_ALIAS || !h->v[0].target) return nm;
+    nm = h->v[0].target;
+  }
+  return NULL;
+}
 static void lr_body_idx_ensure_hist(LrBodyModIdx *ix, Compiler *c) {
   if (ix->hist_built) return;
   int nc = c->nclasses;
@@ -10854,6 +10864,7 @@ static void lr_body_idx_ensure_hist(LrBodyModIdx *ix, Compiler *c) {
   ix->nc = nc;
   ix->nhist = nh;
   ix->mod_blocks_hist = sp_xcalloc((size_t)(nc > 0 ? nc : 1), 1);
+  ix->mod_alias = sp_xcalloc((size_t)(nc > 0 ? nc : 1), 1);
   ix->acc_head = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
   ix->hdef_head = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
   for (int i = 0; i < nc; i++) ix->acc_head[i] = ix->hdef_head[i] = -1;
@@ -10865,8 +10876,13 @@ static void lr_body_idx_ensure_hist(LrBodyModIdx *ix, Compiler *c) {
     int has_acc = 0, has_def = 0, has_rem = 0;
     for (int j = 0; j < h->n; j++) {
       LrKind kd = h->v[j].kind;
-      if (kd == LR_ALIAS) ix->mod_blocks_hist[h->a] = 1;
-      else if (kd == LR_READER || kd == LR_WRITER) {
+      if (kd == LR_ALIAS) {
+        /* (one made once, for certain, that a copied def stands for is a method of the module as any def is) */
+        if (h->n != 1 || h->v[j].may || h->v[j].unplaced || h->v[j].body || h->v[j].absent ||
+            module_alias_def_source(c, h->a, h->v[j].node, h->name, lr_alias_first_name(c, h->a, h->v[j].target)) < 0)
+          ix->mod_blocks_hist[h->a] = 1;
+        ix->mod_alias[h->a] = 1;
+      } else if (kd == LR_READER || kd == LR_WRITER) {
         has_acc = 1;
         if (h->v[j].may || h->v[j].unplaced || !h->name) ix->mod_blocks_hist[h->a] = 1;
       } else if (kd == LR_REMOVE || kd == LR_UNDEF) {
@@ -10946,8 +10962,9 @@ static int lr_name_blocks_body_extend(LrBodyModIdx *ix, Compiler *c, int cls, co
 }
 /* Does module mod (or any module it includes/prepends) contain a member that
    cannot be lowered through a class-side link cell on cls: conditional attr_*,
-   alias, method_missing/respond_to_missing?, a builtin Class method override,
-   an own def self.m calling super, or an open class-side history on cls? */
+   an alias no copied def stands for (module_alias_def_source),
+   method_missing/respond_to_missing?, a builtin Class method override, an own
+   def self.m calling super, or an open class-side history on cls? */
 static int lr_mod_blocks_body_extend(LrBodyModIdx *ix, Compiler *c, int cls, int mod) {
   lr_body_idx_ensure_scopes(ix, c);
   lr_body_idx_ensure_hist(ix, c);
@@ -10958,7 +10975,11 @@ static int lr_mod_blocks_body_extend(LrBodyModIdx *ix, Compiler *c, int cls, int
     int m = ix->m1.slots[k].key;
     if (m < 0 || m >= ix->nc) return 1;
     const ClassInfo *ki = &c->classes[m];
-    if (ki->naliases || ix->mod_blocks_hist[m]) return 1;
+    if (ix->mod_blocks_hist[m]) return 1;
+    for (int i = 0; ix->mod_alias[m] && i < r->nhist; i++) {   /* (few modules have one) */
+      const LrHist *h = &r->hist[i];
+      if (h->a == m && h->b == 0 && h->n == 1 && h->v[0].kind == LR_ALIAS && lr_name_blocks_body_extend(ix, c, cls, h->name)) return 1;
+    }
     for (int i = ix->acc_head[m]; i >= 0; i = ix->acc_next[i])
       if (lr_name_blocks_body_extend(ix, c, cls, r->hist[i].name)) return 1;
     for (int ri = 0; ri < ki->nreaders; ri++)

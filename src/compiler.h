@@ -449,6 +449,7 @@ typedef struct {
                       slot has a presence flag (cst_NAME__set) that every
                       assignment sets and every read, defined?, const_defined?
                       and const_get tests (analyze_const.c) */
+  int const_removed; /* (consts) a remove_const takes it away: flagged whatever its type */
   int const_lit;   /* (consts) 1 + the Integer or Float literal node the
                       constant's only write assigns, or 0: a read emits the
                       literal rather than loading the slot (analyze_const.c) */

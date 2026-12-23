@@ -48868,24 +48868,52 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
   int args = fwd_new_node_like(nt, like, "ArgumentsNode");
   int ts = fwd_new_node_like(nt, like, "CallNode");
   if (def < 0 || self < 0 || ps < 0 || rq < 0 || body < 0 || hash < 0 || call < 0 || args < 0 || ts < 0) return -1;
-  int *els = sp_xmalloc(sizeof(int) * (size_t)(nn > 0 ? nn : 1));
+  /* The table holds the constants defined when the call runs: one a later
+     write defines (`M.const_set(:Y, 9)` after the call) is not in it yet,
+     and reading its value while the table was made raised its NameError
+     for any name asked:
+       (__cg_t = {}; __cg_t["X"] = X if defined?(X); ...; __cg_t) */
+  int tw = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, tw, "name", "__cg_t");
+  nt_node_set_int(nt, tw, "depth", 0);
+  nt_node_set_ref(nt, tw, "value", hash);
+  int *tst = sp_xmalloc(sizeof(int) * (size_t)(nn + 2));
+  int tn = 0;
+  tst[tn++] = tw;
   for (int i = 0; i < nn; i++) {
-    int as = fwd_new_node_like(nt, like, "AssocNode");
     int cr = fwd_new_node_like(nt, like, "ConstantReadNode");
     nt_node_set_str(nt, cr, "name", names[i]);
-    nt_node_set_ref(nt, as, "key", nt_new_frozen_str_like(nt, like, names[i]));
-    nt_node_set_ref(nt, as, "value", cr);
-    els[i] = as;
+    int dr = fwd_new_node_like(nt, like, "ConstantReadNode");
+    nt_node_set_str(nt, dr, "name", names[i]);
+    int dn = fwd_new_node_like(nt, like, "DefinedNode");
+    nt_node_set_ref(nt, dn, "value", dr);
+    int as = fwd_new_node_like(nt, like, "CallNode");
+    int asa = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int av[2] = { nt_new_frozen_str_like(nt, like, names[i]), cr };
+    nt_node_set_arr(nt, asa, "arguments", av, 2);
+    nt_node_set_str(nt, as, "name", "[]=");
+    nt_node_set_ref(nt, as, "receiver", local_read_like(nt, like, "__cg_t"));
+    nt_node_set_ref(nt, as, "arguments", asa);
+    int ifs = fwd_new_node_like(nt, like, "StatementsNode");
+    nt_node_set_arr(nt, ifs, "body", &as, 1);
+    int ifn = fwd_new_node_like(nt, like, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", dn);
+    nt_node_set_ref(nt, ifn, "statements", ifs);
+    tst[tn++] = ifn;
   }
-  nt_node_set_arr(nt, hash, "elements", els, nn);
-  free(els);
+  tst[tn++] = local_read_like(nt, like, "__cg_t");
+  int tbs = fwd_new_node_like(nt, like, "StatementsNode");
+  nt_node_set_arr(nt, tbs, "body", tst, tn);
+  free(tst);
+  int table = fwd_new_node_like(nt, like, "ParenthesesNode");
+  nt_node_set_ref(nt, table, "body", tbs);
   nt_node_set_str(nt, rq, "name", "__cg_n");
   nt_node_set_arr(nt, ps, "requireds", &rq, 1);
   nt_node_set_str(nt, ts, "name", "to_s");
   nt_node_set_ref(nt, ts, "receiver", local_read_like(nt, like, "__cg_n"));
   nt_node_set_arr(nt, args, "arguments", &ts, 1);
   nt_node_set_str(nt, call, "name", op);
-  nt_node_set_ref(nt, call, "receiver", hash);
+  nt_node_set_ref(nt, call, "receiver", table);
   nt_node_set_ref(nt, call, "arguments", args);
   if (!sp_streq(op, "[]") && !mod) {
     /* the inherit argument (optional, read by the fallback below) */
@@ -48970,7 +48998,7 @@ static int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
     int wh = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
     nt_node_set_str(nt, wh, "name", "__cg_h");
     nt_node_set_int(nt, wh, "depth", 0);
-    nt_node_set_ref(nt, wh, "value", hash);
+    nt_node_set_ref(nt, wh, "value", table);
     int wk = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
     nt_node_set_str(nt, wk, "name", "__cg_k");
     nt_node_set_int(nt, wk, "depth", 0);

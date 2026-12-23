@@ -18884,7 +18884,9 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
    argument through its #to_r (row 8), else its #to_int (row 0)
    (Compiler.uses_rat_conv; sp_poly_kernel_rational judges the answer), or a
    lone Kernel#Complex operand through its #to_c (row 9, Compiler.uses_c_conv).
-   Row 10 probes for a public #to_hash. */
+   Row 10 probes for a public #to_hash, and row 11, where only a
+   method_missing may answer #to_r (row 8's probe is 2), asks the
+   respond_to_missing? of the program about it. */
 static const char *kconv_name(int w) {
   switch (w) {
     case 0: return "to_int";
@@ -18915,7 +18917,7 @@ static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
    calls a method_missing for the conversion (conv_hook_is_mm) answers none where that answers :__mmc_none. */
 static void emit_kconv_answer(Compiler *c, int tmi, const char *call, Buf *b) {
   if (conv_hook_is_mm(c, tmi)) {
-    buf_puts(b, "if (!out) return 1; *out = ");
+    buf_puts(b, "if (!out) return 2; *out = ");
     emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
     buf_printf(b, "; if (out->tag == SP_TAG_SYM && out->v.i == %d) { *out = sp_box_nil(); return 0; } return 1;\n",
                comp_sym_intern(c, "__mmc_none"));
@@ -18990,6 +18992,8 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
 }
 static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
+    CplanClassHook ask = cplan_conv_asks_to_r(c, i);
+    if (ask.def_class == i && !repr_self_boxed(c, ask.mi)) emit_bridge_decl(c, ask.mi, i, b);
     for (int w = 0; w < 10; w++) {
       if (!kconv_row_wanted(c, w)) continue;
       CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, NULL);
@@ -19039,6 +19043,19 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
       buf_puts(b, "      case 10: ");
       emit_conv_row_live(c, i, "to_hash", "return 0;", b);
       buf_puts(b, "return 1;\n");
+    }
+    /* row 11: respond_to?(:to_r) of a class whose #to_r only a method_missing answers */
+    CplanClassHook ask = cplan_conv_asks_to_r(c, i);
+    if (ask.mi >= 0) {
+      if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      Buf call; memset(&call, 0, sizeof call);
+      char self_arg[160];
+      kconv_self(c, ask.mi, ask.def_class, self_arg, sizeof self_arg);
+      bridge_call_text(c, ask.mi, self_arg, &call);
+      buf_puts(b, "      case 11: return sp_poly_truthy(");
+      emit_boxed_ret_call(c, &c->scopes[ask.mi], call.p, b);
+      buf_puts(b, ");\n");
+      free(call.p);
     }
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }

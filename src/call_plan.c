@@ -37792,6 +37792,13 @@ static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *r
 }
 
 /* See call_plan.h. */
+CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i) {
+  MethodLookup hl = { .def_class = -1 };
+  int mi = c->uses_rat_conv ? call_target(c, -1, i, "__mmc to_r?", CT_METHODS | CT_SHARED, &hl) : -1;
+  if (mi < 0 || hl.def_class < 0 || !c->scopes[mi].reachable) return (CplanClassHook){ -1, -1 };
+  return (CplanClassHook){ mi, hl.def_class };
+}
+/* See call_plan.h. */
 int conv_hook_is_mm(Compiler *c, int mi) {
   return mi >= 0 && c->scopes[mi].name && strncmp(c->scopes[mi].name, "__mmc ", 6) == 0;
 }

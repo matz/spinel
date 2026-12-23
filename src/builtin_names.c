@@ -3971,6 +3971,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_str",    mmc_to_str,    1 },
     { "__mmc to_hash",   mmc_to_hash,   1 },
     { "__mmc to_r",      mmc_to_r,      1 },
+    { "__mmc to_r?",     mmc_to_r,      1 },
     { "__mmc to_c",      mmc_to_c,      1 },
   };
   if (!name || i < 0) return 0;

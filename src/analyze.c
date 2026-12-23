@@ -13070,7 +13070,9 @@ static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str",
      def `__mmc to_int` = respond_to_missing?(:to_int, true) ? method_missing(:to_int) : :__mmc_none
      def `__mmc to_int` = begin; method_missing(:to_int); rescue NoMethodError; :__mmc_none; end
    It is as live as the conversion's name is (synth_stands_for); the bridge calls it where the class has no
-   method of the name (cplan_conv_bridge_hook). */
+   method of the name (cplan_conv_bridge_hook). Kernel#Rational asks respond_to?(:to_r) before it calls #to_int, so
+   with a respond_to_missing? there is also
+     def `__mmc to_r?` = respond_to_missing?(:to_r, false) */
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
@@ -13117,6 +13119,15 @@ static int desugar_conv_method_missing(Compiler *c) {
       else body = disp_rescue_no_method(c, call, none);
       int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
       synth_def_scope(c, k, hname, def, 0);
+      if (rtm && sp_streq(x, "to_r")) {
+        int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
+        nt_node_set_str(nt, qs, "value", x);
+        int qv[2] = { qs, nt_new_node(nt, "FalseNode") };
+        nt_node_set_arr(nt, qa, "arguments", qv, 2);
+        def = disp_def_build(nt, c->scopes[s].def_node, "__mmc to_r?", 0, 0, 0, NULL, 0,
+                             te_call(nt, -1, RESPOND_TO_MISSING_NAME, qa, -1));
+        synth_def_scope(c, k, "__mmc to_r?", def, 0);
+      }
       mm = &c->scopes[s];
       changed = 1;
     }

@@ -4264,6 +4264,8 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
 /* Is method mi of a conversion bridge's hook the one that calls a method_missing of the program for the conversion
    (desugar_conv_method_missing), whose answer :__mmc_none is no conversion? */
 int conv_hook_is_mm(Compiler *c, int mi);
+/* The method that asks class i's respond_to_missing? for #to_r (desugar_conv_method_missing), or mi -1 */
+CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
 /* The program's method_missing a class with no to_a answers a to_a call by,

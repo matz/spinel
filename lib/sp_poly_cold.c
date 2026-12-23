@@ -14915,6 +14915,13 @@ sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cpl
   return sp_complex_join(ar, b);
 }
 
+/* Whether a program's object responds to #to_r, as CRuby's nurat_convert asks before #to_int: 1 it does, 0 the class
+   has none, -1 only a method_missing may answer it (row 8's probe is 2) and no respond_to_missing? says so (row 11) */
+static int sp_obj_responds_to_r(sp_RbVal v) {
+  int has = sp_obj_conv_fn ? sp_obj_conv_fn((int)v.cls_id, v.v.p, 8, NULL) : 0;
+  return has != 2 ? has : sp_obj_conv_fn((int)v.cls_id, v.v.p, 11, NULL) ? 1 : -1;
+}
+
 /* See spinel_rt.h. (The bridge roots the object across its method; the
    answer is read before anything else allocates.) */
 sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had) {
@@ -14922,6 +14929,10 @@ sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had) {
   int soft = mode == 2, r;
   *had = 0;
   if (!v.v.p) return a;
+  if (sp_obj_responds_to_r(v) < 0) {   /* (#to_int first, then the method_missing's #to_r) */
+    if (sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) { *had = 1; return a; }
+    a = sp_box_nil();
+  }
   if ((r = sp_obj_conv(v, 8, soft, &a)) != 0) {
     *had = 1;
     if (r == 1 && ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a))) return a;
@@ -14955,14 +14966,11 @@ sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
 sp_RbVal sp_kernel_rational_obj_step(sp_RbVal v, int step) {
   sp_RbVal a = sp_box_nil();
   if (!sp_poly_is_user_obj(v) || !v.v.p) return v;
-  int has_r = sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 8, NULL);
   if (step == 0) {
-    if (!has_r && sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) return a;
+    if (sp_obj_responds_to_r(v) <= 0 && sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) return a;
     return v;
   }
-  if (!has_r) return v;
-  if (sp_obj_conv(v, 8, 0, &a) != 1)   /* (a method_missing that answers no #to_r after all: #to_int, as step 0 asks) */
-    return sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a) ? a : v;
+  if (sp_obj_conv(v, 8, 0, &a) != 1) return v;
   if ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a)) return a;
   if (a.tag == SP_TAG_NIL) return v;
   const char *cn = sp_poly_class_name(v);

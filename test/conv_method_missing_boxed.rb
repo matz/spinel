@@ -57,3 +57,32 @@ end
 rescue TypeError => e
   puts e.message
 end
+
+# without a respond_to_missing? Rational() asks to_int first, each argument in turn, and to_r only then
+$rn = 6
+class Ra
+  def to_int = $rn
+  def method_missing(n, *a) = n == :to_r ? 5r : super
+end
+class Rb
+  def to_int
+    $rn = 8
+    2
+  end
+end
+p Rational([Ra.new, 1][0], [Rb.new, 1][0])
+$rn = 6
+p Rational([Ra.new, 1][0])
+
+# one that answers for to_r has it asked first
+class Rc < Ra
+  def respond_to_missing?(n, q = false) = n == :to_r || super
+end
+p Rational([Rc.new, 1][0], 2), Rational([Rc.new, 1][0])
+
+# and one that does not leaves to_int first
+class Rd < Ra
+  def respond_to_missing?(n, q = false) = false
+end
+$rn = 6
+p Rational([Rd.new, 1][0], [Rb.new, 1][0])

@@ -1577,7 +1577,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      poly_ary_blk_default_name; that arm's own emission is the builtin's) */
   /* the self of a program class's method is an object of the program's, which has no builtin
      walk, whatever the name */
-  if (!poly_enum_op_for(name) && !poly_recv_only_objects(c, id)) {
+  /* (one? has no op of its own; its quantifier siblings do, and the walk it stands down for is the same) */
+  if (!poly_enum_op_for(name) && !is_quantifier(name) && !poly_recv_only_objects(c, id)) {
     int args = nt_ref(nt, id, "arguments"), an = 0;
     if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
     if (!poly_ary_blk_default_name(name, an) || (view_builtin_arm_call(id))) return 0;

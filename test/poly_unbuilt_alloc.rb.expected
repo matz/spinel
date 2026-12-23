@@ -1,0 +1,5 @@
+3
+2.5
+"three"
+nil
+[3, 2.5, "three", nil, :sym]

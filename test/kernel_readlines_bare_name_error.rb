@@ -1,0 +1,2 @@
+x = readlines
+p x

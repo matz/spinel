@@ -1,0 +1,7 @@
+[A, "A:x"]
+[A, "A:x"]
+[ArgumentError, "x"]
+"A:A-default"
+{a: 1}
+["A:w", "A:w"]
+"A:q"

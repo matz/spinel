@@ -1,0 +1,4 @@
+#<struct S a=1>
+[#<struct S a=2>]
+#<data D v=1>
+[#<data D v=2>]

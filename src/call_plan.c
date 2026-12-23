@@ -29420,10 +29420,10 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (mmk) return mmk > 0 ? VK_MM : VK_KEEP;
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
-  /* (not a top-level history with a def in a block: kept, its bare calls took the table's last def, one a block
-     that may run no time makes, `ARGV.each { def f = 2 }`; its entry answers by the cells, and NoMethodError, not a
-     bare call's NameError, where no version has run) */
-  return q && !acc && (cls >= 0 || !ver_top_def_in_block(c, to, nv)) && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
+  /* (not a history with a def in a block, top-level or a class's: kept, its bare calls took the table's last def,
+     one a block that may run no time makes, `ARGV.each { def f = 2 }`; its entry answers by the cells, and
+     NoMethodError, not a bare call's NameError, where no version has run) */
+  return q && !acc && !ver_top_def_in_block(c, to, nv) && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
 }
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a

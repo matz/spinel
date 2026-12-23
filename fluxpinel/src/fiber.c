@@ -192,6 +192,7 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     if (has_cause && argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no arguments");
   }
   sp_RbVal e;
+  if (argc > 3) fx_arity_error(argc, 0, 3, 0);
   if (argc == 0) {
     sp_RbVal m = fx_new_string((const uint8_t *)"unhandled exception", 19);
     SP_GC_ROOT_RBVAL(m);
@@ -199,11 +200,17 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
   } else if (fx_is_string(argv[0])) {
     e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, argv);
   } else if (argv[0].tag == SP_TAG_CLASS) {
-    e = fx_send(argv[0], "new", argc > 1 ? 1 : 0, argv + 1);
+    e = fx_exc_of_class(argv[0], argc, argv);
   } else {
     e = argv[0];
+    if (argc > 1 && fx_is_exc(e)) e = fx_send(e, "exception", 1, argv + 1);
   }
+  /* NULL: a return or break out of new or exception goes on, with no raise */
+  if (L.ctl != FX_CTL_NONE) return NULL;
   if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception class/object expected");
+  SP_GC_ROOT_RBVAL(e);
+  fx_exc_given_bt(e, argc, argv);
+  if (L.ctl != FX_CTL_NONE) return NULL;
   void *cz = NULL;
   if (has_cause) {
     if (cause.tag != SP_TAG_NIL && !fx_is_exc(cause)) sp_raise_cls("TypeError", "exception object expected");
@@ -220,11 +227,18 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
 /* (several values are marked as one step's, for next_values) */
 static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
   (void)ctx;
-  if (argc < 2) return sp_Fiber_yield(fx_fiber_pack(argc, argv));
-  sp_PolyArray *a = sp_PolyArray_new_pack();
-  SP_GC_ROOT(a);
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  return sp_Fiber_yield(sp_box_poly_array(a));
+  sp_RbVal v;
+  if (argc < 2) v = fx_fiber_pack(argc, argv);
+  else {
+    sp_PolyArray *a = sp_PolyArray_new_pack();
+    SP_GC_ROOT(a);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    v = sp_box_poly_array(a);
+  }
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal got;
+  FX_YIELD(got = sp_Fiber_yield(v));
+  return got;
 }
 
 /* Kernel#to_enum(meth = :each, *args, **kw) and enum_for: an Enumerator
@@ -545,7 +559,7 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       *out = sp_box_obj(f, SP_BUILTIN_FIBER);
       return 1;
     }
-    if (FX_IS("yield")) { *out = sp_Fiber_yield(fx_fiber_pack(argc, argv)); return 1; }
+    if (FX_IS("yield")) { FX_YIELD(*out = sp_Fiber_yield(fx_fiber_pack(argc, argv))); return 1; }
     if (FX_IS("current") && argc == 0) { *out = sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER); return 1; }
     if (FX_IS("[]") && argc == 1 && argv[0].tag == SP_TAG_SYM) {
       *out = sp_Fiber_storage_get(sp_fiber_current, (sp_sym)argv[0].v.i);
@@ -787,10 +801,11 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   switch (r.cls_id) {
   case SP_BUILTIN_FIBER: {
     sp_Fiber *f = (sp_Fiber *)r.v.p;
-    if (FX_IS("resume")) { *out = sp_Fiber_resume_n(f, fx_fiber_pack(argc, argv), argc); return 1; }
-    if (FX_IS("transfer")) { *out = sp_Fiber_transfer_n(f, fx_fiber_pack(argc, argv), argc); return 1; }
+    if (FX_IS("resume")) { FX_SWITCH(*out = sp_Fiber_resume_n(f, fx_fiber_pack(argc, argv), argc)); return 1; }
+    if (FX_IS("transfer")) { FX_SWITCH(*out = sp_Fiber_transfer_n(f, fx_fiber_pack(argc, argv), argc)); return 1; }
     if (FX_IS("raise")) {
       sp_Exception *e = fx_fiber_exc(argc, argv);
+      if (!e) { *out = sp_box_nil(); return 1; }
       SP_GC_ROOT(e);
       *out = sp_Fiber_raise(f, e->cls_name, sp_exc_message(e), e);
       return 1;
@@ -806,6 +821,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     }
     if (FX_IS("raise")) {
       sp_Exception *e = fx_fiber_exc(argc, argv);
+      if (!e) { *out = sp_box_nil(); return 1; }
       SP_GC_ROOT(e);
       sp_Thread_raise(t, e->cls_name, sp_exc_message(e), e);
       *out = sp_box_nil();
@@ -923,7 +939,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return 0;
   case SP_BUILTIN_YIELDER:
     /* y << v answers y; y.yield(v) answers what the next #feed gives */
-    if (FX_IS("<<") && argc == 1) { sp_Fiber_yield(argv[0]); *out = r; return 1; }
+    if (FX_IS("<<") && argc == 1) { FX_YIELD(sp_Fiber_yield(argv[0])); *out = r; return 1; }
     if (FX_IS("yield") || FX_IS("call")) {
       sp_RbVal v = argc == 1 ? argv[0] : sp_box_nil();
       if (argc > 1) {
@@ -932,7 +948,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
         for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
         v = sp_box_poly_array(a);
       }
-      *out = sp_Fiber_yield(v);
+      FX_YIELD(*out = sp_Fiber_yield(v));
       return 1;
     }
     return 0;

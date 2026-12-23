@@ -37,6 +37,13 @@ static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
   if (m->name == const_added) fx_const_added_seen = 1;
+  /* a raise looks for a set_backtrace of the program only once it has one */
+  static sp_sym set_backtrace = -1;
+  if (set_backtrace < 0) set_backtrace = sp_sym_intern("set_backtrace");
+  if (m->name == set_backtrace) fx_set_backtrace_seen = 1;
+  static sp_sym exception = -1;
+  if (exception < 0) exception = sp_sym_intern("exception");
+  if (m->name == exception) fx_exception_seen = 1;
   for (int i = 0; i < t->n; i++)
     if (t->items[i]->name == m->name) { t->items[i] = m; return; }
   if (t->n == t->cap) {

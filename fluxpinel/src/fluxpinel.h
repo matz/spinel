@@ -245,6 +245,9 @@ typedef struct FxFrameStack {
   int depth, cap;
   int bop_depth, bop_answered;    /* the shadow trace of fx_builtin_call */
   const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
+  int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
+  int sig_held;                   /* and holds signals for it (fx_sig_hold) */
+  int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -585,6 +588,15 @@ static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
 static void fx_bt_land(sp_Exception *e);
+static void fx_bt_raise(sp_RbVal v);
+static void fx_sig_hold(FxFrameStack *s);
+static int fx_sig_release(FxFrameStack *s);
+static void fx_defer_hold(FxFrameStack *s);
+static int fx_defer_release(FxFrameStack *s);
+/* A switch to another fiber */
+#define FX_SWITCH(call) do { FxFrameStack *_fs = fx_fs(); const int _held = fx_sig_release(_fs); call; if (_held) fx_sig_hold(_fs); } while (0)
+#define FX_YIELD(call) do { FxFrameStack *_ys = fx_fs(); const int _deferred = fx_defer_release(_ys); FX_SWITCH(call); if (_deferred) fx_defer_hold(_ys); } while (0)
+static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv);
 static const char *fx_str_mut(sp_RbVal r, const char *name);   /* string.c */
 static void fx_frame_tag(const FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
                          int singleton, int levels);
@@ -967,6 +979,7 @@ static int fx_autoload_set(FxClass *c, sp_sym name, const char *path);
 /* Set from the first const_added that the program defines or undefines.
    Before that no write has a hook to look for. */
 static int fx_const_added_seen;
+static int fx_set_backtrace_seen, fx_exception_seen;
 static void fx_const_added_call(FxClass *c, sp_sym name, sp_RbVal v);
 static FxMethod *fx_const_added_hook(FxClass *c, int *undef);
 

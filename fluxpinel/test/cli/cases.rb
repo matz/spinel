@@ -234,6 +234,12 @@ CLI_CASES = [
                  "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
     env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
     out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
+  # nor does a fragment that calls a function that nothing declares, which
+  # a C compiler may take with a warning alone
+  { args: ["-e", "module M; ffi_source 'long m_h(void) { return (long)m_undeclared(); }'; ffi_func :m_h, [], :long; end\n" \
+                 "begin; M.m_h; rescue NotImplementedError => e; puts e.message; end"],
+    env: { "FLUXPINEL_CACHE" => FFI_SOURCE_CACHE },
+    out: /\AFFI function m_h not found \(an ffi_source did not compile: / },
   # Marshal of a Time subclass with a dump or load hook is a gap: the form of
   # a plain Time would be the wrong data
   *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|

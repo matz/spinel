@@ -645,15 +645,15 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     if (once) break;
   }
   if (pos < slen) fx_re_subst_piece(&st, acc, s + pos, (size_t)(slen - pos), sbin);
+  /* gsub leaves $~ at its own last match, whatever the block matched; sub
+     leaves the match of the block */
+  sp_re_put_back_match(&last);
   /* the result, a String of its own, binary when the pieces made it so */
   size_t rl = (size_t)acc->len;
   char *res = sp_str_alloc(rl);
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
   if (st == 1) sp_str_mark_binary(res);
-  /* gsub leaves $~ at its own last match, whatever the block matched; sub
-     leaves the match of the block */
-  sp_re_put_back_match(&last);
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 

@@ -1,0 +1,27 @@
+true
+nil
+"raw"
+true
+true
+File
+3
+true
+true
+["one\n", "two\n"]
+"x\n"
+true
+true
+log writing failed. not opened for writing
+reraised IOError
+true
+["1\n", "2\n", "3\n"]
+384
+["d.log", "d.log.0", "d.log.1"]
+["line 4 xxxxxxxx\nline 5 xxxxxxxx\n", "line 2 xxxxxxxx\nline 3 xxxxxxxx\n", "line 0 xxxxxxxx\nline 1 xxxxxxxx\n"]
+true
+invalid :shift_age "yearly", should be daily, weekly, monthly, or everytime
+["g.log", "g.log.0"]
+["tail\n"]
+true
+nil
+"1.7.0"

@@ -4494,6 +4494,9 @@ sp_int sp_poly_arg_int_chk_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return sp_float_arg_i(v.v.f);
   if (v.tag == SP_TAG_NIL)
     sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  /* a class is no number: the fall-through below answered its class id */
+  if (v.tag == SP_TAG_CLASS)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(v)));
   /* a builtin value with no #to_int of its own converts through the program's at the roots, as CRuby's rb_to_int
      finds Object's (nil alone is refused first) */
   if (sp_root_conv_fn && v.tag != SP_TAG_CLASS && v.tag != SP_TAG_BIGINT &&
@@ -5786,6 +5789,8 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
   /* ...nor a String's or a Symbol's: the index arms below read it as 0 */
   if (idx.tag == SP_TAG_NIL && (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
     sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  if (idx.tag == SP_TAG_CLASS && (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
+    (void)sp_poly_arg_int_chk(idx);
   /* an ArithmeticSequence selects every step-th element of its span */
   if (idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_ENUMERATOR && idx.v.p &&
       ((sp_Enumerator *)idx.v.p)->is_aseq && recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))

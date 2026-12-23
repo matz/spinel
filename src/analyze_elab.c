@@ -17648,8 +17648,14 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     const LrClass *kc = lr_class(r, k);
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, end)) continue;
     if (lr_opaque_defines_name(c, k, name, held && !sg)) return 0;
+    /* (a class the singleton's chain holds by its singleton alone, cls or a superclass that is not one of Class's
+       ancestors: its include or prepend gives its instances the module, not the class) */
+    int sg_only = sg && k >= 0 && lr_under(c, cls, k) && k != comp_core_class(c, CORE_OBJECT) &&
+                  k != comp_core_class(c, CORE_BASIC_OBJECT) && k != comp_core_class(c, CORE_MODULE) &&
+                  k != comp_core_class(c, CORE_CLASS);
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
+      if (sg_only && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND)) continue;
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;

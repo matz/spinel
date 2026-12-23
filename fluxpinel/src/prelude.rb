@@ -396,11 +396,22 @@ class Array
 end
 
 class Enumerator
-  def self.produce(*initial)
+  def self.produce(*initial, size: Float::INFINITY)
     if initial.size > 1
       raise ArgumentError, "wrong number of arguments (given #{initial.size}, expected 0..1)"
     end
-    Enumerator.new(Float::INFINITY) do |y|
+    if size.respond_to?(:call)
+      unless size.is_a?(Proc)
+        callee = size
+        size = -> { callee.call }
+      end
+    elsif !(size.nil? || (Float === size && size == Float::INFINITY))
+      raise TypeError, "no implicit conversion of #{true.equal?(size) || false.equal?(size) ? size : size.class} into Integer" unless size.respond_to?(:to_int, true)
+      n = size.__send__(:to_int)
+      raise TypeError, "can't convert #{size.class} to Integer (#{size.class}#to_int gives #{n.class})" unless n.is_a?(Integer)
+      size = n
+    end
+    Enumerator.new(size) do |y|
       v = nil
       first = !initial.empty?
       loop do

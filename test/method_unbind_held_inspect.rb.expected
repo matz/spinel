@@ -1,0 +1,48 @@
+#<UnboundMethod: P#f()>
+#<UnboundMethod: P#f()>
+UnboundMethod
+#<UnboundMethod: P#f()>
+#<UnboundMethod: P#f()>
+UnboundMethod
+#<UnboundMethod: P#g(f)()>
+#<UnboundMethod: P#g(f)()>
+UnboundMethod
+#<UnboundMethod: M#mm()>
+#<UnboundMethod: M#mm()>
+UnboundMethod
+#<UnboundMethod: #<Class:P>#s()>
+#<UnboundMethod: #<Class:P>#s()>
+UnboundMethod
+#<UnboundMethod: #<Class:P>#s()>
+#<UnboundMethod: #<Class:P>#s()>
+UnboundMethod
+#<UnboundMethod: M#mm()>
+#<UnboundMethod: M#mm()>
+UnboundMethod
+#<UnboundMethod: String#upcase(*)>
+#<UnboundMethod: String#upcase(*)>
+UnboundMethod
+#<UnboundMethod: Kernel#then()>
+#<UnboundMethod: Kernel#then()>
+UnboundMethod
+#<UnboundMethod: Q#<=>(o)>
+#<UnboundMethod: Q#<=>(o)>
+UnboundMethod
+#<UnboundMethod: Q#<(o)>
+#<UnboundMethod: Q#<(o)>
+UnboundMethod
+#<UnboundMethod: Q#<<(o)>
+#<UnboundMethod: Q#<<(o)>
+UnboundMethod
+#<UnboundMethod: Q#[]=(i, v)>
+#<UnboundMethod: Q#[]=(i, v)>
+UnboundMethod
+#<UnboundMethod: Q#==(o)>
+#<UnboundMethod: Q#==(o)>
+UnboundMethod
+#<UnboundMethod: Q#foo?(a)>
+#<UnboundMethod: Q#foo?(a)>
+UnboundMethod
+#<UnboundMethod: Q#bar!(a)>
+#<UnboundMethod: Q#bar!(a)>
+UnboundMethod

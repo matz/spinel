@@ -558,12 +558,26 @@ static double sp_c_num(const char *p, char **end) {
    does): the part-kind flag the Complex carries, so "1.0+2i".to_c is
    (1.0+2i) and eql? to Complex(1.0, 2). */
 static int sp_c_num_is_f(const char *p, const char *end) {
-  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E' || *p == '/') return 1;
+  for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E') return 1;
   return 0;
 }
+/* A parsed part as a Complex part: a Float, an Integer, or ("n/d" of two
+   Integers) a Rational; bits are the part's F and R flags */
+static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f) {
+  sp_Complex z;
+  if (is_f) z = sp_complex_new(im ? 0.0 : (den ? v / den : v), im ? (den ? v / den : v) : 0.0, im ? SP_CPLX_IM_F : SP_CPLX_RE_F);
+  else if (den) {
+    if (!(fabs(v) < 9223372036854775808.0 && fabs(den) < 9223372036854775808.0)) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    sp_Rational q = sp_rational_new((sp_int)v, (sp_int)den), z0 = { 0, 1 };
+    z = im ? sp_complex_q(z0, q, SP_CPLX_IM_R) : sp_complex_q(q, z0, SP_CPLX_RE_R);
+  }
+  else z = sp_complex_new(im ? 0.0 : v, im ? v : 0.0, 0);
+  if (im) { c.im = z.im; c.im_den = z.im_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) | (z.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R))); }
+  else { c.re = z.re; c.re_den = z.re_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)) | (z.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R))); }
+  return c;
+}
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
-  double re = 0, im = 0;
-  unsigned char fl = 0;
+  sp_Complex c = sp_complex_ii(0, 0);
   int parsed = 0;
   const char *fin = s;   /* first byte NOT consumed by the parse */
   if (s) {
@@ -576,25 +590,26 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (end != p) {
       parsed = 1;
       /* rational-syntax component "n/d" */
-      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); a /= d; end = de; } }
+      double ad = 0;
+      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); ad = d; end = de; } }
       int af = sp_c_num_is_f(p, end);
-      if (*end == 'i') { im = a; fin = end + 1; if (af) fl |= SP_CPLX_IM_F; }
+      if (*end == 'i') { c = sp_c_part(c, 1, a, ad, af); fin = end + 1; }
       else {
-        re = a;
-        if (af) fl |= SP_CPLX_RE_F;
+        c = sp_c_part(c, 0, a, ad, af);
         const char *q = end;
         double b2 = sp_c_num(q, &end);
         if (end != q) {
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); b2 /= d; end = de; } }
-          if (*end == 'i') { im = b2; fin = end + 1; if (sp_c_num_is_f(q, end)) fl |= SP_CPLX_IM_F; }
+          double bd = 0;
+          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }
+          if (*end == 'i') { c = sp_c_part(c, 1, b2, bd, sp_c_num_is_f(q, end)); fin = end + 1; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
-        else if ((*q == '+' || *q == '-') && q[1] == 'i') { im = (*q == '-') ? -1.0 : 1.0; fin = q + 2; }
+        else if ((*q == '+' || *q == '-') && q[1] == 'i') { c = sp_c_part(c, 1, (*q == '-') ? -1.0 : 1.0, 0, 0); fin = q + 2; }
         else fin = q;        /* "1+" and other incomplete forms leave the operator unconsumed */
       }
     }
-    else if (*p == 'i') { im = 1; parsed = 1; fin = p + 1; }
-    else if ((*p == '+' || *p == '-') && p[1] == 'i') { im = (*p == '-') ? -1.0 : 1.0; parsed = 1; fin = p + 2; }
+    else if (*p == 'i') { c = sp_complex_ii(0, 1); parsed = 1; fin = p + 1; }
+    else if ((*p == '+' || *p == '-') && p[1] == 'i') { c = sp_complex_ii(0, (*p == '-') ? -1 : 1); parsed = 1; fin = p + 2; }
   }
   /* Kernel#Complex(str) must consume the whole string (only trailing
      whitespace allowed): an incomplete form like "1+" is invalid, not silently
@@ -613,7 +628,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
   }
-  return sp_complex_new((sp_float)re, (sp_float)im, fl);
+  return c;
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */
 sp_Complex sp_str_to_c(const char *s) { return sp_str_to_c_impl(s, 0); }
@@ -3263,7 +3278,9 @@ static int sp_bt_is_runtime(const char *n) {
     "orange_",
     /* the body of a required file's load, below the frame its Kernel
        method keeps (spinel_rt.h, sp_Kernel_require) */
-    "load_file", 0
+    "load_file",
+    /* the at_exit drain (lib/sp_exc.c), below a hook's frame */
+    "at_exit_", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);
@@ -3539,8 +3556,8 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 /* only the threaded runtime runs Ruby on more than one OS thread; the other
    links no libpthread (a -static link with an older glibc would miss it) */
 static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_BT_LINE_LOCK()   pthread_mutex_lock(&sp_bt_line_lock)
-#define SP_BT_LINE_UNLOCK() pthread_mutex_unlock(&sp_bt_line_lock)
+#define SP_BT_LINE_LOCK()   sp_mutex_rt_lock(&sp_bt_line_lock)
+#define SP_BT_LINE_UNLOCK() sp_mutex_rt_unlock(&sp_bt_line_lock)
 #else
 #define SP_BT_LINE_LOCK()   ((void)0)
 #define SP_BT_LINE_UNLOCK() ((void)0)
@@ -5376,8 +5393,9 @@ sp_StrArray *sp_dir_entries_enc(const char *path, int children, sp_RbVal enc) {S
 
 /* ---- Signal trap machinery + Enumerator cursor/generator ops moved from
    spinel_rt.h ----
-   Only tiny TU-defined helpers are linked from here (sp_proc_call, the boxed
-   proc constructor, the trap state, the proc argument/return slots): the heavy
+   Only tiny TU-defined helpers are linked from here (the trap state, the
+   proc argument/return slots; sp_proc_call and the boxed proc constructor
+   are lib/sp_proc.c's): the heavy
    poly/hash/render helpers (sp_enum_items_from, sp_poly_each_elem, ...) stay
    `static` in the generated TU so -O1 still prunes them from programs that
    never use them -- de-externing those measurably bloats every test compile. */
@@ -5439,6 +5457,17 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
   d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  d->feed = sp_box_nil(); d->has_feed = FALSE;
+  return d;
+}
+/* find(ifnone)'s Enumerator: a new one over what the receiver's each
+   answered, from its start and with no size. The answered one may be an
+   object the program holds, so it is left as it is. */
+sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (!e) return e;
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->frozen = FALSE; d->size_nil = TRUE; d->cursor = 0; d->peeked = FALSE;
+  d->fib = NULL; d->gen_finished = FALSE; d->gen_result = sp_box_nil();
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
 }
@@ -5513,7 +5542,7 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
   return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
-               strncmp(m, "cycle(", 6) == 0 || strncmp(m, "combination(", 12) == 0 ||
+               strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
                strncmp(m, "repeated_permutation(", 21) == 0 ||
@@ -5530,7 +5559,12 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
                strcmp(m, "reverse_each") == 0 || strncmp(m, "each_slice(", 11) == 0 ||
                strncmp(m, "each_cons(", 10) == 0);
 }
+/* cycle(n) walks its source n times and answers nil */
+int sp_enum_returns_nil(sp_Enumerator *e) {
+  return e->meth && strncmp(e->meth, "cycle(", 6) == 0;
+}
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -5556,6 +5590,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_G
     return sp_box_poly_array(mapped);
   /* (a sequence's source is not its receiver) */
   if (e->is_aseq) return sp_aseq_receiver(e);
+  if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
     return e->source;
   sp_raise_cls("NotImplementedError",
@@ -7323,7 +7358,7 @@ sp_RbVal sp_env_shift(void) {
   size_t n = eq ? (size_t)(eq - ent) : strlen(ent);
   char *k = sp_str_alloc(n);
   memcpy(k, ent, n); k[n] = 0;
-  ((unsigned char *)k)[-1] = 0xfa;
+  ((unsigned char *)k)[-1] = SP_STR_MARKER_HEAP_FROZEN;
   SP_GC_ROOT_STR(k);
   const char *v = sp_env_str(eq ? eq + 1 : "");
   SP_GC_ROOT_STR(v);
@@ -7457,13 +7492,13 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
   }
   {
     unsigned char m = ((const unsigned char *)s)[-1];
-    if (m == 0xfe || m == 0xfd) {
+    if (m == SP_STR_MARKER_HEAP || m == SP_STR_MARKER_PAYLOAD) {
       sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
       ((char *)s)[i] = (char)(v & 0xff);
       sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
       /* clear the 7-bit answer and invalidate cached char count/validity
          (an invalid byte changes both) */
-      if (m == 0xfd) {
+      if (m == SP_STR_MARKER_PAYLOAD) {
         sp_str_fd_publish_flags(h, 0);
       } else {
         sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
@@ -7935,7 +7970,7 @@ sp_StrArray *sp_get_ARGV(void) {
     for (sp_int i = 0; i < sp_argv.len; i++) {
       /* frozen, as CRuby's are, and collectible like ENV's copies (sp_env_str) */
       unsigned char *m = (unsigned char *)sp_argv.data[i] - 1;
-      if (*m == 0xfe) *m = 0xfa;
+      if (*m == SP_STR_MARKER_HEAP) *m = SP_STR_MARKER_HEAP_FROZEN;
       sp_StrArray_push_e(sp_argv_array_cache, sp_String_new_shared(sp_argv.data[i]));
     }
   }
@@ -7986,8 +8021,8 @@ static const sp_LoadCand *sp_require_cand(const char *base, const sp_LoadCand *c
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_failed_loads_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FAILED_LOADS_LOCK()   pthread_mutex_lock(&sp_failed_loads_lock)
-#define SP_FAILED_LOADS_UNLOCK() pthread_mutex_unlock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_LOCK()   sp_mutex_rt_lock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_UNLOCK() sp_mutex_rt_unlock(&sp_failed_loads_lock)
 #else
 #define SP_FAILED_LOADS_LOCK()   ((void)0)
 #define SP_FAILED_LOADS_UNLOCK() ((void)0)
@@ -8524,6 +8559,9 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
   SP_GC_ROOT_RBVAL(src);
   sp_StrRange r = *(sp_StrRange *)src.v.p;
   SP_GC_ROOT_SRANGE(r);
+  /* a bare step of a beginless Range: CRuby's ArgumentError at the call
+     (a bounded or endless one steps by 1) */
+  if (!written && !r.first) sp_raise_cls("ArgumentError", "step is required for non-numeric ranges");
 #if INTPTR_MAX > 0x7fffffff
   /* CRuby walks a String Range by succ only for a Fixnum step; any other
      Integer is added to the String (or Symbol), which has no such + */
@@ -9273,7 +9311,7 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
      stopped at an embedded NUL, and a binary subject matched as UTF-8 */
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[2];
-  return spinel_re_exec(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
+  return sp_re_exec_ck(pat, str, slen, (sp_int)boff, caps, 2, sp_str_is_binary(str)) > 0;
 }
 /* Issue #910: sub(string, hash) -- literal-substring pattern
    with a hash replacement. Replaces only the first match. */
@@ -9384,20 +9422,30 @@ sp_RbVal sp_complex_comp_v(sp_float v, int is_f) {
   }
   return sp_box_float(v);
 }
-/* CRuby Complex#abs: Integer only via the zero-component shortcut (|other|)
-   on an all-Integer complex; hypot is always a Float. #abs2 is Integer iff
-   both components are Integer-classed. */
+/* See sp_format.h */
+sp_RbVal sp_complex_part_box(sp_Complex z, int im) {
+  sp_int i = 0; sp_float f = 0; sp_Rational r = { 0, 1 };
+  int k = sp_complex_part(z, im, &i, &f, &r);
+  return k == 0 ? sp_box_int(i) : k == 1 ? sp_box_float(f) : sp_box_rational(r);
+}
+/* CRuby Complex#abs: with an exact zero part, the other part's magnitude
+   (a Float where either part is one); hypot is always a Float. #abs2 is
+   re * re + im * im by kind. */
 sp_RbVal sp_complex_abs_v(sp_Complex a) {
-  int ints = !sp_complex_re_is_f(a) && !sp_complex_im_is_f(a);
+  int fl = sp_complex_re_is_f(a) || sp_complex_im_is_f(a);
   sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a);
-  if (ints && im == 0) return sp_complex_comp_v(re < 0 ? -re : re, 0);
-  if (ints && re == 0) return sp_complex_comp_v(im < 0 ? -im : im, 0);
+  if (!fl && (im == 0 || re == 0)) {
+    sp_Complex c = a;
+    if (im != 0) { c.re = a.im; c.re_den = a.im_den; c.fl = (unsigned char)((a.fl & SP_CPLX_IM_R) ? SP_CPLX_RE_R : 0); }
+    c.im.i = 0; c.fl &= SP_CPLX_RE_R;
+    if (sp_complex_re_f(c) < 0) c = sp_complex_neg(c);
+    return sp_complex_re_box(c);
+  }
   return sp_box_float(sp_complex_abs(a));
 }
 sp_RbVal sp_complex_abs2_v(sp_Complex a) {
-  sp_float v = sp_complex_abs2(a);
-  if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
-  return sp_box_float(v);
+  if (a.fl == (SP_CPLX_RE_F | SP_CPLX_IM_F)) return sp_box_float(a.re.f * a.re.f + a.im.f * a.im.f);
+  return sp_complex_re_box(sp_complex_abs2_c(a));
 }
 unsigned char *(*sp_rtclass_frozen_fn)(sp_int id);
 sp_int (*sp_obj_rtclass_fn)(sp_RbVal v);
@@ -9457,7 +9505,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
     sp_int slot = 0;
 #ifdef SP_THREADS
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
+    sp_mutex_rt_lock(&lock);
 #endif
     int i = 0;
     while (i < n && strcmp(names[i], k.name) != 0) i++;
@@ -9472,7 +9520,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
       }
     }
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&lock);
+    sp_mutex_rt_unlock(&lock);
 #endif
     return slot;
   }
@@ -10227,7 +10275,20 @@ double sp_brat_to_d(sp_BigRational *r) {SP_GC_ROOT(r);
 sp_RbVal sp_marv_arr_new(void) { return sp_box_poly_array(sp_PolyArray_new()); }
 void sp_marv_arr_push(sp_RbVal a, sp_RbVal v) {SP_GC_ROOT_RBVAL(a);SP_GC_ROOT_RBVAL(v); sp_PolyArray_push((sp_PolyArray *)a.v.p, v); }
 /* a loaded Complex keeps each part's kind (fl), which its eql?, hash and inspect read */
-sp_RbVal sp_marv_box_complex(sp_float re, sp_float im, int fl) { return sp_box_complex(sp_complex_new(re, im, (unsigned)fl)); }
+sp_RbVal sp_marv_box_complex(sp_RbVal re, sp_RbVal im) {
+  /* each part as its kind */
+  sp_CplxPart p[2];
+  unsigned fl = 0;
+  sp_RbVal v[2] = { re, im };
+  for (int k = 0; k < 2; k++) {
+    p[k].r.num = 0; p[k].r.den = 0;
+    if (v[k].tag == SP_TAG_FLT) { p[k].f = v[k].v.f; fl |= k ? SP_CPLX_IM_F : SP_CPLX_RE_F; }
+    else if (v[k].tag == SP_TAG_OBJ && v[k].cls_id == SP_BUILTIN_RATIONAL && v[k].v.p) { p[k].r = *(sp_Rational *)v[k].v.p; fl |= k ? SP_CPLX_IM_R : SP_CPLX_RE_R; }
+    else if (v[k].tag == SP_TAG_INT) p[k].i = v[k].v.i;
+    else sp_raise_cls("RangeError", "Complex part out of sp_int range");
+  }
+  return sp_box_complex(sp_complex_parts(p[0], p[1], fl));
+}
 sp_RbVal sp_marv_box_rational(sp_int n, sp_int d) { return sp_box_rational(sp_rational_new(n, d)); }
 void sp_marv_raise(const char *cls, const char *msg) {SP_GC_ROOT_STR(msg); sp_raise_cls(cls, msg); }
 
@@ -10279,6 +10340,9 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
 static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
   sp_re_check_subject(str);
+  /* (a nil pattern raises before the scratch below is taken: the raise
+     would jump past its free) */
+  if (!pat) sp_re_nil_pattern();
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int str_bin = sp_str_is_binary(str) ? 1 : 0;
   /* malloc scratch (realloc-safe); exact-sized string emitted below. */
@@ -10315,7 +10379,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     } \
   } while (0)
   while (pos <= slen) {
-    int n = spinel_re_exec(pat, str, slen, pos, caps, 64, 0);
+    int n = sp_re_exec_ck(pat, str, slen, pos, caps, 64, 0);
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     if (sp_re_track_last) { lastn = n > 64 ? 64 : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
@@ -10386,7 +10450,7 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[64];
-  int n = spinel_re_exec(pat, str, slen, 0, caps, 64, 0);
+  int n = sp_re_exec_ck(pat, str, slen, 0, caps, 64, 0);
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t mlen = (size_t)(caps[1] - caps[0]);
@@ -11099,3 +11163,180 @@ void sp_mark_rt_roots(void) {
   if (_sp_proc_poly_wide) sp_gc_mark(_sp_proc_poly_wide);
 #undef SP_RT_PHASE
 }
+
+/* The run-time half of a unit's symbol table (sp_DsymTab, lib/sp_gc.h). The
+   generated TU owns the table, finds a static name itself and hands a miss
+   here; every program compiled its own copy of this code before, whether it
+   minted a Symbol or not.
+
+   A full pool moves to a heap block twice the size: answering an existing id
+   for a new name made two Symbols one. The block it leaves is kept: a Thread
+   that read the pool's address before the move still finds its Symbol's name
+   there, and the heap blocks left behind sum to less than the one in use.
+
+   The pool is found by name through the index, whose slot is published by a
+   release store of its index word, after its hash is written; a 32-bit word,
+   which a 32-bit target stores atomically without libatomic. The index is
+   kept at most half full; when an entry would pass that, a new index twice
+   the size is built from the old one and its address stored in the table.
+   The mask travels inside the block, so a reader that loads the address has
+   the mask that goes with it. With Threads the block left behind is kept, as
+   the pool's are: a reader may still be probing it, and finding nothing there
+   sends it to the locked add, which looks again in the current index.
+
+   With Threads an add takes the table's lock: two workers that made a new
+   Symbol at once both stored it in the same slot. Nothing allocates and
+   nothing polls a safepoint while it is held, so a collection never waits on
+   a worker that waits for the lock. A lookup takes no lock: it loads the
+   index's address, then each slot it probes. An entry is stored in the pool,
+   and the count that covers it, before its slot is published, so a reader
+   that sees the slot sees the pool block holding the entry. */
+#ifdef SP_THREADS
+#define SP_DSYM_LD(p) SP_ATOMIC_LOAD(p, __ATOMIC_ACQUIRE)
+#define SP_DSYM_ST(p, v) SP_ATOMIC_STORE(p, v, __ATOMIC_RELEASE)
+#define SP_DSYM_OOM(t) do { sp_mutex_rt_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
+#else
+#define SP_DSYM_LD(p) (*(p))
+#define SP_DSYM_ST(p, v) ((void)(*(p) = (v)))
+#define SP_DSYM_OOM(t) sp_raise_cls("NoMemoryError", "failed to grow the symbol table")
+#endif
+
+static SP_NOINLINE SP_COLD void sp_dsym_syms_grow(sp_DsymTab *t) {
+  int nc = t->cap > 0 ? t->cap * 2 : 64;
+  const char **np = (const char **)malloc(sizeof(*np) * (size_t)nc);
+  if (!np) SP_DSYM_OOM(t);
+  memcpy(np, t->syms, sizeof(*np) * (size_t)t->n);
+  SP_DSYM_ST(&t->syms, np);
+  t->cap = nc;
+}
+
+static SP_NOINLINE SP_COLD void sp_dsym_ix_grow(sp_DsymTab *t) {
+  uint32_t *o = t->ix;
+  uint32_t om = o[0], nm = om * 2u + 1u;
+  uint32_t *nx = (uint32_t *)calloc(1u + 2u * ((size_t)nm + 1u), sizeof(uint32_t));
+  if (!nx) SP_DSYM_OOM(t);
+  nx[0] = nm;
+  for (uint32_t i = 0; i <= om; i++) {
+    uint32_t d = o[1 + 2 * i];
+    if (d) {
+      uint32_t hh = o[2 + 2 * i], j = hh & nm;
+      while (nx[1 + 2 * j]) j = (j + 1) & nm;
+      nx[2 + 2 * j] = hh;
+      nx[1 + 2 * j] = d;
+    }
+  }
+  SP_DSYM_ST(&t->ix, nx);
+#ifndef SP_THREADS
+  if (o != t->ix0) free(o);
+#endif
+}
+
+/* Called with the lock held (or without Threads): the index it writes is the
+   current one, and only a writer stores into it. */
+static void sp_dsym_ix_put(sp_DsymTab *t, int id, uint32_t h) {
+  uint32_t *ix = t->ix;
+  uint32_t m = ix[0], i = h & m;
+  while (ix[1 + 2 * i]) i = (i + 1) & m;
+  ix[2 + 2 * i] = h;
+  SP_DSYM_ST(&ix[1 + 2 * i], (uint32_t)(id + 1));
+}
+
+/* The pool index of the name s[0,n) whose hash is h, or -1. */
+static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  uint32_t *ix = SP_DSYM_LD(&t->ix);
+  uint32_t m = ix[0], i = h & m;
+  for (;;) {
+    uint32_t d = SP_DSYM_LD(&ix[1 + 2 * i]);
+    if (!d) return -1;
+    if (ix[2 + 2 * i] == h) {
+      int id = (int)d - 1;
+      const char *c = SP_DSYM_LD(&t->syms)[id];
+      if (sp_str_byte_len(c) == n && memcmp(c, s, n) == 0) return id;
+    }
+    i = (i + 1) & m;
+  }
+}
+
+/* A miss copies the name into the pool. A copy made by sp_str_alloc can
+   collect the String being copied when nothing else holds it
+   (`(a + b).to_sym`), and the name cannot be named as a root: it may be a
+   bare C literal, and a root's mark reads the byte in front of its string.
+   So the pool's String is allocated by sp_str_alloc_nogc, which is for a
+   pointer that cannot be rooted. With Threads it is made before the lock is
+   taken, and under the lock the current index is searched again: another
+   Thread may have made the same name meanwhile, and one name is one Symbol.
+   The index grows before the entry is stored, so a failed growth leaves no
+   entry the index cannot find. */
+#ifdef SP_THREADS
+static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  char *e = sp_str_alloc_nogc(n);
+  if (n) memcpy(e, s, n);
+  sp_mutex_rt_lock(&t->mu);
+  int f = sp_dsym_find(t, e, n, h);
+  if (f >= 0) { sp_mutex_rt_unlock(&t->mu); return f; }
+  if (t->n >= t->cap) sp_dsym_syms_grow(t);
+  if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
+  int id = t->n;
+  t->syms[id] = e;
+  SP_ATOMIC_STORE(&t->n, id + 1, __ATOMIC_RELEASE);
+  sp_dsym_ix_put(t, id, h);
+  sp_mutex_rt_unlock(&t->mu);
+  return id;
+}
+#else
+static inline int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
+  if (t->n >= t->cap) sp_dsym_syms_grow(t);
+  if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
+  char *d = sp_str_alloc_nogc(n);
+  if (n) memcpy(d, s, n);
+  int id = t->n++;
+  t->syms[id] = d;
+  sp_dsym_ix_put(t, id, h);
+  return id;
+}
+#endif
+
+/* The symbol hash: FNV-1a over the name's bytes, then a short avalanche so
+   the low bits a table mask keeps depend on every byte ("a1".."a2000" differ
+   only at the end). The compiler lays a unit's static table out with its own
+   copy (src/codegen.c's sym_hash_n), so the two must stay identical. */
+static inline uint32_t sp_dsym_hash(const char *s, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
+  h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
+  return h;
+}
+
+/* Byte-exact interning: a name may hold a NUL, which strcmp cannot see past.
+   The stored entries carry their length (a 0xf1 struct entry in its header,
+   a 0xff literal through strlen, a dyn entry through its heap header), so
+   sp_str_byte_len answers for all three. It is asked only of a candidate
+   whose hash matched. A static slot holds the name's hash in its high half
+   and its id + 1 in its low half (0 is empty); the compiler laid the table
+   out at most half full, so every probe ends at an empty slot. */
+sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
+  uint32_t h = sp_dsym_hash(s, n);
+  if (t->htab) {
+    uint32_t m = t->hmask, i = h & m;
+    uint64_t e;
+    while ((e = t->htab[i]) != 0) {
+      if ((uint32_t)(e >> 32) == h) {
+        int id = (int)(uint32_t)e - 1;
+        const char *c = t->names[id];
+        if (sp_str_byte_len(c) == n && memcmp(c, s, n) == 0) return (sp_sym)id;
+      }
+      i = (i + 1) & m;
+    }
+  }
+  int f = sp_dsym_find(t, s, n, h);
+  return (sp_sym)(t->base + (f >= 0 ? f : sp_dsym_add(t, s, n, h)));
+}
+
+/* The pool's names are byte views (sp_str_alloc_nogc) only the table holds:
+   the unit's root marker marks them through here. */
+void sp_dsym_mark(sp_DsymTab *t) {
+  for (int i = 0; i < t->n; i++) sp_mark_string(t->syms[i]);
+}
+#undef SP_DSYM_LD
+#undef SP_DSYM_ST
+#undef SP_DSYM_OOM

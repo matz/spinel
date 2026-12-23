@@ -1,0 +1,20 @@
+:bar
+true
+1
+:bar
+[1, 2]
+true
+true
+:hello
+:qq
+[1]
+true
+true
+:ww
+[]
+true
+"undefined method 'bar' for an instance of K"
+true
+:zz
+[3]
+true

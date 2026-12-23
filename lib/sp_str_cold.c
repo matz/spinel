@@ -347,6 +347,16 @@ static int sp_ident_continue(unsigned char c) {
          (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
 }
 
+/* The name String#to_sym / #intern interns: a UTF-8 String with bytes that
+   are no UTF-8 is CRuby's EncodingError, "invalid symbol in encoding UTF-8
+   :\"caf\\xC3\""; a binary String interns any bytes. */
+const char *sp_str_sym_name_chk(const char *s) {
+  if (SP_UNLIKELY(s && !sp_str_is_binary(s) && !sp_str_valid_encoding(s))) {
+    SP_GC_ROOT_STR(s);
+    sp_raise_cls("EncodingError", sp_str_concat(SPL("invalid symbol in encoding UTF-8 :"), sp_str_inspect(s)));
+  }
+  return s;
+}
 /* A constant identifier must be a valid symbol before its spelling
    is checked. A binary string admits any byte, with ASCII initials. */
 sp_bool sp_const_name_p(const char *s) {
@@ -388,6 +398,9 @@ sp_bool sp_sym_simple_p(const char *n) {SP_GC_ROOT_STR(n);
      stop at it -- `:"a\0b"` would read as the plain name "a" and print bare
      (#nul symbols). Quote it, and sp_str_inspect spells the byte. */
   if (sp_str_byte_len(n) != strlen(n)) return FALSE;
+  /* a name with bytes that are no UTF-8 (a binary String's Symbol) is
+     quoted, each such byte spelled: CRuby's :"foo\xA4" */
+  if (!sp_str_valid_encoding(n)) return FALSE;
   if (*n == '$') {
     /* the special globals print bare too, as CRuby's symbol name rule reads
        them: one punctuation byte ($! $~ $0 ...), $- and one identifier
@@ -850,8 +863,8 @@ const char *sp_str_dump(const char *s) {
   if (bin) sp_str_mark_binary(r);
   return r;
 }
-const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
-const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,pl,sl)&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,sl-pl,sl)&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* strip / lstrip / rstrip. CRuby strips the set "\0\t\n\v\f\r " from the
    ends -- i.e. isspace() plus the NUL byte. Use sp_str_byte_len (not
    strlen) so a heap string carrying an embedded NUL (e.g. from pack /

@@ -5,10 +5,9 @@
 # structure phase looks each call's name up the class's chain
 # (specialize_inherited_cls_new, comp_name_answered) before the scope index
 # is frozen, where a lookup scans every scope. A scan of the scopes for each
-# call and each ancestor grows as N^2; one walk of the scopes per name
-# answers every class (comp_scope_batch_begin). The scans read no node, so
-# make scale-test takes this leg by the phase's time (SP_TIMING's elapsed
-# time, the best of three).
+# call and each ancestor grows as N^2; the incremental (name, class) index
+# answers each lookup in O(1) (smx_scan). smx_scan counts each entry it
+# reads (NT_WORK), so make scale-test measures an_class_structure's work.
 N=${1:-10}
 awk -v N="$N" 'BEGIN {
   print "class Base0"

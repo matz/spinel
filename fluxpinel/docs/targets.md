@@ -48,6 +48,15 @@ places:
 - The unicode-display_width gem reads the constants of that file in 3
   places.
 
+Open problem: with the `spinel` of 2026-12-22 (fc782a4d42), the
+interpreter runs all of the app in the `classes` form too.
+
+- Cause: `spinel` refuses the list. It makes 2 classes from the files
+  that open `Unicode::DisplayWidth`, so the name is that of 2 classes
+  (matz/spinel#17584).
+- The output is the same as CRuby. The build takes 32 s, and the
+  binary has 14.5 MB.
+
 Open problem: in the `select` form, the interpreter runs all of the
 app.
 
@@ -115,7 +124,62 @@ The second cause is the size of the data that stays in use.
 - An Array of the interpreter uses 16 bytes for each element. A typed
   Array of compiled code uses 8 bytes.
 
-## 4. The tests of Spinel
+## 4. A script that converts Markdown to HTML
+
+- Source: `test/targets/kramdown/convert.rb` (7 lines, 48 lines of
+  input).
+- Gems: kramdown, rexml.
+
+Results (2026-12-22, fc782a4d42):
+
+| Form      | Output         | Run            | Build  | Binary  | What the interpreter runs |
+|-----------|----------------|----------------|--------|---------|---------------------------|
+| `cruby`   |                | 0.10 s, 19 MB  |        |         |                           |
+| `interp`  | same as CRuby  | 0.10 s, 22 MB  |        |         | all of the app            |
+| `select`  | same as CRuby  | 0.03 s, 23 MB  | 58 s   | 14.8 MB | all of the app            |
+
+The input is too small to show a difference in speed.
+
+Open problem: in the `select` form, the interpreter runs all of the
+app. The build finds a place that it has no rule for, and then it
+gives all of the app to the interpreter. These are the places, in the
+order that the build finds them:
+
+| Place                                                   | What the place has                            |
+|---------------------------------------------------------|-----------------------------------------------|
+| rexml, `lib/rexml/parsers/baseparser.rb`, line 13       | a `refine` in a branch for an old Ruby        |
+| rexml, `lib/rexml/source.rb`, line 12                   | a `refine` in a branch for an old strscan     |
+| kramdown, `lib/kramdown/converter/base.rb`, line 135    | `instance_eval { binding }`, for a template   |
+| kramdown, `lib/kramdown/utils/configurable.rb`, line 34 | a `define_method` with a name of the run time |
+
+- The build has a rule for one more place: the `require` of a path of
+  the run time in `lib/kramdown/document.rb` (line 130). That place
+  alone goes to the interpreter.
+- The 2 branches with a `refine` do not run on a current Ruby. `spinel`
+  refuses a `refine` that the source has, before the run.
+- `spinel` refuses the calls of the methods that `configurable`
+  defines (`lib/kramdown/converter/base.rb`, line 195).
+- kramdown has more places of the same kind after these 4. The
+  converter and the parser call a method by a name that they make from
+  the type of an element (`send`). The document finds a class by its
+  name (`const_get`), and `to_html` is a `method_missing`.
+
+Thus the gem itself stays with the interpreter. An app with a heavy
+part of its own needs a build that gives the gem to the interpreter and
+compiles the rest. Such a build needs a call from the compiled part to
+a method of a class of the interpreter, which is a change of the
+runtime (`lib/`).
+
+Open problem: with the rouge gem on the machine, a document with
+syntax highlighting stops in the `interp` form and the `select` form.
+
+- kramdown loads rouge when the machine has it. The script names no
+  syntax highlighter, so its output is the same on each machine.
+- Cause: `lib/rouge/lexers/apple_script.rb` (line 316) makes a regexp
+  with more than 32 capture groups. The regexp engine of Spinel has a
+  limit of 32 groups (`RE_MAX_CAPTURES`, `lib/regexp/re_internal.h`).
+
+## 5. The tests of Spinel
 
 `make regress` runs the tests of Spinel with the interpreter alone. The
 list of the tests that give the same output as CRuby has 12,763 tests

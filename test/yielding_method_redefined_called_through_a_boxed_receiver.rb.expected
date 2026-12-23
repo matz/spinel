@@ -1,0 +1,25 @@
+"first a"
+"second b"
+"BASE1 A"
+"BASE1 A"
+7
+LocalJumpError
+"broke base1 q"
+"mk1 cmk1 c"
+[5, 1]
+"BASE2 A"
+"BASE2 A"
+7
+LocalJumpError
+"broke base2 q"
+"mk2 cmk2 c"
+[5, 2]
+"BASE2 A"
+"SUB(BASE2 A)"
+12
+"broke sub(base2 q)"
+"BASE3 A"
+"SUB(BASE3 A)"
+"nob3"
+LocalJumpError
+"broke base3 q"

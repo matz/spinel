@@ -1554,7 +1554,7 @@ static int cs_stream(const Item *x) {
 /* The program bucket's key: related items share a bucket, so an edit that
    adds a literal or a symbol touches one small unit, not one per name. */
 static const char *cs_program_family(const char *name) {
-  static const char *const sym[] = { "sp_sym_names", "sp_sym_htab", "sp_dyn_syms0", "sp_dyn_syms", "sp_dyn_cap", "sp_ndyn" };
+  static const char *const sym[] = { "sp_sym_names", "sp_sym_htab", "sp_dyn_syms0" };
   if (strncmp(name, "_fzl_", 5) == 0) return "fzl";
   if (strncmp(name, "_sym_", 5) == 0 || strncmp(name, "sp_dsym_", 8) == 0) return "sym";
   for (size_t k = 0; k < sizeof sym / sizeof sym[0]; k++) if (strcmp(name, sym[k]) == 0) return "sym";

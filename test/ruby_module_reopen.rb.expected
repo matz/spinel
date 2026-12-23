@@ -1,0 +1,6 @@
+[1, 1, 1, 1]
+[1, 1, 1, 1]
+["custom", 1, 2]
+[true, true, true]
+[[Ruby], false, nil, [:engine]]
+undefined method 'no_such_method' for module Ruby

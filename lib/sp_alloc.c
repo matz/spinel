@@ -47,9 +47,9 @@ static sp_StringLiteral sp_fz_empty_l, sp_fz_true_l, sp_fz_false_l;
 #define SP_FZ_LINK(l) ((sp_str_hdr *)((char *)&(l).s + 1))
 /* the cached Symbol spelling's header link (sp_str_is_sym_name) */
 const sp_str_hdr sp_sym_str_tag = { NULL, 0, 0, 0 };
-static struct { sp_str_hdr h; unsigned char m; char d[1]; } sp_fz_empty_s = { { SP_FZ_LINK(sp_fz_empty_l), 1 | SP_STR_SIZE_ASCII7, 0, 0 }, 0xf1, "" };
-static struct { sp_str_hdr h; unsigned char m; char d[5]; } sp_fz_true_s = { { SP_FZ_LINK(sp_fz_true_l), 5 | SP_STR_SIZE_ASCII7, 4, 0 }, 0xf1, "true" };
-static struct { sp_str_hdr h; unsigned char m; char d[6]; } sp_fz_false_s = { { SP_FZ_LINK(sp_fz_false_l), 6 | SP_STR_SIZE_ASCII7, 5, 0 }, 0xf1, "false" };
+static struct { sp_str_hdr h; unsigned char m; char d[1]; } sp_fz_empty_s = { { SP_FZ_LINK(sp_fz_empty_l), 1 | SP_STR_SIZE_ASCII7, 0, 0 }, SP_STR_MARKER_FROZEN, "" };
+static struct { sp_str_hdr h; unsigned char m; char d[5]; } sp_fz_true_s = { { SP_FZ_LINK(sp_fz_true_l), 5 | SP_STR_SIZE_ASCII7, 4, 0 }, SP_STR_MARKER_FROZEN, "true" };
+static struct { sp_str_hdr h; unsigned char m; char d[6]; } sp_fz_false_s = { { SP_FZ_LINK(sp_fz_false_l), 6 | SP_STR_SIZE_ASCII7, 5, 0 }, SP_STR_MARKER_FROZEN, "false" };
 static sp_StringLiteral sp_fz_empty_l = SP_STRING_LITERAL_INIT(sp_fz_empty_l, sp_fz_empty_s.d, 0);
 static sp_StringLiteral sp_fz_true_l = SP_STRING_LITERAL_INIT(sp_fz_true_l, sp_fz_true_s.d, 4);
 static sp_StringLiteral sp_fz_false_l = SP_STRING_LITERAL_INIT(sp_fz_false_l, sp_fz_false_s.d, 5);

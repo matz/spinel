@@ -257,3 +257,12 @@ p try { shake(s, client_ctx, true) }
 s = server_ctx(leaf, key)
 s.session_id_context = "a\nb"
 p try { shake(s, client_ctx) }
+# setup checks the session id context: past 32 bytes it raises, after the
+# freeze, so a second setup returns nil
+s = OpenSSL::SSL::SSLContext.new
+s.session_id_context = "x" * 33
+p try { s.setup }
+p s.frozen?, s.setup
+s = OpenSSL::SSL::SSLContext.new
+s.session_id_context = "y" * 32
+p s.setup

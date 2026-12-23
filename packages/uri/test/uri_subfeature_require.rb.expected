@@ -1,0 +1,4 @@
+[URI::HTTPS, "https", "example.com", 8443, "/a/b", "k=v"]
+hello+world%2Fa%2Bb
+true
+true

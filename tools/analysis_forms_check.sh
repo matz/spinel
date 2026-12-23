@@ -19,84 +19,102 @@
 #   leaves a call as written, is refused (each .expected is CRuby's answer,
 #   for the day the form takes it).
 #
+# The programs are checked side by side, ANALYSIS_FORMS_JOBS at a time
+# (default: every core); each one's lines are printed in the list's order,
+# as one after another printed them.
+#
 # Exit status: 0 all pass, 1 a failure.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
-SP=${1:-$ROOT/bin/spinel}
-TIMEOUT=$ROOT/build/spinel-timeout
-[ -x "$TIMEOUT" ] && TO="$TIMEOUT 60" || TO=
-tmp=$(mktemp -d /tmp/spinel-aforms.XXXXXX) || exit 1
-trap 'rm -rf "$tmp"' EXIT
-ok=1; n=0
 
 MACRO_FORMS="test/class_macro_through_superclass.rb test/define_method_computed_name_implicit_rescue.rb
   test/class_macro_called_from_another_macro.rb test/class_macro_keyword_param_attr_reader.rb
   test/class_method_attr_macro.rb test/class_method_define_method_macro.rb test/class_macro_self_name.rb
   test/class_macro_name_of_an_attr_reader.rb test/class_body_call_reaches_generated_class_method.rb"
 
-# Compile $1 plain and under promote, run each, and run the plain build
-# under GC stress, against its .expected
-run_form() {
-  t=$1; b=$(basename "$t" .rb); n=$((n + 1))
-  for mode in plain promote; do
-    fl=; [ $mode = promote ] && fl=--int-overflow=promote
-    if ! "$SP" $fl "$t" -o "$tmp/$b.$mode" >"$tmp/$b.cc" 2>&1; then
-      echo "analysis-forms-test: FAIL ($t: $mode compile)"; sed -n 1,5p "$tmp/$b.cc"; ok=0; continue
-    fi
-    $TO "$tmp/$b.$mode" >"$tmp/$b.out" 2>&1; rc=$?
-    [ $rc -eq 0 ] || { echo "analysis-forms-test: FAIL ($t: $mode run exits $rc)"; ok=0; }
-    cmp -s "$tmp/$b.out" "$t.expected" ||
-      { echo "analysis-forms-test: FAIL ($t: $mode output)"; diff -u "$t.expected" "$tmp/$b.out" | head -10; ok=0; }
-    if [ $mode = plain ]; then
-      SPINEL_GC_STRESS=1 $TO "$tmp/$b.$mode" >"$tmp/$b.out" 2>&1; rc=$?
-      [ $rc -eq 0 ] || { echo "analysis-forms-test: FAIL ($t: run under SPINEL_GC_STRESS=1 exits $rc)"; ok=0; }
-      cmp -s "$tmp/$b.out" "$t.expected" ||
-        { echo "analysis-forms-test: FAIL ($t: output under SPINEL_GC_STRESS=1)"; diff -u "$t.expected" "$tmp/$b.out" | head -10; ok=0; }
-    fi
-    rm -f "$tmp/$b.$mode"
+# One program: tools/analysis_forms_check.sh --one SPINEL KIND PROGRAM, in a
+# directory of its own; prints its failures and exits 1 on one.
+if [ "${1:-}" = --one ]; then
+  SP=$2; kind=$3; t=$4
+  TIMEOUT=$ROOT/build/spinel-timeout
+  [ -x "$TIMEOUT" ] && TO="$TIMEOUT 60" || TO=
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-aforms.XXXXXX") || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  ok=1; b=$(basename "$t" .rb)
+  case $kind in
+    # compiled plain and under promote, each run, and the plain build run
+    # under GC stress, against its .expected
+    form)
+      for mode in plain promote; do
+        fl=; [ $mode = promote ] && fl=--int-overflow=promote
+        if ! "$SP" $fl "$t" -o "$tmp/$b.$mode" >"$tmp/$b.cc" 2>&1; then
+          echo "analysis-forms-test: FAIL ($t: $mode compile)"; sed -n 1,5p "$tmp/$b.cc"; ok=0; continue
+        fi
+        $TO "$tmp/$b.$mode" >"$tmp/$b.out" 2>&1; rc=$?
+        [ $rc -eq 0 ] || { echo "analysis-forms-test: FAIL ($t: $mode run exits $rc)"; ok=0; }
+        cmp -s "$tmp/$b.out" "$t.expected" ||
+          { echo "analysis-forms-test: FAIL ($t: $mode output)"; diff -u "$t.expected" "$tmp/$b.out" | head -10; ok=0; }
+        if [ $mode = plain ]; then
+          SPINEL_GC_STRESS=1 $TO "$tmp/$b.$mode" >"$tmp/$b.out" 2>&1; rc=$?
+          [ $rc -eq 0 ] || { echo "analysis-forms-test: FAIL ($t: run under SPINEL_GC_STRESS=1 exits $rc)"; ok=0; }
+          cmp -s "$tmp/$b.out" "$t.expected" ||
+            { echo "analysis-forms-test: FAIL ($t: output under SPINEL_GC_STRESS=1)"; diff -u "$t.expected" "$tmp/$b.out" | head -10; ok=0; }
+        fi
+      done ;;
+    # must be refused
+    refuse)
+      if "$SP" "$t" -c --no-line-map -o "$tmp/r.c" >"$tmp/r.out" 2>&1; then
+        echo "analysis-forms-test: FAIL ($t: compiled)"; ok=0
+      fi ;;
+    # refused, or answers its .expected and exits 0
+    macro)
+      if "$SP" "$t" -o "$tmp/m.bin" >"$tmp/m.cc" 2>&1; then
+        $TO "$tmp/m.bin" >"$tmp/m.out" 2>&1; rc=$?
+        [ $rc -eq 0 ] || { echo "analysis-forms-test: FAIL ($t: run exits $rc)"; ok=0; }
+        cmp -s "$tmp/m.out" "$t.expected" ||
+          { echo "analysis-forms-test: FAIL ($t: wrong output)"; diff -u "$t.expected" "$tmp/m.out" | head -10; ok=0; }
+      fi ;;
+    # one reason the form leaves a call as written: the form must not take it
+    decline)
+      if "$SP" "$t" -c --no-line-map -o "$tmp/r.c" >"$tmp/r.out" 2>&1; then
+        echo "analysis-forms-test: FAIL ($t: the form took it)"; ok=0
+      fi ;;
+  esac
+  [ $ok = 1 ]; exit
+fi
+
+SP=${1:-$ROOT/bin/spinel}
+JOBS=${ANALYSIS_FORMS_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+out=$(mktemp -d "${TMPDIR:-/tmp}/spinel-aforms-out.XXXXXX") || exit 1
+trap 'rm -rf "$out"' EXIT
+
+# the list: "<index> <kind> <program>", one per line
+{
+  for t in test/analysis-forms/*.rb test/class_table_loop_*.rb $MACRO_FORMS; do
+    [ -f "$t" ] && echo "form $t"
   done
-}
+  for t in test/reject/table_loop_*.rb; do [ -f "$t" ] && echo "refuse $t"; done
+  for t in test/class_macro_*.rb test/define_method_*.rb; do
+    [ -f "$t" ] || continue
+    case " $(echo $MACRO_FORMS) " in *" $t "*) continue ;; esac
+    echo "macro $t"
+  done
+  for t in test/reject/*macro*.rb; do [ -f "$t" ] && echo "refuse $t"; done
+  for t in test/analysis-forms/declines/*.rb; do [ -f "$t" ] && echo "decline $t"; done
+} | awk '{ printf "%06d %s\n", NR, $0 }' > "$out/list"
+n=$(wc -l < "$out/list" | tr -d ' ')
 
-for t in test/analysis-forms/*.rb test/class_table_loop_*.rb $MACRO_FORMS; do
-  [ -f "$t" ] && run_form "$t"
-done
-
-for t in test/reject/table_loop_*.rb; do
-  [ -f "$t" ] || continue
-  n=$((n + 1))
-  if "$SP" "$t" -c --no-line-map -o "$tmp/r.c" >"$tmp/r.out" 2>&1; then
-    echo "analysis-forms-test: FAIL ($t: compiled)"; ok=0
-  fi
-done
-
-for t in test/class_macro_*.rb test/define_method_*.rb; do
-  [ -f "$t" ] || continue
-  case " $(echo $MACRO_FORMS) " in *" $t "*) continue ;; esac
-  n=$((n + 1))
-  "$SP" "$t" -o "$tmp/m.bin" >"$tmp/m.cc" 2>&1 || continue
-  $TO "$tmp/m.bin" >"$tmp/m.out" 2>&1; rc=$?
-  [ $rc -eq 0 ] || { echo "analysis-forms-test: FAIL ($t: run exits $rc)"; ok=0; }
-  cmp -s "$tmp/m.out" "$t.expected" ||
-    { echo "analysis-forms-test: FAIL ($t: wrong output)"; diff -u "$t.expected" "$tmp/m.out" | head -10; ok=0; }
-  rm -f "$tmp/m.bin"
-done
-
-for t in test/reject/*macro*.rb; do
-  [ -f "$t" ] || continue
-  n=$((n + 1))
-  if "$SP" "$t" -c --no-line-map -o "$tmp/r.c" >"$tmp/r.out" 2>&1; then
-    echo "analysis-forms-test: FAIL ($t: compiled)"; ok=0
-  fi
-done
-
-for t in test/analysis-forms/declines/*.rb; do
-  [ -f "$t" ] || continue
-  n=$((n + 1))
-  if "$SP" "$t" -c --no-line-map -o "$tmp/r.c" >"$tmp/r.out" 2>&1; then
-    echo "analysis-forms-test: FAIL ($t: the form took it)"; ok=0
-  fi
-done
+# each program's lines go to its own file (the jobs' lines must not
+# interleave) and its status to another
+xargs -P "$JOBS" -L 1 sh -c '
+  bash "$0" --one "$1" "$3" "$4" > "$2/$5.out" 2>&1; echo $? > "$2/$5.rc"
+' "$ROOT/tools/analysis_forms_check.sh" "$SP" "$out" < <(awk '{ print $2, $3, $1 }' "$out/list")
+ok=1
+while read -r i kind t; do
+  [ -f "$out/$i.out" ] && cat "$out/$i.out"
+  [ "$(cat "$out/$i.rc" 2>/dev/null)" = 0 ] || ok=0
+done < "$out/list"
 
 if [ $ok = 1 ]; then echo "analysis-forms-test: pass ($n programs)"; exit 0; fi
 exit 1

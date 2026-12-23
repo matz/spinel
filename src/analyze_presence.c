@@ -511,7 +511,7 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
     /* a write from outside: instance_variable_set, a writer, instance_eval.
        Asked per class and ivar, so the calls of those names, not every
        call: any one of them decides */
-    char wr[128]; snprintf(wr, sizeof wr, "%s=", ivn + 1);
+    SP_NAME(wrn); const char *wr = sp_namef(&wrn, "%s=", ivn + 1);
     const char *const outside[] = { "instance_variable_set", wr, "instance_eval", "instance_exec",
                                     "class_eval", "class_exec" };
     for (int on = 0; on < 6 && kind == 1; on++)

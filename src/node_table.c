@@ -370,7 +370,7 @@ SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len) {
   return (SpSymId)nid;
 }
 
-static SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len) {
+SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len) {
   if (!nt || !nt->syms || !s) return SP_SYM_NONE;
   const struct NtSymTable *t = nt->syms;
   unsigned h = sp_strnhash(s, (unsigned)len);
@@ -897,6 +897,49 @@ int nt_clone_source(const NodeTable *nt, int id) {
 }
 
 /* ---- filling the table (the parser's walk) ---- */
+
+/* See node_table.h. A held name of a long one: its first bytes, cut at a character's start, then "_h" and 12 hex
+   digits of its FNV-1a hash; every one made is kept, the written text beside it, and a second text that comes to
+   the same held name stops the compile. */
+typedef struct { char *held, *written; } NtBoundName;
+static NtBoundName *nt_bound_names;
+static size_t nt_bound_n, nt_bound_cap;
+const char *nt_name_bounded(const char *s, size_t len, size_t *olen) {
+  if (len <= NT_NAME_BOUND) { if (olen) *olen = len; return NULL; }
+  unsigned long long h = 1469598103934665603ULL;
+  for (size_t i = 0; i < len; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+  size_t keep = NT_NAME_BOUND - 16;
+  while (keep > 0 && ((unsigned char)s[keep] & 0xC0) == 0x80) keep--;
+  char buf[NT_NAME_BOUND + 1];
+  memcpy(buf, s, keep);
+  snprintf(buf + keep, sizeof buf - keep, "_h%012llx", h & 0xFFFFFFFFFFFFULL);
+  for (size_t i = 0; i < nt_bound_n; i++) {
+    if (strcmp(nt_bound_names[i].held, buf) != 0) continue;
+    if (strlen(nt_bound_names[i].written) != len || memcmp(nt_bound_names[i].written, s, len) != 0) {
+      fprintf(stderr, "spinel: internal error: the names `%.*s` and `%s` are both held as `%s`\n",
+              (int)len, s, nt_bound_names[i].written, buf);
+      exit(1);
+    }
+    if (olen) *olen = strlen(buf);
+    return nt_bound_names[i].held;
+  }
+  if (nt_bound_n == nt_bound_cap) {
+    nt_bound_cap = nt_bound_cap ? nt_bound_cap * 2 : 16;
+    nt_bound_names = sp_xrealloc(nt_bound_names, nt_bound_cap * sizeof *nt_bound_names);
+  }
+  char *w = sp_xmalloc(len + 1);
+  memcpy(w, s, len); w[len] = '\0';
+  nt_bound_names[nt_bound_n].held = sp_xstrdup(buf);
+  nt_bound_names[nt_bound_n].written = w;
+  if (olen) *olen = strlen(buf);
+  return nt_bound_names[nt_bound_n++].held;
+}
+const char *nt_name_written(const char *held) {
+  if (!held || !nt_bound_n) return held;
+  for (size_t i = 0; i < nt_bound_n; i++)
+    if (strcmp(nt_bound_names[i].held, held) == 0) return nt_bound_names[i].written;
+  return held;
+}
 
 NodeTable *nt_new_table(void) {
   NodeTable *nt = sp_xcalloc(1, sizeof(NodeTable));

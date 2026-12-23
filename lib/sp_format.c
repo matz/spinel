@@ -10,69 +10,60 @@
 #include "sp_time.h"   /* sp_timev_inspect_v / sp_timev_to_s_v */
 #include "sp_range.h"  /* sp_range_inspect */
 
-/* Format a non-negative Complex-component magnitude the way MRI does: infinite
-   and NaN values become the Ruby names Infinity/NaN (not C's inf/nan), a
-   Float-classed component (is_f) renders Ruby-float style ("2.0"), a whole
-   Integer-classed value stays integer-looking, else %g. Returns the length.
-   `out` is the caller's stack buffer, not a String: it is not rooted (the
-   collector's mark read the byte before the array for a tag, and could have
-   taken a neighbouring local's byte for one). */
-static int sp_complex_mag(char *out, size_t sz, sp_float v, int is_f) {
+/* Format a non-negative Float Complex-component magnitude the way MRI does:
+   infinite and NaN values become the Ruby names Infinity/NaN (not C's
+   inf/nan), else Ruby-float style ("2.0"). Returns the length. `out` is
+   the caller's stack buffer, not a String: it is not rooted (the
+   collector's mark read the byte before the array for a tag, and could
+   have taken a neighbouring local's byte for one). */
+static int sp_complex_mag(char *out, size_t sz, sp_float v) {
   if (isinf(v)) return snprintf(out, sz, "Infinity");
   if (isnan(v)) return snprintf(out, sz, "NaN");
-  if (is_f) return snprintf(out, sz, "%s", sp_float_to_s(v));
-  /* a whole Integer part prints as an Integer whatever its size: past
-     2**63 (a product) or past 2**31 (a 32-bit build) through a Bignum.
-     v is a finite magnitude here, and the range test comes before the
-     cast, since a cast out of range is undefined. */
-  if (v == floor(v)) {
-    if (v < 9223372036854775808.0) return snprintf(out, sz, "%lld", (long long)v);
-    sp_Bigint *b = sp_bigint_new_double(v);
-    SP_GC_ROOT(b);
-    return snprintf(out, sz, "%s", sp_bigint_to_s(b));
+  return snprintf(out, sz, "%s", sp_float_to_s(v));
+}
+/* A part's text as #inspect (insp) or #to_s writes it, its magnitude only
+   where mag is set: an Integer's digits, a Float's as above, a Rational's
+   "(n/d)" to inspect and "n/d" to to_s. *neg: the sign the part has (a
+   Float's sign bit, but not a NaN's). */
+static int sp_complex_part_text(char *out, size_t sz, sp_Complex c, int im, int insp, int mag, int *neg) {
+  sp_int i = 0; sp_float f = 0; sp_Rational r = { 0, 1 };
+  int k = sp_complex_part(c, im, &i, &f, &r);
+  if (k == 1) {
+    *neg = signbit(f) && !isnan(f);
+    if (mag) return sp_complex_mag(out, sz, *neg ? -f : f);
+    /* (a real part's sign, as the Float's own text has it: -0.0 too) */
+    return snprintf(out, sz, "%s", (isinf(f) || isnan(f)) ? (isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity") : sp_float_to_s(f));
   }
-  { char fb[32]; sp_format_float(v, fb, sizeof fb, 'g', -2, '\0'); return snprintf(out, sz, "%s", fb); }
+  /* (the magnitude of -2**63 is past sp_int: written unsigned) */
+  if (k == 0) {
+    *neg = i < 0;
+    uint64_t u = i < 0 ? (uint64_t)0 - (uint64_t)i : (uint64_t)i;
+    return snprintf(out, sz, "%s%llu", (*neg && !mag) ? "-" : "", (unsigned long long)u);
+  }
+  *neg = r.num < 0;
+  uint64_t u = r.num < 0 ? (uint64_t)0 - (uint64_t)r.num : (uint64_t)r.num;
+  return snprintf(out, sz, insp ? "(%s%llu/%lld)" : "%s%llu/%lld", (*neg && !mag) ? "-" : "",
+                  (unsigned long long)u, (long long)r.den);
 }
-/* Append the imaginary part ("+<mag>i" / "-<mag>i") to buf. MRI inserts a `*`
-   before a non-numeric magnitude (Infinity/NaN) so `Infinity*i` stays readable,
-   while a plain number is written as `10i`. */
-static int sp_complex_imag(char *buf, int n, size_t sz, sp_float im, int is_f) {   /* buf: a stack buffer, as above */
-  if (n < 0 || (size_t)n >= sz) return 0;
-  char mag[352];
-  /* The sign of a Float part is its sign bit, which is set for -0.0 (that is
-     not < 0): "1-0.0i", not "1+-0.0*i". A NaN is written "+NaN*i" whatever
-     its sign bit, as CRuby does. An Integer-classed part has no -0. */
-  int neg = is_f ? (signbit(im) && !isnan(im)) : im < 0;
-  sp_complex_mag(mag, sizeof mag, neg ? -im : im, is_f);
-  const char *sep = (mag[0] >= '0' && mag[0] <= '9') ? "" : "*";
-  return snprintf(buf + n, sz - (size_t)n, "%c%s%si", neg ? '-' : '+', mag, sep);
-}
-const char *sp_complex_inspect(sp_Complex c) {
-  char buf[768], re[352];
-  sp_complex_mag(re, sizeof re, c.re < 0 ? -c.re : c.re, c.fl & SP_CPLX_RE_F);
-  int n = snprintf(buf, sizeof buf, "(%s%s", c.re < 0 ? "-" : "", re);
-  if (n < 0) n = 0; else if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-  n += sp_complex_imag(buf, n, sizeof buf, c.im, c.fl & SP_CPLX_IM_F);
-  if (n < (int)sizeof buf) n += snprintf(buf + n, sizeof(buf) - (size_t)n, ")");
+/* CRuby's f_format: the real part, then the imaginary part's sign and
+   magnitude, a `*` where the magnitude does not end in a digit
+   (Infinity*i, (3/4)*i), and `i`; #inspect puts it in parentheses */
+static const char *sp_complex_format(sp_Complex c, int insp) {
+  char buf[768], re[352], im[352];
+  int neg = 0, ineg = 0;
+  sp_complex_part_text(re, sizeof re, c, 0, insp, 0, &neg);
+  int m = sp_complex_part_text(im, sizeof im, c, 1, insp, 1, &ineg);
+  int dig = m > 0 && im[m - 1] >= '0' && im[m - 1] <= '9';
+  int n = snprintf(buf, sizeof buf, "%s%s%c%s%si%s", insp ? "(" : "", re, ineg ? '-' : '+', im, dig ? "" : "*", insp ? ")" : "");
   if (n < 0) n = 0; else if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
   char *r = sp_str_alloc_raw(n + 1);
   memcpy(r, buf, n);
   r[n] = 0;
   return r;
 }
+const char *sp_complex_inspect(sp_Complex c) { return sp_complex_format(c, 1); }
 /* Complex#to_s: bare `re+imi` (no surrounding parens, unlike #inspect). */
-const char *sp_complex_to_s(sp_Complex c) {
-  char buf[768], re[352];
-  sp_complex_mag(re, sizeof re, c.re < 0 ? -c.re : c.re, c.fl & SP_CPLX_RE_F);
-  int n = snprintf(buf, sizeof buf, "%s%s", c.re < 0 ? "-" : "", re);
-  if (n < 0) n = 0; else if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-  n += sp_complex_imag(buf, n, sizeof buf, c.im, c.fl & SP_CPLX_IM_F);
-  if (n < 0) n = 0; else if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-  char *r = sp_str_alloc_raw(n + 1);
-  memcpy(r, buf, n);
-  r[n] = 0;
-  return r;
-}
+const char *sp_complex_to_s(sp_Complex c) { return sp_complex_format(c, 0); }
 
 const char *sp_rational_inspect(sp_Rational r) {
   char buf[64];
@@ -108,23 +99,181 @@ const char *sp_Time_inspect(sp_Time *t) {SP_GC_ROOT(t); return sp_timev_inspect_
 const char *sp_Time_to_s(sp_Time *t)    {SP_GC_ROOT(t); return sp_timev_to_s_v(*sp_time_fix(t)); }
 
 /* ---- Complex arithmetic ---- */
-/* Component-class (fl) propagation mirrors CRuby's numeric tower: add/sub act
-   per component, so each Float bit carries through independently; mul/div mix
-   all four components, so any Float input floats both results. */
+/* A part with its kind, for the arithmetic on exact parts, which follows
+   complex.c's f_add, f_sub, f_mul and f_quo: an Integer stays an Integer,
+   an Integer and a Rational make a Rational, a Float makes a Float. An
+   Integer or Rational result that leaves sp_int raises RangeError (the
+   Rational arithmetic's own message for a Rational). */
+enum { SP_CK_I = 0, SP_CK_F = 1, SP_CK_R = 2 };
+typedef struct { sp_CplxPart v; int k; } sp_cp;
+static sp_cp sp_cp_i(sp_int i) { sp_cp p; p.v.r.num = 0; p.v.r.den = 0; p.v.i = i; p.k = SP_CK_I; return p; }
+static sp_cp sp_cp_f(sp_float f) { sp_cp p; p.v.r.num = 0; p.v.r.den = 0; p.v.f = f; p.k = SP_CK_F; return p; }
+static sp_cp sp_cp_r(sp_Rational r) { sp_cp p; p.v.r = r; p.k = SP_CK_R; return p; }
+static sp_cp sp_cp_re(sp_Complex c) { sp_cp p; p.v = sp_complex_re_part(c); p.k = (c.fl & SP_CPLX_RE_F) ? SP_CK_F : (c.fl & SP_CPLX_RE_R) ? SP_CK_R : SP_CK_I; return p; }
+static sp_cp sp_cp_im(sp_Complex c) { sp_cp p; p.v = sp_complex_im_part(c); p.k = (c.fl & SP_CPLX_IM_F) ? SP_CK_F : (c.fl & SP_CPLX_IM_R) ? SP_CK_R : SP_CK_I; return p; }
+/* The one place a Complex is made from its parts: an Integer or Rational
+   part has been checked against sp_int by the arithmetic that made it. */
+sp_Complex sp_complex_parts(sp_CplxPart re, sp_CplxPart im, unsigned fl) {
+  sp_Complex c;
+  if (fl & SP_CPLX_RE_F) c.re.f = re.f; else { c.re.i = re.r.num; c.re_den = re.r.den; }
+  if (fl & SP_CPLX_IM_F) c.im.f = im.f; else { c.im.i = im.r.num; c.im_den = im.r.den; }
+  c.fl = (unsigned char)fl; return c;
+}
+static sp_Complex sp_cp_make(sp_cp re, sp_cp im) {
+  unsigned fl = (re.k == SP_CK_F ? SP_CPLX_RE_F : re.k == SP_CK_R ? SP_CPLX_RE_R : 0) |
+                (im.k == SP_CK_F ? SP_CPLX_IM_F : im.k == SP_CK_R ? SP_CPLX_IM_R : 0);
+  return sp_complex_parts(re.v, im.v, fl);
+}
+/* The common shapes first: both parts Floats, or both Integers, each part
+   the plain C arithmetic CRuby's Float and Fixnum arithmetic is */
+#define SP_CPLX_FF (SP_CPLX_RE_F | SP_CPLX_IM_F)
+#define sp_cplx_ff sp_complex_ff
+static inline int sp_cplx_both(sp_Complex a, sp_Complex b, unsigned fl) { return a.fl == fl && b.fl == fl; }
+static sp_float sp_cp_tof(sp_cp p) { return p.k == SP_CK_F ? p.v.f : p.k == SP_CK_R ? sp_rational_to_f(p.v.r) : (sp_float)p.v.i; }
+static sp_Rational sp_cp_tor(sp_cp p) { if (p.k == SP_CK_R) return p.v.r; sp_Rational r; r.num = p.v.i; r.den = 1; return r; }
+static SP_NORETURN void sp_cp_range(void) { sp_raise_cls("RangeError", "Complex part out of sp_int range"); }
+static int sp_cp_int(sp_cp p, sp_int n) { return p.k == SP_CK_I && p.v.i == n; }
+/* An Integer part from a whole Float value, as an Integer it stands for */
+static sp_cp sp_cp_from_whole(sp_float v) {
+  if (!(v >= -9223372036854775808.0 && v < 9223372036854775808.0) || (sp_float)(sp_int)v != v) sp_cp_range();
+  return sp_cp_i((sp_int)v);
+}
+/* x op y with no shortcut: op is '+', '-' or '*' */
+static sp_cp sp_cp_op(int op, sp_cp x, sp_cp y) {
+  if (x.k == SP_CK_F || y.k == SP_CK_F) {
+    sp_float a = sp_cp_tof(x), b = sp_cp_tof(y);
+    return sp_cp_f(op == '+' ? a + b : op == '-' ? a - b : a * b);
+  }
+  if (x.k == SP_CK_I && y.k == SP_CK_I) {
+    sp_int r;
+    int ov = op == '+' ? __builtin_add_overflow(x.v.i, y.v.i, &r) : op == '-' ? __builtin_sub_overflow(x.v.i, y.v.i, &r)
+                                                                             : __builtin_mul_overflow(x.v.i, y.v.i, &r);
+    if (ov) sp_cp_range();
+    return sp_cp_i(r);
+  }
+  sp_Rational a = sp_cp_tor(x), b = sp_cp_tor(y);
+  return sp_cp_r(op == '+' ? sp_rational_add(a, b) : op == '-' ? sp_rational_sub(a, b) : sp_rational_mul(a, b));
+}
+/* complex.c's f_add: an Integer 0 on either side (the left one only when
+   the left is an Integer) answers the other side as it is */
+static sp_cp sp_cp_add(sp_cp x, sp_cp y) {
+  if (x.k == SP_CK_I && x.v.i == 0) return y;
+  if (sp_cp_int(y, 0)) return x;
+  return sp_cp_op('+', x, y);
+}
+/* f_sub: minus an Integer 0 is the left side */
+static sp_cp sp_cp_sub(sp_cp x, sp_cp y) { return sp_cp_int(y, 0) ? x : sp_cp_op('-', x, y); }
+/* f_mul: an Integer times an Integer 0 (or a 0 times an Integer) is 0, and
+   times 1 is the other side; any other side times an Integer 1 is itself */
+static sp_cp sp_cp_mul(sp_cp x, sp_cp y) {
+  if (x.k == SP_CK_I) {
+    if (sp_cp_int(y, 0)) return sp_cp_i(0);
+    if (x.v.i == 0 && y.k == SP_CK_I) return sp_cp_i(0);
+    if (x.v.i == 1) return y;
+    if (sp_cp_int(y, 1)) return x;
+    return sp_cp_op('*', x, y);
+  }
+  if (sp_cp_int(y, 1)) return x;
+  return sp_cp_op('*', x, y);
+}
+static sp_cp sp_cp_neg(sp_cp x) {
+  if (x.k == SP_CK_F) return sp_cp_f(-x.v.f);
+  if (x.k == SP_CK_R) return sp_cp_r(sp_rational_neg(x.v.r));
+  if (x.v.i == INTPTR_MIN) sp_cp_range();
+  return sp_cp_i(-x.v.i);
+}
+/* f_quo: Integer#quo and Rational#/ (a Rational; ZeroDivisionError for an
+   exact 0), Float#/ where a side is a Float */
+static sp_cp sp_cp_quo(sp_cp x, sp_cp y) {
+  if (x.k == SP_CK_F || y.k == SP_CK_F) return sp_cp_f(sp_cp_tof(x) / sp_cp_tof(y));
+  if (x.k == SP_CK_I && y.k == SP_CK_I) {
+    if (y.v.i == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    return sp_cp_r(sp_rational_new(x.v.i, y.v.i));
+  }
+  return sp_cp_r(sp_rational_div(sp_cp_tor(x), sp_cp_tor(y)));
+}
+/* rb_rational_canonicalize: a Rational with denominator 1 is its Integer */
+static sp_cp sp_cp_canon(sp_cp p) { return (p.k == SP_CK_R && p.v.r.den == 1) ? sp_cp_i(p.v.r.num) : p; }
+static int sp_cp_zero(sp_cp p) { return p.k == SP_CK_F ? p.v.f == 0 : p.k == SP_CK_R ? p.v.r.num == 0 : p.v.i == 0; }
+static int sp_cp_negative(sp_cp p) { return p.k == SP_CK_F ? p.v.f < 0 : p.k == SP_CK_R ? p.v.r.num < 0 : p.v.i < 0; }
+/* x == y as complex.c's f_eqeq_p: exactly between exact parts, as
+   Floats where either is a Float (Complex(2**53 + 1, 0) == 2.0**53) */
+static int sp_cp_eq(sp_cp x, sp_cp y) {
+  if (x.k != SP_CK_F && y.k != SP_CK_F) {
+    sp_Rational a = sp_cp_tor(x), b = sp_cp_tor(y);
+    return a.num == b.num && a.den == b.den;
+  }
+  return sp_cp_tof(x) == sp_cp_tof(y);
+}
+/* Whether a or b has a Float part: those go through the Float arithmetic
+   below, which a Rational part joins as a Float */
+static int sp_complex_any_f(sp_Complex a, sp_Complex b) { return ((a.fl | b.fl) & (SP_CPLX_RE_F | SP_CPLX_IM_F)) != 0; }
+static int sp_complex_has_f(sp_Complex a) { return (a.fl & (SP_CPLX_RE_F | SP_CPLX_IM_F)) != 0; }
+
+/* The Float arithmetic: the parts as Floats, with a flag for each that is
+   a Float (or a Rational, which joins the Float formulas as a Float) */
+typedef struct { sp_float re, im; unsigned char fl; } sp_cd;
+static sp_cd sp_cd_of(sp_Complex c) {
+  sp_cd d; d.re = sp_complex_re_f(c); d.im = sp_complex_im_f(c);
+  d.fl = (unsigned char)((c.fl & (SP_CPLX_RE_F | SP_CPLX_IM_F)) | ((c.fl & (SP_CPLX_RE_R | SP_CPLX_IM_R)) >> 2));
+  return d;
+}
+/* back to a Complex: a part not flagged is an Integer, a whole value */
+static sp_Complex sp_cd_out(sp_cd d) {
+  if (d.fl == SP_CPLX_FF) return sp_cplx_ff(d.re, d.im);
+  sp_cp re = (d.fl & SP_CPLX_RE_F) ? sp_cp_f(d.re) : sp_cp_from_whole(d.re);
+  sp_cp im = (d.fl & SP_CPLX_IM_F) ? sp_cp_f(d.im) : sp_cp_from_whole(d.im);
+  return sp_cp_make(re, im);
+}
+/* See sp_types.h. A part not flagged Float is an Integer when it is a
+   whole value; a fractional one (a value only a Float holds) stays one. */
+sp_Complex sp_complex_new_chk(sp_float re, sp_float im, unsigned fl) {
+  if (!(fl & SP_CPLX_RE_F) && (isnan(re) || re != floor(re))) fl |= SP_CPLX_RE_F;
+  if (!(fl & SP_CPLX_IM_F) && (isnan(im) || im != floor(im))) fl |= SP_CPLX_IM_F;
+  sp_Complex c = sp_complex_ff(re, im);
+  c.fl = (unsigned char)(fl & SP_CPLX_FF);
+  if (!(fl & SP_CPLX_RE_F)) c.re.i = sp_cp_from_whole(re).v.i;
+  if (!(fl & SP_CPLX_IM_F)) c.im.i = sp_cp_from_whole(im).v.i;
+  return c;
+}
+/* Complex(re) of a Rational, and a Rational's i: (q+0i) and (0+qi) */
+sp_Complex sp_complex_q(sp_Rational re, sp_Rational im, unsigned rat_bits) {
+  sp_cp r = (rat_bits & SP_CPLX_RE_R) ? sp_cp_r(re) : sp_cp_i(re.num);
+  sp_cp i = (rat_bits & SP_CPLX_IM_R) ? sp_cp_r(im) : sp_cp_i(im.num);
+  return sp_cp_make(r, i);
+}
+sp_Complex sp_complex_from_q(sp_Rational q) { sp_Rational z = { 0, 1 }; return sp_complex_q(q, z, SP_CPLX_RE_R); }
+sp_Complex sp_complex_i_q(sp_Rational q) { sp_Rational z = { 0, 1 }; return sp_complex_q(z, q, SP_CPLX_IM_R); }
 /* Complex.polar: CRuby resolves an angle of exactly 0, pi/2, or pi without
    cos/sin (the magnitude keeps its class, the other component is 0.0);
    any other angle computes both components as Floats. m_is_f carries the
    magnitude's static class from codegen. */
 sp_Complex sp_complex_polar(sp_float m, sp_float a, int m_is_f) {
-  sp_Complex c;
+  sp_cd c;
   int mf = m_is_f ? 1 : 0;
-  if (a == 0)      { c.re = m;  c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
-  if (a == (sp_float)M_PI_2) { c.re = 0.0; c.im = m;  c.fl = (unsigned char)(SP_CPLX_RE_F | (mf ? SP_CPLX_IM_F : 0)); return c; }
-  if (a == (sp_float)M_PI)   { c.re = -m; c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
+  if (a == 0)      { c.re = m;  c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return sp_cd_out(c); }
+  if (a == (sp_float)M_PI_2) { c.re = 0.0; c.im = m;  c.fl = (unsigned char)(SP_CPLX_RE_F | (mf ? SP_CPLX_IM_F : 0)); return sp_cd_out(c); }
+  if (a == (sp_float)M_PI)   { c.re = -m; c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return sp_cd_out(c); }
   c.re = m * cos(a); c.im = m * sin(a); c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
-  return c;
+  return sp_cd_out(c);
 }
-sp_Complex sp_complex_add(sp_Complex a, sp_Complex b) { sp_Complex c; c.re = a.re + b.re; c.im = a.im + b.im; c.fl = a.fl | b.fl; return c; }
+/* Complex#+ and #-: part by part (f_add, f_sub) */
+sp_Complex sp_complex_add_x(sp_Complex a, sp_Complex b) {
+  if (sp_cplx_both(a, b, 0)) {
+    sp_int re, im;
+    if (__builtin_add_overflow(a.re.i, b.re.i, &re) || __builtin_add_overflow(a.im.i, b.im.i, &im)) sp_cp_range();
+    return sp_complex_ii(re, im);
+  }
+  return sp_cp_make(sp_cp_add(sp_cp_re(a), sp_cp_re(b)), sp_cp_add(sp_cp_im(a), sp_cp_im(b)));
+}
+sp_Complex sp_complex_sub_x(sp_Complex a, sp_Complex b) {
+  if (sp_cplx_both(a, b, 0)) {
+    sp_int re, im;
+    if (__builtin_sub_overflow(a.re.i, b.re.i, &re) || __builtin_sub_overflow(a.im.i, b.im.i, &im)) sp_cp_range();
+    return sp_complex_ii(re, im);
+  }
+  return sp_cp_make(sp_cp_sub(sp_cp_re(a), sp_cp_re(b)), sp_cp_sub(sp_cp_im(a), sp_cp_im(b)));
+}
 /* One product of Complex#*'s formula as CRuby's safe_mul takes it: a part
    times a zero, where the part is a Float other than NaN, is that zero
    signed by the part (the part read as 1.0 or -1.0), so an infinite part
@@ -135,42 +284,89 @@ static double sp_complex_safe_mul(double a, int af, double b, int bf) {
   if (!bz && az && (bf || isinf(b)) && !isnan(b)) b = signbit(b) ? -1.0 : 1.0;
   return a * b;
 }
-sp_Complex sp_complex_mul(sp_Complex a, sp_Complex b) {
-  sp_Complex c;
-  int arf = (a.fl & SP_CPLX_RE_F) != 0, aif = (a.fl & SP_CPLX_IM_F) != 0;
-  int brf = (b.fl & SP_CPLX_RE_F) != 0, bif = (b.fl & SP_CPLX_IM_F) != 0;
-  c.re = sp_complex_safe_mul(a.re, arf, b.re, brf) - sp_complex_safe_mul(a.im, aif, b.im, bif);
-  c.im = sp_complex_safe_mul(a.re, arf, b.im, bif) + sp_complex_safe_mul(a.im, aif, b.re, brf);
-  c.fl = (a.fl | b.fl) ? (SP_CPLX_RE_F | SP_CPLX_IM_F) : 0;
-  return c;
+/* comp_mul on exact parts (no Float among them, so safe_mul is f_mul) */
+static void sp_cp_comp_mul(sp_cp ar, sp_cp ai, sp_cp br, sp_cp bi, sp_cp *re, sp_cp *im) {
+  sp_cp r = sp_cp_sub(sp_cp_mul(ar, br), sp_cp_mul(ai, bi));
+  sp_cp i = sp_cp_add(sp_cp_mul(ar, bi), sp_cp_mul(ai, br));
+  *re = r; *im = i;
 }
-/* Complex * a real number (Integer, Float or Rational): each part times the
-   real, as CRuby's Complex#* does for a real argument, so each part keeps
-   its own kind: Complex(1.0, 2) * 3 is (3.0+6i). The Complex * Complex
-   formula above made both parts Float when either side had a Float part.
-   is_f: the real is a Float (or a Rational, which a part keeps in its Float
-   slot). */
+static sp_Complex sp_complex_mul_cd(sp_cd x, sp_cd y);
+sp_Complex sp_complex_mul_x(sp_Complex a, sp_Complex b) {
+  if (sp_cplx_both(a, b, SP_CPLX_FF))
+    return sp_cplx_ff(sp_complex_safe_mul(a.re.f, 1, b.re.f, 1) - sp_complex_safe_mul(a.im.f, 1, b.im.f, 1),
+                      sp_complex_safe_mul(a.re.f, 1, b.im.f, 1) + sp_complex_safe_mul(a.im.f, 1, b.re.f, 1));
+  if (sp_cplx_both(a, b, 0)) {
+    sp_int p1, p2, p3, p4, re, im;
+    if (__builtin_mul_overflow(a.re.i, b.re.i, &p1) || __builtin_mul_overflow(a.im.i, b.im.i, &p2) ||
+        __builtin_mul_overflow(a.re.i, b.im.i, &p3) || __builtin_mul_overflow(a.im.i, b.re.i, &p4) ||
+        __builtin_sub_overflow(p1, p2, &re) || __builtin_add_overflow(p3, p4, &im)) sp_cp_range();
+    return sp_complex_ii(re, im);
+  }
+  if (!sp_complex_any_f(a, b)) {
+    sp_cp re, im;
+    sp_cp_comp_mul(sp_cp_re(a), sp_cp_im(a), sp_cp_re(b), sp_cp_im(b), &re, &im);
+    return sp_cp_make(re, im);
+  }
+  return sp_complex_mul_cd(sp_cd_of(a), sp_cd_of(b));
+}
+/* An Integer past sp_int (as the double nearest it) times a Complex: the
+   Complex formula on Complex(n, 0), which has a Float answer only where the
+   Complex has a Float part; an exact answer would be a Bignum part, past
+   sp_int (RangeError) */
+sp_Complex sp_complex_big_mul(sp_float v, sp_Complex b) {
+  if (!sp_complex_has_f(b)) sp_cp_range();
+  sp_cd x; x.re = v; x.im = 0; x.fl = 0;
+  return sp_complex_mul_cd(x, sp_cd_of(b));
+}
+/* A Complex times an Integer past sp_int: each part times it (f_mul): a
+   Float part a Float, an Integer 0 part 0, any other exact part past
+   sp_int (RangeError) */
+sp_Complex sp_complex_mul_big(sp_Complex a, sp_float v) {
+  sp_cp p[2] = { sp_cp_re(a), sp_cp_im(a) };
+  for (int k = 0; k < 2; k++) {
+    if (p[k].k == SP_CK_F) p[k] = sp_cp_f(p[k].v.f * v);
+    else if (!sp_cp_int(p[k], 0)) sp_cp_range();
+  }
+  return sp_cp_make(p[0], p[1]);
+}
+static sp_Complex sp_complex_mul_cd(sp_cd x, sp_cd y) {
+  sp_cd c;
+  int arf = (x.fl & SP_CPLX_RE_F) != 0, aif = (x.fl & SP_CPLX_IM_F) != 0;
+  int brf = (y.fl & SP_CPLX_RE_F) != 0, bif = (y.fl & SP_CPLX_IM_F) != 0;
+  c.re = sp_complex_safe_mul(x.re, arf, y.re, brf) - sp_complex_safe_mul(x.im, aif, y.im, bif);
+  c.im = sp_complex_safe_mul(x.re, arf, y.im, bif) + sp_complex_safe_mul(x.im, aif, y.re, brf);
+  c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
+  return sp_cd_out(c);
+}
+/* Complex * a real number: each part times the real (f_mul), as CRuby's
+   Complex#* does for a real argument, so each part keeps its own kind:
+   Complex(1.0, 2) * 3 is (3.0+6i), Complex(1, 2) * Rational(1, 2) is
+   ((1/2)+(1/1)*i). */
+static sp_Complex sp_complex_mul_cp(sp_Complex a, sp_cp v) {
+  return sp_cp_make(sp_cp_mul(sp_cp_re(a), v), sp_cp_mul(sp_cp_im(a), v));
+}
+/* (is_f: the real is a Float; else an Integer given as a Float) */
 sp_Complex sp_complex_mul_r(sp_Complex a, sp_float v, int is_f) {
-  sp_Complex c; c.re = a.re * v; c.im = a.im * v;
-  c.fl = (unsigned char)(a.fl | (is_f ? (SP_CPLX_RE_F | SP_CPLX_IM_F) : 0));
-  /* an Integer part has no -0: Complex(-1, 2) * 0 is (0+0i), and its
-     parts times 1.0 are 0.0, not -0.0 */
-  if (!(c.fl & SP_CPLX_RE_F)) c.re += 0.0;
-  if (!(c.fl & SP_CPLX_IM_F)) c.im += 0.0;
-  return c;
+  if (a.fl == SP_CPLX_FF && is_f) return sp_cplx_ff(a.re.f * v, a.im.f * v);
+  return sp_complex_mul_cp(a, is_f ? sp_cp_f(v) : sp_cp_from_whole(v));
 }
+sp_Complex sp_complex_mul_i(sp_Complex a, sp_int v) {
+  if (a.fl == SP_CPLX_FF) return sp_cplx_ff(a.re.f * (sp_float)v, a.im.f * (sp_float)v);
+  return sp_complex_mul_cp(a, sp_cp_i(v));
+}
+sp_Complex sp_complex_mul_q(sp_Complex a, sp_Rational v) { return sp_complex_mul_cp(a, sp_cp_r(v)); }
 /* An Integer (evaluated first) times a Complex. CRuby multiplies each part
    only for a Fixnum (-2**62 <= n < 2**62): 3 * Complex(1.0, 2) is (3.0+6i).
    A larger Integer becomes Complex(n, 0) and runs the Complex formula, so a
    Float part makes both parts Float. */
 sp_Complex sp_complex_imul(int64_t n, sp_Complex a) {
-  if (n < -4611686018427387904LL || n > 4611686018427387903LL) {
-    sp_Complex r; r.re = (sp_float)n; r.im = 0; r.fl = 0;
-    return sp_complex_mul(r, a);
-  }
-  return sp_complex_mul_r(a, (sp_float)n, 0);
+  if (n < -4611686018427387904LL || n > 4611686018427387903LL)
+    return sp_complex_mul(sp_complex_ii((sp_int)n, 0), a);
+  return sp_complex_mul_cp(a, sp_cp_i((sp_int)n));
 }
-/* A Float or a Rational (evaluated first) times a Complex: CRuby runs the
+/* A Rational (evaluated first) times a Complex: Complex(q, 0) * a */
+sp_Complex sp_complex_qmul(sp_Rational q, sp_Complex a) { return sp_complex_mul(sp_complex_from_q(q), a); }
+/* A Float (evaluated first) times a Complex: CRuby runs the
    Complex formula on Complex(v, 0), so both parts are Float, and:
    - real = v*re - 0*im, imaginary = v*im + 0*re, with an exact Integer 0;
      0 times an Integer part is an exact 0 and changes nothing, 0 times a
@@ -186,18 +382,18 @@ static sp_float sp_complex_fmul_term(sp_float v, sp_float p, int p_is_f) {
   return v * p;
 }
 static sp_float sp_complex_zero_term(sp_float p) { return isnan(p) ? p : copysign(0.0, p); }
-sp_Complex sp_complex_fmul(sp_float v, sp_Complex a) {
+sp_Complex sp_complex_fmul(sp_float v, sp_Complex b) {
+  sp_cd a = sp_cd_of(b), c;
   int re_f = a.fl & SP_CPLX_RE_F, im_f = a.fl & SP_CPLX_IM_F;
-  sp_Complex c;
   c.re = sp_complex_fmul_term(v, a.re, re_f);
   if (im_f) c.re = c.re - sp_complex_zero_term(a.im);
   c.im = sp_complex_fmul_term(v, a.im, im_f);
   if (re_f) c.im = c.im + sp_complex_zero_term(a.re);
   c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
-  return c;
+  return sp_cd_out(c);
 }
-sp_Complex sp_complex_conjugate(sp_Complex a) { sp_Complex c; c.re = a.re; c.im = -a.im; c.fl = a.fl; return c; }
-sp_Complex sp_complex_sub(sp_Complex a, sp_Complex b) { sp_Complex c; c.re = a.re - b.re; c.im = a.im - b.im; c.fl = a.fl | b.fl; return c; }
+sp_Complex sp_complex_conjugate(sp_Complex a) { return sp_cp_make(sp_cp_re(a), sp_cp_neg(sp_cp_im(a))); }
+sp_Complex sp_complex_neg(sp_Complex a) { return sp_cp_make(sp_cp_neg(sp_cp_re(a)), sp_cp_neg(sp_cp_im(a))); }
 /* With both divisor parts Integers below 2**53, CRuby's exact Rationals for
    f_divide, reduced before each multiplication and converted as Rational#to_f */
 typedef struct { uint64_t hi, lo; } sp_cdiv_u128;
@@ -275,17 +471,20 @@ static sp_float sp_cdiv_addsub(sp_float x, int xk, sp_float y, int yk, int sub) 
   sp_float s = sub ? x - y : x + y;
   return (xk < 2 && yk < 2) ? sp_cdiv_unsigned(s) : s;
 }
-/* Complex#/ by a Complex, as CRuby's f_divide computes it: Smith's method
-   when a part is a Float. With only Integer parts, CRuby returns the exact
-   Rational, which the conjugate formula approximates in Floats. */
-sp_Complex sp_complex_div(sp_Complex a, sp_Complex b) {
-  sp_Complex c;
-  if (!(a.fl | b.fl)) {
-    sp_float d = (b.re * b.re) + (b.im * b.im);
-    c.re = ((a.re * b.re) + (a.im * b.im)) / d; c.im = ((a.im * b.re) - (a.re * b.im)) / d;
-    c.fl = 0;
-    return c;
-  }
+/* Complex#/ by a Complex with no Float part, as CRuby's f_divide with
+   f_quo: the exact quotient, each part a Rational made an Integer where
+   its denominator is 1. A zero divisor raises ZeroDivisionError. (At the
+   end of the file, with the wide Rationals it runs on.) */
+static sp_Complex sp_complex_quo_exact(sp_Complex a, sp_Complex b);
+/* Complex#/ by a Complex, as CRuby's f_divide computes it: the exact
+   quotient with no Float part, else Smith's method in Floats. */
+sp_Complex sp_complex_div_x(sp_Complex a0, sp_Complex b0) {
+  if (!sp_complex_any_f(a0, b0)) return sp_complex_quo_exact(a0, b0);
+  /* a divisor of two exact zeros: f_divide's first step, the quo of its
+     parts, is Integer#quo or Rational#/ by 0 */
+  if (!sp_complex_has_f(b0) && sp_complex_re_f(b0) == 0 && sp_complex_im_f(b0) == 0)
+    sp_raise_cls("ZeroDivisionError", "divided by 0");
+  sp_cd a = sp_cd_of(a0), b = sp_cd_of(b0), c;
   int b_int = !(b.fl & (SP_CPLX_RE_F | SP_CPLX_IM_F));
   if (b_int && sp_cdiv_int(b.re, SP_CDIV_LIM) && sp_cdiv_int(b.im, SP_CDIV_LIM) && (b.re != 0 || b.im != 0)) b_int = 2;
   int re_int = !(a.fl & SP_CPLX_RE_F), im_int = !(a.fl & SP_CPLX_IM_F);
@@ -304,51 +503,59 @@ sp_Complex sp_complex_div(sp_Complex a, sp_Complex b) {
     c.im = sp_cdiv_addsub(sp_complex_div_term(a.im, im_int, b_int, b.re, b.im, r), im_tk, a.re, re_k, 1) / n;
   }
   c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
-  return c;
+  return sp_cd_out(c);
 }
-/* Complex divided by a real scalar divides each component -- unlike the
-   conjugate formula, this yields Infinity (not NaN) when the divisor is 0.0,
-   matching MRI's Complex#/ against a Float. */
-sp_Complex sp_complex_div_real(sp_Complex a, sp_float b) {
-  sp_Complex c; c.re = a.re / b; c.im = a.im / b; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F; return c;
+/* Complex divided by a real: each part quo the real (f_quo), a Rational
+   made an Integer where it is whole. By a Float that is a Float division
+   (Infinity, not NaN, for 0.0); by an Integer 0 an exact part raises
+   ZeroDivisionError and a Float part is Infinity, as in MRI. Complex(5, 9) / 2
+   is ((5/2)+(9/2)*i), Complex(4, 8) / 2 is (2+4i). */
+static sp_Complex sp_complex_div_cp(sp_Complex a, sp_cp v) {
+  sp_cp re = sp_cp_canon(sp_cp_quo(sp_cp_re(a), v));
+  sp_cp im = sp_cp_canon(sp_cp_quo(sp_cp_im(a), v));
+  return sp_cp_make(re, im);
 }
-/* Complex divided by an Integer follows integer zero-division rules: dividing
-   by 0 raises ZeroDivisionError, as in MRI (a Float divisor gives Infinity).
-   An Integer part stays an Integer when b divides it, else it becomes a
-   Rational (Integer#quo), which a Complex keeps in its Float slot with the
-   Float flag, as Complex(Rational(5, 2), 0) does: so Complex(5, 9) / 2 is
-   eql? to Complex(Rational(5, 2), Rational(9, 2)), and Complex(4, 8) / 2 is
-   (2+4i). */
-sp_Complex sp_complex_div_int(sp_Complex a, sp_int b) {
-  if (b == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
-  sp_Complex c; c.re = a.re / (sp_float)b; c.im = a.im / (sp_float)b; c.fl = a.fl;
-  if (c.re != floor(c.re)) c.fl |= SP_CPLX_RE_F;
-  if (c.im != floor(c.im)) c.fl |= SP_CPLX_IM_F;
-  return c;
+sp_Complex sp_complex_div_real(sp_Complex a, sp_float b) { return sp_complex_div_cp(a, sp_cp_f(b)); }
+sp_Complex sp_complex_div_int(sp_Complex a, sp_int b) { return sp_complex_div_cp(a, sp_cp_i(b)); }
+sp_Complex sp_complex_div_q(sp_Complex a, sp_Rational b) { return sp_complex_div_cp(a, sp_cp_r(b)); }
+sp_float sp_complex_abs2(sp_Complex a) { sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a); return (re * re) + (im * im); }
+/* Complex#abs2 by kind: re * re + im * im (f_mul, f_add), as the real part
+   of the answer */
+sp_Complex sp_complex_abs2_c(sp_Complex a) {
+  if (a.fl == SP_CPLX_FF) return sp_complex_join(sp_cplx_ff(a.re.f * a.re.f + a.im.f * a.im.f, 0), sp_complex_ii(0, 0));
+  sp_cp re = sp_cp_re(a), im = sp_cp_im(a);
+  return sp_cp_make(sp_cp_add(sp_cp_mul(re, re), sp_cp_mul(im, im)), sp_cp_i(0));
 }
-sp_Complex sp_complex_neg(sp_Complex a) { sp_Complex c; c.re = -a.re; c.im = -a.im; c.fl = a.fl; return c; }
-sp_float sp_complex_abs2(sp_Complex a) { return (a.re * a.re) + (a.im * a.im); }
 /* Complex#abs, as CRuby's rb_complex_abs: the other part's magnitude when a
    part is zero, else Math.hypot */
 sp_float sp_complex_abs(sp_Complex a) {
-  if (a.re == 0.0) return fabs(a.im);
-  if (a.im == 0.0) return fabs(a.re);
-  return hypot(a.re, a.im);
+  sp_float re = sp_complex_re_f(a), im = sp_complex_im_f(a);
+  if (re == 0.0) return fabs(im);
+  if (im == 0.0) return fabs(re);
+  return hypot(re, im);
 }
 /* Math.sqrt of a Complex, as CRuby's rb_math_sqrt: hypot is the double
    rb_complex_abs returns, and the sign of the imaginary part (f_signbit, no
    sign for NaN) gives the sign of the result's */
-sp_Complex sp_complex_math_sqrt(sp_Complex a) {
+sp_Complex sp_complex_math_sqrt(sp_Complex a0) {
+  sp_cd a = sp_cd_of(a0), c;
   int neg = (a.fl & SP_CPLX_IM_F) ? (!isnan(a.im) && signbit(a.im)) : a.im < 0;
   sp_float d = hypot(a.re, a.im);
-  sp_Complex c;
   c.im = sqrt((d - a.re) / 2.0);
   c.re = sqrt((d + a.re) / 2.0);
   if (neg) c.im = -c.im;
   c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
-  return c;
+  return sp_cd_out(c);
 }
-sp_bool sp_complex_eq(sp_Complex a, sp_Complex b) { return a.re == b.re && a.im == b.im; }
+sp_bool sp_complex_eq_x(sp_Complex a, sp_Complex b) {
+  return sp_cp_eq(sp_cp_re(a), sp_cp_re(b)) && sp_cp_eq(sp_cp_im(a), sp_cp_im(b));
+}
+/* Complex#eql?: each part of the same kind and value (Complex(1, 0) is ==
+   to Complex(1.0, 0) but not eql? to it, nor Complex(1, Rational(1, 1))) */
+sp_bool sp_complex_eql_v(sp_Complex a, sp_Complex b) {
+  if (a.fl != b.fl) return 0;
+  return sp_complex_eq(a, b);
+}
 /* Integer#fdiv of two Integers, as CRuby's rb_int_fdiv_double: the exact
    quotient, not the receiver's double over the divisor's. Past 2**53 the
    two are divided by their gcd first. A Fixnum (CRuby's, below 2**62) over
@@ -400,10 +607,11 @@ double sp_int_fdiv(int64_t x, int64_t y) {
   return neg ? -v : v;
 }
 
+
 /* Complex#fdiv by a Complex, as CRuby's f_divide with f_fdiv: Smith's method
    in Floats, whatever the classes of the parts */
-sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b) {
-  sp_Complex c;
+sp_Complex sp_complex_fdiv(sp_Complex a0, sp_Complex b0) {
+  sp_cd a = sp_cd_of(a0), b = sp_cd_of(b0), c;
   int re_k = (a.fl & SP_CPLX_RE_F) ? 2 : 0, im_k = (a.fl & SP_CPLX_IM_F) ? 2 : 0;
   if (fabs(b.re) > fabs(b.im)) {
     sp_float r = b.im / b.re, n = b.re * (1 + r * r);
@@ -416,45 +624,116 @@ sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b) {
     c.im = sp_cdiv_addsub(a.im * r, 2, a.re, re_k, 1) / n;
   }
   c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
-  return c;
+  return sp_cd_out(c);
 }
 /* Complex.polar of a Float magnitude and angle, as CRuby's
    f_complex_polar_real: a zero magnitude or angle, and the angles pi, pi/2
    and 3pi/2, give exact parts without cos and sin */
 static sp_Complex sp_complex_polar_ff(sp_float x, sp_float y) {
-  sp_Complex c; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
+  sp_cd c; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
   if (x == 0.0 || y == 0.0) { c.re = x; c.im = 0.0; }
   else if (y == (sp_float)M_PI) { c.re = -x; c.im = 0.0; }
   else if (y == (sp_float)M_PI_2) { c.re = 0.0; c.im = x; }
   else if (y == (sp_float)M_PI_2 + (sp_float)M_PI) {   /* (pi as Math::PI is, a float under SP_USE_FLOAT32) */ c.re = 0.0; c.im = -x; }
   else { c.re = x * cos(y); c.im = x * sin(y); }
-  return c;
+  return sp_cd_out(c);
 }
 /* z ** e for a real e that is not an Integer, as CRuby's rb_complex_pow:
    the polar form of abs ** e and arg * e */
 sp_Complex sp_complex_pow_f(sp_Complex z, sp_float e) {
-  return sp_complex_polar_ff(pow(sp_complex_abs(z), e), atan2(z.im, z.re) * e);
+  return sp_complex_polar_ff(pow(sp_complex_abs(z), e), atan2(sp_complex_im_f(z), sp_complex_re_f(z)) * e);
 }
-/* z ** w for a Complex w. An Integer imaginary part of 0 makes w real: an
-   integral Integer is the exact integer power, any other the real power.
-   Else CRuby's polar form of exp(w.re * log r - w.im * theta) and
-   theta * w.re + w.im * log r. */
+/* z ** w for a Complex w. An exact imaginary part of 0 makes w real: an
+   Integer (or a Rational over 1) is the exact integer power, any other the
+   real power. Else CRuby's polar form of exp(w.re * log r - w.im * theta)
+   and theta * w.re + w.im * log r. */
 sp_Complex sp_complex_pow_c(sp_Complex z, sp_Complex w) {
   /* rb_complex_pow treats a zero Complex as an exact zero, whatever the
      classes of its parts, and returns the Integer 1 */
-  if (w.re == 0.0 && w.im == 0.0) { sp_Complex one = { 1, 0, 0 }; return one; }
-  int real_w = w.im == 0.0 && !(w.fl & SP_CPLX_IM_F);
-  if (real_w && w.re == (sp_float)(sp_int)w.re && !(w.fl & SP_CPLX_RE_F))
-    return sp_complex_pow(z, (sp_int)w.re);
-  if (real_w) return sp_complex_pow_f(z, w.re);
+  sp_float wr = sp_complex_re_f(w), wi = sp_complex_im_f(w);
+  if (wr == 0.0 && wi == 0.0) return sp_complex_ii(1, 0);
+  int real_w = wi == 0.0 && !sp_complex_im_is_f(w);
+  if (real_w && sp_complex_re_is_i(w)) return sp_complex_pow(z, w.re.i);
+  if (real_w && sp_complex_re_is_r(w) && w.re_den == 1) return sp_complex_pow(z, w.re.i);
+  if (real_w) return sp_complex_pow_f(z, wr);
   sp_float lr = log(sp_complex_abs(z));
-  sp_float th = atan2(z.im, z.re);
-  return sp_complex_polar_ff(exp(w.re * lr - w.im * th), th * w.re + w.im * lr);
+  sp_float th = atan2(sp_complex_im_f(z), sp_complex_re_f(z));
+  return sp_complex_polar_ff(exp(wr * lr - wi * th), th * wr + wi * lr);
+}
+/* rb_num_pow of an exact part: an Integer to a negative power is a
+   Rational, as Integer#** answers (but 1 and -1 stay Integers) */
+static sp_cp sp_cp_pow(sp_cp x, sp_int n) {
+  if (x.k == SP_CK_R) return sp_cp_r(sp_rational_pow(x.v.r, n));
+  /* (Integer#**: 1 and -1 to any power are Integers) */
+  if (x.v.i == 1) return x;
+  if (x.v.i == -1) return sp_cp_i((n & 1) ? -1 : 1);
+  if (n < 0) { sp_Rational q = { x.v.i, 1 }; return sp_cp_r(sp_rational_pow(q, n)); }
+  sp_int r = 1, b = x.v.i;
+  for (uintptr_t k = (uintptr_t)n; k; k >>= 1) {
+    if ((k & 1) && __builtin_mul_overflow(r, b, &r)) sp_cp_range();
+    if ((k >> 1) && __builtin_mul_overflow(b, b, &b)) sp_cp_range();
+  }
+  return sp_cp_i(r);
+}
+static sp_cp sp_cp_zero_for(sp_cp x) { if (x.k == SP_CK_R) { sp_Rational z = { 0, 1 }; return sp_cp_r(z); } return sp_cp_i(0); }
+/* z ** n for exact parts, as CRuby's rb_complex_pow: n of 1 is z, a part
+   that is zero or the two parts of one size (an angle a multiple of 45
+   degrees) is the power of that size turned by the angle
+   (complex_pow_for_special_angle), else the reciprocal for a negative n
+   and the binary powers by comp_mul */
+static sp_Complex sp_complex_pow_exact(sp_Complex z, sp_int n) {
+  if (n == 0) return sp_complex_ii(1, 0);
+  if (n == 1) return z;
+  sp_cp re = sp_cp_re(z), im = sp_cp_im(z), x = re;
+  int dir = -1;
+  if (sp_cp_zero(im)) { x = re; dir = 0; }
+  else if (sp_cp_zero(re)) { x = im; dir = 2; }
+  else if (sp_cp_eq(re, im)) { x = re; dir = 1; }
+  else if (sp_cp_eq(re, sp_cp_neg(im))) { x = im; dir = 3; }
+  if (dir >= 0) {
+    if (sp_cp_negative(x)) { x = sp_cp_neg(x); dir += 4; }
+    sp_cp zx;
+    if (dir % 2 == 0) zx = sp_cp_pow(x, n);
+    else {
+      sp_int h = n / 2 - ((n % 2 != 0 && n < 0) ? 1 : 0);   /* (rb_int_div: the floor) */
+      zx = sp_cp_pow(sp_cp_op('*', sp_cp_op('*', sp_cp_i(2), x), x), h);
+      if (n % 2 != 0) zx = sp_cp_op('*', zx, x);
+    }
+    static const int dirs[][2] = { {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1} };
+    int m8 = (int)(n % 8); if (m8 < 0) m8 += 8;
+    int zd = (dir * m8) % 8;
+    sp_cp zr = dirs[zd][0] == 0 ? sp_cp_zero_for(zx) : dirs[zd][0] > 0 ? zx : sp_cp_neg(zx);
+    sp_cp zi = dirs[zd][1] == 0 ? sp_cp_zero_for(zx) : dirs[zd][1] > 0 ? zx : sp_cp_neg(zx);
+    return sp_cp_make(zr, zi);
+  }
+  if (n < 0) {
+    if (n == INTPTR_MIN) sp_cp_range();
+    z = sp_complex_quo_exact(sp_complex_ii(1, 0), z);
+    n = -n;
+  }
+  sp_cp xr = sp_cp_re(z), xi = sp_cp_im(z), zr = xr, zi = xi;
+  if (sp_cp_zero(xi)) return sp_cp_make(sp_cp_pow(zr, n), zi);
+  if (sp_cp_zero(xr)) {
+    zi = sp_cp_pow(zi, n);
+    if (n & 2) zi = sp_cp_neg(zi);
+    if (!(n & 1)) { sp_cp t = zr; zr = zi; zi = t; }
+    return sp_cp_make(zr, zi);
+  }
+  while (--n) {
+    for (; n % 2 == 0; n /= 2) {
+      sp_cp t = sp_cp_sub(sp_cp_mul(xr, xr), sp_cp_mul(xi, xi));
+      xi = sp_cp_mul(sp_cp_mul(sp_cp_i(2), xr), xi);
+      xr = t;
+    }
+    sp_cp_comp_mul(zr, zi, xr, xi, &zr, &zi);
+  }
+  return sp_cp_make(zr, zi);
 }
 sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
-  if (e < 0 && a.re == 0.0 && a.im == 0.0)
+  if (e < 0 && sp_complex_re_f(a) == 0.0 && sp_complex_im_f(a) == 0.0)
     sp_raise_cls("ZeroDivisionError", "divided by 0");   /* (#2965) */
-  sp_Complex r = { 1, 0, 0 };
+  if (!sp_complex_has_f(a)) return sp_complex_pow_exact(a, e);
+  sp_Complex r = sp_complex_ii(1, 0);
   if (e == 0) return r;
   uint64_t k = e < 0 ? (uint64_t)0 - (uint64_t)e : (uint64_t)e;
   sp_Complex base = a;
@@ -464,7 +743,7 @@ sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
     k >>= 1;
     if (k) base = sp_complex_mul(base, base);
   }
-  if (e < 0) { sp_Complex one = { 1, 0, 0 }; r = sp_complex_div(one, r); }
+  if (e < 0) r = sp_complex_div(sp_complex_ii(1, 0), r);
   return r;
 }
 /* Complex ** Rational: a whole-number exponent (den 1) stays exact via the
@@ -472,6 +751,15 @@ sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
 sp_Complex sp_complex_pow_rational(sp_Complex z, sp_Rational w) {
   if (w.den == 1) return sp_complex_pow(z, w.num);
   return sp_complex_pow_f(z, sp_rational_to_f(w));
+}
+/* A part of z (im: the imaginary one) by kind, for the boxing in
+   sp_cold.c: 0 an Integer in *i, 1 a Float in *f, 2 a Rational in *r */
+int sp_complex_part(sp_Complex z, int im, sp_int *i, sp_float *f, sp_Rational *r) {
+  sp_cp p = im ? sp_cp_im(z) : sp_cp_re(z);
+  if (p.k == SP_CK_I) *i = p.v.i;
+  else if (p.k == SP_CK_F) *f = p.v.f;
+  else *r = p.v.r;
+  return p.k;
 }
 
 /* ---- Rational arithmetic ----
@@ -1337,4 +1625,80 @@ sp_Rational sp_rational_pow(sp_Rational a, sp_int e) {
   if (a.num == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
   uintptr_t ue = (uintptr_t)0 - (uintptr_t)e;
   return sp_rational_new_wide(sp_rat_ipow(a.den, ue), sp_rat_ipow(a.num, ue));
+}
+
+/* ---- Complex#/ on exact parts in a wider type ----
+   Smith's method on exact parts makes intermediates (the square of the
+   divisor's ratio) far wider than the quotient: Complex(0r, 0) /
+   Complex(2**53 - 1, -2) is (0+0i) in CRuby, whose Bignums hold them. The
+   arithmetic runs on Rationals of sp_rat_wide (128 bits where the compiler
+   has them), reduced at each step, and only a part of the answer past
+   sp_int, or an intermediate past the wide type, raises RangeError. */
+typedef struct { sp_rat_wide n, d; } sp_wq;
+static SP_NORETURN void sp_wq_range(void) { sp_raise_cls("RangeError", "Complex part out of sp_int range"); }
+static sp_rat_wide sp_wq_gcd(sp_rat_wide a, sp_rat_wide b) {
+  sp_rat_uwide u = a < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)a : (sp_rat_uwide)a;
+  sp_rat_uwide v = b < 0 ? (sp_rat_uwide)0 - (sp_rat_uwide)b : (sp_rat_uwide)b;
+  sp_rat_uwide g = sp_rat_ugcd_wide(u, v);
+  if (g > ((sp_rat_uwide)-1 >> 1)) sp_wq_range();
+  return (sp_rat_wide)g;
+}
+static sp_rat_wide sp_wq_mulw(sp_rat_wide a, sp_rat_wide b) { sp_rat_wide r; if (__builtin_mul_overflow(a, b, &r)) sp_wq_range(); return r; }
+static sp_rat_wide sp_wq_addw(sp_rat_wide a, sp_rat_wide b) { sp_rat_wide r; if (__builtin_add_overflow(a, b, &r)) sp_wq_range(); return r; }
+static sp_wq sp_wq_make(sp_rat_wide n, sp_rat_wide d) {
+  if (d == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+  if (d < 0) { n = sp_wq_mulw(n, -1); d = sp_wq_mulw(d, -1); }
+  sp_rat_wide g = n ? sp_wq_gcd(n, d) : d;
+  sp_wq q; q.n = n / g; q.d = d / g; return q;
+}
+static sp_wq sp_wq_of(sp_cp p) {
+  sp_wq q;
+  if (p.k == SP_CK_R) { q.n = p.v.r.num; q.d = p.v.r.den; }
+  else { q.n = p.v.i; q.d = 1; }
+  return q;
+}
+static sp_wq sp_wq_mul(sp_wq a, sp_wq b) {
+  sp_rat_wide g1 = a.n ? sp_wq_gcd(a.n, b.d) : 1, g2 = b.n ? sp_wq_gcd(b.n, a.d) : 1;
+  return sp_wq_make(sp_wq_mulw(a.n / g1, b.n / g2), sp_wq_mulw(a.d / g2, b.d / g1));
+}
+static sp_wq sp_wq_add(sp_wq a, sp_wq b, int sign) {
+  sp_rat_wide g = sp_wq_gcd(a.d, b.d), ad = a.d / g, bd = b.d / g;
+  sp_rat_wide n = sp_wq_addw(sp_wq_mulw(a.n, bd), sp_wq_mulw(sign * b.n, ad));
+  return sp_wq_make(n, sp_wq_mulw(a.d, bd));
+}
+static sp_wq sp_wq_div(sp_wq a, sp_wq b) {
+  if (b.n == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+  sp_wq r; r.n = b.d; r.d = b.n;
+  if (r.d < 0) { r.n = sp_wq_mulw(r.n, -1); r.d = sp_wq_mulw(r.d, -1); }
+  return sp_wq_mul(a, r);
+}
+static int sp_wq_abs_gt(sp_wq a, sp_wq b) {
+  /* |a.n| * b.d > |b.n| * a.d, compared as quotients where a product overflows */
+  sp_rat_wide x, y, an = a.n < 0 ? -a.n : a.n, bn = b.n < 0 ? -b.n : b.n;
+  if (!__builtin_mul_overflow(an, b.d, &x) && !__builtin_mul_overflow(bn, a.d, &y)) return x > y;
+  return (double)an / (double)a.d > (double)bn / (double)b.d;
+}
+/* the answer's part, made an Integer where its denominator is 1 */
+static sp_cp sp_wq_out(sp_wq q) {
+  if (q.n > (sp_rat_wide)INTPTR_MAX || q.n < (sp_rat_wide)INTPTR_MIN || q.d > (sp_rat_wide)INTPTR_MAX) sp_wq_range();
+  if (q.d == 1) return sp_cp_i((sp_int)q.n);
+  sp_Rational r; r.num = (sp_int)q.n; r.den = (sp_int)q.d;
+  return sp_cp_r(r);
+}
+static sp_Complex sp_complex_quo_exact(sp_Complex a, sp_Complex b) {
+  sp_wq ar = sp_wq_of(sp_cp_re(a)), ai = sp_wq_of(sp_cp_im(a)), br = sp_wq_of(sp_cp_re(b)), bi = sp_wq_of(sp_cp_im(b));
+  sp_wq one = { 1, 1 }, r, n, x, y;
+  if (sp_wq_abs_gt(br, bi)) {
+    r = sp_wq_div(bi, br);
+    n = sp_wq_mul(br, sp_wq_add(one, sp_wq_mul(r, r), 1));
+    x = sp_wq_div(sp_wq_add(ar, sp_wq_mul(ai, r), 1), n);
+    y = sp_wq_div(sp_wq_add(ai, sp_wq_mul(ar, r), -1), n);
+  }
+  else {
+    r = sp_wq_div(br, bi);
+    n = sp_wq_mul(bi, sp_wq_add(one, sp_wq_mul(r, r), 1));
+    x = sp_wq_div(sp_wq_add(sp_wq_mul(ar, r), ai, 1), n);
+    y = sp_wq_div(sp_wq_add(sp_wq_mul(ai, r), ar, -1), n);
+  }
+  return sp_cp_make(sp_wq_out(x), sp_wq_out(y));
 }

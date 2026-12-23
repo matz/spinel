@@ -8029,6 +8029,11 @@ static int lr_node_dispatches(const NodeTable *nt, int n) {
     case NK_UntilNode: case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_BreakNode: case NK_NextNode:
     case NK_ArgumentsNode: case NK_BlockParametersNode: case NK_ParametersNode: case NK_RequiredParameterNode:
     case NK_OptionalParameterNode: case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode:
+    /* (the other parameters bind what the caller passed, `&blk` the block as a Proc, and call nothing; a default
+       value is a child, asked on its own) */
+    case NK_BlockParameterNode: case NK_RestParameterNode: case NK_KeywordRestParameterNode:
+    case NK_RequiredKeywordParameterNode: case NK_OptionalKeywordParameterNode: case NK_NoKeywordsParameterNode:
+    case NK_ForwardingParameterNode: case NK_BlockLocalVariableNode:
     case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode:
     case NK_InstanceVariableWriteNode: case NK_ClassVariableWriteNode: case NK_InstanceVariableOrWriteNode:
     case NK_InstanceVariableAndWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode:

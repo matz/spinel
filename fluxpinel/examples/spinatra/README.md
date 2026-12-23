@@ -17,11 +17,14 @@ the same files.
 
 ```
 examples/spinatra/
-├── lib/spinatra.rb     the framework
-├── blog.rb             2 apps: Blog, and Site on top of it
-├── bin/blog.rb         the main: answers each request of a file
-├── requests.txt        14 requests
-└── gen.rb              writes many requests
+├── lib/spinatra.rb          the framework
+├── lib/spinatra/main.rb     the classic style: `set`, and the top level
+├── blog.rb                  the modular style: 2 apps, Blog and Site
+├── bin/blog.rb              its main: answers each request of a file
+├── site.rb                  the classic style: an app at the top level
+├── bin/serve.rb             its main: loads the app at each run
+├── requests.txt             14 requests
+└── gen.rb                   writes many requests
 ```
 
 ## What the framework has
@@ -53,6 +56,13 @@ status, the headers and the body of one request.
   so `/f/:id.json` has no parameter `id`.
 - `HEAD` does not use a `get` route. A `redirect` has the status 302
   for each verb.
+- `not_found` in a route ends it with the status 404 and the body that
+  the route has set. It does not run the `not_found` block.
+- In the classic style, the words of the top level (`get`, `set`,
+  `before`) reach the app from a route too. Sinatra gives them to the
+  top level only.
+- `set` takes 1 name and 1 value. A Proc as the value is the value, and
+  `set` makes no `title=`. `enable` and `disable` take 1 name.
 - `error` needs a class of exception.
 - An exception with no `error` block leaves the framework, and the
   `after` filters do not run. An exception of an `after` filter goes to
@@ -71,6 +81,36 @@ build/fluxpinel examples/spinatra/bin/blog.rb examples/spinatra/requests.txt
 
 The 3 commands print the same lines. Spinel compiles all of the app, so
 the binary has no interpreter.
+
+## The classic style
+
+`site.rb` is an app at the top level of a file, with settings:
+
+```ruby
+set :title, "My Blog"
+enable :footer
+
+get("/") { "welcome to #{settings.title}" }
+```
+
+`bin/serve.rb` loads the app at each run, so a change of the app needs
+no build:
+
+```sh
+ruby examples/spinatra/bin/serve.rb examples/spinatra/site.rb examples/spinatra/requests.txt
+build/xpin compile --select examples/spinatra/bin/serve.rb -o /tmp/serve
+/tmp/serve examples/spinatra/site.rb examples/spinatra/requests.txt
+```
+
+The build gives 2 places to the interpreter: the `load` of the app, and
+the call on `singleton_class` in `set`. Spinel compiles the framework.
+The interpreter runs the app, and it alone has the methods of the
+settings.
+
+- Read a setting in the app only. The compiled part does not find
+  `settings.title`.
+- Add a header with `headers "x-posts" => "3"`. The app cannot write to
+  the Hash of the headers, which the compiled part made.
 
 ## What comes next
 

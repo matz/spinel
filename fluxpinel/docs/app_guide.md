@@ -215,3 +215,28 @@ This rule applies only when you give `--ext-class`.
   with `SPINEL_GC_HEADROOM_KB=32768`. The run time is 6.2 seconds and
   6.9 seconds.
 - A second way is to make fewer objects in the loop over the data.
+
+### 3.11 Read a setting of the run time in code that the interpreter runs
+
+- **Rule.** When a class gets a method from its singleton class at run
+  time, call that method only in a file that the app loads.
+- **Reason.** The build gives a call on `singleton_class` to the
+  interpreter, and the interpreter alone has the new method. The
+  compiled part does not find it, and the call there raises
+  `NoMethodError`.
+- Example: `set :title, "My Blog"` of the `spinatra` example defines
+  `title` on the singleton class of the app. A route in the file that
+  the app loads reads it with `settings.title`.
+
+### 3.12 Change a Hash of the compiled part through a method
+
+- **Rule.** In a file that the app loads, do not write to a Hash that
+  the compiled part made. Call a method of the compiled part that
+  writes.
+- **Reason.** The compiled part keeps such a Hash in a typed form. The
+  interpreter reads a copy of it, and stops at a write.
+- Example: in the `spinatra` example, `headers["x-posts"] = "3"` in a
+  loaded file ends the process with
+  `unsupported Hash#[]= on a typed Hash`. A `rescue` does not catch it.
+  The call `headers "x-posts" => "3"` gives the pair to a method of the
+  framework, which writes the Hash.

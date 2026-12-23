@@ -4,3 +4,4 @@
 logq-errors	../examples/logq	bin/logq.rb	access.log queries/errors.rb	access.log=ruby gen.rb 1000000
 logq-per-row-block	../examples/logq	bin/logq.rb	access.log queries/per_row_block.rb	access.log=ruby gen.rb 1000000
 spinatra-blog	../examples/spinatra	bin/blog.rb	many.txt	many.txt=ruby gen.rb 200000
+spinatra-site	../examples/spinatra	bin/serve.rb	site.rb many.txt	many.txt=ruby gen.rb 200000

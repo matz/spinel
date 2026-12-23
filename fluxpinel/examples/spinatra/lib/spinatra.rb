@@ -102,7 +102,13 @@ module Spinatra
       new(verb, path, query).answer
     end
 
-    attr_reader :params, :request_verb, :request_path, :headers
+    attr_reader :params, :request_verb, :request_path
+
+    # the headers of the answer, after it adds those of the argument
+    def headers(more = nil)
+      more.each { |key, value| @headers[key.to_s] = value.to_s } if more
+      @headers
+    end
 
     def initialize(verb, path, query)
       @request_verb = verb
@@ -149,6 +155,9 @@ module Spinatra
 
     # leaves the route, and the next one that matches takes the request
     def pass = throw(:pass, nil)
+
+    # ends the block with the status 404
+    def not_found = halt(404)
 
     # The after filters run for each request, also after a handler of
     # not_found or error.

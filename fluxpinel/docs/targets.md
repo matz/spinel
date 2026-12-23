@@ -194,20 +194,24 @@ the output of the binary is the same as CRuby (2026-12-17, d0fb732e8c).
 ## 6. Spinatra
 
 - Source: `examples/spinatra`. It is a small web framework in the form
-  of Sinatra, and 2 apps of it (`blog.rb`). The measured app is `Site`,
-  a subclass of the other one.
-- The measured program answers 200,000 requests from a file. It uses no
-  socket.
-- The libraries are the packages of Spinel. The framework of this step
-  uses none.
+  of Sinatra, with apps in 2 styles.
+- Each measured program answers 200,000 requests from a file. It uses
+  no socket.
+- The libraries are the packages of Spinel. The framework of these
+  steps uses none.
 
-Results (2026-12-23, df1fcd1db0):
+### 6.1 The modular style: all of the app is compiled
+
+The app is a subclass of `Spinatra::Base` (`blog.rb`, the class
+`Site`), and the main requires it (`bin/blog.rb`).
+
+Results (2026-12-23, ba1eddd405):
 
 | Form     | Output         | Run             | Build  | What the interpreter runs |
 |----------|----------------|-----------------|--------|---------------------------|
-| `cruby`  |                | 3.20 s, 15 MB   |        |                           |
-| `interp` | same as CRuby  | 20.92 s, 13 MB  |        | all of the app            |
-| `select` | same as CRuby  | 1.05 s, 4 MB    | 3 s    | nothing                   |
+| `cruby`  |                | 3.30 s, 15 MB   |        |                           |
+| `interp` | same as CRuby  | 22.84 s, 13 MB  |        | all of the app            |
+| `select` | same as CRuby  | 1.18 s, 4 MB    | 3 s    | nothing                   |
 
 `spinel` compiles all of the app of this step, so the binary of the
 `select` form has no interpreter. The step has these parts of Sinatra:
@@ -218,27 +222,68 @@ Results (2026-12-23, df1fcd1db0):
 - `not_found`, and `error` for a class of exception
 - a subclass of an app
 
-An app of this step is a subclass of `Spinatra::Base`. Each block of
-the app runs with `instance_exec` on the object of the request.
+Each block of the app runs with `instance_exec` on the object of the
+request.
+
+### 6.2 The classic style: the program loads the app at each run
+
+The app is a file with `set`, `get` and the other words at the top
+level (`site.rb`). The main loads it (`bin/serve.rb`), so a change of
+the app needs no build. `lib/spinatra/main.rb` has `set` in the way of
+Sinatra: a `define_method` on the singleton class of the app.
+
+Results (2026-12-23, ba1eddd405 with the rule of `singleton_class`):
+
+| Form     | Output         | Run             | Build  | What the interpreter runs |
+|----------|----------------|-----------------|--------|---------------------------|
+| `cruby`  |                | 2.74 s, 15 MB   |        |                           |
+| `interp` | same as CRuby  | 19.44 s, 13 MB  |        | all of the app            |
+| `select` | same as CRuby  | 2.88 s, 15 MB   | 40 s   | 2 places, and the app     |
+
+- The 2 places are the `load` of the app and the call on
+  `singleton_class` in `set`. `spinel` has a singleton class as an
+  object in its fundamental limits (`docs/limitations.md` of Spinel).
+- The compiled part finds the route and runs the filters in their
+  order. The interpreter runs each block of the app, and it reads a
+  setting with `settings.title`.
+- The `select` form takes the time of CRuby, and about 1/7 of the time
+  of the interpreter alone.
+
+Limits that this step shows:
+
+- A block of the loaded app cannot write to the Hash of the headers,
+  which the compiled part made: `headers["x-posts"] = "3"` stops with
+  `unsupported Hash#[]= on a typed Hash`. The app calls
+  `headers "x-posts" => "3"`, as an app of Sinatra does.
+- The compiled part does not read a setting. See the side that calls,
+  below.
+
+### 6.3 The parts of Sinatra that Spinel does not compile
 
 Open problem: the parts of Sinatra that define a method when the app
 starts. The table has the way of Sinatra 4.2.2 (`lib/sinatra/base.rb`)
 for each part, and what `spinel` refuses in a program of 10 to 20
-lines with that way (2026-12-23, df1fcd1db0). For each row, the
-`select` form has no rule, and the interpreter runs all of the
-program. The output is the same as CRuby.
+lines with that way (2026-12-23, df1fcd1db0). The output of each
+program is the same as CRuby.
 
-| Part of Sinatra         | The way of Sinatra                                               | What `spinel` refuses                         |
-|-------------------------|------------------------------------------------------------------|-----------------------------------------------|
-| `set :title, "Blog"`    | `singleton_class.class_eval { define_method(option) { value } }` | `singleton_class`                             |
-| `set :port, 4567`       | `singleton_class.class_eval("def #{name}() #{content}; end")`    | `singleton_class`, ahead of the String        |
-| the block of a route    | `define_method`, `instance_method`, `remove_method`, `bind`      | a `define_method` with a name of the run time |
-| the DSL of the top level | `define_method` in a loop, with a `send` to the app, and `extend` | a `define_method` with a name of the run time |
-| `helpers do ... end`    | `class_eval(&block)`                                             | a `class_eval` with a Proc that has a `def`   |
-| `register do ... end`   | `Module.new(&block)` and `extend`                                | `extend` on an object                         |
-| `Sinatra.new { ... }`   | `Class.new(base)` and `class_eval(&block)`                       | `Class.new` with a superclass in a variable   |
-| `erb :index`            | Tilt runs the template with the object of the request as self    | not probed                                    |
+The last column has the kind of the limit in `docs/limitations.md` of
+Spinel, with the line of the document (2026-12-23). A fundamental
+limit is one that Spinel keeps.
 
+| Part of Sinatra          | The way of Sinatra                                                | What `spinel` refuses                         | Kind of the limit      |
+|--------------------------|-------------------------------------------------------------------|-----------------------------------------------|------------------------|
+| `set :title, "Blog"`     | `singleton_class.class_eval { define_method(option) { value } }`  | `singleton_class`                             | fundamental (line 114) |
+| `set :port, 4567`        | `singleton_class.class_eval("def #{name}() #{content}; end")`     | `singleton_class`, ahead of the String        | fundamental (line 114) |
+| the block of a route     | `define_method`, `instance_method`, `remove_method`, `bind`       | a `define_method` with a name of the run time | fundamental (line 60)  |
+| the DSL of the top level | `define_method` in a loop, with a `send` to the app, and `extend` | a `define_method` with a name of the run time | fundamental (line 60)  |
+| `helpers do ... end`     | `class_eval(&block)`                                              | a `class_eval` with a Proc that has a `def`   | fundamental (line 54)  |
+| `register do ... end`    | `Module.new(&block)` and `extend`                                 | `extend` on an object                         | fundamental (line 96)  |
+| `Sinatra.new { ... }`    | `Class.new(base)` and `class_eval(&block)`                        | `Class.new` with a superclass in a variable   | fundamental (line 68)  |
+| `erb :index`             | Tilt runs the template with the object of the request as self     | not probed                                    |                        |
+
+- The `select` form has a rule for the 2 rows of `set` (section 6.2).
+  For each other row, it has no rule, and the interpreter runs all of
+  the program.
 - An Integer, a Symbol, `true`, `false` or `nil` as the value of `set`
   takes the way with a String. Each other value takes the way with
   `define_method`.
@@ -248,15 +293,17 @@ program. The output is the same as CRuby.
   standard library (`ERB.new(src).result(binding)` in a method of the
   object) stops at `binding`.
 
-The first part is `set`. A probe with the calls of the interpreter API
-written by hand shows 2 sides:
+The first part is `set`. It has 2 sides:
 
-- The side that defines works with the API of today. The statement
-  with `singleton_class` goes to `Fluxpinel.eval_with`, and the
-  interpreter gives the class method to the compiled class.
-  `Fluxpinel.call(App, "port", nil)` then answers the value.
-- The side that calls needs a change of the compiler or the runtime.
-  A compiled `settings.port` calls a method that the interpreter alone
-  has. `spinel` refuses 1 of 5 forms of such a call at build time
-  (`self.class.port` in an instance method). It compiles the other 4
-  forms, and no rule of the `select` form sees them.
+- The side that defines works. The rule of `singleton_class` gives the
+  statement to the interpreter, and the interpreter gives the class
+  method to the compiled class.
+- The side that calls works in code that the interpreter runs
+  (section 6.2). In the compiled part, it needs a change of the
+  compiler or the runtime. A compiled `settings.port` calls a method
+  that the interpreter alone has. `spinel` refuses 1 of 5 forms of
+  such a call at build time (`self.class.port` in an instance method).
+  It compiles the other 4 forms, and no rule of the `select` form sees
+  them. A call of a name that no class has raises `NoMethodError`
+  where it runs, by the design of Spinel (`docs/limitations.md`,
+  line 1258).

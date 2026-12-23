@@ -1127,6 +1127,45 @@ def section_select(checks, root, _prefix, _sources)
            "defines; the send of line 4 stays compiled: #{reason})\n"
     checks << ["select: a send stays compiled with #{title}", st.success? && out.lines.first == want, out + err]
   end
+  # bin/settings.rb: the interpreter runs the call on a singleton class,
+  # with the self and the locals of its place, and the file that it runs
+  # calls the methods of that call.
+  want_settings, = Open3.capture2("ruby", "bin/settings.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "set", "bin/settings.rb", "-o", "settings", dir: dir)
+  places = "xpin: bin/settings.rb:10: the interpreter runs the singleton_class (the compiled part does not see a method that it defines)\n" \
+           "xpin: bin/settings.rb:27: the interpreter runs the load\n" \
+           "xpin: built settings with the interpreter for those 2 places in "
+  checks << ["select: a program with a call on a singleton class", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "settings"), dir: dir)
+  checks << ["select: the interpreter defines the methods of a singleton class, and the file that it runs calls them",
+             st.success? && out == want_settings && err.empty?, out + err]
+  # The call of the interpreter has the whole call on the singleton
+  # class, and the lines of that call.
+  text = File.read(File.join(dir, "set/bin/settings.rb"))
+  given = '    ::Fluxpinel.eval_with(self, "Config", "singleton_class.class_eval do\n      define_method(option) { value }\n' \
+          '      define_method(\"\#{option}?\") { !!value }\n    end", ["option", "value"], [option, value], __FILE__, 10'
+  checks << ["select: the call of the interpreter has the whole call on a singleton class",
+             text.lines(chomp: true).include?(given) && text.lines.size == File.read(File.join(dir, "bin/settings.rb")).lines.size, text]
+  # A call on a singleton class that the rule leaves, and one that is no
+  # place of the rule.
+  left = {
+    "a global variable in its block" =>
+      ["    singleton_class.define_method(option) { $count }\n",
+       "bin/left.rb:3: a singleton_class with the global variable $count in it"],
+    "a Proc of the compiled part" =>
+      ["    body = proc { value }\n    singleton_class.define_method(option, &body)\n",
+       "bin/left.rb:4: a singleton_class with the local body that is a Proc of the compiled part"],
+    "no call on it" =>
+      ["    s = singleton_class\n    s.define_method(option) { value }\n",
+       "bin/left.rb:3: a singleton_class that is a value"]
+  }
+  left.each do |title, (body, reason)|
+    text = "class Left\n  def self.set(option, value)\n#{body}  end\n  set(ARGV.empty? ? \"a\" : \"b\", 1)\nend\n"
+    at = project(root, "select", "bin/left.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
+    checks << ["select: the rule leaves a call on a singleton class with #{title}",
+               st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
+  end
 end
 
 # The sections in threads, and their checks in the order of the list.

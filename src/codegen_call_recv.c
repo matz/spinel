@@ -662,6 +662,14 @@ void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, B
 static TyKind emit_product_operand(Compiler *c, int node, TyKind at, Buf *b) {
   int def = -1;
   TyKind k = obj_container_conv(c, node, at, "to_ary", &def);
+  /* (a to_ary a run-time condition made: converted at run time, through the hook that tests the flag) */
+  if (k != TY_UNKNOWN && def >= 0) {
+    int cmi = call_target(c, -1, def, "to_ary", CT_METHODS, NULL);
+    if (cmi >= 0 && c->scopes[cmi].def_node >= 0 && nt_int(c->nt, c->scopes[cmi].def_node, "cond_conv_read", -1) >= 0) {
+      buf_puts(b, "sp_poly_set_operand("); emit_boxed(c, node, b); buf_puts(b, ")");
+      return TY_POLY_ARRAY;
+    }
+  }
   if (k != TY_UNKNOWN) { emit_obj_container_conv(c, node, def, "to_ary", b); return k; }
   /* a boxed operand is an Array only at run time: taken as one, or the
      implicit-conversion TypeError CRuby raises for anything else (a String,

@@ -9898,7 +9898,10 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
           if (ty_is_object(kat)) {
             int aci = ty_object_class(kat), ami = cplan_implied_target(c, id, argv[0], aci, "to_ary", 0, NULL);
             if (ami < 0) ami = cplan_implied_target(c, id, argv[0], aci, "to_a", 0, NULL);
-            if (ami >= 0) { *out = (TyKind)c->scopes[ami].ret; return 1; }
+            if (ami >= 0) {
+              *out = c->scopes[ami].def_node >= 0 && nt_int(nt, c->scopes[ami].def_node, "cond_conv_read", -1) >= 0 ? TY_POLY_ARRAY : (TyKind)c->scopes[ami].ret;
+              return 1;
+            }
           }
         }
       }
@@ -10087,7 +10090,8 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
          (a method with a parameter is called by the runtime's hook: a poly Array) */
       if (ami2 >= 0) {
         TyKind r = (TyKind)c->scopes[ami2].ret;
-        *out = c->scopes[ami2].nparams == 0 && ty_is_array(r) ? r : TY_POLY_ARRAY;
+        int cnd = c->scopes[ami2].def_node >= 0 && nt_int(nt, c->scopes[ami2].def_node, "cond_conv_read", -1) >= 0;   /* (the hook's, which may keep the object) */
+        *out = c->scopes[ami2].nparams == 0 && ty_is_array(r) && !cnd ? r : TY_POLY_ARRAY;
         return 1;
       }
     }

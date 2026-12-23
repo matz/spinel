@@ -17520,7 +17520,15 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
         buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
       continue;
     }
-    buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); return ", i);
+    int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
+    buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); ", i);
+    if (flag >= 0) {
+      /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
+      buf_puts(b, "if (!(");
+      emit_cond(c, flag, b);
+      buf_puts(b, ")) return sp_box_nil(); ");
+    }
+    buf_puts(b, "return ");
     emit_obj_to_ary_call(c, mi, defc, "v", b);
     buf_puts(b, ";\n");
   }

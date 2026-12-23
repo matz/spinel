@@ -73,8 +73,11 @@ static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return fx_try_convert_call(argc, argv, "to_ary", "Array", fx_is_array, out);
   if (!k || k->cls_id >= 0 || strcmp(k->name, "Array") || !FX_IS("new")) return 0;
   if (argc > 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..2)", argc));
-  if (argc == 1 && fx_is_array(argv[0])) {
-    *out = sp_box_poly_array(sp_PolyArray_dup(sp_poly_to_poly_array(argv[0])));
+  /* (an object with a to_ary is an Array here, ahead of a size) */
+  sp_RbVal from = argc == 1 && !fx_is_integer(argv[0]) ? fx_try_convert_by(argv[0], "to_ary", "Array", fx_is_array) : sp_box_nil();
+  if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+  if (from.tag != SP_TAG_NIL) {
+    *out = sp_box_poly_array(sp_PolyArray_dup(sp_poly_to_poly_array(from)));
     return 1;
   }
   sp_PolyArray *a = sp_PolyArray_new();

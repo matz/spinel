@@ -4274,6 +4274,9 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
   /* and a Hash subclass instance boxed as its Hash, Hash's */
   if (sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && sp_bsub_cls_fn(v) >= 0)
     cn = "Hash";
+  /* and a Time subclass instance boxed as its Time, Time's */
+  if (sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && sp_bsub_cls_fn(v) >= 0)
+    cn = "Time";
   if (strcmp(cn, "Array") == 0)
     return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_array);
   if (strcmp(cn, "Hash") == 0)

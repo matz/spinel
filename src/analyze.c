@@ -17473,6 +17473,29 @@ static int enum_stream_unrename(Compiler *c) {
   return changed;
 }
 
+/* An each_entry the rename in desugar_enum_named_call made each, whose
+   receiver a later round widened to a boxed value, while the program
+   defines each_entry on a builtin class that value can be (`class Array;
+   def each_entry`): the boxed walk the name each takes never reaches that
+   method, so the call takes back the name it was written with and the
+   dispatch picks the program's method or the builtin by the value's class.
+   1 if any did. */
+static int each_entry_unrename(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, own = -1;
+  for (int id = an_calls_named_first(c, "each"); id >= 0; id = an_calls_named_next(id)) {
+    const char *wn = nt_str(nt, id, "written_name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!wn || !sp_streq(wn, "each_entry") || recv < 0) continue;
+    if (infer_type(c, recv) != TY_POLY) continue;
+    if (own < 0) own = an_poly_builtin_owner(c, id, "each_entry") >= 0;
+    if (!own) return changed;
+    nt_node_set_str(nt, id, "name", "each_entry");
+    changed = 1;
+  }
+  return changed;
+}
+
 /* An Enumerable method on a Struct whose each the program writes runs
    that each; the lowerings of these calls read the members as Struct's own
    each yields them, so the call is refused. Struct's own to_a, to_h, select
@@ -17497,7 +17520,7 @@ static void refuse_struct_enum_by_own_each(Compiler *c, int id, const char *nm, 
 
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = enum_stream_unrename(c) | enum_copy_each_bind(c);
+  int changed = enum_stream_unrename(c) | each_entry_unrename(c) | enum_copy_each_bind(c);
   int n0 = nt->count;
   ANameHash *enum_user_names = NULL;
   int ncands = 0;

@@ -14568,6 +14568,7 @@ static int widen_hash_sources(Compiler *c, int v) {
    hashes the argument's slot is built from, and the slot, where every write
    of it can be followed (widen_hash_sources); a parameter widens as the
    callee's did, for its own callers. Returns 1 on a change. */
+static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
 static int widen_arg_hash(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   arg = value_node_or_self(nt, arg);   /* `(a; {k: 1})` is the literal */
@@ -14581,7 +14582,15 @@ static int widen_arg_hash(Compiler *c, int arg) {
     const char *an = nt_str(nt, arg, "name");
     Scope *asc = an ? comp_scope_of(c, arg) : NULL;
     LocalVar *al = asc ? scope_local(asc, an) : NULL;
-    if (!al || al->is_block_param || !ty_is_hash(al->type) || al->type == TY_POLY_POLY_HASH) return 0;
+    if (!al || !ty_is_hash(al->type) || al->type == TY_POLY_POLY_HASH) return 0;
+    /* a block parameter (`{a: 1}.tap { |t| u = t; t = u; t.merge!("k" => 2) }`): the Hash its iterator binds it
+       to and what the sites that bind it pass there, as widen_arg_array follows an Array's; left alone, the
+       receiver kept its Symbol keys and the store raised TypeError */
+    if (al->is_block_param) {
+      if (al->rbs_seeded) return 0;
+      return widen_iter_param_hashes(c, asc, an, TY_POLY, TY_POLY, 0) |
+             widen_block_param_hash_args(c, asc, an, TY_POLY, TY_POLY, 0);
+    }
     if (al->is_param) {
       if (al->rbs_seeded) return 0;
       lv_set_type(al, TY_POLY_POLY_HASH); al->push_widened = 1;

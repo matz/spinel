@@ -316,10 +316,10 @@ static const char *fx_bt_label(const FxTrace *t) {
    which the entry below has. Answers the depth to give back at the return
    (fx_bt_builtin_exit); a raise leaves the entry to the landing.
 
-   The fast path of the operators (fx_fast_call) makes no entry, so
-   `Integer#/` is not in a backtrace. The frames that CRuby shows for the
-   inside of a builtin method (`Array#each` under `Enumerable#sort_by`)
-   are not there either. */
+   The fast path of the operators (fx_fast_call) makes no entry; a division
+   by 0 leaves that path, so `Integer#/` is in the backtrace of its error.
+   The frames that CRuby shows for the inside of a builtin method
+   (`Array#each` under `Enumerable#sort_by`) are not there. */
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton) {
   int d = fx_frame_enter(++L.serial);
   FxFrameStack *s = fx_fs();

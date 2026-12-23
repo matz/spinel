@@ -367,11 +367,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`fx_bt_builtin_enter`): the backtrace has `Array#each` and
   `Kernel#Integer` where CRuby has them, named by the class or module
   that owns the method in CRuby (`fx_rs_owner`). A method of Enumerable
-  with a block has the `each` of its receiver above it. Two kinds of
-  lines of CRuby are not there: the
-  operators of the fast path (`Integer#/`), which make no record, and the
+  with a block has the `each` of its receiver above it. The operators of
+  the fast path make no record. A division of Integers by 0 leaves the
+  fast path, so the error of `a / 0` has the line `Integer#/`. The
   methods that CRuby calls inside a builtin method (`File#initialize`
-  under `IO.open`). The main program runs under
+  under `IO.open`) have no line. The main program runs under
   a handler (`fx_run_main_source`) that gives an uncaught exception its
   backtrace and raises it again, with `sp_bt_enabled` set, so the report
   of the runtime prints the frames as CRuby does.
@@ -2926,8 +2926,7 @@ A script does not replace a method that AOT code calls directly (section
    of `test/irb`.
 3. **The differences that the sessions leave out.** Each one needs a
    decision:
-   - A backtrace has no line for an operator of the fast path
-     (`'Integer#/'`), and none for the methods that CRuby calls inside a
+   - A backtrace has no line for the methods that CRuby calls inside a
      builtin method (section 3.3.2).
    - An error in the input of IRB has no mark under its source. The IRB
      of CRuby 4.1 keeps the lines of its input (`RubyVM.keep_script_lines`)

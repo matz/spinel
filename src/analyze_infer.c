@@ -4842,6 +4842,53 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   }
   return any;
 }
+/* The names a class of the program answers other than by a def, which the scopes' own index has: its accessors on either
+   side (a writer by its base), its aliases, its prepended links and its native bindings. Built once and built again when
+   a class, an alias, an accessor or a binding has been added since (sga_index's stamps, and the bindings' count). */
+static ANameHash g_pdn_names, g_pdn_writers;
+static void pdn_index(Compiler *c) {
+  static const Compiler *at; static const NodeTable *at_nt; static unsigned gen, shape; static int ncls = -1, nnat = -1;
+  if (at == c && at_nt == c->nt && gen == comp_table_gen && shape == comp_class_shape_gen() && ncls == c->nclasses &&
+      nnat == c->n_native_methods) return;
+  anh_free(&g_pdn_names); memset(&g_pdn_names, 0, sizeof g_pdn_names);
+  anh_free(&g_pdn_writers); memset(&g_pdn_writers, 0, sizeof g_pdn_writers);
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    const struct { char **v; int n; ANameHash *to; } set[] = {
+      { ci->readers, ci->nreaders, &g_pdn_names }, { ci->sg_readers, ci->nsg_readers, &g_pdn_names },
+      { ci->alias_new, ci->naliases, &g_pdn_names }, { ci->prep_from, ci->nprep_chain, &g_pdn_names },
+      { ci->sg_civ, ci->nsg_civ, &g_pdn_names }, { ci->sg_civ, ci->nsg_civ, &g_pdn_writers },
+      { ci->writers, ci->nwriters, &g_pdn_writers }, { ci->sg_writers, ci->nsg_writers, &g_pdn_writers } };
+    for (size_t q = 0; q < sizeof set / sizeof *set; q++)
+      for (int i = 0; i < set[q].n; i++)
+        if (set[q].v[i] && !anh_has(set[q].to, set[q].v[i])) anh_add(set[q].to, set[q].v[i]);
+  }
+  for (int i = 0; i < c->n_native_methods; i++) {
+    const char *nm = c->native_methods[i].name;
+    if (nm && !anh_has(&g_pdn_names, nm)) anh_add(&g_pdn_names, nm);
+  }
+  at = c; at_nt = c->nt; gen = comp_table_gen; shape = comp_class_shape_gen(); ncls = c->nclasses; nnat = c->n_native_methods;
+}
+/* Does the program define name anywhere: a method, attribute or native binding of a class on either side, a top-level
+   def, or an alias, a builtin's among them? */
+static int program_defines_name(Compiler *c, const char *name) {
+  if (an_scopes_named_first(c, name) >= 0) return 1;
+  const char *base = setter_base(name);
+  pdn_index(c);
+  return anh_has(&g_pdn_names, name) || (base && anh_has(&g_pdn_writers, base));
+}
+/* A name alone (`n`) that nothing in the program or CRuby defines raises NameError on every self that no method_missing
+   answers for, those cplan_bare_misses cannot list among them: a top-level def's, or a block's that a method may run on
+   another. It is the raise's placeholder, nil boxed, as an_bare_type types the listed ones, so `n + 1` is a boxed
+   operand and not one of no type, which stopped the C build in an Integer slot. */
+static int undefined_name_raises(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (an_builtin_only || g_infer_optimistic || !name || nt_kind(nt, id) != NK_CallNode || !nt_vcall(nt, id)) return 0;
+  /* (a top-level def another object runs has its self written, `self.n`) */
+  int recv = nt_ref(nt, id, "receiver");
+  return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !core_method_name_any(name) && !program_defines_name(c, name);
+}
 
 static int poly_kind_row_call(Compiler *c, int id);
 /* A boxed receiver's Class value answers what the builtin Module and Class
@@ -4986,6 +5033,7 @@ TyKind infer_call(Compiler *c, int id) {
   if (t == TY_UNKNOWN && builtin_count_refused_boxed(c, id)) return TY_POLY;
   if (t == TY_UNKNOWN && poly_kind_row_call(c, id)) return TY_POLY;
   if (t == TY_UNKNOWN && poly_cls_value_answers(c, id)) return TY_POLY;
+  if (t == TY_UNKNOWN && undefined_name_raises(c, id)) return TY_POLY;
   /* an Enumerable walk with a literal block on a boxed receiver that nothing
      above typed (`h = Hash.new(0)` that no store typed, filled through a
      tap's block parameter): the emitter drives the block through the

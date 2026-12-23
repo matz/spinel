@@ -1,0 +1,28 @@
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for an instance of Integer
+[1, 2]
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+NameError: undefined local variable or method 'n' for main
+eval 1
+NameError: undefined local variable or method 'n' for main
+eval 9
+NameError: undefined local variable or method 'n' for main
+eval false
+:skipped
+"nil"
+"rescued"
+undefined local variable or method 'n' for class Box
+NameError: undefined local variable or method 'n' for an instance of Box
+NameError: undefined local variable or method 'n' for class Box
+5
+NameError: undefined local variable or method 'n' for main

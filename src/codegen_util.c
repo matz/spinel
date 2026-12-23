@@ -1297,6 +1297,12 @@ int codegen_file_prefix_map(const char *spec) {
   g_fpm_n++;
   return 1;
 }
+int codegen_file_prefix_map_at(int i, const char **old_p, const char **new_p) {
+  if (i < 0 || i >= g_fpm_n) return 0;
+  *old_p = g_fpm[i].old_p;
+  *new_p = g_fpm[i].new_p;
+  return 1;
+}
 const char *codegen_out_path(const char *path, char *buf, size_t sz) {
   if (!path || !g_fpm_n) return path;
   for (int i = g_fpm_n - 1; i >= 0; i--) {

@@ -1418,6 +1418,17 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  { echo "cli-opts-test: FAIL (--file-prefix-map left a path under OLD in the C)"; grep -nF "$$fr" "$$tmp/fpm1.c" | sed -n 1,3p; ok=0; }; \
 	if $(SPINEL) --file-prefix-map=noequals "$$fr/main.rb" -c -o "$$tmp/fpm2.c" >/dev/null 2>&1; then \
 	  echo "cli-opts-test: FAIL (--file-prefix-map without OLD=NEW was accepted)"; ok=0; fi; \
+	for d in a bbbbbbbb; do mkdir -p "$$tmp/fpmr/$$d/p"; \
+	  printf 'require "date"\nrequire_relative "h"\np Date.new(2024, 1, 2).to_s, __FILE__, __dir__, H.at, proc {}.source_location\n' > "$$tmp/fpmr/$$d/p/main.rb"; \
+	  printf 'module H\n  def self.at = [__FILE__, __LINE__]\nend\n' > "$$tmp/fpmr/$$d/p/h.rb"; done; \
+	fra=$$(cd "$$tmp/fpmr/a/p" && pwd -P); frb=$$(cd "$$tmp/fpmr/bbbbbbbb/p" && pwd -P); \
+	for g in "" --debug; do \
+	  for d in a b; do if [ $$d = a ] ; then r=$$fra; else r=$$frb; fi; \
+	    (cd "$$r" && $(CURDIR)/$(SPINEL) $$g --file-prefix-map "$$r=/src" --file-prefix-map "$(CURDIR)=/spinel" "$$r/main.rb" -c -o "$$tmp/fpmr/$$d.c" >/dev/null 2>&1 && \
+	     $(CURDIR)/$(SPINEL) $$g --file-prefix-map "$$r=/src" --file-prefix-map "$(CURDIR)=/spinel" "$$r/main.rb" -o "$$tmp/fpmr/$$d.bin" >/dev/null 2>&1); done; \
+	  cmp -s "$$tmp/fpmr/a.c" "$$tmp/fpmr/b.c" && cmp -s "$$tmp/fpmr/a.bin" "$$tmp/fpmr/b.bin" && \
+	    ! grep -qF "$(CURDIR)" "$$tmp/fpmr/a.c" && ! grep -qF "$$tmp" "$$tmp/fpmr/a.bin" || \
+	    { echo "cli-opts-test: FAIL (a program built from two directories under --file-prefix-map $$g gave other bytes, or a path under OLD)"; ok=0; }; done; \
 	mkdir -p "$$tmp/vgem/lib/vgem"; root=$$(cd "$$tmp/vgem" && pwd -P); \
 	printf 'a\000b' > "$$root/data"; echo old > "$$root/live"; \
 	printf 'module VGem\n  TEXT = File.read(File.expand_path("../../data", __dir__))\nend\n' > "$$root/lib/vgem/text.rb"; \

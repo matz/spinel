@@ -187,6 +187,12 @@ static int proc_id(void) {
 }
 
 /* Build "<tmpdir>/spinel_<tag>_<pid>_<n><ext>" into `out`. */
+/* The directory the generated C is written in under --file-prefix-map (empty for none), removed at exit once the
+   C in it is */
+static char g_c_tmp_dir[4096];
+static void c_tmp_dir_remove(void) {
+  if (g_c_tmp_dir[0]) rmdir(g_c_tmp_dir);
+}
 static void make_temp_path(char *out, size_t sz, const char *tag, int n, const char *ext) {
   snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
 }
@@ -1978,6 +1984,23 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   s_add(cmd, ov_define); s_add(cmd, " ");
   if (o->want_g) s_add(cmd, "-g ");
   if (o->profile) s_add(cmd, "-fno-omit-frame-pointer ");
+  /* --file-prefix-map reaches the C compiler too: the debug info's directories and the headers' __FILE__; and the
+     directory of the generated C, a temporary one (g_c_tmp_dir), is "." there, so two builds of a program are the
+     same bytes */
+  const char *fpm_old, *fpm_new;
+  for (int i = 0; codegen_file_prefix_map_at(i, &fpm_old, &fpm_new); i++) {
+    Str fa = {0};
+    s_add(&fa, "-ffile-prefix-map="); s_add(&fa, fpm_old); s_add(&fa, "="); s_add(&fa, fpm_new);
+    s_add_arg(cmd, fa.p);
+    bi_put(bi, "cflag", fa.p);
+    free(fa.p);
+    if (i == 0 && g_c_tmp_dir[0]) {
+      Str ca = {0};
+      s_add(&ca, "-ffile-prefix-map="); s_add(&ca, g_c_tmp_dir); s_add(&ca, "=.");
+      s_add_arg(cmd, ca.p);
+      free(ca.p);
+    }
+  }
   *cc_src_at = cmd->p ? strlen(cmd->p) : 0;   /* the flags before the source */
   s_add_arg(cmd, c_path);
   *cc_src_end = cmd->p ? strlen(cmd->p) : 0;
@@ -2626,6 +2649,17 @@ int main(int argc, char **argv) {
   else {
     make_temp_path(c_path, sizeof c_path, "out", 0, ".c");
     c_is_temp = 1;
+    /* (with --file-prefix-map, a directory of its own and the program's name, which the map then makes ".": the
+       temporary name is no part of what the C compiler records, as a debug build's line table) */
+    const char *fpm_o, *fpm_n;
+    if (codegen_file_prefix_map_at(0, &fpm_o, &fpm_n)) {
+      snprintf(g_c_tmp_dir, sizeof g_c_tmp_dir, "%s%cspinel_c_XXXXXX", sp_driver_temp_dir(), PATH_SEP);
+      if (mkdtemp(g_c_tmp_dir)) {
+        snprintf(c_path, sizeof c_path, "%s%c%s.c", g_c_tmp_dir, PATH_SEP, basename);
+        atexit(c_tmp_dir_remove);
+      }
+      else g_c_tmp_dir[0] = 0;
+    }
   }
   if (o.c_only && !inc_flags.on && refuse_overwrite(c_path)) { free(csrc); return 1; }
   double tm_wr = sp_timing_now();

@@ -38891,6 +38891,15 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
      answer of them, which the emitter writes, so each replaced version an arm names is kept and
      none a direct call or a left-out arm does not */
   const char *nm0 = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  /* (a send on an object reaches a top-level def, whose entry is no version of the object's classes) */
+  if (nm0 && ct_version_marked(c, nm0) && nt_ref(nt, id, "receiver") >= 0) {
+    int mi = cplan_user_fresh(c, id).mi;
+    if (mi >= 0 && c->scopes[mi].class_id < 0 && c->scopes[mi].entry != ENTRY_NONE) {
+      char mark[24];
+      snprintf(mark, sizeof mark, "\x01%d", mi);
+      cr_add_name(out, n, cap, mark);
+    }
+  }
   if (nm0 && !is_new_name(nm0) && ct_version_marked(c, nm0)) {
     int *ak = NULL, *am = NULL, argc0 = 0;
     (void)call_args(nt, id, &argc0);

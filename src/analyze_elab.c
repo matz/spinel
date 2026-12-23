@@ -17674,6 +17674,15 @@ int elab_chain_vis_word(Compiler *c, int cls, const char *name) {
   }
   return 0;
 }
+int elab_main_always_private(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, LR_MAIN, 0, name, 0) : NULL;
+  int core[] = { comp_core_class(c, CORE_OBJECT), comp_core_class(c, CORE_KERNEL) };
+  if (!h || !h->n || elab_method_vis_unplaced(c, name)) return 0;
+  for (int k = 0; k < 2; k++) if (core[k] >= 0 && elab_history_vis_word(c, core[k], 0, name)) return 0;
+  for (int j = 0; j < h->n; j++) if (h->v[j].vis != SP_VIS_PRIVATE) return 0;
+  return 1;
+}
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;

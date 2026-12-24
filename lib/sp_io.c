@@ -1464,6 +1464,12 @@ static int sp_sock_read_answers_now(int fd) {
    for one that waits up to n tenths; -1 for a handle that is no such
    terminal. */
 static int sp_io_tty_poll_vtime(int fd) {
+/* the flag of a control list cut short; WASI's sockets carry none */
+#ifdef MSG_CTRUNC
+#define SP_MSG_CTRUNC MSG_CTRUNC
+#else
+#define SP_MSG_CTRUNC 0
+#endif
 #if defined(__wasi__) || defined(_WIN32)
   (void)fd; return -1;
 #else
@@ -6649,7 +6655,7 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
       }
       /* (room left beside a truncated list is the descriptor limit's doing,
          which no longer buffer helps) */
-      if (grow_ctl && (rflags & MSG_CTRUNC) && !(clen > CTL_ROOM && got_ctl < clen - CTL_ROOM) &&
+      if (grow_ctl && (rflags & SP_MSG_CTRUNC) && !(clen > CTL_ROOM && got_ctl < clen - CTL_ROOM) &&
           clen <= SP_IO_STR_MAX_LEN / 4) {
         clen *= 2;
         ctl = NULL;

@@ -1,0 +1,7 @@
+[:nope, [1, "a"], Integer]
+[:nope, [], NilClass]
+[:nope, [[2], 3.5], Array]
+[:floor, [1]]
+[:round, [2]]
+[:floor, [1]]
+[:round, [2]]

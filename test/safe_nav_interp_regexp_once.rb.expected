@@ -1,0 +1,43 @@
+interp a
+"bxnxnx"
+interp a
+"bxnana"
+interp a
+"bynyny"
+interp a
+"bynana"
+interp a
+"bznznz"
+interp a
+["a", "a", "a"]
+interp n
+["ba", "a", "a"]
+interp n
+2
+interp n
+4
+interp n
+true
+interp n
+#<MatchData "n">
+interp n
+["ba", "n", "ana"]
+interp n.
+3
+"na"
+interp b
+true
+interp a
+"bonono"
+interp o
+"banono"
+interp a
+interp a
+"bxnxnx"
+"bxnana"
+interp a
+interp a
+"bxnxnx"
+"bxnana"
+nil
+nil

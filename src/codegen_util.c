@@ -2322,6 +2322,9 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   int ri = re_lit_index(c, nid);
   if (ri >= 0) { buf_printf(b, "%s", re_pat_name(ri)); return 1; }
   NodeKind k = nt_kind(c->nt, nid);
+  /* one a `&.` guard ran into its temp: its `#{}` does not run again */
+  int ran = k == NK_InterpolatedRegularExpressionNode ? ran_first_temp_of(nid) : -1;
+  if (ran >= 0) { buf_printf(b, "_t%d", ran); return 1; }
   if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(c->nt, nid) & NT_RE_ONCE)) {
     /* `/#{x}/o`: interpolated and compiled the first time it runs, the same
        Regexp every time after, as CRuby's once flag does (the pattern is

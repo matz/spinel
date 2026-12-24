@@ -13466,7 +13466,8 @@ static size_t boxed_pointer_end(const char *s) {
 static int reopen_recv_held_after(Compiler *c, Scope *m, int recv, int boxed, int n) {
   TyKind rt = boxed ? TY_POLY : repr_as_ty(c, recv);
   if (!(boxed || rt == TY_POLY || needs_root(rt) || comp_ty_value_obj(c, rt))) return 0;
-  if (!operand_may_allocate(c, recv)) return 0;
+  /* (a Rational, a Complex or a Range that a variable or a literal holds as a struct is boxed into a new cell) */
+  if (!operand_may_allocate(c, recv) && !(boxed && repr_box_allocates(c, repr_of(c, recv)))) return 0;
   if (m->rest_idx >= 0) return 1;
   for (int i = 0; m->pdefault && i < m->nparams; i++) {
     int d = m->pdefault[i];

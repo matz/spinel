@@ -17895,7 +17895,9 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
   if (enum_hook_skips(c, cid)) return 0;
   if (!comp_enum_reaches(c, cid)) return 0;
-  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
+  /* (the one that knows the class's size, for each_slice's and each_cons's) */
+  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_win_enum#each");
+  if (h.mi < 0) h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
   if (h.mi < 0) return 0;
   int mi = h.mi, defc = h.def_class;
   TyKind mret = (TyKind)c->scopes[mi].ret;

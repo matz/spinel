@@ -23086,6 +23086,7 @@ static int ene_int_count(Compiler *c, int id, int depth) {
    query. Neither creating nor consuming the generator calls size. */
 int an_range_size_args(NodeTable *nt, int recv) {
   int size = ast_call(nt, recv, "size", -1);
+  if (nt_kind(nt, recv) == NK_SelfNode) nt_set_ignore_visibility(nt, size, 1);   /* (a private size answers too) */
   int block = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, block, "body", ast_stmts(nt, &size, 1));
   int callback = ast_builtin_lambda(nt, block);

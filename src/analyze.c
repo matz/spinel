@@ -7666,8 +7666,9 @@ static void synth_to_enum_generators(Compiler *c) {
     tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
 
-  for (int kk = 0; kk < 2 * ntr + (range_def >= 0); kk++) {
-    int k = kk / 2, sized = kk % 2, range_walk = k == ntr;
+  int windows = an_calls_named_first(c, "each_slice") >= 0 || an_calls_named_first(c, "each_cons") >= 0;
+  for (int kk = 0; kk < 3 * ntr + (range_def >= 0); kk++) {
+    int k = kk / 3, sized = kk % 3 == 1, win = kk % 3 == 2, range_walk = k == ntr;
     int ci = range_walk ? range : tc[k];
     int source_def = range_walk ? range_def : tdef[k];
     const char *m = range_walk ? "each" : tm[k];
@@ -7681,9 +7682,17 @@ static void synth_to_enum_generators(Compiler *c) {
       for (int j = 0; j < nsz && !want; j++) want = sp_streq(szn[j], m);
       if (!want) continue;
     }
+    /* the third, `__to_win_enum#each`, for a blockless each_slice or
+       each_cons on a class with a size of its own: Enumerator.new(-> { size }),
+       which the windows are counted from (enum_source_helper). to_enum(:each)
+       itself has no size. */
+    if (win) {
+      int sz = windows && ci >= 0 && sp_streq(m, "each") && !c->classes[ci].is_struct ? call_target(c, -1, ci, "size", CT_METHODS, NULL) : -1;
+      if (sz < 0 || c->scopes[sz].nrequired > 0) continue;
+    }
     char hname[160]; snprintf(hname, sizeof hname, range_walk ? "__to_range_walk#%s" :
-                              sized ? "__to_sized_enum#%s" : "__to_enum#%s", m);
-    if ((sized || range_walk) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
+                              sized ? "__to_sized_enum#%s" : win ? "__to_win_enum#%s" : "__to_enum#%s", m);
+    if ((sized || win || range_walk) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
 
     int fyield = te_yield_step(nt);
     /* inner block: m { |*__ev| __ey.yield(*__ev) } */
@@ -7734,7 +7743,7 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
-    if (range_walk) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
+    if (range_walk || win) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     int mbody = te_stmts1(nt, enumnew);
 
@@ -17691,6 +17700,7 @@ static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, cons
             /* ...and a program receiver's `to_enum(:m)` helper is m itself, whose
                block form returns what Enumerator#each returns */
             else if (strncmp(ern, "__to_enum#", 10) == 0) ern += 10;
+            else if (strncmp(ern, "__to_win_enum#", 14) == 0) ern += 14;
             /* ...but a program's own method that takes no block (`def en =
                [1, 2].each`) answers an Enumerator of something else: given
                the block it would ignore it, so the Enumerator's each runs */
@@ -18461,6 +18471,9 @@ static int enum_gen_reads_only(const NodeTable *nt, int id, const char *nm) {
    on demand. Share this choice between object and reopened Range calls. */
 static const char *enum_source_helper(Compiler *c, int id, int cid, const char *nm) {
   const NodeTable *nt = c->nt;
+  if (is_each_window(nm) && enum_gen_reads_only(nt, id, nm) &&
+      call_target(c, id, cid, "__to_win_enum#each", CT_METHODS, NULL) >= 0)
+    return "__to_win_enum#each";
   if ((sp_streq(nm, "first") || sp_streq(nm, "take") || sp_streq(nm, "lazy") ||
        (is_find_or_take_while(nm) && nt_ref(nt, id, "block") >= 0) ||
        (is_membership_alias(nm) && nt_ref(nt, id, "block") < 0) ||
@@ -21633,7 +21646,7 @@ static int te_value_leaf(const TeCtx *x, int n) {
       if (strncmp(cn, "each", 4) == 0 || sp_streq(cn, "times") || sp_streq(cn, "upto") ||
           sp_streq(cn, "downto") || sp_streq(cn, "step") || sp_streq(cn, "loop")) return 0;
       /* nor is the guard's own Enumerator a value of the block form */
-      if (sp_streq(cn, "to_enum") || sp_streq(cn, "enum_for") || strncmp(cn, "__to_enum#", 10) == 0)
+      if (sp_streq(cn, "to_enum") || sp_streq(cn, "enum_for") || strncmp(cn, "__to_enum#", 10) == 0 || strncmp(cn, "__to_win_enum#", 14) == 0)
         return 0;
       /* `return self.dup`, `return clone`: the receiver's class is the each-like idiom's self */
       if (x->cls >= 0 && infer_type(x->c, n) == ty_object(x->cls)) return 0;

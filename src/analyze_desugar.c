@@ -50401,16 +50401,19 @@ static int cvce_param_shared(Compiler *c, NodeTable *nt, int id, int x) {
   return 0;
 }
 /* Make call `id` `(raise unless Module === r; r.to ...)`, so the test runs
-   ahead of what the call binds. The receiver is read twice: a variable. */
-static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to, int shared) {
-  int base = nt->count;
+   ahead of what the call binds. The receiver is read twice: a variable, which
+   the npre writes in pre (new nodes, the oldest first) may set ahead. */
+static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to, int shared, const int *pre, int npre) {
+  int base = npre ? pre[0] : nt->count;
   int g = cvce_module_guard(c, nt, id, nt_str(nt, id, "name"), nt_ref(nt, id, "receiver"));
   int call = fwd_new_node_like(nt, id, "CallNode");
   fwd_move_call(c, id, call, "ParenthesesNode");
   nt_node_set_str(nt, call, "name", to);
   if (!shared) nt_node_set_int(nt, call, "ie_on_module", 1);   /* (the test ahead of it: ie_untraced_site) */
-  int body[2] = { g, call };
-  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  int body[4], nb = 0;
+  for (int i = 0; i < npre && i < 2; i++) body[nb++] = pre[i];
+  body[nb++] = g; body[nb++] = call;
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, nb));
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   for (int j = base; j < nt->count; j++)
     if (line > 0 && nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
@@ -50452,9 +50455,25 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
   if (xt != TY_PROC && xt != TY_POLY) return 0;
   if (rt == TY_CLASS) { cvce_rename(nt, id, to); return 1; }
   NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
-  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
-      (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
-  cvce_guard_ahead(c, nt, id, to, shared);
+  /* (`[K, 1][0].class_eval(&hooks[0])`: a receiver and then a Proc that are no variables run once, into locals the
+     test and the call read) */
+  int hold[2] = { rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode,
+                  xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode }, w[2], nw = 0;
+  Scope *sc = comp_scope_of(c, id);
+  if ((hold[0] || hold[1]) && !sc) return 0;
+  for (int i = 0; i < 2; i++) {
+    if (!hold[i]) continue;
+    char tn[128];
+    snprintf(tn, sizeof tn, "__cvce_%c_%s", i ? 'x' : 'r', comp_node_tag(c, id));
+    w[nw] = ast_lvar_write(nt, tn, i ? x : r);
+    nt_node_set_int(nt, w[nw++], "depth", 0);
+    int rd = ast_lvar_read(nt, tn);
+    nt_node_set_int(nt, rd, "depth", 0);
+    scope_local_intern(sc, tn);
+    if (i) nt_node_set_ref(nt, nt_ref(nt, id, "block"), "expression", rd);
+    else nt_node_set_ref(nt, id, "receiver", rd);
+  }
+  cvce_guard_ahead(c, nt, id, to, shared, w, nw);
   return 1;
 }
 static int cvce_cmp_int(const void *a, const void *b) {
@@ -50515,7 +50534,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       if (pp < 0 && proc_defs[strict] < 0) proc_defs[strict] = cvce_proc_may_define(nt, strict);
       if (pp < 0 && proc_defs[strict]) continue;
       /* (an exec form's arguments would run after the test) */
-      if (rt == TY_POLY && an > 0) continue;
+      if (rt == TY_POLY && !cvce_args_inert(nt, id)) continue;
       int shared = cvce_param_shared(c, nt, id, nt_ref(nt, blk, "expression"));
       if (shared && pp == -2) continue;
       changed |= cvce_block_arg(c, nt, id, to, rt, shared);
@@ -50533,7 +50552,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       if (cvce_param_defaults(nt, blk)) {
         if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) || !cvce_args_inert(nt, id) ||
             cvce_default_reads_self(nt, nt_ref(nt, blk, "parameters")) || cvce_writes_ivar(nt, body)) continue;
-        cvce_guard_ahead(c, nt, id, to, 0);
+        cvce_guard_ahead(c, nt, id, to, 0, NULL, 0);
         changed = 1;
         continue;
       }

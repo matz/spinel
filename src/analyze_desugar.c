@@ -35780,6 +35780,76 @@ static int spl_disp_first_call(const NodeTable *nt, int disp) {
   }
   return -1;
 }
+/* `f[*a]` was split by a's length for an element read, one or two arguments
+   and a raise for any other count (splat_dispatch_on_length), before f had a
+   type. Where f is a Proc or a Method its [] is its call, of any count: the
+   whole split becomes `f.call(*a)`. Where f is boxed, only the raise does, on
+   a value that is one of them. */
+int desugar_callable_index_splat(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int disp = 0, n0 = nt->count; disp < n0; disp++) {
+    int at = (int)nt_int(nt, disp, "sdl_idx", 0) - 1;
+    if (at < 0 || nt_kind(nt, disp) != NK_IfNode) continue;
+    int first = spl_disp_first_call(nt, disp);
+    int recv = first >= 0 ? nt_ref(nt, first, "receiver") : -1;
+    int rz = spl_find_marked(nt, disp, "sdl_idx_raise");
+    int size = rz >= 0 ? spl_find_marked(nt, rz, "sdl_idx_given") : -1;
+    if (recv < 0 || size < 0) continue;
+    TyKind rt = infer_type(c, recv);
+    int typed = rt == TY_PROC || rt == TY_METHOD || rt == TY_CURRY;
+    if (!typed && rt != TY_POLY) continue;
+    /* the call's arguments: the first arm's, the elements it reads of the splat put back together */
+    int fixed = (int)nt_int(nt, disp, "sdl_idx_fixed", 0), an = 0;
+    const int *av = nt_call_args(nt, first, &an);
+    int args[32], m = 0;
+    if (an < fixed || fixed + 1 > 32) continue;
+    int base = nt->count, taken = an - fixed, src[32];
+    if (an > 32) continue;
+    memcpy(src, av, sizeof(int) * (size_t)an);
+    for (int k = 0; k < at; k++) args[m++] = nt_clone_subtree(nt, src[k]);
+    int sp = nt_new_node(nt, "SplatNode");
+    nt_node_set_ref(nt, sp, "expression", nt_clone_subtree(nt, nt_ref(nt, size, "receiver")));
+    args[m++] = sp;
+    for (int k = at + taken; k < an; k++) args[m++] = nt_clone_subtree(nt, src[k]);
+    int put = spl_call(nt, nt_clone_subtree(nt, recv), "call", args, m, -1), node = typed ? disp : rz;
+    if (!typed) {
+      static const char *const callable[] = { "Method", "Proc", NULL };
+      int other = nt_clone_subtree(nt, rz);
+      nt_node_set_int(nt, other, "sdl_idx_raise", 0);
+      for (int k = 0; callable[k]; k++) {
+        int cr = ast_const_read(nt, callable[k]);
+        int test = spl_call(nt, nt_clone_subtree(nt, recv), "is_a?", &cr, 1, -1);
+        nt_mark_builtin_call(nt, test);
+        other = disp_choose(nt, test, k ? nt_clone_subtree(nt, put) : put, other);
+      }
+      put = other;
+    }
+    nt_node_set_int(nt, disp, "sdl_idx", 0);
+    if (typed) {
+      nt_node_set_int(nt, disp, "sdl_disp", 0);
+      const char *const ch[] = { "predicate", "statements", "subsequent", NULL };
+      for (int k = 0; ch[k]; k++) { int x = nt_ref(nt, disp, ch[k]); if (x >= 0) nt_subtree_blank(nt, x); }
+    }
+    else { int ra = nt_ref(nt, rz, "arguments"); if (ra >= 0) nt_subtree_blank(nt, ra); }
+    nt_node_reset_keep_loc(nt, node, "ParenthesesNode");
+    int body = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", &put, 1);
+    nt_node_set_ref(nt, node, "body", body);
+    long long line = nt_int(nt, disp, "node_line", 0), file = nt_int(nt, disp, "node_file", 0);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[node];
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+      nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+    }
+    changed = 1;
+  }
+  return changed;
+}
+
 /* The raise splat_dispatch_on_length leaves for a count no arm takes (one
    ArgumentError, worded by the counts of every builtin class of the name),
    on a receiver typed boxed: the raise of the value's own class. A class

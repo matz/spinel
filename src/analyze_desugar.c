@@ -31060,6 +31060,15 @@ static int cdef_alias(const NodeTable *nt, int id, int *nw) {
   else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name")) {
     int an; const int *av = nt_call_args(nt, id, &an);
     if (nt_name_is(nt, id, SYM_ALIAS_METHOD) && an == 2) { od = av[1]; *nw = av[0]; }
+    /* (and `define_method(:new, instance_method(:old))`, which the lowering makes the alias_method it is,
+       dmp_instance_method_alias) */
+    else if (sp_streq(nt_str(nt, id, "name"), "define_method") && an == 2 && nt_ref(nt, id, "block") < 0 &&
+             nt_kind(nt, av[1]) == NK_CallNode && nt_str(nt, av[1], "name") &&
+             sp_streq(nt_str(nt, av[1], "name"), "instance_method") && nt_ref(nt, av[1], "block") < 0 &&
+             (nt_ref(nt, av[1], "receiver") < 0 || nt_kind(nt, nt_ref(nt, av[1], "receiver")) == NK_SelfNode)) {
+      int sn; const int *sv = nt_call_args(nt, av[1], &sn);
+      if (sn == 1 && nt_kind(nt, sv[0]) == NK_SymbolNode) { od = sv[0]; *nw = av[0]; }
+    }
     else if (visibility_of_name(nt_str(nt, id, "name")) > BVIS_MODULE_FUNCTION && an == 1) return cdef_alias(nt, av[0], nw);
   }
   NodeKind ok = od >= 0 ? nt_kind(nt, od) : NK_NilNode, nk = *nw >= 0 ? nt_kind(nt, *nw) : NK_NilNode;

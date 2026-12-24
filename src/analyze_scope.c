@@ -7955,6 +7955,46 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   elab_attr_scope(c, e, s);
   return 1;
 }
+/* Does a def or an alias of class cid (its class side for cm) after node at make the method name again? */
+static int alias_target_rebound(Compiler *c, int cid, const char *name, int at, int cm) {
+  for (int si = 1; si < c->nscopes; si++) {   /* (a def of it; an order the record cannot tell is no proof) */
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != cid || !scope_on_side((Scope *)sc, cm) || sc->def_node < 0 || nt_kind(c->nt, sc->def_node) != NK_DefNode) continue;
+    const char *dn = nt_str(c->nt, sc->def_node, "name");
+    if (dn && sp_streq(dn, name) && elab_order(c, sc->def_node, at) == PROG_AFTER) return 1;
+  }
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count && id < c->node_cap; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_AliasMethodNode && !(k == NK_CallNode && nt_str(nt, id, "name") && is_alias_method_name(nt_str(nt, id, "name"))))
+      continue;
+    if (c->node_cbody[id] != cid) continue;
+    const char *nw = NULL;
+    if (k == NK_AliasMethodNode) { int nn = nt_ref(nt, id, "new_name"); nw = nn >= 0 ? nt_str(nt, nn, "value") : NULL; }
+    else { int ac = 0; const int *av = nt_call_args(nt, id, &ac); nw = ac == 2 ? vis_arg_name(nt, av[0]) : NULL; }
+    if (!nw || !sp_streq(nw, name)) continue;
+    if (elab_order(c, id, at) == PROG_AFTER) return 1;
+  }
+  return 0;
+}
+/* The one def of name of class cid (its class side for cm) ahead of node at, its scope, or -1 */
+static int alias_maybe_def_scope(Compiler *c, int cid, const char *name, int at, int cm) {
+  const NodeTable *nt = c->nt;
+  int found = -1;
+  for (int si = 1; si < c->nscopes; si++) {
+    Scope *sc = &c->scopes[si];
+    if (sc->class_id != cid || !scope_on_side(sc, cm) || sc->def_node < 0 || nt_kind(nt, sc->def_node) != NK_DefNode) continue;
+    if (sc->is_include_copy || sc->alias_of) continue;
+    const char *dn = nt_str(nt, sc->def_node, "name");
+    if (!dn || !sp_streq(dn, name)) continue;
+    int ord = elab_order(c, sc->def_node, at);
+    if (ord == PROG_AFTER) continue;
+    if (ord != PROG_BEFORE) return -1;
+    if (found >= 0 && c->scopes[found].def_node != sc->def_node) return -1;
+    if (found < 0) found = si;
+  }
+  return found;
+}
 /* The scope of the def an alias e names at its point, which the alias is
    a copy of (register_alias_methods), found through the record the way
    ct_def_version follows it (past the aliases made on the way, each at its
@@ -7973,8 +8013,19 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   /* (a def of the alias's name later in the class stands newest by name where
      the copy made now would: the alias is bound by name there, until that def) */
   if (alias_def_after(c, e->cls, e->name, e->node, e->sg) >= 0 || (e->sg && comp_class_is_module(c, &c->classes[e->cls]))) return -1;
+  int maybe = 0;
   for (int hop = 0; p.region >= 0 && hop < 32; hop++) {
-    if (elab_method_at(c, cls, t, e->sg, p, &d) != ELAB_YES || !d || d->may || d->unplaced) return -1;
+    int o = elab_method_at(c, cls, t, e->sg, p, &d);
+    /* (the class's own def that may have run, `def +(o)` in a class body under `unless c`, whose name a later
+       alias or def takes for another method: the alias copies the def where it runs, or raises where it did not
+       run; bound by name, it answered the later one) */
+    if (hop == 0 && o == ELAB_UNKNOWN && d && d->may && !d->unplaced && d->kind == LR_DEF &&
+        c->node_cbody[d->node] == e->cls && alias_target_rebound(c, e->cls, t, e->node, e->sg)) { maybe = 1; break; }
+    if (hop == 0 && o == ELAB_UNKNOWN && !d && alias_target_rebound(c, e->cls, t, e->node, e->sg)) {
+      int s = alias_maybe_def_scope(c, e->cls, t, e->node, e->sg);
+      if (s > 0) return s;
+    }
+    if (o != ELAB_YES || !d || d->may || d->unplaced) return -1;
     if (d->kind != LR_ALIAS) break;
     if (!d->target) return -1;
     p = elab_point_of(c, d->node);
@@ -7987,8 +8038,8 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   /* A capture through super_method still needs the original after
      aliasing. Copy the alias instead of renaming the earlier def so
      each spelling has its own __callee__ and the same def_node. */
-  int saved = q == e->cls && elab_reads_super_method(c) &&
-              alias_def_after(c, q, t, e->node, e->sg) >= 0;
+  int saved = maybe || (q == e->cls && elab_reads_super_method(c) &&
+              alias_def_after(c, q, t, e->node, e->sg) >= 0);
   /* (the class's own def is bound by name, but for initialize, and for an alias that takes the original's visibility
      as the run has it where the alias runs (elab_alias_vis_runtime): a method of its own, whose visibility is its
      own cell's) */

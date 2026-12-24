@@ -1665,7 +1665,7 @@ int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *id
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
 /* An inlined call owns its match frame. If an argument can write the
    caller's match registers, push the frame after the arguments run. */
-typedef struct { int tag, block, deferred; } InlineMatchFrame;
+typedef struct { int tag, block, deferred, block_fwd; } InlineMatchFrame;   /* block_fwd: the literal block came through `&b` */
 void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
                              const ArgLayout *L, InlineMatchFrame frame, int saved_nren,
                              int din, Buf *b, const InlineBlockCtx *caller_bc);
@@ -1879,7 +1879,7 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
 InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
-                                     int blk, const int *argv, int argc);
+                                     int blk, int blk_fwd, const int *argv, int argc);
 void emit_quantifier_test(const char *name, const char *test, int tc, Buf *b);
 void emit_quantifier_answer(const char *name, int tc, Buf *b);
 void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din);

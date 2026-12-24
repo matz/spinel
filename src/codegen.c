@@ -13086,7 +13086,9 @@ static void inline_block_re_frame_set(int blk, int v) {
 }
 /* Is m Enumerable's grep or grep_v? CRuby's is a C function, with no frame of
    its own: given a block, each === it asks sets its caller's $~, which the
-   block reads (`grep(/a(.)/) { $1 }`). Without one it leaves $~ as it was. */
+   block reads (`grep(/a(.)/) { $1 }`). Without one it leaves $~ as it was.
+   (A block handed on by `&b` reads the registers of the method it was written
+   in, not of grep's caller.) */
 static int scope_is_builtin_grep(Compiler *c, Scope *m) {
   const char *nm = m->name;
   if (!nm || !comp_scope_is_prelude(c, (int)(m - c->scopes))) return 0;
@@ -13106,7 +13108,7 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
      this body. Its block is its caller's, and runs in the caller's registers
      where it is spliced (emit_block_invoke_h). */
   if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0 &&
-      !(blk >= 0 && scope_is_builtin_grep(c, m))) {
+      !(blk >= 0 && !frame.block_fwd && scope_is_builtin_grep(c, m))) {
     int reads = method_reads_match_regs(c, m);
     if (reads || scope_performs_match(c, si)) {
       emit_indent(b, din);
@@ -13122,8 +13124,11 @@ int subtree_touches_match_regs(Compiler *c, int id) {
 /* Declare the renamed locals. blk is the literal block, -1 for no
    block, or -2 for a proc known only at run time. */
 InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
-                                     int blk, const int *argv, int argc) {
-  InlineMatchFrame frame = { tag, blk, args_perform_match(c, argv, argc) };
+                                     int blk, int blk_fwd, const int *argv, int argc) {
+  /* (`&b` of a call lowered to `{ |__fwd_..| b.call(__fwd_..) }` is one handed on too) */
+  const char *bp = blk >= 0 ? block_param_name(c, blk, 0) : NULL;
+  if (bp && strncmp(bp, "__fwd_", 6) == 0) blk_fwd = 1;
+  InlineMatchFrame frame = { tag, blk, args_perform_match(c, argv, argc), blk_fwd };
   int si = (int)(m - c->scopes);
   if (si >= 0 && si < c->nscopes) {
     if (si >= g_spliced_n) {
@@ -21014,7 +21019,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int args = nt_ref(c->nt, id, "arguments");
   int argc = 0;
   const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
-  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fwd_yield_proc ? -2 : block,
+  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fwd_yield_proc ? -2 : block, 1,
                                                 argv, is_forwarding ? 0 : argc);
   /* Explicit arguments bind as an inlined call's do: binding them slot by
      slot put `super(*r)`'s whole Array into the first parameter, and a rest,

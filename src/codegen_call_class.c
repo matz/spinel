@@ -5476,6 +5476,31 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   int arm_set = (is_cvar_set_name(name) && argc == 2) || ((is_cvar_get_name(name) || is_cvar_defined_name(name)) && argc == 1);
   if (cvn && cvn[0] == '@' && cvn[1] == '@' && ccid < 0)
     ccid = view_class_is(c, recv, arm_set ? ELAB_READ_SETTLED : ELAB_GAIN_CVARS);
+  /* (a builtin class or module the program does not reopen holds no class variable: defined? is false and get is
+     CRuby's NameError, as for a class of the program that never set the name; a name that is no class variable
+     name is the NameError below) */
+  if (cvn && ccid < 0 && rty2_k == NK_ConstantReadNode && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      (is_cvar_get_name(name) || is_cvar_defined_name(name)) && repr_as_ty(c, recv) == TY_CLASS &&
+      nt_str(nt, recv, "name") && builtin_core_class_slot(nt_str(nt, recv, "name")) >= 0) {
+    TyKind rt = repr_as_ty(c, id);
+    const char *kn = nt_str(nt, recv, "name");
+    char msg[400];
+    if (!cvar_name_ok(cvn)) snprintf(msg, sizeof msg, "'%s' is not allowed as a class variable name", cvn);
+    else if (is_cvar_defined_name(name) && (rt == TY_BOOL || rt == TY_POLY)) {
+      buf_puts(b, rt == TY_BOOL ? "0" : "sp_box_bool(0)");
+      return 1;
+    }
+    else if (is_cvar_get_name(name)) snprintf(msg, sizeof msg, "uninitialized class variable %s in %s", cvn, kn);
+    else return 0;
+    buf_puts(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class(");
+    emit_expr(c, recv, b);
+    buf_puts(b, ")), sp_exc_stage_name(");
+    emit_str_literal(b, cvn);
+    buf_puts(b, "), ");
+    emit_str_literal(b, msg);
+    buf_printf(b, ")), %s)", raise_tail_value(rt));
+    return 1;
+  }
   /* a name written out that is no class variable name (`:"@@x-y"`, `:x`):
      CRuby's NameError when the call runs, its receiver the class and its
      name the text, valued as the call's dead tail (the name's C identifier

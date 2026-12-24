@@ -761,8 +761,10 @@ ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k) {
 /* The arms grouped by body through a hash table, each group put out where
    its first arm stood: one pass over the texts, not a comparison of every
    pair (a dispatch over many classes was quadratic in them, scale-test). */
-void arm_texts_flush(ArmText *a, int n, Buf *b) {
+void arm_texts_flush(Compiler *c, ArmText *a, int n, Buf *b) {
   if (n <= 0) return;
+  /* (an Object.new box keys as the builtin Object, SP_BUILTIN_OBJECT: it takes Object's arm) */
+  int oc = comp_core_class(c, CORE_OBJECT);
   const char **body = sp_xmalloc(sizeof *body * (size_t)n);
   size_t *len = sp_xmalloc(sizeof *len * (size_t)n);
   int *lead = sp_xmalloc(sizeof *lead * (size_t)n), *next = sp_xmalloc(sizeof *next * (size_t)n), *tail = sp_xmalloc(sizeof *tail * (size_t)n);
@@ -786,8 +788,14 @@ void arm_texts_flush(ArmText *a, int n, Buf *b) {
   }
   for (int i = 0; i < n; i++) {
     if (lead[i] != i || !a[i].t.p) continue;
-    if (!body[i]) { buf_puts(b, a[i].t.p); continue; }
-    for (int m = i; m >= 0; m = next[m]) buf_printf(b, " case %d:", a[m].k);
+    if (!body[i]) {
+      if (oc >= 0 && a[i].k == oc) buf_puts(b, " case SP_BUILTIN_OBJECT:");
+      buf_puts(b, a[i].t.p); continue;
+    }
+    for (int m = i; m >= 0; m = next[m]) {
+      buf_printf(b, " case %d:", a[m].k);
+      if (oc >= 0 && a[m].k == oc) buf_puts(b, " case SP_BUILTIN_OBJECT:");
+    }
     buf_printf(b, " %s", body[i]);
   }
   for (int i = 0; i < n; i++) { free(a[i].t.p); a[i].t.p = NULL; }
@@ -810,7 +818,7 @@ void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKin
     if (at) at[i].k = arms[i].key;
     emit_poly_user_arm0(c, id, name, ret, tv, tr, blk_tmp0, so, &arms[i], at ? &at[i].t : b);
   }
-  if (at) arm_texts_flush(at, n, b);
+  if (at) arm_texts_flush(c, at, n, b);
   free(at);
   free(arms);
 }
@@ -1102,7 +1110,7 @@ void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUser
     at = arm_text_next(at, &nat, &cat, k);
     emit_poly_user_arm_n_plan(c, id, name, U, &arms[i], &at[nat - 1].t);
   }
-  arm_texts_flush(at, nat, b);
+  arm_texts_flush(c, at, nat, b);
   free(at);
   free(arms);
 }

@@ -19855,6 +19855,14 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;
     int sbody = nt_ref(nt, sblk, "body");
+    /* (a block typed for a program's scan takes no String row, so the boxed dispatch's String arm raises) */
+    LocalVar *slv = g_arm.builtin_arm && sp0 ? scope_local(comp_scope_of(c, sblk), sp0) : NULL;
+    if (slv && slv->type != TY_STRING && slv->type != TY_POLY && slv->type != TY_UNKNOWN) {
+      buf_puts(b, "({ (void)sp_poly_recv_strbuf("); emit_expr(c, recv, b);
+      buf_puts(b, ", \"scan\"); sp_raise_cls(\"NotImplementedError\", \"spinel: String#scan beside a program's scan "
+                  "with this block is not modeled\"); (const char *)NULL; })");
+      return 1;
+    }
     int sbn = 0; if (sbody >= 0) nt_arr(nt, sbody, "body", &sbn);
     int re_i = re_lit_index(c, argv[0]);
     TyKind pat_t = repr_as_ty(c, argv[0]);

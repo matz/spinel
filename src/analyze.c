@@ -10821,6 +10821,8 @@ static int bam_capture_name(const char *n) {
    name, or a define_method or alias_method spelling it, keeps the block too. (The names' facts, found in one walk
    of the table and extended over the nodes added since.) */
 static int bam_blockless_capture(Compiler *c, const char *sym) {
+  /* (and a class's readers take no block; a wrapper's block lane would type them boxed) */
+  if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors")) && !an_user_defines_method(c, sym)) return 1;
   if (!bam_capture_name(sym)) return 0;
   static const NodeTable *fnt; static int fcount;
   static int nblk; static const char *blk[16];
@@ -10851,6 +10853,36 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
   return 1;
 }
 
+enum { BAM_NREADERS = 9 };
+
+/* `C.method(:name)`: a Method of one of a class value's own readers, where the program gives the class no
+   class method of the name. The class has no C function to bind, so the capture takes the wrapper a boxed
+   receiver's does, one for the reader whatever the site. The reader's place in the list, from 1, else 0. */
+static int bam_class_value_reflects(Compiler *c, int id, int recv) {
+  static const char *const readers[BAM_NREADERS + 1] = { "name", "to_s", "inspect", "superclass", "ancestors", "class",
+                                                         "hash", "object_id", "frozen?", NULL };
+  const char *sym = method_sym_arg(c, id);
+  int k = class_recv_static_ci(c, recv);
+  if (k < 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;   /* (a local of two classes is left as it was) */
+  for (int i = 0; sym && readers[i]; i++)
+    if (sp_streq(sym, readers[i])) {
+      /* (a program's `def self.superclass` elsewhere gives the boxed call another return type: left as it was) */
+      if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors")) &&
+          (cplan_any_cmethod_at(c, -1, sym) || an_user_defines_method(c, sym))) return 0;
+      return k < 0 || call_target(c, -1, k, sym, CT_CMETHOD, NULL) < 0 ? i + 1 : 0;
+    }
+  return 0;
+}
+
+/* the capture `id` of `sym` made a capture of the wrapper `wname` */
+static void bam_retarget(NodeTable *nt, int id, const char *sym, const char *wname) {
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (an != 1 || !av) return;
+  if (nt_kind(nt, av[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av[0], "SymbolNode");
+  nt_node_set_str(nt, av[0], "bam_sym", sym);   /* the name the program captured */
+  nt_node_set_str(nt, av[0], "value", wname);
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -10877,12 +10909,17 @@ static int desugar_builtin_method_obj(Compiler *c) {
   /* (each receiver's type too: a wrapper below adds a scope and nodes, after which the next ask re-reads the whole
      program's self-only and escaping-class facts, once per wrapper) */
   TyKind *rt_of = sp_xmalloc((size_t)nmcalls * sizeof *rt_of);
+  int *reader_of = sp_xcalloc((size_t)nmcalls, sizeof *reader_of);   /* bam_class_value_reflects, by capture */
+  const char *reader_wrapper[BAM_NREADERS][2] = {0};   /* one a reader, lambda or not */
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
+    if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
+        (reader_of[q] = bam_class_value_reflects(c, id, r)))
+      rt_of[q] = TY_POLY;
     /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
        Method would bind no function at all. Nothing but the Method holds
        the literal, so what it holds arrives through the wrapper: it stays
@@ -11402,7 +11439,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        ArgumentError. Such a Method is a lambda of the builtin's arity: it
        takes that many, or any number for a negative arity. */
     if (passed && !binop) {
-      int f = have_arity && sym_arity >= 0 ? sym_arity : BAM_VARIADIC;
+      int f = have_arity && sym_arity >= 0 ? sym_arity : reader_of[q] ? 0 : BAM_VARIADIC;
       nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
     }
     /* An Array's or a String's [] takes an index or a start and a length
@@ -11464,12 +11501,19 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (aset) nfwd = sites == 2 || sites == 3 ? sites : slice_recv && sites == BAM_VARIADIC ? BAM_VARIADIC : 2;
     if (nfwd > 8 || sites_kw) nfwd = BAM_VARIADIC;
     if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
+    if (reader_of[q]) nfwd = sites_kw = 0;   /* (each reader takes none, whatever a site passes: its count check refuses) */
+    const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][passed != 0] : NULL;
+    if (shared && *shared) {
+      bam_retarget(nt, id, sym, *shared);
+      changed = 1;
+      continue;
+    }
     int params, cargs, wbase = nt->count;
     /* the wrapper always takes `&__bam_b`: a Method that escapes the sites
        bam_call_argc can trace (kept in an Array, read back boxed) is called
        through the boxed lanes, which carry the call's block where a
        wrapper without the parameter dropped it */
-    bam_wrapper_params_kw(nt, "__bam_r", nfwd, 1, sites_kw, &params, &cargs);
+    bam_wrapper_params_kw(nt, "__bam_r", nfwd, !reader_of[q], sites_kw, &params, &cargs);
     int rread = ast_lvar_read(nt, "__bam_r");
     if (poly_self) {
       int zero = nt_new_node(nt, "IntegerNode");
@@ -11568,7 +11612,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        same run-time-name capture of every method twice (a large program's
        `Kernel.instance_method(:method)` wrapper kept 135 MB of C). */
     if (unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
-    int bcall = body < 0 && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
+    int bcall = body < 0 && !reader_of[q] && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
       nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
       /* (a call written after desugar_builtins: the block form of an
@@ -11620,7 +11664,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
        parameter list is call plumbing (a receiver and what the sites pass),
        which under-reports where the sites ask for no argument
        (method_scope_arity) */
-    if (have_arity) nt_node_set_int(nt, def, "bam_arity", sym_arity);
+    if (reader_of[q]) nt_node_set_int(nt, def, "bam_reader", 1);   /* (arity 0, no parameter) */
+    else if (have_arity) nt_node_set_int(nt, def, "bam_arity", sym_arity);
     /* the receiver's builtin classes and the Method's maker, which a
        reopen's def of the name answers for where it is live
        (cplan_bam_reopen_target) */
@@ -11633,7 +11678,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (num_only) nt_node_set_int(nt, def, "bam_num", 1);
     /* passed as a block, it is a lambda of the count it takes: a yield of
        another count raises (fwd_bam_lambda_count) */
-    if (passed && nfwd != BAM_VARIADIC) nt_node_set_int(nt, def, "bam_lambda", 1);
+    if ((passed || reader_of[q]) && nfwd != BAM_VARIADIC) nt_node_set_int(nt, def, "bam_lambda", 1);
     Scope *ws = comp_scope_new(c, wname, def);
     elab_names_add(c, wname);   /* the Method's Symbol names it below: a call of the Method runs it */
     { ws->class_id = -1; comp_touch_scope_shape(c, ws->idx); }
@@ -11722,18 +11767,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
        if-expression already joins them, so the wrapper keeps the inferred
        type rather than a forced TY_POLY, which callers then refuse or
        re-box */
-    /* retarget the Method at the wrapper */
-    int an; const int *av = nt_call_args(nt, id, &an);
-    if (an == 1 && av) {
-      if (nt_kind(nt, av[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av[0], "SymbolNode");
-      nt_node_set_str(nt, av[0], "bam_sym", sym);   /* the name the program captured */
-      nt_node_set_str(nt, av[0], "value", wname);
-    }
+    bam_retarget(nt, id, sym, wname);
+    if (shared) *shared = nt_str(nt, def, "name");
     changed = 1;
   }
   elab_hold(c, 0);
   free(kst_of);
   free(rt_of);
+  free(reader_of);
   free(mcalls);
   bam_tab_free();
   bsu_tab_free();
@@ -39112,7 +39153,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
           int argc, n, has_arm = 0;
           const int *argv = nt_call_args(nt, v, &argc);
           int splat = nt_argv_splat_count(nt, argv, argc);
-          const PolyCand *arms = comp_cmethod_candidates(c, cn, &n);
+          const PolyCand *arms = comp_self_class_root(c, rcv) >= 0 ? comp_cmethod_candidates_at(c, v, cn, &n)
+                                                                  : comp_cmethod_candidates(c, cn, &n);
           for (int i = 0; i < n; i++) {
             if (!comp_cv_arm_class(c, arms[i].cls)) continue;
             int kmi = cplan_cand_target(c, v, cn, &arms[i], CT_CMETHOD);
@@ -53547,6 +53589,7 @@ static void an_phase_desugar_register(Compiler *c) {
   Scope *top = comp_scope_new(c, NULL, -1);
   { top->body = nt_ref(c->nt, c->nt->root_id, "statements"); comp_touch_scope(top->idx); }
   prog_file_scopes(c);   /* and each required file's */
+  desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
@@ -55739,6 +55782,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_main_singleton_calls", desugar_main_singleton_calls(c));  /* `to_s` on main: its singleton's, the builtin's */
     ch |= AN_PASS("desugar_bare_attr_method_obj", desugar_bare_attr_method_obj(c));  /* method(:attr) in an instance method -> self.method(:attr) */
     ch |= AN_PASS("desugar_bare_object_reopen_calls", desugar_bare_object_reopen_calls(c));  /* Object reopened: `helper` -> `self.helper` */
+    ch |= AN_PASS("desugar_bare_reopen_override_calls", desugar_bare_reopen_override_calls(c));  /* reopened Array: `me` -> `self.me` */
     ch |= AN_PASS("desugar_descendant_reader_calls", desugar_descendant_reader_calls(c));
     ch |= AN_PASS("desugar_owned_require_loads", desugar_owned_require_loads(c));   /* require(k) in a class with its own require -> the call */
     ch |= AN_PASS("desugar_masgn_store_evidence", desugar_masgn_store_evidence(c));     /* h[k], o.x = v, w -> detached h[k] = v, o.x = w as type evidence */

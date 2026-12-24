@@ -1486,6 +1486,94 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
   return changed;
 }
 
+/* The names the program's subclasses of Array (side 1) and Hash (side 2) define for their instances: methods,
+   included ones being theirs, attribute readers, aliases and prepended modules' methods. And those the
+   reopened classes define themselves (sides 4 and 8). */
+typedef struct { const char *name; int side; } SubName;
+typedef struct { SubName *v; int n, cap; } SubNames;
+static int sub_name_cmp(const void *a, const void *b) {
+  const SubName *x = a, *y = b;
+  return x->side != y->side ? x->side - y->side : strcmp(x->name, y->name);
+}
+static void sub_name_add(SubNames *t, const char *name, int sides) {
+  for (int side = 1; side <= 8; side *= 2) {
+    if (!name || !(sides & side)) continue;
+    SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 16);
+    t->v[t->n].name = name; t->v[t->n++].side = side;
+  }
+}
+static void sub_names_read(Compiler *c, SubNames *t) {
+  char *sides = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  static const char *const roots[] = { "Array", "Hash" };
+  for (int r = 0; r < 2; r++) {
+    int root = -1, nd = 0;
+    for (int k = 0; k < c->nclasses && root < 0; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, roots[r])) root = k;
+    const int *ds = root >= 0 ? comp_descendants(c, root, &nd) : NULL;
+    if (root >= 0) sides[root] |= (char)(4 << r);
+    for (int i = 0; i < nd; i++) {
+      const ClassInfo *ci = &c->classes[ds[i]];
+      if (ds[i] == root) continue;
+      sides[ds[i]] |= (char)(r + 1);
+      for (int m = 0; m < ci->nprepended_mods; m++)
+        if (ci->prepended_mods[m] >= 0) sides[ci->prepended_mods[m]] |= (char)(r + 1);
+      for (int k = 0; k < ci->nreaders; k++) sub_name_add(t, ci->readers[k], r + 1);
+      for (int k = 0; k < ci->naliases; k++) sub_name_add(t, ci->alias_new[k], r + 1);
+    }
+  }
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *m = &c->scopes[i];
+    if (m->class_id >= 0 && !m->is_cmethod && sides[m->class_id]) sub_name_add(t, m->name, sides[m->class_id]);
+  }
+  free(sides);
+  if (t->n) qsort(t->v, (size_t)t->n, sizeof *t->v, sub_name_cmp);
+}
+/* marks the nodes of a defined?'s operand */
+static void defined_subtree_mark(const NodeTable *nt, int id, char *in) {
+  if (id < 0 || in[id]) return;
+  in[id] = 1;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) defined_subtree_mark(nt, nt_ref_at(nt, id, i), in);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) defined_subtree_mark(nt, a[j], in);
+  }
+}
+/* A bare call in a method of a reopened Array or Hash, of a name a subclass of the program defines for itself,
+   runs the subclass's method on its instances: it goes as `self.name` does. One inside defined? stays bare, which
+   takes a private or protected method as CRuby does there. */
+int desugar_bare_reopen_override_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, read = 0;
+  SubNames t = { 0 };
+  int count = nt->count;
+  char *in_defined = sp_xcalloc((size_t)count + 1, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) defined_subtree_mark(nt, d, in_defined);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if ((id < count && in_defined[id]) || nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap || ie_class_of(c, id) >= 0) continue;
+    Scope *sc = comp_scope_of(c, id);
+    int cls = sc && sc->name && !sc->is_cmethod ? sc->class_id : -1;
+    const char *cn = cls >= 0 ? c->classes[cls].name : NULL, *nm = nt_str(nt, id, "name");
+    int side = !cn || !nm ? 0 : sp_streq(cn, "Array") ? 1 : sp_streq(cn, "Hash") ? 2 : 0;
+    if (!side) continue;
+    if (!read) { sub_names_read(c, &t); read = 1; }
+    SubName key = { nm, side };
+    if (!t.n || !bsearch(&key, t.v, (size_t)t.n, sizeof *t.v, sub_name_cmp)) continue;
+    /* a Kernel method of neither has no `self.name` form to run on a plain receiver */
+    SubName own = { nm, side * 4 };
+    if (!builtin_instance_method_known(cn, nm) && !bsearch(&own, t.v, (size_t)t.n, sizeof *t.v, sub_name_cmp)) continue;
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn < 0) continue;
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    c->node_cbody[sn] = c->node_cbody[id];
+    nt_set_self_receiver(nt, id, sn);
+    changed = 1;
+  }
+  free(t.v);
+  free(in_defined);
+  return changed;
+}
+
 /* A receiverless require or require_relative in a method of a class
    that has a method of the name calls that method, as CRuby does: the
    parse made it a LoadNode before the classes were known, and it becomes
@@ -4743,6 +4831,116 @@ int desugar_fiber_prepended_init(Compiler *c) {
   comp_grow_node_arrays(c);
   return 1;
 }
+
+/* ---- `Object.subclasses.include?(Plain)` -----------------------------------
+   The list under a builtin class holds classes the program does not declare,
+   so it is not built. Whether a class the program declares is in it, its
+   declaration says: the superclass written there, or none for Object. Only
+   those two names and a builtin exception are read so, and only a superclass
+   that is Object, a builtin exception or a class the program declares; another
+   shape is left as it is. The argument is still read, for its NameError. */
+/* What the program declares, by leaf name, read in one walk when a call first asks. */
+typedef struct { const char *name; int decls, tops, sup, blocked; } SmName;
+typedef struct { SmName *v; int n, cap, all_blocked, built; } SmIndex;
+static int sm_cmp(const void *a, const void *b) {
+  return strcmp(((const SmName *)a)->name, ((const SmName *)b)->name);
+}
+static void sm_add(SmIndex *x, const char *name, int decls, int tops, int sup, int blocked) {
+  if (!name) return;
+  SP_VEC_ENSURE(x->v, x->cap, x->n + 1, 16);
+  x->v[x->n++] = (SmName){ .name = name, .decls = decls, .tops = tops, .sup = sup, .blocked = blocked };
+}
+static void sm_build(SmIndex *x, const NodeTable *nt) {
+  x->built = 1;
+  char *top = sp_xcalloc((size_t)nt->count + 1, 1);
+  NT_FOREACH_KIND(nt, NK_ProgramNode, p) {
+    int st = nt_ref(nt, p, "statements"), n = 0;
+    const int *ss = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) top[ss[i]] = 1;
+  }
+  for (int id = 0; id < nt->count; id++) {
+    const char *ty = nt_type(nt, id);
+    if (!ty) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, id, "constant_path");
+      if (cp < 0) continue;
+      /* (a module, or a class written by a path, is another constant of the leaf) */
+      if (k == NK_ModuleNode || nt_kind(nt, cp) != NK_ConstantReadNode) sm_add(x, nt_str(nt, cp, "name"), 0, 0, -1, 1);
+      else sm_add(x, nt_str(nt, cp, "name"), 1, top[id], nt_ref(nt, id, "superclass"), 0);
+    }
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && is_const_set_name(cn)) x->all_blocked = 1;
+    }
+    else if (!strncmp(ty, "Constant", 8) && (strstr(ty, "WriteNode") || strstr(ty, "TargetNode"))) {
+      int target = strncmp(ty, "ConstantPath", 12) || k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
+      sm_add(x, target >= 0 ? nt_str(nt, target, "name") : NULL, 0, 0, -1, 1);
+    }
+  }
+  free(top);
+  if (!x->n) return;
+  qsort(x->v, (size_t)x->n, sizeof *x->v, sm_cmp);
+  int m = 0;
+  for (int i = 1; i < x->n; i++) {
+    SmName *u = &x->v[m], *w = &x->v[i];
+    if (!sp_streq(u->name, w->name)) { x->v[++m] = *w; continue; }
+    u->decls += w->decls; u->tops += w->tops; u->blocked |= w->blocked;
+    if (w->sup >= 0) u->sup = w->sup;
+  }
+  x->n = m + 1;
+}
+static const SmName *sm_find(const SmIndex *x, const char *name) {
+  SmName key = { .name = name };
+  return x->n ? bsearch(&key, x->v, (size_t)x->n, sizeof *x->v, sm_cmp) : NULL;
+}
+static int sm_decl(const SmIndex *x, const char *name) {
+  const SmName *u = sm_find(x, name);
+  return u && u->decls;
+}
+void desugar_builtin_subclasses_include(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (sp_streq(dn, "subclasses") || sp_streq(dn, "include?")) return;
+  }
+  int n0 = nt->count;
+  SmIndex ix = { 0 };
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "include?")) continue;
+    int recv = nt_ref(nt, id, "receiver"), ac = 0, rac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac != 1 || nt_ref(nt, id, "block") >= 0 || recv < 0 || nt_kind(nt, recv) != NK_CallNode ||
+        !sp_streq(nt_str(nt, recv, "name"), "subclasses") || nt_ref(nt, recv, "block") >= 0) continue;
+    nt_call_args(nt, recv, &rac);
+    int base = nt_ref(nt, recv, "receiver"), arg = av[0];
+    if (rac || base < 0 || nt_kind(nt, base) != NK_ConstantReadNode || nt_kind(nt, arg) != NK_ConstantReadNode) continue;
+    const char *bn = nt_str(nt, base, "name"), *an = nt_str(nt, arg, "name");
+    int object = sp_streq(bn, "Object");
+    if (!object && !is_builtin_exception_name(bn)) continue;
+    if (!ix.built) sm_build(&ix, nt);
+    /* the class's declarations: one, or several that all stand at the top level and so are one class's */
+    const SmName *u = sm_find(&ix, an);
+    if (sm_decl(&ix, bn) || ix.all_blocked || !u || !u->decls || u->blocked || (u->decls > 1 && u->tops != u->decls) ||
+        is_builtin_class_name(an) || is_builtin_exception_name(an)) continue;
+    int sup = u->sup;
+    int in = object && sup < 0;
+    if (sup >= 0) {
+      if (nt_kind(nt, sup) != NK_ConstantReadNode) continue;
+      const char *sn = nt_str(nt, sup, "name");
+      if (sp_streq(sn, bn)) in = 1;
+      else if (!sm_decl(&ix, sn) && !is_builtin_exception_name(sn)) continue;
+    }
+    int lit = fwd_new_node_like(nt, id, in ? "TrueNode" : "FalseNode");
+    int sts = fwd_new_node_like(nt, id, "StatementsNode");
+    int body[2] = { arg, lit };
+    nt_node_set_arr(nt, sts, "body", body, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", sts);
+  }
+  free(ix.v);
+}
+
 
 /* ---- `Other::Path::C = remove_const(:C)` -----------------------------------
    activesupport's core_ext/enumerable.rb moves a class it defined out of
@@ -15890,6 +16088,12 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm) {
   }
 }
 
+/* may the receiver recv hold a class object of the program's? */
+static int dsend_may_hold_class(Compiler *c, int recv) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k)) return 1;
+  return 0;
+}
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -16014,6 +16218,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int obj_recv = -1;       /* the class an object receiver is known to have */
     int builtin_recv = 0;   /* the arms are a builtin class's methods */
     int nprog = -1;         /* a boxed receiver's: how many of its arms the program names */
+    unsigned class_only = 0;   /* which of name, superclass and ancestors are a class value's arm only */
     int no_lit_relower = 0; /* a computed send whose arms do not depend on newly-spelled literals */
     /* A name that is not computed -- a variable, a parameter, a table read
        (`send(type, ...)`, `send(*DISPATCH[op])`) -- holds one of the names
@@ -16193,6 +16398,19 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             int core = builtin_core_class_slot(held[k]);
             if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
             dsend_add_builtin_names(c, held[k], &own, &nown, &cap, &seen);
+          }
+        }
+        /* A send that splats its arguments, to a receiver that may hold a class object of the program's, takes
+           Class's readers too (`k.send(n, *a)` of `name`): these alone, as each arm costs C code at the send.
+           One no other list named is a class value's arm only (dsend_class_only): the others go to the default. */
+        if (!plain && splat_src < 0 && nt_ref(nt, id, "block") < 0 && nt_kind(nt, recv) != NK_SelfNode &&
+            !dsend_has_keywords(nt, argv, argc) && dsend_may_hold_class(c, recv)) {
+          static const char *const readers[] = { "name", "superclass", "ancestors" };
+          nprog = nown;
+          for (int q = 0; q < 3; q++) {
+            int before = nown;
+            dsend_add_name(&own, &nown, &cap, &seen, readers[q]);
+            if (nown > before) class_only |= 1u << q;
           }
         }
         /* A send that carries a block (a forwarder's `o.send(m, *args, &blk)`) takes the builtins' block iterators
@@ -16582,6 +16800,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
+      if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||
+          (class_only & 4u && sp_streq(use[k], "ancestors"))) nt_node_set_int(nt, call, "dsend_class_only", 1);
       comp_sym_intern(c, use[k]);
       /* (a Hash's transform_keys! / transform_values! { } arm lowers as the
          call written does, once its receiver is typed a Hash (desugar_transform_wait): the transformed

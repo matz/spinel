@@ -3045,6 +3045,9 @@ int        class_body_self_ci(Compiler *c, int node);   /* the class a class bod
 /* the class method call id runs on a class body's self, recv: that one class's, not each class's of the
    name; -1 for another receiver or none (analyze_util.c) */
 int        class_body_self_cmethod(Compiler *c, int id, int recv, const char *name);
+/* the class X where recv is `self.class` in an instance method of X, a class of the program: it can hold X
+   or a class below it; -1 for another receiver (compiler.c) */
+int        comp_self_class_root(Compiler *c, int recv);
 /* The Struct or Data class a class method call's receiver names at compile
    time: as class_recv_static_ci reads it, or `self` in a class method of
    the class (a version entry's else arm); -1 for none */

@@ -6465,6 +6465,17 @@ static void cc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) 
   free(may);
   *out = v; *n_out = n;
 }
+static void cc_refresh(Compiler *c) {
+  if (cc_gen_stamp != sm_gen || cc_nscopes_stamp != c->nscopes || cc_nclasses_stamp != c->nclasses || cc_table_stamp != comp_table_gen) {
+    for (int b = 0; b < PC_BUCKETS; b++) {
+      for (struct pc_entry *o = cc_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
+      cc_tab[b] = NULL;
+      for (struct pc_entry *o = pf_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
+      pf_tab[b] = NULL;
+    }
+    cc_gen_stamp = sm_gen; cc_nscopes_stamp = c->nscopes; cc_nclasses_stamp = c->nclasses; cc_table_stamp = comp_table_gen;
+  }
+}
 const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   if (!name) { *n = 0; return NULL; }
   /* (not the program: where the memo keeps the list, its stamps are all the list depends on, and a program-wide answer died with every write) */
@@ -6477,15 +6488,7 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
     e->next = pc_retired; pc_retired = e;
   }
   else {
-    if (cc_gen_stamp != sm_gen || cc_nscopes_stamp != c->nscopes || cc_nclasses_stamp != c->nclasses || cc_table_stamp != comp_table_gen) {
-      for (int b = 0; b < PC_BUCKETS; b++) {
-        for (struct pc_entry *o = cc_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
-        cc_tab[b] = NULL;
-        for (struct pc_entry *o = pf_tab[b]; o; ) { struct pc_entry *nx = o->next; o->next = pc_retired; pc_retired = o; o = nx; }
-        pf_tab[b] = NULL;
-      }
-      cc_gen_stamp = sm_gen; cc_nscopes_stamp = c->nscopes; cc_nclasses_stamp = c->nclasses; cc_table_stamp = comp_table_gen;
-    }
+    cc_refresh(c);
     unsigned b = sp_strhash(name) % PC_BUCKETS;
     for (e = cc_tab[b]; e && !sp_streq(e->name, name); e = e->next) {}
     if (!e) {
@@ -6507,6 +6510,61 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
   *n = e->n; return e->cands;
 }
 
+/* See compiler.h */
+int comp_self_class_root(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_CLASS) ||
+      nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) return -1;
+  int self = nt_ref(nt, recv, "receiver");
+  if (self < 0 || nt_kind(nt, self) != NK_SelfNode || nt_int(nt, self, "ie_self", 0) ||
+      nt_int(nt, self, "ie_rself", 0)) return -1;
+  const Scope *s = comp_scope_of(c, self);
+  int k = s && !s->is_cmethod ? s->class_id : -1;
+  if (k < 0 || k >= c->nclasses) return -1;
+  const ClassInfo *ci = &c->classes[k];
+  if (!ci->name || ci->is_singleton_of || ci->def_node < 0 || nt_kind(nt, ci->def_node) != NK_ClassNode ||
+      is_builtin_class_name(ci->name) || is_builtin_exception_name(ci->name)) return -1;
+  return k;
+}
+
+/* The class-method candidates of `name` among class `root` and those below
+   it, in class order: what `self.class` in an instance method of root can
+   hold. Kept in pf_tab under sg = 1 and a negative set number, so that K
+   classes with such a call do not each walk the K classes of the name. */
+static const PolyCand *cc_subtree(Compiler *c, int root, const char *name, int *n) {
+  if (sm_frozen && !mv_n) IMEMO_DEP_STRUCT(); else IMEMO_DEP_GLOBAL();
+  mtab_enter(c);
+  struct pc_entry *e = NULL;
+  int memo = sm_frozen && !mv_n, fi = -1 - root;
+  unsigned b = (sp_strhash(name) * 31u + (unsigned)root) % PC_BUCKETS;
+  if (memo) {
+    cc_refresh(c);
+    for (e = pf_tab[b]; e; e = e->next)
+      if (e->sg && e->fi == fi && sp_streq(e->name, name)) break;
+  }
+  if (!e) {
+    e = sp_xcalloc(1, sizeof *e);
+    int nd = 0;
+    const int *ds = comp_descendants(c, root, &nd);
+    e->cands = sp_xmalloc(sizeof *e->cands * (size_t)(nd + 1));
+    for (int q = 0, at = 0; q <= nd; q++) {
+      int k = !at && (q == nd || ds[q] > root) ? (at = 1, root) : ds[q - at];
+      int mi = comp_cmethod_in_chain(c, k, name, NULL);
+      if (mi < 0) continue;
+      e->cands[e->n].cls = k; e->cands[e->n].mi = mi;
+      e->cands[e->n].rdcls = -1; e->cands[e->n].native = 0; e->n++;
+    }
+    if (memo) {
+      e->name = sp_xstrdup(name); e->fi = fi; e->sg = 1;
+      e->next = pf_tab[b]; pf_tab[b] = e;
+    }
+    else { e->next = pc_retired; pc_retired = e; }
+  }
+  mtab_leave(c);
+  if (imemo_dep_on && memo) for (int i = 0; i < e->n; i++) imemo_dep_scope(e->cands[i].mi);
+  *n = e->n; return e->cands;
+}
+
 /* The class-method candidates of `name` for the call `id`:
    comp_cmethod_candidates less the classes/modules the call's receiver never
    holds as a class value (cls_fact_excludes_class_value), in the same order.
@@ -6514,8 +6572,10 @@ const PolyCand *comp_cmethod_candidates(Compiler *c, const char *name, int *n) {
    fact answers the full list itself. */
 const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name, int *n) {
   int ncc = 0;
-  const PolyCand *p = comp_cmethod_candidates(c, name, &ncc);
   int recv = id >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+  int root = name ? comp_self_class_root(c, recv) : -1;
+  if (root >= 0) return cc_subtree(c, root, name, n);
+  const PolyCand *p = comp_cmethod_candidates(c, name, &ncc);
   int fi = cls_fact_idx(c, recv);
   if (fi <= 0) { *n = ncc; return p; }
   struct pc_entry *e = NULL;

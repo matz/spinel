@@ -161,7 +161,7 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
   }
   if (rd >= 0) return scope_method_params(c, rd, out);
   if (rd == -2) return method_params_of(c, scope_params_node(c, mi), out);
-  if (sym && nt_int(c->nt, dn, "bam_accessor", 0)) {
+  if (sym && (nt_int(c->nt, dn, "bam_accessor", 0) || nt_int(c->nt, dn, "bam_reader", 0))) {
     if (name_is_plain_setter(sym)) method_param_add_n(&v, &n, &cap, "req", bam_struct_member(c, mi) ? "_" : NULL, 1);
     *out = v;
     return n;
@@ -3176,6 +3176,11 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_puts(b, "; })");
       return 1;
     }
+    /* (a class value's reader takes no argument: its wrapper would drop one) */
+    if (argc > 0 && target >= 0 && tm->def_node >= 0 && nt_int(nt, tm->def_node, "bam_reader", 0) && !nt_argv_has_splat(nt, argv, argc)) {
+      emit_wrong_count(c, id, "0", 1, -1, NULL, b);
+      return 1;
+    }
     if (binop && argc > bop_ops && !bop_flat) {
       char exp[16];
       arity_expected(exp, sizeof exp, bop_min, bop_max);
@@ -4622,7 +4627,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        instance; false for a top-level method, a class method, or a
        receiverless Kernel wrapper. Persisted on the Method (#4395) because the
        raw `self != NULL` test cannot recover it later. */
-    int recv_bound = recv >= 0 ? (repr_as_ty(c, recv) != TY_CLASS) : (self_bound ? 1 : 0);
+    int recv_bound = recv >= 0 ? (repr_as_ty(c, recv) != TY_CLASS || boxed_wrapper) : (self_bound ? 1 : 0);
     int mi_legacy = 0;
     char mi_sig[8 * 64 + 1]; mi_sig[0] = 0;
     int mi_fixed = 0, mi_rest = 0, mi_ret = 0, mi_poly = 0, mi_pfixed = 0, mi_pret = 0;
@@ -4649,7 +4654,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        self -- the class value is not a heap pointer, so pass NULL. */
     const char *self_kind = "SP_BM_SELF_NONE";
     int self_is_str = 0, self_rooted = 0;
-    int self_receiver = (recv >= 0 && repr_as_ty(c, recv) != TY_CLASS);
+    /* (but a wrapper reads its receiver, a class too, from the self slot) */
+    int self_receiver = (recv >= 0 && (repr_as_ty(c, recv) != TY_CLASS || boxed_wrapper));
     int self_tmp = 0;
     int tbr = 0, desc = 0;
     /* a builtin receiver bound by its pointer (a String handle, an Array, a

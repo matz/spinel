@@ -3246,6 +3246,7 @@ int method_scope_arity(Compiler *c, int target, int *out) {
   if (target < 0 || c->scopes[target].def_node < 0) return 0;
   const NodeTable *nt = c->nt;
   int dn = c->scopes[target].def_node;
+  if (nt_int(nt, dn, "bam_reader", 0)) { *out = 0; return 1; }
   if (nt_int(nt, dn, "bam_native", 0)) {
     const char *owner = nt_str(nt, dn, "bam_owner"), *name = nt_str(nt, dn, "bam_sym");
     if (owner && name && builtin_method_arity(owner, name, out)) return 1;
@@ -5556,9 +5557,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     const char *miss = NULL;
     for (int g = 0; g < DSEND_MISS_MAX && !miss && dn; g++)
       if (miss_go[g].p && anh_has(&miss_names[g], dn)) miss = miss_go[g].p;
+    /* (a reader added for class values: another receiver goes to the default before the arm counts) */
+    Buf only = {0, 0, 0};
+    if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && nt_int(nt, arms[k], "dsend_class_only", 0)) {
+      Buf rv = {0, 0, 0};
+      /* (the send's receiver: an arm a splat's length splits has none of its own) */
+      emit_boxed(c, recv, &rv);
+      buf_printf(&only, "if ((%s).tag != SP_TAG_CLASS) goto _sp_dflt%d; %s", rv.p, t, miss ? miss : "");
+      free(rv.p);
+    }
     int was_seen = nseen;
-    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, miss, b);
-    if (miss && nseen > was_seen) miss_used = dflt_label = 1;
+    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, b);
+    if (miss && nseen > was_seen) miss_used = 1;
+    if ((miss || only.p) && nseen > was_seen) dflt_label = 1;
+    free(only.p);
     mtab_pop(c, mt_was);
   }
   for (int g = 0; g < DSEND_MISS_MAX; g++) {
@@ -27684,7 +27696,30 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi,
   free(db.p);
 }
 
-int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
+/* The statements that run the arguments of a receiverless call of an attr reader and raise CRuby's
+   ArgumentError where they come to any: a `*` or `**` counts what it holds when the call runs. */
+static void emit_reader_argument_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  int tn = ++g_tmp;
+  buf_printf(b, "sp_int _t%d = 0; ", tn);
+  for (int i = 0; i < argc; i++) {
+    NodeKind k = nt_kind(nt, argv[i]);
+    int op = k == NK_SplatNode ? nt_ref(nt, argv[i], "expression") : -1;
+    if (k == NK_SplatNode && op >= 0 && splat_operand_ok(c, op)) {
+      buf_printf(b, "_t%d += (", tn); emit_splat_operand_array(c, op, b); buf_puts(b, ")->len; ");
+    }
+    else if (k == NK_KeywordHashNode) {
+      buf_printf(b, "_t%d += sp_poly_length(", tn); emit_boxed(c, argv[i], b); buf_puts(b, ") > 0; ");
+    }
+    else if (k != NK_SplatNode && k != NK_ForwardingArgumentsNode && k != NK_BlockArgumentNode) {
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_printf(b, "); _t%d++; ", tn);
+    }
+  }
+  buf_printf(b, "if (_t%d) sp_raise_arity(_t%d, 0, 0, NULL); ", tn, tn);
+}
+
+static int emit_implicit_self_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name || nt_ref(nt, id, "receiver") >= 0) return 0;
@@ -27781,6 +27816,18 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
     return 1;
   }
   return 0;
+}
+
+int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
+  /* (an attr reader takes no argument: the ones written run ahead of the read) */
+  if (nt_ref(c->nt, id, "arguments") < 0 || implicit_self_reader_cid(c, id) < 0)
+    return emit_implicit_self_call(c, id, b);
+  Buf rb; memset(&rb, 0, sizeof rb);
+  buf_puts(&rb, "({ "); emit_reader_argument_check(c, id, &rb);
+  int done = emit_implicit_self_call(c, id, &rb);
+  if (done) buf_printf(b, "%s; })", rb.p);
+  free(rb.p);
+  return done;
 }
 
 /* 1 if this operand is a user object whose class defines a #coerce with a

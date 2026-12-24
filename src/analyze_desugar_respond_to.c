@@ -397,6 +397,19 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   if (*guard) *hook = candidate;
   return !exc || exc_reach;
 }
+/* May respond_to? on class k itself run one of the program's: a class method on k's chain, wherever it is defined, or
+   one of Class, Module or Object, which every class has? */
+static int rtm_class_has_respond_to(Compiler *c, int id, int k) {
+  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE };
+  MethodLookup ml = { .def_class = -1 };
+  if (call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, &ml) >= 0 || ml.unsure ||
+      call_target(c, -1, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0 || rto_object_side_answers(c, id)) return 1;
+  for (int i = 0; i < 3; i++) {
+    int r = comp_core_class(c, roots[i]);
+    if (r >= 0 && call_target(c, id, r, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return call_target(c, id, -1, RESPOND_TO_NAME, CT_TOP, NULL) >= 0;
+}
 /* Is call id's receiver written as a constant naming a class of the program whose class side has a
    respond_to_missing? of the program's own (`def self.respond_to_missing?`, one in a `class << self`, an extended
    module's)? CRuby's respond_to? on the class asks it. */
@@ -429,6 +442,10 @@ static int rtm_class_own(Compiler *c, int id, int *hook) {
 static int rtm_user_respond_to_runs(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return rto_user_answers_self(c, id, 1);
+  if (nt_is_const_ref_kind(nt_kind(c->nt, recv))) {   /* (a class written as a constant: its own) */
+    int k = const_node_class_index(c, recv);
+    if (k >= 0) return rtm_class_has_respond_to(c, id, k);
+  }
   TyKind rt = infer_type(c, recv);
   if (rt == TY_POLY) {
     for (int j = 0; j < c->nclasses; j++)

@@ -19917,6 +19917,56 @@ static void lr_rta_drain(LrRta *t) {
   }
 }
 
+/* Is statement n of a class body a def, or an attr_* of literal names, an include or a visibility word on constants and
+   literal names, an alias or a constant of a plain literal, which runs no code of the program's? */
+static int lr_plain_decl(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  NodeKind nk = nt_kind(nt, n);
+  if (nk == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && !lr_class_hook(c, "method_added", 1);
+  if (nk == NK_AliasMethodNode) return !lr_class_hook(c, "method_added", 1);
+  if (nk == NK_ConstantWriteNode) {
+    NodeKind v = nt_kind(nt, nt_ref(nt, n, "value"));
+    return (v == NK_IntegerNode || v == NK_FloatNode || v == NK_StringNode || v == NK_SymbolNode || v == NK_NilNode || v == NK_TrueNode || v == NK_FalseNode) &&
+           !lr_class_hook(c, "const_added", 1);
+  }
+  const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 ? nt_str(nt, n, "name") : NULL;
+  int ac = 0, mix = nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend"));
+  if (!nm || !(mix || is_attr_decl_reader(nm) || is_attr_decl_writer(nm) || visibility_of_name(nm))) return 0;
+  if (mix ? lr_class_hook(c, "included", 0) || lr_class_hook(c, "prepended", 0) || lr_class_hook(c, "append_features", 0) ||
+            lr_class_hook(c, "prepend_features", 0) : lr_class_hook(c, "method_added", 1)) return 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (mix ? k != NK_ConstantReadNode && k != NK_ConstantPathNode : !vis_arg_name(nt, av[i]) && k != NK_DefNode && !lr_plain_decl(c, av[i])) return 0;
+  }
+  return 1;
+}
+/* The record's first instance of each class (rinst), moved past the
+   declarations its first body starts with: they run no code, so no object
+   of the class is made ahead of the first statement after them, whatever
+   a `k.new` of an unknown class may make. In a program of more regions,
+   where the header alone does not say when the class is opened, only for a
+   first instance at the header itself. */
+static void lr_rta_past_decls(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  if (lr_class_hook(c, "inherited", 1)) return;
+  for (int k = 0; k < c->nclasses; k++) {
+    const LrClass *kc = lr_class(r, k);
+    int head = kc && kc->nopen ? kc->open[0].node : -1, n = 0;
+    if (head < 0 || head != c->classes[k].def_node || nt_kind(c->nt, head) != NK_ClassNode || c->classes[k].is_builtin_const ||
+        is_builtin_reopen(c->classes[k].name)) continue;
+    LoadPoint h = elab_point_of(c, head);
+    if (h.region != 0 || (r->nregion > 1 ? r->rinst[k + 1] != h.seq : r->rinst[k + 1] == LR_NEVER)) continue;
+    int bn = nt_ref(c->nt, head, "body"), from = r->rinst[k + 1] < h.seq ? h.seq : r->rinst[k + 1];
+    const int *st = bn >= 0 ? nt_arr(c->nt, bn, "body", &n) : NULL;
+    for (int i = 0; i < n && lr_plain_decl(c, st[i]); i++) {
+      LoadPoint q = elab_point_of(c, st[i]);
+      if (q.region != 0) break;
+      if (from <= q.seq) r->rinst[k + 1] = from = q.seq + 1;
+    }
+  }
+}
+
 static void lr_rta(Compiler *c) {
   LoadRecord *r = c->lrec;
   int np;
@@ -20031,6 +20081,7 @@ static void lr_rta(Compiler *c) {
     lr_rta_drain(&t);
   }
   lr_rta_extents(&t);
+  lr_rta_past_decls(c);
   free(t.key); free(t.hreach); free(t.cname); free(t.kid); free(t.vfirst); free(t.vlate);
 }
 
@@ -21601,38 +21652,11 @@ int elab_cside_undef_at(Compiler *c, int id, int cls, const char *name) {
   if (!lr_side_may_undef(c, cls, name)) return ELAB_UNDEF_NONE;
   return id >= 0 && !lr_body_words(c, c->lrec, name) && lr_undef_before_call(c, id, cls, name) ? ELAB_UNDEF_RAN : ELAB_UNDEF_MAY;
 }
-/* Is statement n of a class body a def, or an attr_* of literal names, an include or a visibility word on constants and
-   literal names, which runs no code of the program's? */
-static int lr_plain_decl(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, n) == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && !lr_class_hook(c, "method_added", 1);
-  const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 ? nt_str(nt, n, "name") : NULL;
-  int ac = 0, mix = nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend"));
-  if (!nm || !(mix || is_attr_decl_reader(nm) || is_attr_decl_writer(nm) || visibility_of_name(nm))) return 0;
-  if (mix ? lr_class_hook(c, "included", 0) || lr_class_hook(c, "prepended", 0) || lr_class_hook(c, "append_features", 0) ||
-            lr_class_hook(c, "prepend_features", 0) : lr_class_hook(c, "method_added", 1)) return 0;
-  const int *av = nt_call_args(nt, n, &ac);
-  for (int i = 0; i < ac; i++) {
-    NodeKind k = nt_kind(nt, av[i]);
-    if (mix ? k != NK_ConstantReadNode && k != NK_ConstantPathNode : !vis_arg_name(nt, av[i]) && k != NK_DefNode && !lr_plain_decl(c, av[i])) return 0;
-  }
-  return 1;
-}
 /* See analyze.h. */
 int elab_instance_has(Compiler *c, int cls, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || cls < 0) return 0;
   int unsure = 0, from = lr_live_from(c, cls, 0, 0);
-  const LrClass *kc = lr_class(r, cls);
-  int head = kc && kc->nopen ? kc->open[0].node : -1;
-  /* (from the header, where a class only the run knows is made an instance of: no instance is made in the declarations
-     its first body starts with) */
-  if (head >= 0 && nt_kind(c->nt, head) == NK_ClassNode && elab_point_of(c, head).region == 0 && elab_point_of(c, head).seq == from &&
-      !lr_class_hook(c, "inherited", 1)) {
-    int bn = nt_ref(c->nt, head, "body"), n = 0;
-    const int *st = bn >= 0 ? nt_arr(c->nt, bn, "body", &n) : NULL;
-    for (int i = 0; i < n && lr_plain_decl(c, st[i]) && elab_point_of(c, st[i]).region == 0; i++) from = elab_point_of(c, st[i]).seq + 1;
-  }
   if (from >= r->rend[0]) from = r->rend[0] - 1;
   return from >= 0 && lr_search_found(c, cls, 0, name, -1, (LoadPoint){ 0, from, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;
 }

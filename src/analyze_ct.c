@@ -1478,8 +1478,7 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
   return f;
 }
 
-static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int n) {
-  struct CtMacroFacts *f = ct_macro_facts(c, h);
+static int ct_ran_changed(Compiler *c, struct CtMacroFacts *f, const CtRan *ran, int n) {
   for (int i = 0; i < n; i++) {
     if (name_list_has(f->made, f->nmade, ran[i].meth)) return 1;
     int k = 0;
@@ -1498,6 +1497,9 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
     if (f->changed[k]) return 1;
   }
   return 0;
+}
+static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int n) {
+  return ct_ran_changed(c, ct_macro_facts(c, h), ran, n);
 }
 
 /* the frame the macro runs in: self is class cls at point p */
@@ -3158,17 +3160,15 @@ static int ct_def_touches_self(const NodeTable *nt, int id);
    record holds whose body writes no instance variable and calls nothing
    on self (`def self.calc_box_size = 32`, which a spliced
    `SIZE = public_send(:calc_box_size)` calls): one that leaves the state
-   as it is? A send's literal name is the method's. Its body (-1: an
-   empty one), or -2 */
+   as it is? A send's literal name is the method's. Its node, or -1 */
 static int ct_ivs_quiet_def(Compiler *c, struct CtMacroFacts *f, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = call_sent_name(nt, call, NULL);
   const LrDef *d = NULL;
   if (!nm || !f || f->s_cls < 0 || elab_method_at(c, f->s_cls, nm, 1, f->s_p, &d) != ELAB_YES || !d || d->kind != LR_DEF ||
       d->may || nt_kind(nt, d->node) != NK_DefNode)
-    return -2;
-  int body = nt_ref(nt, d->node, "body");
-  return ct_def_touches_self(nt, body) || ct_def_touches_self(nt, nt_ref(nt, d->node, "parameters")) ? -2 : body;
+    return -1;
+  return ct_def_touches_self(nt, nt_ref(nt, d->node, "body")) || ct_def_touches_self(nt, nt_ref(nt, d->node, "parameters")) ? -1 : d->node;
 }
 /* The access a call of a class ivar's accessor stands for: `@x` and `@x = v`
    of a class body are such calls once a block of the body, or a read,
@@ -3215,7 +3215,7 @@ static int ct_ivs_call_writes(Compiler *c, struct CtMacroFacts *f, int id) {
   const NodeTable *nt = c->nt;
   int rv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
-  if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return !ct_ivs_quiet_call(nm) && ct_ivs_quiet_def(c, f, id) == -2;
+  if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return !ct_ivs_quiet_call(nm) && ct_ivs_quiet_def(c, f, id) < 0;
   return !nm || is_send_family(nm) || is_ivar_set_name(nm) || is_eval_exec_family(nm) ||
          (f && f->s_cls >= 0 && elab_method_at(c, f->s_cls, nm, 1, f->s_p, NULL) != ELAB_NO);
 }
@@ -3383,7 +3383,13 @@ static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
     if (u->other && own) ;   /* (that class's self) */
     else if (ct_ivs_call_writes(u->c, u->f, id)) ct_ivs_open(u->st, ct_ivs_call_held(u->c, u->f, id, u->kept));
     /* (a reader's answer is the ivar's object: `list << 1`) */
-    else if (own) ct_ivs_run(u, ct_ivs_quiet_def(u->c, u->f, id), goes);
+    else if (own) {
+      int d = ct_ivs_quiet_def(u->c, u->f, id);
+      if (d >= 0) {
+        ct_ivs_run(u, nt_ref(nt, d, "body"), goes);
+        ct_ivs_run(u, nt_ref(nt, d, "parameters"), CT_GOES);   /* (`def self.list(v = @list) = v`) */
+      }
+    }
     /* (a String's to_s is the String) */
     if (rv >= 0 && ct_readonly_call(nm)) rgoes = ct_ivs_rgoes(nm, blk, goes);
     else if (rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"))) rgoes = CT_GOES_IN;
@@ -3443,6 +3449,7 @@ static void ct_ivs_write(Compiler *c, struct CtMacroFacts *f, const char *nm, in
   CtEnv none; memset(&none, 0, sizeof none);
   CtVal v;
   int known = value >= 0 && ct_eval(c->nt, &none, value, &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF;
+  if (known && none.nran) known = f && !ct_ran_changed(c, f, none.ran, none.nran);   /* (`"a".upcase`, String#upcase the program's) */
   ct_ivs_after(c, f, value, 0, CT_GOES, st);
   ct_ivs_put(st, nm, known ? v.mv : mv_nil(), known);
 }

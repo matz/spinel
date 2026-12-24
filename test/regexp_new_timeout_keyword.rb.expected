@@ -1,0 +1,21 @@
+/a/
+0
+/a/x
+/a/i
+/a/
+/a/m
+/a/m
+/b/
+/a/i
+/a/
+/a/
+/a/m
+src
+opts
+limit
+/a/i
+[ArgumentError, "unknown keyword: :foo"]
+"unknown keywords: :foo, :bar"
+"unknown keyword: \"timeout\""
+/a/
+/a/x

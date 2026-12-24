@@ -7517,8 +7517,9 @@ static sp_EnumRunStep sp_aseq_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVa
   sp_ArithSeq *q = (sp_ArithSeq *)direct;
   SP_GC_ROOT(q);
   if (!q->started) {
-    /* a beginless Range has nothing to start from: CRuby's error, as the walk starts */
-    if (q->beg.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "nil can't be coerced into Integer");
+    /* a beginless Range has nothing to start from: CRuby's error, as the walk starts (a Float walk converts
+       the begin first) */
+    if (q->beg.tag == SP_TAG_NIL) sp_range_step_beg_chk(1, q->flt);
     q->started = TRUE;
   }
   if (q->flt) {
@@ -7541,6 +7542,11 @@ done:
   return SP_ENUM_RUN_RETURN;
 }
 
+/* the size of a beginless Range's sequence: CRuby's TypeError, as its walk's (sp_Enumerator_size) */
+void sp_aseq_size_nobeg_chk(sp_Enumerator *e) {
+  sp_ArithSeq *q = e && e->is_aseq ? (sp_ArithSeq *)e->gen_cap : NULL;
+  if (q && q->beg.tag == SP_TAG_NIL && q->direct.pull == sp_aseq_pull) sp_range_step_beg_chk(1, q->flt);
+}
 static sp_ArithSeq *sp_aseq_of(sp_Enumerator *e, const char *m) {
   if (!e) sp_nil_recv(m);
   if (!e->is_aseq) sp_raise_poly_nomethod(m, sp_box_obj(e, SP_BUILTIN_ENUMERATOR));

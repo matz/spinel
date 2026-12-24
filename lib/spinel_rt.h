@@ -9276,6 +9276,8 @@ const char *sp_warning_sym_name(sp_sym y);
 /* The category name of a boxed Warning[] / Warning[]= argument: a Symbol's
    name, or CRuby's TypeError for another value */
 const char *sp_warning_cat_name(sp_RbVal v);
+/* The name warn's `category: v` gives: NULL for a nil, a String's own; a TypeError for another value */
+const char *sp_warn_opt_cat_name(sp_RbVal v);
 /* The Warning module itself through a boxed receiver (`k = [Warning, "s"][0]`):
    its [] and []= read and set the runtime's category flags, as the call
    written on Warning does; a String category is CRuby's TypeError */

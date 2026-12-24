@@ -56338,10 +56338,12 @@ static int mm_body_hook_call(Compiler *c, int id, int k, const char *nm, const i
 }
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
-  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) {
+  int pubsend = nt_str(nt, id, "vis_enforce") != NULL;
+  int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
+  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {
     if (!mm_body_hook_call(c, id, k, nm, parent)) return 0;
   }
-  else if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent)) return 0;
+  else if (!outside && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent)) return 0;
   /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
      module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
      the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
@@ -56350,7 +56352,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      unless an undef on the class side takes the name away (class_side_undef) */
   { const char *own = NULL;
     int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-    int bclosed = vis == 1 && r >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+    int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
@@ -56360,8 +56362,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      before it: cplan_cmethod_undef_at; a statically closed explicit-receiver class method also dispatches to
      class-side method_missing in CRuby) */
   int mi = call_target(c, id, k, nm, CT_CMETHOD, &ml);
-  int closed = r >= 0 && nt_kind(nt, r) != NK_SelfNode && mi >= 0 &&
-               cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
+  int closed = outside && mi >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
@@ -56480,7 +56481,10 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     }
     if (!body) side_cls = -1;
     int self_cls = body && r >= 0 && nt_kind(nt, r) == NK_SelfNode;
-    if (!nm || (r >= 0 && !self_cls && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
+    /* (and a public_send's on self, `public_send(:m)` in a class method, vis_enforce: a call from outside, which a
+       method the class closes misses) */
+    int pub_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && nt_str(nt, id, "vis_enforce");
+    if (!nm || (r >= 0 && !self_cls && !pub_self && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
@@ -56494,9 +56498,26 @@ int desugar_missing_cmethod_calls(Compiler *c) {
       if (parent[id] < 0 || !comp_scope_of(c, id) || an < 1 || nt_kind(nt, av[an - 1]) == NK_SplatNode) continue;
     }
     if (is_method_missing_method(nm)) continue;
-    int k = r >= 0 && !self_cls ? const_node_class_index(c, r) : cplan_self_class(c, id);
+    int k = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? const_node_class_index(c, r) : cplan_self_class(c, id);
     /* (a block of a Class builder call the plan places no self for: the class the block writes its ivars to) */
     if (k < 0 && (self_cls || r < 0) && side_cls >= 0) k = side_cls;
+    /* (a public_send's in a class method: the class the method runs for, cplan_site_self_class) */
+    if (k < 0 && nt_str(nt, id, "vis_enforce") && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
+      const Scope *cm = NULL;
+      int sk = cplan_site_self_class(c, id, &cm);
+      if (cm && cm->is_cmethod) k = sk;
+      /* (self may be a class below it that opens the method it inherits, `public_class_method :m` there: a class
+         with a def of its own is that def's, which the call's dispatch takes; the call's own ask on that class
+         tells: the def its plan answers is declared there) */
+      int nd = 0;
+      const int *ds = k >= 0 ? comp_descendants(c, k, &nd) : NULL;
+      for (int d = 0; d < nd && k >= 0; d++) {
+        if (ds[d] == k) continue;
+        int dm = call_target(c, id, ds[d], nm, CT_CMETHOD, NULL);
+        if (!(dm >= 0 && c->scopes[dm].class_id == ds[d]) &&
+            cplan_method_vis(c, id, ds[d], nm, CPV_CMETHOD, NULL) == SP_VIS_PUBLIC) k = -1;
+      }
+    }
     if (k < 0 || k >= c->nclasses) continue;
     /* Even a builtin class can supply its own hook when its inherited
        Class#new is inaccessible. An admitted constructor keeps its plan. */

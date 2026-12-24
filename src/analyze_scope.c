@@ -11738,7 +11738,7 @@ static int mixin_already_brought(Compiler *c, int ci, int mod, LrMixKind kind, c
 /* The module whose own method src copies (a hidden copy's inner module:
    the one that defines it, however many includes deep); -1 when none.
    Found once per copy (Scope.def_module_ci). */
-static int mixin_def_module(Compiler *c, Scope *src) {
+int mixin_def_module(Compiler *c, Scope *src) {
   for (int s = 0; s < c->nscopes && !src->def_module_ci; s++) {
     const Scope *k = &c->scopes[s];
     if (k->def_node == src->def_node && !k->is_include_copy && !k->is_extend_copy && !k->shadow && k->class_id >= 0 &&
@@ -12019,7 +12019,6 @@ static int class_declares_member(Compiler *c, int ci, const char *name) {
 
 /* Is src, a module's copy of a method of another module, of a module that the module whose own method the class's
    earlier copy own copies brings (so that module sits behind it among the class's ancestors already)? */
-static int mixin_def_module(Compiler *c, Scope *src);
 static int include_copy_behind_own(Compiler *c, int own, Scope *src) {
   int om = mixin_def_module(c, &c->scopes[own]), dm = mixin_def_module(c, src);
   if (om < 0 || dm < 0 || om == dm) return 0;

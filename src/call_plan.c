@@ -6399,6 +6399,11 @@ static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *s
        program has, it cannot be told) */
     if (!in && own_at == ELAB_NO && i == nk - 1 && builtin_instance_method_known(lastn, sym)) continue;
     int v = in ? comp_method_version(c, k, sym, 0, d->node, &dc) : -1;
+    /* (a module the class includes, where the builtin has no method of the name: the class's copy of it) */
+    if (!in && !own && !builtin_method_known(cls, sym)) {
+      int m = call_target(c, site, ks[i], sym, CT_OWN, NULL);
+      if (m >= 0 && c->scopes[m].is_include_copy) v = m;
+    }
     r = v >= 0 ? v : -2;
   }
   free(ks);
@@ -15187,6 +15192,9 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
   *sg = method_owner_singleton(c, mi, unbound);
+  /* (an include's copy of a module's copy: the module that defines it, however many includes deep) */
+  int dm = m->is_include_copy ? mixin_def_module(c, &c->scopes[mi]) : -1;
+  if (dm >= 0) return dm;
   return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
 }
 

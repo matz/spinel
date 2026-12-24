@@ -2652,7 +2652,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       /* a boxed answer keeps a Bignum receiver (an Integer past 2**63
          under --int-overflow=promote) as itself: the sp_int form raised
          RangeError for it */
-      if (ret == TY_POLY && da->flag) buf_printf(b, "sp_poly_to_i_meth_v(_t%d)", tv);
+      if (ret == TY_POLY && da->flag) buf_printf(b, "%s(_t%d)", g_promote_mode ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_keep_big", tv);
       else if (ret == TY_POLY) emit_boxed_text(c, TY_FLOAT, cv, b);
       else plan_put_plain(plan_slot_oint(c, id, ret), ret, cv, b);
       buf_puts(b, "; break;");

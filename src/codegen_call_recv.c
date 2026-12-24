@@ -17274,7 +17274,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int is_f = arm->flag;
       if (is_f && box_cls_fb) buf_puts(b, "sp_box_float(");
       buf_printf(b, "%s(", !is_f
-                            ? (repr_of(c, id).kind == RK_BOXED ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_meth")
+                            ? (repr_of(c, id).kind == RK_BOXED ? (g_promote_mode ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_keep_big") : "sp_poly_to_i_meth")
                             : "sp_poly_to_f_meth");
       emit_expr(c, recv, b); buf_puts(b, ")");
       if (is_f && box_cls_fb) buf_puts(b, ")");

@@ -3406,7 +3406,7 @@ int desugar_kernel_reopen(Compiler *c) {
 typedef struct {
   const char *name;
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
-                cmethod_named, foreign_called, self_via;
+                cmethod_named, inst_named, late_called, foreign_called, self_via;
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -3811,11 +3811,11 @@ static int tpo_should_promote(const TpoEntry *e) {
   return (e->is_public && (e->reads_self || e->late_public)) ||
          (e->reads_self && (e->ie_called || e->captured)) ||
          (e->self_via && e->foreign_called) ||
-         (e->cmethod_named && e->ie_called) ||
+         (e->cmethod_named && e->ie_called) || (e->inst_named && e->late_called) ||
          e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
 
-static void tpo_mark_ie_block_calls(const NodeTable *nt, int id, TpoEntry *ents, int nent) {
+static void tpo_mark_ie_block_calls(const NodeTable *nt, int id, TpoEntry *ents, int nent, int late) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
@@ -3823,15 +3823,25 @@ static void tpo_mark_ie_block_calls(const NodeTable *nt, int id, TpoEntry *ents,
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
       int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
-      if (ei >= 0) ents[ei].ie_called = 1;
+      if (ei >= 0) { ents[ei].ie_called = 1; ents[ei].late_called |= late; }
     }
   }
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++)
-    tpo_mark_ie_block_calls(nt, nt_ref_at(nt, id, i), ents, nent);
+    tpo_mark_ie_block_calls(nt, nt_ref_at(nt, id, i), ents, nent, late);
   for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
     int n = 0; const int *a = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) tpo_mark_ie_block_calls(nt, a[j], ents, nent);
+    for (int j = 0; j < n; j++) tpo_mark_ie_block_calls(nt, a[j], ents, nent, late);
   }
+}
+
+/* May block bl be one an instance_exec or instance_eval of `&x` runs: any but the literal block of such a call, and
+   the blocks in it, whose self the call's own receiver gives. */
+static int tpo_block_runs_late(const NodeTable *nt, const int *par, int bl) {
+  for (int p = bl; p >= 0; p = par[p]) {
+    int call = nt_kind(nt, p) == NK_BlockNode ? par[p] : -1;
+    if (call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_name_is2(nt, call, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) return 0;
+  }
+  return 1;
 }
 
 /* Does call id, with no receiver or on self, run on a self other than main: in a class, module or singleton class
@@ -4139,7 +4149,10 @@ int desugar_top_public_object(Compiler *c) {
   }
   /* Where a class method shares the name, ie_rself_cmethod_call gives a
      bare call the block's self. An ordinary object must still find the
-     top-level def on Object, even if its body never reads self. */
+     top-level def on Object, even if its body never reads self. So must
+     one without an instance method of the name, in a block that runs
+     later: on Object the def is the last method the call finds, whatever
+     class hides its own. */
   const int *par = nt_parents(nt);
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
     int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
@@ -4152,15 +4165,16 @@ int desugar_top_public_object(Compiler *c) {
       int owner = par[id];
       while (owner >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, owner))) owner = par[owner];
       if (owner >= 0 && nt_kind(nt, owner) == NK_SingletonClassNode) ents[ei].cmethod_named = 1;
+      else if (owner >= 0 && (nt_kind(nt, owner) == NK_ClassNode || nt_kind(nt, owner) == NK_ModuleNode)) ents[ei].inst_named = 1;
     }
   }
   int need_ie_scan = 0;
   for (int i = 0; i < nent && !need_ie_scan; i++)
-    if (ents[i].has_def && !ents[i].blocked && (ents[i].reads_self || ents[i].cmethod_named) &&
+    if (ents[i].has_def && !ents[i].blocked && (ents[i].reads_self || ents[i].cmethod_named || ents[i].inst_named) &&
         !tpo_should_promote(&ents[i]))
       need_ie_scan = 1;
   if (need_ie_scan) {
-    int has_ie = 0, has_main_sg = 0;
+    int has_ie = 0, has_late = 0, has_main_sg = 0;
     unsigned char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
     int *declared = sp_xcalloc((size_t)nt->sym_count + 1, sizeof *declared);
     for (int r = 0; r < nt_nroots(nt) && !has_main_sg; r++)
@@ -4169,14 +4183,17 @@ int desugar_top_public_object(Compiler *c) {
     free(seen);
     if (!has_main_sg) {
       NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-        if (nt_name_is2(nt, cid, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) { has_ie = 1; break; }
+        if (!nt_name_is2(nt, cid, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) continue;
+        has_ie = 1;
+        int blk = nt_ref(nt, cid, "block");
+        if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) { has_late = 1; break; }
       }
     }
     if (has_ie) {
       NT_FOREACH_KIND(nt, NK_BlockNode, bl)
-        tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent);
+        tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent, has_late && tpo_block_runs_late(nt, par, bl));
       NT_FOREACH_KIND(nt, NK_LambdaNode, bl)
-        tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent);
+        tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent, has_late && tpo_block_runs_late(nt, par, bl));
     }
   }
   /* (a self-reading def a class body, a method or a block run on another self calls: self is that one, which a

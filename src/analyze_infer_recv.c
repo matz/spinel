@@ -2096,6 +2096,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     *out = TY_POLY;
     return 1;
   }
+  /* Method#box on a boxed value: a Method's nil, any other value's NoMethodError (emit_call_poly_callable_arms) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk && sp_streq(name, "box") && !nt_safe_nav(nt, id) && !URDM()) {
+    *out = TY_POLY;
+    return 1;
+  }
   /* The builtin display answers a String. When dispatch can reach an
      override, its native box carries whatever that method answers. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && is_text_conversion(name) &&

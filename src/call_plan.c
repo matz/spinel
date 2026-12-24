@@ -12485,15 +12485,17 @@ void cplan_respond_runtime_each(Compiler *c, int id, CplanRespondFn fn, void *ar
   if (!respond_to_runtime_name(c, id)) return;
   RespondEach e = { fn, arg, sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int)), 0 };
   int stamp = 0;
+  /* (not a name of the compiler's own, which no respond_to? answers: name_is_synth_method) */
   for (int v = 0; elab_version_name(c, v); v++)
-    if (ct_version_read(c, elab_version_name(c, v))) {
+    if (ct_version_read(c, elab_version_name(c, v)) && !name_is_synth_method(c, elab_version_name(c, v))) {
       e.stamp = ++stamp;
       reader_name_classes(c, id, elab_version_name(c, v), respond_each_ask, &e);
     }
   /* (and each name a guard entry holds, once: the guarded copies of a mixin that may not run, cplan_guarded_presence) */
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *g = &c->ver_entries[i];
-    if (g->guard != VER_ENTRY_GUARD || g->sg || ct_version_named(c, g->name) || ver_guard_named(c, g->name, i)) continue;
+    if (g->guard != VER_ENTRY_GUARD || g->sg || ct_version_named(c, g->name) || ver_guard_named(c, g->name, i) ||
+        name_is_synth_method(c, g->name)) continue;
     e.stamp = ++stamp;
     reader_name_classes(c, id, g->name, respond_guard_ask, &e);
   }
@@ -12506,6 +12508,7 @@ void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, vo
   if (!respond_to_runtime_name(c, id)) return;
   for (int v = 0; elab_version_name(c, v); v++) {
     const char *nm = elab_version_name(c, v);
+    if (name_is_synth_method(c, nm)) continue;
     int n = 0;
     const int *ks = ver_cside_classes(c, nm, &n);
     for (int i = 0; i < n; i++)

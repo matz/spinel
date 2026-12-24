@@ -330,7 +330,8 @@ static int rtr_omitted_cells(Compiler *c, int id, const char *q, Buf *b) {
   const CplanOmitCand *cand = cplan_omit_candidates(c, &nc);
   for (int i = 0; i < nc; i++) {
     CplanCells cs;
-    if (cand[i].root >= 0 || !cplan_respond_runtime_main_cells(c, id, cand[i].name, &cs) || !emit_cells_answer(c, &cs, NULL)) continue;
+    if (cand[i].root >= 0 || name_is_synth_method(c, cand[i].name) ||
+        !cplan_respond_runtime_main_cells(c, id, cand[i].name, &cs) || !emit_cells_answer(c, &cs, NULL)) continue;
     buf_printf(b, "(!strcmp(%s, \"", q);
     emit_c_escaped(b, cand[i].name);
     buf_puts(b, "\") && !");
@@ -350,7 +351,8 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
   /* (the record answers only for a call that runs once where it stands) */
   if (!cplan_runs_once(c, id)) return NULL;
   for (int i = 0; i < nc; i++) {
-    if (!cplan_omit_absent(c, id, &cand[i])) continue;
+    /* (a name of the compiler's own, which no list holds: name_is_synth_method) */
+    if (name_is_synth_method(c, cand[i].name) || !cplan_omit_absent(c, id, &cand[i])) continue;
     if (*n == cap) v = sp_xrealloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 8));
     v[(*n)++] = sp_xstrdup(cand[i].name);
   }

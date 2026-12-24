@@ -21482,7 +21482,8 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
       emit_boxed_text(c, rv ? rv->type : TY_POLY_ARRAY, src.p, &ra);
       Buf el; memset(&el, 0, sizeof el);
       buf_printf(&el, "sp_poly_index_poly(%s, sp_box_int(%d))", ra.p ? ra.p : "sp_box_nil()", roff);
-      emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), el.p, b);
+      if (oint_kind(ivt) && !ivar_has_nilbit(c, (int)(cls - c->classes), a)) emit_unbox_text(c, ivt, el.p, b);
+      else emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), el.p, b);
       free(ra.p); free(el.p); free(src.p);
     }
     else if (is_fwd) {
@@ -21506,6 +21507,8 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
          growing append moves them */
       /* (one representation: the member is the handle itself, as CRuby's member is the String) */
       else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_repr(c, repr_rendered(c, at, pv && repr_of_slot(c, pv).handle), src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
+      /* (a number member with no nil bit takes the plain number: no call the program makes stores nil there) */
+      else if (oint_kind(ivt) && at == TY_POLY) emit_unbox_text(c, ivt, src.p, b);
       else if (ivt != TY_POLY && at == TY_POLY) emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), src.p, b);
       else if (ty_is_string(ivt) && ty_is_string(at)) {
         int src_h = pv && repr_of_slot(c, pv).handle;

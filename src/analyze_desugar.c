@@ -737,7 +737,10 @@ int desugar_kw_init_zsuper(Compiler *c) {
     if (!s->name || !sp_streq(s->name, "initialize") || s->def_node < 0 || s->class_id < 0 || s->is_cmethod) continue;
     ClassInfo *ci = &c->classes[s->class_id];
     if (!ci->is_data && !(ci->is_struct && comp_class_kw_init(c, s->class_id))) continue;
-    if (s->kwrest_idx < 0 || s->nparams != 1 || !s->pnames[0] || s->pnames[0][0] == '*') continue;
+    /* (a Data's `(*rest, **kw)` too: Data.new hands every value over by keyword, so rest is empty) */
+    if (s->kwrest_idx < 0 || !(s->nparams == 1 || (ci->is_data && s->nparams == 2 && s->rest_idx >= 0))) continue;
+    const char *kwn = s->pnames[s->kwrest_idx];
+    if (!kwn || kwn[0] == '*') continue;
     if (!par) par = comp_parent_map(c);
     NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
       if (id <= s->def_node || nt_ref(nt, id, "block") >= 0) continue;
@@ -748,10 +751,12 @@ int desugar_kw_init_zsuper(Compiler *c) {
         if (nt_is_scope_owner_kind(qk) || nt_is_block_kind(qk)) break;
       }
       if (!own) continue;
+      /* (another initialize of the program's takes the rest as well) */
+      if (s->nparams > 1 && cplan_super_target(c, id, s, NULL) >= 0) continue;
       int rd = nt_new_node(nt, "LocalVariableReadNode"), as = nt_new_node(nt, "AssocSplatNode");
       int kh = nt_new_node(nt, "KeywordHashNode"), args = nt_new_node(nt, "ArgumentsNode");
       if (rd < 0 || as < 0 || kh < 0 || args < 0) continue;
-      nt_node_set_str(nt, rd, "name", s->pnames[0]);
+      nt_node_set_str(nt, rd, "name", kwn);
       nt_node_set_int(nt, rd, "depth", 0);
       nt_node_set_ref(nt, as, "value", rd);
       nt_node_set_arr(nt, kh, "elements", &as, 1);

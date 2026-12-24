@@ -8649,6 +8649,59 @@ static int cvb_branch_taps(NodeTable *nt, int n, int depth) {
   }
   return changed;
 }
+static int body_static_value(Compiler *c, int body, const int *bb, int i, int x, int depth);
+/* The bare visibility word a call of the Proc or lambda literal v leaves the body's default at, or -1: the last of
+   its statements that is one, where no other statement holds a word (cvb_scan). */
+static int cvb_literal_word(const NodeTable *nt, int v) {
+  int blk = nt_kind(nt, v) == NK_LambdaNode ? v : nt_ref(nt, v, "block"), word = -1, bn = 0;
+  if (nt_ref(nt, blk, "parameters") >= 0) return -1;
+  int b = nt_ref(nt, blk, "body");
+  const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    const char *cn = nt_kind(nt, bb[i]) == NK_CallNode ? nt_str(nt, bb[i], "name") : NULL;
+    int an = 0, held = 0;
+    if (cn) nt_call_args(nt, bb[i], &an);
+    if (cn && !an && nt_ref(nt, bb[i], "receiver") < 0 && nt_ref(nt, bb[i], "block") < 0 && visibility_of_name(cn) &&
+        visibility_of_name(cn) != BVIS_MODULE_FUNCTION) { word = bb[i]; continue; }
+    if (!cvb_scan(nt, bb[i], &held) || held) return -1;
+  }
+  return word;
+}
+/* `{ k: -> { private } }[:k].call`, `l = -> { private }; l.call`: the word (cvb_literal_word) that the last call in
+   n of a literal the statement bb[i] reads out of a container or a variable leaves the body's default at; -1
+   where none does, -2 where one may, or a block's word may come after it. n runs once, its operands in order. */
+static int cvb_stored_word(Compiler *c, int body, const int *bb, int i, int n) {
+  const NodeTable *nt = c->nt;
+  int w = -1, f;
+  if (n < 0) return -1;
+  NodeKind k = nt_kind(nt, n);
+  switch (k) {
+    case NK_CallNode: case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableWriteNode: case NK_ConstantWriteNode: case NK_ParenthesesNode: case NK_StatementsNode:
+      break;
+    default:
+      return -1;
+  }
+  int ch;
+  int blk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1, args = k == NK_CallNode && nt_safe_nav(nt, n) ? nt_ref(nt, n, "arguments") : -1;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (ch != blk && (f = cvb_stored_word(c, body, bb, i, ch)) != -1) w = ch == args ? -2 : f;
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) w = -2;   /* (`l.call.tap(&q)`: q may hold a word) */
+  else if (blk >= 0 && !is_proc_create(c, n)) {
+    int held = 0, b = nt_ref(nt, blk, "body");
+    if (!cvb_scan(nt, b, &held) || held || cvb_stored_word(c, body, bb, i, b) != -1) w = -2;
+  }
+  const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  int r = cn ? nt_ref(nt, n, "receiver") : -1, an = 0;
+  if (r < 0 || blk >= 0 || !(sp_streq(cn, "call") || sp_streq(cn, "yield") || sp_streq(cn, "[]"))) return w;
+  nt_call_args(nt, n, &an);
+  if (an > 0) return w;
+  int v = body_static_value(c, body, bb, i, r, 0);
+  if (v == nt_paren_single(nt, r) || !is_proc_create(c, v)) return w;
+  f = cvb_literal_word(nt, v);
+  return f >= 0 ? f : w;
+}
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, grown = 0;
@@ -8666,7 +8719,22 @@ int desugar_called_visibility_block(Compiler *c) {
       if (i < bn - 1 && (stk == NK_IfNode || stk == NK_UnlessNode) && cvb_branch_taps(nt, st, 0)) { changed = 1; continue; }
       int par = -1;
       int call = cvb_find_nested(nt, st, -1, &par);
-      if (call < 0 || cvb_has_def(nt, st)) continue;
+      if (cvb_has_def(nt, st)) continue;
+      if (call < 0) {
+        /* (a literal called through a container or a variable stays, and its word follows the statement) */
+        int w = i < bn - 1 ? cvb_stored_word(c, body, bb, i, st) : -1;
+        if (w < 0) continue;
+        int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+        memcpy(nb, bb, sizeof(int) * (size_t)(i + 1));
+        nb[i + 1] = nt_clone_subtree(nt, w);
+        memcpy(nb + i + 2, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
+        nt_node_set_arr(nt, body, "body", nb, bn + 1);
+        free(nb);
+        bb = nt_arr(nt, body, "body", &bn);
+        i++;
+        changed = grown = 1;
+        continue;
+      }
       blk = cvb_called_block(nt, call, &lam);
       int sb = nt_ref(nt, blk, "body"), sn = 0;
       const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
@@ -34606,14 +34674,47 @@ static int program_defines_name(const NodeTable *nt, int n0, const char *name) {
 }
 /* Has the program a def of nm, one of the six block forms of eval? Read once
    for a name and kept in own, which a pass clears where it starts. */
-typedef struct { signed char known[6]; } EvalDefs;
-static int program_defines_eval(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+typedef struct { signed char known[6], on_class[6]; } EvalDefs;
+static int eval_form_index(const char *nm) {
   static const char *const names[6] = { "class_eval", "class_exec", "module_eval", "module_exec", "instance_eval", "instance_exec" };
   int k = 0;
   while (k < 6 && !sp_streq(nm, names[k])) k++;
+  return k;
+}
+static int program_defines_eval(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+  int k = eval_form_index(nm);
   if (k == 6) return program_defines_name(nt, n0, nm);
   if (!own->known[k]) own->known[k] = program_defines_name(nt, n0, nm) ? 1 : -1;
   return own->known[k] > 0;
+}
+/* May a class or a module answer the name of def id with it? With any def but an instance method of a class of the
+   program's (`class E; def instance_eval = 1; end`). */
+static int def_answers_class(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  while (p >= 0 && !class_def_opens_frame(nt, p) && nt_kind(nt, p) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, p))) p = par[p];
+  const char *cn = p >= 0 && nt_kind(nt, p) == NK_ClassNode ? class_def_bare_name(nt, p) : NULL;
+  return nt_ref(nt, id, "receiver") >= 0 || !cn || sp_streq(cn, "Module") || sp_streq(cn, "Class") ||
+         sp_streq(cn, "Object") || sp_streq(cn, "BasicObject");
+}
+/* Does a def of nm, one of those six, answer a call on a class or a module? Kept in own as well. */
+static int program_evals_class(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+  if (!program_defines_eval(nt, n0, nm, own)) return 0;
+  int f = eval_form_index(nm), on = 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (f == 6 || !par) return 1;
+  if (own->on_class[f]) return own->on_class[f] > 0;
+  /* (an instance of a subclass of Module is a module) */
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int sup = class_def_super(nt, k);
+    on |= sup >= 0 && nt_str(nt, sup, "name") && sp_streq(nt_str(nt, sup, "name"), "Module");
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    if (id >= n0 || on) break;
+    const char *dn = nt_str(nt, id, "name");
+    on = dn && sp_streq(dn, nm) && def_answers_class(nt, par, id);
+  }
+  own->on_class[f] = on ? 1 : -1;
+  return on;
 }
 
 /* is def a statement of a file's top level (or one a visibility call
@@ -50422,7 +50523,8 @@ int desugar_self_class_eval_blocks(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (cls && sce_defines(nt, body)) continue;
     /* (a method of the program's own of either name is the one the call or its rewrite would run) */
-    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_exec", &own_eval)) continue;
+    int own = program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_exec", &own_eval);
+    if (own && (!cls || program_evals_class(nt, n0, nm, &own_eval) || program_evals_class(nt, n0, "instance_exec", &own_eval))) continue;
     if (!parent) parent = an_parent_map(nt);
     if (!parent) continue;
     int d = parent[id], in_block = 0;
@@ -50442,7 +50544,7 @@ int desugar_self_class_eval_blocks(Compiler *c) {
         break;
       }
       /* (a block parameter's default would run before the guard raises, where CRuby's call raises first) */
-      if (!mod && nt_ref(nt, blk, "parameters") >= 0) continue;
+      if (!mod && (own || nt_ref(nt, blk, "parameters") >= 0)) continue;
       if (!mod) {
         int g = sce_module_guard(c, nt, id, nm), bn = 0;
         const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -50735,8 +50837,8 @@ int desugar_self_eval_block_args(Compiler *c) {
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
     /* (the eval forms with arguments take a String) */
     if (an > 0 && !is_class_exec_name(nm) && !sp_streq(nm, "instance_exec")) continue;
-    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_eval", &own_eval) ||
-        program_defines_eval(nt, n0, "instance_exec", &own_eval)) continue;
+    if (program_evals_class(nt, n0, nm, &own_eval) || program_evals_class(nt, n0, "instance_eval", &own_eval) ||
+        program_evals_class(nt, n0, "instance_exec", &own_eval)) continue;
     int on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r));
     if (!on_class) {
       if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
@@ -50975,16 +51077,20 @@ static int cvce_param_shared(Compiler *c, NodeTable *nt, int id, int x) {
   return 0;
 }
 /* Make call `id` `(raise unless Module === r; r.to ...)`, so the test runs
-   ahead of what the call binds. The receiver is read twice: a variable. */
-static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to, int shared) {
-  int base = nt->count;
+   ahead of what the call binds. The receiver is read twice: a variable, which
+   the npre writes in pre (new nodes, the oldest first) may set ahead. */
+enum { CVCE_PRE = 10 };
+static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to, int shared, const int *pre, int npre) {
+  int base = npre ? pre[0] : nt->count;
   int g = cvce_module_guard(c, nt, id, nt_str(nt, id, "name"), nt_ref(nt, id, "receiver"));
   int call = fwd_new_node_like(nt, id, "CallNode");
   fwd_move_call(c, id, call, "ParenthesesNode");
   nt_node_set_str(nt, call, "name", to);
   if (!shared) nt_node_set_int(nt, call, "ie_on_module", 1);   /* (the test ahead of it: ie_untraced_site) */
-  int body[2] = { g, call };
-  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  int body[CVCE_PRE + 2], nb = 0;
+  for (int i = 0; i < npre; i++) body[nb++] = pre[i];
+  body[nb++] = g; body[nb++] = call;
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, nb));
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   for (int j = base; j < nt->count; j++)
     if (line > 0 && nt_int(nt, j, "node_line", 0) == 0) { nt_node_set_int(nt, j, "node_line", line); nt_node_set_int(nt, j, "node_file", file); }
@@ -51002,27 +51108,73 @@ static int cvce_args_inert(const NodeTable *nt, int id) {
   }
   return 1;
 }
+/* Give the call on a class value the name `to`, its own kept for cvce_restore */
+static void cvce_rename(NodeTable *nt, int id, const char *to) {
+  nt_node_set_str(nt, id, "cvce_name", nt_str(nt, id, "name"));
+  nt_node_set_str(nt, id, "name", to);
+}
+/* A receiver typed as a class value when its call was renamed may be boxed since (a parameter another call hands an
+   Integer): the call takes its own name back, for the rewrite to put the Module test ahead of it. */
+static void cvce_restore(Compiler *c, NodeTable *nt) {
+  for (int i = 0; i < 2; i++)
+    for (int id = an_calls_named_first(c, i ? "instance_exec" : "instance_eval"), next; id >= 0; id = next) {
+      next = an_calls_named_next(id);
+      const char *nm = nt_str(nt, id, "cvce_name");
+      if (!nm || !*nm || infer_type(c, nt_ref(nt, id, "receiver")) != TY_POLY) continue;
+      nt_node_set_str(nt, id, "name", nm);
+      nt_node_set_str(nt, id, "cvce_name", "");
+    }
+}
+/* Write v into a new local of call id's, the write added to pre: a read of the local */
+static int cvce_hold(Compiler *c, NodeTable *nt, int id, int v, int *pre, int *npre) {
+  char tn[128];
+  snprintf(tn, sizeof tn, "__cvce_%d_%s", *npre, comp_node_tag(c, id));
+  int w = ast_lvar_write(nt, tn, v), rd = ast_lvar_read(nt, tn);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_int(nt, rd, "depth", 0);
+  scope_local_intern(comp_scope_of(c, id), tn);
+  pre[(*npre)++] = w;
+  return rd;
+}
 static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt, int shared) {
   const char *nm = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
   TyKind xt = x >= 0 ? infer_type(c, x) : TY_UNKNOWN;
   if (xt != TY_PROC && xt != TY_POLY) return 0;
-  if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
+  if (rt == TY_CLASS) { cvce_rename(nt, id, to); return 1; }
   NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
-  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
-      (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
-  cvce_guard_ahead(c, nt, id, to, shared);
+  /* (`[K, 1][0].class_eval(&hooks[0])`: a receiver and a Proc that are no variables run once, into locals the test
+     and the call read; ahead of such a Proc, which may write them, variables are read into locals too) */
+  int hold_x = xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode;
+  int hold_r = hold_x || (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode);
+  int args = nt_ref(nt, id, "arguments"), an = 0, w[CVCE_PRE], nw = 0;
+  if (args >= 0) nt_arr(nt, args, "arguments", &an);
+  if (hold_r && (an > CVCE_PRE - 2 || !comp_scope_of(c, id))) return 0;
+  if (hold_r) nt_node_set_ref(nt, id, "receiver", cvce_hold(c, nt, id, r, w, &nw));
+  for (int i = 0; hold_x && i < an; i++) {
+    int a = nt_arr(nt, args, "arguments", &an)[i];
+    if (nt_kind(nt, a) == NK_LocalVariableReadNode) nt_replace_child(nt, args, a, cvce_hold(c, nt, id, a, w, &nw));
+  }
+  if (hold_x) nt_node_set_ref(nt, nt_ref(nt, id, "block"), "expression", cvce_hold(c, nt, id, x, w, &nw));
+  cvce_guard_ahead(c, nt, id, to, shared, w, nw);
   return 1;
 }
 static int cvce_cmp_int(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
+/* May a method of the program's own be the one a call of nm on a value of type rt, or its rewrite to the name `to`,
+   runs? (the rewrite runs on a Module alone: a boxed value is tested ahead of it) */
+static int cvce_own_eval(const NodeTable *nt, int n0, const char *nm, const char *to, TyKind rt, EvalDefs *own) {
+  return (rt == TY_CLASS ? program_evals_class(nt, n0, nm, own) : program_defines_eval(nt, n0, nm, own)) ||
+         program_evals_class(nt, n0, to, own);
+}
 int desugar_class_value_class_eval(Compiler *c) {
   EvalDefs own_eval = {{0}};
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, proc_defs[2] = { -1, -1 };
   static const char *const ce_names[4] = { "class_eval", "module_eval", "class_exec", "module_exec" };
+  cvce_restore(c, nt);
   int small[16], *cands = small, nc = 0, cap = 16;
   for (int i = 0; i < 4; i++)
     for (int id = an_calls_named_first(c, ce_names[i]); id >= 0; id = an_calls_named_next(id)) {
@@ -51056,8 +51208,8 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (!exec && an > 0) continue;
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
       const char *to = exec ? "instance_exec" : "instance_eval";
-      if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
       TyKind rt = infer_type(c, r);
+      if (cvce_own_eval(nt, n0, nm, to, rt, &own_eval)) continue;
       if ((rt != TY_CLASS && rt != TY_POLY) || (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r))) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
       if (pp > 0) continue;
@@ -51065,7 +51217,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       if (pp < 0 && proc_defs[strict] < 0) proc_defs[strict] = cvce_proc_may_define(nt, strict);
       if (pp < 0 && proc_defs[strict]) continue;
       /* (an exec form's arguments would run after the test) */
-      if (rt == TY_POLY && an > 0) continue;
+      if (rt == TY_POLY && !cvce_args_inert(nt, id)) continue;
       int shared = cvce_param_shared(c, nt, id, nt_ref(nt, blk, "expression"));
       if (shared && pp == -2) continue;
       changed |= cvce_block_arg(c, nt, id, to, rt, shared);
@@ -51074,8 +51226,8 @@ int desugar_class_value_class_eval(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
-    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
     TyKind rt = infer_type(c, r);
+    if (cvce_own_eval(nt, n0, nm, to, rt, &own_eval)) continue;
     if (rt != TY_CLASS && rt != TY_POLY) continue;
     if (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r)) continue;
     if (rt == TY_POLY) {
@@ -51083,7 +51235,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       if (cvce_param_defaults(nt, blk)) {
         if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) || !cvce_args_inert(nt, id) ||
             cvce_default_reads_self(nt, nt_ref(nt, blk, "parameters")) || cvce_writes_ivar(nt, body)) continue;
-        cvce_guard_ahead(c, nt, id, to, 0);
+        cvce_guard_ahead(c, nt, id, to, 0, NULL, 0);
         changed = 1;
         continue;
       }
@@ -51098,7 +51250,8 @@ int desugar_class_value_class_eval(Compiler *c) {
       nt_node_set_arr(nt, body, "body", nb, bn + 1);
       free(nb);
     }
-    nt_node_set_str(nt, id, "name", to);
+    if (rt == TY_CLASS) cvce_rename(nt, id, to);
+    else nt_node_set_str(nt, id, "name", to);
     changed = 1;
   }
   if (cands != small) free(cands);
@@ -51557,7 +51710,9 @@ int desugar_hook_defs(Compiler *c) {
     if (nm && r >= 0 && is_class_eval_family(nm) && nt_ref(nt, id, "block") >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r))) { any = 1; break; }
   }
   if (!any) return 0;
-  for (int i = 0; ev[i]; i++) if (program_defines_name(nt, n0, ev[i])) return 0;
+  EvalDefs own_eval = {{0}};
+  for (int i = 0; ev[i]; i++)
+    if (is_class_eval_family(ev[i]) ? program_defines_name(nt, n0, ev[i]) : program_evals_class(nt, n0, ev[i], &own_eval)) return 0;
   if (program_defines_name(nt, n0, "method_added")) return 0;   /* (the hook of a moved def would not run) */
   /* (a class made at run time is no candidate, and stops the rename of class_eval: cvce_program_makes_classes) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -66041,6 +66196,58 @@ static int cpv_named_by_program(const NodeTable *nt, const char *nm) {
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
   return 0;
 }
+/* Has element e of a literal an effect when the literal runs? (making a Proc has none) */
+static int cpv_elem_runs(Compiler *c, int e) { return !is_proc_create(c, e) && subtree_has_side_effect(c, e); }
+/* Are Integer literals a and b equal? (the "value" of one past 64 bits is cut: its "bigval" is exact) */
+static int cpv_same_int(const NodeTable *nt, int a, int b) {
+  const char *x = nt_str(nt, a, "bigval"), *y = nt_str(nt, b, "bigval");
+  if (x || y) return x && y && sp_streq(x, y);
+  return nt_int(nt, a, "value", 0) == nt_int(nt, b, "value", 0);
+}
+/* May a call write a constant (`Object.const_set(:K, J)`)? */
+static int bsv_const_calls(Compiler *c) {
+  return an_calls_named_first(c, "const_set") >= 0 || an_calls_named_first(c, "remove_const") >= 0;
+}
+/* The part call v picks out of the Array or Hash literal lit by a literal index or key, or -1 */
+static int cpv_pick_from(Compiler *c, int v, int lit) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
+  int an = 0; const int *av = nt_call_args(nt, v, &an);
+  int keyed = nm && an == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch")), at = -1, pick = -1;
+  if (nt_kind(nt, lit) == NK_HashNode) {
+    if (!keyed) return -1;
+    NodeKind kk = nt_kind(nt, av[0]);
+    if (kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode) return -1;
+    for (int i = 0; i < en; i++) {
+      int ek = nt_kind(nt, ev[i]) == NK_AssocNode ? nt_ref(nt, ev[i], "key") : -1, val = nt_ref(nt, ev[i], "value");
+      NodeKind k = ek >= 0 ? nt_kind(nt, ek) : NK_NONE;
+      if ((k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode) || val < 0) return -1;
+      if (k != kk) continue;
+      const char *a = k == NK_IntegerNode ? NULL : sym_or_str_literal(nt, ek), *b = a ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (k == NK_IntegerNode ? cpv_same_int(nt, ek, av[0]) : a && b && sp_streq(a, b)) { at = i; pick = val; }
+    }
+    if (at < 0) return -1;
+    for (int i = 0; i < en; i++) if (i != at && cpv_elem_runs(c, nt_ref(nt, ev[i], "value"))) return -1;
+  }
+  else {
+    long long ix;
+    if (!nm) return -1;
+    if ((keyed || (an == 1 && sp_streq(nm, "at"))) && nt_kind(nt, av[0]) == NK_IntegerNode) ix = nt_int(nt, av[0], "value", 0);
+    else if (sp_streq(nm, "first") && an == 0) ix = 0;
+    else if (sp_streq(nm, "last") && an == 0) ix = -1;
+    else return -1;
+    if (ix < 0) ix += en;
+    if (ix < 0 || ix >= en) return -1;
+    for (int i = 0; i < en; i++) {
+      NodeKind ek = nt_kind(nt, ev[i]);
+      if (ek == NK_SplatNode || ek == NK_KeywordHashNode) return -1;
+      if (i != ix && cpv_elem_runs(c, ev[i])) return -1;
+    }
+    pick = ev[ix];
+  }
+  return cpv_named_by_program(nt, nm) ? -1 : pick;
+}
 static int cpv_pick(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0) return -1;
@@ -66055,24 +66262,136 @@ static int cpv_pick(Compiler *c, int v) {
   }
   if (k != NK_CallNode || nt_safe_nav(nt, v) || nt_ref(nt, v, "block") >= 0) return -1;
   int rv = nt_ref(nt, v, "receiver");
-  const char *nm = nt_str(nt, v, "name");
-  if (rv < 0 || nt_kind(nt, rv) != NK_ArrayNode || !nm) return -1;
-  int en = 0; const int *ev = nt_arr(nt, rv, "elements", &en);
-  int an = 0; const int *av = nt_call_args(nt, v, &an);
-  long long ix;
-  if (sp_streq(nm, "[]") && an == 1 && nt_kind(nt, av[0]) == NK_IntegerNode) ix = nt_int(nt, av[0], "value", 0);
-  else if (sp_streq(nm, "first") && an == 0) ix = 0;
-  else if (sp_streq(nm, "last") && an == 0) ix = -1;
-  else return -1;
-  if (ix < 0) ix += en;
-  if (ix < 0 || ix >= en) return -1;
-  for (int i = 0; i < en; i++) {
-    NodeKind ek = nt_kind(nt, ev[i]);
-    if (ek == NK_SplatNode || ek == NK_KeywordHashNode) return -1;
-    if (i != ix && subtree_has_side_effect(c, ev[i])) return -1;
+  if (rv < 0 || (nt_kind(nt, rv) != NK_ArrayNode && nt_kind(nt, rv) != NK_HashNode)) return -1;
+  return cpv_pick_from(c, v, rv);
+}
+/* Does node p pick a part of its receiver x? */
+static int bsv_picks(const NodeTable *nt, int p, int x) {
+  const char *pn = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == x ? nt_str(nt, p, "name") : NULL;
+  return pn && (sp_streq(pn, "[]") || sp_streq(pn, "fetch") || sp_streq(pn, "at") || sp_streq(pn, "first") || sp_streq(pn, "last"));
+}
+/* The Array and Hash literals in n */
+static int bsv_containers(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  int ch, k = nt_kind(nt, n) == NK_ArrayNode || nt_kind(nt, n) == NK_HashNode;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) k += bsv_containers(nt, ch);
+  return k;
+}
+/* What node id, a child of p, does to the variable nm written at w: 0 where it writes it again; *kept cleared where
+   it reads it for more than a literal pick (`h[:k]`), which leaves an Array or a Hash as it was written */
+static int bsv_use(const NodeTable *nt, int id, int p, int w, const char *nm, int cst, int *kept) {
+  NodeKind k = nt_kind(nt, id);
+  if (id == w || !(cst ? (nt_kind_traits(k) & NTK_CONST_SLOT) != 0 : nt_is_lvar_kind(k)) || !hd_named(nt, id, nm)) return 1;
+  if (k != NK_LocalVariableReadNode && k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  if (!bsv_picks(nt, p, id)) { *kept = 0; return 1; }
+  /* (a part that is an Array or a Hash too may be changed through the pick: `a[0][0] = v`) */
+  const int *par = nt_parents((NodeTable *)nt);
+  if (!par || bsv_containers(nt, nt_ref(nt, w, "value")) < 2) { if (!par) *kept = 0; return 1; }
+  while (p >= 0 && bsv_picks(nt, par[p], p)) p = par[p];
+  int u = p >= 0 ? par[p] : -1;
+  if (u < 0 || nt_kind(nt, u) != NK_CallNode || nt_ref(nt, u, "receiver") != p ||
+      !(hd_named(nt, u, "call") || hd_named(nt, u, "yield"))) *kept = 0;
+  return 1;
+}
+static int bsv_local_uses(const NodeTable *nt, int n, int w, const char *nm, int *kept) {
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (!bsv_use(nt, ch, n, w, nm, 0, kept) || !bsv_local_uses(nt, ch, w, nm, kept)) return 0;
+  return 1;
+}
+/* The value of the one write of the local or constant read x among the statements bb[0..*i-1] of the class, module
+   or program body `body`, *kept as bsv_use leaves it; -1 where it has another write, or a value nothing is known of. *i becomes
+   the write's, where the value was read. */
+static int bsv_written(Compiler *c, int body, const int *bb, int *i, int x, int *kept) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, x, "name");
+  int cst = nt_kind(nt, x) == NK_ConstantReadNode, w = -1;
+  int at = -1;
+  for (int k = 0; nm && k < *i && w < 0; k++)
+    if (nt_kind(nt, bb[k]) == (cst ? NK_ConstantWriteNode : NK_LocalVariableWriteNode) && hd_named(nt, bb[k], nm)) w = bb[at = k];
+  int val = w >= 0 ? nt_ref(nt, w, "value") : -1;
+  if (val < 0 || (nt_kind(nt, val) == NK_CallNode && !is_proc_create(c, val) && cpv_pick(c, val) < 0 &&
+                  !(nt_kind_traits(nt_kind(nt, nt_ref(nt, val, "receiver"))) & NTK_READ))) return -1;
+  *kept = 1;
+  *i = at;
+  if (cst && bsv_const_calls(c)) return -1;
+  if (!cst) return bsv_local_uses(nt, body, w, nm, kept) ? val : -1;
+  const int *par = nt_parents(nt);
+  for (int id = 0; par && id < nt->count; id++) if (!bsv_use(nt, id, par[id], w, nm, 1, kept)) return -1;
+  return par ? val : -1;
+}
+/* The node whose value the expression x, run by statement bb[i] of `body`, has: x followed through parentheses,
+   literal picks and the statements above that wrote its locals and constants. x where nothing is known of it. */
+static int body_static_value(Compiler *c, int body, const int *bb, int i, int x, int depth) {
+  const NodeTable *nt = c->nt;
+  for (; x >= 0 && depth < 16; depth++) {
+    int p = cpv_pick(c, x), kept = 0, at = i;
+    NodeKind k = nt_kind(nt, x);
+    if (p < 0 && k == NK_CallNode && !nt_safe_nav(nt, x) && nt_ref(nt, x, "receiver") >= 0 && nt_ref(nt, x, "block") < 0) {
+      int r = body_static_value(c, body, bb, i, nt_ref(nt, x, "receiver"), depth + 1);
+      if (nt_kind(nt, r) == NK_ArrayNode || nt_kind(nt, r) == NK_HashNode) p = cpv_pick_from(c, x, r);
+    }
+    else if (p < 0 && (k == NK_ConstantReadNode || (k == NK_LocalVariableReadNode && nt_int(nt, x, "depth", 0) == 0))) {
+      p = bsv_written(c, body, bb, &at, x, &kept);
+      if (p >= 0 && !kept) {
+        int v = body_static_value(c, body, bb, at, p, depth + 1);
+        if (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode) return x;
+      }
+    }
+    if (p < 0) return x;
+    x = p;
+    i = at;
   }
-  if (cpv_named_by_program(nt, nm)) return -1;
-  return ev[ix];
+  return x;
+}
+/* Does n hold an `alias`, an `undef` or an `alias_method :a, :b` of self's (1), or a word no body takes
+   (`undef_method :a`: -1)? */
+static int lce_renames(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  int ch, has = k == NK_AliasMethodNode || k == NK_UndefNode;
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0) {
+    if (hd_named(nt, n, "undef_method") || hd_named(nt, n, "remove_method")) return -1;
+    has |= hd_named(nt, n, "alias_method");
+  }
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    int f = lce_renames(nt, ch);
+    if (f < 0) return f;
+    has |= f;
+  }
+  return has;
+}
+/* `t = [1, self][1]; t.module_eval do alias c to_s end`: a statement of a class, module or program body that runs a
+   block holding an `alias` or an `undef` on a local the statements above wrote one class to is
+   `self.module_eval do ... end` (`M.class_eval`), which the passes below read as M's reopening. */
+int desugar_local_class_eval_recv(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *calls = NULL, n = an_calls_named_if(c, is_class_eval_family, nt->count, &calls), changed = 0;
+  for (int q = 0; q < n; q++) {
+    int id = calls[q], r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || lce_renames(nt, nt_ref(nt, blk, "body")) <= 0) continue;
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) || nt_kind(nt, r) == NK_SelfNode) continue;
+    const int *par = nt_parents(nt);
+    int body = par ? par[id] : -1, up = body >= 0 ? par[body] : -1, bn = 0, i = 0;
+    if (up < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    if (nt_kind(nt, up) != NK_ProgramNode && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode) continue;
+    const int *bb = nt_arr(nt, body, "body", &bn);
+    while (i < bn && bb[i] != id) i++;
+    int v = body_static_value(c, body, bb, i, r, 0);
+    if (nt_kind(nt, v) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, v))) continue;
+    if (nt_kind(nt, v) == NK_SelfNode && nt_kind(nt, up) == NK_ProgramNode) continue;
+    if (subtree_has_side_effect(c, r)) continue;
+    /* (`t = K; K = J`: the constant may hold another class by the call) */
+    int kept = 1, one = 1;
+    const char *vn = nt_kind(nt, v) != NK_SelfNode ? nt_str(nt, v, "name") : NULL;
+    for (int x = 0; vn && one && x < nt->count; x++) one = nt_is_const_ref_kind(nt_kind(nt, x)) || bsv_use(nt, x, -1, -1, vn, 1, &kept);
+    if (!one || (vn && bsv_const_calls(c))) continue;
+    nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, v));
+    changed = 1;
+  }
+  free(calls);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 /* The part picked for the write's value, or else for the receiver of a
    call that is the value (`X = [Data, 1][0].define(:a)`); *holder the node

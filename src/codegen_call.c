@@ -23145,18 +23145,33 @@ static const char *const gap_poly_classes[] = {
   "Array", "Hash", "String", "Integer", "Float", "Symbol", "Range", "NilClass", "TrueClass", "FalseClass", "Proc",
   "Method", "UnboundMethod", "Class", "Module", "Regexp", "MatchData", "Time", "Enumerator", "Rational", "Complex",
   "Struct", "Set", NULL };
+/* The gap's raise for a receiver of class cls, after the receiver has run: in the form of emit_unrouted_gap's, whose
+   leading sp_raise_unrouted( the arms that build a call from several attempts read as "this attempt found nothing",
+   and a slot of a scalar or pointer type takes it with its default */
+static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const char *nm, Buf *b) {
+  TyKind ret = repr_as_ty(c, id);
+  int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
+  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
+  buf_puts(b, "\"NotImplementedError\", ({ ");
+  if (!order_operand_inert(c, id, recv, 1)) emit_missing_operand(c, recv, 0, b);
+  int argc;
+  const int *argv = call_args(c->nt, id, &argc);
+  for (int k = 0; k < argc; k++)
+    if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  buf_printf(b, "\"spinel: %s#%s is not supported on a value of any class\"; }))", cls, nm);
+  if (!boxed) emit_raise_placeholder(c, id, b);
+}
 /* A call no emitter wrote, of a name CRuby's class of the value has (builtin_method_tables): a gap of the compiler,
    not the program's NoMethodError. Where the run-time value is of such a class it raises NotImplementedError naming
    the class and the method; any other value takes the miss `miss` as before. A name every object has (Object's or
    Kernel's) is a gap on any value. 0 where no class the value can be has the name. */
 static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, const char *nm, const char *dflt,
                                     void (*miss)(Compiler *, int, Buf *, void *), void *ctx, Buf *b) {
-  if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return 0;
+  /* (nor an arm of a send by a run-time name: the arm stands in a form, a String's in-place one among them, that
+     takes the call's own value, and the run-time name's miss is the send's) */
+  if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || g_arm.dsend) return 0;
   if (builtin_method_answers("Object", nm, 1) || builtin_method_answers("BasicObject", nm, 1)) {
-    buf_puts(b, "((void)(");
-    emit_expr_for_effect(c, recv, b);
-    buf_printf(b, "), sp_raise_cls(\"NotImplementedError\", \"spinel: Object#%s is not supported on a value of any class\"), %s)",
-               nm, dflt);
+    emit_gap_raise(c, id, recv, "Object", nm, b);
     return 1;
   }
   const char *one = grt == TY_POLY ? NULL : gap_builtin_class(grt);
@@ -23167,10 +23182,7 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   else for (int k = 0; gap_poly_classes[k] && no < 32; k++) if (builtin_method_answers(gap_poly_classes[k], nm, 1)) own[no++] = gap_poly_classes[k];
   if (!no) return 0;
   if (one) {
-    buf_puts(b, "((void)(");
-    emit_expr_for_effect(c, recv, b);
-    buf_printf(b, "), sp_raise_cls(\"NotImplementedError\", \"spinel: %s#%s is not supported on a value of any class\"), %s)",
-               one, nm, dflt);
+    emit_gap_raise(c, id, recv, one, nm, b);
     return 1;
   }
   int tv = ++g_tmp;
@@ -23395,7 +23407,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          nor a call with a block, whose lifted form the re-entry cannot read again) */
       if (g_gate_raise && !icopy && nm && recv >= 0 && grt != TY_POLY && gap_builtin_class(grt) &&
           builtin_method_answers(gap_builtin_class(grt), nm, 1) && g_subdispatch_id != id &&
-          g_argov.n < MAX_ARG_OVERRIDE && view_slot_for(recv) < 0 && nt_ref(nt, id, "block") < 0) {
+          g_argov.n < MAX_ARG_OVERRIDE && view_slot_for(recv) < 0 && nt_ref(nt, id, "block") < 0 && !g_arm.dsend) {
         emit_call_reboxed(c, id, recv, b);
         return 1;
       }

@@ -23,7 +23,7 @@ typedef struct {
   int kind;
   sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
   const char *meth;
-  int kw;                /* to_enum: the last of args is the keywords of the call */
+  int kw;                /* to_enum, Thread.new: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
   sp_RbVal self;         /* a Fiber: the instance of a subclass of Fiber that holds it, else nil */
   unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
@@ -130,6 +130,7 @@ static void fx_fiber_body(sp_Fiber *f) {
       v = fx_send_b(d->recv, d->meth, (int)args->len, args->data, &cb);
       L.kwhash = NULL;
     } else {
+      if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
       v = fx_yield(&d->proc->b, (int)args->len, args->data);
     }
     sp_exc_top--;
@@ -678,6 +679,7 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       sp_gc_wb(d);
       d->args = a;
       for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+      d->kw = argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash;
       sp_Fiber *f = sp_Fiber_new(fx_fiber_body);
       SP_GC_ROOT(f);
       sp_gc_wb(f);

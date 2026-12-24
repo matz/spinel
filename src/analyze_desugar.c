@@ -28076,6 +28076,7 @@ static void dmo_eval_text_note(const NodeTable *nt, int call, DmoBindFacts *f) {
     for (int b = 0; b < DMO_NBIND; b++) if (!f->texts[b] && dmo_text_has_word(t, dmo_bindable[b])) f->texts[b] = 1;
   }
 }
+static const char *sym_or_str_literal_read(const NodeTable *nt, int node);
 static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
   static DmoBindFacts f; static const NodeTable *fnt; static int fcount = -1;
   if (fnt != nt || nt->count < fcount) { memset(&f, 0, sizeof f); fnt = nt; fcount = 0; }
@@ -28106,7 +28107,8 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
       const char *rn = nt_str(nt, ir, "name");
       int in_; const int *iv = nt_call_args(nt, id, &in_);
       if (!rn || !(sp_streq(rn, "Kernel") || sp_streq(rn, "Object")) || in_ != 1) continue;
-      const char *v = sym_or_str_literal(nt, iv[0]);
+      /* (a name a literal Hash gives, `{ k: :class }[:k]`, is the one its value spells) */
+      const char *v = sym_or_str_literal_read(nt, iv[0]);
       int b = v ? dmo_bindable_index(v) : -1;
       if (b >= 0) f.asked[b]++;
     }
@@ -28115,6 +28117,33 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
   return &f;
 }
 
+/* The text of a literal String or Symbol, or of the value a literal Hash of such keys and values answers for a
+   literal key (`{ k: :class, j: :x }[:k]`), else NULL. A key the Hash lacks, or one it repeats, gives NULL. */
+static const char *sym_or_str_literal_read(const NodeTable *nt, int node) {
+  const char *t = sym_or_str_literal(nt, node);
+  if (t || node < 0 || nt_kind(nt, node) != NK_CallNode || nt_safe_nav(nt, node) || nt_ref(nt, node, "block") >= 0)
+    return t;
+  const char *nm = nt_str(nt, node, "name");
+  int h = nt_ref(nt, node, "receiver");
+  int an; const int *av = nt_call_args(nt, node, &an);
+  if (!nm || !sp_streq(nm, "[]") || h < 0 || nt_kind(nt, h) != NK_HashNode || an != 1) return NULL;
+  NodeKind kk = nt_kind(nt, av[0]);
+  const char *key = sym_or_str_literal(nt, av[0]);
+  if (!key) return NULL;
+  int en; const int *els = nt_arr(nt, h, "elements", &en);
+  const char *found = NULL;
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, els[e]) != NK_AssocNode) return NULL;
+    int ek = nt_ref(nt, els[e], "key"), ev = nt_ref(nt, els[e], "value");
+    const char *etext = sym_or_str_literal(nt, ek);
+    if (!etext) return NULL;
+    if (nt_kind(nt, ek) != kk || !sp_streq(etext, key)) continue;
+    if (found) return NULL;
+    found = sym_or_str_literal(nt, ev);
+    if (!found) return NULL;
+  }
+  return found;
+}
 /* `define_method(:m, Kernel.instance_method(:x))` (or Object's: every object may take them) -> a def
    of m that binds the builtin's method to self. The call was left for the run time, which has no UnboundMethod to
    give it, and m was never defined. Returns the def that replaces the call, or -1. */
@@ -28129,7 +28158,7 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
   int sn; const int *sv = nt_call_args(nt, src, &sn);
   int an; const int *av = nt_call_args(nt, call, &an);
   if (sn != 1 || an != 2) return -1;
-  const char *m = sym_or_str_literal(nt, av[0]), *x = sym_or_str_literal(nt, sv[0]);
+  const char *m = sym_or_str_literal(nt, av[0]), *x = sym_or_str_literal_read(nt, sv[0]);
   if (!m || !x) return -1;
   for (const char *q = m; *q; q++)
     if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > m && *q >= '0' && *q <= '9') ||

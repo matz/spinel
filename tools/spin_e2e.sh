@@ -1454,6 +1454,63 @@ expect "mhpack runs under spin run" "42" "$("$SPIN" run 2>&1 | tail -1)"
 ( cd build/pack/mhpack && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in mhpack (package -I shadowed by runtime shim)"
 expect "mhpack builds from pack with its own mruby.h" "42" "$( cd build/pack/mhpack && ./mhpack 2>&1 )"
 
+# A package's C can include headers from its direct and transitive
+# dependencies (including a header-only transitive dependency: b -> a -> hdr),
+# under `spin build` and inside `spin pack`; editing or deleting a dependency
+# header recompiles the dependent object while a warm second run reuses the cache.
+cd "$WORK"
+mkdir -p dep_hdr dep_a/src dep_b/src dep_b/bin
+printf '[package]\nname = "hdr"\nversion = "0.1.0"\n' > dep_hdr/spin.toml
+printf '#define HDR_EXTRA 100\n' > dep_hdr/extra.h
+sleep 1.1
+printf '#define HDR_BIAS 2\n' > dep_hdr/hdr_bias.h
+printf 'module Hdr\nend\n' > dep_hdr/hdr.rb
+cat > dep_a/spin.toml <<'DEPAEOF'
+[package]
+name = "a"
+version = "0.1.0"
+sources = ["src/*.c"]
+
+[dependencies]
+hdr = { path = "../dep_hdr" }
+DEPAEOF
+printf 'int a_twice(int x);\n' > dep_a/a_core.h
+printf '#include "a_core.h"\nint a_twice(int x) { return 2 * x; }\n' > dep_a/src/a_core.c
+printf 'module A\n  ffi_func :a_twice, [:int], :int\nend\n' > dep_a/a.rb
+cat > dep_b/spin.toml <<'DEPBEOF'
+[package]
+name = "b"
+version = "0.1.0"
+sources = ["src/*.c"]
+
+[dependencies]
+a = { path = "../dep_a" }
+DEPBEOF
+cat > dep_b/src/b_core.c <<'DEPBCEOF'
+#include <a_core.h>
+#include <hdr_bias.h>
+#if defined(__has_include)
+# if __has_include(<extra.h>)
+#  include <extra.h>
+# endif
+#endif
+#ifndef HDR_EXTRA
+# define HDR_EXTRA 0
+#endif
+int b_calc(int x) { return a_twice(a_twice(x)) + HDR_BIAS + HDR_EXTRA; }
+DEPBCEOF
+printf 'require "a"\nmodule B\n  ffi_func :b_calc, [:int], :int\nend\nputs B.b_calc(10)\n' > dep_b/bin/b.rb
+cd dep_b
+expect "package C includes direct and transitive dependency headers" "142" "$("$SPIN" run 2>&1 | tail -1)"
+expect "warm run reuses cached dependent C object" "0" "$("$SPIN" flags 2>&1 >/dev/null | grep -c '^cc ' || true)"
+printf '#define HDR_BIAS 5\n' > ../dep_hdr/hdr_bias.h
+expect "editing a transitive dependency header recompiles dependent C" "145" "$("$SPIN" run 2>&1 | tail -1)"
+rm -f ../dep_hdr/extra.h
+expect "deleting an older dependency header recompiles dependent C" "45" "$("$SPIN" run 2>&1 | tail -1)"
+"$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack dep_b"
+( cd build/pack/b && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in dep_b with transitive dependency headers"
+expect "packed binary with transitive dependency headers runs" "45" "$( cd build/pack/b && ./b 2>&1 )"
+
 # --- `spin build` (which always passes --strict-require) does not refuse a
 # `Kernel.require` written in the RUBY_ENGINE branch spinel never takes. The
 # textual require resolver has treated `Kernel.require`/`::Kernel.require` as

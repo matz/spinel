@@ -277,7 +277,7 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 3);
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]);
         const char *key = text(c, site, av[1]);
-        if (kind < 0 || kind > 7 || argc < 0 || (kind >= 6 && argc != 1))
+        if (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
@@ -292,6 +292,10 @@ void desugar_cext_decls(Compiler *c) {
           buf_puts(&b, "r.__send__(name");
           for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
           buf_puts(&b, ", &block)");
+        } else if (kind == 8) {
+          buf_puts(&b, "r.new(");
+          for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
+          buf_printf(&b, "**a%d)", argc - 1);
         } else if (kind == 0) {
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);

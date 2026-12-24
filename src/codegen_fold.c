@@ -11713,6 +11713,7 @@ static void emit_splat_copy(Compiler *c, int x, int start) {
   buf_printf(g_pre, "_t%d = %s(_t%d);\n", t, dup, t);
   view_mark_copied(x, start);
 }
+/* rebound: 1 where a later argument may change what v reads, 2 where v may raise */
 static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
   const NodeTable *nt = c->nt;
   int x = nt_kind(nt, v) == NK_SplatNode ? nt_ref(nt, v, "expression") : v;
@@ -11749,7 +11750,7 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
       emit_splat_copy(c, x, na);
     return;
   }
-  if (!effect) return;   /* a nil read reads nil whenever it runs */
+  if (!effect && rebound != 2) return;   /* a nil read reads nil whenever it runs, but one that may raise (2) */
   Buf vb; memset(&vb, 0, sizeof vb);
   emit_expr(c, x, &vb);
   emit_indent(b, g_indent);
@@ -12847,21 +12848,37 @@ void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {
   emit_held_keyword_hash(c, argv[argc - 1], block);
 }
 
+/* May the value of argument v raise: it holds a call, a constant that names nothing the program has, or anything
+   subtree_may_raise finds? */
+static NtWalkAction arg_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) return NT_WALK_STOP;
+  if (nt_is_const_ref_kind(k) && const_node_class_index(c, id) < 0 && (!comp_const_at(c, id) || comp_const_undefined(c, id))) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+int arg_may_raise(Compiler *c, int v) {
+  return nt_walk_preorder(c->nt, v, arg_may_raise_cb, c) || subtree_may_raise(c, v);
+}
 /* See codegen_internal.h. CRuby evaluates every argument before the callee
    refuses them or judges a keyword, and converts each `**` operand where it
    stands, so its TypeError comes ahead of the values after it and of any
    count: `def m` called `m("s" => 1, **true)` is no implicit conversion of
    true, and `m(**h, **1, **src)` never runs src. Each value runs into the
    temp its uses read (emit_args_in_source_order). */
-void emit_args_run(Compiler *c, const int *argv, int argc) {
+static void args_run(Compiler *c, const int *argv, int argc, int raising) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   for (int i = 0; i < nv; i++) {
-    emit_arg_first(c, vals[i], value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
+    emit_arg_first(c, vals[i], raising && arg_may_raise(c, vals[i]) ? 2 : value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
     if (ds[i] == 1) emit_arg_spread(c, vals[i]);
   }
   free(vals); free(ds);
 }
+void emit_args_run(Compiler *c, const int *argv, int argc) { args_run(c, argv, argc, 0); }
+/* ...and those that only may raise, ahead of a raise of the call's own */
+void emit_args_run_raising(Compiler *c, const int *argv, int argc) { args_run(c, argv, argc, 1); }
 /* Inject a runtime ArgumentError ahead of the call statement: the raise
    fires exactly when the bad call would run (dead code stays silent, like
    CRuby), once the call's arguments `argv` have run, and the argument slots

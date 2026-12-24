@@ -2063,7 +2063,8 @@ static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
 /* A receiver evaluated here may have no other owner. The caller roots
    the result across allocating operands. After the read, only the nil
    branch can allocate. */
-static void emit_checked_str_receiver(Compiler *c, int id, const char *text, Buf *b) {
+static void emit_checked_str_receiver(Compiler *c, int id, const char *text, int *nil_due, Buf *b) {
+  if (nil_due) { *nil_due = 1; buf_puts(b, text); return; }
   int t = ++g_tmp;
   const char *name = nt_str(c->nt, id, "name");
   buf_printf(b, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) { ", t, text, t);
@@ -2074,7 +2075,7 @@ static void emit_checked_str_receiver(Compiler *c, int id, const char *text, Buf
 /* Resolve a held or computed receiver before rendering anything. An
    unguarded safe send must let the safe-navigation arm own a possible
    nil, including all effects of evaluating the receiver. */
-static int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
+static int emit_recv_route_handle(Compiler *c, int id, int recv, int *nil_due, Buf *b) {
   if (g_argov.n >= MAX_ARG_OVERRIDE) return 0;
   int rp = nt_paren_single(c->nt, recv);
   /* (a held chain's shadow has none: its shim holds the handle and writes
@@ -2099,7 +2100,8 @@ static int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
   const char *name = nt_str(c->nt, id, "name");
   int check = !nonnil && !(name && is_nil_method(name));
   if (th >= 0) {
-    if (check)
+    if (check && nil_due) *nil_due = 1;
+    if (check && !nil_due)
       buf_printf(b, "(SP_UNLIKELY(!_t%d) ? (sp_nil_recv_raise(\"%s\"), (sp_String *)NULL) : _t%d)",
                  th, name ? name : "", th);
     else buf_printf(b, "_t%d", th);
@@ -2108,15 +2110,17 @@ static int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
   Buf hb = {0};
   if (bound >= 0) emit_argov_handle(bound, &hb);
   else emit_strbuf_handle_of(c, rp, &hb);
-  if (check) emit_checked_str_receiver(c, id, hb.p, b);
+  if (check) emit_checked_str_receiver(c, id, hb.p, nil_due, b);
   else buf_puts(b, hb.p);
   free(hb.p);
   return 1;
 }
 
 /* For mutation prefer a previously held variable,
-   then a slot, then a single evaluation of an element or expression. */
-int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
+   then a slot, then a single evaluation of an element or expression.
+   With nil_due the read does not raise on a nil receiver: *nil_due is set
+   where it may be one, for a caller that tests it once the arguments ran. */
+int strbuf_recv_handle_due(Compiler *c, int id, int recv, int *nil_due, Buf *out) {
   int held = ran_first_handle(recv);
   if (held >= 0 && recv >= 0 && repr_var_read_kind(nt_kind(c->nt, recv))) {
     buf_printf(out, "_t%d", held);
@@ -2125,7 +2129,7 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   Buf rb = {0};
   if (strbuf_slot_text(c, recv, &rb)) {
     int check = repr_of(c, recv).may_nil;
-    if (check) emit_checked_str_receiver(c, id, rb.p, out);
+    if (check) emit_checked_str_receiver(c, id, rb.p, nil_due, out);
     else buf_puts(out, rb.p);
     free(rb.p);
     return check ? 2 : 1;
@@ -2136,12 +2140,15 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   if (!nt_safe_nav(c->nt, id) && one_str_elem_call(c, rp, TY_UNKNOWN)) {
     strh_elem_handle_text(c, rp, &rb);
     if (rb.p) {
-      emit_checked_str_receiver(c, id, rb.p, out);
+      emit_checked_str_receiver(c, id, rb.p, nil_due, out);
       free(rb.p);
       return 2;
     }
   }
-  return emit_recv_route_handle(c, id, recv, out) ? 2 : 0;
+  return emit_recv_route_handle(c, id, recv, nil_due, out) ? 2 : 0;
+}
+int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
+  return strbuf_recv_handle_due(c, id, recv, NULL, out);
 }
 
 /* A boxed to_s can use the receiver itself. A slot additionally
@@ -26959,10 +26966,14 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
          and replacement share, which the receiver takes with the bytes;
          delete! leaves it the receiver's) */
       int enc = (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
-      buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin%s(_t%d, ",
-                 tbA, srefA.p, enc ? "_enc" : "", tbA);
+      buf_printf(b, "{ sp_String *_t%d = %s; ", tbA, srefA.p);
+      int mark = str_bang_args_then_freeze(c, id, tbA, !recv_never_nil(c, recv), b, indent);
       free(srefA.p);
-      emit_str_transform(c, id, name, &transform, 0, b);
+      Buf tx = {0};
+      emit_str_bang_transform(c, id, name, &transform, mark, b, indent, &tx);
+      if (mark >= 0) view_unbind(mark);
+      buf_printf(b, "sp_String_set_bin%s(_t%d, %s", enc ? "_enc" : "", tbA, tx.p ? tx.p : "");
+      free(tx.p);
       /* the transform reads the handle's bytes; set_bin takes its answer back */
       buf_puts(b, "); }\n");
       return 1;

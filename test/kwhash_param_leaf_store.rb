@@ -5,6 +5,10 @@ class Blank
   def merge(other) = other
 end
 
+class Seeded
+  def merge(other = { seed: 1 }) = other
+end
+
 def join(held, attributes) = held.merge(attributes)
 
 def late(held)
@@ -27,3 +31,5 @@ p join(helds[0], { a: 1 }.select { |_, v| v > 0 })
 p late(helds[0])
 p bare(helds[0])
 p helds[0]
+p bare([Seeded.new, { room: 3 }, 4][0])
+p Seeded.new.merge

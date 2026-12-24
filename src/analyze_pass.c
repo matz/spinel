@@ -20777,13 +20777,13 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
 /* The Hash the parameter `pk` a method answers holds at a call that hands it no argument as written: the call's
    braceless keywords (`h.merge(b: 1)` over `def merge(other) = other`) are a Hash made there, so the store widens
    that one. Taken as the parameter itself, the store widened it for every caller, and a Hash some unrelated call
-   hands a method of the name was refused where nothing stores into it. -1 where the call gives a required
-   parameter nothing: the body never runs there. Else the leaf as it was. */
+   hands a method of the name was refused where nothing stores into it. A parameter the call leaves out holds its
+   default; -1 where it is a required one, as the body never runs there. Else the leaf as it was. */
 static int param_leaf_hash(Compiler *c, Scope *m, const int *argv, int argc, int pk, int leaf) {
   ArgLayout L;
   call_layout(c, m, argv, argc, &L);
   if (pk < L.n && L.from[pk] == ARG_KWH) leaf = L.kwh;
-  else if (pk < L.n && L.from[pk] == ARG_DEFAULT && m->pdefault[pk] < 0) leaf = -1;
+  else if (pk < L.n && L.from[pk] == ARG_DEFAULT) leaf = m->pdefault[pk];
   arg_layout_free(&L);
   return leaf;
 }

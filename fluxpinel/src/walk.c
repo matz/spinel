@@ -1026,6 +1026,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       return sp_box_nil();
     }
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
+    if (!strcmp(name, "extend") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
       fx_comparable_eq(self, argv[0], &out);
@@ -2451,6 +2452,14 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   if (self.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(self);
     FxMethod *m = k ? fx_find_smethod(k, s) : NULL;
+    /* include and the like that the program gives to Module */
+    int gone;
+    if (!m && k && fx_reopened_builtins) m = fx_module_method(k, s, &gone);
+    /* Class has these itself, ahead of Module */
+    if (m && !k->is_module && m->owner == fx_builtin("Module") &&
+        (!strcmp(name, "new") || !strcmp(name, "allocate") || !strcmp(name, "superclass") ||
+         !strcmp(name, "subclasses") || !strcmp(name, "attached_object")))
+      m = NULL;
     if (m) return fx_invoke_b(m, self, argc, argv, blk);
     /* Enumerable comes ahead of Module among the ancestors of the singleton class, for a module that extends it */
     if ((!strcmp(name, "include?") || !strcmp(name, "member?")) && !fx_undef_hides(self, s) &&
@@ -2721,6 +2730,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     return sp_box_nil();
   }
+  /* the [] that the program gives to Array itself has none above it */
+  if (sk && sk->cls_id < 0 && !strcmp(name, "[]") && !strcmp(sk->name, "Array") && !m->owner->is_module)
+    return fx_super_missing(f->self, name, argc, argv, blk);
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */

@@ -939,8 +939,8 @@ static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *a
   char *self = ctor_self_text(c, cid, initm, t);
   if (initm >= 0) buf_printf(b, "%s(%s%s%s); ", mc_method(c, &c->scopes[initm]), is_val ? "&" : "", self, args);
   free(self);
-  /* These paths bypass the constructor wrapper, which freezes a Data. */
-  if (c->classes[cid].is_data) buf_printf(b, "sp_gc_freeze(_t%d); ", t);
+  /* These paths bypass the constructor wrapper, which freezes a Data with no initialize of its own. */
+  if (c->classes[cid].is_data && initm < 0) buf_printf(b, "sp_gc_freeze(_t%d); ", t);
 }
 /* Does construction id of class ci allocate the object and run initm on
    it itself (emit_ctor_alloc_init), as the plan answers (cplan_ctor_run:

@@ -63323,18 +63323,23 @@ static void vt_freeze_marks(Compiler *c, int id) {
         c->classes[q2].freeze_observed = 1;
       }
 }
-/* A Data instance is frozen: an ivar write in a method of the class, `initialize` aside, raises, although the
-   program may call no freeze or frozen? of its own */
+/* A Data instance is frozen once Data#initialize has run: a method that writes an instance variable of one then
+   raises FrozenError, so its class takes the write guard */
 static void vt_data_write_marks(Compiler *c, int id) {
-  NodeKind k = nt_kind(c->nt, id);
-  if (k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableAndWriteNode &&
-      k != NK_InstanceVariableOperatorWriteNode && k != NK_InstanceVariableTargetNode) return;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (!nt_is_ivar_assign_kind(k) && !(k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "instance_variable_set"))) return;
   Scope *s = comp_scope_of(c, id);
-  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || is_initialize_name(s->name)) return;
-  ClassInfo *ci = &c->classes[s->class_id];
-  if (ci->is_data && !ci->freeze_observed)
-    for (int q = 0; q < c->nclasses; q++)
-      if (q == s->class_id || is_descendant(c, q, s->class_id)) c->classes[q].freeze_observed = 1;
+  if (!s || s->class_id < 0 || s->is_cmethod) return;
+  int data = 0;
+  for (int a = s->class_id, d = 0; a >= 0 && a < c->nclasses && d < 64 && !data; a = c->classes[a].parent, d++)
+    data = c->classes[a].is_data;
+  if (!data) return;
+  for (int q = 0; q < c->nclasses; q++)
+    if (q == s->class_id || is_descendant(c, q, s->class_id)) {
+      c->classes[q].is_value_type = 0;
+      c->classes[q].freeze_observed = 1;
+    }
 }
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and

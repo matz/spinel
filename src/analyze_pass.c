@@ -43,6 +43,7 @@ static int boxed_store_widens(int how, int fit, TyKind arr) {
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+int value_reads_attr_slot(Compiler *c, int v);
 
 /* True when `recv` reads an ivar/local that has at least one direct write of a
    numeric scalar (an Integer/Float literal, or a numeric-inferred value). Used
@@ -9794,15 +9795,24 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     /* #10058: a local a boxed push makes the general Array (`c = r; c << x` with x of a kind the run time
        decides) holds what its writes assign, which are that Array and no copy of it: the Arrays they can be
        widen where they are built (widen_arg_array), or the push went into a converted copy and was lost */
-    if (slot_lv && is_push && vt == TY_POLY && !slot_lv->is_param && ty_is_array(before) && before != TY_POLY_ARRAY &&
+    if (slot_lv && is_push && vt != TY_UNKNOWN && !slot_lv->is_param && ty_is_array(before) && before != TY_POLY_ARRAY &&
         !ty_is_ptr_array(before) && *slot == TY_POLY_ARRAY && !g_infer_optimistic) {
       int lsid = comp_scope_of(c, recv) ? (int)(comp_scope_of(c, recv) - c->scopes) : -1;
       const char *lnm = nt_str(nt, recv, "name");
+      int held = 0;
       for (int w = lsid >= 0 && lnm ? comp_lvw_first_valued(c, lsid, lnm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, lsid, lnm)) {
         if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
         int wv = nt_ref(nt, w, "value");
-        if (wv >= 0 && ty_is_array(infer_type(c, wv)) && infer_type(c, wv) != TY_POLY_ARRAY) changed |= widen_arg_array(c, wv);
+        if (wv >= 0 && ty_is_array(infer_type(c, wv)) && infer_type(c, wv) != TY_POLY_ARRAY) {
+          int wc = widen_arg_array(c, wv);
+          changed |= wc;
+          if (!wc && value_reads_attr_slot(c, wv)) held = 1;
+        }
       }
+      /* (a reader's value that cannot widen where it is held, the receiver being perhaps a builtin's that answers the
+         name: the local stays the Array the slot is, and the push that does not fit is its TypeError; a converted copy
+         would take the push where the slot never sees it) */
+      if (held) lv_set_type(slot_lv, before);
     }
     /* An ivar hash the write does not fit widens to the poly-keyed variant,
        with the literals the ivar is assigned, as a write through its getter
@@ -17066,6 +17076,22 @@ static int class_at_or_above(Compiler *c, int a, int k) {
   for (int x = a; x >= 0; x = c->classes[x].parent) if (x == k) return 1;
   return 0;
 }
+/* Is v a call of an attribute reader of a class the receiver may hold (`obj.items` with obj's class facts naming the
+   class, or a typed object's), the read of an ivar slot another holder still reaches? */
+int value_reads_attr_slot(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver");
+  if (!nm || r < 0) return 0;
+  TyKind rt = infer_type(c, r);
+  if (ty_is_object(rt)) return call_attr_target(c, -1, ty_object_class(rt), nm, 0, NULL);
+  const ClsSet *s = cls_fact_node(c, r);
+  if (!s || s->all) return 0;
+  for (int m = cls_set_next(s, -1); m >= 0; m = cls_set_next(s, m))
+    if (m < c->nclasses && call_attr_target(c, -1, m, nm, 0, NULL)) return 1;
+  return 0;
+}
 /* The classes whose attribute reader `nm` a read on receiver r may read,
    where the class facts say r may hold objects of more than one class
    (`o = cond ? k : q; o.v`): for each class of the set, the highest class
@@ -17073,7 +17099,8 @@ static int class_at_or_above(Compiler *c, int a, int k) {
    it shares, into sl (malloc'd, as many as the set has members), and their
    count. 0 for a set the facts do not bound, a Class object among its
    members, a builtin among them where a builtin may answer the name
-   (bop_any_answers; one that does not raises NoMethodError, reading no
+   (bop_instance_answers: a builtin's instance method, not a class method
+   such as Thread.list; one that does not raises NoMethodError, reading no
    slot), or a class of the set the name reaches another method of. A
    class of the set that answers the name by nothing, not by a
    method_missing and not as a builtin's method, raises NoMethodError too
@@ -17084,14 +17111,14 @@ static int class_at_or_above(Compiler *c, int a, int k) {
    too. With CT_WRITER in fl, the same for the attribute's writer. */
 static int recv_fact_attr_classes(Compiler *c, int r, const char *nm, unsigned fl, IvarSlots *sl) {
   const ClsSet *s = cls_fact_node(c, r);
-  if (!s || s->all || s->n == 0 || s->os || ((s->bv || cls_bk_any(s)) && bop_any_answers(nm))) return 0;
+  if (!s || s->all || s->n == 0 || s->os || ((s->bv || cls_bk_any(s)) && bop_instance_answers(nm))) return 0;
   int n = 0;
   int *out = sp_xmalloc(sizeof(int) * (size_t)s->n);
   sl->cls = out;
   for (int m = cls_set_next(s, -1); m >= 0; m = cls_set_next(s, m)) {
     if (m >= c->cls_fact_ncls || !cls_fact_bounded(c, m)) return 0;
     if (!call_attr_target(c, -1, m, nm, fl, NULL)) {
-      if (call_answers(c, -1, m, nm, fl, NULL) || call_target(c, -1, m, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || bop_any_answers(nm)) return 0;
+      if (call_answers(c, -1, m, nm, fl, NULL) || call_target(c, -1, m, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || bop_instance_answers(nm)) return 0;
       continue;
     }
     int top = m, i = 0;

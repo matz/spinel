@@ -627,6 +627,9 @@ int bop_below_object_answers(const char *name);
    methods, a core method the callback table lists, or a row of any kind
    (no name: it may)? */
 int bop_any_answers(const char *name);
+/* ...as an instance method only: bop_any_answers less the names the callbacks table has for a class method alone
+   (Thread.list, Signal.list) */
+int bop_instance_answers(const char *name);
 /* Does the builtin answer `name` on a class (or module) itself, taking argc
    arguments and a block when has_block, where no method of the program's
    of the name runs yet: Module's own, as its builtin-op rows (TY_CLASS)

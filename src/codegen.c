@@ -31087,6 +31087,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         buf_printf(b, "  case %d: return c.name ? ((sp_Class){-116}) : sp_builtin_superclass(((sp_Class){%d}));\n", i, rbid);
         continue;
       }
+      if (class_is_exc_reopen(c, i))   /* (one with no class id: LoadError) */
+        buf_printf(b, "  case %d: return sp_class_superclass(((sp_Class){-1,\"%s\"}));\n", i, c->classes[i].name);
       if (is_builtin_reopen(c->classes[i].name)) continue;
       int par = c->classes[i].parent;
       if (par >= 0 && !comp_queue_wrapper(c, par)) {

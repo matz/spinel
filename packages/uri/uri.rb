@@ -2290,6 +2290,14 @@ module URI
     RFC2396_PARSER.make_regexp(schemes)
   end
 
+  # URI()'s argument: a URI as it is, a String or what converts to one parsed.
+  def self.from_argument(uri)
+    return uri if uri.is_a?(Generic)
+    str = String.try_convert(uri)
+    raise ArgumentError, "bad argument (expected URI object or URI string)" if str.nil?
+    parse(str)
+  end
+
   # #merge's argument: a URI as it is, a String parsed.
   def self.for_merge(oth)
     if oth.is_a?(Generic)
@@ -2379,6 +2387,6 @@ module URI
 end
 
 # `URI("https://example.com/x")` -- the Kernel method every caller writes.
-def URI(str)
-  str.is_a?(URI::Generic) ? str : URI.parse(str)
-end
+def URI(uri) = URI.from_argument(uri)
+
+def Kernel.URI(uri) = URI.from_argument(uri)

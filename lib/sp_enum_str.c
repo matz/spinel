@@ -385,7 +385,9 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     if (at > 0) { i = at - 1; e->cursor = at; }
   }
   else if (k == SP_ENUM_ARY_BSEARCH) {
-    if (e->cursor < len) { i = e->cursor + (len - e->cursor) / 2; e->cursor = i + 1; }
+    /* (the search keeps the length it starts with) */
+    if (e->cursor == 0) t->ary_arg = len;
+    if (e->cursor < t->ary_arg) { i = e->cursor + (t->ary_arg - e->cursor) / 2; e->cursor = i + 1; }
   }
   else if (e->cursor < len) i = e->cursor++;
   if (i < 0) {

@@ -46,3 +46,23 @@ end
 steps([1, 3, 5, 7])
 steps([[2, 3.5, 9], 1][0])
 p [1, 3, 5, 7].bsearch_index.next, [1, 3, 5, 7].bsearch_index.to_a
+
+# the search keeps the length it starts with, and a stored Enumerator its search
+def build(x) = x.bsearch_index
+def rest(e)
+  r = []
+  loop { r << e.next }
+  p r
+end
+a = [1, 3, 5, 7]
+e = build([a, "s"][0])
+p e.next
+a << 9
+rest(e)
+rest(build([a, "s"][0]))
+b = [1, 3, 5, 7]
+e = build([b, "s"][0])
+p e.next
+b.pop
+rest(e)
+p build([[1, 3, 5, 7], "s"][0]).each { |v| v >= 3 }

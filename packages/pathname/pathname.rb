@@ -116,7 +116,7 @@ class Pathname
     # Every branch answers a Pathname. A method that returns its argument on
     # one path and a fresh object on another has no single type here, and the
     # boxed result made the NEXT `/` in a chain compile as numeric division.
-    Pathname.new(Pathname.plus_str(@path, "#{other}"))
+    Pathname.new(Pathname.plus_str(@path, Pathname.path_str(other)))
   end
 
   def /(other)
@@ -135,8 +135,12 @@ class Pathname
     Pathname.new(File.dirname(@path))
   end
 
-  def basename(suffix = nil)
-    Pathname.new(suffix ? File.basename(@path, suffix) : File.basename(@path))
+  def basename(*suffix)
+    return Pathname.new(File.basename(@path)) if suffix.empty?
+    if suffix.size > 1
+      raise ArgumentError, "wrong number of arguments (given #{suffix.size + 1}, expected 1..2)"
+    end
+    Pathname.new(File.basename(@path, "" + suffix[0]))
   end
 
   def extname
@@ -146,7 +150,8 @@ class Pathname
   # Replace the extension (or append one when there is none).
   def sub_ext(ext)
     old = File.extname(@path)
-    Pathname.new(old == "" ? "#{@path}#{ext}" : "#{@path[0, @path.length - old.length]}#{ext}")
+    stem = old == "" ? @path : @path[0, @path.rindex(old)]
+    Pathname.new(stem + ext)
   end
 
   def absolute?
@@ -222,8 +227,10 @@ class Pathname
   # answer for paths that do not exist; raises when the two share no anchor
   # (one absolute, one relative).
   def relative_path_from(base)
-    b = "#{base}"
-    raise ArgumentError, "different prefix" if absolute? != b.start_with?(SEPARATOR)
+    b = Pathname.path_str(base)
+    if absolute? != b.start_with?(SEPARATOR)
+      raise ArgumentError, "different prefix: #{(absolute? ? SEPARATOR : '').inspect} and #{Pathname.clean_str(b).inspect}"
+    end
 
     mine = Pathname.split_str(Pathname.clean_str(@path))
     cleaned_base = Pathname.clean_str(b)
@@ -434,7 +441,7 @@ class Pathname
   end
 
   def fnmatch(pattern, flags = 0)
-    File.fnmatch(pattern, @path, flags)
+    File.fnmatch("" + pattern, @path, flags)
   end
   alias fnmatch? fnmatch
 
@@ -737,7 +744,7 @@ class Pathname
   end
 
   def rename(to)
-    File.rename(@path, "#{to}")
+    File.rename(@path, File.path(to))
   end
 
   # ---- string helpers, shared by the pure-path methods ----
@@ -791,6 +798,12 @@ class Pathname
     else
       has_name1 || at_root ? prefix1 : File.dirname(prefix1)
     end
+  end
+
+  # The path an operand names, by Pathname.new's rules: a String, a Pathname,
+  # or an object with #to_path or #to_str. nil and 1 name none (TypeError).
+  def self.path_str(other)
+    new(other).to_s
   end
 
   # [the path before its last name, the last name], or nil for "" and the root

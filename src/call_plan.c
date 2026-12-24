@@ -6237,6 +6237,25 @@ static int ct_every_span(Compiler *c, int id, int cls, const char *name, int sg,
   if (some) *some = n > cap || !none ? 0 : met ? 1 : 2;
   return none || n > cap ? 0 : n;
 }
+/* See call_plan.h. */
+int cplan_self_class_new_kind(Compiler *c, int id, int k) {
+  const Scope *in = comp_scope_of(c, id);
+  int other = 0, mixed = 0;
+  if (in && in->is_cmethod) return 0;   /* (self.class is Class there) */
+  for (int si = an_scopes_named_first(c, "new"); si >= 0; si = an_scopes_named_next(c, "new", si)) {
+    const Scope *m = &c->scopes[si];
+    if (!m->is_cmethod || m->def_node < 0 || m->class_id < 0 || (m->class_id != k && !is_descendant(c, k, m->class_id))) continue;
+    TyKind r = (TyKind)m->ret;
+    if (r == TY_UNKNOWN || r == TY_NIL || r == TY_VOID || (ty_is_object(r) && (ty_object_class(r) == k || is_descendant(c, k, ty_object_class(r))))) continue;
+    other = 1;
+    mixed |= m->origin_module_ci > 0;
+  }
+  if (!other || !mixed) return other;
+  const LrDef *ds[VER_MAX_ARMS];
+  int framed = elab_plan_enter(c, id), held = ct_every_span(c, id, k, "new", 1, ds, VER_MAX_ARMS, NULL) > 0;
+  if (framed) elab_plan_leave(c);
+  return held ? 1 : 2;
+}
 /* The version of the one definition d of `name` a call meets (the window's
    one): d must be a def, or with aliased an alias or a reader (not a
    mixin's copy, whose window the record does not place yet), that ran

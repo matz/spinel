@@ -27569,6 +27569,9 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }
 static void emit_call_inner(Compiler *c, int id, Buf *b) {
+  { int rv = nt_ref(c->nt, id, "receiver"), k = rv >= 0 && is_new_name(nt_str(c->nt, id, "name")) ? self_class_static_ci(c, rv) : -1;
+    if (k >= 0 && cplan_self_class_new_kind(c, id, k) == 2)
+      unsupported_feature(c, id, "self.class.new that may run before a module with another `new` is mixed into the class"); }
   if (emit_main_text_call(c, id, b)) return;
   refuse_prepass_at_emit(c, id);
   /* a define_method of a name it cannot read, which the scope walk left as

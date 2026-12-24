@@ -1901,6 +1901,8 @@ typedef struct YvtIndex YvtIndex;
    asks these instead. */
 int an_scopes_named_first(Compiler *c, const char *nm);
 int an_scopes_named_next(Compiler *c, const char *nm, int s);
+/* the `return` nodes of def `def` into *out, which the caller frees: how many, or -1 when the body is too deep to walk */
+int def_returns(const NodeTable *nt, int def, int **out);
 int an_scopes_named_top_def(Compiler *c, const char *nm);
 void a_collect_used(Compiler *c, int id, ANameSet *out);
 const char *a_type_proc_block_param(Compiler *c, int create, int pn);  /* analyze.c */

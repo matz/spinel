@@ -1488,6 +1488,8 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   /* The copy's allocation can collect the source before the remaining
      descriptor fields are read, in either C argument evaluation order. */
   emit_held_method_open(c, recv, tvu, "unbind", b);
+  /* (an UnboundMethod has no #unbind, as emit_receiver_open says for #receiver) */
+  buf_printf(b, "if (_t%d->unbound) sp_raise_poly_nomethod0(\"unbind\", sp_box_obj(_t%d, SP_BUILTIN_METHOD)); ", tvu, tvu);
   /* When the target is known only at run time, keep the held Method's
      descriptor or template, as for a boxed Method. */
   if (!nh && tmu < 0) {
@@ -3845,7 +3847,15 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_printf(b, "({ sp_Proc *_t%d = ", t1);
     if (fwd) SP_EMIT_PROC_OPERAND(argv[0]); else SP_EMIT_PROC_OPERAND(recv);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Proc *_t%d = ", t1, t2);
-    if (fwd) SP_EMIT_PROC_OPERAND(recv); else SP_EMIT_PROC_OPERAND(argv[0]);
+    /* (a boxed receiver that is an UnboundMethod has no #>>: CRuby's NoMethodError, not its conversion) */
+    if (fwd && repr_of(c, recv).kind == RK_BOXED) {
+      int tu = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tu); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && "
+                    "((sp_BoundMethod *)_t%d.v.p)->unbound) sp_raise_poly_nomethod0(\">>\", _t%d); sp_poly_to_proc(_t%d); })",
+                 tu, tu, tu, tu, tu, tu, tu);
+    }
+    else if (fwd) SP_EMIT_PROC_OPERAND(recv); else SP_EMIT_PROC_OPERAND(argv[0]);
     #undef SP_EMIT_PROC_OPERAND
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_compose(_t%d, _t%d); })", t2, t1, t2);
     return 1;
@@ -5740,9 +5750,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* the object the Method bound: a reference self carries its own class
            id in its first field, which is how any boxed object names its
            class; a true or a false is the value its kind says it is */
-        buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)"
+        /* (an UnboundMethod has no #receiver: emit_receiver_open) */
+        buf_printf(b, "(((sp_BoundMethod *)_t%d.v.p)->unbound ? (sp_raise_poly_nomethod0(\"receiver\", _t%d), sp_box_nil()) : "
+                      "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p))"
                       " : (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
-                      " ? sp_exc_receiver_acc((sp_Exception *)_t%d.v.p)", t, t, t, t, t, t);
+                      " ? sp_exc_receiver_acc((sp_Exception *)_t%d.v.p)", t, t, t, t, t, t, t, t);
         break;
       default:
         break;

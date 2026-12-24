@@ -17034,6 +17034,7 @@ sp_int sp_poly_length_m(sp_RbVal v) {
       (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                                v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
                                v.cls_id == SP_BUILTIN_OBJ_RANGE ||
+                               v.cls_id == SP_BUILTIN_ENUMERATOR ||   /* (its size, but no #length) */
                                (v.cls_id == SP_BUILTIN_IO && !sp_poly_root_defines("length")))))
     sp_raise_poly_nomethod0("length", v);
   /* String#length is CHARACTERS. sp_poly_length answers the byte count, which

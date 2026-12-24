@@ -38,6 +38,7 @@ extern SP_NORETURN void spinel_re_raise_err(int err);
 /* Named-capture introspection (lib/regexp/re_compile.c, lib/sp_re.c) */
 extern int re_num_named(const mrb_regexp_pattern *pat);
 extern const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
+extern int sp_re_positions_size(const mrb_regexp_pattern *pat);
 extern int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int *caps, int ncaps);
 /* ArgumentError for a subject that is not valid UTF-8, as CRuby's scanner
    raises before a regexp search (lib/sp_re.c) */
@@ -47,6 +48,28 @@ extern void sp_re_check_subject(const char *str);
 void sp_StringScanner_scan_gc(void *p) {
   sp_StringScanner *sc = (sp_StringScanner *)p;
   if (sc->str) sp_gc_mark((void *)sc->str);
+  if (sc->wide) sp_gc_mark(sc->wide);
+}
+
+/* The positions of the last match */
+static int *sc_caps(sp_StringScanner *sc) { return sc->is_wide ? sc->wide : sc->caps; }
+
+/* Room for the positions of pat; those that a String pattern leaves stay
+   where they are. Answers how many ints it holds. */
+static int sc_caps_room(sp_StringScanner *sc, const mrb_regexp_pattern *pat) {SP_GC_ROOT(sc);
+  if (!pat) return sc->is_wide ? sc->wide_cap : SP_SS_MAXCAP;
+  int need = sp_re_positions_size(pat);
+  sc->is_wide = need > SP_SS_MAXCAP;
+  if (!sc->is_wide) return SP_SS_MAXCAP;
+  if (sc->wide_cap < need) {
+    sc->is_wide = 0;
+    int *w = (int *)sp_gc_alloc(sizeof(int) * (size_t)need, NULL, NULL);
+    sp_gc_wb((void *)sc);
+    sc->wide = w;
+    sc->wide_cap = need;
+    sc->is_wide = 1;
+  }
+  return sc->wide_cap;
 }
 
 /* The scanner shares its String with the program, as CRuby's does: a change
@@ -79,9 +102,10 @@ static void sc_clear_match(sp_StringScanner *sc) {
    at least group 0 is present. */
 static void sc_set_single_cap(sp_StringScanner *sc, int64_t off, int64_t len) {
   if (sc->ncaps < 2) sc->ncaps = 2;
-  sc->caps[0] = (int)off;
-  sc->caps[1] = (int)(off + len);
-  for (int i = 2; i < sc->ncaps; i++) sc->caps[i] = -1;
+  int *caps = sc_caps(sc);
+  caps[0] = (int)off;
+  caps[1] = (int)(off + len);
+  for (int i = 2; i < sc->ncaps; i++) caps[i] = -1;
 }
 
 static void sc_reset_charpos(sp_StringScanner *sc) {
@@ -105,6 +129,9 @@ void sp_StringScanner_init_h(sp_StringScanner *sc, sp_int cls_id, sp_String *str
   sc->matched_p = 0;
   sc->fixed_anchor = 0;
   sc->ncaps = 0;
+  sc->wide = NULL;
+  sc->wide_cap = 0;
+  sc->is_wide = 0;
 }
 void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str) {SP_GC_ROOT(sc);
   sp_StringScanner_init_h(sc, cls_id, sc_own(str));
@@ -195,14 +222,26 @@ sp_StringScanner *sp_StringScanner_dup(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   sp_StringScanner *d = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
   *d = *sc;
   d->pat = NULL;
+  d->wide = NULL;   /* (its own copy of the positions) */
+  d->wide_cap = 0;
+  if (sc->is_wide) {
+    SP_GC_ROOT(d);
+    d->is_wide = 0;
+    int *w = (int *)sp_gc_alloc(sizeof(int) * (size_t)sc->wide_cap, NULL, NULL);
+    memcpy(w, sc->wide, sizeof(int) * (size_t)sc->ncaps);
+    sp_gc_wb((void *)d);
+    d->wide = w;
+    d->wide_cap = sc->wide_cap;
+    d->is_wide = 1;
+  }
   d->fixed_anchor = 0;
   return d;
 }
 
 /* Clamp spinel_re_exec's returned ncap to the stored caps[] size. */
-static int sc_clamp_ncaps(int n) {
+static int sc_clamp_ncaps(int n, int size) {
   if (n < 0) return 0;
-  if (n > SP_SS_MAXCAP) return SP_SS_MAXCAP;
+  if (n > size) return size;
   return n;
 }
 
@@ -259,7 +298,7 @@ static const char *sc_find_lit(const char *hay, size_t hn, const char *need, siz
    pointer. Returns the length from the pointer to the match's end, or -1.
    A \K starts the match itself (caps[0], what `matched` reads) past the
    pointer; the text scan answers and steps over still starts at it. */
-static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int *caps, int *ncap_out) {
+static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int *caps, int size, int *ncap_out) {
   if (!pat) {
     if (!sc_lit_at(lit, str, slen, pos, caps)) return -1;
     if (*ncap_out < 2) *ncap_out = 2;
@@ -270,9 +309,9 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
   int at;
   int64_t base = fixed ? 0 : pos;
   int64_t off = pos - base;
-  int n = re_exec_attempt_range_raw(pat, str + base, slen - base, off, off, off, caps, SP_SS_MAXCAP, sp_str_is_binary(str), &at);
+  int n = re_exec_attempt_range_raw(pat, str + base, slen - base, off, off, off, caps, size, sp_str_is_binary(str), &at);
   if (n < 0) spinel_re_raise_err(n);
-  *ncap_out = sc_clamp_ncaps(n);
+  *ncap_out = sc_clamp_ncaps(n, size);
   if (n == 0 || at != off) { *ncap_out = 0; return -1; }
   sc_shift_caps(caps, *ncap_out, base);
   return caps[1] - pos;
@@ -280,7 +319,7 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
 
 /* Forward-search match: returns the absolute offset of the first match at or
    after pos, and writes matched length to *mlen. -1 on miss. */
-static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int64_t *mlen, int *caps, int *ncap_out) {
+static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int64_t *mlen, int *caps, int size, int *ncap_out) {
   if (!pat) {
     if (pos < 0 || pos > slen) return -1;
     size_t llen = sp_str_byte_len(lit);
@@ -296,8 +335,8 @@ static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, 
   }
   sp_re_check_subject(str);
   int64_t base = fixed ? 0 : pos;
-  int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, SP_SS_MAXCAP, sp_str_is_binary(str));
-  *ncap_out = sc_clamp_ncaps(n);
+  int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, size, sp_str_is_binary(str));
+  *ncap_out = sc_clamp_ncaps(n, size);
   if (n <= 0 || caps[0] < 0) { *ncap_out = 0; return -1; }
   sc_shift_caps(caps, *ncap_out, base);
   *mlen = caps[1] - caps[0];
@@ -388,16 +427,18 @@ static int sc_do_match(sp_StringScanner *sc, const mrb_regexp_pattern *pat, cons
   int64_t orig_pos = sc->pos;
   if (orig_pos > slen) { sc_clear_match(sc); return 0; }   /* the String shrank below the pointer */
   int64_t mstart, mlen = 0, match_len, consumed;
+  const int size = sc_caps_room(sc, pat);
+  int *caps = sc_caps(sc);
   if (forward) {
-    mstart = sc_match_forward(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, &mlen, sc->caps, &sc->ncaps);
+    mstart = sc_match_forward(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, &mlen, caps, size, &sc->ncaps);
     if (mstart < 0) { sc_clear_match(sc); return 0; }
     match_len = mlen;
     consumed = (mstart + mlen) - orig_pos;
   } else {
-    mlen = sc_match_at_pos(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, sc->caps, &sc->ncaps);
+    mlen = sc_match_at_pos(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, caps, size, &sc->ncaps);
     if (mlen < 0) { sc_clear_match(sc); return 0; }
-    mstart = sc->caps[0];
-    match_len = sc->caps[1] - sc->caps[0];
+    mstart = caps[0];
+    match_len = caps[1] - caps[0];
     consumed = mlen;
   }
   sc->last_pos = orig_pos;
@@ -454,8 +495,9 @@ const char *sp_StringScanner_aref(sp_StringScanner *sc, sp_int n) {SP_GC_ROOT(sc
   sp_int ngroups = sc->ncaps / 2;
   if (n < -ngroups || n >= ngroups) return NULL;
   if (n < 0) n += ngroups;
-  int st = sc->caps[2 * (int)n];
-  int en = sc->caps[2 * (int)n + 1];
+  const int *caps = sc_caps(sc);
+  int st = caps[2 * (int)n];
+  int en = caps[2 * (int)n + 1];
   if (st < 0 || en < st) return NULL;
   return sc_substr(sc->source, st, en - st);
 }
@@ -465,7 +507,7 @@ const char *sp_StringScanner_aref(sp_StringScanner *sc, sp_int n) {SP_GC_ROOT(sc
 static const char *sc_aref_name_bytes(sp_StringScanner *sc, const char *name, size_t nlen) {
   if (!sc || !sc->matched_p) return NULL;
   int g = (sc->pat && memchr(name, 0, nlen) == NULL)
-            ? sp_re_name_group(sc->pat, name, sc->caps, sc->ncaps)
+            ? sp_re_name_group(sc->pat, name, sc_caps(sc), sc->ncaps)
             : -1;
   if (g < 0) sp_raise_cls("IndexError", sp_sprintf("undefined group name reference: %.*s", (int)nlen, name));
   return sp_StringScanner_aref(sc, g);
@@ -545,7 +587,7 @@ sp_RbVal sp_StringScanner_named_captures(sp_StringScanner *sc) {SP_GC_ROOT(sc);
     if (!nm) continue;
     const char *k = sp_hash_key_from_bytes(nm, strlen(nm), 0);
     SP_GC_ROOT_STR(k);
-    g = sp_re_name_group(sc->pat, nm, sc->caps, sc->ncaps);
+    g = sp_re_name_group(sc->pat, nm, sc_caps(sc), sc->ncaps);
     const char *val = sp_StringScanner_aref(sc, g);
     sp_RbVal v = val ? sp_box_str_new(val) : sp_box_nil();
     SP_GC_ROOT_RBVAL(v);

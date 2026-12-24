@@ -2500,7 +2500,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
                   "    : sp_re_capture(_t%d)) : NULL;",
                cs.p, tn, tn, tn);
     buf_printf(b, " if (_t%d) {"
-                  " sp_int _b = sp_re_caps[2 * _t%d], _e = sp_re_caps[2 * _t%d + 1];"
+                  " sp_int _b = sp_re_positions()[2 * _t%d], _e = sp_re_positions()[2 * _t%d + 1];"
                   " sp_String_splice_bytes(_t%d, _b, _e - _b, NULL, 0, 0, 1); }"
                   " _t%d; })",
                th, tn, tn, t, th);

@@ -45913,6 +45913,20 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     if (vis < 0) continue;
     int op = sp_streq(od, "[]");
     int rd = is_class && !is_struct && sca_class_reader(od);
+    /* The choice between the two routes. A `continue` below leaves the alias to its own route (cm_alias_* in
+       analyze.c, record_alias_* in call_plan.c, ElabRecordAlias in analyze_elab.c); past them it becomes an ordinary
+       forwarding def. The forms left there, each a gap of an ordinary class method's that, once mended for a def,
+       lets its test move over here:
+       1. a new name every object answers, `alias itself []` (sca_left_to_alias);
+       2. a visibility that changes more than once (sca_left_to_alias);
+       3. a protected one with a block handed to instance_exec or instance_eval by `&` (sca_left_to_alias);
+       4. a program with a method_missing (sca_left_to_alias);
+       5. a def of a visibility word's name that calls super (sca_left_to_alias);
+       6. a def of send, __send__ or public_send (sca_left_to_alias);
+       7. an initialize of the record's own (sca_left_to_alias);
+       8. an undef or a remove of either name (sca_name_taken);
+       9. a singleton body in a block or a def (sca_runs_in_place, the caller's).
+       A def or alias of the old name, or of new for `[]`, keeps the alias's route too: the forwarder would call it. */
     if (!(is_class && sp_streq(od, "new")) && !(is_struct && op) && !rd) continue;
     if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
     /* (and a def of new, which the forwarder calls and the builtin `[]` does not) */

@@ -1,0 +1,11 @@
+#<URI::HTTP http://h/a>
+true
+"k"
+"link"
+ArgumentError: bad argument (expected URI object or URI string)
+ArgumentError: bad argument (expected URI object or URI string)
+ArgumentError: bad argument (expected URI object or URI string)
+URI::InvalidURIError: bad URI (is not URI?): "a b"
+["a", "b"]
+["a", "b"]
+"c"

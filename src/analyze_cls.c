@@ -4506,9 +4506,9 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
       /* a singleton's override runs its parent's method through its own C
          function until its def has run, and in a #dup of the object
          (emit_method's early-call arm): the call's value is that one's too */
-      if (ci->is_singleton_of && !ci->is_value_type && ci->parent >= 0 && !is_w) {
-        int pm = call_target(c, v, ci->parent, nm, CT_METHODS | CT_SHARED, NULL);
-        if (pm >= 0 && pm != mi) (void)CF_UT(pm);
+      if (ci->is_singleton_of && !ci->is_value_type && !is_w && mi < c->nscopes) {
+        const Scope *ps = sg_override_parent(c, &c->scopes[mi]);
+        if (ps) (void)CF_UT((int)(ps - c->scopes));
       }
       continue;
     }

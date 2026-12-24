@@ -2307,6 +2307,12 @@ int exc_own_eq_name(Compiler *c, const char *name) {
 }
 /* A call of it: the class the value has at run time picks the method, or
    Exception's comparison. */
+int exc_converts(Compiler *c) {
+  static const char *const names[] = { "to_str", "to_ary", "to_hash", NULL };
+  for (int i = 0; names[i]; i++)
+    if (exc_subclass_defines(c, names[i]) || cplan_exc_reopened(c, names[i], -1)) return 1;
+  return 0;
+}
 static int exc_own_eq_call(Compiler *c, int id, const char *name, int argc) {
   return argc == 1 && id >= 0 && nt_ref(c->nt, id, "block") < 0 && exc_own_eq_name(c, name) && !cplan_builtin_call(c, id);
 }

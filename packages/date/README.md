@@ -42,6 +42,7 @@ type and share what the code holds (to be offered upstream):
 
 The changes that fix that commit's answers, to be offered upstream:
 
+- `DateTime#to_time` of a zero offset is a `+0000` time, not a UTC one;
 - `Date._parse(str, false)` drops its century marker (`_comp`) from the
   hash, as the C extension does;
 - upstream's `to_string_value` (the parsers' and `strptime`'s StringValue)

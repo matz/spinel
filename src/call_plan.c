@@ -24592,7 +24592,7 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
     if (p->ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 && poly_container_read_p(name))
       cpoly_trial(p, &cap, PT_CONTAINER);
     int n0 = p->n;
-    if (!exc_um_state_reader(id, name)) cpoly_obj_default0(c, id, name, p->ret, p, &cap);
+    cpoly_obj_default0(c, id, name, p->ret, p, &cap);
     int n1 = p->n;
     cpoly_defaults0(c, id, name, &ps, p->ret, p->n > n0, p, &cap);
     /* a default written by now (the Object reopening's, a builtin one), or

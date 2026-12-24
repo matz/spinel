@@ -28,3 +28,9 @@ rescue => e
   end
   p e.cause&.backtrace
 end
+[My.new("x"), RuntimeError.new("y"), 3].each { |v| p v.cause }
+begin
+  raise "z"
+rescue => e
+  p e.cause, e.cause.cause
+end

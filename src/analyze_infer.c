@@ -6568,6 +6568,12 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       comp_set_poly_builtin_ty(c, id, bt);
     if (!ty_is_unknown_or_void(bt) && bt != r) { *out = TY_POLY; return 1; }
   }
+  /* (an exception answers its own cause and backtrace ahead of a reopened Object's: emit_poly_obj_default_own_guard) */
+  if (found && r != TY_POLY && exc_state_reader(c, id, name, argc) &&
+      r != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && call_target(c, id, oc, name, 0, NULL) >= 0) { *out = TY_POLY; return 1; }
+  }
   if (found) { *out = r; return 1; }
   /* Every user method of a container-read name is still unsettled -- one
      in a class nothing constructs never settles, its ivars untyped -- so

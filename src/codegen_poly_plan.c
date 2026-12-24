@@ -1368,8 +1368,17 @@ void emit_freeze_own_test(Compiler *c, int tv, Buf *b) {
 }
 
 /* A String, an Array, a Hash or a Module that reaches the default arm of `freeze` has a freeze of its own, ahead of
-   a reopened Object#freeze: the builtin's. Written ahead of the arm's statement. */
-static void emit_poly_obj_default_own_guard(Compiler *c, const char *name, int argc, TyKind ret, int tv, int tr, Buf *b) {
+   a reopened Object#freeze: the builtin's. So has an exception its cause and its backtrace. Written ahead of the
+   arm's statement. */
+static void emit_poly_obj_default_own_guard(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr, Buf *b) {
+  if (exc_state_reader(c, id, name, argc)) {
+    char ev[64]; snprintf(ev, sizeof ev, "sp_poly_exc_acc(_t%d, \"%s\")", tv, name);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) { _t%d = ",
+               tv, tv, tv, tv, tr);
+    plan_put_result(c, id, ret, ev, b);
+    buf_puts(b, "; break; } ");
+    return;
+  }
   if (argc != 0 || !sp_streq(name, "freeze")) return;
   buf_puts(b, "if ("); emit_freeze_own_test(c, tv, b); buf_puts(b, ") { ");
   if (ret == TY_POLY) buf_printf(b, "_t%d = sp_poly_freeze(_t%d); ", tr, tv);
@@ -1387,7 +1396,6 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
                            int *blk_tmp0, Buf *b) {
   const NodeTable *nt = c->nt;
   int done = 0;
-  if (exc_um_state_reader(id, name)) return 0;
   { int obj_cls = comp_core_class(c, CORE_OBJECT);
     MethodLookup ml = { .def_class = -1 };
     int obj_mi = obj_cls >= 0 ? cplan_method_target(c, id, obj_cls, name, 0, &ml) : -1;
@@ -1417,7 +1425,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         else buf_printf(&oc, "(_t%d)", (*blk_tmp0));
         TyKind pr = repr_method_ret_ty(&c->scopes[obj_pf]);
         buf_puts(b, " default: ");
-        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
+        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, id, name, argc, ret, tv, tr, b);
         int pconv = PC_SAME;
         if (method_is_void(&c->scopes[obj_pf])) { buf_puts(b, oc.p); pconv = PC_VOID; }
         else {
@@ -1485,7 +1493,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         buf_puts(&ob, ")");
         const char *ocall = ob.p;
         buf_puts(b, " default: ");
-        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
+        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, id, name, argc, ret, tv, tr, b);
         if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
         int pconv = PC_SAME;
         if (method_is_void(&c->scopes[obj_mi])) { buf_puts(b, ocall); pconv = PC_VOID; }
@@ -1515,7 +1523,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
       /* ... and one that needs arguments refuses them for any receiver */
       else { char oexp[600];
         if (poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp)) {
-          buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
+          buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, id, name, argc, ret, tv, tr, b);
           emit_poly_arity_raise(b, oexp); buf_puts(b, " break;");
           done = 1;
           if (g_plan_check) pa_observe(PA_ARITY, PA_KEY_DEFAULT, obj_mi, TY_UNKNOWN, PC_VOID);

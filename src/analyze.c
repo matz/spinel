@@ -3115,7 +3115,7 @@ void compute_instantiated(Compiler *c, int early) {
       int ran; const int *rav = nt_call_args(nt, id, &ran);
       if (ran >= 1 && rav) {
         NodeKind ak = nt_kind(nt, rav[0]);
-        if (nt_is_const_ref_kind(ak)) {
+        if (nt_is_const_ref_kind(ak) && !const_writes_may_hold_class(c, rav[0])) {
           int ci = const_node_class_index(c, rav[0]);
           if (ci >= 0) c->classes[ci].instantiated = 1;
         }

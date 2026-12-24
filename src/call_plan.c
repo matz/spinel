@@ -7411,6 +7411,12 @@ int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *
   return scope_unspliced_fn(c, mi);
 }
 
+/* See call_plan.h. */
+int cplan_raise_const_value(Compiler *c, int node) {
+  TyKind t = comp_ntype(c, node);
+  return (t == TY_POLY || t == TY_CLASS) && const_writes_may_hold_class(c, node);
+}
+
 /* The exception class a Kernel#raise id builds, as its lowering names it
    (emit_call_raise_arms): the constant's class, by name; -1 for none, with
    *val set where its first argument is a value that may hold a class at
@@ -7421,7 +7427,8 @@ static int ct_raise_class(Compiler *c, int id, int *val) {
   if (!cplan_kernel_raise(c, id, -1, -1)) return -1;
   int ac; const int *av = nt_call_args(nt, id, &ac);
   NodeKind k = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
-  if (!nt_is_const_ref_kind(k)) {
+  /* (by the constant's writes and no type: the census asks ahead of the fixpoint) */
+  if (!nt_is_const_ref_kind(k) || const_writes_may_hold_class(c, av[0])) {
     *val = ac > 0 && class_recv_may_be_dynamic(c, av[0]);
     return -1;
   }

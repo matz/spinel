@@ -478,7 +478,8 @@ typedef struct {
                             its entry when it ends; a rescue cuts the entries of
                             the frames that a raise unwound */
   FxFrameStack *main_fs;   /* the stack of the frames of a root fiber */
-  int bt_keep;         /* a raise by name is raised again: the next landing keeps bt */
+  const char *bt_keep; /* a raise by name is raised again: its next landing keeps bt. The runtime can take
+                          the raise with no landing, so this is the class name, to tell a later raise by */
   sp_StrArray *bt;     /* the backtrace of a raise by name that landed, for the
                           exception object that fx_caught_obj makes */
   sp_RbVal bt_locs;    /* and its Thread::Backtrace::Location array */
@@ -597,7 +598,7 @@ static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
-static void fx_bt_land(sp_Exception *e);
+static void fx_bt_land(sp_Exception *e, const char *cls);
 static void fx_bt_raise(sp_RbVal v);
 static void fx_sig_hold(FxFrameStack *s);
 static int fx_sig_release(FxFrameStack *s);
@@ -657,7 +658,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   SP_GC_ROOT_STR(_fx_landed_msg);                                                      \
   _fx_landed.msg = _fx_landed_msg;                                                     \
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
-  fx_bt_land(_fx_landed_obj);        /* the trace of the frames, before the cut */   \
+  fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
   L.kwhash = NULL
 
@@ -836,6 +837,7 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* complex.c */
+static int fx_is_complex(sp_RbVal v);
 static sp_RbVal fx_kernel_complex(int argc, sp_RbVal *argv, int raise);
 static int fx_complex_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_complex_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);

@@ -82,14 +82,19 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (FX_IS("[]") && !blk) {
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
-    if (argc == 1 && fx_is_hash(argv[0])) {
-      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(argv[0]);
+    /* one argument by its to_hash, or by its to_ary */
+    sp_RbVal from = argc == 1 ? fx_try_convert_by(argv[0], "to_hash", "Hash", fx_is_hash) : sp_box_nil();
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (argc == 1 && from.tag == SP_TAG_NIL) from = fx_try_convert_by(argv[0], "to_ary", "Array", fx_is_array);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    SP_GC_ROOT_RBVAL(from);
+    if (fx_is_hash(from)) {
+      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(from);
       SP_GC_ROOT(o);
       for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
-    } else if (argc == 1 && fx_is_array(argv[0])) {
-      sp_int n = sp_poly_length(argv[0]);
-      for (sp_int i = 0; i < n; i++) {
-        sp_RbVal pair = sp_poly_arr_get(argv[0], i);
+    } else if (fx_is_array(from)) {
+      for (sp_int i = 0; i < sp_poly_length(from); i++) {
+        sp_RbVal pair = sp_poly_arr_get(from, i);
         sp_int pn = fx_is_array(pair) ? sp_poly_length(pair) : -1;
         if (pn < 1 || pn > 2)
           sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)(pn < 0 ? 0 : pn)));
@@ -712,7 +717,11 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     sp_PolyPolyHash *o = bang ? fx_hash_mut(r, name) : fx_hash_dup(h);
     SP_GC_ROOT(o);
     for (int a = 0; a < argc; a++) {
-      sp_PolyPolyHash *x = fx_hash_arg(argv[a]);
+      sp_RbVal env = sp_box_nil();
+      SP_GC_ROOT_RBVAL(env);
+      /* ENV has a to_hash, unless the program gave it one of its own */
+      if (fx_is_env(argv[a]) && !fx_find_hook(argv[a], "to_hash")) env = fx_env_hash();
+      sp_PolyPolyHash *x = fx_hash_arg(env.tag == SP_TAG_NIL ? argv[a] : env);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       if (bang) fx_hash_mut(r, name);   /* a to_hash can freeze the receiver */
       if (!x) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[a])));

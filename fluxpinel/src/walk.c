@@ -409,11 +409,11 @@ static int fx_bt_top_builtin(const FxFrameStack *s, int top, const char *name) {
    its own). The runtime raises by name with no object: fx_caught_obj
    makes the object later and takes the trace from L.bt. e is the object
    of the landed exception, or NULL for a raise by name. */
-static void fx_bt_land(sp_Exception *e) {
+static void fx_bt_land(sp_Exception *e, const char *cls) {
   /* a raise by name that an inner landing raised again (fx_reraise): the
      trace of that landing has the frames that are cut by now */
-  int keep = L.bt_keep && !e && L.bt;
-  L.bt_keep = 0;
+  int keep = L.bt_keep && L.bt_keep == cls && !e && L.bt;
+  L.bt_keep = NULL;
   if (keep) return;
   L.bt = NULL;
   L.bt_locs = sp_box_nil();
@@ -746,6 +746,8 @@ static int fx_is_array_value(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id);
 }
 
+static sp_RbVal fx_to_ary_of(sp_RbVal v);
+
 /* Binds one value to a required parameter or to a pattern `(a, *b, c)`.
    A pattern takes the elements of an Array; any other value is one element. */
 static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
@@ -757,6 +759,7 @@ static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
   }
   if (!PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) fx_unsupported(p, "parameter pattern");
   SP_GC_ROOT_RBVAL(v);
+  v = fx_to_ary_of(v);
   const pm_multi_target_node_t *mt = (const pm_multi_target_node_t *)p;
   sp_int len = fx_is_array_value(v) ? sp_poly_length(v) : 1;
   sp_int nl = (sp_int)mt->lefts.size, nr = (sp_int)mt->rights.size;
@@ -951,6 +954,13 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     int n = (int)(ps->requireds.size + ps->optionals.size + ps->posts.size);
     many = n >= 2 || (n >= 1 && ps->rest) ? 2 : n;
   }
+  sp_RbVal one = argc == 1 ? argv[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(one);
+  if (!lambda && argc == 1 && many >= 2 && fx_is_fx_object(one)) {
+    one = fx_to_ary_of(one);
+    if (L.ctl != FX_CTL_NONE) return;
+    if (fx_is_array_value(one)) argv = &one;
+  }
   int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
   int len = spread ? (int)sp_poly_length(argv[0]) : 0;
   sp_RbVal elts[len ? len : 1];
@@ -1032,6 +1042,11 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       fx_comparable_eq(self, argv[0], &out);
       return out;
     }
+    /* an alias of an operator of Comparable, from the <=> of the program */
+    if (!m->bound_mod && argc == 1 && fx_is_fx_object(self) &&
+        (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
+        fx_find_method(fx_lookup_class(self), sp_sym_intern("<=>")) && fx_comparable(name, self, argv[0], &out))
+      return out;
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
     if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
@@ -4617,7 +4632,7 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
 
 /* Raises a caught exception again, the same object. */
 static __attribute__((noreturn)) void fx_reraise(FxCaught c) {
-  if (!c.obj) L.bt_keep = 1;
+  L.bt_keep = c.obj ? NULL : c.cls;
   sp_pending_exc_obj = c.obj;
   sp_bt_keep = 1;
   sp_raise_cls(c.cls, c.msg);

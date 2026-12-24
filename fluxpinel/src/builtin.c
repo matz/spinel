@@ -675,7 +675,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     if (!strcmp(name, "nil?")) { *out = sp_box_bool(r.tag == SP_TAG_NIL); return 1; }
     /* dup and clone of an immediate value: the value */
     if ((!strcmp(name, "dup") || !strcmp(name, "clone")) &&
-        (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_INT || r.tag == SP_TAG_FLT || r.tag == SP_TAG_SYM)) {
+        (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_INT || r.tag == SP_TAG_FLT || r.tag == SP_TAG_SYM ||
+         sp_poly_is_rat_kind(r) || fx_is_complex(r))) {
       *out = r;
       return 1;
     }
@@ -793,6 +794,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
         if (asked) { *out = sp_box_oint(n); return 1; }
       }
       if (sp_poly_coerce_binop("<=>", r, a, &u)) { *out = u; return 1; }
+      if (fx_is_array(r)) a = argv[0] = fx_to_ary_of(a);
       sp_bool comparable = FALSE;
       sp_int c = sp_poly_cmp(r, a, &comparable);
       /* Object#<=>: 0 for the same object or an == one, else nil */
@@ -1567,6 +1569,10 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   }
   if (fx_timesub_of(recv) && !fx_timesub_of(recv)->inited && fx_rs_own_of("Time", name))
     fx_timesub_check(recv);
+  /* an operator that an object has only through its method_missing: the caller asks the hook */
+  if (argc == 1 && fx_is_fx_object(recv) && !isalpha((unsigned char)name[0]) && strcmp(name, "==") && strcmp(name, "!=") &&
+      !fx_rs_known(recv, name) && fx_find_hook(recv, "method_missing"))
+    return 0;
   /* the core methods and the helpers call one sp_poly_* function of the
      runtime, as a wrapper does: no shadow (fx_trace_shadow) */
   if (fx_core(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }

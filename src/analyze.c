@@ -58009,6 +58009,19 @@ static int backstop_node_in_program(const NodeTable *nt, int id) {
    read of it, or by its write's value where the write is the last of its statements (a method's or a block's
    value) or is an operand; an ivar by a read of its name in its class's body, or by a call of a reader of it.
    The scopes and classes the backstops add are left out: nothing of the rounds read them yet. */
+/* Is a call of name nm on a slot one that may store into it, or hand it on (a mutator, a writer, a bang), so the
+   rules the extra run of the rounds serves (an alias's join, a store that does not fit) can read it? A plain read
+   of it as a receiver (`@a.map { }`) is not */
+static int backstop_call_may_store(const char *nm) {
+  size_t n = nm ? strlen(nm) : 0;
+  return !n || array_mutator_name(nm) || nm[n - 1] == '!' || nm[n - 1] == '=' || sp_streq(nm, "store") ||
+         sp_streq(nm, "update") || sp_streq(nm, "<<");
+}
+static int backstop_plain_receiver(Compiler *c, const int *par, int id) {
+  int p = par && id < c->node_cap ? par[id] : -1;
+  return p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_ref(c->nt, p, "receiver") == id &&
+         !backstop_call_may_store(nt_str(c->nt, p, "name"));
+}
 static int backstop_typed_slot_read(Compiler *c, const BackstopSnap *sn) {
   const NodeTable *nt = c->nt;
   int k = 0, any_lv = 0, any_iv = 0;
@@ -58029,7 +58042,7 @@ static int backstop_typed_slot_read(Compiler *c, const BackstopSnap *sn) {
   if (!any_lv && !any_iv) { free(rd); return 0; }
   /* the slot a node names, as a typed-now one of the snapshot (by the first index of its class's ivars and
      its scope's locals there) */
-  const int *par = any_lv ? comp_parent_map(c) : NULL;
+  const int *par = comp_parent_map(c);
   int *ivb = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *lvb = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
   ivb[0] = lvb[0] = 0;
   for (int q = 0; q < c->nclasses; q++) ivb[q + 1] = ivb[q] + c->classes[q].nivars;
@@ -58053,7 +58066,8 @@ static int backstop_typed_slot_read(Compiler *c, const BackstopSnap *sn) {
       int ci = sc ? sc->class_id : -1;
       if (ci < 0 || ci >= c->nclasses) continue;
       int iv = comp_ivar_index(&c->classes[ci], nm);
-      if (iv >= 0 && ivb[ci] + iv < sn->niv && sn->iv[ivb[ci] + iv] && c->classes[ci].ivar_types[iv] != TY_UNKNOWN)
+      if (iv >= 0 && ivb[ci] + iv < sn->niv && sn->iv[ivb[ci] + iv] && c->classes[ci].ivar_types[iv] != TY_UNKNOWN &&
+          !backstop_plain_receiver(c, par, id))
         found = 1;
       continue;
     }
@@ -58067,7 +58081,7 @@ static int backstop_typed_slot_read(Compiler *c, const BackstopSnap *sn) {
     if (!os) continue;
     int si = (int)(os - c->scopes), li = (int)(lv - os->locals);
     if (si >= c->nscopes || lvb[si] + li >= sn->nlv || !sn->lv[lvb[si] + li]) continue;
-    if (nk == NK_LocalVariableReadNode) { found = 1; continue; }
+    if (nk == NK_LocalVariableReadNode) { if (!backstop_plain_receiver(c, par, id)) found = 1; continue; }
     int p = par && id < c->node_cap ? par[id] : -1;
     if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) {
       int bn = 0; const int *bb = nt_arr(nt, p, "body", &bn);

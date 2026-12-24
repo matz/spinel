@@ -18186,8 +18186,9 @@ static int desugar_native_open_none(Compiler *c) {
     for (int q = k, d = 0; q >= 0 && q < c->nclasses && d < 64; q = c->classes[q].parent, d++)
       if (c->classes[q].is_native_class) { nk = q; break; }
     if (nk < 0) continue;
-    int dc = -1;
-    if (comp_cmethod_in_chain(c, k, "open", &dc) < 0 || dc != nk || comp_cmethod_in_chain(c, k, "__open_none", NULL) < 0)
+    /* (the plan's answers at the call: the native class's own open, and its __open_none) */
+    int om = call_target(c, id, k, "open", CT_CMETHOD, NULL);
+    if (om < 0 || c->scopes[om].class_id != nk || call_target(c, id, k, "__open_none", CT_CMETHOD, NULL) < 0)
       continue;
     if (!noe_block_lets_out(c, blk)) continue;
     nt_node_set_str(nt, id, "name", "__open_none");

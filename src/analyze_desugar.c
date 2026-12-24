@@ -42163,6 +42163,7 @@ static int desugar_enum_pair_op_sym(Compiler *c, int id, int recv, int blk, cons
   nt_node_set_ref(nt, blocknode, "parameters", bparams);
   nt_node_set_ref(nt, blocknode, "body", body);
   nt_node_set_ref(nt, id, "block", blocknode);
+  nt_node_set_int(nt, blocknode, "spa_op_orig", blk + 1);   /* (the `&:m` it was, for desugar_enum_pair_lone_param) */
   comp_stamp_scope_from(c, base, id);
   Scope *bs = comp_scope_of(c, blocknode);
   for (int k = 0; k < 2; k++) {
@@ -42332,6 +42333,16 @@ int desugar_enum_pair_lone_param(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     const char *nm = nt_str(nt, id, "name");
     if (blk < 0 || !nm) continue;
+    /* (a block made for `&:m` over a receiver seen yielding two values, `x.map(&:+)` with x a class's object whose
+       map yields two, that has since widened to a value known only at run time: an Array there hands the block one
+       value, which `&:+` calls + on with no argument. The call takes its `&:m` back, which the dispatch hands each
+       class as the Symbol's proc) */
+    { long long so = nt_kind(nt, blk) == NK_BlockNode ? nt_int(nt, blk, "spa_op_orig", 0) : 0;
+      if (so > 0 && recv >= 0 && infer_type(c, recv) == TY_POLY && user_block_values(c, id) != 2) {
+        nt_node_set_ref(nt, id, "block", (int)so - 1);
+        changed = 1;
+        continue;
+      } }
     int sym_n = nt_kind(nt, blk) == NK_BlockNode && sym_proc_block_name(nt, blk) ?
                 sym_block_values(c, id) : 0;
     if (recv < 0 && !sym_n && nt_kind(nt, blk) != NK_BlockArgumentNode) continue;

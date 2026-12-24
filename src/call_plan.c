@@ -3774,8 +3774,9 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
       if (kmi >= 0) { cplan_set(p, kmi, c->scopes[kmi].class_id, UC_CMETH, CP_DIRECT); return; } }
     int mi = ci < 0 ? -1 : cplan_cmethod_target(c, id, ci, name, 0);
     /* a package's native_func, which the constant calls in C directly; its
-       def is for the module reached as a value */
-    if (sci < 0 && comp_scope_native_twin(c, mi)) return;
+       def is for the module reached as a value, and for a call that
+       splats an Array over the binding's arguments (`Mod.f(*args)`) */
+    if (sci < 0 && comp_scope_native_twin(c, mi) && !nt_args_has_splat(nt, nt_ref(nt, id, "arguments"))) return;
     if (mi >= 0) { cplan_set(p, mi, ci, UC_CMETH, CP_DIRECT); return; }
     /* a method the program adds to Class, on a builtin class constant */
     int rmi = class_reopen_cmethod(c, id, recv, name);

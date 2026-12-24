@@ -1,3 +1,4 @@
+# spinel: int64
 # A number divided by an object with #coerce, by the named methods: Integer
 # asks the coerced pair for the method itself, Float and Rational build theirs
 # over `/` and `floor`, as Numeric does.

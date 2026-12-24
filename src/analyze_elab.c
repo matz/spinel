@@ -13395,6 +13395,17 @@ static int lr_core_own_known(Compiler *c, int a, const char *n) {
   if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class")) return 0;
   return builtin_method_known(cn, n) && !builtin_object_method_known(n);
 }
+static int lr_runs_in(const LoadRecord *r, int a, int b);
+/* May code of the program run between the first header of class cls and its first `new`, def d, both at sure points? A
+   call there builds with the class's own constructor */
+static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
+  const LrClass *k = lr_class(c->lrec, cls);
+  if (!k || !k->nopen || d->body || d->unplaced) return 0;
+  LoadPoint p = elab_point_of(c, k->open[0].node), q = elab_point_of(c, d->node);
+  if (p.region < 0 || p.region != q.region || p.seq >= q.seq) return 0;
+  lr_run_points(c);
+  return lr_runs_in(c->lrec, p.seq, q.seq) > 0;
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
@@ -13438,7 +13449,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   if (str_reader || beside || lr_body_word_of(h)) return 1;
   if (cside)
     return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
-           (is_new_name(x->name) && !comp_class_is_module(c, &c->classes[h->a]) && lr_hist_unsure_version(h)) ||
+           (is_new_name(x->name) && !comp_class_is_module(c, &c->classes[h->a]) && (lr_hist_unsure_version(h) || lr_code_ahead_of(c, h->a, fv))) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));

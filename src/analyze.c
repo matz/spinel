@@ -36446,7 +36446,7 @@ static int block_jumps_nil(Compiler *c, int blk) {
    A walk asks them at every call of the method, so each def's body is gone
    over once while the tree stands. */
 static struct { const NodeTable *nt; int count, cap; unsigned version; unsigned long edits; int **v, *n; } dret;
-static int def_returns(const NodeTable *nt, int def, int **out) {
+int def_returns(const NodeTable *nt, int def, int **out) {
   unsigned long edits = nt->edits - nt->int_edits;
   *out = NULL;
   if (dret.nt != nt || dret.count != nt->count || dret.version != nt->version || dret.edits != edits) {

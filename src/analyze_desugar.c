@@ -56574,6 +56574,27 @@ static int mm_nil_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud)
   return leaf->kind == VPK_NIL ? 1 : 0;
 }
 
+/* The class whose class method call n runs, for a receiver written as a constant or `self.class`, or self in a class method
+   (*self 1: a subclass's own may run there); -1 for another receiver. */
+static int mm_class_method_owner(Compiler *c, int n, int r, int *self) {
+  *self = r < 0 || nt_kind(c->nt, r) == NK_SelfNode;
+  const Scope *s = comp_scope_of(c, n);
+  if (!*self) return nt_is_const_ref_kind(nt_kind(c->nt, r)) ? const_node_class_index(c, r) : s && s->is_cmethod ? -1 : self_class_static_ci(c, r);
+  return s && s->is_cmethod ? s->class_id : -1;
+}
+/* May def `def` answer nil: by its last value, or by a `return` ahead of it? */
+static int mm_def_may_answer_nil(VoWalk *w, const NodeTable *nt, int def, int depth) {
+  int body = nt_ref(nt, def, "body"), *rs = NULL;
+  if (body < 0 || vo_walk_node(w, body, depth + 1)) return 1;
+  int n = def_returns(nt, def, &rs), nil = 0;
+  for (int i = 0; i < n && !nil; i++) {
+    int an = 0;
+    const int *av = nt_call_args(nt, rs[i], &an);
+    nil = an == 0 || (an == 1 && vo_walk_node(w, av[0], depth + 1));
+  }
+  free(rs);
+  return nil;
+}
 static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -56598,6 +56619,19 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
          sp_streq(cn, "min") || sp_streq(cn, "max") || sp_streq(cn, "find") || sp_streq(cn, "detect") ||
          sp_streq(cn, "sample") || sp_streq(cn, "pop") || sp_streq(cn, "shift") || sp_streq(cn, "delete")))
       return VO_STOP_1;
+    /* (a class method: each def of the name the call may run, one made after it too) */
+    int self, k = mm_class_method_owner(c, n, r, &self);
+    if (k >= 0) {
+      int def = 0;
+      for (int si = an_scopes_named_first(c, cn); si >= 0; si = an_scopes_named_next(c, cn, si)) {
+        const Scope *m = &c->scopes[si];
+        if (!m->is_cmethod || m->def_node < 0 || m->class_id < 0 ||
+            (m->class_id != k && !is_descendant(c, k, m->class_id) && !(self && is_descendant(c, m->class_id, k)))) continue;
+        def = 1;
+        if (mm_def_may_answer_nil(w, nt, m->def_node, depth)) return VO_STOP_1;
+      }
+      if (def || r >= 0) return VO_STOP_0;
+    }
     int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
     if (cls == -2) return VO_STOP_0;
     int mi = cls < 0 ? call_target(c, n, -1, cn, CT_TOP, NULL) : call_target(c, n, cls, cn, 0, NULL);

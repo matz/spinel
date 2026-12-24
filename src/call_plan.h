@@ -2787,6 +2787,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
    every state the call may run in (ct_every_span)? The call then raises
    NoMethodError where it is. */
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
+/* May `self.class.new` at id, whose self.class is class k, answer a value that is no instance of k: 1 where a `new` of the
+   program's gives one, 2 where a module brings that `new` and the call may run before the mixin (refused); 0 no. */
+int cplan_self_class_new_kind(Compiler *c, int id, int k);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
 /* A conversion runs after the operator's argument. Can the load

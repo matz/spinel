@@ -11396,6 +11396,8 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       for (int q = 1; q < n; q++)
         if (method_call_ret(c, a[q].mi, id) != xt) { xt = TY_POLY; break; }
       free(a);
+      /* (an exception none of the reopenings is above answers the runtime's) */
+      if (exc_state_reader(c, id, name, argc) && xt != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) xt = TY_POLY;
       *out = xt;
       return 1;
     }
@@ -13741,7 +13743,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      frames, and the two message renderings strings */
   if (recv >= 0 && argc == 0 && ty_is_object(infer_type(c, recv)) &&
       class_is_exc_subclass(c, ty_object_class(infer_type(c, recv))) &&
-      call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL) < 0) {
+      call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL) < 0 &&
+      !(exc_state_reader(c, id, name, argc) && cplan_exc_reopened(c, name, -1))) {   /* (a reopened builtin's: infer_exception_call) */
     if (sp_streq(name, "exception")) return infer_type(c, recv);
     if (sp_streq(name, "cause")) return TY_EXCEPTION;
     if (sp_streq(name, "backtrace")) return TY_STR_ARRAY;

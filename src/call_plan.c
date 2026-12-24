@@ -1941,9 +1941,15 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
     if (ks[q] != k && is_descendant(c, k, ks[q]) && exc_own_method(c, ks[q], name) >= 0) return 1;
   return 0;
 }
+/* The two readers of an exception's own state a program's class may answer
+   in its place. (A super's call into Exception's is the runtime's.) */
+int exc_state_reader(Compiler *c, int id, const char *name, int argc) {
+  return argc == 0 && (sp_streq(name, "backtrace") || sp_streq(name, "cause")) &&
+         (id < 0 || (nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id)));
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
-  if (exc_surface_name(name)) return 0;
+  if (exc_surface_name(name)) return exc_state_reader(c, id, name, argc) && exc_subclass_defines(c, name);
   /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
   if (!exc_subclass_defines(c, name))
     return id >= 0 && nt_ref(c->nt, id, "block") < 0 && !nt_int(c->nt, id, "rt_probe", 0) && exc_subclass_writes(c, name) &&

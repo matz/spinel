@@ -14267,7 +14267,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
-  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) return r; }
+  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
+      /* an Integer or Float reopening's == or != on a receiver that may be nil: nil answers NilClass's
+         boolean (cplan_reopen_nil_equality), beside what the method returns */
+      if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&
+          !nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 && nullable_int_value(c, recv)) return TY_POLY;
+      return r;
+    } }
 
   /* obj.method(...) -> the method's return type (walks the superclass chain) */
   /* Object receivers: the user-object face of infer_call (analyze_infer_recv.c). */
@@ -16697,6 +16703,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
            cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
         return TY_OBJ_RANGE;
+      /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
+         another class: sp_range_new_box compares the two at run time */
+      if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
+          (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
+        return TY_POLY;
     }
     /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
        distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)

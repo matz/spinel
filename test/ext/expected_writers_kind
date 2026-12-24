@@ -1,0 +1,39 @@
+int = 2: 2
+int = "new": TypeError, 2
+float = 2.5: 2.5
+float = "new": TypeError, 2.5
+str = "new": "new"
+str = 5: TypeError, "new"
+str = :b: TypeError, "new"
+sym = :b: :b
+sym = 5: TypeError, :b
+flag = false: false
+flag = 5: TypeError, false
+list = [5]: [5]
+list = 5: TypeError, [5]
+map = 5: TypeError, {"k" => 1}
+leaf = 5: TypeError, leaf
+span = 5: TypeError, 1..2
+span = nil: TypeError, 1..2
+tms = 5: TypeError, Process::Tms
+int = 6: 6
+float = 6: 6.0
+int = nil: TypeError, 6
+str = nil: nil
+list = nil: nil
+map = nil: nil
+leaf = nil: nil
+maybe = 8: 8
+maybe = "new": TypeError, 8
+maybe = nil: nil
+any = "new": "new"
+any = 5: 5
+right = 5: TypeError, "r"
+right = 6: TypeError, "r"
+left = "new": TypeError, [1, 2]
+left = [5]: [5]
+right = "new": "new"
+with x: 9 = #<data ExtWriters::Point x=9, label="p">
+with x: "new" = TypeError
+with label: "new" = #<data ExtWriters::Point x=3, label="new">
+with label: 5 = TypeError

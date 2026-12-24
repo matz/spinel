@@ -12190,7 +12190,7 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
     if (!spec || sp_streq(spec, "any")) continue;
     if (sp_streq(spec, "regexp")) {
       /* a boxed pattern picks the Regexp or the String binding at run time */
-      if (atmp_ty[ai] == TY_POLY && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
+      if (native_pattern_boxes(c, argv[ai], atmp_ty[ai]) && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
       if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
       continue;
     }
@@ -12235,9 +12235,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
   /* a boxed pattern: the binding its value takes, as the call on a typed
      receiver picks it (emit_native_pattern_poly) */
   const NativeMethod *mre, *mstr;
-  int pair = n == 1 && atmp_ty[0] == TY_POLY && re_lit_index(c, argv[0]) < 0 &&
+  int pair = n == 1 && native_pattern_boxes(c, argv[0], atmp_ty[0]) &&
              native_pattern_pair(c, nmi, &mre, &mstr);
-  if (pair) {
+  if (pair && atmp_ty[0] != TY_POLY) {   /* no Regexp: its #to_str, or the TypeError */
+    char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
+    buf_printf(cb, "%s((%s *)_t%d.v.p, sp_poly_arg_str_chk(", mstr->csym, cs, tv);
+    emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), tn, cb);
+    buf_puts(cb, ")");
+  }
+  else if (pair) {
     int a = atmp[0];
     buf_printf(cb, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX)"
                    " ? %s((%s *)_t%d.v.p, (mrb_regexp_pattern *)_t%d.v.p)"
@@ -12330,7 +12336,11 @@ int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mr
   /* a writer in `x = v` is called for effect, as the user-class arms
      below call it: the value is v, and the setter form declares no
      result temp to assign */
-  if (mret == TY_NIL || is_setter_val) { buf_puts(b, call ? call : ""); conv = PC_VOID; }
+  if (mret == TY_NIL || is_setter_val) {
+    buf_puts(b, call ? call : ""); conv = PC_VOID;
+    /* a :void binding answers nil, which the result slot does not hold yet */
+    if (!is_setter_val && ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", tr);
+  }
   else {
     buf_printf(b, "_t%d = ", tr);
     if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_repr(c, repr_rendered(c, mret, mret_h), call, b); conv = PC_BOX; }
@@ -18451,7 +18461,7 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
       buf_puts(&sw, ";");
     }
     buf_puts(&sw, " ");
-    emit_poly_native_arm_stmt(c, cb.p, voidret ? TY_NIL : mret, 0, ret, 0, tr, 0, &sw);
+    emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, 0, tr, voidret, &sw);
     buf_puts(&sw, " break; }");
     free(cb.p);
   }
@@ -23398,9 +23408,20 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   emit_boxed(c, recv, &head);
   buf_printf(&head, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
   if (program_has_arysub(c)) buf_printf(&head, "if (sp_bsub_cls_of(_t%d) < 0) ", tv);
+  /* (a count CRuby's method of the class does not take is its ArgumentError, written `Class=expected`: where the
+     operands run nothing, as a literal's or a local's, so that raising ahead of them leaves nothing unrun) */
+  int gac; const int *gav = call_args(c->nt, id, &gac);
+  int inert = !nt_argv_has(c->nt, gav, gac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
+  for (int k = 0; inert && k < gac; k++) if (!order_operand_inert(c, id, gav[k], 0)) inert = 0;
+  int gblk = nt_ref(c->nt, id, "block") >= 0;
   buf_printf(&head, "(void)sp_poly_gap_check(_t%d, \"", tv);
-  for (int k = 0; k < no; k++) buf_printf(&head, "%s\\0", own[k]);
-  buf_printf(&head, "\", \"%s\"); ", nm);
+  for (int k = 0; k < no; k++) {
+    char eb[64];
+    const char *exp = inert ? builtin_arity_expected(own[k], nm, gblk, gac, eb, sizeof eb) : NULL;
+    if (exp) buf_printf(&head, "%s=%s\\0", own[k], exp);
+    else buf_printf(&head, "%s\\0", own[k]);
+  }
+  buf_printf(&head, "\", \"%s\", %d); ", nm, gac);
   Buf mb; memset(&mb, 0, sizeof mb);
   int vs = view_bind(recv, "_t%d", tv);
   miss(c, id, &mb, ctx);
@@ -25486,11 +25507,18 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
     /* A proc form projects its result to the call site. A direct
        call keeps the method's own return type. */
     int boxed = m->yields ? result.kind == RK_BOXED : m->ret == TY_POLY;
-    buf_printf(b, "%s(%ssp_poly_nil_p(%s)); }) : ({ ", boxed ? "sp_box_bool" : "",
+    /* (a method of another type, the call boxed: its value boxed as the method returns it) */
+    int box_ret = !m->yields && m->ret != TY_POLY && m->ret != TY_BOOL && result.kind == RK_BOXED;
+    buf_printf(b, "%s(%ssp_poly_nil_p(%s)); }) : ({ ", boxed || box_ret ? "sp_box_bool" : "",
                op == CVE_NE ? "!" : "", arg.p);
     emit_reopen_primitive_call(c, id, arm.ci, arm.mi, recv, &call);
     buf_drain_to(&pre, b);
-    buf_printf(b, "%s; }); })", call.p);
+    if (box_ret && method_is_void(m)) buf_printf(b, "(void)(%s); sp_box_nil(); }); })", call.p);
+    else if (box_ret) {
+      emit_boxed_ret_call(c, m, call.p, b);   /* (an optional number's return through its own boxer) */
+      buf_puts(b, "; }); })");
+    }
+    else buf_printf(b, "%s; }); })", call.p);
     free(arg.p); free(call.p);
     view_unwind(mark);
     g_pre = outer;

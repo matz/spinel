@@ -1,3 +1,4 @@
+# spinel: int64
 # An IPAddr is a Hash key, and eql? to another of the same network. Its hash
 # is an Integer of the default mode's range.
 require "ipaddr"

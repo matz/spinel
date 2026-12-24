@@ -1,0 +1,13 @@
+[:b]
+[:a, :b]
+[:c]
+[:a]
+[:s]
+true
+[false, nil, false, false, 1]
+[:b]
+[:a]
+[:a]
+[:z]
+[:z]
+true

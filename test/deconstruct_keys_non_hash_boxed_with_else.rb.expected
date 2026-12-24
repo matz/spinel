@@ -1,0 +1,5 @@
+[:TypeError, "deconstruct_keys must return Hash"]
+:rescued
+"deconstruct_keys must return Hash"
+1
+3

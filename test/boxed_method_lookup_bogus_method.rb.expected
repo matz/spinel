@@ -1,0 +1,2 @@
+[NameError, "undefined method 'zz' for class 'NilClass'"]
+[NameError, "undefined method 'zz' for class 'String'"]

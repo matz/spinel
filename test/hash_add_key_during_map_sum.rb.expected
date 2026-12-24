@@ -1,0 +1,12 @@
+each: RuntimeError
+{a: 1, b: 2}
+map: RuntimeError
+{a: 1, b: 2}
+sum: RuntimeError
+{a: 1, b: 2}
+to_h: RuntimeError
+{a: 1, b: 2}
+sort_by: RuntimeError
+{a: 1, b: 2}
+transform_values!: RuntimeError
+{a: 1, b: 2}

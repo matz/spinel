@@ -1,0 +1,13 @@
+[nil, nil, nil, nil, nil, nil]
+["instance-variable", nil, nil, nil, nil, nil]
+["instance-variable", "instance-variable", "instance-variable", "instance-variable", "instance-variable", "instance-variable"]
+[3, 1.5, "s", false, nil, [1]]
+nil
+"instance-variable"
+nil
+"instance-variable"
+nil
+"instance-variable"
+"instance-variable"
+"instance-variable"
+"instance-variable"

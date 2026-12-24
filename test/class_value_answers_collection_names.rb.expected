@@ -1,0 +1,3 @@
+NoMethodError: undefined method 'length' for class Plain
+NoMethodError: undefined method 'first' for class Plain
+NoMethodError: undefined method 'count' for class Plain

@@ -1,0 +1,12 @@
+animal.
+animal?
+nomethod
+false
+[Dog, Animal, Object]
+Animal
+LOUD animal!
+LOUD animal?
+shout 1 5
+true
+[Dog, Loud, Animal]
+Loud

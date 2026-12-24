@@ -14754,7 +14754,29 @@ static int dsend_computed_reaches_mm(Compiler *c, int id, int name) {
    :method_missing a send or a Method may call by, answers 0, and the send keeps the program's literals.
    (not every literal: a method_missing forwarding by public_send to a receiver of no known class took an arm per
    name the program spells, each binding untyped arguments to every method of that name) */
-static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
+/* The names that reach a method_missing with a block, or may (all). */
+typedef struct { int known, all; ANameHash with; } DsendMmBlocks;
+/* Is blk, a call's block, the one its method_missing was given (`&blk`, its parameter, never assigned)? */
+static int dsend_mm_own_block(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  int si = id >= 0 && id < nt->count ? c->nscope[id] : -1;
+  if (!dsend_mm_scope_keeps_name(c, si) || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  const char *bp = c->scopes[si].blk_param;
+  int x = nt_ref(nt, blk, "expression");
+  if (!bp || !*bp || nt_kind(nt, x) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, x, "name"), bp)) return 0;
+  for (int w = comp_lvw_first_sc(c, si, bp); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (nt_is_param_kind(nt_kind(nt, w)) || c->nscope[w] != si) continue;
+    const char *wn = key_name(c, w);
+    if (wn && sp_streq(wn, bp)) return 0;
+  }
+  return 1;
+}
+static void dsend_mm_note_block(DsendMmBlocks *b, const char *name) {
+  if (!anh_has(&b->with, name)) anh_add(&b->with, name);
+}
+/* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
+   on its method_missing's own) */
+static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, DsendMmBlocks *blocks) {
   const NodeTable *nt = c->nt;
   *names = NULL; *n = 0;
   if (!dsend_is_mm_name_param(c, arg) || c->scopes[c->nscope[arg]].is_cmethod) return 0;
@@ -14783,7 +14805,10 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
         size_t len = e ? (size_t)(e - p) : strlen(p);
         char *v = sp_xmalloc(len + 1);
         memcpy(v, p, len); v[len] = 0;
-        if (len && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+        if (len && dsend_method_name_shaped(v)) {
+          dsend_add_name(names, n, &cap, &seen, v);
+          if (nt_ref(nt, id, "block") >= 0) dsend_mm_note_block(blocks, v);
+        }
         free(v);
         p = e ? e + 1 : NULL;
       }
@@ -14796,18 +14821,23 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
     if (!ok) break;
     const Scope *ss = comp_scope_of(c, fs);
     if (ss && ss->name && sp_streq(ss->name, "method_missing") && !dsend_mm_scope_keeps_name(c, c->nscope[fs])) ok = 0;
+    if (nt_ref(nt, fs, "block") >= 0) blocks->all = 1;
   }
   for (int id = an_calls_named_first(c, "method_missing"); ok && id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_METHOD_MISSING)) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av) { ok = 0; break; }
-    int x = av[0];
+    int x = av[0], blk = nt_ref(nt, id, "block");
     NodeKind xk = nt_kind(nt, x);
     if (xk == NK_SymbolNode || xk == NK_StringNode) {
       const char *v = xk == NK_SymbolNode ? nt_str(nt, x, "value") : nt_str(nt, x, "content");
-      if (v && *v && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+      if (v && *v && dsend_method_name_shaped(v)) {
+        dsend_add_name(names, n, &cap, &seen, v);
+        if (blk >= 0) dsend_mm_note_block(blocks, v);
+      }
       continue;
     }
+    if (blk >= 0 && !dsend_mm_own_block(c, id, blk)) blocks->all = 1;
     if (nt_int(nt, id, "dsend_mm", 0) && xk == NK_CallNode) x = nt_ref(nt, x, "receiver");
     if (!dsend_is_mm_name_param(c, dsend_name_local(c, x))) ok = 0;
   }
@@ -14818,7 +14848,10 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
     int an = 0; const int *av = nt_call_args(nt, su, &an);
     if (an < 1 || !av) continue;
     NodeKind xk = nt_kind(nt, av[0]);
-    if (xk == NK_SymbolNode) { const char *v = nt_str(nt, av[0], "value"); if (v && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v); }
+    int blk = nt_ref(nt, su, "block");
+    if (blk >= 0 && xk != NK_SymbolNode && !dsend_mm_own_block(c, su, blk)) blocks->all = 1;
+    /* (a super that writes no block hands on the method's own) */
+    if (xk == NK_SymbolNode) { const char *v = nt_str(nt, av[0], "value"); if (v && dsend_method_name_shaped(v)) { dsend_add_name(names, n, &cap, &seen, v); dsend_mm_note_block(blocks, v); } }
     else if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
   }
   anh_free(&seen);
@@ -16246,13 +16279,14 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        return types widened the slots the sends flow into (optcarrot's
        CPU#irq_flags became boxed, 42% more instructions). */
     int nlit = 0;
+    DsendMmBlocks mm_blocks = {0};
     if (!computed) {
       for (int k = 0; k < ncand; k++)
         if (anh_has(&c->dsn.lits, cand[k])) lits[nlit++] = cand[k];
       use = lits; nuse = nlit;
       /* a local that only ever holds literal names holds one of those */
       if (dsend_local_names(c, dsend_name_local(c, argv[0]), &own, &nown) ||
-          dsend_mm_param_names(c, dsend_name_local(c, argv[0]), &own, &nown)) {
+          (mm_blocks.known = dsend_mm_param_names(c, dsend_name_local(c, argv[0]), &own, &nown, &mm_blocks))) {
         /* (a method_missing is handed what misses anywhere: not the names only a class the receiver never holds
            defines, whose arm would raise NoMethodError as the dispatch's default does) */
         if (fwd_name && !cls_fact_unbounded(c, recv)) {
@@ -16636,6 +16670,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        emitted one per branch, so one node serves them all, but a builtin
        receiver's: bi_blk) */
     int sblk = nt_ref(nt, id, "block");
+    /* a method_missing's own block, sent on: an arm of a name that reaches it with none has none to send. (An arm that
+       took it bound every method of the name an unknown block.) */
+    int blk_by_name = mm_blocks.known && use == own && !mm_blocks.all && sblk >= 0 && dsend_mm_own_block(c, id, sblk);
     /* (a receiver typed as a builtin class: its arms' methods hand the block values of several kinds) */
     int bi_blk = 0;
     if (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && recv >= 0) {
@@ -16835,7 +16872,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         }
       }
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
-      if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
+      if (sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k])) nt_node_set_int(nt, call, "dsend_no_block", 1);
+      else if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
       if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||
@@ -53072,7 +53110,7 @@ static void mm_sends_gather(NodeTable *nt) {
     s->n[s->len++] = n;
   }
 }
-static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm) {
+static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm, int blk) {
   if (mi < 0) return;
   dtb_mm_name(c, mi, nm);
   mm_sends_gather(nt);
@@ -53087,7 +53125,7 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm)
     for (int i = 0; i < dn && !has; i++) {
       const char *an = nt_str(nt, arms[i], "dyn_name");
       if (!an) an = nt_str(nt, arms[i], "name");
-      has = an && sp_streq(an, nm);
+      has = an && sp_streq(an, nm) && !(blk && nt_int(nt, arms[i], "dsend_no_block", 0));
     }
     if (dn == 0 || has) continue;
     nt_node_set_arr(nt, n, "dyn_send_arms", NULL, 0);
@@ -54659,7 +54697,7 @@ int desugar_missing_method_calls(Compiler *c) {
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
-    int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
+    int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), had_block = blk >= 0;
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
     /* (in a method of the roots every object has, cplan_root_selves, a bare call the reopen pass gave its `self.`
        (nt_self_receiver_made) is the bare call it was, asked where no root answers it; where a root's own
@@ -54971,7 +55009,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (!parent) parent = an_parent_map(nt);
       if (parent && !mm_split_declines(c, id, r, blk, reread, 0, 0, 0, 0, parent, miss, nmiss) &&
           dsend_miss_defer(c, parent[id], id, r, nm, mm_cls_cache, miss, nmiss)) {
-        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
+        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm, had_block);
         changed = 1;
         continue;
       }
@@ -55022,7 +55060,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (others && !nt_int(nt, id, "mm_ev", 0)) {
         int mmc = mm_call(c, nt, id, r, nm, a, -1, why);
         nt_node_set_int(nt, id, "mm_ev", mmc + 1);
-        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
+        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm, had_block);
         comp_grow_node_arrays(c);
         comp_stamp_scope_from(c, mark, id);
         changed = 1;
@@ -55035,7 +55073,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (nt_str(nt, id, "vis_enforce") && parent[id] >= 0) {
         int mm = mm_call(c, nt, id, r, nm, a, blk, why);
         nt_replace_child(nt, parent[id], id, mm);
-        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
+        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm, had_block);
         comp_grow_node_arrays(c);
         /* (the moved receiver, arguments and block now stand under the new nodes) */
         for (int j = mark; j < nt->count; j++) {
@@ -55072,7 +55110,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
       nt_set_ignore_visibility(nt, id, 1);
       mm_why_mark(nt, id, why);
-      for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
+      for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm, had_block);
       comp_stamp_scope_from(c, mark, id);
       changed = 1;
       continue;
@@ -55287,7 +55325,7 @@ int desugar_missing_method_calls(Compiler *c) {
     mm_copy_facts(c, nt->count);
     for (int i = 0; i < nmiss; i++) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
-      mm_relower_sends(c, nt, mi, nm);
+      mm_relower_sends(c, nt, mi, nm, had_block);
     }
     changed = 1;
   }

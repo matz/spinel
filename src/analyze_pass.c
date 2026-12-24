@@ -14568,6 +14568,7 @@ static int widen_hash_sources(Compiler *c, int v) {
    hashes the argument's slot is built from, and the slot, where every write
    of it can be followed (widen_hash_sources); a parameter widens as the
    callee's did, for its own callers. Returns 1 on a change. */
+static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
 static int widen_arg_hash(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   arg = value_node_or_self(nt, arg);   /* `(a; {k: 1})` is the literal */
@@ -14581,7 +14582,15 @@ static int widen_arg_hash(Compiler *c, int arg) {
     const char *an = nt_str(nt, arg, "name");
     Scope *asc = an ? comp_scope_of(c, arg) : NULL;
     LocalVar *al = asc ? scope_local(asc, an) : NULL;
-    if (!al || al->is_block_param || !ty_is_hash(al->type) || al->type == TY_POLY_POLY_HASH) return 0;
+    if (!al || !ty_is_hash(al->type) || al->type == TY_POLY_POLY_HASH) return 0;
+    /* a block parameter (`{a: 1}.tap { |t| u = t; t = u; t.merge!("k" => 2) }`): the Hash its iterator binds it
+       to and what the sites that bind it pass there, as widen_arg_array follows an Array's; left alone, the
+       receiver kept its Symbol keys and the store raised TypeError */
+    if (al->is_block_param) {
+      if (al->rbs_seeded) return 0;
+      return widen_iter_param_hashes(c, asc, an, TY_POLY, TY_POLY, 0) |
+             widen_block_param_hash_args(c, asc, an, TY_POLY, TY_POLY, 0);
+    }
     if (al->is_param) {
       if (al->rbs_seeded) return 0;
       lv_set_type(al, TY_POLY_POLY_HASH); al->push_widened = 1;
@@ -15538,6 +15547,12 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
       int an = 0; const int *av = nt_call_args(nt, call, &an);
       if (an < 1) return;
       r = av[0]; cn = ebuf;
+    }
+    /* (a tap's first parameter is its receiver itself: `{a: 1}.tap { |t| u = t; u.merge!("k" => 2) }`, the
+       literal the store goes into, where u's own copy took it and the literal was printed without it) */
+    if (!lowered && cn && is_tap_name(cn) && r >= 0 && at == 0 && sub_at < 0 && cplan_user_fresh(c, call).mi < 0) {
+      container_literals(c, r, out, depth + 1);
+      return;
     }
     if (!is_container_elem_iter_name(cn) || r < 0) return;
     out->typed = 1;
@@ -33144,7 +33159,9 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
   /* hash.fetch(key) { |k| } binds the looked-up key -- the key as it was
      given: a boxed one (nil, or another class than the table's keys, which
      misses) is handed over boxed */
-  if (sp_streq(name, "fetch") && ty_is_hash(rt)) {
+  /* (so does hash.delete(key) { |k| }: the block is handed the key it did not find) */
+  int hdel = sp_streq(name, "delete") && ty_is_hash(rt) && p0 && ({ int dn = 0; nt_call_args(c->nt, id, &dn); dn == 1; });
+  if ((sp_streq(name, "fetch") || hdel) && ty_is_hash(rt)) {
     Scope *fs = comp_scope_of(c, block);
     int fa = nt_ref(c->nt, id, "arguments"), fn = 0;
     const int *fav = fa >= 0 ? nt_arr(c->nt, fa, "arguments", &fn) : NULL;
@@ -35248,6 +35265,10 @@ int infer_block_params(Compiler *c) {
        its begin was when the walk was first typed (a parameter, a call) */
     else if (rt == TY_STR_RANGE && is_range_member_walk(name))
       pt = TY_STRING;
+    /* a Range of the program's objects walks its members boxed (sp_orange_walk_succ):
+       a use of the member in the block does not type it */
+    else if (rt == TY_OBJ_RANGE && is_range_member_walk(name))
+      pt = TY_POLY;
     else if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
                                          (rt == TY_POLY && an_rat_value(c, recv))))
       pt = TY_POLY;  /* yields boxed Rational/Integer values (#2566); a Bignum receiver walks boxed too (#4779) */

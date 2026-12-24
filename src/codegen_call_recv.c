@@ -7893,13 +7893,7 @@ static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int bl
   buf_printf(b, "; sp_%sHash_delete%s(_t%d, _t%d); }\nelse {", hn, suffix, th, tk);
   Buf dbind; memset(&dbind, 0, sizeof dbind);
   if (*suffix) emit_hash_blk_okey_param(c, block, tb, tk, &dbind);
-  else if (param) {
-    char keytmp[32]; snprintf(keytmp, sizeof keytmp, "_t%d", tk);
-    buf_printf(&dbind, "lv_%s = ", rename_local(param));
-    if (ty_hash_key(rt) == TY_POLY) buf_puts(&dbind, keytmp);
-    else emit_boxed_text(c, ty_hash_key(rt), keytmp, &dbind);
-    buf_puts(&dbind, "; ");
-  }
+  else if (param) emit_fetch_blk_param(c, id, block, ty_hash_key(rt), tk, &dbind);   /* (the key, as fetch's block is handed it) */
   buf_printf(b, " _t%d = ", tvv);
   emit_fallback_block_value(c, block, dbind.p, 1, TY_POLY, b);
   free(dbind.p);

@@ -1254,6 +1254,7 @@ int desugar_handle_ivars(Compiler *c);
 int desugar_fiber_prepended_init(Compiler *c);
 int desugar_handle_reopen_self_recv(Compiler *c);
 int desugar_call_or_write_reopen(Compiler *c, int settled);
+int ct_node_binds(const NodeTable *nt, int id, const char *meth);
 int ct_method_defined(const NodeTable *nt, const char *meth);   /* the program defines `meth` anywhere (analyze_ct.c) */
 int ct_method_defined_from(const NodeTable *nt, const char *meth, int from);   /* ...in the nodes from `from` on */
 int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, const char *meth);   /* ...where a class or module value reaches it */

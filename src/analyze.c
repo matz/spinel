@@ -16183,7 +16183,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         Scope *dsc = comp_scope_of(c, drc);
         const char *dvn = nt_str(nt, drc, "name");
         LocalVar *dlv = (dsc && dvn) ? scope_local(dsc, dvn) : NULL;
-        if (dlv && dlv->type == TY_UNKNOWN && demr_recv_ty(c, rty) == TY_UNKNOWN) {
+        /* (a parameter, or a local every write of which is an empty Hash: a block's parameter an inlined body
+           binds is given a value that is no Hash of its own) */
+        if (dlv && dlv->type == TY_UNKNOWN && demr_recv_ty(c, rty) == TY_UNKNOWN &&
+            (dlv->is_param || local_all_writes_empty_hash_or_new(c, dsc, dvn))) {
           lv_set_type(dlv, TY_SYM_POLY_HASH);
           *changed = 1;
         }
@@ -57507,6 +57510,104 @@ static int an_post_fixpoint_backstops(Compiler *c) {
   return ivar_backstop_changed;
 }
 
+/* The slots of no type at all before the first post-fixpoint backstops: every local's and every ivar's
+   (backstop_snap_take), to tell which of them the backstops type. */
+typedef struct { unsigned char *lv, *iv; int nlv, niv; } BackstopSnap;
+static void backstop_snap_take(Compiler *c, BackstopSnap *sn) {
+  sn->nlv = sn->niv = 0;
+  for (int i = 0; i < c->nscopes; i++) sn->nlv += c->scopes[i].nlocals;
+  for (int i = 0; i < c->nclasses; i++) sn->niv += c->classes[i].nivars;
+  sn->lv = sp_xcalloc((size_t)sn->nlv + 1, 1);
+  sn->iv = sp_xcalloc((size_t)sn->niv + 1, 1);
+  int k = 0;
+  for (int i = 0; i < c->nscopes; i++)
+    for (int j = 0; j < c->scopes[i].nlocals; j++, k++) sn->lv[k] = c->scopes[i].locals[j].type == TY_UNKNOWN;
+  k = 0;
+  for (int i = 0; i < c->nclasses; i++)
+    for (int j = 0; j < c->classes[i].nivars; j++, k++) sn->iv[k] = c->classes[i].ivar_types[j] == TY_UNKNOWN;
+}
+static void backstop_snap_free(BackstopSnap *sn) { free(sn->lv); free(sn->iv); }
+/* Is node id in a file of the program's own (the entry, a require_relative, a load), not a library's or the
+   prelude's? */
+static int backstop_node_in_program(const NodeTable *nt, int id) {
+  long long fid = nt_int(nt, id, "node_file", -1);
+  return fid >= 0 && nt_file_tier(nt, (int)fid) == SP_LIB_NONE;
+}
+/* Is a slot the backstops just typed (UNKNOWN in sn, typed now) read by the program's own code: a local by a
+   read of it, or by its write's value where the write is the last of its statements (a method's or a block's
+   value) or is an operand; an ivar by a read of its name in its class's body, or by a call of a reader of it.
+   The scopes and classes the backstops add are left out: nothing of the rounds read them yet. */
+static int backstop_typed_slot_read(Compiler *c, const BackstopSnap *sn) {
+  const NodeTable *nt = c->nt;
+  int k = 0, any_lv = 0, any_iv = 0;
+  for (int i = 0; i < c->nscopes && k < sn->nlv; i++)
+    for (int j = 0; j < c->scopes[i].nlocals && k < sn->nlv; j++, k++)
+      if (sn->lv[k] && c->scopes[i].locals[j].type != TY_UNKNOWN) any_lv = 1;
+  /* the readers of the ivars typed now, by name */
+  const char **rd = NULL; int nrd = 0, crd = 0;
+  k = 0;
+  for (int i = 0; i < c->nclasses && k < sn->niv; i++)
+    for (int j = 0; j < c->classes[i].nivars && k < sn->niv; j++, k++)
+      if (sn->iv[k] && c->classes[i].ivar_types[j] != TY_UNKNOWN) {
+        any_iv = 1;
+        const char *ivn = c->classes[i].ivars[j];
+        for (int r = 0; ivn && r < c->classes[i].nreaders; r++)
+          if (c->classes[i].readers[r] && sp_streq(c->classes[i].readers[r], ivn + 1)) { SP_VEC_ENSURE(rd, crd, nrd + 1, 8); rd[nrd++] = ivn + 1; }
+      }
+  if (!any_lv && !any_iv) { free(rd); return 0; }
+  /* the slot a node names, as a typed-now one of the snapshot (by the first index of its class's ivars and
+     its scope's locals there) */
+  const int *par = any_lv ? comp_parent_map(c) : NULL;
+  int *ivb = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *lvb = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  ivb[0] = lvb[0] = 0;
+  for (int q = 0; q < c->nclasses; q++) ivb[q + 1] = ivb[q] + c->classes[q].nivars;
+  for (int q = 0; q < c->nscopes; q++) lvb[q + 1] = lvb[q] + c->scopes[q].nlocals;
+  int found = 0;
+  for (int id = 0; id < nt->count && !found; id++) {
+    NodeKind nk = nt_kind(nt, id);
+    if (nk != NK_InstanceVariableReadNode && nk != NK_CallNode && nk != NK_LocalVariableReadNode &&
+        nk != NK_LocalVariableWriteNode) continue;
+    if (nk == NK_CallNode && !any_iv) continue;
+    if (!backstop_node_in_program(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (nk == NK_CallNode) {
+      for (int q = 0; q < nrd && !found && nt_ref(nt, id, "arguments") < 0; q++) if (sp_streq(rd[q], nm)) found = 1;
+      continue;
+    }
+    if (nk == NK_InstanceVariableReadNode) {
+      if (!any_iv) continue;
+      Scope *sc = comp_scope_of(c, id);
+      int ci = sc ? sc->class_id : -1;
+      if (ci < 0 || ci >= c->nclasses) continue;
+      int iv = comp_ivar_index(&c->classes[ci], nm);
+      if (iv >= 0 && ivb[ci] + iv < sn->niv && sn->iv[ivb[ci] + iv] && c->classes[ci].ivar_types[iv] != TY_UNKNOWN)
+        found = 1;
+      continue;
+    }
+    if (!any_lv) continue;
+    Scope *sc = comp_scope_of(c, id);
+    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    if (!lv || lv->type == TY_UNKNOWN) continue;
+    Scope *os = NULL;
+    for (Scope *x = sc; x; x = x->env_host ? &c->scopes[x->env_host - 1] : NULL)
+      if (lv >= x->locals && lv < x->locals + x->nlocals) { os = x; break; }
+    if (!os) continue;
+    int si = (int)(os - c->scopes), li = (int)(lv - os->locals);
+    if (si >= c->nscopes || lvb[si] + li >= sn->nlv || !sn->lv[lvb[si] + li]) continue;
+    if (nk == NK_LocalVariableReadNode) { found = 1; continue; }
+    int p = par && id < c->node_cap ? par[id] : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(nt, p, "body", &bn);
+      if (bn > 0 && bb[bn - 1] == id) found = 1;
+    }
+    else if (p >= 0) found = 1;
+  }
+  free(ivb); free(lvb);
+  free(rd);
+  return found;
+}
+
 static void an_phase_post_fixpoint(Compiler *c) {
   /* Phase 1: Backstops, post-backstop propagation, hash-variant backprop,
      override family unification, and late RBS seed settlement.
@@ -57515,8 +57616,21 @@ static void an_phase_post_fixpoint(Compiler *c) {
      fixpoint judged the seeds. Dropping a seed only widens slots, so settle
      through an_fixpoint_pf_rounds(c, 0) (sharing the full fixpoint pass list
      without re-running re-narrow, which would clear the backstop-typed slots). */
+  /* (once: the slots the first backstops type from no type at all take part in one more run of the rounds,
+     where something reads them, so the rules that join an alias, widen a slot a store does not fit and follow
+     an ivar across its readers settle on them as they do on any type the rounds find:
+     `@members = []` filled through another name, `out = []` as a method's value) */
+  int backstop_rerun = 1;
   for (;;) {
+    BackstopSnap snap;
+    if (backstop_rerun) backstop_snap_take(c, &snap);
     int ivar_backstop_changed = an_post_fixpoint_backstops(c);
+    int rerun_now = 0;
+    if (backstop_rerun) {
+      backstop_rerun = 0;
+      rerun_now = backstop_typed_slot_read(c, &snap);
+      backstop_snap_free(&snap);
+    }
     /* Post-backstop: re-run write type inference so multi-write locals whose
        RHS chains through a now-typed ivar (e.g. @h[bank][idx] where @h was
        just promoted from UNKNOWN to POLY) get their types resolved. */
@@ -57556,7 +57670,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
        virtual dispatch can't call both with the same arg temps. */
     an_phase_post_fixpoint_unify_overrides(c);
 
-    if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) break;
+    if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now) break;
     do {
       an_fixpoint_pf_rounds(c, 0);
     } while (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c)));

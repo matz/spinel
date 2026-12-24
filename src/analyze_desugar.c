@@ -6453,6 +6453,8 @@ static int mrv_asked_by_defined(Compiler *c, MrvAsked *m, int id) {
   return ans;
 }
 int desugar_mutator_receiver_value(Compiler *c) {
+  /* (the nodes it makes take the call's class body with its scope: an ivar in them, `(@names ||= []) << n` in
+     a module's method run where its body calls it, is that body's class's) */
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *calls, ncalls = an_calls_named_if(c, mutator_local_name, n0, &calls);
@@ -6492,7 +6494,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_stamp_scope_from(c, base, id);
+      comp_stamp_nodes_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -6523,7 +6525,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
       nt_node_set_arr(nt, st, "body", seq, 2);
       nt_node_set_ref(nt, id, "body", st);
       if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
-      comp_stamp_scope_from(c, base, id);
+      comp_stamp_nodes_from(c, base, id);
       changed = 1;
       continue;
     }
@@ -6615,7 +6617,7 @@ int desugar_mutator_receiver_value(Compiler *c) {
     int st = ast_stmts(nt, &top, 1);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", st);
-    comp_stamp_scope_from(c, base, id);
+    comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }
   free(calls);

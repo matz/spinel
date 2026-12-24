@@ -2016,6 +2016,84 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   return 1;
 }
 
+/* See call_plan.h. */
+int cplan_exc_recv_reopened(Compiler *c, int id, TyKind rt, const char *name) {
+  if (rt == TY_EXCEPTION) return 1;
+  int ci = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  if (ci < 0 || !class_is_exc_subclass(c, ci)) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  return cplan_method_target(c, id, ci, name, 0, &ml) < 0 ||
+         (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name));
+}
+static int exc_arm_takes_block(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  return m->yields || (m->blk_param && m->blk_param[0]);
+}
+/* See call_plan.h. */
+int cplan_exc_override(Compiler *c, int id, TyKind rt, const char *name, int k) {
+  if (!class_is_exc_subclass(c, k) || (ty_is_object(rt) && !is_descendant(c, k, ty_object_class(rt)))) return -1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = cplan_method_target(c, id, k, name, 0, &ml);
+  return mi >= 0 && ml.def_class >= 0 && !is_builtin_reopen(c->classes[ml.def_class].name) ? mi : -1;
+}
+/* See call_plan.h. */
+int cplan_exc_block_arms(Compiler *c, int id, TyKind rt, const char *name, int *pf) {
+  *pf = -1;
+  /* (tap and then have forms of their own ahead of an exception's methods: exc_reopen in make_yield_proc_forms) */
+  if (is_tap_alias(name)) return 0;
+  if ((rt != TY_EXCEPTION && !ty_is_object(rt)) || !any_exc_reopen(c) || !cplan_exc_recv_reopened(c, id, rt, name)) return 0;
+  int n, takes = 0;
+  CplanExcArm *a = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+  for (int i = 0; i < n; i++) takes |= exc_arm_takes_block(c, a[i].mi);
+  int own = n != 1;
+  for (int k = 0; takes && !own && k < c->nclasses; k++) own = cplan_exc_override(c, id, rt, name, k) >= 0;
+  if (takes && !own) *pf = scope_proc_form_of(c, a[0].mi) >= 0 ? scope_proc_form_of(c, a[0].mi) : a[0].mi;
+  free(a);
+  return takes;
+}
+
+/* See call_plan.h. */
+int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n) {
+  int recv = nt_ref(c->nt, id, "receiver"), pf, an = 0, selfmi = -1;
+  *n = 0;
+  if (!name || nt_kind(c->nt, id) != NK_CallNode || !any_exc_reopen(c)) return NULL;
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_EXCEPTION;
+  CplanExcArm *a = NULL;
+  if (recv >= 0) {
+    if (!cplan_exc_block_arms(c, id, rt, name, &pf)) return NULL;
+    a = cplan_exc_arms(c, id, name, EXC_CALL, -1, &an);
+  }
+  else {
+    Scope *s = comp_scope_of(c, id);
+    if (!s || s->is_cmethod || !class_is_exc_reopen(c, s->class_id)) return NULL;
+    selfmi = comp_self_call_mi(c, id, name);
+    if (selfmi < 0 || !exc_arm_takes_block(c, selfmi)) return NULL;
+  }
+  int *t = malloc((size_t)(an + 1 + c->nclasses) * sizeof *t);
+  if (!t) { free(a); return NULL; }
+  for (int i = 0; i < an; i++) t[(*n)++] = a[i].mi;
+  free(a);
+  if (selfmi >= 0) t[(*n)++] = selfmi;
+  int own = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = cplan_exc_override(c, id, rt, name, k);
+    if (mi >= 0) { t[(*n)++] = mi; own = 1; }
+  }
+  if (recv < 0 && !own) { free(t); *n = 0; return NULL; }
+  return t;
+}
+
+/* See call_plan.h. */
+int cplan_exc_super_takes_block(Compiler *c, const Scope *s) {
+  if (s->is_cmethod || !any_exc_reopen(c) ||
+      !(class_is_exc_subclass(c, s->class_id) || class_is_exc_reopen(c, s->class_id))) return 0;
+  int n, takes = 0;
+  CplanExcArm *a = cplan_exc_arms(c, -1, comp_scope_user_name(s), EXC_CALL, s->class_id, &n);
+  for (int i = 0; i < n; i++) takes |= exc_arm_takes_block(c, a[i].mi);
+  free(a);
+  return takes;
+}
+
 static void cplan_exc_reopen(Compiler *c, int call, const char *name, CallPlan *p) {
   int n;
   CplanExcArm *a = cplan_exc_arms(c, call, name, EXC_CALL, -1, &n);

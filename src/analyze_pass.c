@@ -33372,6 +33372,14 @@ int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
     free(io.arm);
     if (io.block) return changed;
   }
+  /* (a reopened exception's method, and each override of it in a class of the program) */
+  int n, *t = cplan_exc_block_targets(c, call, nt_str(c->nt, call, "name"), &n);
+  if (t) {
+    int changed = 0;
+    for (int i = 0; i < n; i++) changed |= method_obj_body_sites(c, t[i], call, depth, visit, ctx);
+    free(t);
+    return changed;
+  }
   return method_obj_body_sites(c, ymi, call, depth, visit, ctx);
 }
 
@@ -34530,11 +34538,12 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       int tmi = method_obj_target_mi(c, bmns[j]);
       if (tmi >= 0 && !method_call_param_shift(c, bmns[j], tmi)) bmns[ntgt++] = tmi;
     }
-    int ymi = -1, io_block = 0;
+    int ymi = -1, boxed_block = 0;
     if (ntgt > 0) {
       TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
       if (recv < 0) ymi = comp_self_call_mi(c, id, name);
-      else if (rt == TY_IO) io_block = cplan_io_block(c, id, name).takes;
+      else if (rt == TY_IO) boxed_block = cplan_io_block(c, id, name).takes;
+      else if (cplan_exc_block_arms(c, id, rt, name, &ymi)) boxed_block = 1;
       else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
       else if (sp_streq(name, "new") && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
         int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
@@ -34543,7 +34552,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
-    if (io_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
+    if (boxed_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
       free(bmns);
       return changed | 2;
@@ -34716,6 +34725,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
          take self at one call and an Integer at another). */
       if (rt0 == TY_IO && cplan_io_block(c, id, name).yields)
         return changed | block_params_box(c, block) | 2;
+      /* so does a reopened exception's */
+      if (cplan_exc_block_arms(c, id, rt0, name, &mi) && mi < 0) return changed | block_params_box(c, block) | 2;
       if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
         mi = cplan_user_fresh(c, id).mi;
         /* a Random, Float or Symbol method that hands its block a container is
@@ -34735,7 +34746,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
             c->scopes[rp.mi].yields)
           mi = rp.mi;
       }
-      if (ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
+      if (mi < 0 && ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
       /* ...and a yielding method an Object reopen gives the class, which
          the plan binds the call to and the class chain leaves out: its
          yields bind the block as they do on any receiver */

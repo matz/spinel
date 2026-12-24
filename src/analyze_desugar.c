@@ -45310,10 +45310,12 @@ static int sym_proc_call2(BsB *b, const char *recv, const char *mn, int second) 
    `*sups` each `super` that hands the block on (none of its own, or `&b`),
    and `hand` each call of the program's that b is handed on to as `&b`, whose
    method then passes the values. */
-typedef struct { int *ids; int n, cap; } BvHanded;
+/* (the least and the largest count over the bodies walked, -1 for none, and whether one is not known) */
+typedef struct { int lo, hi, open; } BvSeen;
+typedef struct { int *ids; int n, cap; BvSeen *seen; } BvHanded;
 static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n, int *calls, int *reads,
                            int *sups, BvHanded *hand) {
-  if (node < 0 || node >= nt->count || n == -2) return n;
+  if (node < 0 || node >= nt->count || (n == -2 && !hand->seen)) return n;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return n;
   int args = -2;
@@ -45347,7 +45349,14 @@ static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n
   }
   if (args != -2) {
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return -2;
+    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+      if (hand->seen) hand->seen->open = 1;
+      return -2;
+    }
+    if (hand->seen) {
+      if (hand->seen->lo < 0 || an < hand->seen->lo) hand->seen->lo = an;
+      if (an > hand->seen->hi) hand->seen->hi = an;
+    }
     if (n >= 0 && n != an) return -2;
     n = an;
   }
@@ -45361,31 +45370,54 @@ static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n
 
 /* The values method `mi` passes its block, as its body and each method a
    `super` in it hands the block on to agree (block_values_in's -1 and -2) */
-static int method_block_values(Compiler *c, int mi, int depth) {
-  if (mi < 0 || mi >= c->nscopes || depth > 8) return -2;
+static int method_block_values(Compiler *c, int mi, int depth, BvSeen *seen) {
+  if (mi < 0 || mi >= c->nscopes || depth > 8) {
+    if (seen) seen->open = 1;
+    return -2;
+  }
   const NodeTable *nt = c->nt;
   Scope *ms = &c->scopes[mi];
   const char *bpn = ms->blk_param;
-  if (bpn && !*bpn) return -2;   /* an anonymous `&` is only handed on */
+  if (bpn && !*bpn) {   /* an anonymous `&` is only handed on */
+    if (seen) seen->open = 1;
+    return -2;
+  }
   int calls = 0, reads = 0, sups = 0;
-  BvHanded hand = {0};
+  BvHanded hand = { .seen = seen };
   int n = block_values_in(nt, ms->def_node >= 0 ? nt_ref(nt, ms->def_node, "body") : -1,
                           bpn, -1, &calls, &reads, &sups, &hand);
   /* (a method of the program b is handed on to passes what it passes; any other, unknown) */
-  for (int i = 0; i < hand.n && n != -2; i++) {
+  for (int i = 0; i < hand.n && (n != -2 || seen); i++) {
     int hm = backprop_call_target(c, hand.ids[i]);
-    int m = hm >= 0 && hm != mi ? method_block_values(c, hm, depth + 1) : -2;
+    int m = hm >= 0 && hm != mi ? method_block_values(c, hm, depth + 1, seen) : -2;
+    if (seen && (hm < 0 || hm == mi)) seen->open = 1;
     if (m == -2 || (n >= 0 && m >= 0 && n != m)) n = -2;
     else if (m >= 0) n = m;
   }
   free(hand.ids);
-  if (n == -2 || reads != calls) return -2;
+  if (seen && reads != calls) seen->open = 1;
+  if (!seen && (n == -2 || reads != calls)) return -2;
   if (sups > 0) {
-    int m = method_block_values(c, cplan_super_target(c, -1, ms, NULL), depth + 1);
+    int m = method_block_values(c, cplan_super_target(c, -1, ms, NULL), depth + 1, seen);
     if (m == -2 || (n >= 0 && m >= 0 && n != m)) return -2;
     if (m >= 0) n = m;
   }
   return n;
+}
+
+/* The values a reopened builtin exception's method `nm` passes the block of call `id`, where each that may run, an
+   override in a class of the program too, agrees; -2 where they differ or one is not known, -1 when the call reaches
+   none. *most is the largest count known, *open whether one is not known. */
+static int exc_reopen_block_values(Compiler *c, int id, const char *nm, int *most, int *open) {
+  int n, *t = cplan_exc_block_targets(c, id, nm, &n);
+  BvSeen seen = { -1, -1, 0 };
+  *most = *open = 0;
+  if (!t) return -1;
+  for (int i = 0; i < n; i++) method_block_values(c, t[i], 0, &seen);
+  free(t);
+  if (seen.hi > 0) *most = seen.hi;
+  *open = seen.open;
+  return seen.open || seen.lo != seen.hi ? -2 : *most;
 }
 
 /* For a call `id` of a method of the program, how many values it passes its
@@ -45399,8 +45431,11 @@ static int user_block_values(Compiler *c, int id) {
   if ((!sup && nt_kind(nt, id) != NK_CallNode) || (nm && strncmp(nm, "__enum_", 7) == 0)) return -1;
   Scope *in = sup ? comp_scope_of(c, id) : NULL;
   int mi = sup ? (in ? cplan_super_target(c, id, in, NULL) : -1) : backprop_call_target(c, id);
-  if (mi < 0 || mi >= c->nscopes) return -1;
-  int n = method_block_values(c, mi, 0);
+  int most, open, n = sup ? -1 : exc_reopen_block_values(c, id, nm, &most, &open);
+  if (n == -1) {
+    if (mi < 0 || mi >= c->nscopes) return -1;
+    n = method_block_values(c, mi, 0, NULL);
+  }
   return n >= 2 && n <= 8 ? n : 0;
 }
 
@@ -45560,7 +45595,8 @@ static int user_block_method(Compiler *c, int id, const char *nm) {
 /* `&:m` block `blk` as one taking every yielded value, for a call the
    class-id dispatch may serve: it lifts the block, so a user method
    yielding two values reaches it without sym_proc_pair.
-   { |*__spr_N| __spr_N.length > 1 ? __spr_N[0].m(__spr_N[1]) : __spr_N[0].m } */
+   { |*__spr_N| __spr_N.length > 1 ? __spr_N[0].m(__spr_N[1]) : __spr_N[0].m }, and so on for up to `most` values;
+   more raise NotImplementedError where `open` */
 /* Drop `name` from block `blk`'s `locals`: emit_block_locals_reset
    nils every name there that is no parameter, and a block lifted to a proc
    function declares only the names its body still binds. */
@@ -45576,7 +45612,7 @@ static void blk_locals_drop(NodeTable *nt, int blk, const char *name) {
   free(out);
 }
 
-static int sym_proc_rest_view(Compiler *c, int blk, const char *mn) {
+static int sym_proc_rest_view(Compiler *c, int blk, const char *mn, int most, int open) {
   NodeTable *nt = (NodeTable *)c->nt;
   int pn = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
   int P = 0; const int *pre = nt_arr(nt, pn, "requireds", &P);
@@ -45588,10 +45624,22 @@ static int sym_proc_rest_view(Compiler *c, int blk, const char *mn) {
   int rest = bs_new(&b, "RestParameterNode");
   if (rest < 0) return 0;
   nt_node_set_str(nt, rest, "name", rn);
-  int second = bs_index(&b, rn, 1);
-  int two = bs_call(&b, bs_index(&b, rn, 0), mn, &second, 1);
-  int one = bs_call(&b, bs_index(&b, rn, 0), mn, NULL, 0);
-  int body = bs_if(&b, bs_len_gt(&b, rn, 1), &two, 1, &one, 1);
+  int body = bs_call(&b, bs_index(&b, rn, 0), mn, NULL, 0);
+  for (int k = 2; k <= most; k++) {
+    int *rd = malloc((size_t)k * sizeof *rd);
+    if (!rd) return 0;
+    for (int j = 1; j < k; j++) rd[j - 1] = bs_index(&b, rn, j);
+    int many = bs_call(&b, bs_index(&b, rn, 0), mn, rd, k - 1);
+    free(rd);
+    body = bs_if(&b, bs_len_gt(&b, rn, k - 1), &many, 1, &body, 1);
+  }
+  if (open) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "a Symbol block given more than %d values is not supported", most);
+    int over = fwd_cmp_raise(nt, "NotImplementedError", msg, NULL, NULL, NULL, NULL);
+    if (over < 0) return 0;
+    body = bs_if(&b, bs_len_gt(&b, rn, most), &over, 1, &body, 1);
+  }
   int stmts = bs_stmts(&b, &body, 1);
   if (!b.ok || stmts < 0) return 0;
   nt_node_set_arr(nt, pn, "requireds", NULL, 0);
@@ -45629,7 +45677,7 @@ int sym_proc_poly_pair_view(Compiler *c, int id) {
   int rest = user_block_method(c, id, nm);
   const char *mn = nt_kind(nt, blk) == NK_BlockNode ? sym_proc_name_of(nt, blk, rest) : NULL;
   if (!mn || nt_ref(nt, blk, "sym_proc_pair") >= 0) return changed;
-  if (rest) return sym_proc_rest_view(c, blk, mn) | changed;
+  if (rest) return sym_proc_rest_view(c, blk, mn, 2, 0) | changed;
   int pn = nt_ref(nt, nt_ref(nt, blk, "parameters"), "parameters");
   int P = 0; const int *pre = nt_arr(nt, pn, "requireds", &P);
   const char *xn = nt_str(nt, pre[0], "name");
@@ -45677,6 +45725,21 @@ int desugar_enum_pair_lone_param(Compiler *c) {
       } }
     int sym_n = nt_kind(nt, blk) == NK_BlockNode && sym_proc_block_name(nt, blk) ?
                 sym_block_values(c, id) : 0;
+    /* (a reopened exception's method and its overrides, where they pass the block different counts) */
+    int most = 0, open = 0;
+    int exc_n = nt_kind(nt, blk) == NK_BlockArgumentNode || (!sym_n && sym_proc_block_name(nt, blk)) ?
+                exc_reopen_block_values(c, id, nm, &most, &open) : -1;
+    int each_n = exc_n == -2 || exc_n > 8;
+    if ((each_n || exc_n == 0 || exc_n == 1) && sym_proc_blockify_op(c, id)) {
+      changed = 1;
+      blk = nt_ref(nt, id, "block");
+      nt_node_set_int(nt, blk, "sym_proc_block", 1);
+    }
+    if (each_n && nt_kind(nt, blk) == NK_BlockNode && sym_proc_block_name(nt, blk)) {
+      if (open && most < 5) most = 5;
+      changed |= sym_proc_rest_view(c, blk, sym_proc_block_name(nt, blk), most, open);
+      continue;
+    }
     if (recv < 0 && !sym_n && nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int args = nt_ref(nt, id, "arguments");
     int argc = 0; if (args >= 0) nt_arr(nt, args, "arguments", &argc);

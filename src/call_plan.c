@@ -26869,6 +26869,29 @@ static int cplan_nil_arg_converts(Compiler *c, int id) {
   return 0;
 }
 
+/* Is receiver r an object read through a reader, or a local, out of an ivar
+   that may be unset: one no initialize sets first, or that
+   instance_variable_set may write? The object's method would run on the nil,
+   so call `nm` is tested, except where only nil has a method of the name, or
+   the call's slot does not take what nil's method answers. */
+static int cplan_nil_unset_object(Compiler *c, int id, int r, TyKind rt, const char *nm) {
+  if (!ty_is_object(rt)) return 0;
+  int why = nil_fact_why(c, r);
+  if (why != NFW_IVAR && why != NFW_OPAQUE) return 0;
+  /* (any other call's answer, `K.new`'s, is no ivar's) */
+  int in = nt_paren_single(c->nt, r), rr = nt_kind(c->nt, in) == NK_CallNode ? nt_ref(c->nt, in, "receiver") : -1;
+  if (nt_kind(c->nt, in) == NK_CallNode) {
+    TyKind ot = rr >= 0 ? comp_ntype(c, rr) : TY_UNKNOWN;
+    if (rr >= 0 && ty_is_object(ot) && !call_attr_target(c, in, ty_object_class(ot), nt_str(c->nt, in, "name"), 0, NULL)) return 0;
+    if (rr >= 0 && ot == TY_CLASS) return 0;
+  }
+  CplanNilLookup nl = cplan_nil_lookup(c, id, nm);
+  if ((nl.owner == CNL_OBJECT || nl.owner == CNL_NILCLASS) && !cplan_nil_object_answer_fits(c, id, nl.mi)) return 0;
+  /* (nor where a method_missing of Object's answers for nil) */
+  if (nl.mi < 0 && (cplan_object_method_named(c, "method_missing") || cplan_nil_lookup(c, id, "method_missing").mi >= 0)) return 0;
+  return nl.owner != CNL_NILCLASS || cplan_class_answers_name(c, id, ty_object_class(rt), nm);
+}
+
 /* An ivar read the plan tests, where the release build's policy leaves
    the others to their arms: an Array in one that no class's initialize
    sets first (NFW_IVAR), or a String there that call `nm` changes. The
@@ -27141,7 +27164,8 @@ int cplan_nil(Compiler *c, int id) {
     rl = in;
   }
   NodeKind rlk = nt_kind(nt, rl);
-  int reader_tested = (rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
+  int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt))) ||
+                      cplan_nil_unset_object(c, id, r, rt, nm);
   if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */

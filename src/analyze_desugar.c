@@ -7124,11 +7124,11 @@ int desugar_int_enum_with_index(Compiler *c) {
    everything. The call becomes the walk itself with a counter beside it:
      (c = off; h.select { |k, v| i = c; c = c + 1; ... })
    A `|pair, i|` block takes `pair = [k, v]` first; transform_values,
-   transform_keys and an Array's filter_map, group_by, partition, min_by,
+   transform_keys and an Array's, a Range's or an Enumerator's filter_map, group_by, partition, min_by,
    max_by, flat_map, find and find_index walk one value. each_with_index
    is with_index(0), and `h.transform_values.each { }` is the walk itself.
-   A block that breaks keeps its shape (the walk's break is not ready), and so
-   does one that redoes (its counter would move twice), or an offset that is
+   A block that breaks leaves the walk with its value. One that redoes keeps
+   its shape (its counter would move twice), and so does an offset that is
    not a plain Integer (nil and to_int need a conversion the counter lacks). */
 static int hwi_new_int(NodeTable *nt, long long v) {
   int n = nt_new_node(nt, "IntegerNode");
@@ -7172,6 +7172,34 @@ static int hwi_value_walk_recv(Compiler *c, int id, int n0) {
   return !program_defines_name(nt, n0, m) && !program_defines_name(nt, n0, "each_with_index") &&
          !program_defines_name(nt, n0, "with_index");
 }
+/* The walks that call their block once an element, in order, with the element alone */
+static int hwi_single_walk(const char *m) {
+  static const char *const walks[] = { "filter_map", "group_by", "partition", "min_by", "max_by", "minmax_by", "flat_map",
+    "collect_concat", "find", "detect", "find_index", NULL };
+  int k = 0;
+  while (walks[k] && !sp_streq(m, walks[k])) k++;
+  return walks[k] != NULL;
+}
+/* `if nil.equal?(name) then nil else st end` */
+static int hwi_unless_nil(NodeTable *nt, const char *name, const int *st, int n) {
+  int rd = hwi_lread(nt, name), iff = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+  int is_nil = ast_call(nt, nt_new_node(nt, "NilNode"), "equal?", ast_args(nt, &rd, 1));
+  nt_node_set_ref(nt, is_nil, "block", -1);
+  int none = nt_new_node(nt, "NilNode");
+  nt_node_set_ref(nt, iff, "predicate", is_nil);
+  nt_node_set_ref(nt, iff, "statements", ast_stmts(nt, &none, 1));
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, st, n));
+  nt_node_set_ref(nt, iff, "subsequent", els);
+  return iff;
+}
+/* Is a sort_by called on src the program's own, which may ignore a block it
+   is handed? */
+static int sort_by_is_own(Compiler *c, int src) {
+  TyKind t = infer_type(c, src);
+  return ty_is_object(t) && call_target(c, -1, ty_object_class(t), "sort_by", CT_METHODS, NULL) >= 0;
+}
+static int sbwi_lower(Compiler *c, int id);
+static int sbwi_deferred(Compiler *c, int id, int n0);
 int desugar_hash_iter_with_index(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -7191,13 +7219,28 @@ int desugar_hash_iter_with_index(Compiler *c) {
       changed = 1;
       continue;
     }
+    if (sbwi_deferred(c, id, n0)) {
+      int at = nt->count;
+      if (sbwi_lower(c, id)) {
+        /* (the locals of each scope are registered by now: the new ones are added) */
+        for (int j = at; j < nt->count; j++) {
+          NodeKind k = nt_kind(nt, j);
+          if ((k != NK_LocalVariableWriteNode && k != NK_RequiredParameterNode) || c->nscope[j] < 0) continue;
+          LocalVar *lv = scope_local_intern(&c->scopes[c->nscope[j]], nt_str(nt, j, "name"));
+          if (lv && k == NK_RequiredParameterNode) lv->is_block_param = 1;
+        }
+        comp_grow_node_arrays(c);
+        changed = 1;
+        continue;
+      }
+    }
     int wn; const int *wv = nt_call_args(nt, id, &wn);
     if (wn > (sp_streq(nm, "with_index") ? 1 : 0)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");
     if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) continue;
-    if (vp_first_jump(nt, body, VJ_BREAK | VJ_REDO) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
     if (wn == 1 && nt_kind(nt, wv[0]) == NK_NilNode) wn = 0;   /* with_index(nil) counts from 0 */
     if (wn == 1 && (infer_type(c, wv[0]) != TY_INT || nullable_int_value(c, wv[0]))) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -7215,18 +7258,20 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int pair = ty_is_hash(st) &&
                (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
                 sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
-                sp_streq(m, "each_pair"));
+                sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index"));
     /* (a boxed receiver too: a Hash at run time, since no method of the
        program can take the name; not through `&.`) */
     int transform = sp_streq(m, "transform_values") || sp_streq(m, "transform_keys");
     if (transform && !ty_is_hash(st)) transform = st == TY_POLY && !nt_safe_nav(nt, recv) && an_name_binder_free(c, m);
     /* an Array walk that calls its block once per element, in order, and
        answers from those calls -- the counter numbers them as with_index does */
-    int single = transform || ((ty_is_array(st) || st == TY_POLY) &&
-                 (sp_streq(m, "filter_map") || sp_streq(m, "group_by") || sp_streq(m, "partition") ||
-                  sp_streq(m, "min_by") || sp_streq(m, "max_by") || sp_streq(m, "minmax_by") || sp_streq(m, "flat_map") ||
-                  sp_streq(m, "collect_concat") || sp_streq(m, "find") || sp_streq(m, "detect") ||
-                  sp_streq(m, "find_index")));
+    int single = transform || ((ty_is_array(st) || st == TY_POLY || st == TY_RANGE || st == TY_ENUMERATOR) && hwi_single_walk(m));
+    /* (sort_by is lowered to the walk of the pairs, desugar_sort_by_with_index_at, unless its block breaks) */
+    if (sp_streq(m, "sort_by") && st != TY_UNKNOWN && vp_first_jump(nt, body, VJ_BREAK) >= 0 &&
+        !sort_by_is_own(c, src)) {
+      pair = ty_is_hash(st);
+      single = !pair;
+    }
     if (!pair && !single) continue;
     if (sp_streq(nm, "each")) {
       /* h.transform_values.each { } -> h.transform_values { } */
@@ -7307,11 +7352,37 @@ int desugar_hash_iter_with_index(Compiler *c) {
     nt_node_set_arr(nt, body, "body", nb, npre + bn);
     free(nb);
     int bnodes_end = nt->count;
-    /* (c = off; src.m { ... }) */
+    /* (c = off; src.m { ... }), or (r = src; c = off; r.m { ... }) for an offset that is no literal: the receiver is
+       evaluated first */
+    /* (`r&.m.with_index { }`: only the first call skips a nil) */
+    int skips_nil = nt_safe_nav(nt, recv);
+    if (!nt_safe_nav(nt, id)) nt_set_safe_nav(nt, recv, 0);
     nt_node_set_ref(nt, recv, "block", blk);
     int init = hwi_lwrite(nt, cn, wn == 1 ? wv[0] : hwi_new_int(nt, 0), -1);
+    int items[3], ni = 0;
+    if (wn == 1 && nt_kind(nt, wv[0]) != NK_IntegerNode) {
+      char rn[64]; snprintf(rn, sizeof rn, "_spwr%s", comp_node_tag(c, id));
+      scope_local_intern(&c->scopes[encl], rn)->type = st;   /* (the passes before the next inference read it) */
+      items[ni++] = hwi_lwrite(nt, rn, src, -1);
+      nt_node_set_ref(nt, recv, "receiver", hwi_lread(nt, rn));
+    }
+    /* (`r&.m&.with_index(off) { }`: a nil r skips the offset too) */
+    if (ni && nt_safe_nav(nt, id) && nt_safe_nav(nt, recv)) {
+      char rn[64]; snprintf(rn, sizeof rn, "_spwr%s", comp_node_tag(c, id));
+      int walk[2] = { init, recv };
+      nt_set_safe_nav(nt, recv, 0); nt_set_safe_nav(nt, id, 0);
+      items[ni++] = hwi_unless_nil(nt, rn, walk, 2);
+    }
+    else {
+      /* (`r.m.with_index(off) { }`: a nil r raises for m, ahead of the offset) */
+      if (ni && !skips_nil) {
+        char rn[64]; snprintf(rn, sizeof rn, "_spwr%s", comp_node_tag(c, id));
+        init = hwi_unless_nil(nt, rn, &init, 1);
+      }
+      items[ni++] = init; items[ni++] = recv;
+    }
     int stmts = nt_new_node(nt, "StatementsNode");
-    { int items[2] = { init, recv }; nt_node_set_arr(nt, stmts, "body", items, 2); }
+    nt_node_set_arr(nt, stmts, "body", items, ni);
     int paren = ast_paren(nt, stmts);
     nt_set_itself_call(nt, id);
     nt_node_set_ref(nt, id, "receiver", paren);
@@ -27114,6 +27185,23 @@ int desugar_root_scoped_constants(Compiler *c) {
   return changed;
 }
 
+/* Does a with_index block with these parameters (-1: none) take the element
+   alone, `{ |x| }`, `{ _1 }`, `{ it }` or `{ }`? */
+static int sbwi_reads_no_index(const NodeTable *nt, int bpn) {
+  if (bpn < 0) return 1;
+  const char *ty = nt_type(nt, bpn);
+  if (ty && sp_streq(ty, "ItParametersNode")) return 1;
+  if (ty && sp_streq(ty, "NumberedParametersNode")) return nt_int(nt, bpn, "maximum", 0) == 1;
+  int pn = nt_ref(nt, bpn, "parameters");
+  if (pn < 0) return 1;
+  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  nt_arr(nt, pn, "requireds", &nreq);
+  nt_arr(nt, pn, "optionals", &nopt);
+  nt_arr(nt, pn, "posts", &npost);
+  nt_arr(nt, pn, "keywords", &nkw);
+  return nreq == 1 && !nopt && !npost && !nkw && nt_ref(nt, pn, "rest") < 0 &&
+         nt_ref(nt, pn, "keyword_rest") < 0 && nt_ref(nt, pn, "block") < 0;
+}
 /* A `src.sort_by.with_index { }` call at id (or `.each_with_index { }`,
    the Enumerator's with_index(0)): src, the with_index block and its offset
    argument (-1: none); -1 when the call is not that shape. */
@@ -27127,10 +27215,14 @@ static int sbwi_site(const NodeTable *nt, int id, int *blk, int *wi_off) {
   if (wa >= 0) {
     int wn = 0; const int *wv = nt_arr(nt, wa, "arguments", &wn);
     if (wn != 1 || !wv) return -1;
-    *wi_off = wv[0];
+    if (nt_kind(nt, wv[0]) != NK_NilNode) *wi_off = wv[0];   /* with_index(nil) counts from 0 */
   }
   *blk = nt_ref(nt, id, "block");
   if (*blk < 0 || nt_kind(nt, *blk) != NK_BlockNode) return -1;
+  /* (a break's value is the call's own: the map below would read it as the sorted pairs. The walk counts for itself
+     there, desugar_hash_iter_with_index) */
+  if (vp_first_jump(nt, nt_ref(nt, *blk, "body"), VJ_BREAK) >= 0 &&
+      !sbwi_reads_no_index(nt, nt_ref(nt, *blk, "parameters"))) return -1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return -1;
   const char *rnm = nt_str(nt, recv, "name");
@@ -27148,13 +27240,100 @@ int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   /* (any other value walk's each_with_index { } is its with_index(0), named
      so before the walks' own lowerings read it: desugar_hash_iter_with_index) */
   const char *wnm = nt_str(nt, id, "name");
-  if (wnm && sp_streq(wnm, "each_with_index") && hwi_value_walk_recv(c, id, lc->n0)) {
+  int src = sbwi_site(nt, id, &blk, &wi_off);
+  if (src < 0 && wnm && sp_streq(wnm, "each_with_index") && hwi_value_walk_recv(c, id, lc->n0)) {
     nt_node_set_str(nt, id, "name", "with_index");
     return 1;
   }
+  /* (a program with a sort_by of its own waits until the receiver's type is known: sbwi_deferred) */
+  if (src < 0 || program_defines_name(nt, lc->n0, "sort_by")) return 0;
+  return sbwi_lower(c, id);
+}
+/* Is call id a sort_by.with_index left for the type passes, and its receiver
+   now known not to have a sort_by of its own? */
+static int sbwi_deferred(Compiler *c, int id, int n0) {
+  int blk, wi_off, src = sbwi_site(c->nt, id, &blk, &wi_off);
+  return src >= 0 && program_defines_name(c->nt, n0, "sort_by") && infer_type(c, src) != TY_UNKNOWN &&
+         !sort_by_is_own(c, src);
+}
+static int sbwi_lower(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk, wi_off;
+  const char *wnm = nt_str(nt, id, "name");
   int src = sbwi_site(nt, id, &blk, &wi_off);
   if (src < 0) return 0;
   int base = nt->count;
+  /* `r&.sort_by&.with_index(off) { }`: a nil r skips the offset too, so
+     `(t = r; if nil.equal?(t) then nil else t.sort_by.with_index(off) { } end)` */
+  if (nt_safe_nav(nt, id) && nt_safe_nav(nt, nt_ref(nt, id, "receiver"))) {
+    char rn[48];
+    snprintf(rn, sizeof rn, "__wi_n_%s", comp_node_tag(c, id));
+    int walk = nt_ref(nt, id, "receiver");
+    int inner = ast_call(nt, walk, wnm, nt_ref(nt, id, "arguments"));
+    nt_node_set_ref(nt, inner, "block", blk);
+    nt_node_set_ref(nt, walk, "receiver", ast_lvar_read(nt, rn));
+    nt_set_safe_nav(nt, walk, 0);
+    int st[2] = { hwi_lwrite(nt, rn, src, -1), hwi_unless_nil(nt, rn, &inner, 1) };
+    int paren = ast_paren(nt, ast_stmts(nt, st, 2));
+    nt_set_itself_call(nt, id);
+    nt_set_safe_nav(nt, id, 0);
+    nt_node_set_ref(nt, id, "receiver", paren);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    comp_stamp_scope_from(c, base, id);
+    sbwi_lower(c, inner);
+    return 1;
+  }
+  /* a block that takes the element alone is the sort_by's own block (the
+     pairs below would hand it the element and its index). An offset is still
+     evaluated after the receiver, and converted as an index is:
+     `(r = src; o = off; [0].at(o); r.sort_by { })` */
+  if (sbwi_reads_no_index(nt, nt_ref(nt, blk, "parameters"))) {
+    int walk = nt_ref(nt, id, "receiver"), on_walk = walk, skips_nil = nt_safe_nav(nt, walk);
+    /* (`r&.sort_by.with_index { }`: only the first call skips a nil) */
+    if (!nt_safe_nav(nt, id)) nt_set_safe_nav(nt, walk, 0);
+    if (wi_off >= 0 && nt_kind(nt, wi_off) != NK_IntegerNode) {
+      char rn[48], on[48];
+      snprintf(rn, sizeof rn, "__wi_r_%s", comp_node_tag(c, id));
+      snprintf(on, sizeof on, "__wi_o_%s", comp_node_tag(c, id));
+      int off = ast_lvar_read(nt, on), zero = hwi_new_int(nt, 0);
+      int conv = ast_call(nt, ast_array(nt, &zero, 1), "at", ast_args(nt, &off, 1));
+      nt_node_set_ref(nt, conv, "block", -1);
+      nt_mark_builtin_call(nt, conv);
+      int not_nil = hwi_unless_nil(nt, on, &conv, 1);
+      int st[2] = { hwi_lwrite(nt, on, wi_off, -1), not_nil };
+      nt_node_set_ref(nt, walk, "receiver", ast_lvar_read(nt, rn));
+      int out[4] = { hwi_lwrite(nt, rn, src, -1) }, n = 1;
+      /* (a nil r raises for its call: `r.sort_by` ahead of the offset, `r&.sort_by.with_index` after it, but
+         ahead of a bad one's conversion) */
+      if (skips_nil) {
+        out[n++] = st[0];
+        out[n++] = hwi_unless_nil(nt, rn, &st[1], 1);
+      }
+      else out[n++] = hwi_unless_nil(nt, rn, st, 2);
+      out[n++] = walk;
+      on_walk = ast_paren(nt, ast_stmts(nt, out, n));
+    }
+    nt_node_set_ref(nt, walk, "block", blk);
+    nt_set_itself_call(nt, id);
+    nt_node_set_ref(nt, id, "receiver", on_walk);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    comp_stamp_scope_from(c, base, id);
+    return 1;
+  }
+  /* (an offset that is no literal is evaluated once, after the receiver: `(r = src; o = off; r)`) */
+  if (wi_off >= 0 && nt_kind(nt, wi_off) != NK_IntegerNode) {
+    char rn[48], on[48];
+    snprintf(rn, sizeof rn, "__wi_r_%s", comp_node_tag(c, id));
+    snprintf(on, sizeof on, "__wi_o_%s", comp_node_tag(c, id));
+    int off = hwi_lwrite(nt, on, wi_off, -1);
+    /* (`r.sort_by` raises for a nil r ahead of the offset) */
+    if (!nt_safe_nav(nt, nt_ref(nt, id, "receiver"))) off = hwi_unless_nil(nt, rn, &off, 1);
+    int st[3] = { hwi_lwrite(nt, rn, src, -1), off, ast_lvar_read(nt, rn) };
+    src = ast_paren(nt, ast_stmts(nt, st, 3));
+    wi_off = ast_lvar_read(nt, on);
+  }
   /* src.each_with_index */
   int ewi = ast_call(nt, src, "each_with_index", -1);
   nt_node_set_ref(nt, ewi, "block", -1);

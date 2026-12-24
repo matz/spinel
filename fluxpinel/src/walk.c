@@ -746,6 +746,8 @@ static int fx_is_array_value(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id);
 }
 
+static sp_RbVal fx_to_ary_of(sp_RbVal v);
+
 /* Binds one value to a required parameter or to a pattern `(a, *b, c)`.
    A pattern takes the elements of an Array; any other value is one element. */
 static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
@@ -757,6 +759,7 @@ static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
   }
   if (!PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) fx_unsupported(p, "parameter pattern");
   SP_GC_ROOT_RBVAL(v);
+  v = fx_to_ary_of(v);
   const pm_multi_target_node_t *mt = (const pm_multi_target_node_t *)p;
   sp_int len = fx_is_array_value(v) ? sp_poly_length(v) : 1;
   sp_int nl = (sp_int)mt->lefts.size, nr = (sp_int)mt->rights.size;
@@ -950,6 +953,13 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     }
     int n = (int)(ps->requireds.size + ps->optionals.size + ps->posts.size);
     many = n >= 2 || (n >= 1 && ps->rest) ? 2 : n;
+  }
+  sp_RbVal one = argc == 1 ? argv[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(one);
+  if (!lambda && argc == 1 && many >= 2 && fx_is_fx_object(one)) {
+    one = fx_to_ary_of(one);
+    if (L.ctl != FX_CTL_NONE) return;
+    if (fx_is_array_value(one)) argv = &one;
   }
   int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
   int len = spread ? (int)sp_poly_length(argv[0]) : 0;

@@ -299,7 +299,9 @@ static void fx_collect(int k, sp_PolyArray *acc, sp_RbVal v, sp_RbVal y) {
   else if (k == 5) { if (sp_poly_truthy(y)) sp_PolyArray_push(acc, y); }
   else if (k == 6) { sp_PolyArray_push(acc, y); sp_PolyArray_push(acc, v); }   /* the key, then the element */
   else if (k == 2) {
+    y = fx_to_ary_of(y);
     if (!fx_is_array(y)) { sp_PolyArray_push(acc, y); return; }
+    SP_GC_ROOT_RBVAL(y);
     for (sp_int i = 0; i < sp_poly_length(y); i++) sp_PolyArray_push(acc, sp_poly_arr_get(y, i));
   } else if (sp_poly_truthy(y) == (k == 3)) sp_PolyArray_push(acc, v);
 }

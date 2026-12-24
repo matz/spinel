@@ -8010,7 +8010,11 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
       mi = call_target(c, id, self->class_id, name, CT_CMETHOD, NULL);
       if (mi < 0) mi = comp_class_self_inst_mi(c, id, self->class_id, name);
     }
-    else mi = call_target(c, id, self->class_id, name, 0, NULL);
+    else {
+      mi = call_target(c, id, self->class_id, name, 0, NULL);
+      /* (the class's own attr reader answers ahead of a top-level def) */
+      if (mi < 0 && call_attr_target(c, id, self->class_id, name, 0, NULL)) return -1;
+    }
   }
   /* in a class or module body self is that class object too: its class
      methods first, as inside one of them */

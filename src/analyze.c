@@ -33254,6 +33254,23 @@ static int pf_method_obj(Compiler *c, const char *name) {
 
 /* (asker: the scope asking, a copy a module's method made in Object under its hidden name, which Object holds
    as the name's method as a copy under the real name does) */
+/* A local read typed one class whose slot a write's value still widens to a box: the late re-join of local writes
+   (rejoin_local_writes) boxes the slot after the proc forms are made, and a call on it then dispatches by class,
+   which reaches a yielding method only through its clone. `r = (k = A; k = nil if c; k).new` reads one class while
+   the run-time branch of the class value's `new` answers a box. */
+static int pf_local_write_boxed(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode || !ty_is_object(infer_type(c, recv))) return 0;
+  const char *vn = nt_str(nt, recv, "name");
+  const Scope *rs = comp_scope_of(c, recv);
+  if (!vn || !rs) return 0;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != rs) continue;
+    int v = nt_ref(nt, w, "value");
+    if (v >= 0 && infer_type(c, v) == TY_POLY) return 1;
+  }
+  return 0;
+}
 static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
@@ -33296,6 +33313,7 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
     if (!nm || !sp_streq(nm, name)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_POLY) return 1;
+    if (recv >= 0 && pf_local_write_boxed(c, recv)) return 1;
     /* a program exception class's method on a receiver typed as a generic
        exception (`rescue => e`) is reached through the boxed dispatch
        exc_user_method_name re-enters, which calls the clone; an unused one
@@ -61502,6 +61520,9 @@ static void an_phase_reconcile_check(Compiler *c) {
 static int an_hash_reshaped(Compiler *c, const NodeTypes *settled, const NodeTypes *calls) {
   for (int id = 0; id < c->nt->count; id++) {
     TyKind now = infer_type(c, id);
+    /* (and a == or != the marks boxed, an Integer or Float reopening's on a receiver that may be nil) */
+    if (now == TY_POLY && nt_kind(c->nt, id) == NK_CallNode && id < settled->n && settled->ty[id] != TY_POLY &&
+        nt_str(c->nt, id, "name") && is_eq_or_ne(nt_str(c->nt, id, "name"))) return 1;
     if (!ty_is_hash(now)) continue;
     const NodeTypes *at[2] = { settled, calls };
     for (int k = 0; k < 2; k++) {

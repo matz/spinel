@@ -35646,6 +35646,19 @@ static int scope_value_may_be_range(Compiler *c, int s) {
 /* Does this method's body end in a call that resolves to nothing -- no user
    method, no reader, no builtin the emitter knows? Codegen answers such a call
    with a NoMethodError raise, so the method never returns a value. */
+/* Is the tail of scope s a call of == or != the nullable marks typed poly (infer_call: an Integer or Float
+   reopening's method on a receiver that may be nil)? */
+static int scope_tail_nil_equality(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int body = c->scopes[s].body;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  if (bn <= 0 || nt_kind(nt, bb[bn - 1]) != NK_CallNode) return 0;
+  int last = bb[bn - 1], recv = nt_ref(nt, last, "receiver");
+  const char *nm = nt_str(nt, last, "name");
+  return recv >= 0 && nm && is_eq_or_ne(nm) && infer_type(c, last) == TY_POLY &&
+         ty_is_int_or_float(infer_type(c, recv)) && nullable_int_value(c, recv);
+}
 static int scope_tail_unresolved_call(Compiler *c, int s) {
   const NodeTable *nt = c->nt;
   int body = c->scopes[s].body;
@@ -36631,9 +36644,12 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      Under promote a number's return does not box here either: what boxed
      its body is promote's own widening, which leaves a Bignum or a Float
      return as it is (an_phase_late_widen). */
+  /* (nor where the tail is an Integer or Float reopening's == or != the marks boxed: nil's boolean beside the
+     method's value, infer_call; under promote too, where the method answers a number) */
   if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
+      !(r == TY_POLY && (sc->ret == TY_NIL || sc->ret == TY_VOID) && scope_tail_nil_equality(c, s)) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
-       (g_promote_mode && ty_is_numeric(sc->ret)))) return ch;
+       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s))))) return ch;
   if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&

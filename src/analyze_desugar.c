@@ -8594,6 +8594,34 @@ static int cvb_attr_names_node(NodeTable *nt, int n, int like) {
   free(av); free(els);
   return arr;
 }
+/* The called literals that are statements of a branch of the conditional n (an if, unless or ternary, its elsif and
+   else arms; a statement in parentheses too), rewritten as `tap { ... }` in place: the branch runs in the body's frame,
+   as the tap's block does, and the literal's word then holds for the defs after the conditional where the branch ran.
+   n is a statement of the body that is not its last, so no value of the branch is read. Whether one was. */
+static int cvb_branch_taps(NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 8) return 0;
+  NodeKind k = nt_kind(nt, n);
+  int changed = 0;
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    changed |= cvb_branch_taps(nt, nt_ref(nt, n, "statements"), depth + 1);
+    int sub = nt_ref(nt, n, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (sub < 0 && k == NK_UnlessNode) sub = nt_ref(nt, n, "subsequent");
+    changed |= cvb_branch_taps(nt, sub, depth + 1);
+    return changed;
+  }
+  if (k == NK_ElseNode) return cvb_branch_taps(nt, nt_ref(nt, n, "statements"), depth + 1);
+  if (k != NK_StatementsNode && k != NK_ParenthesesNode) return 0;
+  if (k == NK_ParenthesesNode) return cvb_branch_taps(nt, nt_ref(nt, n, "body"), depth + 1);
+  int sn = 0; const int *ss = nt_arr(nt, n, "body", &sn);
+  for (int q = 0; q < sn; q++) {
+    int st = ss[q], lam;
+    int blk = cvb_called_block(nt, st, &lam);
+    if (blk >= 0) { cvb_as_tap(nt, st, lam, blk); changed = 1; continue; }
+    NodeKind sk = nt_kind(nt, st);
+    if (sk == NK_ParenthesesNode || sk == NK_IfNode || sk == NK_UnlessNode) changed |= cvb_branch_taps(nt, st, depth + 1);
+  }
+  return changed;
+}
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, grown = 0;
@@ -8607,6 +8635,8 @@ int desugar_called_visibility_block(Compiler *c) {
       int st = bb[i], lam;
       int blk = cvb_called_block(nt, st, &lam);
       if (blk >= 0) { cvb_as_tap(nt, st, lam, blk); changed = 1; continue; }
+      NodeKind stk = nt_kind(nt, st);
+      if (i < bn - 1 && (stk == NK_IfNode || stk == NK_UnlessNode) && cvb_branch_taps(nt, st, 0)) { changed = 1; continue; }
       int par = -1;
       int call = cvb_find_nested(nt, st, -1, &par);
       if (call < 0 || cvb_has_def(nt, st)) continue;
@@ -17287,7 +17317,6 @@ int desugar_method_call_runtime_name(Compiler *c) {
   return changed;
 }
 
-static int program_defines_method_named(Compiler *c, const char *name);
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -17354,8 +17383,9 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       int ncand = 0, ndef = 0;
       char **cand = dsend_candidates_ex(c, &ncand, &ndef);
       for (int k = 0; k < ncand; k++) {
-        /* (not a method of the program's, a top-level def among them, Object's private: its arms are the receiver's
-           classes' above) */
+        /* (not a top-level def, Object's private: its arms are the receiver's classes' above. A method of the
+           program's of the name is one too where a held class has it, and the dedup keeps it once; a module
+           nothing mixes into the builtin does not take the builtin's answer away) */
         /* (a Kernel function's name only where no held class defines its own: Array#select is one) */
         int own_def = 0;
         for (int h = 0; h < nheld && !own_def; h++) {
@@ -17371,8 +17401,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
           free(cand[k]);
           continue;
         }
-        if (anh_has(&bseen, cand[k]) && !kernel_only &&
-            !program_defines_method_named(c, cand[k]) && call_target(c, id, -1, cand[k], CT_TOP, NULL) < 0)
+        if (anh_has(&bseen, cand[k]) && !kernel_only && call_target(c, id, -1, cand[k], CT_TOP, NULL) < 0)
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         free(cand[k]);
       }

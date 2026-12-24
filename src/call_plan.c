@@ -35358,7 +35358,8 @@ CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, 
   const int *args = nt_call_args(c->nt, id, &argc);
   if (argc != 1 || nt_argv_has(c->nt, args, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return CVE_NONE;
   const Scope *m = &c->scopes[arm.mi];
-  if ((m->ret != TY_BOOL && m->ret != TY_POLY) || repr_method_ret_is_handle(m) ||
+  /* (a method of another type: the call is boxed, nil's boolean beside the method's value) */
+  if ((m->ret != TY_BOOL && m->ret != TY_POLY && repr_of(c, id).kind != RK_BOXED) || repr_method_ret_is_handle(m) ||
       cplan_core_eq_overridden(c, id, CORE_NILCLASS)) return CVE_NONE;
   return cplan_value_equality(c, id, arm.recv_ty, name);
 }

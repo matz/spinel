@@ -25507,11 +25507,18 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
     /* A proc form projects its result to the call site. A direct
        call keeps the method's own return type. */
     int boxed = m->yields ? result.kind == RK_BOXED : m->ret == TY_POLY;
-    buf_printf(b, "%s(%ssp_poly_nil_p(%s)); }) : ({ ", boxed ? "sp_box_bool" : "",
+    /* (a method of another type, the call boxed: its value boxed as the method returns it) */
+    int box_ret = !m->yields && m->ret != TY_POLY && m->ret != TY_BOOL && result.kind == RK_BOXED;
+    buf_printf(b, "%s(%ssp_poly_nil_p(%s)); }) : ({ ", boxed || box_ret ? "sp_box_bool" : "",
                op == CVE_NE ? "!" : "", arg.p);
     emit_reopen_primitive_call(c, id, arm.ci, arm.mi, recv, &call);
     buf_drain_to(&pre, b);
-    buf_printf(b, "%s; }); })", call.p);
+    if (box_ret && method_is_void(m)) buf_printf(b, "(void)(%s); sp_box_nil(); }); })", call.p);
+    else if (box_ret) {
+      emit_boxed_ret_call(c, m, call.p, b);   /* (an optional number's return through its own boxer) */
+      buf_puts(b, "; }); })");
+    }
+    else buf_printf(b, "%s; }); })", call.p);
     free(arg.p); free(call.p);
     view_unwind(mark);
     g_pre = outer;

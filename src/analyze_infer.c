@@ -18705,7 +18705,7 @@ int super_reaches_exc_text(Compiler *c, int id, int reopen) {
   Scope *s0 = comp_scope_of(c, id);
   const Scope *s = s0 ? comp_super_site(c, s0) : NULL;
   if (!s || s->class_id < 0 || !s->name || s->is_cmethod || comp_super_shadow(c, s) ||
-      !class_is_exc_subclass(c, s->class_id))
+      !(class_is_exc_subclass(c, s->class_id) || class_is_exc_reopen(c, s->class_id)))
     return 0;
   MethodLookup ml = { .def_class = -1 };
   if (cplan_super_target(c, id, s0, &ml) >= 0) return 0;

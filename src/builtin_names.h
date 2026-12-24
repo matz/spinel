@@ -192,6 +192,9 @@ int builtin_stat_method_known(const char *m);
 const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, int cside, int every_lib);
 int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n);
+/* a row's text for a call given a pattern and a block, where one of them is taken */
+#define ARITY_EXP_BOTH "pattern or block"
+void arity_exp_message(char *out, size_t n, int given, const char *exp);
 const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
                                    char *exp, size_t n);
 int builtin_arity_admits(const char *cls, const char *name, int argc);

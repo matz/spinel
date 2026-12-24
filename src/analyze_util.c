@@ -1520,6 +1520,21 @@ static int builtin_class_sees_object_const(Compiler *c, const char *pn, const ch
     if (class_may_have_const(c, c->classes[obj].prepended_mods[i], nm, &sub, 1)) return 1;
   return ker >= 0 && class_may_have_const(c, ker, nm, &sub, 1);
 }
+/* Does a module the program mixes into builtin PN (`class Range; include Mixed; end`) hold constant NM, where PN has
+   none of its own, which comes first (Float::MAX)? (One mixed into a class above it is not asked: the read of
+   Integer::X does not find what Numeric includes.) */
+static int builtin_mixin_has_const(Compiler *c, const char *pn, const char *nm) {
+  int k = comp_class_at_ruby_path(c, pn), sub = -1;
+  if (k < 0 || c->classes[k].nincluded_mods + c->classes[k].nprepended_mods == 0) return 0;
+  char q[192];
+  snprintf(q, sizeof q, "%s::%s", pn, nm);
+  if (builtin_const_name(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN) return 0;
+  for (int i = 0; k >= 0 && i < c->classes[k].nincluded_mods; i++)
+    if (class_may_have_const(c, c->classes[k].included_mods[i], nm, &sub, 1)) return 1;
+  for (int i = 0; k >= 0 && i < c->classes[k].nprepended_mods; i++)
+    if (class_may_have_const(c, c->classes[k].prepended_mods[i], nm, &sub, 1)) return 1;
+  return 0;
+}
 int const_path_in_closed_builtin(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_ConstantPathNode) return 0;
@@ -1535,15 +1550,15 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
   if (comp_const(c, pn)) return 0;
   /* the walks below look at the whole program: once per path while the
      tree and the class table stay as they are */
-  static signed char *memo; static int memo_cap, memo_ncls; static unsigned memo_ver;
-  if (nt->version != memo_ver || c->nclasses != memo_ncls || nt->count > memo_cap) {
+  static signed char *memo; static int memo_cap, memo_ncls; static unsigned memo_ver, memo_mixins;
+  if (nt->version != memo_ver || c->nclasses != memo_ncls || c->mixin_gen != memo_mixins || nt->count > memo_cap) {
     if (nt->count > memo_cap) {
       memo_cap = nt->count * 2;
       free(memo);
       memo = sp_xmalloc((size_t)memo_cap);
     }
     memset(memo, -1, (size_t)memo_cap);
-    memo_ver = nt->version; memo_ncls = c->nclasses;
+    memo_ver = nt->version; memo_ncls = c->nclasses; memo_mixins = c->mixin_gen;
   }
   /* (`::Process::X` names the builtin whatever a namespace around it nests: no lexical lookup) */
   int root = (pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0) || nt_int(nt, par, "root_anchored", 0);
@@ -1556,7 +1571,8 @@ int const_path_in_closed_builtin(Compiler *c, int id) {
     int writes = !top ? program_writes_const_in(c, pn, nm)
                  : ci >= 0 ? elab_const_owned_key(c, ci, nm) != NULL
                  : core >= 0 ? program_writes_core_const(c, core, nm) : program_writes_const_in(c, pn, nm);
-    memo[id] = (signed char)(top && !writes && !builtin_class_sees_object_const(c, pn, nm));
+    memo[id] = (signed char)(top && !writes && !builtin_class_sees_object_const(c, pn, nm) &&
+                             !builtin_mixin_has_const(c, pn, nm));
   }
   return memo[id];
 }

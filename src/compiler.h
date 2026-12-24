@@ -3727,6 +3727,7 @@ void comp_scope_set_shadow(Compiler *c, int si, int kind, const char *user);
 int comp_has_send_behind(const Compiler *c);
 void comp_scope_copy_shadow(Compiler *c, int dst, int src, const char *suffix);
 const char *comp_scope_user_name(const Scope *s);
+const char *comp_scope_super_user_name(Compiler *c, const Scope *s);
 /* Does guarded copy s stand under the name the program wrote until the
    entries are made (Scope.mixin_guarded)? Not a hidden include copy behind
    the class's own def, which only that def's super reaches */

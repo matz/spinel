@@ -47574,6 +47574,76 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   return 2;
 }
 
+/* The builtin exception class cls is, or a program's class cls ends its chain
+   at with none of the program's classes on it defining meth (cls itself
+   aside); NULL for neither. */
+static const char *alias_exc_root(const NodeTable *nt, const char *cls, const char *meth, int n0) {
+  for (int hop = 0; cls && hop < 16; hop++) {
+    if (is_builtin_exception_name(cls)) return cls;
+    const char *sup = NULL;
+    for (int m = 0; m < n0 && !sup; m++) {
+      if (!class_def_is_class(nt, m)) continue;
+      const char *cn = class_def_name(nt, m);
+      int sc = class_def_super(nt, m);
+      if (cn && sp_streq(cn, cls) && sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode) sup = nt_str(nt, sc, "name");
+    }
+    if (!sup || (!is_builtin_exception_name(sup) && alias_class_defines(nt, sup, meth, n0))) return NULL;
+    cls = sup;
+  }
+  return NULL;
+}
+/* A reopened builtin exception class above root, cls aside, has a method
+   meth of the program's, a def or an alias to the name, in a class body
+   ahead of cls's `body` (one after it is not the method an alias there took). */
+static int alias_exc_reopen_has(const NodeTable *nt, const char *root, const char *cls, const char *meth, int n0, int body) {
+  const char *a;
+  for (int m = 0; m < n0; m++)
+    if (class_def_is_class(nt, m) && class_def_body(nt, m) == body) { n0 = m; break; }
+  for (int i = 0; (a = builtin_ancestor_at(root, i)); i++)
+    if (!sp_streq(a, cls) && is_builtin_exception_name(a) && alias_class_defines(nt, a, meth, n0)) return 1;
+  return 0;
+}
+/* `alias_method :old, :message` in an exception class, of Exception's own
+   method, ahead of the class's def of it: a call of old ran that def, which
+   called old again. It becomes `def old = super()`, whose super looks up the
+   name the alias took (super_target): the method the alias binds.
+   detailed_message and full_message hand their keywords on. 1 when *repl stands in s's place. */
+static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
+  static const char *const own[] = { "message", "to_s", "inspect", "backtrace", "cause", "detailed_message", "full_message" };
+  const char *nw = NULL, *od = NULL;
+  alias_pair_names(nt, s, &nw, &od);
+  if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
+  size_t w = 0;
+  while (w < sizeof own / sizeof own[0] && !sp_streq(od, own[w])) w++;
+  if (w == sizeof own / sizeof own[0]) return 0;
+  const char *root = alias_exc_root(nt, cls, od, n0);
+  /* (a method of the program's above is bound at registration, with its own parameters) */
+  if (!root || alias_class_defines_upto(nt, cls, od, n0, body, k) || alias_exc_reopen_has(nt, root, cls, od, n0, body)) return 0;
+  const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
+  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
+  int sup = fwd_new_node_like(nt, s, "SuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
+  if (w >= 5) {
+    int kp = fwd_new_node_like(nt, s, "KeywordRestParameterNode"), as = fwd_new_node_like(nt, s, "AssocSplatNode");
+    int kh = fwd_new_node_like(nt, s, "KeywordHashNode"), args = fwd_new_node_like(nt, s, "ArgumentsNode");
+    nt_node_set_str(nt, kp, "name", "__dmkw");
+    nt_node_set_ref(nt, ps, "keyword_rest", kp);
+    nt_node_set_str(nt, ps, "dm_kw_sig", "rest");   /* (Method#parameters reads the builtin's) */
+    nt_node_set_ref(nt, as, "value", local_read_like(nt, s, "__dmkw"));
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    nt_node_set_arr(nt, args, "arguments", &kh, 1);
+    nt_node_set_ref(nt, sup, "arguments", args);
+  }
+  nt_node_set_arr(nt, bd, "body", &sup, 1);
+  nt_node_set_str(nt, fd, "name", nwc);
+  nt_node_set_str(nt, fd, "super_target", odc);
+  nt_node_set_ref(nt, fd, "parameters", ps);
+  nt_node_set_ref(nt, fd, "body", bd);
+  nt_node_set_ref(nt, fd, "receiver", -1);
+  nt_node_set_int(nt, fd, "alias_forwarder", 1);
+  *repl = fd;
+  return 1;
+}
+
 /* The row: alias_rewrite_stmt / prim_alias_rewrite_stmt at one statement of
    a subclass's or reopened primitive's body. Rewrites both aliases written in
    the body and aliases the walk splices into a body later (e.g. a hook's
@@ -47586,7 +47656,8 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   if (!cls) return 0;
   /* a reopened primitive's alias of the builtin's own method (prim_alias_rewrite_stmt) */
   int prim = class_def_super(nt, m) < 0 && (alias_fwd_builtin(cls) || sp_streq(cls, "Time"));
-  if (!prim && class_def_super(nt, m) < 0) return 0;
+  int exc = !prim && class_def_super(nt, m) < 0;   /* (a reopening: a builtin exception's alone) */
+  if (exc && !is_builtin_exception_name(cls)) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;
   /* (a reopened primitive's alias under `if`/`unless` with no else,
@@ -47613,7 +47684,8 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
-                 : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
+         : exc_alias_forwarder(nt, cls, lc->body, k, id, nt->count, &repl) ? 1
+         : exc ? 0 : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
   int *out = malloc(sizeof(int) * (size_t)(n + 1)), no = 0;

@@ -8038,6 +8038,27 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   elab_attr_scope(c, e, s);
   return 1;
 }
+/* The entry *d of method t at point p in a reopened builtin exception class
+   above cls, nearest first: one behind a builtin class the program does not
+   reopen (StandardError's for a class under ArgumentError) is on no link of
+   cls's chain. 1 where one has it for certain. */
+static int alias_exc_reopened_above(Compiler *c, int cls, const char *t, LoadPoint p, const LrDef **d) {
+  const char *root = NULL, *a;
+  for (int k = cls, hop = 0; k >= 0 && !root && hop < 32; hop++) {
+    if (c->classes[k].name && is_exc_name(c->classes[k].name)) { root = c->classes[k].name; break; }
+    int sc = class_def_super(c->nt, c->classes[k].def_node);
+    if (sc < 0) return 0;
+    root = superclass_builtin_exc_name(c, c->nt, sc);
+    k = const_node_class_index(c, sc);
+  }
+  for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
+    int k = is_exc_name(a) ? comp_class_at_ruby_path(c, a) : -1;
+    if (k < 0 || k == cls) continue;
+    int at = elab_method_at(c, k, t, 0, p, d);
+    if (at != ELAB_NO) return at == ELAB_YES;
+  }
+  return 0;
+}
 /* Does a def or an alias of class cid (its class side for cm) after node at make the method name again? */
 static int alias_target_rebound(Compiler *c, int cid, const char *name, int at, int cm) {
   for (int si = 1; si < c->nscopes; si++) {   /* (a def of it; an order the record cannot tell is no proof) */
@@ -8099,6 +8120,7 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   int maybe = 0;
   for (int hop = 0; p.region >= 0 && hop < 32; hop++) {
     int o = elab_method_at(c, cls, t, e->sg, p, &d);
+    if (o == ELAB_NO && !e->sg && alias_exc_reopened_above(c, cls, t, p, &d)) o = ELAB_YES;
     /* (the class's own def that may have run, `def +(o)` in a class body under `unless c`, whose name a later
        alias or def takes for another method: the alias copies the def where it runs, or raises where it did not
        run; bound by name, it answered the later one) */

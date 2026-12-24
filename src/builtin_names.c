@@ -2970,6 +2970,12 @@ const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, in
   return NULL;
 }
 
+/* CRuby's message for `given` arguments where exp, a row's text, is taken */
+void arity_exp_message(char *out, size_t n, int given, const char *exp) {
+  if (sp_streq(exp, ARITY_EXP_BOTH)) snprintf(out, n, "both pattern and block are given");
+  else snprintf(out, n, "wrong number of arguments (given %d, expected %s)", given, exp);
+}
+
 /* That row read for the bare or the block-carrying call. Answers whether
    the table has the row; exp receives CRuby's wording when argc falls
    outside the accepted counts. */
@@ -2977,6 +2983,8 @@ int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n) {
   const SpAritySpec *r = builtin_arity_spec_find(cls, name, cside, 0);
   if (!r) return 0;
+  /* (slice_after takes a pattern or a block, and names no count when given both) */
+  if (with_block && argc > 0 && sp_streq(name, "slice_after")) { snprintf(exp, n, "%s", ARITY_EXP_BOTH); return 1; }
   int mn = with_block ? r->blk_min : r->min;
   int mx = with_block ? r->blk_max : r->max;
   const char *lo = with_block ? r->blk_lo_exp : r->lo_exp;

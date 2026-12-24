@@ -4763,7 +4763,8 @@ int const_name_resolves_top_level(Compiler *c, const char *cn) {
    or as a program class the path names (A::B, renamed apart from an X::B) */
 int const_seg_resolves(Compiler *c, int seg) {
   const char *cn = const_key_at(c, seg);
-  if (cn && (comp_const(c, cn) || comp_is_wellknown_const(cn))) return 1;
+  /* (a constant of the name, but not in the builtin the path names, is none of its: File::X with a top-level X) */
+  if (cn && ((comp_const(c, cn) && !const_path_in_closed_builtin(c, seg)) || comp_is_wellknown_const(cn))) return 1;
   return const_node_class_index(c, seg) >= 0 || const_seg_builtin(c, seg) ||
          const_path_class(c, seg) >= 0;
 }
@@ -8577,6 +8578,16 @@ const char *comp_def_ruby_name(const Compiler *c, int def_node) {
    as CRuby's does. A proc-form clone keeps its "#pf" mark. A hidden copy
    answers the name the program wrote (Scope.shadow_user), and a scope that
    still carries its def's name answers its own name, however it is spelled. */
+static const char *scope_super_target(Compiler *c, const Scope *s) {
+  return s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode ? nt_str(c->nt, s->def_node, "super_target") : NULL;
+}
+/* ...and the one its super is lowered under: the user name, but for an
+   alias's forwarder (exc_alias_forwarder), whose super is into the name the
+   alias took */
+const char *comp_scope_super_user_name(Compiler *c, const Scope *s) {
+  const char *t = scope_super_target(c, s);
+  return t ? t : comp_scope_user_name(s);
+}
 const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   const char *u = comp_scope_user_name(s);
   /* (a define_method's copy an alias made keeps the name of the method it copies) */
@@ -8586,7 +8597,8 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_CallNode && strncmp(s->name, "__memo ", 7) == 0)
     return s->name + 7;
   if (!s->name || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return u;
-  const char *dn = comp_def_ruby_name(c, s->def_node);
+  const char *dn = scope_super_target(c, s);
+  if (!dn) dn = comp_def_ruby_name(c, s->def_node);
   if (!dn) return u;
   size_t dl = strlen(dn);
   size_t n = strlen(u);

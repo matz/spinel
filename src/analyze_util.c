@@ -4245,6 +4245,11 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   g_cgr_superclass_only = 0;
   if (ocls == *cls && (ok == k || (ok && k && sp_streq(ok, k)))) return k;
   if (!(elab_class_unsettled(c, rk, ELAB_GAIN_INHERITED, id, 0) & ELAB_GAIN_INHERITED)) return k;
+  /* (nor where the record settles the read on the holder of the ancestors' walk: a module mixed in twice, once in a
+     way that may not count, met in every run, lr_const_in_m's pending module) */
+  int so = k && *cls < 0 ? elab_const_sure_owner_at(c, rk, cgn, id) : -1;
+  const char *sk = so >= 0 && so < c->nclasses ? const_value_owned_key(c, so, cgn) : NULL;
+  if (sk && sp_streq(sk, k)) return k;
   if (elab_class_mixins_before(c, rk, id)) return k;
   *cls = ocls;
   return ok;
@@ -6408,6 +6413,78 @@ int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt) {
   return 1;
 }
 
+
+/* May the program give a method of this name to anything, or take CRuby's away? A def, define_method and its kin,
+   alias, attr_*, undef and private of the name; and a definer whose name is not a literal, which may make it. */
+static int prog_touches_method_scan(Compiler *c, const char *name);
+/* Inference asks once per call: the result is kept until the tree or the class table grows. */
+int an_prog_touches_method(Compiler *c, const char *name) {
+  if (c->touch_name && sp_streq(c->touch_name, name) && c->touch_nodes == c->nt->count && c->touch_classes == c->nclasses)
+    return c->touch_result;
+  free(c->touch_name);
+  c->touch_name = strdup(name);
+  c->touch_nodes = c->nt->count;
+  c->touch_classes = c->nclasses;
+  return c->touch_result = prog_touches_method_scan(c, name);
+}
+static int prog_touches_method_scan(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  /* (`Module.class_eval "..."` and the like may define any method of Class or Module) */
+  if (sp_streq(name, "set_temporary_name"))
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *m = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!m || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
+      if (!sp_streq(m, "class_eval") && !sp_streq(m, "module_eval") &&
+          !sp_streq(m, "class_exec") && !sp_streq(m, "module_exec")) continue;
+      const char *cn = nt_str(nt, recv, "name");
+      if (cn && (sp_streq(cn, "Module") || sp_streq(cn, "Class"))) return 1;
+    }
+  /* (a Struct or Data class with no constant keeps its name where the setter does not reach) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_anon_struct) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *n = nt_str(nt, id, "name");
+    if (n && sp_streq(n, name)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int argc = 0;
+    const int *argv = nt_arr(nt, id, "names", &argc);
+    for (int i = 0; i < argc; i++) {
+      const char *n = an_literal_name(nt, argv[i]);
+      if (!n || sp_streq(n, name)) return 1;
+    }
+  }
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      const char *n = nn >= 0 ? an_literal_name(nt, nn) : NULL;
+      if (!n || sp_streq(n, name)) return 1;
+    }
+    if (k != NK_CallNode) continue;
+    const char *m = nt_str(nt, id, "name");
+    if (!m) continue;
+    int argc = 0, first = 0;
+    const int *argv = nt_call_args(nt, id, &argc);
+    if (argc > 1 && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+      m = an_literal_name(nt, argv[0]);
+      first = 1;
+      if (!m) continue;
+    }
+    int one = sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method");
+    int each = strncmp(m, "attr", 4) == 0 || sp_streq(m, "undef_method") || sp_streq(m, "remove_method");
+    int hides = sp_streq(m, "private") || sp_streq(m, "protected") || sp_streq(m, "private_class_method");
+    for (int i = first; i < argc && (i == first || !one); i++) {
+      if (!one && !each && !hides) break;
+      const char *n = an_literal_name(nt, argv[i]);
+      /* (`private attr_reader :x` hands private a value: only a literal name is its own) */
+      if (n ? sp_streq(n, name) : !hides) return 1;
+    }
+  }
+  return 0;
+}
+
 int an_user_defines_method(Compiler *c, const char *name) {
   if (an_builtin_only_p()) return 0;   /* deriving the builtin-only answer (#3459) */
   /* Copied bodies are call-plan targets, not Ruby method names. */
@@ -6776,11 +6853,11 @@ static int bp_in_present_branch(Compiler *c, int id, int body, const char *xn) {
   }
   return 0;
 }
-/* Is the forward `&xn` of call id, in a method whose block parameter is xn,
-   after a body statement that returns when that block is nil
-   (bp_nil_guard_stmt), or in a branch taken only when it is present
-   (bp_in_present_branch)? The block it forwards is never nil, whatever the
-   calls of the method pass. */
+/* Is the forward `&xn` of call id, in a method whose block parameter is xn
+   and which writes no other value into it, after a body statement that
+   returns when that block is nil (bp_nil_guard_stmt), or in a branch taken
+   only when it is present (bp_in_present_branch)? The block it forwards is
+   never nil, whatever the calls of the method pass. */
 static int fwd_block_guarded(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
@@ -6788,7 +6865,7 @@ static int fwd_block_guarded(Compiler *c, int id) {
   if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
   Scope *s = comp_scope_of(c, id);
   const char *xn = nt_str(nt, ex, "name");
-  if (!s || s->def_node < 0 || !s->blk_param || !xn || !sp_streq(s->blk_param, xn)) return 0;
+  if (!s || s->def_node < 0 || !s->blk_param || !xn || !sp_streq(s->blk_param, xn) || an_block_param_written(c, s, xn)) return 0;
   int body = nt_ref(nt, s->def_node, "body"), n = 0;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   if (!st) return 0;
@@ -7023,7 +7100,8 @@ int an_fwd_block_may_be_nil(Compiler *c, int id) {
      `if (__bam_b)` arm, fwd_non_nil) never answers without one */
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_int(c->nt, blk, "fwd_non_nil", 0))
     return 0;
-  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT);
+  return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && (bp_site(c, id, blk, 0, -1, NULL) & BP_WITHOUT) &&
+         !fwd_block_guarded(c, id);
 }
 /* See analyze.h. */
 int an_fwd_block_is_named_param(Compiler *c, int id) {
@@ -7208,10 +7286,6 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
       any = 1;
     }
   return any;
-}
-/* See analyze.h. */
-int an_fwd_block_never_nil(Compiler *c, int id) {
-  return !an_fwd_block_may_be_nil(c, id) || fwd_block_guarded(c, id);
 }
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
@@ -7929,8 +8003,26 @@ static int dm_names_scope(Compiler *c, int si, const char *m) {
   }
   return 0;
 }
+/* Is m the name of a scope the compiler wrote, a C extension's call stub
+   (`def __cext_dispatch_0`) or the detached code's, and of no def of the
+   program's? */
+static int name_is_compiler_scope(Compiler *c, const char *m) {
+  int found = 0;
+  if (m[0] != '_' || m[1] != '_') return 0;
+  for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si)) {
+    const Scope *s = &c->scopes[si];
+    if (!scope_is_detached(s) && (s->def_node < 0 || !nt_int(c->nt, s->def_node, "cext_stub", 0))) return 0;
+    found = 1;
+  }
+  /* (a program's alias of such a name is the program's) */
+  for (int k = 0; found && k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], m)) return 0;
+  return found;
+}
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
+  if (name_is_compiler_scope(c, m)) return 1;
   /* the compiler's spaced names below (`__noarg to_s`, `__bind x`, `__smiv
      x=`, ...): no `def` can spell one, a define_method can, and the method
      that call makes is the program's (dm_names_scope) */
@@ -8264,19 +8356,20 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     }
     goto found;
   }
+  /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
+     (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
+     TOP-LEVEL def, not in the object's own class chain, so resolve it there
+     (a class method's self too, a class's own reader's) */
+  int an = 0;
+  const int *av = call_args(nt, node, &an);
+  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
+    return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   /* `self.method(:m)` in a class method: self is the class */
   if (nt_kind(nt, recv) == NK_SelfNode) {
     Scope *ss = comp_scope_of(c, node);
     if (ss && ss->is_cmethod && ss->class_id >= 0) { k = ss->class_id, side = 1; goto found; }
   }
   TyKind rt = infer_type(c, recv);
-  /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
-     (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
-     TOP-LEVEL def, not in the object's own class chain, so resolve it there. */
-  int an = 0;
-  const int *av = call_args(nt, node, &an);
-  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
-    return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
   if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
@@ -8788,25 +8881,32 @@ static int unbound_capture_name(const char *name) {
 
 /* Parameter inference and held dispatch need the same capture sites.
    unbind keeps the function of the Method it was called on. super_method
-   selects a new function, so retain that call as the lookup site. */
+   selects a new function, so retain that call as the lookup site. An unbind
+   of a Method no node names (read out of a container, a parameter, a call's
+   result) can hold any the program captures. */
 int an_unbound_method_captures(Compiler *c, int **out) {
   if (an_calls_named_first(c, "unbind") < 0 && an_calls_named_first(c, "super_method") < 0)
     return an_calls_named_if(c, is_instance_method_name, c->nt->count, out);
   int *ids, count = an_calls_named_if(c, unbound_capture_name, c->nt->count, &ids);
-  int n = 0, cap = 0;
+  int n = 0, cap = 0, erased = 0;
   *out = NULL;
   for (int i = 0; i < count; i++) {
     int id = ids[i], recv = nt_ref(c->nt, id, "receiver");
     const char *name = nt_str(c->nt, id, "name");
     if (is_unbind_name(name)) {
-      int *nodes, nn = method_recv_nodes(c, recv, &nodes);
-      for (int j = 0; j < nn; j++) mrn_push(out, &n, &cap, nodes[j]);
-      free(nodes);
+      if (recv >= 0 && !append_method_nodes(c, recv, out, &n, &cap)) {
+        TyKind t = infer_type(c, recv);
+        erased |= t == TY_METHOD || t == TY_POLY;
+      }
     }
     else if (!is_super_method_name(name) || method_expr_kind(c, recv) == MK_UNBOUND)
       mrn_push(out, &n, &cap, id);
   }
   free(ids);
+  static const char *const makers[] = { "method", "public_method" };
+  for (int q = 0; erased && q < 2; q++)
+    for (int id = an_calls_named_first(c, makers[q]); id >= 0; id = an_calls_named_next(id))
+      if (is_method_obj_call(c, id)) mrn_push(out, &n, &cap, id);
   return n;
 }
 
@@ -8848,6 +8948,11 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
       }
     }
     break;
+  }
+  /* (one that yields, or takes a block, by the proc form its Method holds) */
+  for (int i = 0; i < kept; i++) {
+    int pf = scope_proc_form_of(c, (*out)[i]);
+    if (pf >= 0) (*out)[i] = pf;
   }
   return kept;
 }
@@ -8961,7 +9066,9 @@ int method_recv_stamped(Compiler *c, int recv) {
 static int bam_owner_unknown(Compiler *c, int mi) {
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *bn;
-  return dn >= 0 && nt_str(c->nt, dn, "bam_sym") && bam_owner(c, mi, &bn) < 0 && !bn;
+  /* (a boxed receiver's wrapper stamps the owner of the class the receiver has at run time:
+     emit_poly_owner_by_recv) */
+  return dn >= 0 && nt_str(c->nt, dn, "bam_sym") && bam_owner(c, mi, &bn) < 0 && !bn && !bam_poly_wrapper(c, mi);
 }
 
 /* Is the Method wrapper mi makes read by the call it is the receiver of and
@@ -9227,6 +9334,16 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
 
+/* The value of n, the last statement of parentheses `(a; b)` it may be, or -1 for empty ones */
+static int name_paren_tail(const NodeTable *nt, int n) {
+  for (int d = 0; d < 8 && n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(nt, n, "body"), cnt = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (cnt < 1) return -1;
+    n = st[cnt - 1];
+  }
+  return n;
+}
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
 static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
@@ -9241,7 +9358,9 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
     if (cn && (sp_streq(cn, "+") || sp_streq(cn, "<<") || sp_streq(cn, "concat"))) {
       int r = nt_ref(nt, n, "receiver"), an = 0;
       const int *av = nt_call_args(nt, n, &an);
-      int rs = r >= 0 && nt_kind(nt, r) == NK_StringNode, as = an == 1 && av && nt_kind(nt, av[0]) == NK_StringNode;
+      /* (either side in parentheses is the value of its last statement: `s << (log; "x")`) */
+      int rv = r >= 0 ? name_paren_tail(nt, r) : -1, a0 = an == 1 && av ? name_paren_tail(nt, av[0]) : -1;
+      int rs = rv >= 0 && nt_kind(nt, rv) == NK_StringNode, as = a0 >= 0 && nt_kind(nt, a0) == NK_StringNode;
       if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
     }
   }

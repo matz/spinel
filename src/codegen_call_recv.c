@@ -10687,6 +10687,7 @@ static void emit_struct_recv_root(Compiler *c, int recv, int t, Buf *b) {
 static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const char *vtxt, Buf *b) {
   int mt_h = repr_storage_is_handle(mt);
   if (mt == TY_POLY) { buf_puts(b, vtxt); return; }
+  if (mt == TY_BIGINT) { buf_printf(b, "sp_poly_as_bigint_or_nil(%s)", vtxt); return; }
   int str = ty_is_string(mt);
   /* A nil member unboxes to a null String handle. */
   Buf u; memset(&u, 0, sizeof u);
@@ -11988,6 +11989,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         if (mt == TY_POLY && !val_boxed) {
           emit_boxed(c, val, b);  /* box a concrete value into a poly member */
         }
+        else if (mt == TY_BIGINT && val_boxed) {
+          buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_expr(c, val, b); buf_puts(b, ")");
+        }
         else if (mt != TY_POLY && val_boxed) {
           const char *mtn = c_type_name(mt);
           if (mt_h) {
@@ -12006,6 +12010,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           else emit_expr(c, val, b);
         }
         else if (mt_h) emit_strbuf_handle_of(c, val, b);
+        else if (mt == TY_BIGINT && ty_is_numeric(repr_as_ty(c, val))) emit_bigint_operand(c, val, b);
         /* (an object of a class below the member's: the store spells the cast) */
         else emit_expr_slot(c, val, mt, b);
       }
@@ -12161,7 +12166,14 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         if (ak) {
           /* the index converts as Array#dig's does: a boxed key (one read
              out of a mixed Array) is unboxed, a non-Integer raises */
-          buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+          /* (an Integer or Float element past the end is nil, beside the value) */
+          TyKind oe = mt == TY_INT_ARRAY ? TY_INT : mt == TY_FLOAT_ARRAY ? TY_FLOAT : TY_UNKNOWN;
+          if (oe != TY_UNKNOWN) {
+            oint_open(c, id, oe, b);
+            buf_printf(b, "sp_%sArray_oget(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+            oint_close(c, id, b);
+          }
+          else { buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")"); }
         }
         else {
           buf_puts(b, "sp_poly_dig_step_key(");

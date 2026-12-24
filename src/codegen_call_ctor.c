@@ -1208,10 +1208,10 @@ void emit_stat_handle_only(int th, const char *name, Buf *b) {
              th, th, th, name, th);
 }
 
-/* The descriptor controls a boxed IO answers, at CRuby's arities: pos= and
+/* The descriptor controls a boxed IO answers, at CRuby's arities: pos=, lineno= and
    flock one argument, sysseek and fcntl one or two, advise one to three. */
 int boxed_desc_control_arity(const char *name, int argc) {
-  if (sp_streq(name, "pos=") || sp_streq(name, "flock")) return argc == 1;
+  if (sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) return argc == 1;
   if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) return argc >= 1 && argc <= 2;
   if (sp_streq(name, "advise")) return argc >= 1 && argc <= 3;
   return 0;
@@ -3755,6 +3755,13 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
     else emit_expr(c, vnode, mv);
   }
   else if (ivt == TY_POLY && repr_of(c, vnode).kind != RK_BOXED) emit_boxed(c, vnode, mv);
+  /* a member another construction gives a Bignum: an Integer is promoted,
+     and a nil stays nil */
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind == RK_BOXED) {
+    buf_puts(mv, "sp_poly_as_bigint_or_nil("); emit_expr(c, vnode, mv); buf_puts(mv, ")");
+  }
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind != RK_BOXED && !repr_of(c, vnode).big &&
+           ty_is_numeric(repr_as_ty(c, vnode))) emit_bigint_operand(c, vnode, mv);
   /* a String member a mutation reaches through another name: the handle */
   else if (ivt_h && repr_of(c, vnode).kind != RK_BOXED)
     emit_strbuf_ivar_store(c, vnode, mv);

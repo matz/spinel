@@ -1267,6 +1267,15 @@ int object_fallback_class_of_type(TyKind t) {
   return builtin_class_of_type(t) ? core_of_type(t) : -1;
 }
 
+/* The class where a call on a builtin value of type t starts its lookup, for a method of Object's; NULL for a boxed
+   value, a program object and a type with no class */
+const char *root_receiver_class(TyKind t) {
+  if (t == TY_BOOL) return core_class_name(CORE_TRUECLASS);
+  if (t == TY_METHOD) return "Method";
+  if (t == TY_CURRY) return core_class_name(CORE_PROC);
+  return core_of_type(t) >= 0 ? core_class_name(core_of_type(t)) : NULL;
+}
+
 /* The class constant local read `v` holds when every write of that local
    in the program that can hold a class assigns that one constant
    (`q = Module.new do ... end`, by now a read of the module the call
@@ -9589,6 +9598,11 @@ void register_ffi_decls(Compiler *c) {
         int sidx = c->n_ffi_structs++;
         c->ffi_structs[sidx].mod     = sp_xstrdup(mname);
         c->ffi_structs[sidx].name    = sp_xstrdup(sname);
+        const char *header = an == 3 ? ffi_arg_str(nt, args[2]) : NULL;
+        if (an > 2 && (!header || !*header || strstr(header, "..") || header[0] == '/' ||
+                       header[strspn(header, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")]))
+          ffi_decl_error(c, s, "ffi_struct expects a relative C header name as third argument");
+        c->ffi_structs[sidx].header = header ? sp_xstrdup(header) : NULL;
         c->ffi_structs[sidx].fields  = fields;
         c->ffi_structs[sidx].nfields = nf;
         continue;
@@ -14641,7 +14655,8 @@ typedef struct {
    exact load execution order (elab_sort_key), deduplicated against ci's own
    bodies and expanded with module_prepend_list. */
 /* Is statement stmt reached from the class body list `body` only through the arms of conditions (if, unless, a
-   ternary, `&&`, `||`, parentheses): no loop, block, rescue or other construct between? */
+   ternary, `&&`, `||`, parentheses), loops of the body's own (while, until, for) and plain `begin`: no block,
+   rescue or other construct between? */
 static int ext_under_branches(Compiler *c, int stmt, int body) {
   const int *par = comp_parent_map(c);
   if (!par || body < 0) return 0;
@@ -14650,6 +14665,14 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
     switch (nt_kind(c->nt, n)) {
       case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode:
       case NK_AndNode: case NK_OrNode: break;
+      /* (a loop of the body's own: an extend run once or more mixes the module in once, one never run not at all,
+         as one under a condition) */
+      case NK_WhileNode: case NK_UntilNode: case NK_ForNode: break;
+      /* (a plain `begin ... end`, the body of `begin ... end while c`) */
+      case NK_BeginNode:
+        if (nt_ref(c->nt, n, "rescue_clause") >= 0 || nt_ref(c->nt, n, "ensure_clause") >= 0 ||
+            nt_ref(c->nt, n, "else_clause") >= 0) return 0;
+        break;
       default: return 0;
     }
   }
@@ -14701,8 +14724,8 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
               : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
     int list = fbody;
     if (!mx[i].applied) {
-      /* (a method-body extend, or a class-body one under a condition, `extend M if c`: not one in a loop or a block,
-         which may run several times or none, ext_under_branches) */
+      /* (a method-body extend, or a class-body one under a condition or in a loop of the body's, `extend M if c`:
+         not one in a block, ext_under_branches) */
       /* (an extend in a block a method of the class's runs, or may run: the class would lack the module's methods) */
       if (mx[i].kind == LR_EXTEND && mx[i].body <= 0 && elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
         unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "

@@ -3251,7 +3251,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       Buf sref; memset(&sref, 0, sizeof sref);
       /* A failed conditional write or a removal can leave it unset. */
       const char *rnm = nt_str(nt, id, "name");
-      int chk = h.cid >= 0 && cvar_may_be_unset(c, rnm);
+      int chk = h.cid >= 0 && cvar_read_checked(c, id, rnm);
       if (holder_static_handle_buf(c, id, &sref)) {
         if (chk) {
           buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);

@@ -2458,6 +2458,37 @@ int nil_fact_printed(Compiler *c, int id) {
          ct_value_discarded(nt, par, call);
 }
 
+/* Does the program itself give a method the name `nm`, `map` or `collect` (builtins/ defines them too)? Asked once for
+   each. */
+static int nil_prog_gives(Compiler *c, const char *nm) {
+  static const Compiler *of; static int nscopes; static int gives[2];
+  if (of != c || nscopes != c->nscopes) {
+    of = c; nscopes = c->nscopes;
+    gives[0] = an_prog_names_method("map"); gives[1] = an_prog_names_method("collect");
+    for (int i = 1; i < c->nscopes; i++) {
+      const char *sn = c->scopes[i].name;
+      if (sn && (sp_streq(sn, "map") || sp_streq(sn, "collect")) && !comp_scope_is_prelude(c, i)) gives[sn[0] == 'c'] = 1;
+    }
+  }
+  return gives[nm[0] == 'c'];
+}
+
+/* Is the Hash literal `id` the value of the block of a `map` or `collect` that is the builtin's: the
+   program defines no method of the name? */
+int nil_fact_block_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int body = id >= 0 && id < nt->count ? par[id] : -1;
+  int blk = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  if (n <= 0 || st[n - 1] != id) return 0;
+  const char *nm = nt_str(nt, call, "name");
+  return nm && nt_ref(nt, call, "receiver") >= 0 && (sp_streq(nm, "map") || sp_streq(nm, "collect")) &&
+         !nil_prog_gives(c, nm);
+}
+
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 1;
   const ClassInfo *ci = &c->classes[cid];

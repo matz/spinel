@@ -223,10 +223,16 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
     } }
   const UCallInf *inf = &c->ucall_inf[id];
   if (inf->via == UC_NONE) return;
-  /* a boxed receiver's union: any of its candidates is one of its arms */
+  /* a boxed receiver's union: any of its candidates is one of its arms, and so is the root method its default arm
+     runs (cplan_root_default) */
   if (inf->via == UC_POLY) {
-    const char *pnm = nt_str(c->nt, id, "name");
-    if (pnm && cplan_cand_arm(c, id, pnm, mi, 1)) { o->flags |= UO_MATCH | UO_ARM; return; }
+    const char *pnm = nt_str(c->nt, id, "name"), *ahead[CPLAN_ROOT_AHEAD];
+    int nahead = 0;
+    if (pnm && (cplan_cand_arm(c, id, pnm, mi, 1) ||
+                (nt_ref(c->nt, id, "receiver") >= 0 && cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead) == mi))) {
+      o->flags |= UO_MATCH | UO_ARM;
+      return;
+    }
   }
   /* a yielding method's proc-form clone is that method, taken as a function
      with its block as a proc */
@@ -2694,6 +2700,63 @@ static int cvar_has_read_modify_write(Compiler *c, const char *nm) {
   return 0;
 }
 
+/* Is the write or assignment target `id` a statement of a class or module
+   body that runs when the program loads, under no condition? */
+static int cvar_write_in_body(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  int in_class = 0;
+  while (par[id] >= 0 && (nt_kind(nt, par[id]) == NK_MultiWriteNode || nt_kind(nt, par[id]) == NK_MultiTargetNode ||
+                          nt_kind(nt, par[id]) == NK_SplatNode))
+    id = par[id];
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return in_class;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) in_class = 1;
+    else if (k != NK_StatementsNode) return 0;
+  }
+  return 0;
+}
+
+static int cvar_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Is each class variable `nm` of the program set by such a statement? A
+   read of one that is takes no check. The names that are not are listed
+   once, at the first question (all asked while emitting C). */
+static int cvar_surely_set(Compiler *c, const char *nm) {
+  if (!c->cvar_unset.built) {
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    unsigned char **set = sp_xcalloc((size_t)c->nclasses + 1, sizeof *set);
+    for (int i = 0; i < c->nclasses; i++) set[i] = sp_xcalloc((size_t)c->classes[i].ncvars + 1, 1);
+    for (int pass = 0; pass < 2; pass++) {
+      NodeKind wk = pass ? NK_ClassVariableTargetNode : NK_ClassVariableWriteNode;
+      NT_FOREACH_KIND(nt, wk, id) {
+        HolderRef h;
+        if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
+        int j = comp_cvar_index(&c->classes[h.cid], nt_str(nt, id, "name"));
+        if (j >= 0) set[h.cid][j] = 1;
+      }
+    }
+    int cap = 0;
+    for (int i = 0; i < c->nclasses; i++) {
+      for (int j = 0; j < c->classes[i].ncvars; j++) {
+        const char *cv = c->classes[i].cvars[j];
+        if (set[i][j] || comp_cvar_owner(c, i, cv) != i) continue;
+        SP_VEC_ENSURE(c->cvar_unset.names, cap, c->cvar_unset.n + 1, 8);
+        c->cvar_unset.names[c->cvar_unset.n++] = cv;
+      }
+      free(set[i]);
+    }
+    free(set);
+    if (c->cvar_unset.n) qsort(c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, cvar_name_cmp);
+    c->cvar_unset.built = 1;
+  }
+  return !c->cvar_unset.n ||
+         !bsearch(&nm, c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, cvar_name_cmp);
+}
+
 /* Does the program ask whether class variable `nm` ("@@x") is set yet --
    `defined?(@@x)`, `class_variable_defined?(:@@x)`, or
    `class_variable_get(:@@x)`, which raises while it is not? Only such a
@@ -2702,7 +2765,7 @@ static int cvar_has_read_modify_write(Compiler *c, const char *nm) {
 int cvar_defined_probed(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
-  if (cvar_has_read_modify_write(c, nm)) return 1;
+  if (cvar_may_be_unset(c, nm)) return 1;
   /* (class_variables lists the ones set) */
   if (an_calls_named_first(c, "class_variables") >= 0) return 1;
   for (int k = 0; k < nt->count; k++) {
@@ -2736,11 +2799,12 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   return 0;
 }
 
-/* An unassigned or removed variable raises NameError on read. */
-int cvar_may_be_unset(Compiler *c, const char *nm) {
-  if (cvar_has_read_modify_write(c, nm)) return 1;
+/* May a read of `nm` find it unset: no class body surely assigns it, or a
+   call may remove it? */
+int cvar_may_be_missing(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
+  if (!cvar_surely_set(c, nm)) return 1;
   for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {
     int an = 0; int aa = nt_ref(nt, k, "arguments");
     const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
@@ -2750,6 +2814,51 @@ int cvar_may_be_unset(Compiler *c, const char *nm) {
     if (s && sp_streq(s, nm)) return 1;
   }
   return 0;
+}
+
+/* An unassigned or removed variable raises NameError on read. */
+int cvar_may_be_unset(Compiler *c, const char *nm) {
+  return nm && (cvar_has_read_modify_write(c, nm) || cvar_may_be_missing(c, nm));
+}
+
+/* Is class variable read `id` one Ruby does not run: its value is dropped,
+   as a statement's is, or a braced Hash's or a Range's it is written in? (An
+   Array literal or an interpolation reads what it holds even so.) The value
+   of a `begin` that rescues, of a rescue clause and of either side of a
+   `rescue` modifier is read even when unused. */
+static int cvar_read_dropped(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int n = id;
+  for (int p = par[n]; p >= 0; p = par[n]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_HashNode && k != NK_AssocNode && k != NK_RangeNode) break;
+    n = p;
+  }
+  /* (the left of `||` or `&&` is run for its test) */
+  for (int q = n, p = par[n]; p >= 0; q = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if ((k == NK_OrNode || k == NK_AndNode) && nt_ref(nt, p, "left") == q) return 0;
+  }
+  VpUp up;
+  VpUpKind u = vp_climb(nt, par, n, 0, &up);
+  /* (a class body's `begin` is run as a statement with no list above it) */
+  if (u != VPU_DROPPED && !(u == VPU_ROOT && nt_kind(nt, up.node) == NK_BeginNode) &&
+      !(u == VPU_ENDED && (vp_up_effect_clause(nt, &up) || vp_up_loop(nt, &up) >= 0))) return 0;
+  for (int q = n, p = par[n]; p >= 0; q = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_RescueModifierNode) return 0;
+    if (k == NK_RescueNode && nt_ref(nt, p, "statements") == q) return 0;
+    if (k == NK_BeginNode && nt_ref(nt, p, "statements") == q && nt_ref(nt, p, "rescue_clause") >= 0 &&
+        nt_ref(nt, p, "else_clause") < 0) return 0;
+    if (p == up.parent) break;
+  }
+  return 1;
+}
+
+/* Does read `id` of class variable `nm` check that it is set? */
+int cvar_read_checked(Compiler *c, int id, const char *nm) {
+  return cvar_may_be_unset(c, nm) && !cvar_read_dropped(c, id);
 }
 
 /* Mark class `cid`'s cvar `nm` as assigned ahead of a store to it: a
@@ -3781,7 +3890,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   NodeKind k = nt_kind(c->nt, recv);
   if (!repr_var_read_kind(k) || (repr_static_read_kind(k) && sb_shadowed_reader(c, recv))) return 0;
   if (!holder_of_node(c, recv, &h) || !h.r.handle) return 0;
-  if (h.kind == HK_CVAR && cvar_may_be_unset(c, h.name)) {
+  if (h.kind == HK_CVAR && cvar_read_checked(c, recv, h.name)) {
     if (h.cid < 0) return 0;
     if (!b) return 1;
     buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, h.name + 2);
@@ -9436,15 +9545,23 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
   buf_printf(b, "%s(", oint_of(t)); emit_expr(c, node, b); buf_puts(b, ")");
 }
 
-/* Is `id`, parentheses around it aside, `x & a`, `x | a` or `x ^ a` with x
+/* The statements of parentheses `id` stands for, the last of them the
+   value: the count, 0 for none. */
+static int cond_paren_body(const NodeTable *nt, int id, const int **pv) {
+  int pb = nt_ref(nt, id, "body"), pn = 0;
+  *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+  return *pv ? pn : 0;
+}
+/* Is `id`, parentheses around it aside (the statements before the last
+   one's value too, `(x = f; x & 1)`), `x & a`, `x | a` or `x ^ a` with x
    a variable whose Integer may be nil, and the operator Integer's own? The
    call, or -1. */
 static int cond_nil_bitop(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
-    int pb = nt_ref(nt, id, "body"), pn = 0;
-    const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    id = pn == 1 ? pv[0] : -1;
+    const int *pv;
+    int pn = cond_paren_body(nt, id, &pv);
+    id = pn >= 1 ? pv[pn - 1] : -1;
   }
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
   Repr r = repr_of(c, id);
@@ -9472,10 +9589,20 @@ void emit_oint_truthy(Compiler *c, int node, TyKind t, Buf *b) {
     const char *nm = nt_str(nt, bo, "name");
     int recv = nt_ref(nt, bo, "receiver"), argc;
     const int *argv = call_args(nt, bo, &argc);
+    /* (the statements the parentheses run before the call, for their effect, first) */
+    int open = 0;
+    for (int p = node; p != bo; open++) {
+      const int *pv;
+      int pn = cond_paren_body(nt, p, &pv);
+      buf_puts(b, "(");
+      for (int i = 0; i < pn - 1; i++) { buf_puts(b, "("); emit_expr_for_effect(c, pv[i], b); buf_puts(b, "), "); }
+      p = pv[pn - 1];
+    }
     buf_puts(b, "(("); emit_oint_expr(c, recv, TY_INT, b); buf_puts(b, ").nil ? ");
     if (nm[0] == '&') { buf_puts(b, "(("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); }
     else emit_cond(c, argv[0], b);
     buf_puts(b, " : (("); emit_expr_for_effect(c, bo, b); buf_puts(b, "), 1))");
+    while (open-- > 0) buf_puts(b, ")");
     return;
   }
   if (repr_has_opt(c, node)) {

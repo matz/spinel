@@ -2355,6 +2355,8 @@ void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b);
 int cvar_mixin_cells(Compiler *c, int k, int mod, int *out, int cap);   /* (analyze_scope.c) */
 int cvar_may_be_unset(Compiler *c, const char *nm);
+int cvar_read_checked(Compiler *c, int id, const char *nm);   /* ...and does read id of it check? */
+int cvar_may_be_missing(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 /* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
@@ -3044,6 +3046,7 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
+int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
 int class_includes_module(Compiler *c, int cid, int mod);
 int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
@@ -3086,6 +3089,13 @@ int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, ch
    compile time. A rest takes its arguments boxed, as a PolyArray: each
    text in argv must be a boxed value then. (codegen_fold.c) */
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b);
+/* The test, to b, under which a call of method mi, of which only the run
+   time tells whether it is there, counts its arguments: a conditional
+   dispatcher's selector, by the arms that run a definition
+   (cplan_disp_count_arms), or a version entry's cells
+   (cplan_count_cells). 0, writing nothing, where the count is always
+   taken. (codegen_call.c) */
+int emit_count_guard_test(Compiler *c, int mi, Buf *b);
 void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b);
 /* Does `given` arguments into m fail its count rule? Then msg holds CRuby's
    ArgumentError message. (codegen_fold.c) */
@@ -3293,13 +3303,15 @@ ViewMark view_mark(void);
    the writer dispatch of that element's store sets it to what it stored
    (masgn_el_back_kind). root_arm names the class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override), else -1: such a method takes no self,
-   or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). */
+   or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). root_split is one past
+   the call whose builtin default follows its root method's (emit_poly_root_split0), 0 for none: every value there is
+   of a class with a builtin method of the name, so the arm reaches no Object method. */
 typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; int at_checked; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; int root_split; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */

@@ -9775,11 +9775,11 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          both 1 and 2**200 typed its parameter sp_Bigint* and then passed it a
          raw sp_int. */
       if (pt == TY_BIGINT && !ar.big && ar.kind != RK_BOXED && ty_is_numeric(at)) {
-        if (!emit_bigint_lit(c, provided, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, provided, out); buf_puts(out, ")"); }
+        emit_bigint_operand(c, provided, out);
         return;
       }
       if (pt == TY_BIGINT && ar.kind == RK_BOXED) {
-        buf_puts(out, "sp_poly_as_bigint("); emit_expr(c, provided, out); buf_puts(out, ")");
+        buf_puts(out, "sp_poly_as_bigint_or_nil("); emit_expr(c, provided, out); buf_puts(out, ")");
         return;
       }
       /* a Float held boxed (promote's `x - 0.5`, an Integer local's
@@ -10157,7 +10157,7 @@ else if (dk == NK_NilNode) {
     case TY_STRING: buf_printf(out, "sp_poly_to_s_or_nil(%s)", dx); break;
     case TY_SYMBOL: buf_printf(out, "(sp_sym)sp_poly_to_i(%s)", dx); break;
     case TY_BOOL: buf_printf(out, "sp_poly_to_i(%s)", dx); break;
-    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint(%s)", dx); break;
+    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint_or_nil(%s)", dx); break;
     default: emit_unbox_text(c, pt, dx, out); break;
     }
     free(db.p);
@@ -10167,7 +10167,7 @@ else if (dk == NK_NilNode) {
      sp_Bigint* slot without it. */
   else if (pt == TY_BIGINT && !repr_of(c, dv).big &&
            ty_is_numeric(repr_as_ty(c, dv))) {
-    if (!emit_bigint_lit(c, dv, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, dv, out); buf_puts(out, ")"); }
+    emit_bigint_operand(c, dv, out);
   }
   /* a number slot that holds its nil beside the value takes the default's
      oint form (a plain default is wrapped as never nil) */
@@ -13008,40 +13008,37 @@ static int rest_required_for(Compiler *c, Scope *m) {
 }
 
 /* Conditional dispatchers forward real arguments, but can still answer
-   no method. Their existing selector decides whether a count error belongs
-   to a live method; otherwise their missing-method arm must run instead. */
+   no method. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  if (!m) return 0;
-  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0)) return 1;
-  /* ...and so do the version entries (Scope.entry) whose else arm raises
-     NoMethodError (ver_els_nomethod) and whose run-time test of a live
-     version the call can make (emit_implied_entry_test), where their
-     parameters are required ones alone: the versions' own count, or the
-     call's (ver_call_arity; its `*r, **k` passes the count on) */
-  if (m->entry == ENTRY_NONE || m->rest_idx >= 0 || m->kwrest_idx >= 0 || m->def_node < 0 ||
-      !nt_int(c->nt, m->def_node, "ver_els_nomethod", 0)) return 0;
-  CplanCells cs;
-  if (!cplan_implied_entry_cells(c, (int)(m - c->scopes), 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
-  /* (each cell a reader kept: the test reads its global) */
-  for (int i = 0; i < cs.n; i++) {
-    HolderRef gh;
-    LocalVar *g = holder_gvar(c, cs.cell[i] + 1, &gh) ? gh.lv : NULL;
-    if (!g || cplan_cell_dropped(c, g)) return 0;
-  }
-  return 1;
+  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
 }
 
-/* Prefix only the check, after argument evaluation: putting the binding
-   inside this guard would leave its held argument temps out of scope. */
-static int g_arity_presence_guarded;   /* (the last check emit_arity_presence wrote was guarded) */
-static void emit_arity_presence(Compiler *c, const Scope *m) {
+/* Does m take its call's arguments one for one, its synthesized parameter
+   names notwithstanding: a version entry, which forwards them to versions
+   that all take the same count; a conditional dispatcher; the method behind
+   a guard's copies (Scope.super_behind), which takes the builtin's
+   parameters as CRuby lists them; a Symbol's proc's method. One rule for the
+   static count (arity_unjudged) and a dispatch's (dispatch_count_judged). */
+static int params_are_call_args(Compiler *c, const Scope *m) {
+  return m->entry || m->super_behind || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m);
+}
+
+/* A method only the run time tells is there -- a conditional dispatcher, by
+   its selector, or a version entry, by its versions' cells and what its
+   else arm finds (emit_count_guard_test) -- raises a count error only where
+   the call reaches a method, as CRuby finds the method before it counts
+   the arguments; otherwise its missing-method arm runs instead, as a
+   private face twin's arm of a private version does. Prefix only the check, after
+   argument evaluation: putting the binding inside this guard would leave its
+   held argument temps out of scope. Whether it guarded the check: the call
+   after it then still runs where no method is live. A check of no program
+   method (m NULL: a super into a builtin's) is never guarded. */
+static int emit_arity_presence(Compiler *c, const Scope *m) {
   Buf live = {0};
-  g_arity_presence_guarded = 0;
-  if (arity_conditional_dispatch(c, m) && emit_implied_entry_test(c, (int)(m - c->scopes), 0, &live)) {
-    buf_printf(g_pre, "if (%s) ", live.p);
-    g_arity_presence_guarded = 1;
-  }
+  int guarded = m && emit_count_guard_test(c, (int)(m - c->scopes), &live);
+  if (guarded) buf_printf(g_pre, "if (%s) ", live.p);
   free(live.p);
+  return guarded;
 }
 
 /* The count check of a call whose positional count only the run time knows
@@ -13105,15 +13102,11 @@ static int bam_variadic_kernel(const Compiler *c, const Scope *m) {
    ArgumentError. One rule for the static count (emit_call_arity_check) and
    the counts a splat leaves to the run time (emit_splat_given_count,
    emit_unreached_splat_count), which judged such a scope's synthesized
-   slots as if they were arguments. A version entry's synthesized
-   parameters are its call's arguments one for one: it forwards them to
-   versions that all take the same count, so that count is judged here.
-   Conditional dispatchers likewise expose real positional arguments; their
-   synthesized names do not exempt callers from the argument contract, and
-   nor do those of the method behind a guard's copies (Scope.super_behind),
-   which takes the builtin's parameters as CRuby lists them. */
+   slots as if they were arguments. The synthesized parameters of a method
+   that takes its call's arguments one for one (params_are_call_args) are
+   judged. */
 static int arity_unjudged(Compiler *c, Scope *m) {
-  if (m->entry || m->super_behind || arity_conditional_dispatch(c, m) || method_is_sym_proc(c, m)) return 0;
+  if (params_are_call_args(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
     if (m->pnames[i] && param_synthesized(m->pnames[i]) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
@@ -13226,7 +13219,9 @@ int arity_count_error(Compiler *c, Scope *m, int given, char *msg, size_t n) {
    dispatch kept its own count, which took keyword parameters for positional
    slots and skipped every keyword hash, so `obj.m(3, 4)` against
    `def m(x, k: 1)` bound silently where `m(3, 4)` raised.
-   call_arity_may_raise asks the same without emitting. */
+   call_arity_may_raise asks the same without emitting. 1 where the call
+   surely raises; a count error guarded by the method's presence
+   (emit_arity_presence) answers 0, as the call still runs where it is not. */
 int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
   int kwh = -1;
@@ -13258,9 +13253,9 @@ int emit_call_arity_check(Compiler *c, Scope *m, int argc, const int *argv) {
        them too: `def r(a, k:)` called `r(**{k: 5})` is given 0. */
     if (arity_count_error(c, m, pos_argc + P.count, msg, sizeof msg)) {
       emit_args_run(c, argv, argc);
-      emit_arity_presence(c, m);
+      int guarded = emit_arity_presence(c, m);
       emit_argument_error(msg);
-      return 1;
+      return !guarded;
     }
   }
   if (arity_unjudged(c, m)) return 0;
@@ -14194,10 +14189,15 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
     }
   }
   if (sp && sp->type == TY_POLY && !ty_is_untyped(set)) {
-    /* a scalar splat element into a poly-widened param: box it */
-    Buf raw; memset(&raw, 0, sizeof raw);
-    emit_array_elem_at(at, tmp, off, &raw);
-    emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
+    /* a scalar splat element into a poly-widened param: box it, an Integer or Float with its nil */
+    if (oint_kind(set) && !gathered)
+      buf_printf(&eb, "%s(sp_%sArray_oget(_t%d, %d))", set == TY_INT ? "sp_box_oint" : "sp_box_ofloat",
+                 set == TY_INT ? "Int" : "Float", tmp, off);
+    else {
+      Buf raw; memset(&raw, 0, sizeof raw);
+      emit_array_elem_at(at, tmp, off, &raw);
+      emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
+    }
   }
   else if (handle) {
     Buf raw; memset(&raw, 0, sizeof raw);
@@ -15137,9 +15137,9 @@ static Scope *dispatch_first_arm(Compiler *c, int call, int cid, const char *nam
    against pm? Not when an argument is forwarded or a block argument, nor
    when a parameter is synthesized (every __-prefixed one, a __bam_
    wrapper's too: a receiver-bound wrapper's first one is its receiver, not
-   an argument). Conditional dispatchers' parameters are real arguments;
-   their count check is guarded by the dispatcher's availability. A Symbol's
-   proc's method's are its call's too (method_is_sym_proc). */
+   an argument), except where they are the call's (params_are_call_args):
+   then the count check is guarded by the method's presence
+   (emit_arity_presence). */
 static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, int argc) {
   const NodeTable *nt = c->nt;
   if (!pm || (!argv && argc)) return 0;
@@ -15147,7 +15147,7 @@ static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, 
     NodeKind ak = nt_kind(nt, argv[k]);
     if (ak == NK_ForwardingArgumentsNode || ak == NK_BlockArgumentNode) return 0;
   }
-  if (arity_conditional_dispatch(c, pm) || method_is_sym_proc(c, pm)) return 1;
+  if (params_are_call_args(c, pm)) return 1;
   for (int i = 0; i < pm->nparams; i++)
     if (pm->pnames[i] && param_synthesized(pm->pnames[i])) return 0;
   return 1;
@@ -16082,29 +16082,10 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
      descendants define is judged in their arms instead (the plan's
      CP_PER_ARM, dispatch_count_misfits) */
   int judged_d = dispatch_count_judged(c, pm, argv, argc);
-  g_arity_presence_guarded = 0;
   if (judged_d && emit_call_arity_check(c, pm, argc, argv)) {
     /* The arity check already ran the arguments and raised into g_pre; the
        dead call below would never run and may be void or expect a pointer
        self (e.g. a value-type initialize). Yield the slot's zero value. */
-    /* (...unless the check holds only where a version of the method is live (emit_arity_presence): where none
-       is, the dispatcher's own arm raises NoMethodError, which a call of it with the parameters' missing values
-       reaches before it reads them) */
-    if (g_arity_presence_guarded && m == pm && !virtual && !pm->yields && !(pm->blk_param && pm->blk_param[0]) &&
-        defcls >= 0 && !comp_ty_value_obj(c, ty_object(cid)) && !reopen_takes_boxed_self(c, defcls) &&
-        selfptr && selfptr[0] && strspn(selfptr, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(selfptr)) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "else (void)%s((sp_%s *)%s", mc_method(c, pm), c->classes[defcls].c_name, selfptr);
-      for (int i = 0; i < pm->nparams; i++) {
-        buf_puts(g_pre, ", ");
-        int dflt = pm->pdefault ? pm->pdefault[i] : -1;
-        if (pm->pdefault) pm->pdefault[i] = -1;
-        emit_arg_or_default(c, pm, i, -1, g_pre);
-        if (pm->pdefault) pm->pdefault[i] = dflt;
-      }
-      buf_puts(g_pre, ");\n");
-    }
-    g_arity_presence_guarded = 0;
     view_unbind(argov_saved_d);
     const char *dv;
     if (!ret_is_void) {
@@ -16533,7 +16514,10 @@ else {
        with Base#succ raising and Gen#succ an Integer) takes the switch
        arm's conversion too; assigned as it was, the C did not build */
     int wrap_o = pf_d < 0 && slot.kind == RK_OPT && m && !method_ret_is_oint(m);
-    if ((pf_d >= 0 || wrap_o) && !ret_is_void) b = &pf_call;
+    /* (so does a private def's face twin, which only raises and so answers nothing, where a subclass's public word
+       opens the def and its value types the call) */
+    int wrap_v = pf_d < 0 && result_id >= 0 && m && method_is_void(m) && cplan_private_face(c, (int)(m - c->scopes));
+    if ((pf_d >= 0 || wrap_o || wrap_v) && !ret_is_void) b = &pf_call;
     /* (the same where the call node, not the dispatch, holds the oint: the
        receiver's class is known and the callee answers plain) */
     int lift_o = pf_d < 0 && !wrap_o && !ret_is_void && oint_kind(ret) && m && !method_ret_is_oint(m) &&

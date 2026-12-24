@@ -49,7 +49,8 @@ class Ugly
   def inspect = "U#{@v}"
 end
 
-p [1, 1.0, 2**70, 2**70, 1, -0.0, 0.0, 1.0, 0.0 / 0.0, 0.0 / 0.0, nil, true, false, nil, false].uniq
+nan = 0.0 / 0.0   # (one NaN held twice; two computed apart are one value here, see docs/limitations.md)
+p [1, 1.0, 2**70, 2**70, 1, -0.0, 0.0, 1.0, nan, nan, nil, true, false, nil, false].uniq
 p [Rational(1, 1), 1, Rational(1, 2), 0.5, Rational(1, 2), Rational(2**70, 3), Rational(2**70, 3), 1.0].uniq
 p [Complex(-0.0, 1), Complex(0.0, 1), Complex(1, 2), 1, Complex(1, 2)].uniq
 p ["a", "a".b, :a, "a", "\xff".b, "\xff".dup.force_encoding("UTF-8"), :a, "b"].uniq

@@ -410,6 +410,7 @@ static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
+static int ie_forward_object;   /* the trace went through a method of Object's */
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
 static struct { int mi, key, val; } *ie_forward_memo;
@@ -543,6 +544,39 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
   return obj >= 0 ? obj : cls_t != -1 ? cls_t : poly;
 }
 
+/* Has a class below cls a method of the name? Read once for a class and a
+   name, and kept while the tables of classes and methods stand. */
+static int ie_answered_below(Compiler *c, int cls, const char *name) {
+  static ANameHash yes, no;
+  static const Compiler *of;
+  static unsigned tgen, sgen, shape;
+  static int ncls, nscp;
+  if (of != c || tgen != comp_table_gen || sgen != comp_scope_index_gen() || shape != comp_class_shape_gen() ||
+      ncls != c->nclasses || nscp != c->nscopes) {
+    ANameHash *sets[2] = { &yes, &no };
+    for (int k = 0; k < 2; k++) {
+      for (int i = 0; i < sets[k]->n; i++) free((char *)sets[k]->key[i]);
+      anh_free(sets[k]); memset(sets[k], 0, sizeof *sets[k]);
+    }
+    of = c; tgen = comp_table_gen; sgen = comp_scope_index_gen(); shape = comp_class_shape_gen();
+    ncls = c->nclasses; nscp = c->nscopes;
+  }
+  char num[16]; snprintf(num, sizeof num, "%d ", cls);
+  size_t nl = strlen(num), l = strlen(name);
+  char *key = sp_xmalloc(nl + l + 1);
+  memcpy(key, num, nl); memcpy(key + nl, name, l + 1);
+  if (anh_has(&yes, key) || anh_has(&no, key)) { int r = anh_has(&yes, key); free(key); return r; }
+  int n = 0, below = 0;
+  const int *r = comp_name_responders_nodep(c, name, 0, &n);
+  if (n >= 0) for (int i = 0; i < n && !below; i++) below = r[2 * i] != cls && is_descendant(c, r[2 * i], cls);
+  else {
+    int nd = 0; const int *ds = comp_descendants(c, cls, &nd);
+    for (int i = 0; i < nd && !below; i++) below = comp_method_in_chain(c, ds[i], name, NULL) >= 0;
+  }
+  anh_add(below ? &yes : &no, key);
+  return below;
+}
+
 static int ie_forward_method(Compiler *c, int call, int cls, int cm, const char *name, int receiverless) {
   if (!name) return -1;
   int mi = cls < 0 ? -1 : call_target(c, call, cls, name, cm ? CT_CMETHOD : 0, NULL);
@@ -551,14 +585,34 @@ static int ie_forward_method(Compiler *c, int call, int cls, int cm, const char 
     mi = call_target(c, call, -1, name, CT_TOP, NULL);
     if (mi >= 0 && c->scopes[mi].class_id >= 0) mi = -1;
   }
+  /* (an object of the program's runs Object's own method last; one of a
+     class below may run its own there, so no one method takes the block) */
+  if (mi < 0 && !cm && cls >= 0 && (mi = an_object_method_reached(c, call, name)) >= 0) {
+    if (ie_answered_below(c, cls, name)) mi = -1;
+    else ie_forward_object = 1;
+  }
   return mi;
 }
 
+/* Has the tree at n a call with no receiver and a block of its own to a
+   method of Object's class t (-1: not known) has none of? Run on t, the
+   call is refused. */
+static int ie_calls_object_block(Compiler *c, int n, int t) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_kind(nt, nt_ref(nt, n, "block")) == NK_BlockNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && !is_instance_eval_family(nm) && (t < 0 || call_target(c, n, t, nm, 0, NULL) < 0) && an_object_method_reached(c, n, nm) >= 0) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ie_calls_object_block(c, ch, t)) return 1;
+  return 0;
+}
 /* A method on `cls` that hands its own block to `X.instance_eval/exec(&blk)`
    runs a call site's literal block with self = X: the class of X, or -1.
    `name` is what call `call` runs on `cls`. *rb is set when X is not the
    method's own self, or a hop on the way hands the block to another. */
-static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
+static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
   int mi = ie_forward_method(c, call, cls, cm, name, receiverless);
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
@@ -566,15 +620,38 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
   /* (memoized as the target and the rebind together, 2 * t + other) */
   int *memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo && *memo != INT_MIN) {
-    if (*memo >= 0) *rb |= *memo & 1;
-    return *memo < 0 ? *memo : *memo >> 1;
+    int val = *memo, *by = ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
+    if (by && *by == 1) ie_forward_object = 1;
+    if (val >= 0) *rb |= val & 1;
+    return val < 0 ? val : val >> 1;
   }
-  int other = 0;
+  int other = 0, object = ie_forward_object;
+  ie_forward_object = 0;
   int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
   if (t == IE_FWD_AMBIG) t = -1;
+  memo = ie_forward_object ? ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) : NULL;
+  if (memo) *memo = 1;
+  ie_forward_object |= object;
   memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo) *memo = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;
+  return t;
+}
+/* ...as the block of call `call` takes it. A block a method of Object's
+   leaves on the receiver of a call that names one runs there untraced, its
+   self boxed; so does one that ie_calls_object_block tells of. */
+static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
+  if (ie_forward_hops > 0) return ie_forward_target_at(c, call, cls, cm, name, receiverless, rb);
+  int other = 0;
+  ie_forward_object = 0;
+  int t = ie_forward_target_at(c, call, cls, cm, name, receiverless, &other);
+  if (t != -1 && ie_forward_object) {
+    int recv = nt_ref(c->nt, call, "receiver"), blk = nt_ref(c->nt, call, "block");
+    int rebound = t >= 0 ? other : ((t <= IE_FWD_POLY ? IE_FWD_POLY : IE_FWD_CLASS) - t) & 1;
+    if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && !rebound) return -1;
+    if (blk >= 0 && ie_calls_object_block(c, ie_block_body(c, blk), t)) return -1;
+  }
+  *rb |= other;
   return t;
 }
 

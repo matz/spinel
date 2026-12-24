@@ -7690,7 +7690,10 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
   const char *unused = (s->class_id >= 0 && !s->is_cmethod &&
                         !c->classes[s->class_id].instantiated)
                        ? "SP_UNUSED " : "";
-  const char *ihint = form == ROOT_CONTEXT_ENTRY ? "inline SP_ALWAYS_INLINE "
+  /* (a held UnboundMethod is told by its function's address, which an inline function has one of per file of a split
+     build: it is written once) */
+  const char *ihint = cplan_fn_compared(c, (int)(s - c->scopes)) ? ""
+                    : form == ROOT_CONTEXT_ENTRY ? "inline SP_ALWAYS_INLINE "
                     : s->is_ext_entry ? ""   /* exported: no inline linkage */
                     : method_noinline_sjlj(c, s) ? "SP_NOINLINE "
                     : method_inline_force(c, s) ? "inline SP_ALWAYS_INLINE "
@@ -12688,8 +12691,9 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
     /* a call whose raise stages self as its receiver (emit_missing_raise) */
     if (cplan_bare_raise_names_self(c, id)) return 1;
     /* a top-level def the run may not have made yet: where it has not, the
-       raise names self (emit_call_inner's cplan_top_def_live_cell_var arm) */
-    if (class_id >= 0 && nm && cplan_top_def_live_cell_var(c, id, nm)) return 1;
+       raise names self (emit_call_inner's cplan_top_def_live arm) */
+    CplanTopLive lv;
+    if (class_id >= 0 && nm && cplan_top_def_live(c, id, nm, &lv)) return 1;
     /* an attr_reader is not a method in the chain -- it reads the ivar
        directly off self, which the body needs captured all the same (#3750) */
     if (nm && call_attr_target(c, id, class_id, nm, CT_ATTR, NULL)) return 1;
@@ -23167,7 +23171,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
 }
 
 /* The class at the root of the program's superclass chain. */
-static int class_chain_root(Compiler *c, int cid) {
+int class_chain_root(Compiler *c, int cid) {
   while (cid >= 0 && c->classes[cid].parent >= 0) cid = c->classes[cid].parent;
   return cid;
 }
@@ -28153,6 +28157,13 @@ static int program_needs_class_machinery(Compiler *c) {
     }
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
+      /* a Method of an object: its thunk takes the call's arguments boxed
+         and unboxes one typed as a class through the bank's checked unbox
+         (sp_poly_unbox_cls), `v.method(:!=).call(v)` */
+      if (nm && sp_streq(nm, "method")) {
+        int mr = nt_ref(nt, i, "receiver");
+        if (mr >= 0 && mr < c->node_cap && ty_is_object(comp_ntype_settled(c, mr))) need = 1;
+      }
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||
                  sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?") ||
                  is_ancestry_list_name(nm) || sp_streq(nm, "superclass") ||
@@ -31804,6 +31815,18 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
        so the generated accessors use plain member access, not manual offsets.
        Ahead of the externs, whose prototypes name a struct passed by value. */
     for (int si = 0; si < cf->n_ffi_structs; si++) {
+      const FfiStruct *st = &cf->ffi_structs[si];
+      if (st->header) {
+        buf_printf(b, "#include <%s>\ntypedef %s sp_ffi_struct_%s_%s;\n",
+                   st->header, st->name, st->mod, st->name);
+        for (int f = 0; f < st->nfields; f++) {
+          const FfiField *field = &st->fields[f];
+          buf_printf(b, "_Static_assert(_Generic(((%s *)0)->%s, %s: 1, default: 0), "
+                        "\"ffi_struct %s.%s type mismatch\");\n",
+                     st->name, field->name, ffi_c_type(field->spec), st->name, field->name);
+        }
+        continue;
+      }
       buf_puts(b, "typedef struct { ");
       for (int f = 0; f < cf->ffi_structs[si].nfields; f++)
         buf_printf(b, "%s %s; ", ffi_c_type(cf->ffi_structs[si].fields[f].spec),
@@ -32204,6 +32227,41 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
   }
 }
 
+/* Does the program call Module#set_temporary_name? */
+static int prog_sets_temporary_name(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    const char *n = nt_str(c->nt, id, "name");
+    if (n && sp_streq(n, "set_temporary_name")) return !an_prog_touches_method(c, n);
+  }
+  return 0;
+}
+
+/* sp_class_temporary_check, which raises for a class a constant has named, and sp_class_set_temporary_name, for a
+   class made by Class.new or Module.new: the name shows until a constant names the class. */
+static void emit_temporary_name_setter(Compiler *c, Buf *b) {
+  for (int set = 0; set < 2; set++) {
+    buf_puts(b, set ? "static sp_Class sp_class_set_temporary_name(sp_Class c, const char *name){"
+                      "name=sp_temporary_name(name);"
+                    : "static sp_Class sp_class_temporary_check(sp_Class c){");
+    emit_rtclass_arm(c, set ? "{if(sp_rtclass_set_temporary_name(c.cls_id,name))return c;}"
+                            : "{if(!sp_rtclass_at(c.cls_id)->name||sp_rtclass_at(c.cls_id)->tmpname)return c;}", b);
+    if (c->has_anonymous_classes) {
+      emit_anon_class_select(c, b, "sp_raise_cls(\"RuntimeError\",\"can't change permanent name\");");
+      for (int i = 0; i < c->nclasses; i++)
+        if (comp_class_anonymous(c, i)) {
+          int lock = set && g_cgp.uses_threads;
+          buf_printf(b, "case %d:%sif(!sp_class_assigned_name_%d||sp_class_temporary_%d){", i,
+                     lock ? "{sp_class_name_lock();" : "", i, i);
+          if (set) buf_printf(b, "sp_class_assigned_name_%d=name;sp_class_temporary_%d=name!=NULL;", i, i);
+          if (lock) buf_puts(b, "sp_class_name_unlock();return c;}sp_class_name_unlock();}break;");
+          else buf_puts(b, "return c;}break;");
+        }
+      buf_puts(b, "default:break;}");
+    }
+    buf_puts(b, "sp_raise_cls(\"RuntimeError\",\"can't change permanent name\");return c;}\n");
+  }
+}
+
 /* sp_class_to_s, the class names the poly render arms print (under g_emit_class_names) */
 static void emit_class_name_rt(Compiler *c, Buf *b) {
   /* sp_class_to_s serves the runtime's SP_TAG_CLASS render arms (sp_poly_puts
@@ -32211,6 +32269,7 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
      program could reach those (user classes, class values, any poly-capable
      slot -- see the render-reach scan); a purely-scalar program skips it. */
   if (g_cgp.emit_class_names) {
+    int temporary_names = prog_sets_temporary_name(c);
     for (int i = 0; i < c->nclasses; i++)
       if (comp_class_anonymous(c, i))
         buf_printf(b, "static const char *sp_class_assigned_name_%d;\n", i);
@@ -32345,19 +32404,38 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
     buf_puts(b, "default:break;} return sp_class_to_s(c); }\n\n");
     if (c->has_anonymous_classes) {
       /* a value carrying a name that is no Class.new class's names nothing */
+      if (temporary_names)
+        for (int i = 0; i < c->nclasses; i++)
+          if (comp_class_anonymous(c, i)) buf_printf(b, "static unsigned char sp_class_temporary_%d;\n", i);
       buf_puts(b, "static void sp_class_assign_name(sp_Class c, const char *name){");
       emit_rtclass_arm(c, "{sp_rtclass_assign_name(c.cls_id,name);return;}", b);
       emit_anon_class_select(c, b, "return;");
       for (int i = 0; i < c->nclasses; i++)
         if (comp_class_anonymous(c, i)) {
           /* the first name stays; with Threads two workers may assign at once */
-          if (g_cgp.uses_threads)
+          if (temporary_names && g_cgp.uses_threads)
+            buf_printf(b, "case %d:{sp_class_name_lock();const char *_e=sp_class_temporary_%d?sp_class_assigned_name_%d:NULL;if(SP_ATOMIC_CAS(&sp_class_assigned_name_%d,&_e,name,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED))sp_class_temporary_%d=0;sp_class_name_unlock();}break;", i, i, i, i, i);
+          else if (temporary_names)
+            buf_printf(b, "case %d:if(!sp_class_assigned_name_%d||sp_class_temporary_%d){sp_class_assigned_name_%d=name;sp_class_temporary_%d=0;}break;", i, i, i, i, i);
+          else if (g_cgp.uses_threads)
             buf_printf(b, "case %d:{const char *_e=NULL;SP_ATOMIC_CAS(&sp_class_assigned_name_%d,&_e,name,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);}break;", i, i);
           else
             buf_printf(b, "case %d:if(!sp_class_assigned_name_%d)sp_class_assigned_name_%d=name;break;", i, i, i);
         }
       buf_puts(b, "default:break;}}\n");
+      /* may a constant path still name the class: it has no name, or a temporary one */
+      buf_puts(b, "static int sp_class_lacks_name(sp_Class c){");
+      if (temporary_names) {
+        emit_rtclass_arm(c, "{sp_RtClass *r=sp_rtclass_at(c.cls_id);return !r->name||r->tmpname;}", b);
+        emit_anon_class_select(c, b, "return !sp_class_name_or_nil(c);");
+        for (int i = 0; i < c->nclasses; i++)
+          if (comp_class_anonymous(c, i))
+            buf_printf(b, "case %d:return !sp_class_assigned_name_%d||sp_class_temporary_%d;", i, i, i);
+        buf_puts(b, "default:break;}");
+      }
+      buf_puts(b, "return !sp_class_name_or_nil(c);}\n");
     }
+    if (temporary_names) emit_temporary_name_setter(c, b);
   }
 }
 

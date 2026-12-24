@@ -216,6 +216,12 @@ int cvar_read_raises(const Compiler *c, int node) {
           k == NK_ClassVariableAndWriteNode) &&
          holder_of_node(c, node, &h) && cvar_holder_unset(c, &h);
 }
+int cvar_read_may_raise(const Compiler *c, int node) {
+  HolderRef h;
+  if (cvar_read_raises(c, node)) return 1;
+  return node >= 0 && nt_kind(c->nt, node) == NK_ClassVariableReadNode && holder_of_node(c, node, &h) &&
+         h.kind == HK_CVAR && cvar_may_be_missing((Compiler *)c, h.name);
+}
 /* The holder alone, its representation left zero: for a caller that wants
    the slot and not how it is stored (the alias widening asks it of every
    aliasing write in every round, and the ivar's nil-byte family walk

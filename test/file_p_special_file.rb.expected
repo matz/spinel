@@ -1,0 +1,10 @@
+.fifo false false true
+.txt true true true
+.link false false true
+.none false false false
+false
+false
+false
+false
+1
+no implicit conversion of nil into String

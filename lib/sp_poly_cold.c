@@ -9157,6 +9157,10 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
 }
 
 sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
+  /* (the containers that ask it, uniq, the set operations and a Struct's
+     members, find the same NaN by its bits, as rb_eql finds it by identity) */
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT && a.v.f != a.v.f && b.v.f != b.v.f)
+    return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
   return sp_eql_strict_inner(a, b, 0);
 }
 

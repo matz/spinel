@@ -6607,6 +6607,10 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
      retrying equality repeats it or bypasses Numeric's identity rule. */
   if (sp_poly_is_user_obj(a) && sp_obj_comparable_hook &&
       sp_obj_comparable_hook(a.cls_id)) return sp_oint_nil();
+  /* two Arrays whose elements sp_poly_arr_cmp found no order for answer nil,
+     as Array#<=> does: their == finds the same NaN equal to itself */
+  if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(a.cls_id) && SP_IS_BUILTIN_ARRAY(b.cls_id))
+    return sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
   if (sp_poly_rb_equal_nan_apart(a, b)) return sp_oint_of(0);

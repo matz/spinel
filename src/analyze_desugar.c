@@ -62741,9 +62741,82 @@ int desugar_builtin_ivars_def(Compiler *c, const char *cn, int d) {
   return 1;
 }
 
+/* The ivar names a Range could be asked for, gathered from the program as
+   written (the rewrite below turns a Range method's read into nil): a read
+   in Range, Object, a module, a top-level def or an instance_eval block, a
+   reflective read, or a call that names an attr reader of one of those.
+   `all` where a name is computed. */
+static struct { BivNames read, attr; int *decl; int ndecl, cap, all; } g_rng_ivar;
+static void rng_ivar_walk(const NodeTable *nt, int node, int counts, int top) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  const char *nm = nt_str(nt, node, "name");
+  if (k == NK_ClassNode) {
+    int cp = nt_ref(nt, node, "constant_path");
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    counts = cn && (sp_streq(cn, "Range") || is_object_root(cn));
+    top = 0;
+  }
+  else if (k == NK_ModuleNode) { counts = 1; top = 0; }
+  else if (k == NK_DefNode && top) counts = 1;
+  else if (counts && nm && (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableOperatorWriteNode ||
+                            k == NK_InstanceVariableAndWriteNode))
+    biv_names_add(&g_rng_ivar.read, nm);
+  else if (k == NK_CallNode && nm) {
+    int used = 0, ac = 0;
+    const char *sn = call_sent_name(nt, node, &used);
+    const int *av = call_args(nt, node, &ac);
+    if (!sn) { if (is_send_family(nm)) g_rng_ivar.all = 1; }
+    else if (sp_streq(sn, "instance_variables")) g_rng_ivar.all = 1;
+    else if (sp_streq(sn, "instance_variable_get") || sp_streq(sn, "instance_variable_defined?") ||
+             sp_streq(sn, "remove_instance_variable")) {
+      const char *iv = used < ac ? vis_arg_name(nt, av[used]) : NULL;
+      if (iv) biv_names_add(&g_rng_ivar.read, iv);
+      else g_rng_ivar.all = 1;
+    }
+    else if (counts && nt_ref(nt, node, "receiver") < 0 &&
+             (sp_streq(sn, "attr_reader") || sp_streq(sn, "attr_accessor") || sp_streq(sn, "attr"))) {
+      for (int i = 0; i < ac; i++) {
+        const char *a = vis_arg_name(nt, av[i]);
+        if (a) biv_names_add(&g_rng_ivar.attr, a);
+        else g_rng_ivar.all = 1;
+        if (g_rng_ivar.ndecl == g_rng_ivar.cap)
+          g_rng_ivar.decl = sp_xrealloc(g_rng_ivar.decl, sizeof(int) * (size_t)(g_rng_ivar.cap += 8));
+        g_rng_ivar.decl[g_rng_ivar.ndecl++] = av[i];
+      }
+      return;
+    }
+    if (sn && (sp_streq(sn, "instance_eval") || sp_streq(sn, "instance_exec") || sp_streq(sn, "class_eval")))
+      counts = 1;
+  }
+  int nr = nt_num_refs(nt, node);
+  for (int i = 0; i < nr; i++) rng_ivar_walk(nt, nt_ref_at(nt, node, i), counts, top);
+  int na = nt_num_arrs(nt, node);
+  for (int i = 0; i < na; i++) {
+    int cnt = 0; const int *ids = nt_arr_at(nt, node, i, &cnt);
+    for (int j = 0; j < cnt; j++) rng_ivar_walk(nt, ids[j], counts, top);
+  }
+}
+static void rng_ivar_gather(const NodeTable *nt) {
+  rng_ivar_walk(nt, nt->root_id, 0, 1);
+  /* a call or a Symbol that names an attr reader reads its ivar */
+  for (int id = 0; g_rng_ivar.attr.n && id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *n = k == NK_CallNode ? call_sent_name(nt, id, NULL) : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (!n || !biv_names_has(&g_rng_ivar.attr, n)) continue;
+    int decl = 0;
+    for (int i = 0; i < g_rng_ivar.ndecl && !decl; i++) decl = g_rng_ivar.decl[i] == id;
+    if (decl) continue;
+    char iv[256]; snprintf(iv, sizeof iv, "@%s", n);
+    biv_names_add(&g_rng_ivar.read, iv);
+  }
+}
+int an_range_ivar_read(const char *iv) { return g_rng_ivar.all || biv_names_has(&g_rng_ivar.read, iv); }
+
 int desugar_builtin_ivars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
+  rng_ivar_gather(nt);
   /* a reflective set on anything but self, or a literal that holds none,
      can reach a builtin value; so can one sent by name */
   for (int id = 0; id < n0; id++)

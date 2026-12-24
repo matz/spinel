@@ -3152,7 +3152,10 @@ static int emit_math_const(const char *s, Buf *b) {
 static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
-    if (ie_nil_ivar_read(c, id)) {
+    /* (a reopened builtin with no struct and no ivar map, as Time's, holds none: the read is nil) */
+    const Scope *rs = comp_scope_of(c, id);
+    int storeless = rs && rs->class_id >= 0 && !rs->is_cmethod && class_is_builtin_reopen(c, rs->class_id);
+    if (storeless || ie_nil_ivar_read(c, id)) {
       TyKind it = repr_as_ty(c, id);
       /* the read's form: its oint where the dispatcher takes one */
       int want_ni = g_oint_read; g_oint_read = 0;

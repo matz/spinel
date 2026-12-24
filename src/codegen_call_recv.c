@@ -13937,6 +13937,9 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       else { buf_printf(b, "sp_time_in_zone_v%s(%s, ", bang, r); emit_boxed(c, argv[0], b); buf_puts(b, ", 1"); }
       buf_puts(b, ")");
     }
+    /* (a plain Time's freeze records nothing yet: only a subclass instance's does) */
+    else if (sp_streq(name, "frozen?") && argc == 0 && g_timesub_view.recv == recv && g_timesub_view.cls >= 0)
+      buf_printf(b, "({ sp_Time *_ft = (sp_Time *)(%s); (sp_bool)(!_ft || sp_gc_is_frozen((void *)_ft)); })", r);
     else if (sp_streq(name, "localtime")) buf_printf(b, "sp_time_localtime_bang(%s)", r);
     else if (is_local_time(name)) buf_printf(b, "sp_time_localtime(%s)", r);
     /* the plain readers: builtin-op rows (builtin_ops.c) */
@@ -14048,7 +14051,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     /* ...and a bound a boxed slot holds (a Time, or nil, or another value) is compared at run time as
        Comparable compares it: clamp takes a nil bound as an open side (sp_num_clamp), between? none */
     else if ((sp_streq(name, "between?") || sp_streq(name, "clamp")) && argc == 2 &&
-             !(sp_streq(name, "between?") && time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
+             !(time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
              (repr_as_ty(c, argv[0]) != TY_TIME || repr_as_ty(c, argv[1]) != TY_TIME) &&
              (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped ||
               repr_of(c, argv[1]).kind == RK_BOXED || repr_of(c, argv[1]).untyped)) {
@@ -14061,7 +14064,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       else buf_printf(b, "sp_poly_between(sp_box_time(_t%d), _t%d, _t%d); })", tt, ta, tb2);
     }
     else if ((sp_streq(name, "between?") || sp_streq(name, "clamp")) && argc == 2 &&
-             !(sp_streq(name, "between?") && time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
+             !(time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
              (repr_as_ty(c, argv[0]) != TY_TIME || repr_as_ty(c, argv[1]) != TY_TIME)) {
       int tt = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; (void)(", tt, r);
@@ -14080,9 +14083,9 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     }
     else if (sp_streq(name, "clamp") && argc == 2) {
       int tt = ++g_tmp, ta = ++g_tmp, tb2 = ++g_tmp;
-      buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; SP_TIME_TMP(_t%d) = ", tt, r, ta); emit_expr(c, argv[0], b);
-      buf_printf(b, "; SP_TIME_TMP(_t%d) = ", tb2); emit_expr(c, argv[1], b);
-      buf_printf(b, "; sp_time_cmp(_t%d, _t%d) < 0 ? _t%d : (sp_time_cmp(_t%d, _t%d) > 0 ? _t%d : _t%d); })",
+      buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; SP_TIME_TMP(_t%d) = (sp_Time *)(", tt, r, ta); emit_expr(c, argv[0], b);
+      buf_printf(b, "); SP_TIME_TMP(_t%d) = (sp_Time *)(", tb2); emit_expr(c, argv[1], b);
+      buf_printf(b, "); sp_time_cmp(_t%d, _t%d) < 0 ? _t%d : (sp_time_cmp(_t%d, _t%d) > 0 ? _t%d : _t%d); })",
                  tt, ta, ta, tt, tb2, tb2, tt);
     }
     else if ((sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||
@@ -19381,6 +19384,11 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       SP_NAME(bstn);
       const char *bst = sp_namef(&bstn, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
       emit_bivar_arm(c, tv, bst, b);
+      /* without the map, a frozen builtin object (a Range) raises too */
+      if (!c->bivar_table)
+        buf_printf(b, " default: if (_t%d.cls_id < 0 && sp_poly_frozen(_t%d)) { const char *_w%d = "
+                      "sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); "
+                      "sp_raise_frozen_obj(_t%d, _w%d); } break;", tv, tv, tv, tv, tv, tv, tv);
       buf_puts(b, " } ");
       emit_class_ivar_arm(c, tv, sym, 's', bst, 1, b);
       /* an immediate, a String, a Time: FrozenError, or refused when it runs */
@@ -20065,6 +20073,7 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   int targ = ++g_tmp;
   buf_printf(&nb, "sp_RbVal _t%d = ", targ);
   emit_boxed(c, arg, &nb);
+  buf_printf(&nb, "; sp_poly_match_operand_chk(_t%d, _t%d, %d)", ta, targ, an_user_defines_method(c, "=~"));
   buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", ta, tmi, ta, targ);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
   else buf_printf(&nb, "); (sp_bool)_t%d.nil; })", tmi);
@@ -20624,6 +20633,17 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
   return 0;
 }
 
+/* `"a" !~ x`, `:a !~ x` with an x that is no String-like operand: `!(x =~ "a")`, which raises */
+static int not_match_no_regex(Compiler *c, const char *name, TyKind rt, int arg) {
+  if (!sp_streq(name, "!~")) return 0;
+  /* (an Array or a Hash has no =~ of its own: the receiver raises) */
+  if (ty_is_array(rt) || ty_is_hash(rt)) return !an_user_defines_method(c, "=~");
+  if (!ty_is_string(rt) && rt != TY_SYMBOL) return 0;
+  TyKind at = repr_as_ty(c, arg);
+  if (ty_is_object(at)) return !an_user_defines_method(c, "=~");
+  return ty_is_numeric(at) || at == TY_SYMBOL || ty_is_array(at) || ty_is_hash(at) || ty_is_range(at) ||
+         (rt == TY_SYMBOL && (at == TY_STRING || at == TY_NIL || at == TY_BOOL || at == TY_POLY));
+}
 /* Post-face / pre-ivar-numeric boxed receiver arms: String 1/2-arg transforms,
    nil-aware to_h/to_r/to_c/rationalize, match/=~//!~, ===, and Encoding#name. */
 static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const char *name,
@@ -20762,7 +20782,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
       if ((argc == 1 || match_at) && (mblk < 0 || mblk_unrun) &&
           !match_arm_user_claimed(c, id, name, rt, argc) &&
           (rt == TY_POLY || ((ty_is_string(rt)) &&
-                             repr_of(c, argv[0]).as_ty == TY_POLY))) {
+                             repr_of(c, argv[0]).as_ty == TY_POLY) || not_match_no_regex(c, name, rt, argv[0]))) {
         if (arm->flag == 2)
           return emit_poly_match_index(c, id, name, recv, argv[0], b);
         if (rt == TY_POLY && argc == 1 && arm->flag == 1 &&
@@ -21858,6 +21878,10 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     else if (kind == 2) buf_printf(&test, "sp_srange_eq(_t%d, _u%d)", t, t);
     else if (fn) buf_printf(&test, "%s(_t%d, _u%d)", fn, t, t);
     else buf_printf(&test, "(_t%d == _u%d)", t, t);
+  }
+  else if (rt == TY_TIME && !is_equal && comp_ty_is_timesub(c, at)) {
+    buf_printf(b, "sp_Time *_u%d = (sp_Time *)(%s); ", t, a);
+    buf_printf(&test, "(_u%d && sp_time_cmp(_t%d, _u%d) == 0)", t, t, t);
   }
   else if (at == TY_POLY && rt == TY_TIME && is_equal) {
     buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);

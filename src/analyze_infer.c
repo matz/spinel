@@ -11030,7 +11030,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (recv >= 0 && argc == 1 &&
       is_bit_op(name) &&
       infer_type(c, recv) == TY_INT && infer_type(c, argv[0]) == TY_BIGINT) { *out = TY_BIGINT; return 1; }
-  if ((sp_streq(name, "match?") || sp_streq(name, "!~")) && recv >= 0) { *out = TY_BOOL; return 1; }
+  if ((sp_streq(name, "match?") || sp_streq(name, "!~")) && recv >= 0) {
+    if (sp_streq(name, "!~") && argc == 1 && ty_is_string(infer_type(c, recv))) an_bop_find_arg(c, id, TY_STRING, name, argc, argv, 0);   /* (codegen reads the row) */
+    *out = TY_BOOL; return 1;
+  }
   if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
     NodeKind rrk = nt_kind(nt, recv), ark = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
     if ((rrk == NK_RegularExpressionNode) ||

@@ -2029,6 +2029,8 @@ sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise);  /* fwd: Kernel#
 sp_ofloat sp_poly_Float_ex(sp_RbVal v, int raise);
 static inline int sp_poly_is_hash_kind(int cls_id);
 const char *sp_poly_inspect(sp_RbVal v);
+/* a builtin handle interpolated: its inspect, or nil's "" */
+static inline const char *sp_poly_handle_to_s(sp_RbVal v) { return v.tag == SP_TAG_NIL ? sp_str_empty : sp_poly_inspect(v); }
 /* the no-match raise of a case/in and a rightward `=>` (lib/sp_poly_cold.c) */
 SP_NORETURN SP_COLD void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err);
 const char *sp_pm_eqq_msg(const char *pat, sp_RbVal v);
@@ -5397,6 +5399,15 @@ static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
       (a.tag == SP_TAG_OBJ && a.cls_id < 0 && a.cls_id != SP_BUILTIN_REGEX && !sp_rbval_is_string(a)))
     sp_raise_poly_nomethod("=~", a);
 }
+/* ...and its operand beside a String or a Symbol: `"a" =~ x` is `x =~ "a"` for one that is no Regexp. own: a class of
+   the program's defines =~, so an object and a class pass */
+static SP_UNUSED void sp_poly_match_operand_chk(sp_RbVal a, sp_RbVal b, int own) {
+  if (!sp_rbval_is_string(a) && a.tag != SP_TAG_SYM) return;
+  if (b.tag == SP_TAG_NIL || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_REGEX)) return;
+  if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) sp_raise_cls("TypeError", "type mismatch: String given");
+  if (own && ((b.tag == SP_TAG_OBJ && b.cls_id >= 0) || b.tag == SP_TAG_CLASS)) return;
+  sp_raise_poly_nomethod("=~", b);
+}
 /* ...for a method called with no argument (`x.size` on a boxed nil): the
    NoMethodError's receiver is the value and its args an empty list, as the
    typed nil receiver's (sp_nil_recv) */
@@ -8475,6 +8486,12 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
 #else
   (void)put; (void)e;   /* only EAGAIN has a rest to write, and such a stdout never gives it */
 #endif
+}
+/* Kernel#putc of a String: its first character, nothing for an empty one */
+static SP_UNUSED void sp_putc_str(const char *s) {
+  if (!s) sp_raise_nil_to_int(0);
+  size_t len = sp_str_byte_len(s);
+  if (len) sp_stdout_put(s, sp_str_putc_len(s, len), 0);
 }
 static SP_O0_INLINE void sp_puts_line(const char *s) {
   sp_stdout_put(s, s ? strlen(s) : 0, 1);

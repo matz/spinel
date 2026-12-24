@@ -17,7 +17,8 @@ class Hook
   def method_missing(name, *) = [:missing, name]
 end
 
-p [5, "s", Sized.new].map { |x| x.size }
+# (Integer#size is the word's bytes: 8, or 4 on a 32-bit build)
+p [5, "s", Sized.new].map { |x| x.size }.then { |a| [a[0] == 1.size, *a.drop(1)] }
 p [1].each.size, [1].each.next, [1].each.send(:size)
 
 def try

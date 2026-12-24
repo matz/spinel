@@ -1851,6 +1851,9 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      module's own binds anything, and an ownerless wrapper's is no class's
      test (bind_runtime_check_owner). */
   const char *own = bind_runtime_check_owner(c, t2, argv[0], ot);
+  /* (an obj proven by its node that a held bind_call reads from its boxed temp: unboxed after the test, as any) */
+  if (!own && cap >= 0 && source > 0 && c->scopes[t2].class_id < 0 && rr0_boxed(c, argv[0]) && !bam_poly_wrapper(c, t2))
+    own = bind_owner_name(c, t2);
   /* a boxed obj bound to a method of a class of the program (an UnboundMethod held in a variable, emit_bind_held):
      the run tests it is an instance of the class or of one under it, and keeps its object pointer as the self */
   int user_own = -1;
@@ -4480,6 +4483,18 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
   return 1;
 }
 
+/* emit_method_bind_target with obj read from its boxed temp _t<to>: one builtin wrapper among several held ones takes
+   an obj of any class, which it unboxes only once the test of its owner passed. */
+static int emit_wrapper_bind_boxed(Compiler *c, const BopCtx *x, Buf *b, int obj, int mi, int capture, int src, int to) {
+  int n0 = g_argov.n;
+  view_bind(obj, "_t%d", to);
+  int vo = view_push(c, obj, TY_POLY);
+  int ok = emit_method_bind_target(c, x, b, mi, capture, src);
+  view_pop(c, vo);
+  view_unbind(n0);
+  return ok;
+}
+
 /* `u.bind(obj)` on a boxed receiver (an UnboundMethod read out of a container): a value that is no UnboundMethod
    has no bind (CRuby's NoMethodError); else the method it holds, told by its function among those the program's
    captures take (cplan_held_methods), binds obj as a typed `bind` of that capture does (emit_method_bind_target:
@@ -4500,16 +4515,50 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
   buf_printf(b, "sp_BoundMethod *_t%d = (sp_BoundMethod *)_t%d.v.p; ", source, tu);
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
+    /* (a singleton method's bind has no typed form to share: the error below) */
+    if (targets[i].singleton_ci) continue;
     buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method(c, &c->scopes[targets[i].mi]), tr);
-    if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture, source)) { buf_erase(b, start, b->len - start); return 0; }
+    int wrapper = c->scopes[targets[i].mi].class_id < 0, to = wrapper ? ++g_tmp : 0;
+    if (wrapper) { buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], to, " ", b); }
+    if (!(wrapper ? emit_wrapper_bind_boxed(c, &x, b, argv[0], targets[i].mi, targets[i].capture, source, to)
+                  : emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture, source))) {
+      buf_erase(b, start, b->len - start);
+      return 0;
+    }
+    if (wrapper) buf_puts(b, "; })");
     buf_puts(b, ";\nelse ");
   }
-  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method or one no arm is made for, is not modeled\"); ");
   if (repr_of(c, id).kind == RK_BOXED) {
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", tr);
     emit_boxed_text(c, TY_METHOD, tt, b);
   } else buf_printf(b, "_t%d", tr);
   buf_puts(b, "; })");
+  return 1;
+}
+
+/* The arm of a held bind_call whose UnboundMethod _t<tu> is builtin wrapper mi's: the wrapper bound to obj, boxed in
+   _t<to>, then called with the rest, its boxed answer to _t<tr>. 0, emitting nothing, where the wrapper has no such bind. */
+int emit_bind_call_wrapper(Compiler *c, int id, int recv, int mi, int capture, int tu, int to, int tr, const int *argv, int argc, Buf *b) {
+  if (repr_of(c, id).kind != RK_BOXED || repr_of(c, recv).kind != RK_BOXED) return 0;
+  size_t start = b->len;
+  int tb = ++g_tmp, src = ++g_tmp;
+  BopCtx x = {0}; x.id = id; x.recv = recv;
+  buf_printf(b, "sp_BoundMethod *_t%d = (sp_BoundMethod *)_t%d.v.p; (void)_t%d; sp_BoundMethod *_t%d = ", src, tu, src, tb);
+  int n0 = g_argov.n;
+  if (!emit_wrapper_bind_boxed(c, &x, b, argv[0], mi, capture, src, to)) { buf_erase(b, start, b->len - start); return 0; }
+  buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d = ", tb, tr);
+  view_bind(recv, "_t%d", tb);
+  int vw = view_push(c, recv, TY_METHOD);
+  Buf pre = {0}, call = {0};
+  Buf *sv_pre = g_pre;
+  g_pre = &pre;
+  emit_call_callable_arms(c, id, &call, c->nt, "call", recv, argc - 1, argv + 1);
+  g_pre = sv_pre;
+  view_pop(c, vw);
+  view_unbind(n0);
+  buf_printf(b, "({ %s%s; });", pre.p ? pre.p : "", call.p ? call.p : "sp_box_nil()");
+  free(pre.p); free(call.p);
   return 1;
 }
 

@@ -17939,6 +17939,78 @@ int desugar_method_call_runtime_name(Compiler *c) {
   return changed;
 }
 
+/* The builtin class `K.instance_method(name)` asks, K a constant the program gives no class of its own; NULL
+   otherwise. *ci is the program's class of the constant (a reopening of the builtin too), -1 for none. */
+const char *dyn_instance_method_class(Compiler *c, int id, int *ci) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  *ci = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv) : -1;
+  const char *kn = *ci >= 0 ? c->classes[*ci].name :
+                   recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  return kn && (*ci < 0 || is_builtin_reopen(kn)) && (core_class_ancestors(kn) || is_builtin_module_name(kn)) ? kn : NULL;
+}
+/* `K.instance_method(name)` by a name only the run gives, K a constant: an arm `K.instance_method(:m)` per name K's
+   instances answer, as desugar_dynamic_method makes a `method`'s. A builtin's names are those the program spells as
+   a literal, and the call's default refuses the rest at run time (emit_dyn_instance_method_miss). */
+static int desugar_dynamic_instance_method(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *ids, n = an_calls_named_if(c, is_instance_method_name, nt->count, &ids), changed = 0;
+  for (int q = 0; q < n; q++) {
+    int id = ids[q], argc = 0, dn = 0, ci;
+    const int *argv = nt_call_args(nt, id, &argc);
+    nt_arr(nt, id, "dyn_send_arms", &dn);
+    if (dn > 0 || argc != 1 || !nt_name_is(nt, id, SYM_INSTANCE_METHOD) || method_sym_arg(c, id) ||
+        nt_ref(nt, id, "block") >= 0 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) continue;
+    const char *bcls = dyn_instance_method_class(c, id, &ci);
+    if ((ci < 0 && !bcls) || (ci >= 0 && call_target(c, id, ci, "instance_method", CT_CMETHOD, NULL) >= 0) ||
+        an_user_defines_method(c, "instance_method")) continue;
+    char **own = NULL;
+    int nown = ci >= 0 ? dsend_receiver_names(c, ci, 0, &own) : 0, cap = nown, kept = 0, ncand = 0, ndef = 0;
+    ANameHash seen; memset(&seen, 0, sizeof seen);
+    for (int k = 0; k < nown; k++) {
+      MethodLookup ml = { .def_class = -1 };
+      if (!anh_has(&seen, own[k]) && (call_target(c, -1, ci, own[k], 0, &ml) >= 0 || ml.kind == ML_ATTR)) {
+        anh_add(&seen, own[k]);
+        own[kept++] = own[k];
+      }
+      else free(own[k]);
+    }
+    nown = kept;
+    /* (a send's candidates leave out the initializers, which a capture takes) */
+    static const char *const inits[] = { "initialize", "initialize_copy" };
+    for (int k = 0; ci >= 0 && k < 2; k++)
+      if (call_target(c, -1, ci, inits[k], 0, NULL) >= 0) dsend_add_name(&own, &nown, &cap, &seen, inits[k]);
+    char **cand = bcls ? dsend_candidates_ex(c, &ncand, &ndef) : NULL;
+    for (int k = 0; k < ncand; k++) {
+      if (builtin_instance_method_known(bcls, cand[k]) || builtin_method_answers(bcls, cand[k], 1)) dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
+      free(cand[k]);
+    }
+    free(cand);
+    /* (a class none of whose names is spelled still has the default: the one method every object has carries it) */
+    if (nown == 0 && (bcls || !comp_class_is_module(c, &c->classes[ci]))) dsend_add_name(&own, &nown, &cap, &seen, "equal?");
+    anh_free(&seen);
+    if (nown > 0) {
+      int base = nt->count, *arms = sp_xmalloc(sizeof(int) * (size_t)nown), recv = nt_ref(nt, id, "receiver");
+      for (int k = 0; k < nown; k++) {
+        int sym = ast_sym(nt, own[k]);
+        nt_node_set_int(nt, sym, "dyn_sym", 1);
+        arms[k] = ast_call(nt, nt_clone_subtree(nt, recv), "instance_method", ast_args(nt, &sym, 1));
+        nt_node_set_str(nt, arms[k], "dyn_name", own[k]);
+        nt_node_set_int(nt, arms[k], "dyn_of", id);
+        comp_sym_intern(c, own[k]);
+      }
+      nt_node_set_arr(nt, id, "dyn_send_arms", arms, nown);
+      free(arms);
+      comp_stamp_nodes_from(c, base, id);
+      changed = 1;
+    }
+    for (int k = 0; k < nown; k++) free(own[k]);
+    free(own);
+  }
+  free(ids);
+  return changed;
+}
+
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -18067,6 +18139,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
 int desugar_dynamic_method(Compiler *c) {
   dsn_memo_begin(c);
   int changed = desugar_dynamic_method_inner(c);
+  changed |= desugar_dynamic_instance_method(c);
   dsn_memo_end(c);
   return changed;
 }

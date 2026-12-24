@@ -61796,6 +61796,19 @@ static void vt_freeze_marks(Compiler *c, int id) {
         c->classes[q2].freeze_observed = 1;
       }
 }
+/* A Data instance is frozen: an ivar write in a method of the class, `initialize` aside, raises, although the
+   program may call no freeze or frozen? of its own */
+static void vt_data_write_marks(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableAndWriteNode &&
+      k != NK_InstanceVariableOperatorWriteNode && k != NK_InstanceVariableTargetNode) return;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || is_initialize_name(s->name)) return;
+  ClassInfo *ci = &c->classes[s->class_id];
+  if (ci->is_data && !ci->freeze_observed)
+    for (int q = 0; q < c->nclasses; q++)
+      if (q == s->class_id || is_descendant(c, q, s->class_id)) c->classes[q].freeze_observed = 1;
+}
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and
      slot may hold nil, from the settled types, ahead of the layout choice
@@ -61861,6 +61874,7 @@ static void an_phase_value_types(Compiler *c) {
      message the object's inspect) */
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) == NK_CallNode) vt_freeze_marks(c, id);
+  for (int id = 0; id < c->nt->count; id++) vt_data_write_marks(c, id);
   /* --ext-class: the host can freeze any object it gets (a script's
      `obj.freeze`), one of a class the list leaves out too, and no call of
      the program tells */

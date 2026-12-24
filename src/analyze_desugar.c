@@ -19119,6 +19119,35 @@ int desugar_argv_global(Compiler *c) {
    NameError ("$$ is a read-only variable"): the node becomes `(value; raise NameError.new(msg, :$$))`, an `||=`
    or `&&=` that writer behind the read's test. $LOAD_PATH and $LOADED_FEATURES and their short names stay
    refused (refuse_readonly_global_write), and so does such a global as a multiple assignment's target. */
+/* An instance variable of a `class << self` body itself, outside its defs, is the singleton class's own, not the
+   class's (`class << self; @v = 99; attr_reader :v; end` reads the class's @v, nil): it is named apart, a name of
+   the hidden form (@__sp_sc_...) no reader of the class's reads. One inside a block is left as written. */
+void desugar_sclass_body_ivars(Compiler *c) {
+  static const NodeKind kinds[] = { NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode,
+                                    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
+                                    NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode };
+  NodeTable *nt = (NodeTable *)c->nt;
+  { int nsc = 0; nt_nodes_of_kind(nt, NK_SingletonClassNode, &nsc); if (nsc == 0) return; }
+  int *par = an_parent_map(nt);
+  if (!par) return;
+  for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || nm[0] != '@' || nm[1] == '@' || !strncmp(nm, "@__sp_", 6)) continue;
+      int q = par[id];
+      while (q >= 0 && nt_kind(nt, q) != NK_DefNode && nt_kind(nt, q) != NK_ClassNode &&
+             nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_SingletonClassNode &&
+             nt_kind(nt, q) != NK_BlockNode && nt_kind(nt, q) != NK_LambdaNode) q = par[q];
+      /* (a block's self may be another's: `define_method(:x) { @v }` reads the class's) */
+      if (q < 0 || nt_kind(nt, q) != NK_SingletonClassNode) continue;
+      int e = nt_ref(nt, q, "expression");
+      if (e < 0 || nt_kind(nt, e) != NK_SelfNode) continue;
+      char buf[512];
+      if (snprintf(buf, sizeof buf, "@__sp_sc_%s", nm + 1) >= (int)sizeof buf) continue;
+      nt_set_str(nt, id, "name", buf);
+    }
+  free(par);
+}
 void desugar_readonly_gvar_write(Compiler *c) {
   static const char *const ro[] = { "$$", "$?", "$!", "$*", "$<", "$FILENAME", "$-W", "$-a", "$-l", "$-p", NULL };
   static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode,

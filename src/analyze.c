@@ -44988,6 +44988,31 @@ static int kwt_time_singleton_def(Compiler *c, LowerCtx *lc, int d) {
   }
   return 0;
 }
+/* Call `id`'s keywords written beside a `**h` (`in: z, **h`) gathered into one
+   `**{in: z, **h}`, which Ruby reads alike and the split below takes: the
+   keyword emitters read the written names alone, and h was never evaluated. */
+static void kwt_gather_keywords(NodeTable *nt, int id) {
+  int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, splats = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return;
+  int kh = av[n - 1];
+  const int *el = nt_arr(nt, kh, "elements", &en);
+  if (en < 2) return;
+  for (int i = 0; i < en; i++) {
+    if (nt_kind(nt, el[i]) == NK_AssocSplatNode) { splats++; continue; }
+    int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return;
+  }
+  if (!splats) return;
+  int *els = sp_xmalloc(sizeof(int) * (size_t)en);
+  memcpy(els, el, sizeof(int) * (size_t)en);
+  int hash = nt_new_node(nt, "HashNode");
+  nt_node_set_arr(nt, hash, "elements", els, en);
+  free(els);
+  int sp = nt_new_node(nt, "AssocSplatNode");
+  nt_node_set_ref(nt, sp, "value", hash);
+  nt_node_set_arr(nt, kh, "elements", &sp, 1);
+}
 /* The kwt_rows row of call `id` when it is `Time.<m>(..., **h)` on the core
    Time class, the `**h` its only keyword operand and each positional a
    leaf or a splat of a local (-1: not one). A program that defines a
@@ -44999,6 +45024,12 @@ static int kwt_row(Compiler *c, LowerCtx *lc, int id) {
   for (int i = 0; nm && kwt_rows[i][0]; i++) if (sp_streq(nm, kwt_rows[i][0])) row = i;
   int r = nt_ref(nt, id, "receiver");
   if (row < 0 || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !kwb_is(nt_str(nt, r, "name"), "Time")) return -1;
+  int first = nt->count;
+  kwt_gather_keywords(nt, id);
+  comp_grow_node_arrays(c);
+  for (int j = first; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+  }
   if (!kwt_leaf_args(nt, id)) return -1;
   for (int i = 0; i < lc->nids; i++)
     if (kwb_is(nt_str(nt, lc->ids[i], "name"), nm) && kwt_time_singleton_def(c, lc, lc->ids[i])) return -1;

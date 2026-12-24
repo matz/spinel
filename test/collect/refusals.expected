@@ -5102,6 +5102,14 @@ spinel: test/reject/string_array_count_false_to_str.rb:7: comparing a String wit
 spinel: test/reject/string_array_count_operand_to_str.rb:8: comparing a String with a value of class Time, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_array_count_operand_to_str.rb [promote] rc=1
 spinel: test/reject/string_array_count_operand_to_str.rb:8: comparing a String with a value of class Time, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_false_only_to_str.rb [default] rc=1
+spinel: test/reject/string_array_include_false_only_to_str.rb:11: comparing a String with a value of class FalseClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_false_only_to_str.rb [promote] rc=1
+spinel: test/reject/string_array_include_false_only_to_str.rb:11: comparing a String with a value of class FalseClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_symbol_later_private.rb [default] rc=1
+spinel: test/reject/string_array_include_symbol_later_private.rb:7: comparing a String with a value of class Symbol, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_symbol_later_private.rb [promote] rc=1
+spinel: test/reject/string_array_include_symbol_later_private.rb:7: comparing a String with a value of class Symbol, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_encode_option_hash.rb [default] rc=1
 spinel: test/reject/string_encode_option_hash.rb:6: String#encode with an option hash known only at run time
 spinel: 1 refusal, nothing written

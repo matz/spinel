@@ -28138,6 +28138,13 @@ static int program_needs_class_machinery(Compiler *c) {
     }
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
+      /* a Method of an object: its thunk takes the call's arguments boxed
+         and unboxes one typed as a class through the bank's checked unbox
+         (sp_poly_unbox_cls), `v.method(:!=).call(v)` */
+      if (nm && sp_streq(nm, "method")) {
+        int mr = nt_ref(nt, i, "receiver");
+        if (mr >= 0 && mr < c->node_cap && ty_is_object(comp_ntype_settled(c, mr))) need = 1;
+      }
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||
                  sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?") ||
                  is_ancestry_list_name(nm) || sp_streq(nm, "superclass") ||

@@ -32221,6 +32221,17 @@ static int ple_leaf(const VpLeaf *leaf, void *ud) {
   if (p->ivars && leaf->kind == VPK_EXPR && nt_kind(p->c->nt, leaf->node) == NK_InstanceVariableReadNode)
     ple_mark_escaped(p->c, leaf->node);
   int lnode = leaf->kind == VPK_EXPR ? ple_self_answer(p->c, leaf->node) : -1;
+  /* (a write's value is the write's: `u = proc { }` or `$g = proc { }` a method
+     answers hands the literal to the caller; not initialize's, whose answer new drops) */
+  NodeKind wk = lnode >= 0 ? nt_kind(p->c->nt, lnode) : NK_NONE;
+  Scope *wsc = wk != NK_NONE ? comp_scope_of(p->c, lnode) : NULL;
+  if (wsc && !wsc->is_cmethod && wsc->name && sp_streq(wsc->name, "initialize")) wk = NK_NONE;
+  if (wk == NK_LocalVariableWriteNode || wk == NK_GlobalVariableWriteNode || wk == NK_InstanceVariableWriteNode ||
+      wk == NK_ClassVariableWriteNode || wk == NK_ConstantWriteNode) {
+    int v = nt_ref(p->c->nt, lnode, "value");
+    if (v >= 0 && v < ple_ntc) for_each_value_position(p->c->nt, v, VP_AND_LEFT | VPS_ALL, ple_leaf, p);
+    return 0;
+  }
   if (leaf->kind != VPK_EXPR ||
       !(nt_kind(p->c->nt, lnode) == NK_LambdaNode || is_proc_create(p->c, lnode))) return 0;
   SP_VEC_ENSURE(p->lit, p->cap, p->nlit + 1, 4);

@@ -16512,9 +16512,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       if (rty->recv >= 0 && demr_recv_ty(c, rty) == TY_PROC) {
         /* the spelling the program wrote, for a NoMethodError on nil */
         nt_node_set_str(nt, id, "written_name", "yield");
-        /* (where the program redefines Proc#call, yield is not it: `[]`
-           runs the proc and sends no `call`) */
-        nt_node_set_str(nt, id, "name", comp_proc_call_redefined(c) ? "[]" : "call");
+        nt_node_set_str(nt, id, "name", "call");
+        /* yield sends neither `call` nor `[]`: a program that redefines
+           either still runs the proc's own body here */
+        nt_mark_builtin_call(nt, id);
         *changed = 1;
       }
       return 1;

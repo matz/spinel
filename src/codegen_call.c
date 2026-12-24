@@ -32042,8 +32042,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      prepended module's, or an alias), that method answers, as in CRuby */
   { int rr = nt_ref(nt, id, "receiver");
     TyKind rrt = rr >= 0 && !nt_safe_nav(nt, id) ? repr_as_ty(c, rr) : TY_UNKNOWN;
-    /* (`yield`, renamed `call` on a Proc, sends no `call`) */
-    if ((rrt == TY_PROC || rrt == TY_CURRY) && !nt_str(nt, id, "written_name") &&
+    /* (`yield`, renamed `call` on a Proc, is marked the builtin's: it sends no `call`) */
+    if ((rrt == TY_PROC || rrt == TY_CURRY) && !cplan_builtin_call(c, id) &&
         emit_call_reopen_arms(c, id, b, nt, nt_str(nt, id, "name"), rr, rrt)) return;
   }
   /* a boxed receiver's `each { }` that splits on its kind answers from

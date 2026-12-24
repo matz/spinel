@@ -8453,7 +8453,15 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(b, "({ const char *_t%d = %s; ", trc, r);
       if (operand_may_allocate(c, argv[0])) buf_printf(b, "SP_GC_ROOT(_t%d); ", trc);
       buf_printf(b, "sp_RbVal _t%d = ", te); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; sp_rbval_is_string(_t%d) && sp_str_eq(sp_rbval_string_bytes(_t%d), _t%d); })", te, te, trc);
+      buf_printf(b, "; _t%d ? sp_rbval_is_string(_t%d) && sp_str_eq(sp_rbval_string_bytes(_t%d), _t%d) : _t%d.tag == SP_TAG_NIL; })",
+                 trc, te, te, trc, te);
+    }
+    /* (nil.eql?(nil): the receiver may hold nil) */
+    else if (a0 == TY_NIL) {
+      int trc = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = %s; (void)(", trc, r);
+      emit_expr_for_effect(c, argv[0], b);
+      buf_printf(b, "); !_t%d; })", trc);
     }
     else { buf_printf(b, "((void)(%s), (void)(", r); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); }
   }

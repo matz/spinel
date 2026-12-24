@@ -6266,7 +6266,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     if (has_nested) { buf_puts(b, "0"); return 1; }
     /* a `Class` / `Class => v` element check is fully static against a typed
        array's element type: a mismatching class can never match. A String
-       element holds nil as NULL, so NilClass can match it. */
+       element holds nil as NULL, and a numeric array nil in a gap, so NilClass can match them. */
     {
       TyKind et2 = ty_array_elem(pt);
       int class_mismatch = 0, prior_effect = 0;
@@ -6284,7 +6284,8 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
           int ck2 = const_node_class_index(c, classpat);
           if (cplan_const_has_custom_eqq(c, classpat)) { prior_effect = 1; continue; }
           if (!prior_effect && cn2 && ty_matches_class(c, et2, cn2, ck2, 0) == 0 &&
-              !(et2 == TY_STRING && sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
+              !((et2 == TY_STRING || ty_is_int_or_float(et2)) && sp_streq(cn2, "NilClass") &&
+                ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
             class_mismatch = 1;
         } else if (subtree_has_side_effect(c, pn2)) {
           prior_effect = 1;
@@ -6581,6 +6582,9 @@ static void emit_pm_elem_bind(Compiler *c, LocalVar *plv, const char *k, TyKind 
     if (is_poly || !g) buf_printf(b, "%s(%s)", oint_unbox(plv->type), gx);
     else buf_printf(b, "%.*sArray_oget(%s", (int)(g - gx), gx, g + 10);
   }
+  /* (a boxed local takes a gap's nil too: under promote, or a local of mixed kinds) */
+  else if (plv && plv->type == TY_POLY && g && (elem == TY_INT || elem == TY_FLOAT))
+    buf_printf(b, "%s(%.*sArray_oget(%s)", elem == TY_INT ? "sp_box_oint" : "sp_box_ofloat", (int)(g - gx), gx, g + 10);
   else if (plv && plv->type == TY_POLY && !is_poly) emit_boxed_src_h(c, elem, 0, gx, b);
   /* (one representation: a handle slot takes the element's handle; a boxed
      Poly element may hold a non-strbuf String, whose bytes must be wrapped

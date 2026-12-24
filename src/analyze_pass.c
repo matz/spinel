@@ -1484,13 +1484,15 @@ static const NodeKind ivn_write_kinds[5] = {
   NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode};
 
 static void ivn_reset(IvnSet *v) {
+  /* (the set's own copies: inherit_members frees and replaces a class's ivar names) */
+  for (int i = 0; i < v->names.n; i++) free((char *)v->names.key[i]);
   anh_free(&v->names); free(v->head); free(v->cls); free(v->next);
   memset(v, 0, sizeof *v);
 }
 
 static void ivn_note(IvnSet *v, const char *nm, int cls) {
   int k = anh_find(&v->names, nm);
-  if (k < 0) { anh_add(&v->names, nm); k = anh_find(&v->names, nm); }
+  if (k < 0) { anh_add(&v->names, sp_xstrdup(nm)); k = anh_find(&v->names, nm); }
   if (k >= v->hcap) {
     int nc = v->hcap ? v->hcap * 2 : 64;
     while (nc <= k) nc *= 2;
@@ -2187,6 +2189,8 @@ static int infer_case_pattern_locals(Compiler *c) {
           const char *lnm = nt_str(nt, el, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
           if (!lv || lv->is_param || lv->is_block_param) continue;
+          /* A numeric array holds nil in a gap, which the element may bind */
+          if (ty_is_num_array(array_scrutinee) && !lv->rbs_seeded) lv->nullable_int = 1;
           /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
              binding is poly -- not int. TY_INT here reinterpreted a boxed
              element's bits and produced garbage. An object scrutinee's elements
@@ -34279,7 +34283,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           else found = km;
         }
         if (several) return changed | block_params_box(c, block) | 2;
-        mi = found;
+        /* (the proc form's yields: it takes its parameters boxed) */
+        int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
+        mi = pfm >= 0 ? pfm : found;
       }
       int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
       /* Class.method { ... }: look up the class method. This is where the

@@ -23268,6 +23268,7 @@ static int ty_is_strsub(Compiler *c, TyKind t) {
    still widen to a boxed value that holds a program class's synchronize,
    whose yield would reach a block of the Mutex's count. */
 static int recv_may_reach_program_method(Compiler *c, int call, TyKind rt, const char *name) {
+  if (nt_int(c->nt, call, "fwd_bi_arm", 0)) return 0;
   int k = -1, own = 0;
   if (ty_is_object(rt)) k = ty_object_class(rt);
   else {
@@ -23424,6 +23425,60 @@ static int fwd_and_not_classes(Compiler *c, int cond, int recv, const int *ks, i
     cond = both;
   }
   return cond;
+}
+
+/* A callable forwarded to each_slice, each_cons or upto on a boxed receiver where Object or Kernel has a method
+   of the program's by the name: a value of a builtin class that has its own takes the builtin, as CRuby's lookup
+   does. The call becomes
+     v.is_a?(Array) || v.is_a?(Hash) || ... ? v.name(args, &pr) : v.name(args, &pr)
+   over the builtin classes that have the name and whose reopening leaves it, the first arm marked to be
+   forwarded past the program's method. Only where the receiver is a variable read. 1 when made. */
+static int fwd_poly_split_on_builtin(Compiler *c, int id, int recv, const char *name) {
+  static const char *const kinds[] = { "Array", "Hash", "Range", "String", "Integer" };
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_int(nt, id, "fwd_bi_arm", 0) || nt_int(nt, id, "fwd_bi_kept", 0) || nt_int(nt, id, "fwd_ary_arm", 0) ||
+      nt_int(nt, id, "fwd_ary_kept", 0) || nt_int(nt, id, "fwd_hash_arm", 0) ||
+      !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) ||
+      !(sp_streq(name, "each_slice") || sp_streq(name, "each_cons") || is_upto_name(name)) ||
+      !cplan_object_method_named(c, name)) return 0;
+  const char *has[sizeof kinds / sizeof *kinds];
+  int nh = 0;
+  for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+    if (!builtin_instance_method_known(kinds[i], name)) continue;
+    int k = comp_builtin_class_named(c, kinds[i]);
+    int mi = k >= 0 ? call_target(c, id, k, name, CT_METHODS, NULL) : -1;
+    if (mi >= 0 && c->scopes[mi].class_id == k) continue;
+    has[nh++] = kinds[i];
+  }
+  if (!nh) return 0;
+  int base = nt->count, call = nt_new_node(nt, "CallNode");
+  fwd_move_call(c, id, call, "IfNode");
+  int arm = nt_clone_subtree(nt, call);
+  nt_node_set_int(nt, arm, "fwd_bi_arm", 1);
+  nt_node_set_int(nt, call, "fwd_bi_kept", 1);
+  int cond = -1;
+  for (int i = 0; i < nh; i++) {
+    int k = nt_new_node(nt, "ConstantReadNode");
+    nt_node_set_str(nt, k, "name", has[i]);
+    nt_node_set_int(nt, k, "root_anchored", 1);
+    int isa = fwd_new_call(nt, nt_clone_subtree(nt, recv), "is_a?", k);
+    nt_mark_builtin_call(nt, isa);
+    if (cond < 0) cond = isa;
+    else {
+      int either = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, either, "left", cond);
+      nt_node_set_ref(nt, either, "right", isa);
+      cond = either;
+    }
+  }
+  int then = ast_stmts(nt, &arm, 1), other = ast_stmts(nt, &call, 1);
+  int els = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, els, "statements", other);
+  nt_node_set_ref(nt, id, "predicate", cond);
+  nt_node_set_ref(nt, id, "statements", then);
+  nt_node_set_ref(nt, id, "subsequent", els);
+  comp_stamp_nodes_from(c, base, id);
+  return 1;
 }
 
 /* A callable forwarded to an Array iterator no Hash has (map!, rindex,
@@ -23988,6 +24043,10 @@ int desugar_value_callable_forwards(Compiler *c) {
       changed = 1;
       continue;
     }
+    if (rt == TY_POLY && !anon && fwd_poly_split_on_builtin(c, id, recv, name)) {
+      changed = 1;
+      continue;
+    }
     TyKind cm_pty[4];
     int cm_arity = fwd_cmethod_runs(c, id, recv, cm_pty);
     int blockless_form = rt == TY_STRING || rt == TY_IO ||
@@ -24057,7 +24116,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
     }
     else if (rt == TY_POLY && fwd_poly_recv_one_param_iter(name) &&
-             (anon || (blockless_form && fwd_blockless_args_ok(nt, id, name) && fwd_own_named_block(c, id, ex) &&
+             (anon || nt_int(nt, id, "fwd_bi_arm", 0) || (blockless_form && fwd_blockless_args_ok(nt, id, name) && fwd_own_named_block(c, id, ex) &&
               !hash_two_value_iter(name) && !recv_may_reach_program_method(c, id, rt, name)) || sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
               sp_streq(name, "each_byte") || sp_streq(name, "each_codepoint"))) {
       /* A poly receiver (`@mutex.synchronize { @items.dup }.each(&)`, a

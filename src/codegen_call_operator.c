@@ -2597,6 +2597,10 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(&pcall, ", "); emit_boxed(c, argv[0], &pcall); buf_puts(&pcall, ")");
       }
       if (ty_is_object(pres)) emit_unbox_text(c, pres, pcall.p ? pcall.p : "sp_box_nil()", b);
+      /* (a class's own operator answers any kind: a String for `column + value`) */
+      else if (ty_is_object(rt) && !ty_is_nil_void_or_unknown(pres) && repr_of(c, id).kind != RK_BOXED)
+        emit_unbox_repr(c, repr_rendered(c, pres, native_handle_wanted(c, id) || repr_native_call_handle(c, id)),
+                        pcall.p ? pcall.p : "sp_box_nil()", b);
       /* The named divisions all answer boxed, while inference gives the call
          whatever class the receiver's own arm promises -- an Integer for
          `div` and for `remainder` on an Integer receiver, a pair for

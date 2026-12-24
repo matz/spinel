@@ -36910,10 +36910,12 @@ static int chk_own_def(Compiler *c, int id, const char *cls, const char *name) {
     any = 1;
     if (!sp_streq(chk_pairs[i][2], "private") && !sp_streq(chk_pairs[i][2], "protected")) shown = 1;
   }
-  if (!shown) return any ? 2 : 0;
-  /* (a bare `private` ahead of it is in the class's own table) */
+  if (!any) return 0;
+  /* (a bare `private` ahead of it, or a later `public :name`, is in the
+     class's own table) */
   int k = comp_class_at_ruby_path(c, cls);
-  return k >= 0 && call_answers(c, id, k, name, 0, NULL) && cplan_method_vis(c, id, k, name, 0, NULL) != SP_VIS_PUBLIC ? 2 : 1;
+  if (k >= 0 && call_answers(c, id, k, name, 0, NULL)) return cplan_method_vis(c, id, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : 2;
+  return shown ? 1 : 2;
 }
 /* Has a value of class cls a public to_str of the program's? The nearest
    def decides: a private one of cls's hides Object's. */

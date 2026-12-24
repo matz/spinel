@@ -34928,7 +34928,7 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
     if (!wi || an > (m[0] == 'w')) return -1;
   }
   if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0 || !m ||
-      an > (wi || sp_streq(m, "find") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
+      an > (wi || sp_streq(m, "find") || sp_streq(m, "rfind") || sp_streq(m, "gsub") || sp_streq(m, "gsub!")) ||
       (an && (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode)) ||
       nt_ref(nt, v, "receiver") < 0 ||
       nt_safe_nav(nt, v)) return -1;

@@ -31978,6 +31978,29 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
    handle takes the receiver's handle, which the temp is
    not: its call is guarded only where the receiver is read again. Answers
    1 when it emitted the call. */
+/* A typed Enumerator's explicit call of a with_index or each_with_index the program made private: CRuby's
+   NoMethodError, after the receiver and the arguments */
+static int emit_private_enum_index(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = view_call_name(c, id);
+  if (recv < 0 || !name || (!sp_streq(name, "with_index") && !sp_streq(name, "each_with_index")) ||
+      nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || repr_as_ty(c, recv) != TY_ENUMERATOR ||
+      g_handle_face_node == id || cplan_builtin_call(c, id))
+    return 0;
+  int ci = comp_core_class(c, CORE_ENUMERATOR);
+  int mi = ci >= 0 ? call_target(c, id, ci, name, 0, NULL) : -1;
+  if (mi < 0 || cplan_reopen_def_public(c, id, mi, name) ||
+      cplan_builtin_reopen_def(c, id, "Enumerator", name, builtin_method_owner("Enumerator", name)) != mi)
+    return 0;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  buf_puts(b, "({ (void)("); emit_expr(c, recv, b); buf_puts(b, "); ");
+  for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr(c, argv[i], b); buf_puts(b, "); "); }
+  buf_printf(b, "sp_raise_nomethod(\"private method '%s' called for an instance of Enumerator\"); %s; })",
+             name, default_value_from_compiler(c, repr_of(c, id).as_ty));
+  return 1;
+}
+
 static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, const char *name, int mi, Buf *b) {
   if (rt == TY_IO) {
     if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) {
@@ -32265,9 +32288,11 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
+  if (emit_private_enum_index(c, id, b)) return;
   /* A reopening owns the name ahead of the builtin arms. */
   CplanReopenArm arm = cplan_reopen_arm(c, id);
-  if (arm.kind != REOPEN_NONE) {
+  /* (under a boxed dispatch's handle face the receiver is typed for the builtin's own arm) */
+  if (arm.kind != REOPEN_NONE && g_handle_face_node != id) {
     int recv = nt_ref(c->nt, id, "receiver");
     if (arm.kind == REOPEN_PRIMITIVE) {
       const char *name = view_call_name(c, id);

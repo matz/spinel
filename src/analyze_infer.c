@@ -8202,8 +8202,8 @@ static void an_bind_line_param(LocalVar *blv) {
 
 /* A runtime handle receiver: Random, ARGF, Dir, Socket::Option and Addrinfo, IO, Time (infer_call_inner's rules, in their order) */
 static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind *out) {
-  /* TY_RANDOM instance methods */
-  if (recv >= 0 && rt == TY_RANDOM) {
+  /* TY_RANDOM instance methods, but a reopening's own */
+  if (recv >= 0 && rt == TY_RANDOM && cplan_handle_reopen_mi(c, (int)id, rt, name) < 0) {
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op) { *out = bop_result(op, rt); return 1; }
     if (sp_streq(name, "rand")) {

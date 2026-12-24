@@ -6712,6 +6712,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
    (`{ |v| pr.call(v) }`); their emitter read a Proc, lambda or Method block
    argument as an empty block, and every value became nil. */
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
+static int fwd_local_may_nil(Compiler *c, int cx);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
 /* `inject(seed, :op) { }` folds by the operator, and its block, written or
@@ -6809,6 +6810,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
       const char *en = nt_str(nt, ex, "name");
       own = es && es->blk_param && en && sp_streq(es->blk_param, en);
       if (own && !reduce) continue;
+      /* (so is a local that may hold that block or a nil, `t = b`: the forward tests it where the call runs) */
+      if (!own && !reduce && fwd_local_may_nil(c, ex)) continue;
     }
 
     int base = nt->count;

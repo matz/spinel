@@ -597,7 +597,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
       else {
         c = sp_c_part(c, 0, a, ad, af);
         const char *q = end;
-        double b2 = sp_c_num(q, &end);
+        double b2 = (*q == '+' || *q == '-') ? sp_c_num(q, &end) : 0.0;
         if (end != q) {
           double bd = 0;
           if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }

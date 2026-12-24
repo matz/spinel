@@ -5756,6 +5756,12 @@ static int forwarding_prot_open(Compiler *c, int id, int at, int cls, int sg) {
   if (comp_class_is_module(c, &c->classes[caller])) return -1;
   return cplan_protected_self_below(c, id, at, cls) ? (rebound ? -1 : 2) : 0;
 }
+/* (cell `$name` equal to v, as its slot holds it: boxed where the promote build widens it, emit_vis_cell_eq) */
+static void forwarding_cell_eq(Compiler *c, const char *cell, int v, char *out, size_t cap) {
+  const LocalVar *g = comp_gvar(c, cell + 1);
+  if (g && repr_slot_kind(c, g) == RK_BOXED) snprintf(out, cap, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", cell + 1, v);
+  else snprintf(out, cap, "gv_%s == %dLL", cell + 1, v);
+}
 static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap,
                                char *pcond, size_t pcap, int *pself) {
   cond[0] = pcond[0] = 0;
@@ -5798,8 +5804,12 @@ static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char 
   char ver[32], vis[32];
   ver_cell_name(cell, ver);
   ver_vis_cell_name(cell, vis);
-  if (priv) snprintf(cond, cap, "(gv_%s == 1LL && gv_%s == %dLL)", ver + 1, vis + 1, SP_VIS_PRIVATE);
-  if (prot) snprintf(pcond, pcap, "(gv_%s == 1LL && gv_%s == %dLL)", ver + 1, vis + 1, SP_VIS_PROTECTED);
+  char made[96], vpriv[96], vprot[96];
+  forwarding_cell_eq(c, ver, 1, made, sizeof made);
+  forwarding_cell_eq(c, vis, SP_VIS_PRIVATE, vpriv, sizeof vpriv);
+  forwarding_cell_eq(c, vis, SP_VIS_PROTECTED, vprot, sizeof vprot);
+  if (priv) snprintf(cond, cap, "(%s && %s)", made, vpriv);
+  if (prot) snprintf(pcond, pcap, "(%s && %s)", made, vprot);
   return 1;
 }
 /* See call_plan.h. */

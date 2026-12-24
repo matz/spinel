@@ -21221,7 +21221,7 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   if (g_vis_skip_call == id || g_prot_guard_id == id || sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
   cplan_call_vis(c, id, 0, &vr);
-  char cond[128], pcond[512];
+  char cond[256], pcond[512];
   /* (the table's answer, the last word's, may be public: a run before it meets a private word's; a class method's
      the same, its receiver a class constant) */
   int cm = vr.kind == CVR_CMETHOD, cm_cls = -1;
@@ -21254,7 +21254,7 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
     emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "}\n");
     buf_puts(&closed, "0");
     free(c1.p); free(p1.p); free(c2.p); free(p2.p);
-    char both[660];
+    char both[800];
     snprintf(both, sizeof both, "(%s || %s)", cond, pcond);
     Buf *sv_pre = g_pre;
     g_pre = &opre;
@@ -21354,7 +21354,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
     g_prot_declared = sv_pd3;
     /* (a word on an inherited method that a run of the call may come before: refused once a private one has run) */
-    char fcond[128], fpcond[512];
+    char fcond[256], fpcond[512];
     int fself = -1;
     int fwd = plain && cplan_forwarding_vis_cond(c, id, k, vnm, fcond, sizeof fcond, fpcond, sizeof fpcond, &fself) &&
               (fself < 0 || forwarding_self_cond(c, id, fself, k, fpcond, sizeof fpcond));

@@ -14794,6 +14794,9 @@ sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
 /* blockless cycle with no count on a boxed receiver: the endless
    Enumerator over the same items. */
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
+/* An argument of Enumerator::Lazy#zip walked as it is read: anything with
+   an #each (sp_poly_lazy_src), and CRuby's TypeError for anything else */
+sp_Enumerator *sp_lazy_zip_src(sp_RbVal v);
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 /* A boxed value against an Integer range: a Float compares as a Float, a

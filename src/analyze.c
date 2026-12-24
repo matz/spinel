@@ -5629,6 +5629,83 @@ static void synth_state_dumps(Compiler *c) {
   }
 }
 
+/* A Hash subclass that writes its own `default`: Hash#[] asks it for a key that is not there, where the builtin's read
+   knows the inner Hash's default alone. `__hash ref`(k) is that read, `key?(k) ? <Hash#[]>(k) : default(k)`, a name no
+   program can write; the class gets it as its `[]` too when no class above writes one. A super of a `[]` a class of
+   the same chain writes, lowered to Hash#[] on self by now, calls it: above such a class too, where a class with no
+   `default` of its own has the builtin's read under the name, for the instances of the class below to replace. */
+static const char HASH_REF_NAME[] = "__hash ref";
+static void synth_hash_ref_def(Compiler *c, int k, const char *name, int asks) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int kr = ast_lvar_read(nt, "k");
+  int body = ast_call_args(nt, nt_new_node(nt, "SelfNode"), "[]", &kr, 1);
+  nt_mark_builtin_call(nt, body);
+  if (asks) {
+    int kh = ast_lvar_read(nt, "k"), kd = ast_lvar_read(nt, "k");
+    int has = ast_call_args(nt, nt_new_node(nt, "SelfNode"), "key?", &kh, 1);
+    nt_mark_builtin_call(nt, has);
+    int dv = ast_call_args(nt, -1, "default", &kd, 1);
+    int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &dv, 1));
+    nt_node_set_ref(nt, ifn, "predicate", has);
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &body, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    body = ifn;
+  }
+  int def = nt_new_node(nt, "DefNode"), params = nt_new_node(nt, "ParametersNode");
+  int req = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, req, "name", "k");
+  nt_node_set_arr(nt, params, "requireds", &req, 1);
+  nt_node_set_str(nt, def, "name", name);
+  nt_node_set_str(nt, def, "synth", "hash");
+  nt_node_set_ref(nt, def, "parameters", params);
+  nt_node_set_ref(nt, def, "body", ast_stmts(nt, &body, 1));
+  synth_def_scope(c, k, name, def, 0);
+}
+/* The Hash#[] reads on self in class k's own `[]`, a super each, given the name */
+static int hash_ref_supers(Compiler *c, int k) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int om = call_target(c, -1, k, "[]", CT_OWN, NULL), nids = 0, found = 0;
+  int *ids = om >= 0 && c->scopes[om].body >= 0 ? nt_subtree_ids(nt, &c->scopes[om].body, 1, &nids) : NULL;
+  for (int q = 0; q < nids; q++) {
+    int an = 0, r = nt_kind(nt, ids[q]) == NK_CallNode ? nt_ref(nt, ids[q], "receiver") : -1;
+    if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !cplan_builtin_call(c, ids[q]) || !sp_streq(nt_str(nt, ids[q], "name"), "[]")) continue;
+    nt_call_args(nt, ids[q], &an);
+    if (an != 1) continue;
+    nt_node_set_str(nt, ids[q], "name", HASH_REF_NAME);
+    nt_clear_builtin_call(nt, ids[q]);
+    found = 1;
+  }
+  free(ids);
+  return found;
+}
+static void synth_hash_default(Compiler *c) {
+  int ncls0 = c->nclasses;
+  enum { HD_OWN = 1, HD_ABOVE = 2, HD_BELOW = 4 };   /* where a `default` is written: in the class, above it, below it */
+  unsigned char *at = sp_xcalloc((size_t)(ncls0 ? ncls0 : 1), 1);
+  int any = 0;
+  for (int k = 0; k < ncls0; k++) {
+    if (is_builtin_reopen(c->classes[k].name) || comp_ary_root(c, k) < 0 || !comp_ary_is_hash(c, k)) continue;
+    if (call_target(c, -1, k, "default", 0, NULL) >= 0) at[k] |= HD_ABOVE;
+    if (call_target(c, -1, k, "default", CT_OWN, NULL) < 0) continue;
+    at[k] |= HD_OWN;
+    any = 1;
+    for (int p = c->classes[k].parent, d = 0; p >= 0 && p < ncls0 && d < ncls0; p = c->classes[p].parent, d++) at[p] |= HD_BELOW;
+  }
+  /* (every super first: a `[]` made here reads the builtin's by itself) */
+  for (int k = 0; any && k < ncls0; k++) {
+    if (!at[k] || is_builtin_reopen(c->classes[k].name) || !hash_ref_supers(c, k)) continue;
+    if (!(at[k] & (HD_OWN | HD_ABOVE))) synth_hash_ref_def(c, k, HASH_REF_NAME, 0);
+  }
+  for (int k = 0; any && k < ncls0; k++) {
+    if (!(at[k] & HD_OWN)) continue;
+    int has_ref = call_target(c, -1, k, "[]", 0, NULL) >= 0;
+    synth_hash_ref_def(c, k, HASH_REF_NAME, 1);
+    if (!has_ref) synth_hash_ref_def(c, k, "[]", 1);
+  }
+  free(at);
+}
+
 /* A bare `super` (or `super()`) with no block of its own, in Struct class
    ci's own each or each_pair, written as Struct's method: the members
    yielded (each_pair the [name, value] pairs) and self, or without a block
@@ -55447,6 +55524,7 @@ static void an_phase_class_structure(Compiler *c) {
 
   AN_STEP_V("synth_state_dumps", synth_state_dumps(c));
   AN_STEP_V("synth_struct_each", synth_struct_each(c));
+  AN_STEP_V("synth_hash_default", synth_hash_default(c));
   AN_STEP_V("synth_enum_to_a", synth_enum_to_a(c));
   AN_STEP_V("synth_to_enum_generators", synth_to_enum_generators(c));
   /* pre-fixpoint: an empty `{}` block-method receiver types as the STR_POLY

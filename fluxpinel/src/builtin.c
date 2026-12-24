@@ -225,6 +225,7 @@ static const struct {
 static int fx_poly_helper(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   for (size_t i = 0; i < sizeof fx_poly_helpers / sizeof fx_poly_helpers[0]; i++) {
     if (strcmp(fx_poly_helpers[i].name, name)) continue;
+    if ((name[0] == 'f' || name[0] == 'c') && fx_is_numeric_obj(r)) return 0;   /* (fx_numeric_core) */
     if (argc == 0 && fx_poly_helpers[i].fn1) { *out = fx_poly_helpers[i].fn1(r); return 1; }
     if (argc == 1 && fx_poly_helpers[i].fn2) { *out = fx_poly_helpers[i].fn2(r, argv[0]); return 1; }
   }

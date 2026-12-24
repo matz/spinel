@@ -3843,8 +3843,22 @@ static sp_RbVal fx_call1(sp_RbVal r, const char *name, sp_RbVal a) { return fx_s
 static const char *const fx_numeric_names[] = {
   "zero?", "nonzero?", "positive?", "negative?", "integer?", "real?", "real", "imaginary", "imag", "finite?", "infinite?",
   "-@", "+@", "abs", "magnitude", "abs2", "to_int", "conj", "conjugate", "rect", "rectangular", "polar", "arg", "angle",
-  "phase", "div", "%", "modulo", "divmod", "remainder", NULL };
+  "phase", "div", "%", "modulo", "divmod", "remainder", "numerator", "denominator", "fdiv", "quo", "floor", "ceil",
+  "round", "truncate", "step", NULL };
 
+/* The Float or the Rational that r converts to, as rb_Float and
+   rb_convert_type raise. */
+static sp_RbVal fx_numeric_to(sp_RbVal r, const char *meth, const char *cls) {
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal x;
+  if (!fx_check_funcall(r, meth, 0, NULL, &x)) sp_raise_cls("TypeError", sp_sprintf("can't convert %s into %s", fx_class_of(r)->name, cls));
+  if (strcmp(sp_poly_class_name(x), cls))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", fx_class_of(r)->name, cls,
+                                         fx_class_of(r)->name, meth, sp_poly_class_name(x)));
+  return x;
+}
+
+static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 /* The methods of Numeric on an object of a subclass that the program
    writes, by the operators of the object, as CRuby's Numeric calls them. */
 static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -3853,6 +3867,27 @@ static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!hit || !fx_is_numeric_obj(r)) return 0;
   const sp_RbVal zero = sp_box_int(0);
   SP_GC_ROOT_RBVAL(r);
+  if (!strcmp(name, "step")) return 0;   /* (src/prelude.rb has it) */
+  /* those of the Float, or of the Rational, that the object converts to */
+  if (!strcmp(name, "floor") || !strcmp(name, "ceil") || !strcmp(name, "round") || !strcmp(name, "truncate")) {
+    const void *kw = L.kwhash;
+    sp_RbVal x = fx_numeric_to(r, "to_f", "Float");
+    L.kwhash = kw;   /* (half: of round) */
+    if (!argc && name[0] == 'f') *out = sp_poly_floor(x);
+    else if (!argc && name[0] == 'c') *out = sp_poly_ceil(x);
+    else return fx_num_prec(x, name, argc, argv, out);
+    return 1;
+  }
+  if (!strcmp(name, "numerator") || !strcmp(name, "denominator") || !strcmp(name, "fdiv") || !strcmp(name, "quo")) {
+    const int two = name[0] == 'f' || name[0] == 'q';
+    if (argc != two) fx_arity_error(argc, two, 0, 0);
+    if (name[0] == 'q' && argv[0].tag == SP_TAG_FLT) { *out = fx_call1(r, "fdiv", argv[0]); return 1; }
+    sp_RbVal x = name[0] == 'f' ? fx_numeric_to(r, "to_f", "Float")
+               : two ? fx_numeric_to(r, "to_r", "Rational") : fx_send(r, "to_r", 0, NULL);
+    SP_GC_ROOT_RBVAL(x);
+    *out = two ? fx_call1(x, "/", argv[0]) : fx_send(x, name, 0, NULL);
+    return 1;
+  }
   int want = !strcmp(name, "div") || !strcmp(name, "%") || !strcmp(name, "modulo") || !strcmp(name, "divmod") || !strcmp(name, "remainder");
   if (argc != want) fx_arity_error(argc, want, 0, 0);
 #define FX_N(s) (!strcmp(name, (s)))

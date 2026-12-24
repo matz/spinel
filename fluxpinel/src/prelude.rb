@@ -492,7 +492,8 @@ class Numeric
       raise TypeError, "0 can't be coerced into #{st.class}" unless st.respond_to?(:>)
       raise ArgumentError, "comparison of #{st.class} with 0 failed"
     end
-    unless lim.nil? || lim.is_a?(Numeric)
+    # (an object of a subclass compares with its own > and <)
+    unless lim.nil? || lim.is_a?(Numeric) || !(self.is_a?(Integer) || self.is_a?(Float) || self.is_a?(Rational))
       raise ArgumentError, "comparison of #{self.class} with #{lim.class} failed"
     end
     raise ArgumentError, "step can't be 0" if st == 0
@@ -502,9 +503,10 @@ class Numeric
        st >= -4611686018427387904 && st <= 4611686018427387903
       lim = nil if (lim > 0) == (st > 0)
     end
-    if self.is_a?(Float) || lim.is_a?(Float) || st.is_a?(Float)
-      b = self.to_f
-      u = st.to_f
+    # an object of a subclass steps to no limit as a Float too
+    if self.is_a?(Float) || lim.is_a?(Float) || st.is_a?(Float) || (lim.nil? && !self.is_a?(Integer))
+      b = Float(self)
+      u = Float(st)
       if lim.nil?
         i = 0
         while true
@@ -512,7 +514,7 @@ class Numeric
           i += 1
         end
       end
-      e = lim.to_f
+      e = Float(lim)
       if u.infinite?
         yield b if u > 0 ? b <= e : b >= e
         return self
@@ -540,12 +542,12 @@ class Numeric
           i += st
         end
       elsif st > 0
-        while i <= lim
+        until i > lim
           yield i
           i += st
         end
       else
-        while i >= lim
+        until i < lim
           yield i
           i += st
         end

@@ -5717,6 +5717,49 @@ static int ver_scope_faced(Compiler *c, int t) {
   }
   return t >= 0 && t < c->nscopes && c->ver_scope_face[t];
 }
+static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap) {
+  ElabForwarding f;
+  int cell = -1, at = cls;
+  /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
+     the method cls reaches is the inherited one the word forwards to) */
+  for (int g = 0; name && c->ver_built && cell < 0 && at >= 0 && at < c->nclasses && g <= c->nclasses; g++) {
+    cell = sg ? elab_cforwarding_cell(c, at, name, &f) : elab_forwarding_cell(c, at, name, &f);
+    if (cell < 0) at = c->classes[at].parent;
+  }
+  if (cell < 0 || f.owner < 0 || f.owner == at || f.vis != SP_VIS_PUBLIC) return 0;
+  int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
+  if (t < 0 || c->scopes[t].class_id != f.owner) return 0;
+  int closes = 0;
+  for (int j = 0; j < f.n; j++) {
+    if (f.words[j].vis == SP_VIS_PROTECTED) return 0;
+    closes |= f.words[j].vis == SP_VIS_PRIVATE;
+  }
+  if (!closes) return 0;
+  /* (a call every run of which comes after the words, each made for sure: the table's answer, the last word's) */
+  ElabWindow w;
+  if (elab_call_window(c, id, &w) == ELAB_YES && !w.post) {
+    int fixed = 1;
+    for (int j = 0; j < f.n && fixed; j++) {
+      int node = f.words[j].node;
+      LoadPoint d = elab_point_of(c, node);
+      fixed = !f.words[j].may && d.region >= 0 && !elab_point_may(c, node) && elab_cmp(d, w.from) == PROG_BEFORE;
+    }
+    if (fixed) return 0;
+  }
+  char ver[32], vis[32];
+  ver_cell_name(cell, ver);
+  ver_vis_cell_name(cell, vis);
+  snprintf(cond, cap, "(gv_%s == 1LL && gv_%s == %dLL)", ver + 1, vis + 1, SP_VIS_PRIVATE);
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_forwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap) {
+  return forwarding_vis_cond(c, id, cls, 0, name, cond, cap);
+}
+/* See call_plan.h. */
+int cplan_cforwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap) {
+  return forwarding_vis_cond(c, id, cls, 1, name, cond, cap);
+}
 int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name) {
   if (!c->ver_built || !cplan_call_enforces_vis(c, id)) return 0;
   MethodLookup ml = { .def_class = -1 };
@@ -33264,7 +33307,7 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
     ElabVersion vs[VER_MAX_ARMS];
     /* Readers can select a prepend before reaching the forwarding
        entry. Place and keep the visibility writes along the full chain. */
-    int nv = forwarding_versions(c, f.cls, f.name, vs);
+    int nv = f.sg ? 0 : forwarding_versions(c, f.cls, f.name, vs);
     if (!keep && nv > 0) ver_need_history_vis(c, f.cls, 0, f.name);
     for (int i = 0; keep && i < nv; i++) {
       ver_cell_name(vs[i].cell, entry);

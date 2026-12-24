@@ -1,6 +1,7 @@
 # Addrinfo#ip_unpack, #ipv6_to_ipv4, #canonname, #getnameinfo, and the sockets
 # #bind, #listen, #connect, #connect_to and #connect_from make
 require "socket"
+require "tmpdir"
 
 def show(label)
   puts "#{label}: #{yield.inspect}"
@@ -9,7 +10,7 @@ rescue StandardError => e
 end
 
 tcp = Addrinfo.tcp("127.0.0.1", 80)
-unix = Addrinfo.unix("/tmp/none.sock")
+unix = Addrinfo.unix("none.sock")
 show("ip_unpack") { tcp.ip_unpack }
 show("ip_unpack v6") { Addrinfo.tcp("::1", 80).ip_unpack }
 show("ip_unpack unix") { unix.ip_unpack }
@@ -54,7 +55,7 @@ udp = Addrinfo.udp("127.0.0.1", 0).bind
 show("bind udp") { [udp.class, udp.local_address.socktype == Socket::SOCK_DGRAM] }
 udp.close
 
-path = "/tmp/spinel_addrinfo_#{Process.pid}.sock"
+path = File.join(Dir.tmpdir, "spinel_addrinfo_#{Process.pid}.sock")
 us = Addrinfo.unix(path).listen(5)
 uc = Addrinfo.unix(path).connect
 show("unix") { [us.class, uc.remote_address.unix_path == path] }
@@ -72,4 +73,4 @@ show("bad keyword") { at.connect(tiemout: 1) }
 show("bad timeout") { at.connect(timeout: "x") }
 show("three arguments") { any.connect_to("127.0.0.1", 1, 2) }
 show("two paths") { unix.family_addrinfo("/a", "/b") }
-show("path") { unix.family_addrinfo("/tmp/second").unix_path }
+show("path") { unix.family_addrinfo("second").unix_path }

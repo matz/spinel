@@ -35,4 +35,4 @@ bad keyword: ArgumentError: unknown keyword: :tiemout
 bad timeout: TypeError: can't convert String into time interval
 three arguments: ArgumentError: IP address needs host and port but 3 arguments given
 two paths: ArgumentError: UNIX socket needs single path argument but 2 arguments given
-path: "/tmp/second"
+path: "second"

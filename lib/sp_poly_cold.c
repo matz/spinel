@@ -22421,7 +22421,7 @@ sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args) {
 }
 void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v) { p = sp_arr_res(p);
   if (!(p.tag == SP_TAG_OBJ && p.v.p && sp_poly_is_array_kind(p.cls_id)))
-    sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(p)));
+    sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_convert_src_name(p)));
   sp_PolyArray *a = sp_poly_to_poly_array(p);
   if (a->len != 2) sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)a->len));
   *k = a->data[0]; *v = a->data[1];

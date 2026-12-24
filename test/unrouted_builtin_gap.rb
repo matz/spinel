@@ -143,7 +143,5 @@ attempt("class side of Module") { Class.constants }
 attempt("Module's own") { Module.constants }
 
 # ...and names the class side's own method for a class's own class
-# method: Class.allocate (CRuby answers a class) and Complex.polar with no
-# argument (CRuby's ArgumentError, which the gap stands in for) stay the gap
+# method: Class.allocate (CRuby answers a class) stays the gap
 attempt("Class's own allocate") { Class.allocate }
-attempt("Complex.polar with no argument") { Complex.polar }

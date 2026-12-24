@@ -18366,8 +18366,8 @@ void emit_wrong_count(Compiler *c, int id, const char *exp, int eval_recv, int g
   if (given < 0) given = wrong_count_argc(c, id);
   buf_puts(b, "({ ");
   wrong_count_operands(c, id, eval_recv, after, b);
-  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
-             given, exp, dv);
+  char msg[96]; arity_exp_message(msg, sizeof msg, given, exp);
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); %s; })", msg, dv);
   /* the call never answers, so its value is no copy of anything */
 }
 /* The same raise for a super's count arm, whose slot the inference leaves
@@ -18388,7 +18388,8 @@ void emit_wrong_count_value(Compiler *c, int id, const char *exp, int given, con
   buf_puts(b, "(sp_raise_cls(\"ArgumentError\", ");
   if (body) { buf_puts(b, "({ "); buf_puts(b, ops.p); }
   free(ops.p);
-  buf_printf(b, "\"wrong number of arguments (given %d, expected %s)\"%s), %s)", given, exp, body ? "; })" : "", dv);
+  char msg[96]; arity_exp_message(msg, sizeof msg, given, exp);
+  buf_printf(b, "\"%s\"%s), %s)", msg, body ? "; })" : "", dv);
 }
 
 /* One binding's call over the gathered arguments `_t<ta>`: each fixed slot
@@ -18886,8 +18887,8 @@ static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
     /* the arguments are not evaluated first, as CRuby does: rendered here,
        their own hoisted statements would run on the dispatch path too */
     buf_puts(g_pre, ") { ");
-    buf_printf(g_pre, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); }\n",
-               argc, exps[q]);
+    char msg[96]; arity_exp_message(msg, sizeof msg, argc, exps[q]);
+    buf_printf(g_pre, "sp_raise_cls(\"ArgumentError\", \"%s\"); }\n", msg);
     if (q + 1 < n) emit_indent(g_pre, g_indent);
   }
   view_bind_temp(recv, tv);

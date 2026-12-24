@@ -9782,6 +9782,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         int iv2 = comp_ivar_index(ci2, tiv[ti]);
         if (iv2 < 0) continue;
         TyKind tvt = (TyKind)vt;
+        /* (a boxed ivar handed out by its reader, `x.v << "s"`: its Arrays
+           take the value where they are built, as a push through `@v` does) */
+        if (ci2->ivar_types[iv2] == TY_POLY && is_push && !concat_scalar && push_widens_arrays(nt, id, (TyKind)vt))
+          changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, tcls[ti], tiv[ti], (TyKind)vt);
         if (is_push) {
           /* Only an ARRAY slot takes element evidence from a push: `q.push(1)`
              on a Queue attribute is not an array fill. The slot must say it is
@@ -9810,7 +9814,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         TyKind tbefore = *tslot;
         /* A boxed value is exempt, as it is for an array element: the typed
            setter converts it at run time (#651). */
-        if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) tvt = ty_hash_val(tbefore);
+        /* (one of a kind it cannot be, or of any, by what the value is, is
+           evidence as it is for a local's Hash: `r.data["k"] = y(x) { }`
+           with an Array) */
+        if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) {
+          int fit = 0, how = vnode >= 0 && !is_splice ? boxed_store_of(c, vnode, &fit) : BOXED_STORE_NONE;
+          if (!(how == BOXED_STORE_ANY || (how == BOXED_STORE_KIND && vk_scalar_type(fit) != ty_hash_val(tbefore) &&
+                                           vk_scalar_type(fit) != TY_NIL)))
+            tvt = ty_hash_val(tbefore);
+        }
         /* (except a boxed value stored into an Array, which may be of any
            kind: it widens the Array, as it does a local's) */
         if (!is_push && boxed_st_widens(c, &bx, tbefore)) tvt = TY_POLY_ARRAY;
@@ -20842,6 +20854,11 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     Scope *sc = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->rbs_seeded) return 0;
+    /* (a tap's block parameter is its receiver, `x.tap { |t| u = t }`) */
+    if (lv->is_block_param) {
+      int tr = tap_param_recv(c, v);
+      if (tr >= 0) return widen_boxed_array_sources(c, tr, elem, depth + 1);
+    }
     /* every read of the local walks the same: keyed by the local, not by
        the read, which a function of W writes copying one local into
        another reads W times */

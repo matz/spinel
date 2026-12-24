@@ -35868,6 +35868,15 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
         return pi < an && !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
                index_gap_past_len(c, av[pi], k, depth + 1);
       } }
+    /* (a builtin's Array that a String or a Range spells out, `s.bytes`,
+       `(1..n).to_a`: its length is the receiver's, which nothing here
+       knows, so a literal index past 0 can miss it) */
+    if (rr >= 0 && nt_ref(nt, recv, "arguments") < 0 && cplan_user(c, recv).mi < 0) {
+      const char *bn = nt_str(nt, recv, "name");
+      static const char *const SPELL[] = { "bytes", "chars", "codepoints", "to_a", "entries", NULL };
+      TyKind rt = comp_ntype(c, rr);
+      if (bn && str_in(bn, SPELL) && (rt == TY_STRING || ty_is_range(rt))) return 1;
+    }
     /* (a reader: `def v = @v`) */
     if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
     int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
@@ -36496,6 +36505,7 @@ int elem_nil_reach_expr(Compiler *c, int v) { return elem_slots_d(c, v, 0, 0, re
    as one a nil reaches. Only a program with such a mutation marks any
    (boxed_nil_store), and the mark asks only the proved loop read. */
 typedef struct { Compiler *c; int changed, depth; } BoxMark;
+static int nie_boxed_store;   /* (boxed_nil_store) */
 static int mark_boxed_value_d(Compiler *c, int v, int depth);
 static int box_mark_leaf(const VpLeaf *leaf, void *ud) {
   BoxMark *m = (BoxMark *)ud;
@@ -36514,7 +36524,7 @@ static int box_mark_leaf(const VpLeaf *leaf, void *ud) {
   }
   /* the value is an array, or another name of one (`xs.each { break a }`,
      `a.tap { }`): every array it can be */
-  m->changed |= mark_elem_slot(m->c, leaf->node, NIE_STORED | NIE_REACH);
+  m->changed |= mark_elem_slot(m->c, leaf->node, NIE_STORED | NIE_REACH | (nie_boxed_store > 1 ? NIE_MARKED | NIE_GAP : 0));
   return 0;
 }
 static int mark_boxed_value_d(Compiler *c, int v, int depth) {
@@ -36525,15 +36535,21 @@ static int mark_boxed_value_d(Compiler *c, int v, int depth) {
 static int mark_boxed_value(Compiler *c, int v) { return mark_boxed_value_d(c, v, 0); }
 /* Does the program mutate a boxed receiver in a way that can store a nil
    element (a typed Array behind the box takes it)? Asked once a round of
-   mark_nullable_int_locals, into nie_boxed_store. */
-static int nie_boxed_store;
+   mark_nullable_int_locals, into nie_boxed_store: 2 when one is shown to
+   store a nil (nullable_elem_gap_shown: a nil-able value, a write past the
+   end), which then types the elements read out of every array a box can
+   hold, else 1 when one can. */
 static int boxed_nil_store(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int any = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
-    if (r >= 0 && infer_type(c, r) == TY_POLY && nullable_elem_mutation(c, id)) return 1;
+    if (r >= 0 && infer_type(c, r) == TY_POLY && nullable_elem_mutation(c, id)) {
+      if (nullable_elem_gap_shown(c, id)) return 2;
+      any = 1;
+    }
   }
-  return 0;
+  return any;
 }
 static int is_poly_container(TyKind t) {
   return t == TY_POLY_ARRAY || t == TY_SYM_POLY_HASH || t == TY_STR_POLY_HASH || t == TY_POLY_POLY_HASH;

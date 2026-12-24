@@ -62195,6 +62195,220 @@ static int an_hash_reshaped(Compiler *c, const NodeTypes *settled, const NodeTyp
   }
   return 0;
 }
+/* A Bignum slot holds its nil as NULL, which the Bignum methods read as a value. A slot an Integer that can be
+   nil flows into is boxed instead, as a local joining nil and a Bignum is. 1 when a slot changed. */
+/* a written nil is typed with the Bignum where it is written; an Integer's nil is not. Under promote an
+   Integer that can be nil is boxed already */
+static int nil_int_source(Compiler *c, int v) {
+  TyKind t = infer_type(c, v);
+  return t != TY_NIL && (nullable_int_value(c, v) || (g_promote_mode && t == TY_POLY));
+}
+static int widen_nil_bignum_local(LocalVar *p) {
+  if (!p || p->type != TY_BIGINT || p->rbs_seeded) return 0;
+  lv_set_type(p, TY_POLY);
+  return 1;
+}
+static int widen_nil_bignum_ivar(ClassInfo *ci, int iv) {
+  if (iv < 0 || ci->ivar_types[iv] != TY_BIGINT) return 0;
+  ivar_set_type(ci, iv, TY_POLY);
+  return 1;
+}
+/* the slot of member or attribute `name` of class ci */
+static int widen_nil_bignum_named(Compiler *c, int ci, const char *name, int v) {
+  if (ci < 0 || !name || v < 0 || !nil_int_source(c, v)) return 0;
+  const char *ivn = ivar_name_of(name);
+  return widen_nil_bignum_ivar(&c->classes[ci], comp_ivar_index(&c->classes[ci], ivn));
+}
+/* The arguments of call id that bind parameters of m */
+/* The elements of a splatted Array literal that is written out, which bind one by one; 0 when the splat's
+   values are known only as the run goes */
+static int splat_written_out(const NodeTable *nt, int x, int *n, const int **els) {
+  if (x < 0 || nt_kind(nt, x) != NK_ArrayNode) return 0;
+  *els = nt_arr(nt, x, "elements", n);
+  for (int e = 0; *els && e < *n; e++) if (nt_kind(nt, (*els)[e]) == NK_SplatNode) return 0;
+  return *els != NULL;
+}
+/* The arguments of call id that bind parameters of m */
+static int widen_nil_bignum_args(Compiler *c, Scope *m, int an, const int *av) {
+  const NodeTable *nt = c->nt;
+  int changed = 0, at = 0;
+  for (int i = 0; i < an; i++) {
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int en = 0; const int *els = nt_arr(nt, av[i], "elements", &en);
+      for (int e = 0; e < en; e++) {
+        if (nt_kind(nt, els[e]) == NK_AssocSplatNode) {
+          /* (`**h`: any keyword can come from it) */
+          for (int p = 0; p < m->nparams; p++)
+            if (m->pnames[p]) changed |= widen_nil_bignum_local(scope_local(m, m->pnames[p]));
+        }
+        if (nt_kind(nt, els[e]) != NK_AssocNode) continue;
+        const char *kn = nt_str(nt, nt_ref(nt, els[e], "key"), "value");
+        int v = nt_ref(nt, els[e], "value");
+        if (kn && nil_int_source(c, v)) changed |= widen_nil_bignum_local(scope_local(m, kn));
+      }
+      continue;
+    }
+    if (nt_kind(nt, av[i]) == NK_SplatNode) {
+      int n = 0; const int *els = NULL;
+      if (splat_written_out(nt, nt_ref(nt, av[i], "expression"), &n, &els)) {
+        for (int e = 0; e < n; e++, at++)
+          if (at < m->nparams && m->pnames[at] && nil_int_source(c, els[e]))
+            changed |= widen_nil_bignum_local(scope_local(m, m->pnames[at]));
+        continue;
+      }
+      for (int p = at; p < m->nparams; p++)
+        if (m->pnames[p]) changed |= widen_nil_bignum_local(scope_local(m, m->pnames[p]));
+      break;
+    }
+    if (at < m->nparams && m->pnames[at] && nil_int_source(c, av[i]))
+      changed |= widen_nil_bignum_local(scope_local(m, m->pnames[at]));
+    at++;
+  }
+  return changed;
+}
+static int widen_nil_bignum_member(ClassInfo *ci, int i) {
+  return i >= 0 && i < ci->nmembers && widen_nil_bignum_ivar(ci, comp_ivar_index(ci, ci->ivars[i]));
+}
+static int widen_nil_bignum_members(ClassInfo *ci) {
+  int changed = 0;
+  for (int i = 0; i < ci->nmembers; i++) changed |= widen_nil_bignum_member(ci, i);
+  return changed;
+}
+/* The arguments of a Struct or Data constructor of class ci */
+static int widen_nil_bignum_ctor(Compiler *c, int ci, int an, const int *av) {
+  const NodeTable *nt = c->nt;
+  ClassInfo *k = &c->classes[ci];
+  int changed = 0, at = 0;
+  for (int i = 0; i < an; i++) {
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int en = 0; const int *els = nt_arr(nt, av[i], "elements", &en);
+      for (int e = 0; e < en; e++) {
+        if (nt_kind(nt, els[e]) == NK_AssocSplatNode) changed |= widen_nil_bignum_members(k);
+        if (nt_kind(nt, els[e]) == NK_AssocNode)
+          changed |= widen_nil_bignum_named(c, ci, nt_str(nt, nt_ref(nt, els[e], "key"), "value"),
+                                            nt_ref(nt, els[e], "value"));
+      }
+      continue;
+    }
+    if (nt_kind(nt, av[i]) == NK_SplatNode) {
+      int n = 0; const int *els = NULL;
+      if (splat_written_out(nt, nt_ref(nt, av[i], "expression"), &n, &els)) {
+        for (int e = 0; e < n; e++, at++)
+          if (nil_int_source(c, els[e])) changed |= widen_nil_bignum_member(k, at);
+        continue;
+      }
+      for (int m = at; m < k->nmembers; m++) changed |= widen_nil_bignum_member(k, m);
+      break;
+    }
+    if (nil_int_source(c, av[i])) changed |= widen_nil_bignum_member(k, at);
+    at++;
+  }
+  /* (a member the call leaves out is nil) */
+  for (; at < k->nmembers && an > 0 && nt_kind(nt, av[an - 1]) != NK_KeywordHashNode &&
+         nt_kind(nt, av[an - 1]) != NK_SplatNode; at++)
+    changed |= widen_nil_bignum_member(k, at);
+  return changed;
+}
+/* `s[key] = v` on a Struct of class ci: the member a literal key names, any member otherwise */
+static int widen_nil_bignum_aset(Compiler *c, int ci, int key, int v) {
+  const NodeTable *nt = c->nt;
+  ClassInfo *k = &c->classes[ci];
+  if (!k->is_struct || !nil_int_source(c, v)) return 0;
+  NodeKind kk = nt_kind(nt, key);
+  if (kk == NK_SymbolNode) return widen_nil_bignum_named(c, ci, nt_str(nt, key, "value"), v);
+  if (kk == NK_StringNode) return widen_nil_bignum_named(c, ci, nt_str(nt, key, "content"), v);
+  if (kk == NK_IntegerNode) {
+    long long at = nt_int(nt, key, "value", 0);
+    return widen_nil_bignum_member(k, (int)(at < 0 ? at + k->nmembers : at));
+  }
+  return widen_nil_bignum_members(k);
+}
+
+/* Is any instance variable, parameter or local typed Bignum? Without one there is no slot to box */
+static int has_bignum_slot(const Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].nivars; i++)
+      if (c->classes[k].ivar_types[i] == TY_BIGINT) return 1;
+  for (int s = 0; s < c->nscopes; s++)
+    for (int i = 0; i < c->scopes[s].nlocals; i++)
+      if (c->scopes[s].locals[i].type == TY_BIGINT) return 1;
+  return 0;
+}
+/* `Struct` or `Data` written out, whose `new` defines a class */
+static int is_record_base(const NodeTable *nt, int n) {
+  const char *nm = nt_kind(nt, n) == NK_ConstantReadNode ? nt_str(nt, n, "name") : NULL;
+  return nm && (sp_streq(nm, "Struct") || sp_streq(nm, "Data"));
+}
+/* The Struct and Data classes with a Bignum member: the ones a class held in a value can box */
+static int bignum_record_classes(const Compiler *c, int **out) {
+  int n = 0;
+  *out = sp_xrealloc(NULL, sizeof **out * (size_t)(c->nclasses + 1));
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if ((!ci->is_struct && !ci->is_data) || !ci->instantiated) continue;
+    for (int i = 0; i < ci->nivars; i++)
+      if (ci->ivar_types[i] == TY_BIGINT) { (*out)[n++] = k; break; }
+  }
+  return n;
+}
+static int widen_nil_bignum_slots(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  if (!has_bignum_slot(c)) return 0;
+  int *recs = NULL, nrecs = bignum_record_classes(c, &recs);
+  static const NodeKind wk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableAndWriteNode,
+                                 NK_InstanceVariableOrWriteNode };
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, wk[q], id) {
+      int v = nt_ref(nt, id, "value");
+      const char *nm = nt_str(nt, id, "name");
+      if (v < 0 || !nm || !nil_int_source(c, v)) continue;
+      int cl[64], ncl = ivar_node_classes(c, id, cl, 64, NULL, NULL);
+      for (int k = 0; k < ncl; k++)
+        changed |= widen_nil_bignum_ivar(&c->classes[cl[k]], comp_ivar_index(&c->classes[cl[k]], nm));
+    }
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *m = &c->scopes[mi];
+    for (int p = 0; m->pdefault && p < m->nparams; p++)
+      if (m->pnames[p] && m->pdefault[p] >= 0 && nil_int_source(c, m->pdefault[p]))
+        changed |= widen_nil_bignum_local(scope_local(m, m->pnames[p]));
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an; const int *av = nt_call_args(nt, id, &an);
+    const char *nm = nt_str(nt, id, "name");
+    if (an <= 0 || !av || !nm) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+    int builds = recv >= 0 && (is_new_name(nm) || sp_streq(nm, "[]"));
+    int ci = builds && nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv) : -1;
+    /* (`new` or `self.new` in a class method builds the method's class) */
+    if (is_new_name(nm) && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
+      Scope *cs = comp_scope_of(c, id);
+      if (cs && cs->is_cmethod) ci = cs->class_id;
+    }
+    if (ci < 0 && ty_is_object(rt) && sp_streq(nm, "with")) ci = ty_object_class(rt);
+    if (ci >= 0 && (c->classes[ci].is_struct || c->classes[ci].is_data))
+      changed |= widen_nil_bignum_ctor(c, ci, an, av);
+    else if (ci < 0 && builds && (rt == TY_CLASS || rt == TY_POLY) && !is_record_base(nt, recv))
+      /* (a class held in a value: each Struct or Data it can be) */
+      for (int k = 0; k < nrecs; k++)
+        if (cplan_new_arm_class(c, recv, recs[k]))
+          changed |= widen_nil_bignum_ctor(c, recs[k], an, av);
+    if (ty_is_object(rt)) {
+
+      int rc = ty_object_class(rt);
+      const char *base = setter_base(nm);
+      if (base && an == 1) changed |= widen_nil_bignum_named(c, rc, base, av[0]);
+      if (sp_streq(nm, "[]=") && an == 2) changed |= widen_nil_bignum_aset(c, rc, av[0], av[1]);
+    }
+    int ent[CPT_MAX], ne = cplan_entries(c, id, ent, CPT_MAX);
+    for (int j = 0; j < ne; j++)
+      if (ent[j] >= 0) changed |= widen_nil_bignum_args(c, &c->scopes[ent[j]], an, av);
+  }
+  free(recs);
+  return changed;
+}
+
 /* The nullable marks settle after every slot has (the reconcile check
    reads them again): a Hash built from a nullable number turns poly-valued
    only here (infer_type), as one built from the Integers promote widens
@@ -62223,7 +62437,9 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
   sync_captured_nullable(c);
   infer_memo_boundary();
   int opened = !open0 && an_program_makes_open_range(c);
-  if (!opened && !an_hash_reshaped(c, &settled, calls)) { free(settled.ty); return; }
+  int boxed = widen_nil_bignum_slots(c);
+  c->an.nil_bignum_boxed = boxed;
+  if (!opened && !boxed && !an_hash_reshaped(c, &settled, calls)) { free(settled.ty); return; }
   c->an.ret_no_new_poly = 4;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   for (int iter = 0; iter < rc.cap; iter++) {

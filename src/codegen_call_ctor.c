@@ -3727,6 +3727,13 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
     else emit_expr(c, vnode, mv);
   }
   else if (ivt == TY_POLY && repr_of(c, vnode).kind != RK_BOXED) emit_boxed(c, vnode, mv);
+  /* a member another construction gives a Bignum: an Integer is promoted,
+     and a nil stays nil */
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind == RK_BOXED) {
+    buf_puts(mv, "sp_poly_as_bigint_or_nil("); emit_expr(c, vnode, mv); buf_puts(mv, ")");
+  }
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind != RK_BOXED && !repr_of(c, vnode).big &&
+           ty_is_numeric(repr_as_ty(c, vnode))) emit_bigint_operand(c, vnode, mv);
   /* a String member a mutation reaches through another name: the handle */
   else if (ivt_h && repr_of(c, vnode).kind != RK_BOXED)
     emit_strbuf_ivar_store(c, vnode, mv);

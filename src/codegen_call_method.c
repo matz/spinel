@@ -3024,7 +3024,8 @@ static int g_nil_eqq_node = -1;
 /* The operand count of the program's own method a __bam_ wrapper calls on a builtin receiver, where the method
    requires all of them: another count is CRuby's ArgumentError. -1 where that is not known. */
 static int bam_required_count(Compiler *c, int recv, int target) {
-  const char *cn = recv >= 0 ? conv_wrong_cls_name(repr_as_ty(c, recv)) : NULL;
+  TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  const char *cn = rt == TY_NIL ? "NilClass" : recv >= 0 ? conv_wrong_cls_name(rt) : NULL;
   int k = cn ? comp_class_at_ruby_path(c, cn) : -1;
   if (k < 0) return -1;
   mtab_enter(c);   /* (the wrapper's own body, no call's read) */

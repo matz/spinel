@@ -30804,6 +30804,25 @@ static void emit_singleton_bind_check(Compiler *c, int owner, int obj, int to, B
   buf_puts(b, "break; default: sp_raise_cls(\"TypeError\", \"singleton method called for a different object\"); } ");
 }
 
+/* Is scope s an instance method of a reopened builtin class (not Object's,
+   which any value binds to)? Its owner is told by a test of the value's type. */
+static int builtin_class_method(Compiler *c, int s) {
+  int cid = c->scopes[s].class_id;
+  return cid >= 0 && !c->scopes[s].is_cmethod && is_builtin_reopen(c->classes[cid].name) &&
+         !comp_class_is_module(c, &c->classes[cid]) && !sp_streq(c->classes[cid].name, "Object") &&
+         !sp_streq(c->classes[cid].name, "BasicObject");
+}
+/* Is scope s a method of a reopened builtin whose self is not a box or an
+   object pointer: a number, a Symbol, a String, a Range, a Time, nil? */
+static int builtin_unboxed_self(Compiler *c, int s) {
+  int cid = c->scopes[s].class_id;
+  if (cid < 0 || c->scopes[s].is_cmethod || !is_builtin_reopen(c->classes[cid].name)) return 0;
+  switch (repr_self_kind_for(c, cid, s)) {
+    case SA_SELF_STRBUF: case SA_SELF_STR_BYTES: case SA_SELF_INT: case SA_SELF_FLOAT: case SA_SELF_SYM:
+    case SA_SELF_NIL: case SA_SELF_BOOL: case SA_SELF_RANGE: case SA_SELF_TIME: return 1;
+    default: return 0;
+  }
+}
 /* One target's arm of emit_bind_call_boxed: obj (the boxed `_t<to>`) must be
    an instance of the target's owner, of a subclass of it, else CRuby's
    TypeError; then the target runs with it as self, the arguments after obj
@@ -30835,6 +30854,17 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
       return;
     }
   }
+  else if (builtin_class_method(c, target)) {
+    char obj[32]; snprintf(obj, sizeof obj, "_t%d", to);
+    buf_puts(b, "if (!(");
+    if (!emit_poly_isa_test(c, c->classes[cid].name, cid, obj, 0, b))
+      unsupported(c, id, "checking the owner of a held builtin method");
+    buf_printf(b, ")) sp_raise_cls(\"TypeError\", \"bind argument must be an instance of %s\"); ", cn);
+    /* (an Integer method's self is a machine integer, which a Bignum is not) */
+    if (tm_abi.self_kind == SA_SELF_INT)
+      buf_printf(b, "if (%s.tag == SP_TAG_BIGINT) sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an Integer method "
+                    "on a Bignum is not modeled\"); ", obj);
+  }
   else if (boxed_self) {
     int any = 0;
     for (int k = 0; k < c->nclasses; k++) {
@@ -30863,6 +30893,16 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   char selfp[96];
   if (singleton_ci) snprintf(selfp, sizeof selfp, "sp_unbox_class(_t%d)", to);
   else if (cid < 0) selfp[0] = 0;
+  else if (builtin_unboxed_self(c, target)) {
+    char obj[32]; snprintf(obj, sizeof obj, "_t%d", to);
+    Buf u; memset(&u, 0, sizeof u);
+    ScopeSelfKind sk = tm_abi.self_kind;
+    if (sk == SA_SELF_STRBUF) buf_printf(&u, "sp_poly_recv_strbuf(%s, \"bind_call\")", obj);
+    else if (sk == SA_SELF_NIL) buf_puts(&u, "0");
+    else emit_unbox_text(c, infer_builtin_self(c, cid), obj, &u);
+    snprintf(selfp, sizeof selfp, "%s", u.p);
+    free(u.p);
+  }
   else if (boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
   else if (tm_abi.self_kind == SA_SELF_VOBJ) snprintf(selfp, sizeof selfp, "(*(sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
@@ -31000,8 +31040,15 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
   snprintf(owner, sizeof owner, "((sp_BoundMethod *)_t%d.v.p)->owner", tu);
   int dispatch = nheld > 1 || !targets[0].singleton_ci;
   for (int i = 0; i < nheld; i++) {
-    if (dispatch)
-      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
+    if (dispatch) {
+      int ti = targets[i].mi;
+      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s", tu, mc_method(c, &c->scopes[ti]));
+      /* (a Method taken from a builtin value holds its __bam_ wrapper: it is known by its name and owner) */
+      if (!targets[i].singleton_ci && builtin_class_method(c, ti))
+        buf_printf(b, " || (%s.cls_id == %d && !strcmp(((sp_BoundMethod *)_t%d.v.p)->name, \"%s\"))",
+                   owner, c->scopes[ti].class_id, tu, c->scopes[ti].name);
+      buf_puts(b, ") { ");
+    }
     if (targets[i].forwarded) {
       int mi = targets[i].mi;
       buf_printf(b, "if (!(sp_poly_is_a(_t%d, %s)", to, owner);

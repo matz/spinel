@@ -23006,6 +23006,20 @@ int bind_call_params(Compiler *c, int call_id, int mi) {
   return changed;
 }
 
+/* Has call id an argument of a kind an override's body may not compile with (`x + x` of true)? A number,
+   a String and an Array are not: the override takes those as any call's, typed beside its other callers'. */
+static int call_has_odd_arg(Compiler *c, int id) {
+  int args = nt_ref(c->nt, id, "arguments"), argc = 0;
+  const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
+  for (int i = 0; i < argc; i++) {
+    TyKind t = infer_type(c, argv[i]);
+    if (t != TY_UNKNOWN && t != TY_POLY && t != TY_INT && t != TY_FLOAT && t != TY_BIGINT && t != TY_STRING &&
+        !ty_is_array(t))
+      return 1;
+  }
+  return 0;
+}
+
 /* A newly observed protocol edge must not narrow an unknown operand:
    boxed callbacks can reach the same method without a typed call node. */
 static int bind_delegated_params(Compiler *c, int id, int mi) {
@@ -25996,6 +26010,13 @@ static int bind_method_invocation(Compiler *c, int id, int recv, const char *nam
     int shift = method_call_param_shift(c, nodes[j], mi);
     *changed |= shift ? bind_call_args_shifted(c, id, mi, shift) : bind_call_params(c, id, mi);
     bound = 1;
+    /* (a capture on self runs a subclass's override too) */
+    int *cls, *overrides;
+    int nf = method_obj_self_family(c, nodes[j], &cls, &overrides);
+    int odd = nf && call_has_odd_arg(c, id);
+    for (int k = 0; k < nf; k++)
+      *changed |= odd ? bind_delegated_params(c, id, overrides[k]) : bind_call_params(c, id, overrides[k]);
+    free(cls); free(overrides);
   }
   free(nodes);
   if (rt == TY_PROC) {

@@ -11652,6 +11652,9 @@ static SP_O0_INLINE sp_File *sp_io_wait_writable_timeout(sp_File *f, sp_RbVal va
   return sp_io_wait_timeout(f, value, 1);
 }
 sp_RbVal sp_io_wait_timeout_value(sp_File *f, sp_RbVal value, sp_int kind, sp_bool explicit_wait);
+/* IO#wait with its arguments in an array, and #wait of a boxed receiver */
+sp_RbVal sp_io_wait_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_poly_wait_args(sp_RbVal v, sp_PolyArray *a);
 /* A boxed Thread's #report_on_exception; another receiver raises NoMethodError. */
 static SP_O0_INLINE sp_bool sp_poly_thread_report(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p) return sp_Thread_get_report((sp_thread *)v.v.p);

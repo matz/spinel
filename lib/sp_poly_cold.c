@@ -15689,6 +15689,13 @@ sp_RbVal sp_poly_last(sp_RbVal v) {
 
 sp_RbVal sp_poly_condvar_wait(sp_RbVal v, sp_RbVal mv, sp_bool has_t, sp_RbVal t) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(mv); SP_GC_ROOT_RBVAL(t);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) {
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    sp_PolyArray_push(a, mv);
+    if (has_t) sp_PolyArray_push(a, t);
+    return sp_poly_wait_args(v, a);
+  }
   sp_condvar *cv = sp_poly_as_condvar(v, "wait");
   int timed = has_t && t.tag != SP_TAG_NIL;
   sp_float s = timed ? sp_poly_time_interval(t) : 0.0;
@@ -19681,6 +19688,70 @@ sp_RbVal sp_io_wait_timeout_value(sp_File *f, sp_RbVal value, sp_int kind, sp_bo
   if (!explicit_wait)
     seconds = value.tag == SP_TAG_NIL ? sp_io_timeout_seconds(f) : sp_io_wait_interval(value);
   return sp_box_nullable_obj(sp_io_wait_events(f, seconds, kind), SP_BUILTIN_IO);
+}
+
+/* The events a mode Symbol of IO#wait names */
+static int sp_io_wait_mode(const char *m) {
+  static const struct { const char *name; int events; } modes[] = {
+    { "r", 1 },  { "read", 1 },        { "readable", 1 },
+    { "w", 4 },  { "write", 4 },       { "writable", 4 },
+    { "rw", 5 }, { "read_write", 5 },  { "readable_writable", 5 },
+  };
+  for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++)
+    if (strcmp(m, modes[i].name) == 0) return modes[i].events;
+  sp_raise_cls("ArgumentError", sp_sprintf("unsupported mode: %s", m));
+  return 0;
+}
+/* a timeout IO#wait is given: none for nil only where `nil_ok` */
+static double sp_io_wait_seconds(sp_File *f, sp_RbVal v, int nil_ok) {
+  if (nil_ok && v.tag == SP_TAG_NIL) return sp_io_timeout_seconds(f);
+  if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_io_wait_interval(v);
+}
+/* IO#wait(events, timeout) answers the mask of the events that are ready, and
+   IO#wait(timeout, mode...), whose arguments come in any order and default to
+   no timeout and :read, the handle. Both answer nil at the timeout, and false
+   when the descriptor's error or hang-up is not among the events. Input the
+   handle has buffered is readable at once: 1, or true in the second form. */
+sp_RbVal sp_io_wait_args(sp_File *f, sp_PolyArray *a) {
+  extern int sp_io_wait_mask(sp_File *f, double timeout, int events);
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_int n = a->len;
+  int events = 0, given = 0, buffered;
+  double seconds = -1.0;
+  int masked = n == 2 && sp_PolyArray_get(a, 0).tag != SP_TAG_SYM && sp_PolyArray_get(a, 1).tag != SP_TAG_SYM;
+  if (masked) {
+    events = sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 0)));
+    if (events <= 0) sp_raise_cls("ArgumentError", "Events must be positive integer!");
+  }
+  else {
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal v = sp_PolyArray_get(a, i);
+      if (v.tag == SP_TAG_SYM) events |= sp_io_wait_mode(sp_sym_to_s_frozen((sp_sym)v.v.i));
+      else if (given) sp_raise_cls("ArgumentError", "timeout given more than once");
+      else { given = 1; seconds = sp_io_wait_seconds(f, v, 0); }
+    }
+    if (events == 0) events = 1;
+  }
+  SP_IO_OPEN(f);
+  (void)sp_io_readiness_fd(f, &buffered);
+  if ((events & 1) && buffered) return masked ? sp_box_int(1) : sp_box_bool(1);
+  if (masked) seconds = sp_io_wait_seconds(f, sp_PolyArray_get(a, 1), 1);
+  else if (!given) seconds = sp_io_timeout_seconds(f);
+  int ready = sp_io_wait_mask(f, seconds, events);
+  if (ready < 0) return sp_box_nil();
+  if (!(ready & events)) return sp_box_bool(0);
+  return masked ? sp_box_int(ready) : sp_box_obj(f, SP_BUILTIN_IO);
+}
+/* #wait of a boxed receiver, at any argument count: an IO's or a
+   ConditionVariable's */
+sp_RbVal sp_poly_wait_args(sp_RbVal v, sp_PolyArray *a) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(a);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_io_wait_args((sp_File *)v.v.p, a);
+  (void)sp_poly_as_condvar(v, "wait");
+  if (a->len < 1 || a->len > 2)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 1..2)", (long long)a->len));
+  return sp_poly_condvar_wait(v, sp_PolyArray_get(a, 0), a->len == 2, a->len == 2 ? sp_PolyArray_get(a, 1) : sp_box_nil());
 }
 
 sp_RbVal sp_poly_fiber_join(sp_RbVal v) {

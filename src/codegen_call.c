@@ -29553,18 +29553,22 @@ void emit_io_line_read(Compiler *c, const char *name, const char *r, const int *
 }
 
 /* Readiness is true for buffered input, the handle for fd readiness and nil
-   on timeout. IO#wait takes the direction as a trailing symbol. */
+   on timeout. IO#wait with more than a number for its timeout sorts its
+   arguments where it runs (sp_io_wait_args). */
 void emit_io_wait(Compiler *c, const char *name, int argc, const int *argv,
                          const char *r, Buf *b) {
   const NodeTable *nt = c->nt;
   int ev = sp_streq(name, "wait_writable") ? 1
          : sp_streq(name, "wait_priority") ? 2 : 0;
-  if (sp_streq(name, "wait") && argc == 2) {
-    const char *sym = nt_kind(nt, argv[1]) == NK_SymbolNode
-                      ? nt_str(nt, argv[1], "value") : NULL;
-    if (sym && sp_streq(sym, "write")) ev = 1;
-    else if (sym && sp_streq(sym, "priority")) ev = 2;
-    else if (sym && sp_streq(sym, "read_write")) ev = 3;
+  if (sp_streq(name, "wait") && argc > 0 &&
+      (argc > 1 || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0 ||
+       (repr_as_ty(c, argv[0]) != TY_INT && repr_as_ty(c, argv[0]) != TY_FLOAT))) {
+    int tf = ++g_tmp, ta = ++g_tmp;
+    buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", tf, r, tf);
+    emit_root_new(b, "sp_PolyArray", ta, " ");
+    emit_push_arg_list(c, argv, argc, ta, b);
+    buf_printf(b, "sp_io_wait_args(_t%d, _t%d); })", tf, ta);
+    return;
   }
   int boxed = !sp_streq(name, "wait_writable");
   buf_printf(b, "%s(%s, ", boxed ? "sp_io_wait_timeout_value" : "sp_io_wait_writable_timeout", r);

@@ -272,8 +272,20 @@ static int emit_poly_queue_call(Compiler *c, int id, const NodeTable *nt, int re
    the call has an explicit receiver (a receiverless sleep is Kernel's) */
 static int emit_poly_sync_wait(Compiler *c, int id, const NodeTable *nt, int recv, int argc, const int *argv,
                                int is_wait, Buf *b) {
-  if (is_wait ? (argc != 1 && argc != 2) : (argc > 1)) return 0;
-  if (nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0) return 0;
+  if (!is_wait && argc > 1) return 0;
+  if ((is_wait && (argc < 1 || argc > 2)) || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0) {
+    if (!is_wait) return 0;
+    /* (an IO's #wait takes any count; a ConditionVariable's says so where it runs) */
+    int tr = ++g_tmp, tl = ++g_tmp;
+    Buf wv; memset(&wv, 0, sizeof wv);
+    buf_puts(&wv, "({ "); emit_root_boxed_node(c, recv, tr, " ", &wv);
+    emit_root_new(&wv, "sp_PolyArray", tl, " ");
+    emit_push_arg_list(c, argv, argc, tl, &wv);
+    buf_printf(&wv, "sp_poly_wait_args(_t%d, _t%d); })", tr, tl);
+    emit_poly_sync_ret(c, id, wv.p, 0, b);
+    free(wv.p);
+    return 1;
+  }
   int tv = ++g_tmp, ta = ++g_tmp, tt = ++g_tmp;
   Buf mv; memset(&mv, 0, sizeof mv);
   buf_puts(&mv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &mv);

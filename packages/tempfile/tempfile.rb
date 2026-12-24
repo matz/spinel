@@ -249,7 +249,7 @@ class Tempfile
   end
 
   # Reopen the closed file for reading and writing, from the start, and
-  # answer self. Its content is kept: CRuby drops the create and exclusive
+  # answer it. Its content is kept: CRuby drops the create and exclusive
   # flags here, and keeps the rest of the mode: flags (an APPEND file
   # still appends), encoding: and binmode.
   def open
@@ -257,7 +257,7 @@ class Tempfile
     path = @tmpfile.path
     @tmpfile = @encoding ? File.open(path, @mode, encoding: @encoding) : File.open(path, @mode)
     @tmpfile.binmode if @binmode
-    self
+    @tmpfile
   end
 
   # The size, flushed first; a closed Tempfile asks the file on disk.

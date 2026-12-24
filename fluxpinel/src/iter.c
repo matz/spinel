@@ -1936,6 +1936,117 @@ static int fx_orange_enumerable(const char *name) {
   return 0;
 }
 
+/* An end that CRuby's include? compares with, where another end is walked:
+   a number, or an object with to_int. */
+static int fx_orange_linear(sp_RbVal v) {
+  if (fx_orange_real(v) || fx_is_a(v, fx_builtin("Numeric"))) return 1;
+  return sp_poly_is_user_obj(v) && sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_int")), sp_box_bool(1)));
+}
+
+static int fx_orange_int(sp_RbVal v) { return v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT; }
+
+/* a op b of two numbers */
+static sp_RbVal fx_orange_op(sp_RbVal a, const char *op, sp_RbVal b) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  return fx_send(a, op, 1, &b);
+}
+
+/* The methods CRuby computes from the ends of a Range of Integers, one of
+   them past a fixnum, where the walk would not end. */
+static int fx_orange_computed(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out) {
+  SP_GC_SAVE();
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  sp_RbVal first = g->first, last = g->last;
+  const int excl = g->excl != 0, endless = last.tag == SP_TAG_NIL;
+  if (blk || !(fx_orange_int(first) || first.tag == SP_TAG_NIL)) return 0;
+  SP_GC_ROOT_RBVAL(first);
+  SP_GC_ROOT_RBVAL(last);
+  sp_RbVal zero = sp_box_int(0), one = sp_box_int(1);
+  if (argc == 0 && (FX_IS("count") || FX_IS("size"))) {
+    if (first.tag == SP_TAG_NIL) {
+      if (FX_IS("size")) return 0;   /* TypeError, as for each */
+      *out = sp_box_float(INFINITY);
+      return 1;
+    }
+    if (endless || (last.tag == SP_TAG_FLT && !isfinite(last.v.f))) {
+      *out = endless || last.v.f > 0 ? sp_box_float(INFINITY) : zero;
+      return 1;
+    }
+    if (!fx_orange_real(last)) return 0;
+    sp_RbVal diff = fx_orange_op(last, "-", first);
+    SP_GC_ROOT_RBVAL(diff);
+    sp_RbVal n = fx_send(diff, "floor", 0, NULL);
+    SP_GC_ROOT_RBVAL(n);
+    if (!excl || fx_orange_cmp(n, diff) != 0) n = fx_orange_op(n, "+", one);
+    *out = fx_orange_cmp(n, zero) < 0 ? zero : n;
+    return 1;
+  }
+  const int sum = FX_IS("sum") && argc <= 1, minmax = FX_IS("minmax") && argc == 0;
+  const int top = FX_IS("max") && argc == 0 && excl;
+  const int tail = argc == 1 && (FX_IS("max") || FX_IS("last"));
+  if (argc == 1 && FX_IS("min") && first.tag != SP_TAG_NIL) {
+    *out = fx_send(r, "first", 1, argv);
+    return 1;
+  }
+  if (!(sum || minmax || top || tail)) return 0;
+  if (endless) {
+    if (tail)
+      sp_raise_cls("RangeError", FX_IS("max") ? "cannot get the maximum of endless range"
+                                              : "cannot get the last element of endless range");
+    return 0;
+  }
+  if (!fx_orange_int(last) || ((sum || minmax) && first.tag == SP_TAG_NIL)) return 0;
+  if (sum && argc == 1 && !fx_orange_int(argv[0])) return 0;
+  sp_RbVal hi = excl ? fx_orange_op(last, "-", one) : last;
+  SP_GC_ROOT_RBVAL(hi);
+  const int none = first.tag != SP_TAG_NIL && fx_orange_cmp(first, hi) > 0;
+  if (top) {
+    *out = none ? sp_box_nil() : hi;
+    return 1;
+  }
+  if (minmax) {
+    *out = fx_pair(none ? sp_box_nil() : first, none ? sp_box_nil() : hi);
+    return 1;
+  }
+  if (sum) {
+    sp_RbVal acc = argc == 1 ? argv[0] : zero;
+    SP_GC_ROOT_RBVAL(acc);
+    if (!none) {
+      sp_RbVal ends = fx_orange_op(hi, "+", first);
+      SP_GC_ROOT_RBVAL(ends);
+      sp_RbVal n = fx_orange_op(fx_orange_op(hi, "-", first), "+", one);
+      SP_GC_ROOT_RBVAL(n);
+      sp_RbVal all = fx_orange_op(ends, "*", n);
+      SP_GC_ROOT_RBVAL(all);
+      acc = fx_orange_op(acc, "+", fx_orange_op(all, "/", sp_box_int(2)));
+    }
+    *out = acc;
+    return 1;
+  }
+  sp_int want = sp_poly_arg_int_chk(argv[0]);
+  if (want < 0)
+    sp_raise_cls("ArgumentError", FX_IS("max") ? "negative array size (or size too big)" : "negative array size");
+  if (first.tag != SP_TAG_NIL) {
+    sp_RbVal n = none ? zero : fx_orange_op(fx_orange_op(hi, "-", first), "+", one);
+    SP_GC_ROOT_RBVAL(n);
+    if (fx_orange_cmp(n, sp_box_int(want)) < 0) want = sp_poly_arg_int_chk(n);
+  }
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  const int down = FX_IS("max");
+  sp_RbVal v = down || want == 0 ? hi : fx_orange_op(hi, "-", sp_box_int(want - 1));
+  SP_GC_ROOT_RBVAL(v);
+  for (sp_int i = 0; i < want; i++) {
+    sp_PolyArray_push(a, v);
+    if (i + 1 < want) v = fx_orange_op(v, down ? "-" : "+", one);
+  }
+  *out = sp_box_poly_array(a);
+  return 1;
+}
+
 static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
   if (!fx_is_orange(r)) return 0;
@@ -1945,6 +2056,19 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_bool(fx_orange_covers(r, argv[0]));
     return 1;
   }
+  /* include? and member? compare too where an end is a number; other ends
+     are walked, which a Range with a side open cannot be */
+  if (argc == 1 && (FX_IS("include?") || FX_IS("member?"))) {
+    if (fx_orange_linear(g->first) || fx_orange_linear(g->last)) {
+      *out = sp_box_bool(fx_orange_covers(r, argv[0]));
+      return 1;
+    }
+    g = (const sp_ObjRange *)r.v.p;
+    if (g->first.tag == SP_TAG_NIL || g->last.tag == SP_TAG_NIL)
+      sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+  }
+  if (fx_orange_computed(r, name, argc, argv, blk, out)) return 1;
+  g = (const sp_ObjRange *)r.v.p;
   /* ==: a Range of the same ends by ==, and eql? by eql? */
   if (argc == 1 && (FX_IS("==") || FX_IS("eql?"))) {
     sp_RbVal o = argv[0];

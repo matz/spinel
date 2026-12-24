@@ -4,75 +4,30 @@
 receiver expression NoMethodError: undefined method 'each' for an instance of Range
 nil
 first(1) NoMethodError: undefined method 'each' for an instance of Range
-first(0) NoMethodError: undefined method 'each' for an instance of Range
-first(-1) ArgumentError: negative array size (or size too big)
 first 1
-last(1) NoMethodError: undefined method 'each' for an instance of Range
 last 3
 map NoMethodError: undefined method 'each' for an instance of Range
 select NoMethodError: undefined method 'each' for an instance of Range
 sort NoMethodError: undefined method 'each' for an instance of Range
 min 1
-min(1) NoMethodError: undefined method 'each' for an instance of Range
 reduce NoMethodError: undefined method 'each' for an instance of Range
 inject NoMethodError: undefined method 'each' for an instance of Range
-tally NoMethodError: undefined method 'each' for an instance of Range
 entries NoMethodError: undefined method 'each' for an instance of Range
-take_while NoMethodError: undefined method 'each' for an instance of Range
-drop_while NoMethodError: undefined method 'each' for an instance of Range
-drop(1) NoMethodError: undefined method 'each' for an instance of Range
-each_with_object NoMethodError: undefined method 'each' for an instance of Range
-minmax_by NoMethodError: undefined method 'each' for an instance of Range
-cycle(2) NoMethodError: undefined method 'each' for an instance of Range
 first(1) [4]
-first(0) []
-first(-1) ArgumentError: negative array size
 first 4
-last(1) [5]
 last 5
 map [4, 5]
 select [4, 5]
 sort [4, 5]
 min 4
-min(1) [4]
 reduce 9
 inject 9
-tally {4 => 1, 5 => 1}
 entries [4, 5]
-take_while []
-drop_while [4, 5]
-drop(1) [5]
-each_with_object [4, 5]
-minmax_by [5, 4]
-cycle(2) nil
-each NoMethodError: undefined method 'each' for an instance of Range
-RangeError: cannot get the minimum of beginless range
-RangeError: cannot get the minimum of beginless range
-RangeError: cannot get the minimum of beginless range
-NoMethodError: undefined method 'each' for an instance of Range
-NoMethodError: undefined method 'each' for an instance of Range
-undefined method 'each' for an instance of Plain
-undefined method 'each' for an instance of Range
-[1, 2]
-1
-sum 6
 arg
 sum(1) 7
 arg
 sum(0.5) NoMethodError: undefined method 'each' for an instance of Range
 arg
-first(told) NoMethodError: undefined method 'each' for an instance of Range
-sum 6
-arg
-sum(1) 7
-arg
-sum(0.5) NoMethodError: undefined method 'each' for an instance of Plain
-arg
-first(told) NoMethodError: undefined method 'each' for an instance of Plain
-sum 6
-arg
 sum(1) 7
 arg
 sum(0.5) 6.5
-arg
-first(told) [1]

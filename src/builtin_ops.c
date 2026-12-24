@@ -457,12 +457,6 @@ static const BuiltinOp bop_rows[] = {
     "({ sp_range_min_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_first_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
     "({ sp_range_first_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
-  /* (the same on a value known only at run time to be a Range, of any kind) */
-  { BOP_KERNEL, "__range_min_count_boxed", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
-    "({ sp_poly_range_min_check($b0); sp_range_first_count($i1); })",
-    0, 0, BOPF_INTERNAL },
-  { BOP_KERNEL, "__range_first_count_boxed", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
-    "({ (void)sp_poly_enum_chk($b0, \"first\"); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   /* (a define_method block's keywords, bound from its **rest: dm_block_keywords_to_rest) */
   { BOP_KERNEL, "__kw_verify", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_kwargs_verify_names($b0, $s1, $s2, $i3)", 0, 0, BOPF_INTERNAL },

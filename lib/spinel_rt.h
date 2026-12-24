@@ -14674,7 +14674,6 @@ void sp_poly_cycle_recv_chk(sp_RbVal v);
    its argument is converted, as in CRuby. */
 sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n);
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
-void sp_poly_range_min_check(sp_RbVal v);
 /* blockless cycle with no count on a boxed receiver: the endless
    Enumerator over the same items. */
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);

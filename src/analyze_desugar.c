@@ -19394,7 +19394,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* A boxed receiver (`[b, [1]][i].sort`) that may be such an instance: the call is
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, with arguments held
        before an undef guard or pure and left in the call */
-    EneArm q[8]; int nq = 0;
+    EneArm q[8]; int nq = 0, range_arm = 0;
     int base = nt->count, sc = c->nscope[id];
     int ci = enum_no_each_call_class(c, id);
     int native = -1, resume = -1;
@@ -19448,8 +19448,14 @@ int desugar_enum_no_each_call(Compiler *c) {
           cand[ncand++] = k;
         }
       }
-      if (ncand == 0) continue;
-      nq = ene_poly_classes(c, id, cand, ncand, q, 8);
+      nq = ncand ? ene_poly_classes(c, id, cand, ncand, q, 8) : 0;
+      /* (a Range whose each is gone, where the call walks it: its instances, told apart by
+         instance_of?, raise as a Range local's call does) */
+      if (range_cls >= 0 && nq < 8 && cplan_range_each(c, id) == RANGE_EACH_MISSING &&
+          !cplan_has_method_missing(c, id, range_cls, 0) &&
+          (an_range_uses_each(c, id, nm) || (sp_streq(nm, "sum") && blk < 0 && an_range_sum_route(c, id) == RS_GUARD)) &&
+          core_method_vis("Enumerable", nm, 0, NULL) == 1 && an_reopen_owner(c, id, CORE_RANGE) < 0)
+        { q[nq++] = (EneArm){ range_cls, 1 }; range_arm = 1; }
       if (nq == 0) continue;
       }
     }
@@ -19470,7 +19476,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     if (impure && blk >= 0) continue;
     int test = ci >= 0 ? ene_undef_test(c, id, ci, nm, tn, -1) : -1;
     for (int g = 0; g < nq; g++) test = ene_undef_test(c, id, q[g].cls, nm, tn, test);
-    if (test < 0 && (pair || impure)) continue;
+    if (test < 0 && (pair || (impure && !range_arm))) continue;
+    /* (Range#sum's seed is read again by the endpoint test: held) */
+    int hold_seed = range_arm && sp_streq(nm, "sum") && blk < 0 && ac == 1;
     /* A typed object slot can also hold nil. Its lookup is separate
        (including methods such as nil.to_a that really do answer). */
     int nil_arm = test >= 0 && ci >= 0 && form != ENE_LAZY &&
@@ -19511,7 +19519,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       int a = cargs[i];
       int zip_check = form == ENE_EACH && sp_streq(nm, "zip") && nt_kind(nt, a) != NK_ArrayNode;
       if (!check_count && !zip_check && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
-      if (!check_count && !zip_check && !in_recv && !dyn_count && !deferred) { abody[na++] = a; continue; }
+      if (!check_count && !zip_check && !in_recv && !dyn_count && !deferred && !hold_seed) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -19593,8 +19601,35 @@ int desugar_enum_no_each_call(Compiler *c) {
          shortcut. Its missing call has no arguments and retains the range. */
       if (range)
         each = disp_raise_parts(c, "each", ast_str(nt, "undefined method 'each' for an instance of Range"), r, -1, 0, 0);
-      else if (test >= 0 && !lazy_enum && form != ENE_ARGERR) {
+      else if ((test >= 0 || range_arm) && !lazy_enum && form != ENE_ARGERR) {
         each = disp_missing_call(c, r, "each", NULL, 0);
+        /* (Range#sum adds two Integer endpoints to an Integer seed with no each) */
+        if (range_arm && sp_streq(nm, "sum") && blk < 0 && ac <= 1) {
+          int rk = sus_class_const(c, range_cls);
+          int t0 = ast_lvar_read(nt, tn); nt_node_set_int(nt, t0, "depth", 0);
+          int cond = ast_call_args(nt, t0, "instance_of?", &rk, 1);
+          nt_mark_builtin_call(nt, cond);
+          const char *ends[2] = { "begin", "end" };
+          for (int e = 0; e < 2 + ac; e++) {
+            int v;
+            if (e < 2) {
+              int te = ast_lvar_read(nt, tn); nt_node_set_int(nt, te, "depth", 0);
+              v = ast_call_args(nt, te, ends[e], NULL, 0);
+            }
+            else v = nt_clone_subtree(nt, cargs[0]);
+            int ik = ast_const_read(nt, "Integer");
+            int isi = ast_call_args(nt, v, "is_a?", &ik, 1);
+            int and = nt_new_node(nt, "AndNode");
+            nt_node_set_ref(nt, and, "left", cond);
+            nt_node_set_ref(nt, and, "right", isi);
+            cond = and;
+          }
+          int tr = ast_lvar_read(nt, tn); nt_node_set_int(nt, tr, "depth", 0);
+          int sa = ac ? nt_clone_subtree(nt, cargs[0]) : -1;
+          int native = ast_call_args(nt, tr, "sum", ac ? &sa : NULL, ac);
+          nt_node_set_int(nt, native, "ene_kept", 1);
+          each = disp_choose(nt, cond, native, each);
+        }
       }
       else each = ast_call_args(nt, r, "each", NULL, 0);
     }

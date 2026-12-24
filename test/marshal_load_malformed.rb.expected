@@ -1,0 +1,23 @@
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[TypeError, "incompatible marshal file format (can't be read)\n\tformat version 4.8 required; 3.8 given"]
+[TypeError, "incompatible marshal file format (can't be read)\n\tformat version 4.8 required; 4.9 given"]
+1
+[TypeError, "incompatible marshal file format (can't be read)\n\tformat version 4.8 required; 5.0 given"]
+[ArgumentError, "dump format error(0x3f)"]
+[ArgumentError, "bad symbol"]
+[ArgumentError, "dump format error (unlinked)"]
+1
+{ArgumentError => 65}

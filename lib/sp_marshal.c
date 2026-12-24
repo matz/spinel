@@ -12,6 +12,7 @@
 #include "sp_string.h"    /* sp_String: a shared String handle in a box */
 #include "sp_str.h"       /* sp_utf8_valid_len */
 #include "sp_range.h"     /* the three Range kinds, their boxes and constructors */
+#include "sp_fiber.h"     /* sp_fiber_current */
 #include "sp_exc.h"       /* sp_Exception: an exception's message and backtrace */
 #include <limits.h>
 #include <stdint.h>
@@ -816,10 +817,13 @@ typedef struct sp_mar_rd_s {
   int *mk_tab; int mk_tabsz;          /* open-addressed index into mk_*, -1 empty */
   int *nlink;                         /* `@` links read to each object */
   sp_mar_each_fn each; void *each_ctx;  /* sp_marshal_load_each */
+  /* a stream's reader (sp_marshal_load_io): `s` is then buf, the bytes read so far, and fill reads on */
+  sp_mar_fill_fn fill; void *io; char *buf; size_t cbuf;
   sp_mar_open *open;
   sp_mar_open *filling;               /* the containers whose elements are being read, the innermost first */
   int *mk_part, npart;                /* copies made of such a Hash (sp_mar_memo_refill) */
   const void **part_src;              /* ... and those Hashes, while the refill runs */
+  const sp_Fiber *owner;              /* the fiber this load runs in (sp_mar_own) */
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
 } sp_mar_rd;
 /* The object-link table holds every object built so far, so a `@` back-
@@ -838,19 +842,53 @@ typedef struct sp_mar_rd_s {
 static sp_mar_rd *sp_mar_active = NULL;
 void sp_marshal_mark_active(void) {
   for (sp_mar_rd *r = sp_mar_active; r; r = r->prev) {
-    sp_mark_string(r->s);
+    if (!r->fill) sp_mark_string(r->s);
     for (int i = 0; i < r->nobj; i++) sp_mark_rbval(r->objs[i]);
     for (int i = 0; i < r->nob; i++) { sp_mark_rbval(r->ob_v[i]); sp_mark_rbval(r->ob_iv[i]); }
   }
   for (sp_mar_buf *b = sp_mar_writers; b; b = b->prev)
     for (size_t i = 0; i < b->nk; i++) sp_mark_rbval(b->kept[i]);
 }
-static unsigned char sp_mar_rb(sp_mar_rd *r) { return r->pos < r->len ? (unsigned char)r->s[r->pos++] : 0; }
-/* a byte of a count, which must be there */
-static unsigned char sp_mar_rb_ck(sp_mar_rd *r) {
-  if (r->pos >= r->len) mar_raise("ArgumentError", "marshal data too short");
-  return (unsigned char)r->s[r->pos++];
+/* The bytes left to read, n at least: the record asks for them, and data that ends before raises as in CRuby. A stream
+   first reads what it lacks of them, and no more: the byte after the value is the next reader's. */
+static size_t sp_mar_need(sp_mar_rd *r, size_t n, int byte) {
+  size_t have = r->pos < r->len ? r->len - r->pos : 0;
+  if (have >= n) return have;
+  if (!r->fill) mar_raise("ArgumentError", "marshal data too short");
+  if (byte && have + 1 == n) {
+    if (r->len == r->cbuf) {
+      size_t nc = r->cbuf ? r->cbuf * 2 : 256;
+      char *nb = (char *)realloc(r->buf, nc);
+      if (!nb) sp_oom_die();
+      r->s = r->buf = nb; r->cbuf = nc;
+    }
+    if (r->fill(r->io, r->buf + r->len, 1) != 1) mar_raise("EOFError", "end of file reached");
+    r->len++;
+    return n;
+  }
+  /* (a piece at a time: the count is the stream's word, which may be wrong) */
+  while (have < n) {
+    size_t want = n - have < 65536 ? n - have : 65536;
+    if (r->cbuf - r->len < want) {
+      size_t nc = r->cbuf * 2 > r->len + want ? r->cbuf * 2 : r->len + want;
+      char *nb = (char *)realloc(r->buf, nc);
+      if (!nb) sp_oom_die();
+      r->s = r->buf = nb; r->cbuf = nc;
+    }
+    sp_int got = r->fill(r->io, r->buf + r->len, (sp_int)want);
+    if (got < (sp_int)want) mar_raise("ArgumentError", "marshal data too short");
+    r->len += want; have += want;
+  }
+  return have;
 }
+/* ... of what a length counts: a stream that ends in it is data too short, where one with no byte of a record is at its
+   end */
+static size_t sp_mar_avail(sp_mar_rd *r, size_t n) { return sp_mar_need(r, n, 0); }
+static unsigned char sp_mar_rb(sp_mar_rd *r) { return sp_mar_need(r, 1, 1) ? (unsigned char)r->s[r->pos++] : 0; }
+/* the next byte, left to be read; 0 at the end */
+static int sp_mar_peek(sp_mar_rd *r) { return sp_mar_need(r, 1, 1) ? (unsigned char)r->s[r->pos] : 0; }
+/* a byte of a count, which must be there */
+static unsigned char sp_mar_rb_ck(sp_mar_rd *r) { return sp_mar_rb(r); }
 static long sp_mar_rlong(sp_mar_rd *r) {
   int c = (signed char)sp_mar_rb_ck(r);
   if (c == 0) return 0;
@@ -871,15 +909,27 @@ static long sp_mar_rlong(sp_mar_rd *r) {
 }
 /* sp_mar_rlong of a count that must be there: CRuby's ArgumentError where the stream ends in it */
 static long sp_mar_rcount(sp_mar_rd *r) {
+  if (r->fill) return sp_mar_rlong(r);
   int c = r->pos < r->len ? (signed char)r->s[r->pos] : 0;
   size_t more = c >= -4 && c <= 4 ? (size_t)(c < 0 ? -c : c) : 0;
   if (r->pos >= r->len || r->len - r->pos - 1 < more) mar_raise("ArgumentError", "marshal data too short");
   return sp_mar_rlong(r);
 }
+/* The length of the bytes that follow it, and the count of elements that do */
+static long sp_mar_rlen(sp_mar_rd *r) {
+  long n = sp_mar_rcount(r);
+  if (n < 0 && r->fill) mar_raise("ArgumentError", sp_sprintf("negative length %ld given", n));
+  if (n < 0) mar_raise("ArgumentError", "negative string size (or size too big)");
+  return n;
+}
+static long sp_mar_relems(sp_mar_rd *r) {
+  long n = sp_mar_rlong(r);
+  if (n < 0) mar_raise("ArgumentError", "negative length");
+  return n;
+}
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
-  if (n < 0) n = 0;
   size_t want = (size_t)n;
-  size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+  size_t avail = sp_mar_avail(r, want);
   size_t take = want < avail ? want : avail;
   char *out = sp_str_alloc_raw(take + 1);
   if (take > 0) {
@@ -951,10 +1001,10 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     mar_raise("ArgumentError", "dump format error (user class)");
   int id = sp_mar_reg(r);
   r->objs[id] = v;
-  long len = sp_mar_rlong(r);
+  long len = str ? sp_mar_rlen(r) : sp_mar_relems(r);
   if (str) {
     /* a String subclass's bytes, binary until an `:E` ivar says text */
-    if (len < 0 || (size_t)len > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+    if ((size_t)len > sp_mar_avail(r, (size_t)len)) mar_raise("ArgumentError", "marshal data too short");
     sp_String *h = (sp_String *)v.v.p;
     sp_String_force_encoding(h, 1);
     h->len = 0;
@@ -1005,8 +1055,8 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
      the ivars beside it (binary with none), handed to _load; the answer
      takes its link id after, as CRuby registers it */
   if (sp_marshal_v.userdef_has && sp_marshal_v.userdef_has(cn)) {
-    long n = sp_mar_rcount(r);
-    if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+    long n = sp_mar_rlen(r);
+    if ((size_t)n > sp_mar_avail(r, (size_t)n)) mar_raise("ArgumentError", "marshal data too short");
     sp_String *s = sp_String_new_inline_len(r->s + r->pos, n);
     r->pos += (size_t)n;
     sp_RbVal str = mk_strbuf(s); SP_GC_ROOT_RBVAL(str);
@@ -1044,8 +1094,8 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     if (sv.tag != SP_TAG_OBJ || sv.cls_id != SP_BUILTIN_TIME || !sv.v.p || !sp_bsub_cls_fn || sp_bsub_cls_fn(sv) < 0)
       mar_raise("ArgumentError", "unsupported user class in Marshal.load");
   }
-  long n = sp_mar_rlong(r);
-  if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+  long n = sp_mar_rlen(r);
+  if ((size_t)n > sp_mar_avail(r, (size_t)n)) mar_raise("ArgumentError", "marshal data too short");
   if (n < 8) mar_raise("TypeError", "marshaled time format differ");
   unsigned char head[8];
   memcpy(head, r->s + r->pos, 8);
@@ -1054,6 +1104,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   if (n > 8) {
     /* the years past the record's 16 bits: a count of bytes, then the bytes */
     sp_mar_rd yr = *r;
+    yr.fill = NULL;   /* (the record is read: its bytes end at n) */
     yr.pos = r->pos + 8;
     yr.len = r->pos + (size_t)n;
     long ny = sp_mar_rlong(&yr);
@@ -1147,7 +1198,7 @@ static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
    and a link to an object still being read get no call, as in CRuby. */
 static sp_RbVal sp_mar_r(sp_mar_rd *r) {
   if (!r->each) return sp_mar_r0(r);
-  int t = r->pos < r->len ? (unsigned char)r->s[r->pos] : 0, id = r->nobj;
+  int t = sp_mar_peek(r), id = r->nobj;
   if (t == ';') return sp_mar_r0(r);
   if (t == '@') {
     size_t at = r->pos++;
@@ -1171,10 +1222,9 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
 }
 /* The name of an instance variable or a member, which must be a Symbol */
 static sp_RbVal sp_mar_r_key(sp_mar_rd *r) {
-  if (r->pos >= r->len) mar_raise("ArgumentError", "marshal data too short");
-  int t = (unsigned char)r->s[r->pos];
+  int t = sp_mar_peek(r);
   if (t == 'I') {   /* a Symbol with its encoding, never a link to one */
-    if (r->pos + 1 >= r->len) mar_raise("ArgumentError", "marshal data too short");
+    sp_mar_need(r, 2, 1);
     t = (unsigned char)r->s[r->pos + 1];
     if (t == ';') mar_raise("ArgumentError", "dump format error (symlink with encoding)");
   }
@@ -1185,9 +1235,11 @@ static sp_RbVal sp_mar_r_key(sp_mar_rd *r) {
 static int sp_mar_names_encoding(sp_mar_rd *r) {
   size_t at = r->pos;
   int yes = 0;
-  if (sp_mar_rlong(r) > 0 && r->pos < r->len) {
-    if (r->s[r->pos] == ':') yes = r->len - r->pos >= 10 && !memcmp(r->s + r->pos + 1, "\x0d" "encoding", 9);
-    else if (r->s[r->pos] == ';') {
+  if (sp_mar_rlong(r) > 0) {
+    int t = sp_mar_peek(r);
+    /* (its length first: a stream has no byte to spare for a shorter name) */
+    if (t == ':') yes = sp_mar_need(r, 2, 1) && r->s[r->pos + 1] == '\x0d' && sp_mar_avail(r, 10) && !memcmp(r->s + r->pos + 2, "encoding", 8);
+    else if (t == ';') {
       sp_RbVal k = sp_mar_r0(r);
       yes = k.tag == SP_TAG_SYM && sp_sym_name_fn && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "encoding");
     }
@@ -1197,12 +1249,13 @@ static int sp_mar_names_encoding(sp_mar_rd *r) {
 }
 /* A Regexp's record, `/` read; ivars: it is in an `I`, whose instance variables follow */
 static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
-  long n = sp_mar_rlong(r);
-  if (n < 0 || r->pos >= r->len || (size_t)n >= r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+  long n = sp_mar_rlen(r);
+  sp_mar_avail(r, (size_t)n);
   int id = sp_mar_reg(r);
-  const char *src = r->s + r->pos;
-  int opts = (unsigned char)r->s[r->pos + (size_t)n];
-  r->pos += (size_t)n + 1;
+  const char *src = sp_str_from_bytes(r->s + r->pos, (size_t)n);   /* (a stream's bytes move as more are read) */
+  SP_GC_ROOT_STR(src);
+  r->pos += (size_t)n;
+  int opts = sp_mar_rb(r);
   /* (told before the source is compiled, which need not be valid in UTF-8) */
   if (ivars && sp_mar_names_encoding(r))
     mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
@@ -1210,7 +1263,6 @@ static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
   if (v.tag != SP_TAG_OBJ) mar_raise("ArgumentError", "unsupported type in Marshal.load");
   SP_GC_ROOT_RBVAL(v);
   r->objs[id] = v;
-  if (ivars && r->pos >= r->len) mar_raise("ArgumentError", "marshal data too short");
   long m = ivars ? sp_mar_rlong(r) : 0;
   for (long i = 0; i < m; i++) {
     sp_RbVal k = sp_mar_r_key(r), e = sp_mar_r(r);
@@ -1231,9 +1283,9 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case 'i': return mk_int((sp_int)sp_mar_rlong(r));
     case 'f': {
       int id = sp_mar_reg(r);
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_rlen(r);
       size_t want = n > 0 ? (size_t)n : 0;
-      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t avail = sp_mar_avail(r, want);
       size_t take = want < avail ? want : avail;
       char sbuf[64];
       char *s = take < sizeof sbuf ? sbuf : (char *)malloc(take + 1);
@@ -1253,9 +1305,9 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       sp_RbVal v = mk_float(f); r->objs[id] = v; return v;
     }
     case ':': {
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_rlen(r);
       size_t want = n > 0 ? (size_t)n : 0;
-      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      size_t avail = sp_mar_avail(r, want);
       size_t take = want <= avail ? want : avail;
       sp_sym sym;
       if (sp_sym_intern_n_fn) {
@@ -1284,12 +1336,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case '"': {
       /* a bare String record is ASCII-8BIT: CRuby writes every other
          encoding as an ivar of an `I` around it, which the `I` arm reads */
-      long n = sp_mar_rlong(r);
-      if (n < 0) {
-        mar_raise("ArgumentError", "negative string size (or size too big)");
-        return mk_nil();
-      }
-      if ((size_t)n > r->len - r->pos) {
+      long n = sp_mar_rlen(r);
+      if ((size_t)n > sp_mar_avail(r, (size_t)n)) {
         mar_raise("ArgumentError", "marshal data too short");
         return mk_nil();
       }
@@ -1301,10 +1349,10 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     }
     case '/': return sp_mar_r_regexp(r, 0);
     case 'I': {
-      if (r->pos < r->len && r->s[r->pos] == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
-      if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
-      if (r->pos < r->len && r->s[r->pos] == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
-      int rec = r->pos < r->len && r->s[r->pos] == 'S';
+      if (sp_mar_peek(r) == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
+      if (sp_mar_peek(r) == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
+      if (sp_mar_peek(r) == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
+      int rec = sp_mar_peek(r) == 'S';
       sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
       /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
@@ -1355,8 +1403,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       return inner;
     }
     case 'c': case 'm': case 'M': {
-      long n = sp_mar_rlong(r);
-      if (n < 0 || (size_t)n > r->len - r->pos) {
+      long n = sp_mar_rlen(r);
+      if ((size_t)n > sp_mar_avail(r, (size_t)n)) {
         mar_raise("ArgumentError", "marshal data too short");
         return mk_nil();
       }
@@ -1385,7 +1433,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case '@': {
       long id = sp_mar_rlong(r);
       if (id >= 0 && id < r->nobj) { r->nlink[id]++; return r->objs[id]; }
-      return mk_nil();
+      mar_raise("ArgumentError", "dump format error (unlinked)"); return mk_nil();
     }
     case 'U': {
       int id = sp_mar_reg(r);
@@ -1488,10 +1536,12 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case 'l': {
       int id = sp_mar_reg(r);
       char sign = (char)sp_mar_rb(r);
-      long nwords = sp_mar_rlong(r);
+      long nwords = sp_mar_relems(r);
       if (nwords > 0 && (size_t)nwords > SIZE_MAX / 2) sp_oom_die();
       size_t nbytes = (size_t)(nwords > 0 ? nwords : 0) * 2;
-      size_t avail = r->pos < r->len ? r->len - r->pos : 0;
+      /* (one of up to 64 bits is read a byte at a time, as in CRuby: a stream that ends in it is at its end) */
+      for (size_t i = 1; r->fill && nbytes <= 8 && i <= nbytes; i++) sp_mar_need(r, i, 1);
+      size_t avail = sp_mar_avail(r, nbytes);
       sp_Bigint *bn;
       if (nbytes <= avail) {
         bn = sp_bigint_from_le_bytes(sign == '-', (const unsigned char *)(r->s + r->pos), nbytes);
@@ -1521,7 +1571,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     }
     case '[': {
       int id = sp_mar_reg(r);
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_relems(r);
       size_t avail = r->pos < r->len ? r->len - r->pos : 0;
       size_t cap = n > 0 ? ((size_t)n < avail ? (size_t)n : avail) : 0;
       if (cap > (1u << 20)) cap = (1u << 20);
@@ -1536,7 +1586,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     }
     case '{': case '}': {   /* `}`: the pairs, then the default value */
       int id = sp_mar_reg(r);
-      long n = sp_mar_rlong(r);
+      long n = sp_mar_relems(r);
       size_t avail = r->pos < r->len ? r->len - r->pos : 0;
       size_t max_pairs = avail / 2;
       size_t cap = n > 0 ? ((size_t)n < max_pairs ? (size_t)n : max_pairs) : 0;
@@ -1556,7 +1606,9 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       r->filling = fill.prev;
       return box;
     }
-    default: mar_raise("ArgumentError", "unsupported type in Marshal.load"); return mk_nil();
+    default:
+      if (!t || !strchr("e/d", t)) mar_raise("ArgumentError", sp_sprintf("dump format error(0x%x)", t));
+      mar_raise("ArgumentError", "unsupported type in Marshal.load"); return mk_nil();
   }
 }
 /* A reader leaves the active chain and frees its tables. */
@@ -1566,7 +1618,7 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
     if (*pp == r) { *pp = r->prev; break; }
   SP_MAR_UNLOCK();
   free(r->syms); free(r->objs); free(r->mk_src); free(r->mk_dst); free(r->mk_kind); free(r->mk_id); free(r->mk_uses); free(r->mk_tab); free(r->nlink);
-  free(r->mk_bx); free(r->mk_part); free(r->part_src); free(r->ob_v); free(r->ob_iv); free(r->ob_cn); free(r->ob_rec); free(r);
+  free(r->mk_bx); free(r->mk_part); free(r->part_src); free(r->ob_v); free(r->ob_iv); free(r->ob_cn); free(r->ob_rec); free(r->buf); free(r);
 }
 /* A container an ivar took a typed copy of is one object in CRuby, which
    every other reference the load made to it (a link from an untyped ivar or
@@ -1696,11 +1748,18 @@ static void sp_mar_memo_index(sp_mar_rd *r, int e) {
   while (r->mk_tab[at] >= 0) at = (at + 1) & (size_t)(r->mk_tabsz - 1);
   r->mk_tab[at] = e;
 }
+/* The load the caller runs in, the innermost: another thread's or fiber's may have begun since, as this one waited for
+   its stream. Under SP_MAR_LOCK. */
+static sp_mar_rd *sp_mar_own(void) {
+  sp_mar_rd *r = sp_mar_active;
+  while (r && r->owner != sp_fiber_current) r = r->prev;
+  return r;
+}
 void *sp_mar_memo_get(sp_RbVal v, int kind) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
   void *dst = NULL;
   SP_MAR_LOCK();
-  sp_mar_rd *r = sp_mar_active;
+  sp_mar_rd *r = sp_mar_own();
   if (r && r->fixing) {   /* (the copy, boxed, given back to its own ivar) */
     for (int k = 0; k < r->nmk && !dst; k++) if (r->mk_dst[k] == v.v.p && r->mk_kind[k] == kind) dst = r->mk_dst[k];
     SP_MAR_UNLOCK();
@@ -1714,7 +1773,7 @@ void *sp_mar_memo_get(sp_RbVal v, int kind) {
 void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || !dst) return dst;
   SP_MAR_LOCK();
-  sp_mar_rd *r = sp_mar_active;
+  sp_mar_rd *r = sp_mar_own();
   if (r && !r->fixing) {
     if (r->nmk == r->cmk) {
       int nc = r->cmk ? r->cmk * 2 : 8;
@@ -1795,7 +1854,14 @@ static void sp_mar_memo_refill(sp_mar_rd *r) {
   }
 }
 sp_RbVal sp_marshal_load(const char *s, sp_int len) { return sp_marshal_load_each(s, len, NULL, NULL); }
+static sp_RbVal sp_mar_load(const char *s, sp_int len, void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx);
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx) {
+  return sp_mar_load(s, len, NULL, NULL, each, ctx);
+}
+sp_RbVal sp_marshal_load_io(void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx) {
+  return sp_mar_load(NULL, 0, io, fill, each, ctx);
+}
+static sp_RbVal sp_mar_load(const char *s, sp_int len, void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx) {
   /* The whole parse reads out of this buffer, and every object it builds
      allocates -- so the source string has to stay rooted for the duration.
      r->s is a plain field, not a root slot; the collector walks registered
@@ -1817,18 +1883,14 @@ sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, vo
     if (!r) sp_oom_die();
     r->s = s ? s : ""; r->len = s ? (size_t)len : 0;
     r->each = each; r->each_ctx = ctx;
+    r->io = io; r->fill = fill; r->owner = sp_fiber_current;
     SP_MAR_LOCK();
     r->prev = sp_mar_active; sp_mar_active = r;
     SP_MAR_UNLOCK();
     rd = r;
-    /* the 4.8 version header: another major, or a later minor, is CRuby's
-       TypeError naming both */
-    if (r->len < 2) mar_raise("ArgumentError", "marshal data too short");
-    { int major = (unsigned char)r->s[0], minor = (unsigned char)r->s[1];
-      if (major != 4 || minor > 8)
-        mar_raise("TypeError", sp_sprintf("incompatible marshal file format (can't be read)\n"
-                                          "\tformat version 4.8 required; %d.%d given", major, minor)); }
-    r->pos = 2;
+    int major = sp_mar_rb(r), minor = sp_mar_rb(r);
+    if (major != 4 || minor > 8)
+      mar_raise("TypeError", sp_sprintf("incompatible marshal file format (can't be read)\n\tformat version 4.8 required; %d.%d given", major, minor));
     sp_RbVal v = sp_mar_r(r);
     SP_GC_ROOT_RBVAL(v);
     sp_mar_memo_refill(r);

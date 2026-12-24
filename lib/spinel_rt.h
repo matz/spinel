@@ -1993,6 +1993,9 @@ sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v);
    argument as a container regardless, so a nil quietly became a column of nils
    and an Integer stopped the C build. */
 sp_PolyArray *sp_zip_arg(sp_RbVal v);
+/* The first n of them, all a receiver of n elements reads: an endless Range
+   or Enumerator stops there. */
+sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n);
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);

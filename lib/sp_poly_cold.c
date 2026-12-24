@@ -11777,9 +11777,10 @@ sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
      that answers no :each, and every row reads the conversion again. */
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
   SP_GC_ROOT(cols);
-  for (sp_int j = 0; j < ops->len; j++)
-    sp_PolyArray_push(cols, sp_box_poly_array(sp_zip_arg(ops->data[j])));
   sp_int n = sp_poly_arr_len(a);
+  for (sp_int j = 0; j < ops->len; j++)
+    sp_PolyArray_push(cols, sp_box_poly_array(sp_zip_arg_n(ops->data[j], n)));
+  n = sp_poly_arr_len(a);
   sp_PolyArray *r = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
   SP_GC_ROOT(r);
   n = sp_poly_arr_len(a);
@@ -20477,6 +20478,8 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
   /* (its members: an Array's copy of it was empty, a column of nils) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE)
     return sp_enum_items_from(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE)
+    sp_raise_cls("TypeError", "can't iterate from Float");
   /* (the value kinds have no each: a Rational, a Complex, a Time) */
   if (v.tag == SP_TAG_OBJ && (!sp_rbval_is_string(v) || sp_poly_is_str_subclass(v)) &&
       v.cls_id != SP_BUILTIN_RATIONAL && v.cls_id != SP_BUILTIN_BIG_RATIONAL &&
@@ -20484,6 +20487,15 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)",
                                        sp_poly_class_name(v)));
   return sp_PolyArray_new();
+}
+sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR)
+    return sp_Enumerator_take((sp_Enumerator *)v.v.p, n);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE) {
+    sp_IntArray *a = sp_range_to_ia_first(*(sp_Range *)v.v.p, n); SP_GC_ROOT(a);
+    return sp_IntArray_to_poly(a);
+  }
+  return sp_zip_arg(v);
 }
 
 sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise) {

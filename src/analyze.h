@@ -877,6 +877,9 @@ int elab_scope_late(Compiler *c, const char *name, int scope);
    presence answers (refl_fixed). A respond_to? whose answer the version
    cells hold for a class method (sg) does not. */
 int elab_method_reflected(Compiler *c, const char *name, int sg);
+/* Does the program list the instance methods of a class the run gives, whose arms answer by the table: a reader on
+   the instance side then finds no cell of a placed method */
+int elab_lists_class_value(Compiler *c);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
 int elab_main_answers(Compiler *c, const char *name);
 int elab_core_class_unrecorded(Compiler *c, int slot);
@@ -1104,6 +1107,8 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w);
 int elab_def_before_call(Compiler *c, int id, int def);
 /* ...the same against a window elab_call_window gave for the call: a caller that asks of many defs takes it once */
 int elab_def_before_window(Compiler *c, const ElabWindow *w, int def);
+/* Does cls's own history of `name` hold a visibility word that may run after window w opens? */
+int elab_vis_word_after(Compiler *c, int cls, int sg, const char *name, const ElabWindow *w);
 /* The calls that run the closure node id is in, with no def or block
    between (a lambda, `proc { }`), into sites[0..cap): the call that invokes
    it (is_proc_invoke), or each that invokes a read of the local it is

@@ -13750,6 +13750,10 @@ static int lr_singleton_mixed(const LoadRecord *r) {
       if (elab_mix_on_singleton(r->cls[k].mix[j].kind)) return 1;
   return 0;
 }
+int elab_lists_class_value(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  return r && r->recorded && r->refl_inst_value;
+}
 int elab_method_reflected(Compiler *c, const char *name, int sg) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || !name) return 0;
@@ -17178,6 +17182,14 @@ int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
     if (h->v[j].kind == LR_VIS && !h->v[j].unplaced && !h->v[j].absent) return 1;
   return 0;
 }
+/* See analyze.h. */
+int elab_vis_word_after(Compiler *c, int cls, int sg, const char *name, const ElabWindow *w) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  for (int j = 0; h && j < h->n; j++)
+    if (h->v[j].kind == LR_VIS && !h->v[j].absent && !elab_def_before_window(c, w, h->v[j].node)) return 1;
+  return 0;
+}
 
 /* A name whose entire local history consists of no-op visibility words
    stays inherited even for a query that can run at more than one point. */
@@ -19172,6 +19184,7 @@ static void lr_rta(Compiler *c) {
   lr_rta_names(&t);
   lr_rta_add(&t, LR_MAIN);
   for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_builtin_const) lr_rta_add(&t, k);
+  if (comp_core_class(c, CORE_CLASS_REOPEN) >= 0) lr_rta_add(&t, comp_core_class(c, CORE_CLASS_REOPEN));   /* (Class's own methods: each class is an instance) */
   for (int k = 1; k < r->nregion; k++) r->rentry[k] = LR_NEVER;
   NT_FOREACH_KIND(c->nt, NK_LoadNode, id)   /* a region no keyed require names, in any body: from the start */
     if (id < n && t.key[id] >= 0) lr_rta_loads(&t, id, 0);

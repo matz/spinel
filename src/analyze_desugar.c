@@ -25429,6 +25429,58 @@ static void rbc_gather_writes(const NodeTable *nt, const int *par, SpStrSet *nam
   }
 }
 
+/* May an `if` stand where constant read `id` does? Not where the constant itself is asked for: the operand of
+   defined?, the head of a path, a class's name or superclass, a class to rescue, a pattern. */
+static int rbc_takes_if(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  while (p >= 0 && (nt_kind(nt, p) == NK_AssocNode || nt_kind(nt, p) == NK_ParenthesesNode ||
+                    nt_kind(nt, p) == NK_StatementsNode))
+    p = par[p];
+  if (p < 0) return 0;
+  switch (nt_kind(nt, p)) {
+    case NK_DefinedNode: case NK_ConstantPathNode: case NK_ClassNode: case NK_ModuleNode: case NK_RescueNode:
+    case NK_InNode: case NK_ArrayPatternNode: case NK_HashPatternNode: case NK_FindPatternNode:
+    case NK_AlternationPatternNode: case NK_CapturePatternNode: case NK_MatchPredicateNode:
+    case NK_MatchRequiredNode:
+      return 0;
+    default:
+      return 1;
+  }
+}
+
+/* The path ::OWN::NM, at the place of node `like`; -1 when out of nodes. */
+static int rbc_path_like(NodeTable *nt, int like, const char *own, const char *nm) {
+  int recv = fwd_new_node_like(nt, like, "ConstantReadNode");
+  int path = fwd_new_node_like(nt, like, "ConstantPathNode");
+  if (recv < 0 || path < 0) return -1;
+  nt_node_set_str(nt, recv, "name", own);
+  nt_node_set_int(nt, recv, "root_anchored", 1);
+  nt_node_set_str(nt, path, "name", nm);
+  nt_node_set_ref(nt, path, "parent", recv);
+  return path;
+}
+
+/* Constant read `id` of a name this system may not have in OWN, which the program writes elsewhere too:
+   `defined?(::OWN::NM) ? ::OWN::NM : NM`, asked where the program runs. */
+static void rbc_read_if_here(NodeTable *nt, int id, const char *own) {
+  char nm[192];
+  snprintf(nm, sizeof nm, "%s", nt_str(nt, id, "name"));
+  int asked = rbc_path_like(nt, id, own, nm), read = rbc_path_like(nt, id, own, nm);
+  int def = fwd_new_node_like(nt, id, "DefinedNode"), els = fwd_new_node_like(nt, id, "ElseNode");
+  int mine = fwd_new_node_like(nt, id, "ConstantReadNode");
+  int st = fwd_new_node_like(nt, id, "StatementsNode"), est = fwd_new_node_like(nt, id, "StatementsNode");
+  if (asked < 0 || read < 0 || def < 0 || els < 0 || mine < 0 || st < 0 || est < 0) return;
+  nt_node_set_ref(nt, def, "value", asked);
+  nt_node_set_str(nt, mine, "name", nm);
+  nt_node_set_arr(nt, st, "body", &read, 1);
+  nt_node_set_arr(nt, est, "body", &mine, 1);
+  nt_node_set_ref(nt, els, "statements", est);
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", def);
+  nt_node_set_ref(nt, id, "statements", st);
+  nt_node_set_ref(nt, id, "subsequent", els);
+}
+
 /* A bare constant in a reopened builtin class or module that names one of the
    builtin's own (`MULTILINE` in `class Regexp`) reads it by its path, where no
    write of the program can reach the read: one of the name in a scope the
@@ -25444,6 +25496,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   rbc_gather_writes(nt, par, &names, &scopes);
   int *reads = sp_xmalloc(sizeof(int) * (size_t)n0);
   const char **owns = sp_xmalloc(sizeof(char *) * (size_t)n0);
+  char *maybe = sp_xmalloc((size_t)n0);
   int nr = 0;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     const char *nm = nt_str(nt, id, "name");
@@ -25464,7 +25517,8 @@ void desugar_reopened_builtin_constants(Compiler *c) {
           !(sp_streq(own, "Socket") && sp_feature_required("socket") && rbc_socket_name(nm)))
         continue;
       /* (where this system may not have it, CRuby reads the program's own of that name) */
-      if (rbc_header_owner(own) && sp_strset_has(&names, nm)) break;
+      maybe[nr] = rbc_header_owner(own) && sp_strset_has(&names, nm);
+      if (maybe[nr] && !rbc_takes_if(nt, par, id)) break;
       reads[nr] = id;
       owns[nr++] = own;
       break;
@@ -25472,6 +25526,10 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   }
   /* rewritten after the walk: a new node moves the parent map */
   for (int i = 0; i < nr; i++) {
+    if (maybe[i]) {
+      rbc_read_if_here(nt, reads[i], owns[i]);
+      continue;
+    }
     int recv = fwd_new_node_like(nt, reads[i], "ConstantReadNode");
     if (recv < 0) break;
     nt_node_set_str(nt, recv, "name", owns[i]);
@@ -25481,6 +25539,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   }
   free(reads);
   free(owns);
+  free(maybe);
   sp_strset_free_owned(&set);
   sp_strset_free_owned(&names);
   sp_strset_free_owned(&scopes);

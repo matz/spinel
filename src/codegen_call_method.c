@@ -4069,7 +4069,9 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
      box is the handle's own and nothing allocates before the Method is
      rooted) */
   char st[48];
-  if (!self_tmp) snprintf(st, sizeof st, "self");   /* (a bare capture's self, emit_method_obj_target's self_sub) */
+  /* (a bare capture's self, emit_method_obj_target's self_sub: the self text of the body it is in, an inlined
+     body's receiver's, as the self slot takes it) */
+  if (!self_tmp) snprintf(st, sizeof st, "%s", g_cg.self.self ? g_cg.self.self : "self");
   else if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");

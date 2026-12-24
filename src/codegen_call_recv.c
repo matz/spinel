@@ -8891,7 +8891,8 @@ static int str_arms_byte_search(Compiler *c, Buf *b, const char *name, int argc,
     else buf_puts(b, "0");
     buf_puts(b, "); })");
   }
-  else if (str_needle_p(c, argv[0])) {
+  /* (any other value converts, or raises, as index's needle does) */
+  else if (repr_as_ty(c, argv[0]) != TY_UNKNOWN) {
     buf_printf(b, "sp_str_%s%s(%s, ", name, argc == 2 ? "_from" : "", r);
     emit_str_expr(c, argv[0], b);
     if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }

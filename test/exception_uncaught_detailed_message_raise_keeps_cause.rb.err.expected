@@ -1,0 +1,2 @@
+test/exception_uncaught_detailed_message_raise_keeps_cause.rb:7:in 'block in <main>': E
+test/exception_uncaught_detailed_message_raise_keeps_cause.rb:8:in '<main>': main (RuntimeError)

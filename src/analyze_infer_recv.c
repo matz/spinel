@@ -2543,7 +2543,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* exception accessors on a poly receiver (an exception rescued into a
      union-typed local) delegate at runtime; message and its renderings are
      Strings, the rest carry boxed values (#3120, #3122). */
-  int kw_only = sp_streq(name, "detailed_message") && argc == 1 &&
+  int kw_only = is_exception_full_message(name) && argc == 1 &&
                 nt_kind(nt, argv[0]) == NK_KeywordHashNode;
   if (recv >= 0 && rt == TY_POLY && (argc == 0 || kw_only) && !has_blk &&
       !URDM() &&

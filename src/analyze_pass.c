@@ -15604,6 +15604,16 @@ static void container_masgn_target_literals(Compiler *c, int tgt, ContainerLiter
   container_destructure_list(c, &rows, di, out, depth);
   free_container_literals(&rows);
 }
+/* The value of n, the last statement of parentheses `(a; b)` it may be */
+static int cl_paren_tail(const NodeTable *nt, int n) {
+  for (int d = 0; d < 8 && n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(nt, n, "body"), cnt = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (cnt < 1) return -1;
+    n = st[cnt - 1];
+  }
+  return n;
+}
 static int is_container_elem_iter_name(const char *cn) {
   static const char *const elem_iters[] = { "each", "each_pair", "each_value", "each_with_index", "map", "collect",
     "flat_map", "filter_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by",
@@ -16303,8 +16313,9 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
     }
     if (!elem_read || nt_ref(nt, n, "block") >= 0) return;
     /* (`pair[1]` of the pair a Hash's iterator binds is a value of the Hash) */
-    if (r >= 0 && an == 1 && av && sp_streq(nm, "[]") && nt_kind(nt, r) == NK_LocalVariableReadNode &&
-        nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", -1) == 1) {
+    int pix = an == 1 && av ? cl_paren_tail(nt, av[0]) : -1;
+    if (r >= 0 && pix >= 0 && sp_streq(nm, "[]") && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+        nt_kind(nt, pix) == NK_IntegerNode && nt_int(nt, pix, "value", -1) == 1) {
       const char *pn = nt_str(nt, r, "name");
       Scope *psc = pn ? comp_scope_of(c, r) : NULL;
       int hr = psc ? iter_pair_param_hash(c, psc, pn, &out->typed) : -1;
@@ -19043,10 +19054,19 @@ static int iter_pair_param_hash(Compiler *c, Scope *sc, const char *nm, int *use
   int si = (int)(sc - c->scopes);
   for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
     if (bp_ix.scope[e] != si || bp_ix.idx[e] != 0 || !sp_streq(bp_ix.name[e], nm)) continue;
-    int r = -1;
-    if (iter_param_hash_mode(c, bp_ix.call[e], 0, &r, used_ty) == 1 && r >= 0) {
+    int r = -1, call = bp_ix.call[e];
+    if (iter_param_hash_mode(c, call, 0, &r, used_ty) == 1 && r >= 0) {
       if (used_ty) *used_ty = 1;
       if (ty_is_hash(infer_type(c, r))) return r;
+    }
+    /* (a Hash's each with one parameter binds it the pair) */
+    const char *cn = nt_str(c->nt, call, "name");
+    int blk = nt_ref(c->nt, call, "block");
+    r = nt_ref(c->nt, call, "receiver");
+    if (is_each_or_pair(cn) && r >= 0 && blk >= 0 && !block_param_name(c, blk, 1) &&
+        ty_is_hash(infer_type(c, r))) {
+      if (used_ty) *used_ty = 1;
+      return r;
     }
   }
   return -1;

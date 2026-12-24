@@ -1164,6 +1164,30 @@ int emit_io_frozen(Compiler *c) {
   return c->io_frozen_emit == 2;
 }
 
+/* abort, `msg` the node of its message or -1. The message goes where warn
+   writes: into the StringIO or onto the IO that $stderr holds. An object with
+   a write of its own keeps the standard stderr. */
+void emit_abort_call(Compiler *c, int msg, Buf *b) {
+  if (msg < 0) { buf_puts(b, "sp_abort_raise((const char *)0)"); return; }
+  Buf m = {0, 0, 0};
+  if (repr_of(c, msg).as_ty == TY_STRING) emit_expr(c, msg, &m);
+  else emit_str_expr(c, msg, &m);
+  HolderRef serr_h;
+  int serr_io = holder_gvar(c, "stderr", &serr_h) && serr_h.r.as_ty == TY_IO;
+  int boxed = std_stream_boxed(c, "$stderr") && !std_stream_foreign_writer(c);
+  int sio = boxed ? comp_core_class(c, CORE_STRINGIO) : -1;
+  if (sio >= 0)
+    buf_printf(b, "sp_abort_raise_written(({ const char *_am = %s; SP_GC_ROOT_STR(_am); sp_RbVal _ge = gv_stderr;"
+                  " if (_am) { if (_ge.tag == SP_TAG_OBJ && _ge.cls_id == %d)"
+                  " sp_StringIO_write((sp_StringIO *)_ge.v.p, sp_poly_warn_text(sp_box_str_new(_am)));"
+                  " else { sp_File *_f = sp_poly_warn_fp(_ge); sp_File_write_bin(_f ? _f : sp_io_stderr(), sp_poly_warn_text(sp_box_str_new(_am))); } } _am; }))", m.p, sio);
+  else if (serr_io)
+    buf_printf(b, "sp_abort_raise_written(({ const char *_am = %s; SP_GC_ROOT_STR(_am);"
+                  " if (_am) sp_File_write_bin(gv_stderr ? gv_stderr : sp_io_stderr(), sp_poly_warn_text(sp_box_str_new(_am))); _am; }))", m.p);
+  else buf_printf(b, "sp_abort_raise(%s)", m.p);
+  free(m.p);
+}
+
 /* See codegen_internal.h. */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -1373,14 +1397,8 @@ else {
   if (sp_streq(name, "abort")) {
     /* abort raises a rescuable SystemExit(1) after writing to stderr (#3077) */
     emit_indent(b, indent);
-    if (argc >= 1) {
-      buf_puts(b, "sp_abort_raise(");
-      TyKind at = repr_of(c, argv[0]).as_ty;
-      if (at == TY_STRING) emit_expr(c, argv[0], b);
-      else emit_str_expr(c, argv[0], b);
-      buf_puts(b, ");\n");
-    }
-    else buf_puts(b, "sp_abort_raise((const char *)0);\n");
+    emit_abort_call(c, argc >= 1 ? argv[0] : -1, b);
+    buf_puts(b, ";\n");
     return 1;
   }
   if (sp_streq(name, "srand")) {

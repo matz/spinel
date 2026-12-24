@@ -2553,7 +2553,8 @@ int text_diverges(const char *txt) {
     break;
   }
   return strncmp(p, "sp_raise_", 9) == 0 || strncmp(p, "sp_raise(", 9) == 0 ||   /* Kernel#raise with a message */
-         strncmp(p, "sp_abort_raise(", 15) == 0 || strncmp(p, "sp_exit_raise(", 14) == 0 ||
+         strncmp(p, "sp_abort_raise(", 15) == 0 || strncmp(p, "sp_abort_raise_written(", 23) == 0 ||
+         strncmp(p, "sp_exit_raise(", 14) == 0 ||
          strncmp(p, "sp_throw(", 9) == 0 || strncmp(p, "sp_throw_boxed(", 15) == 0 ||
          strncmp(p, "sp_brk_throw(", 13) == 0;   /* a `break` that crosses an ensure or a rescue */
 }

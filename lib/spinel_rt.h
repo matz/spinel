@@ -12517,8 +12517,8 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
 }
 /* Kernel#abort: write the message to stderr, then raise a rescuable
    SystemExit with status 1 carrying that message (#3077). */
-SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
-  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
+/* abort whose message the caller has written, to a $stderr of the program */
+SP_NORETURN SP_COLD static void sp_abort_raise_written(const char *msg) {
   if (sp_exc_top > 0 || sp_at_exit_armed) {
     sp_Exception *e = sp_exc_new("SystemExit", msg ? msg : "exit");
     SP_GC_ROOT(e);
@@ -12528,6 +12528,10 @@ SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
   int st = sp_at_exit_run(1);
   if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
   exit(st);
+}
+SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
+  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
+  sp_abort_raise_written(msg);
 }
 /* The TypeError a raise makes when its operands are not an exception: it is
    not the exception the raise names, so an explicit `cause:` the raise

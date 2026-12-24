@@ -4033,6 +4033,7 @@ void emit_int_index_late(Compiler *c, int node, int tk, char *redo, size_t n, Bu
    wrapped (no further than 2^20 from 0, not 0), in *lit; else 0. */
 int index_sum_lit(Compiler *c, int node, long long *lit);
 void emit_str_expr(Compiler *c, int node, Buf *b);
+void emit_abort_call(Compiler *c, int msg, Buf *b);
 void emit_path_expr(Compiler *c, int node, Buf *b);
 void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos, int np, const char *chomp, Buf *b);
 void emit_to_s_expr(Compiler *c, int node, Buf *b);

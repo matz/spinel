@@ -286,6 +286,15 @@ static int fx_exit_status(int argc, sp_RbVal *argv) {
   return (int)sp_poly_arg_int_chk(argv[0]);
 }
 
+/* Whether v is an object with a write of the program whose arity is 1. */
+static int fx_writes_one(sp_RbVal v) {
+  sp_sym write = sp_sym_intern("write");
+  if (!fx_is_fx_object(v) || !fx_own_method(v, write)) return 0;
+  sp_RbVal m;
+  if (!fx_method_value_new(v, sp_box_sym(write), 0, &m)) return 0;
+  return fx_method_value_arity((const FxMethodValue *)m.v.p) == 1;
+}
+
 /* Kernel#exit and #abort raise a SystemExit, which ends the program when
    no rescue takes it, as the runtime does for AOT code. exit! ends it at
    once, with no at_exit. */
@@ -298,7 +307,27 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
   }
   if (FX_IS("abort")) {
     if (argc > 1) fx_arity_error(argc, 0, 1, 0);
-    sp_abort_raise(argc ? sp_poly_arg_str_chk(argv[0]) : NULL);
+    if (!argc) sp_abort_raise((const char *)0);
+    /* the message goes to the $stderr of the program, by its write */
+    const char *msg = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(msg);
+    size_t n = sp_str_byte_len(msg);
+    /* (the converted message: an object with to_str writes that String) */
+    sp_RbVal parts[2] = { sp_box_str_new(msg), sp_box_nil() };
+    SP_GC_ROOT_RBVAL(parts[0]);
+    int count = 1;
+    if (!n || msg[n - 1] != '\n') parts[count++] = sp_box_str_new("\n");
+    SP_GC_ROOT_RBVAL(parts[1]);
+    sp_RbVal to = fx_gvar_get("$stderr");
+    SP_GC_ROOT_RBVAL(to);
+    /* as CRuby: a write of one argument is called once for each part */
+    if (count == 2 && fx_writes_one(to)) {
+      fx_send(to, "write", 1, &parts[0]);
+      fx_send(to, "write", 1, &parts[1]);
+    } else {
+      fx_send(to, "write", count, parts);
+    }
+    sp_abort_raise_written(msg);
   }
   return 0;
 }

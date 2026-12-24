@@ -13074,6 +13074,19 @@ static int rms_program_defines(Compiler *c, const char *nm) {
   }
   return 0;
 }
+/* Does an Array, Hash or Range receiver of fold call id find a method nm of
+   the program's: its class reopened, or a module it takes in? */
+static int rms_builtin_reopened(Compiler *c, int id, const char *nm) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0) return 0;
+  TyKind rt = infer_type(c, recv);
+  int core = ty_is_array(rt) || ty_is_obj_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH
+           : rt == TY_RANGE || rt == TY_FLOAT_RANGE ? CORE_RANGE : -1;
+  int k = core >= 0 ? comp_core_class(c, core) : -1;
+  if (core < 0) return 0;
+  int mi = k >= 0 ? call_target(c, id, k, nm, CT_METHODS, NULL) : -1;
+  return mi >= 0 && c->scopes[mi].name && strncmp(c->scopes[mi].name, "__enum_", 7) != 0;
+}
 /* Is the fold call id's receiver one whose reduce/inject is the builtin's:
    an Array, a Hash, a Range, or an object of a class that defines no
    method of the name itself (Enumerable's, builtins/enumerable.rb)? */
@@ -13264,6 +13277,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     /* only an identifier-named method, or a comparison: the other operators keep their fold emitters */
     if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_') && !rms_compare_op(sym))
       continue;
+    if (rms_builtin_reopened(c, id, nm)) continue;
     int *own = sp_streq(nm, "reduce") ? &own_reduce : &own_inject;
     if (*own < 0) *own = rms_program_defines(c, nm);
     if (*own && !rms_builtin_receiver(c, id, nm)) {

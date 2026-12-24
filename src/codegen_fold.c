@@ -4224,7 +4224,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
       Repr selftyr = repr_of(c, id);
       TyKind selfty = selftyr.as_ty;
       int has_init = rac >= 1 && rav &&
-                     nt_kind(nt, rav[0]) != NK_SymbolNode;
+                     (nt_kind(nt, rav[0]) != NK_SymbolNode || nt_ref(nt, id, "block") >= 0);
       if (has_init) {
         /* an empty {} / [] seed defaults to StrPolyHash / a poly array, but the
            reduce RESULT may have inferred a different concrete variant (e.g.

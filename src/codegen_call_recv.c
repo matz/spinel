@@ -15139,15 +15139,14 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
             TyKind at0 = at0r.as_ty;
             int arg_is_float = at0 == TY_FLOAT;
             int arg_is_poly = at0r.kind == RK_BOXED;
-            if (value_obj_compares(c, argv[0])) unsupported_feature(c, id, "Range#include? of a user object defining <=>");
-            /* a Rational or a Bignum compares against the bounds (an end
-               written as a Float as written): it answered false */
+            /* a Rational, a Bignum or an object compares against the bounds (an
+               end written as a Float as written): it answered false */
             /* include? and member? of (nil..nil) raise for a value that is not
                linear, where cover? and === answer true (sp_range_include_poly) */
             int incl = (arm->flag == 1);
             const char *polyf = incl ? "include_poly" : "cover_poly";
             int int_arg = at0 == TY_INT;
-            if (at0 == TY_RATIONAL || at0r.big) {
+            if (at0 == TY_RATIONAL || at0r.big || (!incl && ty_is_object(at0))) {
               buf_printf(b, "sp_range_cover_poly(&_t%d, ", t);
               emit_boxed(c, argv[0], b);
               buf_puts(b, ")");

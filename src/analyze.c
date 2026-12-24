@@ -2395,6 +2395,16 @@ void compute_reachable(Compiler *c, int typed) {
         MARK_NAME("coerce"); MARK_NAME("<=>"); MARK_NAME(">"); MARK_NAME("<");
         break;
       }
+    /* A Range of numbers compares an object with its ends (sp_num_range_cover_obj): the first end's <=> asks the
+       object's coerce, and the object's own <=> meets the last, where a `case`, a grep or an include? names neither */
+    if (SN_FIRST("coerce") >= 0 || SN_FIRST("<=>") >= 0) {
+      int has_range = 0;
+      NT_FOREACH_KIND(c->nt, NK_RangeNode, id) { has_range = 1; break; }
+      if (!has_range)
+        NT_FOREACH_KIND(c->nt, NK_ConstantReadNode, id)
+          if (nt_str(c->nt, id, "name") && sp_streq(nt_str(c->nt, id, "name"), "Range")) { has_range = 1; break; }
+      if (has_range) { MARK_NAME("coerce"); MARK_NAME("<=>"); }
+    }
     while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
 

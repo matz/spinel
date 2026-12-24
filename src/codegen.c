@@ -4245,6 +4245,9 @@ static int node_performs_match(Compiler *c, int id) {
     for (int k = 0; snames[k] && !sh; k++) if (sp_streq(nm, snames[k])) sh = 1;
     int sr = nt_ref(nt, id, "receiver"), sa = nt_ref(nt, id, "arguments");
     int sn = 0; const int *sv = sa >= 0 ? nt_arr(nt, sa, "arguments", &sn) : NULL;
+    /* (any?, all?, none? and one? ask `pattern === element`) */
+    int pk = strncmp(nm, "__quantc_", 9) == 0 ? 1 : is_quantifier(nm) && sr >= 0 ? 0 : sn;
+    if (pk < sn && sv && (repr_as_ty(c, sv[pk]) == TY_POLY || repr_as_ty(c, sv[pk]) == TY_REGEX)) return 1;
     if (sh && sr >= 0 && sn > 0 && sv) {
       TyKind rt = repr_as_ty(c, sr), pt = repr_as_ty(c, sv[0]);
       if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_POLY || pt == TY_REGEX)) return 1;
@@ -4275,6 +4278,14 @@ static int node_performs_match(Compiler *c, int id) {
   }
   return 0;
 }
+
+/* Is m the body any?, all?, none? or one? takes for a pattern whose === may be the program's (`__quantc_any`)?
+   CRuby's is a C function, so what it matches is its caller's `$~` and it has no frame. */
+int scope_is_quantifier_body(Compiler *c, const Scope *m) {
+  return m->name && strncmp(m->name, "__quantc_", 9) == 0 && comp_scope_is_prelude(c, (int)(m - c->scopes));
+}
+/* The C `pattern === element` of any?, all?, none? and one?: a Regexp's sets `$~`, in a program that reads it */
+const char *pattern_eqq_fn(void) { return g_cgp.reads_match_regs ? "sp_poly_case_eq_match" : "sp_poly_case_eq"; }
 
 static int scope_performs_match(Compiler *c, int si) {
   int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
@@ -5344,7 +5355,7 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
     /* (a proc made here records this frame: in the caller's, `$~ =` on its binding would write the caller's.
        A block given runs in its own home, recorded on its Proc) */
     int fresh = reads && (g_cgp.records_re_home || (!s->blk_param && !s->yields));
-    if (fresh || scope_performs_match(c, si)) {
+    if ((fresh || scope_performs_match(c, si)) && !scope_is_quantifier_body(c, s)) {
       buf_printf(b, "    sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf);\n",
                  fresh ? "sp_re_frame_push_fresh" : "sp_re_frame_push");
     }
@@ -13108,7 +13119,7 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
      this body. Its block is its caller's, and runs in the caller's registers
      where it is spliced (emit_block_invoke_h). */
   if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0 &&
-      !(blk >= 0 && !frame.block_fwd && scope_is_builtin_grep(c, m))) {
+      !(blk >= 0 && !frame.block_fwd && scope_is_builtin_grep(c, m)) && !scope_is_quantifier_body(c, m)) {
     int reads = method_reads_match_regs(c, m);
     if (reads || scope_performs_match(c, si)) {
       emit_indent(b, din);

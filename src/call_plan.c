@@ -11988,10 +11988,29 @@ static int ct_builtin_own(Compiler *c, int id, const char *name, unsigned flags)
   const char *own = call_node_own_name(c->nt, id), *orig = nt_str(c->nt, id, "orig_name");
   return ((own && sp_streq(own, name)) || (orig && sp_streq(orig, name))) && !ct_native_twin_call(c, id);
 }
+/* The class side's ct_removed_at: a remove_method or an undef there. Only where the call's own point proves it: one in
+   a method that may run before or after takes the entry, whose cells tell. Nor for a send by a run-time name, which asks
+   which names get an arm: the arm, a call of the name, raises. */
+static int ct_cmethod_gone_at(Compiler *c, int id, int cls, const char *name) {
+  if (id < 0 || !ct_calls(c, id, name) || cls < 0 || cls >= c->nclasses || !class_chain_has_cm_rm_undef(c, cls)) return 0;
+  int framed = elab_plan_enter(c, id);
+  const LrDef *ds[2];
+  ElabMeet m;
+  elab_call_meet(c, id, cls, name, 1, ct_meet_how(c, id), &m, ds, 2);
+  if (framed) elab_plan_leave(c);
+  return m.at == ELAB_NO && m.d && (m.d->kind == LR_REMOVE || m.d->kind == LR_UNDEF);
+}
+/* See call_plan.h. */
+int cplan_cmethod_gone(Compiler *c, int id, int cls, const char *name) {
+  char self[160];
+  if (!ct_cmethod_gone_at(c, id, cls, name) || cplan_missing(c, id, self, sizeof self, NULL) == CM_NONE) return -1;
+  return call_target(c, -1, cls, name, CT_CMETHOD, NULL);
+}
 /* Has a remove_method of `name` on cls's chain (ClassInfo.removes) run where instance call id runs, leaving no
    method of the name behind it, as the record proves at the call (elab_method_at: none, the last change a remove)?
    A builtin a class descends from may still answer the name: its caller asks that (comp_arysub_call). */
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  if ((flags & (CT_CMETHOD | CT_OWN)) == CT_CMETHOD) return ct_cmethod_gone_at(c, id, cls, name);
   if (!c->has_removes || id < 0 || cls < 0 || cls >= c->nclasses || (flags & (CT_CMETHOD | CT_TOP))) return 0;
   int any = 0;
   for (int k = cls; k >= 0 && !any; k = c->classes[k].parent)
@@ -19808,7 +19827,7 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   if (!name || cls_builtin_answers(name)) return 0;
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
   for (int i = 0; i < n; i++)
-    if (!cplan_before_record_alias(c, id, pc[i].cls, name)) return 0;
+    if (!cplan_before_record_alias(c, id, pc[i].cls, name) && !ct_cmethod_gone_at(c, id, pc[i].cls, name)) return 0;
   if (cplan_object_method_named(c, name)) return 0;
   /* a class method_missing answers a class value whose class is its class or one under it: the receiver's
      class where a Class.new call makes it (cls_mm_reaches), any class value otherwise; a record

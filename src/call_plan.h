@@ -2721,6 +2721,9 @@ typedef enum { CM_NONE, CM_NAMEERROR, CM_NOMETHOD, CM_NOMETHOD_SELF, CM_PRIVATE_
    (elab_call_meet): an undef of a module ci extends, made after the extend, among them? The tables keep the
    module's method for the calls before it. */
 int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name);
+/* The class method `name` that a removal or an undef has taken from cls where call id runs, so that the call raises: the
+   raise keeps the type the method's call had. -1 where the call raises for no such reason. */
+int cplan_cmethod_gone(Compiler *c, int id, int cls, const char *name);
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 /* Does an undef of `name` on class cls's chain stop call id, an instance
    call on a cls receiver (comp_is_undeffed_in_chain), with no version entry

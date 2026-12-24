@@ -471,7 +471,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
   }
   if (frame.deferred) {
-    if (!ran_first) emit_args_before(c, argv, argc, NULL, 0, g_pre);
+    if (!ran_first) emit_args_before_match_regs(c, argv, argc, g_pre);
     emit_inline_match_frame(c, m, frame, b, din);
   }
   TyKind ds_type = TY_UNKNOWN;

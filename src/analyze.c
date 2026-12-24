@@ -12948,6 +12948,7 @@ static int rrs_hold_operator(Compiler *c, int id) {
   nt_node_set_str(nt, read, "name", sym);
   nt_node_set_int(nt, read, "depth", 1);
   nt_node_set_int(nt, id, "rrs_pending", 0);
+  nt_node_set_int(nt, id, "rrs_op_held", 1);
   comp_grow_node_arrays(c);
   for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
   return 1;

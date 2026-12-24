@@ -14021,6 +14021,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (after the fixpoint), the call was still unknown to every expression
      around it, and `b.to_a.inspect` raised NoMethodError for the nil. */
   if (scalar_nil_only_call(c, id, rt)) return sp_streq(name, "!~") ? TY_BOOL : TY_POLY;
+  if (nil_object_match_call(c, id)) return TY_POLY;
 
   /* Safe navigation &. : nil receiver always short-circuits to nil */
   {

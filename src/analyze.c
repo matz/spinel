@@ -36109,6 +36109,24 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt) {
   return hit && (nullable_int_value(c, recv) || !an_builtin_reopen_answers(c, id, nm, recv, rt, 0));
 }
 
+/* `=~` on an object, which may be nil, whose class has no method of the name: nil's answers nil. Run boxed, the
+   dispatch runs nil's and raises the class's NoMethodError for an object */
+int nil_object_match_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || !sp_streq(nm, "=~")) return 0;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
+  int cid = ty_object_class(rt);
+  if (call_target(c, id, cid, nm, 0, NULL) >= 0 || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 0;
+  if (comp_subclass_answers(c, cid, nm) || comp_chain_builtin_answers(c, cid, nm)) return 0;
+  return call_target(c, id, cid, "method_missing", 0, NULL) < 0;
+}
+
 /* ... on a receiver that can hold nil: the call answers nil's value. The
    receiver's settled type, not its type here: the analysis decides this
    once for the call, over every site of a yield, and

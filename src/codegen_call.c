@@ -31833,6 +31833,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   /* nil's own to_a / to_h / =~ on a nullable Integer or Float slot */
   if (emit_or_take_back(c, id, b, emit_nullable_scalar_nil_only)) return;
+  if (emit_or_take_back(c, id, b, emit_nil_object_match)) return;
 
   /* A generated READER named after an Object builtin owns the name, as any
      reader does in CRuby: Data.define(:freeze) answers the member. The

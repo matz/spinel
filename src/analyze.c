@@ -16602,22 +16602,58 @@ static int demr_slice_arg_holdable(const NodeTable *nt, int id) {
 /* An Enumerator that ends: a String's each_line, each_char or each_byte, and the blockless each of an Array, a
    Hash or a Range with an end. slice_before(pat) and slice_after(pat) read it to its end through to_a; the groups
    of a cycle or another endless Enumerator would need the lazy walk, which stays NoMethodError. */
+static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int depth);
+/* Does value n end when walked: an Array, a Hash, or an Enumerator demr_finite_enum_source_at takes? */
+static int demr_finite_walk(Compiler *c, NodeTable *nt, int n, int depth) {
+  TyKind t = infer_type(c, n);
+  if (t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY || ty_is_hash(t)) return 1;
+  return t == TY_ENUMERATOR && demr_finite_enum_source_at(c, nt, n, depth + 1);
+}
 static int demr_finite_enum_source(Compiler *c, NodeTable *nt, int recv) {
+  return demr_finite_enum_source_at(c, nt, recv, 0);
+}
+/* Is n a Range literal with an end that is no Float (Float::INFINITY among them)? */
+static int demr_range_node_ends(Compiler *c, NodeTable *nt, int n) {
+  while (n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode) { int b = nt_ref(nt, n, "body"), bn = 0; const int *bv = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL; n = bn == 1 ? bv[0] : -1; }
+  if (n < 0 || nt_kind(nt, n) != NK_RangeNode) return 0;
+  int hi = nt_ref(nt, n, "right");
+  return hi >= 0 && !infer_end_is_float_inf(c, hi) && infer_type(c, hi) != TY_FLOAT && infer_type(c, hi) != TY_POLY;
+}
+static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int depth) {
+  if (depth > 4) return 0;
+  /* (a local every write of which assigns one that ends, `e = a.each`) */
+  if (recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+    const char *ln = nt_str(nt, recv, "name");
+    Scope *ls = ln ? comp_scope_of(c, recv) : NULL;
+    LocalVar *lv = ls ? scope_local(ls, ln) : NULL;
+    if (!lv || lv->is_param || lv->is_block_param) return 0;
+    int si = (int)(ls - c->scopes), saw = 0;
+    for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !demr_finite_enum_source_at(c, nt, nt_ref(nt, w, "value"), depth + 1))
+        return 0;
+      saw = 1;
+    }
+    return saw;
+  }
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0) return 0;
   const char *rn = nt_str(nt, recv, "name");
   int src = nt_ref(nt, recv, "receiver");
   int ra = nt_ref(nt, recv, "arguments");
+  /* (the blockless windows and pairs of a walk that ends end too: `a.each_slice(2)`, `e.each_with_index`) */
+  if (rn && src >= 0 && (sp_streq(rn, "each_slice") || sp_streq(rn, "each_cons") || sp_streq(rn, "each_with_index"))) {
+    int wac = 0;
+    if (ra >= 0) nt_arr(nt, ra, "arguments", &wac);
+    if (wac != (rn[5] == 'w' ? 0 : 1)) return 0;
+    return demr_finite_walk(c, nt, src, depth) || demr_range_node_ends(c, nt, src);
+  }
   if (!rn || src < 0 || ra >= 0) return 0;
   TyKind st = infer_type(c, src);
   if (sp_streq(rn, "each_line") || sp_streq(rn, "each_char") || sp_streq(rn, "each_byte") ||
       sp_streq(rn, "each_codepoint") || sp_streq(rn, "each_grapheme_cluster"))
     return st == TY_STRING;
   if (sp_streq(rn, "each") || sp_streq(rn, "each_entry")) {
-    if (nt_kind(nt, src) == NK_RangeNode) {
-      /* (an end that may be Float::INFINITY, written or held in a Float, is not one that ends) */
-      int hi = nt_ref(nt, src, "right");
-      return hi >= 0 && !infer_end_is_float_inf(c, hi) && infer_type(c, hi) != TY_FLOAT && infer_type(c, hi) != TY_POLY;
-    }
+    /* (an end that may be Float::INFINITY, written or held in a Float, is not one that ends) */
+    if (nt_kind(nt, src) == NK_RangeNode) return demr_range_node_ends(c, nt, src);
     return st == TY_INT_ARRAY || st == TY_FLOAT_ARRAY || st == TY_STR_ARRAY || st == TY_POLY_ARRAY || ty_is_hash(st);
   }
   return 0;
@@ -17886,6 +17922,19 @@ static int desugar_enum_method_recv(Compiler *c) {
         int wrap3 = an_interpose_recv_call(c, id, "to_a", -1);
         if (wrap3 >= 0) {
           nt_node_set_int(nt, wrap3, "made_to_a", 1);
+          changed = 1;
+          continue;
+        }
+      }
+      /* (the block forms of the run groupings over the [element, index] pairs, `a.each_with_index.slice_after
+         { |(x, i)| }`: no chain arm reads them, and the pairs go through to_a where the source ends) */
+      if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !enum_lazy_driven &&
+          (sp_streq(nm, "slice_before") || sp_streq(nm, "slice_after") || sp_streq(nm, "slice_when") ||
+           sp_streq(nm, "chunk_while") || sp_streq(nm, "chunk")) &&
+          nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv)) {
+        int wrap4 = an_interpose_recv_call(c, id, "to_a", -1);
+        if (wrap4 >= 0) {
+          nt_node_set_int(nt, wrap4, "made_to_a", 1);
           changed = 1;
           continue;
         }

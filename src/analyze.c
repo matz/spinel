@@ -6584,7 +6584,10 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       nt_mark_builtin_call(nt, result);
       st[nst++] = result;
     }
-    else if (kind == ES_TO_H) st[nst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "to_h", -1, -1);
+    else if (kind == ES_TO_H) {
+      st[nst] = te_call(nt, te_lvread(nt, "__enum_acc"), "to_h", -1, -1);
+      nt_pass_flag_set(nt, st[nst++], NT_PF_TO_H_PAIRS);   /* (its errors are Enumerable#to_h's) */
+    }
     else if (kind == ES_ZIP) st[nst++] = nt_new_node(nt, "NilNode");
     else if (kind == ES_MINMAX) {
       int pair[2] = { te_lvread(nt, "__enum_acc"), te_lvread(nt, "__enum_k") };

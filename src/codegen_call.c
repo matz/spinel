@@ -7473,6 +7473,24 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
          where CRuby answers the value (#4068). */
       if (!traced) {
         int tb = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
+        int spread = 0;
+        for (int k = 0; k < argc; k++) spread |= nt_kind(nt, argv[k]) == NK_SplatNode;
+        if (spread) {
+          /* `curry.(*args)`: gathered first, then applied at once */
+          int tr = ++g_tmp, ta = ++g_tmp;
+          buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_Curry", recv, tr, " ", b);
+          emit_root_new(b, "sp_PolyArray", ta, " ");
+          for (int k = 0; k < argc; k++) {
+            if (emit_poly_concat_splat(c, ta, argv[k], b)) { buf_puts(b, " "); continue; }
+            buf_printf(b, "sp_PolyArray_push(_t%d, ", ta);
+            emit_boxed(c, argv[k], b);
+            buf_puts(b, "); ");
+          }
+          buf_printf(b, "sp_curry_call_ary(_t%d, _t%d, ", tr, ta);
+          if (tb >= 0) buf_printf(b, "_t%d); })", tb);
+          else buf_puts(b, "NULL); })");
+          return 1;
+        }
         buf_puts(b, tb >= 0 ? "sp_curry_call_poly_blk(" : "sp_curry_call_poly("); emit_expr(c, recv, b);
         buf_printf(b, ", %d, (sp_RbVal[]){", argc);
         for (int k = 0; k < argc; k++) { if (k) buf_puts(b, ", "); emit_boxed(c, argv[k], b); }

@@ -31381,7 +31381,9 @@ static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *
       /* one application per argument: curry[a, b] applies two */
       int a2 = nt_ref(nt, node, "arguments");
       int ac2 = 0;
-      if (a2 >= 0) nt_arr(nt, a2, "arguments", &ac2);
+      const int *av2 = a2 >= 0 ? nt_arr(nt, a2, "arguments", &ac2) : NULL;
+      /* (a splat's count is the run time's to know) */
+      for (int q = 0; q < ac2; q++) if (nt_kind(nt, av2[q]) == NK_SplatNode) return 0;
       *applied += ac2;
       return 1;
     }

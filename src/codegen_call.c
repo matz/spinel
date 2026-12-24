@@ -12190,7 +12190,8 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
     if (sp_streq(spec, "text")) continue;
     TyKind aw = ffi_spec_to_ty(spec);
     if (aw == TY_UNKNOWN) return -1;
-    if (!(atmp_ty[ai] == TY_POLY || atmp_ty[ai] == aw ||
+    /* (an :int or :string converts any other class, or raises, at run time) */
+    if (!(atmp_ty[ai] == TY_POLY || atmp_ty[ai] == aw || sp_streq(spec, "int") || sp_streq(spec, "string") ||
           (aw == TY_FLOAT && atmp_ty[ai] == TY_INT)))
       return -1;
   }
@@ -12270,11 +12271,19 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       /* a boxed operand in a String slot: its String, or CRuby's TypeError
          naming its class (unboxed as a String, an Integer was a pointer) */
       else if (atmp_ty[ai] == TY_POLY && aw == TY_STRING) buf_printf(cb, "sp_poly_arg_str_chk(%s)", tn);
+      else if (atmp_ty[ai] == TY_POLY && aw == TY_INT) buf_printf(cb, "sp_poly_arg_int_chk(%s)", tn);
       else if (atmp_ty[ai] == TY_POLY) emit_unbox_text(c, aw, tn, cb);
       /* a shared handle into a String parameter: the String it holds */
       else if (aw == TY_STRING && atmp_h && atmp_h[ai]) buf_printf(cb, "(%s ? sp_String_cstr(%s) : NULL)", tn, tn);
       else if (atmp_ty[ai] == aw) buf_puts(cb, tn);
       else if (aw == TY_FLOAT && atmp_ty[ai] == TY_INT) buf_printf(cb, "(sp_float)%s", tn);
+      /* a typed operand of another class: its box's implicit conversion, a
+         Float truncated and CRuby's TypeError for the rest (`io.pos = 1.7`) */
+      else if (sp_streq(spec, "int") || sp_streq(spec, "string")) {
+        buf_puts(cb, aw == TY_INT ? "sp_poly_arg_int_chk(" : "sp_poly_arg_str_chk(");
+        emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
+        buf_puts(cb, ")");
+      }
       else { ok = 0; break; }
     }
   }

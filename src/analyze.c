@@ -13096,7 +13096,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
       for (int j = 0; cv && j < cn; j++) {
         if (cv[j] < 0) continue;
         TyKind cat = infer_type(c, cv[j]);
-        if (cat != TY_SYMBOL && cat != TY_UNKNOWN) keep = 1;
+        if (cat != TY_SYMBOL) keep = 1;   /* (an operand not typed yet may be a box too) */
       }
       if (keep) continue;
     }

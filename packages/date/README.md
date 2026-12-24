@@ -47,6 +47,7 @@ The changes that fix that commit's answers, to be offered upstream:
   a wrong argument of these, of `>>`, `step`, `upto`, `downto`,
   `deconstruct_keys`, `_load` and of a start raises what the C extension's
   conversion raises;
+- `step` by 0 yields the date until the block leaves, where upstream raises;
 - `Date._parse(str, false)` drops its century marker (`_comp`) from the
   hash, as the C extension does;
 - the Hashes of `_parse`, `_iso8601`, `_rfc3339` and `deconstruct_keys(nil)`

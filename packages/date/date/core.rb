@@ -1391,8 +1391,7 @@ class Date
   # Returns an Enumerator if no block is given.
   def step(limit, step = 1)
     return to_enum(:step, limit, step) unless block_given?
-    if Integer === step && instance_of?(Date) && limit.instance_of?(Date) && !@day_fraction && limit.day_fraction == 0
-      raise ArgumentError, "step can't be 0" if step == 0
+    if Integer === step && instance_of?(Date) && limit.instance_of?(Date) && step != 0 && !@day_fraction && limit.day_fraction == 0
       limit_jd = limit.jd
       sg = @start
       if step > 0
@@ -1428,7 +1427,8 @@ class Date
         d = d + step
       end
     else
-      raise ArgumentError, "step can't be 0"
+      # a step of nothing stays here until the block leaves
+      yield self while true
     end
     self
   end

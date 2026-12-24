@@ -14798,7 +14798,8 @@ static const char *const object_methods[] = { "to_s", "inspect", "class", "hash"
   "==", "!=", "equal?", "eql?", "respond_to?", "is_a?", "kind_of?", "instance_of?", "freeze", "dup",
   "itself", "object_id",
   /* (and Kernel's other public methods a value of any class answers, which take its block: then, tap) */
-  "then", "yield_self", "tap", "clone", "===", "<=>", "!~", "singleton_class", "enum_for", "to_enum", "display", NULL };
+  /* (not clone: its arm compiles a class's initialize_clone for a name the run may never give) */
+  "then", "yield_self", "tap", "===", "<=>", "!~", "singleton_class", "enum_for", "to_enum", "display", NULL };
 /* ...and the reflections on ivars, which a name the program computes reaches
    only where it spells one (an_ivar_reflection_spelled): an arm of
    instance_variable_set in every computed send would write any ivar of any

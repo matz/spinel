@@ -392,6 +392,43 @@ static int fx_row_method(const char *cls, const char *name) {
   return 0;
 }
 
+#include "no_block.h"
+
+static int fx_no_block_has(const char *cls, int side, const char *name) {
+  const char *word = sp_sprintf(" %s ", name);
+  for (size_t i = 0; i < sizeof fx_no_block / sizeof *fx_no_block; i++)
+    if (fx_no_block[i].side == side && !strcmp(fx_no_block[i].cls, cls)) return strstr(fx_no_block[i].names, word) != NULL;
+  return 0;
+}
+
+/* Whether a method that the program defines comes ahead of the builtin one of owner: one in Object, in a module, or at
+   the top level is ahead of a method of a module such as Kernel, and behind one of the class of recv. */
+static int fx_program_ahead(sp_RbVal recv, const char *owner, const char *name) {
+  const FxRespondRow *row = fx_rs_row(owner);
+  if (row && !row->is_module && strcmp(owner, "Object") && strcmp(owner, "BasicObject")) return 0;
+  return fx_find_method(fx_lookup_class(recv), sp_sym_intern(name)) != NULL;
+}
+
+/* Whether CRuby's builtin method name of recv is known not to read the block of a call: by the class or module
+   that has it. */
+static int fx_block_ignored(sp_RbVal recv, const char *name) {
+  const FxClass *k = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : fx_class_of(recv);
+  while (k && (k->singleton || !fx_rs_row(k->name))) k = k->super;
+  if (!k) return 0;
+  const FxRespondRow *row = fx_rs_row(k->name);
+  const char *side_of = row->is_module ? "Module" : "Class";
+  if (recv.tag == SP_TAG_CLASS) {
+    for (const FxRespondRow *r = row; r; r = r->super ? fx_rs_row(r->super) : NULL)
+      if (fx_rs_in(r->sing, name) || fx_rs_in(r->feat_sing, name)) return fx_no_block_has(r->name, 1, name);
+    row = fx_rs_row(side_of);
+  }
+  if (fx_rs_row_has(row, name)) return !fx_program_ahead(recv, row->name, name) && fx_no_block_has(row->name, 0, name);
+  for (int i = 0; row && row->anc[i]; i++)
+    if (fx_rs_row_has(fx_rs_row(row->anc[i]), name))
+      return !fx_program_ahead(recv, row->anc[i], name) && fx_no_block_has(row->anc[i], 0, name);
+  return 0;
+}
+
 /* The same for a method of the class itself: of cls or a superclass, or of
    Class or Module. */
 static int fx_row_singleton(const char *cls, const char *name) {

@@ -12,6 +12,11 @@
 "{a: 1,,}" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 7
 "[- a]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
 "[: x]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
+"[:a]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
+"{a: :b}" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 5
+"[x :a]" => ["x :a"]
+"[&x , b]" => [nil, "b"]
+"{a: &x , b: !!str }" => {"a" => nil, "b" => ""}
 "[a:]" => (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 2
 "{a:,b}" => (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 2
 ": x" => (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1

@@ -1238,6 +1238,7 @@ module Psych
     def parse_flow_node(depth)
       flow_space
       node_content_error if eof?
+      check_flow_node
       b = byte
       if b == 91
         return parse_flow_sequence(depth)
@@ -1264,7 +1265,7 @@ module Psych
         @early_anchor = same_collection_tag?(tag) ? anchor : nil
         v =
           if tag.nil?
-            parse_flow_node(depth)
+            flow_node_end? ? nil : parse_flow_node(depth)
           elsif byte == 91 || byte == 123 || byte == 34 || byte == 39
             apply_tag(tag, parse_flow_node(depth))
           else
@@ -1321,9 +1322,14 @@ module Psych
       @s.byteslice(start, @i - start).strip
     end
 
-    # A `,`, a closing bracket, a `- ` or a `: ` stands where a node has to be.
+    # A `,`, a closing bracket, a `- ` or a `:` stands where a node has to be
+    # (a `:` is a token of its own in a flow, so `[:a]` is an error too).
+    def flow_node_end?
+      byte == 44 || byte == 93 || byte == 125 || byte == 58
+    end
+
     def check_flow_node
-      return unless byte == 44 || byte == 93 || byte == 125 || seq_entry? || (byte == 58 && blank_at?(1))
+      return unless flow_node_end? || seq_entry?
       error("did not find expected node content", "while parsing a flow node")
     end
 
@@ -1340,7 +1346,6 @@ module Psych
           return a
         end
         node_content_error if eof?
-        check_flow_node
         explicit = byte == 63 && blank_at?(1)
         if explicit
           @i += 1
@@ -1381,7 +1386,6 @@ module Psych
           return h
         end
         node_content_error if eof?
-        check_flow_node
         explicit = byte == 63 && blank_at?(1)
         @i += 1 if explicit
         flow_space

@@ -1469,8 +1469,7 @@ static int ie_literal_block_call(Compiler *c, int id) {
 }
 /* Does bare call id of name nm, a method the program adds to Object, take
    self (desugar_bare_object_reopen_calls)? In an instance_eval block self
-   is the receiver: in a literal block the record runs at once on it
-   (elab_ie_runs_block_now), an instance of a program class, whose own
+   is the receiver: in a literal block that Object's instance_eval runs on it, an instance of a program class, whose own
    chain is asked first (a blank slate's has no Object method); in any
    other, the call is left as it is. Elsewhere self is the class or main
    the code runs on. */
@@ -1478,7 +1477,8 @@ static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, in
   int iec = ie_class_of(c, id);
   if (iec >= 0) {
     int q = ie_literal_block_call(c, id);
-    return q >= 0 && elab_ie_runs_block_now(c, nt_str(c->nt, q, "name")) && !class_is_blank_slate(c, iec) &&
+    /* (a method_missing of the program's takes no call of a method that the receiver's class has from Object) */
+    return q >= 0 && !elab_names_method(c, nt_str(c->nt, q, "name")) && !class_is_blank_slate(c, iec) &&
            call_target(c, id, iec, nm, 0, NULL) < 0;
   }
   Scope *sc = comp_scope_of(c, id);
@@ -3500,16 +3500,233 @@ int desugar_iter_block_vis_words(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* ---- a reopened BasicObject's methods on Object ----
+   `class BasicObject; def zz(a) = a; end; end` gives each value the method, behind Object's and Kernel's. A builtin's
+   receiver, and a class with no superclass written, look a program's method up on Object, so each such def is put in
+   a reopening of Object as well, where the lookup finds nothing ahead of it on the way to BasicObject. */
+
+/* Does the def's body mean another thing in Object: a super, a constant (BasicObject's bodies do not see Object's), a
+   class variable? */
+static int bo_body_tied(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_ClassVariableReadNode ||
+      (k == NK_ConstantReadNode && !nt_int(nt, n, "root_anchored", 0)) ||
+      k == NK_ClassVariableWriteNode || k == NK_DefNode || nt_is_module_body_kind(k)) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (bo_body_tied(nt, _ch)) return 1; }
+  return 0;
+}
+/* A name whose method on Object is another thing than BasicObject's: a hook the runtime or the class machinery calls,
+   or one that a builtin class has a method of, which answers ahead of BasicObject's on that class's values */
+static int bo_name_kept(const char *nm) {
+  return is_initialize_name(nm) || !strncmp(nm, "singleton_method_", 17) || builtin_owns_instance_method("Object", nm) ||
+         builtin_owns_instance_method("Kernel", nm) || builtin_name_below_object(nm);
+}
+/* Does the program ask which class a method is of, or edit a method table by name? The copy would show. */
+static int bo_owner_asked(const NodeTable *nt) {
+  static const char *const names[] = { "owner", "instance_methods", "public_instance_methods", "private_instance_methods",
+    "protected_instance_methods", "undefined_instance_methods", "instance_method", "public_instance_method", "method_defined?",
+    "public_method_defined?", "private_method_defined?", "protected_method_defined?", "super_method", "remove_method",
+    "undef_method", "method_added", "method_removed", "method_undefined", NULL };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_CallNode || k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (k == NK_UndefNode) return 1;
+    for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  }
+  return 0;
+}
+static int bo_class_body(const Compiler *c, const NodeTable *nt, int st) {
+  int cp = nt_kind(nt, st) == NK_ClassNode ? nt_ref(nt, st, "constant_path") : -1;
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !key_name(c, cp) || !sp_streq(key_name(c, cp), "BasicObject")) return -1;
+  int body = nt_ref(nt, st, "body");
+  return body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? body : -1;
+}
+/* The names a BasicObject body gives a visibility without the def: a word there says it of the def of another body, or
+   of a copy's, which is Object's own */
+static void bo_words_elsewhere(const NodeTable *nt, int body, ANameHash *names) {
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  ANameHash here = {0};
+  for (int k = 0; k < bn; k++) {
+    int def = nt_kind(nt, bb[k]) == NK_DefNode ? bb[k] : kr_worded_def(nt, bb[k]);
+    if (def >= 0) { if (nt_str(nt, def, "name")) anh_add(&here, nt_str(nt, def, "name")); continue; }
+    const char *vm = nt_kind(nt, bb[k]) == NK_CallNode ? nt_str(nt, bb[k], "name") : NULL;
+    int an = 0; const int *av = vm && visibility_of_name(vm) ? nt_call_args(nt, bb[k], &an) : NULL;
+    for (int a = 0; a < an; a++) {
+      const char *sn = vis_arg_name(nt, av[a]);
+      if (sn && !anh_has(&here, sn)) anh_add(names, sn);
+    }
+  }
+  anh_free(&here);
+}
+/* Does a method of the name on this class keep BasicObject's from being copied: Object, or a builtin class whose own
+   method a call does not reach on each of its values (Numeric's on a Rational, FalseClass's on a true or false)? */
+static int bo_class_holds(const char *cn) {
+  static const char *const reached[] = { "Integer", "Float", "String", "Symbol", "Array", "Hash", "NilClass", "Time", NULL };
+  if (!cn || is_object_class_name(cn)) return cn != NULL;
+  for (int i = 0; reached[i]; i++) if (sp_streq(cn, reached[i])) return 0;
+  return builtin_class_id(cn) != 0;
+}
+/* The methods the program gives Object, Kernel, main or a module (under held): a copy on Object would hide one that
+   Object mixes in, and stand beside one of Object's or Kernel's own. A class's own method comes ahead of both, but
+   for the classes of bo_class_holds. */
+static void bo_other_defs(const Compiler *c, const NodeTable *nt, int n, int held, ANameHash *names) {
+  if (n < 0) return;
+  if (bo_class_body(c, nt, n) >= 0) { bo_words_elsewhere(nt, bo_class_body(c, nt, n), names); return; }
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ModuleNode) held = 1;
+  else if (k == NK_ClassNode || k == NK_SingletonClassNode) {
+    int cp = k == NK_ClassNode ? nt_ref(nt, n, "constant_path") : -1;
+    held = cp >= 0 && bo_class_holds(nt_str(nt, cp, "name"));
+  }
+  else if (k == NK_DefNode && held && nt_ref(nt, n, "receiver") < 0) anh_add(names, nt_str(nt, n, "name"));
+  else if (k == NK_AliasMethodNode && nt_ref(nt, n, "new_name") >= 0) {
+    const char *nn = nt_str(nt, nt_ref(nt, n, "new_name"), "value");
+    if (nn) anh_add(names, nn);
+  }
+  else if (k == NK_CallNode && nt_str(nt, n, "name")) {
+    const char *nm = nt_str(nt, n, "name");
+    int argc = 0; const int *av = nt_call_args(nt, n, &argc);
+    if (!strncmp(nm, "attr", 4) || sp_streq(nm, "define_method") || sp_streq(nm, "alias_method"))
+      for (int i = 0; i < argc; i++) {
+        const char *an = vis_arg_name(nt, av[i]);
+        if (an) anh_add(names, an);
+      }
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) bo_other_defs(c, nt, _ch, held, names); }
+}
+/* The word each def of the body ends under, in vis (by statement); 0 where a statement sets one another way */
+static int bo_body_words(const NodeTable *nt, const int *bb, int bn, int *vis) {
+  int sect = BVIS_PUBLIC, plain = 1;
+  ANameHash defs = {0};
+  int *last = (int *)sp_xmalloc(sizeof(int) * (size_t)bn);   /* a name's last def so far, by its place in defs */
+  for (int k = 0; k < bn && plain; k++) {
+    int st = bb[k], wd = kr_worded_def(nt, st), d = nt_kind(nt, st) == NK_DefNode ? st : wd;
+    const char *vm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+    int word = vm ? visibility_of_name(vm) : 0;
+    vis[k] = wd >= 0 ? word : sect;
+    if (d >= 0 && nt_str(nt, d, "name")) {
+      anh_add(&defs, nt_str(nt, d, "name"));
+      last[anh_find(&defs, nt_str(nt, d, "name"))] = k;
+    }
+    if (!word || wd >= 0) continue;
+    if (kr_is_visibility_marker(nt, st)) { sect = word; continue; }
+    int an = 0; const int *av = nt_call_args(nt, st, &an);
+    for (int a = 0; a < an && plain; a++) {
+      const char *sn = vis_arg_name(nt, av[a]);
+      int at = sn ? anh_find(&defs, sn) : -1;
+      plain = sn != NULL;
+      if (at >= 0) vis[last[at]] = word;
+    }
+  }
+  anh_free(&defs);
+  free(last);
+  return plain;
+}
+static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
+/* The reopening of Object with the copies of one BasicObject body's defs, or -1 */
+static int bo_object_copy(NodeTable *nt, int st, int body, const ANameHash *names) {
+  int bn = 0; const int *b0 = nt_arr(nt, body, "body", &bn);
+  if (bn == 0) return -1;
+  int *bb = (int *)sp_xmalloc(sizeof(int) * (size_t)bn), *vis = (int *)sp_xmalloc(sizeof(int) * (size_t)bn);
+  int *out = (int *)sp_xmalloc(sizeof(int) * (size_t)bn);
+  memcpy(bb, b0, sizeof(int) * (size_t)bn);
+  ANameHash copied = {0};
+  int made = nt->count, nout = 0, oc = -1, ok = bo_body_words(nt, bb, bn, vis);
+  for (int k = 0; ok && k < bn; k++) {
+    if (nt_kind(nt, bb[k]) == NK_AliasMethodNode) {   /* (of a def copied here) */
+      const char *an = vis_arg_name(nt, nt_ref(nt, bb[k], "new_name")), *ao = vis_arg_name(nt, nt_ref(nt, bb[k], "old_name"));
+      if (an && ao && !bo_name_kept(an) && !anh_has(names, an) && anh_has(&copied, ao)) out[nout++] = nt_clone_subtree(nt, bb[k]);
+      continue;
+    }
+    int def = nt_kind(nt, bb[k]) == NK_DefNode ? bb[k] : kr_worded_def(nt, bb[k]);
+    const char *nm = def >= 0 && nt_ref(nt, def, "receiver") < 0 ? nt_str(nt, def, "name") : NULL;
+    if (!nm || bo_name_kept(nm) || anh_has(names, nm) || (vis[k] != BVIS_PUBLIC && vis[k] != BVIS_PRIVATE) ||
+        bo_body_tied(nt, nt_ref(nt, def, "body")) || bo_body_tied(nt, nt_ref(nt, def, "parameters"))) continue;
+    int cl = nt_clone_subtree(nt, def);
+    if (vis[k] == BVIS_PRIVATE) cl = fwd_new_call(nt, -1, "private", cl);
+    out[nout++] = cl;
+    anh_add(&copied, nm);
+  }
+  anh_free(&copied);
+  if (nout) {
+    oc = nt_new_node(nt, "ClassNode");
+    int ocp = nt_new_node(nt, "ConstantReadNode"), ob = nt_new_node(nt, "StatementsNode");
+    nt_node_set_int(nt, oc, "node_line", nt_int(nt, st, "node_line", 0));
+    nt_node_set_int(nt, oc, "node_file", nt_int(nt, st, "node_file", 0));
+    nt_node_set_str(nt, ocp, "name", "Object");
+    nt_node_set_ref(nt, oc, "constant_path", ocp);
+    nt_node_set_arr(nt, ob, "body", out, nout);
+    nt_node_set_ref(nt, oc, "body", ob);
+    /* (it runs where BasicObject's reopening stands: kernel_reopen_top) */
+    for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+  }
+  free(bb); free(vis); free(out);
+  return oc;
+}
+/* The def a statement of a body makes, a visibility word's argument included, or -1 */
+static int bo_stmt_def(const NodeTable *nt, int st) {
+  int d = nt_kind(nt, st) == NK_DefNode ? st : kr_worded_def(nt, st);
+  return d >= 0 && nt_ref(nt, d, "receiver") < 0 && nt_str(nt, d, "name") ? d : -1;
+}
+/* Does a module of the program define a method that a BasicObject reopening defines too? */
+static int bo_module_shares(const Compiler *c, const NodeTable *nt) {
+  ANameHash own = {0};
+  int shares = 0;
+  for (int pass = 0; pass < 2; pass++)
+    for (int id = 0; id < nt->count && !shares; id++) {
+      int body = pass ? (nt_kind(nt, id) == NK_ModuleNode ? nt_ref(nt, id, "body") : -1) : bo_class_body(c, nt, id), bn = 0;
+      const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int i = 0; i < bn && !shares; i++) {
+        int d = bo_stmt_def(nt, bb[i]);
+        if (d >= 0 && pass) shares = anh_has(&own, nt_str(nt, d, "name"));
+        else if (d >= 0) anh_add(&own, nt_str(nt, d, "name"));
+      }
+    }
+  anh_free(&own);
+  return shares;
+}
+static int basic_object_reopen(Compiler *c, NodeTable *nt) {
+  int found = 0, changed = 0;
+  for (int id = 0; id < nt->count && !found; id++) found = bo_class_body(c, nt, id) >= 0;
+  if (!found || bo_owner_asked(nt)) return 0;
+  ANameHash names = {0};
+  for (int r = 0; r < nt_nroots(nt); r++) bo_other_defs(c, nt, nt_root(nt, r), 1, &names);
+  /* (where a module has a method of BasicObject's too, the Object that mixes it in may reach BasicObject's by super,
+     which has no form on a builtin value: such a program is left as written) */
+  if (bo_module_shares(c, nt)) { anh_free(&names); return 0; }
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int top = nt_ref(nt, nt_root(nt, r), "statements"), tn = 0;
+    const int *t0 = top >= 0 ? nt_arr(nt, top, "body", &tn) : NULL;
+    if (!t0 || tn == 0) continue;
+    int *tb = (int *)sp_xmalloc(sizeof(int) * (size_t)tn), *nb = (int *)sp_xmalloc(sizeof(int) * (size_t)(2 * tn));
+    memcpy(tb, t0, sizeof(int) * (size_t)tn);
+    int n = 0;
+    for (int i = 0; i < tn; i++) {
+      nb[n++] = tb[i];
+      int body = bo_class_body(c, nt, tb[i]);
+      int oc = body >= 0 && !nt_int(nt, tb[i], "object_copied", 0) ? bo_object_copy(nt, tb[i], body, &names) : -1;
+      if (body >= 0) nt_node_set_int(nt, tb[i], "object_copied", 1);
+      if (oc >= 0) nb[n++] = oc;
+    }
+    if (n > tn) nt_node_set_arr(nt, top, "body", nb, n), changed = 1;
+    free(tb); free(nb);
+  }
+  anh_free(&names);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_kernel_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, hoisted = 0;
+  int basic = basic_object_reopen(c, nt), n0 = nt->count, hoisted = 0;
   const char *names[KR_MAX]; unsigned char priv[KR_MAX]; int nn = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     hoisted += kernel_reopen_top(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, priv, &nn);
   if (!hoisted) {
     /* (a word's value taken out of its statement: kr_vis_values) */
     if (nt->count > n0) { comp_grow_node_arrays(c); return 1; }
-    return 0;
+    return basic;
   }
   for (int r = 0; r < nt_nroots(nt); r++)
     kernel_reopen_mirror_nested(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, nn, 1);

@@ -3900,7 +3900,9 @@ int cplan_runs_before_def_node(Compiler *c, int id, int dn);
 /* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */
 int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
 int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *name);
-int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm);
+int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm, const char *cls);
+/* ...one whose values a boxed dispatch's key does not tell from the other builtins' (emit_poly_dispatch_key)? */
+int cplan_object_reopen_unkeyed_owns(Compiler *c, int id, int own, const char *vnm);
 int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class);
 int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const char *vnm, int any_class, int cls);
 

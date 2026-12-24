@@ -35942,12 +35942,15 @@ int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name) {
 }
 
 int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++) {
+  int found = 0;
+  mtab_enter(c);   /* (the plan's own reads: a name's presence, no call target) */
+  for (int k = 0; k < c->nclasses && !found; k++) {
     const char *cn = c->classes[k].name;
     if (!cn || !(is_builtin_reopen(cn) || is_builtin_method_host_name(cn))) continue;
-    if (comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL)) return 1;
+    found = comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL);
   }
-  return 0;
+  mtab_leave(c);
+  return found;
 }
 
 int cplan_program_defines_builtin_aset(Compiler *c, int cn) {

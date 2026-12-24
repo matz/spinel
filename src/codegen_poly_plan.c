@@ -4634,7 +4634,8 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
          kind the switch above has no Range arm for (nil, a String, a
          Symbol, ...): (nil..nil) raises CRuby's TypeError for such a
          value and a bounded Range answers false, where the default arm
-         answered false for both. A Float Range answers false. */
+         answered false for both. A Float Range answers false. An object
+         of the program's compares with the ends by its <=> and #coerce. */
       if (at != TY_INT && at != TY_FLOAT && at != TY_RATIONAL && at != TY_BIGINT && at != TY_POLY) {
         buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include_poly((sp_Range *)_t%d.v.p, %s)%s; break;",
                    tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);

@@ -2583,6 +2583,19 @@ static void compute_reachable_once(Compiler *c, int typed) {
         MARK_NAME("coerce");
         break;
       }
+    /* A number's named division by an object, and Integer#pow, ask the coerced pair for operators the call does not
+       name (sp_poly_named_div_obj) */
+    if (SN_FIRST("coerce") >= 0)
+      NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+        const char *nm = nt_str(c->nt, id, "name");
+        if (!nm) continue;
+        if (sp_streq(nm, "pow")) { MARK_NAME("**"); continue; }
+        int dm = sp_streq(nm, "divmod");
+        if (!dm && !sp_streq(nm, "div") && !sp_streq(nm, "quo") && !sp_streq(nm, "fdiv")) continue;
+        MARK_NAME("/");
+        if (dm || sp_streq(nm, "div")) MARK_NAME("floor");
+        if (dm) { MARK_NAME("*"); MARK_NAME("-"); }
+      }
     /* Integer#upto and #downto compare the Integers with a limit that is an object
        (sp_int_obj_walk_limit): its coerce, and the operators of the pair that answers */
     if (SN_FIRST("coerce") >= 0)
@@ -2592,6 +2605,16 @@ static void compute_reachable_once(Compiler *c, int typed) {
         MARK_NAME("coerce"); MARK_NAME("<=>"); MARK_NAME(">"); MARK_NAME("<");
         break;
       }
+    /* A Range of numbers compares an object with its ends (sp_num_range_cover_obj): the first end's <=> asks the
+       object's coerce, and the object's own <=> meets the last, where a `case`, a grep or an include? names neither */
+    if (SN_FIRST("coerce") >= 0 || SN_FIRST("<=>") >= 0) {
+      int has_range = 0;
+      NT_FOREACH_KIND(c->nt, NK_RangeNode, id) { has_range = 1; break; }
+      if (!has_range)
+        NT_FOREACH_KIND(c->nt, NK_ConstantReadNode, id)
+          if (nt_str(c->nt, id, "name") && sp_streq(nt_str(c->nt, id, "name"), "Range")) { has_range = 1; break; }
+      if (has_range) { MARK_NAME("coerce"); MARK_NAME("<=>"); }
+    }
     while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
 
@@ -2705,6 +2728,11 @@ static void compute_reachable_once(Compiler *c, int typed) {
        its #to_int (rows 8 and 0): defined, or named by a Symbol (a reader,
        a Struct member, alias_method) */
     c->uses_rat_conv = has_krat && (has_to_r || an_prog_names_method("to_r") || an_prog_names_method("to_int"));
+    /* so does a Time a number of seconds (sp_time_num_v) */
+    c->uses_time_conv = 0;
+    if (an_user_defines_method(c, "to_r") || an_user_defines_method(c, "to_int"))
+      NT_FOREACH_KIND(c->nt, NK_ConstantReadNode, tid)
+        if (nt_str(c->nt, tid, "name") && sp_streq(nt_str(c->nt, tid, "name"), "Time")) { c->uses_time_conv = c->uses_rat_conv = 1; break; }
     /* Kernel#Complex converts a lone program object through its #to_c (row 9):
        defined, or named by a Symbol (alias_method) */
     c->uses_c_conv = has_kcpx && (has_to_c || an_prog_names_method("to_c"));

@@ -1993,6 +1993,9 @@ sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v);
    argument as a container regardless, so a nil quietly became a column of nils
    and an Integer stopped the C build. */
 sp_PolyArray *sp_zip_arg(sp_RbVal v);
+/* The first n of them, all a receiver of n elements reads: an endless Range
+   or Enumerator stops there. */
+sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n);
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);
@@ -6427,6 +6430,15 @@ extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 #else
 static sp_obj_infinite_fn sp_obj_infinite_hook = NULL;
 extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
+#endif
+/* `floor` of a program's class, for the quotient Float#div and Rational#div
+   floor (Numeric#div) where #coerce made it an object; the same switch. */
+#ifdef SPINEL_EXT_HOST
+extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
+#define sp_obj_floor_hook sp_obj_floor_hook_lib
+#else
+static sp_obj_infinite_fn sp_obj_floor_hook = NULL;
+extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
 #endif
 #define SP_IS_BUILTIN_ARRAY(id) ((id) == SP_BUILTIN_INT_ARRAY || (id) == SP_BUILTIN_STR_ARRAY || \
                                  (id) == SP_BUILTIN_FLT_ARRAY || (id) == SP_BUILTIN_POLY_ARRAY)
@@ -11169,6 +11181,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_to_a_m(sp_RbVal v) { v = sp_arr_res(v);
 sp_Time sp_timev_at_args(sp_RbVal args);
 /* Time.at(v) with v boxed: an Integer or a Rational read exactly (sp_poly_cold.c) */
 sp_Time sp_timev_at_sec(sp_RbVal sec);
+sp_RbVal sp_time_num_v(sp_RbVal v);   /* sp_poly_cold.c: an object as the number of seconds a Time takes */
+sp_Time sp_timev_shift_obj(sp_Time t, sp_RbVal offset, int neg);
 static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_at_poly(sp_RbVal sec) { return sp_time_ref(sp_timev_at_sec(sec)); }
 static sp_Time *sp_time_at_args(sp_RbVal args) SP_UNUSED;
 static SP_O0_INLINE sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref(sp_timev_at_args(args)); }
@@ -16547,6 +16561,11 @@ static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_add_boxed(sp_Time *t, sp_RbVal of
   SP_GC_ROOT_RBVAL(offset);
   sp_RbVal boxed = sp_box_time(t);
   return sp_poly_as_time_chk(sp_poly_add(boxed, offset));
+}
+
+/* t + an object of the program's as a number of seconds, or t - it */
+static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_shift_obj(sp_Time *t, sp_RbVal offset, int neg) {
+  return sp_time_ref(sp_timev_shift_obj(*t, offset, neg));
 }
 
 static SP_O0_INLINE SP_UNUSED sp_mutex *sp_monitor_check(sp_mutex *m, const char *name) {

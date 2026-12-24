@@ -1,6 +1,7 @@
 # Spinel bundled `fileutils` -- plain Ruby over Dir and File.
 #
-# Nothing here is carried C. Every method is a walk and a path calculation on
+# Nothing here is carried C but the lookup of a user's or a group's name,
+# which is etc's. Every method is a walk and a path calculation on
 # primitives spinel already answers (Dir.mkdir / .rmdir / .entries / .exist?,
 # File.directory? / .symlink? / .delete / .rename / .utime, IO.copy_stream),
 # which is why this is a .rb and not a binding.
@@ -12,12 +13,22 @@
 #   and does nothing else. Both are per call; there is no FileUtils::Verbose
 #   / ::NoWrite / ::DryRun module to include.
 # * no `secure:` on rm_r
-# * no chown or chown_R, and no owner: or group: on install
 #
 # Every method takes a single path or a list of them, as CRuby's do, and
 # returns what CRuby's return (mkdir_p and friends answer the list they were
 # given; rm_rf answers it too).
 module FileUtils
+  # The user and group databases, for a name given to chown. Bound here from
+  # etc's C, since requiring etc itself would drag all of Etc into every
+  # program that requires this package.
+  module Names
+    native_lib "etc"
+    native_obj "packages/etc/sp_etc.o"
+    native_func :getpwnam, [:string], :nstring, "sp_etc_getpwnam"
+    native_func :getgrnam, [:string], :nstring, "sp_etc_getgrnam"
+  end
+  private_constant :Names
+
   VERSION = "1.8.0"
 
   module_function
@@ -437,14 +448,16 @@ module FileUtils
   # contents, making the destination's directory first, then gives the copy
   # mode (read against the source, for a symbolic one) and, with preserve, the source's
   # times. A list of sources, or a destination that is a directory, takes
-  # each source's basename inside it. There is no owner: or group:, which
-  # would be chown.
-  def install(src, dest, mode: nil, preserve: nil, noop: nil, verbose: nil)
+  # each source's basename inside it. owner: and group: are chown's.
+  def install(src, dest, mode: nil, owner: nil, group: nil, preserve: nil, noop: nil, verbose: nil)
     if verbose
-      flags = "#{preserve ? ' -p' : ''}#{mode ? " -m #{fu_mode_to_s(mode)}" : ''}"
+      flags = "#{preserve ? ' -p' : ''}#{mode ? " -m #{fu_mode_to_s(mode)}" : ''}" \
+              "#{owner ? " -o #{owner}" : ''}#{group ? " -g #{group}" : ''}"
       fu_output_message("install -c#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}")
     end
     return nil if noop
+    uid = fu_get_uid(owner)
+    gid = fu_get_gid(group)
     fu_each_src_dest(src, dest) do |s, d|
       st = File.stat(s)
       next if File.exist?(d) && compare_file(s, d)
@@ -459,6 +472,7 @@ module FileUtils
       end
       File.utime(st.atime, st.mtime, d) if preserve
       File.chmod(fu_mode(mode, s), d) if mode
+      File.chown(uid, gid, d) if uid || gid
       nil
     end
   end
@@ -581,6 +595,68 @@ module FileUtils
       fu_chmod_tree(mode, "#{path}/#{e}")
     end
     nil
+  end
+
+  # A user or a group is a name, an id, or an id in a String; nil leaves that
+  # one as it is. A link is changed itself, not what it names.
+  def chown(user, group, list, noop: nil, verbose: nil)
+    fu_output_message("chown #{fu_owner_to_s(user, group)} #{fu_list(list).join(' ')}") if verbose
+    return nil if noop
+    uid = fu_get_uid(user)
+    gid = fu_get_gid(group)
+    fu_list(list).each { |path| fu_chown_path(uid, gid, path) }
+    fu_list(list)
+  end
+
+  # force: goes on past an entry that cannot be changed.
+  def chown_R(user, group, list, noop: nil, verbose: nil, force: nil)
+    fu_output_message("chown -R#{force ? 'f' : ''} #{fu_owner_to_s(user, group)} #{fu_list(list).join(' ')}") if verbose
+    return nil if noop
+    uid = fu_get_uid(user)
+    gid = fu_get_gid(group)
+    fu_list(list).each { |path| fu_chown_tree(uid, gid, path, force) }
+    fu_list(list)
+  end
+
+  def fu_owner_to_s(user, group)
+    group ? "#{user}:#{group}" : (user || ":").to_s
+  end
+
+  def fu_chown_path(uid, gid, path)
+    if File.symlink?(path)
+      File.lchown(uid, gid, path)
+    else
+      File.chown(uid, gid, path)
+    end
+  end
+
+  def fu_chown_tree(uid, gid, path, force)
+    begin
+      fu_chown_path(uid, gid, path)
+    rescue StandardError
+      raise unless force
+    end
+    return nil unless File.directory?(path) && !File.symlink?(path)
+    Dir.children(path).each { |e| fu_chown_tree(uid, gid, "#{path}/#{e}", force) }
+    nil
+  end
+
+  def fu_get_uid(user)
+    return nil unless user
+    return user if user.is_a?(Integer)
+    return user.to_i if user.match?(/\A\d+\z/)
+    entry = Names.getpwnam(user)
+    raise ArgumentError, "can't find user for #{user}" unless entry
+    entry.split("\x1f", -1)[2].to_i
+  end
+
+  def fu_get_gid(group)
+    return nil unless group
+    return group if group.is_a?(Integer)
+    return group.to_i if group.match?(/\A\d+\z/)
+    entry = Names.getgrnam(group)
+    raise ArgumentError, "can't find group for #{group}" unless entry
+    entry.split("\x1f", -1)[2].to_i
   end
 
   def cd(dir, verbose: nil, &block)

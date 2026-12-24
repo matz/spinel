@@ -17314,6 +17314,28 @@ static int call_only_answers_arg(Compiler *c, int call, int arg) {
   }
   return 0;
 }
+/* Is local write w a copy of the local into itself, `a = a`, `a = (a)` or
+   `a = begin; a; end` (the value one read of the name in w's scope, through
+   parentheses and a begin with no rescue, else or ensure)? It adds no row,
+   and its read hands the local on to nothing else. */
+static int lvw_self_copy(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, w, "name");
+  int v = nt_ref(nt, w, "value");
+  for (int d = 0; d < 8 && v >= 0; d++) {
+    NodeKind k = nt_kind(nt, v);
+    int body = -1;
+    if (k == NK_ParenthesesNode) body = nt_ref(nt, v, "body");
+    else if (k == NK_BeginNode && nt_ref(nt, v, "rescue_clause") < 0 && nt_ref(nt, v, "else_clause") < 0 &&
+             nt_ref(nt, v, "ensure_clause") < 0) body = nt_ref(nt, v, "statements");
+    else break;
+    int cnt = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (cnt != 1) return 0;
+    v = st[0];
+  }
+  return nm && v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, v, "name"), nm) &&
+         comp_scope_of(c, v) == comp_scope_of(c, w);
+}
 static int local_rows_escape_ex(Compiler *c, int r, int stores_only) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, r, "name");
@@ -17321,6 +17343,11 @@ static int local_rows_escape_ex(Compiler *c, int r, int stores_only) {
   int nread = 0, nok = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, u)
     if (comp_scope_of(c, u) == sc && sp_streq(nt_str(nt, u, "name"), nm)) nread++;
+  /* (the read of a copy into itself, `a = a`, hands it on to nothing else) */
+  if (stores_only && sc)
+    for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_sc(c, w))
+      if (nt_kind(nt, w) == NK_LocalVariableWriteNode && comp_scope_of(c, w) == sc &&
+          sp_streq(nt_str(nt, w, "name"), nm) && lvw_self_copy(c, w)) nok++;
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
     int rc = nt_paren_single(c->nt, nt_ref(nt, call, "receiver"));
@@ -20966,6 +20993,7 @@ static int local_rows_added(Compiler *c, int v) {
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param || local_has_target_write(c, sc, nm)) return 1;
   for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
+    if (nt_kind(nt, w) == NK_LocalVariableWriteNode && lvw_self_copy(c, w)) continue;
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode ||
         nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value"))) != NK_ArrayNode) return 1;
   }

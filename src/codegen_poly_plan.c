@@ -1208,6 +1208,16 @@ int poly_is_cls_reflect_name(const char *name) {
   return poly_cls_reflect_find(name) != NULL;
 }
 
+/* the superclass of the class value boxed in _t<tv>; with module_raises, a
+   module, which is no Class, raises CRuby's NoMethodError */
+void emit_boxed_superclass(Compiler *c, int tv, int module_raises, Buf *b) {
+  buf_printf(b, "({ sp_Class _cs%d = sp_unbox_class(_t%d); ", tv, tv);
+  if (module_raises)
+    buf_printf(b, "if (sp_class_is_module_val(_cs%d)) sp_raise_nomethod(sp_nomethod_msg(\"superclass\", _t%d)); ", tv, tv);
+  emit_cv_canon(c, b, "_cs%d.cls_id >= 0 ? sp_class_superclass(_cs%d) : sp_builtin_superclass(_cs%d)", tv, tv, tv);
+  buf_puts(b, "; })");
+}
+
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only) {
   const NodeTable *nt = c->nt;
   const PolyNameArm *r = poly_cls_reflect_find(name);
@@ -1825,12 +1835,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     else if (cr && cr->fn)
       buf_printf(b, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
     else {
-      /* (a module, which is no Class, has no superclass: CRuby's NoMethodError) */
-      buf_printf(b, "({ sp_Class _cs%d = sp_unbox_class(_t%d); ", tv, tv);
-      if (!ps->class_reflect_cls_only)
-        buf_printf(b, "if (sp_class_is_module_val(_cs%d)) sp_raise_nomethod(sp_nomethod_msg(\"superclass\", _t%d)); ", tv, tv);
-      emit_cv_canon(c, b, "_cs%d.cls_id >= 0 ? sp_class_superclass(_cs%d) : sp_builtin_superclass(_cs%d)", tv, tv, tv);
-      buf_puts(b, "; })");
+      emit_boxed_superclass(c, tv, !ps->class_reflect_cls_only, b);
     }
     buf_printf(b, "%s; else ", cbc);
   }

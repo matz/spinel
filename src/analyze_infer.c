@@ -11064,6 +11064,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     /* String#match with a String pattern (regexp source) -> MatchData */
     if ((ty_is_string(rt)) && a0t == TY_STRING)
       { *out = nt_ref(nt, id, "block") >= 0 ? TY_POLY : TY_MATCHDATA; return 1; }
+    /* ...or an object, whose to_str gives the source or whose class is
+       named in the TypeError (str_pattern_always_wrong) */
+    if (ty_is_string(rt) && argc == 1 && ty_is_object(a0t) && nt_ref(nt, id, "block") < 0)
+      { *out = TY_MATCHDATA; return 1; }
   }
   /* /re/.source -> String, /re/.options -> Integer (compile-time constants) */
   if (recv >= 0 && argc == 0 && nt_kind(nt, recv) == NK_RegularExpressionNode) {

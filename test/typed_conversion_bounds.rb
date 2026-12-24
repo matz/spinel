@@ -53,3 +53,16 @@ try { s.byteindex(3) }
 try { s.byterindex(:l) }
 try { s.byteindex(ToStr.new) }
 try { s.byteindex("l") }
+
+# a pattern that is an object: its to_str gives the source, and one with
+# none is named in the TypeError
+class NoStr; end
+try { s.match(ToStr.new) }
+try { s.match?(ToStr.new) }
+try { s.match(ToInt.new) }
+try { s.match?(NoStr.new) }
+try { s.sub(NoStr.new, "a") }
+try { s.gsub(NoStr.new, "a") }
+try { s.split(NoStr.new) }
+try { s.partition(NoStr.new) }
+try { s.scan(NoStr.new) }

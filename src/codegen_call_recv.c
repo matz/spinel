@@ -8281,10 +8281,25 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b) {
 
 /* Does the String pattern slot raise for every value of this separator
    (a class that is neither a String, nil nor a Regexp)? */
+/* Does an object of type T (its class or a class below it) at NODE answer
+   a to_str that gives a String? */
+int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int cid = ty_object_class(t);
+  for (int i = 0; i < c->nclasses; i++) {
+    int k = i;
+    while (k >= 0 && k != cid) k = c->classes[k].parent;
+    if (k == cid && obj_conv_method(c, node, ty_object(i), "to_str", TY_STRING, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int str_pattern_always_wrong(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
   if (t == TY_BOOL) return 1;
+  /* (an object, when no class of the program has a to_str: CRuby's get_pat
+     finds no String in it and names its class, which the run time reads) */
+  if (ty_is_object(t)) return !obj_tree_has_to_str(c, node, t);
   const char *cn = conv_wrong_cls_name(t);
   return cn && !ty_is_string(t);
 }
@@ -8326,6 +8341,12 @@ void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) 
                   " ? \"wrong argument type true (expected Regexp)\""
                   " : \"wrong argument type false (expected Regexp)\"), (sp_StrArray *)0); })",
                tl, r, tp);
+    return;
+  }
+  if (ty_is_object(t)) {
+    buf_puts(b, "({ "); emit_root_boxed_node(c, sep, tp, " ", b);
+    buf_printf(b, "sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
+    buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (sp_scan_bad_pattern(_t%d), (sp_StrArray *)0); })", tl, r, tp);
     return;
   }
   buf_puts(b, "({ (void)("); emit_expr_for_effect(c, sep, b);
@@ -8956,9 +8977,12 @@ static int str_arms_byte_search(Compiler *c, Buf *b, const char *name, int argc,
     if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
     buf_puts(b, ")");
   }
-  else if (repr_of(c, argv[0]).kind != RK_BOXED && !ty_is_untyped(repr_as_ty(c, argv[0]))) {
-    /* a needle of another kind for sure: CRuby's conversion TypeError, once
-       the operands have run (the search after it gives the call its C type) */
+  else if (repr_of(c, argv[0]).kind != RK_BOXED &&
+           (ty_is_object(repr_as_ty(c, argv[0])) || repr_as_ty(c, argv[0]) == TY_NIL || repr_as_ty(c, argv[0]) == TY_SYMBOL ||
+            repr_as_ty(c, argv[0]) == TY_FLOAT || repr_as_ty(c, argv[0]) == TY_BOOL || nt_kind(c->nt, argv[0]) == NK_IntegerNode)) {
+    /* a needle of another kind for sure (the kinds the inference types the
+       call an Integer for): CRuby's conversion TypeError, once the operands
+       have run (the search after it gives the call its C type) */
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
     if (argc == 2) { buf_puts(b, "; (void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, ")"); }
@@ -9272,12 +9296,14 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   int pat_bool = argc >= 1 && repr_as_ty(c, argv[0]) == TY_BOOL;
   const char *pat_cls = argc >= 1 && !pat_nil && !pat_bool && str_pattern_always_wrong(c, argv[0])
                         && !(is_substitution(name) && argc == 1 && nt_ref(nt, id, "block") < 0)
-                        ? conv_wrong_cls_name(repr_as_ty(c, argv[0])) : NULL;
-  if ((is_substitution(name) || sp_streq(name, "match") || sp_streq(name, "match?") ||
-       sp_streq(name, "scan") || is_partition_family(name)) &&
-      (pat_nil || pat_bool || pat_cls)) {
+                        ? (ty_is_object(repr_as_ty(c, argv[0])) ? "" : conv_wrong_cls_name(repr_as_ty(c, argv[0]))) : NULL;
+  if (((is_substitution(name) || sp_streq(name, "match") || sp_streq(name, "match?") ||
+        sp_streq(name, "scan") || is_partition_family(name)) &&
+       (pat_nil || pat_bool || pat_cls)) ||
+      /* (split's nil is its whitespace mode, and true or false a String's TypeError) */
+      (sp_streq(name, "split") && argc == 1 && pat_cls && ty_is_object(repr_as_ty(c, argv[0])))) {
     /* a pattern that may be nil is named by what it holds at run time */
-    int pat_run = pat_cls && node_may_be_nil(c, argv[0]);
+    int pat_run = pat_cls && (node_may_be_nil(c, argv[0]) || ty_is_object(repr_as_ty(c, argv[0])));
     TyKind prty = repr_as_ty(c, id);
     int prb = ++g_tmp;
     buf_printf(b, "({ (void)(%s); ", r);

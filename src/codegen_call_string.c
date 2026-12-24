@@ -739,7 +739,10 @@ no_gsub_enum:
       }
     }
     else if ((mop == MOP_MATCH_P || mop == MOP_MATCH) && ty_is_string(rt) &&
-             repr_as_ty(c, argv[0]) == TY_STRING) {
+             (repr_as_ty(c, argv[0]) == TY_STRING ||
+              /* (an object's to_str gives the source, emit_str_expr) */
+              (argc == 1 && ty_is_object(repr_as_ty(c, argv[0])) && nt_ref(nt, id, "block") < 0 &&
+               obj_tree_has_to_str(c, argv[0], repr_as_ty(c, argv[0]))))) {
       int mp = mop == MOP_MATCH_P;
       /* ...and with the position to start at (`s.match("c", 3)`): the
          receiver, the pattern and the position run in order, a nil receiver

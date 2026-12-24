@@ -1689,6 +1689,7 @@ void emit_arity_raise(Buf *b, const char *given, int min, int max, const char *k
 /* Does an instantiated class answer #to_a through sp_obj_to_a_fn? */
 int obj_to_a_any(Compiler *c, int host, int op);
 int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t cap);   /* cid's #each walk, boxed */
+int enum_hook_skips(Compiler *c, int cid);   /* no arm for cid in the element hooks (sp_obj_to_a, sp_obj_each_a, sp_obj_each_gen) */
 void emit_arity_check(Buf *b, const char *given, int min, int max, const char *kw);
 int scope_refuses_keywords(Compiler *c, const Scope *m);
 /* The keyword ArgumentErrors, `kind` "missing" or "unknown", naming `count`

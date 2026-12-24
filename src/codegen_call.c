@@ -12190,7 +12190,7 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
     if (!spec || sp_streq(spec, "any")) continue;
     if (sp_streq(spec, "regexp")) {
       /* a boxed pattern picks the Regexp or the String binding at run time */
-      if (atmp_ty[ai] == TY_POLY && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
+      if (native_pattern_boxes(c, argv[ai], atmp_ty[ai]) && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
       if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
       continue;
     }
@@ -12235,9 +12235,15 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
   /* a boxed pattern: the binding its value takes, as the call on a typed
      receiver picks it (emit_native_pattern_poly) */
   const NativeMethod *mre, *mstr;
-  int pair = n == 1 && atmp_ty[0] == TY_POLY && re_lit_index(c, argv[0]) < 0 &&
+  int pair = n == 1 && native_pattern_boxes(c, argv[0], atmp_ty[0]) &&
              native_pattern_pair(c, nmi, &mre, &mstr);
-  if (pair) {
+  if (pair && atmp_ty[0] != TY_POLY) {   /* no Regexp: its #to_str, or the TypeError */
+    char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
+    buf_printf(cb, "%s((%s *)_t%d.v.p, sp_poly_arg_str_chk(", mstr->csym, cs, tv);
+    emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), tn, cb);
+    buf_puts(cb, ")");
+  }
+  else if (pair) {
     int a = atmp[0];
     buf_printf(cb, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX)"
                    " ? %s((%s *)_t%d.v.p, (mrb_regexp_pattern *)_t%d.v.p)"
@@ -12330,7 +12336,11 @@ int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mr
   /* a writer in `x = v` is called for effect, as the user-class arms
      below call it: the value is v, and the setter form declares no
      result temp to assign */
-  if (mret == TY_NIL || is_setter_val) { buf_puts(b, call ? call : ""); conv = PC_VOID; }
+  if (mret == TY_NIL || is_setter_val) {
+    buf_puts(b, call ? call : ""); conv = PC_VOID;
+    /* a :void binding answers nil, which the result slot does not hold yet */
+    if (!is_setter_val && ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", tr);
+  }
   else {
     buf_printf(b, "_t%d = ", tr);
     if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_repr(c, repr_rendered(c, mret, mret_h), call, b); conv = PC_BOX; }
@@ -18451,7 +18461,7 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
       buf_puts(&sw, ";");
     }
     buf_puts(&sw, " ");
-    emit_poly_native_arm_stmt(c, cb.p, voidret ? TY_NIL : mret, 0, ret, 0, tr, 0, &sw);
+    emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, 0, tr, voidret, &sw);
     buf_puts(&sw, " break; }");
     free(cb.p);
   }

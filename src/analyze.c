@@ -15909,7 +15909,6 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           /* (and an object with no Enumerable behind it has no to_set: its
              NoMethodError, where Set.new said "value must be enumerable") */
           else if (ty_is_object(rt) && ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) decline = 1;
-          int poly_recv = rt == TY_POLY;
           if (!decline) {
             int cst = nt_new_node(nt, "ConstantReadNode");
             int one = nt_new_node(nt, "ArgumentsNode");
@@ -15930,11 +15929,22 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                  step of it (the set package walks one so too) */
               /* (a program object too: the package walks its #each, which is
                  not what the class's own #to_a has to answer) */
-              int arg = ty_is_array(rt) || ty_is_object(rt) || rt == TY_POLY ? recv : toa;
+              int asked = rt == TY_POLY || rt == TY_NIL || ty_is_array(rt) || ty_is_object(rt) || rt == TY_INT ||
+                          rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_STRING || rt == TY_SYMBOL || rt == TY_BOOL ||
+                          rt == TY_RATIONAL || rt == TY_COMPLEX;
+              int nav = nt_safe_nav(nt, id) && (asked || ty_is_hash(rt));
+              int arg = asked || nav ? recv : toa;
               nt_node_set_arr(nt, one, "arguments", &arg, 1);
-              /* (a value of several types goes through __sp_to_set, which raises
-                 for one with no Enumerable behind it) */
-              nt_node_set_str(nt, id, "name", poly_recv && sp_streq(tsr->target, "Set") ? "__sp_to_set" : "new");
+              /* (a value that may have no Enumerable behind it, nil in place of
+                 an Array or an object among them, goes through __sp_to_set,
+                 which raises for it. `x&.to_set` is __sp_to_set_nav, which
+                 answers nil for a nil x: the receiver of the call is the class
+                 from here on, so its own &. would test that) */
+              nt_node_set_str(nt, id, "name", nav ? "__sp_to_set_nav" : asked ? "__sp_to_set" : "new");
+              /* (the call `[1].method(:to_set)` makes is marked as the
+                 builtin's; this one is the package's) */
+              nt_clear_builtin_call(nt, id);
+              nt_set_safe_nav(nt, id, 0);
               nt_node_set_ref(nt, id, "receiver", cst);
               nt_node_set_ref(nt, id, "arguments", one);
               /* a block maps each element on the way in: Set.new's own block

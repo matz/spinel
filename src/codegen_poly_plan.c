@@ -837,8 +837,7 @@ void emit_poly_enum_includer_arms0(Compiler *c, int id, const char *name, TyKind
   char v[32];
   snprintf(v, sizeof v, "_t%d", tv);
   for (int k = 0; k < c->nclasses; k++) {
-    ClassInfo *ci = &c->classes[k];
-    if (!ci->instantiated || ci->is_native_class || comp_class_is_module(c, ci)) continue;
+    if (enum_hook_skips(c, k)) continue;
     int armed = 0;
     for (int i = 0; p && i < p->n && !armed; i++) armed = p->arm[i].key == k;
     char elems[320];

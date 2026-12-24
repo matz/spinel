@@ -10383,6 +10383,14 @@ static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char
 static int cvb_builtin_takes(const char *bn, const char *m) {
   return builtin_cmethod_known(bn, m) && (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m));
 }
+/* Does the program give builtin bn class methods of its own (tmpdir's `Dir.mktmpdir`)? A splat's arm on such a
+   class does not reach the builtin's spread of the list (`Dir.mkdir(*a)` handed the Array over as the path) */
+static int cvb_builtin_class_side_reopened(Compiler *c, const char *bn) {
+  int k = comp_class_at_ruby_path(c, bn);
+  for (int s = 0; k >= 0 && s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && c->scopes[s].is_cmethod && c->scopes[s].def_node >= 0) return 1;
+  return 0;
+}
 /* ...or one its instances answer too at another count, for a value the facts say may be a builtin's Class object
    (`k = Time; k.utc(2000)`, k a local that may also be nil, where Time#utc takes none): the arm is taken by the
    value, the instance's call is the else */
@@ -10662,14 +10670,18 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* not a keyword hash with a `**h`: that one the boxed dispatch already counts as the run time's arguments; plain
      pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
   int kwh = nt_argv_kwh(nt, argv, argc);
-  if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh)) ||
-      bop_class_answers(nm, argc, 0)) return 0;
+  /* (a splat, `m.sqrt(*a)`, on a boxed value only: its count is the run's, so an arm is each builtin's class method
+     of the name, which the constant's call, `Math.sqrt(*a)`, checks as CRuby does) */
+  int splat = nt_argv_has_splat(nt, argv, argc);
+  if (splat && (rty != TY_POLY || kwh >= 0 || reflect || carg)) return 0;
+  if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh)) ||
+      (!splat && bop_class_answers(nm, argc, 0))) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
   /* a Kernel function given a count of arguments it does not take (spawn, exec, load, select, putc with none, a
      dataset's `select` of six columns): its arm is CRuby's ArgumentError, written out, as the call would lose its
      receiver (desugar_kernel_recv) to a bare call no lowering takes -- a program's own `rel.spawn` or `item.load`
      was refused */
-  const char *kernel_count = kernel_fn_miscounted(nm, argc);
+  const char *kernel_count = splat ? NULL : kernel_fn_miscounted(nm, argc);
   const char **arms = NULL;
   int *armk = NULL;
   int na = 0, cap = 0, time_arm = 0;
@@ -10688,7 +10700,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        call on what is no such builtin is far more likely -- IO.write with
        one argument beside an IO's write -- but CRuby's ArgumentError for
        `@m.kill` on Process) */
-    if (bn && (reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
+    if (bn && (splat ? cvb_builtin_takes(bn, nm) && !cvb_builtin_class_side_reopened(c, bn) :
+               reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
                /* (a value typed a Class is no instance: a class method its instances share the name of, as
                   Complex.polar with Complex#polar, is the arm; not `new` nor `[]`, which have their own) */
                (cls_typed && builtin_cmethod_known(bn, nm) && !is_new_name(nm) && isalpha((unsigned char)nm[0])) ||
@@ -10845,6 +10858,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   if (sp_streq(nm, "singleton_methods") && !carg && !const_own)
     keep = disp_choose(nt, fwd_new_call(nt, nt_clone_subtree(nt, recv), "nil?", -1), nt_new_node(nt, "ArrayNode"), keep);
   int tail = keep, nest[4], nnest = 0;
+  int *spl_arms = splat ? sp_xmalloc(sizeof(int) * (size_t)(na > 0 ? na : 1)) : NULL, nspl = 0;
   for (int i = na - 1; i >= 0; i--) {
     int kc = ast_const_read(nt, arms[i]);
     /* (a builtin's arm names the builtin, not a class of that leaf the
@@ -10865,6 +10879,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      if (spl_arms) spl_arms[nspl++] = arm;
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
@@ -10924,6 +10939,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname))
       cls_fact_same(c, j, held_recv);
   for (int i = 0; i < nnest; i++) an_lower_module_nesting(c, nest[i]);
+  /* (a splat's arm, `Math.sqrt(*a)`, is spread by its count as the constant's call written out is: the pass that
+     does it ran before the arm stood) */
+  for (int i = 0; i < nspl; i++) expand_static_splat_args(c, spl_arms[i], spl_arms[i] + 1);
+  free(spl_arms);
   free(arms); free(armk);
   return 1;
 }

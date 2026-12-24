@@ -1,0 +1,39 @@
+Zlib::NeedDict: need dictionary
+Zlib::NeedDict: need dictionary
+Zlib::NeedDict: need dictionary
+Zlib::NeedDict: need dictionary
+Zlib::BufError: buffer error
+Zlib::NeedDict: need dictionary
+Zlib::Inflate
+"hello hello"
+Zlib::NeedDict: need dictionary
+"hello hello"
+"other one"
+"hello hello"
+TypeError: no implicit conversion of Integer into String
+Zlib::NeedDict: need dictionary
+"hello hello"
+"the end of the end"
+false
+0
+"hello hello"
+true
+11
+"hello hello"
+"hello hello"
+"tail"
+"hello hello"
+""
+Zlib::BufError: buffer error
+"hello hello"
+""
+true
+""
+"abcabcabcabcabcabcabcabcabcabc"
+#<Encoding:UTF-8>
+"abcabcabcabcabcabcabcabcabcabc"
+nil
+"abcabcabcabcabcabcabcabcabcabc"
+"abcabcabcabcabcabcabcabcabcabc"
+TypeError: no implicit conversion of Integer into String
+FrozenError: can't modify frozen String: "old"

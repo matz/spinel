@@ -941,7 +941,12 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
       sp_zlib_err = "unknown compression method";
       return NULL;
     }
-    if (p[1] & 0x20) { sp_zlib_err = "preset dictionary not supported"; return NULL; }
+    if (p[1] & 0x20) {
+      /* Z_NEED_DICT, once the dictionary's checksum is there */
+      sp_zlib_err = n < 6 ? "buffer error" : "need dictionary";
+      sp_zlib_code = n < 6 ? -5 : 2;
+      return NULL;
+    }
     off = 2;
     check = 1;
   }

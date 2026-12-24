@@ -138,6 +138,7 @@ module Zlib
     if out.nil?
       code = Native.last_code
       raise BufError, Native.last_error if code == -5
+      raise NeedDict, Native.last_error if code == 2
       raise MemError, Native.last_error if code == -4
       raise DataError, Native.last_error
     end
@@ -257,6 +258,7 @@ module Zlib
       @total_out = 0
       @closed = false
       @dict_id = nil
+      @dictionaries = {}   # what #add_dictionary was given, by checksum
       @ob_live = false
       @ob_len = 0
       @ob_cap = 0
@@ -299,9 +301,19 @@ module Zlib
     # through, for the next call that answers; this one answers nothing.
     # With a block, the output goes to the block (when there is any) and
     # the call answers nil, as CRuby's does; so does #finish.
-    def inflate(str = nil)
-      return inflate_output(str) unless block_given?
+    #
+    # `buffer` is a String the output replaces the bytes of, and the answer.
+    def inflate(str, buffer: nil)
+      unless buffer.nil? || buffer.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{buffer.class} into String"
+      end
       out = inflate_output(str)
+      unless buffer.nil?
+        encoding = buffer.encoding
+        buffer.replace(out).force_encoding(encoding)
+        return buffer unless block_given?
+      end
+      return out unless block_given?
       yield out unless out.empty?
       nil
     end
@@ -331,6 +343,8 @@ module Zlib
 
     def finish_output
       ready
+      return take if finished?
+      read(String.new)
       raise BufError, "buffer error" unless finished?
       take
     end
@@ -364,6 +378,18 @@ module Zlib
       @closed
     end
 
+    # A dictionary to use by itself when a stream asks for the one with its
+    # checksum, for this stream and those after a #reset
+    def add_dictionary(dict)
+      return self if dict.nil?
+      unless dict.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{dict.class} into String"
+      end
+      d = dict.to_str.b
+      @dictionaries[Zlib.adler32(d)] = d
+      self
+    end
+
     alias stream_end? finished?
     alias ended? closed?
     alias end close
@@ -380,12 +406,9 @@ module Zlib
       raise StreamError, "stream error" if @dict_id.nil?
       raise DataError, "data error" unless Zlib.adler32(d) == @dict_id
       @dict_id = nil
-      @window = d.bytesize > WINDOW ? d.byteslice(d.bytesize - WINDOW, WINDOW) : d
+      window_from(d)
       @buf = @buf.byteslice(6, @buf.bytesize - 6)
-      @stage = :blocks
-      blocks
-      trailer if @stage == :trailer
-      pass_rest if @stage == :ended
+      @stage = :blocks   # the input already here is read by the next call
       dict
     end
 
@@ -496,8 +519,22 @@ module Zlib
       raise DataError, "invalid window size" if limit > 0 && (cmf >> 4) + 8 > limit
       return 2 if flg & 0x20 == 0
       return -1 if @buf.bytesize < 6
-      @dict_id = @buf.byteslice(2, 4).unpack("N")[0]
-      raise NeedDict, "need dictionary"
+      id = @buf.byteslice(2, 4).unpack("N")[0]
+      dict = @dictionaries[id]
+      if dict.nil?
+        @dict_id = id
+        raise NeedDict, "need dictionary"
+      end
+      @dict_id = nil
+      window_from(dict)
+      6
+    end
+
+    # A dictionary is output that came before the stream, as far as a match
+    # reaches back.
+    def window_from(dict)
+      size = dict.bytesize
+      @window = size > WINDOW ? dict.byteslice(size - WINDOW, WINDOW) : dict
     end
 
     def gzip_header

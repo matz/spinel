@@ -1221,6 +1221,10 @@ defer-refusals-test: $(SPINEL)
 	  [ $$st -ne 0 ] && grep -q "$$msg.*(NotImplementedError)" "$$tmp/r.err" || \
 	    { echo "defer-refusals-test: FAIL ($$t: a refused line did not raise NotImplementedError, exit $$st)"; sed -n 1,3p "$$tmp/r.err"; ok=0; }; \
 	done; \
+	t=$$(grep -l '^\# spinel: defer-refusals: ' test/defer/*.rb | head -1); \
+	$(SPINEL) "$$t" -c --defer-refusals --plan-check --emit-rbs -o "$$tmp/p.rbs" >"$$tmp/p.out" 2>&1; \
+	grep -q '^plan-check: ucall-resolver:' "$$tmp/p.out" || \
+	  { echo "defer-refusals-test: FAIL ($$t: --emit-rbs returned ahead of the --plan-check report)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "defer-refusals-test: pass"; else exit 1; fi
 

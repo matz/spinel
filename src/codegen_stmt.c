@@ -8712,6 +8712,11 @@ static void emit_case_subject_arg(Compiler *c, int site, Scope *method, TyKind p
    (statement and value position) read this one arm; when only the
    statement emitter had it, `r = case arr when [1, 2]` fell through to the
    pointer compare and took the else arm. */
+/* An Array or Hash literal, which is no String even where it is empty and so of no element type */
+static int when_is_container_lit(const Compiler *c, int cond) {
+  NodeKind k = nt_kind(c->nt, cond);
+  return k == NK_ArrayNode || k == NK_HashNode;
+}
 static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety);
 static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   if (!ty_is_array(pt) && !ty_is_obj_array(pt) && !ty_is_hash(pt)) return 0;
@@ -9902,7 +9907,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
                an Array. Passing the array pointer to sp_str_eq did not even
                typecheck; evaluate the arm for its effects and answer false. */
             TyKind wat = repr_of(c, conds[j]).as_ty;
-            if (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN) {
+            if (when_is_container_lit(c, conds[j]) || (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN)) {
               /* ...save an object whose class has its own ===, which may */
               if (!emit_when_user_eq(c, conds[j], t, pt, TY_UNKNOWN, b)) {
                 buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
@@ -10318,7 +10323,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
           /* an arm of another type can never be `===` a String (see the sibling
              arm above): evaluate it and answer false */
           TyKind wat2 = repr_of(c, conds[j]).as_ty;
-          if (wat2 != TY_STRING && wat2 != TY_POLY && wat2 != TY_UNKNOWN) {
+          if (when_is_container_lit(c, conds[j]) || (wat2 != TY_STRING && wat2 != TY_POLY && wat2 != TY_UNKNOWN)) {
             if (!emit_when_user_eq(c, conds[j], t, pt, TY_UNKNOWN, b)) {
               buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
             }

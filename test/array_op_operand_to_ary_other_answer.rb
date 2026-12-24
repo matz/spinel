@@ -52,3 +52,16 @@ t { [3] <=> pick(Either.new) }
 t { [3] <=> pick(Str.new) }
 t { [3] <=> pick(None.new) }
 t { [3] <=> pick(5) }
+
+# the operand is converted once, and after the frozen check
+class Told
+  def initialize(v) = @v = v
+  def to_ary; puts "to_ary"; @v; end
+end
+t { [3] <=> Told.new(nil) }
+t { [3] <=> Told.new([4]) }
+t { [3] <=> pick(Told.new(nil)) }
+t { a = [3].freeze; a.replace(Told.new("s")); a }
+t { [3].freeze.replace(Told.new("s")) }
+t { a = [3]; a.replace(Told.new("s")); a }
+t { a = [3]; [a.replace(Told.new([7, "x"])), a] }

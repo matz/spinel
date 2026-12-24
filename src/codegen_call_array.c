@@ -1030,7 +1030,19 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
   int block = nt_ref(nt, id, "block");
   (void)name; (void)a0; (void)k; (void)block; (void)argv;
   if (!is_replace_name(name) || argc != 1) return 0;
+  /* (an operand converted at run time, desugar_array_op_to_ary, is: after the frozen check) */
+  int operand = argv[0];
+  if (nt_kind(nt, operand) == NK_CallNode && nt_ref(nt, operand, "receiver") < 0 &&
+      sp_streq(nt_str(nt, operand, "name"), "__ary_operand"))
+    operand = call_args(nt, operand, &argc)[0];
   if (rt == TY_POLY_ARRAY) {
+    if (operand != argv[0]) {
+      int t = ++g_tmp, ts = ++g_tmp;
+      buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_recv_rooted(c, recv, t, x->rt, b);
+      ts = hold_operand(c, operand, TY_POLY, 1, ts, 1, " ", b);
+      buf_printf(b, "sp_PolyArray_replace_from(_t%d, _t%d); })", t, ts);
+      return 1;
+    }
     if (a0r.elem == TY_POLY) {
       buf_puts(b, "sp_PolyArray_replace("); emit_expr(c, recv, b); buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
@@ -1064,7 +1076,7 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
       (a0r.kind == RK_BOXED || a0r.elem == TY_POLY || (ty_is_array(a0) && a0r.elem != ty_array_elem(rt)))) {
     int t = ++g_tmp, ts = ++g_tmp, tc = ++g_tmp;
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_recv_rooted(c, recv, t, x->rt, b);
-    ts = hold_operand(c, argv[0], TY_POLY, 1, ts, 1, " ", b);
+    ts = hold_operand(c, operand, TY_POLY, 1, ts, 1, " ", b);
     /* (a frozen receiver raises before the operand's to_ary runs) */
     buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); _t%d = sp_poly_ary_arg_ck(_t%d); ",
                t, t, t, array_frozen_cls(rt), ts, ts);

@@ -440,11 +440,11 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__enum_resume_collect", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_resume_collect($b0, $s1)", 0, 0, BOPF_INTERNAL },
   /* (an Array operation's operand converted through its #to_ary at run time: the Array, else CRuby's TypeError; and
-     for <=>, which has no Array of an object without one, that object as it is: desugar_array_op_to_ary) */
+     for <=>, that object boxed, which the call converts itself, once: desugar_array_op_to_ary) */
   { BOP_KERNEL, "__ary_operand", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "sp_poly_set_operand($b0)", 0, 0, BOPF_INTERNAL },
-  { BOP_KERNEL, "__ary_operand_try", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
-    "sp_poly_ary_operand($b0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__ary_operand_boxed", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "$b0", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_start", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_start($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_step", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,

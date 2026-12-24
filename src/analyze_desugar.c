@@ -6191,7 +6191,7 @@ int desugar_array_op_to_ary(Compiler *c) {
     if (!ty_is_array(c->scopes[mi].ret)) {
       /* (concat converts its operands in codegen; an answer not typed yet waits) */
       if (root || c->scopes[mi].ret == TY_UNKNOWN || sp_streq(nm, "concat")) continue;
-      int conv = ast_call_args(nt, -1, sp_streq(nm, "<=>") ? "__ary_operand_try" : "__ary_operand", &av[0], 1);
+      int conv = ast_call_args(nt, -1, sp_streq(nm, "<=>") ? "__ary_operand_boxed" : "__ary_operand", &av[0], 1);
       nt_mark_builtin_call(nt, conv);
       nt_node_set_ref(nt, id, "arguments", ast_args(nt, &conv, 1));
       comp_stamp_scope_from(c, base, id);

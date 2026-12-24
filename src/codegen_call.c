@@ -15905,6 +15905,21 @@ void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b) {
   else buf_printf(b, "; _t%d = sp_ary_times_chk(_t%d, _t%d->len);", tn, tn, ta);
 }
 
+/* `str + x`'s raise for an operand that is no String, begun: the receiver and the operand run, and a nil receiver has no
+   `+` to refuse the operand. The caller writes the TypeError and closes the statement expression. */
+static void emit_string_add_refused(Compiler *c, int recv, int arg, Buf *b) {
+  if (recv_never_nil(c, recv)) {
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+    if (arg >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); "); }
+    return;
+  }
+  int t = ++g_tmp;
+  buf_printf(b, "({ const char *_t%d = ", t); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", t);
+  if (arg >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); "); }
+  buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"+\"); ", t);
+}
+
 static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
   const NodeTable *nt = c->nt;
   /* `str + <non-string>` is a TypeError in CRuby (no implicit conversion);
@@ -15922,16 +15937,15 @@ static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
       at9 == TY_RANGE ? "Range" : NULL;
     if (at9 == TY_BOOL) {
       /* true/false name the value at run time */
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %s into String\", (");
-      emit_expr(c, arg, b);
-      buf_puts(b, ") ? \"true\" : \"false\")); (&(\"\\xff\")[1]); })");
+      int tb = ++g_tmp;
+      emit_string_add_refused(c, recv, -1, b);
+      buf_printf(b, "int _t%d = !!(", tb); emit_expr(c, arg, b);
+      buf_printf(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into String\", _t%d ? \"true\" : \"false\")); (&(\"\\xff\")[1]); })", tb);
       return;
     }
     if (acn9) {
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); (void)(");
-      emit_expr_for_effect(c, arg, b);
-      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (&(\"\\xff\")[1]); })", acn9);
+      emit_string_add_refused(c, recv, arg, b);
+      buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (&(\"\\xff\")[1]); })", acn9);
       return;
     }
   }

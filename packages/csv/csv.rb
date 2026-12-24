@@ -11,9 +11,9 @@
 # :first_row, a header string, or an explicit array) with write_headers,
 # Hash rows, CSV::Row and CSV::Table, :numeric / :integer / :float converters,
 # skip_blanks, force_quotes, quote_empty, the write_ options, liberal_parsing,
-# filter, table and instance. A quote inside
-# an unquoted field, or text after a quoted one, is MalformedCSVError as in
-# CRuby; under liberal_parsing it is read as literal text instead.
+# row_sep, skip_lines, strip, max_field_size, filter, table and instance. A
+# quote inside an unquoted field, or text after a quoted one, is
+# MalformedCSVError as in CRuby; under liberal_parsing it is read as literal text instead.
 #
 # Not covered (they raise or are ignored rather than silently misbehave):
 # the :time converter (:date and :date_time need `require "date"`), the
@@ -866,7 +866,188 @@ class CSV
     end
   end
 
-  READ_OPTIONS = [:nil_value, :empty_value].freeze
+  # The scanner for the options RowScanner's one pass has no room for:
+  # row_sep, skip_lines, strip, max_field_size. It holds the whole text.
+  class OptionScanner
+    def initialize(str, col_sep, quote_char, skip_blanks, liberal, opts)
+      @encoding = str.encoding
+      @valid = str.valid_encoding?
+      @str = str.b
+      @n = @str.bytesize
+      @i = 0
+      @line = 1
+      @col_sep = CSV.normalize_col_sep(col_sep).b
+      quote_char = CSV.normalize_quote_char(quote_char)
+      @quote = quote_char.nil? ? nil : quote_char.b
+      @skip_blanks = skip_blanks
+      @liberal = liberal
+      row_sep = opts[:row_sep]
+      row_sep = CSV.detect_row_sep(@str) if row_sep.nil? || row_sep == :auto
+      @row_sep = row_sep.to_s.b
+      @skip_lines = opts[:skip_lines]
+      unless @skip_lines.nil? || @skip_lines.is_a?(String) || @skip_lines.is_a?(Regexp) || @skip_lines.respond_to?(:match)
+        raise ArgumentError, ":skip_lines has to respond to #match: #{@skip_lines.inspect}"
+      end
+      limit = opts[:field_size_limit]
+      @max = opts[:max_field_size] || (limit.nil? ? nil : limit - 1)
+      @strip = strip_list(opts[:strip])
+      # where the next of each separator is, or past the end
+      @next_col = -1
+      @next_row = -1
+      @next_quote = -1
+      @quoted = false
+    end
+
+    # what strip takes off, a character each
+    def strip_list(strip)
+      return [] unless strip
+      list = [" ", "\t", "\f", "\v"]
+      if strip.is_a?(String)
+        raise ArgumentError, ":strip must not be an empty String" if strip.empty?
+        raise ArgumentError, ":strip doesn't support 2 or more characters yet" if strip.length > 1
+        list = [strip.b]
+      end
+      if list.any? { |c| @col_sep.start_with?(c) || @col_sep.end_with?(c) }
+        shown = strip.is_a?(String) ? Regexp.escape(strip) : "true"
+        raise ArgumentError, "The provided strip (#{shown}) and col_sep (#{Regexp.escape(@col_sep)}) options are incompatible."
+      end
+      raise NotImplementedError, "strip: with quote_char: nil is not supported in Spinel's csv" if @quote.nil?
+      list
+    end
+
+    def lineno
+      @line - 1
+    end
+
+    def next_row
+      skip_lines unless @skip_lines.nil?
+      row = []
+      while true
+        skip_strip
+        value = scan_field
+        unless value.nil?
+          skip_strip
+          value.force_encoding(@encoding)
+          raise InvalidEncodingError.new(@encoding, @line) unless @valid || value.valid_encoding?
+          broken("Field size exceeded: #{value.size} > #{@max}") if !@max.nil? && value.size > @max
+        end
+        if at?(@col_sep)
+          @i += @col_sep.bytesize
+          row << value
+        elsif at?(@row_sep)
+          @i += @row_sep.bytesize
+          blank = row.empty? && value.nil?
+          row << value unless blank
+          unless blank && @skip_blanks
+            @line += 1
+            return row
+          end
+          skip_lines unless @skip_lines.nil?
+        elsif @i >= @n
+          return nil if row.empty? && value.nil?
+          row << value
+          @line += 1
+          return row
+        else
+          wrong_end(value)
+        end
+      end
+    end
+
+    def at?(sep)
+      @str.getbyte(@i) == sep.getbyte(0) && (sep.bytesize == 1 || @str.byteslice(@i, sep.bytesize) == sep)
+    end
+
+    def skip_strip
+      return if @strip.empty?
+      while (c = @strip.find { |x| at?(x) })
+        @i += c.bytesize
+      end
+    end
+
+    def skip_lines
+      while @i < @n
+        stop = @str.byteindex(@row_sep, @i) || @n
+        line = @str.byteslice(@i, stop - @i).force_encoding(@encoding)
+        pattern = @skip_lines
+        skip = pattern.is_a?(String) ? line.include?(pattern) : pattern.match(line)
+        return unless skip
+        @i = stop + @row_sep.bytesize
+      end
+    end
+
+    def scan_field
+      @quoted = !@quote.nil? && at?(@quote)
+      from = @i
+      value = nil
+      if @quoted
+        value = +"".b
+        @i += @quote.bytesize
+        while true
+          stop = @str.byteindex(@quote, @i)
+          broken("Unclosed quoted field") if stop.nil?
+          value << @str.byteslice(@i, stop - @i)
+          @i = stop + @quote.bytesize
+          break unless at?(@quote)
+          value << @quote
+          @i += @quote.bytesize
+        end
+        return value unless @liberal
+        skip_strip
+      end
+      start = @i
+      @i = field_end
+      return value if @i == start
+      value = @str.byteslice(from, @i - from)
+      while (c = @strip.find { |x| value.end_with?(x) })
+        value = value.byteslice(0, value.bytesize - c.bytesize)
+      end
+      value
+    end
+
+    # Where an unquoted field stops: a separator, a quote (but under
+    # liberal_parsing), or a line end, which it may not hold.
+    def field_end
+      @next_col = @str.byteindex(@col_sep, @i) || @n if @next_col < @i
+      @next_row = @str.byteindex(@row_sep, @i) || @n if @next_row < @i
+      stop = @next_col < @next_row ? @next_col : @next_row
+      return stop if @quote.nil?
+      @next_quote = @liberal ? @n : @str.byteindex(@quote, @i) || @n if @next_quote < @i
+      stop = @next_quote if @next_quote < stop
+      k = @i
+      while k < stop
+        b = @str.getbyte(k)
+        return k if b == 10 || b == 13
+        k += 1
+      end
+      stop
+    end
+
+    def broken(message)
+      raise MalformedCSVError.new(message, @line)
+    end
+
+    def wrong_end(value)
+      eol = at?("\r\n") ? "\r\n" : at?("\n") ? "\n" : at?("\r") ? "\r" : nil
+      if @quoted
+        broken("Illegal end-of-line sequence outside of a quoted field <#{eol.inspect}>") if @liberal && !eol.nil?
+        broken("Any value after quoted field isn't allowed")
+      end
+      broken("Unquoted fields do not allow new line <#{eol.inspect}>") if !value.nil? && !eol.nil?
+      broken("Illegal quoting") if eol.nil?
+      broken("New line must be <#{@row_sep.inspect}> not <#{eol.inspect}>")
+    end
+  end
+
+  # The line end a text uses first, as csv's `row_sep: :auto` finds it.
+  def self.detect_row_sep(text) # :nodoc:
+    cr = text.byteindex("\r")
+    lf = text.byteindex("\n")
+    return "\n" if cr.nil? || (!lf.nil? && lf < cr)
+    lf == cr + 1 ? "\r\n" : "\r"
+  end
+
+  READ_OPTIONS = [:row_sep, :skip_lines, :strip, :max_field_size, :field_size_limit, :nil_value, :empty_value].freeze
   private_constant :READ_OPTIONS
 
   # The options a reader's own keywords do not name, checked.
@@ -877,8 +1058,22 @@ class CSV
     raise ArgumentError, "unknown keyword#{unknown.size > 1 ? "s" : ""}: #{unknown.map(&:inspect).join(", ")}"
   end
 
+  # Do the options need OptionScanner?
+  def self.scan_options?(opts) # :nodoc:
+    opts.any? { |k, v| v && v != :auto && k != :nil_value && k != :empty_value }
+  end
+
   # The rows of a String, or of an IO read as they are asked for.
-  def self.scanner_for(src, col_sep, quote_char, skip_blanks, liberal, bom = false)
+  def self.scanner_for(src, col_sep, quote_char, skip_blanks, liberal, bom = false, opts = {})
+    if scan_options?(opts)
+      raise ArgumentError, "Cannot parse nil as CSV" if src.nil?
+      unless src.is_a?(String)
+        encoding = src.external_encoding || Encoding::UTF_8
+        src = (src.read || "").dup.force_encoding(encoding)
+        src = src.byteslice(3, src.bytesize - 3) if bom && src.start_with?("\uFEFF")
+      end
+      return OptionScanner.new(src, col_sep, quote_char, skip_blanks, liberal, opts)
+    end
     if src.nil? || src.is_a?(String) || !src.respond_to?(:read)
       return RowScanner.new(src, col_sep, quote_char, skip_blanks, liberal)
     end
@@ -1180,7 +1375,7 @@ class CSV
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
-    scanner = scanner_for(src, col_sep, quote_char, skip_blanks, liberal_parsing)
+    scanner = scanner_for(src, col_sep, quote_char, skip_blanks, liberal_parsing, false, options)
 
     if hdrs.nil? && !infer
       out = []
@@ -1222,7 +1417,7 @@ class CSV
     hconv = FieldsConverter.for(header_converters, true, options)
     explicit = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
-    scanner = scanner_for(str, col_sep, quote_char, skip_blanks, liberal_parsing)
+    scanner = scanner_for(str, col_sep, quote_char, skip_blanks, liberal_parsing, false, options)
     if infer
       hdrs = scanner.next_row
       return nil if hdrs.nil?
@@ -1278,7 +1473,7 @@ class CSV
       hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, true)
+      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, true, options)
       while (r = scanner.next_row)
         if want_hdrs
           hdrs = convert_row(r, hconv, nil, scanner.lineno)
@@ -1559,7 +1754,8 @@ class CSV
       @infer_headers = (headers == true || headers == :first_row)
     end
     @skip_blanks = skip_blanks
-    options = CSV.read_options(options)
+    @options = CSV.read_options(options)
+    @options = @options.merge(row_sep: row_sep) unless row_sep.nil? || row_sep == :auto
     @converters = FieldsConverter.new(converters, nil_value: options[:nil_value],
                                                   empty_value: options.fetch(:empty_value, ""))
     @header_converters = hconv || FieldsConverter.new(nil, true)
@@ -1644,10 +1840,7 @@ class CSV
       sc = open_scanner
       text = sc.buf if sc.is_a?(FileRowScanner)
     end
-    cr = text.byteindex("\r")
-    lf = text.byteindex("\n")
-    return "\n" if cr.nil? || (!lf.nil? && lf < cr)
-    lf == cr + 1 ? "\r\n" : "\r"
+    CSV.detect_row_sep(text)
   end
 
   # The read position counts logical input rows, including a consumed
@@ -1713,7 +1906,7 @@ class CSV
       src = @write_pos == 0 ? @string.dup : @string.byteslice(@write_pos, @string.bytesize) || +""
       @write_pos = @string.bytesize
     end
-    @scanner = CSV.scanner_for(src, @col_sep, @quote_char, @skip_blanks, @liberal_parsing, @bom)
+    @scanner = CSV.scanner_for(src, @col_sep, @quote_char, @skip_blanks, @liberal_parsing, @bom, @options)
   end
 
   # The next row as it was read, past an inferred header row.

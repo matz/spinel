@@ -1307,8 +1307,10 @@ static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *befo
    a macro's run wrote it, whose object another one may hold too */
 enum { CT_HELD_WRITE = 1, CT_HELD_OBJ = 2 };
 typedef struct { char *name; Mv v; unsigned char known, held, shared; } CtIv;
-/* held: code that is kept may write any of them at any time after */
-typedef struct { CtIv *iv; int n, cap; unsigned char open, held; } CtIvs;
+/* held: code that is kept may write any of them at any time after. lent: a
+   local, a constant or an object may hold what one of them did (`x = @other`),
+   which a later statement can run a method on */
+typedef struct { CtIv *iv; int n, cap; unsigned char open, held, lent; } CtIvs;
 
 struct CtMacroFacts {
   int *parent, count;
@@ -3776,7 +3778,7 @@ static void ct_ivs_copy(CtIvs *to, const CtIvs *from) {
     CtIv *x = ct_ivs_put(to, from->iv[i].name, from->iv[i].v, from->iv[i].known);
     x->held = from->iv[i].held; x->shared = from->iv[i].shared;
   }
-  to->open = from->open; to->held = from->held;
+  to->open = from->open; to->held = from->held; to->lent = from->lent;
 }
 /* what name nm holds in s: 1 with *v when known */
 static int ct_ivs_value(CtIvs *s, const char *nm, Mv *v) {
@@ -3799,7 +3801,7 @@ static void ct_ivs_meet(CtIvs *a, CtIvs *b) {
       x->held = (unsigned char)((xa ? xa->held : 0) | (xb ? xb->held : 0));
       x->shared = (unsigned char)((xa && xa->shared) || (xb && xb->shared));
     }
-  m.open = a->open || b->open; m.held = a->held || b->held;
+  m.open = a->open || b->open; m.held = a->held || b->held; m.lent = a->lent || b->lent;
   ct_ivs_free(a);
   *a = m;
 }
@@ -4238,10 +4240,11 @@ static int ct_ivs_far(Compiler *c, struct CtMacroFacts *f) {
   return is;
 }
 /* Does code id read an ivar of the class (CT_READS; CT_READS_HERE: in its own
-   text, not in a reader's it calls), may it run any method (CT_RUNS), and does
-   it keep a value under a name (CT_STORES)? Only what is listed runs none:
+   text, not in a reader's it calls), may it run any method (CT_RUNS), does it
+   keep a value under a name (CT_STORES), and does it read a local or a
+   constant (CT_NAMES)? Only what is listed runs none:
    `"#{x}"`, `[*x]`, a `case` and `a, b = x` each run one without a call */
-enum { CT_READS = 1, CT_RUNS = 2, CT_READS_HERE = 4, CT_STORES = 8 };
+enum { CT_READS = 1, CT_RUNS = 2, CT_READS_HERE = 4, CT_STORES = 8, CT_NAMES = 16 };
 typedef struct { Compiler *c; struct CtMacroFacts *f; int what; } CtIvsReads;
 static NtWalkAction ct_ivs_reads_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
@@ -4261,15 +4264,16 @@ static NtWalkAction ct_ivs_reads_cb(const NodeTable *nt, int id, int depth, void
     CtIvsReads in = { u->c, NULL, 0 };
     nt_walk_preorder(nt, nt_ref(nt, d, "body"), ct_ivs_reads_cb, &in);
     nt_walk_preorder(nt, nt_ref(nt, d, "parameters"), ct_ivs_reads_cb, &in);
-    u->what |= in.what & (CT_READS | CT_RUNS);
+    u->what |= in.what & (CT_READS | CT_RUNS | CT_NAMES);
     break;
   }
   case NK_LocalVariableWriteNode: case NK_ConstantWriteNode: u->what |= CT_STORES; break;
+  case NK_LocalVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode: u->what |= CT_NAMES; break;
   case NK_StatementsNode: case NK_ParenthesesNode: case NK_ArgumentsNode: case NK_ArrayNode: case NK_SelfNode:
   case NK_ParametersNode: case NK_RequiredParameterNode: case NK_OptionalParameterNode:
-  case NK_InstanceVariableWriteNode: case NK_LocalVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
+  case NK_InstanceVariableWriteNode:
   case NK_StringNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: break;
-  default: u->what |= CT_RUNS; break;
+  default: u->what |= CT_RUNS | CT_NAMES; break;   /* (`x += 1` reads x) */
   }
   return NT_WALK_CONTINUE;
 }
@@ -4280,11 +4284,12 @@ static void ct_ivs_after(Compiler *c, struct CtMacroFacts *f, int id, int deep, 
   ct_ivs_run(&u, id, goes);
   /* a method that runs with an ivar's object at hand, or on it, may change
      any of the state where some code does so by the class's name: here, or in
-     a later statement that has the object by another name (`x = @other`, then
-     `x.join`) */
+     any later statement that has the object by another name (`x = @other`, or
+     `x = other` by the class's reader, then `x.join`) */
   nt_walk_preorder(c->nt, id, ct_ivs_reads_cb, &r);
-  int runs = (r.what & CT_READS) && (r.what & CT_RUNS), lent = (r.what & CT_READS_HERE) && (r.what & CT_STORES);
-  if ((runs || lent) && ct_ivs_far(c, f)) ct_ivs_open(st, 0);
+  int reads = r.what & CT_READS, runs = r.what & CT_RUNS, stores = r.what & CT_STORES;
+  if (((runs && (reads || (st->lent && (r.what & CT_NAMES)))) || (stores && (r.what & CT_READS_HERE))) && ct_ivs_far(c, f)) ct_ivs_open(st, 0);
+  if (reads && (runs || stores)) st->lent = 1;
 }
 
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st);

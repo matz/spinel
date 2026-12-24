@@ -15212,7 +15212,8 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   int mf = -1;
   if (!cm && mod && !mfw) mf = call_target(c, id, vcid, mn, CT_CMETHOD | CT_NOFACE, NULL);
   int found = mfw ? elab_module_has_method(c, vcid, mn) : (mf >= 0 && c->scopes[mf].is_module_function) ||
-              (cm ? call_target(c, id, vcid, mn, CT_CMETHOD | CT_NOFACE, NULL) >= 0 || cplan_class_builtin_has(c, vcid, mn)
+              (cm ? call_target(c, id, vcid, mn, CT_CMETHOD | CT_NOFACE, NULL) >= 0 || cplan_class_builtin_has(c, vcid, mn) ||
+                            (decl && elab_word_meets_builtin(c, vcid, mn, id, !class_method_vis_of_name(w)))
                   : call_target(c, id, vcid, mn, CT_NOFACE, NULL) >= 0 ||
                         call_attr_target(c, id, vcid, mn, CT_ATTR, NULL) ||
                         (wb && call_attr_target(c, id, vcid, wb, CT_ATTR | CT_WRITER, NULL)) ||
@@ -15230,6 +15231,7 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   memset(out, 0, sizeof *out);
   out->cls = vcid;
   out->ans = found ? PRA_YES : PRA_NO;
+  if (!mfw && mf < 0 && elab_undef_met_at(c, vcid, cm, mn, elab_point_of(c, id))) return out->ans = PRA_NO;
   /* (a word that stands as a declaration of a class's body tests none of the names the table does not find that some code makes: the
      record cannot place the mixin or attribute, one under a condition or in a block, that may provide it) */
   if (decl && !found && elab_names_method(c, mn)) out->ans = PRA_YES;

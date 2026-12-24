@@ -23480,6 +23480,15 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
                function that reads no self runs where it stands. Another call is the singleton class's (a method of
                the program run with that self, a builtin of Module's, or CRuby's NameError), and no object stands for
                that class at run time */
+            int lv = 0;
+            if (snm && visibility_of_name(snm) && elab_word_singleton(c, stmts[k], &lv) >= 0 && lv == 1) {
+              /* (a word that takes a name the class side has no method of raises where it runs, as in a class body) */
+              Buf wb; memset(&wb, 0, sizeof wb);
+              if (emit_vis_word_absent(c, stmts[k], 1, &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+              else if (emit_vis_cell_write(c, stmts[k], &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+              free(wb.p);
+              continue;
+            }
             if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
                 class_eval_block(nt, stmts[k]) >= 0) {
               /* (a word on an inherited class method writes the cells a call before it tests: cplan_vis_cell_after) */

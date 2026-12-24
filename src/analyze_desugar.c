@@ -51597,6 +51597,24 @@ static int mm_object_builtin_answers(const char *nm) {
   for (int i = 0; object_ivar_reflections[i]; i++) if (sp_streq(nm, object_ivar_reflections[i])) return 1;
   return object_instance_method_name(nm) || builtin_object_method_known(nm) || is_kernel_module_function(nm);
 }
+/* Is nm, a method of root class cls that the load record does not place before call id, missing for the call: 0 only
+   where an include gave it. The copy's def is made by the compiler and has no point, so the includes in cls whose
+   module has nm are asked: unless every one runs after the call's last run, the copy's guard decides at run time. */
+static int mm_include_unmade(Compiler *c, int id, int cls, const char *nm) {
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, cls, &n);
+  ElabWindow w;
+  int framed = elab_plan_enter(c, id);
+  int closed = elab_call_window(c, id, &w) == ELAB_YES && w.closed, unmade = 1;
+  for (int j = 0; j < n && unmade; j++) {
+    int m = mx[j].kind == LR_INCLUDE ? elab_mixin_module(c, &mx[j]) : -1;
+    if (m < 0 || call_target(c, -1, m, nm, 0, NULL) < 0) continue;
+    int o = closed ? elab_cmp(elab_point_of(c, mx[j].node), w.to) : PROG_UNKNOWN;
+    unmade = o == PROG_SAME || o == PROG_AFTER;
+  }
+  if (framed) elab_plan_leave(c);
+  return unmade;
+}
 /* Does self (an instance of a class, a class value's side, or BARE_SELF_ANY for every object that reaches Object)
    answer nm without method_missing past its own chain: a method of the roots every object has, a top-level def among
    them, as the bare-call owner finds it (cplan_root_answers), else Object's or Kernel's method? The part of
@@ -51611,7 +51629,8 @@ static int mm_object_answers_of(Compiler *c, int id, const char *nm, int ra, int
   int cls = mi >= 0 ? c->scopes[mi].class_id : -1, def = mi >= 0 ? c->scopes[mi].def_node : -1;
   /* (a Kernel reopening's def hoisted to the top level, kernel_def, is the reopening's) */
   int reopen = cls >= 0 ? cls == oc || cls == kc : def >= 0 && nt_int(c->nt, def, "kernel_def", 0);
-  if (id >= 0 && reopen && !elab_def_before_call(c, id, def)) return mm_object_builtin_answers(nm);
+  if (id >= 0 && reopen && !elab_def_before_call(c, id, def) && (cls < 0 || mm_include_unmade(c, id, cls, nm)))
+    return mm_object_builtin_answers(nm);
   return 1;
 }
 /* See analyze_internal.h. */

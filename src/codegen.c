@@ -32796,7 +32796,13 @@ static void emit_exc_text_tail(Compiler *c, Buf *b) {
    that is no String leaves the runtime's text. */
 static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
   if (!exc_has_user_inspect(c)) return;
-  buf_puts(b, "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
+  /* (the bytes with their count, for a reader of a NUL among them) */
+  buf_puts(b, "static const char *sp_user_exc_inspect_text(sp_RbVal v) {\n"
+              "  const char *s = sp_strface_b_box(v);\n"
+              "  if (!s || !memchr(s, 0, ((sp_String *)v.v.p)->len)) return s;\n"
+              "  SP_GC_ROOT_RBVAL(v);\n"
+              "  return sp_str_from_bytes(s, ((sp_String *)v.v.p)->len);\n}\n"
+              "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
               "  SP_GC_ROOT(e); const char *cls = e->cls_name;\n");
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_is_exc_subclass(c, i)) continue;
@@ -32808,7 +32814,7 @@ static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
     if (!qn) continue;
     char self[480];
     snprintf(self, sizeof self, "((sp_%s *)e)", c->classes[def].c_name);
-    buf_printf(b, "  if (!strcmp(cls, \"%s\")) return sp_strface_b_box(", qn);
+    buf_printf(b, "  if (!strcmp(cls, \"%s\")) return sp_user_exc_inspect_text(", qn);
     emit_exc_text_call(c, h.mi, self, b);
     buf_puts(b, ");\n");
   }
@@ -32818,7 +32824,7 @@ static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
     buf_puts(b, "  { ");
     int pk = emit_exc_reopen_pick_head(c, xr, kept, "cls", b);
     for (int q = 0; q < kept; q++) {
-      buf_printf(b, " if (_xi%d == %d) return sp_strface_b_box(", pk, q);
+      buf_printf(b, " if (_xi%d == %d) return sp_user_exc_inspect_text(", pk, q);
       emit_exc_text_call(c, xr[q].mi, "e", b);
       buf_puts(b, ");");
     }

@@ -1937,6 +1937,14 @@ void sp_sched_ev_forget(int fd) {
 }
 #else
 void sp_sched_ev_forget(int fd) { (void)fd; }
+int sp_sched_owns_fd(int fd) {
+#ifdef SP_THREADS
+  return fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1];
+#else
+  (void)fd;
+  return 0;
+#endif
+}
 /* no worker parks a thread on I/O without the event backend (Windows) */
 #endif
 

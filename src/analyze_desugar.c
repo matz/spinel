@@ -37276,6 +37276,12 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
   return enum_class_owns(cls, nm, nt_ref(nt, id, "block") >= 0);
 }
 
+/* Object, Kernel or BasicObject, which stand behind Enumerable */
+static int enum_root_class(const ClassInfo *ci) {
+  return ci->name && ci->enclosing_class < 0 &&
+         (sp_streq(ci->name, "Object") || sp_streq(ci->name, "Kernel") || sp_streq(ci->name, "BasicObject"));
+}
+
 /* Does the program's reopen of builtin core id cn alias call id's name to a
    method the reopen itself defines? The alias is in front of a program's
    Enumerable method of the name, as the reopen's own def is. */
@@ -37899,6 +37905,9 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        over the classes that define it, the block copied for the second arm.
        Without such a class the call is rewritten in place. */
     int ndef = 0;
+    /* Object, Kernel or BasicObject has a method of the program's by the name: Enumerable is ahead of it, so an
+       Enumerable takes the copy, and any other value the call as written (scal_arm) */
+    int root_def = 0;
     /* the name the call was written with, where the pre-pass renamed it
        (detect to find): the one a class's own method or reader answers */
     const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
@@ -37920,6 +37929,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
          lookup may answer a method its classes' tables do not: every class is asked) */
       const char *iwa = nt_str(nt, copy, "enum_walk_as");
       const EnumArmClasses *may = cplan_pinned(c, id) || (iwa && is_string_index(iwa)) ? NULL : enum_arm_classes(c, &arms, qn, an);
+      /* (a safe navigation and a Class value's arm take the program's method as an owner's: no scalar arm there) */
+      const int root_behind = !cls_arm && !nt_safe_nav(nt, id);
       for (int k = -1, kq = 0;;) {
         if (!may) k++;
         else {
@@ -37937,6 +37948,12 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
            exact: a subclass that includes Enumerable answers through it */
         if (c->classes[k].is_native_class || is_enumerable_module_name(c->classes[k].name)) continue;
         int defines = comp_poly_arm_defines_n(c, k, qn, an) || (an == 0 && call_attr_target(c, id, k, qn, CT_ATTR, NULL));
+        if (root_behind && enum_root_class(&c->classes[k])) { root_def |= defines; continue; }
+        if (root_behind && defines) {
+          int mi = call_target(c, id, k, qn, 0, NULL);
+          if (mi >= 0 && c->scopes[mi].class_id >= 0 && enum_root_class(&c->classes[c->scopes[mi].class_id]))
+            defines = 0;
+        }
         /* a block index or rindex: Enumerable has find_index only, so an includer's call is the
            NoMethodError of the arm as written */
         const char *wa = nt_str(nt, copy, "enum_walk_as");
@@ -37976,7 +37993,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        Enumerable behind it -- takes the copy; any other takes the call as written,
        whose answer is CRuby's NoMethodError. (`is_a?(Enumerable)` itself
        answers false for a boxed builtin.) */
-    int scal_arm = rt == TY_POLY && !safe_nav && !range_arm && !wo_arm && nt_int(nt, copy, "enum_own_def", 0);
+    int scal_arm = rt == TY_POLY && !safe_nav && !range_arm && !wo_arm && (root_def || nt_int(nt, copy, "enum_own_def", 0));
     /* rfind's arm keeps the classes that define it: an Array subclass with its
        own rfind is an Array too, and must not take the builtin's walk */
     int wo_nd = wo_arm ? ndef : 0;
@@ -38067,8 +38084,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (scal_arm) {
         static const char *const enums[] = { "Array", "Hash", "Range", "Enumerator", "Struct", "IO", "Dir" };
         const int nenums = (int)(sizeof enums / sizeof enums[0]);
+        /* (index is Array's alone: Enumerable has find_index) */
+        const char *sw = nt_str(nt, copy, "enum_walk_as");
+        const int nclasses = root_def && sw && is_string_index(sw) ? 1 - nenums : c->nclasses;
         int is_enum = -1;
-        for (int k = 0; k < nenums + c->nclasses; k++) {
+        for (int k = 0; k < nenums + nclasses; k++) {
           int ia;
           if (k < nenums) ia = enum_is_a_named(c, rn, enums[k]);
           else {

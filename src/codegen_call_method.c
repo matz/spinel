@@ -4738,6 +4738,11 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       else if (needs_root(rt2) && rr2.kind != RK_BOXED && rr2.kind != RK_VOBJ) {
         self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1;
         if (ty_is_array(rt2) || ty_is_hash(rt2)) self_box_ty = rt2;
+        /* (and so does a builtin subclass's instance, whose struct starts with the builtin's value, not a class
+           id: #receiver read it back as an Object) */
+        else if (ty_is_object(rt2) && ty_object_class(rt2) >= 0 && ty_object_class(rt2) < c->nclasses &&
+                 c->classes[ty_object_class(rt2)].ary_root > 0)
+          self_box_ty = rt2;
       }
       /* (a true or a false is its value, which a #receiver read back out of a
          container answers by this kind) */

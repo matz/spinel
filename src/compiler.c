@@ -8122,6 +8122,12 @@ const char *comp_super_builtin_root(Compiler *c, int cid, int *self) {
     sn = nt_str(c->nt, sc, "name");
   if (class_is_blank_slate(c, k)) return cplan_class_kernel(c, cid) == KERN_LACKS ? "BasicObject" : "Object";
   if (sn && builtin_table_known(sn)) return sn;
+  /* (a constant that holds the builtin, `Kept = Array; class List < Kept`: the builtin the chain embeds, which
+     mark_array_subclasses followed the constant to) */
+  if (c->classes[k].ary_root > 0) {
+    const ClassInfo *ri = &c->classes[k];
+    return ri->ary_hash ? "Hash" : ri->ary_str ? "String" : ri->ary_time ? "Time" : ri->ary_range ? "Range" : "Array";
+  }
   return sc >= 0 ? NULL : "Object";
 }
 /* The builtin whose method a `super` named uname in instance method scope s

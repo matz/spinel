@@ -2315,6 +2315,19 @@ void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *),
    the sp_RbVal lands in the typed slot raw. */
 const char *past_open_parens(const char *s) {
   while (*s == '(') s++;
+  /* (and past the visibility-edit check a call site runs ahead of its call, `(SP_UNLIKELY(sp_dedit_c[N]) && g ?
+     sp_dedit_vis_check(...) : (void)0), call`, emit_dedit_site: the call's text is what follows) */
+  if (strncmp(s, "SP_UNLIKELY(sp_dedit_c[", 23) == 0) {
+    int d = 0;
+    for (const char *q = s; *q; q++) {
+      if (*q == '"') { for (q++; *q && *q != '"'; q++) if (*q == '\\' && q[1]) q++; if (!*q) break; continue; }
+      if (*q == '(') d++;
+      else if (*q == ')' && --d < 0) {
+        if (q[1] == ',' && q[2] == ' ') return past_open_parens(q + 3);
+        break;
+      }
+    }
+  }
   return s;
 }
 

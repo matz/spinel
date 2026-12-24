@@ -964,6 +964,7 @@ static int fx_autoload_provided(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+static int fx_did_you_mean = 1;   /* --disable=did_you_mean */
 /* The categories of warnings that -w, -W and -W:category set, in the order
    of the names: -1 for one that they leave as it is, 0 off, 1 on
    (fx_options of main.c). Warning takes them when it loads. */

@@ -397,6 +397,7 @@ static void fx_global_init(void) {
      files of its builtins directory for RbConfig and Gem, which CRuby has
      before the program (sp_splice_named_builtin) */
   fx_autoload_builtin(L.object, sp_sym_intern("Set"), "set");
+  if (fx_gems && fx_did_you_mean) fx_autoload_builtin(L.object, sp_sym_intern("DidYouMean"), "did_you_mean");
   /* --disable-gems: neither is defined before the program, as in CRuby
      with no RubyGems (a require of rbconfig or rubygems defines them) */
   if (fx_gems) {

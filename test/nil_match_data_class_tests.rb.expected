@@ -1,0 +1,37 @@
+false
+false
+false
+false
+true
+false
+NilClass
+:nil
+false
+false
+true
+false
+false
+false
+true
+false
+[]
+true
+true
+true
+true
+[false, false, false, true]
+[true, true, true, false]
+[false, false, true, :nil]
+[true, true, false, :match]
+false
+false
+true
+false
+:no
+:unless
+:no
+["z"]
+1
+1
+true
+true

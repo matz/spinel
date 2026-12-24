@@ -19,3 +19,10 @@ x
 <raised>
 later def
 only
+:old_message
+:message
+0
+:old_detailed
+:detailed_message
+-1
+[[:rest]]

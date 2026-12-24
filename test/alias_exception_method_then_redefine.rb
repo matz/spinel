@@ -54,3 +54,9 @@ class Only < Exception
   alias_method :text, :message
 end
 puts Only.new("only").text
+
+# reflection names the method the alias took
+m = My.new("a").method(:old_message)
+p m.name, m.original_name, m.arity
+d = My.instance_method(:old_detailed)
+p d.name, d.original_name, d.arity, d.parameters

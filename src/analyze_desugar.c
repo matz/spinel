@@ -44539,12 +44539,12 @@ static int alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int k, i
   return 2;
 }
 
-/* Is cls a builtin exception class, or a program's class whose chain ends at
-   one with none of the program's classes on it defining meth (cls itself
-   aside)? */
-static int alias_exc_rooted(const NodeTable *nt, const char *cls, const char *meth, int n0) {
+/* The builtin exception class cls is, or a program's class cls ends its chain
+   at with none of the program's classes on it defining meth (cls itself
+   aside); NULL for neither. */
+static const char *alias_exc_root(const NodeTable *nt, const char *cls, const char *meth, int n0) {
   for (int hop = 0; cls && hop < 16; hop++) {
-    if (is_builtin_exception_name(cls)) return 1;
+    if (is_builtin_exception_name(cls)) return cls;
     const char *sup = NULL;
     for (int m = 0; m < n0 && !sup; m++) {
       if (!class_def_is_class(nt, m)) continue;
@@ -44552,17 +44552,37 @@ static int alias_exc_rooted(const NodeTable *nt, const char *cls, const char *me
       int sc = class_def_super(nt, m);
       if (cn && sp_streq(cn, cls) && sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode) sup = nt_str(nt, sc, "name");
     }
-    if (!sup || (!is_builtin_exception_name(sup) && alias_class_defines(nt, sup, meth, n0))) return 0;
+    if (!sup || (!is_builtin_exception_name(sup) && alias_class_defines(nt, sup, meth, n0))) return NULL;
     cls = sup;
   }
-  return 0;
+  return NULL;
+}
+/* The parameters of meth in the reopened builtin class nearest root up its
+   ancestry that defines it, cls aside; -1 where none does or it takes none. */
+static int alias_exc_reopen_params(const NodeTable *nt, const char *root, const char *cls, const char *meth, int n0) {
+  const char *a;
+  for (int i = 0; (a = builtin_ancestor_at(root, i)); i++) {
+    if (sp_streq(a, cls) || !is_builtin_exception_name(a)) continue;
+    int def = -1;
+    for (int m = 0; m < n0; m++) {
+      const char *cn = class_def_is_class(nt, m) ? class_def_name(nt, m) : NULL;
+      int body = cn && sp_streq(cn, a) ? class_def_body(nt, m) : -1, n = 0;
+      const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int k = 0; k < n; k++)
+        if (nt_kind(nt, st[k]) == NK_DefNode && nt_ref(nt, st[k], "receiver") < 0 && nt_str(nt, st[k], "name") &&
+            sp_streq(nt_str(nt, st[k], "name"), meth)) def = st[k];
+    }
+    if (def >= 0) return nt_ref(nt, def, "parameters");
+  }
+  return -1;
 }
 /* `alias_method :old, :message` in an exception class, of Exception's own
    method, ahead of the class's def of it: a call of old ran that def, which
    called old again. It becomes `def old = super()`, whose super looks up the
    name the alias took (super_target): the method the alias binds, a
    reopened ancestor's among them. detailed_message and full_message hand
-   their keywords on. 1 when *repl stands in s's place. */
+   their keywords on, and an ancestor's def with parameters lends them to a
+   bare super. 1 when *repl stands in s's place. */
 static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, int s, int n0, int *repl) {
   static const char *const own[] = { "message", "to_s", "inspect", "backtrace", "cause", "detailed_message", "full_message" };
   const char *nw = NULL, *od = NULL;
@@ -44570,17 +44590,20 @@ static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, 
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   size_t w = 0;
   while (w < sizeof own / sizeof own[0] && !sp_streq(od, own[w])) w++;
-  if (w == sizeof own / sizeof own[0] || !alias_exc_rooted(nt, cls, od, n0) ||
-      alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
+  if (w == sizeof own / sizeof own[0]) return 0;
+  const char *root = alias_exc_root(nt, cls, od, n0);
+  if (!root || alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
+  int lent = alias_exc_reopen_params(nt, root, cls, od, n0);
   const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
-  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
-  int sup = fwd_new_node_like(nt, s, "SuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
-  if (w >= 5) {
+  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = lent >= 0 ? nt_clone_subtree(nt, lent) : fwd_new_node_like(nt, s, "ParametersNode");
+  int sup = fwd_new_node_like(nt, s, lent >= 0 ? "ForwardingSuperNode" : "SuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
+  if (lent < 0 && w >= 5) {
     int kp = fwd_new_node_like(nt, s, "KeywordRestParameterNode"), as = fwd_new_node_like(nt, s, "AssocSplatNode");
     int kh = fwd_new_node_like(nt, s, "KeywordHashNode"), args = fwd_new_node_like(nt, s, "ArgumentsNode");
-    nt_node_set_str(nt, kp, "name", "spinel_alias_k__");
+    nt_node_set_str(nt, kp, "name", "__dmkw");
     nt_node_set_ref(nt, ps, "keyword_rest", kp);
-    nt_node_set_ref(nt, as, "value", local_read_like(nt, s, "spinel_alias_k__"));
+    nt_node_set_str(nt, ps, "dm_kw_sig", "rest");   /* (Method#parameters reads the builtin's) */
+    nt_node_set_ref(nt, as, "value", local_read_like(nt, s, "__dmkw"));
     nt_node_set_arr(nt, kh, "elements", &as, 1);
     nt_node_set_arr(nt, args, "arguments", &kh, 1);
     nt_node_set_ref(nt, sup, "arguments", args);

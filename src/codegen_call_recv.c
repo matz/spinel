@@ -3352,6 +3352,15 @@ else {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti);
     if (first) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
     buf_puts(b, "; ");
+    if (nt_argv_has_splat(nt, argv, argc)) {
+      int ta = ++g_tmp, i = ++g_tmp;
+      emit_splat_args(c, ta, first, argc, argv, b);
+      buf_printf(b, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", t, t);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) ", i, i, ta, i);
+      buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + _t%d, sp_PolyArray_get(_t%d, _t%d)); ", t, ti, ti, ti, i, ta, i);
+      buf_printf(b, "_t%d; })", t);
+      { *out = 1; return 1; }
+    }
     for (int a = first; a < argc; a++) emit_root_boxed_node(c, argv[a], vbase + a, " ", b);
     for (int a = first; a < argc; a++)
       buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + %d, _t%d); ", t, ti, ti, ti, a - first, vbase + a);

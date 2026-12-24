@@ -50823,7 +50823,7 @@ static int zsuper_read(Compiler *c, int at, const char *nm) {
    reads and writes from the first assignment on to a copy, whose name desugar_rest_param_writes_at gives
    (rest_param_copy_name) and the body's own write of it proves, so a bare super after the assignment passes that copy, as CRuby passes the parameter's
    current value. The copy's own assignment is a statement of the body; a super in a later statement reads it. */
-static const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap) {
+const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap) {
   const NodeTable *nt = c->nt;
   rest_param_copy_name(cp, cap, nm);
   if (!par) return nm;
@@ -54299,7 +54299,16 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
     const char *on = class_def_bare_name(nt, owner);
     if (nt_kind(nt, rv) != NK_ConstantReadNode || !on || !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), on)) return 0;
   }
-  if (!sp_streq(nm, "__send__") && ct_method_defined(nt, nm) && send_decl_class_has(nt, owner, nm)) return 0;
+  if (!sp_streq(nm, "__send__")) {
+    /* (a send's lowering defines no send, so only the nodes added since the
+       last ask are scanned: a lowering's own, and a class_eval text's) */
+    int w = sp_streq(nm, "public_send");
+    if (!lc->send_defined[w]) {
+      lc->send_defined[w] = ct_method_defined_from(nt, nm, lc->send_scanned[w]);
+      lc->send_scanned[w] = nt->count;
+    }
+    if (lc->send_defined[w] && send_decl_class_has(nt, owner, nm)) return 0;
+  }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
   if (sac < 1 || sac - 1 > 64 || (nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode)) return 0;
   const char *mn = nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content");   /* (`send("define_method", :m)` names it as the Symbol does) */

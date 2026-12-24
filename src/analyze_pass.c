@@ -17727,7 +17727,7 @@ static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk 
     if (comp_scope_of(c, su) != ms) continue;
     int args = nt_ref(nt, su, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (struct_super_spreads(c, args)) return 1;
+    if (struct_super_spreads(c, &c->classes[cls], args)) return 1;
     int vnode = -1;
     if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
       int kn = 0; const int *ke = nt_arr(nt, av[0], "elements", &kn);
@@ -24806,8 +24806,13 @@ int struct_zsuper_param(Compiler *c, Scope *s, int a, const char *member, int *r
   return -1;
 }
 
-int struct_super_spreads(Compiler *c, int args) {
+int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args) {
   const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  /* (a Data's positional may be the Hash of its keywords) */
+  if (cls->is_data && an > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode && nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode)
+    return 1;
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
@@ -24816,7 +24821,7 @@ int struct_super_omits(Compiler *c, int su, const ClassInfo *cls, int a) {
   const NodeTable *nt = c->nt;
   if (cls->is_data || a >= cls->nmembers || nt_kind(nt, su) != NK_SuperNode) return 0;
   int args = nt_ref(nt, su, "arguments");
-  if (struct_super_spreads(c, args)) return 0;
+  if (struct_super_spreads(c, cls, args)) return 0;
   int an = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
@@ -24859,7 +24864,7 @@ static int struct_super_types_members(Compiler *c, int id, Scope *s) {
   int kwh = (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) ? av[0] : -1;
   /* A `*a` or `**h` decides only at run time which value reaches which
      member, so every member takes a boxed value. */
-  int spreads = !fwd && struct_super_spreads(c, args);
+  int spreads = !fwd && struct_super_spreads(c, cls, args);
   for (int a = 0; a < cls->nmembers; a++) {
     if (class_ivar_pinned(cls, cls->ivars[a])) continue;
     if (spreads) {

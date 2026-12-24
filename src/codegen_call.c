@@ -13841,7 +13841,8 @@ static size_t boxed_pointer_end(const char *s) {
 static int reopen_recv_held_after(Compiler *c, Scope *m, int recv, int boxed, int n) {
   TyKind rt = boxed ? TY_POLY : repr_as_ty(c, recv);
   if (!(boxed || rt == TY_POLY || needs_root(rt) || comp_ty_value_obj(c, rt))) return 0;
-  if (!operand_may_allocate(c, recv)) return 0;
+  /* (a Rational, a Complex or a Range that a variable or a literal holds as a struct is boxed into a new cell) */
+  if (!operand_may_allocate(c, recv) && !(boxed && repr_box_allocates(c, repr_of(c, recv)))) return 0;
   if (m->rest_idx >= 0) return 1;
   for (int i = 0; m->pdefault && i < m->nparams; i++) {
     int d = m->pdefault[i];
@@ -19488,7 +19489,7 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
    (emit_brk_wrapped_call) and the check runs inside the wrapper: the
    wrapper hoists the call it re-enters into g_pre, ahead of the temp this
    check would declare around it. */
-static int g_case_opts_node = -1;
+int g_case_opts_node = -1;
 /* The options of a call that splats them (`s.upcase(*opts)`, and a
    builtin's Method wrapper, `__bam_r.upcase(*__bam_a)`, which every call of
    the Method reaches) are known only at run time: gathered into one Array,

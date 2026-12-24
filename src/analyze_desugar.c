@@ -60341,6 +60341,126 @@ static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd) {
   return 1;
 }
 
+/* An ivar in a `class << self` or `class << Const` body is the singleton class's own, which the class object
+   does not share: each is made a global of the singleton's name. A def, and a block that runs under another
+   self, keep theirs. */
+static int sgiv_block_keeps_self(const char *m) {
+  static const char *const it[] = { "each", "each_with_index", "each_pair", "each_key", "each_value", "map", "times",
+    "upto", "downto", "reverse_each", "select", "reject", "inject", "reduce", "each_with_object", "tap", NULL };
+  return m && str_in(m, it);
+}
+/* The global's name: `pre`, which no global of the program starts with, then the owner and the ivar, each `_` and
+   `:` escaped, so that no two pairs (`A::B` and `A__B`) make one name. */
+static void sgiv_esc(char *out, size_t cap, size_t *o, const char *s) {
+  for (; *s && *o + 3 < cap; s++) {
+    if (*s == ':' && s[1] == ':') { out[(*o)++] = '_'; out[(*o)++] = 'q'; s++; }
+    else if (*s == '_') { out[(*o)++] = '_'; out[(*o)++] = 'u'; }
+    else out[(*o)++] = *s;
+  }
+  out[*o] = 0;
+}
+static char sgiv_pre[64];
+static void sgiv_name(char *out, size_t cap, const char *owner, const char *iv) {
+  size_t o = (size_t)snprintf(out, cap, "%s", sgiv_pre);
+  sgiv_esc(out, cap, &o, owner);
+  if (o + 3 < cap) { out[o++] = '_'; out[o++] = 'i'; }
+  sgiv_esc(out, cap, &o, iv + 1);
+}
+static void sgiv_walk(NodeTable *nt, int id, const char *owner) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  const char *gk = k == NK_InstanceVariableReadNode ? "GlobalVariableReadNode"
+                 : k == NK_InstanceVariableWriteNode ? "GlobalVariableWriteNode"
+                 : k == NK_InstanceVariableOperatorWriteNode ? "GlobalVariableOperatorWriteNode"
+                 : k == NK_InstanceVariableOrWriteNode ? "GlobalVariableOrWriteNode"
+                 : k == NK_InstanceVariableAndWriteNode ? "GlobalVariableAndWriteNode"
+                 : k == NK_InstanceVariableTargetNode ? "GlobalVariableTargetNode" : NULL;
+  int dv = k == NK_DefinedNode ? nt_ref(nt, id, "value") : -1;
+  if (dv >= 0 && nt_kind(nt, dv) == NK_InstanceVariableReadNode) {
+    /* (a global would be called one: `unless $g.nil?` names the ivar, so one set to nil reads undefined) */
+    sgiv_walk(nt, dv, owner);
+    int isnil = fwd_new_node_like(nt, id, "CallNode"), str = fwd_new_node_like(nt, id, "StringNode");
+    int st = fwd_new_node_like(nt, id, "StatementsNode");
+    nt_node_set_str(nt, isnil, "name", "nil?");
+    nt_node_set_ref(nt, isnil, "receiver", dv);
+    nt_node_set_str(nt, str, "content", "instance-variable");
+    nt_node_set_arr(nt, st, "body", &str, 1);
+    nt_node_reset_keep_loc(nt, id, "UnlessNode");
+    nt_node_set_ref(nt, id, "predicate", isnil);
+    nt_node_set_ref(nt, id, "statements", st);
+    return;
+  }
+  char gn[512];
+  if (gk && nt_str(nt, id, "name")) {
+    sgiv_name(gn, sizeof gn, owner, nt_str(nt, id, "name"));
+    nt_node_set_type(nt, id, gk);
+    nt_node_set_str(nt, id, "name", gn);
+  }
+  if (k == NK_CallNode) {
+    const char *m = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    /* instance_variable_get(:@v) and _set on the singleton class itself */
+    if (m && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode &&
+        ((sp_streq(m, "instance_variable_get") && ac == 1) || (sp_streq(m, "instance_variable_set") && ac == 2))) {
+      const char *iv = nt_str(nt, av[0], "value");
+      if (iv && iv[0] == '@' && iv[1] != '@') {
+        int val = ac == 2 ? av[1] : -1;
+        sgiv_name(gn, sizeof gn, owner, iv);
+        nt_node_reset_keep_loc(nt, id, val < 0 ? "GlobalVariableReadNode" : "GlobalVariableWriteNode");
+        nt_node_set_str(nt, id, "name", gn);
+        if (val >= 0) { nt_node_set_ref(nt, id, "value", val); sgiv_walk(nt, val, owner); }
+        return;
+      }
+    }
+  }
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) {
+    if (ch >= 0 && k == NK_CallNode && nt_kind(nt, ch) == NK_BlockNode && !sgiv_block_keeps_self(nt_str(nt, id, "name")))
+      continue;
+    sgiv_walk(nt, ch, owner);
+  }
+}
+static void sgiv_sclasses(NodeTable *nt, int id, const char *cref, int in_def, int *changed) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  char sub[384];
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    char path[256]; int rooted = 0;
+    if (pre_nt_const_path_str(nt, nt_ref(nt, id, "constant_path"), path, sizeof path, &rooted)) {
+      snprintf(sub, sizeof sub, "%s%s%s", rooted ? "" : cref, !rooted && cref[0] ? "::" : "", path);
+      cref = sub;
+    }
+    in_def = 0;
+  }
+  else if (k == NK_DefNode) in_def = 1;
+  else if (k == NK_SingletonClassNode && !in_def) {
+    int x = nt_ref(nt, id, "expression");
+    const char *owner = x < 0 ? NULL : nt_kind(nt, x) == NK_SelfNode && cref[0] ? cref
+                      : nt_kind(nt, x) == NK_ConstantReadNode && !cref[0] ? nt_str(nt, x, "name") : NULL;
+    if (owner) { sgiv_walk(nt, nt_ref(nt, id, "body"), owner); *changed = 1; }
+    return;   /* (a singleton body nested in this one keeps the old reading) */
+  }
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) sgiv_sclasses(nt, ch, cref, in_def, changed);
+}
+int desugar_singleton_body_ivars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0;
+  nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
+  if (!n) return 0;
+  snprintf(sgiv_pre, sizeof sgiv_pre, "$__sg");
+  for (int id = 0; id < nt->count; id++) {
+    const char *ty = nt_type(nt, id), *nm = ty && !strncmp(ty, "GlobalVariable", 14) ? nt_str(nt, id, "name") : NULL;
+    size_t l = strlen(sgiv_pre);
+    if (nm && !strncmp(nm, sgiv_pre, l) && l + 2 < sizeof sgiv_pre) { strcat(sgiv_pre, "g"); id = -1; }
+  }
+  sgiv_sclasses(nt, nt->root_id, "", 0, &changed);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 static int biv_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* rbself_module_host_in's strict answer for every module, from one walk of
    the program: asked per module, its walks (the reads of the name, every

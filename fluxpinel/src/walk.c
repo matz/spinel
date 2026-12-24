@@ -268,7 +268,7 @@ static int fx_frame_enter(uint64_t serial) {
 }
 
 /* What the backtrace says of the frame f (FxTrace). */
-static void fx_frame_tag(const FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
+static void fx_frame_tag(FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
                          int singleton, int levels) {
   FxTrace *t = &f->fs->tr[f->depth];
   t->kind = (uint8_t)kind;
@@ -277,6 +277,31 @@ static void fx_frame_tag(const FxFrame *f, int kind, const FxMethod *m, const ch
   t->body = body;
   t->singleton = (uint8_t)singleton;
   t->levels = (uint8_t)levels;
+  t->scope = (uint8_t)kind;
+  f->bt_method = m;
+  f->bt_cls = kind == FX_TR_TOP && levels ? "<top (required)>" : cls;
+  f->bt_scope = (uint8_t)kind;
+  f->bt_single = (uint8_t)singleton;
+  f->bt_levels = 0;
+}
+
+/* The frame of a block that was written in the frame h. */
+static void fx_frame_tag_block(FxFrame *f, const FxFrame *h, const pm_node_t *body) {
+  const int lv = h->bt_levels < 255 ? h->bt_levels + 1 : 255;
+  fx_frame_tag(f, FX_TR_BLOCK, h->bt_method, h->bt_cls, body, h->bt_single, lv);
+  f->fs->tr[f->depth].scope = f->bt_scope = h->bt_scope;
+  f->bt_levels = (uint8_t)lv;
+}
+
+/* The scope of a class body, or of a block in no method. A heap String. */
+static const char *fx_bt_scope(const FxTrace *t) {
+  /* (the name that the class statement has, which for C = A::B is C) */
+  switch (t->scope) {
+    case FX_TR_CLASS: return sp_sprintf("<class:%s>", t->cls);
+    case FX_TR_MODULE: return sp_sprintf("<module:%s>", t->cls);
+    case FX_TR_SCLASS: return sp_sprintf("singleton class");
+    default: return sp_sprintf("%s", t->kind == FX_TR_BLOCK && t->cls ? t->cls : "<main>");
+  }
 }
 
 /* The label of a frame in a backtrace, as CRuby writes it: "A#m", "A.m",
@@ -290,11 +315,11 @@ static const char *fx_bt_label(const FxTrace *t) {
     case FX_TR_BLOCK:
       in = t->method ? sp_sprintf("%s%s%s", t->method->owner->name ? t->method->owner->name : "#<Class>",
                                   t->singleton ? "." : "#", sp_sym_to_s(t->method->name))
-                     : sp_sprintf("%s", t->kind == FX_TR_BLOCK && t->cls ? t->cls : "<main>");
+                     : fx_bt_scope(t);
       break;
-    case FX_TR_CLASS: in = sp_sprintf("<class:%s>", t->cls); break;
-    case FX_TR_MODULE: in = sp_sprintf("<module:%s>", t->cls); break;
-    case FX_TR_SCLASS: in = sp_sprintf("singleton class"); break;
+    case FX_TR_CLASS:
+    case FX_TR_MODULE:
+    case FX_TR_SCLASS: in = fx_bt_scope(t); break;
     /* a builtin method: the class or module that owns it in CRuby */
     case FX_TR_BUILTIN:
       in = t->singleton ? sp_sprintf("%s.%s", fx_rs_sing_owner(t->cls, t->bname), t->bname)
@@ -1165,15 +1190,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   bf.parent = h;
   bf.block = h->block;
   bf.lambda = b->lambda;
-  /* a block in a block of a live home is one level deeper */
-  int lv = live && h->fs->tr[h->depth].kind == FX_TR_BLOCK ? h->fs->tr[h->depth].levels + 1 : 1;
-  /* a block at the top level of a file that a require runs, or in a block
-     there: "block in <top (required)>" (cls of a FX_TR_BLOCK entry) */
-  const FxTrace *ht = live ? &h->fs->tr[h->depth] : NULL;
-  const char *top = !ht || bf.method ? NULL
-                  : ht->kind == FX_TR_TOP && ht->levels ? "<top (required)>"
-                  : ht->kind == FX_TR_BLOCK ? ht->cls : NULL;
-  fx_frame_tag(&bf, FX_TR_BLOCK, bf.method, top, b->node, bf.self.tag == SP_TAG_CLASS, lv);
+  fx_frame_tag_block(&bf, h, b->node);
   fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
@@ -4057,7 +4074,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   FX_FRAME(cf, locals, fx_class_box(k), k);
   cf.nest = fx_nest(k, fx_frame_nest(f));
   cf.body = body;
-  fx_frame_tag(&cf, k->is_module ? FX_TR_MODULE : FX_TR_CLASS, NULL, k->name, body, 0, 0);
+  fx_frame_tag(&cf, k->is_module ? FX_TR_MODULE : FX_TR_CLASS, NULL, cname, body, 0, 0);
   return fx_eval(&cf, body);
 }
 

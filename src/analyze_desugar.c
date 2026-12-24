@@ -39624,6 +39624,9 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       /* (so does a Numeric reopening's, which an Integer's or a Float's
          lookup reaches ahead of Comparable's: `class Numeric; def kind`) */
       if (!cmp_cls) {
+        /* (as a builtin method of theirs does: Integer has its own `>`, which a
+           `>` the program adds to Comparable is behind, bx_cmp_boxed_split) */
+        if (core_method_vis(concrete, name, 0, NULL) > 0 || core_method_vis("Numeric", name, 0, NULL) > 0) continue;
         int nci = comp_builtin_class_named(c, "Numeric");
         if (nci >= 0 && call_target(c, id, nci, name, 0, NULL) >= 0) continue;
       }

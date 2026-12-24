@@ -4401,7 +4401,11 @@ void emit_boxed_path_parent(Compiler *c, int par, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _rc%d = ", t);
   emit_boxed(c, par, b);
-  buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
+  /* (the receiver of `v.const_get(:X)`: a value that is no class does not have the method) */
+  if (nt_int(c->nt, par, "held_get", 0))
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) { sp_exc_stage_recv(_rc%d); sp_raise_nomethod(sp_sprintf(\"undefined method 'const_get' for %%s\", sp_nomethod_recv_desc(_rc%d))); } sp_unbox_class(_rc%d); })", t, t, t, t);
+  else
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
 }
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */

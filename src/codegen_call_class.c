@@ -7139,6 +7139,31 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_class_frozen_call(c, id, recv, -1, is_freeze_name(name), b);
       return 1;
     }
+    /* `k.const_defined?(:NAME, false)` on a class held in a value: the classes whose own constant it is */
+    if (sp_streq(name, "const_defined?") && argc == 2 && nt_kind(nt, argv[1]) == NK_FalseNode &&
+        nt_kind(nt, argv[0]) == NK_SymbolNode && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        nt_kind(nt, recv) != NK_SelfNode && view_class_is(c, recv, ELAB_GAIN_CONSTS) < 0 &&
+        class_recv_user_cmethod(c, id, recv, name) < 0) {
+      const char *own0 = nt_str(nt, argv[0], "value");
+      if (own0 && !const_name_is_wrong(own0) && !strstr(own0, "::")) {
+        int tc = ++g_tmp, obj = comp_core_class(c, CORE_OBJECT);
+        char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
+        class_value_key(c, -1, tcn, key, sizeof key);
+        buf_printf(b, "({ sp_Class _t%d = ", tc); emit_expr(c, recv, b);
+        buf_puts(b, "; (0");
+        for (int k = 0; k < c->nclasses; k++) {
+          if (k == obj || !const_defined_own(c, k, own0)) continue;
+          ConstDefinedPresence cdp = const_defined_presence(c, k, own0, 1);
+          if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
+          else buf_printf(b, " || %s == %d", key, k);
+          const_defined_presence_free(&cdp);
+        }
+        if (const_defined_own(c, CG_OBJECT, own0))
+          buf_printf(b, " || %s == %d", key, builtin_class_id("Object"));
+        buf_puts(b, "); })");
+        return 1;
+      }
+    }
     /* const_defined?(:NAME) with a literal name answers at compile time from
        the (flat) constant and class tables -- constants carry no class
        qualifier in the registry, so this is the same namespace a read

@@ -55993,6 +55993,59 @@ int desugar_self_const_get(Compiler *c) {
   return changed;
 }
 
+/* `k.const_get(:NAME)` with a class in k, NAME held by two or more class bodies and not at the top level: the
+   read `k::NAME`, which asks the class at run time (the literal rule has no one constant to fold to). A name
+   the program makes private keeps const_get, which reads it, as does a program with a const_get or a
+   method_missing of its own. An arm of a computed name stays a call. */
+int desugar_held_const_get(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "const_get") < 0) return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name &&
+        (sp_streq(c->scopes[s].name, "const_get") || sp_streq(c->scopes[s].name, "method_missing"))) return 0;
+  int n0 = nt->count, changed = 0, *parent = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "const_get") ||
+        nt_int(nt, id, "dyn_arm", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv)) ||
+        nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1) continue;
+    const char *cname = sym_or_str_literal(nt, av[0]);
+    if (!cname || cname[0] < 'A' || cname[0] > 'Z' || strstr(cname, "::") || scg_any_privatizes(nt, cname, n0) ||
+            is_builtin_toplevel_const(cname)) continue;
+    int held = 0;
+    for (int m = 0; m < n0 && held < 2; m++)
+      if (class_def_opens_cref(nt, m) && scg_body_defines(nt, m, cname)) held++;
+    if (held < 2) continue;
+    if (!parent && !(parent = an_parent_map(nt))) break;
+    int top = 0;
+      for (int m = 0; m < n0 && !top; m++) {
+        NodeKind mk = nt_kind(nt, m);
+        int cp = nt_is_class_or_mod_kind(mk) ? nt_ref(nt, m, "constant_path") : -1;
+        const char *wn = mk == NK_ConstantWriteNode || mk == NK_ConstantTargetNode ? nt_str(nt, m, "name")
+                       : cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+        if (!wn || !sp_streq(wn, cname)) continue;
+        int p = parent[m];
+        while (p >= 0 && !class_def_opens_frame(nt, p)) p = parent[p];
+        top = p < 0;
+      }
+      if (top) continue;
+    int line = (int)nt_int(nt, id, "node_line", 0);
+    int file = (int)nt_int(nt, id, "node_file", 0);
+    nt_node_reset(nt, id, "ConstantPathNode");
+    if (line) nt_node_set_int(nt, id, "node_line", line);
+    if (file) nt_node_set_int(nt, id, "node_file", file);
+    nt_node_set_str(nt, id, "name", cname);
+    nt_node_set_ref(nt, id, "parent", recv);
+    nt_node_set_int(nt, recv, "held_get", 1);
+    changed = 1;
+  }
+  free(parent);
+  return changed;
+}
+
 /* The name of the constant that holds the class a block defines
    (`Color = Data.define(:red) do ... end`, `Pair = Struct.new(:left) do ... end`),
    or NULL when the block is none. */

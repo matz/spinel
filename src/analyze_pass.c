@@ -36555,8 +36555,9 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     /* ...and beside nil (`return [] if c; nil`) the value is that container
        or nil, which its slot holds as NULL: typed nil, the method answered
        nil for the literal */
-    if (r == TY_NIL && !tk && (ek == 1 || ek == 2))
-      r = ek == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
+    int kinds = tk | ek;   /* (the tail's too: `return nil if c; []`) */
+    if (r == TY_NIL && (kinds == 1 || kinds == 2))
+      r = kinds == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
   }
   if (has_ret && ret_empty &&
       (an_empty_container_disagrees(ret_empty & 1, r) ||

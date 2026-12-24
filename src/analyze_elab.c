@@ -22413,6 +22413,21 @@ static const LrDef *lr_const_sole_opening_write(Compiler *c, int mod, const char
   if (!h || h->n != 1 || h->v[0].node < 0 || nt_kind(c->nt, h->v[0].node) != NK_ConstantWriteNode) return NULL;
   return lr_body_stmt_sure(c->nt, class_def_body(c->nt, k->open[0].node), h->v[0].node) ? &h->v[0] : NULL;
 }
+/* May module mc be met again past where the walk of class cls's part stopped, at p: a mixin of cls's the walk has not
+   reached (pass 0: a prepend below index at, or any include; pass 1: an include below at) that is mc or brings it, or
+   the superclass's chain (lr_const_in_m's pending module) */
+static int lr_const_mod_further(Compiler *c, int cls, int mc, LoadPoint p, int pass, int at) {
+  if (cls <= LR_MAIN) return 1;
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = 0; k && i < k->nmix; i++) {
+    int kind = k->mix[i].kind;
+    if (!(kind == LR_INCLUDE && (pass == 0 || i < at)) && !(kind == LR_PREPEND && pass == 0 && i < at)) continue;
+    int m2 = lr_mixin_class(c, &k->mix[i]);
+    if (m2 < 0 || m2 == mc || lr_search(c, m2, 0, NULL, mc, p, 0, 0, NULL, 0) != ELAB_NO) return 1;
+  }
+  int sup = lr_super(c, cls);
+  return sup >= LR_MAIN && lr_search(c, sup, 0, NULL, mc, p, 0, 0, NULL, 0) != ELAB_NO;
+}
 static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int *ov_out, int depth, int key, LrModMemo *memo) {
   LoadRecord *r = c->lrec;
   NT_WORK();
@@ -22420,6 +22435,12 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
   /* the superclass steps are a loop, as lr_search's; an unsure mixin on
      the way makes the answer unknown */
   int unsure = 0, o = ELAB_NO, ov = 0;
+  /* (a module whose constant holds the name, met where its mixin may not count, a mixin that may not have run or one
+     whose module may be among the ancestors already: pend, its write, and pmod. Where one of its mixins surely ran
+     and counts unless the module is among the ancestors already, anchored, the module is met in every run, at one of
+     the places the walk meets it: the answer is its write where no other holder comes before the last of them) */
+  const LrDef *pend = NULL;
+  int pmod = -1, anchored = 0, pov = 0;
   for (;; depth++) {
     if (depth > lr_chain_bound(c)) { o = ELAB_UNKNOWN; break; }
     if (cls < LR_MAIN) {
@@ -22441,6 +22462,14 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
         }
         int eo = lr_owner_last(c, key, lr_const_owner(ec), name, p, late, out);
         if (r->last_def_write) ov = 1;
+        /* (another holder past a pending module: its answer where the chain meets the module no further on) */
+        if (pend && eo != ELAB_NO && ec != pmod) {
+          int again = 0;
+          for (int q = j + 1; q < ch->n && !again; q++) again = ch->entries[q].cls == pmod;
+          o = anchored && !again ? ELAB_YES : ELAB_UNKNOWN;
+          hit = 1;
+          break;
+        }
         if (eo == ELAB_YES) { o = ELAB_YES; hit = 1; break; }
         if (eo != ELAB_NO) {
           if (j == ch->orig) { unsure = 1; o = ELAB_UNKNOWN; hit = 1; break; }
@@ -22474,7 +22503,7 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
        last first, none of them a module already among the ancestors where
        it runs. main's mixins and the Object reopening's are one class's:
        CRuby's Object, merged by where each ran */
-    int oc = cls == LR_MAIN ? comp_core_class(c, CORE_OBJECT) : -1, found = 0, own = 0;
+    int oc = cls == LR_MAIN ? comp_core_class(c, CORE_OBJECT) : -1, found = 0, own = 0, fpass = 0, fat = 0;
     LrClass *k = lr_class(r, cls), *ok = oc >= 0 ? lr_class(r, oc) : NULL;
     for (int pass = 0; pass < 2 && !found && !own; pass++) {
       if (pass == 1) {
@@ -22499,10 +22528,11 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
         int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m) && !lr_mix_ran_with(c, m, p));
         if (b == ELAB_NO) continue;
         int mc = lr_mixin_class(c, m);
+        int dupu = 0;
         if (mc >= 0) {
           int dup = lr_mixin_dup(c, fk ? cls : oc, 0, lk, ix);
           if (dup == ELAB_YES) continue;
-          if (dup == ELAB_UNKNOWN) unsure = 1;
+          dupu = dup == ELAB_UNKNOWN;
         }
         int mo, mov = 0;
         const LrDef *md = NULL;
@@ -22530,18 +22560,41 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
           const LrDef *sw = lr_const_sole_opening_write(c, mc, name, key);
           if (sw) { mo = ELAB_YES; md = sw; mov = 0; }
         }
+        if (key == LR_KEY_CONST && mc >= 0 && mo == ELAB_YES && md && (!pend || (md == pend && mc == pmod)) &&
+            (dupu || b != ELAB_YES)) {
+          pend = md, pmod = mc;
+          anchored |= dupu && b == ELAB_YES;
+          pov |= mov;
+          if (out && (mov || !*out)) *out = md;   /* (what an unknown answer reports, as before) */
+          if (mov) ov = 1;
+          continue;
+        }
+        if (dupu) unsure = 1;
+        if (pend && !(mo == ELAB_YES && md == pend && mc == pmod)) {
+          if (mo == ELAB_NO) continue;
+          found = 1, fpass = pass, fat = ok ? 0 : ix;   /* (another holder: the pending module's answer, past every place it is met, else unknown) */
+          break;
+        }
         if (out && md && (mov || !*out)) *out = md;
         if (mov) ov = 1;
         if (mo == ELAB_YES && b == ELAB_YES) { found = 1; break; }
         if (mo != ELAB_NO) unsure = 1;
       }
     }
+    if (pend && (own || found)) {
+      o = anchored && !ok && !lr_const_mod_further(c, cls, pmod, p, own ? 1 : fpass, own ? (k ? k->nmix : 0) : fat) ? ELAB_YES : ELAB_UNKNOWN;
+      break;
+    }
     if (own) break;
     if (found) { o = ELAB_YES; break; }
     int sup = lr_super(c, cls);
     if (sup == LR_MAIN && !top) sup = LR_UNKNOWN_CLASS;
-    if (sup < LR_MAIN) { o = ELAB_NO; break; }
+    if (sup < LR_MAIN) { o = pend ? (anchored ? ELAB_YES : ELAB_UNKNOWN) : ELAB_NO; break; }
     cls = sup;
+  }
+  if (pend && o == ELAB_YES) {
+    if (out) *out = pend;
+    ov |= pov;
   }
   if (ov_out) *ov_out = ov;
   return unsure ? ELAB_UNKNOWN : o;
@@ -22729,6 +22782,14 @@ int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site) {
     o = lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST);
   }
   return o != ELAB_NO && d ? d->owner : -1;
+}
+
+/* See analyze.h. */
+int elab_const_sure_owner_at(Compiler *c, int cls, const char *name, int site) {
+  LoadPoint p = elab_point_of(c, site);
+  if (cls < 0 || p.region < 0 || !lr_ready(c, p)) return -1;
+  const LrDef *d = NULL;
+  return lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST) == ELAB_YES && d ? d->owner : -1;
 }
 
 /* A lexical read whose nearest scope holds the name only by a write that may not have run (a

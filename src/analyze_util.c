@@ -4236,6 +4236,11 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   g_cgr_superclass_only = 0;
   if (ocls == *cls && (ok == k || (ok && k && sp_streq(ok, k)))) return k;
   if (!(elab_class_unsettled(c, rk, ELAB_GAIN_INHERITED, id, 0) & ELAB_GAIN_INHERITED)) return k;
+  /* (nor where the record settles the read on the holder of the ancestors' walk: a module mixed in twice, once in a
+     way that may not count, met in every run, lr_const_in_m's pending module) */
+  int so = k && *cls < 0 ? elab_const_sure_owner_at(c, rk, cgn, id) : -1;
+  const char *sk = so >= 0 && so < c->nclasses ? const_value_owned_key(c, so, cgn) : NULL;
+  if (sk && sp_streq(sk, k)) return k;
   if (elab_class_mixins_before(c, rk, id)) return k;
   *cls = ocls;
   return ok;

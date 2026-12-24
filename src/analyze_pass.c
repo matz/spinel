@@ -26685,6 +26685,8 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
   if (a.n) return 1;
 
   if (nt_is_const_ref_kind(nt_kind(c->nt, recv)) || class_var_static_ci(c, recv) >= 0) return 0;
+  int omi = class_body_self_cmethod(c, id, recv, name);
+  if (omi >= 0) { *changed |= bind_call_params(c, id, omi); return 1; }
   int aref = c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
   int splat = (is_new_name(name) || aref) && bind_splat_constructor(c, id, recv, aref, changed);
   if (!splat && cplan_as_new(c, id, -1)) {

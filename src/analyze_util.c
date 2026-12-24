@@ -3017,6 +3017,12 @@ int class_body_self_ci(Compiler *c, int node) {
   return k >= 0 && k < c->nclasses && c->classes[k].name ? k : -1;
 }
 /* See compiler.h. */
+int class_body_self_cmethod(Compiler *c, int id, int recv, const char *name) {
+  int k = is_new_name(name) ? -1 : class_body_self_ci(c, recv);
+  return k >= 0 ? cplan_cmethod_target(c, id, k, name, 0) : -1;
+}
+
+/* See compiler.h. */
 int record_recv_class(Compiler *c, int node) {
   int ci = -1;
   if (nt_kind(c->nt, node) == NK_SelfNode) {

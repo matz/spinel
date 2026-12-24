@@ -2867,6 +2867,13 @@ static int emit_cls_value_switch(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* does the dispatch's result slot take what the builtin superclass or
+   allocate answers, and is what the answer calls generated? */
+static int poly_cls_reflect_answers(Compiler *c, int id, const char *name, TyKind ret) {
+  if (name[0] == 's') return ret == TY_POLY || ret == TY_CLASS;
+  return ret == TY_POLY && g_cgp.gen_cls_answers && nt_ref(c->nt, id, "block") < 0;
+}
+
 int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const int *htmp,
                                const PolyKw *kw, int tv, int tr, TyKind ret, int blk_tmp, Buf *b) {
@@ -3079,6 +3086,25 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
      `def self.inspect` in one module left every other class raising
      NoMethodError from `k.inspect` (minitest's mu_pp). The re-entry
      declines where the builtin has no such method, keeping the raise. */
+  /* (Class#superclass and #allocate can raise for a module, so the builtin
+     re-entry below declines them: a class without the method of its own
+     takes them here) */
+  else if (!rdef8 && argc == 0 && an == 0 && (sp_streq(name, "superclass") || sp_streq(name, "allocate")) &&
+           cplan_class_value_builtin_answers(c, name, 1) && poly_cls_reflect_answers(c, id, name, ret)) {
+    buf_puts(b, " default: ");
+    Buf ans = {0};
+    if (name[0] == 's') emit_boxed_superclass(c, tv, 1, &ans);
+    else buf_printf(&ans, "sp_cls_allocate(_t%d)", tv);
+    if (tr < 0) buf_printf(b, "%s;", ans.p);
+    else {
+      buf_printf(b, "_t%d = ", tr);
+      if (ret == TY_POLY && name[0] == 's') buf_printf(b, "sp_box_class(%s)", ans.p);
+      else buf_puts(b, ans.p);
+      buf_puts(b, ";");
+    }
+    buf_puts(b, " break;");
+    free(ans.p);
+  }
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;

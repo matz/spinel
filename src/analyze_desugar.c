@@ -55038,6 +55038,9 @@ static VoAction nil_count_node(VoWalk *w, int n, int depth, void *ud) {
       int mi = call_target(c, n, ty_object_class(rt), cn, 0, NULL);
       if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return VO_STOP_1;
     }
+    /* (a call on a receiver known only at run time, whose answer no def
+       says: an attribute of an object read out of a mixed Array) */
+    if (cn && rt == TY_POLY) return VO_STOP_1;
   }
   return mm_value_may_be_nil_node(w, n, depth, ud);
 }

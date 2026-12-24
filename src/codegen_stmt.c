@@ -14667,6 +14667,9 @@ static int rescue_operand_is_class_name(Compiler *c, int op) {
         t == TY_BIGINT || t == TY_RANGE || ty_is_array(t) || ty_is_hash(t))
       return 0;
   }
+  /* A guarded constant may shadow a builtin exception. Match the value
+     that was actually stored once its write has run. */
+  if (an_const_read_effect(c, op).presence) return 0;
   const char *n = key_name(c, op);
   if (!n || !holder_const(c, -1, n, NULL)) return 1;
   /* (a class alias no read reaches before its assignment names its class) */

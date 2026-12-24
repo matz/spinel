@@ -35,3 +35,17 @@ t { [B.new, B.new].uniq.size }
 t { {B.new => 1}.size }
 t { [C.new, C.new].uniq.size }
 t { {C.new => 1}.size }
+# a hash called with its defaults, one of which uses a local of its own
+class D
+  def hash(a = (y = 1; y + 1)) = a
+  def eql?(o) = true
+end
+class F
+  def hash(k:) = 1
+end
+class G
+  def hash(a = (y = 1; y + 1)) = "s"
+end
+t { [D.new, D.new].uniq.size }
+t { {F.new => 1}.size }
+t { G.new.hash }

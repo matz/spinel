@@ -10385,6 +10385,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.v.p) switch (v.cls_id) {
     case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
       return sp_range_frozen(v);
+    case SP_BUILTIN_TIME_RANGE: return TRUE;
+    case SP_BUILTIN_OBJ_RANGE: return !((sp_ObjRange *)v.v.p)->unfrozen || sp_gc_is_frozen(v.v.p);
   }
 
   /* a Rational and a Complex are frozen values, as in CRuby */
@@ -16022,6 +16024,12 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
 sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
 
 static SP_O0_INLINE sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
+  if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&
+      ((sp_ObjRange *)recv.v.p)->first.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+  if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&
+      ((sp_ObjRange *)recv.v.p)->last.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of endless range with custom comparison method");
   return sp_poly_enum_proc_add(recv, op, blk, sp_poly_add);
 }
 /* The walk of a Struct's members, each read at its turn. select and filter

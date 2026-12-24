@@ -56,6 +56,10 @@ extern int g_range_self_boxed;
 /* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
    of Strings or Floats where the methods take self boxed? */
 int ty_range_reopened(TyKind t);
+/* Does the program give Range an each or a to_a of its own? The runtime's walks of a Range of Times or objects
+   would not run it, so those two kinds are then not reopened. */
+extern int g_range_walk_owned;
+int ty_range_boxed_kind(TyKind t);   /* a Range, not of Integers, the reopening's methods may run */
 /* Does the reopening's method of `name`, which call id finds on Range, run a Range of kind rk (Strings or Floats)
    with self boxed: a name CRuby's Range has no method of, or, for a Range of Strings, `sum` defined in Range itself
    (not through a module), whose super is the Array's over to_a (BSP_ELEMENTS)? Another name CRuby's Range answers

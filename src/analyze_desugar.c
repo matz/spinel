@@ -7892,6 +7892,8 @@ int desugar_obj_range_via_a(Compiler *c) {
     int hit = 1;
     if (sp_streq(nm, "count") || sp_streq(nm, "min") || sp_streq(nm, "max")) hit = blk || an > 0;
     else if (sp_streq(nm, "last")) hit = an > 0;
+    /* a blockless minmax is [min, max], a row of its own: the walk's last member may step over the end */
+    else if (sp_streq(nm, "minmax")) hit = blk || an > 0;
     /* each with a block walks by succ itself (codegen_iter), so an endless one stops where it breaks */
     else if (sp_streq(nm, "each") && blk && an == 0) hit = 0;
     /* ...and without one, or each_entry without one, is the Enumerator that

@@ -8773,8 +8773,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     case TY_ENUMERATOR: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
       oc_cn = core_of_type(rt); break;
     /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
-    case TY_STR_RANGE: case TY_FLOAT_RANGE:
-      if (g_range_self_boxed) oc_cn = CORE_RANGE;
+    case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      if (g_range_self_boxed && ty_range_boxed_kind(rt)) oc_cn = CORE_RANGE;
       break;
     default: break;
     }

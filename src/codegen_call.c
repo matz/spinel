@@ -2262,7 +2262,12 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     if (ri >= 0 && g_range_self_boxed) {
       opened++;
       buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || "
-                    "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)) ? %d : ", tv, tv, tv, tv, ri);
+                    "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE", tv, tv, tv, tv);
+      if (!g_range_walk_owned) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE", tv);
+      /* (a Range of Times its include? and === alone, as a typed one) */
+      if (!g_range_walk_owned && pick_name && (sp_streq(pick_name, "include?") || sp_streq(pick_name, "===")))
+        buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_TIME_RANGE", tv);
+      buf_printf(b, ")) ? %d : ", ri);
     }
     else if (ri >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? %d : ", tv, tv, ri); }
     /* a boxed thread / fiber / matchdata is a handle box naming the builtin, like a Time's */
@@ -28070,6 +28075,7 @@ static int emit_const_removal(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+static int emit_range_reopened_call(Compiler *c, int id, Buf *b);
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
@@ -28134,7 +28140,8 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
        first: emit_arysub_call's view, which comes back here) */
     int rsub = 0, ran; const int *rav = nt_call_args(c->nt, id, &ran);
     for (int i = 0; i < ran && c->has_arysub; i++) rsub |= comp_ty_is_rangesub(c, repr_as_ty(c, rav[i]));
-    if ((rk == TY_TIME_RANGE || rk == TY_OBJ_RANGE) && nm && !rsub && emit_builtin_op(c, id, rv, rk, nm, b)) return;
+    if ((rk == TY_TIME_RANGE || rk == TY_OBJ_RANGE) && nm && !rsub &&
+        (emit_range_reopened_call(c, id, b) || emit_builtin_op(c, id, rv, rk, nm, b))) return;
   }
   ViewMark fm;
   if (frange_index_view(c, id, &fm)) {
@@ -33408,7 +33415,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b);
-/* include? or === on a Range of Strings or Floats where the program defines it in Range (or a module it prepends):
+/* include? or === on a Range of other than Integers where the program defines it in Range (or a module it prepends):
    its method, ahead of the builtin emitters of those names. */
 static int emit_range_reopened_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -33416,7 +33423,7 @@ static int emit_range_reopened_call(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver");
   if (!g_range_self_boxed || recv < 0 || !name || !(sp_streq(name, "include?") || sp_streq(name, "==="))) return 0;
   TyKind rt = repr_as_ty(c, recv);
-  if (rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE) return 0;
+  if (!ty_range_boxed_kind(rt)) return 0;
   int ci = comp_core_class(c, CORE_RANGE), argc = 0;
   nt_call_args(nt, id, &argc);
   int mi = ci >= 0 && argc == 1 ? cplan_method_target(c, id, ci, name, 0, NULL) : -1;

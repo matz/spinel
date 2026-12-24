@@ -16805,6 +16805,12 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
       emit_face_kind_test(kind, box, &arms);
       buf_printf(&arms, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE))", box, box);
     }
+    /* (the Enumerable arm takes a Range of objects too: one with an arm of its own here keeps it) */
+    else if (kind == PF_ENUM && (own & PF_ORANGE)) {
+      buf_puts(&arms, "(");
+      emit_face_kind_test(kind, box, &arms);
+      buf_printf(&arms, " && !(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE))", box, box);
+    }
     else emit_face_kind_test(kind, box, &arms);
     buf_puts(&arms, " { ");
     if (pre.p) buf_puts(&arms, pre.p);

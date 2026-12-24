@@ -25,9 +25,19 @@ class Swap
   end
   def respond_to_missing?(n, p = false) = true
 end
+class Late
+  def initialize(t) = @t = t
+  def method_missing(name, *args, &blk)
+    1.times { blk = proc { |x| "added #{x}" } } if args[0] == 7
+    @t.public_send(name, *args, &blk)
+  end
+  def respond_to_missing?(n, p = false) = true
+end
 ts = [Target.new, Second.new]
 p Fwd.new(ts[ARGV.size]).other(1)
 p Wrap.new(ts[ARGV.size]).wrapped(2)
 p Wrap.new(ts[ARGV.size]).other(3)
 p Swap.new(ts[ARGV.size]).other(4)
 p(Swap.new(ts[ARGV.size]).other(5) { |x| "given #{x}" })
+p Late.new(ts[ARGV.size]).wrapped(6)
+p Late.new(ts[ARGV.size]).wrapped(7)

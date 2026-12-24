@@ -14729,7 +14729,7 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
     const char *wn = key_name(c, id);
     if (wn && sp_streq(wn, vn)) return 0;
   }
-  return 1;
+  return !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), vn, VW_LOCAL);
 }
 /* Is local read arg the name a method_missing is given (dsend_mm_scope_keeps_name)? */
 static int dsend_is_mm_name_param(Compiler *c, int arg) {
@@ -14764,15 +14764,16 @@ static int dsend_mm_own_block(Compiler *c, int id, int blk) {
   const char *bp = c->scopes[si].blk_param;
   int x = nt_ref(nt, blk, "expression");
   if (!bp || !*bp || nt_kind(nt, x) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, x, "name"), bp)) return 0;
-  for (int w = comp_lvw_first_sc(c, si, bp); w >= 0; w = comp_lvw_next_sc(c, w)) {
-    if (nt_is_param_kind(nt_kind(nt, w)) || c->nscope[w] != si) continue;
-    const char *wn = key_name(c, w);
-    if (wn && sp_streq(wn, bp)) return 0;
-  }
-  return 1;
+  /* (the whole body: a block in it may assign the parameter) */
+  return !subtree_writes_var(c, nt_ref(nt, c->scopes[si].def_node, "body"), bp, VW_LOCAL);
 }
 static void dsend_mm_note_block(DsendMmBlocks *b, const char *name) {
-  if (!anh_has(&b->with, name)) anh_add(&b->with, name);
+  if (!anh_has(&b->with, name)) anh_add(&b->with, sp_xstrdup(name));
+}
+static void dsend_mm_blocks_free(DsendMmBlocks *b) {
+  for (int k = 0; k < b->with.n; k++) free((char *)b->with.key[k]);
+  anh_free(&b->with);
+  memset(b, 0, sizeof *b);
 }
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */
@@ -16175,6 +16176,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
   char **picked = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
   ANameHash kwdefs = {0}; int kwdefs_made = 0;   /* dsend_name_kwless */
   char **lits = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
+  DsendMmBlocks mm_blocks = {0};
   const char *held[16]; int nheld = -1;   /* dsend_poly_builtin_classes, asked once */
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -16279,7 +16281,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        return types widened the slots the sends flow into (optcarrot's
        CPU#irq_flags became boxed, 42% more instructions). */
     int nlit = 0;
-    DsendMmBlocks mm_blocks = {0};
+    dsend_mm_blocks_free(&mm_blocks);
     if (!computed) {
       for (int k = 0; k < ncand; k++)
         if (anh_has(&c->dsn.lits, cand[k])) lits[nlit++] = cand[k];
@@ -17068,6 +17070,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     for (int i = 0; i < nscopes; i++) anh_free(&open[i]);
     free(open);
   }
+  dsend_mm_blocks_free(&mm_blocks);
   free(picked);
   free(lits);
   anh_free(&kwdefs);

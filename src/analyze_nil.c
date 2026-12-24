@@ -857,6 +857,61 @@ static int nf_bop_argc(const NodeTable *nt, const int *av, int an) {
   return an;
 }
 
+/* ---- a native object that holds no String (`native_share ... "nil"`) ----
+   The native class at or above k, -1 for none */
+static int nf_native_root(const Compiler *c, int k) {
+  for (int d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++)
+    if (c->classes[k].is_native_class) return k;
+  return -1;
+}
+/* Does a binding of native class nk named nm (a constructor when ctor) hold or answer nil, `native_share ... "nil"`? */
+static int nf_native_none_binding(const Compiler *c, int nk, const char *nm, int ctor) {
+  for (int i = 0; nm && i < c->n_native_methods; i++) {
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id == nk && m->kind == ctor && (m->share & NSH_NONE) && sp_streq(m->name, nm)) return 1;
+  }
+  return 0;
+}
+/* May the first argument of such a constructor be nil? */
+static int nf_native_none_arg(NF *f, int a) {
+  TyKind at = comp_ntype(f->c, a);
+  return at == TY_NIL || at == TY_POLY || (nf_tracked(f->c, at) && nf_expr(f, a) != NFW_NONE);
+}
+/* A program can make such an object: a constructor handed a String that may
+   be nil, or a nil (as the round reads the slots); or an `open` whose block
+   lets one out (native_none_open, set before) */
+static void nf_native_none_ctors(NF *f) {
+  Compiler *c = f->c;
+  const NodeTable *nt = f->nt;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = c->classes[k].is_native_class;
+  if (!any) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (!cn || r < 0 || !is_new_name(cn) || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    /* (a call in a method the C does not write makes none) */
+    const Scope *cs = comp_scope_of(c, id);
+    if (cs && !scope_written(c, cs)) continue;
+    int nk = nf_native_root(c, const_node_class_index(c, r));
+    if (nk < 0 || c->classes[nk].native_none || !nf_native_none_binding(c, nk, "new", 1)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || av[0] < 0) continue;
+    if (nf_native_none_arg(f, av[0])) { c->classes[nk].native_none = 1; f->changed = 1; }
+  }
+  /* (a subclass's initialize handing its super a nil String: the in-place twin's) */
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    const Scope *cs = comp_scope_of(c, id);
+    if (!cs || !scope_written(c, cs) || cs->is_cmethod || !cs->name || !is_initialize_name(cs->name)) continue;
+    int nk = nf_native_root(c, cs->class_id);
+    if (nk < 0 || nk == cs->class_id || c->classes[nk].native_none) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an >= 1 && av[0] >= 0 && nf_native_none_arg(f, av[0])) { c->classes[nk].native_none = 1; f->changed = 1; }
+  }
+}
+
 static int nf_call(NF *f, int v) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
@@ -878,6 +933,13 @@ static int nf_call(NF *f, int v) {
   int pmi = nf_plan(f, v, &owner, &dispatch);
   if (pmi >= 0) return nf_method_value(f, pmi, owner, dispatch, nm);
   TyKind rt = comp_ntype(c, r);
+  /* a binding that answers nil while its object holds no String, where the program can make one */
+  if (r >= 0 && ty_is_object(rt)) {
+    int nk = nf_native_root(c, ty_object_class(rt));
+    if (nk >= 0 && (c->classes[nk].native_none || c->classes[nk].native_none_open) &&
+        nf_native_none_binding(c, nk, nm, 0))
+      return NFW_NIL;
+  }
   if (is_new_name(nm) || is_allocate_name(nm)) return NFW_NONE;
   /* an attr reader: its ivar */
   if (ty_is_object(rt) || r < 0) {
@@ -2314,6 +2376,9 @@ void an_nil_facts(Compiler *c) {
       if (lv->or_written && !lv->is_param && !lv->is_block_param) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
     }
   }
+  /* (recomputed below: a class whose answer moves is touched at the end) */
+  unsigned char *none_was = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int k = 0; k < c->nclasses; k++) { none_was[k] = (unsigned char)c->classes[k].native_none; c->classes[k].native_none = 0; }
   for (int g = 0; g < c->ngvars; g++) c->gvars[g].obj_may_nil = c->gvars[g].obj_elem_may_nil = 0;
   for (int k = 0; k < c->nconsts; k++) c->consts[k].obj_may_nil = c->consts[k].obj_elem_may_nil = 0;
   /* a read the definite-assignment walk finds can run before any write */
@@ -2348,6 +2413,7 @@ void an_nil_facts(Compiler *c) {
     f.round = (int)round;
     memset(f.memo, 0, (size_t)nt->count + 1);
     memset(f.ememo, 0, (size_t)nt->count + 1);
+    nf_native_none_ctors(&f);
     nf_writes(&f);
     nf_elem_writes(&f);
     nf_calls(&f, yields, nyields);
@@ -2399,6 +2465,9 @@ void an_nil_facts(Compiler *c) {
       ci->ivar_elem_may_nil[i] = (unsigned char)(nf_elem_tracked(ci->ivar_types[i]) &&
                                                  nf_elem_ivar_op(&f, k, ci->ivars[i], 0));
   }
+  for (int k = 0; k < c->nclasses; k++)
+    if (none_was[k] != (unsigned char)c->classes[k].native_none) comp_touch_class(c->classes[k].idx);
+  free(none_was);
   nf_free_lists(c, yields, nyields);
   nf_free_lists(c, rets, nrets);
   for (int k = 0; k < f.iv_cap; k++) free((char *)f.iv[k].name);

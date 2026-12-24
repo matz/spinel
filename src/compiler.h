@@ -1217,6 +1217,12 @@ typedef struct {
   /* a native class whose binding declares that its object
      keeps a String (`native_share ... "keeps"`): its objects are holders */
   int native_share_keeps;
+  /* (a native class some binding of which is `native_share ... "nil"`) the
+     program can make one that holds no String: a constructor is handed a
+     nil String (native_none, the nil fact's, analyze_nil.c), or an object
+     a block of its `open` lets out runs `__open_none` (native_none_open,
+     desugar_native_open_none). The "nil" bindings' answers may be nil. */
+  int native_none, native_none_open;
   /* An Array subclass (#7449): its instances ARE Arrays -- the struct starts
      with the Array by value, so a pointer to one is a pointer to its Array --
      and Array's methods dispatch on them. ary_root is the class right below
@@ -1479,7 +1485,9 @@ typedef struct {
 enum {
   NSH_KEEPS   = 1,   /* a constructor: the object keeps its first String
                         argument, or with none a String of its own */
-  NSH_ANSWERS = 2    /* answers the String the object keeps */
+  NSH_ANSWERS = 2,   /* answers the String the object keeps */
+  NSH_NONE    = 4    /* a constructor: a nil String makes an object that holds
+                        none; a method: answers nil while it holds none */
 };
 /* Whether a binding accepts a call of argc positional arguments. */
 static inline int native_takes(const NativeMethod *m, int argc) {

@@ -8961,11 +8961,12 @@ static void bare_native_func_calls(Compiler *c) {
   }
 }
 
-/* A `native_share` kind word ("keeps", "answers"): its NSH_* bit, or 0 */
+/* A `native_share` kind word ("keeps", "answers", "nil"): its NSH_* bit, or 0
+   ("nil", a word the bindings' specs have made a Symbol of already) */
 static unsigned native_share_kind(const char *kind) {
-  static const char *const words[] = { "keeps", "answers" };
-  static const unsigned bits[] = { NSH_KEEPS, NSH_ANSWERS };
-  for (int i = 0; kind && i < 2; i++)
+  static const char *const words[] = { "keeps", "answers", "nil" };
+  static const unsigned bits[] = { NSH_KEEPS, NSH_ANSWERS, NSH_NONE };
+  for (int i = 0; kind && i < 3; i++)
     if (strcmp(kind, words[i]) == 0) return bits[i];
   return 0;
 }

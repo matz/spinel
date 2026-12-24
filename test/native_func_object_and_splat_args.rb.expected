@@ -1,0 +1,13 @@
+"YWJj\n"
+"YWJj"
+TypeError: can't convert Wrong to String (Wrong#to_str gives Integer)
+[1]
+"eHl6\n"
+"eA==\n"
+"bg=="
+TypeError: no implicit conversion of nil into String
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[1, 2]
+"cQ=="
+"cQ=="

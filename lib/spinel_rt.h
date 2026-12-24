@@ -13430,6 +13430,8 @@ void sp_file_read_open_check(const char *path);
 void sp_file_read_offset_check(const char *path, sp_int off, int bin);
 const char *sp_file_read_at_o(const char *path, sp_oint n, sp_int off);
 sp_int sp_file_chmod(sp_int mode, const char *path);
+sp_int sp_file_lchmod(sp_int mode, const char *path);
+sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);

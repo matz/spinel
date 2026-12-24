@@ -18598,6 +18598,15 @@ int enum_no_each_call_class(Compiler *c, int id) {
 }
 /* Keep the scope of the missing-each proof with its receiver test. */
 typedef struct { int cls, exact; } EneArm;
+/* The test that the receiver held in the local tn is an instance the arm a covers */
+static int ene_class_test(Compiler *c, const char *tn, EneArm a) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
+  int kc = sus_class_const(c, a.cls);
+  int t = ast_call_args(nt, rd, a.exact ? "instance_of?" : "is_a?", &kc, 1);
+  nt_mark_builtin_call(nt, t);
+  return t;
+}
 /* Skip subclasses only when their ancestor's guard covers them. Collect into
    q (at most qmax); their count. Only the classes in cand (the program's
    Enumerables with no each, ene_candidates) are asked. */
@@ -18806,6 +18815,36 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
   }
   return walk;
 }
+/* The Enumerable calls that run each ahead of anything else, or after a count that a literal passes, and that
+   enum_call_runs_each_first leaves out. */
+static int ene_runs_each(const NodeTable *nt, int id, const char *name) {
+  static const char *const with_block[] = { "take_while", "drop_while", "minmax_by", "cycle", "each_with_object", NULL };
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) return 0;
+  int count = ac == 1 && nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
+  if (nt_ref(nt, id, "block") < 0)
+    return ac == 0 ? sp_streq(name, "tally") || sp_streq(name, "to_h")
+                   : count && (sp_streq(name, "drop") || sp_streq(name, "last"));
+  for (int i = 0; with_block[i]; i++)
+    if (sp_streq(name, with_block[i])) return ac == 0 ? i < 4 : ac == 1 && (i == 4 || (i == 3 && count));
+  return 0;
+}
+/* Does a value known only at run time, call id's receiver, meet a Range with no #each where the program undefines it?
+   0: no; 1: where it is a Range; 2: where it is one and the test *gone, of the load record's cells, answers so (the
+   call runs both before and after the undef). As enum_no_each_call_class for a receiver known to be a Range. */
+static int ene_boxed_range(Compiler *c, int id, int recv, const char *name, int range_cls, int *gone) {
+  *gone = -1;
+  if (range_cls < 0 || infer_type(c, recv) != TY_POLY || !cplan_undef_at(c, id, range_cls, "each") ||
+      !cls_fact_may_hold_builtin(c, recv, CORE_RANGE) || cplan_has_method_missing(c, id, range_cls, 0) ||
+      an_reopen_owner(c, id, CORE_RANGE) >= 0) return 0;
+  if (!sp_streq(name, "each") && !sp_streq(name, "last") &&
+      (!an_range_uses_each(c, id, name) || core_method_vis("Enumerable", name, 0, NULL) != 1)) return 0;
+  if (cplan_range_each(c, id) == RANGE_EACH_MISSING) return 1;
+  int native = -1;
+  RangeEachPlan live = RANGE_EACH_NATIVE;
+  *gone = cplan_range_each_guards(c, id, 0, &native, &live);
+  return *gone >= 0 ? 2 : 0;
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int range_cls = comp_core_class(c, CORE_RANGE);
@@ -18814,7 +18853,8 @@ int desugar_enum_no_each_call(Compiler *c) {
   MrvAsked asked = {0};
   int cand[16], ncand = -1;
   static const char *const ene_extra[] = {
-    "each", "chunk", "lazy", "collect_concat", "minmax_by", "take_while", "drop_while", NULL
+    "each", "chunk", "lazy", "collect_concat", "minmax_by", "take_while", "drop_while",
+    "tally", "cycle", "last", NULL
   };
   int n_enum = 0;
   while (builtin_enumerable_arity_name(n_enum)) n_enum++;
@@ -18852,7 +18892,11 @@ int desugar_enum_no_each_call(Compiler *c) {
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
     int pair = blk < 0 && ac == 2 && is_reduce_alias(nm);
-    if (!direct && !counted && !pair && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
+    int each_only_range = 0;
+    if (!direct && !counted && !pair && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) {
+      each_only_range = range_cls >= 0 && ene_runs_each(nt, id, nm);
+      if (!each_only_range) continue;
+    }
     /* A boxed receiver (`[b, [1]][i].sort`) that may be such an instance: the call is
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, with arguments held
        before an undef guard or pure and left in the call */
@@ -18876,10 +18920,15 @@ int desugar_enum_no_each_call(Compiler *c) {
       changed = 1;
       continue;
     }
-    if ((direct || (counted && form == ENE_NONE)) && !range) continue;
+    int range_gone = -1, boxed_range = range ? 0 : ene_boxed_range(c, id, recv, nm, range_cls, &range_gone);
+    if (each_only_range && !boxed_range) continue;
+    /* (a form only a Range's own method leaves to each) */
+    int on_range = direct || (counted && (boxed_range || form == ENE_NONE)) || each_only_range;
+    if (on_range && !range && !boxed_range) continue;
     const char *check_count = NULL;
-    if (range && counted && ac == 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) {
-      check_count = sp_streq(nm, "first") ? "__range_first_count" : "__range_min_count";
+    if ((range || (boxed_range && on_range)) && counted && ac == 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) {
+      check_count = sp_streq(nm, "first") ? (range ? "__range_first_count" : "__range_first_count_boxed")
+                                          : (range ? "__range_min_count" : "__range_min_count_boxed");
       form = ENE_EACH;
     }
     if (ci < 0) {
@@ -18887,7 +18936,7 @@ int desugar_enum_no_each_call(Compiler *c) {
          left to it, and so is a library's) */
       /* A boxed each_with_object block needs the original call to
          specialize its memo for Array, Hash and Range receivers. */
-      if (blk >= 0 && sp_streq(nm, "each_with_object")) continue;
+      if (blk >= 0 && sp_streq(nm, "each_with_object") && !boxed_range) continue;
       if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
           nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) continue;
       TyKind rtt = infer_type(c, recv);
@@ -18910,8 +18959,8 @@ int desugar_enum_no_each_call(Compiler *c) {
           cand[ncand++] = k;
         }
       }
-      if (ncand == 0) continue;
-      nq = ene_poly_classes(c, id, cand, ncand, q, 8);
+      nq = ncand && !on_range ? ene_poly_classes(c, id, cand, ncand, q, 7) : 0;
+      if (boxed_range) q[nq++] = (EneArm){ range_cls, 0 };
       if (nq == 0) continue;
       }
     }
@@ -18931,7 +18980,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; nq && i < ac && !impure; i++) impure = subtree_has_side_effect(c, av[i]);
     if (impure && blk >= 0) continue;
     int test = ci >= 0 ? ene_undef_test(c, id, ci, nm, tn, -1) : -1;
-    for (int g = 0; g < nq; g++) test = ene_undef_test(c, id, q[g].cls, nm, tn, test);
+    /* (a Range's own each is what its arm finds missing) */
+    for (int g = 0; g < nq; g++)
+      if (!direct || q[g].cls != range_cls) test = ene_undef_test(c, id, q[g].cls, nm, tn, test);
     if (test < 0 && (pair || impure)) continue;
     /* A typed object slot can also hold nil. Its lookup is separate
        (including methods such as nil.to_a that really do answer). */
@@ -19058,7 +19109,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       else if (test >= 0 && !lazy_enum && form != ENE_ARGERR) {
         each = disp_missing_call(c, r, "each", NULL, 0);
       }
-      else each = ast_call_args(nt, r, "each", NULL, 0);
+      else {
+        each = ast_call_args(nt, r, "each", NULL, 0);
+        /* (a boxed Range's each would walk it: the call is missing) */
+        if (boxed_range) {
+          int gone = disp_missing_call(c, nt_clone_subtree(nt, r), "each", NULL, 0);
+          each = nq == 1 ? gone : disp_choose(nt, ene_class_test(c, tn, q[nq - 1]), gone, each);
+        }
+      }
     }
     if (lazy_enum) {
       /* (blockless: the Enumerator, whose walk runs the each) */
@@ -19119,10 +19177,13 @@ int desugar_enum_no_each_call(Compiler *c) {
       /* t.is_a?(K1) || ... ? (effects; K's answer) : t.<the call> */
       int guard = -1;
       for (int g = 0; g < nq; g++) {
-        int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
-        int kc = sus_class_const(c, q[g].cls);
-        int t = ast_call_args(nt, rd, q[g].exact ? "instance_of?" : "is_a?", &kc, 1);
-        nt_mark_builtin_call(nt, t);
+        int t = ene_class_test(c, tn, q[g]);
+        if (range_gone >= 0 && q[g].cls == range_cls) {
+          int both = nt_new_node(nt, "AndNode");
+          nt_node_set_ref(nt, both, "left", t);
+          nt_node_set_ref(nt, both, "right", range_gone);
+          t = both;
+        }
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");
         nt_node_set_ref(nt, or, "left", guard);
@@ -19135,6 +19196,10 @@ int desugar_enum_no_each_call(Compiler *c) {
       int rd = nil_arm ? nt_new_node(nt, "NilNode") : ast_lvar_read(nt, tn);
       nt_node_set_str(nt, orig, "name", nm);
       nt_node_set_int(nt, orig, "ene_kept", 1);
+      /* (the copy of the builtin's own definition made for the call, desugar_builtin_enum_calls) */
+      static const char *const copies[] = { "enum_copy", "enum_copy_own" };
+      for (int i = 0; i < 2 && !nil_arm; i++)
+        if (nt_int(nt, id, copies[i], -1) >= 0) nt_node_set_int(nt, orig, copies[i], nt_int(nt, id, copies[i], -1));
       nt_node_set_ref(nt, orig, "receiver", rd);
       int oargs = nt_ref(nt, id, "arguments");
       if (nil_arm && nt_int(nt, id, "fold_arg", 0)) {

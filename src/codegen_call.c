@@ -19380,7 +19380,7 @@ int emit_hash_new_arg_guard_boxed(Compiler *c, int id, Buf *b) {
 /* (compared in place, not built: sp_Range has sp_int bounds and a Bignum end has nowhere to live; ahead of every
    arm that holds the receiver first, which would build the Range to hold it) */
 /* (Range's own reopening or a module it prepends, not any class's: a `===` of the program's elsewhere leaves Range#=== as it is) */
-static int range_redefines(Compiler *c, int id, const char *name) {
+int range_redefines(Compiler *c, int id, const char *name) {
   int rci = comp_core_class(c, CORE_RANGE);
   if (rci < 0) return 0;
   MethodLookup ml = { .def_class = -1 };

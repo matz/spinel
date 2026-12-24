@@ -193,9 +193,9 @@ static const char fx_usage[] =
   "  --irb-port PORT Open IRB to each telnet connection on 127.0.0.1:PORT\n"
   "  --console       Read Ruby from stdin, one line at a time, as irb does\n"
   "  --enable=list   Turn features on, --disable=list off: gems (Gem and\n"
-  "                  RbConfig before the program), frozen_string_literal\n"
-  "                  (both are on by default); the other features of ruby\n"
-  "                  are accepted and change nothing\n";
+  "                  RbConfig before the program), did_you_mean,\n"
+  "                  frozen_string_literal (on by default); the other\n"
+  "                  features of ruby are accepted and change nothing\n";
 
 /* A wrong command line ends Fluxpinel, as it ends ruby. fx_options runs
    before the runtime starts, so these use no string of the runtime. */
@@ -212,9 +212,10 @@ static __attribute__((noreturn)) void fx_opt_invalid(const char *dash, const cha
 static int fx_opt_names(const char *name, const char *s);
 /* The features of --enable=list and --disable=list, or of --enable-name:
    the names of ruby, in any case, with - for _ and each word cut short
-   (fx_opt_names: gem, did_you), each one in the list that
-   commas separate. Fluxpinel has gems and frozen_string_literal, both on
-   by default; the other names change nothing, and "all" names them all.
+   (fx_opt_names: gem, did_you), each one in the list that commas
+   separate. Fluxpinel has gems, did_you_mean and frozen_string_literal,
+   which are on by default; the other names change nothing, and "all"
+   names them all.
    A name ruby does not know gets its two warnings, and the program runs. */
 static void fx_opt_features(int on, const char *list, const char *opt) {
   static const char *const names[] = { "gems", "error_highlight", "did_you_mean", "syntax_suggest", "rubyopt",
@@ -232,6 +233,7 @@ static void fx_opt_features(int on, const char *list, const char *opt) {
                       "rubyopt, frozen_string_literal, yjit, zjit].\n");
     }
     if (which == 0 || which == 8) fx_gems = on;
+    if (which == 2 || which == 8) fx_did_you_mean = on;
     if (which == 5 || which == 8) fx_frozen_literals = on;
     p += n;
   }

@@ -1,3 +1,4 @@
+# spinel: int64
 # Unary ~ on a boxed receiver when a program class defines its own ~: the
 # class's method answers, and the builtin kinds keep theirs.
 class Box

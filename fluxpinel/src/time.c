@@ -281,7 +281,7 @@ static sp_Time *fx_time_civil(int is_utc, int is_new, int argc, sp_RbVal *argv, 
     if (argc == 7) {
       SP_GC_ROOT(t);
       sp_RbVal us = argv[6];
-      t = us.tag == SP_TAG_INT ? sp_time_with_usec(t, us.v.i) : sp_time_with_usec_f(t, sp_poly_to_f_with_rational(us));
+      if (us.tag != SP_TAG_NIL) t = us.tag == SP_TAG_INT ? sp_time_with_usec(t, us.v.i) : sp_time_with_usec_f(t, sp_poly_to_f_with_rational(us));
     }
   }
   /* the nanoseconds of the seconds field, and what is below them */

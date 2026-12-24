@@ -1236,7 +1236,7 @@ typedef struct {
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
   int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor;
-  int has_dyn_syms, obj_range_used, iter_collect_emitted, obj_deconstruct_pm_proto;
+  int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
@@ -4156,6 +4156,7 @@ void emit_local_repr_ctype(Compiler *c, Repr slot, int vol, Buf *b);
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b);
 void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends);
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b);
+void emit_poly_iter_obj_walk(Compiler *c, int site, int tv, Buf *b);   /* the each alone, up to 1000000 values */
 void emit_poly_iter_obj_reject(Compiler *c, int call, int tv, const char *name, Buf *b);
 /* a boxed quantifier's element walk over _t<ta> (codegen_call_operator.c) */
 void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int tcnt, int ti,

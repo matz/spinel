@@ -9533,6 +9533,29 @@ static int cvb_kwh_spreads(const NodeTable *nt, int kwh) {
   for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) != NK_AssocNode) return 1;
   return 0;
 }
+/* the raises cvb_split held with their calls, for the node table they stand in */
+static struct { const NodeTable *nt; int *v, n, cap; } cvb_redo;
+/* A held raise (cvb_split's, of a local typed a Class only then) whose local has widened to a boxed value since:
+   the call as written takes its place, the dispatch past the arms answering the value's own method */
+static int cvb_redo_raises(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, k = 0;
+  for (int i = 0; i < cvb_redo.n; i++) {
+    int held = cvb_redo.v[i], alt = held < nt->count && nt_kind(nt, held) == NK_ParenthesesNode ?
+                                   (int)nt_int(nt, held, "cvb_redo", 0) - 1 : -1;
+    if (alt < 0) continue;
+    int r = nt_ref(nt, alt, "receiver");
+    if (r < 0 || infer_type(c, r) != TY_POLY) { cvb_redo.v[k++] = held; continue; }
+    int st = ast_stmts(nt, &alt, 1);
+    nt_node_set_ref(nt, held, "body", st);
+    nt_node_set_int(nt, held, "cvb_redo", 0);
+    comp_grow_node_arrays(c);
+    c->nscope[st] = c->nscope[held];
+    changed = 1;
+  }
+  cvb_redo.n = k;
+  return changed;
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -9705,6 +9728,18 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     nt_node_set_arr(nt, ea, "elements", ev, argc);
     free(ev);
     keep = disp_raise_parts(c, nm, em, nt_clone_subtree(nt, recv), ea, 0, 0);
+    /* (a local typed a Class only so far, in a round that may widen it, `cv = slots["cv"]` beside `cv = Class.new`:
+       the value may turn out to be another kind's, a ConditionVariable whose `wait` answers. The raise is held
+       with the call as written, which takes its place should the local widen to a boxed value, cvb_redo_raises) */
+    if (cls_typed && !carg && !const_own && g_infer_optimistic && nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+      int alt = nt_clone_subtree(nt, id), held = nt_new_node(nt, "ParenthesesNode");
+      nt_node_set_int(nt, alt, "cvb_split", 1);
+      nt_node_set_ref(nt, held, "body", ast_stmts(nt, &keep, 1));
+      nt_node_set_int(nt, held, "cvb_redo", alt + 1);
+      SP_VEC_ENSURE(cvb_redo.v, cvb_redo.cap, cvb_redo.n + 1, 8);
+      cvb_redo.v[cvb_redo.n++] = held;
+      keep = held;
+    }
   }
   else if (inplace) {
     keep = id;
@@ -10011,6 +10046,8 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     }
     else cvb_cache.nt = NULL;
   }
+  if (cvb_redo.nt != nt) { cvb_redo.nt = nt; cvb_redo.n = 0; }
+  else if (cvb_redo.n) changed |= cvb_redo_raises(c);
   if (!cvb_cache.ncalls) return changed;
   int nb = cvb_cache.nb;
   int ncalls = cvb_cache.ncalls, ndef = cvb_cache.ndef;

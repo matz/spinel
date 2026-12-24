@@ -49657,9 +49657,148 @@ static int class_eval_proc_local_inline(NodeTable *nt, int id, const int *parent
   return 0;
 }
 
+/* The class or module whose body runs node id, where that is known to be none
+   of Module, Class, Struct and what they inherit from; else -1. *own is set
+   in its `class << self`. A `class << X`, a block, a method, and the top
+   level are not known to be, but for the block of a `Struct.new` or a
+   `Class.new`, a new class's body. A class nested in another body under one of the
+   names (`module Digest; class Class`) is one of its own, but for one in
+   Object's, whose constants are the top level's. */
+static int body_not_maker(const NodeTable *nt, const int *parent, int id, int *own) {
+  static const char *const makers[] = { "Module", "Class", "Struct", "Kernel" };
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode) {
+      int call = parent[p], r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+      const char *cn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      const char *mn = cn ? nt_str(nt, call, "name") : NULL;
+      return mn && sp_streq(mn, "new") && (sp_streq(cn, "Struct") || sp_streq(cn, "Class")) ? p : -1;
+    }
+    if (k == NK_LambdaNode || k == NK_DefNode) return -1;
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(nt, p, "expression");
+      if (*own || e < 0 || nt_kind(nt, e) != NK_SelfNode) return -1;
+      *own = 1;
+    }
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    int cp = nt_ref(nt, p, "constant_path"), in = parent[p];
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!cn || is_object_base_name(cn)) return -1;
+    while (in >= 0 && nt_kind(nt, in) != NK_ClassNode && nt_kind(nt, in) != NK_ModuleNode) in = parent[in];
+    int icp = in >= 0 ? nt_ref(nt, in, "constant_path") : -1;
+    const char *icn = icp >= 0 ? nt_str(nt, icp, "name") : NULL;
+    int top = in < 0 || !icn || is_object_base_name(icn);
+    for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
+      if (sp_streq(cn, makers[i]) && (top || nt_kind(nt, cp) != NK_ConstantReadNode)) return -1;
+    return p;
+  }
+  return -1;
+}
+/* Does the def at node id take the block of its call: a `&b`, `&` or `...`
+   parameter, or a `yield` in its body? */
+static int def_takes_block(const NodeTable *nt, const int *parent, int id) {
+  int pn = nt_ref(nt, id, "parameters"), kr = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
+  if (pn >= 0 && (nt_ref(nt, pn, "block") >= 0 || (kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode))) return 1;
+  NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+    int p = parent[y];
+    while (p >= 0 && nt_kind(nt, p) != NK_DefNode) p = parent[p];
+    if (p == id) return 1;
+  }
+  return 0;
+}
+
+/* Can a definition of `new` or `initialize` at node id (a def, or an alias)
+   not run the block of a Module.new, Class.new or Struct.new? A def that
+   takes no block runs none, whoever answers it. One that does, and an alias,
+   must be known to be answered by none of the three: a class's or module's
+   own, or an instance method of another class. A module's instance method may
+   be mixed into them. */
+static int new_def_apart(const NodeTable *nt, const int *parent, int id) {
+  int def = nt_kind(nt, id) == NK_DefNode, rv = def ? nt_ref(nt, id, "receiver") : -1, own = rv >= 0;
+  if (def && !def_takes_block(nt, parent, id)) return 1;
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
+  int q = body_not_maker(nt, parent, id, &own);
+  return q >= 0 && (own || nt_kind(nt, q) != NK_ModuleNode);
+}
+
+static int is_new_or_init(const char *s) { return sp_streq(s, "new") || sp_streq(s, "initialize"); }
+/* Is a constant read at id the value a constant is given (`K = Class`,
+   `K, x = Class, 1`), whose class body then reopens the builtin? */
+static int const_given_a_name(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (dmo_const_write_name(nt, p)) return 1;
+    if (k == NK_MultiWriteNode) {
+      for (int t = 0; t < nt->count; t++) {
+        if (!dmo_const_write_name(nt, t)) continue;
+        int a = parent[t];
+        while (a >= 0 && a != p && nt_kind(nt, a) == NK_MultiTargetNode) a = parent[a];
+        if (a == p) return 1;
+      }
+      return 0;
+    }
+    if (k == NK_CallNode || k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode ||
+        k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_ConstantPathNode) return 0;
+  }
+  return 0;
+}
+/* Is the receiver r the builtin Module, Class or Struct, whose own `new`
+   evaluates its block and hands it to no method of the program? Not where
+   the program gives the name to a constant of its own, or a constant the
+   builtin, or defines a `new`, or the `initialize` it runs, that one of them
+   may answer (new_def_apart). A `class Module` at the top
+   level reopens the builtin and changes nothing here. */
+static int block_maker_builtin(const NodeTable *nt, int n0, const int *parent, int r) {
+  const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  if (!rn || !(sp_streq(rn, "Module") || sp_streq(rn, "Class") || sp_streq(rn, "Struct"))) return 0;
+  for (int id = 0; id < n0; id++) {
+    const char *wn = dmo_const_write_name(nt, id);
+    switch (nt_kind(nt, id)) {
+      case NK_ClassNode: case NK_ModuleNode: {
+        int cp = nt_ref(nt, id, "constant_path"), in = parent[id];
+        while (in >= 0 && nt_kind(nt, in) != NK_ClassNode && nt_kind(nt, in) != NK_ModuleNode) in = parent[in];
+        if (cp >= 0 && (in >= 0 || nt_kind(nt, cp) != NK_ConstantReadNode)) wn = nt_str(nt, cp, "name");
+        break;
+      }
+      case NK_ConstantReadNode: case NK_ConstantPathNode: {
+        const char *cn = nt_str(nt, id, "name");
+        if (cn && (sp_streq(cn, "Module") || sp_streq(cn, "Class") || sp_streq(cn, "Struct") || sp_streq(cn, "Kernel") ||
+                   is_object_base_name(cn)) && const_given_a_name(nt, parent, id)) return 0;
+        break;
+      }
+      case NK_CallNode: {
+        /* const_set(:Module, x), define_singleton_method(:new) { }, alias_method :new, :x */
+        const char *cn = nt_str(nt, id, "name");
+        int an = nt_ref(nt, id, "arguments"), ac = 0;
+        const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+        const char *a = cn && ac > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+        if (!a) break;
+        if (sp_streq(cn, "const_set")) wn = a;
+        else if (is_new_or_init(a) && (sp_streq(cn, "define_singleton_method") || sp_streq(cn, "define_method") ||
+                                       sp_streq(cn, "alias_method"))) return 0;
+        break;
+      }
+      case NK_DefNode: {
+        const char *dn = nt_str(nt, id, "name");
+        if (dn && is_new_or_init(dn) && !new_def_apart(nt, parent, id)) return 0;
+        break;
+      }
+      case NK_AliasMethodNode: {
+        const char *a = sym_or_str_literal(nt, nt_ref(nt, id, "new_name"));
+        if (a && is_new_or_init(a) && !new_def_apart(nt, parent, id)) return 0;
+        break;
+      }
+      default: break;
+    }
+    if (wn && sp_streq(wn, rn)) return 0;
+  }
+  return 1;
+}
 /* Is there a def in a block the program may hand on as a Proc: a lambda
    literal's, or the block of a `proc`, `lambda` or `Proc.new`, or of a call
-   of a name the program defines, whose method may take it as its &block? */
+   of a name the program defines, whose method may take it as its &block? (A
+   def in a `Module.new do ... end` is that module's, whatever block is
+   around it, and the call is none of a `new` the program defines.) */
 static int def_in_proc_block(const NodeTable *nt, int n0, const int *parent) {
   for (int d = 0; d < n0; d++) {
     if (nt_kind(nt, d) != NK_DefNode) continue;
@@ -49670,6 +49809,7 @@ static int def_in_proc_block(const NodeTable *nt, int n0, const int *parent) {
         int call = parent[p];
         const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
         int r = cn ? nt_ref(nt, call, "receiver") : -1;
+        if (cn && sp_streq(cn, "new") && block_maker_builtin(nt, n0, parent, r)) break;
         if (cn && (sp_streq(cn, "proc") || sp_streq(cn, "lambda") || program_defines_name(nt, n0, cn) ||
                    (sp_streq(cn, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Proc"))))
           return 1;
@@ -49731,10 +49871,16 @@ int desugar_self_eval_block_args(Compiler *c) {
         if (class_def_opens_frame(nt, p) || nt_kind(nt, p) == NK_DefNode || nt_is_block_kind(nt_kind(nt, p))) break;
       }
       if (!on_class) continue;
-      if (r < 0) nt_set_self_receiver(nt, id, fwd_new_node_like(nt, id, "SelfNode"));
+      if (r < 0) {
+        nt_set_self_receiver(nt, id, fwd_new_node_like(nt, id, "SelfNode"));
+        free(parent); parent = NULL;   /* (the map holds the nodes it was made with) */
+      }
     } else if (cls && an == 0) {
       if (!parent) parent = an_parent_map(nt);
-      if (parent && class_eval_proc_local_inline(nt, id, parent)) { changed = 1; continue; }
+      if (parent && class_eval_proc_local_inline(nt, id, parent)) {
+        free(parent); parent = NULL;
+        changed = 1; continue;
+      }
     }
     /* (a def in the Proc is K's method in CRuby; spinel defines it where the
        block is written) */

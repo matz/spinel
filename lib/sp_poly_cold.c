@@ -878,6 +878,25 @@ sp_Class sp_poly_builtin_class(sp_RbVal v) {
   }
   return ((sp_Class){-116});
 }
+/* sp_class_eq's arm for a class known by name, and sp_class_to_s past the
+   program's own names (spinel_rt.h) */
+sp_bool sp_class_names_eq(sp_Class a, sp_Class b, const char *(*to_s)(sp_Class)) {
+  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
+  const char *an = to_s(a); SP_GC_ROOT_STR(an);
+  const char *bn = to_s(b);
+  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+}
+const char *sp_class_name_of(sp_Class c, const char *(*to_s)(sp_Class)) {
+  if (c.name) return c.name;
+  if (c.cls_id < 0 && c.cls_id > SP_CLASS_NIL_ID) return sp_builtin_class_to_s(c.cls_id);
+  if (sp_class_nil_p(c)) return SPL("nil");
+  /* a singleton class prints as its class does inside #<Class:...> */
+  if (sp_class_sclass_p(c)) {
+    sp_Class b = {sp_sclass_base_id(c.cls_id), NULL};
+    return sp_sprintf(SPL("#<Class:%s>"), sp_class_display_fn ? sp_class_display_fn(b) : to_s(b));
+  }
+  return sp_builtin_class_to_s(c.cls_id);
+}
 /* The superclass of a builtin class (spinel_rt.h), the simplified Ruby class
    hierarchy every program shares. */
 sp_Class sp_builtin_superclass(sp_Class c) {

@@ -32076,44 +32076,50 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
     for (int i = 0; i < c->nclasses; i++)
       if (comp_class_anonymous(c, i))
         buf_printf(b, "static const char *sp_class_assigned_name_%d;\n", i);
-    buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
-    buf_puts(b, "const char *sp_class_to_s(sp_Class c){if(sp_class_nil_p(c))return SPL(\"nil\");if(c.name)return c.name;");
-    emit_rtclass_arm(c, "return sp_rtclass_at(c.cls_id)->key;", b);
-    /* a singleton class prints as its class does inside #<Class:...> */
-    buf_puts(b, "if(sp_class_sclass_p(c)){sp_Class _b={sp_sclass_base_id(c.cls_id),NULL};"
-                "return sp_sprintf(SPL(\"#<Class:%s>\"),sp_class_display_fn?sp_class_display_fn(_b):sp_class_to_s(_b));}");
-    buf_puts(b, "switch(c.cls_id){");
+    /* The names of the program's classes, a table; a builtin or a singleton
+       class is named by code compiled once in the runtime
+       (sp_class_name_of in lib/sp_poly_cold.c). A class whose name is known
+       only at run time has an arm ahead of it. A reopened builtin's entry
+       (`class Object; def m` gives Object one) is what its constant boxes to,
+       and it prints the builtin's name; the Toplevel pseudo-class alone has
+       no Ruby name. */
+    Buf arms = {0};
+    buf_printf(b, "static const char *const sp_class_names[%d] = {", c->nclasses > 0 ? c->nclasses : 1);
+    if (c->nclasses <= 0) buf_puts(b, "NULL");
     for (int i = 0; i < c->nclasses; i++) {
-      /* a reopened builtin's entry (`class Object; def m` gives Object one)
-         is what its constant boxes to, and it prints the builtin's name;
-         the Toplevel pseudo-class alone has no Ruby name */
-      if (is_builtin_reopen(c->classes[i].name) && i != c->toplevel_class) {
-        buf_printf(b, "case %d:return SPL(\"%s\");", i, c->classes[i].name);
+      if (i) buf_puts(b, ",");
+      if (is_builtin_reopen(c->classes[i].name)) {
+        if (i == c->toplevel_class) buf_puts(b, "NULL");
+        else buf_printf(b, "SPL(\"%s\")", c->classes[i].name);
         continue;
       }
-      if (!is_builtin_reopen(c->classes[i].name)) {
-        /* An anonymous Struct/Data class has no Ruby-visible name -- the
-           StructAnon_<n> the compiler keys it by is not one -- and CRuby
-           renders it as the address form. #name already answers nil; this is
-           the same class seen through #to_s / #inspect / `p` (#4031). */
-        if (c->classes[i].is_anon_struct) {
-          /* ...until a constant write names it (`Ns::S = Struct.new(:a)`,
-             `S = Struct.new(:a) do ... end`): an instance's class prints
-             that name too */
-          buf_printf(b, "case %d:", i);
-          if (comp_class_anonymous(c, i)) buf_printf(b, "if(sp_class_assigned_name_%d)return sp_class_assigned_name_%d;", i, i);
-          buf_printf(b, "return sp_sprintf(SPL(\"#<Class:0x%%016llx>\"),"
-                         "(unsigned long long)(uintptr_t)&sp_class_to_s+%d);", i);
-          continue;
-        }
-        const char *qname = class_ruby_name(c, i);
-        if (!qname) qname = c->classes[i].name;
-        buf_printf(b, "case %d:return SPL(\"%s\");", i, qname);
+      /* An anonymous Struct/Data class has no Ruby-visible name -- the
+         StructAnon_<n> the compiler keys it by is not one -- and CRuby
+         renders it as the address form. #name already answers nil; this is
+         the same class seen through #to_s / #inspect / `p` (#4031). */
+      if (c->classes[i].is_anon_struct) {
+        /* ...until a constant write names it (`Ns::S = Struct.new(:a)`,
+           `S = Struct.new(:a) do ... end`): an instance's class prints
+           that name too */
+        buf_printf(&arms, "case %d:", i);
+        if (comp_class_anonymous(c, i)) buf_printf(&arms, "if(sp_class_assigned_name_%d)return sp_class_assigned_name_%d;", i, i);
+        buf_printf(&arms, "return sp_sprintf(SPL(\"#<Class:0x%%016llx>\"),"
+                          "(unsigned long long)(uintptr_t)&sp_class_to_s+%d);", i);
+        buf_puts(b, "NULL");
+        continue;
       }
+      const char *qname = class_ruby_name(c, i);
+      buf_printf(b, "SPL(\"%s\")", qname ? qname : c->classes[i].name);
     }
-    /* a builtin's name, compiled once in the runtime (lib/sp_exc.c) from
-       the builtin class list rather than as a switch in every program */
-    buf_puts(b, "default:return sp_builtin_class_to_s(c.cls_id);} }\n\n");
+    buf_puts(b, "};\n");
+    buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
+    buf_puts(b, "const char *sp_class_to_s(sp_Class c){");
+    if (c->nclasses > 0)
+      buf_printf(b, "if(!c.name&&c.cls_id>=0&&c.cls_id<%d&&sp_class_names[c.cls_id])return sp_class_names[c.cls_id];", c->nclasses);
+    emit_rtclass_arm(c, "if(!c.name)return sp_rtclass_at(c.cls_id)->key;", b);
+    if (arms.len) { buf_puts(b, "if(!c.name)switch(c.cls_id){"); buf_puts(b, arms.p); buf_puts(b, "default:break;}"); }
+    free(arms.p);
+    buf_puts(b, "return sp_class_name_of(c,sp_class_to_s);}\n\n");
     /* sp_class_to_s is the class's identity key (a Class.new class keeps the
        compiler's name for it, which raise, rescue and sp_class_eq resolve by).
        A Class.new class prints as its constant once one is assigned and as

@@ -1889,16 +1889,16 @@ sp_Class sp_poly_builtin_class(sp_RbVal v);
    handing each ancestor to the program's step (lib/sp_poly_cold.c). */
 int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
                         int (*step)(sp_PolyArray *, sp_Class, sp_RbVal));
-/* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
-   a strcmp. Out of line, it is compiled once per program instead of at each
-   of the dozens of places sp_class_eq inlines into (the ancestors walk behind
-   is_a?, ===, <= has about a dozen); those keep the id compare, the common
-   case. */
+/* sp_class_to_s of any class but the program's own, whose names are in its
+   unit; to_s is that sp_class_to_s, for the class inside #<Class:...>. */
+const char *sp_class_name_of(sp_Class c, const char *(*to_s)(sp_Class));
+/* sp_class_eq's arm for a class known by name: two class names (to_s, the
+   program's sp_class_to_s), a root and a strcmp. */
+sp_bool sp_class_names_eq(sp_Class a, sp_Class b, const char *(*to_s)(sp_Class));
+/* Out of line, so that the dozens of places sp_class_eq inlines into keep the
+   id compare, the common case, and a call. */
 static SP_NOINLINE sp_bool sp_class_eq_by_name(sp_Class a, sp_Class b) {
-  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
-  const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);
-  const char *bn = sp_class_to_s(b);
-  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+  return sp_class_names_eq(a, b, sp_class_to_s);
 }
 /* Class identity: a name-backed class compares by its (complete) name, so it
    equals the id-backed class of the same name. */

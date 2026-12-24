@@ -14271,7 +14271,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb2); emit_boxed(c, argv[1], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tb2);
       if (sp_streq(name, "clamp"))
-        buf_printf(b, "(sp_Time *)sp_num_clamp(sp_box_time(_t%d), _t%d, _t%d).v.p; })", tt, ta, tb2);
+        buf_printf(b, "sp_time_clamped(sp_num_clamp(sp_box_time(_t%d), _t%d, _t%d)); })", tt, ta, tb2);
       else buf_printf(b, "sp_poly_between(sp_box_time(_t%d), _t%d, _t%d); })", tt, ta, tb2);
     }
     else if (sp_streq(name, "between?") && argc == 2) {

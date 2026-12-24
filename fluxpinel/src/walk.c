@@ -1040,9 +1040,10 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
       return out;
     /* a function of Kernel (puts, format, ...) under an alias */
-    if (!blk && fx_kernel(name, argc, argv, &out)) return out;
+    const int no_blk = !blk || fx_kernel_drops_block(name);
+    if (no_blk && fx_kernel(name, argc, argv, &out)) return out;
     /* require and load of a path, which need no call node */
-    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load") || !strcmp(name, "require_relative"))) {
+    if (no_blk && (!strcmp(name, "require") || !strcmp(name, "load") || !strcmp(name, "require_relative"))) {
       /* require_relative reads from the file of the call that runs now */
       const FxFrameStack *fs = fx_fs();
       const pm_node_t *at = fs->depth > 0 ? fs->tr[fs->depth - 1].at : NULL;
@@ -2535,6 +2536,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
   /* class_eval "src" and its kin in a class body */
   if (fx_eval_block(self, name, argc, argv, blk, &out)) return out;
+  if (blk && fx_kernel_drops_block(name)) blk = NULL;
   if (blk) return fx_send_b(self, name, argc, argv, blk);
   if (fx_exc_kernel(name, argc, argv, &out)) return out;
   if (fx_fiber_kernel(name, argc, argv, &out)) return out;
@@ -2780,6 +2782,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
     /* the methods of Kernel and BasicObject that take the block: tap and then, instance_eval and instance_exec,
        loop and catch, define_singleton_method, and send and its kin */
+    if (blk && fx_kernel_drops_block(name)) blk = NULL;
     if (blk && fx_super_has(f, name)) {
       /* lambda takes a block written at the call alone: a block handed on, by &blk or a bare super, is none */
       if (!strcmp(name, "lambda") && !(bnode && PM_NODE_TYPE(bnode) == PM_BLOCK_NODE))
@@ -2819,7 +2822,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     }
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
-  } else if (blk && fx_super_has(f, name)) {
+  } else if (blk && !fx_kernel_drops_block(name) && fx_super_has(f, name)) {
     /* the method that CRuby finds is not a builtin one that Fluxpinel
        knows (a method of a module that a singleton class includes) */
     fx_gap(sp_sprintf("super with a block to the builtin %s", name));
@@ -2827,7 +2830,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
-  if (!blk && !fx_basic_only(f->self, name)) {
+  if ((!blk || fx_kernel_drops_block(name)) && !fx_basic_only(f->self, name)) {
     if (fx_kernel(name, argc, argv, &out)) return out;
     if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
         fx_load_call(NULL, f->self, 1, name, argc, argv, &out))

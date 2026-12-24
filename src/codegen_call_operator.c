@@ -1314,7 +1314,7 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   /* Array#<=> against an object of the program's that has no #to_ary: nil
      (rb_check_array_type), with the operands run */
   if (ty_is_array(lrt) && ty_is_object(lat) && latr.kind != RK_VOBJ &&
-      !call_answers(c, -1, ty_object_class(lat), "to_ary", 0, NULL) &&
+      (!call_answers(c, -1, ty_object_class(lat), "to_ary", 0, NULL) || comp_method_is_private_helper(c, ty_object_class(lat), "to_ary")) &&
       cplan_core_method(c, id, CORE_OBJECT, "to_ary") < 0) {
     emit_spaceship_incomparable_nil(c, id, recv, argv[0], 1, b);
     return 1;

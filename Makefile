@@ -3722,6 +3722,11 @@ OBJECT_OVERRIDES_LIMIT ?= 3.0
 # value-origin deduplication in proc_literals_reaching, the work ratio explodes
 # past 160x; with vo_walk_run it stays linear.
 PROC_REACH_DAG_LIMIT ?= 2.2
+# A class that includes N modules, whose nested class names a superclass another
+# module nests too (test/scale/include_targets.sh), compiled to C at N=4 and
+# N=8. With each include's module looked up again on every way to it, the ratio
+# is past 150x; with the targets kept (mta_named) it stays near 1.1.
+INCLUDE_TARGETS_LIMIT ?= 1.5
 # A chain of N methods, each answering one of sixteen calls of the one below,
 # down to a boxed Array[Integer] / Integer union under an inline Array[Integer]
 # return signature (test/scale/arr_box_seed_dag.sh), compiled to C at N=2 and
@@ -3858,8 +3863,10 @@ STRUCT_BLOCKS_LIMIT ?= 2.3
 # over that of the 20 more plain ones. Each such class takes a helper for each
 # conversion (desugar_conv_method_missing), whose call of method_missing widens its
 # __send__ to each conversion's name: 0.62x without the helpers, 8.77x with them
-# called (not spliced, which read more). Linear in N either way, so no ratio at 2x
-# N sees them. (At N=10 the classes without helpers read more than at N=20.)
+# called (not spliced, which read more), 9.83x with the to_ary of desugar_missing_to_ary
+# beside them, 8.71x once dsend_mm_param_names passes a send of a method_missing's own
+# name without asking the callers. Linear in N either way, so no ratio at 2x N sees them.
+# (At N=10 the classes without helpers read more than at N=20.)
 MM_CONVERSIONS_LIMIT ?= 10
 # Splices into one class (test/scale/splices.sh), compiled to C at K=200 and
 # K=400: an included hook whose class_eval block runs K class_eval texts in
@@ -4385,6 +4392,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen object_overrides 200 oo2.rb; gen object_overrides 400 oo4.rb; \
 	ooa=$$(sw -c -o "$$tmp/oo2.c" "$$tmp/oo2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	oob=$$(sw -c -o "$$tmp/oo4.c" "$$tmp/oo4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen include_targets 4 it4.rb; gen include_targets 8 it8.rb; \
+	ita=$$(sw -c -o "$$tmp/it4.c" "$$tmp/it4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	itb=$$(sw -c -o "$$tmp/it8.c" "$$tmp/it8.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen proc_reach_dag 4 prd4.rb; gen proc_reach_dag 8 prd8.rb; \
 	prda=$$(sw -c -o "$$tmp/prd4.c" "$$tmp/prd4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	prdb=$$(sw -c -o "$$tmp/prd8.c" "$$tmp/prd8.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4730,6 +4740,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$ooa" -v b="$$oob" -v lim="$(OBJECT_OVERRIDES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: whole-compile work at 2x Object methods and Array reopenings is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (whole-compile work grew superlinearly, e.g. the program walked per Object def and reopening: see mo_index_build)"; exit 1; }; \
+	awk -v a="$$ita" -v b="$$itb" -v lim="$(INCLUDE_TARGETS_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: whole-compile work at 2x the includes around a nested class is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (an include's module is looked up again on every way to it: see mta_named)"; exit 1; }; \
 	awk -v a="$$prda" -v b="$$prdb" -v lim="$(PROC_REACH_DAG_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: proc_literals_reaching through 2x the local-reassignment chain is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (proc_literals_reaching revisited locals exponentially across paths: see vo_walk_run)"; exit 1; }; \

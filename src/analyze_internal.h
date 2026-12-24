@@ -1282,6 +1282,7 @@ int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
+int desugar_missing_to_ary(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
 const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);

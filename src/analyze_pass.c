@@ -1851,7 +1851,7 @@ static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
   if (ty_is_array(t)) return ty_array_elem(t);
   if (ty_is_object(t)) {
     int mi = cplan_to_ary_method(c, id, rhs, ty_object_class(t));
-    if (mi >= 0) {
+    if (mi >= 0 && !cplan_made_to_ary(c, mi)) {
       TyKind r = (TyKind)c->scopes[mi].ret;
       if (r == TY_POLY_ARRAY) return TY_POLY_ARRAY;
       if (ty_is_array(r)) return ty_array_elem(r);

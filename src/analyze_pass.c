@@ -30993,11 +30993,28 @@ int desugar_dir_surface(Compiler *c) {
 }
 
 
+/* The writes one walk of fwd_callable_def has followed. A write it has
+   followed resolved nothing, or the walk would have ended, so it is not
+   followed again: locals that name each other made the walk try each path
+   through their writes. */
+static struct { unsigned *met; int cap; unsigned walk; int depth; } fcd;
+static int fcd_first_visit(Compiler *c, int w) {
+  if (w >= fcd.cap) {
+    int cap = c->nt->count > w ? c->nt->count : w + 1;
+    fcd.met = sp_xrealloc(fcd.met, sizeof(unsigned) * (size_t)cap);
+    memset(fcd.met + fcd.cap, 0, sizeof(unsigned) * (size_t)(cap - fcd.cap));
+    fcd.cap = cap;
+  }
+  if (fcd.met[w] == fcd.walk) return 0;
+  fcd.met[w] = fcd.walk;
+  return 1;
+}
+
 /* Resolve a forwarded callable reference (`&inline_lambda` / `&proc_var` /
    `&method(:m)`) to the body statements and parameters of its definition.
    Returns 1 with *out_body / *out_pn set, else 0. Mirrors fwd_callable_arity's
    resolution but exposes the body so a caller can inspect how a param is used. */
-static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
+static int fwd_callable_def_of(Compiler *c, int ref, int *out_body, int *out_pn) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, ref);
   if (k == NK_NONE) return 0;
@@ -31063,6 +31080,7 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
       if (!wn2 || !sp_streq(wn2, cn2)) continue;
       int val2 = nt_ref(nt, w, "value");
       if (val2 >= 0 && is_proc_create(c, val2)) { create = val2; break; }
+      if (!fcd_first_visit(c, w)) continue;
       if (val2 >= 0) {
         static int fcd_cdepth = 0;
         if (fcd_cdepth < 64) {
@@ -31082,6 +31100,7 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       int val = nt_ref(nt, w, "value");
       if (val >= 0 && is_proc_create(c, val)) { create = val; break; }
+      if (!fcd_first_visit(c, w)) continue;
       /* the write's value may itself resolve through this walker -- a stored
          Method (`m = method(:greet); g = m.to_proc.curry`) or a chained
          local. Depth-guard against cyclic assignments (#3244). */
@@ -31120,6 +31139,12 @@ static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
   *out_body = a_proc_body(c, create);
   *out_pn = a_proc_params_node(c, create);
   return *out_body >= 0;
+}
+static int fwd_callable_def(Compiler *c, int ref, int *out_body, int *out_pn) {
+  if (!fcd.depth++) fcd.walk++;
+  int ok = fwd_callable_def_of(c, ref, out_body, out_pn);
+  fcd.depth--;
+  return ok;
 }
 
 /* Does the block of this inject / reduce hand its memo parameter to a

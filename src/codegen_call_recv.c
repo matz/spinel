@@ -9747,6 +9747,11 @@ static int str_arms_poly_pattern(Compiler *c, int id, Buf *b, const NodeTable *n
   return ok;
 }
 
+/* The fields of String text r split by a boxed pattern, for a split with a block; 0 for a pattern of a known type */
+int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *argv, const char *r, Buf *b) {
+  return str_arms_poly_pattern(c, id, b, c->nt, "split", recv, argc, argv, r);
+}
+
 /* A String, Integer or Float receiver, evaluated once into rs and spliced into each arm (emit_scalar_call_arms's arms, in their order) */
 /* Does the prelude text added since `mark` name the temp `_t<id>` (a whole
    token, not a prefix of a longer one)? */

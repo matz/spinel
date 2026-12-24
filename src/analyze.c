@@ -13028,6 +13028,15 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
        enumerator receiver, otherwise splice it out so the consumer reads the
        source array directly. */
     if (hit == 2) { nt_node_set_str(nt, id, "name", "each"); }
+    else if (nt->par && id < nt->par_cap && nt->par_nref[id] <= 1) {
+      /* The live parent index names the one consumer (or none, when the
+         lazy call is held some other way): splice it directly instead of
+         scanning every call in the program for each lazy chain. A lazy
+         node a rewrite left referenced from several calls keeps the scan
+         below, which rewrites them all. */
+      int consumer = an_lazy_next_call(nt, id);
+      if (consumer >= 0) nt_node_set_ref(nt, consumer, "receiver", src);
+    }
     else {
       NT_FOREACH_KIND(nt, NK_CallNode, k)
         if (nt_ref(nt, k, "receiver") == id)

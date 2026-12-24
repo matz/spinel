@@ -54,6 +54,7 @@ static int fx_record_kind(const FxClass *rk) {
 
 static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical) {
   FxClass *k = fx_class_new(NULL, is_module, super, lexical);
+  k->by_program = 1;
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", is_module ? "Module" : "Class",
                                             (unsigned long long)(uintptr_t)k)));
   k->anon = 1;

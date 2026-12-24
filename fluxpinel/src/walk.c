@@ -1046,7 +1046,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     sp_RbVal out;
     /* an alias of the builtin const_added runs no hook, and one of
        inherited and its kin does nothing, as the hook does */
-    if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || fx_class_hook_name(fx_class_value(self), name))) {
+    if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || !strcmp(name, "singleton_method_added") ||
+                                      fx_class_hook_name(fx_class_value(self), name))) {
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       return sp_box_nil();
     }
@@ -4195,6 +4196,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     if (super_node && !is_module) fx_check_super(super);
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);
     k = fx_class_new(fx_name_dup(full), is_module, super, scope);
+    k->by_program = !fx_library_code(path);
     fx_const_set(scope, name, fx_class_box(k));
     fx_const_added(scope, name, fx_class_box(k));
     /* the hook of the superclass: inherited(subclass), before the body */

@@ -149,6 +149,7 @@ typedef struct FxClass {
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
   int is_module;
+  int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
   struct FxClass *super;          /* NULL for BasicObject and for a module */
   struct FxClass *lexical;        /* the class or module around the first body: the
                                        lexical scope of a frame that has no nest of

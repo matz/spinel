@@ -1397,6 +1397,9 @@ int cplan_raise_initialize(Compiler *c, int id);
    an exception class at run time (not a constant naming one)? Its arm for
    each exception class runs cplan_new_arm_initialize's initialize. */
 int cplan_raise_class_value(Compiler *c, int id);
+/* Does the constant at node hold its class as a value the analysis does not name (`E = pick(classes)`)? A raise of
+   it then reads the value, as for a local: the constant's name is no class. */
+int cplan_raise_const_value(Compiler *c, int node);
 /* Is call id an explicit call of initialize (`o.initialize`, the
    `o.send(:initialize)` desugared to it, a bare `initialize` in an
    instance method) that binds — or on a boxed receiver, may reach — an

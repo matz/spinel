@@ -209,25 +209,23 @@ static __attribute__((noreturn)) void fx_opt_invalid(const char *dash, const cha
   exit(1);
 }
 
+static int fx_opt_names(const char *name, const char *s);
 /* The features of --enable=list and --disable=list, or of --enable-name:
-   the names of ruby, in any case, with - for _, each one in the list that
+   the names of ruby, in any case, with - for _ and each word cut short
+   (fx_opt_names: gem, did_you), each one in the list that
    commas separate. Fluxpinel has gems and frozen_string_literal, both on
    by default; the other names change nothing, and "all" names them all.
    A name ruby does not know gets its two warnings, and the program runs. */
 static void fx_opt_features(int on, const char *list, const char *opt) {
   static const char *const names[] = { "gems", "error_highlight", "did_you_mean", "syntax_suggest", "rubyopt",
-                                       "frozen_string_literal", "yjit", "zjit", "all", NULL };
+                                       "frozen_string_literal", "yjit", "zjit", "all", "jit", NULL };
   for (const char *p = list; *p; p += *p == ',') {
     size_t n = strcspn(p, ",");
     int which = -1;
-    for (int i = 0; which < 0 && names[i]; i++) {
-      size_t j = 0;
-      for (; j < n && names[i][j]; j++) {
-        char c = p[j] == '-' ? '_' : p[j] >= 'A' && p[j] <= 'Z' ? (char)(p[j] + ('a' - 'A')) : p[j];
-        if (c != names[i][j]) break;
-      }
-      if (j == n && !names[i][j]) which = i;
-    }
+    char one[32];
+    snprintf(one, sizeof one, "%.*s", (int)n, p);
+    for (int i = 0; n < sizeof one && which < 0 && names[i]; i++)
+      if (fx_opt_names(names[i], one)) which = i;
     if (which < 0 && n > 0) {
       fprintf(stderr, "fluxpinel: warning: unknown argument for --%s: '%.*s'\n", opt, (int)n, p);
       fprintf(stderr, "fluxpinel: warning: features are [gems, error_highlight, did_you_mean, syntax_suggest, "

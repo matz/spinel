@@ -4428,6 +4428,8 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
   fclose(fp);
+  /* a length read at the end answers nil, as IO#read(n) does there */
+  if (got == 0 && n > 0) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
@@ -4453,6 +4455,8 @@ const char *sp_file_read_at(const char *path, sp_int n, sp_int off) {SP_GC_ROOT_
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
   fclose(fp);
+  /* a length read at the end answers nil, as IO#read(n) does there */
+  if (got == 0 && n > 0) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */

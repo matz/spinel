@@ -5173,6 +5173,24 @@ static int symbol_conversion_implies(Compiler *c, int id, int cls, const char *n
   return 0;
 }
 
+/* Does a builtin of call id's name convert its arguments with #to_str
+   (`"x" + s`, `"abc".sub("b", s)`), where the program defines the name more
+   than once? The call then runs the version live at it, as a call of the name
+   would. The arguments go to *av, their number is answered; 0 for none. */
+static int args_to_str(Compiler *c, int id, const int **av) {
+  const NodeTable *nt = c->nt;
+  int argc = 0, hit = 0;
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0) return 0;
+  int s = an_scopes_named_first(c, "to_str");
+  if (s < 0 || an_scopes_named_next(c, "to_str", s) < 0) return 0;
+  const BopCallback *cb;
+  int n = bop_name_callbacks(nt_str(nt, id, "name"), &cb);
+  for (int i = 0; i < n && !hit; i++) hit = (cb[i].roles & BCR_ARG) && sp_streq(cb[i].name, "to_str");
+  if (!hit) return 0;
+  *av = call_args(nt, id, &argc);
+  return call_plain_argc(c, id) == argc && ic_node_runs_builtin(c, id) ? argc : 0;
+}
+
 /* See call_plan.h. */
 IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *count) {
   /* A single argument to Array.new is first offered to to_ary. The
@@ -5189,6 +5207,16 @@ IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *
       *count = 1;
       return out;
     }
+  }
+  const int *sv = NULL;
+  int ns = args_to_str(c, id, &sv);
+  if (ns > 0) {
+    IcCall *out = ns > cap ? sp_xmalloc(sizeof *out * (size_t)ns) : buf;
+    *count = 0;
+    for (int i = 0; i < ns; i++)
+      if (!nt_is_simple_literal_kind(nt_kind(c->nt, sv[i])))
+        out[(*count)++] = (IcCall){ .name = "to_str", .operand = sv[i], .side = NTS_INST };
+    return out;
   }
   NtImplied rb[16], *rows = rb;
   int nr = nt_implied_calls(c->nt, id, rb, 16), n = 0;
@@ -8394,7 +8422,8 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
     if ((m->kind == ML_ENTRY || (n == ELAB_SPAN_ANY && m->kind == ML_METHOD && !disp)) && mi >= 0) vi = mi;
     else *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MOVES, .def_class = -1 };
   }
-  else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) &&
+  /* (a builtin's #to_str, args_to_str, answers no method each in its own way: the table's, as ever) */
+  else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) && !sp_streq(name, "to_str") &&
            (vi = ct_late_entry(c, id, cls, name)) >= 0)
     *m = (MethodLookup){ .kind = ML_ENTRY, .n = 2, .def_class = cls };
   /* (what the analysis makes after the record, which holds no history of

@@ -23110,6 +23110,11 @@ static int cplan_definer_value_used(Compiler *c, int id) {
   const int *av = dc >= 0 && (is_define_method_name(nt_str(nt, dc, "name")) || nt_name_is(nt, dc, SYM_DEFINE_SINGLETON_METHOD)) &&
                   (an = nt_ref(nt, dc, "arguments")) >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   const char *hn = d >= 0 ? nt_str(nt, d, "name") : ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+  /* (an attr_* a lambda's or a block's body ends with, which the record makes a body's version of: the call's value is
+     its names, as at a class body's top, whoever reads the closure's) */
+  if (!hn && !av && up.kind == VPU_ENDED && (nt_kind(nt, up.parent) == NK_LambdaNode || nt_kind(nt, up.parent) == NK_BlockNode) &&
+      nt_kind(nt, id) == NK_CallNode && is_attr_name(nt_str(nt, id, "name")))
+    return 0;
   return !hn || cplan_definer_result_read(c, par, hn, ac > 0 ? av[0] : -1);
 }
 static int ver_dm_keywords(const NodeTable *nt, int dm);

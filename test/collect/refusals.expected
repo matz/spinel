@@ -3382,6 +3382,12 @@ spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument 
 spinel: 1 refusal, nothing written
 == test/reject/ffi_source_undeclared_call.rb [default] rc=0
 == test/reject/ffi_source_undeclared_call.rb [promote] rc=0
+== test/reject/ffi_struct_header_path.rb [default] rc=1
+spinel: test/reject/ffi_struct_header_path.rb:2: ffi_struct expects a relative C header name as third argument
+== test/reject/ffi_struct_header_path.rb [promote] rc=1
+spinel: test/reject/ffi_struct_header_path.rb:2: ffi_struct expects a relative C header name as third argument
+== test/reject/ffi_struct_header_type.rb [default] rc=0
+== test/reject/ffi_struct_header_type.rb [promote] rc=0
 == test/reject/fiber_prepended_initialize_early_return.rb [default] rc=1
 spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written

@@ -6826,6 +6826,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     if (sp_streq(name, "recv_nonblock") && !nt_argv_has_splat(nt, argv, argc) &&
         argc - (nt_argv_kwh(nt, argv, argc) >= 0) == 1)
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_STRING); return 1; }
+    /* the pair, nil at a stream's end, or the wait marker */
+    if (sp_streq(name, "recvfrom_nonblock") || sp_streq(name, "recvmsg") || sp_streq(name, "recvmsg_nonblock"))
+      { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+    if (sp_streq(name, "sendmsg") || sp_streq(name, "sendmsg_nonblock"))
+      { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_INT); return 1; }
     if (sp_streq(name, "accept_nonblock"))
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) || program_makes_socket_class(c)
                                               ? TY_POLY : TY_IO); return 1; }
@@ -6919,12 +6924,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   }
   /* the descriptor controls, at the arities the poly-IO arm takes them:
      integers, and advise/flock's nil boxed. */
-  if ((((sp_streq(name, "pos=") || sp_streq(name, "flock")) && argc == 1) ||
+  if ((((sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) && argc == 1) ||
        ((sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) && argc >= 1 && argc <= 2) ||
        (sp_streq(name, "advise") && argc >= 1 && argc <= 3))) {
     int owned = 0;
     char wbase[16] = "";
     if (sp_streq(name, "pos=")) memcpy(wbase, "pos", 4);
+    if (sp_streq(name, "lineno=")) memcpy(wbase, "lineno", 7);
     int nr = -1, ncr = -1;
     const int *resp = NULL, *cresp = NULL;
     if (!c->nver_pins && !elab_method_versions(c, name) && !an_native_defines_method(c, name)) {
@@ -8132,6 +8138,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         if (sp_streq(name, "getaddress") && argc == 1 &&
             (bcore == CORE_IPSOCKET || bcore == CORE_TCPSOCKET || bcore == CORE_UDPSOCKET))
           { *out = TY_STRING; return 1; }
+        if (sp_streq(name, "gethostbyname") && argc == 1 && bcore == CORE_TCPSOCKET)
+          { *out = TY_POLY_ARRAY; return 1; }
       }
     }
     if (bcore == CORE_SOCKET && sp_feature_required("socket")) {
@@ -8143,6 +8151,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "socketpair",         2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "gethostbyname",      1, 1,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "gethostbyaddr",      1, 2,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
         { CORE_SOCKET, "ip_address_list",    0, 0,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "__sp_ifaddr_rows",   0, 0,          0,            TY_POLY_ARRAY },
@@ -8371,6 +8380,10 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
                : sp_streq(name, "accept_nonblock") ? (program_makes_socket_class(c) ? TY_POLY : TY_IO)
                : sp_streq(name, "recv_nonblock") ? TY_STRING : TY_INT; return 1; }
       if (sp_streq(name, "recv") && (argc == 1 || argc == 2)) { *out = TY_STRING; return 1; }
+      if (sp_streq(name, "recvfrom_nonblock") || sp_streq(name, "recvmsg") || sp_streq(name, "recvmsg_nonblock"))
+        { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "sendmsg") || sp_streq(name, "sendmsg_nonblock"))
+        { *out = an_nonblock_no_exception(c, id) ? TY_POLY : TY_INT; return 1; }
       if (sp_streq(name, "recvfrom") && (argc == 1 || argc == 2)) { *out = TY_POLY_ARRAY; return 1; }
       /* bind and connect take a host and a port, or (Socket's) a packed
          sockaddr */
@@ -8403,8 +8416,9 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
         if (blv && is_byte_codepoint_each(name)) lv_set_type(blv, TY_INT);
         else an_bind_line_param(blv);
       }
-      /* without a block, an Enumerator that reads as it is walked */
-      if (blk < 0 && argc == 0) { *out = TY_ENUMERATOR; return 1; }
+      /* without a block, an Enumerator that reads as it is walked (each_line's with its separator, limit
+         and chomp: too) */
+      if (blk < 0 && (argc == 0 || sp_streq(name, "each_line") || sp_streq(name, "each"))) { *out = TY_ENUMERATOR; return 1; }
       { *out = TY_IO; return 1; }
     }
     /* tap runs its block and returns the handle, which codegen emits as the
@@ -13541,6 +13555,9 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
     }
     if (g_promote_mode && at == TY_POLY) return TY_POLY;
     if (at == TY_COMPLEX) return TY_POLY;   /* (the boxed tower's, sp_poly_pow) */
+    /* (a Bignum exponent may be a small negative one a Bignum parameter
+       also takes, `pass(-1)`: its power is a Rational) */
+    if (at == TY_BIGINT) return TY_POLY;
   }
   if (is_pow_op(name)) {
     if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);

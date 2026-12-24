@@ -9782,6 +9782,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         int iv2 = comp_ivar_index(ci2, tiv[ti]);
         if (iv2 < 0) continue;
         TyKind tvt = (TyKind)vt;
+        /* (a boxed ivar handed out by its reader, `x.v << "s"`: its Arrays
+           take the value where they are built, as a push through `@v` does) */
+        if (ci2->ivar_types[iv2] == TY_POLY && is_push && !concat_scalar && push_widens_arrays(nt, id, (TyKind)vt))
+          changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, tcls[ti], tiv[ti], (TyKind)vt);
         if (is_push) {
           /* Only an ARRAY slot takes element evidence from a push: `q.push(1)`
              on a Queue attribute is not an array fill. The slot must say it is
@@ -9810,7 +9814,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         TyKind tbefore = *tslot;
         /* A boxed value is exempt, as it is for an array element: the typed
            setter converts it at run time (#651). */
-        if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) tvt = ty_hash_val(tbefore);
+        /* (one of a kind it cannot be, or of any, by what the value is, is
+           evidence as it is for a local's Hash: `r.data["k"] = y(x) { }`
+           with an Array) */
+        if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) {
+          int fit = 0, how = vnode >= 0 && !is_splice ? boxed_store_of(c, vnode, &fit) : BOXED_STORE_NONE;
+          if (!(how == BOXED_STORE_ANY || (how == BOXED_STORE_KIND && vk_scalar_type(fit) != ty_hash_val(tbefore) &&
+                                           vk_scalar_type(fit) != TY_NIL)))
+            tvt = ty_hash_val(tbefore);
+        }
         /* (except a boxed value stored into an Array, which may be of any
            kind: it widens the Array, as it does a local's) */
         if (!is_push && boxed_st_widens(c, &bx, tbefore)) tvt = TY_POLY_ARRAY;
@@ -17281,7 +17293,8 @@ int ivar_src_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
   Scope *sc = comp_scope_of(c, v);
   sl->cls = &sl->one; sl->n = 0;
   if (!sc) return 0;
-  if (nt_kind(nt, v) == NK_InstanceVariableReadNode) {
+  /* (a memo, `@k ||= [..]`, answers what the slot holds after it) */
+  if (nt_kind(nt, v) == NK_InstanceVariableReadNode || nt_kind(nt, v) == NK_InstanceVariableOrWriteNode) {
     *ivn = nt_str(nt, v, "name");
     sl->one = !*ivn ? -1 : sc->class_id >= 0 ? sc->class_id : ivar_main_slot_class(c, sc, v);
     return sl->n = sl->one >= 0;
@@ -20841,6 +20854,11 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     Scope *sc = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->rbs_seeded) return 0;
+    /* (a tap's block parameter is its receiver, `x.tap { |t| u = t }`) */
+    if (lv->is_block_param) {
+      int tr = tap_param_recv(c, v);
+      if (tr >= 0) return widen_boxed_array_sources(c, tr, elem, depth + 1);
+    }
     /* every read of the local walks the same: keyed by the local, not by
        the read, which a function of W writes copying one local into
        another reads W times */
@@ -21027,10 +21045,12 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
    (ELEM_ANY: any): a rest's store then needs only the value laid there
    (widen_param_elem_sources). (Kept by the element read's own record,
    wbas_seen's arrays one.) */
+static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth) {
   if (ix == ELEM_ANY) return widen_boxed_elem_sources(c, r, elem, depth);
   if (depth > 6) return 0;
-  return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth);
+  return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
+         widen_block_row_sources(c, r, elem, depth);
 }
 
 /* The same for the arrays that are elements of the container `r` (the
@@ -21093,7 +21113,31 @@ slow:
   return 0;
 }
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
-  return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth);
+  return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
+         widen_block_row_sources(c, r, elem, depth);
+}
+/* The rows a builder's block answers, of the builders `r` can be
+   (`Array.new(2) { Box.new(Array.new(2, 0)).v }`, a map's): each widened
+   where it is built, as a literal's element is (widen_elem_literal_sources),
+   the block's value being no literal the rows of which a literal shows */
+static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  if (depth > 6) return 0;
+  ContainerLiterals lits = { .builders = 1 };
+  container_literals(c, r, &lits, 0);
+  int ch = 0;
+  for (int q = 0; q < lits.count; q++) {
+    int b = lits.items[q], blk = nt_kind(nt, b) == NK_CallNode ? nt_ref(nt, b, "block") : -1;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int lv[16];
+    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    for (int i = 0; i < nl; i++) {
+      int l = value_node_or_self(nt, lv[i]);
+      if (l >= 0 && nt_kind(nt, l) == NK_CallNode && !is_fresh_array(c, l)) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
+    }
+  }
+  free_container_literals(&lits);
+  return ch;
 }
 /* The arrays that are elements of the literals `r` can be, a splat's
    elements among them (`[0, *r]`). */

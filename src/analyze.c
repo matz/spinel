@@ -6776,7 +6776,16 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       int push = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
       bst[nbst++] = es_if(nt, test, &push, 1);
     }
-    else if (kind == ES_MAP || kind == ES_TO_H) {
+    else if (kind == ES_TO_H) {
+      /* each answer is a pair as the block gives it, before the walk goes
+         on: a bad one raises there, not after the later steps have run */
+      bst[nbst++] = te_lvwrite(nt, "__enum_v", es_yield(nt, es_elem(nt, yarity, packed, 1)));
+      int chk = te_call(nt, -1, "__enum_pair_chk", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
+      nt_mark_builtin_call(nt, chk);
+      bst[nbst++] = chk;
+      bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
+    }
+    else if (kind == ES_MAP) {
       int y = es_yield(nt, es_elem(nt, yarity, packed, 1));
       bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, y), -1);
     }
@@ -7686,6 +7695,26 @@ static int desugar_transform_wait(Compiler *c) {
     (void)lower_transform_keys_mapping(c, id, 1);
     if ((sp_streq(nm, "transform_values!") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "block") >= 0)
       transform_bang_splice(c, id, 1);
+  }
+  return changed;
+}
+
+/* The lines desugar_enum_chain_shapes made of a blockless each_line
+   (marked el_wait) for its String's walk: once the receiver is typed, an
+   IO's, or a boxed value's, which may be one, is each_line again, the
+   Enumerator of its lines that IO answers (IO has no lines). */
+static int desugar_lines_wait(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_int(nt, id, "el_wait", 0) != 1) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    TyKind t = infer_type(c, recv);
+    if (t == TY_UNKNOWN) continue;
+    nt_node_set_int(nt, id, "el_wait", 2);
+    if (t == TY_IO || t == TY_POLY) { nt_node_set_str(nt, id, "name", "each_line"); changed = 1; }
   }
   return changed;
 }
@@ -9014,10 +9043,13 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       comp_grow_node_arrays(c);
       return;
     }
+    /* (each_line's, which an IO answers as well: desugar_lines_wait) */
+    int el = sp_streq(rn, "each_line");
     nt_node_set_str(nt, recv, "name",
                     sp_streq(rn, "each_char") ? "chars" :
-                    sp_streq(rn, "each_line") ? "lines" :
+                    el ? "lines" :
                     sp_streq(rn, "each_byte") ? "bytes" : "codepoints");
+    if (el) nt_node_set_int(nt, recv, "el_wait", 1);
     int eachn = an_interpose_recv_call(c, id, "each", -1);
     if (eachn < 0) return;
     /* with a block the call answers the String, not the pieces the walk
@@ -9061,7 +9093,9 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
             sp_streq(nm, "find") || sp_streq(nm, "detect") || sp_streq(nm, "count") ||
             sp_streq(nm, "sum") || sp_streq(nm, "each_with_index") ||
             sp_streq(nm, "partition") || sp_streq(nm, "group_by"))) {
-    nt_node_set_str(nt, recv, "name", sp_streq(rn, "each_char") ? "chars" : "lines");
+    int el = sp_streq(rn, "each_line");
+    nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
+    if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }
   else if ((is_lazy_force(nm)) && sp_streq(rn, "take") &&
            nt_ref(nt, id, "block") < 0) {
@@ -35834,6 +35868,15 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
         return pi < an && !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
                index_gap_past_len(c, av[pi], k, depth + 1);
       } }
+    /* (a builtin's Array that a String or a Range spells out, `s.bytes`,
+       `(1..n).to_a`: its length is the receiver's, which nothing here
+       knows, so a literal index past 0 can miss it) */
+    if (rr >= 0 && nt_ref(nt, recv, "arguments") < 0 && cplan_user(c, recv).mi < 0) {
+      const char *bn = nt_str(nt, recv, "name");
+      static const char *const SPELL[] = { "bytes", "chars", "codepoints", "to_a", "entries", NULL };
+      TyKind rt = comp_ntype(c, rr);
+      if (bn && str_in(bn, SPELL) && (rt == TY_STRING || ty_is_range(rt))) return 1;
+    }
     /* (a reader: `def v = @v`) */
     if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
     int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
@@ -36462,6 +36505,7 @@ int elem_nil_reach_expr(Compiler *c, int v) { return elem_slots_d(c, v, 0, 0, re
    as one a nil reaches. Only a program with such a mutation marks any
    (boxed_nil_store), and the mark asks only the proved loop read. */
 typedef struct { Compiler *c; int changed, depth; } BoxMark;
+static int nie_boxed_store;   /* (boxed_nil_store) */
 static int mark_boxed_value_d(Compiler *c, int v, int depth);
 static int box_mark_leaf(const VpLeaf *leaf, void *ud) {
   BoxMark *m = (BoxMark *)ud;
@@ -36480,7 +36524,7 @@ static int box_mark_leaf(const VpLeaf *leaf, void *ud) {
   }
   /* the value is an array, or another name of one (`xs.each { break a }`,
      `a.tap { }`): every array it can be */
-  m->changed |= mark_elem_slot(m->c, leaf->node, NIE_STORED | NIE_REACH);
+  m->changed |= mark_elem_slot(m->c, leaf->node, NIE_STORED | NIE_REACH | (nie_boxed_store > 1 ? NIE_MARKED | NIE_GAP : 0));
   return 0;
 }
 static int mark_boxed_value_d(Compiler *c, int v, int depth) {
@@ -36491,15 +36535,21 @@ static int mark_boxed_value_d(Compiler *c, int v, int depth) {
 static int mark_boxed_value(Compiler *c, int v) { return mark_boxed_value_d(c, v, 0); }
 /* Does the program mutate a boxed receiver in a way that can store a nil
    element (a typed Array behind the box takes it)? Asked once a round of
-   mark_nullable_int_locals, into nie_boxed_store. */
-static int nie_boxed_store;
+   mark_nullable_int_locals, into nie_boxed_store: 2 when one is shown to
+   store a nil (nullable_elem_gap_shown: a nil-able value, a write past the
+   end), which then types the elements read out of every array a box can
+   hold, else 1 when one can. */
 static int boxed_nil_store(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int any = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
-    if (r >= 0 && infer_type(c, r) == TY_POLY && nullable_elem_mutation(c, id)) return 1;
+    if (r >= 0 && infer_type(c, r) == TY_POLY && nullable_elem_mutation(c, id)) {
+      if (nullable_elem_gap_shown(c, id)) return 2;
+      any = 1;
+    }
   }
-  return 0;
+  return any;
 }
 static int is_poly_container(TyKind t) {
   return t == TY_POLY_ARRAY || t == TY_SYM_POLY_HASH || t == TY_STR_POLY_HASH || t == TY_POLY_POLY_HASH;
@@ -44051,7 +44101,8 @@ static const char *const kwb_rows[][3] = {
   { "unpack1", "offset", "IntegerNode" }, { "clone", "freeze", "NilNode" },
   { "read_nonblock", "exception", "TrueNode" }, { "write_nonblock", "exception", "TrueNode" },
   { "recv_nonblock", "exception", "TrueNode" }, { "accept_nonblock", "exception", "TrueNode" },
-  { "connect_nonblock", "exception", "TrueNode" }, { NULL, NULL, NULL } };
+  { "connect_nonblock", "exception", "TrueNode" }, { "recvfrom_nonblock", "exception", "TrueNode" },
+  { "sendmsg_nonblock", "exception", "TrueNode" }, { "recvmsg", "scm_rights", "FalseNode" }, { NULL, NULL, NULL } };
 static int kwb_is(const char *a, const char *b) { return a && sp_streq(a, b); }
 static int kwb_row(const char *name) {
   for (int i = 0; name && kwb_rows[i][0]; i++) if (sp_streq(name, kwb_rows[i][0])) return i;
@@ -44428,7 +44479,8 @@ static int kwb_unknown_literal(NodeTable *nt, int row, int kh) {
   const char *m = kwb_rows[row][0];
   if (!kwb_is(m, "unpack") && !kwb_is(m, "unpack1") && !kwb_is(m, "lines") && !kwb_is(m, "clone") &&
       !kwb_is(m, "read_nonblock") && !kwb_is(m, "write_nonblock") && !kwb_is(m, "recv_nonblock") &&
-      !kwb_is(m, "accept_nonblock") && !kwb_is(m, "connect_nonblock")) return -1;
+      !kwb_is(m, "accept_nonblock") && !kwb_is(m, "connect_nonblock") &&
+      !kwb_is(m, "recvfrom_nonblock") && !kwb_is(m, "sendmsg_nonblock") && !kwb_is(m, "recvmsg")) return -1;
   int en = 0;
   const int *el = nt_arr(nt, kh, "elements", &en);
   if (en < 1) return -1;
@@ -57128,7 +57180,8 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
        Expose both splat conversions before choosing what to hold. */
     ch |= AN_PASS("desugar_to_hash_splat", desugar_to_hash_splat(c));            /* f(**obj) -> f(**obj.to_hash) */
     ch |= AN_PASS("desugar_hash_merge_fold", desugar_hash_merge_fold(c));       /* h.merge(a, b) -> h.merge(a).merge(b) (a program merge elsewhere) */
-    ch |= AN_PASS("desugar_transform_wait", desugar_transform_wait(c));       /* transform_keys!{ } and the like where the program may own the name */
+    ch |= AN_PASS("desugar_transform_wait", desugar_transform_wait(c));
+    ch |= AN_PASS("desugar_lines_wait", desugar_lines_wait(c));             /* f.each_line.map { } on an IO: each_line again */       /* transform_keys!{ } and the like where the program may own the name */
     ch |= AN_PASS("desugar_kernel_array_conv", desugar_kernel_array_conv(c));    /* Array(h) -> Array(h.to_ary) (Hash/String subclass's own) */
     ch |= AN_PASS("desugar_splat_to_a", desugar_splat_to_a(c));               /* [*h] -> [*h.to_a] (Hash, user #to_a) */
     ch |= AN_PASS("desugar_to_proc_block_arg", desugar_to_proc_block_arg(c));        /* &obj (user to_proc) -> &(obj.to_proc) hoisted once */

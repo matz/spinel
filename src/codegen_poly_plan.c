@@ -970,9 +970,29 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
     if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
     return;
   }
-  if (!kw_pos || has_splat_arg || !c->classes[k].instantiated) return;
+  if (has_splat_arg || !c->classes[k].instantiated) return;
   Buf cb; TyKind mret = TY_UNKNOWN;
   int mret_h = 0;
+  if (!kw_pos) {
+    /* keywords of literal Symbol keys, held one temp each for the user arms: a
+       binding takes them as the one Hash of its last argument (`gets(chomp: true)`) */
+    int *at = sp_xmalloc(sizeof(int) * (size_t)argc);
+    TyKind *aty = sp_xmalloc(sizeof(TyKind) * (size_t)argc);
+    unsigned char *ah = sp_xcalloc((size_t)argc, 1);
+    for (int a = 0; a < pos_argc; a++) { at[a] = atmp[a]; aty[a] = atmp_ty[a]; ah[a] = U->atmp_h ? U->atmp_h[a] : 0; }
+    at[pos_argc] = ++g_tmp; aty[pos_argc] = TY_SYM_POLY_HASH;
+    if (poly_native_arm_call(c, k, name, argc, argv, at, aty, ah, tv, &cb, &mret, &mret_h)) {
+      buf_printf(b, " case %d: { sp_SymPolyHash *_t%d = ", k, at[pos_argc]);
+      emit_kwh_sym_hash(c, U->kw, NULL, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); ", at[pos_argc]);
+      int pconv = emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, b);
+      buf_puts(b, " break; }");
+      free(cb.p);
+      if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
+    }
+    free(at); free(aty); free(ah);
+    return;
+  }
   if (kwall < 0) {
     if (!poly_native_arm_call(c, k, name, argc, argv, atmp, atmp_ty, U->atmp_h, tv, &cb, &mret, &mret_h)) return;
     buf_printf(b, " case %d: ", k);
@@ -3042,8 +3062,8 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
        itself (#9269) */
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      if (kw_pos && !has_splat_arg && c->classes[k].instantiated) {
-        for (int n = pos_argc; n <= argc; n++) {
+      if (!has_splat_arg && c->classes[k].instantiated) {
+        for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);
           if (nmi >= 0 && native_takes(&c->native_methods[nmi], n)) { ncand++; break; }
         }

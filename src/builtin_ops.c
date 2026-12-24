@@ -4065,6 +4065,13 @@ int bop_below_object_answers(const char *name) {
   return 0;
 }
 
+int builtin_instance_name_known(const char *m);   /* builtin_names.c */
+/* See builtin_ops.h. */
+int bop_instance_answers(const char *name) {
+  int i = -1;
+  return !name || builtin_object_method_known(name) || builtin_instance_name_known(name) || bop_name_row_next(name, &i);
+}
+
 /* See builtin_ops.h. */
 int bop_any_answers(const char *name) {
   int i = -1;

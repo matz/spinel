@@ -23171,7 +23171,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
 }
 
 /* The class at the root of the program's superclass chain. */
-static int class_chain_root(Compiler *c, int cid) {
+int class_chain_root(Compiler *c, int cid) {
   while (cid >= 0 && c->classes[cid].parent >= 0) cid = c->classes[cid].parent;
   return cid;
 }

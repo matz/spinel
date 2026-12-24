@@ -1462,6 +1462,7 @@ void cplan_root_ahead_free(Compiler *c) {
   for (int i = 0; i < c->nroot_ahead; i++) {
     free(c->root_ahead[i].name); free(c->root_ahead[i].bi); free(c->root_ahead[i].cls); free(c->root_ahead[i].listed);
   }
+  if (c->both_names) { sp_strset_free_owned((SpStrSet *)c->both_names); free(c->both_names); c->both_names = NULL; }
   free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
 }
 /* See call_plan.h. */
@@ -1486,6 +1487,12 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   const struct RootAhead *e = cplan_root_ahead(c, id, name);
   /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
   if (e->blank) return -1;
+  /* (a guard class's method of a name every Object has, `class Rational; def to_s`: any other value has the builtin's) */
+  if (is_object_method_name(name) && root_guard_marked(c, name) && !root_name_both(c, name)) {
+    if (ahead_ci) ahead_ci[0] = -1;
+    ahead[(*nahead)++] = obj;
+    return p.mi;
+  }
   if (e->nbi > cap) return -1;
   for (int i = 0; i < e->nbi; i++) {
     if (ahead_ci) ahead_ci[*nahead] = -1;
@@ -1511,6 +1518,16 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   /* (a writer, `o.name = v`, has no builtin trial to land on: the root default takes it) */
   if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0 && !name_is_plain_setter(name)) return -1;
   return p.mi;
+}
+
+/* See call_plan.h. */
+int cplan_root_split0(Compiler *c, int id, TyKind ret) {
+  const char *ahead[CPLAN_ROOT_AHEAD], *name = nt_str(c->nt, id, "name");
+  int nahead = 0;
+  if (!name || sp_streq(name, "freeze") || root_name_both(c, name)) return 0;
+  int mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
+  /* (a method that yields, or one with no value for a typed slot, stays with the plain default) */
+  return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }
 
 /* See call_plan.h. */
@@ -10538,6 +10555,15 @@ int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
   }
   return 0;
 }
+int root_guard_classes(Compiler *c, const char *qm, const char **out) {
+  static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+  int n = 0, oc = comp_core_class(c, CORE_OBJECT);
+  if (!root_guard_marked(c, qm) || root_name_both(c, qm)) return 0;
+  for (int g = 0; G[g]; g++) if (root_guard_admits(c, oc, qm, G[g])) out[n++] = G[g];
+  return n;
+}
+/* See call_plan.h. */
+int root_name_both(Compiler *c, const char *qm) { return c->both_names && sp_strset_has((const SpStrSet *)c->both_names, qm); }
 /* Is the method qm that program class cid's chain reaches Object's, moved from a guard class's reopening, so that an
    instance of cid is not one of its receivers? */
 int root_guard_hides(Compiler *c, int cid, const char *qm) {
@@ -25327,8 +25353,9 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
     if (cpoly_str_trial(c, id, name, 0, NULL, NULL, p->ret, p)) cpoly_trial(p, &cap, PT_STR);
     if (p->ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 && poly_container_read_p(name))
       cpoly_trial(p, &cap, PT_CONTAINER);
-    int n0 = p->n;
-    cpoly_obj_default0(c, id, name, p->ret, p, &cap);
+    int n0 = p->n, split = cplan_root_split0(c, id, p->ret);
+    if (split) { (void)cpoly_root_default_n(c, id, p->ret, 0, p, &cap); n0 = p->n; }
+    else cpoly_obj_default0(c, id, name, p->ret, p, &cap);
     int n1 = p->n;
     cpoly_defaults0(c, id, name, &ps, p->ret, p->n > n0, p, &cap);
     /* a default written by now (the Object reopening's, a builtin one), or

@@ -223,10 +223,16 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
     } }
   const UCallInf *inf = &c->ucall_inf[id];
   if (inf->via == UC_NONE) return;
-  /* a boxed receiver's union: any of its candidates is one of its arms */
+  /* a boxed receiver's union: any of its candidates is one of its arms, and so is the root method its default arm
+     runs (cplan_root_default) */
   if (inf->via == UC_POLY) {
-    const char *pnm = nt_str(c->nt, id, "name");
-    if (pnm && cplan_cand_arm(c, id, pnm, mi, 1)) { o->flags |= UO_MATCH | UO_ARM; return; }
+    const char *pnm = nt_str(c->nt, id, "name"), *ahead[CPLAN_ROOT_AHEAD];
+    int nahead = 0;
+    if (pnm && (cplan_cand_arm(c, id, pnm, mi, 1) ||
+                (nt_ref(c->nt, id, "receiver") >= 0 && cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead) == mi))) {
+      o->flags |= UO_MATCH | UO_ARM;
+      return;
+    }
   }
   /* a yielding method's proc-form clone is that method, taken as a function
      with its block as a proc */

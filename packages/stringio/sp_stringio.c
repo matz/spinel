@@ -15,9 +15,20 @@
 #include <sched.h>
 #endif
 
+const char *sp_poly_class_name(sp_RbVal v);   /* the runtime's: a boxed object's class name */
+static SP_NORETURN void sio_raise_frozen(sp_StringIO *s) {
+  const char *cn = sp_poly_class_name(sp_box_obj(s, (int)s->cls_id));
+  char msg[160];
+  snprintf(msg, sizeof msg, "can't modify frozen %s: #<%s:0x%016lx>", cn, cn, (unsigned long)(uintptr_t)s);
+  sp_raise_cls("FrozenError", msg);
+  __builtin_unreachable();
+}
 /* The core of an initialized StringIO. A subclass's instance has none until
-   its initialize calls super: CRuby raises IOError on its use. */
+   its initialize calls super: CRuby raises IOError on its use. A frozen one
+   takes no call that asks for it, a read of its position included, as
+   CRuby's get_strio refuses it. */
 static inline sp_StringIO_core *sio_sh(sp_StringIO *s) {
+  if (sp_gc_is_frozen(s)) sio_raise_frozen(s);
   if (!s->sh) sp_raise_cls("IOError", "uninitialized stream");
   return s->sh;
 }
@@ -68,8 +79,24 @@ static int sio_mode_sides(const char *mode) {
   if (!mode || !mode[0] || strchr(mode, '+')) return 0;
   return mode[0] == 'r' ? SIO_NO_WRITE : mode[0] == 'w' || mode[0] == 'a' ? SIO_NO_READ : 0;
 }
+/* CRuby's rb_io_modestr_fmode: r, w or a, then b or t, + and (after w) x, up
+   to an encoding part; ArgumentError for any other */
+void sp_StringIO_check_mode(sp_StringIO *s, const char *mode) {
+  (void)s;
+  int ok = mode && (mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a'), b = 0, t = 0;
+  for (const char *p = mode + 1; ok && *p && *p != ':'; p++) {
+    if (*p == 'b') b = 1;
+    else if (*p == 't') t = 1;
+    else ok = *p == '+' || (*p == 'x' && mode[0] == 'w');
+  }
+  if (ok && !(b && t)) return;
+  char msg[160];
+  snprintf(msg, sizeof msg, "invalid access mode %s", mode ? mode : "");
+  sp_raise_cls("ArgumentError", msg);
+}
 /* a frozen String opened for writing ("w", "a", "r+") is EACCES, as CRuby's */
 static void sio_mode_check(int frozen, const char *mode) {
+  if (mode) sp_StringIO_check_mode(NULL, mode);
   if (frozen && mode && (mode[0] == 'w' || mode[0] == 'a' || strchr(mode, '+')))
     sp_raise_cls("Errno::EACCES", "Permission denied");
 }
@@ -217,7 +244,6 @@ sp_StringIO *sp_StringIO_new_si(sp_int cls_id, const char *init, sp_int flags) {
   sio_open_flags(s, init, flags);
   return s;
 }
-const char *sp_poly_class_name(sp_RbVal v);   /* the runtime's: a boxed object's class name */
 static const char *sio_src_name(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return "nil";
   if (v.tag == SP_TAG_BOOL) return v.v.b ? "true" : "false";
@@ -277,6 +303,7 @@ static SioMode sio_mode_of(sp_RbVal pos, sp_RbVal kw) {
   else if (sp_rbval_is_string(km)) {
     /* (the access letters alone: r, w or a, and a +) */
     const char *m = sp_rbval_string_bytes(km);
+    sp_StringIO_check_mode(NULL, m);
     size_t o = 0;
     for (const char *p = m; *p && *p != ':' && o + 1 < sizeof r.m; p++)
       if (*p != 'b' && *p != 't') r.m[o++] = *p;
@@ -508,7 +535,7 @@ sp_bool sp_StringIO_eof_p(sp_StringIO *s) { sio_check_read(s); sio_sync(s); retu
    (File#truncate's shape); a negative n is CRuby's Errno::EINVAL */
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) {
   SP_GC_ROOT(s);
-  if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument");
+  if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument - negative length");
   sio_check_write(s);
   if (!sio_trylock(s)) sio_lock_wait(s);
   sio_sync(s);
@@ -1080,12 +1107,7 @@ sp_String *sp_StringIO_string_h(sp_StringIO *s) {SP_GC_ROOT(s);
    takes one first, so that the bytes are shared too. */
 sp_StringIO *sp_StringIO_dup(sp_StringIO *s) {SP_GC_ROOT(s);
   /* CRuby's initialize_copy checks the frozen state, so a frozen StringIO has no copy */
-  if (sp_gc_is_frozen(s)) {
-    char msg[160];
-    snprintf(msg, sizeof msg, "can't modify frozen %s: #<%s:0x%016lx>", sp_poly_class_name(sp_box_obj(s, (int)s->cls_id)),
-             sp_poly_class_name(sp_box_obj(s, (int)s->cls_id)), (unsigned long)(uintptr_t)s);
-    sp_raise_cls("FrozenError", msg);
-  }
+  if (sp_gc_is_frozen(s)) sio_raise_frozen(s);
   sp_StringIO_string_h(s);
   sio_sync(s);
   sp_StringIO *d = (sp_StringIO *)sp_gc_alloc(sizeof(sp_StringIO), NULL, sp_StringIO_scan_gc);

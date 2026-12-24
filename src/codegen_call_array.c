@@ -220,6 +220,17 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_int _t%d = _t%d + (_t%d - _t%d) / 2;\n", mid, lo, hi, lo);
   if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid, live);
+  else if (block_rest_name(c, block) && *block_rest_name(c, block)) {
+    /* (a rest, `|*v|`, takes the probed element as the one value: bound to nothing, its reads were nil) */
+    Buf eb = {0};
+    char an[24], ix[24]; snprintf(an, sizeof an, "_t%d", trecv); snprintf(ix, sizeof ix, "_t%d", mid);
+    if (live) buf_printf(&eb, "sp_poly_arr_get(%s, %s)", an, ix);
+    else emit_elem_boxed_text(c, recv, rt, an, ix, &eb);
+    Buf vals = {0};
+    buf_printf(&vals, "sp_yielded_args(0, %s)", eb.p ? eb.p : "sp_box_nil()");
+    emit_boxed_step_binds(c, block, vals.p, g_pre, g_indent + 1, 0);
+    free(eb.p); free(vals.p);
+  }
 
   /* A next can supply a different kind than the tail. Keep such answers
      and nullable numbers boxed for the Enumerator's Ruby comparison rules. */
@@ -1872,16 +1883,15 @@ int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const char *k = array_kind(rt);
   if (rt == TY_POLY_ARRAY) {
-    /* count truthy elements; a poly element may be nil/false */
-    int t = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
-    buf_printf(b, "; sp_int _t%d = 0; for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
-                  " if (sp_poly_truthy(sp_PolyArray_get(_t%d, _t%d))) _t%d++;",
-               tn, ti, ti, t, ti, t, ti, tn);
-    buf_puts(b, " (");
-    if (qa->kind == QK_ALL) buf_printf(b, "_t%d == sp_PolyArray_length(_t%d)", tn, t);
-    else buf_printf(b, "_t%d %s", tn, qa->cmp_op);
-    buf_puts(b, "); })");
+    if (qa->kind == QK_ALL) {
+      buf_puts(b, "sp_PolyArray_all_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    } else if (qa->kind == QK_ANY) {
+      buf_puts(b, "sp_PolyArray_any_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    } else if (qa->kind == QK_NONE) {
+      buf_puts(b, "(!sp_PolyArray_any_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");
+    } else {
+      buf_puts(b, "sp_PolyArray_one_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    }
     return 1;
   }
   /* scalar-element arrays never hold false: predicate is length-based.
@@ -3590,12 +3600,14 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
     v->range_receiver = rng;
     /* (a Range subclass instance is its Range boxed, whose call opens its
        own faces: the face here only keeps the receiver's kind) */
+    /* (asked before the face: clamp's reads the receiver's own class) */
+    int selfres = comp_arysub_self_result(c, id, hash);
     v->vr = view_push_typed_face(c, recv, k, rng);
     /* a call that answers its receiver: the Array emitter's answer -- the
        Array itself, or boxed where a `!` method answers nil when it
        changed nothing (BOPF_SELF_OR_NIL) -- is turned back into the
        instance below */
-    if (comp_arysub_self_result(c, id, hash)) {
+    if (selfres) {
       v->nat = (comp_arysub_answer(c, id, hash) & BOPF_SELF_OR_NIL) || k == TY_POLY ? TY_POLY : k;
       v->vi = view_push(c, id, v->nat);
     }

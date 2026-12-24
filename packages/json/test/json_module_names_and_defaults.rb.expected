@@ -1,0 +1,44 @@
+[1]
+"[1,null]"
+"{\"a\":1}"
+"[\n  1\n]"
+true
+{"a" => [1]}
+"[\n  1\n]"
+true
+Infinity
+-Infinity
+"json_class"
+"kind"
+true
+3
+{"json_class" => "Point", "x" => 3}
+4
+{max_nesting: false, allow_nan: true}
+"[1,NaN]"
+"[[1]]"
+"[\n 1\n]"
+{allow_nan: false, indent: " ", array_nl: "\n"}
+Infinity not allowed in JSON
+"{\"a\": [1]}"
+{allow_nan: true, allow_blank: true, create_additions: nil}
+{max_nesting: false, allow_nan: true, allow_blank: true, create_additions: true}
+{a: 1}
+nil
+{"a" => 1}
+5
+[1,NaN]
+1
+"a"
+nil
+nil
+nil
+{
+  "a": [
+    1
+  ]
+}
+nil
+"[2]"
+"[]"
+"null"

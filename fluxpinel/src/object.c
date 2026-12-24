@@ -4516,6 +4516,7 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
   if (argc == 2) {
     body = argv[1];
     if (fx_is_method_value(body)) return fx_define_from_method(k, singleton, vis, name, (const FxMethodValue *)body.v.p);
+    body = fx_proc_in(body);
     if (!fx_is_proc(body)) {
       const char *cls = sp_poly_class_name(body);
       sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Proc/Method/UnboundMethod)", cls));

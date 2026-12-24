@@ -1120,6 +1120,17 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  done; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/writers_kind.rb -c --no-line-map --ext-init Init_ext_writers \
+	      --ext-class all -o "$$tmp/k.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class writer emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/writers_kind_host.c "$$tmp/k.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wkhost" 2>"$$tmp/cc.err"; then \
+	    for gc in 0 1; do \
+	      if [ $$gc = 1 ]; then SPINEL_GC_STRESS=1 "$$tmp/wkhost" > "$$tmp/out" 2>&1; rc=$$?; else "$$tmp/wkhost" > "$$tmp/out" 2>&1; rc=$$?; fi; \
+	      cmp -s "$$tmp/out" test/ext/expected_writers_kind && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class writer host output mismatch, GC stress $$gc, or status $$rc)"; diff -u test/ext/expected_writers_kind "$$tmp/out" || true; ok=0; }; \
+	    done; \
+	  else echo "ext-test: FAIL (--ext-class writer host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/dup_leaf.rb -c --no-line-map --ext-init Init_ext_dup \
 	      --ext-entry ExtDup.go --ext-class ExtDupB::Base -o "$$tmp/d.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class path emission with two classes of one leaf name)"; ok=0; \
@@ -1656,6 +1667,12 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (string_split_local_each_rescue_modifier_retry compiled)"; ok=0; \
 	else grep -q "unsupported retry (outside rescue)" "$$tmp/r.out" || \
 	  { echo "reject-test: FAIL (string_split_local_each_rescue_modifier_retry rejected without saying why)"; head -5 "$$tmp/r.out"; ok=0; }; fi; \
+	t=test/reject/ffi_struct_header_path.rb; \
+	if $(SPINEL) "$$t" -c -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1 || ! grep -q 'relative C header' "$$tmp/r.out"; then \
+	  echo "reject-test: FAIL (ffi_struct header path)"; head -5 "$$tmp/r.out"; ok=0; fi; \
+	t=test/reject/ffi_struct_header_type.rb; \
+	if $(SPINEL) "$$t" -o "$$tmp/fsh" >"$$tmp/r.out" 2>&1 || ! grep -q 'ffi_struct div_t.rem type mismatch' "$$tmp/r.out"; then \
+	  echo "reject-test: FAIL (ffi_struct field mismatch)"; head -5 "$$tmp/r.out"; ok=0; fi; \
 	t=test/reject/ffi_source_undeclared_call.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsu" >"$$tmp/r.out" 2>&1; then \
 	  echo "reject-test: FAIL (an ffi_source call to an undeclared function built)"; ok=0; \
@@ -1865,7 +1882,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/method_of_package_native_func.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mn.c" >"$$tmp/mn.out" 2>&1; then \
 	  echo "reject-test: FAIL (a Method of a package native_func compiled)"; ok=0; \
-	else grep -q "Base64.method(:strict_decode64) is not supported: a Method object of a package's native function" "$$tmp/mn.out" || \
+	else grep -q "Hasher.method(:hexdigest) is not supported: a Method object of a package's native function" "$$tmp/mn.out" || \
 	  { echo "reject-test: FAIL (a Method of a package native_func refused without saying why)"; sed -n 1,5p "$$tmp/mn.out"; ok=0; }; fi; \
 	for t in test/reject/compare_by_identity_chained*.rb; do \
 	  if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cbi.c" >"$$tmp/cbi.out" 2>&1; then \

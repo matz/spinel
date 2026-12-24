@@ -1,0 +1,20 @@
+true
+false
+true
+false
+false
+true
+[:in_run_block, :ran]
+[true, false, false, true]
+false
+false
+false
+false
+true
+false
+true
+false
+true
+NoMethodError
+1
+4

@@ -61,6 +61,8 @@ const char *sp_proc_inspect(sp_Proc *p) {SP_GC_ROOT(p);
   return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
                     (unsigned long long)(uintptr_t)p));
 }
+/* Proc#to_s: inspect's String, or nil's "" for an absent block */
+const char *sp_proc_to_s(sp_Proc *p) { return p ? sp_proc_inspect(p) : SPL(""); }
 /* A curried Proc keeps its target's lambda-ness (#3052), as Proc#inspect
    shows it */
 const char *sp_curry_inspect(sp_Curry *c) {SP_GC_ROOT(c);

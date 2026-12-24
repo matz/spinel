@@ -1,0 +1,15 @@
+["a", "a%t", nil, nil]
+["a ", "a%t", {}, {}]
+["ab", "a%tb", {}, {}]
+["a \n b", "a%nb", {}, {}]
+["a", "a ", {}, {}]
+["", "%t", nil, nil]
+["", "%n", nil, nil]
+["", " ", {}, {}]
+["x", "%t", {leftover: "x"}, {leftover: "x"}]
+["a1", "a%n%d", {mday: 1}, {mday: 1}]
+["2001-02-03", "%F%t", nil, nil]
+["2001-02-03\n", "%F%n", {year: 2001, mon: 2, mday: 3}, {year: 2001, mon: 2, mday: 3}]
+["2001-02-03", "%F ", {year: 2001, mon: 2, mday: 3}, {year: 2001, mon: 2, mday: 3}]
+invalid date
+2001-02-03

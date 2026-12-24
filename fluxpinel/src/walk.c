@@ -1120,6 +1120,26 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
   }
 }
 
+static sp_RbVal fx_native_block_step(void *ctx, int argc, sp_RbVal *argv);
+
+/* The self of the next call of the Proc p of compiled code: instance_exec,
+   instance_eval and a body of define_method (lambda is 1) run a Proc with
+   another self. The compiler marks a Proc that can take one (ie_cls), and
+   the runtime binds it (sp_ie_bind). A Proc with no mark reads its self
+   as compiled, and nothing tells whether it reads one, so the call
+   raises: the answer on the old self is not that of CRuby. Compiled code
+   reads the ivars of an object of the kernel only: no other self has
+   them where it looks (an object or a class of the walker, a value of a
+   builtin class). Such a self raises too, but for a Proc that reads no
+   self (ie_cls -3). */
+static void fx_native_block_bind(sp_Proc *p, sp_RbVal self, int lambda) {
+  if (!p->ie_cls || (p->ie_cls != -3 && !fx_is_kernel_object(self)))
+    sp_raise_cls("NotImplementedError", "a Proc of compiled code does not run with another self "
+                                        "(instance_exec, instance_eval, define_method)");
+  if (lambda) sp_ie_bind_lambda(p, self);
+  else sp_ie_bind(p, self);
+}
+
 /* Calls a block with the arguments. A next ends the block call; a break
    ends the call that passed the block; a return ends the method that
    holds the block, or the lambda. strict is set for Proc#call. self
@@ -1136,7 +1156,10 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
 static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                                FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                                const FxEntry *at, unsigned gen) {
-  if (b->cfn) return b->cfn(b->ctx, argc, argv);
+  if (b->cfn) {
+    if (self && b->cfn == fx_native_block_step) fx_native_block_bind((sp_Proc *)b->ctx, *self, m != NULL);
+    return b->cfn(b->ctx, argc, argv);
+  }
   if (!b->node) {
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
     if (argc == 1) L.kwhash = NULL;
@@ -1388,8 +1411,19 @@ static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int argc,
   return fx_yield_in(b, argc, argv, 0, r, definee, sdefs, NULL, mblk);
 }
 
-static int fx_is_proc(sp_RbVal v) {
+static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args);
+
+/* Any Proc: one of the walker, or one that compiled code made. */
+static int fx_is_rt_proc(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p;
+}
+
+/* A Proc of the walker (FxProc): its fn is fx_proc_fn and it is its own
+   cap. A Proc that compiled code made has no FxBlock, and neither has a
+   dup that the runtime made of a Proc of the walker (sp_proc_dup).
+   fx_proc_in gives the Proc of the walker for those. */
+static int fx_is_proc(sp_RbVal v) {
+  return fx_is_rt_proc(v) && ((sp_Proc *)v.v.p)->fn == (void *)fx_proc_fn && ((sp_Proc *)v.v.p)->cap == v.v.p;
 }
 
 /* A block of native code as a block of the walker (ctx is its Proc of the
@@ -1551,6 +1585,37 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   return sp_box_obj(p, SP_BUILTIN_PROC);
 }
 
+#ifdef FX_KERNEL
+static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args);
+static FxProc *fx_extm_block_proc(void *cap);
+#endif
+
+/* The Proc of the walker for the Proc v, at the place that uses v as one
+   (a method of Proc, `&v`, a body of define_method). A value that is no
+   Proc comes back as it is. A Proc that compiled code made comes from a
+   compiled method, also inside an Array or a Hash, so no boundary sees
+   all of them.
+   - A dup that the runtime made of a Proc of the walker: a dup of the
+     walker with the same block.
+   - The Proc that carried a block of the script into a compiled method
+     (fx_extm_invoke_block): the Proc of that block.
+   - Any other Proc: a Proc of the walker whose block calls it
+     (fx_native_block_step). Each call here makes one of its own. */
+static sp_RbVal fx_proc_in(sp_RbVal v) {
+  if (!fx_is_rt_proc(v) || fx_is_proc(v)) return v;
+  sp_Proc *p = (sp_Proc *)v.v.p;
+  SP_GC_ROOT(p);
+  if (p->fn == (void *)fx_proc_fn) return sp_box_obj(fx_proc_dup((FxProc *)p->cap), SP_BUILTIN_PROC);
+#ifdef FX_KERNEL
+  if (p->fn == (void *)fx_extm_block_fn) return sp_box_obj(fx_extm_block_proc(p->cap), SP_BUILTIN_PROC);
+#endif
+  FxBlock cb = { .cfn = fx_native_block_step, .ctx = p, .lambda = p->lambda_p ? 1 : 0 };
+  sp_RbVal w = fx_block_proc(&cb);
+  /* Proc#== of the runtime takes the two for one, as a dup and its origin */
+  ((sp_Proc *)w.v.p)->origin = sp_proc_root(p);
+  return w;
+}
+
 /* The block that a call passes: a block literal (into *lit), `&expr` or
    `&`. *holder roots the Proc of `&expr`. Answers NULL for no block, and
    also when a jump is pending. */
@@ -1573,7 +1638,10 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
     *lit = (FxBlock){ .sym = (sp_sym)v.v.i, .lambda = 1 };
     return lit;
   }
-  if (fx_is_proc(v)) return &((FxProc *)v.v.p)->b;
+  if (fx_is_rt_proc(v)) {
+    *holder = v = fx_proc_in(v);
+    return &((FxProc *)v.v.p)->b;
+  }
   if (fx_is_method_value(v)) return fx_method_value_block(v);
   /* any other value: the Proc that its to_proc answers, as CRuby asks
      for it. A to_proc of the program is called; a value with none is a
@@ -1582,6 +1650,7 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
   if (fx_find_method(fx_lookup_class(v), fx_name_sym("to_proc")) || fx_is_hash(v)) {
     sp_RbVal pv = fx_send(v, "to_proc", 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
+    pv = fx_proc_in(pv);
     if (!fx_is_proc(pv))
       sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Proc (%s#to_proc gives %s)", fx_class_of(v)->name,
                                            fx_class_of(v)->name, fx_class_of(pv)->name));
@@ -2309,10 +2378,12 @@ static sp_RbVal fx_trap(int argc, sp_RbVal *argv, const FxBlock *blk) {
   } else if (argc == 1) {
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
   }
-  if (fx_is_proc(h) && ((sp_Proc *)h.v.p)->fn != (void *)fx_trap_fn)
+  /* fx_trap_fn yields to the block of a Proc of the walker */
+  h = fx_proc_in(h);
+  if (fx_is_rt_proc(h) && ((sp_Proc *)h.v.p)->fn != (void *)fx_trap_fn)
     h = sp_box_proc(sp_proc_new((void *)fx_trap_fn, h.v.p, sp_bm_cap_scan));
   sp_RbVal prev = sp_signal_trap(argv[0], h);
-  if (fx_is_proc(prev) && ((sp_Proc *)prev.v.p)->fn == (void *)fx_trap_fn)
+  if (fx_is_rt_proc(prev) && ((sp_Proc *)prev.v.p)->fn == (void *)fx_trap_fn)
     prev = sp_box_proc(((sp_Proc *)prev.v.p)->cap);
   return prev;
 }
@@ -2640,6 +2711,7 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
   return h;
 }
 
+static int fx_builtin_above(const char *cls, const char *name);
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder);
 
@@ -2774,6 +2846,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   }
   /* the [] that the program gives to Array itself has none above it */
   if (sk && sk->cls_id < 0 && !strcmp(name, "[]") && !strcmp(sk->name, "Array") && !m->owner->is_module)
+    return fx_super_missing(f->self, name, argc, argv, blk);
+  /* a method that the program gives to a builtin class is in the place of the builtin one, so a super goes on past
+     the class */
+  if (!m->single && !m->owner->is_module && m->owner->cls_id < FX_CLS_BASE && !m->owner->singleton &&
+      m->owner != L.object && !fx_super_has(f, name) && !fx_builtin_above(m->owner->name, name))
     return fx_super_missing(f->self, name, argc, argv, blk);
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
   /* an object of the program: the defaults of Object, which do not call
@@ -4807,6 +4884,9 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk) {
   const int rescue_sp = sp_rescue_sp;
   sp_catch_check_depth();
   const int top = sp_catch_top;
+  /* a throw out of a method of the kernel leaves the break scope of its
+     call (fx_extm_invoke_landed): the landing drops the scopes above */
+  const int brk_top = sp_brk_top;
   sp_catch_tag[top] = sp_catch_tag_of(tag, &sp_catch_tag_kind[top]);
   sp_catch_val[top] = sp_box_nil();
   sp_catch_exc_top[top] = sp_exc_top;
@@ -4825,6 +4905,7 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk) {
      lock is back: a lock can park and collect. */
   fx_lock_set_depth(lockmark);
   sp_catch_top = top;
+  sp_brk_top = brk_top;
   fx_fs()->depth = depth;
   L.ctl = FX_CTL_NONE;
   L.kwhash = NULL;

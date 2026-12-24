@@ -1126,6 +1126,10 @@ int builtin_enumerable_arity(const char *m, int *out) {
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }
   return 0;
 }
+const char *builtin_enumerable_arity_name(int i) {
+  int n = (int)(sizeof(sp_enumerable_arity_tbl) / sizeof(sp_enumerable_arity_tbl[0])) - 1;
+  return (i >= 0 && i < n) ? sp_enumerable_arity_tbl[i].m : NULL;
+}
 
 /* Enumerable's own methods on a builtin class that includes it and does
    not define the name itself: an Array's inject, group_by and to_set, a
@@ -1915,6 +1919,21 @@ static int bmt_class_side(const BuiltinMethodTable *t, const char *m, unsigned m
   return k && bmt_ancestors_have(k, m, 0, must, 1, NULL, NULL) > 0;
 }
 /* See builtin_names.h. */
+int builtin_method_lib_ok(const char *cls, const char *name, const char *feature) {
+  const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;
+  if (!t) return 1;
+  unsigned libs = 0, fbit = 0;
+  for (unsigned i = 0; i < sizeof BMT_LIBS / sizeof *BMT_LIBS; i++) {
+    libs |= 2u << i;
+    if (feature && sp_streq(BMT_LIBS[i], feature)) fbit = 2u << i;
+  }
+  /* (the core's, or the feature's library's: its row answers where CRuby has the method) */
+  if ((t->flags & 1) && bmt_ancestors_have(t, name, 0, 1, 0, NULL, NULL) > 0) return 1;
+  if (fbit && bmt_ancestors_have(t, name, 0, 1 | fbit, 0, NULL, NULL) > 0) return 1;
+  /* a method only a library gives, and not the row's own */
+  return bmt_ancestors_have(t, name, 0, libs, 0, NULL, NULL) > 0 ? 0 : 1;
+}
+/* See builtin_names.h. */
 int builtin_method_table_has(const char *cls) {
   return cls && bmt_find(cls) != NULL;
 }
@@ -2085,6 +2104,17 @@ int builtin_owns_instance_method(const char *cls, const char *m) {
   if (!t || !m || !(t->flags & must)) return 0;
   const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
   return s && s->has && (!must || (s->flags & must));
+}
+/* See builtin_names.h. */
+int builtin_core_method_name(const char *m) {
+  if (!bmt_ht_built) bmt_tables_init();
+  if (!m) return 0;
+  unsigned h = sp_strhash(m);
+  for (size_t i = 0; i < sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES; i++) {
+    const BmtMemSlot *s = bmt_mem_find(&BUILTIN_METHOD_TABLES[i], 0, m, h);
+    if (s && s->has && (!s->flags || (s->flags & 1))) return 1;
+  }
+  return 0;
 }
 /* Does builtin class or module cls own public instance method m itself, in a library the program has? */
 int builtin_owns_public_instance_method(const char *cls, const char *m) {
@@ -2569,6 +2599,8 @@ int builtin_method_takes_keywords(const char *owner, const char *m) {
 }
 /* See builtin_names.h. */
 int builtin_method_hands_keywords(const char *owner, const char *m) {
+  /* (Exception's two read theirs from a rest, which the parameters do not name) */
+  if (owner && sp_streq(owner, "Exception") && m && (sp_streq(m, "detailed_message") || sp_streq(m, "full_message"))) return 1;
   return builtin_method_takes_keywords(owner, m) || is_send_family(m);
 }
 /* See builtin_names.h. */
@@ -3141,6 +3173,11 @@ int builtin_cmethod_name_any(const char *name) {
   if (!bi_spec_ready) bi_spec_init();
   return sp_strset_has(&bi_cspec_all_mset, name);
 }
+/* See builtin_names.h. */
+int builtin_name_answered_any(const char *name) {
+  return name && (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
+                  builtin_cmethod_name_any(name));
+}
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud) {
   if (!cls || !fn) return;
   if (!bi_spec_ready) bi_spec_init();
@@ -3367,6 +3404,19 @@ static const LowerRow lower_rows[] = {
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "TCPServer", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "TCPSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UDPSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UNIXServer", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UNIXSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
   /* File.foreach(path).first(n): the first n lines, read one at a time */
   { LR_FOREACH_FIRST, "first", LR_RECV_CALL, "foreach", "File", NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS,
     1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, "__sp_foreach_first", "builtins/file_foreach_first" },
@@ -3879,6 +3929,18 @@ const char *kernel_fn_too_few(const char *m, int argc) {
     if (sp_streq(m, kernel_fn_counts[i].name)) return argc < kernel_fn_counts[i].min ? kernel_fn_counts[i].expected : NULL;
   return NULL;
 }
+/* ...or where argc is not a count it takes, too many as well: the last number of `expected` ("1..4", "1") is the
+   most, and none ("1+") no limit */
+const char *kernel_fn_miscounted(const char *m, int argc) {
+  const char *few = kernel_fn_too_few(m, argc);
+  if (few) return few;
+  for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++) {
+    if (!sp_streq(m, kernel_fn_counts[i].name)) continue;
+    const char *e = kernel_fn_counts[i].expected, *dots = strstr(e, "..");
+    return !strchr(e, '+') && argc > atoi(dots ? dots + 2 : e) ? e : NULL;
+  }
+  return NULL;
+}
 /* The i-th name kernel_fn_too_few holds, NULL past the last */
 const char *kernel_fn_counted_at(int i) {
   return i >= 0 && (size_t)i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0] ? kernel_fn_counts[i].name : NULL;
@@ -4282,5 +4344,55 @@ int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
   if (sp_streq(name, "each_with_object")) return 1;
   if (sp_streq(name, "each_slice") || sp_streq(name, "each_cons"))
     return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
+  return 0;
+}
+
+/* The constants CRuby 4.0 holds under a builtin class or module (`constants(false)`, recursively, with etc,
+   stringio, strscan, socket, io/console, fcntl and digest required, Linux's File::Constants and GMP_VERSION), in byte order;
+   Errno's and the encodings' which encoding_const_name has are left out, and the platform families are matched by their prefix below */
+static const char *const cruby_scoped_consts[] = {
+  "AFTER_OUTPUT", "ALT_SEPARATOR", "APPEND", "AbstractSyntaxTree", "AccessError", "AllocationError", "AncillaryData",
+  "ArithmeticSequence", "BIG5_HKSCS_2008", "BIG_ENDIAN", "BINARY", "Backtrace", "Base", "BasicObject",
+  "Big5_HKSCS_2008", "Box", "Buffer", "COPYRIGHT", "CREAT", "CRLF_NEWLINE_DECORATOR", "CR_NEWLINE_DECORATOR", "Chain",
+  "Class", "ClosedError", "CompatibilityError", "ConditionVariable", "ConsoleMode", "Constants", "Converter",
+  "ConverterNotFoundError", "CoreSet", "CsWindows31J", "DEFAULT_PARAMS", "DEFAULT_SIZE", "DESCRIPTION", "DIG", "DIRECT",
+  "DSYNC", "Default", "DomainError", "E", "EAGAINWaitReadable", "EAGAINWaitWritable", "EINPROGRESSWaitReadable",
+  "EINPROGRESSWaitWritable", "ENGINE", "ENGINE_VERSION", "EPSILON", "EWOULDBLOCKWaitReadable",
+  "EWOULDBLOCKWaitWritable", "EXCL", "EXTENDED", "EXTERNAL", "Entry", "Error", "EucCN", "EucJP", "EucJP_ms", "EucKR",
+  "EucTW", "FIXEDENCODING", "FNM_CASEFOLD", "FNM_DOTMATCH", "FNM_EXTGLOB", "FNM_NOESCAPE", "FNM_PATHNAME",
+  "FNM_SHORTNAME", "FNM_SYSCASE", "Formatter", "GID", "GMP_VERSION", "Generator", "Group", "HOST_ENDIAN", "I",
+  "IFNAMSIZ", "IF_NAMESIZE", "IGNORECASE", "INET6_ADDRSTRLEN", "INET_ADDRSTRLEN", "INFINITY", "INSTRUCTION_NAMES",
+  "INTERNAL", "INTERNAL_CONSTANTS", "INVALID_MASK", "INVALID_REPLACE", "Id", "Ifaddr", "Instance",
+  "InstructionSequence", "InvalidByteSequenceError", "InvalidatedError", "IsolationError", "LF_NEWLINE_DECORATOR",
+  "LITTLE_ENDIAN", "LOCAL_PEERCRED", "LOCKED", "Lazy", "Loader", "Location", "LockedError", "MAJOR_VERSION", "MANT_DIG",
+  "MAPPED", "MAX", "MAX_10_EXP", "MAX_EXP", "MAX_LENGTH", "MCAST_BLOCK_SOURCE", "MCAST_EXCLUDE", "MCAST_INCLUDE",
+  "MCAST_JOIN_GROUP", "MCAST_JOIN_SOURCE_GROUP", "MCAST_LEAVE_GROUP", "MCAST_LEAVE_SOURCE_GROUP",
+  "MCAST_UNBLOCK_SOURCE", "MIN", "MINOR_VERSION", "MIN_10_EXP", "MIN_EXP", "MULTILINE", "MacCentEuro", "MacCroatian",
+  "MacCyrillic", "MacGreek", "MacIceland", "MacRoman", "MacRomania", "MacThai", "MacTurkish", "MacUkraine", "MaskError",
+  "MovedError", "MovedObject", "Mutex", "NAN", "NETWORK_ENDIAN", "NOATIME", "NOCTTY", "NOENCODING", "NOFOLLOW",
+  "NONBLOCK", "NULL", "Node", "OPTS", "Option", "PAGE_SIZE", "PARTIAL_INPUT", "PATCHLEVEL", "PATH_SEPARATOR", "PI",
+  "PLATFORM", "PRIORITY", "PRIVATE", "Passwd", "Port", "Producer", "Product", "Profiler", "Queue", "RADIX", "RDONLY",
+  "RDWR", "READABLE", "READONLY", "RELEASE_DATE", "REQUIRE_MUTEX", "REVISION", "RSYNC", "RemoteError",
+  "ResolutionError", "SEPARATOR", "SEPARATOR_PAT", "SHARED", "SHARE_DELETE", "SOMAXCONN", "SYNC", "Separator",
+  "SizedQueue", "Stat", "Stateless_ISO_2022_JP", "Stateless_ISO_2022_JP_KDDI", "Status", "Sys", "TMPFILE", "TRUNC",
+  "TimeoutError", "Tms", "UDPSource", "UID", "UNDEF_HEX_CHARREF", "UNDEF_MASK", "UNDEF_REPLACE", "UNICODE_VERSION",
+  "UNIVERSAL_NEWLINE_DECORATOR", "UndefinedConversionError", "UnsafeError", "VERSION", "Version", "WNOHANG", "WRITABLE",
+  "WRONLY", "WUNTRACED", "WaitReadable", "WaitWritable", "Waiter", "WeakKeyMap", "WeakMap",
+  "XML_ATTR_CONTENT_DECORATOR", "XML_ATTR_QUOTE_DECORATOR", "XML_TEXT_DECORATOR", "YJIT", "Yielder", "ZJIT",
+};
+int is_cruby_scoped_const(const char *nm) {
+  static const char *const families[] = { "AF", "PF", "SO", "SOL", "IP", "IPV6", "IPPROTO", "IPPORT", "TCP", "UDP",
+    "MSG", "SOCK", "SCM", "INADDR", "IN6ADDR", "SHUT", "AI", "NI", "EAI", "IFF", "LOCK", "SEEK", "O", "F", "FD",
+    "CLOCK", "RLIMIT", "RLIM", "PRIO", "SC", "PC", "CS", "LOG", NULL };
+  const char *us = strchr(nm, '_');
+  for (int i = 0; us && families[i]; i++)
+    if (strlen(families[i]) == (size_t)(us - nm) && !strncmp(nm, families[i], (size_t)(us - nm))) return 1;
+  int lo = 0, hi = (int)(sizeof cruby_scoped_consts / sizeof *cruby_scoped_consts) - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2, d = strcmp(nm, cruby_scoped_consts[mid]);
+    if (!d) return 1;
+    if (d < 0) hi = mid - 1;
+    else lo = mid + 1;
+  }
   return 0;
 }

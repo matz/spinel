@@ -1,0 +1,14 @@
+true
+true
+["constant", "constant", nil]
+true
+true
+true
+true
+:lock
+:other
+true
+Errno::ENOENT
+71
+[71, 75, 78]
+:inner

@@ -18,7 +18,25 @@
 #include "value_pos.h"
 #include <ctype.h>
 
-/* A native binding's :float, :bool or :string? argument from a value of any
+/* Is an argument's static class one an :int or :string parameter refuses at
+   run time? The implicit conversion of its box raises CRuby's TypeError where
+   the call runs (`io.seek("1")`, `io.string = 1`); a Symbol went into an :int
+   as its id. A class with the conversion of its own, and what the typed-slot
+   emitters convert, stay theirs. */
+static int native_arg_boxes(Compiler *c, const char *spec, int node) {
+  TyKind want = ffi_spec_to_ty(spec);
+  int is_int = sp_streq(spec, "int"), is_str = sp_streq(spec, "string");
+  Repr r = repr_of(c, node);
+  TyKind got = r.as_ty;
+  if ((!is_int && !is_str) || r.untyped || r.kind == RK_BOXED || nt_kind(c->nt, node) == NK_SplatNode ||
+      ty_is_nil_void_or_unknown(got) || got == TY_POLY) return 0;
+  if (is_int ? got == TY_INT || got == TY_BOOL || got == TY_BIGINT || ty_is_numeric(got) || got == TY_RATIONAL || got == TY_COMPLEX
+             : ty_is_string(got)) return 0;
+  return obj_conv_method(c, node, got, is_str ? "to_str" : "to_int", want, NULL) < 0;
+}
+
+/* A native binding's :int or :string argument of a class the parameter refuses
+   (native_arg_boxes), or its :float, :bool or :string? argument from a value of any
    representation, as emit_ffi_num_arg converts an ffi_func's: a boxed value
    is converted and checked, nil raises the TypeError the other specs raise
    (a :string? takes it as NULL). A boxed value went in raw before and the C
@@ -26,6 +44,12 @@
    spec, which the caller emits as before. */
 int emit_native_value_arg(Compiler *c, const char *spec, int node, Buf *b) {
   if (!spec) return 0;
+  if (native_arg_boxes(c, spec, node)) {
+    buf_puts(b, ffi_spec_to_ty(spec) == TY_INT ? "sp_poly_arg_int_chk(" : "sp_poly_arg_str_chk(");
+    emit_boxed(c, node, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   Repr ar = repr_of(c, node);
   TyKind at = ar.as_ty;
   if (sp_streq(spec, "float") || sp_streq(spec, "double")) {
@@ -63,6 +87,7 @@ void native_arg_check(Compiler *c, int id, const char *what, NativeMethod *m,
     Repr gr = repr_of(c, argv[ai]);
     TyKind got = gr.as_ty;
     if (want == TY_UNKNOWN || gr.untyped || got == TY_POLY || got == TY_NIL) continue;
+    if (native_arg_boxes(c, spec, argv[ai])) continue;
     /* a machine scalar needs a machine scalar, and a C string needs a string:
        everything else at this boundary is a pointer of some other shape */
     int want_scalar = (want == TY_INT || want == TY_FLOAT || want == TY_BOOL);
@@ -137,6 +162,7 @@ static int emit_native_share_ctor(Compiler *c, int id, int ci, const NativeMetho
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     if (ai == 0) buf_puts(b, hb.p);
+    else if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (ffi_spec_to_ty(m->args[ai]) == TY_STRING) emit_str_expr(c, argv[ai], b);
     else emit_expr(c, argv[ai], b);
   }
@@ -156,6 +182,9 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
   if (m->kind != 0 || !(m->share & NSH_KEEPS) || !m->share_csym || m->rest || m->nargs != 1 ||
       argc != 1)
     return 0;
+  /* (an argument that is no String, one with a #to_str among them, has no handle) */
+  Repr ar = repr_of(c, argv[0]);
+  if (ar.kind != RK_BOXED && !ar.untyped && !ty_is_nil_void_or_unknown(ar.as_ty) && !ty_is_string(ar.as_ty)) return 0;
   int shr = native_assign_keeps(c, id) != NULL;
   Buf hb; memset(&hb, 0, sizeof hb);
   buf_printf(&hb, "%s(", m->share_csym);
@@ -244,7 +273,35 @@ int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax) {
    boxed value that may hold one (#2638). */
 static int time_sec_fractional(Compiler *c, int node) {
   Repr r = repr_of(c, node);
-  return r.as_ty == TY_RATIONAL || r.as_ty == TY_FLOAT || r.as_ty == TY_POLY;
+  return r.as_ty == TY_RATIONAL || r.as_ty == TY_FLOAT || r.as_ty == TY_POLY || time_num_boxed(c, node);
+}
+
+/* Is it an object of the program's, not a Time's subclass, in a program where
+   one may have a #to_r or a #to_int? */
+int time_num_object(Compiler *c, int node) {
+  TyKind t = repr_of(c, node).as_ty;
+  return c->uses_time_conv && ty_is_object(t) && !comp_ty_is_timesub(c, t);
+}
+/* Is this count of seconds or of a smaller unit read boxed at run time: a
+   boxed value, or an object of the program's that may have a #to_r? */
+int time_num_boxed(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return r.kind == RK_BOXED || time_num_object(c, node);
+}
+/* ...and its boxed text, an object as the number it converts to */
+void emit_time_num_boxed(Compiler *c, int node, Buf *b) {
+  if (c->uses_time_conv) buf_puts(b, "sp_time_num_v(");
+  emit_boxed(c, node, b);
+  if (c->uses_time_conv) buf_puts(b, ")");
+}
+/* Time.at's seconds beside another argument, as a Time */
+void emit_time_at_sec(Compiler *c, int node, Buf *b) {
+  TyKind st = repr_as_ty(c, node);
+  if (st == TY_TIME) { emit_expr(c, node, b); return; }
+  if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, node, b); }
+  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_poly("); emit_time_num_boxed(c, node, b); }
+  else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, node, b); }
+  buf_puts(b, ")");
 }
 
 /* A fractional seconds field as the whole seconds a civil constructor takes,
@@ -252,7 +309,7 @@ static int time_sec_fractional(Compiler *c, int node) {
 static void emit_time_sec_whole(Compiler *c, int node, int ts, Buf *b) {
   Repr r = repr_of(c, node);
   if (r.as_ty == TY_RATIONAL) { buf_puts(b, "sp_time_sec_split_r("); emit_expr(c, node, b); }
-  else if (r.kind == RK_BOXED) { buf_puts(b, "sp_poly_time_sec_split("); emit_boxed(c, node, b); }
+  else if (time_num_boxed(c, node)) { buf_puts(b, "sp_poly_time_sec_split("); emit_time_num_boxed(c, node, b); }
   else { buf_puts(b, "sp_time_sec_split_f("); emit_expr(c, node, b); }
   buf_printf(b, ", &_t%d)", ts);
 }
@@ -515,7 +572,7 @@ else if (argc == 7) {
     Repr utr = repr_of(c, argv[6]);
     TyKind ut = utr.as_ty;
     /* a boxed one is any real number, read through the same float helper */
-    usec_fn = (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec";
+    usec_fn = (ut == TY_FLOAT || ut == TY_RATIONAL || time_num_boxed(c, argv[6])) ? "sp_time_with_usec_v" : "sp_time_with_usec";
     /* (the Time is held rooted while the subsecond, which may allocate --
        a Rational, a box -- is made) */
     ttm = ++g_tmp;
@@ -545,7 +602,7 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
     /* a Float, Rational or boxed count of microseconds is taken exactly
        (sp_time_with_usec_v) */
     TyKind u6 = repr_as_ty(c, argv[6]);
-    if (repr_of(c, argv[6]).kind == RK_BOXED || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_boxed(c, argv[6], b);
+    if (time_num_boxed(c, argv[6]) || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_time_num_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
     if (!is_new) { buf_puts(b, "); })"); return 1; }
   }
@@ -1151,10 +1208,10 @@ void emit_stat_handle_only(int th, const char *name, Buf *b) {
              th, th, th, name, th);
 }
 
-/* The descriptor controls a boxed IO answers, at CRuby's arities: pos= and
+/* The descriptor controls a boxed IO answers, at CRuby's arities: pos=, lineno= and
    flock one argument, sysseek and fcntl one or two, advise one to three. */
 int boxed_desc_control_arity(const char *name, int argc) {
-  if (sp_streq(name, "pos=") || sp_streq(name, "flock")) return argc == 1;
+  if (sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) return argc == 1;
   if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) return argc >= 1 && argc <= 2;
   if (sp_streq(name, "advise")) return argc >= 1 && argc <= 3;
   return 0;
@@ -3698,6 +3755,13 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
     else emit_expr(c, vnode, mv);
   }
   else if (ivt == TY_POLY && repr_of(c, vnode).kind != RK_BOXED) emit_boxed(c, vnode, mv);
+  /* a member another construction gives a Bignum: an Integer is promoted,
+     and a nil stays nil */
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind == RK_BOXED) {
+    buf_puts(mv, "sp_poly_as_bigint_or_nil("); emit_expr(c, vnode, mv); buf_puts(mv, ")");
+  }
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind != RK_BOXED && !repr_of(c, vnode).big &&
+           ty_is_numeric(repr_as_ty(c, vnode))) emit_bigint_operand(c, vnode, mv);
   /* a String member a mutation reaches through another name: the handle */
   else if (ivt_h && repr_of(c, vnode).kind != RK_BOXED)
     emit_strbuf_ivar_store(c, vnode, mv);
@@ -5586,8 +5650,21 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
 
 /* Regexp.new(src [, opts]), and Regexp.compile, its alias: the pattern
    into a temp, its source handed over by length */
+/* The keyword check of `Regexp.new(src, opts, timeout: t)`, written after the
+   positional arguments are held */
+static void emit_regexp_new_kw(Compiler *c, int kw) {
+  if (kw < 0) return;
+  Buf kb; memset(&kb, 0, sizeof kb);
+  emit_boxed(c, kw, &kb);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_check(%s);\n", kb.p);
+  free(kb.p);
+}
+
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
   int tp = ++g_tmp, ts = ++g_tmp;
+  /* the keywords are no options argument */
+  int kw = argc > 1 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[--argc] : -1;
   /* Regexp.new(/re/): copying an existing Regexp reuses its source text and
      options (a second arg is ignored by CRuby in that case). Reading the
      source via sp_re_source avoids treating the pattern pointer as a
@@ -5604,6 +5681,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d));\n",
                tp, ts, ts, ts);
     free(rv.p);
+    emit_regexp_new_kw(c, kw);
     buf_printf(b, "_t%d", tp);
     return;
   }
@@ -5628,6 +5706,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
       emit_root_rbval(g_pre, to, ob.p, "\n");
       free(ob.p);
     }
+    emit_regexp_new_kw(c, kw);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d;\n", tp);
     emit_indent(g_pre, g_indent);
@@ -5657,6 +5736,14 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      the internal flag bits (#3055) */
   Buf flagbuf; memset(&flagbuf, 0, sizeof flagbuf);
   emit_re_opts_flags(c, argc, argv, &flagbuf);
+  if (kw >= 0) {
+    int tf = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d); uint32_t _t%d = %s;\n", ts, tf, flagbuf.p);
+    flagbuf.len = 0;
+    buf_printf(&flagbuf, "_t%d", tf);
+    emit_regexp_new_kw(c, kw);
+  }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s);\n",
              tp, ts, ts, ts, flagbuf.p ? flagbuf.p : "0");

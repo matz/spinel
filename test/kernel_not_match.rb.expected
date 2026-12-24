@@ -1,0 +1,19 @@
+undefined method '=~' for an instance of O
+undefined method '=~' for an instance of Integer
+undefined method '=~' for an instance of Float
+undefined method '=~' for an instance of Array
+undefined method '=~' for an instance of Range
+undefined method '=~' for class String
+undefined method '=~' for an instance of O
+true
+undefined method '=~' for an instance of Integer
+false
+"b"
+true
+nil
+true
+"method"
+"method"
+"expression"
+nil
+nil

@@ -4015,10 +4015,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   } else if (scope == L.object) {
     k = fx_builtin_in(scope, name);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
-  } else if (fx_kernel_cls(scope->cls_id)) {
-    /* A class of the kernel nested in another one is no constant of
-       scope: the kernel names it by its full name, as a read of the
-       constant finds it (fx_const_read). The body reopens that class. */
+  } else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) {
+    /* A builtin class nested in another one (Process::Status), or a class
+       of the kernel, is no constant of scope: it is found by its full name,
+       as a read of the constant finds it (fx_const_read). The body reopens
+       that class. */
     k = fx_builtin_in(scope, name);
   }
   /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
@@ -4029,19 +4030,17 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
      kernel names a nested class by its full name. */
   if (fx_fill && !k && scope != L.object) k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   if (fx_fill && (!k || !fx_kernel_cls(k->cls_id))) return sp_box_nil();
+  /* the superclass is evaluated for a class that is there as well; one that does not match is not refused then */
+  FxClass *super = is_module ? NULL : L.object;
+  if (super_node && !is_module && (!fx_fill || !k)) {
+    sp_RbVal sv = fx_eval(f, super_node);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    super = fx_class_value(sv);
+    if (!super || super->is_module)
+      sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
+                                           super ? "Module" : fx_class_of(sv)->name));
+  }
   if (!k) {
-    FxClass *super = NULL;
-    if (!is_module) {
-      super = L.object;
-      if (super_node) {
-        sp_RbVal sv = fx_eval(f, super_node);
-        if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-        super = fx_class_value(sv);
-        if (!super || super->is_module)
-          sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
-                                               super ? "Module" : fx_class_of(sv)->name));
-      }
-    }
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);
     k = fx_class_new(fx_name_dup(full), is_module, super, scope);
     fx_const_set(scope, name, fx_class_box(k));

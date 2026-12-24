@@ -3260,6 +3260,17 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   /* Exception#cause is the exception being handled when this one was
      raised: one of any class, not its receiver's */
   if (nm && sp_streq(nm, "cause") && argc == 0) cf_add_set(f, v, f->exc_set);
+  /* sock.recvmsg's answer holds the Socket::AncillaryData the runtime made of
+     each control message (LR_RECVMSG) */
+  if (v >= 0 && nm && (sp_streq(nm, "recvmsg") || sp_streq(nm, "recvmsg_nonblock"))) {
+    int ak = comp_class_at_ruby_path(f->c, "Socket::AncillaryData");
+    if (ak >= 0 && ak < f->c->nclasses) {
+      int el = cf_new_el(f);
+      cf_add_set(f, v, cf_bv_nil_set(f, CORE_ARRAY));
+      cf_add_set(f, el, f->own[ak]);
+      cf_store(f, v, el);
+    }
+  }
   /* enum.to_set is Set.new(enum.to_a) once the program has the set package's
      Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
      one of Set's instances, so a poly call on it keeps Set's arms. Read as

@@ -13470,6 +13470,7 @@ sp_bool sp_sockopt_bool(sp_SockOpt *o);
 sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o);
 sp_PolyArray *sp_sock_ip_address_list(void);
 sp_PolyArray *sp_sock_ifaddr_rows(void);
+sp_RbVal sp_sock_cmsg(sp_RbVal q);
 const char *sp_addrinfo_ip_address(sp_Addrinfo *a);
 sp_int sp_addrinfo_ip_port(sp_Addrinfo *a);
 const char *sp_addrinfo_unix_path(sp_Addrinfo *a);

@@ -5596,6 +5596,287 @@ const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
   extern const char *sp_str_inspect(const char *s);
   return sp_sprintf("%s %s>", head, sp_str_inspect(o->data));
 }
+/* ---- Socket::AncillaryData's parts (builtins/socket_ancillary_data.rb) ---- */
+static int sp_cmsg_is_rights(int level, int type);
+static int sp_sock_ip_family(int family) {
+#ifdef AF_INET6
+  if (family == AF_INET6) return 1;
+#endif
+  return family == AF_INET;
+}
+/* A control message's level and type, each an Integer or a name, as CRuby's
+   rsock_level_arg and rsock_cmsg_type_arg read them for the family: another
+   family than IP's knows the SOCKET level alone. */
+void sp_sock_cmsg_ids(int family, sp_RbVal level, sp_RbVal type, sp_int out[2]) {
+  SP_GC_ROOT_RBVAL(level); SP_GC_ROOT_RBVAL(type);
+  int ip = sp_sock_ip_family(family);
+  sp_int l;
+  if (level.tag == SP_TAG_INT || ip) l = sp_sock_level_arg(level);
+  else {
+    const char *name = sp_sock_opt_name(level);
+    if (!name) l = sp_sock_opt_int(level);
+    else if (!sp_sock_opt_name_nul(name) && (strcmp(name, "SOCKET") == 0 || strcmp(name, "SOL_SOCKET") == 0)) l = SOL_SOCKET;
+    else { l = 0; sp_raise_cls("SocketError", sp_sprintf("unknown protocol level: %s", name)); }
+  }
+  out[0] = sp_sock_int_arg(l);
+  if (type.tag == SP_TAG_INT) { out[1] = sp_sock_int_arg(type.v.i); return; }
+  const char *prefix = NULL, *what = NULL;
+  if (l == SOL_SOCKET) { prefix = "SCM_"; what = "UNIX"; }
+  else if (!ip) ;
+  else if (l == IPPROTO_IP) { prefix = "IP_"; what = "IP"; }
+  else if (l == IPPROTO_TCP) { prefix = "TCP_"; what = "TCP"; }
+  else if (l == IPPROTO_UDP) { prefix = "UDP_"; what = "UDP"; }
+#ifdef IPPROTO_IPV6
+  else if (l == IPPROTO_IPV6) { prefix = "IPV6_"; what = "IPv6"; }
+#endif
+  const char *name = prefix ? sp_sock_opt_name(type) : NULL;
+  SP_GC_ROOT_STR(name);
+  if (!name) { out[1] = sp_sock_int_arg(sp_sock_opt_int(type)); return; }
+  const char *full = strncmp(name, prefix, strlen(prefix)) == 0 ? name : sp_sprintf("%s%s", prefix, name);
+  sp_int t = sp_sock_opt_name_nul(name) ? -1 : sp_sock_const(full);
+  if (t < 0) sp_raise_cls("SocketError", sp_sprintf("unknown %s control message: %s", what, name));
+  out[1] = t;
+}
+static sp_RbVal sp_cmsg_bytes(const void *d, size_t n) {
+  char *s = (char *)sp_str_from_bytes((const char *)d, n);
+  sp_str_mark_binary(s);
+  return sp_box_str_new(s);
+}
+/* The IP address in a packed sockaddr or an Addrinfo, for a pktinfo */
+#if defined(IP_PKTINFO) || defined(IPV6_PKTINFO)
+static void sp_cmsg_sockaddr(sp_RbVal v, int family, size_t want, const char *what, void *out) {
+  extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+  extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
+  const char *s = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ADDRINFO ? sp_addrinfo_to_sockaddr((sp_Addrinfo *)v.v.p)
+                : sp_rbval_is_string(v) ? sp_rbval_string_bytes(v) : sp_poly_arg_str_chk_slow(v);
+  const char *fam = family == AF_INET ? "AF_INET" : "AF_INET6";
+  if ((size_t)sp_str_byte_len(s) != want)
+    sp_raise_cls("ArgumentError", sp_sprintf("%s size different to %s sockaddr", strcmp(what, "spec_dst") == 0 ? "spec_dat" : what, fam));
+  memcpy(out, s, want);
+  if (((struct sockaddr *)out)->sa_family != family)
+    sp_raise_cls("ArgumentError", sp_sprintf("%s is not %s sockaddr", what, fam));
+}
+static sp_RbVal sp_cmsg_addrinfo(int family, const void *addr, unsigned scope) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  char ip[96] = "";
+  inet_ntop(family, addr, ip, 64);
+  if (scope) {
+    char name[IF_NAMESIZE];
+    size_t n = strlen(ip);
+    if (if_indextoname(scope, name)) snprintf(ip + n, sizeof ip - n, "%%%s", name);
+    else snprintf(ip + n, sizeof ip - n, "%%%u", scope);
+  }
+  return sp_box_addrinfo(sp_addrinfo_new(sp_str_from_bytes(ip, strlen(ip)), 0, 0, 0));
+}
+/* " lo", or " ifindex:4" for one that names no interface */
+static int sp_cmsg_ifname(char *out, size_t cap, unsigned ifindex) {
+  char name[IF_NAMESIZE];
+  return if_indextoname(ifindex, name) ? snprintf(out, cap, " %s", name) : snprintf(out, cap, " ifindex:%d", (int)ifindex);
+}
+#endif
+/* a timestamp's seconds and nanoseconds, 0 for data that is none */
+static int sp_cmsg_time(sp_int level, sp_int type, const char *d, size_t n, struct timespec *ts, int *micro) {
+  if (level != SOL_SOCKET) return 0;
+#ifdef SCM_TIMESTAMP
+  if (type == SCM_TIMESTAMP && n == sizeof(struct timeval)) {
+    struct timeval tv;
+    memcpy(&tv, d, sizeof tv);
+    ts->tv_sec = tv.tv_sec; ts->tv_nsec = (long)tv.tv_usec * 1000;
+    *micro = 1;
+    return 1;
+  }
+#endif
+#ifdef SCM_TIMESTAMPNS
+  if (type == SCM_TIMESTAMPNS && n == sizeof *ts) { memcpy(ts, d, sizeof *ts); *micro = 0; return 1; }
+#endif
+  return 0;
+}
+/* " INET UDP CORK \"\"": what #inspect shows after the class, as CRuby's
+   ancillary_inspect writes it */
+static const char *sp_cmsg_inspect(int family, int level, int type, const char *d) {SP_GC_ROOT_STR(d);
+  extern const char *sp_str_dump(const char *s);
+  size_t n = (size_t)sp_str_byte_len(d);
+  int ip = sp_sock_ip_family(family), k;
+  char h[512];
+  const char *s = sp_sock_const_name("AF_", family), *pre = NULL;
+  k = s ? snprintf(h, sizeof h, " %s", s) : snprintf(h, sizeof h, " family:%d", family);
+  if (level == SOL_SOCKET) { k += snprintf(h + k, sizeof h - k, " SOCKET"); pre = "SCM_"; }
+  else {
+    s = ip ? sp_sock_const_name("IPPROTO_", level) : NULL;
+    k += s ? snprintf(h + k, sizeof h - k, " %s", s) : snprintf(h + k, sizeof h - k, " cmsg_level:%d", level);
+    if (ip) pre = level == IPPROTO_IP ? "IP_" : level == IPPROTO_TCP ? "TCP_" : level == IPPROTO_UDP ? "UDP_" : NULL;
+#ifdef IPPROTO_IPV6
+    if (ip && level == IPPROTO_IPV6) pre = "IPV6_";
+#endif
+  }
+  s = pre ? sp_sock_const_name(pre, type) : NULL;
+  k += s ? snprintf(h + k, sizeof h - k, " %s", s) : snprintf(h + k, sizeof h - k, " cmsg_type:%d", type);
+  struct timespec ts;
+  int micro;
+  if (sp_cmsg_time(level, type, d, n, &ts, &micro)) {
+    char t[64];
+    struct tm tm;
+    time_t sec = ts.tv_sec;
+    if (localtime_r(&sec, &tm)) {
+      strftime(t, sizeof t, "%Y-%m-%d %H:%M:%S", &tm);
+      return micro ? sp_sprintf("%s %s.%06ld", h, t, (long)ts.tv_nsec / 1000) : sp_sprintf("%s %s.%09ld", h, t, (long)ts.tv_nsec);
+    }
+  }
+  if (sp_cmsg_is_rights(level, type) && n && n % sizeof(int) == 0) {
+    const char *out = sp_sprintf("%s", h);
+    SP_GC_ROOT_STR(out);
+    for (size_t i = 0; i < n; i += sizeof(int)) {
+      int fd;
+      memcpy(&fd, d + i, sizeof fd);
+      out = sp_sprintf("%s %d", out, fd);
+    }
+    return out;
+  }
+#if defined(SCM_CREDENTIALS) && defined(__linux__)
+  if (level == SOL_SOCKET && type == SCM_CREDENTIALS && n == 3 * sizeof(unsigned)) {
+    unsigned c[3];   /* struct ucred: pid, uid, gid */
+    memcpy(c, d, sizeof c);
+    return sp_sprintf("%s pid=%u uid=%u gid=%u (ucred)", h, c[0], c[1], c[2]);
+  }
+#endif
+#if defined(IP_PKTINFO) && defined(__linux__)
+  if (ip && level == IPPROTO_IP && type == IP_PKTINFO && n == sizeof(struct in_pktinfo)) {
+    struct in_pktinfo pi;
+    char a[64];
+    memcpy(&pi, d, sizeof pi);
+    k += snprintf(h + k, sizeof h - k, " %s", inet_ntop(AF_INET, &pi.ipi_addr, a, sizeof a));
+    k += sp_cmsg_ifname(h + k, sizeof h - k, (unsigned)pi.ipi_ifindex);
+    snprintf(h + k, sizeof h - k, " spec_dst:%s", inet_ntop(AF_INET, &pi.ipi_spec_dst, a, sizeof a));
+    return sp_sprintf("%s", h);
+  }
+#endif
+#ifdef IPV6_PKTINFO
+  if (ip && level == IPPROTO_IPV6 && type == IPV6_PKTINFO && n == sizeof(struct in6_pktinfo)) {
+    struct in6_pktinfo pi;
+    char a[64];
+    memcpy(&pi, d, sizeof pi);
+    k += snprintf(h + k, sizeof h - k, " %s", inet_ntop(AF_INET6, &pi.ipi6_addr, a, sizeof a));
+    sp_cmsg_ifname(h + k, sizeof h - k, (unsigned)pi.ipi6_ifindex);
+    return sp_sprintf("%s", h);
+  }
+#endif
+  return sp_sprintf("%s %s", h, sp_str_dump(d));
+}
+/* Socket.__sp_cmsg([operation, argument...]) */
+sp_RbVal sp_sock_cmsg(sp_RbVal q) {
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_int sp_poly_length_m(sp_RbVal v);
+  extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
+  extern sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
+  SP_GC_ROOT_RBVAL(q);
+  const char *op = sp_rbval_string_bytes(sp_poly_index_poly(q, sp_box_int(0)));
+  sp_RbVal v[4] = { sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil() };   /* (q holds them) */
+  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly(q, sp_box_int(i));
+  int make = strcmp(op, "new") == 0;
+  if (strcmp(op, "hook") == 0) { sp_sock_cmsg_set_hook(v[0]); return sp_box_nil(); }
+  if (make || strcmp(op, "ids") == 0) {
+    int family;
+    if (v[0].tag == SP_TAG_INT) family = sp_sock_int_arg(v[0].v.i);
+    else {
+      const char *name = sp_sock_opt_name(v[0]);
+      family = name ? (int)sp_sock_named_const(name, 1) : sp_sock_int_arg(sp_sock_opt_int(v[0]));
+    }
+    sp_int ids[2];
+    sp_sock_cmsg_ids(family, v[1], v[2], ids);
+    sp_PolyArray *r = sp_PolyArray_new();
+    SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_box_int(family));
+    sp_PolyArray_push(r, sp_box_int(ids[0]));
+    sp_PolyArray_push(r, sp_box_int(ids[1]));
+    if (make) sp_PolyArray_push(r, sp_rbval_is_string(v[3]) ? v[3] : sp_box_str_new(sp_poly_arg_str_chk_slow(v[3])));
+    return sp_box_poly_array(r);
+  }
+  if (strcmp(op, "pack_int") == 0) {
+    int i = sp_sock_int_arg(v[0].tag == SP_TAG_INT ? v[0].v.i : sp_poly_arg_int_chk_slow(v[0]));
+    return sp_cmsg_bytes(&i, sizeof i);
+  }
+  if (strcmp(op, "pack_ip") == 0) {
+#if defined(IP_PKTINFO) && defined(__linux__)
+    struct sockaddr_in sa, sd;
+    struct in_pktinfo pi;
+    memset(&pi, 0, sizeof pi);
+    pi.ipi_ifindex = (int)(v[1].tag == SP_TAG_INT ? v[1].v.i : sp_poly_arg_int_chk_slow(v[1]));
+    sp_cmsg_sockaddr(v[0], AF_INET, sizeof sa, "addr", &sa);
+    sd = sa;
+    if (v[2].tag != SP_TAG_NIL) sp_cmsg_sockaddr(v[2], AF_INET, sizeof sd, "spec_dst", &sd);
+    pi.ipi_addr = sa.sin_addr;
+    pi.ipi_spec_dst = sd.sin_addr;
+    return sp_cmsg_bytes(&pi, sizeof pi);
+#endif
+  }
+  else if (strcmp(op, "pack_ipv6") == 0) {
+#ifdef IPV6_PKTINFO
+    struct sockaddr_in6 sa;
+    struct in6_pktinfo pi;
+    memset(&pi, 0, sizeof pi);
+    pi.ipi6_ifindex = (unsigned)(v[1].tag == SP_TAG_INT ? v[1].v.i : sp_poly_arg_int_chk_slow(v[1]));
+    sp_cmsg_sockaddr(v[0], AF_INET6, sizeof sa, "addr", &sa);
+    pi.ipi6_addr = sa.sin6_addr;
+    return sp_cmsg_bytes(&pi, sizeof pi);
+#endif
+  }
+  else if (strcmp(op, "int") == 0) {
+    const char *d = sp_rbval_string_bytes(v[0]);
+    size_t n = (size_t)sp_str_byte_len(d);
+    int i;
+    if (n != sizeof i)
+      sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(int)=%d but %ld", (int)sizeof i, (long)n));
+    memcpy(&i, d, sizeof i);
+    return sp_box_int(i);
+  }
+  else if (strcmp(op, "inspect") == 0)
+    return sp_box_str_new(sp_cmsg_inspect((int)v[0].v.i, (int)v[1].v.i, (int)v[2].v.i, sp_rbval_string_bytes(v[3])));
+  else if (strcmp(op, "time") == 0) {
+    const char *d = sp_rbval_string_bytes(v[2]);
+    struct timespec ts;
+    int micro;
+    if (!sp_cmsg_time(v[0].v.i, v[1].v.i, d, (size_t)sp_str_byte_len(d), &ts, &micro))
+      sp_raise_cls("TypeError", "timestamp ancillary data expected");
+    sp_PolyArray *r = sp_PolyArray_new();
+    SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_box_int((sp_int)ts.tv_sec));
+    sp_PolyArray_push(r, sp_box_int((sp_int)ts.tv_nsec));
+    return sp_box_poly_array(r);
+  }
+  else if (strcmp(op, "ip") == 0) {
+#if defined(IP_PKTINFO) && defined(__linux__)
+    const char *d = sp_rbval_string_bytes(v[2]);
+    struct in_pktinfo pi;
+    if (v[0].v.i != IPPROTO_IP || v[1].v.i != IP_PKTINFO || (size_t)sp_str_byte_len(d) != sizeof pi)
+      sp_raise_cls("TypeError", "IP_PKTINFO ancillary data expected");
+    memcpy(&pi, d, sizeof pi);
+    sp_PolyArray *r = sp_PolyArray_new();
+    SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_cmsg_addrinfo(AF_INET, &pi.ipi_addr, 0));
+    sp_PolyArray_push(r, sp_box_int((sp_int)(unsigned)pi.ipi_ifindex));
+    sp_PolyArray_push(r, sp_cmsg_addrinfo(AF_INET, &pi.ipi_spec_dst, 0));
+    return sp_box_poly_array(r);
+#endif
+  }
+  else if (strcmp(op, "ipv6") == 0) {
+#ifdef IPV6_PKTINFO
+    const char *d = sp_rbval_string_bytes(v[2]);
+    struct in6_pktinfo pi;
+    if (v[0].v.i != IPPROTO_IPV6 || v[1].v.i != IPV6_PKTINFO || (size_t)sp_str_byte_len(d) != sizeof pi)
+      sp_raise_cls("TypeError", "IPV6_PKTINFO ancillary data expected");
+    memcpy(&pi, d, sizeof pi);
+    sp_PolyArray *r = sp_PolyArray_new();
+    SP_GC_ROOT(r);
+    sp_PolyArray_push(r, sp_cmsg_addrinfo(AF_INET6, &pi.ipi6_addr,
+                                          IN6_IS_ADDR_LINKLOCAL(&pi.ipi6_addr) ? (unsigned)pi.ipi6_ifindex : 0));
+    sp_PolyArray_push(r, sp_box_int((sp_int)(unsigned)pi.ipi6_ifindex));
+    return sp_box_poly_array(r);
+#endif
+  }
+  sp_raise_cls("NotImplementedError", "this control message is not supported on this machine");
+  return sp_box_nil();
+}
+
 /* Socket.getnameinfo(sockaddr, flags = 0): [host, service] of a packed
    sockaddr, an Addrinfo, or an array [family, port, host] / [family, port,
    name, address] (the last element is looked up), as CRuby's
@@ -6482,6 +6763,78 @@ static void sp_sock_msg_wait(sp_File *f, short events, double deadline, int *wai
   }
   sp_io_wait_deadline(f, events, deadline);
 }
+/* The family of the socket itself, by which control messages are named */
+int sp_sock_own_family(sp_File *f) {SP_GC_ROOT(f);
+  struct sockaddr_storage ss;
+  socklen_t sl = sizeof ss;
+  memset(&ss, 0, sizeof ss);
+  SP_IO_OPEN(f);
+  int rc = getsockname(fileno(sp_io_use(f)), (struct sockaddr *)&ss, &sl);
+  sp_io_unuse(f);
+  return rc == 0 && sl >= sizeof ss.ss_family ? ss.ss_family : AF_UNSPEC;
+}
+static int sp_cmsg_is_rights(int level, int type) {
+#ifdef SCM_RIGHTS
+  return level == SOL_SOCKET && type == SCM_RIGHTS;
+#else
+  return 0;
+#endif
+}
+/* The IOs of the descriptors a received message passed, in order: a Socket
+   for a socket, an IO for any other. Each is wrapped before the next, and
+   when one cannot be, those left are closed. A peeked message holds
+   descriptors of this process on Linux only. */
+static sp_PolyArray *sp_sock_rights_ios(void *ctl, size_t ctllen, int peek) {
+  extern sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
+  int level, type, bad = 0;
+  const char *d;
+  size_t n;
+#ifndef __linux__
+  if (peek) return NULL;
+#endif
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  for (void *at = NULL; sp_net_cmsg_next(ctl, ctllen, &at, &level, &type, &d, &n); ) {
+    if (!sp_cmsg_is_rights(level, type)) continue;
+    for (; n >= sizeof(int); n -= sizeof(int), d += sizeof(int)) {
+      int fd;
+      struct stat st;
+      memcpy(&fd, d, sizeof fd);
+      if (bad) { close(fd); continue; }
+      sp_File *io = NULL;
+      if (fstat(fd, &st) == 0)
+        io = S_ISSOCK(st.st_mode) ? sp_io_fdopen_sock_try(fd, SPL("socket"), 1)
+                                  : sp_io_fdopen_ex(fd, sp_io_fd_mode(fd), 1);
+      if (!io) { bad = 1; continue; }
+      SP_GC_ROOT(io);
+      sp_PolyArray_push(out, sp_box_obj(io, SP_BUILTIN_IO));
+    }
+  }
+  if (bad) sp_raise_cls("SocketError", "invalid fd in SCM_RIGHTS");
+  return out;
+}
+static void sp_sock_push_cmsgs(sp_PolyArray *r, int family, void *ctl, size_t ctllen, sp_PolyArray *ios) {
+  SP_GC_ROOT(r); SP_GC_ROOT(ios);
+  int level, type, next = 0;
+  const char *d;
+  size_t n;
+  for (void *at = NULL; sp_net_cmsg_next(ctl, ctllen, &at, &level, &type, &d, &n); ) {
+    sp_PolyArray *row = sp_PolyArray_new();
+    SP_GC_ROOT(row);
+    sp_PolyArray_push(r, sp_box_poly_array(row));
+    sp_PolyArray_push(row, sp_box_int(family));
+    sp_PolyArray_push(row, sp_box_int(level));
+    sp_PolyArray_push(row, sp_box_int(type));
+    char *bytes = (char *)sp_str_from_bytes(d, n);
+    sp_str_mark_binary(bytes);
+    sp_PolyArray_push(row, sp_box_str_new(bytes));
+    if (!ios || !sp_cmsg_is_rights(level, type)) { sp_PolyArray_push(row, sp_box_nil()); continue; }
+    sp_PolyArray *mine = sp_PolyArray_new();
+    SP_GC_ROOT(mine);
+    sp_PolyArray_push(row, sp_box_poly_array(mine));
+    for (; n >= sizeof(int); n -= sizeof(int)) sp_PolyArray_push(mine, sp_PolyArray_get(ios, next++));
+  }
+}
 /* recvmsg(maxmesglen, flags, maxcontrollen) -> [message, sender Addrinfo,
    flags], or nil for a connection at its end. A negative length is nil's: it
    starts at 4096 bytes and, for a socket that keeps message boundaries,
@@ -6489,10 +6842,10 @@ static void sp_sock_msg_wait(sp_File *f, short events, double deadline, int *wai
    first and taken once it does, as CRuby reads it. Each try is one call that
    does not wait; a blocking read parks between them. When it would block and
    nonblock is set it raises, or with exc 0 answers nil and sets *wait.
-   Control messages have no Ruby object yet (Socket::AncillaryData). The
-   descriptors they pass are closed at once, before anything here can raise,
-   and a message that carries any raises NotImplementedError. */
-sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl,
+   Each control message follows as [family, level, type, data, IOs or nil],
+   of which the caller makes the Socket::AncillaryData. The descriptors one
+   passes become IOs where rights asks for them, and are closed otherwise. */
+sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl, sp_bool rights,
                          sp_bool nonblock, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);
   enum { FIRST_LEN = 4096, CTL_ROOM = 65536 };
   int fl = sp_sock_int_arg(flags), grow_data = maxdata < 0, grow_ctl = maxctl < 0;
@@ -6539,7 +6892,8 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
     int e = errno;
     sp_io_nb_end(fd, saved);
 #endif
-    if (n >= 0) sp_net_close_rights(cm, got_ctl, peek);
+    int take = rights && !sizing && (n > 0 || (n == 0 && stype == SOCK_DGRAM));
+    if (n >= 0 && !take) sp_net_close_rights(cm, got_ctl, peek);
     sp_io_unuse(f);
     if (n < 0) {
       errno = e;
@@ -6573,38 +6927,56 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
       sizing = 0;
       if (!(fl & MSG_PEEK)) continue;   /* it fits: take it */
     }
-    if (got_ctl)
-      sp_raise_cls("NotImplementedError",
-                   "recvmsg received control data, which needs Socket::AncillaryData (maxcontrollen 0 takes none)");
+    sp_PolyArray *ios = NULL;
+    SP_GC_ROOT(ios);
+    if (take && got_ctl) ios = sp_sock_rights_ios(cm, got_ctl, peek);
     if ((size_t)n > dlen) n = (ssize_t)dlen;   /* MSG_TRUNC reports the real datagram size */
     sp_RbVal message = sp_box_obj(sp_String_from_cbinstr(buf, (int)n), SP_BUILTIN_STRBUF);
     SP_GC_ROOT_RBVAL(message);
     sp_PolyArray *r = sp_sock_recvfrom_pair(message, sp_sock_sender_addrinfo(fam, addr, port, port, stype));
     SP_GC_ROOT(r);
     sp_PolyArray_push(r, sp_box_int(rflags));
+    if (got_ctl) sp_sock_push_cmsgs(r, sp_sock_own_family(f), cm, got_ctl, ios);
     return sp_box_poly_array(r);
   }
 }
-/* sendmsg(mesg, flags, dest_sockaddr) -> the bytes sent; sa is the packed
-   destination, NULL for the connected peer. One that finds no room parks
+/* sendmsg(mesg, flags, dest_sockaddr, *controls) -> the bytes sent; sa is the
+   packed destination, NULL for the connected peer, and ctls the level, type
+   and data of each control message, three elements each. One that finds no room parks
    until there is, or with nonblock raises, or with exc 0 sets *wait. */
-sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *sa,
-                       sp_bool nonblock, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(sa);
+sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *sa, sp_PolyArray *ctls,
+                       sp_bool nonblock, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(sa);SP_GC_ROOT(ctls);
   int fl = sp_sock_int_arg(flags), waits = 0;
   size_t len = sp_str_byte_len(data), salen = sa ? sp_str_byte_len(sa) : 0;
   *wait = 0;
   SP_IO_OPEN(f);
+  char *room = NULL;
+  SP_GC_ROOT_STR(room);
+  void *ctl = NULL;
+  size_t clen = 0;
+  for (sp_int i = 0; ctls && i + 2 < ctls->len; i += 3)
+    clen += sp_net_cmsg_put(NULL, 0, 0, NULL, (size_t)sp_str_byte_len(sp_rbval_string_bytes(ctls->data[i + 2])));
+  if (clen) {
+    room = sp_str_alloc(clen + 16);
+    ctl = (void *)(((uintptr_t)room + 15) & ~(uintptr_t)15);   /* aligned for a cmsghdr */
+    char *w = ctl;
+    for (sp_int i = 0; i + 2 < ctls->len; i += 3) {
+      const char *d = sp_rbval_string_bytes(ctls->data[i + 2]);
+      w += sp_net_cmsg_put(w, (int)ctls->data[i].v.i, (int)ctls->data[i + 1].v.i, d, (size_t)sp_str_byte_len(d));
+    }
+  }
+  else if (ctls && ctls->len) sp_raise_cls("NotImplementedError", "control message for sendmsg is unimplemented");
   double deadline = nonblock ? -1.0 : sp_io_deadline(f);
   for (;;) {
     FILE *fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     int fd = fileno(fp);
 #if defined(MSG_DONTWAIT) && !defined(_WIN32)
-    ssize_t n = sp_net_sendmsg_now(fd, data, len, fl | MSG_DONTWAIT, sa, salen);
+    ssize_t n = sp_net_sendmsg_now(fd, data, len, fl | MSG_DONTWAIT, sa, salen, ctl, clen);
     int e = errno;
 #else
     int saved = sp_io_nb_begin(fd);
-    ssize_t n = sp_net_sendmsg_now(fd, data, len, fl, sa, salen);
+    ssize_t n = sp_net_sendmsg_now(fd, data, len, fl, sa, salen, ctl, clen);
     int e = errno;
     sp_io_nb_end(fd, saved);
 #endif

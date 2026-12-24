@@ -1,0 +1,23 @@
+"fd"
+1
+Socket::AncillaryData
+true
+8
+[IO, Socket]
+true
+[true, true]
+"through"
+"no"
+4
+nil
+true
+3
+"ttl"
+#<Socket::AncillaryData: INET SOCKET TIMESTAMP T>
+true
+#<Socket::AncillaryData: INET IP PKTINFO 127.0.0.1 lo spec_dst:127.0.0.1>
+#<Socket::AncillaryData: INET IP TTL "\t\x00\x00\x00">
+ArgumentError: an element of controls should be 3-elements array
+NoMethodError: undefined method 'level' for an instance of Integer
+SocketError: unknown protocol level: IP
+:wait_readable

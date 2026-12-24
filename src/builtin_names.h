@@ -992,7 +992,8 @@ enum {
   LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
-  LR_GETIFADDRS        /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
+  LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
+  LR_RECVMSG           /* none: the runtime makes its answer's Socket::AncillaryData */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */
@@ -1023,6 +1024,10 @@ typedef struct {
   const char *lib;                 /* the library that defines target, as a require names it */
 } LowerRow;
 const LowerRow *lower_row_at(int i);              /* the i-th row, NULL past the last */
+int sp_feature_required(const char *name);        /* spinel_parse.c */
+/* Does row `r` apply to the program? #recvmsg is a socket's only where the
+   program requires that library: any class may have a method of the name. */
+static inline int lower_row_loaded(const LowerRow *r) { return r->family != LR_RECVMSG || sp_feature_required("socket"); }
 /* SPINEL_LOWER_ROWS_CHECK: the rows a call's parse matched travel on its node
    as a mask of row indices (`lr_rows`), so only this many rows are checked */
 #define LOWER_ROWS_MASK_BITS 63

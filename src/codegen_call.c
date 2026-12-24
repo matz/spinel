@@ -23034,7 +23034,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   /* (a forwarded block that is nil answers the Enumerator the call makes
      without one, `def fa(t, &b) = t.find_all(&b)` called with none) */
   else if (!literal && rt == TY_POLY && !nt_safe_nav(nt, id) && enum_proc_blockless_enum(name) &&
-           !an_fwd_block_never_nil(c, id))
+           an_fwd_block_may_be_nil(c, id))
     buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : ({ sp_Enumerator *_be = sp_poly_blockless_enum(%s, \"%s\", 1); "
                       "_be->meth = SPL(\"%s\"); sp_box_nullable_obj((void *)_be, SP_BUILTIN_ENUMERATOR); })",
                proc, value, op, proc, value, name, name);

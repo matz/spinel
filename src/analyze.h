@@ -484,6 +484,8 @@ static inline int const_recv_is_value(Compiler *c, int recv) {
    the tree or the keys change. */
 int const_writes_head(Compiler *c, const char *key);
 int const_writes_next(Compiler *c, int node);
+/* the plain `K::X = v` writes of the key, chained by const_writes_next too */
+int const_path_writes_head(Compiler *c, const char *key);
 /* The one write of the constant `name`, a plain `name = v` or a top-level
    path write, where the program writes the name once; -1 otherwise. */
 int const_writes_single(Compiler *c, const char *name);

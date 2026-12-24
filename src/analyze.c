@@ -9934,6 +9934,95 @@ static int bsm_poly_recv(Compiler *c, int id, int x) {
   if (ss) scope_local_intern(ss, rn);
   return 1;
 }
+/* `x.super_method` where x is a Method whose capture no node names (handed through a call, `id(o.method(:sym))`):
+   for each capture `o.method(:sym)` of the program whose method has a builtin's behind it (bsm_builtin_parent), the
+   call becomes `(t = x; t.name == :sym && t.owner == K ? t.receiver.method(:sym) : ... : t.super_method)`, each
+   such arm the builtin's Method bound to the Method's receiver, as desugar_builtin_super_method makes it for a
+   capture it sees; the rest the super_method it was. 1 when it rewrote id. */
+static int bsm_held_capture(Compiler *c, int id, int x) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (infer_type(c, x) != TY_METHOD) return 0;
+  enum { BSH_CAP = 32 };
+  int mis[BSH_CAP], n = 0;
+  const char *bos[BSH_CAP];
+  for (int a = an_calls_named_first(c, "method"); a >= 0; a = an_calls_named_next(a)) {
+    if (nt_str(nt, a, "bsm_owner") || !is_method_obj_call(c, a)) continue;
+    int mi = method_obj_target_mi(c, a);
+    const char *bo = bsm_builtin_parent(c, id, mi);
+    if (!bo) continue;
+    int dup = 0;
+    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi;
+    if (dup) continue;
+    if (n == BSH_CAP) return 0;
+    mis[n] = mi; bos[n] = bo; n++;
+  }
+  if (!n) return 0;
+  char tn[96];
+  snprintf(tn, sizeof tn, "__bsh_%s", comp_node_tag(c, id));
+  int base = nt->count;
+  int fb = te_call(nt, ast_lvar_read(nt, tn), "super_method", -1, -1);
+  nt_node_set_int(nt, fb, "bsm_dyn_done", 1);
+  int tail = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, fb));
+  for (int i = n - 1; i >= 0; i--) {
+    const Scope *m = &c->scopes[mis[i]];
+    const char *sym = comp_scope_user_name(m);
+    int s1 = ast_sym(nt, sym), s2 = ast_sym(nt, sym);
+    nt_node_set_str(nt, s1, "unescaped", sym);
+    nt_node_set_str(nt, s2, "unescaped", sym);
+    int same_name = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "name", -1, -1), "==", te_args1(nt, s1), -1);
+    int same_owner = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "owner", -1, -1), "==",
+                             te_args1(nt, te_const(nt, c->classes[m->class_id].name)), -1);
+    int both = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, both, "left", same_name);
+    nt_node_set_ref(nt, both, "right", same_owner);
+    /* (the Method's receiver reads as a box: the builtin's own method bound to it, as bsm_poly_recv binds one;
+       an Object, Kernel or BasicObject one is the capture bsm_poly_recv makes, its receiver narrowed to K) */
+    int rv = te_call(nt, ast_lvar_read(nt, tn), "receiver", -1, -1), cap;
+    if (!bsm_root_name(bos[i])) {
+      int um = te_call(nt, te_const(nt, bos[i]), "instance_method", te_args1(nt, s2), -1);
+      cap = te_call(nt, um, "bind", te_args1(nt, rv), -1);
+      nt_node_set_int(nt, cap, "bsm_bind", 1);
+    }
+    else {
+      int k = m->class_id, sub = 0;
+      for (int d = 0; d < c->nclasses && !sub; d++)
+        sub = d != k && !comp_class_is_module(c, &c->classes[d]) && is_descendant(c, d, k);
+      if (sub) continue;
+      char rn[96];
+      snprintf(rn, sizeof rn, "__bshr_%s_%d", comp_node_tag(c, id), i);
+      int bcap = te_call(nt, ast_lvar_read(nt, rn), "method", te_args1(nt, s2), -1);
+      nt_node_set_str(nt, bcap, "bsm_owner", bos[i]);
+      nt_node_set_int(nt, bcap, "bsm_cls", k + 1);
+      int nar = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, nar, "predicate",
+                      te_call(nt, ast_lvar_read(nt, rn), "is_a?", te_args1(nt, te_class_test(nt, c->classes[k].name)), -1));
+      nt_node_set_ref(nt, nar, "statements", te_stmts1(nt, bcap));
+      int cs[2] = { ast_lvar_write(nt, rn, rv), nar };
+      cap = nt_new_node(nt, "ParenthesesNode");
+      nt_node_set_ref(nt, cap, "body", ast_stmts(nt, cs, 2));
+      Scope *rs = comp_scope_of(c, id);
+      if (rs) scope_local_intern(rs, rn);
+    }
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", both);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
+    nt_node_set_ref(nt, ifn, "subsequent", tail);
+    if (i > 0) {
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
+      tail = els;
+    }
+    else tail = ifn;
+  }
+  int st[2] = { ast_lvar_write(nt, tn, x), tail };
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, 2));
+  comp_stamp_scope_from(c, base, id);
+  Scope *ss = comp_scope_of(c, id);
+  if (ss) scope_local_intern(ss, tn);
+  return 1;
+}
 static int desugar_builtin_super_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "super_method", NULL };
@@ -9947,7 +10036,7 @@ static int desugar_builtin_super_method(Compiler *c) {
     if (an || x < 0 || nt_int(nt, id, "bsm_dyn_done", 0)) continue;
     /* the capture itself, or a local that holds that one capture alone */
     int mn = method_recv_node(c, x);
-    if (mn < 0) { changed |= bsm_dynamic_name(c, id, x); continue; }
+    if (mn < 0) { int r = bsm_dynamic_name(c, id, x); changed |= r ? r : bsm_held_capture(c, id, x); continue; }
     if (mn != x && nt_kind(nt, x) != NK_LocalVariableReadNode) continue;
     const char *xn = nt_str(nt, mn, "name");
     if (!xn || !sp_streq(xn, "method")) continue;
@@ -18027,6 +18116,17 @@ static int desugar_enum_method_recv(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_CallNode) {
       const char *rn = nt_str(nt, recv, "name");
+      /* (one made on an object receiver that has since widened to a value known only at run time, a method that
+         answers an empty Array or a Struct: the call takes its receiver back, for the split by class below) */
+      if (nt_int(nt, recv, "e2a_obj_wrap", 0)) {
+        int wr = nt_ref(nt, recv, "receiver");
+        if (wr >= 0 && infer_type(c, wr) == TY_POLY) {
+          nt_node_set_ref(nt, id, "receiver", wr);
+          nt_node_set_int(nt, recv, "e2a_obj_wrap", 0);
+          changed = 1;
+          continue;
+        }
+      }
       if (rn && sp_streq(rn, "__enum_to_a")) continue;
     }
     int blk = nt_ref(nt, id, "block");
@@ -18458,7 +18558,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       continue;
     }
     const char *matn = enum_source_helper(c, id, cid, nm);
-    if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
+    int ew = an_interpose_recv_call(c, id, matn, -1);
+    if (ew >= 0) { nt_node_set_int(nt, ew, "e2a_obj_wrap", 1); changed = 1; }
   }
   mtab_pop(c, mt_pass);
   demr_pass_free(&ctx);
@@ -57823,6 +57924,27 @@ static int backstop_typed_slot_read(Compiler *c, const BackstopSnap *sn) {
   return found;
 }
 
+/* Has a receiver the fixpoint redirected through its class's element array (`tok.__enum_to_a.map { }`, tok typed
+   one object of a class with #each) widened since, past the fixpoint, to a value known only at run time (an empty
+   `[]` the method also answers, typed only by the backstops)? desugar_enum_method_recv gives such a call its
+   receiver back and splits it by class, in the rounds this asks for. */
+static int e2a_wrap_widened(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const hn[] = { "__enum_to_a", "__to_enum#each", NULL };
+  /* (a local written from such a method's value takes its new return first, once one such call is there) */
+  for (int pass = 0, any = 0; pass < 2; pass++) {
+    if (pass == 1) { if (!any) return 0; infer_write_types(c); }
+    for (int h = 0; hn[h]; h++)
+      for (int id = an_calls_named_first(c, hn[h]); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "e2a_obj_wrap", 0)) continue;
+        int wr = nt_ref(nt, id, "receiver");
+        any = 1;
+        if (pass == 1 && wr >= 0 && infer_type(c, wr) == TY_POLY) return 1;
+      }
+  }
+  return 0;
+}
+
 static void an_phase_post_fixpoint(Compiler *c) {
   /* Phase 1: Backstops, post-backstop propagation, hash-variant backprop,
      override family unification, and late RBS seed settlement.
@@ -57836,6 +57958,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
      an ivar across its readers settle on them as they do on any type the rounds find:
      `@members = []` filled through another name, `out = []` as a method's value) */
   int backstop_rerun = 1;
+  int e2a_asked = 0;   /* (asked once: the rounds it runs give the calls their receivers back) */
   for (;;) {
     BackstopSnap snap;
     if (backstop_rerun) backstop_snap_take(c, &snap);
@@ -57885,7 +58008,9 @@ static void an_phase_post_fixpoint(Compiler *c) {
        virtual dispatch can't call both with the same arg temps. */
     an_phase_post_fixpoint_unify_overrides(c);
 
-    if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now) break;
+    if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now &&
+        (e2a_asked++ || !AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c))))
+      break;
     g_an_infer_only = rerun_now;
     do {
       an_fixpoint_pf_rounds(c, 0);

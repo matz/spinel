@@ -43,6 +43,10 @@ type and share what the code holds (to be offered upstream):
 The changes that fix that commit's answers, to be offered upstream:
 
 - `DateTime#to_time` of a zero offset is a `+0000` time, not a UTC one;
+- `leap?` and `julian_leap?` read a fractional year as the year it is in, and
+  a wrong argument of these, of `>>`, `step`, `upto`, `downto`,
+  `deconstruct_keys`, `_load` and of a start raises what the C extension's
+  conversion raises;
 - `Date._parse(str, false)` drops its century marker (`_comp`) from the
   hash, as the C extension does;
 - the Hashes of `_parse`, `_iso8601`, `_rfc3339` and `deconstruct_keys(nil)`

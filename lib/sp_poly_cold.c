@@ -14245,6 +14245,7 @@ void sp_Fiber_storage_replace(sp_Fiber *f, sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) { sp_Fiber_storage_clear(f); return; }
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)))
     sp_raise_cls("TypeError", "storage must be a hash");
+  if (sp_poly_frozen(v)) sp_raise_cls("FrozenError", "storage must not be frozen");
   sp_PolyArray *keys = sp_poly_keys(v);
   SP_GC_ROOT(keys);
   sp_PolyArray *vals = sp_poly_values(v);
@@ -22831,7 +22832,7 @@ void sp_endless_range_gen(sp_Fiber *f) {
    (sp_enum_fresh_run), so #next on one does not move the other; its size is
    nil, as an enum_for given no size block answers; its each answers what the
    receiver's each answers, and it inspects as built on the receiver. */
-typedef struct { sp_Enumerator *src; } sp_reenum_cap;
+typedef struct { sp_Enumerator *src; sp_bool sized; /* its size is src's, which raises */ } sp_reenum_cap;
 static void sp_reenum_cap_scan(void *p) {
   sp_gc_mark(p);
   sp_reenum_cap *cap = (sp_reenum_cap *)p;
@@ -22867,14 +22868,40 @@ sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
   w->yields_pair = e->yields_pair;
   return w;
 }
+/* The size of an upto, downto or step held to raise when it runs compares
+   its bounds too, and raises the same, as does that of a map or select
+   built on it. A count of arguments the method does not take and a missing
+   each are not asked. */
+static sp_bool sp_enum_size_raises(const sp_Enumerator *e) {
+  /* (find, find_index, ..., at any level: no size to compute) */
+  for (;; e = ((const sp_reenum_cap *)e->gen_cap)->src) {
+    if (e->size_nil || sp_enum_meth_sizeless(e)) return FALSE;
+    if (e->gen != sp_reenum_gen || !((const sp_reenum_cap *)e->gen_cap)->sized) break;
+  }
+  if (e->gen == sp_enum_cmp_raise_gen) return TRUE;
+  if (e->gen != sp_enum_raise_gen) return FALSE;
+  const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
+  return strcmp(cap->cls, "NoMethodError") != 0 && strncmp(cap->msg, "wrong number", 12) != 0;
+}
+void sp_enum_raise_size_ck(const sp_Enumerator *e) {
+  if (!sp_enum_size_raises(e)) return;
+  while (e->gen == sp_reenum_gen) e = ((const sp_reenum_cap *)e->gen_cap)->src;
+  if (e->gen == sp_enum_cmp_raise_gen) {
+    const sp_enum_cmp_raise_cap *cap = (const sp_enum_cmp_raise_cap *)e->gen_cap;
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(cap->lim)));
+  }
+  const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
+  sp_raise_cls(cap->cls, cap->msg);
+}
 sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   SP_GC_ROOT(e);
   if (!e) return e;
-  sp_RbVal n = sp_Enumerator_size(e);
+  sp_bool raises = sp_enum_size_raises(e);
+  sp_RbVal n = raises ? sp_box_nil() : sp_Enumerator_size(e);
   SP_GC_ROOT_RBVAL(n);
   sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
   SP_GC_ROOT(cap);
-  cap->src = e;
+  cap->src = e; cap->sized = raises;
   sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, n);
   SP_GC_ROOT(w);
   w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
@@ -23209,6 +23236,13 @@ sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   sp_Enumerator *e;
+  if (!r.last && !strcmp(meth, "reverse_each")) {   /* no end to start at */
+    e = sp_enum_raise_lazy("TypeError", "can't iterate from NilClass");
+    SP_GC_ROOT(e);
+    sp_gc_wb((void *)e);
+    e->source = box; e->has_src = TRUE; e->meth = SPL("reverse_each");
+    return e;
+  }
   /* (a named walk keeps the members as they are now, as its value at the
      walk's end, StopIteration#result, is worked out from them:
      sp_enum_value_walk_stop; reverse_each walks them from the end) */

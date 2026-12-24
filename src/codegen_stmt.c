@@ -23098,6 +23098,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       buf_puts(b, ";\n");
       return 1;
     }
+    /* $stdout and $stderr refuse nil, ahead of the write */
+    const char *gwn = isg ? nt_str(nt, id, "name") : NULL;
+    int port_ck = gwn && is_standard_output_global(gwn) && (lv->type == TY_POLY || lv->type == TY_IO);
+    if (port_ck) buf_puts(b, lv->type == TY_POLY ? "sp_std_port_ck(" : "sp_std_port_io_ck(");
     if (nt_kind(nt, v) == NK_NilNode)
       /* Every nullable kind has a nil of its own that reads back as nil (an
          Integer / Float oint's flag, a String's NULL), and this arm knew only
@@ -23123,6 +23127,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (!emit_named_slot_container(c, v, lv, b)) {
       emit_coerce_into(c, v, h.r, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
     }
+    if (port_ck) buf_printf(b, ", \"%s\")", sp_streq(gwn, "$stderr") ? "$stderr" : "$stdout");
     if (fz) buf_printf(b, "; %s", frozen.p);
     free(frozen.p);
     buf_puts(b, ";\n");

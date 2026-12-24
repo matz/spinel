@@ -15504,6 +15504,7 @@ static int dsend_name_kwless(Compiler *c, const char *name, ANameHash *kwdefs, i
   }
   return !anh_has(kwdefs, name);
 }
+static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *name);
 int g_dsend_fwd_arms;
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
@@ -16252,6 +16253,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* a local that only ever holds literal names holds one of those */
       if (dsend_local_names(c, dsend_name_local(c, argv[0]), &own, &nown) ||
           dsend_mm_param_names(c, dsend_name_local(c, argv[0]), &own, &nown)) {
+        /* (a method_missing is handed what misses anywhere: not the names only a class the receiver never holds
+           defines, whose arm would raise NoMethodError as the dispatch's default does) */
+        if (fwd_name && !cls_fact_unbounded(c, recv)) {
+          int w = 0;
+          for (int k = 0; k < nown; k++) {
+            if (dsend_name_only_outside(c, id, recv, own[k])) free(own[k]);
+            else own[w++] = own[k];
+          }
+          nown = w;
+        }
         /* none of them takes this many arguments: no arm would be left, so
            keep the literals' arms (and their NoMethodError) as before */
         int fits = splat_src >= 0;

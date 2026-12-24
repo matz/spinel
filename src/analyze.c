@@ -54301,7 +54301,21 @@ static int body_send_decl_own_body(Compiler *c, LowerCtx *lc, int owner, int bod
   int bn;
   for (int b = body, hop = 0; b >= 0 && hop < 64; hop++) {
     int bg = par[b];
-    if (bg < 0 || !body_send_decl_begin(nt, bg, &bn) || nt_ref(nt, bg, "statements") != b) return 0;
+    if (bg < 0) return 0;
+    /* (or an arm of a conditional or a loop that stands there, as body_send_decl_arms reads one: what a mixin hook's
+       splice at `include M if c` visits) */
+    NodeKind gk = nt_kind(nt, bg);
+    if ((gk == NK_IfNode || gk == NK_UnlessNode || gk == NK_ElseNode || gk == NK_WhileNode || gk == NK_UntilNode) &&
+        nt_ref(nt, bg, "statements") == b) {
+      for (int up = par[bg]; up >= 0 && hop < 64; up = par[up], hop++) {
+        NodeKind uk = nt_kind(nt, up);
+        if (!((uk == NK_IfNode && nt_ref(nt, up, "subsequent") == bg) || (uk == NK_UnlessNode && nt_ref(nt, up, "else_clause") == bg)))
+          break;
+        bg = up;
+      }
+      if (gk == NK_ElseNode && bg == par[b]) return 0;
+    }
+    else if (!body_send_decl_begin(nt, bg, &bn) || nt_ref(nt, bg, "statements") != b) return 0;
     b = par[bg];
     if (b == own) return 1;
   }

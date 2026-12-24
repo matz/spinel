@@ -19430,6 +19430,15 @@ static void emit_poly_ivar_remove_computed(Compiler *c, int id, int recv, TyKind
   emit_ivar_reflect_answer(c, id, out, b);
 }
 
+/* Use boxed reflection for these builtin types when the builtin method is selected. */
+static int ivar_defined_boxed_here(Compiler *c, int id, TyKind t, const char *name) {
+  if (!sp_streq(name, "instance_variable_defined?") ||
+      (t != TY_TIME && t != TY_RATIONAL && t != TY_PROC && t != TY_METHOD && t != TY_IO)) return 0;
+  int core = t == TY_TIME ? CORE_TIME : t == TY_RATIONAL ? CORE_RATIONAL : t == TY_PROC ? CORE_PROC :
+             t == TY_METHOD ? CORE_METHOD : CORE_IO;
+  return cplan_core_method(c, id, core, name) < 0 &&
+         (t != TY_IO || cplan_core_method(c, id, CORE_FILE, name) < 0);
+}
 static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, int *out) {
   /* an exception class of the program's that defines the method answers it */
   if (rt == TY_EXCEPTION && exc_class_defines(c, id, name)) return 0;
@@ -19437,7 +19446,8 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
      CRuby's NameError on any receiver, after the receiver and the other
      arguments are evaluated. Falling through reached no arm, and the call
      raised NoMethodError. */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && nt_ref(nt, id, "block") < 0 &&
+  int ivd_boxed = ivar_defined_boxed_here(c, id, rt, name);
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || ivd_boxed) && nt_ref(nt, id, "block") < 0 &&
       ((sp_streq(name, "instance_variable_get") && argc == 1) ||
        (sp_streq(name, "instance_variable_set") && argc == 2) ||
        (sp_streq(name, "instance_variable_defined?") && argc == 1)) &&
@@ -19825,7 +19835,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
      receiver: each instantiated class answers from its layout (as the typed
      forms do), a bare Object from its own table (sp_Object_ivar_defined,
      sp_Object_ivars), anything else has none. */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || ivd_boxed) && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
       nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
     const char *sym = nt_kind(nt, argv[0]) == NK_SymbolNode
@@ -19833,7 +19843,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (sym && sym[0] == '@') {
       int tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-      if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
+      if (rt != TY_POLY) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
       buf_printf(b, "; sp_bool _ivd%d = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
       emit_ivar_switch_key(c, tv, b);
       buf_puts(b, ") {");
@@ -19863,19 +19873,19 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       char dex[300];
       snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, sym);
       emit_class_ivar_arm(c, tv, sym, 'd', dex, 1, b);
-      buf_printf(b, "_ivd%d; })", tv);
+      buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(_ivd%d); })" : "_ivd%d; })", tv);
       { *out = 1; return 1; }
     }
   }
   /* instance_variable_defined? with a computed name on a POLY receiver
      (#8219): each class by name, a bare Object and a builtin value by their
      tables */
-  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION || ivd_boxed) && sp_streq(name, "instance_variable_defined?") && argc == 1 &&
       nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
-      !poly_class_defines(c, name)) {
+      (ivd_boxed || !poly_class_defines(c, name))) {
     int tv = ++g_tmp;
     char syv[24], dv[24];
-    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
+    buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt != TY_POLY, tv, 1, " ", b);
     snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(dv, sizeof dv, "_ivd%d", tv);
     buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b); buf_puts(b, "; ");
     emit_ivar_name_check(syv, b);
@@ -19895,7 +19905,8 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
     char bst[160];
     snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
     emit_bivar_arm(c, tv, bst, b);
-    buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s; %s; })", tv, bst, dv);
+    buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s;", tv, bst);
+    buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
     *out = 1; return 1;
   }
   if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && sp_streq(name, "instance_variables") && argc == 0 &&

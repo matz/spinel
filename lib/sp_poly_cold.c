@@ -14500,10 +14500,10 @@ sp_RbVal sp_rat_mod_v(sp_RbVal a, sp_RbVal b, int trunc, sp_RbVal *qout) {
   return r;
 }
 
-static int sp_poly_named_div_obj(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out);
+static int sp_poly_named_div_obj(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out, int ov);
 sp_RbVal sp_poly_fdiv_v(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  { sp_RbVal _u; if (sp_poly_named_div_obj("fdiv", a, b, &_u)) return _u; }
+  { sp_RbVal _u; if (sp_poly_named_div_obj("fdiv", a, b, &_u, SP_OV_RAISE)) return _u; }
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p) {
     sp_Complex ca = *(sp_Complex *)a.v.p;
     if (b.tag == SP_TAG_INT || b.tag == SP_TAG_FLT || b.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(b))
@@ -23952,7 +23952,7 @@ sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
 }
 
 sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
-  { sp_RbVal _u; if (sp_poly_named_div_obj("fdiv", a, b, &_u)) return sp_poly_to_f(_u); }
+  { sp_RbVal _u; if (sp_poly_named_div_obj("fdiv", a, b, &_u, SP_OV_RAISE)) return sp_poly_to_f(_u); }
   if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) &&
       b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
     return sp_int_fdiv_complex(sp_poly_to_f(a), sp_poly_as_complex(b));
@@ -24550,6 +24550,27 @@ static sp_RbVal sp_ov_rat_div_m(sp_RbVal a, sp_RbVal b, int ov) {
   return sp_box_rational(sp_rational_div(sp_poly_as_rational(a), sp_poly_as_rational(b)));
 }
 
+/* a Rational (small or big) less a boxed value, for the overflow mode given */
+static sp_RbVal sp_ov_rat_sub_m(sp_RbVal a, sp_RbVal b, int ov) {
+  if (b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f_with_rational(a) - b.v.f);
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
+    return sp_box_complex(sp_complex_sub(sp_poly_as_complex(a), sp_poly_as_complex(b)));
+  if (!sp_poly_is_exact_num(b)) return sp_poly_binop_bad("-", a, b);
+  if (!sp_poly_is_brat(a) && !sp_poly_is_brat(b) && b.tag != SP_TAG_BIGINT) {
+    sp_Rational r;
+    if (ov != SP_OV_PROMOTE) return sp_box_rational(sp_rational_sub(sp_poly_as_rational(a), sp_poly_as_rational(b)));
+    if (sp_rational_op_ck(1, sp_poly_as_rational(a), sp_poly_as_rational(b), &r)) return sp_box_rational(r);
+  }
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_Bigint *an, *ad, *bn, *bd;
+  sp_poly_to_brat(a, &an, &ad); SP_GC_ROOT(an); SP_GC_ROOT(ad);
+  sp_poly_to_brat(b, &bn, &bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd);
+  sp_Bigint *l = sp_bigint_mul(an, bd); SP_GC_ROOT(l);
+  sp_Bigint *r = sp_bigint_mul(bn, ad); SP_GC_ROOT(r);
+  sp_Bigint *num = sp_bigint_sub(l, r); SP_GC_ROOT(num);
+  return sp_brat_box_m(num, sp_bigint_mul(ad, bd), ov);
+}
+
 static inline sp_RbVal sp_ov_rat_pow_m(sp_RbVal a, sp_Rational ra, sp_int e, int ov) {
   if (ov == SP_OV_PROMOTE) return sp_poly_brat_pow_m(a, e, ov);
   return sp_box_rational(sp_rational_pow(ra, e));
@@ -24802,7 +24823,7 @@ static sp_RbVal sp_poly_div_coerced(sp_RbVal a, sp_RbVal b, int *none);
    divides as a Rational; Float's and Rational's quo is `/`, and so is Float's
    fdiv; Rational's divmod and the div of both are Numeric's. 0 where neither
    answers. */
-static int sp_poly_named_div_obj(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
+static int sp_poly_named_div_obj(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out, int ov) {
   if (sp_poly_user_cmp(op, a, b, out)) return 1;
   if (!sp_poly_is_user_obj(b) || !sp_user_coerce_hook) return 0;
   int flt = a.tag == SP_TAG_FLT, rat = sp_poly_is_rat_kind(a);
@@ -24826,7 +24847,7 @@ static int sp_poly_named_div_obj(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVa
     /* Numeric#modulo: x - y * x.div(y) */
     if (!sp_poly_user_cmp("*", b, d, &m)) sp_raise_poly_nomethod("*", b);
     SP_GC_ROOT_RBVAL(m);
-    if (!sp_poly_coerce_binop("-", a, m, &m)) m = sp_poly_binop_apply("-", a, m);
+    if (!sp_poly_coerce_binop("-", a, m, &m)) m = sp_ov_rat_sub_m(a, m, ov);
     sp_PolyArray *pr = sp_PolyArray_new(); SP_GC_ROOT(pr);
     sp_PolyArray_push(pr, d); sp_PolyArray_push(pr, m);
     *out = sp_box_poly_array(pr);
@@ -24854,7 +24875,7 @@ static sp_RbVal sp_poly_div_coerced(sp_RbVal a, sp_RbVal b, int *none) {
 }
 
 sp_RbVal sp_poly_divmod_m(sp_RbVal a, sp_RbVal b, int ov) {
-  { sp_RbVal _u; if (sp_poly_named_div_obj("divmod", a, b, &_u)) return _u; }
+  { sp_RbVal _u; if (sp_poly_named_div_obj("divmod", a, b, &_u, ov)) return _u; }
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a))
     sp_raise_poly_nomethod("divmod", a);
   if (SP_UNLIKELY(sp_poly_is_rat_kind(a) && sp_poly_is_user_obj(b))) sp_poly_div_operand_fail(a, b, NULL);
@@ -24921,7 +24942,7 @@ sp_RbVal sp_rat_floor_div_v(sp_RbVal a, sp_RbVal b) {
 }
 
 sp_RbVal sp_poly_div_m_ops(sp_RbVal a, sp_RbVal b, int ov) {
-  { sp_RbVal _u; if (sp_poly_named_div_obj("div", a, b, &_u)) return _u; }
+  { sp_RbVal _u; if (sp_poly_named_div_obj("div", a, b, &_u, ov)) return _u; }
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a))
     sp_raise_poly_nomethod("div", a);
   sp_poly_div_operand(&a, &b, NULL);
@@ -24955,7 +24976,7 @@ sp_PolyArray *sp_int_rat_divmod_m(sp_int a, sp_Rational b, int ov) {
 }
 
 sp_RbVal sp_poly_quo_m(sp_RbVal a, sp_RbVal b, const sp_PolyModeOps *ops) {
-  { sp_RbVal _u; if (sp_poly_named_div_obj("quo", a, b, &_u)) return _u; }
+  { sp_RbVal _u; if (sp_poly_named_div_obj("quo", a, b, &_u, ops->ov_mode)) return _u; }
   int a_cx = a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX;
   if (!a_cx && !sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a))
     sp_raise_poly_nomethod("quo", a);

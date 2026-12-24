@@ -17099,7 +17099,7 @@ void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b)
 }
 /* (what the version cells *cs answer at the run, els where none of their versions is live: a parenthesized C
    truth value) */
-static void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b) {
+void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b) {
   buf_puts(b, "(");
   int open = emit_cells_test(c, cs, els, b);
   buf_printf(b, "%d", els);

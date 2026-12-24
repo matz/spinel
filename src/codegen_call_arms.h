@@ -190,6 +190,8 @@ int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b);
    nothing, where a cell is no Integer slot the test can read; b NULL: only
    asked. */
 int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b);
+/* ...and a class method's cells (cplan_cmethod_presence), els where none of their versions is live */
+void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b);
 /* The answer arm a of a presence list (cplan_presence_list) gives: its cells' (emit_cells_answer), or 1 or 0 */
 void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b);
 /* Each arm of presence list l as `<key><class> ? <answer> : `, to b: key is the test's text ahead of the class id

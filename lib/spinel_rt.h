@@ -1929,6 +1929,35 @@ static inline sp_File *sp_poly_to_file(sp_RbVal v); /* defined below; IO.select'
 void sp_poly_puts(sp_RbVal v);
 static SP_O0_INLINE sp_bool sp_poly_nil_p(sp_RbVal v) { return v.tag == SP_TAG_NIL; }
 static SP_O0_INLINE sp_bool sp_poly_truthy(sp_RbVal v) { return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.b)); }
+static inline sp_bool sp_PolyArray_all_truthy(const sp_PolyArray *a) {
+  if (!a) return TRUE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++)
+    if (!sp_poly_truthy(d[i])) return FALSE;
+  return TRUE;
+}
+static inline sp_bool sp_PolyArray_any_truthy(const sp_PolyArray *a) {
+  if (!a) return FALSE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++)
+    if (sp_poly_truthy(d[i])) return TRUE;
+  return FALSE;
+}
+static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
+  if (!a) return FALSE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  sp_bool seen = FALSE;
+  for (sp_int i = 0; i < n; i++) {
+    if (sp_poly_truthy(d[i])) {
+      if (seen) return FALSE;
+      seen = TRUE;
+    }
+  }
+  return seen;
+}
 /* Regexp.new's option argument where its type is not known until run time: an
    Integer is option bits, and anything else truthy is IGNORECASE. CRuby makes
    that choice from the VALUE, so a caller that cannot see the type statically

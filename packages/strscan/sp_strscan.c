@@ -55,7 +55,13 @@ void sp_StringScanner_scan_gc(void *p) {
 static void sc_sync(sp_StringScanner *sc) {
   sc->source = sp_String_cstr(sc->str);
 }
+/* a String no variable of the program holds, as a handle; nil stays nil,
+   which sc_keep refuses */
+static sp_String *sc_own(const char *str) {
+  return str ? sp_String_new_shared(str) : NULL;
+}
 static void sc_keep(sp_StringScanner *sc, sp_String *str) {
+  if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   sc->str = str;
   sp_gc_wb((void *)sc);
   sc_sync(sc);
@@ -101,7 +107,7 @@ void sp_StringScanner_init_h(sp_StringScanner *sc, sp_int cls_id, sp_String *str
   sc->ncaps = 0;
 }
 void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str) {SP_GC_ROOT(sc);
-  sp_StringScanner_init_h(sc, cls_id, sp_String_new_shared(str ? str : sp_str_empty));
+  sp_StringScanner_init_h(sc, cls_id, sc_own(str));
 }
 sp_StringScanner *sp_StringScanner_new_h(sp_int cls_id, sp_String *str) {SP_GC_ROOT(str);
   sp_StringScanner *sc = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
@@ -109,7 +115,7 @@ sp_StringScanner *sp_StringScanner_new_h(sp_int cls_id, sp_String *str) {SP_GC_R
   return sc;
 }
 sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_ROOT_STR(str);
-  return sp_StringScanner_new_h(cls_id, sp_String_new_shared(str ? str : sp_str_empty));
+  return sp_StringScanner_new_h(cls_id, sc_own(str));
 }
 
 /* StringScanner.new(str, fixed_anchor: false), and the obsolete
@@ -160,7 +166,7 @@ void sp_StringScanner_init_opt_h(sp_StringScanner *sc, sp_int cls_id, sp_String 
 void sp_StringScanner_init_opt(sp_StringScanner *sc, sp_int cls_id, const char *str, sp_RbVal opt) {
   SP_GC_ROOT(sc);
   SP_GC_ROOT_RBVAL(opt);
-  sp_StringScanner_init_opt_h(sc, cls_id, sp_String_new_shared(str ? str : sp_str_empty), opt);
+  sp_StringScanner_init_opt_h(sc, cls_id, sc_own(str), opt);
 }
 sp_StringScanner *sp_StringScanner_new_opt_h(sp_int cls_id, sp_String *str, sp_RbVal opt) {
   SP_GC_ROOT(str);
@@ -172,7 +178,7 @@ sp_StringScanner *sp_StringScanner_new_opt_h(sp_int cls_id, sp_String *str, sp_R
 }
 sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt) {
   SP_GC_ROOT_RBVAL(opt);
-  return sp_StringScanner_new_opt_h(cls_id, sp_String_new_shared(str ? str : sp_str_empty), opt);
+  return sp_StringScanner_new_opt_h(cls_id, sc_own(str), opt);
 }
 
 /* StringScanner#fixed_anchor? */
@@ -814,7 +820,7 @@ sp_String *sp_StringScanner_string_set_h(sp_StringScanner *sc, sp_String *str) {
   return str;
 }
 const char *sp_StringScanner_string_set(sp_StringScanner *sc, const char *str) {SP_GC_ROOT(sc);
-  return sp_String_cstr(sp_StringScanner_string_set_h(sc, sp_String_new_shared(str ? str : sp_str_empty)));
+  return sp_String_cstr(sp_StringScanner_string_set_h(sc, sc_own(str)));
 }
 
 /* #concat / #<<: append to the String the scanner reads, the program's own;

@@ -65,3 +65,10 @@ FrozenError
 [18, "éhéllo wörldx"]
 [19, "éhéllo wörldxY"]
 [20, "abcd"]
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+"ab"
+"a"

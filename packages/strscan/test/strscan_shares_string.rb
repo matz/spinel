@@ -80,3 +80,18 @@ w = +"ab"
 s = Sub.new(w)
 w << "cd"
 t(20) { s.scan(/\w+/) }
+
+# a String that is nil, typed or boxed
+def nil_str(a) = a.empty? ? nil : +"x"
+def try_nil
+  yield
+rescue TypeError => e
+  puts e.message
+end
+s = StringScanner.new("ab")
+try_nil { s.string = nil }
+try_nil { s.string = nil_str([]) }
+try_nil { [s, 1].first.string = nil_str([]) }
+try_nil { StringScanner.new(nil_str([])) }
+try_nil { StringScanner.new(nil_str([]), fixed_anchor: true) }
+p s.string, s.scan(/a/)

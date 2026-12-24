@@ -2765,7 +2765,25 @@ static int flatten_node(const pm_node_t *node) {
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
     R("expression", sp_sclass_plain_expression(n->expression));
-    flat_scoped(id, "body", n->body);
+    /* A body with its own rescue, else or ensure clause (`class << K; ...;
+       rescue; ...; end`) is a BeginNode, where every pass reads a
+       StatementsNode: the begin is the one statement of a list made for it,
+       so the body runs and its defs are the singleton's, as with a `begin`
+       written inside the body. */
+    if (n->body && PM_NODE_TYPE(n->body) == PM_BEGIN_NODE) {
+      decl_push(id);
+      int beg = flatten(n->body);
+      decl_pop();
+      int stmts_id = node_counter++;
+      nt_put_kind(out_nt, stmts_id, NK_StatementsNode);
+      if (in_bi) emit_int(stmts_id, "node_bi", g_bi_base + 1);
+      int *body = malloc(sizeof(int));
+      if (!body) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      body[0] = beg;
+      nt_put_arr(out_nt, stmts_id, "body", body, 1);
+      nt_put_ref(out_nt, id, "body", stmts_id);
+    }
+    else flat_scoped(id, "body", n->body);
     break;
   }
   case PM_DEF_NODE:

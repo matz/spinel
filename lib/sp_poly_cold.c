@@ -14658,9 +14658,11 @@ sp_RbVal sp_poly_fdiv_v(sp_RbVal a, sp_RbVal b) {
      Complex quotient, and Rational#fdiv converts the quotient to a Float
      (nurat_fdiv), which only a real one is */
   if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p) {
-    if (a.tag == SP_TAG_FLT) return sp_poly_div(a, b);
+    /* (not sp_poly_div, whose Integer pair depends on the overflow mode) */
+    sp_Complex cb = *(sp_Complex *)b.v.p;
+    if (a.tag == SP_TAG_FLT) return sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), cb));
     if (sp_poly_is_rat_kind(a)) {
-      sp_RbVal q = sp_poly_div(a, b); SP_GC_ROOT_RBVAL(q);
+      sp_RbVal q = sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), cb)); SP_GC_ROOT_RBVAL(q);
       return sp_box_float(sp_poly_to_f(q));
     }
   }
@@ -24280,7 +24282,7 @@ sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
     return sp_int_fdiv_complex(sp_poly_to_f(a), sp_poly_as_complex(b));
   /* (a Rational's: the quotient's Float, RangeError naming the quotient) */
   if (sp_poly_is_rat_kind(a) && b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
-    return sp_complex_to_f(sp_poly_as_complex(sp_poly_div(a, b)));
+    return sp_complex_to_f(sp_complex_div_c(sp_poly_as_complex(a), *(sp_Complex *)b.v.p));
   /* (two Integers: the exact quotient, as the typed Integer#fdiv) */
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return sp_int_fdiv(a.v.i, b.v.i);
   if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT) &&

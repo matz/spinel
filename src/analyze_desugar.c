@@ -16576,6 +16576,12 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   const char *bnames[512];
   int nb = builtin_method_names(bcls, bnames, 512);
   for (int k = 0; k < nb; k++) dsend_add_name(own, nown, cap, seen, bnames[k]);
+  /* (an IO's writers and readers the table's probe leaves uncalled, as they act on the process's I/O: IO#puts is
+     public, which a public_send's arm of Kernel's private puts refused) */
+  if (sp_streq(bcls, "File") || sp_streq(bcls, "IO")) {
+    static const char *const io_extra[] = { "print", "puts", "write", "syswrite", "gets", "readline", "readlines", NULL };
+    for (int k = 0; io_extra[k]; k++) if (builtin_io_method_known(io_extra[k])) dsend_add_name(own, nown, cap, seen, io_extra[k]);
+  }
   for (int k = 0; object_methods[k]; k++) if (object_method_arm(c, k)) dsend_add_name(own, nown, cap, seen, object_methods[k]);
   if (an_ivar_reflection_spelled(c))
     for (int k = 0; object_ivar_reflections[k]; k++) dsend_add_name(own, nown, cap, seen, object_ivar_reflections[k]);

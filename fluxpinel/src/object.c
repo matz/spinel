@@ -4557,9 +4557,10 @@ static int fx_class_copyable(const FxClass *k) {
     if (c->ext_rec || c->native) return 0;
   /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
   if (k->meta && k->meta->chain->origin != k->meta->chain) return 0;
-  /* (CRuby calls method_added on the copy for each method, and for a class
-     each singleton method too, in an order that is not kept here) */
-  if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added")) return 0;
+  /* (a method_added of Module itself is not run on the copy) */
+  if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added") &&
+      !fx_find_smethod(k, sp_sym_intern("method_added")))
+    return 0;
   const FxClass *tables[2] = { k, k->meta };
   for (int t = 0; t < 2 && tables[t]; t++) {
     for (int i = 0; i < tables[t]->nconsts; i++)
@@ -4629,6 +4630,21 @@ static void fx_copy_chain(const FxClass *src, FxClass *dst) {
   }
 }
 
+/* The method_added of the copy dv for each method of t, as CRuby calls it. */
+static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
+  FxMethod *hook = fx_find_smethod(fx_class_value(dv), sp_sym_intern("method_added"));
+  if (!hook || !t->n) return;
+  SP_GC_ROOT_RBVAL(dv);
+  /* (the names first: the hook can define a method) */
+  sp_PolyArray *names = sp_PolyArray_new();
+  SP_GC_ROOT(names);
+  for (int i = 0; i < t->n; i++) sp_PolyArray_push(names, sp_box_sym(t->items[i]->name));
+  for (sp_int i = 0; i < names->len; i++) {
+    sp_RbVal arg = names->data[i];
+    fx_invoke(hook, dv, 1, &arg);
+  }
+}
+
 /* r.clone or r.dup of the class or module k: an anonymous one with the
    superclass of k, and copies of its methods, constants, class variables,
    class level ivars and ancestry, its singleton class included. Then the
@@ -4666,6 +4682,8 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   }
   fx_methods_gen++;
   fx_fast_dirty = 1;
+  /* (CRuby copies the singleton class before the ivars, and the methods after them) */
+  if (!d->is_module) fx_copy_added(dv, &d->smethods);
   sp_RbVal from = fx_ivar_holder(r);
   SP_GC_ROOT_RBVAL(from);
   if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->iv) {
@@ -4674,12 +4692,14 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     sp_PolyArray *iv = sp_PolyArray_dup(((FxObject *)from.v.p)->iv);
     sp_gc_wb(to.v.p);
     ((FxObject *)to.v.p)->iv = iv;
+    ((FxObject *)to.v.p)->iv_order = NULL;   /* (a hook can have written an ivar) */
     if (((FxObject *)from.v.p)->iv_order) {
       sp_IntArray *ord = sp_IntArray_dup(((FxObject *)from.v.p)->iv_order);
       sp_gc_wb(to.v.p);
       ((FxObject *)to.v.p)->iv_order = ord;
     }
   }
+  fx_copy_added(dv, &d->methods);
   const char *hook = clone ? "initialize_clone" : "initialize_dup";
   if (fx_find_hook(dv, hook)) {
     sp_RbVal av[2] = { r, kw };

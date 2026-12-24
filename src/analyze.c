@@ -53430,6 +53430,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
+  AN_STEP_V("desugar_singleton_method_copy", desugar_singleton_method_copy(c));   /* T.define_singleton_method(:m, B.method(:x)) -> class << T; alias m x; end */
   desugar_def_operand_parens(c);   /* m((f; :a), def b = 1) -> m((f; :a), (def b = 1)), ahead of LW_SEQ_OPERAND */
   LowerCtx lc;
   lower_begin(c, &lc);

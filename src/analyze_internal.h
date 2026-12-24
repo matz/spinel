@@ -1547,6 +1547,7 @@ int desugar_called_class_lambda(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
+void desugar_singleton_method_copy(Compiler *c);
 int desugar_vis_word_args(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
 int desugar_implicit_send(Compiler *c);

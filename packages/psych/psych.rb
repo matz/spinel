@@ -1372,6 +1372,8 @@ module Psych
       @indent = -1
       @indents = []
       @res = resolver
+      @anchors = {}
+      @written = {}
     end
 
     def result
@@ -1416,7 +1418,45 @@ module Psych
       @indent = @indents.pop
     end
 
+    # The collections the document reaches more than once, numbered in the
+    # order their second visit comes, as Psych's Registrar numbers them.
+    # Only an Array or a Hash is registered: a String is written each time.
+    def number_anchors(obj, seen)
+      return unless obj.is_a?(Array) || obj.is_a?(Hash)
+      id = obj.object_id
+      if seen.key?(id)
+        @anchors[id] = @anchors.size + 1 unless @anchors.key?(id)
+        return
+      end
+      seen[id] = true
+      if obj.is_a?(Array)
+        obj.each { |x| number_anchors(x, seen) }
+      else
+        obj.each do |k, v|
+          number_anchors(k, seen)
+          number_anchors(v, seen)
+        end
+      end
+    end
+
+    # Writes a repeated collection's `&1`, or its `*1` once it has been
+    # written: true when the alias stands for the whole node.
+    def anchor_or_alias(obj)
+      return false if @anchors.empty?
+      id = obj.object_id
+      n = @anchors[id]
+      return false if n.nil?
+      if @written.key?(id)
+        write_indicator("*#{n}", true, false, false)
+        return true
+      end
+      @written[id] = true
+      write_indicator("&#{n}", true, false, false)
+      false
+    end
+
     def document(obj)
+      number_anchors(obj, {})
       write_indicator("---", true, false, false)
       node(obj, root: true)
       write_indent
@@ -1424,6 +1464,7 @@ module Psych
     end
 
     def node(obj, root: false, sequence: false, mapping: false, simple_key: false)
+      return if (obj.is_a?(Hash) || obj.is_a?(Array)) && anchor_or_alias(obj)
       if obj.is_a?(Hash)
         if obj.empty?
           flow_empty("{", "}")
@@ -1759,23 +1800,35 @@ module Psych
     text
   end
 
-  def self.safe_dump(o, io = nil, permitted_classes: [], permitted_symbols: [], **options)
-    sp_check_dump(o, permitted_classes.map { |c| c.to_s }, permitted_symbols.map { |s| s.to_s })
+  def self.safe_dump(o, io = nil, permitted_classes: [], permitted_symbols: [], aliases: false, **options)
+    sp_check_dump(o, permitted_classes.map { |c| c.to_s }, permitted_symbols.map { |s| s.to_s }, aliases, {})
     dump(o, io, options)
   end
 
-  def self.sp_check_dump(o, classes, symbols)
+  # Psych's RestrictedYAMLTree#accept over the whole value: a collection met
+  # twice needs `aliases: true`, and a value of another class or a Symbol
+  # needs a permit.
+  def self.sp_check_dump(o, classes, symbols, aliases, seen)
+    if o.is_a?(Hash) || o.is_a?(Array)
+      if seen.key?(o.object_id)
+        raise BadAlias, "Tried to dump an aliased object" unless aliases
+        return
+      end
+      seen[o.object_id] = true
+    end
     if o.is_a?(Hash)
       o.each do |k, v|
-        sp_check_dump(k, classes, symbols)
-        sp_check_dump(v, classes, symbols)
+        sp_check_dump(k, classes, symbols, aliases, seen)
+        sp_check_dump(v, classes, symbols, aliases, seen)
       end
     elsif o.is_a?(Array)
-      o.each { |x| sp_check_dump(x, classes, symbols) }
+      o.each { |x| sp_check_dump(x, classes, symbols, aliases, seen) }
     elsif o.is_a?(Symbol)
       unless classes.include?("Symbol") || symbols.include?(o.to_s)
         raise DisallowedClass.new("dump", "Symbol(#{o.inspect})")
       end
+    elsif !(o.nil? || o == true || o == false || o.is_a?(Integer) || o.is_a?(Float) || o.is_a?(String))
+      raise DisallowedClass.new("dump", o.class.to_s) unless classes.include?(o.class.to_s)
     end
   end
 end

@@ -312,6 +312,9 @@ class Integer
         v = Math.ldexp(q.to_f, ex - ey)
       end
       neg ? -v : v
+    elsif other.is_a?(Rational)
+      # (CRuby's coerces to Rational#fdiv: the exact quotient rounded once)
+      Rational(self, 1).fdiv(other)
     elsif other.is_a?(Complex)
       # Integer#fdiv converts the quotient to Float. Even an imaginary
       # part of 0.0 is inexact and makes that conversion raise.

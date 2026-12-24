@@ -975,12 +975,12 @@ static const BuiltinOp bop_rows[] = {
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_f($r, $e0)", BOP_K(TY_FLOAT) },
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_c($r, $c0)", BOP_K(TY_COMPLEX) },
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_rational($r, $e0)", BOP_K(TY_RATIONAL) },
-  /* a boxed exponent: sp_poly_pow picks the form by its class at run time
+  /* a boxed exponent (or a Bignum, boxed): sp_poly_pow picks the form by its class at run time
      and answers a boxed Complex for a Complex base, which the row's
      Complex result unboxes (the boxed answer went into sp_box_complex) */
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE,
     "({ sp_Complex _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_as_complex(sp_poly_pow(sp_box_complex(_t$t), _t$u)); })",
-    BOP_K(TY_POLY) },
+    BOP_K(TY_POLY) | BOP_K(TY_BIGINT) },
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, CX_TYPEERROR },
   { TY_COMPLEX, "**",  0, 127, BF_ANY, TY_COMPLEX, BOPE_NONE },
   /* Complex has no modulo: NoMethodError, not a compile abort (#2618) */
@@ -1232,6 +1232,11 @@ static const BuiltinOp bop_rows[] = {
     " sp_PolyArray_push(_t$w, sp_box_rational(sp_rational_mod(_t$t, _t$u))); _t$w; })", BOP_K(TY_INT) },
   { TY_RATIONAL, "divmod",    1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "sp_rat_divmod_f(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  /* a Bignum, a boxed or a Complex divisor: the boxed tower's pair (a
+     Complex's NoMethodError) */
+  { TY_RATIONAL, "divmod",    1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_to_poly_array(sp_poly_divmod(sp_box_rational(_t$t), _t$u)); })",
+    BOP_K(TY_POLY) | BOP_K(TY_BIGINT) | BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "divmod", 1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_NONE },
   /* ** computes in floats except against an Integer (CRuby; a negative
      base with a fractional exponent is a Complex: the Float-exponent row
@@ -1247,6 +1252,8 @@ static const BuiltinOp bop_rows[] = {
     " sp_poly_pow(_t$v, sp_box_rational(_t$u)); })", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_pow($r, (sp_int)($e0))", BOP_K(TY_INT) },
   { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_float_pow(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  /* (a Complex exponent: CRuby's coerce, Complex(r, 0) ** e) */
+  { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_c(sp_complex_from_q($r), $e0)", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "**", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "**", 1, 1, BF_ANY, TY_FLOAT, BOPE_NONE, NULL, RAT_NOT_POLY },
   { TY_RATIONAL, "-@",          0,   0, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE, "sp_rational_neg($r)" },
@@ -1289,10 +1296,14 @@ static const BuiltinOp bop_rows[] = {
      nonzero imaginary part. */
   { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE,
     "sp_complex_to_f(sp_complex_div(sp_complex_from_q($r), $e0))", BOP_K(TY_COMPLEX) },
-  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / sp_rational_to_f($e0))", BOP_K(TY_RATIONAL) },
+  /* by an exact number, the exact quotient rounded once (nurat_fdiv) */
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "sp_rational_fdiv_q($r, $e0)", BOP_K(TY_RATIONAL) },
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "sp_rational_fdiv_q($r, sp_rational_new($i0, 1))", BOP_K(TY_INT) },
   /* a zero divisor of either sign divides by 0.0, as Rational#fdiv does (the
      quotient's sign is the receiver's): -0.0 + 0.0 is 0.0 */
-  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / (($f0) + SP_FLT(0.0)))", BOP_K(TY_INT) | BOP_K(TY_FLOAT) },
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / (($f0) + SP_FLT(0.0)))", BOP_K(TY_FLOAT) },
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_fdiv(sp_box_rational(_t$t), _t$u); })", BOP_K(TY_POLY) | BOP_K(TY_BIGINT) },
   { TY_RATIONAL, "fdiv",        0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
   { TY_RATIONAL, "div",         1,   1, BF_ANY, TY_INT,        BOPE_TEMPLATE, "sp_float_div_i(sp_rational_to_f($r), $e0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "div",         1,   1, BF_ANY, TY_INT,        BOPE_TEMPLATE, "sp_rational_idiv($r, $q0)", RAT_IR },
@@ -1311,8 +1322,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_RATIONAL, ">=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) >= $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, ">=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_cmp($r, $q0) >= 0)", RAT_IR },
   { TY_RATIONAL, ">=", 1, 1, BF_ANY, TY_BOOL, BOPE_NONE },
-  { TY_RATIONAL, "<=>", 1, 1, BF_ANY, TY_INT, BOPE_TEMPLATE,
-    "$[({ sp_float _t$t = sp_rational_to_f($r); sp_float _t$u = $f0; (sp_int)(_t$t < _t$u ? -1 : (_t$t > _t$u ? 1 : 0)); })$]", BOP_K(TY_FLOAT) },
+  /* (by a Float: the operator arm, nil for a NaN) */
   { TY_RATIONAL, "<=>", 1, 1, BF_ANY, TY_INT, BOPE_TEMPLATE, "$[sp_rational_cmp($r, $q0)$]", RAT_IR },  /* never nil: lifted where an oint is wanted */
   { TY_RATIONAL, "<=>", 1, 1, BF_ANY, TY_INT, BOPE_NONE },
   /* == / != / === (=== is value equality for a Numeric, #2564). A numeric

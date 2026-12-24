@@ -7689,10 +7689,15 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     if (crt == TY_INT && argc == 1 && is_pow_op(name) &&
         emit_negative_int_power(c, id, recv, argv[0], NULL, b)) return 1;
     /* Integer ** Complex = the complex power (real base, complex exponent). */
-    if (crt == TY_INT && argc == 1 && sp_streq(name, "**") &&
+    if ((crt == TY_INT || crt == TY_FLOAT) && argc == 1 && sp_streq(name, "**") &&
         repr_as_ty(c, argv[0]) == TY_COMPLEX) {
       /* (CRuby's coerce: Complex(n, 0) ** e, exact for an exact e) */
       int tb = ++g_tmp;
+      if (crt == TY_FLOAT) {
+        buf_printf(b, "({ sp_Complex _t%d = sp_complex_new((", tb); emit_expr(c, recv, b);
+        buf_printf(b, "), 0.0, SP_CPLX_RE_F); sp_complex_pow_c(_t%d, ", tb); emit_expr(c, argv[0], b); buf_puts(b, "); })");
+        return 1;
+      }
       buf_printf(b, "({ sp_Complex _t%d = sp_complex_ii((sp_int)(", tb); emit_expr(c, recv, b);
       buf_printf(b, "), 0); sp_complex_pow_c(_t%d, ", tb); emit_expr(c, argv[0], b); buf_puts(b, "); })");
       return 1;
@@ -14898,8 +14903,9 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     }
     /* An operand with no static type at all (a value read through a slot the
        fixpoint could not settle) still has a boxed form: compare at run time
-       rather than refusing the whole program (#3781). */
-    if (recv >= 0 && rt == TY_UNKNOWN) {
+       rather than refusing the whole program (#3781). A Bignum and a Complex
+       meet there too. */
+    if (recv >= 0 && (rt == TY_UNKNOWN || (rt == TY_BIGINT && a0 == TY_COMPLEX) || (rt == TY_COMPLEX && a0 == TY_BIGINT))) {
       int tu = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tu); emit_boxed(c, recv, b);
       buf_printf(b, "; (sp_bool)%ssp_poly_eq(_t%d, ", eq ? "" : "!", tu);
@@ -15916,7 +15922,8 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     }
     /* Re-derive result type when cache may be stale due to block-param widening */
     TyKind eff_res = res;
-    if (!ty_is_numeric(eff_res)) {
+    /* (not by a Complex: a real number's % by one is boxed, its raise) */
+    if (!ty_is_numeric(eff_res) && a0 != TY_COMPLEX) {
       if (rt == TY_FLOAT || a0 == TY_FLOAT) eff_res = TY_FLOAT;
       else if (rt == TY_INT && (a0 == TY_INT || a0 == TY_UNKNOWN)) eff_res = TY_INT;
     }
@@ -16167,7 +16174,12 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
        compile made an ordinary "can't be coerced" into a build failure. */
     if (recv >= 0 && (rt == TY_UNKNOWN || a0 == TY_UNKNOWN ||
                       (ty_is_object(a0) &&
-                       (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL)))) {
+                       (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL)) ||
+                      /* a Bignum with a Complex, and a real number's % by one: the
+                         boxed tower has the pair */
+                      (rt == TY_BIGINT && a0 == TY_COMPLEX) ||
+                      (rt == TY_BIGINT && a0 == TY_RATIONAL) || (rt == TY_RATIONAL && a0 == TY_BIGINT) ||
+                      ((rt == TY_INT || rt == TY_FLOAT || rt == TY_RATIONAL) && a0 == TY_COMPLEX && sp_streq(name, "%")))) {
       const char *pf = sp_streq(name, "+") ? "sp_poly_add"
                      : sp_streq(name, "-") ? "sp_poly_sub"
                      : sp_streq(name, "*") ? "sp_poly_mul"

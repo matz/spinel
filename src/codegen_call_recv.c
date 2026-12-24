@@ -10257,9 +10257,10 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* a divisor known only at run time: the pair Numeric#divmod makes for
        its kind, as an Integer receiver's boxed divisor takes it (a Float
        slot holds no value of any class, and the call was refused) */
-    else if (sp_streq(name, "divmod") && argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
+    else if (sp_streq(name, "divmod") && argc == 1 && (repr_of(c, argv[0]).kind == RK_BOXED || a0 == TY_COMPLEX)) {
+      /* (a Complex divisor: its NoMethodError, sp_poly_complex_divisor) */
       buf_printf(b, "sp_poly_to_poly_array(sp_poly_divmod(sp_box_float(%s), ", r);
-      emit_expr(c, argv[0], b); buf_puts(b, "))");
+      emit_boxed(c, argv[0], b); buf_puts(b, "))");
     }
     else if (sp_streq(name, "divmod") && argc == 1) {
       /* Float#divmod(n) -> [Integer quotient, Float mod], CRuby's flodivmod */

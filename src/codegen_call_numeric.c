@@ -266,6 +266,16 @@ int emit_op_int_divmod(Compiler *c, const BopCtx *x, Buf *b) {
                   " sp_PolyArray_push(_t%d, sp_box_divmod_q(_t%d));"
                   " sp_PolyArray_push(_t%d, sp_box_float(_t%d)); _t%d; })",
                tq, tm, r, tb, tq, tm, o, o, o, tq, o, tm, o);
+  } else if (a0 == TY_COMPLEX) {
+    /* the Complex's NoMethodError (sp_poly_complex_divisor) */
+    if (ret == TY_POLY_ARRAY) {
+      buf_printf(b, "sp_poly_to_poly_array(sp_poly_divmod(sp_box_int(%s), ", r);
+      emit_boxed(c, argv[0], b); buf_puts(b, "))");
+    } else {
+      const char *dv = default_value_from_compiler(c, ret);
+      buf_printf(b, "({ (void)sp_poly_divmod(sp_box_int(%s), ", r);
+      emit_boxed(c, argv[0], b); buf_printf(b, "); %s; })", dv ? dv : "0");
+    }
   } else if (ret == TY_POLY_ARRAY && a0 == TY_INT) {
     buf_printf(b, "sp_poly_to_poly_array(sp_poly_divmod(sp_box_int(%s), ", r);
     emit_boxed(c, argv[0], b); buf_puts(b, "))");
@@ -364,6 +374,9 @@ int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "sp_fmod((sp_float)(%s), ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
   } else if (a0 == TY_RATIONAL) {
     buf_printf(b, "sp_int_rat_mod(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
+  } else if (a0 == TY_COMPLEX && repr_of(c, id).kind == RK_BOXED) {
+    /* (the Complex's NoMethodError, sp_poly_complex_divisor) */
+    buf_printf(b, "sp_poly_modulo(sp_box_int(%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
   } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "sp_poly_modulo(sp_box_int(%s), ", r);
     else buf_printf(b, "sp_int_modulo_boxed(%s, ", r);
@@ -1237,6 +1250,13 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       else emit_bigint_binop_call(c, b, r, arm->b, argv[0]);
       break;
     case BG_DIVMOD:
+      /* (a Complex divisor: its NoMethodError, sp_poly_complex_divisor; a
+         Rational: the exact pair) */
+      if (repr_as_ty(c, argv[0]) == TY_COMPLEX || repr_as_ty(c, argv[0]) == TY_RATIONAL) {
+        buf_printf(b, "sp_poly_to_poly_array(sp_poly_divmod(sp_box_bigint(%s), ", r);
+        emit_boxed(c, argv[0], b); buf_puts(b, "))");
+        break;
+      }
       if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
         int tx = ++g_tmp, ty = ++g_tmp, td = ++g_tmp, tm = ++g_tmp, tq = ++g_tmp, tp = ++g_tmp;
         buf_printf(b, "({ sp_float _t%d = sp_bigint_to_double(%s); sp_float _t%d = ", tx, r, ty);

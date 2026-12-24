@@ -13490,13 +13490,22 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
         return TY_POLY;
     }
     if (g_promote_mode && at == TY_POLY) return TY_POLY;
+    if (at == TY_COMPLEX) return TY_POLY;   /* (the boxed tower's, sp_poly_pow) */
   }
   if (is_pow_op(name)) {
     if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);
-    if (rt == TY_INT && at == TY_COMPLEX) return TY_COMPLEX;
+    if ((rt == TY_INT || rt == TY_FLOAT) && at == TY_COMPLEX) return TY_COMPLEX;
     /* The denominator and the base's sign decide Rational, Float or Complex. */
     if (rt == TY_INT && at == TY_RATIONAL) return TY_POLY;
   }
+  /* a real number's % by a Complex: the Complex's NoMethodError,
+     at run time (sp_poly_complex_divisor) */
+  if ((rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL) && at == TY_COMPLEX &&
+      (sp_streq(name, "%") || sp_streq(name, "modulo")))
+    return TY_POLY;
+  /* a Bignum with a Rational: the boxed tower's exact answer */
+  if (((rt == TY_BIGINT && at == TY_RATIONAL) || (rt == TY_RATIONAL && at == TY_BIGINT)) && is_arith_op(name))
+    return TY_POLY;
   if (rt == TY_INT && (at == TY_RATIONAL || at == TY_COMPLEX)) {
     if (is_fdiv_name(name)) return TY_FLOAT;
     if (is_div_name(name)) return at == TY_RATIONAL && g_promote_mode ? TY_POLY : TY_INT;

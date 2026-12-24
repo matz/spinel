@@ -1,3 +1,4 @@
+# spinel: int64
 # IO#putc converts its argument as an Integer of 32 bits
 class Two; def to_int = 67; end
 class Str; def to_str = "Q"; end

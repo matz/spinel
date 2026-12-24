@@ -664,10 +664,30 @@ spinel: 1 refusal, nothing written
 == test/reject/builtin_new_refused_as_rescue_value.rb [promote] rc=1
 spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
-== test/reject/builtin_singleton_alias_chain.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_chain.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_chain.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_chain.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_private_computed.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_private_computed.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_private_computed.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_private_computed.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_private_saved.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_private_saved.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_private_saved.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_private_saved.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_private_sent.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_private_sent.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_private_sent.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_private_sent.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_restored.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_restored.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_restored.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_restored.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_splat_wrapper.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_splat_wrapper.rb:6: Time.now: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_splat_wrapper.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_splat_wrapper.rb:6: Time.now: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_wrapped_new.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_wrapped_new.rb:6: Time.new: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_wrapped_new.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_wrapped_new.rb:6: Time.new: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_class_prepend.rb [default] rc=1
 spinel: test/reject/builtin_singleton_class_prepend.rb:6: singleton_class.include(...) / singleton_class.prepend(...) is supported only as a statement of a class or module body, or at the top level on a class or module the program declares, or on Process, Kernel, Math, GC, Signal or Warning: move it into `class X ... end` (see docs/limitations.md)
 spinel: 1 refusal, nothing written

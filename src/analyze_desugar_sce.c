@@ -5733,7 +5733,7 @@ static int tsc_ctor(const char *nm) {
   for (int i = 0; C[i]; i++) if (sp_streq(nm, C[i])) return 1;
   return 0;
 }
-typedef struct { const char *name[32]; const char *target[32]; int n; const char *defs[128]; int nd; } TscNames;
+typedef struct { const char *name[32]; const char *target[32]; int n; const char *defs[128]; int nd; const char *rebound[32]; int nb; } TscNames;
 static int tsc_defined(const TscNames *t, const char *nm) {
   for (int i = 0; i < t->nd; i++) if (sp_streq(t->defs[i], nm)) return 1;
   return 0;
@@ -5758,7 +5758,12 @@ static int tsc_walk(NodeTable *nt, int n, const TscNames *t) {
       if (r >= 0) {
         nt_node_set_str(nt, r, "name", "Time");
         nt_node_set_ref(nt, n, "receiver", r);
-        if (!sp_streq(tg, nm)) nt_node_set_str(nt, n, "name", tg);
+        if (!sp_streq(tg, nm)) {
+          nt_node_set_str(nt, n, "name", tg);
+          /* (an alias keeps the builtin where a second alias takes over the name) */
+          for (int k = 0; k < t->nb; k++)
+            if (sp_streq(t->rebound[k], tg)) { nt_mark_builtin_call(nt, n); break; }
+        }
         changed = 1;
       }
     }
@@ -5797,6 +5802,9 @@ static void tsc_collect(NodeTable *nt, int body, int in_sg, TscNames *t) {
           nt_kind(nt, av[0]) == NK_SymbolNode && nt_kind(nt, av[1]) == NK_SymbolNode && t->n < 32) {
         const char *nw = nt_str(nt, av[0], "value"), *od = nt_str(nt, av[1], "value");
         if (nw && od && tsc_ctor(od) && !tsc_defined(t, od)) { t->name[t->n] = nw; t->target[t->n] = od; t->n++; }
+        /* (`alias_method :at, :at_with`: the name is the program's from here) */
+        if (nw && tsc_ctor(nw) && t->nd < 128) t->defs[t->nd++] = nw;
+        if (nw && tsc_ctor(nw) && t->nb < 32) t->rebound[t->nb++] = nw;
       }
     }
   }

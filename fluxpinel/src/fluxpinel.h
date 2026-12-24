@@ -832,6 +832,7 @@ static int fx_ostruct_responds(sp_RbVal r, const char *name);
 static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
 
 /* time.c */
+static void fx_time_zones_mark(void);
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 

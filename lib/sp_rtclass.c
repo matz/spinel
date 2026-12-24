@@ -61,6 +61,28 @@ sp_Class sp_rtclass_new(sp_int site, int is_module) {
   return (sp_Class){ SP_RTCLASS_BASE + n, NULL };
 }
 
+void sp_class_site_once(sp_int key) {
+  static sp_int *made;
+  static int n, cap;
+  int again = 0;
+#ifdef SP_THREADS
+  sp_mutex_rt_lock(&sp_rtclass_lock);
+#endif
+  for (int i = 0; i < n && !again; i++) again = made[i] == key;
+  if (!again && n == cap) {
+    cap = cap ? cap * 2 : 8;
+    made = realloc(made, sizeof *made * (size_t)cap);
+    if (!made) { fprintf(stderr, "out of memory\n"); exit(1); }
+  }
+  if (!again) made[n++] = key;
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&sp_rtclass_lock);
+#endif
+  if (again)
+    sp_raise_cls("NotImplementedError", "spinel: a class made more than once by a call on a held Class, Module or Struct, "
+                 "where each evaluation would give the same class, is not supported");
+}
+
 sp_int sp_rtclass_made(void) { return SP_ATOMIC_LOAD(&sp_rtclass_count, __ATOMIC_ACQUIRE); }
 
 /* to_s and inspect: the first constant that names it, else its key */

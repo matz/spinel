@@ -140,7 +140,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_send_class_makers_at, desugar_send_class_makers_left, "`Struct.send(:new, ..)`, `Data.send(:define, ..)`" },
   [LW_CLASS_VALUE_RECORD_BUILDERS] = { "desugar_class_value_record_builders", 0, { NK_CallNode },
     desugar_class_value_record_builders_at, desugar_class_value_record_builders_left,
-    "`v.define(:a)`, `v.new(:a)` on a value that may hold Data or Struct", desugar_class_value_record_builders_gate },
+    "`v.define(:a)`, `v.new(:a)`, `v[a: 1]` on a value that may hold Data, Struct, Class, Module or Hash", desugar_class_value_record_builders_gate },
   [LW_BODY_MIXIN_EACH] = { "desugar_body_mixin_each", 0, { NK_CallNode },
     desugar_body_mixin_each_at, desugar_body_mixin_each_left, "`LIST.each { |m| include m }` in a class body: a list of modules the program writes once" },
   [LW_BODY_SEND_DECL] = { "desugar_body_send_decl", LF_STMT | LF_FRAMES, { NK_NONE },

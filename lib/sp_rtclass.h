@@ -31,6 +31,10 @@ typedef struct {
 extern sp_RtClass *sp_rtclass_chunks[SP_RTCLASS_CHUNKS];
 
 sp_Class sp_rtclass_new(sp_int site, int is_module);
+/* The first evaluation of a class maker whose site has one class for all of
+   them (`v.new(:a, keyword_init: true)` on a value that holds Struct), by
+   the site's key: a later one raises NotImplementedError */
+void sp_class_site_once(sp_int key);
 /* how many records there are: their ids run from SP_RTCLASS_BASE, oldest
    first (Class#subclasses walks them) */
 sp_int sp_rtclass_made(void);

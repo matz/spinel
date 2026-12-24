@@ -169,6 +169,8 @@ void an_const_presence(Compiler *c);
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
 int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site);
+/* ...the owner where the record settles that the read finds the name (ELAB_YES), -1 otherwise */
+int elab_const_sure_owner_at(Compiler *c, int cls, const char *name, int site);
 /* mixin_guard: 1 + the class of a path `K::NM` whose NM only an include that may not run brings,
    mixin_mod that include's module: the read asks whether it ran */
 typedef struct { const LocalVar *presence; int class_presence; int mixin_guard, mixin_mod; } ConstReadEffect;
@@ -539,6 +541,13 @@ int elab_name_body_held(Compiler *c, const char *name, int cls);
    extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
    tell, or for p with no point */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Does the lookup of `name` on class cls's instance side (its class side for sg) at p end at an undef that certainly
+   ran, in a class or module of the program's? 0 where the record cannot tell. */
+int elab_undef_met_at(Compiler *c, int cls, int sg, const char *name, LoadPoint p);
+/* Does visibility word `node` find method `name` in a builtin module on class cls's class side (`extend Enumerable`, an
+   include in `class << self`)? `unsure` where the record cannot tell, or holds no entry of the word for the name that
+   certainly ran. */
+int elab_word_meets_builtin(Compiler *c, int cls, const char *name, int node, int unsure);
 /* Has the load record recorded any LR_UNDEF entry for method `name`? O(1) presence filter so undef-only
    queries skip LoadPoint / chain work when `name` is never undefined in the program. */
 int elab_name_has_undef(const Compiler *c, const char *name);
@@ -855,9 +864,15 @@ int elab_method_may_be_protected(Compiler *c, const char *name);
    (on_self: a bare or self. call that is no public_send), a version of it that is not public (1 where nothing is
    recorded) */
 int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self);
-/* does the load record hold a private or protected instance version recorded under a run-time condition (may) on class
-   cls's line (cls, a superclass or a subclass)? 0 where nothing is recorded */
-int elab_hidden_may_not_run(Compiler *c, int cls);
+/* The names of the instance histories on class cls's chain (cls, a superclass, a module it mixes in, main's, which
+   is Object's) that hold a private or protected version recorded under a run-time condition (may, or a lowered
+   conditional def's dispatcher, arm1), each once, in *out (malloc'd, the caller frees it; NULL for none): how many
+   (0 where nothing is recorded); *sub 1 where a strict subclass's line holds one too (its own history, a module only
+   its chain mixes in), whose answer the class of self tells */
+int elab_hidden_names(Compiler *c, int cls, const char ***out, int *sub);
+/* Does class k, below cls, hold a version of its own (or of a module only its chain reaches) of one of the n `names`
+   (cls's elab_hidden_names): an undef's or another def's, which answers there in place of cls's? */
+int elab_hidden_name_replaced(Compiler *c, int cls, int k, const char *const *names, int n);
 /* Does the subtree at id write the variable nm of kind (a local, or a constant)? (codegen_stmt.c) */
 enum { VW_LOCAL, VW_CONST };
 int subtree_writes_var(Compiler *c, int id, const char *nm, int kind);
@@ -1798,6 +1813,7 @@ int nil_fact_why(const Compiler *c, int node);
 int nil_fact_written(const Compiler *c, int node);
 int nil_fact_string_key(const Compiler *c, int node);
 int nil_fact_printed(Compiler *c, int id);
+int nil_fact_block_value(Compiler *c, int id);
 /* Can an element of Array node `node`'s value be nil: one whose elements
    are pointers that the program stores nil into or leaves a gap in
    (NFW_ELEM_NIL's Arrays)? */
@@ -2203,14 +2219,12 @@ int is_proc_literal(Compiler *c, int id);
    proc or lambda literal, a method(:x) and a local every write of which
    is one, written as a statement of its method's or file's body, are not;
    any other value (a parameter, an ivar, a call's answer, a local set
-   under a branch) may be. */
+   under a branch) may be. Nor is the method's own block where a guard
+   before the forward returns when it is nil (`return x unless blk`,
+   `return x if blk.nil?`, `unless block_given?`), or the forward is in a
+   branch taken only with it (`blk ? a.map(&blk) : x`), and the method
+   writes no other value into it. */
 int an_fwd_block_may_be_nil(Compiler *c, int id);
-/* The callable call id forwards is never nil: no call of the method passes
-   none (an_fwd_block_may_be_nil), or a guard before the forward returns when
-   it is nil (`return x unless blk`, `return x if blk.nil?`, `unless
-   block_given?`), or the forward is in a branch taken only with it (`blk ?
-   a.map(&blk) : x`). */
-int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
@@ -2363,6 +2377,7 @@ int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
 /* Capture sites that can supply an UnboundMethod. Caller frees *out. */
 int an_unbound_method_captures(Compiler *c, int **out);
+const char *dyn_instance_method_class(Compiler *c, int id, int *ci);
 int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
@@ -2410,7 +2425,7 @@ int an_adjacent_predicate_mode(Compiler *c, int id);
    in the rest parameter, that is the index and *rest_off is the element's
    offset in it; otherwise *rest_off is -1. */
 int struct_zsuper_param(Compiler *c, Scope *s, int a, const char *member, int *rest_off);
-int struct_super_spreads(Compiler *c, int args);
+int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args);
 /* Does explicit `super(...)` su into a Struct's own initialize leave
    member a of class cls out, which Struct's initialize then sets nil: a
    position past the arguments, or a keyword no literal key names? Not for

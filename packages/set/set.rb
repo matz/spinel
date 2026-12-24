@@ -501,7 +501,7 @@ class Set
   # new plain Set and takes it over, so an identity Set compares by eql?
   # afterwards, as CRuby's does.
   def map!
-    return enum_for(:map!) unless block_given?
+    return enum_for(:map!) { size } unless block_given?
     check_frozen
     t = Set.new
     walk = walk_begin
@@ -575,7 +575,7 @@ class Set
   private :filter_out_all
 
   def keep_if
-    return enum_for(:keep_if) unless block_given?
+    return enum_for(:keep_if) { size } unless block_given?
     check_frozen
     gone = []
     walk = walk_begin
@@ -583,7 +583,7 @@ class Set
       _i = 0
       while _i < @data.size
         x = @data[_i]
-        out = !yield(x)
+        out = yield(x) ? false : true
         next unless _i < @data.size && @data[_i].equal?(x)
         if out && filter_now?
           filter_out(_i)
@@ -600,7 +600,7 @@ class Set
   end
 
   def delete_if
-    return enum_for(:delete_if) unless block_given?
+    return enum_for(:delete_if) { size } unless block_given?
     check_frozen
     gone = []
     walk = walk_begin
@@ -625,7 +625,7 @@ class Set
   end
 
   def select!
-    return enum_for(:select!) unless block_given?
+    return enum_for(:select!) { size } unless block_given?
     check_frozen
     gone = []
     changed = false
@@ -634,7 +634,7 @@ class Set
       _i = 0
       while _i < @data.size
         x = @data[_i]
-        out = !yield(x)
+        out = yield(x) ? false : true
         next unless _i < @data.size && @data[_i].equal?(x)
         if out && filter_now?
           filter_out(_i)
@@ -653,7 +653,7 @@ class Set
   alias filter! select!
 
   def reject!
-    return enum_for(:reject!) unless block_given?
+    return enum_for(:reject!) { size } unless block_given?
     check_frozen
     gone = []
     changed = false
@@ -1021,7 +1021,7 @@ class Set
   # classify { |x| key } -> { key => Set of members }, each of the
   # receiver's class (a subclass's, as divide's groups are)
   def classify
-    return enum_for(:classify) unless block_given?
+    return enum_for(:classify) { size } unless block_given?
     # The nil pre-write pins k to a boxed (poly) key; see divide.
     # A while loop, as map! and select! walk @data: in a program where @data
     # is boxed, `@data.each do ... yield ... end` made its block a Proc, and
@@ -1050,7 +1050,7 @@ class Set
   # chain of such pairs (CRuby's union-find form). Without a block, an
   # Enumerator whose block's arity picks the form, as CRuby's.
   def divide(&func)
-    return enum_for(:divide) unless block_given?
+    return enum_for(:divide) { size } unless block_given?
     divide_by(func)
   end
 

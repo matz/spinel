@@ -12,6 +12,14 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 
+/* The TypeError of a raise whose operand is no exception: the answer of the
+   `exception` call a raise of a class or an object made (a program's
+   `def self.exception` that answers nil) is "exception object expected",
+   any other operand "exception class/object expected", as CRuby words them */
+static const char *raise_operand_bad_msg(const NodeTable *nt, int v) {
+  v = nt_paren_single(nt, v);
+  return v >= 0 && nt_int(nt, v, "raise_exc_call", 0) ? "exception object expected" : "exception class/object expected";
+}
 static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, const CallPlan *plan, Buf *b) {
   int own = plan->mi;
   /* NilClass#to_s answers its one frozen empty String before a nullable
@@ -1448,7 +1456,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
            pointer smuggled into the message slot (which emitted a C
            warning and raised garbage). Evaluate the operand for effect. */
         buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
-        buf_puts(b, "), sp_raise_cls(\"TypeError\", \"exception class/object expected\"))");
+        buf_printf(b, "), sp_raise_cls(\"TypeError\", \"%s\"))", raise_operand_bad_msg(nt, av[0]));
       }
       else if (at == TY_STRING && ac >= 2 && raise_plain_arg(nt, av[1])) {
         /* a String and then anything is not an exception class and message:
@@ -1497,7 +1505,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
            runtime. The old path smuggled the value into the const char*
            message slot -- a C type error for scalars, garbage for the rest. */
         buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
-        buf_puts(b, "), sp_raise_cls(\"TypeError\", \"exception class/object expected\"))");
+        buf_printf(b, "), sp_raise_cls(\"TypeError\", \"%s\"))", raise_operand_bad_msg(nt, av[0]));
       }
     }
     if (cause_node >= 0) buf_puts(b, "; })");

@@ -1099,22 +1099,29 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       else if (*p == '_') { padsp = 1; padc = ' '; }
       else if (*p == '-') { nopad = 1; padc = 0; } else break;
     }
-    while (p < fend && *p == ':') { colon++; p++; }
-    /* CRuby takes one to three colons only right before `z`; any other
-       token with them is copied as written */
-    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
-    if (colon_bad && p >= fend) p = fend - 1;
+    /* the width comes before the colons (`%10:z`), as CRuby reads them */
     int width = -1;
-    if (!colon_bad && p < fend && *p >= '0' && *p <= '9') {
+    if (p < fend && *p >= '0' && *p <= '9') {
       width = 0;
       while (p < fend && *p >= '0' && *p <= '9') {
         if (width < 1000000) width = width * 10 + (*p - '0');
         p++;
       }
     }
+    while (p < fend && *p == ':') { colon++; p++; }
+    /* CRuby takes one to three colons only right before `z`; any other
+       token with them is copied as written */
+    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
+    if (colon_bad && p >= fend) p = fend - 1;
     /* the E / O locale modifiers select an alternative representation the C
-       locale does not have, so the unmodified directive is what they mean (#3705) */
-    while (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
+       locale does not have, so the unmodified directive is what they mean
+       (#3705); before a directive that takes none (E: c C x X y Y, O: d e H
+       I m M S u U V w W y) the token is copied as written, as CRuby does */
+    if (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) {
+      const char *ok = *p == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
+      p++;
+      if (!strchr(ok, *p)) colon_bad = 1;
+    }
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
     if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
     char d = colon_bad ? 0 : *p;
@@ -1345,6 +1352,8 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       } else {
         vl = strftime(val, sizeof val, "%Z", &tmv);
       }
+      /* (no zone name is no field at all: a width pads nothing, as CRuby) */
+      if (!vl) width = -1;
       break;
     case 'C': {
       int64_t yr = tm_year64;

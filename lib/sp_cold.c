@@ -578,6 +578,11 @@ static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f
 /* An imaginary unit: i or j, in either case */
 static int sp_c_unit(char ch) { return ch == 'i' || ch == 'I' || ch == 'j' || ch == 'J'; }
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
+  /* (Kernel#Complex names an embedded NUL, as CRuby does) */
+  if (s && strict && strlen(s) != sp_str_byte_len(s)) {
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
+    sp_raise_cls("ArgumentError", "string contains null byte");
+  }
   sp_Complex c = sp_complex_ii(0, 0);
   int parsed = 0;
   const char *fin = s;   /* first byte NOT consumed by the parse */
@@ -631,7 +636,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
      String#to_r has had that pair (sp_str_to_r / sp_str_to_r_strict) all
      along; to_c had only the strict half, and #to_c was pointed at it, so
      `"abc".to_c` raised where CRuby answers (0+0i). */
-  if (parsed && strict) { while (*fin == ' ' || *fin == '\t') fin++; if (*fin != '\0') parsed = 0; }
+  if (parsed && strict) { while (*fin == ' ' || (*fin >= '\t' && *fin <= '\r')) fin++; if (*fin != '\0') parsed = 0; }
   if (!s && strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("TypeError", "can't convert nil into Complex");
@@ -639,7 +644,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
   if (!parsed) {
     if (!strict) return sp_complex_new(0.0, 0.0, 0);
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): %s", sp_str_inspect(s ? s : "")));
   }
   return c;
 }
@@ -4428,6 +4433,8 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
   fclose(fp);
+  /* a length read at the end answers nil, as IO#read(n) does there */
+  if (got == 0 && n > 0) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
@@ -4453,6 +4460,8 @@ const char *sp_file_read_at(const char *path, sp_int n, sp_int off) {SP_GC_ROOT_
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
   fclose(fp);
+  /* a length read at the end answers nil, as IO#read(n) does there */
+  if (got == 0 && n > 0) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
@@ -6114,7 +6123,7 @@ sp_Enumerator *sp_loop_enum(void) {
 /* IO codepoints, bytes, chars and lines are read when the Enumerator is
    walked, retaining its source. */
 enum { SP_IO_EACH_CODEPOINT, SP_IO_EACH_BYTE, SP_IO_EACH_CHAR, SP_IO_EACH_LINE, SP_IO_REVERSE_LINE };
-typedef struct { sp_File *io; int kind; const char *sep; sp_bool chomp; } sp_IOCodepointCap;
+typedef struct { sp_File *io; int kind; const char *sep; sp_bool chomp; sp_int limit; } sp_IOCodepointCap;
 static void sp_io_codepoint_scan(void *p) {
   sp_gc_mark(((sp_IOCodepointCap *)p)->io);
   if (((sp_IOCodepointCap *)p)->sep) sp_mark_string(((sp_IOCodepointCap *)p)->sep);
@@ -6127,7 +6136,7 @@ static void sp_io_codepoint_gen(sp_Fiber *f) {
   }
   else if (cap->kind == SP_IO_EACH_LINE) {
     /* the separator is "\n", another String, or NULL (nil: to the end) */
-    while ((text = sp_File_gets_sep(cap->io, cap->sep, 0, cap->chomp)) != NULL)
+    while ((text = sp_File_gets_sep(cap->io, cap->sep, cap->limit, cap->chomp)) != NULL)
       sp_Fiber_yield(sp_box_obj(sp_String_new_shared(text), SP_BUILTIN_STRBUF));
   }
   else if (cap->kind == SP_IO_REVERSE_LINE) {
@@ -6154,16 +6163,21 @@ sp_Enumerator *sp_io_each_enumerator(sp_File *io, const char *meth) {SP_GC_ROOT(
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_io_codepoint_gen, cap, sp_box_nil());
   return sp_enum_with_src(e, sp_box_obj(io, SP_BUILTIN_IO), meth);
 }
-/* each_line with a separator (NULL for nil) and chomp, read as it is walked;
-   its rewind seeks the stream back to its start as the other IO walks do */
-sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp) {SP_GC_ROOT(io);SP_GC_ROOT_STR(sep);
+/* each_line with a separator (NULL for nil), a limit (0 for none) and chomp,
+   read as it is walked; its rewind seeks the stream back to its start as the
+   other IO walks do */
+sp_Enumerator *sp_io_line_enumerator_lim(sp_File *io, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(io);SP_GC_ROOT_STR(sep);
   sp_Enumerator *e = sp_io_each_enumerator(io, SPL("each_line"));
   SP_GC_ROOT(e);
   sp_IOCodepointCap *cap = (sp_IOCodepointCap *)e->gen_cap;
   sp_gc_wb((void *)cap);
   cap->sep = sep;
   cap->chomp = chomp;
+  cap->limit = limit;
   return e;
+}
+sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp) {
+  return sp_io_line_enumerator_lim(io, sep, 0, chomp);
 }
 /* a boxed IO walked as an Enumerable: its each_line Enumerator, boxed (a
    seedless inject or reduce, builtins/enumerable.rb, takes its seed from
@@ -7434,6 +7448,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  if (SP_UNLIKELY(e->is_aseq)) {
+    extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    sp_aseq_size_nobeg_chk(e);
+  }
   /* a beginless Range's has no size, nor has one made over it, however deep
      (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */
   if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))

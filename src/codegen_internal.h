@@ -1235,7 +1235,7 @@ typedef struct {
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
-  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite;
+  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor;
   int has_dyn_syms, obj_range_used, iter_collect_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
@@ -1299,6 +1299,7 @@ int class_coerce_emittable(Compiler *c, int k);
 int class_has_coerce_shape(Compiler *c, int site, int op, int k);
 int class_has_to_str_shape(Compiler *c, int site, int op, int k);
 int is_numeric_coerce_op(const char *op);
+int numeric_coerce_boxed_op(Compiler *c, const char *op, TyKind rt, TyKind at);
 
 const char *rename_local(const char *nm);
 
@@ -1390,6 +1391,8 @@ int exc_has_user_msg_override(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
+/* codegen_call.c: is arg of call id an object whose class has no #coerce? */
+int num_arg_cannot_coerce(Compiler *c, int id, int arg);
 int visible_cls_id(Compiler *c, int k);
 int iof_skip_has(const char *skip, int k);
 int visible_as_target(Compiler *c, int k, int target);
@@ -1539,6 +1542,7 @@ void emit_boxed(Compiler *c, int node, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
+void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b);
 void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
@@ -1891,6 +1895,8 @@ int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
 int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
+int scope_is_quantifier_body(Compiler *c, const Scope *m);
+const char *pattern_eqq_fn(void);
 int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
@@ -2114,6 +2120,7 @@ int init_copy_takes_star(const Scope *m);
 void init_copy_star_arg(const char *boxed, char *out, size_t n);
 int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
+int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
 /* A String comparison's operand: the shape test both the type rules and the
    arms ask, the conversion emitted on a spilled temp, and the prologue the
    arms share. See codegen.c. */
@@ -2348,9 +2355,12 @@ void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
 int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads a gvdef_<g> flag */
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
+void emit_cvar_name_error_given(Compiler *c, int cid, const char *nm, int given_string, Buf *b);
 int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b);
 int cvar_mixin_cells(Compiler *c, int k, int mod, int *out, int cap);   /* (analyze_scope.c) */
 int cvar_may_be_unset(Compiler *c, const char *nm);
+int cvar_read_checked(Compiler *c, int id, const char *nm);   /* ...and does read id of it check? */
+int cvar_may_be_missing(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 /* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
@@ -3040,6 +3050,7 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
+int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
 int class_includes_module(Compiler *c, int cid, int mod);
 int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
@@ -3082,6 +3093,13 @@ int call_static_arity_error(Compiler *c, Scope *m, int argc, const int *argv, ch
    compile time. A rest takes its arguments boxed, as a PolyArray: each
    text in argv must be a boxed value then. (codegen_fold.c) */
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b);
+/* The test, to b, under which a call of method mi, of which only the run
+   time tells whether it is there, counts its arguments: a conditional
+   dispatcher's selector, by the arms that run a definition
+   (cplan_disp_count_arms), or a version entry's cells
+   (cplan_count_cells). 0, writing nothing, where the count is always
+   taken. (codegen_call.c) */
+int emit_count_guard_test(Compiler *c, int mi, Buf *b);
 void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b);
 /* Does `given` arguments into m fail its count rule? Then msg holds CRuby's
    ArgumentError message. (codegen_fold.c) */
@@ -3289,13 +3307,15 @@ ViewMark view_mark(void);
    the writer dispatch of that element's store sets it to what it stored
    (masgn_el_back_kind). root_arm names the class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override), else -1: such a method takes no self,
-   or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). */
+   or self boxed; the arm's arguments are written with it cleared (emit_dispatch_arm_text). root_split is one past
+   the call whose builtin default follows its root method's (emit_poly_root_split0), 0 for none: every value there is
+   of a class with a builtin method of the name, so the arm reaches no Object method. */
 typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; int at_checked; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; int root_split; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
@@ -3752,6 +3772,7 @@ int exc_own_acc(Compiler *c, const char *name);
 int exc_um_reentered(int id);
 int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
+int range_redefines(Compiler *c, int id, const char *name);
 int range_has_boxed_bound(Compiler *c, int range);
 void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);
 int emit_range_call(Compiler *c, int id, Buf *b);
@@ -4322,6 +4343,7 @@ void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
 int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
 extern int g_prot_guard_id;   /* the call whose open form is being written (codegen_call.c) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
+extern int g_case_opts_node;   /* codegen_call.c: the case mapping whose options have run */
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`
    when the node may be nil (cmp_operand_may_be_nil), else emit_expr */

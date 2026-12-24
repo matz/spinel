@@ -434,6 +434,14 @@ puts M.Point_get_x(pt)     # => 3
 A struct pointer is a `:ptr`, so it can be handed to any `ffi_func`
 argument declared that way -- which is how a C function fills one in.
 
+An optional third argument names a header declaring an existing C typedef.
+For example, `ffi_struct :div_t, [[:rem, :int]], "stdlib.h"` uses the full
+layout of `div_t` and exposes only its remainder. Use the exact C types
+of the selected fields. The C compiler checks each with C11 `_Generic`,
+so a typed pointer cannot be declared as `:ptr` (void pointer).
+The header is included in the generated translation unit. Avoid conflicting
+extern declarations. As with other structs, free each allocated pointer.
+
 #### Passing a struct by value
 
 An `ffi_func` argument or return spec that names an `ffi_struct` of the

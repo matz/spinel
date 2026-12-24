@@ -330,7 +330,8 @@ static int rtr_omitted_cells(Compiler *c, int id, const char *q, Buf *b) {
   const CplanOmitCand *cand = cplan_omit_candidates(c, &nc);
   for (int i = 0; i < nc; i++) {
     CplanCells cs;
-    if (cand[i].root >= 0 || !cplan_respond_runtime_main_cells(c, id, cand[i].name, &cs) || !emit_cells_answer(c, &cs, NULL)) continue;
+    if (cand[i].root >= 0 || name_is_synth_method(c, cand[i].name) ||
+        !cplan_respond_runtime_main_cells(c, id, cand[i].name, &cs) || !emit_cells_answer(c, &cs, NULL)) continue;
     buf_printf(b, "(!strcmp(%s, \"", q);
     emit_c_escaped(b, cand[i].name);
     buf_puts(b, "\") && !");
@@ -350,7 +351,8 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
   /* (the record answers only for a call that runs once where it stands) */
   if (!cplan_runs_once(c, id)) return NULL;
   for (int i = 0; i < nc; i++) {
-    if (!cplan_omit_absent(c, id, &cand[i])) continue;
+    /* (a name of the compiler's own, which no list holds: name_is_synth_method) */
+    if (name_is_synth_method(c, cand[i].name) || !cplan_omit_absent(c, id, &cand[i])) continue;
     if (*n == cap) v = sp_xrealloc(v, sizeof *v * (size_t)(cap = cap ? cap * 2 : 8));
     v[(*n)++] = sp_xstrdup(cand[i].name);
   }
@@ -2934,9 +2936,16 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   int saved = g_cg.fn.setter_stmt_id;
   if (shr) g_cg.fn.setter_stmt_id = id;
   g_cg.arm.setter_value_inner++;
-  emit_call_body(c, id, b);
+  Buf call = {0};
+  emit_call_body(c, id, &call);
   g_cg.arm.setter_value_inner--;
   g_cg.fn.setter_stmt_id = saved;
+  /* (what the writer returns is discarded: no TypeError for the nil it may be) */
+  const char *s = call.p ? call.p : "";
+  size_t n = strlen(s), w = !strncmp(s, "sp_oint_arg(", 12) ? 12 : !strncmp(s, "sp_ofloat_arg(", 14) ? 14 : 0;
+  if (w && s[n - 1] == ')') buf_printf(b, "%.*s", (int)(n - w - 1), s + w);
+  else buf_puts(b, s);
+  free(call.p);
 }
 
 /* An explicit `def x=(v)` reached as `obj.x = v` in value position: the
@@ -5727,15 +5736,14 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
      CRuby's NameError when the call runs, its receiver the class and its
      name the text, valued as the call's dead tail (the name's C identifier
      would not even compile), the value argument evaluated first */
-  if (cvn && ccid >= 0 && !cvar_name_ok(cvn)) {
-    char msg[400]; snprintf(msg, sizeof msg, "'%s' is not allowed as a class variable name", cvn);
+  int given_string = aty2_k == NK_StringNode;
+  if (cvn && ccid >= 0 && (!cvar_name_ok(cvn) ||
+                           nt_str_len(nt, argv[0], given_string ? "content" : "value") != strlen(cvn))) {
     buf_puts(b, "(");
     for (int a = 1; a < argc; a++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "), "); }
-    buf_printf(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), sp_exc_stage_name(", ccid);
-    emit_str_literal(b, cvn);
-    buf_puts(b, "), ");
-    emit_str_literal(b, msg);
-    buf_printf(b, ")), %s))", raise_tail_value(repr_as_ty(c, id)));
+    buf_puts(b, "(void)sp_cvar_name_check(");
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, ", sp_box_class((sp_Class){%d})), %s)", ccid, raise_tail_value(repr_as_ty(c, id)));
     return 1;
   }
   if (cvn && ccid >= 0) {
@@ -5774,7 +5782,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         char msg[400]; snprintf(msg, sizeof msg, "class variable %s not defined for %s", cvn, cn);
         int tv = ++g_tmp;
         buf_printf(b, "({ if (!%s__set) sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), "
-                      "sp_exc_stage_name(", ref, rcid);
+                      "%s(", ref, rcid, given_string ? "sp_exc_stage_name_str" : "sp_exc_stage_name");
         emit_str_literal(b, cvn);
         buf_puts(b, "), ");
         emit_str_literal(b, msg);
@@ -5805,7 +5813,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     else if (is_cvar_get_name(name)) {
       buf_puts(b, "(");
-      emit_cvar_name_error(c, rcid, cvn, b);
+      emit_cvar_name_error_given(c, rcid, cvn, given_string, b);
       buf_puts(b, ", sp_box_nil())");
       return 1;
     }
@@ -5813,9 +5821,12 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
     else if (is_cvar_remove_name(name)) {
       const char *cn = class_ruby_name(c, rcid) ? class_ruby_name(c, rcid) : c->classes[rcid].name;
       char msg[400]; snprintf(msg, sizeof msg, "class variable %s not defined for %s", cvn, cn);
-      buf_puts(b, "(sp_raise_cls(\"NameError\", ");
+      buf_printf(b, "(sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), %s(",
+                 rcid, given_string ? "sp_exc_stage_name_str" : "sp_exc_stage_name");
+      emit_str_literal(b, cvn);
+      buf_puts(b, "), ");
       emit_str_literal(b, msg);
-      buf_puts(b, "), sp_box_nil())");
+      buf_puts(b, ")), sp_box_nil())");
       return 1;
     }
   }
@@ -6848,6 +6859,20 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
 
   if (recv >= 0 && is_class_query(name) && argc == 0 && emit_recv_class_value(c, id, b, nt, recv)) return 1;
+
+  /* Module#set_temporary_name on a class value, where the program neither writes nor hides a method of the name: the receiver and
+     the argument, then the permanent-name check, then the name */
+  if (recv >= 0 && argc == 1 && sp_streq(name, "set_temporary_name") && comp_ntype(c, recv) == TY_CLASS &&
+      nt_ref(nt, id, "block") < 0 && !an_prog_touches_method(c, name)) {
+    int t = ++g_tmp, v = ++g_tmp;
+    buf_printf(b, "({ sp_Class _t%d = ", t);
+    emit_expr(c, recv, b);
+    buf_printf(b, "; sp_RbVal _t%d = ", v);
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_class_temporary_check(_t%d); sp_class_set_temporary_name(_t%d, "
+                  "_t%d.tag == SP_TAG_NIL ? (const char *)NULL : sp_poly_arg_str_chk(_t%d)); })", v, t, t, v, v);
+    return 1;
+  }
 
   /* Module#< / <= / > / >= / <=> with one side boxed: a class value read out
      of an Array or Hash ordered against a class, or a class ordered against
@@ -9331,6 +9356,20 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
+    /* (a builtin module the class or one above it includes: its methods, by the runtime's table, past the program's
+       own and Kernel's rows, for a name the run time gives) */
+    static const char *const refl_bmods[] = { "Comparable", "Enumerable", NULL };
+    for (int q = 0; refl_bmods[q]; q++) {
+      int inc = 0;
+      for (int u = k, n = 0; !inc && u >= 0 && u < c->nclasses && n < c->nclasses; u = c->classes[u].parent, n++) {
+        inc = q == 0 ? comp_comparable_reaches(c, u) : comp_enum_reaches(c, u);
+        if (u == c->classes[u].parent) break;
+      }
+      if (!inc) continue;
+      buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
+                        "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
+      nrows++;
+    }
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       buf_puts(b, rows.p);

@@ -1,0 +1,54 @@
+7
+:m
+1
+UnboundMethod
+:w
+0
+UnboundMethod
+:q
+0
+UnboundMethod
+:z
+0
+UnboundMethod
+:pv
+0
+UnboundMethod
+:w
+:q
+:q
+[B, 3]
+undefined method 'nope' for class 'A'
+NameError
+undefined method 'nope' for class 'Integer'
+undefined method 'nope' for module 'Mo'
+3 is not a symbol nor a string
+"ABC"
+"axc"
+"**abc**"
+"abcc"
+true
+[2, 4, 6]
+[1, 2, 3]
+1
+5
+2
+[3, 1]
+:to_proc
+bind argument must be an instance of Integer
+"ff"
+3
+Integer
+9
+NameError
+"undefined method 'to_s' for module 'Mo'"
+Mo
+NameError
+"undefined method 'to_s' for class 'Blank'"
+Blank
+NameError
+"undefined method 'no_such' for class 'Empty'"
+Empty
+NameError
+"undefined method 'no_such' for class 'Integer'"
+Integer

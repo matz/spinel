@@ -29,6 +29,7 @@ src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name
 src/analyze_scope.c sg_chain_defines whether a singleton chain has the name already
 src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
 src/analyze_ie.c ie_class_value_target which classes answer the name
+src/analyze_ie.c ie_answered_below which classes below the caller's answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze_ie.c ie_poly_self_classes which classes answer the name
@@ -114,8 +115,9 @@ src/analyze_desugar.c class_answers_own to_ary / to_a
 src/analyze_infer.c kconv_integer_kind to_int / to_i
 src/call_plan.c cplan_conversion the conversion protocol's names
 src/call_plan.c cplan_level_answers one level of a mixin walk's lookup, its own table, where the record cannot tell
-src/call_plan.c cplan_mm_method =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c cplan_mm_chain =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
+src/call_plan.c mm_program_has_any =METHOD_MISSING_NAME method_missing presence check across the program, not one call's name
+src/call_plan.c mm_table_hook =METHOD_MISSING_NAME method_missing top-level presence check before CT_TOP lookup, not one call's name
 src/call_plan.c cplan_dispatch_miss =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c cplan_hook_target_ctor comp_method_in_chain the initialize a builtin construction or the initialize_copy a builtin copy runs, a hook's name, not the call's
 src/call_plan.c ct_capture_hooked a capture's Symbol argument's method, and the method_missing and respond_to_missing? that answer for it, not one call's name

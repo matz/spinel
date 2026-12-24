@@ -1,0 +1,14 @@
+"can't convert Num to Proc (Num#to_proc gives Integer)"
+"can't convert Str to Proc (Str#to_proc gives String)"
+"can't convert Non to Proc (Non#to_proc gives NilClass)"
+"can't convert Meth to Proc (Meth#to_proc gives Method)"
+"can't convert Num to Proc (Num#to_proc gives Integer)"
+"can't convert Priv to Proc (Priv#to_proc gives Float)"
+"can't convert Str to Proc (Str#to_proc gives String)"
+"can't convert Str to Proc (Str#to_proc gives String)"
+[2, 4]
+8
+nil
+"can't convert Num to Proc (Num#to_proc gives Integer)"
+arg
+"can't convert Num to Proc (Num#to_proc gives Integer)"

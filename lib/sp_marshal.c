@@ -53,6 +53,7 @@ static sp_RbVal mk_strbuf(void *h)  { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id =
 static sp_RbVal mk_bigint(void *p)  { sp_RbVal r; r.tag = SP_TAG_BIGINT; r.cls_id = 0; r.v.p = p; return r; }
 static sp_float poly_f(sp_RbVal v) { return v.tag == SP_TAG_FLT ? v.v.f : (sp_float)v.v.i; }
 static sp_int   poly_i(sp_RbVal v) { return v.tag == SP_TAG_INT ? v.v.i : (sp_int)v.v.f; }
+const char *sp_poly_class_name(sp_RbVal v);  /* sp_poly.c: a builtin's own class name */
 
 static void mar_raise(const char *cls, const char *msg) {
   if (sp_marshal_v.raise) sp_marshal_v.raise(cls, msg);
@@ -653,7 +654,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
           if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, v.cls_id, v.v.p))
             mar_raise("TypeError", "no marshal_dump is defined for this object");
         }
-        else mar_raise("TypeError", "no marshal_dump is defined for this object");
+        /* (a builtin the format has no record for: CRuby's words, naming its class) */
+        else mar_raise("TypeError", sp_sprintf("no _dump_data is defined for class %s", sp_poly_class_name(v)));
       }
       break;
     case SP_TAG_BIGINT: {
@@ -1634,7 +1636,14 @@ sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, vo
     r->prev = sp_mar_active; sp_mar_active = r;
     SP_MAR_UNLOCK();
     rd = r;
-    if (r->len >= 2) r->pos = 2;  /* skip the 4.8 version header */
+    /* the 4.8 version header: another major, or a later minor, is CRuby's
+       TypeError naming both */
+    if (r->len < 2) mar_raise("ArgumentError", "marshal data too short");
+    { int major = (unsigned char)r->s[0], minor = (unsigned char)r->s[1];
+      if (major != 4 || minor > 8)
+        mar_raise("TypeError", sp_sprintf("incompatible marshal file format (can't be read)\n"
+                                          "\tformat version 4.8 required; %d.%d given", major, minor)); }
+    r->pos = 2;
     sp_RbVal v = sp_mar_r(r);
     SP_GC_ROOT_RBVAL(v);
     sp_mar_memo_check(r, &v);

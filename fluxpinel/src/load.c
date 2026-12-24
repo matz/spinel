@@ -1720,6 +1720,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* the first letter turns away most calls, before a strcmp */
   if (name[0] != '_' && name[0] != 'r' && name[0] != 'l') return 0;
   if (!FX_IS("__dir__") && !FX_IS("require_relative") && !FX_IS("require") && !FX_IS("load")) return 0;
+  const FxClass *k = on_kernel ? NULL : fx_class_value(self);   /* (a class has its own methods first) */
+  if (k && fx_find_smethod(k, sp_sym_intern(name))) return 0;
   if (!on_kernel && fx_find_method(fx_lookup_class(self), sp_sym_intern(name))) return 0;
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */

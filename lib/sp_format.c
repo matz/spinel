@@ -9,6 +9,7 @@
 #include <limits.h>   /* INT_MAX: the exponent CRuby reads */
 #include "sp_time.h"   /* sp_timev_inspect_v / sp_timev_to_s_v */
 #include "sp_range.h"  /* sp_range_inspect */
+#include "sp_str.h"    /* sp_str_inspect: the text a failed conversion names */
 
 /* Format a non-negative Float Complex-component magnitude the way MRI does:
    infinite and NaN values become the Ruby names Infinity/NaN (not C's
@@ -643,6 +644,50 @@ static sp_Complex sp_complex_polar_ff(sp_float x, sp_float y) {
 sp_Complex sp_complex_pow_f(sp_Complex z, sp_float e) {
   return sp_complex_polar_ff(pow(sp_complex_abs(z), e), atan2(sp_complex_im_f(z), sp_complex_re_f(z)) * e);
 }
+/* z ** a Bignum, as rb_complex_pow: D the exponent as a Float, M8 its value
+   modulo 8. A zero part leaves the other's power (Integer#** or Float#** a
+   Bignum: 0, 1 and -1 answer, another exact part is too large) turned by
+   i ** n; the parts of one size are (2 x x) ** (n / 2) turned by the angle,
+   too large for exact ones; any other is the polar form of abs ** d and
+   arg * d */
+static sp_cp sp_cp_zero_for(sp_cp x);
+sp_Complex sp_complex_pow_bigexp(sp_Complex z, sp_float d, int m8) {
+  int m4 = m8 & 3;
+  sp_cp re = sp_cp_re(z), im = sp_cp_im(z);
+  int im0 = sp_cp_zero(im), re0 = !im0 && sp_cp_zero(re);
+  if (im0 || re0) {
+    sp_cp x = im0 ? re : im, zx;
+    if (x.k == SP_CK_F) zx = sp_cp_f(pow(x.v.f, d));
+    else if (sp_cp_zero(x)) {
+      if (d < 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+      zx = x;
+    }
+    else if (sp_cp_eq(x, sp_cp_i(1))) zx = x;
+    else if (sp_cp_eq(x, sp_cp_i(-1))) zx = (m4 & 1) ? x : sp_cp_neg(x);
+    else sp_raise_cls("ArgumentError", "exponent is too large");
+    sp_cp zero = sp_cp_zero_for(zx);
+    if (im0 || m4 == 0) return sp_cp_make(zx, zero);
+    if (m4 == 1) return sp_cp_make(zero, zx);
+    if (m4 == 2) return sp_cp_make(sp_cp_neg(zx), zero);
+    return sp_cp_make(zero, sp_cp_neg(zx));
+  }
+  int diag = sp_cp_eq(re, im) ? 1 : sp_cp_eq(re, sp_cp_neg(im)) ? 3 : 0;
+  if (diag && re.k != SP_CK_F && im.k != SP_CK_F) sp_raise_cls("ArgumentError", "exponent is too large");
+  if (diag) {
+    sp_cp x = diag == 1 ? re : im;
+    int dir = diag;
+    if (sp_cp_negative(x)) { x = sp_cp_neg(x); dir += 4; }
+    sp_float xf = sp_cp_tof(x), zf = pow(2.0 * xf * xf, floor(d / 2.0));
+    if (m8 & 1) zf *= xf;
+    static const int dirs[][2] = { {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1} };
+    int zd = (dir * m8) % 8;
+    sp_cp zx = sp_cp_f(zf), zero = sp_cp_f(0.0);
+    sp_cp zr = dirs[zd][0] == 0 ? zero : dirs[zd][0] > 0 ? zx : sp_cp_neg(zx);
+    sp_cp zi = dirs[zd][1] == 0 ? zero : dirs[zd][1] > 0 ? zx : sp_cp_neg(zx);
+    return sp_cp_make(zr, zi);
+  }
+  return sp_complex_pow_f(z, d);
+}
 /* z ** w for a Complex w. An exact imaginary part of 0 makes w real: an
    Integer (or a Rational over 1) is the exact integer power, any other the
    real power. Else CRuby's polar form of exp(w.re * log r - w.im * theta)
@@ -663,6 +708,7 @@ sp_Complex sp_complex_pow_c(sp_Complex z, sp_Complex w) {
 /* rb_num_pow of an exact part: an Integer to a negative power is a
    Rational, as Integer#** answers (but 1 and -1 stay Integers) */
 static sp_cp sp_cp_pow(sp_cp x, sp_int n) {
+  if (x.k == SP_CK_F) return sp_cp_f(pow(x.v.f, (sp_float)n));   /* (Float#** an Integer) */
   if (x.k == SP_CK_R) return sp_cp_r(sp_rational_pow(x.v.r, n));
   /* (Integer#**: 1 and -1 to any power are Integers) */
   if (x.v.i == 1) return x;
@@ -675,15 +721,10 @@ static sp_cp sp_cp_pow(sp_cp x, sp_int n) {
   }
   return sp_cp_i(r);
 }
-static sp_cp sp_cp_zero_for(sp_cp x) { if (x.k == SP_CK_R) { sp_Rational z = { 0, 1 }; return sp_cp_r(z); } return sp_cp_i(0); }
-/* z ** n for exact parts, as CRuby's rb_complex_pow: n of 1 is z, a part
-   that is zero or the two parts of one size (an angle a multiple of 45
-   degrees) is the power of that size turned by the angle
-   (complex_pow_for_special_angle), else the reciprocal for a negative n
-   and the binary powers by comp_mul */
-static sp_Complex sp_complex_pow_exact(sp_Complex z, sp_int n) {
-  if (n == 0) return sp_complex_ii(1, 0);
-  if (n == 1) return z;
+static sp_cp sp_cp_zero_for(sp_cp x) { if (x.k == SP_CK_F) return sp_cp_f(0.0); if (x.k == SP_CK_R) { sp_Rational z = { 0, 1 }; return sp_cp_r(z); } return sp_cp_i(0); }
+/* complex_pow_for_special_angle: 1 with the power in *out when a part of z
+   is zero or the two are of one size, of any kind of parts */
+static int sp_complex_pow_angle(sp_Complex z, sp_int n, sp_Complex *out) {
   sp_cp re = sp_cp_re(z), im = sp_cp_im(z), x = re;
   int dir = -1;
   if (sp_cp_zero(im)) { x = re; dir = 0; }
@@ -704,11 +745,25 @@ static sp_Complex sp_complex_pow_exact(sp_Complex z, sp_int n) {
     int zd = (dir * m8) % 8;
     sp_cp zr = dirs[zd][0] == 0 ? sp_cp_zero_for(zx) : dirs[zd][0] > 0 ? zx : sp_cp_neg(zx);
     sp_cp zi = dirs[zd][1] == 0 ? sp_cp_zero_for(zx) : dirs[zd][1] > 0 ? zx : sp_cp_neg(zx);
-    return sp_cp_make(zr, zi);
+    *out = sp_cp_make(zr, zi);
+    return 1;
   }
+  return 0;
+}
+/* z ** n for exact parts, as CRuby's rb_complex_pow: n of 1 is z, a part
+   that is zero or the two parts of one size (an angle a multiple of 45
+   degrees) is the power of that size turned by the angle
+   (complex_pow_for_special_angle), else the reciprocal for a negative n
+   and the binary powers by comp_mul */
+static sp_Complex sp_complex_pow_exact(sp_Complex z, sp_int n) {
+  if (n == 0) return sp_complex_ii(1, 0);
+  if (n == 1) return z;
+  sp_Complex za;
+  if (sp_complex_pow_angle(z, n, &za)) return za;
   if (n < 0) {
     if (n == INTPTR_MIN) sp_cp_range();
-    z = sp_complex_quo_exact(sp_complex_ii(1, 0), z);
+    /* (f_reciprocal: with a Float part, f_divide's Floats) */
+    z = sp_complex_has_f(z) ? sp_complex_div_x(sp_complex_ii(1, 0), z) : sp_complex_quo_exact(sp_complex_ii(1, 0), z);
     n = -n;
   }
   sp_cp xr = sp_cp_re(z), xi = sp_cp_im(z), zr = xr, zi = xi;
@@ -730,21 +785,12 @@ static sp_Complex sp_complex_pow_exact(sp_Complex z, sp_int n) {
   return sp_cp_make(zr, zi);
 }
 sp_Complex sp_complex_pow(sp_Complex a, sp_int e) {
-  if (e < 0 && sp_complex_re_f(a) == 0.0 && sp_complex_im_f(a) == 0.0)
+  if (e < 0 && !sp_complex_has_f(a) && sp_complex_re_f(a) == 0.0 && sp_complex_im_f(a) == 0.0)
     sp_raise_cls("ZeroDivisionError", "divided by 0");   /* (#2965) */
-  if (!sp_complex_has_f(a)) return sp_complex_pow_exact(a, e);
-  sp_Complex r = sp_complex_ii(1, 0);
-  if (e == 0) return r;
-  uint64_t k = e < 0 ? (uint64_t)0 - (uint64_t)e : (uint64_t)e;
-  sp_Complex base = a;
-  int has_r = 0;
-  while (k > 0) {
-    if (k & 1) { r = has_r ? sp_complex_mul(r, base) : base; has_r = 1; }
-    k >>= 1;
-    if (k) base = sp_complex_mul(base, base);
-  }
-  if (e < 0) r = sp_complex_div(sp_complex_ii(1, 0), r);
-  return r;
+  /* (a Float part takes rb_complex_pow's steps too: the special angle,
+     then the reciprocal and comp_mul's powers, so Complex(-0.0, 0) ** 3
+     is (-0.0+0.0i) and the rounding is CRuby's) */
+  return sp_complex_pow_exact(a, e);
 }
 /* Complex ** Rational: a whole-number exponent (den 1) stays exact via the
    integer power; a fractional exponent computes in floats. (#2962) */
@@ -835,38 +881,50 @@ sp_Rational sp_str_to_r_strict(const char *s) { return sp_str_to_r_strict_ex(s, 
    exponent only has to be read. *nz is whether a digit is no zero: once the
    digits overflow they are no longer added up, so *num can be 0 for
    "0.00000000000000000001", which is no zero. */
+static int sp_rstrict_sep(const char *p, int prev) { return p[0] == '_' && prev && p[1] >= '0' && p[1] <= '9'; }
 static int sp_rstrict_number(const char **pp, sp_int *num, sp_int *den, int *ovf, int *nzp) {
   const char *p = *pp;
   int any = 0, nz = 0;
   *num = 0; *den = 1;
-  while ((*p >= '0' && *p <= '9') || *p == '_') {
+  /* (a `_` only between two digits, as CRuby reads one: "1__0", "_1" and
+     "1_" stop at it, and the text is then no number) */
+  for (int prev = 0; (*p >= '0' && *p <= '9') || sp_rstrict_sep(p, prev); p++) {
+    prev = *p != '_';
     if (*p != '_') { *ovf |= !*ovf && sp_rstrict_mul_add(num, 10, *p - '0'); any = 1; nz |= *p != '0'; }
-    p++;
   }
+  /* ("5." is 5; "5.e1" is no number: no exponent after a bare point) */
+  int bare_point = 0;
   if (*p == '.') {
     p++;
-    while ((*p >= '0' && *p <= '9') || *p == '_') {
+    bare_point = !(*p >= '0' && *p <= '9');
+    for (int prev = 0; (*p >= '0' && *p <= '9') || sp_rstrict_sep(p, prev); p++) {
+      prev = *p != '_';
       if (*p != '_') {
         *ovf |= !*ovf && (sp_rstrict_mul_add(num, 10, *p - '0') || sp_rstrict_mul_add(den, 10, 0));
         any = 1; nz |= *p != '0';
       }
-      p++;
     }
   }
   if (!any) return 0;
   *nzp = nz;
-  if (*p == 'e' || *p == 'E') {
+  if (!bare_point && (*p == 'e' || *p == 'E')) {
     const char *q = p + 1;
     int esign = 1, anye = 0, big = 0;
     /* in a long long, which holds an int's limits on a build whose sp_int
        is 32 bits: there INT_MAX + 1 was INT_MIN, and every negative exponent
        was past it */
     long long ev = 0;
-    if (*q == '+') q++; else if (*q == '-') { esign = -1; q++; }
-    while (*q >= '0' && *q <= '9') {
+    /* (a sign with no digit after it is read, as CRuby's reader takes
+       "1e+" for 1; a bare `e` is not) */
+    int esg = 0;
+    if (*q == '+') { q++; esg = 1; } else if (*q == '-') { esign = -1; q++; esg = 1; }
+    for (int prev = 0; (*q >= '0' && *q <= '9') || sp_rstrict_sep(q, prev); q++) {
+      prev = *q != '_';
+      if (*q == '_') continue;
       if (!big && (ev = ev * 10 + (*q - '0')) > (long long)INT_MAX + 1) big = 1;
-      q++; anye = 1;
+      anye = 1;
     }
+    if (!anye && esg && !(*q == '_')) p = q;
     if (anye) {
       if (big || ev > (esign > 0 ? (long long)INT_MAX : (long long)INT_MAX + 1)) {
         if (!nz) return 2;
@@ -886,12 +944,14 @@ static SP_COLD sp_Rational sp_rstrict_fail(const char *cls, const char *msg) {
 }
 static SP_COLD sp_Rational sp_rstrict_bad(const char *s) {
   if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): %s", sp_str_inspect(s)));
   return sp_rational_new(0, 1);
 }
 sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
   const char *p = s;
   if (!p) return sp_rstrict_fail("TypeError", "can't convert nil into Rational");
+  /* (an embedded NUL is no number: the C prefix was read as one) */
+  if (strlen(s) != sp_str_byte_len(s)) return sp_rstrict_bad(s);
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
   sp_int sign = 1;
   if (*p == '+') p++;

@@ -119,6 +119,16 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
   buf_puts(b, "));");
   return 1;
 }
+/* argv[first..] gathered into a new rooted PolyArray _t<t>, a splat spread */
+void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b) {
+  emit_root_new(b, "sp_PolyArray", t, " ");
+  for (int k = first; k < argc; k++) {
+    if (emit_poly_concat_splat(c, t, argv[k], b)) { buf_puts(b, " "); continue; }
+    buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
+    emit_boxed(c, argv[k], b);
+    buf_puts(b, "); ");
+  }
+}
 
 /* `p(*v)` / `p(a, *v)` as a value: how many arguments a splat gives is
    known only at run time. Gather them (a splat through sp_splat_to_array),

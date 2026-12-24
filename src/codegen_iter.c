@@ -1311,6 +1311,7 @@ void emit_lowered_yield(Compiler *c, int id, Buf *b) {
   free(ref.p);
 }
 
+static TyKind builtin_yield_self_pair(Compiler *c, int arg, int *item_step);
 /* The call of a block proc `ref` with the yielded args. A splat, or a
    trailing `**h` that passes nothing when empty, makes the count dynamic:
    the args are collected into an array and spread at run time. */
@@ -1325,6 +1326,32 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     int ta = emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp);
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
     return;
+  }
+  /* (a builtin that hands its block every value of a step of a receiver
+     known only at run time, builtin_yield_self_pair, forwarding the step
+     it took to the program's block: a step that yielded several values
+     is spread into them, as the block binds the values of an
+     Enumerator's step) */
+  {
+    int item = 0;
+    TyKind st = yargc == 1 && nt_kind(c->nt, yargv[0]) == NK_LocalVariableReadNode
+                ? builtin_yield_self_pair(c, yargv[0], &item) : TY_UNKNOWN;
+    if (st != TY_UNKNOWN && !item) {
+      /* (the generator's pack of the step's values, or its empty step:
+         told apart by the value itself, where the receiver is out of
+         reach in the block's Proc) */
+      Buf vb; memset(&vb, 0, sizeof vb);
+      emit_boxed(c, yargv[0], &vb);
+      const char *v = vb.p ? vb.p : "sp_box_nil()";
+      buf_printf(b, "(sp_yielded_packed(SP_PAIR_PACKED, %s) ? (void)sp_proc_yield_spread(%s, sp_box_poly_array(sp_yielded_args(SP_PAIR_PACKED, %s)), 1) : (void)",
+                 v, ref, v);
+      free(vb.p);
+      buf_printf(b, "sp_proc_yield(%s, ", ref);
+      c->proc_arg_src = pf_src;
+      emit_proc_call_args(c, -1, yargc, yargv, b, 1);
+      buf_puts(b, ")");
+      return;
+    }
   }
   int empty_tmp = g_cg.loop.enum_item_empty_tmp > 0 && yargc == 1 ? g_cg.loop.enum_item_empty_tmp : 0;
   if (empty_tmp) buf_printf(b, "(_t%d ? sp_proc_yield(%s, 0, NULL) : ", empty_tmp, ref);
@@ -1380,7 +1407,13 @@ void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_
     if (guarded) { if (!as_expr) buf_puts(b, ";\n"); return; }
   }
   Buf recv = {0};
-  if (literal >= 0) {
+  /* (a `b.call` on the spliced method's block parameter at a site with no block runs the proc forwarded to it, a
+     real proc that is nil where the caller had no block: the call raises NoMethodError then, as `nil.call` does,
+     where a `yield` raises LocalJumpError. Whether it may be nil is the forwarding call's fact, the splice's
+     (an_fwd_block_may_be_nil), unless a `&.` arm around the site has tested it already) */
+  int fwd = inline_splice_call();
+  int fwd_may_nil = g_cg.arm.sn_skip != site && fwd >= 0 && is_blockless_block_param_call(c, site) && an_fwd_block_may_be_nil(c, fwd);
+  if (literal >= 0 || fwd_may_nil) {
     buf_puts(&recv, "sp_proc_recv(");
     if (g_cg.arm.sn_skip == site) emit_expr(c, nt_ref(nt, site, "receiver"), &recv);
     else buf_puts(&recv, g_cg.yield.proc_ref);
@@ -8649,7 +8682,7 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    element types, read as an Array only after it: `xs = []; xs.each(&pr)`)?
    The callable is the method's block parameter or a Proc, Method or Curry
    value (`&->(x) { }`, `&method(:puts)`). Only where the
-   callable is never nil (an_fwd_block_never_nil, a guard such as `return
+   callable is never nil (an_fwd_block_may_be_nil, a guard such as `return
    to_enum unless block` included): with none the call answers as written
    blockless (an Enumerator, a count, a sum), which the driver does not
    build, and the call stays unrouted. Any other local or instance variable typed as a callable, or boxed,
@@ -8657,12 +8690,22 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    its guard, so the desugar saw a boxed receiver and kept the `&f`) is
    taken too, and the driver's emitters raise for a nil the desugar's own
    test left (emit_fwd_proc_nil_check). */
+static int self_method_object(Compiler *c, int ex) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, ex) != NK_CallNode || nt_ref(nt, ex, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, ex, "name");
+  int recv = nt_ref(nt, ex, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, ex, &argc);
+  return nm && sp_streq(nm, "method") && !an_user_defines_method(c, "method") && argc == 1 && nt_kind(nt, argv[0]) == NK_SymbolNode &&
+         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
+}
 static int fwd_block_typed_callable(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
-  /* (only a read: the driver evaluates its callable before the receiver) */
+  /* (only a read, or self's own `method(:m)`: the driver evaluates its callable before the receiver) */
   if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
-      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode))
+      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode &&
+       !self_method_object(c, ex)))
     return 0;
   Repr xr = repr_of(c, ex);
   return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;   /* (a boxed one is converted as it is for a boxed receiver) */
@@ -8672,7 +8715,7 @@ int fwd_typed_ary_to_driver(Compiler *c, int id) {
   /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
   if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
       !ty_is_array(repr_as_ty(c, recv)) ||
-      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && an_fwd_block_never_nil(c, id)) &&
+      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && !an_fwd_block_may_be_nil(c, id)) &&
        !fwd_block_typed_callable(c, id)))
     return 0;
   return repr_of(c, recv).kind != RK_BOXED;
@@ -8968,7 +9011,7 @@ static int emit_forwarded_iteration(Compiler *c, int id, int irecv, const char *
   emit_indent(b, indent);
   emit_root_ptr(b, "sp_Proc", tp0, pb0.p, "\n");
   free(pb0.p);
-  if (repr_of(c, irecv).kind != RK_BOXED && !an_fwd_block_never_nil(c, id)) { emit_indent(b, indent); emit_fwd_proc_nil_check(tp0, inm, b); buf_puts(b, "\n"); }
+  if (repr_of(c, irecv).kind != RK_BOXED && an_fwd_block_may_be_nil(c, id)) { emit_indent(b, indent); emit_fwd_proc_nil_check(tp0, inm, b); buf_puts(b, "\n"); }
   Buf rb0; memset(&rb0, 0, sizeof rb0); emit_boxed(c, irecv, &rb0);
   /* a Class value in the slot (`@k.each(&pr)`, each a method of K's
      singleton class): the class-side arms of the poly dispatch take it
@@ -9594,6 +9637,21 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   TyKind rt = rr.as_ty;
 
   IterWalk walk = {id, recv, block, body, p0_orig, p0};
+  /* An Integer's upto, downto or step to an object of a class with no
+     #coerce: the walk's first comparison fails, CRuby's ArgumentError naming
+     the object's class (its #to_int is not asked) */
+  if ((op == ITER_OP_UPTO || op == ITER_OP_DOWNTO || op == ITER_OP_STEP) && rt == TY_INT &&
+      repr_of(c, recv).kind != RK_BOXED) {
+    int ac; const int *av = call_args(c->nt, id, &ac);
+    if (ac == 1 && av && num_arg_cannot_coerce(c, id, av[0])) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");\n");
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, ");\n");
+      emit_indent(b, indent);
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"comparison of Integer with %s failed\");\n",
+                 class_ruby_name(c, ty_object_class(repr_as_ty(c, av[0]))));
+      return 1;
+    }
+  }
   if (rt == TY_RANGE && range_enum_redispatch(c, id) && g_argov.n < MAX_ARG_OVERRIDE)
     return emit_range_redispatch(c, &walk, op, rr, b, indent);
   if (rt == TY_STR_RANGE && is_range_member_walk(name))
@@ -9655,8 +9713,23 @@ void emit_scan_kept_match(int t, Buf *b, char *end, size_t n) {
    empty for any other scan. */
 void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n) {
   step[0] = 0;
-  if (!nt_int(c->nt, id, "scan_rtcheck", 0)) return;
+  int mark = (int)nt_int(c->nt, id, "scan_rtcheck", 0);
+  if (!mark) return;
   int tl = ++g_tmp;
+  if (mark == 2) {
+    /* (the subject's String itself, held across the turns) */
+    int th = ++g_tmp;
+    Buf hb; memset(&hb, 0, sizeof hb);
+    emit_strbuf_handle_of(c, recv, &hb);
+    emit_indent(pre, indent);
+    emit_root_ptr(pre, "sp_String", th, hb.p ? hb.p : "NULL", "\n");
+    free(hb.p);
+    emit_indent(pre, indent);
+    buf_printf(pre, "int64_t _t%d = sp_str_byte_len(sp_strbuf_read(_t%d));\n", tl, th);
+    snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(sp_strbuf_read(_t%d)) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",
+             th, tl);
+    return;
+  }
   Buf rb; memset(&rb, 0, sizeof rb);
   /* (a boxed subject, the String arm of a dispatch, is read as its String) */
   if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);

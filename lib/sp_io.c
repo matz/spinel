@@ -2454,6 +2454,7 @@ static const char *sp_io_super_of(const char *k) {
 sp_bool sp_io_is_a(sp_File *f, const char *cls) {SP_GC_ROOT(f);
   if (!cls) return 0;
   if (strcmp(cls, "Kernel") == 0) return 1;   /* Object includes Kernel */
+  if (!f) return strcmp(cls, "NilClass") == 0 || strcmp(cls, "Object") == 0 || strcmp(cls, "BasicObject") == 0;
   /* IO includes Enumerable (File and the sockets through it); a NULL
      handle is nil, and a stat answer a File::Stat, neither of them one */
   int stat = f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0);

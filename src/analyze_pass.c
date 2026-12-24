@@ -2169,24 +2169,22 @@ static int infer_case_pattern_locals(Compiler *c) {
       if (array_pat >= 0) {
         TyKind elem_t = ty_is_array(array_scrutinee) ? ty_array_elem(array_scrutinee) : TY_UNKNOWN;
         int np = 0; const int *posts = nt_arr(nt, array_pat, "posts", &np);
-        for (int k = 0; k < np; k++) {
-          int p = nt_kind(nt, posts[k]) == NK_CapturePatternNode ? nt_ref(nt, posts[k], "value") : posts[k];
-          if (pm_is_container_pat(nt, p)) changed |= pm_seed_locals_poly(c, ms, posts[k]);
-        }
         int apn = 0;
         const int *reqs = nt_arr(nt, array_pat, "requireds", &apn);
-        for (int k = 0; k < apn; k++) {
-          NodeKind lty2_k = nt_kind(nt, reqs[k]);
-          if (lty2_k == NK_NONE) continue;
+        /* a required or a post element binds its name, `P => name` too */
+        for (int k = 0; k < apn + np; k++) {
+          int el = k < apn ? reqs[k] : posts[k - apn];
+          if (nt_kind(nt, el) == NK_NONE) continue;
           /* Nested Arrays use the same boxed binder. Seed their leaves
              before a use such as `t << s` can guess that t is an Array. */
-          int p = nt_kind(nt, reqs[k]) == NK_CapturePatternNode ? nt_ref(nt, reqs[k], "value") : reqs[k];
+          int p = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : el;
           if (pm_is_container_pat(nt, p)) {
-            changed |= pm_seed_locals_poly(c, ms, reqs[k]);
+            changed |= pm_seed_locals_poly(c, ms, el);
             continue;
           }
-          if (lty2_k != NK_LocalVariableTargetNode) continue;
-          const char *lnm = nt_str(nt, reqs[k], "name");
+          if (nt_kind(nt, el) == NK_CapturePatternNode) el = nt_ref(nt, el, "target");
+          if (el < 0 || nt_kind(nt, el) != NK_LocalVariableTargetNode) continue;
+          const char *lnm = nt_str(nt, el, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
           if (!lv || lv->is_param || lv->is_block_param) continue;
           /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
@@ -26687,6 +26685,8 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
   if (a.n) return 1;
 
   if (nt_is_const_ref_kind(nt_kind(c->nt, recv)) || class_var_static_ci(c, recv) >= 0) return 0;
+  int omi = class_body_self_cmethod(c, id, recv, name);
+  if (omi >= 0) { *changed |= bind_call_params(c, id, omi); return 1; }
   int aref = c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
   int splat = (is_new_name(name) || aref) && bind_splat_constructor(c, id, recv, aref, changed);
   if (!splat && cplan_as_new(c, id, -1)) {
@@ -29708,24 +29708,36 @@ int widen_dig_walk_params(Compiler *c) {
   return changed;
 }
 
-/* A user `<=>` shared by multiple classes (a Comparable base with several
-   subclasses) must take its operand boxed: the cmp-hook dispatch hands it
-   any sibling in the hierarchy, and a monomorphic call site would otherwise
-   specialize the param to one subclass, failing cross-subclass sorts closed
-   (and calling that subclass's methods on a sibling cast). */
+/* A user `<=>`, `==` or `eql?` the runtime calls on its own (sort, an Array's
+   == and include?, a Hash's lookup) is handed another object of the class,
+   whatever the program's own calls hand it. One shared by several classes (a
+   Comparable base with several subclasses) takes its operand boxed: the
+   dispatch hands it any sibling in the hierarchy, and a monomorphic call site
+   would otherwise specialize the parameter to one subclass, failing
+   cross-subclass sorts closed (and calling that subclass's methods on a
+   sibling cast). So does one whose operand the call sites type as something
+   else than the class: `v == 3` made it an Integer, and the dispatch, guarded
+   on that, passed the method over for `[v] == [w]`. */
 int widen_shared_cmp_params(Compiler *c) {
   int changed = 0;
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *m = &c->scopes[mi];
-    if (!is_spaceship_name(m->name) || m->class_id < 0) continue;
-    if (m->nparams < 1) continue;
-    int users = 0;
-    for (int k = 0; k < c->nclasses && users < 2; k++)
-      if (call_target(c, -1, k, "<=>", CT_METHODS | CT_SHARED, NULL) == mi) users++;
-    if (users < 2) continue;
+    if (!m->name || m->class_id < 0 || m->nparams < 1) continue;
+    int cmp = is_spaceship_name(m->name);
+    if (!cmp && (m->is_cmethod || (!sp_streq(m->name, "==") && !sp_streq(m->name, "eql?")))) continue;
     int api = arm_arg_param(c, m);   /* the operand's parameter, as the dispatch binds it */
-    LocalVar *p = api >= 0 ? scope_local(m, m->pnames[api]) : NULL;
-    if (p && p->type != TY_POLY) { lv_set_type(p, TY_POLY); changed = 1; }
+    LocalVar *p = api >= 0 && m->pnames[api] ? scope_local(m, m->pnames[api]) : NULL;
+    if (!p || p->type == TY_POLY) continue;
+    if (!cmp && (p->type == TY_UNKNOWN || p->rbs_seeded || api == m->rest_idx)) continue;
+    int users = 0, user = -1;
+    for (int k = 0; k < c->nclasses && users < 2; k++)
+      if (call_target(c, -1, k, m->name, CT_METHODS | CT_SHARED, NULL) == mi) { users++; user = k; }
+    /* (a reopened builtin's own values are of no program class) */
+    int other = users == 1 && p->type != TY_UNKNOWN && !p->rbs_seeded && api != m->rest_idx && !m->is_cmethod &&
+                !is_builtin_reopen(c->classes[user].name) && p->type != ty_object(user);
+    if (users < 2 && !other) continue;
+    lv_set_type(p, TY_POLY);
+    changed = 1;
   }
   return changed;
 }
@@ -35004,6 +35016,8 @@ int infer_block_params(Compiler *c) {
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_POLY); changed = 1; }
+      /* (and boxed where a write typed it first, `[1].each { v = 2 }` in the body: the body binds it boxed) */
+      else if (lv->type != TY_POLY && lv_widen(lv, TY_POLY)) changed = 1;
     }
   }
 
@@ -39797,6 +39811,7 @@ int desugar_io_console_modes(Compiler *c) {
       int ioc = ast_const_read(nt, "IO");
       int iaa = ast_args(nt, &ioc, 1);
       int isa = ast_call(nt, rio5, "is_a?", iaa);
+      nt_node_set_int(nt, isa, "io_form", 1);   /* (its other arm has no form for an IO: static_isa_cond) */
       nt_node_set_ref(nt, isa, "block", -1);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", isa);

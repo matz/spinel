@@ -7112,6 +7112,12 @@ static void alias_bind(Compiler *c, ClassInfo *cls, int cid, const char *nw, con
    alias leaves the other aliases on the captured body; the alias itself is
    bound only until its redefinition. Returns 1 when it registered the alias
    itself. */
+/* does builtin cls have the class method a singleton alias names? (Random.bytes and urandom have no row in
+   the arity table) */
+static int alias_cmethod_known(const char *cls, const char *name) {
+  return builtin_cmethod_known(cls, name) ||
+         (cls && name && sp_streq(cls, "Random") && (sp_streq(name, "bytes") || sp_streq(name, "urandom")));
+}
 static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
                                      const char *nw, const char *od, int alias_node, int cm) {
   if (!nw || !od || !cls->name) return 0;
@@ -7185,7 +7191,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
                 sp_streq(cn, "Symbol") || sp_streq(cn, "Time") || sp_streq(cn, "Proc") ||
-                sp_streq(cn, "Array") || sp_streq(cn, "Hash"));
+                sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"));
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
    name -- before node `at`? */
@@ -7351,7 +7357,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
        the first named */
     for (int i = cls->naliases - 1; singleton && s >= 0 && cid >= 0 && i >= 0; i--)
       if (cls->alias_node[i] == s && sp_streq(cls->alias_new[i], nw)) {
-        if (builtin_cmethod_known(cls->name, cls->alias_old[i]) &&
+        if (alias_cmethod_known(cls->name, cls->alias_old[i]) &&
             !alias_target_defined_before(c, cls, cid, cls->alias_old[i], s, 1)) {
           cls->alias_builtin[i] = 2; c->has_cm_builtin_alias = 1; comp_class_shape_changed();
         }
@@ -7386,7 +7392,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
                  elab_method_at(c, cid, od, 1, point, NULL) == ELAB_NO;
   }
   if (s >= 0 && cid >= 0 &&
-      (singleton ? builtin_cmethod_known(cls->name, od) || class_new || class_word :
+      (singleton ? alias_cmethod_known(cls->name, od) || class_new || class_word :
        alias_prim_class(cls->name) || (ep && builtin_instance_method_known(ep, od))) &&
       !alias_target_defined_before(c, cls, cid, od, s, singleton)) {
     for (int i = cls->naliases - 1; i >= 0; i--)
@@ -10691,8 +10697,12 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
       return (str_in(rn, sockets) && !io_family_name(rn)) ? NULL : rn;
     }
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && sci < 0 ? const_single_write(c, nm) : -1;
-    return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
+    const char *key = top ? nm : const_key_at(c, sc);   /* (`M::Impl` by the constant it reads) */
+    int w = key && depth < 8 && sci < 0 ? const_single_write(c, key) : -1;
+    const char *v = w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
+    /* (by a path, only a builtin that may be subclassed: a subclass of one
+       of the others, using its own methods alone, builds as a plain object) */
+    return top || is_embedding_builtin(v) ? v : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
   if (k == NK_ConstantPathNode) {
@@ -16121,6 +16131,8 @@ void specialize_inherited_cls_new(Compiler *c) {
        the thunk of the defining class's row is emitted against this source */
     if (!called_direct && ext_scope_host_callable(c, s)) called_direct = 1;
     free(cmemo);
+    /* ... or if it is a class's `name`, which a NoMethodError's text asks from no call the program writes */
+    if (src->name && sp_streq(src->name, "name") && src->nparams == 0) called_direct = 1;
     if (!called_direct) src->is_transplanted_source = 1;
   }
   free(ccall); free(ccrc); free(ccres); free(ccnm);
@@ -21088,6 +21100,19 @@ static int bc_scoped_missing_call(Bc *b, int id) {
   return sure && r == 0 && bc_missing_call_on(nt, id, par, n);
 }
 
+/* A standard library's class that only its Ruby source defines (a
+   package's): bare, it is there when the program's requires bring it. The
+   names the runtime may answer itself (Addrinfo, StringIO, Set) are not
+   listed. */
+static int library_class_from_source(const char *n) {
+  static const char *const names[] = {
+    "Abbrev", "Base64", "Benchmark", "BigDecimal", "CGI", "CSV", "Date", "DateTime", "Delegator", "ERB",
+    "FileUtils", "Forwardable", "GetoptLong", "IPAddr", "JSON", "Logger", "Matrix", "Observable", "Open3",
+    "OptionParser", "PP", "Prime", "Psych", "Resolv", "SecureRandom", "Shellwords", "SimpleDelegator",
+    "Singleton", "StringScanner", "TSort", "Tempfile", "Timeout", "URI", "Vector", "WeakRef", NULL };
+  return str_in(n, names);
+}
+
 /* Mode 2: one bare read */
 static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
@@ -21105,7 +21130,8 @@ static void bc_check(Bc *b, int id, int in_defined) {
       if (rv >= 0) { bc_guard_read(b, id, rv, n); return; }
     }
   }
-  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
+  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) ||
+      (is_toplevel_const_name(n) && !library_class_from_source(n))) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
   free(hit);

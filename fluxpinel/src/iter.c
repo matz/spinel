@@ -299,7 +299,9 @@ static void fx_collect(int k, sp_PolyArray *acc, sp_RbVal v, sp_RbVal y) {
   else if (k == 5) { if (sp_poly_truthy(y)) sp_PolyArray_push(acc, y); }
   else if (k == 6) { sp_PolyArray_push(acc, y); sp_PolyArray_push(acc, v); }   /* the key, then the element */
   else if (k == 2) {
+    y = fx_to_ary_of(y);
     if (!fx_is_array(y)) { sp_PolyArray_push(acc, y); return; }
+    SP_GC_ROOT_RBVAL(y);
     for (sp_int i = 0; i < sp_poly_length(y); i++) sp_PolyArray_push(acc, sp_poly_arr_get(y, i));
   } else if (sp_poly_truthy(y) == (k == 3)) sp_PolyArray_push(acc, v);
 }
@@ -2103,7 +2105,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
       fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
     return 1;
   if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && FX_IS("with_object") && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
@@ -2733,6 +2735,12 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
     if (argc != 2) fx_arity_error(argc, 2, 0, 0);
     return sp_box_bool(0);
   }
+  /* the initialize of Struct or Data, past one of the class, as its super */
+  if (!strcmp(mn, "initialize") && fx_is_fx_object(mv->recv) && fx_record_of(fx_class_of(mv->recv)) &&
+      (!strcmp(fx_method_value_owner(mv)->name, "Data") || !strcmp(fx_method_value_owner(mv)->name, "Struct"))) {
+    fx_record_init(mv->recv, argc, argv);
+    return sp_box_nil();
+  }
   /* a builtin method on a receiver whose class or singleton class defines
      the name (def y.frozen?, a clamp of the class): the builtin, not the
      method that a call by name finds */
@@ -3079,6 +3087,14 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   if (!m && !strcmp(sp_sym_to_s(mv->name), "pid") &&
       (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv)))
     return sp_box_poly_array(a);
+  /* Kernel#warn is Ruby code in CRuby, with parameters that have names */
+  if (!m && !strcmp(sp_sym_to_s(mv->name), "warn") &&
+      (fx_is_kernel(mv->recv) || !strcmp(fx_method_value_owner(mv)->name, "Kernel"))) {
+    fx_param_push(a, "rest", 0, "msgs");
+    fx_param_push(a, "key", 0, "uplevel");
+    fx_param_push(a, "key", 0, "category");
+    return sp_box_poly_array(a);
+  }
   fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }

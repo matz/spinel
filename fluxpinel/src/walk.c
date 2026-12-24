@@ -409,11 +409,11 @@ static int fx_bt_top_builtin(const FxFrameStack *s, int top, const char *name) {
    its own). The runtime raises by name with no object: fx_caught_obj
    makes the object later and takes the trace from L.bt. e is the object
    of the landed exception, or NULL for a raise by name. */
-static void fx_bt_land(sp_Exception *e) {
+static void fx_bt_land(sp_Exception *e, const char *cls) {
   /* a raise by name that an inner landing raised again (fx_reraise): the
      trace of that landing has the frames that are cut by now */
-  int keep = L.bt_keep && !e && L.bt;
-  L.bt_keep = 0;
+  int keep = L.bt_keep && L.bt_keep == cls && !e && L.bt;
+  L.bt_keep = NULL;
   if (keep) return;
   L.bt = NULL;
   L.bt_locs = sp_box_nil();
@@ -746,6 +746,8 @@ static int fx_is_array_value(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id);
 }
 
+static sp_RbVal fx_to_ary_of(sp_RbVal v);
+
 /* Binds one value to a required parameter or to a pattern `(a, *b, c)`.
    A pattern takes the elements of an Array; any other value is one element. */
 static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
@@ -757,6 +759,7 @@ static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
   }
   if (!PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) fx_unsupported(p, "parameter pattern");
   SP_GC_ROOT_RBVAL(v);
+  v = fx_to_ary_of(v);
   const pm_multi_target_node_t *mt = (const pm_multi_target_node_t *)p;
   sp_int len = fx_is_array_value(v) ? sp_poly_length(v) : 1;
   sp_int nl = (sp_int)mt->lefts.size, nr = (sp_int)mt->rights.size;
@@ -951,6 +954,13 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     int n = (int)(ps->requireds.size + ps->optionals.size + ps->posts.size);
     many = n >= 2 || (n >= 1 && ps->rest) ? 2 : n;
   }
+  sp_RbVal one = argc == 1 ? argv[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(one);
+  if (!lambda && argc == 1 && many >= 2 && fx_is_fx_object(one)) {
+    one = fx_to_ary_of(one);
+    if (L.ctl != FX_CTL_NONE) return;
+    if (fx_is_array_value(one)) argv = &one;
+  }
   int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
   int len = spread ? (int)sp_poly_length(argv[0]) : 0;
   sp_RbVal elts[len ? len : 1];
@@ -1032,6 +1042,11 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       fx_comparable_eq(self, argv[0], &out);
       return out;
     }
+    /* an alias of an operator of Comparable, from the <=> of the program */
+    if (!m->bound_mod && argc == 1 && fx_is_fx_object(self) &&
+        (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
+        fx_find_method(fx_lookup_class(self), sp_sym_intern("<=>")) && fx_comparable(name, self, argv[0], &out))
+      return out;
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
     if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
@@ -1040,9 +1055,10 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
       return out;
     /* a function of Kernel (puts, format, ...) under an alias */
-    if (!blk && fx_kernel(name, argc, argv, &out)) return out;
+    const int no_blk = !blk || fx_kernel_drops_block(name);
+    if (no_blk && fx_kernel(name, argc, argv, &out)) return out;
     /* require and load of a path, which need no call node */
-    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load") || !strcmp(name, "require_relative"))) {
+    if (no_blk && (!strcmp(name, "require") || !strcmp(name, "load") || !strcmp(name, "require_relative"))) {
       /* require_relative reads from the file of the call that runs now */
       const FxFrameStack *fs = fx_fs();
       const pm_node_t *at = fs->depth > 0 ? fs->tr[fs->depth - 1].at : NULL;
@@ -2535,6 +2551,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
   /* class_eval "src" and its kin in a class body */
   if (fx_eval_block(self, name, argc, argv, blk, &out)) return out;
+  if (blk && fx_kernel_drops_block(name)) blk = NULL;
   if (blk) return fx_send_b(self, name, argc, argv, blk);
   if (fx_exc_kernel(name, argc, argv, &out)) return out;
   if (fx_fiber_kernel(name, argc, argv, &out)) return out;
@@ -2547,6 +2564,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
      could be a local variable. */
   if (!fx_is_fx_object(self) && self.tag != SP_TAG_CLASS && !(why == FX_MISS_VCALL && fx_rs_lacks(self, name)))
     return fx_send(self, name, argc, argv);
+  /* a method that a class has as an object (eql?, singleton_method): the call with self as the receiver */
+  if (self.tag == SP_TAG_CLASS && fx_rs_responds(self, name) && !fx_undef_hides(self, s)) return fx_send(self, name, argc, argv);
   if (fx_method_missing(self, name, argc, argv, NULL, why, &out)) return out;
   fx_trace_missing("Kernel#", name, argc);
   /* a bare name that could be a local variable is a NameError, which
@@ -2780,6 +2799,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
     /* the methods of Kernel and BasicObject that take the block: tap and then, instance_eval and instance_exec,
        loop and catch, define_singleton_method, and send and its kin */
+    if (blk && fx_kernel_drops_block(name)) blk = NULL;
     if (blk && fx_super_has(f, name)) {
       /* lambda takes a block written at the call alone: a block handed on, by &blk or a bare super, is none */
       if (!strcmp(name, "lambda") && !(bnode && PM_NODE_TYPE(bnode) == PM_BLOCK_NODE))
@@ -2819,7 +2839,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     }
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
-  } else if (blk && fx_super_has(f, name)) {
+  } else if (blk && !fx_kernel_drops_block(name) && fx_super_has(f, name)) {
     /* the method that CRuby finds is not a builtin one that Fluxpinel
        knows (a method of a module that a singleton class includes) */
     fx_gap(sp_sprintf("super with a block to the builtin %s", name));
@@ -2827,7 +2847,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
-  if (!blk && !fx_basic_only(f->self, name)) {
+  if ((!blk || fx_kernel_drops_block(name)) && !fx_basic_only(f->self, name)) {
     if (fx_kernel(name, argc, argv, &out)) return out;
     if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
         fx_load_call(NULL, f->self, 1, name, argc, argv, &out))
@@ -3709,6 +3729,23 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
   return str;
 }
 
+/* Whether the literal n is a BINARY String: a high \x escape in a US-ASCII
+   source, or a literal of a BINARY source with no \u escape. */
+static int fx_lit_binary(const pm_node_t *n) {
+  if (!fx_other_encodings || PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_UTF8_ENCODING)) return 0;
+  return PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_BINARY_ENCODING) ||
+         fx_source_of(n)->parser.encoding == PM_ENCODING_ASCII_8BIT_ENTRY;
+}
+
+static sp_RbVal fx_binary_literal(const pm_string_t *s) {
+  size_t len = pm_string_length(s);
+  char *d = sp_str_alloc(len);
+  if (len) memcpy(d, pm_string_source(s), len);
+  d[len] = 0;
+  sp_str_mark_binary(d);
+  return sp_box_str_new(d);
+}
+
 /* The collector keeps the Strings of the table (fx_hook_mark). */
 static void fx_lit_mark(void) {
   for (size_t i = 0; i < fx_lits.cap; i++)
@@ -3751,7 +3788,7 @@ static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts) {
     const pm_node_t *p = parts->nodes[i];
     if (PM_NODE_TYPE_P(p, PM_STRING_NODE)) {
       const pm_string_t *s = &((const pm_string_node_t *)p)->unescaped;
-      v = fx_new_string(pm_string_source(s), pm_string_length(s));
+      v = fx_lit_binary(p) ? fx_binary_literal(s) : fx_new_string(pm_string_source(s), pm_string_length(s));
     } else if (PM_NODE_TYPE_P(p, PM_EMBEDDED_STATEMENTS_NODE)) {
       v = fx_eval_stmts(f, ((const pm_embedded_statements_node_t *)p)->statements);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
@@ -4595,7 +4632,7 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
 
 /* Raises a caught exception again, the same object. */
 static __attribute__((noreturn)) void fx_reraise(FxCaught c) {
-  if (!c.obj) L.bt_keep = 1;
+  L.bt_keep = c.obj ? NULL : c.cls;
   sp_pending_exc_obj = c.obj;
   sp_bt_keep = 1;
   sp_raise_cls(c.cls, c.msg);
@@ -5101,6 +5138,10 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return sp_box_float(((const pm_float_node_t *)n)->value);
   case PM_STRING_NODE: {
     const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
+    if (fx_lit_binary(n)) {
+      sp_RbVal v = fx_binary_literal(s);
+      return fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN) ? sp_poly_neg_chk(v) : v;
+    }
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))
       return fx_frozen_literal(pm_string_source(s), pm_string_length(s));
     return fx_new_string(pm_string_source(s), pm_string_length(s));
@@ -5469,6 +5510,8 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     return fx_re_literal(f, n);
+  case PM_SOURCE_ENCODING_NODE:
+    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->parser.encoding->name));
   case PM_SOURCE_FILE_NODE: {
     const pm_string_t *s = &((const pm_source_file_node_t *)n)->filepath;
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))

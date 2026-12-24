@@ -2197,8 +2197,8 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
      class E < MyErr`): the alias chain is followed to the builtin it
      names, at most once per constant (a cycle ends); without it the class
      was taken for a plain object and `raise E` was the TypeError */
-  if (is_read) {
-    const char *src = leaf;
+  {
+    const char *src = is_read ? leaf : const_key_at((Compiler *)c, sc);
     for (int d = 0; src && d <= c->nconsts; d++) {
       src = const_alias_source((Compiler *)c, src);
       if (src && is_builtin_exception_name(src)) return src;
@@ -3016,6 +3016,12 @@ int class_body_self_ci(Compiler *c, int node) {
   int k = self_class_body(c, node);
   return k >= 0 && k < c->nclasses && c->classes[k].name ? k : -1;
 }
+/* See compiler.h. */
+int class_body_self_cmethod(Compiler *c, int id, int recv, const char *name) {
+  int k = is_new_name(name) ? -1 : class_body_self_ci(c, recv);
+  return k >= 0 ? cplan_cmethod_target(c, id, k, name, 0) : -1;
+}
+
 /* See compiler.h. */
 int record_recv_class(Compiler *c, int node) {
   int ci = -1;

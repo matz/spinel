@@ -437,6 +437,7 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
      to 0, so the start goes in after it */
   s->parser.node_id = L.node_ids;
   s->root = pm_parse(&s->parser);
+  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
   if (s->root->node_id <= L.node_ids || s->root->node_id > s->parser.node_id) fx_side_broken(s->root->node_id);
@@ -563,6 +564,84 @@ static void fx_eval_keep(FxSource *s, char *key, size_t len, uint64_t hash) {
   fx_evals_n++;
 }
 
+/* A yield in the body of a class or a module, with no def between: prism
+   refuses it in a file, and leaves it to the compiler of CRuby in an eval. */
+typedef struct { int in_class; const pm_node_t *at; } FxYieldScan;
+
+/* 1 or 0 for a condition that CRuby's compiler knows, whose other branch it
+   leaves out; -1 for any other. */
+static int fx_static_cond(const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+    case PM_FALSE_NODE: case PM_NIL_NODE: return 0;
+    case PM_TRUE_NODE: case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SYMBOL_NODE: case PM_STRING_NODE: return 1;
+    case PM_AND_NODE: {
+      int l = fx_static_cond(((const pm_and_node_t *)n)->left);
+      return l == 1 ? fx_static_cond(((const pm_and_node_t *)n)->right) : l;
+    }
+    case PM_OR_NODE: {
+      int l = fx_static_cond(((const pm_or_node_t *)n)->left);
+      return l == 0 ? fx_static_cond(((const pm_or_node_t *)n)->right) : l;
+    }
+    default: return -1;
+  }
+}
+
+static bool fx_class_yield(const pm_node_t *n, void *data) {
+  FxYieldScan *y = (FxYieldScan *)data;
+  if (y->at || PM_NODE_TYPE_P(n, PM_DEFINED_NODE)) return false;
+  if (PM_NODE_TYPE_P(n, PM_YIELD_NODE)) {
+    if (y->in_class) y->at = n;
+    return true;
+  }
+  if (PM_NODE_TYPE_P(n, PM_IF_NODE) || PM_NODE_TYPE_P(n, PM_UNLESS_NODE)) {
+    const int is_if = PM_NODE_TYPE_P(n, PM_IF_NODE);
+    const pm_if_node_t *i = (const pm_if_node_t *)n;
+    const pm_unless_node_t *u = (const pm_unless_node_t *)n;
+    const int c = fx_static_cond(is_if ? i->predicate : u->predicate);
+    if (c < 0) return true;
+    const pm_node_t *live = c == is_if ? (const pm_node_t *)(is_if ? i->statements : u->statements)
+                                       : is_if ? i->subsequent : (const pm_node_t *)u->else_clause;
+    if (live) pm_visit_node(live, fx_class_yield, y);
+    return false;
+  }
+  /* the superclass, the path and the object of the class are outside of it */
+  const pm_node_t *outer[2] = { NULL, NULL }, *body;
+  int in = 1;
+  switch (PM_NODE_TYPE(n)) {
+    case PM_CLASS_NODE:
+      outer[0] = ((const pm_class_node_t *)n)->constant_path;
+      outer[1] = ((const pm_class_node_t *)n)->superclass;
+      body = ((const pm_class_node_t *)n)->body;
+      break;
+    case PM_MODULE_NODE:
+      outer[0] = ((const pm_module_node_t *)n)->constant_path;
+      body = ((const pm_module_node_t *)n)->body;
+      break;
+    case PM_SINGLETON_CLASS_NODE:
+      outer[0] = ((const pm_singleton_class_node_t *)n)->expression;
+      body = ((const pm_singleton_class_node_t *)n)->body;
+      break;
+    case PM_DEF_NODE:
+      in = 0;
+      outer[0] = ((const pm_def_node_t *)n)->receiver;
+      body = NULL;
+      break;
+    default: return true;
+  }
+  for (int i = 0; i < 2; i++)
+    if (outer[i]) pm_visit_node(outer[i], fx_class_yield, y);
+  const int was = y->in_class;
+  y->in_class = in;
+  if (!in) {
+    const pm_def_node_t *d = (const pm_def_node_t *)n;
+    if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_class_yield, y);
+    body = d->body;
+  }
+  if (body) pm_visit_node(body, fx_class_yield, y);
+  y->in_class = was;
+  return false;
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
@@ -594,6 +673,22 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     if (err) {
       free(key);
       sp_raise_cls("SyntaxError", err);
+    }
+    if (strstr(src, "yield")) {
+      FxYieldScan y = { 0, NULL };
+      pm_visit_node(s->root, fx_class_yield, &y);
+      if (y.at) {
+        free(key);
+        /* its backtrace is the name of the source alone */
+        const char *msg = sp_sprintf("%s:%d: Invalid yield", path, fx_line(y.at));
+        SP_GC_ROOT_STR(msg);
+        sp_PolyArray *bt = sp_PolyArray_new();
+        SP_GC_ROOT(bt);
+        sp_PolyArray_push(bt, sp_box_str_new(sp_str_dup(path)));
+        sp_RbVal av[3] = { fx_class_box(fx_builtin("SyntaxError")), sp_box_str_new(sp_str_dup(msg)), sp_box_poly_array(bt) }, out;
+        SP_GC_ROOT_RBVAL(av[1]);
+        fx_exc_kernel("raise", 3, av, &out);
+      }
     }
     int no = s->parser.warning_list.size != 0;
     if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
@@ -1632,10 +1727,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* load(path): the file runs at each call, from the path as given, which
      is relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    if (!fx_is_string(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-    const char *path = sp_poly_recv_s(argv[0], name);
+    const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1654,10 +1746,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    if (!fx_is_string(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-    const char *path = sp_poly_recv_s(argv[0], name);
+    const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);

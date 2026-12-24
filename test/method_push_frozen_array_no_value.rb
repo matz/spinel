@@ -35,3 +35,10 @@ p k
 grow = ["q"]
 gp = grow.method(:push)
 p gp.call("a" + "b", "c" * 40, "d".upcase)
+def maybe(f) = f ? "w" : nil
+held = ["h"]
+hp = held.method(:push)
+none = maybe(false)
+hp.call(none, "i")
+hp.call(*[none, "j"])
+p held, held.compact.size

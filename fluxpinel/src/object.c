@@ -946,25 +946,25 @@ static int fx_respond_to_two_args(const FxMethod *m) {
   return fx_params_arity(m->def->parameters, 1) != 1;
 }
 
-static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
-  if (!fx_find_hook(v, "method_missing")) return 0;
+static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   int explicit = 0;
   FxMethod *rtm = fx_find_hook(v, "respond_to_missing?");
   if (rtm) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args))) return 0;
+    if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args)) || L.ctl != FX_CTL_NONE) return 0;
     explicit = 1;
   }
+  if (!fx_find_hook(v, "method_missing")) return 0;   /* (asked after respond_to_missing?, as in CRuby) */
   SP_GC_ROOT_RBVAL(v);
   if (explicit) {
-    *out = fx_send(v, meth, 0, NULL);
+    *out = fx_send(v, meth, argc, argv);
     return 1;
   }
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    *out = fx_send(v, meth, 0, NULL);
+    *out = fx_send(v, meth, argc, argv);
     sp_exc_top--;
     return 1;
   } else {
@@ -987,21 +987,28 @@ static int fx_env_responds(sp_RbVal v, const char *meth) {
   return fx_builtin_responds(snap, meth);
 }
 
-static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
-  if (is(v)) return v;
+/* rb_check_funcall: the call of meth when v has it, by the respond_to? of the
+   program, by the method, private too, or by its method_missing. Answers 0
+   when v does not have it. A jump out of the methods is in L.ctl. */
+static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal r;
   FxMethod *rt = fx_find_hook(v, "respond_to?");
   if (rt) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
-    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args))) return sp_box_nil();
+    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args)) || L.ctl != FX_CTL_NONE) return 0;
   }
   if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
-    r = fx_send(v, meth, 0, NULL);
-  } else if (!fx_try_convert_missing(v, meth, &r)) {
-    return sp_box_nil();
+    *out = fx_send(v, meth, argc, argv);
+    return 1;
   }
+  return fx_check_missing(v, meth, argc, argv, out);
+}
+static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
+  if (is(v)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal r;
+  if (!fx_check_funcall(v, meth, 0, NULL, &r)) return sp_box_nil();
   if (r.tag == SP_TAG_NIL || is(r)) return r;
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", fx_class_of(v)->name, cls,
                                        fx_class_of(v)->name, meth, sp_poly_class_name(r)));
@@ -1384,6 +1391,19 @@ static const char *const fx_kernel_private_names[] = {
   "sprintf", "srand", "syscall", "system", "test", "throw", "trap", "warn", "initialize", "initialize_copy",
   "initialize_clone", "initialize_dup", "respond_to_missing?", "method_missing", NULL
 };
+
+/* The functions of Kernel that take no notice of a block (`puts a.map do ... end`
+   gives the block to puts). */
+static int fx_kernel_drops_block(const char *name) {
+  static const char *const names[] = {
+    "Array", "Complex", "Float", "Hash", "Integer", "Rational", "String", "`", "abort", "exec", "exit", "exit!", "fail",
+    "format", "gets", "p", "print", "printf", "putc", "puts", "raise", "rand", "readline", "readlines",
+    "sleep", "spawn", "sprintf", "srand", "system", "throw", "warn", NULL
+  };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
 
 /* The private methods of BasicObject. */
 static const char *const fx_basic_private_names[] = { "initialize", "method_missing", "singleton_method_added",
@@ -3680,6 +3700,7 @@ static int fx_hook_class_is_module(sp_Class c) {
 }
 
 static void fx_hook_mark(void) {
+  fx_time_zones_mark();
   for (int i = 0; i < L.nclasses; i++)
     for (int j = 0; j < L.classes[i]->nconsts; j++) sp_mark_rbval(L.classes[i]->consts[j].value);
   for (int i = 0; i < L.nbuiltins; i++)
@@ -4101,6 +4122,17 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       const char *on = r.tag == SP_TAG_CLASS ? sp_sprintf("#<Class:%s>", fx_class_value(r)->name)
                                             : fx_class_of(r)->name;
       sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", fx_name_arg(a), on));
+    }
+    if (!strcmp(name, "singleton_method")) {
+      sp_sym s = sp_sym_intern(fx_name_arg(a));
+      FxClass *k = fx_class_value(r), *sg = k ? NULL : fx_singleton_of(r, 0);
+      FxMethod *m = k ? fx_table_get(&k->smethods, s) : NULL;
+      for (const FxEntry *e = sg ? sg->chain : NULL; e && !m; e = e->next) m = fx_table_get(&e->mod->methods, s);
+      if (m && m->kind != FX_M_UNDEF) { *out = fx_method_value_make(r, m, s, NULL, 0); return 1; }
+      SP_GC_ROOT_RBVAL(r);
+      sp_exc_stage_recv(r);
+      sp_exc_stage_name(sp_sym_to_s(s));
+      sp_raise_cls("NameError", sp_sprintf("undefined singleton method '%s' for '%s'", sp_sym_to_s(s), sp_poly_to_s(r)));
     }
     if (!strcmp(name, "instance_variable_get")) {
       sp_ivar_name_check(a);
@@ -4549,9 +4581,10 @@ static int fx_class_copyable(const FxClass *k) {
     if (c->ext_rec || c->native) return 0;
   /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
   if (k->meta && k->meta->chain->origin != k->meta->chain) return 0;
-  /* (CRuby calls method_added on the copy for each method, and for a class
-     each singleton method too, in an order that is not kept here) */
-  if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added")) return 0;
+  /* (a method_added of Module itself is not run on the copy) */
+  if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added") &&
+      !fx_find_smethod(k, sp_sym_intern("method_added")))
+    return 0;
   const FxClass *tables[2] = { k, k->meta };
   for (int t = 0; t < 2 && tables[t]; t++) {
     for (int i = 0; i < tables[t]->nconsts; i++)
@@ -4621,6 +4654,21 @@ static void fx_copy_chain(const FxClass *src, FxClass *dst) {
   }
 }
 
+/* The method_added of the copy dv for each method of t, as CRuby calls it. */
+static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
+  FxMethod *hook = fx_find_smethod(fx_class_value(dv), sp_sym_intern("method_added"));
+  if (!hook || !t->n) return;
+  SP_GC_ROOT_RBVAL(dv);
+  /* (the names first: the hook can define a method) */
+  sp_PolyArray *names = sp_PolyArray_new();
+  SP_GC_ROOT(names);
+  for (int i = 0; i < t->n; i++) sp_PolyArray_push(names, sp_box_sym(t->items[i]->name));
+  for (sp_int i = 0; i < names->len; i++) {
+    sp_RbVal arg = names->data[i];
+    fx_invoke(hook, dv, 1, &arg);
+  }
+}
+
 /* r.clone or r.dup of the class or module k: an anonymous one with the
    superclass of k, and copies of its methods, constants, class variables,
    class level ivars and ancestry, its singleton class included. Then the
@@ -4658,6 +4706,8 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   }
   fx_methods_gen++;
   fx_fast_dirty = 1;
+  /* (CRuby copies the singleton class before the ivars, and the methods after them) */
+  if (!d->is_module) fx_copy_added(dv, &d->smethods);
   sp_RbVal from = fx_ivar_holder(r);
   SP_GC_ROOT_RBVAL(from);
   if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->iv) {
@@ -4666,12 +4716,14 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     sp_PolyArray *iv = sp_PolyArray_dup(((FxObject *)from.v.p)->iv);
     sp_gc_wb(to.v.p);
     ((FxObject *)to.v.p)->iv = iv;
+    ((FxObject *)to.v.p)->iv_order = NULL;   /* (a hook can have written an ivar) */
     if (((FxObject *)from.v.p)->iv_order) {
       sp_IntArray *ord = sp_IntArray_dup(((FxObject *)from.v.p)->iv_order);
       sp_gc_wb(to.v.p);
       ((FxObject *)to.v.p)->iv_order = ord;
     }
   }
+  fx_copy_added(dv, &d->methods);
   const char *hook = clone ? "initialize_clone" : "initialize_dup";
   if (fx_find_hook(dv, hook)) {
     sp_RbVal av[2] = { r, kw };
@@ -4986,11 +5038,12 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* Range.new, which takes no notice of a block, as CRuby's does */
   if (fx_range_class(k, name, argc, argv, out)) return 1;
   /* Kernel.send(:require, path) and its kin: the loaders need no call node */
-  if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && (!strcmp(name, "require") || !strcmp(name, "load")) &&
+  const int kernel = k->cls_id < 0 && !strcmp(k->name, "Kernel") && (!blk || fx_kernel_drops_block(name));
+  if (kernel && (!strcmp(name, "require") || !strcmp(name, "load")) &&
       fx_load_call(NULL, r, 1, name, argc, argv, out))
     return 1;
   /* Kernel.format, Kernel.puts, ...: a module function of Kernel */
-  if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && fx_kernel(name, argc, argv, out)) return 1;
+  if (kernel && fx_kernel(name, argc, argv, out)) return 1;
   if (!blk && k->cls_id < 0 && !strcmp(name, "[]") && !strcmp(k->name, "Array")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

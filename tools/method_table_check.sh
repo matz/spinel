@@ -59,13 +59,17 @@
 # FAIL (...)`, with the program count, the programs that did not compile and
 # the FAIL_FAMILIES' sites, or why the check could not run.
 # METHOD_TABLE_CHECK_JOBS: the compile jobs (default: every core).
-# METHOD_TABLE_CHECK_TIMEOUT: the time limit each compile runs under,
-# build/spinel-timeout by default (none when it is not built), with
-# METHOD_TABLE_CHECK_LIMIT seconds of CPU time (default 300). A compile that
-# times out only under the flag fails only under the flag.
+# METHOD_TABLE_CHECK_LIMIT: the seconds of CPU time each compile may use
+# (default 300), set in the compile itself as build/spinel-timeout sets it.
+# METHOD_TABLE_CHECK_TIMEOUT: a wrapper to run each compile under instead,
+# as `<wrapper> <limit> bin/spinel ...` (none when it is not executable). A
+# compile that times out only under the flag fails only under the flag.
+# The compiles run in tools/method_table_check.pl: one worker per job, each
+# taking the next program from a shared list, the largest first; the only
+# process a program starts is the compiler.
 # METHOD_TABLE_CHECK_HASHES=<file>: also writes, for each program, the line
 # `<program> <exit status> <hash of its C> <hash of its output>` to <file>,
-# sorted. The C is compiled with --file-prefix-map <root>=/spinel, leaves out
+# sorted (the hashes are MD5s, "none" for no C). The C is compiled with --file-prefix-map <root>=/spinel, leaves out
 # #line lines, and has the root still left in it and the build of spinel in
 # RUBY_DESCRIPTION written as names; the output leaves out the "Wrote" line
 # and has the root and the scratch directory written as names. So the same
@@ -143,123 +147,60 @@ if [ -z "$LIST" ] && [ ! -f build/optcarrot-single.rb ]; then
   fi
 fi
 OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-method-table-check.XXXXXX") || stop 2 "cannot create output file"
+# the workers' files (tools/method_table_check.pl): diag, hash, named and count, one of each per job
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-parts.XXXXXX") || {
+  rm -f "$OUT"
+  stop 2 "cannot create the workers' directory"
+}
+# the C of each compile (about 30 KB) goes to memory where there is a /dev/shm
+SHM=${TMPDIR:-/tmp}
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then SHM=/dev/shm; fi
+SCR=$(mktemp -d "$SHM/spinel-method-table-check-c.XXXXXX") || {
+  rm -rf "${PARTS:?}"
   rm -f "$OUT"
   stop 2 "cannot create compile directory"
 }
-# the hash lines' directory (METHOD_TABLE_CHECK_HASHES): one file per program, like the parts
+cleanup() { rm -rf "${PARTS:?}" "${SCR:?}"; rm -f "$OUT"; }
 HASHES=${METHOD_TABLE_CHECK_HASHES:-}
-HDIR=""
-if [ -n "$HASHES" ]; then
-  HDIR=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-hashes.XXXXXX") || {
-    rm -rf "${PARTS:?}"
-    rm -f "$OUT"
-    stop 2 "cannot create hash directory"
-  }
-fi
-# the programs naming one of METHOD_TABLE_CHECK_NAMES, in a directory of their own (the C is kept with the hashes)
+# the programs naming one of METHOD_TABLE_CHECK_NAMES (the C is kept with the hashes)
 NAMES=${METHOD_TABLE_CHECK_NAMES:-}
 NAMED=${METHOD_TABLE_CHECK_NAMED:-}
-NDIR=""
 if [ -n "$NAMES" ] || [ -n "$NAMED" ]; then
-  if [ -z "$NAMES" ] || [ -z "$NAMED" ] || [ -z "$HDIR" ] || [ ! -f "$NAMES" ]; then
-    rm -rf "${PARTS:?}"
-    if [ -n "$HDIR" ]; then rm -rf "${HDIR:?}"; fi
-    rm -f "$OUT"
+  if [ -z "$NAMES" ] || [ -z "$NAMED" ] || [ -z "$HASHES" ] || [ ! -f "$NAMES" ]; then
+    cleanup
     stop 2 "METHOD_TABLE_CHECK_NAMES needs METHOD_TABLE_CHECK_NAMED and METHOD_TABLE_CHECK_HASHES, and a file"
   fi
-  NDIR="$HDIR/named"
-  mkdir "$NDIR" || stop 2 "cannot create the named directory"
 fi
-# one file per program: the parallel jobs' lines must not interleave. The
-# paths go NUL-delimited, so a quote or a space in one stays in it.
 { if [ -n "$LIST" ]; then cat "$LIST"
   else
     for p in test/*.rb benchmark/*.rb packages/*/test/*.rb build/optcarrot-single.rb; do
       if [ -f "$p" ]; then echo "$p"; fi
     done
-  fi; } |
-  while IFS= read -r path || [ -n "$path" ]; do
-    if [ -n "$path" ]; then printf '%s\0' "$path"; fi
-  done |
-  xargs -0 -P "$JOBS" -n 8 sh -c '
-    sp=$1 T=$3 L=$4 H=$5 R=$6 NI=$7 ND=$8
-    dir=$(mktemp -d "$2/batch.XXXXXX") || exit 1
-    shift 8
-    # cksum as one word: its sum and length
-    sum() { cksum | awk "{ print \$1 \"-\" \$2 }"; }
-    # Share the shell, not the timeout or the diagnostics, across programs.
-    lim() { if [ -n "$T" ]; then "$T" "$L" "$@"; else "$@"; fi; }
-    n=0
-    for path do
-      n=$((n+1))
-      # a promote_*.rb test is a program of --int-overflow=promote (make test runs it in that mode alone)
-      mode=--int-overflow=raise
-      case $path in test/promote_*.rb) mode=--int-overflow=promote ;; esac
-      if [ -n "$H" ]; then
-        # the source paths written into the C (a required file, __FILE__) begin with the same name in every tree
-        c="$dir/c.$n.c"
-        out=$(lim "$sp" -c --no-line-map "$mode" --method-table-check --file-prefix-map "$R=/spinel" "$path" -o "$c" 2>&1); rc=$?
-        # a warning site keeps its unmapped path, and RUBY_DESCRIPTION holds the build of spinel
-        if [ -f "$c" ]; then
-          hc=$(grep -v "^#line " "$c" | sed -e "s#$R/#/spinel/#g" -e "s/([0-9.]*+[0-9]* revision [0-9a-f]*)/(revision)/g" | sum)
-        else hc=none; fi
-        ho=$(printf "%s\n" "$out" | grep -v "^Wrote " | sed -e "s#$R/#ROOT/#g" -e "s#$dir/#DIR/#g" | sum)
-        printf "%s %s %s %s\n" "$path" "$rc" "$hc" "$ho" > "$H/${dir##*/}.$n" || exit 1
-        if [ -n "$ND" ] && [ -f "$c" ]; then
-          nm=$(grep -owFf "$NI" "$c" | LC_ALL=C sort -u | tr "\n" " ")
-          if [ -n "$nm" ]; then printf "%s %s\n" "$path" "${nm% }" > "$ND/${dir##*/}.$n" || exit 1; fi
-        fi
-        rm -f "$c"
-      else
-        out=$(lim "$sp" -c --no-line-map "$mode" --method-table-check "$path" -o /dev/null 2>&1); rc=$?
-      fi
-      # A timeout is a slow program, not evidence that the flag broke it.
-      status=ok
-      if [ "$rc" -ne 0 ]; then
-        if [ "$rc" -ne 124 ] && lim "$sp" -c --no-line-map "$mode" "$path" -o /dev/null >/dev/null 2>&1; then
-          status="method-table-check-flag-exit: $rc"
-        else
-          status="method-table-check-exit: $rc"
-        fi
-      fi
-      printf "%s\n" "$path" "$status" "$out" > "$dir/$n" || exit 1
-    done
-  ' _ "$SP" "$PARTS" "$TO" "$LIMIT" "$HDIR" "$ROOT" "$NAMES" "$NDIR"
+  fi; } > "$PARTS/list"
+# One worker per job, each compiling one program at a time from the shared
+# list, the largest first. The time limit is set in the compile itself, as
+# build/spinel-timeout sets it; a METHOD_TABLE_CHECK_TIMEOUT given names a
+# wrapper to run it under instead.
+WRAP=""
+LIM=$LIMIT
+if [ -n "${METHOD_TABLE_CHECK_TIMEOUT:-}" ]; then
+  if [ -n "$TO" ]; then WRAP=$TO; else LIM=0; fi
+fi
+MTC_SPINEL=$SP MTC_ROOT=$ROOT MTC_LIMIT=$LIM MTC_WRAPPER=$WRAP MTC_HASHES=$([ -n "$HASHES" ] && echo 1) \
+  MTC_NAMES=$NAMES MTC_SCRATCH=$SCR perl "$ROOT/tools/method_table_check.pl" "$JOBS" "$PARTS" "$PARTS/list"
 if [ $? -ne 0 ]; then
-  rm -rf "${PARTS:?}"
-  if [ -n "$HDIR" ]; then rm -rf "${HDIR:?}"; fi
-  rm -f "$OUT"
+  cleanup
   stop 2 "a compile job could not run"
 fi
-if [ -n "$NDIR" ]; then
-  find "$NDIR" -type f -exec cat {} + | LC_ALL=C sort > "$NAMED" || {
-    rm -rf "${PARTS:?}" "${HDIR:?}"
-    rm -f "$OUT"
-    stop 2 "could not write $NAMED"
-  }
-  rm -rf "${NDIR:?}"
+if [ -n "$NAMES" ]; then
+  cat "$PARTS"/named.* | LC_ALL=C sort > "$NAMED" || { cleanup; stop 2 "could not write $NAMED"; }
 fi
-if [ -n "$HDIR" ]; then
-  find "$HDIR" -type f -exec cat {} + | LC_ALL=C sort > "$HASHES" || {
-    rm -rf "${PARTS:?}" "${HDIR:?}"
-    rm -f "$OUT"
-    stop 2 "could not write $HASHES"
-  }
-  rm -rf "${HDIR:?}"
+if [ -n "$HASHES" ]; then
+  cat "$PARTS"/hash.* | LC_ALL=C sort > "$HASHES" || { cleanup; stop 2 "could not write $HASHES"; }
 fi
-# Prefix diagnostics in bulk instead of starting grep and awk per program.
-find "$PARTS" -type f -exec awk '
-  FNR == 1 { path = $0; next }
-  FNR == 2 { if ($0 != "ok") print path ": " $0; next }
-  /^method-table-check:/ { print path ": " $0 }
-' {} + > "$OUT" || {
-  rm -rf "${PARTS:?}"
-  rm -f "$OUT"
-  stop 2 "could not collect compile results"
-}
-PROGS=$(find "$PARTS" -type f | wc -l | tr -d ' ')
-rm -rf "${PARTS:?}"
+cat "$PARTS"/diag.* > "$OUT" || { cleanup; stop 2 "could not collect compile results"; }
+PROGS=$(cat "$PARTS"/count.* | awk '{ n += $1 } END { print n + 0 }')
+rm -rf "${PARTS:?}" "${SCR:?}"
 # a read line: <program>: method-table-check: read <family> <pass|-> <file>:<line> <side>:<Class>#<name> <prim> [versioned]
 # $4 the family, $5 the pass, $6 the program position
 awk -v verbose="$VERBOSE" -v quiet="$QUIET" -v progs="$PROGS" -v fail="$FAIL_FAMILIES" '

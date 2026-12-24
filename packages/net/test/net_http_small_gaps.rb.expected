@@ -1,0 +1,32 @@
+GET /a?b=1 nil []
+GET /c nil []
+GET /d "1" []
+"#<Net::HTTPOK 200 OK readbody=false>"
+"GET /e nil []"
+"#<Net::HTTPOK 200 OK readbody=true>"
+"#<Net::HTTP 127.0.0.1:PORT open=false>"
+POST /f nil [x=1]
+POST /g nil []
+"#<Net::HTTP 127.0.0.1:PORT open=true>"
+nil
+"both of body argument and HTTPRequest#body set"
+PUT /h nil [set]
+#<Net::HTTP::Post POST>
+nil
+nil
+#<Net::HTTPGenericRequest BLA>
+"#<Net::HTTPOK 200 msg readbody=false>"
+"#<Net::HTTPOK 200 msg readbody=false>"
+"to the end"
+"to the end"
+"#<Net::HTTPOK 200 msg readbody=true>"
+"four"
+"abcde"
+nil
+nil
+"in pieces"
+"attempt to read body out of block"
+false
+true
+true
+true

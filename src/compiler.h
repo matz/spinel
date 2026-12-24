@@ -530,6 +530,8 @@ typedef struct {
                        values a block answers, left untyped by widen_block_key_cmp_params:
                        the runtime hands it any class, so the body-usage inferences leave
                        it alone and the method backstop boxes it after the fixpoint */
+  unsigned char pat_part; /* (parameter) a pattern or another target gives it more than a whole subject of its
+                       type, so its nil mark is left as the callers make it (mark_nullable_pattern_locals) */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices
@@ -3040,6 +3042,9 @@ int        class_var_static_ci(Compiler *c, int node);  /* local holding one cla
 int        class_recv_static_ci(Compiler *c, int node); /* constant or local naming one class, or self in a class body */
 int        class_ivar_static_ci(Compiler *c, int node); /* ivar read in an instance method holding one class const (analyze_util.c) */
 int        class_body_self_ci(Compiler *c, int node);   /* the class a class body's self is (analyze_util.c) */
+/* the class method call id runs on a class body's self, recv: that one class's, not each class's of the
+   name; -1 for another receiver or none (analyze_util.c) */
+int        class_body_self_cmethod(Compiler *c, int id, int recv, const char *name);
 /* The Struct or Data class a class method call's receiver names at compile
    time: as class_recv_static_ci reads it, or `self` in a class method of
    the class (a version entry's else arm); -1 for none */

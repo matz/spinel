@@ -7847,6 +7847,27 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   elab_attr_scope(c, e, s);
   return 1;
 }
+/* The entry *d of method t at point p in a reopened builtin exception class
+   above cls, nearest first: one behind a builtin class the program does not
+   reopen (StandardError's for a class under ArgumentError) is on no link of
+   cls's chain. 1 where one has it for certain. */
+static int alias_exc_reopened_above(Compiler *c, int cls, const char *t, LoadPoint p, const LrDef **d) {
+  const char *root = NULL, *a;
+  for (int k = cls, hop = 0; k >= 0 && !root && hop < 32; hop++) {
+    if (c->classes[k].name && is_exc_name(c->classes[k].name)) { root = c->classes[k].name; break; }
+    int sc = class_def_super(c->nt, c->classes[k].def_node);
+    if (sc < 0) return 0;
+    root = superclass_builtin_exc_name(c, c->nt, sc);
+    k = const_node_class_index(c, sc);
+  }
+  for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
+    int k = is_exc_name(a) ? comp_class_at_ruby_path(c, a) : -1;
+    if (k < 0 || k == cls) continue;
+    int at = elab_method_at(c, k, t, 0, p, d);
+    if (at != ELAB_NO) return at == ELAB_YES;
+  }
+  return 0;
+}
 /* The scope of the def an alias e names at its point, which the alias is
    a copy of (register_alias_methods), found through the record the way
    ct_def_version follows it (past the aliases made on the way, each at its
@@ -7866,7 +7887,9 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
      the copy made now would: the alias is bound by name there, until that def) */
   if (alias_def_after(c, e->cls, e->name, e->node, e->sg) >= 0 || (e->sg && comp_class_is_module(c, &c->classes[e->cls]))) return -1;
   for (int hop = 0; p.region >= 0 && hop < 32; hop++) {
-    if (elab_method_at(c, cls, t, e->sg, p, &d) != ELAB_YES || !d || d->may || d->unplaced) return -1;
+    int at = elab_method_at(c, cls, t, e->sg, p, &d);
+    if (at == ELAB_NO && !e->sg && alias_exc_reopened_above(c, cls, t, p, &d)) at = ELAB_YES;
+    if (at != ELAB_YES || !d || d->may || d->unplaced) return -1;
     if (d->kind != LR_ALIAS) break;
     if (!d->target) return -1;
     p = elab_point_of(c, d->node);

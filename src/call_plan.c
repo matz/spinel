@@ -3226,9 +3226,11 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* an exception class's method over Exception's own, a reopened builtin exception's too: the call on self, where
-     no other reopening of a builtin exception has one of the name (BSUP_EXC_REOPEN) */
+     no other reopening of a builtin exception has one of the name (BSUP_EXC_REOPEN); a reopened Exception's super
+     is into Object, but for an alias's forwarder, whose super is the method it took (comp_scope_super_user_name) */
   if (!st->is_prepend_copy && exc_self_call_method(uname) &&
-      ((!self && class_is_exc_subclass(c, st->class_id)) || class_is_exc_reopen(c, st->class_id)) &&
+      ((!self && class_is_exc_subclass(c, st->class_id)) ||
+       (class_is_exc_reopen(c, st->class_id) && (!sp_streq(c->classes[st->class_id].name, "Exception") || !sp_streq(uname, comp_scope_user_name(st))))) &&
       !cplan_exc_reopened(c, uname, st->class_id) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
   /* a reopened Array's method of a name Enumerable defines too, which takes no block: its super is Enumerable's,

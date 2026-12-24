@@ -4828,6 +4828,8 @@ static int emit_str_encoding_eq(Compiler *c, int recv, int arg, int eq, Buf *b) 
   return 1;
 }
 static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq, Buf *b) {
+  /* (an eql? compares by eql?: a Struct's members by theirs, `P.new(1, 2).eql?(P.new(1.0, 2))` false) */
+  if (id >= 0 && nt_str(c->nt, id, "name") && sp_streq(nt_str(c->nt, id, "name"), "eql?")) { emit_poly_cmp_ordered(c, "sp_poly_eql", recv, arg, b); return; }
   if (emit_str_encoding_eq(c, recv, arg, eq, b)) return;
   /* (not a call that binds the builtin's own ==, a dispatch's test of its version cell among them: the program's
      == of a primitive may be the method that dispatch runs, cplan_builtin_call) */

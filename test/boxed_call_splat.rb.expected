@@ -15,3 +15,4 @@ ArgumentError: wrong number of arguments (given 2, expected 1)
 7
 wrong number of arguments (given 1, expected 2)
 wrong number of arguments (given 3, expected 2)
+[1, 2, 3]

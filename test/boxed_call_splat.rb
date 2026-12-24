@@ -32,3 +32,11 @@ k = [K.new, 1][0]
     puts e.message
   end
 end
+
+# A splat ahead of another argument, beside `&blk`: the Proc still takes it,
+# though a `call` of the program's own requires more.
+class Four
+  def call(a, b, c, d) = "Four"
+end
+def ahead(q, a, &blk) = q.call(*a, 3, &blk)
+p ahead(proc { |x, y, z| [x, y, z] }, [1, 2])

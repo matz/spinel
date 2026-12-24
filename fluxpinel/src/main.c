@@ -301,12 +301,11 @@ static int fx_options(int argc, char **argv) {
     if (a[0] != '-' || !a[1]) break;   /* the file, or "-" for stdin */
     if (!strcmp(a, "--")) { i++; break; }
     /* the arguments after --irb are the options of IRB */
-    if (!strcmp(a, "--irb")) { fx_irb = fx_gap_raises = 1; i++; break; }
+    if (!strcmp(a, "--irb")) { fx_irb = 1; i++; break; }
     if (a[1] == '-') {
       if (!strcmp(a, "--irb-port")) {
         if (i + 1 >= argc || !fx_is_port(argv[i + 1])) fx_opt_fail("--irb-port needs a port number", "", "ArgumentError");
         fx_irb_port = argv[++i];
-        fx_gap_raises = 1;
       }
       else if (!strcmp(a, "--console")) fx_opt.console = 1;
       else if (!strncmp(a, "--enable", 8) || !strncmp(a, "--disable", 9)) {
@@ -752,7 +751,7 @@ int main(int argc, char **argv) {
 #elif defined(FX_KERNEL_MAIN)
   L.path = argv[0];
   int skip = 0;
-  if (argc > 1 && !strcmp(argv[1], "--irb")) { fx_irb = fx_gap_raises = 1; skip = 1; }
+  if (argc > 1 && !strcmp(argv[1], "--irb")) { fx_irb = 1; skip = 1; }
   /* --irb-port PORT at any place before a "--": the two arguments go, and
      the entry gets the others in their order */
   for (int i = 1; !fx_irb && i < argc && strcmp(argv[i], "--"); i++) {
@@ -762,7 +761,6 @@ int main(int argc, char **argv) {
       return 1;
     }
     fx_irb_port = argv[i + 1];
-    fx_gap_raises = 1;
     for (int j = i; j + 2 <= argc; j++) argv[j] = argv[j + 2];
     argc -= 2;
     break;
@@ -778,7 +776,7 @@ int main(int argc, char **argv) {
 #ifdef FX_IRB_LIBS
   /* a binary with IRB: --irb ARG... opens IRB with ARG... as its options */
   if (argc > 1 && !strcmp(argv[1], "--irb")) {
-    fx_irb = fx_gap_raises = 1;
+    fx_irb = 1;
     L.path = "irb";
     L.args++;
     L.nargs--;

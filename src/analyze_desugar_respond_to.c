@@ -350,6 +350,11 @@ static int rtm_body_versions_only(Compiler *c, int k) {
    methods do. */
 static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
+  /* (a Method wrapper's call, `o.method(:respond_to?)`'s, runs after the capture that made the Method: what is
+     defined there is, where the wrapper's own def, placed ahead of the program, says nothing) */
+  Scope *ws = comp_scope_of(c, id);
+  int site = ws && ws->def_node >= 0 && nt_str(c->nt, ws->def_node, "bam_sym") ? (int)nt_int(c->nt, ws->def_node, "bam_site", 0) - 1 : -1;
+  int at = site >= 0 && site < c->nt->count ? site : id;
   if (rtm_class_side(c, id, recv)) return 0;
   int cid = -1, exc = 0, exc_reach = 0;
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
@@ -376,9 +381,9 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
        or a dispatch among several hooks tests its own entries. */
     candidate = !held && candidate == -1 ? s : -2;
     ElabMeet m; const LrDef *out[8];
-    elab_call_meet(c, id, sc->class_id, RESPOND_TO_MISSING_NAME, 0, 0, &m, out, 8);
+    elab_call_meet(c, at, sc->class_id, RESPOND_TO_MISSING_NAME, 0, 0, &m, out, 8);
     if (m.at == ELAB_YES && m.d) continue;
-    if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, id))) continue;
+    if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, at))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
     if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
     if (m.n == ELAB_SPAN_ANY && (rtm_body_versions_only(c, sc->class_id) || elab_method_late(c, RESPOND_TO_MISSING_NAME))) continue;

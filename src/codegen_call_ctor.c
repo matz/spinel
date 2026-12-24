@@ -213,6 +213,12 @@ int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     TyKind aw = ffi_spec_to_ty(m->args[ai]);
+    /* a nil String, or a value that may be one, to a constructor whose nil makes an object that holds
+       none (`native_share "new", "nil"`): its NULL */
+    if (ai == 0 && (m->share & NSH_NONE) && aw == TY_STRING &&
+        (repr_as_ty(c, argv[ai]) == TY_NIL || repr_of(c, argv[ai]).kind == RK_BOXED) &&
+        emit_native_value_arg(c, "string?", argv[ai], b))
+      continue;
     if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (sp_streq(m->args[ai], "text")) emit_to_s_expr(c, argv[ai], b);
     /* the typed-slot emitters carry the implicit conversion protocol
@@ -1208,10 +1214,10 @@ void emit_stat_handle_only(int th, const char *name, Buf *b) {
              th, th, th, name, th);
 }
 
-/* The descriptor controls a boxed IO answers, at CRuby's arities: pos= and
+/* The descriptor controls a boxed IO answers, at CRuby's arities: pos=, lineno= and
    flock one argument, sysseek and fcntl one or two, advise one to three. */
 int boxed_desc_control_arity(const char *name, int argc) {
-  if (sp_streq(name, "pos=") || sp_streq(name, "flock")) return argc == 1;
+  if (sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) return argc == 1;
   if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) return argc >= 1 && argc <= 2;
   if (sp_streq(name, "advise")) return argc >= 1 && argc <= 3;
   return 0;
@@ -2458,6 +2464,11 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
              rt, raise_fn("sp_raise_exc"), rt);
   /* (a String message is kept as its handle, sp_raise_poly_msg_h) */
   if (mn >= 0) buf_printf(b, "%s_t%d, _t%d); })", raise_fn("sp_raise_poly_msg_h"), kt, mt);
+  /* (the answer of the `exception` call a raise of an object made, the desugar's mark: only an exception object
+     raises, anything else, a class too, is CRuby's "exception object expected") */
+  else if (nt_int(c->nt, nt_paren_single(c->nt, kn), "raise_exc_call", 0))
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
+                  "%s_t%d); sp_raise_cls(\"TypeError\", \"exception object expected\"); })", kt, kt, kt, kt, raise_fn("sp_raise_poly"), kt);
   else buf_printf(b, "%s_t%d); })", raise_fn("sp_raise_poly"), kt);
 }
 
@@ -3755,6 +3766,13 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
     else emit_expr(c, vnode, mv);
   }
   else if (ivt == TY_POLY && repr_of(c, vnode).kind != RK_BOXED) emit_boxed(c, vnode, mv);
+  /* a member another construction gives a Bignum: an Integer is promoted,
+     and a nil stays nil */
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind == RK_BOXED) {
+    buf_puts(mv, "sp_poly_as_bigint_or_nil("); emit_expr(c, vnode, mv); buf_puts(mv, ")");
+  }
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind != RK_BOXED && !repr_of(c, vnode).big &&
+           ty_is_numeric(repr_as_ty(c, vnode))) emit_bigint_operand(c, vnode, mv);
   /* a String member a mutation reaches through another name: the handle */
   else if (ivt_h && repr_of(c, vnode).kind != RK_BOXED)
     emit_strbuf_ivar_store(c, vnode, mv);

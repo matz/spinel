@@ -446,6 +446,7 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_prog_touches_method(Compiler *c, const char *name);
 int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
 int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
@@ -607,6 +608,7 @@ int synth_def_scope(Compiler *c, int k, const char *name, int def, int run);
 char *dm_eval_name(Compiler *c, int node, const char *bv, int lit);
 const char *builtin_class_of_type(TyKind t);
 int object_fallback_class_of_type(TyKind t);
+const char *root_receiver_class(TyKind t);
 /* Whether method `m` can take call `call_id`'s arguments (analyze_pass.c) */
 int method_takes_call_args(Compiler *c, Scope *m, int call_id);
 const char *resolve_class_alias(Compiler *c, const char *cname);
@@ -1086,6 +1088,8 @@ int an_range_fwd_branch(Compiler *c, int id);
 int desugar_blockless_enum_chain(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);
 void desugar_reopened_builtin_constants(Compiler *c);
+int desugar_singleton_body_ivars(Compiler *c);
+int desugar_singleton_reflect_attrs(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */
 const char *const_node_errno_name(Compiler *c, int v);   /* analyze_util.c: Errno::N path to static name */
@@ -1715,7 +1719,9 @@ int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
 int desugar_array_at(Compiler *c);
+void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int builtin_name_under_scope(Compiler *c, const char *nm);
+void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int desugar_unused_block_arg(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);
@@ -1758,6 +1764,7 @@ int rewrite_ffi_dynamic_calls(Compiler *c);
 int desugar_builtin_reopen_const_reads(Compiler *c);
 int desugar_builtin_qualified_const_reads(Compiler *c);
 int desugar_builtin_reopen_self_calls(Compiler *c);
+int note_root_names_both(Compiler *c);
 int desugar_builtin_reopen_methods(Compiler *c);
 int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);
@@ -2058,6 +2065,7 @@ typedef struct { MpEnt **tab; int nb; } MpIx;
 int aname_has(ANameSet *s, const char *nm);
 void a_mark_subtree(Compiler *c, int id, char *inproc);
 int a_call_lifts_block(Compiler *c, int id);
+int an_object_method_reached(Compiler *c, int id, const char *name);
 /* A lifted closure needs the enclosing block for both operations. */
 static inline int an_reads_implicit_block(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);

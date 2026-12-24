@@ -1234,6 +1234,30 @@ spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb
 spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/class_macro_after_a_left_call_appends_to_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_left_call_appends_to_its_state.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_appends_to_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_left_call_appends_to_its_state.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_of_an_inherited_writer.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_left_call_of_an_inherited_writer.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_of_an_inherited_writer.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_left_call_of_an_inherited_writer.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_runs_a_block_writing_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_left_call_runs_a_block_writing_its_state.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_runs_a_block_writing_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_left_call_runs_a_block_writing_its_state.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_writes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_left_call_writes_its_state.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_left_call_writes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_left_call_writes_its_state.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_method_a_symbol_block_makes.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_a_symbol_block_makes.rb [promote] rc=1
@@ -3232,6 +3256,12 @@ spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument 
 spinel: 1 refusal, nothing written
 == test/reject/ffi_source_undeclared_call.rb [default] rc=0
 == test/reject/ffi_source_undeclared_call.rb [promote] rc=0
+== test/reject/ffi_struct_header_path.rb [default] rc=1
+spinel: test/reject/ffi_struct_header_path.rb:2: ffi_struct expects a relative C header name as third argument
+== test/reject/ffi_struct_header_path.rb [promote] rc=1
+spinel: test/reject/ffi_struct_header_path.rb:2: ffi_struct expects a relative C header name as third argument
+== test/reject/ffi_struct_header_type.rb [default] rc=0
+== test/reject/ffi_struct_header_type.rb [promote] rc=0
 == test/reject/fiber_prepended_initialize_early_return.rb [default] rc=1
 spinel: test/reject/fiber_prepended_initialize_early_return.rb:14: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written

@@ -751,6 +751,8 @@ void comp_free(Compiler *c) {
   comp_static_caches_free(c);
   free(c->exc_classes.flags);
   free(c->exc_classes.reopen);
+  free(c->cvar_unset.names);
+  free(c->cvar_written.names);
   codegen_util_caches_free(c);
   codegen_caches_free(c);
   codegen_call_caches_free(c);
@@ -825,6 +827,8 @@ void comp_free(Compiler *c) {
   ver_memo_drop(c);
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
   free(c->ver_late); c->ver_late = NULL; c->nver_late = 0;
+  for (int i = 0; i < c->nmm_late; i++) free(c->mm_late[i].l.name);
+  free(c->mm_late); c->mm_late = NULL; c->nmm_late = c->cap_mm_late = 0;
   ver_hold_free(c);
   ver_active_free(c);
   name_owners_free(c);
@@ -864,7 +868,7 @@ void comp_free(Compiler *c) {
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
-  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
+  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); root_kinds_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
   free(c->send_param_memo);
   free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);
   for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);
@@ -1734,6 +1738,32 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     for (int i = 0; i < nl && !r; i++) r = array_src_holds_range(w, c, lv[i], depth + 1);
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
+  /* (a call of a program method that answers a positional parameter: the
+     argument the call passes, `def id(v) = v` of `id(h)[:k]`; its other
+     answers as above) */
+  if (rk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && depth < 64) {
+    const char *nm = nt_str(nt, recv, "name");
+    int rr = nt_ref(nt, recv, "receiver");
+    int mi = nm && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode) ? comp_self_call_mi(c, recv, nm) : -1;
+    if (mi < 0 || mi >= c->nscopes) return 0;
+    const Scope *ms = &c->scopes[mi];
+    int an = 0; const int *av = nt_call_args(nt, recv, &an);
+    if (ms->rest_idx >= 0 || ms->kwrest_idx >= 0 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING))
+      return 0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int lv[16], nl = method_value_leaves(c, mi, lv, 16), r = 0;
+    if (nl > 16) nl = 16;
+    for (int i = 0; i < nl && !r; i++) {
+      const char *pn = nt_kind(nt, lv[i]) == NK_LocalVariableReadNode && nt_int(nt, lv[i], "depth", 0) == 0 ? nt_str(nt, lv[i], "name") : NULL;
+      int pi = -1;
+      for (int q = 0; pn && q < ms->nparams; q++)
+        if (ms->pnames[q] && sp_streq(ms->pnames[q], pn)) { pi = q; break; }
+      r = pi >= 0 ? pi < an && array_src_holds_range(w, c, av[pi], depth + 1) : array_src_holds_range(w, c, lv[i], depth + 1);
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
   if (rk == NK_LocalVariableReadNode) {
     SpSymId vsym = nt_name_sym(nt, recv);
     const char *vn = nt_sym_cstr(nt, vsym);
@@ -1820,6 +1850,9 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     return local_range_held(c, node) ? VO_STOP_1 : VO_STOP_0;
   case NK_RangeNode:
     return VO_STOP_1;
+  /* (an assignment answers the value it stores, `def f = u = (q ? 0..1 : 2)`) */
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
+    return vo_walk_node(w, nt_ref(nt, node, "value"), depth + 1) ? VO_STOP_1 : VO_STOP_0;
   case NK_InstanceVariableReadNode: {
     /* an instance variable holds what its writes store (`@v = v` in
        initialize, read back by a reader `def v = @v`) */

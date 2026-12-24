@@ -29,6 +29,9 @@ typedef struct sp_StringIO_core {
                           #set_encoding: 0 none (its String's), SIO_ENC_BINARY,
                           SIO_ENC_UTF8; 3..6 the UTF-16LE/16BE/32LE/32BE
                           #set_encoding_by_bom found, read as BINARY */
+  int none;            /* it holds no String, as CRuby's StringIO.new(nil) and one
+                          StringIO.open's block has ended: #string and #read
+                          answer nil, a write writes nothing, and its size is 0 */
 } sp_StringIO_core;
 
 typedef struct sp_StringIO_s {

@@ -1576,14 +1576,31 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         break;
       case PIO_PRINT: {
         int is_puts2 = (pa->flags & PIO_F_IS_PUTS) != 0;
-        int ta0 = g_tmp + 1;
-        g_tmp += argc;
-        for (int k2 = 0; k2 < argc; k2++) {
-          emit_root_boxed_node(c, argv[k2], ta0 + k2, " ", b);
+        const char *write = is_puts2 ? "sp_poly_puts_to" : "sp_poly_print_to";
+        /* Evaluate the whole argument list before writing. A splat can
+           supply any number of operands, including none. */
+        int list = 0;
+        if (nt_argv_has_splat(nt, argv, argc)) {
+          list = ++g_tmp;
+          emit_root_new(b, "sp_PolyArray", list, " ");
+          emit_push_arg_list(c, argv, argc, list, b);
+          buf_printf(b, "for (sp_int _i = 0; _i < _t%d->len; _i++) %s(_t%d, sp_PolyArray_get(_t%d, _i)); ",
+                     list, write, trv, list);
+        } else {
+          int ta0 = g_tmp + 1;
+          g_tmp += argc;
+          for (int k = 0; k < argc; k++) emit_root_boxed_node(c, argv[k], ta0 + k, " ", b);
+          for (int k = 0; k < argc; k++) buf_printf(b, "%s(_t%d, _t%d); ", write, trv, ta0 + k);
         }
-        for (int k2 = 0; k2 < argc; k2++)
-          buf_printf(b, "%s(_t%d, _t%d); ", is_puts2 ? "sp_poly_puts_to" : "sp_poly_print_to", trv, ta0 + k2);
-        if (is_puts2 && argc == 0) buf_printf(b, "sp_poly_puts_nl_to(_t%d); ", trv);
+        if (list || argc == 0) {
+          if (list) buf_printf(b, "if (!_t%d->len) ", list);
+          if (is_puts2) buf_printf(b, "sp_poly_puts_nl_to(_t%d); ", trv);
+          else {
+            buf_printf(b, "sp_poly_print_to(_t%d, ", trv);
+            emit_gvar_lastline_boxed(c, b);
+            buf_puts(b, "); ");
+          }
+        }
         buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil(); })" : "((sp_int)0); })");
         break;
       }

@@ -28158,8 +28158,9 @@ void emit_adapter_arg_static(Compiler *c, int node, char kind, Buf *out) {
 /* Emit a boxed runtime value as one typed-array adapter argument. */
 void emit_adapter_arg_boxed(const char *v, char kind, Buf *out) {
   if (kind == 's') {
-    buf_printf(out, "({ sp_RbVal _ade = %s; if (!sp_rbval_is_string(_ade))"
-                    " sp_raise_typed_elem(_ade, \"String\"); (sp_int)(uintptr_t)"
+    /* (nil is a String slot's NULL handle, which the typed Array holds) */
+    buf_printf(out, "({ sp_RbVal _ade = %s; if (_ade.tag != SP_TAG_NIL && !sp_rbval_is_string(_ade))"
+                    " sp_raise_typed_elem(_ade, \"String\"); _ade.tag == SP_TAG_NIL ? (sp_int)0 : (sp_int)(uintptr_t)"
                     "(sp_String *)_ade.v.p; })", v);
   }
   else if (kind == 'v') {

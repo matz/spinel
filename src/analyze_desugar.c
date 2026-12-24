@@ -6896,7 +6896,7 @@ int desugar_handle_reopen_self_recv(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
+    if (!nm || cplan_builtin_call(c, id)) continue;   /* (a call the compiler made reaches no method of self's) */
     Scope *s = comp_scope_of(c, id);
     if (!s || s->class_id < 0 || s->is_cmethod || s->class_id >= c->nclasses) continue;
     const char *cn = c->classes[s->class_id].name;
@@ -65252,6 +65252,297 @@ const char *const dsend_miss_test_key[DSEND_MISS_MAX] = {
   "dsend_miss_test0", "dsend_miss_test1", "dsend_miss_test2", "dsend_miss_test3" };
 static const char *const dsend_miss_cls_key[DSEND_MISS_MAX] = {
   "dsend_miss_cls0", "dsend_miss_cls1", "dsend_miss_cls2", "dsend_miss_cls3" };
+
+static int exc_missing_class(Compiler *c, int k) { return class_is_exc_reopen(c, k) || class_is_exc_subclass(c, k); }
+static int exc_missing_universal(const char *kn) {
+  return !kn || sp_streq(kn, "Exception") || sp_streq(kn, "Object") || sp_streq(kn, "Kernel") || sp_streq(kn, "BasicObject");
+}
+/* Does the hook of scope sc keep the raise? */
+static int exc_missing_raises(Compiler *c, const Scope *sc) {
+  const NodeTable *nt = c->nt;
+  return comp_class_is_module(c, &c->classes[sc->class_id]) ||
+         /* (a super already lowered to its raise, desugar_method_missing_super, marks the body) */
+         (sc->body >= 0 && nt_int(nt, sc->body, "mm_super_raise", 0)) ||
+         nt_subtree_has_kind(nt, sc->def_node, NK_SuperNode) || nt_subtree_has_kind(nt, sc->def_node, NK_ForwardingSuperNode);
+}
+/* See compiler.h. */
+unsigned char *exc_hooked_classes(Compiler *c, int *other, int *yields) {
+  enum { HOOK = 1, RAISE = 2, UNDEF = 4 };   /* the class's own method_missing; one a module brings or with a super, which keeps the raise; an undef of it */
+  size_t nk = (size_t)c->nclasses;
+  unsigned char *own = sp_xcalloc(nk + 1, 1), *raise = sp_xcalloc((size_t)c->nscopes + 1, 1), *on = NULL;
+  int any = 0, nraise = 0, universal = 0;
+  *yields = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node < 0 || sc->is_cmethod || !sc->name || !sp_streq(comp_scope_user_name(sc), "method_missing")) continue;
+    int k = sc->class_id;
+    if (k >= 0 && exc_missing_raises(c, sc)) {
+      raise[s] = 1; nraise++;
+      if (comp_class_is_module(c, &c->classes[k])) continue;
+    }
+    if (exc_missing_universal(k >= 0 ? c->classes[k].name : NULL)) universal = 1;
+    else if (!exc_missing_class(c, k)) continue;
+    /* (a hook that yields is inlined at a call site, which the exception dispatch has no arm for) */
+    if (sc->yields && k >= 0 && exc_missing_class(c, k)) *yields = 1;
+    if (k >= 0) own[k] |= HOOK;
+    any = 1;
+  }
+  /* (an undef, which may run at any point, leaves the class and those below it to the raise, also one with a method_missing
+     of its own: a call on a value rescued as the class above meets the undef) */
+  int undefs = any && elab_name_has_undef(c, "method_missing");
+  unsigned char *asked = undefs ? sp_xcalloc(nk + 1, 1) : NULL;
+  for (int k = 0; undefs && k < c->nclasses; k++)
+    if (exc_missing_class(c, k) && elab_class_undefs(c, k, "method_missing", asked)) own[k] |= UNDEF;
+  free(asked);
+  int all = any;
+  for (int k = 0; all && nraise && k < c->nclasses; k++) {
+    int exc = exc_missing_class(c, k), top = exc_missing_universal(c->classes[k].name);
+    if (!exc && !top) continue;
+    int mi = call_target(c, -1, k, "method_missing", 0, NULL);
+    if (mi < 0 || !raise[mi]) continue;
+    if (top) all = 0;   /* (each exception runs it) */
+    own[k] |= RAISE;
+  }
+  if (all) {
+    on = sp_xcalloc(nk + 1, 1);
+    *other = universal;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!exc_missing_class(c, k)) continue;
+      /* the nearest class with one, up the program's classes and then the builtin ones */
+      int hit = own[k];
+      for (int a = c->classes[k].parent, g = 0; (!hit || undefs) && a >= 0 && g <= c->nclasses; a = c->classes[a].parent, g++) hit |= hit ? own[a] & UNDEF : own[a];
+      const char *root = hit && !undefs ? NULL : class_is_exc_reopen(c, k) ? c->classes[k].name : comp_super_builtin_root(c, k, NULL), *an;
+      for (int i = 0; (!hit || undefs) && root && (an = builtin_ancestor_at(root, i)); i++) {
+        int a = comp_builtin_class_named(c, an);
+        if (a >= 0) hit |= hit ? own[a] & UNDEF : own[a];
+      }
+      on[k] = hit ? hit == HOOK : universal;
+    }
+  }
+  free(own); free(raise);
+  return on;
+}
+
+static int excmm_read(NodeTable *nt, const char *rn) {
+  int r = ast_lvar_read(nt, rn);
+  nt_node_set_int(nt, r, "depth", 0);
+  return r;
+}
+
+/* An attribute or element write, whose value is the one written whatever the method gives. */
+static int exc_missing_is_write(const char *name) {
+  size_t n = strlen(name);
+  if (n < 2 || name[n - 1] != '=') return 0;
+  return sp_streq(name, "[]=") || isalnum((unsigned char)name[n - 2]) || name[n - 2] == '_';
+}
+
+/* Turn call `id` of `name` into method_missing(:name, ...), which reaches a private one too. */
+static int exc_missing_rewrite(Compiler *c, int id, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int sym = nt_new_node(nt, "SymbolNode");
+  int args = nt_ref(nt, id, "arguments"), n = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  if (sym < 0) return 0;
+  int *mv = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  mv[0] = sym;
+  if (n) memcpy(mv + 1, av, sizeof(int) * (size_t)n);
+  int na = nt_new_node(nt, "ArgumentsNode");
+  if (na >= 0) {
+    nt_node_set_str(nt, sym, "value", name);
+    nt_node_set_arr(nt, na, "arguments", mv, n + 1);
+    nt_node_set_str(nt, id, "name", "method_missing");
+    nt_node_set_ref(nt, id, "arguments", na);
+    nt_set_ignore_visibility(nt, id, 1);
+    comp_grow_node_arrays(c);
+    c->nscope[sym] = c->nscope[na] = c->nscope[id];
+  }
+  free(mv);
+  return na >= 0;
+}
+
+/* Is v a value that no code between its evaluation and the call can change? */
+static int excmm_fixed(const NodeTable *nt, int v) {
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_AssocNode) return excmm_fixed(nt, nt_ref(nt, v, "key")) && excmm_fixed(nt, nt_ref(nt, v, "value"));
+  if (k != NK_ArrayNode && k != NK_HashNode) return k == NK_SelfNode || (nt_kind_traits(k) & NTK_LITERAL) != 0;
+  int n = 0;
+  const int *el = nt_arr(nt, v, "elements", &n);
+  for (int i = 0; i < n; i++) if (!excmm_fixed(nt, el[i])) return 0;
+  return 1;
+}
+/* Is v a read, or an array or a hash of reads and literals: one whose evaluation runs no code of the program's? */
+static int excmm_plain(const NodeTable *nt, int v) {
+  NodeKind k = nt_kind(nt, v);
+  if (nt_kind_traits(k) & NTK_READ) return 1;
+  if (k == NK_AssocNode) return excmm_plain(nt, nt_ref(nt, v, "key")) && excmm_plain(nt, nt_ref(nt, v, "value"));
+  if (k != NK_ArrayNode && k != NK_HashNode) return excmm_fixed(nt, v);
+  int n = 0;
+  const int *el = nt_arr(nt, v, "elements", &n);
+  for (int i = 0; i < n; i++) if (!excmm_plain(nt, el[i])) return 0;
+  return 1;
+}
+/* One value of a call's arguments: slot `field` of node `at`, or element `el` of its list */
+typedef struct { int at, el, v; const char *field; } ExcmmArg;
+typedef struct { ExcmmArg *v; int n, cap; } ExcmmArgs;
+static void excmm_arg(ExcmmArgs *as, int at, int el, const char *field, int v) {
+  if (v < 0) return;   /* (an anonymous splat's) */
+  SP_VEC_ENSURE(as->v, as->cap, as->n + 1, 8);
+  as->v[as->n++] = (ExcmmArg){ at, el, v, field };
+}
+/* The values of argument list `a`, in the order they are evaluated */
+static void excmm_args_of(const NodeTable *nt, int a, ExcmmArgs *as) {
+  int n = 0;
+  const int *el = nt_arr(nt, a, nt_kind(nt, a) == NK_ArgumentsNode ? "arguments" : "elements", &n);
+  for (int i = 0; i < n; i++) {
+    int at = el[i];
+    NodeKind k = nt_kind(nt, at);
+    if (k == NK_KeywordHashNode) excmm_args_of(nt, at, as);
+    else if (k == NK_SplatNode) excmm_arg(as, at, -1, "expression", nt_ref(nt, at, "expression"));
+    else if (k == NK_AssocSplatNode) excmm_arg(as, at, -1, "value", nt_ref(nt, at, "value"));
+    else if (k == NK_AssocNode) {
+      excmm_arg(as, at, -1, "key", nt_ref(nt, at, "key"));
+      excmm_arg(as, at, -1, "value", nt_ref(nt, at, "value"));
+    }
+    else if (k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode) excmm_arg(as, a, i, NULL, at);
+  }
+}
+/* Moves the arguments of call `id` to locals written ahead of it (returned, *nw of them), as both arms take a copy of
+   the arguments: up to the last one that runs code, each but a literal, so that they run once and in their order. */
+static int *exc_missing_args(Compiler *c, int id, int *nw) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  ExcmmArgs as = {0};
+  int last = -1, args = nt_ref(nt, id, "arguments");
+  *nw = 0;
+  if (args >= 0) excmm_args_of(nt, args, &as);
+  for (int i = 0; i < as.n; i++) if (!excmm_plain(nt, as.v[i].v)) last = i;
+  int *w = last >= 0 ? sp_xmalloc(sizeof(int) * (size_t)(last + 1)) : NULL;
+  for (int i = 0; i <= last; i++) {
+    const ExcmmArg *x = &as.v[i];
+    if (excmm_fixed(nt, x->v)) continue;
+    char an[128]; snprintf(an, sizeof an, "__excmma%d_%s", *nw, comp_node_tag(c, id));
+    int v = nt_kind(nt, x->v) == NK_ImplicitNode ? nt_ref(nt, x->v, "value") : x->v;
+    /* (a splat copies what it spreads, which a later argument may change) */
+    NodeKind sk = x->field ? nt_kind(nt, x->at) : NK_NONE;
+    if (sk == NK_SplatNode || sk == NK_AssocSplatNode) {
+      int sp = nt_new_node(nt, sk == NK_SplatNode ? "SplatNode" : "AssocSplatNode"), all = nt_new_node(nt, sk == NK_SplatNode ? "ArrayNode" : "HashNode");
+      nt_node_set_ref(nt, sp, x->field, v);
+      nt_node_set_arr(nt, all, "elements", &sp, 1);
+      v = all;
+    }
+    int wr = ast_lvar_write(nt, an, v), rd = excmm_read(nt, an);
+    nt_node_set_int(nt, wr, "depth", 0);
+    if (x->field) nt_node_set_ref(nt, x->at, x->field, rd);
+    else {
+      const char *list = nt_kind(nt, x->at) == NK_ArgumentsNode ? "arguments" : "elements";
+      int n = 0;
+      const int *el = nt_arr(nt, x->at, list, &n);
+      int *own = sp_xmalloc(sizeof(int) * (size_t)n);
+      memcpy(own, el, sizeof(int) * (size_t)n);
+      own[x->el] = rd;
+      nt_node_set_arr(nt, x->at, list, own, n);
+      free(own);
+    }
+    w[(*nw)++] = wr;
+  }
+  free(as.v);
+  return w;
+}
+
+/* Call `id` of `name` on an exception whose class may lack the method: it becomes
+     (t = e; hooked(t) ? t.method_missing(:name, ...) : t.name(...))
+   hooked is a function of the generated program (exc_hooked_classes), which for a
+   name that some exception class reads itself (reader) asks the run time for that too. The call as written raises for an object without the hook (nil among them), with its
+   own name and arguments. */
+static int exc_missing_split(Compiler *c, int id, const char *name, int reader) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  int base = nt->count, sc = c->nscope[id];
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  int naw, *aw = exc_missing_args(c, id, &naw);
+  int held = naw || !nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv));   /* (an argument may write the receiver's variable) */
+  char rn[128]; snprintf(rn, sizeof rn, "__excmm_%s", comp_node_tag(c, id));
+  int has = nt_clone_subtree(nt, id), miss = nt_clone_subtree(nt, id);
+  if (has < 0 || miss < 0) { free(aw); return 0; }
+  nt_node_set_int(nt, has, "exc_probe", 1);
+  nt_node_set_int(nt, miss, "exc_missed", 1);
+  if (reader) nt_node_set_ref(nt, has, "block", -1);   /* (a reader takes no block; a hook's copy keeps it) */
+  int *body = sp_xmalloc(sizeof(int) * (size_t)(naw + 2)), nb = 0, w = -1;
+  if (held) {
+    w = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, w, "depth", 0);
+    body[nb++] = w;
+  }
+  for (int i = 0; i < naw; i++) body[nb++] = aw[i];
+#define EXCMM_RECV() (held ? excmm_read(nt, rn) : nt_clone_subtree(nt, recv))
+  if (held) {
+    nt_node_set_ref(nt, has, "receiver", excmm_read(nt, rn));
+    nt_node_set_ref(nt, miss, "receiver", excmm_read(nt, rn));
+  }
+  int cond = ast_call(nt, EXCMM_RECV(), EXC_HOOKED_CALL, -1);
+  nt_mark_builtin_call(nt, cond);
+  nt_node_set_int(nt, cond, "exc_probe", 1);
+  if (reader && !elab_name_has_undef(c, name)) nt_node_set_str(nt, cond, "exc_reader", name);
+  else if (reader) {   /* (the run time does not know of an undef) */
+    int sym = nt_new_node(nt, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", name);
+    int test = ast_call(nt, EXCMM_RECV(), "respond_to?", ast_args(nt, &sym, 1));
+    nt_mark_builtin_call(nt, test);
+    int no = ast_call(nt, test, "!", -1);
+    nt_mark_builtin_call(nt, no);
+    int a = nt_new_node(nt, "AndNode"); nt_node_set_ref(nt, a, "left", cond); nt_node_set_ref(nt, a, "right", no); cond = a;
+  }
+#undef EXCMM_RECV
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_arr(nt, ys, "body", &miss, 1);
+  nt_node_set_arr(nt, ns, "body", &has, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, ifn, "predicate", cond);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  body[nb++] = ifn;
+  int stmts = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, stmts, "body", body, nb);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", stmts);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = sc;
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  if (held) scope_local_intern(comp_scope_of(c, id), rn);
+  for (int i = 0; i < naw; i++) scope_local_intern(comp_scope_of(c, id), nt_str(nt, aw[i], "name"));
+  exc_missing_rewrite(c, miss, name);
+  c->uses_exc_hooked = 1;
+  free(body); free(aw);
+  return 1;
+}
+
+/* A call on a rescued value of a name no exception answers: the
+   method_missing of the exception classes takes it. */
+int desugar_exc_missing_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  if (!cplan_exc_reopened(c, "method_missing", -1) && !exc_subclass_defines(c, "method_missing")) return 0;
+  int other, yields;
+  unsigned char *hooked = exc_hooked_classes(c, &other, &yields);
+  int on = hooked && !yields;
+  free(hooked);
+  for (int id = n0 - 1; on && id >= 0; id--) {   /* (a call in the arguments of another first: each local has a type by the time it is read) */
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "rt_probe", 0) ||
+        nt_int(nt, id, "exc_probe", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || nt_kind(nt, recv) == NK_SelfNode || nt_safe_nav(nt, id) ||
+        comp_ntype(c, recv) != TY_EXCEPTION || exc_missing_is_write(name) || !cplan_exc_missing_name(c, name)) continue;
+    int reader = (exc_gated_acc_fn(name) || sp_streq(name, "local_variables")) && nt_ref(nt, id, "arguments") < 0 &&
+                 (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode);
+    if (!reader && exc_gated_acc_fn(name)) continue;
+    changed |= exc_missing_split(c, id, name, reader);
+  }
+  return changed;
+}
+
 /* A dynamic send's arm `id` (under send p) whose name the classes miss[] do not answer: the send's own default
    (dsend_mm) calls their method_missing with the name, so the arm needs no copy of that call. The classes' test is
    made once for the send and the name listed under it, and the switch hands a value of those classes from the arm's

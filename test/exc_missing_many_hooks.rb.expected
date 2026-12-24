@@ -1,0 +1,5 @@
+[1, :zork, 1]
+[33, :zork, 1]
+[40, :zork, 1]
+[NoMethodError, :zork, [1]]
+[NoMethodError, :zork, [1]]

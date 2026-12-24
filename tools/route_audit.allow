@@ -75,6 +75,8 @@ src/analyze.c rd_builtin_string_method a name's presence
 src/analyze.c desugar_random_draws_typed whether the program gives Array the name itself
 src/analyze_desugar.c fwd_io_one_param_iter a name's presence in a File or IO reopening
 src/analyze_desugar.c iter_name_program_defined a name's presence in a reopened Array, Hash, Range or Enumerable
+src/analyze_desugar.c exc_reopened_above whether a reopening above has a method of the name, ahead of the call
+src/analyze_desugar.c desugar_exc_self_calls whether the class chain has a method of the name, ahead of the call
 src/analyze_desugar.c send_split_by_owner the classes that define a send-family name of their own
 src/analyze_desugar.c send_family_defined_anywhere a name's presence
 src/analyze_infer.c an_any_class_cmethod a name's presence

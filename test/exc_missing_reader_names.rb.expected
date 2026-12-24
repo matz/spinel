@@ -1,0 +1,20 @@
+:zork
+[]
+nil
+:b
+{a: 1}
+[:mm, :name, []]
+[:mm, :name, []]
+[:mm, :zork, []]
+[:mm, :key, []]
+[:mm, :key, []]
+[:mm, :name, []]
+[:mm, :receiver, []]
+[:mm, :key, []]
+0
+:b
+{a: 1}
+:zork
+[7]
+:zork
+"undefined method 'zork' for nil"

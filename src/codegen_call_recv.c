@@ -22610,7 +22610,11 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);
     if (!bid) buf_printf(&test, "((void)_u%d, 0)", t);
     else {
-      buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == %s && ", t, t, bid);
+      buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && (_u%d.cls_id == %s", t, t, bid);
+      /* (a boxed exception of a class of the program's has that class's id) */
+      for (int k = 0; rt == TY_EXCEPTION && fn && k < c->nclasses; k++)
+        if (class_is_exc_subclass(c, k)) buf_printf(&test, " || _u%d.cls_id == %d", t, k);
+      buf_puts(&test, ") && ");
       if (fn) buf_printf(&test, "%s(_t%d, (%s)_u%d.v.p))", fn, t, cty, t);
       else buf_printf(&test, "_u%d.v.p == (void *)_t%d)", t, t);
     }

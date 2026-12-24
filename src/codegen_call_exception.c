@@ -366,6 +366,17 @@ int exc_um_state_reader(int id, const char *name) {
 }
 int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (recv < 0) return 0;
+  if (sp_streq(name, EXC_HOOKED_CALL)) {
+    /* (a receiver whose variable was found to hold another value too, after the call was written, is boxed) */
+    const char *rd = nt_str(nt, id, "exc_reader");
+    int exc = repr_of(c, recv).exc;
+    buf_printf(b, "%s%s(%s", exc ? "sp_exc_hooked" : "sp_exc_hooked_val", rd ? "_for" : "", exc ? "(sp_Exception *)(" : "");
+    if (exc) { emit_expr(c, recv, b); buf_puts(b, ")"); }
+    else emit_boxed(c, recv, b);
+    if (rd) buf_printf(b, ", \"%s\"", rd);
+    buf_puts(b, ")");
+    return 1;
+  }
   ExcMethod mk = exc_method_kind(name);
   if (is_exception_message(name) && (argc || nt_ref(nt, id, "block") >= 0) &&
       repr_of(c, recv).exc && exc_has_user_msg_override(c) && emit_exc_bound_send(c, id, recv, b)) return 1;

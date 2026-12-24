@@ -2040,6 +2040,7 @@ typedef struct {
   /* the program calls Kernel#Integer / Kernel#Float somewhere: codegen emits
      and installs the conversion bridge (sp_obj_conv_sw) only then, so a
      program that never converts an object carries no extra dispatch. */
+  int uses_exc_hooked;   /* a call asks EXC_HOOKED_CALL */
   int uses_kconv;
   int gen_comparable; /* program needs the boxed Comparable membership callback */
   /* the program has a `**` operand and defines #to_hash: the bridge carries
@@ -3731,6 +3732,11 @@ int        comp_cycle_object(Compiler *c, int recv);   /* the program object a c
 int        const_single_write(Compiler *c, const char *name);   /* analyze_scope.c */
 int        class_builtin_parent(Compiler *c, int cid);   /* codegen.c: the builtin class above the user chain of the class */
 int        class_is_exc_subclass(Compiler *c, int ci);   /* analyze.c */
+/* By class id, whether an exception of the class runs a method_missing of the program's for a name it lacks, and in
+   *other that of an exception none of the program's classes is above; *yields where such a hook yields. NULL where none
+   does. The caller frees it. (analyze_desugar.c) */
+unsigned char *exc_hooked_classes(Compiler *c, int *other, int *yields);
+#define EXC_HOOKED_CALL "__sp_exc_hooked?"   /* the call a desugar writes to ask it of a value */
 int        comp_plain_class(Compiler *c, int cid);    /* only Object's and Kernel's builtin methods behind the class: no core class or core module among its ancestors */
 int        comp_chain_includes_core(Compiler *c, int cid, const char *mod);   /* builtin module mod is among the class's ancestors */
 int        comp_const_path_on_math(Compiler *c, int par_id);   /* a path's parent is Math or a program class that includes it */

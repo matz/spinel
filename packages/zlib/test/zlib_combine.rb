@@ -1,4 +1,6 @@
-# The checksums of two strings combined into that of both, the version and
+# spinel: int64
+# The checksums of two strings combined into that of both, the version (that
+# of the installed zlib is the machine's, so only its form is asked) and
 # the constants of the zlib that CRuby is built with.
 require "zlib"
 def try
@@ -20,7 +22,7 @@ try { Zlib.crc32_combine(nil, 2, 1) }
 try { Zlib.adler32_combine(1, 2, :a) }
 try { Zlib.crc32_combine(1 << 70, 2, 3) }
 try { Zlib.adler32_combine(1, 2, 1 << 70) }
-p Zlib::VERSION, Zlib::ZLIB_VERSION, Zlib.zlib_version
+p Zlib::VERSION, [Zlib::ZLIB_VERSION, Zlib.zlib_version].all?(/\A1\.\d+(\.\d+)*\z/)
 p Zlib::RLE, Zlib::FIXED
 p [Zlib::OS_MSDOS, Zlib::OS_AMIGA, Zlib::OS_VMS, Zlib::OS_UNIX, Zlib::OS_VMCMS, Zlib::OS_ATARI,
    Zlib::OS_OS2, Zlib::OS_MACOS, Zlib::OS_ZSYSTEM, Zlib::OS_CPM, Zlib::OS_TOPS20, Zlib::OS_WIN32,

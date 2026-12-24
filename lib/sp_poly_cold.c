@@ -16684,6 +16684,17 @@ sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   return items;
 }
 
+/* min(n) of a Range of any kind: one with no begin has no minimum */
+void sp_poly_range_min_check(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return;
+  if (v.cls_id == SP_BUILTIN_RANGE ? ((sp_Range *)v.v.p)->nobeg :
+      v.cls_id == SP_BUILTIN_FLOAT_RANGE ? ((sp_FloatRange *)v.v.p)->omitted & SP_FRANGE_NO_BEGIN :
+      v.cls_id == SP_BUILTIN_STR_RANGE ? !sp_srange_value(v.v.p).first :
+      v.cls_id == SP_BUILTIN_TIME_RANGE ? !((sp_TimeRange *)v.v.p)->first :
+      v.cls_id == SP_BUILTIN_OBJ_RANGE && ((sp_ObjRange *)v.v.p)->first.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+}
+
 sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);

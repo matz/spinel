@@ -46,3 +46,12 @@ each_with_object [4, 5]
 minmax_by [5, 4]
 cycle(2) nil
 each NoMethodError: undefined method 'each' for an instance of Range
+RangeError: cannot get the minimum of beginless range
+RangeError: cannot get the minimum of beginless range
+RangeError: cannot get the minimum of beginless range
+NoMethodError: undefined method 'each' for an instance of Range
+NoMethodError: undefined method 'each' for an instance of Range
+undefined method 'each' for an instance of Plain
+undefined method 'each' for an instance of Range
+[1, 2]
+1

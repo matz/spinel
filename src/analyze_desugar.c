@@ -18600,13 +18600,26 @@ int enum_no_each_call_class(Compiler *c, int id) {
 }
 /* Keep the scope of the missing-each proof with its receiver test. */
 typedef struct { int cls, exact; } EneArm;
-/* The test that the receiver held in the local tn is an instance the arm a covers */
-static int ene_class_test(Compiler *c, const char *tn, EneArm a) {
+/* The test that the receiver held in the local tn is an instance the arm a of call id covers */
+static int ene_class_test(Compiler *c, int id, const char *tn, EneArm a) {
   NodeTable *nt = (NodeTable *)c->nt;
   int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
   int kc = sus_class_const(c, a.cls);
   int t = ast_call_args(nt, rd, a.exact ? "instance_of?" : "is_a?", &kc, 1);
   nt_mark_builtin_call(nt, t);
+  if (a.exact || a.cls != comp_core_class(c, CORE_RANGE)) return t;
+  /* (Range's arm leaves out a subclass with an each of its own, which its instances walk by) */
+  int nd;
+  const int *ds = comp_descendants(c, a.cls, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced || call_target(c, id, ds[i], "each", 0, NULL) < 0) continue;
+    int dc = sus_class_const(c, ds[i]);
+    if (dc < 0) continue;
+    int dr = ast_lvar_read(nt, tn); nt_node_set_int(nt, dr, "depth", 0);
+    int own = ast_call_args(nt, dr, "instance_of?", &dc, 1);
+    nt_mark_builtin_call(nt, own);
+    t = disp_choose(nt, own, nt_new_node(nt, "FalseNode"), t);
+  }
   return t;
 }
 /* Skip subclasses only when their ancestor's guard covers them. Collect into
@@ -19116,7 +19129,7 @@ int desugar_enum_no_each_call(Compiler *c) {
         /* (a boxed Range's each would walk it: the call is missing) */
         if (boxed_range) {
           int gone = disp_missing_call(c, nt_clone_subtree(nt, r), "each", NULL, 0);
-          each = nq == 1 ? gone : disp_choose(nt, ene_class_test(c, tn, q[nq - 1]), gone, each);
+          each = nq == 1 ? gone : disp_choose(nt, ene_class_test(c, id, tn, q[nq - 1]), gone, each);
         }
       }
     }
@@ -19179,7 +19192,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       /* t.is_a?(K1) || ... ? (effects; K's answer) : t.<the call> */
       int guard = -1;
       for (int g = 0; g < nq; g++) {
-        int t = ene_class_test(c, tn, q[g]);
+        int t = ene_class_test(c, id, tn, q[g]);
         if (range_gone >= 0 && q[g].cls == range_cls) {
           int both = nt_new_node(nt, "AndNode");
           nt_node_set_ref(nt, both, "left", t);

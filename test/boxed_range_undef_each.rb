@@ -44,3 +44,26 @@ walk([(1..3), 2.5][0])
 walk([[4, 5], 2.5, 1..3][0])
 
 t("each") { [(1..3), 2.5][0].each { |v| p v } }
+
+# a Range with no begin, of any kind, has no minimum
+def least(x)
+  p x.min(1)
+rescue NoMethodError, RangeError => e
+  puts "#{e.class}: #{e.message}"
+end
+[(..2.5), (.."z"), (..3), (1.5..2.5), (1..)].each { |r| least([r, 1][0]) }
+
+# a subclass has no #each either, unless it defines one
+class Plain < Range; end
+class Own < Range
+  def each; yield 10; yield 20; end
+end
+def ordered(x)
+  p x.sort
+rescue NoMethodError => e
+  puts e.message
+end
+ordered([Plain.new(1, 3), 1][0])
+ordered([(1..3), 1][0])
+ordered([[2, 1], 1][0])
+p Own.new(1, 3).first

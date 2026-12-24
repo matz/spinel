@@ -459,7 +459,7 @@ static const BuiltinOp bop_rows[] = {
     "({ sp_range_first_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   /* (the same on a value known only at run time to be a Range, of any kind) */
   { BOP_KERNEL, "__range_min_count_boxed", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
-    "({ sp_RbVal _t$t = $b0; if (_t$t.cls_id == SP_BUILTIN_RANGE) sp_range_min_check(*(sp_Range *)_t$t.v.p); sp_range_first_count($i1); })",
+    "({ sp_poly_range_min_check($b0); sp_range_first_count($i1); })",
     0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_first_count_boxed", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
     "({ (void)sp_poly_enum_chk($b0, \"first\"); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },

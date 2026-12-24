@@ -43204,6 +43204,8 @@ static int kwb_unknown_literal(NodeTable *nt, int row, int kh) {
   if (en < 1) return -1;
   int unknown = 0;
   for (int i = 0; i < en; i++) {
+    /* (a `**` beside another element: its keys are read with the rest as the call runs) */
+    if (en > 1 && nt_kind(nt, el[i]) == NK_AssocSplatNode && nt_ref(nt, el[i], "value") >= 0) { unknown = 1; continue; }
     int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
     if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return -1;
     if (!kwb_is(nt_str(nt, key, "value"), kwb_rows[row][1])) unknown = 1;

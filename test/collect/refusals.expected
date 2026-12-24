@@ -3648,6 +3648,36 @@ spinel: test/reject/merge_boxed_block_param_shapes.rb:9: a merge! conflict block
 spinel: test/reject/merge_boxed_block_param_shapes.rb:13: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: test/reject/merge_boxed_block_param_shapes.rb:17: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: 4 refusals, nothing written
+== test/reject/method_body_include_local_builtin_reopen.rb [default] rc=1
+spinel: test/reject/method_body_include_local_builtin_reopen.rb:9: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_local_builtin_reopen.rb [promote] rc=1
+spinel: test/reject/method_body_include_local_builtin_reopen.rb:9: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_local_comparable.rb [default] rc=1
+spinel: test/reject/method_body_include_local_comparable.rb:9: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_local_comparable.rb [promote] rc=1
+spinel: test/reject/method_body_include_local_comparable.rb:9: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_local_constants_module.rb [default] rc=1
+spinel: test/reject/method_body_include_local_constants_module.rb:9: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/method_body_include_local_constants_module.rb:12: warning: uninitialized constant App::Limit: defined nowhere in the program (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_local_constants_module.rb [promote] rc=1
+spinel: test/reject/method_body_include_local_constants_module.rb:9: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/method_body_include_local_constants_module.rb:12: warning: uninitialized constant App::Limit: defined nowhere in the program (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/method_body_include_local_module.rb [default] rc=1
+spinel: test/reject/method_body_include_local_module.rb:15: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/method_body_include_local_module.rb:16: prepend of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `prepend M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/method_body_include_local_module.rb:18: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 3 refusals, nothing written
+== test/reject/method_body_include_local_module.rb [promote] rc=1
+spinel: test/reject/method_body_include_local_module.rb:15: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/method_body_include_local_module.rb:16: prepend of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `prepend M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/method_body_include_local_module.rb:18: include of a module held in a variable, in a method body, is not supported by AOT compilation: the ancestor chain is baked at compile time, so the module must be named by a constant. Write `include M` inside `class K ... end` instead (see docs/limitations.md)
+spinel: 3 refusals, nothing written
 == test/reject/method_called_reaches_its_target.rb [default] rc=1
 spinel: test/reject/method_called_reaches_its_target.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: test/reject/method_called_reaches_its_target.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)

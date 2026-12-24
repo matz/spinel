@@ -20644,6 +20644,47 @@ static int mixin_args_bring_methods(Compiler *c, int id) {
       return 1;
   return 0;
 }
+/* Is an argument of mixin call id a local, or the splat of one (`include(mod)`,
+   `include(*mods)`)? The module is then one the run decides. */
+static int mixin_args_hold_local(Compiler *c, int id) {
+  int an = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    int a = av[i];
+    if (nt_kind(c->nt, a) == NK_SplatNode) a = nt_ref(c->nt, a, "expression");
+    if (a >= 0 && nt_kind(c->nt, a) == NK_LocalVariableReadNode) return 1;
+  }
+  return 0;
+}
+/* Does a module of the program bring an instance method
+   (module_brings_methods), or define a hook that a mixin of it calls? */
+static int program_module_brings_methods_or_hook(Compiler *c) {
+  static const char *const hooks[] = { "included", "prepended", "append_features", "prepend_features" };
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
+    if (module_brings_methods(c, k)) return 1;
+    for (int s = 0; s < c->nscopes; s++) {
+      if (c->scopes[s].class_id != k || !c->scopes[s].is_cmethod || !c->scopes[s].name) continue;
+      for (size_t h = 0; h < sizeof hooks / sizeof hooks[0]; h++)
+        if (sp_streq(c->scopes[s].name, hooks[h])) return 1;
+    }
+  }
+  return 0;
+}
+/* Is mixin call id, whose module a local holds, one the program cannot
+   run right? In a class of the program it mixes nothing in. In the
+   reopening of a builtin the same holds for the methods and the hooks of
+   the module, but the names of its constants that hold a class resolve
+   through the builtin at compile time (program_gives_builtin_const), so
+   only a program with a module that brings a method or a hook is refused
+   there. */
+static int mixin_of_local_unsupported(Compiler *c, int id) {
+  if (!mixin_args_hold_local(c, id)) return 0;
+  Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  if (k >= 0 && class_is_builtin_reopen(c, k)) return program_module_brings_methods_or_hook(c);
+  return 1;
+}
 /* See call_plan.h. */
 int call_in_def_body(const NodeTable *nt, int id) {
   const int *par = nt_parents((NodeTable *)nt);
@@ -21031,6 +21072,22 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
              "(until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the "
              "class's ancestry has no version for it yet. Write `%s M` inside `class K ... end` instead "
              "(see docs/limitations.md)", name, name);
+    why = buf;
+    *lx = LX_NAME;
+  }
+  /* the same call with a module that a local holds (`def self.helpers(*mods)
+     = include(*mods)`): the class table has no mixin for it, and the
+     statement is skipped as a declaration of a class body, so the class
+     kept its ancestors and each method of the module raised NoMethodError,
+     with no word at compile time (mixin_of_local_unsupported has the one
+     case that stays: the reopening of a builtin) */
+  if (!why && mixin > 0 &&
+      (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(comp_ntype(c, recv)))) &&
+      call_in_def_body(nt, id) && mixin_of_local_unsupported(c, id) && !elab_body_mixin_guarded(c, id) &&
+      cplan_reachable(c, id)) {
+    snprintf(buf, cap, "%s of a module held in a variable, in a method body, is not supported by AOT "
+             "compilation: the ancestor chain is baked at compile time, so the module must be named by a "
+             "constant. Write `%s M` inside `class K ... end` instead (see docs/limitations.md)", name, name);
     why = buf;
     *lx = LX_NAME;
   }

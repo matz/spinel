@@ -132,6 +132,11 @@ module JSON
     raise TypeError, "no implicit conversion of #{what} into String"
   end
 
+  # A value's name in a TypeError.
+  def self.__type_name(v) # :nodoc:
+    v.nil? || v == true || v == false ? v.inspect : v.class.to_s
+  end
+
   # max_nesting as json's parser reads it: false or nil turns the check
   # off, anything else converts as a C int does (rb_num2int).
   def self.__nesting(v) # :nodoc:
@@ -544,9 +549,8 @@ module JSON
       new
     end
 
-    attr_accessor :indent, :space, :space_before, :object_nl, :array_nl, :as_json,
-                  :max_nesting, :script_safe, :strict, :depth
-    attr_reader :buffer_initial_length
+    attr_reader :indent, :space, :space_before, :object_nl, :array_nl, :max_nesting, :script_safe, :strict, :depth,
+                :buffer_initial_length
 
     def initialize(opts = nil)
       @indent = ""
@@ -563,10 +567,54 @@ module JSON
       @strict = false
       @max_nesting = 100
       @allow_duplicate_key = nil
-      configure(opts) if opts
+      @extra = nil
+      configure(opts) if opts && !opts.empty?
+    end
+
+    def indent=(v)
+      @indent = __layout(v)
+    end
+
+    def space=(v)
+      @space = __layout(v)
+    end
+
+    def space_before=(v)
+      @space_before = __layout(v)
+    end
+
+    def object_nl=(v)
+      @object_nl = __layout(v)
+    end
+
+    def array_nl=(v)
+      @array_nl = __layout(v)
+    end
+
+    def as_json = @as_json || false
+
+    def as_json=(v)
+      @as_json = __as_proc(v)
+    end
+
+    def max_nesting=(v)
+      @max_nesting = __integer(v)
+    end
+
+    def depth=(v)
+      @depth = __integer(v)
+    end
+
+    def strict=(v)
+      @strict = v ? true : false
+    end
+
+    def script_safe=(v)
+      @script_safe = v ? true : false
     end
 
     def buffer_initial_length=(length)
+      raise TypeError, "wrong argument type #{JSON.__type_name(length)} (expected Integer)" unless length.is_a?(Integer)
       @buffer_initial_length = length if length > 0
     end
 
@@ -598,7 +646,7 @@ module JSON
         elsif opts.respond_to?(:to_h)
           opts = opts.to_h
         else
-          raise TypeError, "wrong argument type #{opts.class} (expected Hash)"
+          raise TypeError, "can't convert #{opts.class} into Hash"
         end
       end
       @indent = __layout(opts[:indent]) if opts.key?(:indent)
@@ -609,11 +657,10 @@ module JSON
       @allow_nan = opts[:allow_nan] ? true : false if opts.key?(:allow_nan)
       @ascii_only = opts[:ascii_only] ? true : false if opts.key?(:ascii_only)
       aj = opts[:as_json]
-      @as_json = aj ? aj.to_proc : nil if opts.key?(:as_json)
+      @as_json = aj ? __as_proc(aj) : nil if opts.key?(:as_json)
       d = opts[:depth]
-      @depth = d ? d.to_int : 0 if opts.key?(:depth)
-      bl = opts[:buffer_initial_length]
-      @buffer_initial_length = bl if bl.is_a?(Integer) && bl > 0
+      @depth = d ? __integer(d) : 0 if opts.key?(:depth)
+      self.buffer_initial_length = opts[:buffer_initial_length] if opts.key?(:buffer_initial_length)
       # script_safe and escape_slash are one setting, read in the options'
       # order as json's generator does: the later of the two wins
       if opts.key?(:script_safe) || opts.key?(:escape_slash)
@@ -625,7 +672,7 @@ module JSON
       @strict = opts[:strict] ? true : false if opts.key?(:strict)
       if opts.key?(:max_nesting)
         mn = opts[:max_nesting]
-        @max_nesting = mn ? mn.to_int : 0
+        @max_nesting = mn ? __integer(mn) : 0
       end
       self
     end
@@ -640,12 +687,33 @@ module JSON
         buffer_initial_length: @buffer_initial_length
       }
       h[:allow_duplicate_key] = @allow_duplicate_key unless @allow_duplicate_key.nil?
+      @extra.each { |k, v| h[k] = v } unless @extra.nil?
       h
     end
     alias to_hash to_h
 
     def [](name)
       to_h[name.to_sym]
+    end
+
+    # A setting, or a name of the program's own, which #to_h answers too.
+    def []=(name, value)
+      case name.to_sym
+      when :indent then self.indent = value
+      when :space then self.space = value
+      when :space_before then self.space_before = value
+      when :object_nl then self.object_nl = value
+      when :array_nl then self.array_nl = value
+      when :as_json then self.as_json = value
+      when :max_nesting then self.max_nesting = value
+      when :script_safe, :escape_slash then self.script_safe = value
+      when :strict then self.strict = value
+      when :depth then self.depth = value
+      when :buffer_initial_length then self.buffer_initial_length = value
+      when :allow_nan then self.allow_nan = value
+      when :ascii_only then self.ascii_only = value
+      else (@extra ||= {})[name.to_sym] = value
+      end
     end
 
     def generate(obj, io = nil)
@@ -731,8 +799,19 @@ module JSON
 
     def __layout(v)
       return "" if v.nil? || v == false
-      raise TypeError, "wrong argument type #{v.class} (expected String)" unless v.is_a?(String)
+      raise TypeError, "wrong argument type #{JSON.__type_name(v)} (expected String)" unless v.is_a?(String)
       v
+    end
+
+    def __integer(v)
+      return 0 if v.nil? || v == false
+      raise TypeError, "no implicit conversion of #{JSON.__type_name(v)} into Integer" unless v.respond_to?(:to_int)
+      v.to_int
+    end
+
+    def __as_proc(v)
+      raise TypeError, "no implicit conversion of #{JSON.__type_name(v)} into Proc" unless v.respond_to?(:to_proc)
+      v.to_proc
     end
 
     def __esc
@@ -742,7 +821,8 @@ module JSON
     def __object(obj, out)
       if @strict
         aj = @as_json
-        raise ::JSON::GeneratorError, "#{obj.class} not allowed in JSON" unless aj
+        # (a class is an instance of its own singleton class there)
+        raise ::JSON::GeneratorError, "#{obj.is_a?(Class) ? "#<Class:#{obj}>" : obj.class} not allowed in JSON" unless aj
         v = aj.call(obj, false)
         unless v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String) || v.is_a?(Integer) ||
                v.is_a?(Float) || v.nil? || v == true || v == false || v.is_a?(Symbol) ||

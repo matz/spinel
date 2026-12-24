@@ -71,6 +71,11 @@ static int fx_is_io(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p;
 }
 
+/* A File::Stat, which the runtime keeps as a closed handle with the mode "stat" or "lstat". */
+static int fx_is_stat(sp_RbVal v) {
+  return fx_is_io(v) && sp_poly_io_is_stat(v);
+}
+
 /* The stream of the current thread for $stdout or $stderr, when the thread
    has one in its slot key (:fluxpinel_stdout, :fluxpinel_stderr). */
 static int fx_thread_stream(const char *key, sp_RbVal *out) {

@@ -1420,6 +1420,15 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!blk && FX_IS("foreach") && fx_file_foreach_enum(k, argc, argv, out)) return 1;
   if (k->cls_id >= 0) return 0;
   if (!strcmp(k->name, "Dir")) return fx_dir_class(name, argc, argv, blk, out);
+  /* File::Stat.new(path) is File.stat(path) */
+  if (!strcmp(k->name, "File::Stat")) {
+    if (!FX_IS("new")) return 0;
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_obj(sp_file_stat_handle(path), SP_BUILTIN_IO);
+    return 1;
+  }
   /* File inherits IO's try_convert */
   if (!strcmp(k->name, "File") && FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
   if (!strcmp(k->name, "IO")) {

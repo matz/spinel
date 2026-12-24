@@ -26699,10 +26699,15 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
      class's own self.new as a typed one does, dnew_share) */
   if (crt == TY_CLASS || (crt == TY_POLY && is_new_name(name))) {
     int bound_any = 0;
-    for (int k = 0; k < c->nclasses; k++) {
+    /* (`self.class` holds its method's class or one below it: that class's method, inherited or not, and
+       those the classes below define) */
+    int root = comp_self_class_root(c, recv), nd = 0;
+    const int *ds = root >= 0 ? comp_descendants(c, root, &nd) : NULL;
+    for (int q = 0; q < (root >= 0 ? nd + 1 : c->nclasses); q++) {
+      int k = root < 0 ? q : q < nd ? ds[q] : root;
       /* (a class the call cannot reach binds nothing) */
       int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
-              : cplan_cmethod_target(c, id, k, name, CT_OWN);
+              : cplan_cmethod_target(c, id, k, name, k == root ? 0 : CT_OWN);
       if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
     }
     if (bound_any && crt == TY_CLASS) return 1;

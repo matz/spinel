@@ -9302,6 +9302,7 @@ sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm, int argc
     if (n >= sizeof name) n = sizeof name - 1;
     memcpy(name, k, n); name[n] = 0;
     if (!sp_poly_kind_of_builtin(v, name)) continue;
+    if (eq && eq[1] == '!') sp_raise_cls("ArgumentError", sp_sprintf("%s", eq + 2));   /* `Class=!message`: its own words */
     if (eq) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %s)", argc, eq + 1));
     sp_raise_cls("NotImplementedError", sp_sprintf("spinel: %s#%s is not supported on a value of any class", name, nm));
   }

@@ -1,0 +1,20 @@
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+receiver, argument, ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+ArgumentError: both pattern and block are given
+NoMethodError: undefined method 'slice_after' for an instance of Integer
+ArgumentError: wrong number of arguments (given 1, expected 0)
+[[1, 2], [3]]
+[[1, 2], [3]]
+[[1, 2], [3]]
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0
+ZeroDivisionError: divided by 0

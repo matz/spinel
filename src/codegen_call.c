@@ -23500,6 +23500,20 @@ static int emit_unresolved_arity(Compiler *c, int id, int recv, const char *cls,
   return 1;
 }
 
+/* slice_after takes a pattern or a block, and refuses both (slice_before counts its arguments instead) */
+#define SLICE_AFTER_BOTH "both pattern and block are given"
+static int emit_slice_after_both(Compiler *c, int id, int recv, int argc, const int *argv, const char *dflt, Buf *b) {
+  if (argc != 1 || nt_ref(c->nt, id, "block") < 0 || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING)) return 0;
+  /* (a `&b` may hold nil, and passes no block then: left to the refusal) */
+  int blk = nt_ref(c->nt, id, "block");
+  if (nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_kind(c->nt, nt_ref(c->nt, blk, "expression")) != NK_SymbolNode) return 0;
+  buf_puts(b, "(sp_raise_cls(\"ArgumentError\", ({ ");
+  if (!order_operand_inert(c, id, recv, 1)) emit_missing_operand(c, recv, 0, b);
+  if (!order_operand_inert(c, id, argv[0], 0)) emit_missing_operand(c, argv[0], 0, b);
+  buf_printf(b, "\"" SLICE_AFTER_BOTH "\"; })), %s)", dflt);
+  return 1;
+}
+
 /* Receivers whose value can be mentioned directly by a static error
    without duplicating an evaluation. */
 static int missing_receiver_simple(const NodeTable *nt, int recv) {
@@ -23806,7 +23820,8 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   for (int k = 0; k < no; k++) {
     char eb[64];
     const char *exp = inert ? builtin_arity_expected(own[k], nm, gblk, gac, eb, sizeof eb) : NULL;
-    if (exp) buf_printf(&head, "%s=%s\\0", own[k], exp);
+    if (inert && gblk && gac == 1 && sp_streq(nm, "slice_after")) buf_printf(&head, "%s=!" SLICE_AFTER_BOTH "\\0", own[k]);
+    else if (exp) buf_printf(&head, "%s=%s\\0", own[k], exp);
     else buf_printf(&head, "%s\\0", own[k]);
   }
   buf_printf(&head, "\", \"%s\", %d); ", nm, gac);
@@ -23987,6 +24002,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          which raises CRuby's ArgumentError when it is walked */
       if (nm && ty_is_array(grt) && builtin_counts_when_walked("Array", nm) && nt_ref(nt, id, "block") < 0 &&
           emit_unresolved_arity(c, id, recv, "Array", nm, argc, argv, rr, dflt, 1, b)) return 1;
+      if (nm && sp_streq(nm, "slice_after") && (ty_is_array(grt) || ty_is_hash(grt) || ty_is_range(grt)) &&
+          emit_slice_after_both(c, id, recv, argc, argv, dflt, b)) return 1;
       if (emit_unrouted_gap(c, id, b)) return 1;
       const char *cls = ty_is_array(grt) ? "Array" : ty_is_hash(grt) ? "Hash" : grt == TY_STRING ? "String" : NULL;
       if (emit_unresolved_arity(c, id, recv, cls, nm, argc, argv, rr, dflt, 0, b)) return 1;

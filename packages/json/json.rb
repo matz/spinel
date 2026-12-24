@@ -483,9 +483,15 @@ module JSON
 
   def self.generate(obj, opts = nil)
     return __generate(obj) if opts.nil?
-    # (.to_s: a State's generate answers the io it was given, or the String; with no io only the String)
-    return State.new(opts).generate(obj).to_s if opts.is_a?(State)
-    State.generate(obj, opts, nil).to_s
+    return __text(State.new(opts).generate(obj)) if opts.is_a?(State)
+    __text(State.generate(obj, opts, nil))
+  end
+
+  # A State's generate answers the io it was given, or the String; with no io
+  # only the String. One the program defines may answer something else.
+  def self.__text(s) # :nodoc:
+    raise NotImplementedError, "a JSON::State generate that answers no String is not supported in Spinel's json" unless s.is_a?(String)
+    s.to_s   # (the same String, and typed as one)
   end
 
   def self.fast_generate(obj, opts = nil)
@@ -497,7 +503,7 @@ module JSON
   # Always the State walk: it lays out a program's own #to_json the way
   # json does, where the C pretty printer re-reads it (and misses some).
   def self.pretty_generate(obj, opts = nil)
-    return State.new(opts).generate(obj).to_s if opts.is_a?(State)
+    return __text(State.new(opts).generate(obj)) if opts.is_a?(State)
     options = PRETTY_OPTIONS
     if opts
       unless opts.is_a?(Hash)
@@ -511,7 +517,7 @@ module JSON
       end
       options = options.merge(opts)
     end
-    State.generate(obj, options, nil).to_s
+    __text(State.generate(obj, options, nil))
   end
 
   # `x.to_json(state)` anywhere outside this file comes here (the compiler's

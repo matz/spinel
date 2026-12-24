@@ -8157,6 +8157,26 @@ int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* nil_object_match_call: nil answers nil, and an object raises its class's NoMethodError */
+int emit_nil_object_match(Compiler *c, int id, Buf *b) {
+  if (!nil_object_match_call(c, id) || repr_as_ty(c, id) != TY_POLY) return 0;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  Buf rb = {0}, ap = {0}, av = {0};
+  emit_boxed(c, recv, &rb);
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_rbval(b, tr, rb.p ? rb.p : "sp_box_nil()", " ");
+  /* the argument after the receiver, setup and all (emit_split_pre) */
+  emit_split_pre(c, argv[0], emit_boxed, &ap, &av);
+  buf_printf(b, "%ssp_RbVal _t%d = %s; (void)_t%d; ", ap.p ? ap.p : "", ta, av.p ? av.p : "sp_box_nil()", ta);
+  buf_printf(b, "if (_t%d.tag != SP_TAG_NIL) sp_raise_nomethod(sp_stage_recv_args_msg(sp_nomethod_msg(\"=~\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})); sp_box_nil(); })",
+             tr, tr, tr, ta);
+  free(rb.p); free(ap.p); free(av.p);
+  return 1;
+}
+
 /* A String slot of the pattern family (String#split's separator): a
    String or nil passes as the String slot does, but a value of any other
    class -- true and false included -- is CRuby's "wrong argument type X

@@ -5374,7 +5374,8 @@ int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted
    Hash#deep_transform_keys on a HashWithIndifferentAccess collects into
    one (bsc_new_on_class_value). */
 static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn) {
-  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash")) && nt_ref(nt, call, "block") < 0;
+  int ac = 0; (void)nt_call_args(nt, call, &ac);
+  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
 }
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;

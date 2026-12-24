@@ -28150,11 +28150,12 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
   /* The same holds for a table with rows of its own (`x = [[1, 2], [], [3, 4]]`).
      A seeded one is left to oa_seeded_literal_rows, which builds such a row
      at the seed's kind. And only a table renders boxed as a printer reads
-     it (oa_printer_takes_args). */
+     it (oa_printer_takes_args). An object array holds no row at all: an
+     empty `[]` beside the objects (`[[], P.new]`) keeps it boxed. */
   for (int i = 0; i < n; i++)
     if (oa_uf_find(sl, i) == i &&
         (OA_CLS_IS_NESTED(sl[i].cls) ? oa_empty_rows(c, &sl[i], sl[i].cls) < 0 && !sl[i].seeded
-                                     : sl[i].printed))
+                                     : sl[i].printed || (sl[i].cls >= 0 && sl[i].rows)))
       sl[i].alive = 0;
   /* a table whose rows a walk's block may store another kind of value
      into keeps its rows boxed */
@@ -36150,6 +36151,24 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt) {
      emitter calls it. (A receiver that can be nil keeps this rule: nil's
      method and the reopening's would need a branch on the value.) */
   return hit && (nullable_int_value(c, recv) || !an_builtin_reopen_answers(c, id, nm, recv, rt, 0));
+}
+
+/* `=~` on an object, which may be nil, whose class has no method of the name: nil's answers nil. Run boxed, the
+   dispatch runs nil's and raises the class's NoMethodError for an object */
+int nil_object_match_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || !sp_streq(nm, "=~")) return 0;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
+  int cid = ty_object_class(rt);
+  if (call_target(c, id, cid, nm, 0, NULL) >= 0 || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 0;
+  if (comp_subclass_answers(c, cid, nm) || comp_chain_builtin_answers(c, cid, nm)) return 0;
+  return call_target(c, id, cid, "method_missing", 0, NULL) < 0;
 }
 
 /* ... on a receiver that can hold nil: the call answers nil's value. The
@@ -53631,6 +53650,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_class_lambda", desugar_called_class_lambda(c));   /* -> { class String ... end }.call -> tap { class String ... end } */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
+  AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_cond_include_aliases", desugar_cond_include_aliases(c));   /* module M; def a; alias b a; end (M included under a condition) -> def b, a copy of a */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */

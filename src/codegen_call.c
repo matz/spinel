@@ -5228,7 +5228,8 @@ static int dsend_kernel_fn_spelled(Compiler *c, int i, const char *nm) {
 /* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
    of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
    raises CRuby's ArgumentError rather than a NoMethodError for a private method (`obj.__send__(:load)`). Only the
-   functions kernel_fn_too_few holds that the program spells, at the send's count (none with a splat). */
+   functions kernel_fn_too_few holds that the program spells, at the send's count (none with a splat). Not for
+   a public_send, which reaches no private method. */
 static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b) {
   for (int a = 0; a < nargs; a++) {
     NodeKind ak = nt_kind(c->nt, args[a]);
@@ -5739,7 +5740,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     int trv = ++g_tmp;
     emit_root_boxed_node(c, recv, trv, " ", b);
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-    emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
+    if (!nt_name_is(nt, id, SYM_PUBLIC_SEND)) emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); } } _r%d; })", t, trv, t, t);
   }
   else {
@@ -13007,9 +13008,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       if (kw_pos) emit_poly_str_aset_prearm(c, recv, &ps, &ptemps, b);
       if (kw_pos && !has_splat_arg && ps.str_arm == CP_STR_BUILTIN) {
         /* The switch form omits builtin families. Ask for the planned
-           set operation before adding a general String fallback. */
-        const PolyPlan prearms = ps.strsetop_n ? cplan_poly(c, id) : (PolyPlan){0};
-        if (!cplan_poly_has_family(&prearms, PB_STR_SETOP))
+           set operation or encode before adding a general String fallback. */
+        const PolyPlan prearms = ps.strsetop_n || ps.strencode ? cplan_poly(c, id) : (PolyPlan){0};
+        if (!cplan_poly_has_family(&prearms, PB_STR_SETOP) && !cplan_poly_has_family(&prearms, PB_STR_ENCODE))
           emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
       }
       /* a Bignum, where the program's Integer reopening has the method */
@@ -32078,6 +32079,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   /* nil's own to_a / to_h / =~ on a nullable Integer or Float slot */
   if (emit_or_take_back(c, id, b, emit_nullable_scalar_nil_only)) return;
+  if (emit_or_take_back(c, id, b, emit_nil_object_match)) return;
 
   /* A generated READER named after an Object builtin owns the name, as any
      reader does in CRuby: Data.define(:freeze) answers the member. The

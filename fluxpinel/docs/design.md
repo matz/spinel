@@ -2389,6 +2389,36 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
+A Proc or a block of a script can end a run of `load`, `eval`, `call`
+or `eval_with` with a jump: a `return` from the method of the script
+that made it, or a `break` from the call that passed the block. The
+frames of the kernel are between the run and the place where the jump
+ends.
+
+- Each call of a method of the kernel from a script runs in a break
+  scope of the runtime (`fx_extm_invoke_landed`, `src/host.c`). The
+  call has a landing (`FxLand`): the depth of the frame stack of the
+  walker, and the jump that breaks to the scope. The value of the scope
+  has a mark with the address of the landing.
+- At the end of the run, the function of the API gives the jump to the
+  innermost landing and breaks to its scope (`fx_api_jump`). The
+  `ensure` clauses of the kernel run, and the code of the kernel after
+  the call does not. The walker goes on with the jump at the call.
+- An `ensure` clause of the kernel can end the jump (a `return`, a
+  raise), and it can run a script with a jump of its own. The break
+  writes its value over the mark, so a second jump to the same call
+  finds no landing while the first is on its way. Such a jump raises
+  `LocalJumpError`.
+- A `throw` out of a method of the kernel leaves the scope of its call.
+  The landing of `catch` drops it (`fx_catch`, `src/walk.c`).
+- The break is safe only when no frame of the walker is between the
+  scope and the run. The depth in the landing tells this. An entry and a
+  Proc of the kernel start the kernel with no such scope. When the
+  depths differ, or when no scope has the mark, the call raises
+  `LocalJumpError`.
+- A Proc of a script that the kernel calls directly does not use the
+  scope: its `return` raises `LocalJumpError` (section 3.6.3).
+
 Fluxpinel starts after the top level of the kernel. A call of one of these
 functions from the top level or from a class body of the kernel starts
 Fluxpinel at that call (`fx_start`, `src/main.c`). Threads of the kernel can

@@ -2108,8 +2108,33 @@ static SP_O0_INLINE sp_Time sp_timev_in_zone_v(sp_Time t, sp_RbVal z, int nil_lo
 static sp_Time *sp_time_in_zone_v(const sp_Time *t, sp_RbVal z, int nil_local) SP_UNUSED;
 static SP_O0_INLINE sp_Time *sp_time_in_zone_v(const sp_Time *t, sp_RbVal z, int nil_local) { return sp_time_ref(sp_timev_in_zone_v(*t, z, nil_local)); }
 /* localtime / utc with a zone value: t itself re-read in it */
+/* clone(freeze: f) of a Time: nil keeps the receiver's state, true and false set it */
+static SP_UNUSED sp_Time *sp_time_clone_freeze(const sp_Time *t, sp_RbVal f) {
+  if (f.tag == SP_TAG_NIL) return sp_time_clone(t);
+  if (f.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", sp_poly_class_name(f)));
+  if (!t && !f.v.i) sp_raise_cls("ArgumentError", "can't unfreeze NilClass");
+  sp_Time *p = sp_time_dup(t);
+  if (p && f.v.i) sp_gc_freeze(p);
+  return p;
+}
+/* clone with a keyword Hash made at run time: its freeze:, the one keyword it takes */
+SP_UNUSED sp_RbVal sp_kwargs_one_key(sp_RbVal h, const char *name);
+static SP_UNUSED sp_Time *sp_time_clone_kw(const sp_Time *t, sp_RbVal kw) {
+  SP_GC_ROOT(t);
+  return sp_time_clone_freeze(t, sp_kwargs_one_key(kw, "freeze"));
+}
 static sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int nil_local) SP_UNUSED;
-static SP_O0_INLINE sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int nil_local) { SP_GC_ROOT(t); sp_Time v = sp_timev_in_zone_v(*t, z, nil_local); *t = v; return t; }
+static SP_O0_INLINE sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int nil_local) {
+  SP_GC_ROOT(t);
+  sp_Time v = sp_timev_in_zone_v(*t, z, nil_local);
+  /* no change of the zone (local for a local Time, UTC for a UTC one) is allowed on a frozen Time */
+  if ((z.tag == SP_TAG_NIL && t->is_utc == 0) || (v.is_utc == 1 && t->is_utc == 1)) {
+    if (!sp_gc_is_frozen((void *)t)) *t = v;
+    return t;
+  }
+  sp_time_modify(t); *t = v; return t;
+}
 /* respond_to? on an IO handle, by its kind: the names CRuby 4.0 answers for
    that kind (File::Stat, IO with Enumerable, File, BasicSocket and each
    socket class) that spinel can also call on it. A typed handle and one in a
@@ -3125,7 +3150,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_add_slow(sp_RbVal a, sp_RbVal b) { a = sp_a
 extern sp_RbVal (*sp_poly_add_hook_lib)(sp_RbVal a, sp_RbVal b);
 static sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_RbVal sp_poly_sub(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); return sp_poly_sub_slow(a, b); }
-static SP_O0_INLINE sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) b = sp_poly_ary_operand(b); if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("-", a, b); /* see sp_poly_add: Time answers before the guard, and Time - Time is a Float count of seconds. */ if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) { if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_box_float(sp_timev_sub_t(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p)); if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_sub_i(*(sp_Time *)a.v.p, b.v.i)); if (sp_poly_is_rational(b) && b.v.p) return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 1)); if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, -sp_poly_to_d_with_rational(b))); } if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("-", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_sub(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_brat_sub_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(sub, 1, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) - sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_sub(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i);
+static SP_O0_INLINE sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) b = sp_poly_ary_operand(b); if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("-", a, b); /* see sp_poly_add: Time answers before the guard, and Time - Time is a Float count of seconds. */ if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) { if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_box_float(sp_timev_sub_t(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p)); if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_sub_i(*(sp_Time *)a.v.p, b.v.i)); if (sp_poly_is_rational(b) && b.v.p) return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 1)); if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, -sp_poly_to_d_with_rational(b))); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(b))); } if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("-", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_sub(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_brat_sub_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(sub, 1, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) - sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_sub(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i);
   /* two Arrays: the set difference, mirroring the concat branch sp_poly_add
      has. Without it a poly-carried Array pair reached the failure message,
      which then read "no implicit conversion of Array into Array" (#3475). */
@@ -5543,6 +5568,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_succ_m(sp_RbVal v, sp_bool allow_enum) {
    case. A class that does define #to_i never reaches here (poly dispatch gives
    it its own arm), and a builtin receiver carries a negative cls_id. */
 sp_int sp_poly_to_i_meth(sp_RbVal v);
+/* the default mode's boxed to_i: a Bignum is itself, the rest as the sp_int form answers them */
+sp_RbVal sp_poly_to_i_keep_big(sp_RbVal v);
 
 /* Like sp_nomethod_msg, but also stages the failed call's argument list for
    NoMethodError#args (#2837). */
@@ -11119,6 +11146,8 @@ sp_Time sp_timev_at_sec(sp_RbVal sec);
 static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_at_poly(sp_RbVal sec) { return sp_time_ref(sp_timev_at_sec(sec)); }
 static sp_Time *sp_time_at_args(sp_RbVal args) SP_UNUSED;
 static SP_O0_INLINE sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref(sp_timev_at_args(args)); }
+/* Time.at(*args, **kw) with its keywords boxed (sp_poly_cold.c) */
+sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw);
 sp_RbVal sp_poly_to_h_m(sp_RbVal v);
 /* Hash[*args]: the splatted list is Hash[]'s argument list. One argument is
    a Hash (copied) or a list of pairs; an even count alternates keys and
@@ -11819,7 +11848,7 @@ sp_RbVal sp_poly_thread_status(sp_RbVal v);
    compares, anything else is Comparable's failure (#4465). */
 static SP_O0_INLINE int sp_polyv_time_cmp_arg(sp_Time a, sp_RbVal b) {
   if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_timev_cmp(a, *(sp_Time *)b.v.p);
-  sp_raise_cls("ArgumentError", "comparison of Time with an incompatible value failed");
+  sp_raise_cls("ArgumentError", sp_sprintf("comparison of Time with %s failed", sp_cmperr_desc(b)));
   return 0;
 }
 static int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) SP_UNUSED;

@@ -7696,6 +7696,28 @@ static int rand_lit_range_float(Compiler *c, int arg) {
    exponent is not an Integer literal (a negative real ** a fraction)? Asked
    once per compile, for the boxed result of Math.sqrt, so a program with no
    Complex keeps a Float one. */
+/* Can a boxed value hold a Bignum in the default mode: does the program
+   write an Integer literal past sp_int, or a call that answers a Bignum
+   (`2 ** 70`)? Asked again each round, as the calls' types settle. */
+int an_program_makes_bigint(Compiler *c) {
+  static const Compiler *mb_c; static int mb_round = -1, mb;
+  if (mb_c == c && mb_round == g_infer_round) return mb;
+  mb_c = c; mb_round = g_infer_round;
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_IntegerNode, &n);
+  mb = 0;
+  for (int i = 0; !mb && i < n; i++) mb = nt_str(nt, ids[i], "bigval") != NULL;
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
+  return mb;
+}
+/* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
+   holds, itself (an_program_makes_bigint): the answer is boxed */
+static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
+  return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
+         an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
+}
 int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
   static const Compiler *mc_c; static int mc;
   if (mc_c == c) return mc;
@@ -11030,6 +11052,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      return any type -- honored via the sp_obj_hash_hook for keys). */
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
       !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
+  /* clamp between bounds of the receiver's own Time subclass gives one of the three: an object of it */
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
   if ((sp_streq(name, "between?") ? argc == 2 : sp_streq(name, "clamp") && (argc == 1 || argc == 2)) && ty_is_hash(rt) &&
       cplan_hash_comparable(c))
@@ -11099,6 +11122,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      above for why this is the mode-gated one (#4688) */
   if (g_promote_mode && recv >= 0 && rt == TY_POLY && argc == 0 &&
       (is_to_integer(name))) { *out = TY_POLY; return 1; }
+  if (rt == TY_POLY && an_poly_to_i_may_big(c, recv, name, argc)) { *out = TY_POLY; return 1; }
   if (sp_streq(name, "to_i") || sp_streq(name, "to_int") ||
       is_len_alias(name) ||
       sp_streq(name, "count") ||
@@ -13776,6 +13800,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
        slot "the wider question of #2024". promote mode is where the answer
        is already promised, so it widens there and nowhere else (#4688). */
     if (g_promote_mode && argc == 0 && sp_streq(name, "to_i")) return TY_POLY;
+    if (an_poly_to_i_may_big(c, recv, name, argc)) return TY_POLY;
     /* (a class method of the name on a Class value the box holds is the
        dispatch's to answer beside the String's: an Array answer meets it in
        the boxed Array, as on infer_poly_call's path) */

@@ -2150,7 +2150,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                            recv_t == TY_IO || recv_t == TY_ENUMERATOR ||
                            recv_t == TY_METHOD || recv_t == TY_OPENSTRUCT ||
                            recv_t == TY_CURRY || recv_t == TY_MATCHDATA ||
-                           recv_t == TY_EXCEPTION);
+                           recv_t == TY_EXCEPTION || recv_t == TY_TIME);
     /* itself is pure identity for every receiver, hashes included; the
        hash exclusion below is for freeze/dup/clone, which need real
        handling on the reference types */
@@ -2162,7 +2162,26 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* a Time is a reference: dup and clone answer a new Time, which a later
        localtime / utc changes apart from the receiver */
     if (is_dup_clone && recv_t == TY_TIME && recv_tr.kind != RK_BOXED) {
-      buf_puts(b, "sp_time_dup("); emit_expr(c, recv, b); buf_puts(b, ")");
+      int kn = 0, kv = -1; const int *kav = nt_call_args(nt, id, &kn);
+      if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
+        int en = 0; (void)nt_arr(nt, kav[0], "elements", &en);
+        if (en == 1) kv = kwh_lookup(nt, kav[0], "freeze");
+      }
+      if (kv >= 0) {
+        int t = ++g_tmp;
+        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_time_clone_freeze(_t%d, ", t); emit_boxed(c, kv, b); buf_puts(b, "); })");
+        return 1;
+      }
+      if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
+        int t = ++g_tmp;
+        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_time_clone_kw(_t%d, ", t); emit_boxed(c, kav[0], b);
+        buf_puts(b, "); })");
+        return 1;
+      }
+      buf_puts(b, fdm == FDM_CLONE ? "sp_time_clone(" : "sp_time_dup(");
+      emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
     /* clone(freeze: _) on an immutable value is the value itself; the

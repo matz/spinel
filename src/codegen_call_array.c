@@ -3615,12 +3615,14 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
     v->range_receiver = rng;
     /* (a Range subclass instance is its Range boxed, whose call opens its
        own faces: the face here only keeps the receiver's kind) */
+    /* (asked before the face: clamp's reads the receiver's own class) */
+    int selfres = comp_arysub_self_result(c, id, hash);
     v->vr = view_push_typed_face(c, recv, k, rng);
     /* a call that answers its receiver: the Array emitter's answer -- the
        Array itself, or boxed where a `!` method answers nil when it
        changed nothing (BOPF_SELF_OR_NIL) -- is turned back into the
        instance below */
-    if (comp_arysub_self_result(c, id, hash)) {
+    if (selfres) {
       v->nat = (comp_arysub_answer(c, id, hash) & BOPF_SELF_OR_NIL) || k == TY_POLY ? TY_POLY : k;
       v->vi = view_push(c, id, v->nat);
     }

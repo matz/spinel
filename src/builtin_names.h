@@ -792,6 +792,7 @@ static inline int kernel_private_method(const char *name) { return bn_has(name, 
 void kernel_fn_alias_add(const char *name);   /* the program aliases a Kernel function by name on every object */
 int kernel_fn_alias_name(const char *name);   /* ...one of those names */
 const char *kernel_fn_too_few(const char *m, int argc);   /* the count CRuby's ArgumentError says Kernel function m expects, where argc is too few */
+const char *kernel_fn_miscounted(const char *m, int argc);   /* the same, where argc is too few or too many */
 const char *kernel_fn_counted_at(int i);   /* the i-th name kernel_fn_too_few holds, NULL past the last */
 const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */
 int is_object_method_name(const char *nm);   /* one of Object's public or private instance methods, Kernel's private ones too */

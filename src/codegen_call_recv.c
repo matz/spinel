@@ -12742,9 +12742,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      sibling did not, #3470.) */
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (rt == TY_MUTEX || rt == TY_QUEUE || rt == TY_CONDVAR ||
-       rt == TY_FIBER || rt == TY_THREAD) &&
+       rt == TY_FIBER || rt == TY_THREAD || rt == TY_TIME) &&
       (is_freeze_family(name)) &&
-      !user_defines_or_reads(c, name)) {
+      /* (another class's method of the name is no Time's) */
+      (rt == TY_TIME || !user_defines_or_reads(c, name))) {
     int tq = ++g_tmp;
     if (rt == TY_QUEUE) {
       if (sp_streq(name, "frozen?")) {
@@ -12757,7 +12758,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       }
       return 1;
     }
-    if (sp_streq(name, "frozen?")) {
+    /* (a nil-able Time's nil is frozen) */
+    if (rt == TY_TIME && sp_streq(name, "frozen?")) {
+      buf_printf(b, "({ sp_Time *_t%d = (sp_Time *)(", tq); emit_expr(c, recv, b);
+      buf_printf(b, "); (sp_bool)(!_t%d || sp_gc_is_frozen((void *)_t%d)); })", tq, tq);
+    }
+    else if (sp_streq(name, "frozen?")) {
       buf_puts(b, "sp_gc_is_frozen((void *)("); emit_expr(c, recv, b); buf_puts(b, "))");
     }
     else {
@@ -13961,6 +13967,8 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       int ft = ++g_tmp;
       char utc_ck[48] = "";
       if (!sp_streq(name, "localtime")) snprintf(utc_ck, sizeof utc_ck, " && _t%d->is_utc != 1", ft);
+      /* (localtime on one already local changes nothing either) */
+      else if (argc == 0) snprintf(utc_ck, sizeof utc_ck, " && _t%d->is_utc != 0", ft);
       buf_printf(b, "({ sp_Time *_t%d = %s; if (sp_gc_is_frozen((void *)_t%d)%s) sp_raise_cls(\"FrozenError\", "
                     "sp_str_concat((&(\"\\xff\" \"can't modify frozen %s: \")[1]), sp_Time_inspect(_t%d))); ",
                  ft, r, ft, utc_ck, rn ? rn : "Time", ft);
@@ -13984,7 +13992,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       else { buf_printf(b, "sp_time_in_zone_v%s(%s, ", bang, r); emit_boxed(c, argv[0], b); buf_puts(b, ", 1"); }
       buf_puts(b, ")");
     }
-    /* (a plain Time's freeze records nothing yet: only a subclass instance's does) */
+    /* (a Time subclass's frozen?, and its super: the receiver is read as a Time) */
     else if (sp_streq(name, "frozen?") && argc == 0 && g_timesub_view.recv == recv && g_timesub_view.cls >= 0)
       buf_printf(b, "({ sp_Time *_ft = (sp_Time *)(%s); (sp_bool)(!_ft || sp_gc_is_frozen((void *)_ft)); })", r);
     else if (sp_streq(name, "localtime")) buf_printf(b, "sp_time_localtime_bang(%s)", r);
@@ -17274,7 +17282,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int is_f = arm->flag;
       if (is_f && box_cls_fb) buf_puts(b, "sp_box_float(");
       buf_printf(b, "%s(", !is_f
-                            ? (repr_of(c, id).kind == RK_BOXED ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_meth")
+                            ? (repr_of(c, id).kind == RK_BOXED ? (g_promote_mode ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_keep_big") : "sp_poly_to_i_meth")
                             : "sp_poly_to_f_meth");
       emit_expr(c, recv, b); buf_puts(b, ")");
       if (is_f && box_cls_fb) buf_puts(b, ")");

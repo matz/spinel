@@ -47,8 +47,16 @@ int defer_refusals(void) {
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build
    (codegen_program). */
+/* A define_method by a computed name in a method_added or singleton_method_added hook: the hook runs on each
+   def, and one that returns before the call defines nothing, so the refusal is the run's */
+static int hook_define_method(const Compiler *c, int node) {
+  if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
+  int sc = c->nscope[node];
+  const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
+  return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
+}
 int defer_refusals_at(const Compiler *c, int node) {
-  if (defer_refusals()) return 1;
+  if (defer_refusals() || hook_define_method(c, node)) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
 int collect_emit_anyway(void) {
@@ -6702,6 +6710,16 @@ static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b) {
   /* Borrow the String's current bytes. The Hash owns any key it keeps. */
   TyKind at = repr_as_ty(c, key);
   if (kt == TY_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) emit_str_expr(c, key, b);
+  else if (at == TY_UNKNOWN) {
+    /* a call no method answers has no type of its own, and its raise is an sp_RbVal in C:
+       kept for the raise, the key's own miss value after it */
+    Buf raw; memset(&raw, 0, sizeof raw);
+    emit_expr(c, key, &raw);
+    const char *text = raw.p ? raw.p : "";
+    const char *miss = kt == TY_STRING ? "(const char *)0" : kt == TY_SYMBOL ? "(sp_sym)-1" : "0";
+    if (!coerce_const_raise(text, miss, b, key)) buf_puts(b, text);
+    free(raw.p);
+  }
   else emit_expr(c, key, b);
 }
 /* 1 when `kwh` is a keyword list made only of `**` spreads (`m(**a, **b)`).

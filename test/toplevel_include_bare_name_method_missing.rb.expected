@@ -1,0 +1,8 @@
+start
+hello x
+hello all
+hello L
+inner
+L
+hello all
+undefined local variable or method 'nope' for an instance of Ex

@@ -55,3 +55,24 @@ undefined method 'each' for an instance of Plain
 undefined method 'each' for an instance of Range
 [1, 2]
 1
+sum 6
+arg
+sum(1) 7
+arg
+sum(0.5) NoMethodError: undefined method 'each' for an instance of Range
+arg
+first(told) NoMethodError: undefined method 'each' for an instance of Range
+sum 6
+arg
+sum(1) 7
+arg
+sum(0.5) NoMethodError: undefined method 'each' for an instance of Plain
+arg
+first(told) NoMethodError: undefined method 'each' for an instance of Plain
+sum 6
+arg
+sum(1) 7
+arg
+sum(0.5) 6.5
+arg
+first(told) [1]

@@ -67,3 +67,15 @@ ordered([Plain.new(1, 3), 1][0])
 ordered([(1..3), 1][0])
 ordered([[2, 1], 1][0])
 p Own.new(1, 3).first
+
+# sum adds Integer endpoints with no #each, and a count or a seed the run knows is evaluated once
+def told(v) = (puts "arg"; v)
+def summed(x)
+  t("sum") { x.sum }
+  t("sum(1)") { x.sum(told(1)) }
+  t("sum(0.5)") { x.sum(told(0.5)) }
+  t("first(told)") { x.first(told(1)) }
+end
+summed([1..3, 2.5][0])
+summed([Plain.new(1, 3), 2.5][0])
+summed([[1, 2, 3], 2.5][0])

@@ -171,6 +171,10 @@ CLI_CASES = [
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },
   { args: ["--enable-frozen_string_literal", "-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?, 'b'.frozen?"] },
   { args: ["--disable=frozen_string_literal", "-e", "p 'a'.frozen?"] },
+  { args: ["--disable=gem", "-e", "p defined?(Gem), defined?(DidYouMean)"] },
+  { args: ["--disable-did_you", "-e", "p defined?(Gem), defined?(DidYouMean)"] },
+  { args: ["--disable=al", "--enable=GE", "-e", "p defined?(Gem), defined?(DidYouMean)"] },
+  { args: ["--disable=jit,f-s", "-e", "p 1"] },
   { args: ["-e", "p 'a'.frozen?, 'a'.equal?('a'), \"a\#{1}\".frozen?"], out: /\Atrue\ntrue\nfalse\n\z/ },
   # a literal with a `\#{}` is mutable, as in spinel, unless the `\#{}` is a
   # static string: ruby freezes this one

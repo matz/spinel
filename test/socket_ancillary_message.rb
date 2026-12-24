@@ -1,3 +1,4 @@
+# spinel: linux -- IP_PKTINFO control messages, which only Linux builds and decodes here
 # Control messages through #sendmsg and #recvmsg: passed descriptors, a TTL, a timestamp
 require "socket"
 s, r = UNIXSocket.pair

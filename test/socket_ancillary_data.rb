@@ -1,4 +1,5 @@
 # spinel: int64
+# spinel: linux -- IP_PKTINFO control messages, which only Linux builds and decodes here
 # Socket::AncillaryData: its constructors, readers, #inspect and errors
 require "socket"
 A = Socket::AncillaryData

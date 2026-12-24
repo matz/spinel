@@ -13882,6 +13882,9 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       else { buf_printf(b, "sp_time_in_zone_v%s(%s, ", bang, r); emit_boxed(c, argv[0], b); buf_puts(b, ", 1"); }
       buf_puts(b, ")");
     }
+    /* (a plain Time's freeze records nothing yet: only a subclass instance's does) */
+    else if (sp_streq(name, "frozen?") && argc == 0 && g_timesub_view.recv == recv && g_timesub_view.cls >= 0)
+      buf_printf(b, "({ sp_Time *_ft = (sp_Time *)(%s); (sp_bool)(!_ft || sp_gc_is_frozen((void *)_ft)); })", r);
     else if (sp_streq(name, "localtime")) buf_printf(b, "sp_time_localtime_bang(%s)", r);
     else if (is_local_time(name)) buf_printf(b, "sp_time_localtime(%s)", r);
     /* the plain readers: builtin-op rows (builtin_ops.c) */
@@ -13993,7 +13996,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     /* ...and a bound a boxed slot holds (a Time, or nil, or another value) is compared at run time as
        Comparable compares it: clamp takes a nil bound as an open side (sp_num_clamp), between? none */
     else if ((sp_streq(name, "between?") || sp_streq(name, "clamp")) && argc == 2 &&
-             !(sp_streq(name, "between?") && time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
+             !(time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
              (repr_as_ty(c, argv[0]) != TY_TIME || repr_as_ty(c, argv[1]) != TY_TIME) &&
              (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped ||
               repr_of(c, argv[1]).kind == RK_BOXED || repr_of(c, argv[1]).untyped)) {
@@ -14006,7 +14009,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       else buf_printf(b, "sp_poly_between(sp_box_time(_t%d), _t%d, _t%d); })", tt, ta, tb2);
     }
     else if ((sp_streq(name, "between?") || sp_streq(name, "clamp")) && argc == 2 &&
-             !(sp_streq(name, "between?") && time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
+             !(time_operand(c, argv[0]) && time_operand(c, argv[1])) &&
              (repr_as_ty(c, argv[0]) != TY_TIME || repr_as_ty(c, argv[1]) != TY_TIME)) {
       int tt = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; (void)(", tt, r);
@@ -14025,9 +14028,9 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     }
     else if (sp_streq(name, "clamp") && argc == 2) {
       int tt = ++g_tmp, ta = ++g_tmp, tb2 = ++g_tmp;
-      buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; SP_TIME_TMP(_t%d) = ", tt, r, ta); emit_expr(c, argv[0], b);
-      buf_printf(b, "; SP_TIME_TMP(_t%d) = ", tb2); emit_expr(c, argv[1], b);
-      buf_printf(b, "; sp_time_cmp(_t%d, _t%d) < 0 ? _t%d : (sp_time_cmp(_t%d, _t%d) > 0 ? _t%d : _t%d); })",
+      buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; SP_TIME_TMP(_t%d) = (sp_Time *)(", tt, r, ta); emit_expr(c, argv[0], b);
+      buf_printf(b, "); SP_TIME_TMP(_t%d) = (sp_Time *)(", tb2); emit_expr(c, argv[1], b);
+      buf_printf(b, "); sp_time_cmp(_t%d, _t%d) < 0 ? _t%d : (sp_time_cmp(_t%d, _t%d) > 0 ? _t%d : _t%d); })",
                  tt, ta, ta, tt, tb2, tb2, tt);
     }
     else if ((sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||

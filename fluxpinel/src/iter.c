@@ -2733,6 +2733,12 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
     if (argc != 2) fx_arity_error(argc, 2, 0, 0);
     return sp_box_bool(0);
   }
+  /* the initialize of Struct or Data, past one of the class, as its super */
+  if (!strcmp(mn, "initialize") && fx_is_fx_object(mv->recv) && fx_record_of(fx_class_of(mv->recv)) &&
+      (!strcmp(fx_method_value_owner(mv)->name, "Data") || !strcmp(fx_method_value_owner(mv)->name, "Struct"))) {
+    fx_record_init(mv->recv, argc, argv);
+    return sp_box_nil();
+  }
   /* a builtin method on a receiver whose class or singleton class defines
      the name (def y.frozen?, a clamp of the class): the builtin, not the
      method that a call by name finds */

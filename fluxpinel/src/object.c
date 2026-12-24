@@ -4102,6 +4102,17 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
                                             : fx_class_of(r)->name;
       sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", fx_name_arg(a), on));
     }
+    if (!strcmp(name, "singleton_method")) {
+      sp_sym s = sp_sym_intern(fx_name_arg(a));
+      FxClass *k = fx_class_value(r), *sg = k ? NULL : fx_singleton_of(r, 0);
+      FxMethod *m = k ? fx_table_get(&k->smethods, s) : NULL;
+      for (const FxEntry *e = sg ? sg->chain : NULL; e && !m; e = e->next) m = fx_table_get(&e->mod->methods, s);
+      if (m && m->kind != FX_M_UNDEF) { *out = fx_method_value_make(r, m, s, NULL, 0); return 1; }
+      SP_GC_ROOT_RBVAL(r);
+      sp_exc_stage_recv(r);
+      sp_exc_stage_name(sp_sym_to_s(s));
+      sp_raise_cls("NameError", sp_sprintf("undefined singleton method '%s' for '%s'", sp_sym_to_s(s), sp_poly_to_s(r)));
+    }
     if (!strcmp(name, "instance_variable_get")) {
       sp_ivar_name_check(a);
       *out = fx_ivar_get(r, sp_sym_intern(fx_name_arg(a)));

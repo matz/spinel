@@ -68,8 +68,24 @@ static int sio_mode_sides(const char *mode) {
   if (!mode || !mode[0] || strchr(mode, '+')) return 0;
   return mode[0] == 'r' ? SIO_NO_WRITE : mode[0] == 'w' || mode[0] == 'a' ? SIO_NO_READ : 0;
 }
+/* CRuby's rb_io_modestr_fmode: r, w or a, then b or t, + and (after w) x, up
+   to an encoding part; ArgumentError for any other */
+void sp_StringIO_check_mode(sp_StringIO *s, const char *mode) {
+  (void)s;
+  int ok = mode && (mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a'), b = 0, t = 0;
+  for (const char *p = mode + 1; ok && *p && *p != ':'; p++) {
+    if (*p == 'b') b = 1;
+    else if (*p == 't') t = 1;
+    else ok = *p == '+' || (*p == 'x' && mode[0] == 'w');
+  }
+  if (ok && !(b && t)) return;
+  char msg[160];
+  snprintf(msg, sizeof msg, "invalid access mode %s", mode ? mode : "");
+  sp_raise_cls("ArgumentError", msg);
+}
 /* a frozen String opened for writing ("w", "a", "r+") is EACCES, as CRuby's */
 static void sio_mode_check(int frozen, const char *mode) {
+  if (mode) sp_StringIO_check_mode(NULL, mode);
   if (frozen && mode && (mode[0] == 'w' || mode[0] == 'a' || strchr(mode, '+')))
     sp_raise_cls("Errno::EACCES", "Permission denied");
 }
@@ -277,6 +293,7 @@ static SioMode sio_mode_of(sp_RbVal pos, sp_RbVal kw) {
   else if (sp_rbval_is_string(km)) {
     /* (the access letters alone: r, w or a, and a +) */
     const char *m = sp_rbval_string_bytes(km);
+    sp_StringIO_check_mode(NULL, m);
     size_t o = 0;
     for (const char *p = m; *p && *p != ':' && o + 1 < sizeof r.m; p++)
       if (*p != 'b' && *p != 't') r.m[o++] = *p;

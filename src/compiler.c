@@ -2123,6 +2123,11 @@ static int sp_name_collides_runtime(const char *n) {
        literal's handle, Enumerable#sum's state, an eql? set, a require's
        candidate file, a wide proc call's arguments, a String enumerator */
     "StringLiteral", "SumState", "EqlSet", "LoadCand", "ProcWide", "EnumStr",
+    "Addrinfo", "ChunkKeyRole", "CondVar", "CplxPart", "CplxWord", "DsendClass", "DsendRow", "DsendTable",
+    "DsymTab", "EnumDirect", "EnumRunStep", "FiberStorageHashOps", "GsubWalk", "HOrd", "InjectOp",
+    "IntBsearch", "MethodDef", "ObjPtrArray", "ObjRange", "PolyModeOps", "RangeSub", "RtClass",
+    "StringLineWalk", "SymArray", "TimeFrac", "TimeMar", "TimeRange",
+    "IntArrayPtrArray", "FloatArrayPtrArray", "StrArrayPtrArray", "SymArrayPtrArray", "PolyArrayPtrArray",
     /* Classes the runtime builds in C. A reopening is refused, but a NEW class
        of that name (`App::Mutex`, or OpenStruct without require "ostruct")
        would clash with the runtime's C names. The builtin-name checks read

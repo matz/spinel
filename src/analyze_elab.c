@@ -156,6 +156,8 @@ typedef struct LrSlotPoint { int region, sure, any, next; } LrSlotPoint;
 #define LR_NODES_DEPTH 8192
 
 struct LoadRecord {
+  unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
+  int cdefiner;
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
   int *at;                   /* [n] each node's statement; -1 under no file's root */
   int *lastin, nlastin;      /* [nlastin] by a statement list's node: the last statement the walk recorded in it, -1 for none
@@ -9172,6 +9174,7 @@ static int lr_opaque_defines(LoadRecord *r, int k) {
     if (op->v[j].vis == LR_OPAQUE_DEFINES) return 1;
   return 0;
 }
+static int lr_defs_of_name_define(Compiler *c, const char *name, int *def);
 /* Does a call of `name` on class cls (its singleton when sg) at p run a
    method of the program's that may define or write something: any one
    it may find but a def whose body does neither (lr_body_defines)? 0 when
@@ -9181,6 +9184,10 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
   int o = lr_search(c, cls, sg, name, -1, p, 0, 0, &d, 0);
   if (o == ELAB_NO) return 0;
   if (o == ELAB_YES && d && d->kind == LR_DEF) return *def = 1, lr_body_defines(c, d->node, 0, 0);
+  if (o == ELAB_UNKNOWN) {
+    int any = lr_defs_of_name_define(c, name, def);
+    if (any >= 0) return any;
+  }
   return o == ELAB_YES && d && (d->kind == LR_READER || d->kind == LR_WRITER) ? LR_OPAQUE_WRITES : LR_OPAQUE_DEFINES;
 }
 
@@ -12725,6 +12732,59 @@ static LrVers *lr_vers(LoadRecord *r, const char *name) {
   for (int k = r->vers_head[lr_hash_raw(0, 0, name) % (unsigned)r->vers_nb]; k >= 0; k = r->vers[k].next)
     if (sp_streq(r->vers[k].name, name)) return &r->vers[k];
   return NULL;
+}
+/* Does node call no builtin that defines: define_method, attr_*, alias_method,
+   const_set and the like? (lr_body_defines reads such a call in a body as
+   nothing: the record holds what it defines as versions of its own, which a
+   body a condition may leave out does not have.) */
+static int lr_node_no_definer(Compiler *c, int n) {
+  if (n < 0) return 1;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    static const char *const no[] = { "const_set", "remove_method", "undef_method", "include", "extend", "prepend",
+      "module_function" };
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || lr_name_makes_code(nm) || is_define_method_name(nm) || is_alias_method_name(nm) ||
+        is_eval_exec_family(nm) || !strncmp(nm, "attr", 4)) return 0;
+    for (size_t i = 0; i < sizeof no / sizeof *no; i++) if (sp_streq(nm, no[i])) return 0;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (!lr_node_no_definer(c, ch)) return 0;
+  return 1;
+}
+/* ...asked of a def's parameters and body, once */
+static int lr_def_no_definer(Compiler *c, int def) {
+  LoadRecord *r = c->lrec;
+  if (def >= r->cdefiner) {
+    int cap = c->nt->count > def ? c->nt->count : def + 1;
+    r->definer = sp_xrealloc(r->definer, (size_t)cap);
+    memset(r->definer + r->cdefiner, 0, (size_t)(cap - r->cdefiner));
+    r->cdefiner = cap;
+  }
+  if (!r->definer[def])
+    r->definer[def] = 1 + (lr_node_no_definer(c, nt_ref(c->nt, def, "body")) &&
+                           lr_node_no_definer(c, nt_ref(c->nt, def, "parameters")));
+  return r->definer[def] - 1;
+}
+/* What may a call of `name` do that finds one of its versions or none: the
+   most its defs' bodies do; -1 where a version is not a def, an undef or a
+   removal, a def calls a definer, or the record holds none */
+static int lr_defs_of_name_define(Compiler *c, const char *name, int *def) {
+  LoadRecord *r = c->lrec;
+  lr_vers_index(r);
+  const LrVers *x = lr_vers(r, name);
+  int o = 0, seen = 0;
+  for (int h = x ? x->first : -1; h >= 0 && o != LR_OPAQUE_DEFINES; h = r->hist[h].nlink)
+    for (int j = 0; j < r->hist[h].n; j++) {
+      const LrDef *v = &r->hist[h].v[j];
+      if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
+      if (v->kind != LR_DEF || !lr_def_no_definer(c, v->node)) return -1;
+      seen = 1;
+      o = lr_most(o, lr_body_defines(c, v->node, 0, 0));
+    }
+  if (seen) *def = 1;
+  return seen ? o : -1;
 }
 
 /* May class or module k be on cls's chain (its singleton's when sg) at p: main, a class the record does not name, or
@@ -31741,7 +31801,7 @@ void elab_free(Compiler *c) {
   free(r->prov.name); free(r->prov.of);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r);
   c->lrec = NULL;
 }
 

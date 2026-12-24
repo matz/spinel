@@ -43855,7 +43855,7 @@ static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const c
    forwarder (prim_alias_rewrite_stmt): the primitives, and Hash and Array,
    whose values reach a reopening's methods by the same dispatch on class */
 static int alias_fwd_builtin(const char *cls) {
-  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array"};
+  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array", "Range"};
   for (size_t i = 0; cls && i < sizeof names / sizeof names[0]; i++)
     if (sp_streq(cls, names[i])) return 1;
   return 0;
@@ -50399,8 +50399,24 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_ref(nt, es, "statements", est);
     int parts[3] = { nt_new_frozen_str_like(nt, like, "uninitialized constant "), es, nt_new_frozen_str_like(nt, like, tail) };
     nt_node_set_arr(nt, msg, "parts", parts, 3);
-    int av[2] = { ne, msg };
-    nt_node_set_arr(nt, ra, "arguments", av, 2);
+    /* (NameError.new(msg, :X, receiver: self), for e.name and e.receiver) */
+    int ec = fwd_new_node_like(nt, like, "CallNode");
+    int ea = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int sym = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", cname);
+    int key = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, key, "value", "receiver");
+    int as = fwd_new_node_like(nt, like, "AssocNode");
+    nt_node_set_ref(nt, as, "key", key);
+    nt_node_set_ref(nt, as, "value", fwd_new_node_like(nt, like, "SelfNode"));
+    int kw = fwd_new_node_like(nt, like, "KeywordHashNode");
+    nt_node_set_arr(nt, kw, "elements", &as, 1);
+    int ev[3] = { msg, sym, kw };
+    nt_node_set_arr(nt, ea, "arguments", ev, 3);
+    nt_node_set_str(nt, ec, "name", "new");
+    nt_node_set_ref(nt, ec, "receiver", ne);
+    nt_node_set_ref(nt, ec, "arguments", ea);
+    nt_node_set_arr(nt, ra, "arguments", &ec, 1);
     nt_node_set_str(nt, rc, "name", "raise");
     nt_node_set_ref(nt, rc, "arguments", ra);
     int nl = fwd_new_node_like(nt, like, "NilNode");
@@ -50775,6 +50791,12 @@ int desugar_self_const_get(Compiler *c) {
     snprintf(mname, sizeof mname, !honor && scg_any_privatizes(nt, cname, n0) ? "__spinel_cgp_%s" : "__spinel_cg_%s",
              cname);
     char dname[256]; snprintf(dname, sizeof dname, "__spinel_cd_%s", cname);
+    /* `scope::NAME` does not reach Object's constants through another scope: where the method is Object's, a
+       class that finds the name nowhere else raises (const_get does reach them, so the path takes getters of
+       its own) */
+    const char *on = scg_const_name(nt, nt_ref(nt, owner, "constant_path"));
+    int of_object = cpath && class_def_is_class(nt, owner) && on && sp_streq(on, "Object");
+    if (of_object) snprintf(mname, sizeof mname, "__spinel_cgo_%s", cname);
     /* every class body that defines the name */
     int others = 0;
     for (int m = 0; m < n0; m++) {
@@ -50802,6 +50824,9 @@ int desugar_self_const_get(Compiler *c) {
       int dg = -1;
       memset(seen, 0, (size_t)q.names.n);
       int r = scg_qual_lookup(nt, parent, &q, q.grp[m], cname, honor, seen, &dg);
+      /* (`< Object` written out leads the lookup to Object's, which the path still does not reach) */
+      const char *dn = of_object && r != 0 ? scg_const_name(nt, nt_ref(nt, q.head[dg], "constant_path")) : NULL;
+      if (dn && sp_streq(dn, "Object")) r = 0;
       int in_module = r != 0 && class_def_is_module(nt, q.head[dg]);
       if (r > 0 && in_module) {
         /* const_get reads a private constant, which the path would not */
@@ -50814,7 +50839,9 @@ int desugar_self_const_get(Compiler *c) {
       }
       if (!in_module && r != 0) continue;
       memset(seen, 0, (size_t)q.names.n);
-      if (r == 0 && (og < 0 || !scg_qual_reaches(nt, parent, &q, q.grp[m], og, seen))) continue;
+      const char *cm = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+      if (r == 0 && of_object ? cm && sp_streq(cm, "Object")
+          : r == 0 && (og < 0 || !scg_qual_reaches(nt, parent, &q, q.grp[m], og, seen))) continue;
       scg_add_def_body(nt, m, cname, id, dnode >= 0 ? 3 : 1, NULL, dnode >= 0 ? dname : mname);
     }
     if (dnode >= 0) {

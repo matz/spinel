@@ -20869,11 +20869,14 @@ static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, con
       if (spt == TY_STRING) { sfn = "sp_str_scan"; }
       /* a boxed pattern is a Regexp or a String, told apart at run time */
       if (sre < 0 && spt != TY_REGEX && spt != TY_STRING) {
+        /* (beside a program's own scan, reopened on Object, the call's slot is boxed) */
+        int boxed = repr_of(c, id).kind == RK_BOXED;
+        if (boxed) buf_puts(b, str_rows ? "sp_box_str_array(" : "sp_box_poly_array(");
         buf_printf(b, "%s(sp_poly_recv_s(", str_rows ? "sp_scan_boxed" : "sp_scan_boxed_poly");
         emit_expr(c, recv, b);
         buf_printf(b, ", \"%s\"), ", name);
         emit_boxed(c, argv[0], b);
-        buf_puts(b, ")");
+        buf_puts(b, boxed ? "))" : ")");
         return 1;
       }
       buf_printf(b, "%s(", sfn);

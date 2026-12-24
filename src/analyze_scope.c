@@ -7191,7 +7191,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
                 sp_streq(cn, "Symbol") || sp_streq(cn, "Time") ||
-                sp_streq(cn, "Array") || sp_streq(cn, "Hash"));
+                sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"));
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
    name -- before node `at`? */
@@ -10697,8 +10697,12 @@ static const char *builtin_value_superclass_at(Compiler *c, int sc, int depth) {
       return (str_in(rn, sockets) && !io_family_name(rn)) ? NULL : rn;
     }
     int top = k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0);   /* (`Impl` or `::Impl`) */
-    int w = top && depth < 8 && sci < 0 ? const_single_write(c, nm) : -1;
-    return w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
+    const char *key = top ? nm : const_key_at(c, sc);   /* (`M::Impl` by the constant it reads) */
+    int w = key && depth < 8 && sci < 0 ? const_single_write(c, key) : -1;
+    const char *v = w >= 0 ? builtin_value_superclass_at(c, nt_ref(nt, w, "value"), depth + 1) : NULL;
+    /* (by a path, only a builtin that may be subclassed: a subclass of one
+       of the others, using its own methods alone, builds as a plain object) */
+    return top || is_embedding_builtin(v) ? v : NULL;
   }
   if (str_in(nm, sockets) && !io_family_name(nm)) return NULL;
   if (k == NK_ConstantPathNode) {
@@ -21093,6 +21097,19 @@ static int bc_scoped_missing_call(Bc *b, int id) {
   return sure && r == 0 && bc_missing_call_on(nt, id, par, n);
 }
 
+/* A standard library's class that only its Ruby source defines (a
+   package's): bare, it is there when the program's requires bring it. The
+   names the runtime may answer itself (Addrinfo, StringIO, Set) are not
+   listed. */
+static int library_class_from_source(const char *n) {
+  static const char *const names[] = {
+    "Abbrev", "Base64", "Benchmark", "BigDecimal", "CGI", "CSV", "Date", "DateTime", "Delegator", "ERB",
+    "FileUtils", "Forwardable", "GetoptLong", "IPAddr", "JSON", "Logger", "Matrix", "Observable", "Open3",
+    "OptionParser", "PP", "Prime", "Psych", "Resolv", "SecureRandom", "Shellwords", "SimpleDelegator",
+    "Singleton", "StringScanner", "TSort", "Tempfile", "Timeout", "URI", "Vector", "WeakRef", NULL };
+  return str_in(n, names);
+}
+
 /* Mode 2: one bare read */
 static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
@@ -21110,7 +21127,8 @@ static void bc_check(Bc *b, int id, int in_defined) {
       if (rv >= 0) { bc_guard_read(b, id, rv, n); return; }
     }
   }
-  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
+  if (!n || !(bc_has(&b->nested, n) || bc_has(&b->sg_held, n)) || bc_has(&b->defs, n) ||
+      (is_toplevel_const_name(n) && !library_class_from_source(n))) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
   free(hit);

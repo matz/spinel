@@ -5191,6 +5191,20 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
    dispatch, reached through other calls (emit_dynamic_send) */
 #define DSEND_REENTRY_MAX 1024
 
+/* (does the program spell the `i`th of those names? Asked once a name: the answer reads each Symbol and
+   String, and a send per site asked it of each name) */
+static int dsend_kernel_fn_spelled(Compiler *c, int i, const char *nm) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = 0;
+  static signed char memo[64];
+  if (memo_nt != c->nt || memo_n != c->nt->count) {
+    memo_nt = c->nt; memo_n = c->nt->count;
+    memset(memo, 0, sizeof memo);
+  }
+  if (i >= (int)sizeof memo) return elab_name_spelled(c, nm, -1, 0);
+  if (!memo[i]) memo[i] = elab_name_spelled(c, nm, -1, 0) ? 1 : -1;
+  return memo[i] > 0;
+}
 /* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
    of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
    raises CRuby's ArgumentError rather than a NoMethodError for a private method (`obj.__send__(:load)`). Only the
@@ -5203,7 +5217,7 @@ static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, i
   const char *nm;
   for (int i = 0; (nm = kernel_fn_counted_at(i)); i++) {
     const char *exp = kernel_fn_too_few(nm, nargs);
-    if (!exp || !elab_name_spelled(c, nm, -1, 0)) continue;
+    if (!exp || !dsend_kernel_fn_spelled(c, i, nm)) continue;
     buf_printf(b, "if (_t%d == %d) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); ",
                t, comp_sym_intern(c, nm), nargs, exp);
   }

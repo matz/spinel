@@ -8167,6 +8167,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           else if (cret == TY_POLY && wr.kind != RK_BOXED && want != TY_UNKNOWN &&
                    is_scalar_ret(want) && !ty_is_nil_or_void(want))
             emit_unbox_text(c, want, dc, b);
+          /* (a call read as a value that may be nil, as the switch below wraps its arms) */
+          else if (wr.kind != RK_BOXED && oint_kind(cret) && !method_is_void(&c->scopes[defmi]) &&
+                   !method_ret_is_oint(&c->scopes[defmi]) &&
+                   repr_has_opt(c, id))
+            buf_printf(b, "%s(%s)", oint_of(cret), dc);
           else buf_puts(b, dc);
           free(dcb.p);
         }
@@ -8212,10 +8217,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           /* the value in the slot the inference gave the call: boxed where
              that slot is a box and the arms agreed on a plain type (#8645) */
           Repr want2r = repr_of(c, id);
-          if (want2r.kind == RK_BOXED && unified != TY_POLY && !oarms) {
+          if (want2r.kind == RK_BOXED && unified != TY_POLY) {
             char rv[24]; snprintf(rv, sizeof rv, "_t%d", rtmp);
             buf_puts(b, " } ");
-            emit_boxed_repr(c, repr_rendered(c, unified, unified_h), rv, b);
+            if (oarms) buf_printf(b, "%s(%s)", oint_box(unified), rv);
+            else emit_boxed_repr(c, repr_rendered(c, unified, unified_h), rv, b);
             buf_puts(b, "; })");
           }
           else buf_printf(b, " } _t%d; })", rtmp);

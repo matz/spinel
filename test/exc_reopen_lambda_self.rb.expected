@@ -1,0 +1,16 @@
+"RuntimeError: x"
+2
+[KeyError]
+true
+"t"
+true
+"RuntimeError: r"
+"z"
+"g"
+#<RuntimeError: boom>
+:q
+[3, "my", MyE]
+4
+[4, "my", MyE]
+"MyE: my"
+"ie"

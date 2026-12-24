@@ -3326,6 +3326,9 @@ int cplan_missing_instance_class(Compiler *c, int id);
 /* Is capture id a `method` / `public_method` of a name no object has
    (an_name_never_made): CRuby's NameError whatever the receiver is? */
 int cplan_capture_never_made(Compiler *c, int id);
+/* Is the method that `obj.method(:m)` id names gone where it runs, obj an object of class cls that nothing
+   inherits from (an undef or a removal ahead of it leaves the chain none)? */
+int cplan_missing_method(Compiler *c, int id, int cls);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */

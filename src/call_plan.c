@@ -4407,6 +4407,7 @@ static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
 static int cplan_capture_gap(Compiler *c, int id, const CallPlan *mp);
 static int cplan_capture_ctor_unbound(Compiler *c, int id);
+static int capture_absent_hooked(Compiler *c, int cls, int sg);
 static int cplan_arms_have_fns(Compiler *c, int e, int cap);
 /* A bound Method already carries its target. Its arguments are bound by
    the Method adapter, not by the generic call-target argument walk.
@@ -4456,6 +4457,11 @@ CallPlan cplan_method_target_plan(Compiler *c, int id, int mn, int mi) {
   /* (a reader on the capture itself: the capture's own, where it has no target) */
   int mk = capture ? id : mi < 0 && mn >= 0 && mn == recv ? mn : -1;
   int missing = mk >= 0 && mi < 0 ? cplan_missing_instance_class(c, mk) : -1;
+  int mk_recv = mk >= 0 && mi < 0 && missing < 0 ? nt_ref(c->nt, mk, "receiver") : -1;
+  if (mk_recv >= 0) {
+    TyKind rt = repr_as_ty(c, mk_recv);
+    if (ty_is_object(rt) && cplan_missing_method(c, mk, ty_object_class(rt))) missing = ty_object_class(rt);
+  }
   p.absent = missing >= 0 ? CP_ABSENT_INST : mk >= 0 ? (unsigned char)cplan_capture_absent(c, mk, mi) : 0;
   if (p.absent && mi < 0) p.owner_ci = (short)(missing >= 0 ? missing : cm_capture_class(c, mk, NULL));
   if (mk >= 0 && mi < 0 && !p.absent && cplan_main_capture_absent(c, mk)) p.absent = CP_ABSENT_MAIN;
@@ -7004,8 +7010,14 @@ static int instance_removal_before(Compiler *c, int site, int cls, const char *n
   int framed = elab_plan_enter(c, site);
   LoadPoint p = elab_point_of(c, site);
   const LrDef *stop = NULL;
+  /* (a block with no point of its own runs no earlier than the statement that makes it) */
+  int made = p.region < 0 && !elab_in_method_body(c, site);
+  if (made) p = elab_point_from(c, site);
   if (p.region >= 0) {
-    if (!elab_in_unplaced_block(c, site)) stop = elab_instance_removal_at(c, cls, name, p);
+    stop = elab_instance_removal_at(c, cls, name, p);
+    /* (in a block that may run later, one no version of the name comes after, by a definition or a mixin) */
+    if (stop && (made || elab_in_unplaced_block(c, site) || (capture && elab_in_kept_block(c, site))) &&
+        (elab_method_recorded_after(c, cls, name, p) || elab_mixin_brings_after(c, cls, name, stop, p))) stop = NULL;
   }
   /* A method cannot run before its definition. Require the same stop
      then and at the end of loading, with no intervening version. */
@@ -7017,7 +7029,7 @@ static int instance_removal_before(Compiler *c, int site, int cls, const char *n
       stop = at_def;
   }
   if (capture && stop) {
-    if (elab_in_kept_block(c, site) || !elab_instance_missing_at(c, cls, name, site)) stop = NULL;
+    if ((p.region < 0 && elab_in_kept_block(c, site)) || !elab_instance_missing_at(c, cls, name, site)) stop = NULL;
   }
   int kind = stop ? stop->kind : -1;
   if (framed) elab_plan_leave(c);
@@ -8843,6 +8855,8 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   int nc = ver_chain_count(c, rcls, sg, name, &first_def, &body, &cl);
   int symbol_callback = symbol_conversion_implies(c, id, rcls, name, flags);
   int late = (cl == 2 || body || symbol_callback) && !ct_capture_keeps_table(c, id, rcls, sg, name, flags, 1);
+  /* (a call may meet none after a remove_method too, which has no arm of its own: the entry's else arm answers it) */
+  int removed = !late && nc > 1 && ver_chain_slot(c, rcls, sg, name)->removed && !ct_capture_keeps_table(c, id, rcls, sg, name, flags, 1);
   /* A boxed class may have just one singleton def and still inherit a
      root method when captured. Only the forwarding wrapper (bam_sym)
      has a root arm to fall through to. */
@@ -8947,11 +8961,13 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (vi < 0 && (flags & CT_CAPTURE) && d && d->kind == LR_DEF && rcls >= 0) vi = comp_shadowed_body(c, rcls, sg, d->node, &dc);
   }
   /* (not an undef's, unless a body's remove/undef that ran before p; nor on a class no call can run on yet) */
-  else if (at == ELAB_NO) none = late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE))) && elab_class_live_at(c, rcls, on_class, p);
+  else if (at == ELAB_NO)
+    none = ((late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)))) || (removed && (!d || d->kind == LR_REMOVE))) &&
+           elab_class_live_at(c, rcls, on_class, p);
   else if (m.win == ELAB_YES) {
     n = m.n;
     for (int k = 0; k < n && k < VER_MAX_ARMS; k++) {
-      none |= late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE);
+      none |= (late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE)) || (removed && !ds[k]);
       met |= ds[k] && ds[k]->kind != LR_UNDEF && ds[k]->kind != LR_REMOVE;
     }
     /* (a class method undef'd or removed at load, in a window whose one version is none: the body runs once it has
@@ -9027,7 +9043,8 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
        dynamic send's arm) whose window spans versions asks the entry the
        build makes for such a call, of the face the call binds
        (ct_vis_flags: also where this ask only reads the tables) */
-    else if (many && own < 0 && !(flags & CT_IMPLIED) && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey)
+    /* (nor one that found an entry with no function: asked at first as a call that meets none, past a removal) */
+    else if (many && (own < 0 || (removed && c->ver_entries[own].absent == 1 && c->ver_entries[own].scope < 0)) && !(flags & CT_IMPLIED) && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey)
       /* (a capture's with its own flag, which takes the name as it is: `o.method(:m)` enforces nothing of m, and its
          lookup asks the entry of no face) */
       ver_absent_note(c, rcls, sg, name, mi, ar, 0, 1, ct_call_face(c, id, rcls, sg, name, ct_vis_flags(c, id, name, flags & CT_CAPTURE), 0));
@@ -10083,7 +10100,13 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
                (is_method_defined_query(rn) && elab_method_versions(c, qm) > 0))) return;
   int r = nt_ref(nt, id, "receiver");
   PresAsk a = { id, is_respond_to_name(rn), fn, arg, 1 };
-  if (is_respond_to_name(rn)) ct_version_classes(c, id, qm, pres_ask_one, &a);
+  if (is_respond_to_name(rn)) {
+    ct_version_classes(c, id, qm, pres_ask_one, &a);
+    /* (...and those an object with a singleton class has before it gets one: cplan_slot_may_hold) */
+    TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
+    for (int k = ty_is_object(rt) ? ty_object_class(rt) : -1; k >= 0 && c->classes[k].is_singleton_of; )
+      if ((k = c->classes[k].parent) >= 0) pres_ask_one(c, id, qm, k, 0, &a);
+  }
   else if (is_method_defined_query(rn)) md_query_classes(c, id, r, rn, qm, fn, arg);
 }
 /* ...each such reader's of the program (written: in a scope the C writes, scope_written) */
@@ -16812,6 +16835,17 @@ int cplan_missing_instance_class(Compiler *c, int id) {
   return ci >= 0 && instance_removed(c, id, ci, sym) ? ci : -1;
 }
 
+/* See call_plan.h. */
+int cplan_missing_method(Compiler *c, int id, int cls) {
+  int nd = 0, argc;
+  if (cls < 0 || cls >= c->nclasses || !nt_name_is(c->nt, id, SYM_METHOD) || nt_ref(c->nt, id, "receiver") < 0) return 0;
+  const char *sym = method_sym_arg(c, id);
+  nt_call_args(c->nt, id, &argc);
+  if (!sym || argc != 1 || !elab_method_may_be_hidden(c, sym, 1)) return 0;
+  if (comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].is_singleton_of) return 0;
+  comp_descendants(c, cls, &nd);
+  return !nd && !method_user_override_recv(c, id) && !capture_absent_hooked(c, cls, 0) && instance_removed(c, id, cls, sym);
+}
 /* See call_plan.h. */
 int cplan_capture_recv_class(Compiler *c, int id, int *read) {
   int recv = nt_ref(c->nt, id, "receiver"), nd = 0, k;
@@ -28517,7 +28551,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name))) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
-       (!sg && (vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
+       (!sg && (removed || vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
         !builtin_instance_name_known(name)) ||
        /* (Object's chain, a top-level def's where a mixin of Object has the name too (ct_top_chain), for a name no
           builtin answers: past its versions, what main's chain finds, none) */
@@ -35007,7 +35041,16 @@ static int ver_late_make(Compiler *c) {
   for (int i = 0; i < c->nver_late; i++) {
     const struct VerLate *l = &c->ver_late[i];
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, l->cls, l->sg, l->name, l->ar, l->face), absent = 0, e, mm = 0, finds = VER_FINDS_NONE;
-    if ((i && !ver_late_cmp(l - 1, l)) || (ix >= 0 && c->ver_entries[ix].absent)) continue;
+    int bare = l->span && ix >= 0 && c->ver_entries[ix].absent == 1 && c->ver_entries[ix].scope < 0;   /* (its calls' none made no entry) */
+    if ((i && !ver_late_cmp(l - 1, l)) || (ix >= 0 && c->ver_entries[ix].absent && !bare)) continue;
+    if (bare) {
+      if ((e = ver_entry_make(c, 0, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, 1, l->face, NULL, &finds, NULL, -1)) < 0) continue;
+      c->ver_entries[ix].scope = e;
+      c->ver_entries[ix].finds = finds;
+      c->ver_scope_face_n = -1;
+      made = 1;
+      continue;
+    }
     if (l->span) {   /* (the build's entry for a call that spans versions, of its face, unless the key's others made one) */
       if (ix < 0 && !(i && !ver_late_key_cmp(l - 1, l)) && (e = ver_entry_make(c, 0, l->cls, l->cls, l->sg, l->name, l->mi, l->ar, 1, l->face, NULL, &finds, NULL, -1)) >= 0) {
         ver_entry_add(c, c->scopes[e].name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, l->cls, l->sg, l->ar, e, .finds = finds, .face = l->face });
@@ -35340,7 +35383,9 @@ int cplan_attr_writer_field(Compiler *c, int call, int arc, const char *base, co
   if (defc) *defc = awins ? wml.def_class : -1;
   int dc = awins ? wml.def_class : -1;
   if (awins && cplan_method_target(c, call, arc, name, 0, &ml) >= 0) {
-    for (int k = arc; k >= 0; k = c->classes[k].parent) {
+    /* (an accessor made a method of its own is that target, or is gone where the call runs) */
+    if (dc >= 0 && elab_attr_replaced(c, dc, 0, name)) awins = 0;
+    for (int k = awins ? arc : -1; k >= 0; k = c->classes[k].parent) {
       if (k == ml.def_class) { awins = 0; break; }
       if (k == dc) { awins = 1; break; }
     }

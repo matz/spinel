@@ -1,0 +1,33 @@
+[Zlib::Inflate, Zlib::ZStream, Object]
+[Zlib::Deflate, Zlib::ZStream, Object]
+[Zlib::GzipReader, Zlib::GzipFile, Object]
+[Zlib::GzipWriter, Zlib::GzipFile, Object]
+Zlib::Error
+allocator undefined for Zlib::ZStream
+allocator undefined for Zlib::GzipFile
+["stream", "stream", "file", "file", "error"]
+#<Zlib::GzipFile::Error: x>
+true
+["line1", "line2", "line3"]
+["line1\n", "line2\n", "line3"]
+"line1\n"
+["line1\n", "line2\n"]
+["0line1\n", "1line2\n", "2line3"]
+["line2\n"]
+"line2\n"
+true
+3
+["line1\n", "line2\n", "line3"]
+"line3"
+[["line1\n", "line2\n"], ["line3"]]
+["line1"]
+[6, 6, 5]
+"line1\nline2\nline3"
+"line1\nline2\nline3"
+[["line1\n", 1], ["line2\n", 2], ["line3", 3]]
+"line1\n"
+"line2\n"
+2
+["line3"]
+[]
+true

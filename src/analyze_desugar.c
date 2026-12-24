@@ -8432,7 +8432,8 @@ int desugar_kernel_fn_aliases(Compiler *c) {
 /* The block call n passes: -1 where it passes none, as `&nil` does */
 static int cvb_block_of(const NodeTable *nt, int n) {
   int b = nt_ref(nt, n, "block");
-  return b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, b, "expression")) == NK_NilNode ? -1 : b;
+  int e = b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode ? nt_paren_single(nt, nt_ref(nt, b, "expression")) : -1;
+  return e >= 0 && nt_kind(nt, e) == NK_NilNode ? -1 : b;
 }
 /* st is `-> { ... }.call` or `proc { ... }.call` (lambda { }) whose body cvb_scan accepts: the block, else -1;
    *lam is the lambda literal, or -1 for a proc. */
@@ -8531,6 +8532,8 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) { *call_par = par; return n; }
   switch (nt_kind(nt, n)) {
     case NK_CallNode:
+      /* (`nil&.foo(-> { private }.call)` runs no argument) */
+      if (nt_safe_nav(nt, n) && nt_kind(nt, nt_paren_single(nt, nt_ref(nt, n, "receiver"))) == NK_NilNode) return -1;
       /* (a call with a block runs its receiver and arguments first, once, in order: `(-> { private }.call).tap { }`;
          its block is no operand) */
       if (nt_ref(nt, n, "block") >= 0) {
@@ -65593,7 +65596,7 @@ static int bsv_const_calls(Compiler *c, int x) {
       NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
       const char *nm = ak == NK_SymbolNode || ak == NK_StringNode ? sym_or_str_literal(nt, av[0]) : NULL;
       if (!nm) return 1;
-      for (int p = x; p >= 0; p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_ref(nt, p, "parent") : -1)
+      for (int p = x; p >= 0; p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_paren_single(nt, nt_ref(nt, p, "parent")) : -1)
         if (hd_named(nt, p, nm)) return 1;
     }
   return 0;

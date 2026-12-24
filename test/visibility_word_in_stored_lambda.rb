@@ -121,6 +121,16 @@ class J3
   -> { private }.call(&nil)
   def e = 1
 end
+class J5
+  l = -> { private }
+  l.call(&(nil))
+  def e = 1
+end
+# (an argument that does not run)
+class J6
+  nil&.unused(-> { private }.call(&nil))
+  def e = 1
+end
 # (a constant with another name is written by a call)
 class J4
   L = -> { private }
@@ -128,4 +138,4 @@ class J4
   def e = 1
 end
 Object.const_set(:Unrelated, 1)
-p [I5, J1, J2, J3, J4].map { |k| [k.public_instance_methods(false), k.protected_instance_methods(false), k.private_instance_methods(false)] }
+p [I5, J1, J2, J3, J4, J5, J6].map { |k| [k.public_instance_methods(false), k.protected_instance_methods(false), k.private_instance_methods(false)] }

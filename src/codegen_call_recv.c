@@ -13961,6 +13961,8 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       int ft = ++g_tmp;
       char utc_ck[48] = "";
       if (!sp_streq(name, "localtime")) snprintf(utc_ck, sizeof utc_ck, " && _t%d->is_utc != 1", ft);
+      /* (localtime on one already local changes nothing either) */
+      else if (argc == 0) snprintf(utc_ck, sizeof utc_ck, " && _t%d->is_utc != 0", ft);
       buf_printf(b, "({ sp_Time *_t%d = %s; if (sp_gc_is_frozen((void *)_t%d)%s) sp_raise_cls(\"FrozenError\", "
                     "sp_str_concat((&(\"\\xff\" \"can't modify frozen %s: \")[1]), sp_Time_inspect(_t%d))); ",
                  ft, r, ft, utc_ck, rn ? rn : "Time", ft);

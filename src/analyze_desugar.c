@@ -21801,7 +21801,8 @@ int desugar_splat_to_a(Compiler *c) {
     /* A MatchData spreads its to_a, the whole match and then each group,
        into any call, proc, yield or `new`; one that is nil (no match)
        spreads nothing, so the call is `md&.to_a` */
-    int md = t == TY_MATCHDATA && !g_infer_optimistic;
+    /* A Time, or an instance of a subclass, spreads its to_a as well; a nil one nothing */
+    int md = (t == TY_MATCHDATA || t == TY_TIME || comp_ty_is_timesub(c, t)) && !g_infer_optimistic;
     if (md) ;
     else if ((t == TY_RANGE || t == TY_STR_RANGE || t == TY_ENUMERATOR) && !g_infer_optimistic &&
         splat_feeds_user_method(c, id)) ;

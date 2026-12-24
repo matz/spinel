@@ -15156,6 +15156,16 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           return 1;
         }
       }
+      /* ...and an ENDLESS one has no end to start from */
+      if (arm->op == RNG_REV_EACH && block >= 0) {
+        int re9 = range_lit_node(c, recv);
+        if (re9 >= 0 && nt_ref(nt, re9, "left") >= 0 && nt_ref(nt, re9, "right") < 0) {
+          int tr9 = ++g_tmp;
+          buf_printf(b, "({ sp_Range _t%d = ", tr9); emit_expr(c, recv, b);
+          buf_printf(b, "; sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); _t%d; })", tr9);
+          return 1;
+        }
+      }
       /* endless literal: size is infinite; take/first(n) count from the start
          (an endless range cannot materialize) */
       {

@@ -9591,6 +9591,13 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       const char *key;
       LocalVar *cv = const_set_slot(c, id, cs_qm, &key) == CS_SLOT ? comp_const(c, key) : NULL;
       if (cv && cv->type != TY_UNKNOWN) { *out = cv->type; return 1; }
+      /* a name only the run gives raises NotImplementedError after its
+         operands, and is the value otherwise (emit_const_set's arm): typed
+         as it, a yield that reads it boxes it as its other answers */
+      if (!cs_qm && cs_ak != NK_SplatNode && (rt == TY_CLASS || nt_is_const_ref_kind(nt_kind(nt, recv)))) {
+        *out = infer_type(c, argv[1]);
+        return 1;
+      }
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
     if (sp_streq(name, "class_variables") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }

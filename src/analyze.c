@@ -11042,6 +11042,18 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
 
 enum { BAM_NREADERS = 9 };
 
+/* `K.method(:equal?)`: a Method of one of Object's methods taken on a class value, a name no class or module of
+   the program defines (an instance's or a class's own), nor its own reflection of the class (bam_class_value_reflects) */
+static int bam_class_value_object_method(Compiler *c, int id) {
+  static const char *const names[] = { "equal?", "eql?", "==", "!=", "!", "instance_of?", "is_a?", "kind_of?",
+                                       "nil?", "itself", "frozen?", "respond_to?", "instance_variable_get",
+                                       "instance_variable_defined?", "instance_variables", "singleton_methods", NULL };
+  const char *sym = method_sym_arg(c, id);
+  int hit = 0;
+  for (int i = 0; sym && names[i] && !hit; i++) hit = sp_streq(sym, names[i]);
+  return hit && !cplan_any_cmethod_at(c, -1, sym) && !an_user_defines_method(c, sym);
+}
+
 /* `C.method(:name)`: a Method of one of a class value's own readers, where the program gives the class no
    class method of the name. The class has no C function to bind, so the capture takes the wrapper a boxed
    receiver's does, one for the reader whatever the site. The reader's place in the list, from 1, else 0. */
@@ -11169,6 +11181,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
         (reader_of[q] = bam_class_value_reflects(c, id, r)))
       rt_of[q] = TY_POLY;
+    /* (and one of Object's own methods every class and module answers, `M.method(:equal?)`, where the program
+       defines no method of the name: the boxed receiver's wrapper, which takes the sites' arguments) */
+    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_class_value_object_method(c, id))
+      rt_of[q] = TY_POLY;
     /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
        Method would bind no function at all. Nothing but the Method holds
        the literal, so what it holds arrives through the wrapper: it stays
@@ -11284,6 +11300,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!"))) {
         own_def = cplan_builtin_reopen_def(c, id, icls, sym, NULL) >= 0;
         if (!own_def) { if (sp_streq(sym, "!")) unop = 1; else binop = 1; }
+      }
+      /* (and on any other receiver, `true.method(:!)`, where no class of the program defines the name) */
+      else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
+               !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) {
+        if (sp_streq(sym, "!")) unop = 1; else binop = 1;
       }
       if (!binop && !unop && !own_def) continue;
     }

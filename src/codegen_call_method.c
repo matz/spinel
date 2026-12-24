@@ -2530,6 +2530,12 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
     emit_method_owner_class(c, mn, root, 0, b);
     buf_puts(b, "; break;");
   }
+  /* (one of Object's methods every class answers, the program's none: its builtin owner, BasicObject's equal?) */
+  else if (builtin_method_owner("Class", sym)) {
+    buf_printf(b, " default: _o%d = ", to);
+    emit_builtin_class_value(c, builtin_method_owner("Class", sym), b);
+    buf_puts(b, "; break;");
+  }
   else {
     buf_puts(b, " default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for class '%s'\", ");
     emit_str_literal(b, sym);
@@ -4909,7 +4915,13 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       free(rv.p);
       buf_puts(b, "(void *)NULL");
     }
-    else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+    /* (a scalar's value through uintptr_t: a computed true's int, `Object.const_defined?(:X)`, is no constant C
+       takes as a pointer without a warning) */
+    else if (recv >= 0) {
+      TyKind st = repr_as_ty(c, recv);
+      int scalar = repr_of(c, recv).kind == RK_SCALAR && (st == TY_BOOL || st == TY_INT || st == TY_SYMBOL);
+      buf_puts(b, scalar ? "(void *)(uintptr_t)(" : "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")");
+    }
     /* (on main, Object's method binds main: ML_OBJECT, method_obj_lookup) */
     /* (and a top level def's, taken where self is main: its #receiver is main) */
     else if ((self_bound || (mi >= 0 && c->scopes[mi].class_id < 0 && !c->scopes[mi].is_cmethod)) &&

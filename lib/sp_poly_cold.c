@@ -11811,8 +11811,12 @@ void sp_poly_warn_line(sp_RbVal v, sp_File *f) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     /* rooted while its elements render, as sp_poly_warn_text roots it */
     SP_GC_ROOT_RBVAL(v);
+    /* an Array inside itself is "[...]", as in sp_File_puts_val */
+    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_write_bytes(f ? f : sp_io_stderr(), SPL("[...]\n"), 6); return; }
+    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
     sp_int n = sp_poly_arr_len(v);
     for (sp_int i = 0; i < n; i++) sp_poly_warn_line(sp_poly_each_elem(v, i), f);
+    sp_poly_recur_pop(pmark);
     return;
   }
   const char *s = sp_poly_to_s(v);
@@ -15119,10 +15123,14 @@ sp_PolyArray *sp_poly_zip_none(sp_RbVal a) {
 const char *sp_poly_warn_text(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     SP_GC_ROOT_RBVAL(v);
+    /* (as in sp_poly_warn_line) */
+    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) return SPL("[...]\n");
+    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
     const char *acc = sp_str_empty;
     SP_GC_ROOT_STR(acc);
     sp_int n = sp_poly_arr_len(v);
     for (sp_int i = 0; i < n; i++) acc = sp_str_concat(acc, sp_poly_warn_text(sp_poly_each_elem(v, i)));
+    sp_poly_recur_pop(pmark);
     return acc;
   }
   SP_GC_ROOT_RBVAL(v);

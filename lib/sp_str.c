@@ -2308,7 +2308,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr");
   sp_str_tr_hit = 0;
-  if (!from || !to) return sp_str_one_answer(s);
+  if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   /* a BINARY replacement with high bytes makes the result BINARY, its bytes
      written as they are, where the receiver is 7-bit (CRuby's rb_enc_check;
      a receiver with UTF-8 characters is incompatible) */
@@ -2428,7 +2428,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr_s");
   sp_str_tr_hit = 0;
-  if (!from || !to) return sp_str_one_answer(s);
+  if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   int bin = sp_str_is_binary(s);
   size_t fbl = sp_str_byte_len(from);
   int negate = (fbl > 1 && from[0] == '^');
@@ -2655,7 +2655,7 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
 const char *sp_str_delete(const char *s, const char *chars) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(chars);
   if (!s) sp_nil_recv("delete");
-  if (!chars) return sp_str_one_answer(s);
+  if (!chars) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   return sp_str_delete_n(s, &chars, 1);
 }
 const char *sp_str_squeeze(const char *s) {
@@ -2809,7 +2809,7 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
 const char *sp_str_squeeze_chars(const char *s, const char *cs) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(cs);
   if (!s) sp_nil_recv("squeeze");
-  if (!cs) return sp_str_squeeze(s);
+  if (!cs) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   return sp_str_squeeze_n(s, &cs, 1);
 }
 static const char *sp_str_strip_sets(const char *s, const char **chars, sp_int n, int mode) {
@@ -3053,7 +3053,8 @@ static const char *sp_str_justify_pad(const char *s, sp_int width, const char *p
   SP_GC_ROOT_STR(s);
   SP_GC_ROOT_STR(pad);
   if (!s) sp_nil_recv(method);
-  size_t pad_len = pad ? sp_str_byte_len(pad) : 0;
+  if (!pad) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
+  size_t pad_len = sp_str_byte_len(pad);
   if (!pad_len) sp_raise_cls("ArgumentError", "zero width padding");
   sp_str_check_compatible_encoding(s, pad);
   size_t len = sp_str_byte_len(s);

@@ -736,8 +736,8 @@ no_gsub_enum:
         buf_printf(&mb, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], &mb);
         buf_puts(&mb, "; ");
         if (!recv_never_nil(c, recv)) { nil_recv_check(name, tr, &mb); buf_puts(&mb, " "); }
-        buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0), _t%d, _t%d); })",
-                   mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, ts, tr, tp);
+        buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0), _t%d, _t%d); })",
+                   mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, tr, tp);
         if (mp && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, mb.p, b);
         else if (mp) buf_puts(b, mb.p);
         else emit_matchdata_as_call(c, id, mb.p, b);
@@ -753,13 +753,13 @@ no_gsub_enum:
         /* (match? with a receiver that can be nil holds it and tests it once
            the pattern has run, ahead of the compile: nil's NoMethodError, not
            the pattern's RegexpError) */
-        int tr = mp && !recv_never_nil(c, recv) ? ++g_tmp : 0;
+        int tr = !recv_never_nil(c, recv) && (mp || nt_kind(nt, argv[0]) != NK_StringNode) ? ++g_tmp : 0;
         if (tr) { buf_printf(b, "({ const char *_t%d = ", tr); emit_expr(c, recv, b); buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tr); }
         buf_printf(b, "({ const char *_t%d = ", ts); emit_str_expr(c, argv[0], b);
         buf_puts(b, "; ");
-        if (tr) { nil_recv_check("match?", tr, b); buf_puts(b, " "); }
-        buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0); ",
-                   ts, ts, ts, ts);
+        if (tr) { nil_recv_check(mp ? "match?" : "match", tr, b); buf_puts(b, " "); }
+        buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0); ",
+                   ts, ts, ts);
         buf_printf(b, "%s(_t%dp, ", fn, ts);
         if (tr) buf_printf(b, "_t%d); }); })", tr);
         else { emit_expr(c, recv, b); buf_puts(b, "); })"); }

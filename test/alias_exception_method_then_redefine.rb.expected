@@ -1,0 +1,21 @@
+[m] arg
+arg
+[i] #<My: arg>
+#<My: arg>
+:none
+nil
+["none"]
+nil
+[d] [m] arg (My)
+"[d] \e[1m[m] arg (\e[1;4mMy\e[m\e[1m)\e[m"
+[sub] [m] s
+[d] [sub] [m] s (Sub)
+[m] t
+[d] [m] t (My)
+u
+u (RuntimeError)
+<x>
+x
+<raised>
+later def
+only

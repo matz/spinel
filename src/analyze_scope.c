@@ -12606,15 +12606,49 @@ static int mixin_cond_once_top(Compiler *c, int node, int root) {
   }
   return -1;
 }
-/* Does the class or module statement `node` run once: a statement of the top level, or of a class or module body
-   that does? */
-static int mixin_cond_nested_once(Compiler *c, int node, int root) {
+/* Is there a call of `prepend` under `node`? */
+static int mixin_cond_prepends(const NodeTable *nt, int node, int depth) {
+  if (node < 0 || depth > 200) return 0;
+  const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (nm && sp_streq(nm, "prepend")) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (mixin_cond_prepends(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+/* Do two statements of class ci mix one module in? */
+static int mixin_pair_cmp(const void *a, const void *b) {
+  const int *x = a, *y = b;
+  return x[0] != y[0] ? x[0] - y[0] : x[1] - y[1];
+}
+static int mixin_cond_remixes(Compiler *c, int ci) {
+  int nmx = 0, n = 0, hit = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+  if (nmx < 2) return 0;
+  int (*v)[2] = sp_xmalloc(sizeof *v * (size_t)nmx);
+  for (int i = 0; i < nmx; i++) {
+    int mod = elab_mixin_module(c, &mx[i]);
+    if (mod >= 0) v[n][0] = mod, v[n][1] = mx[i].node, n++;
+  }
+  qsort(v, (size_t)n, sizeof *v, mixin_pair_cmp);
+  for (int i = 1; i < n && !hit; i++) hit = v[i][0] == v[i - 1][0] && v[i][1] != v[i - 1][1];
+  free(v);
+  return hit;
+}
+/* Does the class or module statement `node` of class ci run once: a statement of the top level, or of a class or
+   module body that does? */
+static int mixin_cond_nested_once(Compiler *c, int ci, int node, int root) {
   const int *par = comp_parent_map(c);
+  int branched = 0;
   for (int n = node, d = 0; n >= 0 && d < 64; n = par[n], d++) {
-    if (par[n] == root) return 1;
+    /* (a body under a top-level condition is left as it was where it prepends, as a subclass's super there would
+       raise a plain call's message, or where the class mixes a module in twice, as the guards of the two lose one) */
+    if (par[n] == root) return !branched || (!mixin_cond_prepends(c->nt, node, 0) && !mixin_cond_remixes(c, ci));
     if (par[n] < 0) return 0;
     NodeKind k = nt_kind(c->nt, par[n]);
-    if (k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode) return 0;
+    if (k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode && k != NK_IfNode && k != NK_UnlessNode &&
+        k != NK_ElseNode && k != NK_CaseNode && k != NK_WhenNode) return 0;
+    branched |= k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode;
   }
   return 0;
 }
@@ -12625,7 +12659,7 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
     if (f < 0) return -1;
-    if (mixin_cond_nested_once(c, ob[k].node, prog_root_stmts(c, f))) return ob[k].node;
+    if (mixin_cond_nested_once(c, ci, ob[k].node, prog_root_stmts(c, f))) return ob[k].node;
     NodeKind wk = nt_kind(c->nt, ob[k].node);
     return c->classes[ci].is_anon_struct && comp_is_local_write(wk) &&
            mixin_cond_once_top(c, ob[k].node, prog_root_stmts(c, f)) >= 0 ? ob[k].node : -1;

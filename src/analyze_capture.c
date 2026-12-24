@@ -647,6 +647,14 @@ int a_call_lifts_block(Compiler *c, int id) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
         int bargs = nt_ref(nt, id, "arguments"), bn2 = 0;
         if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
+        /* the builtin arm of a dispatch over the program's methods of the name hands a Hash's fetch, and
+           an Enumerable's sum, the block as a proc (emit_poly_default_blk_arm), whether or not a program
+           method takes one */
+        if (nt_ref(nt, id, "block") >= 0 && bn2 == 1 && (sp_streq(name, "fetch") || is_sum_name(name))) {
+          int npc = 0;
+          comp_poly_candidates(c, name, &npc);
+          if (npc > 0) return 1;
+        }
         int prearm = bn2 == 0 && poly_blk_prearm_name(name);
         int nim = -1;
         const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;

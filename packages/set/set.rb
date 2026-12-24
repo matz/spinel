@@ -732,7 +732,7 @@ class Set
   # `x.to_set`): one with no Enumerable behind it has no to_set at all, the
   # NoMethodError CRuby raises, where Set.new said "value must be enumerable".
   def self.__sp_to_set(x, &blk)
-    unless x.is_a?(Enumerable)
+    unless x.is_a?(Enumerable) || Struct === x
       d = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : "an instance of #{x.class}"
       raise NoMethodError.new("undefined method 'to_set' for #{d}", :to_set, receiver: x)
     end
@@ -741,6 +741,12 @@ class Set
       raise TypeError, "can't iterate from NilClass" if x.begin.equal?(nil)
     end
     new(x, &blk)
+  end
+
+  # `x&.to_set`, which is nil for a nil x.
+  def self.__sp_to_set_nav(x, &blk)
+    return nil if x.nil?
+    __sp_to_set(x, &blk)
   end
 
   # The combining ops reject a non-enumerable operand with ArgumentError rather

@@ -560,7 +560,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     else if (L->from[i] == ARG_KWH)
       emit_arg_or_default(c, m, i, kwh, b);
     else {
-      int kv = kwh >= 0 && !kw_merged ? kwh_lookup(nt, kwh, m->pnames[i]) : -1;
+      /* (a positional parameter may share a keyword's name, `def m(mode = nil, **opts)`: the keyword is not its) */
+      int kv = kwh >= 0 && !kw_merged && callee_has_kwarg(c, m, m->pnames[i]) ? kwh_lookup(nt, kwh, m->pnames[i]) : -1;
       /* No literal key for this keyword param, but a `**hash` was splatted:
          extract it by name from the materialized hash (falls back to the
          param default when the key is absent). */
@@ -3463,6 +3464,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
               (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||
               cplan_nil(c, bd3[bn3 - 1]) == CN_ANSWER || cplan_nil(c, bd3[bn3 - 1]) == CN_PROGRAM ||
               output_tail_drops_block(c, bd3[bn3 - 1]))) ||
+            (!ty_is_nil_void_or_unknown(repr_as_ty(c, bd3[bn3 - 1])) && upl_call_site(c, bd3[bn3 - 1])) ||
             ivar_write_tail_marked(c, bd3[bn3 - 1]))) {
     /* a tail call answering its oint, read as the statement expression's
        value in the plain form: emitted as the value, not as a statement
@@ -3472,7 +3474,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
        same, its statement form being the guard around a call whose value is
        dropped, and so is a callable handed to the enumerable driver on a
        boxed receiver (`t { a.map(&pr) }`, iter_fwd_proc_to_driver) when the
-       callable is never nil */
+       callable is never nil; and a call that records its site for a
+       warn(uplevel:) below it, whose statement form is a C block */
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
     for (int k3 = 0; k3 < bn3 - 1; k3++) {
       if (rd_lbl && k3 == rd_head) buf_printf(b, "_redo_%d: ; ", rd_lbl);
@@ -5045,7 +5048,7 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
   }
   if (ok && as_value) {
     buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); (", t, rb.p ? rb.p : "sp_box_nil()", t);
-    emit_penum_kind_test(b, t);
+    emit_penum_kind_test(c, id, nt_str(c->nt, id, "name"), b, t);
     emit_arysub_own_name_exclusions(c, id, nt_str(c->nt, id, "name"), b, t);
     buf_printf(b, ") ? %s : ({ %s %s; }); })", ib.p ? ib.p : "sp_box_nil()", dp.p ? dp.p : "",
                db.p ? db.p : "sp_box_nil()");
@@ -5054,7 +5057,7 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
     emit_indent(b, indent); buf_puts(b, "{\n");
     emit_indent(b, indent + 1);
     emit_root_rbval(b, t, rb.p, "\n");
-    emit_indent(b, indent + 1); buf_puts(b, "if ("); emit_penum_kind_test(b, t);
+    emit_indent(b, indent + 1); buf_puts(b, "if ("); emit_penum_kind_test(c, id, nt_str(c->nt, id, "name"), b, t);
     emit_arysub_own_name_exclusions(c, id, nt_str(c->nt, id, "name"), b, t);
     buf_puts(b, ") {\n");
     buf_puts(b, ib.p ? ib.p : "");

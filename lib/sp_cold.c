@@ -491,9 +491,8 @@ const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_pa
   if (n < 0) {
     int e = errno;
     free(buf);
-    sp_raise_cls(e == ENOENT ? "Errno::ENOENT" :
-                 e == EINVAL ? "Errno::EINVAL" : "SystemCallError",
-                 sp_sprintf("%s @ readlink - %s", strerror(e), path ? path : ""));
+    errno = e;
+    sp_file_raise_errno("rb_readlink", path ? path : "");
     return "";
   }
   char *out = sp_str_alloc((size_t)n + 1);
@@ -1456,6 +1455,15 @@ const char *sp_file_join(const char **parts, int n) {
 }
 
 sp_StrArray *sp_file_readlines_sep(const char *path, const char *sep, sp_bool chomp);
+extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
+/* The end of a getline walk: buf and fp go, and a read that failed (the path
+   is a directory) raises, as CRuby's fill of the buffer does. */
+static void sp_file_lines_done(FILE *fp, char *buf, const char *path) {
+  int e = ferror(fp) ? errno : 0, fd = fileno(fp);
+  free(buf);
+  fclose(fp);
+  if (e) sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s @ io_fillbuf - fd:%d %s", strerror(e), fd, path ? path : ""));
+}
 FILE *sp_fopen_waits(const char *path, const char *mode);   /* (below, beside File.open) */
 sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 0);   /* an assigned `$/` */
@@ -1476,8 +1484,7 @@ sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_
     if (sp_enc_default_ext_bin) sp_str_mark_binary(_r);
     sp_StrArray_push_e(a, sp_String_new_shared(_r));
   }
-  free(_buf);
-  fclose(_fp);
+  sp_file_lines_done(_fp, _buf, path);
   return a;
 }
 
@@ -1501,8 +1508,7 @@ sp_StrArray *sp_file_readlines_chomp(const char *path) {SP_GC_ROOT_STR(path); sp
     if (sp_enc_default_ext_bin) sp_str_mark_binary(_r);
     sp_StrArray_push_e(a, sp_String_new_shared(_r));
   }
-  free(_buf);
-  fclose(_fp);
+  sp_file_lines_done(_fp, _buf, path);
   return a;
 }
 
@@ -1763,12 +1769,10 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
 const char *sp_file_read(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *f = sp_fopen_waits(path, "r");
   if (!f) {
-    int e = errno;
-    if (e == EISDIR) {
+    if (errno == EISDIR) {
       sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ io_fread - %s", path));
     }
-    sp_raise_cls(e == ENOENT ? "Errno::ENOENT" : e == EACCES ? "Errno::EACCES" : "RuntimeError",
-                 sp_sprintf("%s @ rb_sysopen - %s", strerror(e), path));
+    sp_file_raise_errno("rb_sysopen", path);
     return &("\xff" "")[1];
   }
   int e = 0;
@@ -1936,7 +1940,6 @@ static const struct { const char *name; int id; } sp_rlimit_names[] = {
 
 extern sp_Bigint *sp_bigint_new_u64(uint64_t v);
 extern int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out);
-extern const char *sp_errno_class_name(int e);
 static int sp_rlimit_lookup(const char *name, int *id);
 static void sp_rlimit_name_nul(sp_RbVal v, const char *name);
 
@@ -2256,8 +2259,7 @@ sp_IntArray *sp_file_binread_bytes(const char *path) {SP_GC_ROOT_STR(path); sp_f
   FILE *f = sp_fopen_waits(path, "rb");
   sp_IntArray *a = sp_IntArray_new();
   if (!f) {
-    sp_raise_cls(errno == ENOENT ? "Errno::ENOENT" : errno == EACCES ? "Errno::EACCES" : "RuntimeError",
-                 sp_sprintf("%s @ rb_sysopen - %s", strerror(errno), path));
+    sp_file_raise_errno("rb_sysopen", path);
     return a;
   }
   fseek(f, 0, SEEK_END);
@@ -2802,8 +2804,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   }
   FILE *f = fopen(path, "wb");
   if (!f) {
-    sp_raise_cls(errno == ENOENT ? "Errno::ENOENT" : errno == EACCES ? "Errno::EACCES" : "RuntimeError",
-                 sp_sprintf("%s @ rb_sysopen - %s", strerror(errno), path));
+    sp_file_raise_errno("rb_sysopen", path);
     return 0;
   }
   size_t n = sp_str_byte_len(data);
@@ -2972,7 +2973,7 @@ static sp_StrArray *sp_dir_entries_bin(const char *path, int children, int bin) 
   SP_GC_ROOT_STR(path);
   if (!path) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   DIR *d = opendir(path);
-  if (!d) sp_raise_cls("Errno::ENOENT", sp_sprintf("No such file or directory @ dir_initialize - %s", path));
+  if (!d) sp_file_raise_errno("dir_initialize", path);
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
   struct dirent *e;
@@ -4296,7 +4297,8 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
   if (sp_rbval_is_string(v)) {
     /* an empty String writes nothing, on a closed handle too */
     const char *bytes = sp_rbval_string_bytes(v);
-    if (bytes && sp_str_byte_len(bytes)) { SP_IO_OPEN(f); sp_File_put_byte(f, bytes[0]); }
+    size_t len = bytes ? sp_str_byte_len(bytes) : 0;
+    if (len) { SP_IO_OPEN(f); sp_File_put_char(f, bytes, len); }
     return v;
   }
   SP_IO_OPEN(f);
@@ -4312,8 +4314,7 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
 const char *sp_file_ftype(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   struct stat st;
   if (lstat(path ? path : "", &st) != 0)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_file_s_ftype - %s", path ? path : ""));
+    sp_file_raise_errno("rb_file_s_ftype", path ? path : "");
   if (S_ISREG(st.st_mode)) return (&("\xff" "file")[1]);
   if (S_ISDIR(st.st_mode)) return (&("\xff" "directory")[1]);
   if (S_ISLNK(st.st_mode)) return (&("\xff" "link")[1]);
@@ -4365,8 +4366,7 @@ sp_bool sp_file_identical(const char *a, const char *b) { sp_file_path_nil(a); s
 const char *sp_file_realpath(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   char buf[4096];
   if (!realpath(path ? path : "", buf))
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ realpath_rec - %s", path ? path : ""));
+    sp_file_raise_errno(errno == ENOENT ? "rb_check_realpath_internal" : "realpath_rec", path ? path : "");
   return sp_str_dup_external(buf);
 }
 /* realdirpath resolves every component but the last, so it answers for a name
@@ -4382,8 +4382,7 @@ const char *sp_file_realdirpath(const char *path) { sp_file_path_nil(path);
   else if (slash == p) snprintf(dir, sizeof dir, "/");
   else snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
   if (!realpath(dir, buf))
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ realpath_rec - %s", dir));
+    sp_file_raise_errno("realpath_rec", dir);
   if (!*base || strcmp(base, ".") == 0) return sp_sprintf("%s", buf);
   if (strcmp(buf, "/") == 0) return sp_sprintf("/%s", base);
   return sp_sprintf("%s/%s", buf, base);
@@ -4395,7 +4394,7 @@ sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); retu
 #endif
 sp_int sp_file_chown(const char *path, sp_int uid, sp_int gid) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);  /* -1 leaves that id unchanged; returns the path count (#2987) */
   if (chown(path ? path : "", (uid_t)uid, (gid_t)gid) != 0)
-    sp_raise_cls("Errno::ENOENT", sp_sprintf("No such file or directory - %s", path ? path : ""));
+    sp_file_raise_errno("apply2files", path ? path : "");
   return 1;
 }
 static void sp_file_read_refuse_dir(FILE *fp, const char *path) {
@@ -4406,8 +4405,7 @@ static void sp_file_read_refuse_dir(FILE *fp, const char *path) {
 const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *fp = sp_fopen_waits(path ? path : "", "rb");
   if (!fp)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_sysopen - %s", path ? path : ""));
+    sp_file_raise_errno("rb_sysopen", path ? path : "");
   if (n < 0) {
     fclose(fp);
     sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
@@ -4477,8 +4475,7 @@ const char *sp_file_read_at_o(const char *path, sp_oint n, sp_int off) {
 }
 sp_int sp_file_chmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   if (chmod(path ? path : "", (mode_t)mode) != 0)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ apply2files - %s", path ? path : ""));
+    sp_file_raise_errno("apply2files", path ? path : "");
   return 1;
 }
 sp_int sp_file_truncate(const char *path, sp_int n) {SP_GC_ROOT_STR(path);
@@ -4489,8 +4486,7 @@ sp_int sp_file_truncate(const char *path, sp_int n) {SP_GC_ROOT_STR(path);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
   int fd = open(path ? path : "", O_WRONLY | O_CREAT, 0666);
   if (fd < 0)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_sysopen - %s", path ? path : ""));
+    sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   ssize_t w = pwrite(fd, data ? data : "", n, (off_t)off);
   close(fd);
@@ -4499,8 +4495,7 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
   FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");
   if (!fp)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_sysopen - %s", path ? path : ""));
+    sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   size_t w = fwrite(data ? data : "", 1, n, fp);
   int err = (w < n || ferror(fp)) ? (errno ? errno : EIO) : 0;
@@ -5268,8 +5263,7 @@ sp_Dir *sp_dir_dup_handle(sp_Dir *source) {
 sp_Dir *sp_Dir_new(const char *path) {SP_GC_ROOT_STR(path);
   DIR *dp = opendir(path ? path : "");
   if (!dp)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ dir_initialize - %s", path ? path : ""));
+    sp_file_raise_errno("dir_initialize", path ? path : "");
   sp_Dir *d = (sp_Dir *)sp_gc_alloc(sizeof(sp_Dir), sp_Dir_fin, sp_Dir_scan);
   d->dp = dp;
   d->path = NULL;   /* set below: the sprintf may GC, and the scan reads path */
@@ -5354,9 +5348,10 @@ sp_int sp_Dir_fileno(sp_Dir *d) { SP_DIR_OPEN(d); return (sp_int)dirfd(d->dp); }
 sp_StrArray *sp_dir_entries(const char *path) {SP_GC_ROOT_STR(path); return sp_dir_entries_impl(path, 0); }
 sp_bool sp_dir_empty(const char *path) {SP_GC_ROOT_STR(path);
   struct stat st;
-  if (!path || stat(path, &st) != 0)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_dir_s_empty_p - %s", path ? path : ""));
+  if (!path || stat(path, &st) != 0) {
+    if (path && errno == ENOTDIR) return FALSE;   /* a name below a file is no directory */
+    sp_file_raise_errno("rb_dir_s_empty_p", path ? path : "");
+  }
   if (!S_ISDIR(st.st_mode)) return FALSE;
   DIR *d = opendir(path);
   if (!d) return FALSE;
@@ -6197,11 +6192,9 @@ const char *sp_io_copy_stream_read(sp_File *f) {SP_GC_ROOT(f);
 sp_int sp_io_copy_stream(const char *src, const char *dst) {SP_GC_ROOT_STR(src);SP_GC_ROOT_STR(dst);
   FILE *in = sp_fopen_waits(src ? src : "", "rb");
   if (!in)
-    sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_sysopen - %s", src ? src : ""));
+    sp_file_raise_errno("rb_sysopen", src ? src : "");
   FILE *out = sp_fopen_waits(dst ? dst : "", "wb");
-  if (!out) { fclose(in); sp_raise_cls("Errno::ENOENT",
-                 sp_sprintf("No such file or directory @ rb_sysopen - %s", dst ? dst : "")); }
+  if (!out) { int e = errno; fclose(in); errno = e; sp_file_raise_errno("rb_sysopen", dst ? dst : ""); }
   char buf[8192]; size_t got; sp_int total = 0;
   while ((got = SP_SIG_BLOCKING(fread(buf, 1, sizeof buf, in))) > 0) { fwrite(buf, 1, got, out); total += (sp_int)got; }
   if (ferror(in)) { int e = errno; fclose(in); fclose(out); sp_io_copy_stream_raise(e); }
@@ -9861,6 +9854,37 @@ sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind) {SP_GC_ROOT(
     timeout = sp_io_trap_left(timeout, until);
   }
 }
+/* IO#wait's readiness: which of the IO::READABLE (1), PRIORITY (2) and
+   WRITABLE (4) bits hold once one of `events` does or the descriptor has an
+   error or a hang-up, or -1 at the timeout. As CRuby reads poll(2), an error
+   is readable and writable and a hang-up readable, asked for or not. The
+   wait itself is sp_io_wait_events's where that has a kind for the events,
+   and a poll after it reads the bits; when another thread took what was
+   ready meanwhile, the rest of the timeout is waited. */
+int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
+  int kind = events == 1 ? 0 : events == 4 ? 1 : events == 5 ? 3 : -1;
+#ifdef __APPLE__
+  if (events == 2) return sp_io_wait_events(f, timeout, 2) ? 2 : -1;   /* (POLLPRI: see above) */
+#endif
+  double end = sp_io_now() + timeout, left = timeout;
+  for (;;) {
+    int waited = kind >= 0 && left != 0.0;
+    if (waited && !sp_io_wait_events(f, left, kind)) return -1;
+    SP_IO_OPEN(f);
+    struct pollfd pf;
+    pf.fd = sp_io_readiness_fd(f, NULL); pf.revents = 0;
+    pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
+    double until;
+    int n = sp_io_poll_timed(&pf, 1, waited ? 0.0 : left, &until);
+    if (n > 0)
+      return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
+             (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);
+    if (n < 0 && errno != EINTR) sp_raise_cls("IOError", "select failed");
+    if (n == 0 && !waited) return -1;
+    if (n < 0) sp_sig_after_wait();
+    if (timeout >= 0.0) { left = end - sp_io_now(); if (left < 0.0) left = 0.0; }
+  }
+}
 
 /* IO.select(read, write, error, timeout) -> [ready_read, ready_write,
    ready_error], or nil when the timeout expires first. A nil array stands for
@@ -10120,12 +10144,7 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
      opened for writing hung waiting for a writer of its own (#4206). */
   int fd = open(path ? path : "", (int)flags, (mode_t)(perm ? perm : 0666));
   if (fd < 0) {
-    const char *cls = errno == ENOENT ? "Errno::ENOENT"
-                    : errno == ENXIO  ? "Errno::ENXIO"
-                    : errno == EACCES ? "Errno::EACCES"
-                    : errno == EEXIST ? "Errno::EEXIST"
-                    : errno == EINVAL ? "Errno::EINVAL" : "SystemCallError";
-    sp_raise_cls(cls, sp_sprintf("%s @ rb_sysopen - %s", strerror(errno), path ? path : ""));
+    sp_file_raise_errno("rb_sysopen", path ? path : "");
   }
   return (sp_int)fd;
 }
@@ -10263,6 +10282,7 @@ void sp_addrinfo_scan(void *p) {
   if (a->afname) sp_mark_string((void *)a->afname);
   if (a->canon) sp_mark_string((void *)a->canon);
   if (a->raw) sp_mark_string((void *)a->raw);
+  if (a->canonname) sp_mark_string((void *)a->canonname);
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
@@ -10283,7 +10303,7 @@ sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const ch
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix) {SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = (sp_Addrinfo *)sp_gc_alloc(sizeof(sp_Addrinfo), NULL, sp_addrinfo_scan);
-  a->ip = NULL; a->afname = NULL; a->canon = NULL; a->raw = NULL;
+  a->ip = NULL; a->afname = NULL; a->canon = NULL; a->raw = NULL; a->canonname = NULL;
   SP_GC_ROOT(a);
   /* each sprintf can collect and promote the rooted object, so each store
      takes the barrier after the allocation it stores: one barrier after

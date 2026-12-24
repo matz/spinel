@@ -1143,6 +1143,7 @@ int an_class_includes_enumerable(Compiler *c, int ci);
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
 int desugar_public_method(Compiler *c);
+int desugar_lister_flag_arg(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
 int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
@@ -1678,6 +1679,7 @@ int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instan
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
+int desugar_mixin_ternary_arg(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);

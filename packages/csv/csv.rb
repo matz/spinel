@@ -16,8 +16,7 @@
 #
 # Not covered (they raise or are ignored rather than silently misbehave):
 # converters by name beyond the numeric family, header converters, the
-# liberal_parsing Hash options, per-instance encodings, and the by_col/by_row
-# Table access modes.
+# liberal_parsing Hash options, and per-instance encodings.
 
 class CSV
   include Enumerable
@@ -25,8 +24,27 @@ class CSV
   # the csv gem whose behavior this package follows
   VERSION = "3.3.8"
 
-  # Raised for input the grammar cannot accept (an unterminated quoted field).
+  # Raised for input the grammar cannot accept (an unterminated quoted field),
+  # with the row it is in.
   class MalformedCSVError < RuntimeError
+    attr_reader :line_number
+
+    def initialize(message, line_number)
+      @line_number = line_number
+      super("#{message} in line #{line_number}.")
+    end
+
+    def lineno = @line_number
+  end
+
+  # A field whose bytes are not valid in its encoding.
+  class InvalidEncodingError < MalformedCSVError
+    attr_reader :encoding
+
+    def initialize(encoding, line_number)
+      @encoding = encoding
+      super("Invalid byte sequence in #{encoding}", line_number)
+    end
   end
 
   # Rows share the index of the original headers until they add a column.
@@ -72,6 +90,12 @@ class CSV
       @header_state = header_state
     end
 
+    # A copy owns its columns: a write to it leaves the original alone.
+    def initialize_copy(other)
+      @headers = @headers.dup
+      @fields = @fields.dup
+    end
+
     # a copy, as CRuby answers it: the caller cannot reach the
     # row's own headers through the array it is handed
     def headers
@@ -82,7 +106,34 @@ class CSV
       @header_row
     end
 
-    def fields
+    def field_row?
+      !@header_row
+    end
+
+    # All the fields, or those the headers, indices and ranges of either name.
+    def fields(*selectors)
+      return @fields.dup if selectors.empty?
+      all = []
+      selectors.each do |sel|
+        if sel.is_a?(Range)
+          from = sel.begin.is_a?(Integer) ? sel.begin : index(sel.begin)
+          to = sel.end.is_a?(Integer) ? sel.end : index(sel.end)
+          all.concat(@fields.values_at(sel.exclude_end? ? (from...to) : (from..to)))
+        elsif sel.is_a?(Array)
+          all << field(sel[0], sel[1] || 0)
+        else
+          all << field(sel)
+        end
+      end
+      all
+    end
+
+    def values_at(*selectors)
+      fields(*selectors)
+    end
+
+    # The row's own Array, for the package's readers.
+    def own_fields # :nodoc:
       @fields
     end
 
@@ -102,12 +153,43 @@ class CSV
     end
 
     def [](key)
-      if key.is_a?(Integer)
+      if key.is_a?(Integer) || key.is_a?(Range)
         @fields[key]
       else
         i = header_index_of(key)
         i.nil? ? nil : @fields[i]
       end
+    end
+
+    # The field under a header (or at an index), looked for from
+    # minimum_index on.
+    def field(key, minimum_index = 0)
+      return self[key] if minimum_index == 0
+      return @fields[minimum_index..-1][key] if key.is_a?(Integer) || key.is_a?(Range)
+      i = index(key, minimum_index)
+      i.nil? ? nil : @fields[i]
+    end
+
+    def index(header, minimum_index = 0)
+      return header_index_of(header) if minimum_index == 0
+      i = @headers[minimum_index..-1].index(header)
+      i.nil? ? nil : i + minimum_index
+    end
+
+    def fetch(header, *default)
+      raise ArgumentError, "Too many arguments" if default.size > 1
+      i = header_index_of(header)
+      return @fields[i] unless i.nil?
+      return yield(header) if block_given?
+      raise KeyError, "key not found: #{header}" if default.empty?
+      default[0]
+    end
+
+    def dig(key, *rest)
+      value = field(key)
+      return value if value.nil? || rest.empty?
+      raise TypeError, "#{value.class} does not have #dig method" unless value.respond_to?(:dig)
+      value.dig(*rest)
     end
 
     # A table resolves a named column once for rows that still use the
@@ -133,13 +215,69 @@ class CSV
       end
     end
 
+    # An Array of two is a header and its field, a Hash one pair for each of
+    # its entries, and anything else a field with no header.
+    def <<(arg)
+      if arg.is_a?(Array) && arg.size == 2
+        append_column(arg[0], arg[1])
+      elsif arg.is_a?(Hash)
+        arg.each { |k, v| append_column(k, v) }
+      else
+        append_column(nil, arg)
+      end
+      self
+    end
+
+    def push(*args)
+      args.each { |arg| self << arg }
+      self
+    end
+
+    def append_column(header, value) # :nodoc:
+      @headers << header
+      @fields << value
+      @header_state = nil
+    end
+
+    # The pair taken out, or [] when the header is not there.
+    def delete(key, minimum_index = 0)
+      i = key.is_a?(Integer) ? key : index(key, minimum_index)
+      return [] if i.nil?
+      return nil if i >= @fields.size || i < -@fields.size
+      @header_state = nil
+      [@headers.delete_at(i), @fields.delete_at(i)]
+    end
+
+    def delete_if
+      return to_enum(:delete_if) { size } unless block_given?
+      i = 0
+      while i < @headers.size
+        if yield([@headers[i], @fields[i]])
+          delete(i)
+        else
+          i += 1
+        end
+      end
+      self
+    end
+
     def each
+      return to_enum(:each) { size } unless block_given?
       i = 0
       while i < @headers.size
         yield [@headers[i], @fields[i]]   # one pair, as CRuby's Row#each yields
         i += 1
       end
       self
+    end
+
+    def each_pair
+      return to_enum(:each_pair) { size } unless block_given?
+      each { |pair| yield pair }
+    end
+
+    def empty?
+      @fields.empty?
     end
 
     def size
@@ -156,6 +294,22 @@ class CSV
 
     def include?(name)
       !header_index_of(name).nil?
+    end
+
+    def member?(name)
+      !header_index_of(name).nil?
+    end
+
+    def has_key?(name)
+      !header_index_of(name).nil?
+    end
+
+    def key?(name)
+      !header_index_of(name).nil?
+    end
+
+    def field?(value)
+      @fields.include?(value)
     end
 
     def to_a
@@ -183,21 +337,45 @@ class CSV
       to_h
     end
 
-    def to_csv
-      CSV.generate_line(@fields)
+    def to_ary
+      to_a
     end
 
-    def to_s
-      to_csv
+    def deconstruct
+      @fields.dup
     end
 
+    def deconstruct_keys(keys)
+      return to_h if keys.nil?
+      h = {}
+      keys.each { |k| h[k] = self[k] }
+      h
+    end
+
+    def to_csv(**options)
+      CSV.generate_line(@fields, **options)
+    end
+
+    def to_s(**options)
+      to_csv(**options)
+    end
+
+    # equal to a row of the same pairs, or to the Array of them
     def ==(other)
-      return false unless other.is_a?(Row)
-      headers == other.headers && fields == other.fields
+      return @headers == other.headers && @fields == other.own_fields if other.is_a?(Row)
+      return to_a == other if other.is_a?(Array)
+      false
     end
 
     def inspect
-      "#<CSV::Row #{to_h.inspect}>"
+      s = +"#<CSV::Row"
+      i = 0
+      while i < @headers.size
+        h = @headers[i]
+        s << " " << (h.is_a?(Symbol) ? h.to_s : h.inspect) << ":" << @fields[i].inspect
+        i += 1
+      end
+      s << ">"
     end
   end
 
@@ -205,10 +383,13 @@ class CSV
   class Table
     include Enumerable
 
-    def initialize(rows, headers, header_state = nil)
+    attr_reader :mode
+
+    def initialize(rows, headers: nil, header_state: nil)
       @rows = rows
-      @headers = headers
+      @headers = headers || (rows.empty? ? [] : rows[0].headers)
       @header_state = header_state
+      @mode = :col_or_row
     end
 
     # CRuby's Table answers the first row's headers (its own list
@@ -218,25 +399,117 @@ class CSV
       @rows.empty? ? (@headers.is_a?(Array) ? @headers.dup : @headers) : @rows.first.headers
     end
 
-    def each
-      @rows.each { |r| yield r }
+    def by_col = Table.new(@rows.dup).by_col!
+    def by_row = Table.new(@rows.dup).by_row!
+    def by_col_or_row = Table.new(@rows.dup)
+
+    def by_col!
+      @mode = :col
       self
     end
 
-    def [](index)
-      if index.is_a?(Integer)
-        @rows[index]
-      elsif (index.is_a?(String) || index.is_a?(Symbol)) &&
-            !@header_state.nil? && !@header_state.index.nil?
-        i = @header_state.index[index]
-        @rows.map { |r| r.column_value(index, @header_state, i) }
+    def by_row!
+      @mode = :row
+      self
+    end
+
+    def by_col_or_row!
+      @mode = :col_or_row
+      self
+    end
+
+    # Does the key name rows (and not a column) in this mode?
+    def row_key?(key) # :nodoc:
+      @mode == :row || (@mode == :col_or_row && (key.is_a?(Integer) || key.is_a?(Range)))
+    end
+
+    def each
+      return to_enum(:each) { @mode == :col ? headers.size : size } unless block_given?
+      if @mode == :col
+        headers.each_with_index { |h, i| yield [h, @rows.map { |r| r.field(h, i) }] }
       else
-        @rows.map { |r| r[index] }
+        @rows.each { |r| yield r }
+      end
+      self
+    end
+
+    def [](key)
+      return @rows[key] if row_key?(key)
+      if (key.is_a?(String) || key.is_a?(Symbol)) && !@header_state.nil? && !@header_state.index.nil?
+        i = @header_state.index[key]
+        @rows.map { |r| r.column_value(key, @header_state, i) }
+      else
+        @rows.map { |r| r[key] }
       end
     end
 
+    # A row at an index, or a whole column: one value per row from an Array,
+    # any other value in every row.
+    def []=(key, value)
+      if @mode == :row || (@mode == :col_or_row && key.is_a?(Integer))
+        @rows[key] = value.is_a?(Array) ? Row.new(headers, value) : value
+        return
+      end
+      unless key.is_a?(Integer)
+        # (its own list: a parsed table's is shared with the lookup index)
+        @headers = @headers.dup
+        @headers << key unless @headers.include?(key)
+      end
+      @rows.each_with_index do |r, i|
+        r[key] = r.header_row? ? key : value.is_a?(Array) ? value[i] : value
+      end
+    end
+
+    def values_at(*keys)
+      by_index = @mode == :row
+      if @mode == :col_or_row
+        by_index = keys.all? do |k|
+          k.is_a?(Integer) || (k.is_a?(Range) && k.begin.is_a?(Integer) && k.end.is_a?(Integer))
+        end
+      end
+      return @rows.map { |r| r.values_at(*keys) } unless by_index
+      out = []
+      keys.each { |k| k.is_a?(Range) ? out.concat(@rows.values_at(k)) : out << @rows[k] }
+      out
+    end
+
+    def dig(key, *rest)
+      value = self[key]
+      return value if value.nil? || rest.empty?
+      raise TypeError, "#{value.class} does not have #dig method" unless value.respond_to?(:dig)
+      value.dig(*rest)
+    end
+
     def <<(row)
-      @rows << (row.is_a?(Row) ? row : Row.new(headers, row))
+      @rows << (row.is_a?(Array) ? Row.new(headers, row) : row)
+      self
+    end
+
+    def push(*rows)
+      rows.each { |r| self << r }
+      self
+    end
+
+    def delete(*keys)
+      raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if keys.empty?
+      gone = keys.map { |k| delete_one(k) }
+      keys.size == 1 ? gone[0] : gone
+    end
+
+    def delete_one(key) # :nodoc:
+      return @rows.delete_at(key) if @mode == :row || (@mode == :col_or_row && key.is_a?(Integer))
+      @headers = @headers.dup
+      key.is_a?(Integer) ? @headers.delete_at(key) : @headers.delete(key)
+      @rows.map { |r| (r.delete(key) || []).last }
+    end
+
+    def delete_if
+      return to_enum(:delete_if) { @mode == :col ? headers.size : size } unless block_given?
+      if @mode == :col
+        headers.each { |h| delete(h) if yield([h, self[h]]) }
+      else
+        @rows.delete_if { |r| yield r }
+      end
       self
     end
 
@@ -248,16 +521,8 @@ class CSV
       @rows.size
     end
 
-    def count
-      @rows.size
-    end
-
     def empty?
       @rows.empty?
-    end
-
-    def first
-      @rows.first
     end
 
     def last
@@ -268,25 +533,38 @@ class CSV
       @rows
     end
 
+    # equal to a table of the same rows, or to the Array of them
+    def ==(other)
+      return @rows == other.rows if other.is_a?(Table)
+      return @rows == other if other.is_a?(Array)
+      false
+    end
+
     def to_a
       out = [headers]
-      @rows.each { |r| out << r.fields }
+      @rows.each { |r| out << r.fields unless r.header_row? }
       out
     end
 
-    def to_csv
+    # limit: how many rows to write, counted back from the end when negative
+    def to_csv(write_headers: true, limit: nil, **options)
       s = String.new
-      s << CSV.generate_line(headers)
-      @rows.each { |r| s << CSV.generate_line(r.fields) }
+      s << CSV.generate_line(headers, **options) if write_headers
+      n = limit || @rows.size
+      n = @rows.size + 1 + n if n < 0
+      @rows.each_with_index do |r, i|
+        break if i >= n
+        s << CSV.generate_line(r.own_fields, **options) unless r.header_row?
+      end
       s
     end
 
-    def to_s
-      to_csv
+    def to_s(**options)
+      to_csv(**options)
     end
 
     def inspect
-      "#<CSV::Table mode:col_or_row row_count:#{@rows.size + 1}>"
+      "#<CSV::Table mode:#{@mode} row_count:#{@rows.count { |r| !r.header_row? } + 1}>\n" + to_csv(limit: 5)
     end
   end
 
@@ -298,6 +576,7 @@ class CSV
   class RowScanner
     def initialize(str, col_sep, quote_char, skip_blanks, liberal = false,
                    partial: false, line: 1)
+      raise ArgumentError, "Cannot parse nil as CSV" if str.nil?
       @col_sep = CSV.normalize_col_sep(col_sep)
       @quote_char = CSV.normalize_quote_char(quote_char)
       @skip_blanks = skip_blanks
@@ -321,7 +600,8 @@ class CSV
       @n = str.bytesize
       @limit = partial ? (@n - (@width > 1 ? @width : 2) + 1) : @n
       @last_end = 0
-      @fast = str.valid_encoding? && @opts_valid_encoding &&
+      @valid = str.valid_encoding?
+      @fast = @valid && @opts_valid_encoding &&
               (@col_sep_ascii || @col_sep.encoding == str.encoding) &&
               (@quote_char_ascii || (!@quote_char.nil? && @quote_char.encoding == str.encoding))
       @i = 0
@@ -417,7 +697,7 @@ class CSV
           started = true
           i += sl
         elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
-          raise MalformedCSVError.new("Illegal quoting in line #{@line}.") unless liberal
+          raise MalformedCSVError.new("Illegal quoting", @line) unless liberal
           field = field.nil? ? quote_char : field + quote_char
           i += ql
         elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql))
@@ -449,7 +729,7 @@ class CSV
                     @i = limit
                     return nil
                   end
-                  raise MalformedCSVError.new("Unclosed quoted field")
+                  raise MalformedCSVError.new("Unclosed quoted field", @line)
                 end
               end
               i = p
@@ -463,7 +743,7 @@ class CSV
                   @i = limit
                   return nil
                 end
-                raise MalformedCSVError.new("Unclosed quoted field")
+                raise MalformedCSVError.new("Unclosed quoted field", @line)
               end
             end
             if partial && i + ql >= limit
@@ -484,7 +764,7 @@ class CSV
           if i < n
             b = str.getbyte(i)
             unless b == 10 || b == 13 || (b == sb && (sl == 1 || CSV.bytes_at?(str, i, col_sep, sl)))
-              raise MalformedCSVError.new("Any value after quoted field isn't allowed in line #{@line}.") unless liberal
+              raise MalformedCSVError.new("Any value after quoted field isn't allowed", @line) unless liberal
               field = str.byteslice(q0, i - q0)
               quoted = false
             end
@@ -495,6 +775,7 @@ class CSV
           row << (field.nil? ? (quoted ? "" : nil) : field) if started
           @last_end = i
           unless skip_blanks && row.empty?
+            check_encoding(row) unless @valid
             @line += 1
             @i = i
             @nx0 = nx0
@@ -513,7 +794,12 @@ class CSV
       @i = limit
       return nil if partial
       row << (field.nil? ? (quoted ? "" : nil) : field) if started
+      check_encoding(row) unless @valid
       row.empty? ? nil : row
+    end
+
+    def check_encoding(row)
+      row.each { |f| raise InvalidEncodingError.new(f.encoding, @line) unless f.nil? || f.valid_encoding? }
     end
   end
 
@@ -701,7 +987,7 @@ class CSV
     end
     return nil if block_given?
     hdrs = [] if hdrs.nil?
-    Table.new(rows, hdrs, hstate)
+    Table.new(rows, headers: hdrs, header_state: hstate)
   end
 
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
@@ -842,7 +1128,7 @@ class CSV
   # One CSV line (with its row separator) for `row`.
   def self.generate_line(row, col_sep: ",", quote_char: "\"", row_sep: "\n",
                          force_quotes: false, quote_empty: true)
-    fields = row.is_a?(Row) ? row.fields : row
+    fields = row.is_a?(Row) ? row.own_fields : row
     col_sep = col_sep.nil? ? "" : col_sep.to_s unless col_sep.is_a?(String)
     row_sep = row_sep == :auto ? "\n" : row_sep.to_s unless row_sep.is_a?(String)
     # Only the reader accepts a non-String quote_char through to_s.
@@ -897,6 +1183,7 @@ class CSV
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil,
                  liberal_parsing: false)
+    raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     @string = String.new(data)
     @liberal_parsing = liberal_parsing
     @col_sep = col_sep
@@ -1082,7 +1369,7 @@ class CSV
       write_line(fields)
     else
       if @write_header_list.nil? && (@headers == true || @headers.is_a?(String))
-        fields = row.is_a?(Row) ? row.fields.dup : row
+        fields = row.is_a?(Row) ? row.fields : row
         @write_header_list = fields if fields.is_a?(Array)
       end
       write_line(row)

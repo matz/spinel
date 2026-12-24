@@ -28,6 +28,10 @@
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
 #   as CRuby's does without #each_entry.
 module Zlib
+  # the versions of CRuby's extension and of the zlib whose output this makes
+  VERSION = "3.2.3"
+  ZLIB_VERSION = "1.3.1"
+
   MAX_WBITS = 15
 
   NO_COMPRESSION      = 0
@@ -45,6 +49,8 @@ module Zlib
   MAX_MEM_LEVEL = 9
   FILTERED      = 1
   HUFFMAN_ONLY  = 2
+  RLE           = 3
+  FIXED         = 4
   DEFAULT_STRATEGY = 0
 
   # ZStream#data_type: what zlib guesses the input is, from the first block
@@ -69,7 +75,20 @@ module Zlib
   end
 
   # the OS a gzip header names (CRuby's Zlib::OS_CODE on Unix)
+  OS_MSDOS = 0
+  OS_AMIGA = 1
+  OS_VMS = 2
   OS_UNIX = 3
+  OS_VMCMS = 4
+  OS_ATARI = 5
+  OS_OS2 = 6
+  OS_MACOS = 7
+  OS_ZSYSTEM = 8
+  OS_CPM = 9
+  OS_TOPS20 = 10
+  OS_WIN32 = 11
+  OS_QDOS = 12
+  OS_RISCOS = 13
   OS_UNKNOWN = 0xff
   OS_CODE = OS_UNIX
 
@@ -129,7 +148,72 @@ module Zlib
   end
 
   def zlib_version
-    "1.2.11"
+    ZLIB_VERSION
+  end
+
+  # The checksum of two runs of bytes one after the other, from the checksum
+  # of each and the length of the second: zlib's crc32_combine, which
+  # multiplies polynomials modulo the CRC's (bit 31 is x**0).
+  def crc32_combine(crc1, crc2, len2)
+    crc1 = __long(crc1, 64) & 0xffffffff
+    crc2 = __long(crc2, 64) & 0xffffffff
+    n = __long(len2, 63)
+    return 0 if n < 0
+    shift = 0x80000000    # x**0
+    power = 0x00800000    # x**8, a byte
+    while n > 0
+      shift = __crc_multiply(power, shift) if n & 1 == 1
+      power = __crc_multiply(power, power)
+      n >>= 1
+    end
+    __crc_multiply(shift, crc1) ^ crc2
+  end
+
+  def __crc_multiply(a, b)
+    product = 0
+    bit = 0x80000000
+    while bit > 0
+      product ^= b if a & bit != 0
+      b = b & 1 == 1 ? (b >> 1) ^ 0xedb88320 : b >> 1
+      bit >>= 1
+    end
+    product
+  end
+
+  # As crc32_combine; the two halves of an Adler-32 are sums modulo 65521.
+  def adler32_combine(adler1, adler2, len2)
+    adler1 = __long(adler1, 64) & 0xffffffff
+    adler2 = __long(adler2, 64) & 0xffffffff
+    n = __long(len2, 63)
+    return 0xffffffff if n < 0
+    n %= 65521
+    low = (adler1 & 0xffff) + (adler2 & 0xffff) + 65520
+    high = n * (adler1 & 0xffff) % 65521 + (adler1 >> 16) + (adler2 >> 16) + 65521 - n
+    # (zlib takes the modulus off so many times and no more, which shows only
+    # in what no string sums to)
+    low -= 65521 if low >= 65521
+    low -= 65521 if low >= 65521
+    high -= 131042 if high >= 131042
+    high -= 65521 if high >= 65521
+    (low | (high << 16)) & 0xffffffff
+  end
+
+  # A C long, unsigned when it has 64 bits
+  def __long(value, bits)
+    n = if value.is_a?(Integer)
+          value
+        elsif value.is_a?(Float)
+          value.to_i
+        elsif value.respond_to?(:to_int)
+          value.to_int
+        else
+          name = value.nil? || value == true || value == false ? value.inspect : value.class.to_s
+          raise TypeError, "no implicit conversion of #{name} into Integer"
+        end
+    if n.bit_length > bits
+      raise RangeError, "bignum too big to convert into '#{bits == 64 ? "unsigned long" : "long"}'"
+    end
+    n
   end
 
   # A malformed stream answers nil from the C side; the message it left behind
@@ -1002,8 +1086,12 @@ module Zlib
     # (bytes read less bytes pushed back: -1 after an ungetbyte at the start).
     # CRuby's options (external_encoding:, internal_encoding:, encoding:) are
     # taken and not modelled: the stream reads as the package's Strings do
-    def initialize(io, **options)
+    # What it reads a character, a line or the whole of is text, in the
+    # external encoding (UTF-8 unless one is given); a read of a number of
+    # bytes is binary.
+    def initialize(io, external_encoding: nil, **options)
       @io = io
+      @enc = external_encoding.nil? ? Encoding::UTF_8 : Encoding.find(external_encoding)
       @raw = nil
       @used = 0
       @inflated = nil
@@ -1084,6 +1172,22 @@ module Zlib
       out
     end
 
+    def external_encoding
+      @enc
+    end
+
+    def __text(s)
+      s.force_encoding(@enc)
+    end
+
+    # A caller's buffer keeps the encoding it has.
+    def __fill(outbuf, s)
+      enc = outbuf.encoding
+      outbuf.replace(s)
+      outbuf.force_encoding(enc)
+      outbuf
+    end
+
     def read(len = nil, outbuf = nil)
       raise ArgumentError, "negative length #{len} given" if len && len < 0
       d = data
@@ -1092,9 +1196,8 @@ module Zlib
         return nil
       end
       s = len.nil? ? __take(d.bytesize - @at) : __take(len)
-      return s unless outbuf
-      outbuf.replace(s)
-      outbuf
+      return __fill(outbuf, s) if outbuf
+      len.nil? && !s.empty? ? __text(s) : s
     end
 
     def readpartial(maxlen, outbuf = nil)
@@ -1110,9 +1213,7 @@ module Zlib
         raise EOFError, "end of file reached"
       end
       s = __take(maxlen)
-      return s unless outbuf
-      outbuf.replace(s)
-      outbuf
+      outbuf ? __fill(outbuf, s) : s
     end
 
     def eof?
@@ -1166,7 +1267,7 @@ module Zlib
     def getc
       d = data
       return nil if @at >= d.bytesize
-      __take(__utf8_len(d, @at))
+      __text(__take(@enc == Encoding::BINARY ? 1 : __utf8_len(d, @at)))
     end
 
     # the length of the well-formed UTF-8 character at `at`, or 1: the second
@@ -1238,11 +1339,17 @@ module Zlib
       elsif sep.nil?
         e = d.bytesize
       else
-        i = d.byteindex(sep, @at)
+        i = d.byteindex(sep.b, @at)
         e = i ? i + sep.bytesize : d.bytesize
       end
-      e = @at + limit if limit && limit >= 0 && @at + limit < e
-      line = __take(e - @at)
+      if limit && limit >= 0 && @at + limit < e
+        # a limit inside a character takes the whole of it
+        e = @at + limit
+        if limit > 0 && @enc != Encoding::BINARY
+          e += 1 while e < d.bytesize && d.getbyte(e) & 0xc0 == 0x80
+        end
+      end
+      line = __text(__take(e - @at))
       while para && @at < d.bytesize && d.getbyte(@at) == 10
         @at += 1
         @pos += 1
@@ -1295,7 +1402,7 @@ module Zlib
     def __unget(s)
       d = data
       @top = @pos if @pos > @top
-      @data = d.byteslice(0, @at) + s + d.byteslice(@at, d.bytesize - @at)
+      @data = d.byteslice(0, @at) + s.b + d.byteslice(@at, d.bytesize - @at)
       @pos -= s.bytesize
     end
 
@@ -1386,11 +1493,10 @@ module Zlib
 
     # closes the IO too, unless #finish already ended the stream (then a no-op)
     def close
-      return nil if @finished
-      __open_check
+      return nil if @closed
       @closed = true
-      @io.close
-      nil
+      @io.close if @io.respond_to?(:close)
+      @io
     end
   end
 
@@ -1562,8 +1668,15 @@ module Zlib
       @flush_owed = false
     end
 
-    # With sync on, the write is deflated with SYNC_FLUSH, as CRuby's.
-    def write(str)
+    # Answers how many bytes it wrote. With sync on, each write is deflated
+    # with SYNC_FLUSH, as CRuby's.
+    def write(*strs)
+      size = 0
+      strs.each { |str| size += __write(str) }
+      size
+    end
+
+    def __write(str)
       __open_check
       s = str.to_s
       __pay_flush
@@ -1576,7 +1689,7 @@ module Zlib
     end
 
     def <<(str)
-      write(str)
+      __write(str)
       self
     end
 
@@ -1595,24 +1708,40 @@ module Zlib
       self
     end
 
-    def puts(str = "")
-      s = str.to_s
-      write(s.end_with?("\n") ? s : "#{s}\n")
+    # A line for each argument, an Array's elements each their own.
+    def puts(*args)
+      __write("\n") if args.empty?
+      args.each { |a| __puts(a, []) }
       nil
+    end
+
+    # `within` holds the Arrays being written, to stop at one inside itself
+    def __puts(a, within)
+      list = a.is_a?(Array) ? a : (a.respond_to?(:to_ary) ? a.to_ary : nil)
+      if list.nil?
+        s = a.to_s
+        return __write(s.end_with?("\n") ? s : "#{s}\n")
+      end
+      return __write("[...]\n") if within.any? { |w| w.equal?(list) }
+      within.push(list)
+      list.each { |e| __puts(e, within) }
+      within.pop
+      0
     end
 
     def print(*args)
-      args.each { |a| write(a.to_s) }
+      args.each { |a| __write(a) }
       nil
     end
 
-    def printf(fmt, *args)
-      write(format(fmt, *args))
+    def printf(fmt = (raise ArgumentError, "too few arguments"), *args)
+      __write(format(fmt, *args))
       nil
     end
 
     def putc(c)
-      write(c.is_a?(Integer) ? (c & 0xff).chr : c.to_s.byteslice(0, 1))   # one byte, as CRuby's
+      raise TypeError, "no implicit conversion from nil to integer" if c.nil?
+      __write(c.is_a?(String) ? c.byteslice(0, 1) : (Zlib.__flush_mode(c, 0) & 0xff).chr)   # one byte, as CRuby's
       c
     end
 
@@ -1651,14 +1780,13 @@ module Zlib
       @io
     end
 
-    # finishes the member and closes the IO; a no-op after #finish. (The IO
-    # #finish answers is closed as it comes, with no local between: a local
-    # typed apart from #finish's boxed answer made C that did not compile in
-    # a large program.)
+    # finishes the member and closes the IO, which is the answer; a no-op
+    # after #finish or another #close
     def close
       return nil if @finished
-      finish.close
-      nil
+      finish
+      @io.close if @io.respond_to?(:close)
+      @io
     end
   end
 end

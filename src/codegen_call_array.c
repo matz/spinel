@@ -1883,16 +1883,15 @@ int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const char *k = array_kind(rt);
   if (rt == TY_POLY_ARRAY) {
-    /* count truthy elements; a poly element may be nil/false */
-    int t = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
-    buf_printf(b, "; sp_int _t%d = 0; for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
-                  " if (sp_poly_truthy(sp_PolyArray_get(_t%d, _t%d))) _t%d++;",
-               tn, ti, ti, t, ti, t, ti, tn);
-    buf_puts(b, " (");
-    if (qa->kind == QK_ALL) buf_printf(b, "_t%d == sp_PolyArray_length(_t%d)", tn, t);
-    else buf_printf(b, "_t%d %s", tn, qa->cmp_op);
-    buf_puts(b, "); })");
+    if (qa->kind == QK_ALL) {
+      buf_puts(b, "sp_PolyArray_all_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    } else if (qa->kind == QK_ANY) {
+      buf_puts(b, "sp_PolyArray_any_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    } else if (qa->kind == QK_NONE) {
+      buf_puts(b, "(!sp_PolyArray_any_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");
+    } else {
+      buf_puts(b, "sp_PolyArray_one_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    }
     return 1;
   }
   /* scalar-element arrays never hold false: predicate is length-based.

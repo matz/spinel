@@ -500,7 +500,11 @@ int a_call_lifts_block(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   /* (not left to the program-method checks below: the boxed dispatch makes a forward's block a proc though no class defines the name) */
   { int fb = nt_ref(nt, id, "block");
-    if (recv >= 0 && fb >= 0 && nt_int(nt, fb, "fwd_made", 0) && infer_type(c, recv) == TY_POLY) return 1; }
+    if (recv >= 0 && fb >= 0 && nt_int(nt, fb, "fwd_made", 0)) {
+      TyKind frt = infer_type(c, recv);
+      /* (and a split arm's receiver may settle on an object, whose Object method takes the block as a proc) */
+      if (frt == TY_POLY || (ty_is_object(frt) && nt_int(nt, id, "fwd_bi_arm", 0))) return 1;
+    } }
   /* a literal block on a first-class proc's .call is lifted onto the
      _sp_proc_blk side-channel as a real proc (#2648), so its captures need
      cells exactly like any other escaping block */
@@ -976,6 +980,11 @@ int an_boxed_bang_enum(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (is_hash_transform_bang(nm)) return !an_user_defines_or_reads(c, nm);
   if (!nm || is_hash_transform(nm)) return 0;
+  /* (one that only drops items stores no value of the block's into the receiver: held, it is the same Enumerator
+     the typed receiver's is, and a boxed receiver of no class that has the name raises where it is built) */
+  if ((sp_streq(nm, "select!") || sp_streq(nm, "filter!") || sp_streq(nm, "reject!") || sp_streq(nm, "keep_if") ||
+       sp_streq(nm, "delete_if")) && !an_user_defines_or_reads(c, nm))
+    return 1;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
   const char *pn = nt_str(nt, p, "name");

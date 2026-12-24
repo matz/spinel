@@ -5339,6 +5339,28 @@ static void sp_names_ruby_const_set(SpNamesWalk *w, const pm_call_node_t *cn) {
   if (a->size == at + 2 && sp_names_literal(a->nodes[at], "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
 }
 
+/* A program that defines detailed_message, whichever way it is written, brings
+   in the call the runtime makes of it (packages/detailed_message). */
+static void sp_names_detailed_message(SpNamesWalk *w) {
+  static const char target[] = "__sp_detailed_message";
+  sp_names_add(w->s, "l:", target, sizeof target - 1);
+}
+/* `define_method(:detailed_message)`, `alias_method :detailed_message, :x`,
+   also through send. (Not a reader of the name: called with highlight: it can
+   only raise.) */
+static void sp_names_detailed_message_call(SpNamesWalk *w, const pm_call_node_t *cn) {
+  if (!cn->arguments) return;
+  const pm_node_list_t *a = &cn->arguments->arguments;
+  size_t at = 0;
+  if (sp_pm_name_is(w->p, cn->name, "send") || sp_pm_name_is(w->p, cn->name, "__send__") ||
+      sp_pm_name_is(w->p, cn->name, "public_send")) {
+    if (a->size == 0 || !(sp_names_literal(a->nodes[0], "define_method") || sp_names_literal(a->nodes[0], "alias_method"))) return;
+    at = 1;
+  }
+  else if (!sp_pm_name_is(w->p, cn->name, "define_method") && !sp_pm_name_is(w->p, cn->name, "alias_method")) return;
+  if (a->size > at && sp_names_literal(a->nodes[at], "detailed_message")) sp_names_detailed_message(w);
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5350,6 +5372,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       const pm_call_node_t *cn = (const pm_call_node_t *)n;
       const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
       sp_names_ruby_const_set(w, cn);
+      sp_names_detailed_message_call(w, cn);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
@@ -5398,6 +5421,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         const pm_string_t *str = &((const pm_symbol_node_t *)old)->unescaped;
         sp_names_add(w->s, "m:", (const char *)pm_string_source(str), pm_string_length(str));
       }
+      if (sp_names_literal(((const pm_alias_method_node_t *)n)->new_name, "detailed_message")) sp_names_detailed_message(w);
       break;
     }
     case PM_ALIAS_GLOBAL_VARIABLE_NODE:
@@ -5484,6 +5508,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       w->def = ((const pm_def_node_t *)n)->name;
       /* Kernel#fork calls Process._fork even when an override omits super. */
       if (sp_pm_name_is(w->p, w->def, "_fork")) sp_names_const(w, "m:", w->def);
+      if (sp_pm_name_is(w->p, w->def, "detailed_message")) sp_names_detailed_message(w);
       pm_visit_child_nodes(n, sp_names_visit, w);
       w->def = was;
       return false;

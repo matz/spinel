@@ -1,0 +1,80 @@
+2
+foreach ["li", "ne", "1\n", "li", "ne", "2\n", "fi", "ni", "\n"]
+foreach chomp ["li", "ne", "1", "li", "ne", "2", "fi", "ni", ""]
+foreach two ["li", "n", "e1", "\nl", "in", "e2", "\nf", "in", "i\n"]
+each_line ["li", "ne", "1\n", "li", "ne", "2\n", "fi", "ni", "\n"]
+each_line chomp ["li", "ne", "1", "li", "ne", "2", "fi", "ni", ""]
+gets "li"
+gets chomp "li"
+readline chomp "li"
+readlines ["li", "ne", "1\n", "li", "ne", "2\n", "fi", "ni", "\n"]
+readlines chomp ["li", "ne", "1", "li", "ne", "2", "fi", "ni", ""]
+"i"
+foreach ["li", "ne1\nli", "ne2\nfi", "ni", "\n"]
+foreach chomp ["l", "ne1\nl", "ne2\nf", "n", "\n"]
+each_line ["li", "ne1\nli", "ne2\nfi", "ni", "\n"]
+each_line chomp ["l", "ne1\nl", "ne2\nf", "n", "\n"]
+gets "li"
+gets chomp "l"
+readline chomp "l"
+readlines ["li", "ne1\nli", "ne2\nfi", "ni", "\n"]
+readlines chomp ["l", "ne1\nl", "ne2\nf", "n", "\n"]
+nil
+foreach ["line1\nline2\nfini\n"]
+foreach chomp ["line1\nline2\nfini\n"]
+foreach two ["lin", "e1\nlin", "e2\nfin", "i\n"]
+each_line ["line1\nline2\nfini\n"]
+each_line chomp ["line1\nline2\nfini\n"]
+gets "line1\nline2\nfini\n"
+gets chomp "line1\nline2\nfini\n"
+readline chomp "line1\nline2\nfini\n"
+readlines ["line1\nline2\nfini\n"]
+readlines chomp ["line1\nline2\nfini\n"]
+""
+foreach ["line1\nline2\nfini\n"]
+foreach chomp ["line1\nline2\nfini\n"]
+each_line ["line1\nline2\nfini\n"]
+each_line chomp ["line1\nline2\nfini\n"]
+gets "line1\nline2\nfini\n"
+gets chomp "line1\nline2\nfini\n"
+readline chomp "line1\nline2\nfini\n"
+readlines ["line1\nline2\nfini\n"]
+readlines chomp ["line1\nline2\nfini\n"]
+-1
+foreach ["line1\n", "line2\n", "fini\n"]
+foreach chomp ["line1", "line2", "fini"]
+foreach two ["lin", "e1\nlin", "e2\nfin", "i\n"]
+each_line ["line1\n", "line2\n", "fini\n"]
+each_line chomp ["line1", "line2", "fini"]
+gets "line1\n"
+gets chomp "line1"
+readline chomp "line1"
+readlines ["line1\n", "line2\n", "fini\n"]
+readlines chomp ["line1", "line2", "fini"]
+1.7
+foreach ["l", "i", "n", "e", "1", "\n", "l", "i", "n", "e", "2", "\n", "f", "i", "n", "i", "\n"]
+foreach chomp ["l", "i", "n", "e", "1", "", "l", "i", "n", "e", "2", "", "f", "i", "n", "i", ""]
+foreach two ["l", "i", "n", "e", "1", "\n", "l", "i", "n", "e", "2", "\n", "f", "i", "n", "i", "\n"]
+each_line ["l", "i", "n", "e", "1", "\n", "l", "i", "n", "e", "2", "\n", "f", "i", "n", "i", "\n"]
+each_line chomp ["l", "i", "n", "e", "1", "", "l", "i", "n", "e", "2", "", "f", "i", "n", "i", ""]
+gets "l"
+gets chomp "l"
+readline chomp "l"
+readlines ["l", "i", "n", "e", "1", "\n", "l", "i", "n", "e", "2", "\n", "f", "i", "n", "i", "\n"]
+readlines chomp ["l", "i", "n", "e", "1", "", "l", "i", "n", "e", "2", "", "f", "i", "n", "i", ""]
+:a
+foreach TypeError: no implicit conversion of Symbol into Integer
+foreach chomp TypeError: no implicit conversion of Symbol into Integer
+foreach two TypeError: no implicit conversion of Symbol into Integer
+each_line TypeError: no implicit conversion of Symbol into Integer
+each_line chomp TypeError: no implicit conversion of Symbol into Integer
+gets TypeError: no implicit conversion of Symbol into Integer
+gets chomp TypeError: no implicit conversion of Symbol into Integer
+readline chomp TypeError: no implicit conversion of Symbol into Integer
+readlines TypeError: no implicit conversion of Symbol into Integer
+readlines chomp TypeError: no implicit conversion of Symbol into Integer
+each_line 0 ArgumentError: invalid limit: 0 for each_line
+gets 0 ""
+boxed gets chomp "l"
+boxed readlines chomp ["ne1\nl", "ne2\nf", "n", "\n"]
+boxed readlines splat ["l", "ne1", "\nl", "ne2", "\nf", "n", "\n"]

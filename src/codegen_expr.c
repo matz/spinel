@@ -553,8 +553,8 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
            CRuby's #to_s for these prints the object address, which the
            runtime does not reproduce for them (the IO family above has it);
            the #inspect form is the same shape and actually informative
-           (#3539). */
-        buf_puts(&conv, "sp_poly_inspect(sp_box_nullable_obj((void *)(");
+           (#3539). NULL is nil, which interpolates as the empty string. */
+        buf_puts(&conv, "sp_poly_handle_to_s(sp_box_nullable_obj((void *)(");
         EMIT_IV(); buf_printf(&conv, "), %s))", ty_nullable_builtin_id(t));
       }
       else if (ty_is_object(t)) {

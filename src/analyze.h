@@ -870,6 +870,8 @@ int elab_scope_late(Compiler *c, const char *name, int scope);
    cells hold for a class method (sg) does not. */
 int elab_method_reflected(Compiler *c, const char *name, int sg);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
+int elab_main_answers(Compiler *c, const char *name);
+int elab_core_class_unrecorded(Compiler *c, int slot);
 /* The record's histories of method `name`, one class and side at a time:
    the first with i -1, then the one after i; -1 past the last. *cls the
    class (-1 main's), *sg 1 for its singleton side. */
@@ -978,6 +980,9 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* Is the alias or alias_method statement node, in a class body, surely reached where the body runs (a begin body's with a
+   rescue clause too, where nothing ahead of it may raise), so that the registration makes its method? */
+int elab_alias_runs(Compiler *c, int node);
 /* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
    (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
    hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
@@ -1258,6 +1263,10 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev);
    or any earlier statement can run program code. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_capture_undef(Compiler *c, const ElabVersion *ev);
+/* Did the record read a send of a spelled name, or an alias of a class method, on class cls as the call it makes? */
+int elab_class_followed(Compiler *c, int cls);
+/* Is ev a version of a method body no run of the program reaches? */
+int elab_version_never_runs(Compiler *c, const ElabVersion *ev);
 int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
@@ -1774,6 +1783,8 @@ int nil_fact_why(const Compiler *c, int node);
 /* May node's value be a nil the program itself leaves: one of NFW_NIL ..
    NFW_UNSET, not a nil the fact cannot bound? */
 int nil_fact_written(const Compiler *c, int node);
+int nil_fact_string_key(const Compiler *c, int node);
+int nil_fact_printed(Compiler *c, int id);
 /* Can an element of Array node `node`'s value be nil: one whose elements
    are pointers that the program stores nil into or leaves a gap in
    (NFW_ELEM_NIL's Arrays)? */
@@ -1961,6 +1972,7 @@ int an_int_nonneg(Compiler *c, int id);
 /* is position pos of a multiple assignment's value, read from a constant Array of a proven length, within it and no nil (a position from the end is not asked)? */
 int masgn_const_elem_in_range(Compiler *c, int value, long long pos);
 int scalar_nil_only_call(Compiler *c, int id, TyKind rt);
+int nil_object_match_call(Compiler *c, int id);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
 int nullable_scalar_nil_only_call(Compiler *c, int id);
 int nullable_int_elem_array(Compiler *c, int node);
@@ -2121,6 +2133,7 @@ void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range 
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_in_typed_face(void);                 /* codegen_view.c: a typed face of a boxed value is open */
 int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);

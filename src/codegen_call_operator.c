@@ -1855,7 +1855,13 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     int inst_of = is_instance_of_query(name);
-    if (builtin_rt)
+    /* (is_a? asks the class's ancestry, where a module of the program's a
+       reopened builtin includes is found: `{}.is_a?(m)`) */
+    if (builtin_rt && !inst_of) {
+      g_cgp.needs_class_machinery = 1;
+      buf_printf(b, "sp_poly_is_a(_t%d, _t%d); })", t, k);
+    }
+    else if (builtin_rt)
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
     else if (inst_of) {

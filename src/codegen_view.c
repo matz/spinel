@@ -447,6 +447,8 @@ int view_push_typed_face(Compiler *c, int node, TyKind kind, int retype) {
   return tok;
 }
 
+int view_in_typed_face(void) { return view_face >= 0; }
+
 int view_face_top_is_retype(void) {
   return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }

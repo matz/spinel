@@ -1,0 +1,14 @@
+arg
+[:a, 5]
+[:a, 1]
+arg
+[:other, :saved, [5], nil]
+[:other, :saved, [1], :blk]
+arg
+[:other, :saved, [5], nil]
+[:other, :saved, [1], :blk]
+arg
+[:mod, :saved, [5]]
+[:mod, :saved, [1]]
+"undefined method 'saved' for an instance of Integer"
+[:other, :saved, [7, 8], nil]

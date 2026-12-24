@@ -3208,6 +3208,12 @@ void emit_float_operand_in(Compiler *c, int node, const char *lcls, Buf *b) {
     emit_oint_expr(c, node, TY_FLOAT, b);
     buf_printf(b, ", \"%s\")", lcls);
   }
+  /* (and an Integer that may be nil, an Array's element: it was refused) */
+  else if (repr_as_ty(c, node) == TY_INT && cmp_operand_may_be_nil(c, node)) {
+    buf_puts(b, "(sp_float)sp_oint_opnd_in(");
+    emit_oint_expr(c, node, TY_INT, b);
+    buf_printf(b, ", \"%s\")", lcls);
+  }
   else emit_coerce(c, node, TY_FLOAT, CO_CONVERT, "a Float operand", b);
 }
 /* A Float method's receiver and operand bound as the doubles _t<tx> and _t<tn>,
@@ -19365,7 +19371,9 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
   const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
   int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(c->nt, recv, "receiver") : -1;
   TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
+  /* (a Struct's or Data's size is generated, no method of the class's) */
   return ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
+         !c->classes[ty_object_class(it)].is_struct &&
          !class_answers_size(c, id, ty_object_class(it));
 }
 /* A blockless call on a String Range, or on a Range of the program's

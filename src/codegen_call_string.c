@@ -598,6 +598,10 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
       emit_expr(c, recv, b);
       buf_printf(b, ", \"%s\")", name);
     }
+    /* (and a typed one) */
+    else if (name[4] == '!') {
+      buf_puts(b, "sp_poly_recv_s_mut("); emit_boxed(c, recv, b); buf_puts(b, ", \"gsub!\")");
+    }
     else emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tsg, tpat);
     emit_boxed(c, argv[0], b);

@@ -5210,6 +5210,9 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             if (hb != b) emit_indent(hb, g_indent);
           }
           if (sub_blk) {
+            /* (sub! and gsub! test for frozen before the block runs: a `break` from it skipped the test) */
+            if (sp_streq(nt_str(nt, id, "name"), "sub!") || sp_streq(nt_str(nt, id, "name"), "gsub!"))
+              buf_printf(hb, " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tsb, tsb);
             /* Live bytes pointer (sp_String_cstr) rooted across the block:
                same-length in-place edits (e.g. setbyte) stay visible in the
                scan, while reallocation (sp_fd_retire keeps _tob alive while

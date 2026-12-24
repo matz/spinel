@@ -11196,6 +11196,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && nt_kind(nt, r) == NK_ArrayNode) nt_arr(nt, r, "elements", &ren);
     if (ren == 0) rt_of[q] = TY_POLY_ARRAY;
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && bam_local_empty_hash_only(c, r)) rt_of[q] = TY_POLY;
+    /* (converged and still untyped, `[][0].method(:hash)` or a parameter no call types: codegen reads the receiver
+       as the boxed value, and without a wrapper the capture raised NameError for a method its value has) */
+    if (r >= 0 && rt_of[q] == TY_UNKNOWN && c->an.bam_open_recv_boxed) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
@@ -56555,7 +56558,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   g_infer_optimistic = (optimistic || pf_round >= 1) ? 1 : 0; comp_touch_global();   /* (a mode inference reads) */
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
-  int backstop_ran = 0;
+  int backstop_ran = 0, bam_open_ran = 0;
   int fp_opt = cmr_opt_begin(c);
   for (int iter = 0; iter < rc.cap; iter++) {
     cmr_opt_iter(fp_opt);
@@ -56853,6 +56856,13 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
         c->an.final_bind_pass = 1;
         ch = infer_param_types(c);
         c->an.final_bind_pass = 0;
+      }
+      /* (then a Method of a receiver no round typed: its wrapper takes the boxed value) */
+      if (!ch && !bam_open_ran) {
+        bam_open_ran = 1;
+        c->an.bam_open_recv_boxed = 1;
+        ch = desugar_builtin_method_obj(c);
+        c->an.bam_open_recv_boxed = 0;
       }
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may

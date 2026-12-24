@@ -2502,11 +2502,8 @@ int an_user_method_reaches(Compiler *c, const char *name, int class_self) {
   int kinds = an_user_method_kinds(c, name);
   return (kinds & UDM_ANY_SELF) || (kinds & (class_self ? UDM_CLASS_SELF : UDM_INSTANCE_SELF));
 }
-/* Can an instance of program class cid be no module or class: cid is no
-   module, no reopened Object or BasicObject (whose methods every object,
-   a class too, has), and neither Module nor Class is on its chain, as a
-   class of it or as the superclass its root names? */
-static int an_instances_plain(Compiler *c, int cid) {
+/* See compiler.h. */
+int an_instances_plain(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
       (c->classes[cid].name && is_object_base_name(c->classes[cid].name)))
     return 0;

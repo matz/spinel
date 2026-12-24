@@ -21214,19 +21214,42 @@ static int freeze_recv_may_be_class(Compiler *c, int r) {
   int m = cls_set_next(rs, c->cls_fact_ncls - 1);
   return m >= 0;
 }
-/* Does the program freeze a class or a module (a `freeze` with no argument on
-   a receiver typed a class, or none, or a boxed one that may hold a class:
-   `[Post, 1][0].freeze`)? Its writes of class-level variables then check the
-   frozen flag. Read once per compile. */
+/* Is self at call `id` surely an instance that is no class: in an instance
+   method's own body, of a class of the program that is no Object, no Module
+   and no module, whose methods a class may have too? */
+static int self_is_no_class(Compiler *c, int id) {
+  const int *par = codegen_node_parents(c, id);
+  int p = par ? par[id] : -1, s = c->nscope[id];
+  while (p >= 0 && nt_kind(c->nt, p) != NK_DefNode) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || nt_is_module_body_kind(k)) return 0;
+    p = par[p];
+  }
+  if (p < 0 || nt_ref(c->nt, p, "receiver") >= 0 || s < 1 || s >= c->nscopes || c->scopes[s].is_cmethod) return 0;
+  int k = c->scopes[s].class_id;
+  return !class_is_builtin_or_standin(c, k) && an_instances_plain(c, k);
+}
+/* Is node r an `Object.new` no method of the program's answers? */
+static int is_plain_object_new(Compiler *c, int r) {
+  const char *nm = nt_kind(c->nt, r) == NK_CallNode ? nt_str(c->nt, r, "name") : NULL;
+  int o = nm && sp_streq(nm, "new") ? nt_ref(c->nt, r, "receiver") : -1;
+  return o >= 0 && const_recv_core_class(c, o) == CORE_OBJECT && !cplan_builtin_new_closed(c, r, o) && cplan_const_user(c, r, o, 0).mi < 0;
+}
+/* Is node i a `freeze` that may freeze a class or a module? */
 static int node_freezes_class(Compiler *c, int i) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, i) != NK_CallNode || nt_ref(nt, i, "arguments") >= 0) return 0;
   const char *nm = nt_str(nt, i, "name");
   if (!nm || !sp_streq(nm, "freeze")) return 0;
   int r = nt_ref(nt, i, "receiver");
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode ? self_is_no_class(c, i) : is_plain_object_new(c, r)) return 0;
   TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_CLASS;
   return rt == TY_CLASS || ((rt == TY_POLY || rt == TY_UNKNOWN) && freeze_recv_may_be_class(c, r));
 }
+/* Does the program freeze a class or a module (a `freeze` with no argument on
+   a receiver typed a class, or none, or a boxed one that may hold a class:
+   `[Post, 1][0].freeze`)? Its writes of class-level variables then check the
+   frozen flag. Read once per compile. */
 int program_freezes_class(Compiler *c) {
   static Compiler *seen; static int val;
   if (seen == c && val >= 0) return val;

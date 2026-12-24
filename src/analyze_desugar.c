@@ -14966,7 +14966,7 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
   const NodeTable *nt = c->nt;
   if (si < 0 || si >= c->nscopes) return 0;
   const Scope *sc = &c->scopes[si];
-  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->is_cmethod || sc->nparams < 1 || sc->def_node < 0 ||
+  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->nparams < 1 || sc->def_node < 0 ||
       !sc->pnames[0]) return 0;
   const char *vn = sc->pnames[0];
   int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0;
@@ -14990,6 +14990,15 @@ static int dsend_is_mm_name_param(Compiler *c, int arg) {
   int si = c->nscope[arg];
   return vn && dsend_mm_scope_keeps_name(c, si) && sp_streq(c->scopes[si].pnames[0], vn);
 }
+static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
+/* May send id, by a computed name, hand a method_missing a name: call it by that name, or miss on an object that has
+   one? Not `send("#{name}=", v)` on a self whose class and subclasses have none. (self alone: another receiver's type
+   may widen after this is asked) */
+static int dsend_computed_reaches_mm(Compiler *c, int id, int name) {
+  int recv = nt_ref(c->nt, id, "receiver"), mm, guard;
+  return dsend_may_spell(c, name, "method_missing", 0) || nt_kind(c->nt, recv) != NK_SelfNode ||
+         dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) != 0;
+}
 /* The names a method_missing's name parameter can hold (dsend_is_mm_name_param): those the program's calls of
    method_missing hand it as literals, the missing-method splits' among them. A call handing a method_missing's own
    name on (a forwarding send's arm, an explicit call or super with it) adds none past these. Any other name, or a
@@ -14999,7 +15008,7 @@ static int dsend_is_mm_name_param(Compiler *c, int arg) {
 static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
   const NodeTable *nt = c->nt;
   *names = NULL; *n = 0;
-  if (!dsend_is_mm_name_param(c, arg)) return 0;
+  if (!dsend_is_mm_name_param(c, arg) || c->scopes[c->nscope[arg]].is_cmethod) return 0;
   int ok = 1, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
   NT_FOREACH_KIND(nt, NK_SymbolNode, sy) {
@@ -15031,7 +15040,8 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
       }
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av || nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
-    if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
+    if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) &&
+        dsend_computed_reaches_mm(c, id, av[0])) ok = 0;
   }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
     if (!ok) break;
@@ -15745,6 +15755,7 @@ static int dsend_name_kwless(Compiler *c, const char *name, ANameHash *kwdefs, i
   }
   return !anh_has(kwdefs, name);
 }
+static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *name);
 int g_dsend_fwd_arms;
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
@@ -16493,6 +16504,26 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* a local that only ever holds literal names holds one of those */
       if (dsend_local_names(c, dsend_name_local(c, argv[0]), &own, &nown) ||
           dsend_mm_param_names(c, dsend_name_local(c, argv[0]), &own, &nown)) {
+        /* (a method_missing is handed what misses anywhere: not the names only a class the receiver never holds
+           defines, whose arm would raise NoMethodError as the dispatch's default does) */
+        if (fwd_name && !cls_fact_unbounded(c, recv)) {
+          /* (what a class it may hold answers, an inherited method and an attribute among them) */
+          ANameHash held_names; memset(&held_names, 0, sizeof held_names);
+          for (int k = 0; k < c->nclasses; k++) {
+            if (comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes(c, recv, k)) continue;
+            char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
+            for (int j = 0; j < nk; j++) { if (!anh_has(&held_names, kn[j])) anh_add(&held_names, kn[j]); else free(kn[j]); }
+            free(kn);
+          }
+          int w = 0;
+          for (int k = 0; k < nown; k++) {
+            if (!anh_has(&held_names, own[k]) && dsend_name_only_outside(c, id, recv, own[k])) free(own[k]);
+            else own[w++] = own[k];
+          }
+          nown = w;
+          for (int k = 0; k < held_names.n; k++) free((char *)held_names.key[k]);
+          anh_free(&held_names);
+        }
         /* none of them takes this many arguments: no arm would be left, so
            keep the literals' arms (and their NoMethodError) as before */
         int fits = splat_src >= 0;

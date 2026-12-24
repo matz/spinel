@@ -2278,12 +2278,15 @@ static int block_needs_argument_binding(Compiler *c, int blk) {
 }
 
 /* Does block `blk` take more than plain leading requireds: an optional, a
-   named rest, a post, a keyword or a `**`? A walk over a boxed receiver binds
+   rest (`|a, *|` too, which spreads an Array), a post, a keyword or a `**`? A walk over a boxed receiver binds
    such a block through emit_boxed_step_binds, and a plain one (a trailing
    comma's implicit rest among them) by its own reads. */
 int block_binds_gathered(Compiler *c, int blk) {
   const char *rest = block_rest_name(c, blk);
-  return (rest && *rest) || block_needs_argument_binding(c, blk);
+  int bp = nt_ref(c->nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(c->nt, bp) == NK_BlockParametersNode ? nt_ref(c->nt, bp, "parameters") : -1;
+  int star = pn >= 0 && block_param_name(c, blk, 0) && nt_kind(c->nt, nt_ref(c->nt, pn, "rest")) == NK_RestParameterNode;
+  return (rest && *rest) || star || block_needs_argument_binding(c, blk);
 }
 
 /* Convert a lone yielded value through the block parameters' implied

@@ -40072,6 +40072,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
    call was refused (check_block_rest_support). */
 static int bs_binds_rest(TyKind rt, const char *nm, int argc) {
   if ((is_reduce_alias(nm)) && argc > 0) return 0;
+  if (is_tap_alias(nm)) return 0;
   if (builtin_enum_name_index(nm) >= 0) return 1;
   if (rt == TY_INT) return 1;   /* times, upto, downto, step */
   if (sp_streq(nm, "step")) return rt == TY_FLOAT || rt == TY_RANGE || rt == TY_FLOAT_RANGE;
@@ -40139,6 +40140,36 @@ static int bs_enum_yield_count(Compiler *c, int recv, const char *nm, int argc, 
   if (enum_pair_spread_iter(nm)) return 2;
   for (int k = 0; packed[k]; k++) if (sp_streq(nm, packed[k])) { *elem = TY_POLY_ARRAY; return 1; }
   return 0;
+}
+
+/* Does call id, whose emitter binds only the leading requireds, yield its block one value: a String's walk or
+   match (the rows iter_shape_count leaves out, and a boxed receiver's), the key a fetch or a delete did not find,
+   a boxed Hash's transform, a File's line, character or byte, or the line or File of a class method? Its kind in *elem: boxed for a scan, which
+   yields its groups as one Array, and for what a later round may still widen. Asked for a block with an optional,
+   a rest or a post only; plain requireds keep the emitters' own binding. */
+static int bs_one_value_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, const int *av, int argc, TyKind *elem) {
+  int boxed = rt == TY_POLY;
+  if (boxed && an_user_defines_method(c, "method_missing")) return 0;
+  const IterRow *r = boxed || rt == TY_STRING ? iter_row(TY_STRING, nm, argc, 0) : NULL;
+  if (!r && (boxed || rt == TY_STRING) && sp_streq(nm, "lines")) r = iter_row(TY_STRING, "each_line", argc, 0);   /* (it has no row) */
+  if (!r && boxed && fwd_hash_transform(nm)) r = iter_row(BOP_ANY_HASH, nm, argc, 0);
+  if (r && r->nyield == 1) {
+    *elem = boxed || is_scan_name(nm) ? TY_POLY : iter_yield_kind(r, 0, rt);
+    return 1;
+  }
+  if ((boxed || ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) || rt == TY_ENV) && argc == 1 &&
+      (sp_streq(nm, "fetch") || sp_streq(nm, "delete"))) {
+    *elem = nt_kind(c->nt, av[0]) == NK_IntegerNode ? TY_INT : TY_POLY;
+    return 1;
+  }
+  if (rt == TY_IO && fwd_io_one_param_iter(c, id, nm)) {
+    *elem = sp_streq(nm, "each_byte") || sp_streq(nm, "each_codepoint") ? TY_INT : TY_STRING;
+    return 1;
+  }
+  TyKind pty[4];
+  if (fwd_cmethod_runs(c, id, recv, pty) != 1 || pty[0] == TY_UNKNOWN) return 0;
+  *elem = pty[0];
+  return 1;
 }
 
 /* blk: the block or def whose own variables the builder names (a name it lists as its own is declared
@@ -40900,7 +40931,9 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     if (s.O == 0 && s.Q == 0 && s.rest < 0 && !has_kw && s.P < 2) continue;
     int bad = 0;
     int argc; const int *av = nt_call_args(nt, id, &argc);
-    if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
+    /* (each_line(chomp: true) yields a line as each_line does) */
+    int lines_kw = (s.O || s.Q || s.rest >= 0) && (sp_streq(nm, "each_line") || sp_streq(nm, "lines"));
+    if (nt_argv_has(nt, av, argc, lines_kw ? NT_ARG_BLOCK : NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     /* a send of a literal name (`a.__send__(:then) { |x, y| }`) is that call, which a later pass makes of it: its
        block takes the shape now, before a round binds the parameters the call's yield would not spread */
     if (is_send_family(nm) && argc >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) {
@@ -40963,6 +40996,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       m = 1;
       elem = TY_INT;
     }
+    if (m == 0 && (s.O || s.Q || s.rest >= 0)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
     if (m == 0) {
       /* no Enumerator passes its block keywords, whatever it yields */
       if (has_kw && rt == TY_ENUMERATOR) {
@@ -41096,7 +41130,11 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     if (conv || dyn_conv) scope_local_intern(bs, cname);
     /* the original names are plain locals now, and one nothing reads still
        needs its slot for the prologue's write */
-    for (int i = 0; i < s.P; i++) scope_local_intern(bs, nt_str(nt, s.pre[i], "name"));
+    for (int i = 0; i < s.P; i++) {
+      LocalVar *lv = scope_local_intern(bs, nt_str(nt, s.pre[i], "name"));
+      /* (a round before this one typed it as the Array the step yields, which it takes an element of now) */
+      if (lv && dyn && !plain && ty_is_array(lv->type)) lv_set_type(lv, TY_UNKNOWN);
+    }
     for (int i = 0; i < s.O; i++) scope_local_intern(bs, nt_str(nt, s.opt[i], "name"));
     for (int i = 0; i < s.Q; i++) scope_local_intern(bs, nt_str(nt, s.post[i], "name"));
     { const char *rn = s.rest >= 0 ? nt_str(nt, s.rest, "name") : NULL;

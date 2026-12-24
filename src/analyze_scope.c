@@ -852,19 +852,32 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w);
 
 /* Make call node rc `raise <cls>, msg`, its nodes at line ln of file fl
    (0: none given); 0 when a node could not be made */
-static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, long long ln, long long fl) {
+static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,
+                          long long ln, long long fl) {
   int ra = nt_new_node(nt, "ArgumentsNode");
   int ne = nt_new_node(nt, "ConstantReadNode"), sn = nt_new_node(nt, "StringNode");
   if (ra < 0 || ne < 0 || sn < 0) return 0;
   nt_node_set_str(nt, ne, "name", cls);
   nt_node_set_str(nt, sn, "content", msg);
   nt_node_set_str(nt, sn, "unescaped", msg);
-  int av[2] = { ne, sn };
-  nt_node_set_arr(nt, ra, "arguments", av, 2);
+  int av[2] = { ne, sn }, ac = 2, na = -1, nn = -1, nsym = -1;
+  if (name) {   /* (raise NameError.new(msg, :name), which #name reads) */
+    nn = nt_new_node(nt, "CallNode"), na = nt_new_node(nt, "ArgumentsNode"), nsym = nt_new_node(nt, "SymbolNode");
+    if (nn < 0 || na < 0 || nsym < 0) return 0;
+    nt_node_set_str(nt, nsym, "value", name);
+    int nv[2] = { sn, nsym };
+    nt_node_set_arr(nt, na, "arguments", nv, 2);
+    nt_node_set_str(nt, nn, "name", "new");
+    nt_node_set_ref(nt, nn, "receiver", ne);
+    nt_node_set_ref(nt, nn, "arguments", na);
+    nt_mark_builtin_call(nt, nn);   /* (CRuby calls no `new` of the program's here) */
+    av[0] = nn, ac = 1;
+  }
+  nt_node_set_arr(nt, ra, "arguments", av, ac);
   nt_node_set_str(nt, rc, "name", "raise");
   nt_node_set_ref(nt, rc, "arguments", ra);
-  int all[4] = { rc, ra, ne, sn };
-  for (int k = 0; k < 4; k++) {
+  int all[7] = { rc, ra, ne, sn, nn, na, nsym };
+  for (int k = 0; k < (name ? 7 : 4); k++) {
     if (ln) nt_node_set_int(nt, all[k], "node_line", ln);
     if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
   }
@@ -949,14 +962,15 @@ void refine_literal_target_raises(Compiler *c) {
     nt_subtree_blank(nt, blk);
     nt_node_set_ref(nt, id, "block", -1);
     nt_subtree_blank(nt, nt_ref(nt, id, "arguments"));
-    exc_raise_node(nt, id, "TypeError", msg, ln, fl);
+    exc_raise_node(nt, id, "TypeError", msg, NULL, ln, fl);
     comp_grow_node_arrays(c);
     par = comp_parent_map(c);
   }
 }
 
-static int name_error_raise(NodeTable *nt, int rc, const char *msg, long long ln, long long fl) {
-  return exc_raise_node(nt, rc, "NameError", msg, ln, fl);
+static int name_error_raise(NodeTable *nt, int rc, const char *msg, const char *name,
+                            long long ln, long long fl) {
+  return exc_raise_node(nt, rc, "NameError", msg, name, ln, fl);
 }
 
 /* A child the walk enters at w.pos: a statement of the load phase when
@@ -2715,7 +2729,7 @@ static int header_becomes_raise(Compiler *c, int id, const char *cls, const char
   if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
   nt_subtree_blank(nt, nt_ref(nt, id, "body"));
   nt_node_reset_keep_loc(nt, id, "CallNode");
-  int made = exc_raise_node(nt, id, cls, msg, ln, fl);
+  int made = exc_raise_node(nt, id, cls, msg, NULL, ln, fl);
   comp_grow_node_arrays(c);
   return made;
 }
@@ -2814,7 +2828,7 @@ static int class_superclass_missing(Compiler *c, int id) {
     nt_subtree_blank(nt, nt_ref(nt, id, "body"));
   }
   nt_node_reset_keep_loc(nt, id, "CallNode");
-  int made = name_error_raise(nt, id, msg, ln, fl);
+  int made = name_error_raise(nt, id, msg, miss, ln, fl);
   comp_grow_node_arrays(c);
   return made;
 }
@@ -21584,7 +21598,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
     else snprintf(nmsg, sizeof nmsg, "uninitialized constant %s", n);
     long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
     int rc = nt_new_node(wnt, "CallNode");
-    if (rc < 0 || !name_error_raise(wnt, rc, nmsg, ln, fl)) return;
+    if (rc < 0 || !name_error_raise(wnt, rc, nmsg, n, ln, fl)) return;
     int nl = nt_new_node(wnt, "NilNode"), st = nt_new_node(wnt, "StatementsNode");
     if (nl < 0 || st < 0) return;
     int body[2] = { rc, nl };

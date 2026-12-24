@@ -1,3 +1,4 @@
+# spinel: int64
 # IO#wait: (events, timeout) answers the mask of the ready events, and
 # (timeout, mode...) in any order the handle; buffered input is ready at once.
 def try

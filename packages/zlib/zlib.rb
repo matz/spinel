@@ -108,11 +108,15 @@ module Zlib
   # The start value is an unsigned long, as CRuby converts it: a negative one
   # wraps, one past 64 bits is a RangeError.
   def crc32(str = "", crc = 0)
+    return 0 if str.nil?
+    crc = __int(crc, 0)
     raise RangeError, "bignum too big to convert into 'unsigned long'" if crc.bit_length > 64
     Native.crc32(str, crc)
   end
 
   def adler32(str = "", adler = 1)
+    return 1 if str.nil?
+    adler = __int(adler, 1)
     raise RangeError, "bignum too big to convert into 'unsigned long'" if adler.bit_length > 64
     Native.adler32(str, adler)
   end
@@ -160,28 +164,55 @@ module Zlib
     raise Error, msg
   end
 
-  # A flush mode as CRuby takes it (FIXNUMARG): nil for the method's
-  # default, else converted to a C int -- to_int, a Float truncated -- so a
-  # larger one is a RangeError and a String a TypeError.
+  # An Integer argument as CRuby converts it: nil for its default, else
+  # to_int, a Float truncated, and a String a TypeError.
+  def __int(value, ifnil)
+    return ifnil if value.nil?
+    return value if value.is_a?(Integer)
+    return value.to_i if value.is_a?(Float)
+    unless value.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{value.class} into Integer"
+    end
+    i = value.to_int
+    unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
+      got = Kernel.instance_method(:class).bind_call(i)
+      raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{got})"
+    end
+    i
+  end
+
+  # A flush mode, a level or a window size as CRuby takes it (FIXNUMARG): a C
+  # int, so a larger one is a RangeError.
   def __flush_mode(mode, ifnil)
-    return ifnil if mode.nil?
-    m = if mode.is_a?(Integer)
-          mode
-        elsif mode.is_a?(Float)
-          mode.to_i
-        elsif mode.respond_to?(:to_int)
-          i = mode.to_int
-          unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
-            got = Kernel.instance_method(:class).bind_call(i)
-            raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{got})"
-          end
-          i
-        else
-          raise TypeError, "no implicit conversion of #{mode.class} into Integer"
-        end
+    m = __int(mode, ifnil)
     raise RangeError, "integer #{m} too big to convert to 'int'" if m > 2147483647
     raise RangeError, "integer #{m} too small to convert to 'int'" if m < -2147483648
-    m
+    Integer(m)   # typed, so what a stream keeps of it is not boxed
+  end
+
+  # An option of a stream, in the range zlib takes.
+  def __option(value, ifnil, min, max)
+    n = __flush_mode(value, ifnil)
+    raise StreamError, "stream error" if n < min || n > max
+    n
+  end
+
+  def __level(level)
+    __option(level, DEFAULT_COMPRESSION, DEFAULT_COMPRESSION, BEST_COMPRESSION)
+  end
+
+  # The bytes a stream is handed: a String, or what #to_str answers.
+  def __string(value)
+    return value if value.is_a?(String)
+    if value.nil? || value == true || value == false
+      raise TypeError, "no implicit conversion of #{value.inspect} into String"
+    end
+    unless value.respond_to?(:to_str)
+      raise TypeError, "no implicit conversion of #{value.class} into String"
+    end
+    str = value.to_str
+    return str if str.is_a?(String)
+    raise TypeError, "can't convert #{value.class} to String (#{value.class}#to_str gives #{str.class})"
   end
 
   # ZStream#avail_out='s size, a C int as CRuby takes it. A negative one
@@ -200,22 +231,22 @@ module Zlib
   end
 
   def inflate(str)
-    raw_inflate(str, MAX_WBITS)
+    raw_inflate(__string(str), MAX_WBITS)
   end
 
   def deflate(str, level = DEFAULT_COMPRESSION)
-    raw_deflate(str, level, MAX_WBITS)
+    raw_deflate(__string(str), __level(level), MAX_WBITS)
   end
 
   def gunzip(str)
-    raw_inflate(str, MAX_WBITS + 16)
+    raw_inflate(__string(str), MAX_WBITS + 16)
   end
 
   # CRuby's Zlib.gzip writes the header GzipWriter writes (the time of the
   # call, XFL 2 at BEST_COMPRESSION and 4 at BEST_SPEED, OS Unix), not
   # libz's, around the same deflate body.
   def gzip(str, level: DEFAULT_COMPRESSION, strategy: nil)
-    lv = level.nil? ? DEFAULT_COMPRESSION : level
+    lv = __level(level)
     body = raw_deflate(str, lv, -MAX_WBITS)
     t = Time.now.to_i
     xfl = lv == BEST_COMPRESSION ? 2 : (lv == BEST_SPEED ? 4 : 0)
@@ -237,14 +268,18 @@ module Zlib
     # With a block, the output goes to the block and the call answers nil,
     # as CRuby's does
     def self.inflate(str)
-      out = Zlib.raw_inflate(str, Zlib::MAX_WBITS)
+      out = Zlib.raw_inflate(Zlib.__string(str), Zlib::MAX_WBITS)
       return out unless block_given?
       yield out
       nil
     end
 
     def initialize(window_bits = Zlib::MAX_WBITS)
-      @window_bits = window_bits
+      wbits = Zlib.__option(window_bits, Zlib::MAX_WBITS, -15, 47)
+      # the window's size is the low four bits, 0 for the stream's own
+      bits = wbits < 0 ? -wbits : wbits & 15
+      raise StreamError, "stream error" if bits > 0 && bits < 8
+      @window_bits = wbits
       @stage = :header
       @gzip = false
       @buf = String.new
@@ -252,7 +287,7 @@ module Zlib
       @window = String.new
       @bit = 0
       @resume = 0
-      @check = window_bits < 0 ? 0 : 1
+      @check = wbits < 0 ? 0 : 1
       @total_in = 0
       @total_out = 0
       @closed = false
@@ -284,7 +319,7 @@ module Zlib
 
     def <<(str)
       ready
-      s = str.to_s
+      s = str.nil? ? "" : Zlib.__string(str)
       if finished?
         pass(s)
       else
@@ -318,7 +353,7 @@ module Zlib
     def inflate_output(str)
       ready
       return finish_output if str.nil?
-      s = str.to_s
+      s = Zlib.__string(str)
       if finished?
         pass(s)
         return String.new
@@ -376,7 +411,7 @@ module Zlib
     # never lost here).
     def set_dictionary(dict)
       ready
-      d = dict.to_s.b
+      d = Zlib.__string(dict).b
       raise StreamError, "stream error" if @dict_id.nil?
       raise DataError, "data error" unless Zlib.adler32(d) == @dict_id
       @dict_id = nil
@@ -476,7 +511,7 @@ module Zlib
       size = 0
       unless raw?
         return if @buf.bytesize < 2
-        @gzip = @window_bits >= 24 &&
+        @gzip = @window_bits >= 16 &&
           (@window_bits < 32 || (@buf.getbyte(0) == 0x1f && @buf.getbyte(1) == 0x8b))
         size = @gzip ? gzip_header : zlib_header
         return if size < 0
@@ -638,7 +673,7 @@ module Zlib
   # buffer yet.
   class Deflate
     def self.deflate(str, level = Zlib::DEFAULT_COMPRESSION)
-      out = Zlib.raw_deflate(str, level, Zlib::MAX_WBITS)
+      out = Zlib.raw_deflate(Zlib.__string(str), Zlib.__level(level), Zlib::MAX_WBITS)
       return out unless block_given?
       yield out
       nil
@@ -648,13 +683,17 @@ module Zlib
     # (16 + 9..15); anything else is a StreamError, as CRuby raises it.
     def initialize(level = Zlib::DEFAULT_COMPRESSION, window_bits = Zlib::MAX_WBITS,
                    mem_level = Zlib::DEF_MEM_LEVEL, strategy = Zlib::DEFAULT_STRATEGY)
-      unless (window_bits >= -15 && window_bits <= -9) || (window_bits >= 8 && window_bits <= 15) ||
-             (window_bits >= 25 && window_bits <= 31)
+      level = Zlib.__level(level)
+      wbits = Zlib.__flush_mode(window_bits, Zlib::MAX_WBITS)
+      Zlib.__option(mem_level, Zlib::DEF_MEM_LEVEL, 1, Zlib::MAX_MEM_LEVEL)
+      Zlib.__option(strategy, Zlib::DEFAULT_STRATEGY, 0, 4)
+      unless (wbits >= -15 && wbits <= -9) || (wbits >= 8 && wbits <= 15) ||
+             (wbits >= 25 && wbits <= 31)
         raise StreamError, "stream error"
       end
       @level = level
-      @window_bits = window_bits
-      @z = DeflateState.new(level, window_bits)
+      @window_bits = wbits
+      @z = DeflateState.new(level, wbits)
       @finished = false
       @closed = false
       @started = false
@@ -692,7 +731,7 @@ module Zlib
     # answers, as in CRuby's buffer.
     def <<(str)
       ready
-      s = str.to_s
+      s = str.nil? ? "" : Zlib.__string(str)
       @pending << run(s, Zlib::NO_FLUSH, false) unless s.empty?
       self
     end
@@ -710,7 +749,7 @@ module Zlib
         mode = Zlib::FINISH
         go = true
       else
-        s = str.to_s
+        s = Zlib.__string(str)
         go = mode != Zlib::NO_FLUSH || !s.empty?
       end
       return take(go ? run(s, mode, false) : String.new) unless block_given?
@@ -745,6 +784,7 @@ module Zlib
     # and that output comes ahead of what the next call answers.
     def params(level, strategy)
       ready
+      level = Zlib.__level(level)
       out = Native.deflater_params(@z, level)
       Zlib.__raise_code("stream error") if out.nil?
       @total_out += out.bytesize
@@ -759,7 +799,7 @@ module Zlib
     # wherever a block ends; gzip never.
     def set_dictionary(dict)
       ready
-      s = dict.to_s
+      s = Zlib.__string(dict)
       raise StreamError, "stream error" if gzip?
       Zlib.__check_code(Native.deflater_dictionary(@z, s, raw? ? 0 : 1))
       @dict_adler = Zlib.adler32(s, @dict_adler || 1) unless raw? || s.empty?
@@ -1326,7 +1366,7 @@ module Zlib
     # name and comment, XFL for the best/fastest levels, and the OS.
     def initialize(io, level = Zlib::DEFAULT_COMPRESSION, strategy = nil, **options)
       @io = io
-      @level = level.nil? ? Zlib::DEFAULT_COMPRESSION : level
+      @level = Zlib.__level(level)
       @z = DeflateState.new(@level, -Zlib::MAX_WBITS)
       @mtime = nil
       @orig_name = nil

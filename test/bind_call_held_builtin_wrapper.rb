@@ -15,3 +15,8 @@ u = [String.instance_method(:sub), 1][0]
 p u.bind_call("abc", "b", "x")
 p Comparable.instance_method(:clamp).bind_call(5, 1, 3)
 p [Kernel.instance_method(:class), 1][0].bind_call(5)
+# the block's expression runs once
+def blk = (puts "blk"; proc { |x| x * 2 })
+u = [Array.instance_method(:map), 1][0]
+p u.bind_call([1, 2], &blk)
+p u.bind_call([1, 2]) { |x| x + 1 }

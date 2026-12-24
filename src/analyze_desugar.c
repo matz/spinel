@@ -17359,14 +17359,18 @@ static int desugar_dynamic_instance_method(Compiler *c) {
       else free(own[k]);
     }
     nown = kept;
+    /* (a send's candidates leave out the initializers, which a capture takes) */
+    static const char *const inits[] = { "initialize", "initialize_copy" };
+    for (int k = 0; ci >= 0 && k < 2; k++)
+      if (call_target(c, -1, ci, inits[k], 0, NULL) >= 0) dsend_add_name(&own, &nown, &cap, &seen, inits[k]);
     char **cand = bcls ? dsend_candidates_ex(c, &ncand, &ndef) : NULL;
     for (int k = 0; k < ncand; k++) {
       if (builtin_instance_method_known(bcls, cand[k]) || builtin_method_answers(bcls, cand[k], 1)) dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
       free(cand[k]);
     }
     free(cand);
-    /* (a builtin none of whose names is spelled still has the default: the one method every object has carries it) */
-    if (bcls && nown == 0) dsend_add_name(&own, &nown, &cap, &seen, "equal?");
+    /* (a class none of whose names is spelled still has the default: the one method every object has carries it) */
+    if (nown == 0 && (bcls || !comp_class_is_module(c, &c->classes[ci]))) dsend_add_name(&own, &nown, &cap, &seen, "equal?");
     anh_free(&seen);
     if (nown > 0) {
       int base = nt->count, *arms = sp_xmalloc(sizeof(int) * (size_t)nown), recv = nt_ref(nt, id, "receiver");

@@ -40,3 +40,17 @@ begin; Integer.instance_method(y(:+) { |v| v }).bind_call("s", 1); rescue TypeEr
 p Integer.instance_method(y("to_s") { |v| v }).bind_call(255, 16)
 p Comparable.instance_method(y(:clamp) { |v| v }).bind_call(5, 1, 3)
 p Kernel.instance_method(y(:class) { |v| v }).bind_call(5)
+
+# the initializer, and the names a class or a module does not answer
+class Ini; def initialize(x) = @x = x; def x = @x; end
+i = Ini.new(1)
+Ini.instance_method(y("initial") { |v| v + "ize" }).bind_call(i, 9)
+p i.x
+class Blank < BasicObject; def q = :q; end
+class Empty; end
+[-> { Mo.instance_method(y("to_") { |v| v + "s" }) }, -> { Blank.instance_method(y("to_") { |v| v + "s" }) },
+ -> { Empty.instance_method(y("no_") { |v| v + "such" }) }, -> { Integer.instance_method(y("no_") { |v| v + "such" }) }].each do |l|
+  l.call
+rescue NameError => e
+  p e.class, e.message, e.receiver
+end

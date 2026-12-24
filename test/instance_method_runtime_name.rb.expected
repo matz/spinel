@@ -39,3 +39,16 @@ bind argument must be an instance of Integer
 "ff"
 3
 Integer
+9
+NameError
+"undefined method 'to_s' for module 'Mo'"
+Mo
+NameError
+"undefined method 'to_s' for class 'Blank'"
+Blank
+NameError
+"undefined method 'no_such' for class 'Empty'"
+Empty
+NameError
+"undefined method 'no_such' for class 'Integer'"
+Integer

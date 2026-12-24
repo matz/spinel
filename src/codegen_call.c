@@ -5329,20 +5329,43 @@ static int dsend_miss_reads(Compiler *c, int test, TyKind rt, int *out, int cap)
   }
   return may ? n : 0;
 }
+/* Add to r the names a builtin class or module above class ci (its own class for bcls) gives its instances. 0 where
+   that is not known: a native class's methods are in no table. */
+static int dyn_instance_method_core_names(Compiler *c, int ci, const char *bcls, ReflNames *r) {
+  const int vm = (1 << SP_VIS_PUBLIC) | (1 << SP_VIS_PROTECTED) | (1 << SP_VIS_PRIVATE);
+  if (bcls) { refl_core_instance_methods(c, bcls, vm, 1, r); return 1; }
+  const char *top = class_is_blank_slate(c, ci) ? "BasicObject" : class_is_exc_subclass(c, ci) ? exc_builtin_parent(c, ci) :
+                    builtin_class_name_of_id(class_builtin_parent(c, ci));
+  for (int k = ci, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++) {
+    if (c->classes[k].is_native_class) return 0;
+    if (c->classes[k].is_struct) top = c->classes[k].is_data ? "Data" : "Struct";
+  }
+  if (!comp_class_is_module(c, &c->classes[ci])) refl_core_instance_methods(c, top && core_class_ancestors(top) ? top : "Object", vm, 1, r);
+  for (int k = 0; builtin_class_at(k); k++) {
+    if (!is_builtin_module_name(builtin_class_at(k)->name)) continue;
+    ReflNames m = {0};
+    refl_core_instance_methods(c, builtin_class_at(k)->name, vm, 1, &m);
+    for (int i = 0; i < m.n; i++) if (comp_chain_core_answers(c, ci, m.v[i])) refl_note(r, m.v[i], 1);
+    refl_free(&m);
+  }
+  return 1;
+}
 /* The default of `K.instance_method(name)` by a run-time name _t<t>: a name K's instances answer that no arm took is
    one the compiler has no capture for, any other CRuby's NameError. */
 static void emit_dyn_instance_method_miss(Compiler *c, int id, int t, Buf *b) {
-  int ci;
+  int ci, arg = nt_call_args(c->nt, id, &(int){0})[0];
   const char *bcls = dyn_instance_method_class(c, id, &ci);
   const char *kn = bcls ? bcls : class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
   ReflNames r = {0};
-  refl_core_instance_methods(c, bcls ? bcls : "Object", (1 << SP_VIS_PUBLIC) | (1 << SP_VIS_PROTECTED) | (1 << SP_VIS_PRIVATE), 1, &r);
+  int known = dyn_instance_method_core_names(c, ci, bcls, &r);
   buf_puts(b, "{ static const char *const _k[] = { ");
   for (int i = 0; i < r.n; i++) buf_printf(b, "\"%s\", ", r.v[i]);
-  buf_printf(b, "NULL }; const char *_n = sp_sym_to_s(_t%d); for (int _i = 0; _k[_i]; _i++) if (strcmp(_k[_i], _n) == 0) "
-                "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s.instance_method(:%%s) by a name the run gives is not supported\", _n)); "
-                "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%s'\", _n)); ",
-             t, kn, (ci >= 0 && comp_class_is_module(c, &c->classes[ci])) || is_builtin_module_name(kn) ? "module" : "class", kn);
+  buf_printf(b, "NULL }; const char *_n = sp_sym_to_s(_t%d); int _i = 0; while (_k[_i] && strcmp(_k[_i], _n) != 0) _i++; ", t);
+  buf_printf(b, "if (%s) sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s.instance_method(:%%s) by a name the run gives is not supported\", _n)); "
+                "sp_raise_lookup_absent(", known ? "_k[_i]" : "1", kn);
+  emit_boxed(c, nt_ref(c->nt, id, "receiver"), b);
+  buf_printf(b, ", _n, %d, \"%s\", \"%s\"); ", repr_as_ty(c, arg) == TY_STRING,
+             (ci >= 0 && comp_class_is_module(c, &c->classes[ci])) || is_builtin_module_name(kn) ? "module" : "class", kn);
   refl_free(&r);
 }
 
@@ -30269,8 +30292,11 @@ int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc)
 
 /* Stage the block once after the arguments and before dispatch. Even an
    owner mismatch or a method without a block slot must observe its effects. */
+static struct { int id; const char *blk; } g_staged_block = { -1, NULL };
 static void stage_method_block(Compiler *c, int id, char *blk, size_t size) {
   const NodeTable *nt = c->nt;
+  /* (one arm of a dispatch that staged it ahead of its arms: emit_bind_call_methods) */
+  if (id == g_staged_block.id) { snprintf(blk, size, "%s", g_staged_block.blk); return; }
   /* a forwarded `&blk` or `&` resolves as emit_method_call_block's does */
   int bn0 = nt_ref(nt, id, "block"), bn = resolve_forwarded_block(c, bn0);
   const char *fwd = forwarded_real_proc(bn0, bn);
@@ -30921,7 +30947,15 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
     }
     /* (a builtin's wrapper runs as bind(obj).call does: the Method it binds tests obj and keeps it in the form the
        wrapper takes) */
-    if (c->scopes[targets[i].mi].class_id >= 0 || !emit_bind_call_wrapper(c, id, recv, targets[i].mi, targets[i].capture, tu, to, tr, argv, argc, b))
+    int wrapped = 0;
+    if (c->scopes[targets[i].mi].class_id < 0) {
+      int sv_id = g_staged_block.id;
+      const char *sv_blk = g_staged_block.blk;
+      g_staged_block.id = id; g_staged_block.blk = blk;
+      wrapped = emit_bind_call_wrapper(c, id, recv, targets[i].mi, targets[i].capture, tu, to, tr, argv, argc, b);
+      g_staged_block.id = sv_id; g_staged_block.blk = sv_blk;
+    }
+    if (!wrapped)
       emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, targets[i].singleton_ci, blk, b);
     if (dispatch) buf_puts(b, " }\nelse ");
   }

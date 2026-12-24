@@ -9136,7 +9136,10 @@ static int bam_unbound_unreached(Compiler *c, int id, int settled) {
   static const char *const users[] = { "bind", "bind_call", "define_method", "define_singleton_method", NULL };
   static const char *const senders[] = { "send", "__send__", "public_send", "method", "public_method", NULL };
   /* (Kernel#method itself held boxed keeps the empty body: its call is an arm per method of the program) */
-  const char *cs = method_sym_arg(c, id);
+  int can = 0;
+  const int *cav = nt_call_args(nt, id, &can);
+  const char *cs = can > 0 ? nt_str(nt, cav[0], "bam_sym") : NULL;   /* (a retargeted capture's own name) */
+  if (!cs) cs = method_sym_arg(c, id);
   int boxed_ok = cs && is_bound_method_maker(cs);
   for (int u = 0; users[u]; u++)
     for (int bc = an_calls_named_first(c, users[u]); bc >= 0; bc = an_calls_named_next(bc)) {

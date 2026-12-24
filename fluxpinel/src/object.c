@@ -135,8 +135,8 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
   if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;
-  /* the hook of the class: singleton_method_added on an object singleton class,
-     else method_added(name) on the class or module */
+  /* the hook of the class: singleton_method_added for a singleton method of an
+     object or a class, else method_added(name) on the class or module */
   if (!singleton) {
     sp_RbVal owner;
     if (fx_singleton_owner(c, &owner)) {
@@ -152,6 +152,12 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
         sp_RbVal arg = sp_box_sym(m->name);
         fx_invoke(hook, fx_class_box(c), 1, &arg);
       }
+    }
+  } else {
+    FxMethod *hook = fx_find_smethod(c, sp_sym_intern("singleton_method_added"));
+    if (hook) {
+      sp_RbVal arg = sp_box_sym(m->name);
+      fx_invoke(hook, fx_class_box(c), 1, &arg);
     }
   }
 }
@@ -353,7 +359,9 @@ static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
   FX_ANCESTRY_UNLOCK();
 }
 
+static const char *fx_name_dup(const char *s);
 static void fx_class_set_name(FxClass *c, const char *name) {
+  const char *old = c->name;
   FX_ANCESTRY_LOCK();
   if (c->name && c->name != name) {
     const char **on = realloc(c->old_names, sizeof *on * (size_t)(c->nold_names + 1));
@@ -365,6 +373,14 @@ static void fx_class_set_name(FxClass *c, const char *name) {
   }
   c->name = name;
   FX_ANCESTRY_UNLOCK();
+  /* a singleton class made before the name names the class by it now, as
+     CRuby's #<Class:B> does */
+  if (c->meta && c->meta->name && old && old != name && strncmp(c->meta->name, "#<Class:", 8) == 0) {
+    size_t n = strlen(old);
+    const char *mn = c->meta->name + 8;
+    if (strncmp(mn, old, n) == 0 && mn[n] == '>' && mn[n + 1] == 0)
+      fx_class_set_name(c->meta, fx_name_dup(sp_sprintf("#<Class:%s>", name)));
+  }
 }
 
 static void fx_class_set_super(FxClass *c, FxClass *super) {
@@ -4425,7 +4441,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
     int ok;
     if (owner->is_module) ok = 1;   /* a method of a module binds to any class, as in CRuby */
     else if (smeth) ok = (singleton || k->singleton) && fx_class_inherits(k, owner);   /* onto the singleton side of its class or a subclass */
-    else ok = singleton ? owner == L.object : fx_class_inherits(k, owner);
+    else ok = singleton ? owner == L.object || fx_class_inherits(fx_meta_of(k), owner) : fx_class_inherits(k, owner);
     if (!ok) {
       if (smeth) sp_raise_cls("TypeError", "can't bind singleton method to a different class");
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", owner->name));
@@ -4524,13 +4540,13 @@ static void fx_extend_include(sp_RbVal obj, FxClass *m) {
 /* ---- Class#clone and Class#dup, and the same of a Module ---- */
 
 /* Whether k is a module or a class that fx_class_copy can copy whole. A
-   Struct or a Data, a native class, a subclass of a builtin class other than
-   Object, a module with refinements and one that binds C functions or has a
-   pending autoload are left out: they have state that a copy would lose. */
+   native class, a Struct or a Data of the kernel, a module with refinements
+   and one that binds C functions or has a pending autoload are left out:
+   they have state that a copy would lose. */
 static int fx_class_copyable(const FxClass *k) {
   if (k->cls_id < FX_CLS_BASE || k->singleton || k->refined || k->nrefines) return 0;
   for (const FxClass *c = k; c && c != L.object && strcmp(c->name, "BasicObject"); c = c->super)
-    if (c->cls_id < FX_CLS_BASE || c->record || c->native) return 0;
+    if (c->ext_rec || c->native) return 0;
   /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
   if (k->meta && k->meta->chain->origin != k->meta->chain) return 0;
   /* (CRuby calls method_added on the copy for each method, and for a class
@@ -4617,6 +4633,15 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   if (k->mod_class) fx_module_instance(d, k->mod_class);
   sp_RbVal dv = fx_class_box(d);
   SP_GC_ROOT_RBVAL(dv);
+  if (k->record) {
+    d->record = k->record;
+    d->keyword_init = k->keyword_init;
+    d->nmembers = k->nmembers;
+    if (k->nmembers) {
+      d->members = malloc(sizeof *d->members * (size_t)k->nmembers);
+      memcpy(d->members, k->members, sizeof *d->members * (size_t)k->nmembers);
+    }
+  }
   FX_ANCESTRY_LOCK();
   fx_copy_chain(k, d);
   FX_ANCESTRY_UNLOCK();

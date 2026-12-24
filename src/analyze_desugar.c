@@ -14796,7 +14796,9 @@ static void dsend_add_name(char ***names, int *n, int *cap, ANameHash *seen, con
    set every descendant's methods, readers, writers and aliases count too. */
 static const char *const object_methods[] = { "to_s", "inspect", "class", "hash", "frozen?", "nil?",
   "==", "!=", "equal?", "eql?", "respond_to?", "is_a?", "kind_of?", "instance_of?", "freeze", "dup",
-  "itself", "object_id", NULL };
+  "itself", "object_id",
+  /* (and Kernel's other public methods a value of any class answers, which take its block: then, tap) */
+  "then", "yield_self", "tap", "clone", "===", "<=>", "!~", "singleton_class", "enum_for", "to_enum", "display", NULL };
 /* ...and the reflections on ivars, which a name the program computes reaches
    only where it spells one (an_ivar_reflection_spelled): an arm of
    instance_variable_set in every computed send would write any ivar of any
@@ -16456,6 +16458,17 @@ static int dsend_has_keywords(const NodeTable *nt, const int *argv, int argc) {
   }
   return 0;
 }
+/* The builtin classes of a typed receiver builtin_class_of_type names none of: a Boolean's two, a Rational's or
+   a Complex's one; into out (two at most, NULL to ask only), how many, 0 for another type */
+static int dsend_typed_builtin_classes(TyKind t, const char **out) {
+  const char *a = NULL, *b = NULL;
+  if (t == TY_BOOL) { a = "TrueClass"; b = "FalseClass"; }
+  else if (t == TY_RATIONAL) a = "Rational";
+  else if (t == TY_COMPLEX) a = "Complex";
+  else return 0;
+  if (out) { out[0] = a; out[1] = b; }
+  return b ? 2 : 1;
+}
 static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, int *nown, int *cap,
                                     ANameHash *seen) {
   const char *bnames[512];
@@ -16492,7 +16505,7 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
 /* ...and what a builtin superclass (Array, Hash, String), Enumerable and Comparable give an instance of class cls, or
    of a subclass (the receiver may hold one): dsend_receiver_names lists the program's methods alone, and `node.send("gr" + "ep", pat)` raised NoMethodError */
 static void dsend_add_mixed_names(Compiler *c, int cls, char ***own, int *nown) {
-  int en = 0, cmp = 0;
+  int en = 0, cmp = 0, dat = 0, sct = 0;
   const char *root = NULL;   /* (one for the class and its subclasses, but where cls is a plain class) */
   for (int d = 0; d < c->nclasses; d++) {
     if (d != cls && !is_descendant(c, d, cls)) continue;
@@ -16502,14 +16515,21 @@ static void dsend_add_mixed_names(Compiler *c, int cls, char ***own, int *nown) 
     if (slot == CORE_ARRAY || slot == CORE_HASH || slot == CORE_STRING) root = r;
     en = en || comp_enum_behind(c, d);
     cmp = cmp || class_is_comparable(c, d);
+    /* (a Data or Struct class's value answers Data's or Struct's own methods, to_h and with, members and each) */
+    for (int k = d; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+      dat = dat || c->classes[k].is_data;
+      sct = sct || c->classes[k].is_struct;
+    }
   }
-  if (!root && !en && !cmp) return;
+  if (!root && !en && !cmp && !dat && !sct) return;
   int cap = *nown; ANameHash seen; memset(&seen, 0, sizeof seen);
   for (int k = 0; k < *nown; k++) anh_add(&seen, (*own)[k]);
   DsendCoreCtx cx = { own, nown, &cap, &seen };
   if (root) dsend_add_builtin_names(c, root, own, nown, &cap, &seen);
   if (en) core_own_methods_each("Enumerable", 10, dsend_add_core_public, &cx);
   if (cmp) core_own_methods_each("Comparable", 10, dsend_add_core_public, &cx);
+  if (dat) core_own_methods_each("Data", 4, dsend_add_core_public, &cx);
+  if (sct) core_own_methods_each("Struct", 6, dsend_add_core_public, &cx);
   anh_free(&seen);
 }
 
@@ -17246,16 +17266,19 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         /* (a class with none still has Class's own, below: `C.send(n)` of `name`) */
         if (nown == 0 && !dsend_bare_class_sends(c, dsend_name_source(c, argv[0]))) continue;
       }
-      else if (rt != TY_CLASS && builtin_class_of_type(rt)) {
+      else if (rt != TY_CLASS && (builtin_class_of_type(rt) || dsend_typed_builtin_classes(rt, NULL))) {
         /* a receiver known to be a builtin answers its class's own methods
            (`io.public_send("#{k}=", v)`); the shape filter below keeps the
            ones the name can spell. Not a Class value, whose own singleton
            methods -- what such a send in a class body means -- are not
            Class's. */
-        const char *bcls = builtin_class_of_type(rt);
+        /* (a type of more than one class, or of a class builtin_class_of_type leaves out: a Boolean's TrueClass and
+           FalseClass, a Rational's: dsend_typed_builtin_classes) */
+        const char *bcls[2] = { builtin_class_of_type(rt), NULL };
+        int nbcls = bcls[0] ? 1 : dsend_typed_builtin_classes(rt, bcls);
         builtin_recv = 1;
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
-        dsend_add_builtin_names(c, bcls, &own, &nown, &cap, &seen);
+        for (int q = 0; q < nbcls; q++) dsend_add_builtin_names(c, bcls[q], &own, &nown, &cap, &seen);
         /* a receiver whose type is not settled yet may hold an object of
            the program as well: its classes' methods are arms too, as for a
            receiver of no known kind */
@@ -17601,8 +17624,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           nt_node_set_ref(nt, call, "dsend_kernel_else", kc);
         }
       }
+      /* (not a literal block to a builtin's reader that leaves it unused, an ivar reflection among them, where no
+         method of the program's has the name: the arm is the blockless call, which the reader's lowering serves) */
+      int drop_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, use[k], 0) &&
+                     (builtin_read_ignores_block(use[k]) || is_ivar_reflection_name(use[k]));
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
-      if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
+      if (sblk >= 0 && !drop_blk) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
       if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||
@@ -17629,7 +17656,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       enum_send_copy_take(nt, call);
       if (na >= 0) nt_node_set_ref(nt, call, "arguments", na);
-      if (computed && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
+      if (computed && nt_ref(nt, id, "block") >= 0 && !drop_blk && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
       /* public_send arms enforce visibility at the dispatch site */
       if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
       else nt_node_set_str(nt, call, "send_blind", "1");

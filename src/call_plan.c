@@ -3682,12 +3682,14 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   }
   /* a retargeted `x.send(:m)` reaching a top-level def the receiver does
      not own itself */
-  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && nt_ref(nt, id, "block") < 0) {
+  /* (with a literal block the def leaves unread: it neither yields nor names a block parameter) */
+  int sblk = nt_ref(nt, id, "block");
+  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     /* (main's singleton method, `def self.m` at the top level, is main's
        alone: another receiver's send of the name raises NoMethodError) */
     if (smi >= 0 && c->scopes[smi].is_cmethod && nt_kind(nt, recv) != NK_SelfNode) smi = -1;
-    if (smi >= 0 && !c->scopes[smi].yields) {
+    if (smi >= 0 && !c->scopes[smi].yields && !(sblk >= 0 && c->scopes[smi].blk_param)) {
       if (!send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name)) {
         cplan_set(p, smi, -1, UC_SEND_BLIND, CP_DIRECT);
         return;

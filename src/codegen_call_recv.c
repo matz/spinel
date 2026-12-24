@@ -16824,7 +16824,7 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   int has_blk = nt_ref(nt, id, "block") >= 0;
   TyKind slot = repr_as_ty(c, id);
-  if (ty_is_unknown_or_void(slot)) slot = TY_POLY;
+  if (ty_is_unknown_or_void(slot) || slot == TY_NIL) slot = TY_POLY;
   int plain = nt_call_args_plain(nt, id);
   Buf arms; memset(&arms, 0, sizeof arms);
   int narm = 0;

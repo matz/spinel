@@ -3079,6 +3079,14 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   if (!m && !strcmp(sp_sym_to_s(mv->name), "pid") &&
       (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv)))
     return sp_box_poly_array(a);
+  /* Kernel#warn is Ruby code in CRuby, with parameters that have names */
+  if (!m && !strcmp(sp_sym_to_s(mv->name), "warn") &&
+      (fx_is_kernel(mv->recv) || !strcmp(fx_method_value_owner(mv)->name, "Kernel"))) {
+    fx_param_push(a, "rest", 0, "msgs");
+    fx_param_push(a, "key", 0, "uplevel");
+    fx_param_push(a, "key", 0, "category");
+    return sp_box_poly_array(a);
+  }
   fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }

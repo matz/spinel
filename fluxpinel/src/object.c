@@ -1385,6 +1385,19 @@ static const char *const fx_kernel_private_names[] = {
   "initialize_clone", "initialize_dup", "respond_to_missing?", "method_missing", NULL
 };
 
+/* The functions of Kernel that take no notice of a block (`puts a.map do ... end`
+   gives the block to puts). */
+static int fx_kernel_drops_block(const char *name) {
+  static const char *const names[] = {
+    "Array", "Complex", "Float", "Hash", "Integer", "Rational", "String", "`", "abort", "exec", "exit", "exit!", "fail",
+    "format", "gets", "p", "print", "printf", "putc", "puts", "raise", "rand", "readline", "readlines",
+    "sleep", "spawn", "sprintf", "srand", "system", "throw", "warn", NULL
+  };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 /* The private methods of BasicObject. */
 static const char *const fx_basic_private_names[] = { "initialize", "method_missing", "singleton_method_added",
                                                       "singleton_method_removed", "singleton_method_undefined",
@@ -4986,11 +4999,12 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* Range.new, which takes no notice of a block, as CRuby's does */
   if (fx_range_class(k, name, argc, argv, out)) return 1;
   /* Kernel.send(:require, path) and its kin: the loaders need no call node */
-  if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && (!strcmp(name, "require") || !strcmp(name, "load")) &&
+  const int kernel = k->cls_id < 0 && !strcmp(k->name, "Kernel") && (!blk || fx_kernel_drops_block(name));
+  if (kernel && (!strcmp(name, "require") || !strcmp(name, "load")) &&
       fx_load_call(NULL, r, 1, name, argc, argv, out))
     return 1;
   /* Kernel.format, Kernel.puts, ...: a module function of Kernel */
-  if (!blk && k->cls_id < 0 && !strcmp(k->name, "Kernel") && fx_kernel(name, argc, argv, out)) return 1;
+  if (kernel && fx_kernel(name, argc, argv, out)) return 1;
   if (!blk && k->cls_id < 0 && !strcmp(name, "[]") && !strcmp(k->name, "Array")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

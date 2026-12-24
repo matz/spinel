@@ -1098,10 +1098,9 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
    a constant (`const_set(name, Class.new(Base))`), is unrolled; the table's
    constant is written once, in the body ahead of the loop, and read elsewhere
    only where nothing can change it (anywhere, frozen). The
-   loop's value, the table, is the last statement it leaves. A literal Array
-   with one define_method and one variable keeps collect_dm_each_unroll's
-   route, as before. The loops that set a constant unroll first
-   (desugar_table_loop_const_sets), ahead of the builder lowering that notes
+   loop's value, the table, is the last statement it leaves. The loops that
+   set a constant unroll first (desugar_table_loop_const_sets), ahead of the
+   builder lowering that notes
    what a `Class.new(parent)` held by a constant makes; the rest unroll late
    (desugar_table_loop_defines), once the steps between have put every body
    in place. A loop of the compile-time run's shape that sets a constant
@@ -3113,6 +3112,23 @@ static void dmu_own_rename(NodeTable *nt, int node, const DmuOwn *o, const char 
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dmu_own_rename(nt, _ch, o, pfx); }
 }
+/* A copy of the loop's body stands one block out: a local outside the loop's block, nest the blocks between, is one
+   scope nearer */
+static void dmu_lift_locals(NodeTable *nt, int node, int nest) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) return;
+  if (k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k)) {
+    int d = (int)nt_int(nt, node, "depth", 0);
+    if (d > nest) nt_node_set_int(nt, node, "depth", d - 1);
+  }
+  int in = nest + (nt_is_block_kind(k));
+  for (int j = 0; j < nt_num_refs(nt, node); j++) dmu_lift_locals(nt, nt_ref_at(nt, node, j), in);
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) dmu_lift_locals(nt, nt_arr_at(nt, node, j, &an)[m], in);
+  }
+}
 static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -3212,11 +3228,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   }
   int bbody = nt_ref(nt, blk, "body");
   if (bbody < 0 || nt_kind(nt, bbody) != NK_StatementsNode) return 0;
-  /* a literal Array whose block is one define_method stays where it was */
   int sclass = nt_kind(nt, comp_parent_map(c)[body]) == NK_SingletonClassNode;
-  { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
-    if (!sclass && !hash && !windex && !tuple && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
-        nt_name_is(nt, ss[0], SYM_DEFINE_METHOD)) return 0; }
   if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
   DmuOwn own_l;
   if (!dmu_own_locals(nt, bbody, &own_l)) return 0;
@@ -3317,6 +3329,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
       dmu_own_rename(nt, copy, &own_l, pfx);
     }
     dmu_fold_names(c, copy);
+    dmu_lift_locals(nt, copy, 0);
     int cn = 0; const int *cs = nt_arr(nt, copy, "body", &cn);
     for (int m = 0; m < cn; m++) xc_push(out, no, cs[m]);
     /* the statements are the class body's now: the copy, which no root

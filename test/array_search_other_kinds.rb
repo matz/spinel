@@ -19,3 +19,5 @@ p({ "a" => 2 }.value?(2.5), { "a" => 2 }.value?(2.0), { "a" => 2 }.value?(2r), {
 p [1, 2].count(x), [1, 2].any?(x), [1, 2].all?(x), [1, 2].include?(x), [1, 2].index(x), [1, 2].delete(x)
 p ["a"].count(x), ["a"].any?(x), ["a"].delete(x), ["a"].include?(x)
 p [1, 2].count(pr), [1, 2].delete(pr), ["a"].count(pr), ["a"].delete(pr), { "a" => 2 }.value?(pr)
+g = [1.5, 2.0**70, 2.5]
+p g.include?(2**70), g.count(2**70), g.delete(2**70), g

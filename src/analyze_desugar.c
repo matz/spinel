@@ -37666,7 +37666,8 @@ void refuse_cond_core_mixins(Compiler *c) {
    the program defines in a reopened builtin class or module, as pairs of
    the class's name and the hook's, noted by analyze_cond_def_groups
    for refuse_conv_hook_sites */
-static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", NULL };
+/* (== is no conversion, but String#== asks it of an operand with a to_str: refuse_str_eq_operand) */
+static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", "==", NULL };
 static char (*chk_pairs)[2][32];
 static int chk_n, chk_cap;
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
@@ -37903,8 +37904,37 @@ static TyKind chk_type(Compiler *c, int v) {
   TyKind t = comp_ntype(c, v);
   return t == TY_UNKNOWN ? infer_type(c, v) : t;
 }
+/* the program defines `name` in class cls's own reopening */
+static int chk_own_def(const char *cls, const char *name) {
+  for (int i = 0; i < chk_n; i++) if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], name)) return 1;
+  return 0;
+}
+/* ... for an exception: in a class of the program's or a reopened one */
+static int chk_exc_def(Compiler *c, const char *name) {
+  for (int i = 0; i < chk_n; i++) if (is_exc_name(chk_pairs[i][0]) && sp_streq(chk_pairs[i][1], name)) return 1;
+  return exc_subclass_defines(c, name);
+}
+/* String#== hands an operand that has a to_str to the operand's own ==.
+   Refuse call `id`, a compare of a String (or of a String Array's or Hash's
+   elements) with node v, where v is of a builtin class or an exception for
+   which the program defines both: the compare would answer false. */
+static void refuse_str_eq_operand(Compiler *c, int id, int v) {
+  TyKind t = chk_type(c, v);
+  const char *cls = t == TY_PROC ? "Proc" : t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : chk_class_of(t);
+  if (t == TY_EXCEPTION) {
+    if ((!chk_exc_def(c, "to_str") && !conv_hook_owner("Exception", "to_str")) || !chk_exc_def(c, "==")) return;
+    cls = "Exception";
+  }
+  /* (Time's == is Comparable's, which asks the String's <=>) */
+  else if (!cls || sp_streq(cls, "String") || !conv_hook_owner(cls, "to_str") ||
+           (!sp_streq(cls, "Time") && !chk_own_def(cls, "=="))) return;
+  char msg[320];
+  snprintf(msg, sizeof msg, "comparing a String with a value of class %s, for which the program defines to_str, "
+           "is not supported: the compare would not ask that value for its == (see docs/limitations.md)", cls);
+  unsupported_feature_collect(c, id, msg);
+}
 static void refuse_to_str_takers(Compiler *c) {
-  int any = 0;
+  int any = exc_subclass_defines(c, "to_str");
   for (int i = 0; i < chk_n && !any; i++) any = sp_streq(chk_pairs[i][1], "to_str");
   if (!any) return;
   const NodeTable *nt = c->nt;
@@ -37924,6 +37954,18 @@ static void refuse_to_str_takers(Compiler *c) {
     }
     const char *rk = recv < 0 ? NULL : nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name")
                    : ty_is_string(chk_type(c, recv)) ? "" : NULL;
+    /* a String's compare, or a search of Strings by == */
+    int n1 = 0; const int *v1 = nt_call_args(nt, id, &n1);
+    if (recv >= 0 && n1 == 1) {
+      TyKind rt = chk_type(c, recv);
+      int isv = sp_streq(nm, "value?") || sp_streq(nm, "has_value?") || sp_streq(nm, "key");
+      int cmp = ty_is_string(rt) ? sp_streq(nm, "==") || sp_streq(nm, "!=") || sp_streq(nm, "===")
+              : ty_is_hash(rt) ? isv && ty_is_string(ty_hash_val(rt))
+              : rt == TY_STR_ARRAY && (sp_streq(nm, "count") || sp_streq(nm, "delete") || sp_streq(nm, "include?") ||
+                                       sp_streq(nm, "member?") || sp_streq(nm, "index") || sp_streq(nm, "find_index") ||
+                                       sp_streq(nm, "rindex"));
+      if (cmp) refuse_str_eq_operand(c, id, v1[0]);
+    }
     if (recv >= 0 && !rk) continue;
     unsigned pos = 0;
     for (int q = 0; to_str_takers[q].name && !pos; q++)
@@ -38102,7 +38144,7 @@ void refuse_conv_hook_sites(Compiler *c) {
   const char *own = conv_hook_owner("MatchData", "to_a");
   c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
                     : md_conversion_touched(c) ? 2 : 0;
-  if (!chk_n) return;
+  if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;
   int cnt = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_SplatNode, &cnt);

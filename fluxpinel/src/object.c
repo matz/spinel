@@ -3710,6 +3710,21 @@ static const char *fx_name_arg(sp_RbVal v) {
   return sp_poly_recv_s(v, "send");
 }
 
+/* Whether name is a private method of Module or Class (ruby2_keywords, inherited), for a class or module r. */
+static int fx_module_private(sp_RbVal r, const char *name) {
+  const FxClass *k = fx_class_value(r);
+  int via;
+  /* (main has a few of them as private methods of its own) */
+  if (!k)
+    return fx_main_like(r) && (!strcmp(name, "ruby2_keywords") || !strcmp(name, "define_method") || !strcmp(name, "include") ||
+                               !strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "using"));
+  /* (Class undefines what is for a module alone) */
+  if (!k->is_module && (!strcmp(name, "module_function") || !strcmp(name, "refine") || !strcmp(name, "append_features") ||
+                        !strcmp(name, "prepend_features") || !strcmp(name, "extend_object")))
+    return 0;
+  return sp_core_method_vis(k->is_module ? "Module" : "Class", name, 1, &via) == 4;
+}
+
 /* respond_to?(name, include_all): a method of the program or a builtin
    method, else what respond_to_missing?(name, include_all) answers. A
    private or protected method answers include_all, and the hook does not
@@ -3730,7 +3745,7 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
   if (yes) return sp_box_bool(1);
-  if (pm || (!hidden && fx_kernel_private(mn))) return sp_box_bool(sp_poly_truthy(all));
+  if (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn)))) return sp_box_bool(sp_poly_truthy(all));
   FxMethod *m = fx_find_hook(r, "respond_to_missing?");
   if (!m) return sp_box_bool(0);
   SP_GC_SAVE();
@@ -4109,21 +4124,44 @@ static int fx_builtin_private(const FxClass *k, const FxClass *owner, int single
   return 0;
 }
 
+/* A parameter list, and that of a block, that can take the ruby2_keywords flag. */
+static int fx_r2k_params(const pm_parameters_node_t *ps) {
+  return ps && ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) && !ps->keywords.size &&
+         !ps->keyword_rest && !ps->posts.size;
+}
+static const pm_node_t **fx_r2k_blocks;
+static int fx_nr2k_blocks;
+/* Whether Proc#ruby2_keywords flagged the block of node: the flag is for each Proc of the block. (An eval whose
+   text has a block that can take the flag is parsed at each run: fx_eval_keeps_state.) */
+static int fx_r2k_noted(const pm_node_t *node) {
+  for (int i = 0; i < fx_nr2k_blocks; i++)
+    if (fx_r2k_blocks[i] == node) return 1;
+  return 0;
+}
+static void fx_r2k_note(const pm_node_t *node) {
+  if (fx_r2k_noted(node)) return;
+  fx_r2k_blocks = realloc(fx_r2k_blocks, sizeof *fx_r2k_blocks * (size_t)(fx_nr2k_blocks + 1));
+  if (!fx_r2k_blocks) sp_oom_die();
+  fx_r2k_blocks[fx_nr2k_blocks++] = node;
+}
+static int fx_r2k_block(const pm_node_t *node) {
+  const pm_node_t *bp = NULL, *body;
+  const pm_constant_id_list_t *locals;
+  fx_block_parts(node, &locals, &bp, &body);
+  return bp && PM_NODE_TYPE_P(bp, PM_BLOCK_PARAMETERS_NODE) &&
+         fx_r2k_params(((const pm_block_parameters_node_t *)bp)->parameters);
+}
+
 /* Whether a method has a rest parameter, and no keyword, keyword rest or
    post parameter: a def, or a define_method body. */
 static int fx_r2k_eligible(const FxMethod *m) {
   const pm_parameters_node_t *ps = NULL;
   if (m->kind == FX_M_DEF && m->def) ps = m->def->parameters;
   else if (m->kind == FX_M_PROC && m->proc) {
-    const pm_node_t *bp = NULL, *body;
-    const pm_constant_id_list_t *locals;
     const FxBlock *b = &((FxProc *)m->proc)->b;
-    if (!b->node) return 0;
-    fx_block_parts(b->node, &locals, &bp, &body);
-    if (bp && PM_NODE_TYPE_P(bp, PM_BLOCK_PARAMETERS_NODE)) ps = ((const pm_block_parameters_node_t *)bp)->parameters;
+    return b->node && fx_r2k_block(b->node);
   }
-  return ps && ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) && !ps->keywords.size &&
-         !ps->keyword_rest && !ps->posts.size;
+  return fx_r2k_params(ps);
 }
 
 /* Sets the visibility of the method name of k, or of the singleton

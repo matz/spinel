@@ -2278,6 +2278,22 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (FX_IS("curry") && argc <= 1) { *out = fx_curry(r, argc, argv); return 1; }
+  if (FX_IS("ruby2_keywords") && argc == 0) {
+    FxProc *p = (FxProc *)r.v.p;
+    if (sp_poly_truthy(fx_send(r, "frozen?", 0, NULL)))
+      sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Proc: %s", sp_poly_inspect(r)));
+    if (p->b.node && fx_r2k_block(p->b.node)) {
+      fx_r2k_note(p->b.node);
+      fx_r2k_used = 1;
+    } else if (fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
+      sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for proc (%s)\n", p->b.node
+        ? "proc accepts keywords or post arguments or proc does not accept argument splat" : "proc not defined in Ruby"));
+      SP_GC_ROOT_RBVAL(msg);
+      fx_send(fx_gvar_get("$stderr"), "write", 1, &msg);
+    }
+    *out = r;
+    return 1;
+  }
   if ((FX_IS(">>") || FX_IS("<<")) && argc == 1) { *out = fx_compose(r, name, argv[0], p->b.lambda); return 1; }
   if (argc == 0 && FX_IS("to_proc")) { *out = r; return 1; }
   /* dup and clone: a Proc of its own with the same block */

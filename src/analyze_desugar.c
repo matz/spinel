@@ -34749,6 +34749,84 @@ static void bi_self_to_local(NodeTable *nt, BiRoots *br, int root, const char *c
    Enumerable's native methods). */
 static char **g_enum_reopen_names = NULL;
 static int g_enum_reopen_names_n = 0;
+/* Set where a call may run ahead of a reopening of Enumerable, where CRuby still has the builtin's method. */
+static int g_enum_reopen_late;
+/* Does the program define a method CRuby calls on its own at a definition or a require? */
+static int enum_prog_has_hooks(const NodeTable *nt, int requires_only) {
+  static const char *const hooks[] = { "require", "require_relative", "inherited", "included", "extended", "prepended",
+                                       "method_added", "const_added", "singleton_method_added", "const_missing" };
+  int from = 0, to = requires_only ? 2 : (int)(sizeof hooks / sizeof *hooks);
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    for (int i = from; i < to; i++)
+      if (sp_streq(nt_str(nt, d, "name"), hooks[i])) return 1;
+  static const char *const definers[] = { "define_method", "define_singleton_method" };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(sp_streq(cn, definers[0]) || sp_streq(cn, definers[1]))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = from; an && i < to; i++)
+      if (nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), hooks[i])) return 1;
+  }
+  return 0;
+}
+static int enum_own_reopening(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_ModuleNode || nt_int(nt, n, "node_bi", 0)) return 0;
+  int cp = nt_ref(nt, n, "constant_path");
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Enumerable");
+}
+static const int *enum_body(const NodeTable *nt, int stmts, int *n) {
+  *n = 0;
+  return stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", n) : NULL;
+}
+/* does statement n only define: a def, or a class or module of definitions under a constant superclass? */
+static int enum_defines_only(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 1;
+  if (k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  int sup = k == NK_ClassNode ? nt_ref(nt, n, "superclass") : -1, m = 0;
+  if (sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) return 0;
+  int body = nt_ref(nt, n, "body");
+  const int *st = enum_body(nt, body, &m);
+  if (body >= 0 && !st) return 0;
+  for (int i = 0; i < m; i++)
+    if (!enum_defines_only(nt, st[i])) return 0;
+  return 1;
+}
+/* The statements of file f in the order they run: counts the reopenings of Enumerable that only definitions and
+   requires stand ahead of. 0 once another statement runs. */
+static int enum_leading(const NodeTable *nt, int f, char *seen, int defs_ok, int *ahead) {
+  int n = 0;
+  const int *st = enum_body(nt, nt_ref(nt, nt_root(nt, f), "statements"), &n);
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) == NK_LoadNode) {
+      const char *m = nt_str(nt, st[i], "method");
+      int t = (int)nt_int(nt, st[i], "target_file", -1);
+      if (!m || !(sp_streq(m, "require") || sp_streq(m, "require_relative")) || t < 0 || t >= nt_nroots(nt)) return 0;
+      if (seen[t] || nt_file_tier(nt, t) == SP_LIB_BUILTIN || nt_file_tier(nt, t) == SP_LIB_PACKAGE) continue;
+      seen[t] = 1;
+      if (!enum_leading(nt, t, seen, defs_ok, ahead)) return 0;
+    }
+    else if (enum_own_reopening(nt, st[i])) {
+      if (!defs_ok || !enum_defines_only(nt, st[i])) return 0;
+      ++*ahead;
+    }
+    else if (!defs_ok || !enum_defines_only(nt, st[i])) return 0;
+  }
+  return 1;
+}
+/* May a call run ahead of a reopening of Enumerable? */
+static int enum_reopen_is_late(const NodeTable *nt) {
+  int all = 0, ahead = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, md) all += enum_own_reopening(nt, md);
+  if (!all || enum_prog_has_hooks(nt, 1) || nt_nroots(nt) < 1) return 1;
+  NT_FOREACH_KIND(nt, NK_PreExecutionNode, pre) return 1;
+  char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
+  seen[0] = 1;
+  (void)enum_leading(nt, 0, seen, !enum_prog_has_hooks(nt, 0), &ahead);
+  free(seen);
+  return ahead < all;
+}
+
 static void enum_reopen_name_add(const char *nm) {
   if (!nm) return;
   for (int i = 0; i < g_enum_reopen_names_n; i++) if (sp_streq(g_enum_reopen_names[i], nm)) return;
@@ -35266,6 +35344,7 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
 }
 
 int desugar_builtins(Compiler *c) {
+  g_enum_reopen_late = enum_reopen_is_late(c->nt);
   if (g_enum_keep) { nt_free(g_enum_keep); g_enum_keep = NULL; }
   if (sp_builtin_enum_names_n == 0) return 0;
   BiRoots br = { .n = 0 };
@@ -38884,6 +38963,15 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (ce >= 0 && nt_kind(nt, ce) != NK_SymbolNode && infer_type(c, ce) == TY_UNKNOWN) continue;
     }
     TyKind rt = infer_type(c, recv);
+    /* a reopened Enumerable's method of a name an Array, Hash or Range takes from Enumerable is
+       the call's, with or without a block: the typed emitters' blockless
+       forms below are the builtin's */
+    int prog_takes = 0;
+    if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) {
+      int pc = (int)nt_int(nt, id, "enum_copy", -1);
+      prog_takes = !g_enum_reopen_late && pc >= 0 && pc < nt->count && nt_pass_flag(nt, pc, NT_PF_ENUM_PROG_DEF) &&
+                  !enum_recv_class_owns(c, id, rt, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name);
+    }
     /* an Integer, a String or nil has no Enumerable at all: a call renamed
        to the builtin's name (detect to find) takes back the name it was
        written with, the one a top-level method a send reaches answers
@@ -38968,22 +39056,22 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        #each, or a value known only at run time) still needs the Ruby
        computation for its blockless form. */
     if (sp_streq(name, "minmax") && nt_ref(nt, id, "block") < 0 &&
-        (ty_is_array(rt) || ty_is_hash(rt))) continue;
+        (ty_is_array(rt) || ty_is_hash(rt)) && !prog_takes) continue;
     /* `count` with neither a block nor an argument is a size query -- the
        Array/Hash/Range/Enumerator typed emitters answer it in O(1), and a
        plain Enumerable-includer with no `size` of its own still needs the
        O(n) walk CRuby's Enumerable#count itself does, which the definition
        below does not special-case; both stay on the existing emitter. */
-    if (sp_streq(name, "count") && nt_ref(nt, id, "block") < 0) continue;
+    if (sp_streq(name, "count") && nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* cycle without a block answers an Enumerator (an endless one without a
        count) that the emitter builds; the definition covers the block form */
-    if (sp_streq(name, "cycle") && nt_ref(nt, id, "block") < 0) continue;
+    if (sp_streq(name, "cycle") && nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* any?/all?/none?/one? without a block ask about each element's own
        truthiness (or, with one argument, a `===` pattern), never the
        block's; both stay on the existing emitter, the way a blockless,
        argumentless count does. */
     if (is_quantifier(name) &&
-        nt_ref(nt, id, "block") < 0) continue;
+        nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* find_index without a block is either the value-argument form
        (`find_index(v)`, its own arity/emitter arm) or the blockless
        Enumerator form (`find_index` alone); the generic def has no
@@ -38993,7 +39081,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        against and called an out-of-line clone that was never emitted
        (undefined reference at link time). Only the block form is a
        rewrite target. */
-    if (sp_streq(name, "find_index") && nt_ref(nt, id, "block") < 0) continue;
+    if (sp_streq(name, "find_index") && nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* find_index(v) { } is the value form too: CRuby ignores the block
        (with a warning), and the definition has no parameter for v. A
        program's own find_index (an Enumerable reopen) keeps the call. */
@@ -39019,8 +39107,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        (`[1, 2, 3].inject(&:+)`). */
     if (is_reduce_alias(name)) {
       int blk9 = nt_ref(nt, id, "block");
-      if (blk9 < 0) continue;
-      if (nt_kind(nt, blk9) == NK_BlockArgumentNode) {
+      if (blk9 < 0 && !prog_takes) continue;
+      if (blk9 >= 0 && nt_kind(nt, blk9) == NK_BlockArgumentNode) {
         int ex9 = nt_ref(nt, blk9, "expression");
         if (ex9 < 0 || nt_kind(nt, ex9) == NK_SymbolNode) continue;
       }
@@ -39042,7 +39130,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        name, see is_array_enum_method), so it falls through to the definition's
        `Enumerator.new` else-arm instead. */
     if (sp_streq(name, "each_with_index") && nt_ref(nt, id, "block") < 0 &&
-        !ty_is_object(rt)) continue;
+        !ty_is_object(rt) && !prog_takes) continue;
     /* each_with_index on an Enumerator receiver (`arr.each.each_with_index
        { }`, `5.downto(3).each_with_index { }`) is CRuby's native
        Enumerator#each_with_index, not Enumerable#each_with_index: it answers

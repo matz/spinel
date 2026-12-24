@@ -109,8 +109,9 @@ settings.
 
 - Read a setting in the app only. The compiled part does not find
   `settings.title`.
-- Add a header with `headers "x-posts" => "3"`. The app cannot write to
-  the Hash of the headers, which the compiled part made.
+- Give a String as the value of a header: `headers["x-posts"] = "3"`.
+  The Hash of the headers is one of the compiled part, with String keys
+  and String values. `headers "x-posts" => 3` takes each kind of value.
 
 ## What comes next
 

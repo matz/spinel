@@ -3,8 +3,8 @@
    A Hash that the walker makes is a spinel sp_PolyPolyHash (keys and
    values are sp_RbVal; the entries keep their insertion order). A Hash
    from the runtime can be a typed one (sp_StrIntHash, ...): the methods
-   that read take a poly copy, and the methods that change it stop as a
-   gap.
+   that read take a poly copy, []= and store write a pair of its kinds
+   in place, and the other methods that change it stop as a gap.
 
    The Enumerable methods of a Hash are in iter.c, which yields [key,
    value] pairs. This file has the methods that are special to Hash, and
@@ -316,17 +316,13 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = fx_block_proc(&b);
     return 1;
   }
-  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
-  SP_GC_ROOT(h);
-  sp_RbVal v = sp_box_nil(), y = sp_box_nil();
-  SP_GC_ROOT_RBVAL(v);
-  SP_GC_ROOT_RBVAL(y);
-  if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
+  /* A store comes ahead of the poly copy below: it writes the receiver in
+     place, and a copy for each store would take the time of all the
+     entries. */
   if (argc == 2 && (FX_IS("[]=") || FX_IS("store"))) {
     /* A Hash of the runtime whose keys are Strings or Symbols (the tree
        of JSON.parse, which the Ruby side of the json package writes back
-       into) takes a key of its kind in place. A key of another kind
-       would change the kind of the Hash, which stays a gap. */
+       into) takes a key of its kind in place. */
     if (r.cls_id == SP_BUILTIN_STR_POLY_HASH && fx_is_string(argv[0])) {
       if (sp_gc_is_frozen(r.v.p)) sp_raise_frozen_hash_at(r.v.p, r.cls_id);
       sp_StrPolyHash_set((sp_StrPolyHash *)r.v.p, sp_str_dup(sp_String_cstr((sp_String *)argv[0].v.p)), argv[1]);
@@ -339,10 +335,24 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       *out = argv[1];
       return 1;
     }
+    /* Each other typed Hash of the runtime takes a pair of its kinds in
+       place, as the AOT code stores into a boxed Hash. A pair of another
+       kind raises TypeError there. */
+    if (r.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+      sp_poly_set_poly(r, argv[0], argv[1]);
+      *out = argv[1];
+      return 1;
+    }
     sp_PolyPolyHash_set(fx_hash_mut(r, name), argv[0], argv[1]);
     *out = argv[1];
     return 1;
   }
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
+  SP_GC_ROOT(h);
+  sp_RbVal v = sp_box_nil(), y = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(y);
+  if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
   /* default(key): the answer of the default proc for the key, with no
      store of its own; the default value when there is no proc */
   if (argc == 1 && FX_IS("default")) {

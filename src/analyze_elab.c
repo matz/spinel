@@ -19249,9 +19249,10 @@ typedef struct {
   Compiler *c; LoadRecord *r;
   int s, n, *key, *ustart, *ulist, *stack, nstack, *hnext, *hfirst, *pend, npend, *hq, nhq;
   unsigned char *hreach, *hn, *rq, *sub, *ext, *seen, *rbits;   /* (rbits: by region, LR_RG_*; hn: by history, how many times it was reached, to 255; seen: by def node, then by handler's block + n) */
-  int allinst, cb, allcls, any, builders, ncname, allreg;
+  int allinst, cb, allcls, any, anycore, builders, ncname, allreg;
   LrRtaName *cname;
   int *kid, *kids;   /* the classes by superclass: kids[kid[p + 1] .. kid[p + 2]) are p's (main's at p = LR_MAIN) */
+  int *vfirst, *vlate;   /* the versions made at each statement of region 0, as pairs of a history and an index: vlate[2 * k], vlate[2 * k + 1] for k in vfirst[s] .. vfirst[s + 1] */
 } LrRta;
 
 /* name's index in the program's method names (r->names), -1 for none */
@@ -19408,12 +19409,48 @@ static void lr_rta_version(LrRta *t, const LrHist *h, const LrDef *v) {
     if (v->kind == LR_COPY) lr_rta_copy(t, h, v);
   }
 }
+/* The statement of region 0 that makes version v, -1 for one a method body
+   makes, one of another region, and one in a body that runs again (a call
+   ahead of it there meets it on the next run) */
+static int lr_rta_made_at(const LrRta *t, const LrDef *v) {
+  LoadPoint q = v->body ? (LoadPoint){ -1, -1 } : elab_point_of(t->c, v->node);
+  return q.region == 0 && q.seq < t->r->nst && t->r->st[q.seq].rep < 0 ? q.seq : -1;
+}
+/* A version made at a later statement is reached there (lr_rta_late): no
+   call runs a method's body before the method is made. */
 static void lr_rta_reach(LrRta *t, int hi) {
   const LrHist *h = &t->r->hist[hi];
   t->hn[hi] += t->hn[hi] < 255;
   if (t->hreach[hi]) return;
   t->hreach[hi] = 1;
-  for (int j = 0; j < h->n; j++) lr_rta_version(t, h, &h->v[j]);
+  for (int j = 0; j < h->n; j++)
+    if (lr_rta_made_at(t, &h->v[j]) <= t->s) lr_rta_version(t, h, &h->v[j]);
+}
+/* The versions statement t->s makes of histories a call has reached already */
+static void lr_rta_late(LrRta *t) {
+  for (int k = t->vfirst[t->s]; k < t->vfirst[t->s + 1]; k++) {
+    const LrHist *h = &t->r->hist[t->vlate[2 * k]];
+    if (t->hreach[t->vlate[2 * k]]) lr_rta_version(t, h, &h->v[t->vlate[2 * k + 1]]);
+  }
+}
+static void lr_rta_late_init(LrRta *t) {
+  const LoadRecord *r = t->r;
+  int nv = 0;
+  for (int i = 0; i < r->nhist; i++) nv += r->hist[i].n;
+  t->vfirst = sp_xcalloc((size_t)r->nst + 2, sizeof(int));
+  t->vlate = sp_xmalloc(sizeof(int) * (size_t)(2 * nv + 1));
+  for (int fill = 0; fill < 2; fill++) {
+    for (int i = 0; i < r->nhist; i++)
+      for (int j = 0; j < r->hist[i].n; j++) {
+        int s = lr_rta_made_at(t, &r->hist[i].v[j]);
+        if (s < 0) continue;
+        if (!fill) { t->vfirst[s + 2]++; continue; }
+        int k = t->vfirst[s + 1]++;
+        t->vlate[2 * k] = i;
+        t->vlate[2 * k + 1] = j;
+      }
+    for (int s = 2; !fill && s < r->nst + 2; s++) t->vfirst[s] += t->vfirst[s - 1];
+  }
 }
 /* ...its versions made by statement t->s: not one at a later statement of
    region 0, which a call reaches once it is made. The history counts as
@@ -19466,6 +19503,30 @@ static void lr_rta_all(LrRta *t, int disp) {
 static void lr_rta_any(LrRta *t) {
   for (int k = LR_MAIN; !t->any && k < t->c->nclasses; k++) lr_rta_add(t, k);
   t->any = 1;
+}
+/* May a builtin's class method other than new and allocate (a builder's [],
+   Exception.exception) make an object of class k: one with a superclass that
+   is no plain class of the program's, up to Object (`class E < StandardError`,
+   `class H < Hash`, one the record cannot tell), or a Struct or Data class?
+   A plain class inherits none of them, and one it defines itself makes its
+   object with a new of its own. */
+static int lr_rta_core_made(LrRta *t, int k) {
+  Compiler *c = t->c;
+  for (int d = 0; k >= 0; d++) {
+    const LrClass *kc = lr_class(t->r, k);
+    if (d > lr_chain_bound(c) || !kc || !kc->nopen || c->classes[k].is_builtin_const || is_builtin_reopen(c->classes[k].name) ||
+        c->classes[k].is_struct || c->classes[k].is_data || lr_record_root(c, k)) return 1;
+    if (!kc->has_sup) return c->classes[k].parent >= 0;
+    k = lr_later(c, &lr_class(t->r, k)->sup, kc->sup_ref);
+    if (k < LR_MAIN) return 1;
+  }
+  return 0;
+}
+/* An object of any class such a method may make */
+static void lr_rta_any_core(LrRta *t) {
+  for (int k = 0; !t->any && !t->anycore && k < t->c->nclasses; k++)
+    if (!comp_class_is_module(t->c, &t->c->classes[k]) && lr_rta_core_made(t, k)) lr_rta_add(t, k);
+  t->anycore = 1;
 }
 
 /* The class a constant names: the record's answer; else, where the record
@@ -19532,14 +19593,14 @@ static int lr_rta_ctor(const LrRta *t, const char *name) {
   return name && (is_new_name(name) || is_allocate_name(name) || is_exception_ctor_name(name) || (t->builders && is_struct_constructor(name)));
 }
 
-/* What new, allocate, a builder's [], exception or raise on recv makes */
-static void lr_rta_made(LrRta *t, int id, int recv) {
+/* What `by` (new, allocate, a builder's [], exception), or a raise (by NULL), makes on recv */
+static void lr_rta_made(LrRta *t, int id, int recv, const char *by) {
   const NodeTable *nt = t->c->nt;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   const Scope *v = rk == NK_SelfNode ? comp_scope_of(t->c, id) : NULL;
   int k = nt_is_const_ref_kind(rk) ? lr_rta_const(t, recv) : v && v->is_cmethod ? v->class_id : LR_UNKNOWN_CLASS;
   if (k == LR_CORE || (rk == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) && !lr_defines(t->r, "class"))) return;
-  if (k < LR_MAIN || k >= t->c->nclasses) { lr_rta_any(t); return; }
+  if (k < LR_MAIN || k >= t->c->nclasses) { is_new_name(by) || is_allocate_name(by) ? lr_rta_any(t) : lr_rta_any_core(t); return; }
   lr_rta_add(t, k);
   if (!v || t->sub[k + 1]) return;
   t->sub[k + 1] = 1;
@@ -19572,12 +19633,12 @@ static int lr_rta_raised(const VpLeaf *leaf, void *ud) {
   if (leaf->kind == VPK_NIL) return 0;   /* (a TypeError) */
   if (leaf->kind == VPK_EXPR && (nt_is_const_ref_kind(k))) {
     if ((d = lr_rta_const(t, leaf->node)) >= LR_MAIN) lr_rta_call_on(t, "exception", d, 0);
-    lr_rta_made(t, x->id, leaf->node);
+    lr_rta_made(t, x->id, leaf->node, NULL);
     lr_rta_call(t, "initialize", RQ_INST);
   }
   else if (leaf->kind != VPK_EXPR || !(k == NK_StringNode || k == NK_InterpolatedStringNode || (k == NK_CallNode && lr_rta_ctor(t, nt_str(nt, leaf->node, "name"))))) {
     lr_rta_call(t, "exception", RQ_CLASS | RQ_INST);
-    lr_rta_any(t);
+    lr_rta_any_core(t);
   }
   return 0;
 }
@@ -19694,7 +19755,7 @@ static void lr_rta_node(LrRta *t, int id) {
       if (nm) lr_rta_call(t, nm, RQ_INST | RQ_CLASS);
       else lr_rta_all(t, 1);
       if (lr_rta_ctor(t, nm)) {   /* `&:new`: objects of whatever classes are yielded */
-        lr_rta_any(t);
+        is_new_name(nm) || is_allocate_name(nm) ? lr_rta_any(t) : lr_rta_any_core(t);
         lr_rta_call(t, "initialize", RQ_INST);
       }
       return;
@@ -19755,7 +19816,7 @@ static void lr_rta_node(LrRta *t, int id) {
   if (rc >= LR_MAIN) lr_rta_call_on(t, by, rc, by == nm && lr_rta_once(t, id));   /* a method called, sent or made a callable by its name */
   else lr_rta_call(t, by, RQ_INST | RQ_CLASS);
   if (lr_rta_ctor(t, by)) {
-    lr_rta_made(t, id, recv);
+    lr_rta_made(t, id, recv, by);
     lr_rta_call(t, "initialize", RQ_INST);
   }
   /* raise makes an object of a class it is given, or a core one of a
@@ -19938,6 +19999,7 @@ static void lr_rta(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, b)
     if (class_def_is_record_call(c->nt, b)) t.builders = 1;
   lr_rta_names(&t);
+  lr_rta_late_init(&t);
   lr_rta_add(&t, LR_MAIN);
   for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_builtin_const) lr_rta_add(&t, k);
   if (comp_core_class(c, CORE_CLASS_REOPEN) >= 0) lr_rta_add(&t, comp_core_class(c, CORE_CLASS_REOPEN));   /* (Class's own methods: each class is an instance) */
@@ -19946,11 +20008,14 @@ static void lr_rta(Compiler *c) {
     if (id < n && t.key[id] >= 0) lr_rta_loads(&t, id, 0);
   for (int k = 1; k < r->nregion; k++) if (!t.rbits[k]) lr_rta_enter(&t, k);
   lr_rta_drain(&t);
-  for (t.s = 0; t.s < r->rend[0]; t.s++)
+  for (t.s = 0; t.s < r->rend[0]; t.s++) {
+    lr_rta_late(&t);
+    lr_rta_drain(&t);
     for (int i = t.ustart[t.s]; i < t.ustart[t.s + 1]; i++) {
       lr_rta_node(&t, t.ulist[i]);
       lr_rta_drain(&t);
     }
+  }
   /* The post-load phase: the exit handlers registered (lr_rta_handler) run once the load is over, and the host calls each
      --ext-entry (Module.method, a class method). What they reach is reached again, from the end of the load: a body
      no load statement reached starts there (LR_POST), and one the load reached too may also run there (LoadRecord.post). */
@@ -19966,7 +20031,7 @@ static void lr_rta(Compiler *c) {
     lr_rta_drain(&t);
   }
   lr_rta_extents(&t);
-  free(t.key); free(t.hreach); free(t.cname); free(t.kid);
+  free(t.key); free(t.hreach); free(t.cname); free(t.kid); free(t.vfirst); free(t.vlate);
 }
 
 /* Add to each statement that loads a file of another region (lr_load_regions)

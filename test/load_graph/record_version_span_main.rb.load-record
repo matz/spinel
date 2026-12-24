@@ -49,7 +49,7 @@ const Bell: write#5
 Bell#ring: def#6 runs=#27 def#22 runs=#27 end=yes
 const Bell::SIZES: write#7
 const Pod: write#10
-Pod#ring: def#11 runs=#12 def#24 runs=#12 end=yes
+Pod#ring: def#11 runs=#12 def#24 runs=#24 end=yes
 const Drum: write#13
 Drum#ring: def#14 runs=#27 def#26 runs=#27 end=yes
 const Drum::SIZES: write#15
@@ -70,5 +70,5 @@ extent block map line 34: from=#15 sure=#15 count=many kept=no
 extent def ring line 39: from=#27 sure=never count=many kept=no
 extent def ring line 40: from=#27 sure=never count=many kept=no
 extent def ring line 44: from=#27 sure=never count=many kept=no
-extent def ring line 48: from=#12 sure=never count=many kept=no
+extent def ring line 48: from=#24 sure=never count=many kept=no
 extent def ring line 52: from=#27 sure=never count=many kept=no

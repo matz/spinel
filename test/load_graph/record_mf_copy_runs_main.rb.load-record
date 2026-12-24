@@ -37,13 +37,13 @@ entity Y: owner main leaf Y
 const U: write#1
 visibility in #1: vis#2 module_function
 U#a: def#3 runs=#5 private end=yes
-U.a: copy#3 def#6 runs=#5 end=yes
+U.a: copy#3 def#6 runs=#6 end=yes
 U#b: def#4 runs=#5 private end=yes
 U.b: copy#4 end=yes
 const V: write#8
 V#c: def#9 runs=#12 vis#11 private end=yes
 V#d: def#10 runs=#12 vis#11 private end=yes
-V.c: copy#11 def#13 runs=#12 end=yes
+V.c: copy#11 def#13 runs=#13 end=yes
 V.d: copy#11 end=yes
 const W: write#15
 visibility in #15: vis#16 module_function
@@ -63,10 +63,10 @@ versions Y#yb: def#20..#26 seen=def#20 idle, def#26..end seen=def#26 idle; 2 of 
 post: after #26
 extent def a line 12: from=#5 sure=never count=many kept=no
 extent def b line 13: from=#5 sure=never count=many kept=no
-extent def a line 16: from=#5 sure=never count=many kept=no
+extent def a line 16: from=#6 sure=never count=many kept=no
 extent def c line 19: from=#12 sure=never count=many kept=no
 extent def d line 20: from=#12 sure=never count=many kept=no
-extent def c line 24: from=#12 sure=never count=many kept=no
+extent def c line 24: from=#13 sure=never count=many kept=no
 extent def e line 28: from=never sure=never count=zero kept=no
 extent def e line 29: from=never sure=never count=zero kept=no
 extent def yb line 32: from=#24 sure=never count=many kept=no

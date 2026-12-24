@@ -35591,6 +35591,8 @@ CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar) {
   if (ent >= 0) return (CplanClassHook){ ent, k };
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, k, op, CT_METHODS | CT_SHARED, &ml);
+  /* (a guard class's hash moved onto Object is not k's: k keeps the builtin's) */
+  if (mi >= 0 && sp_streq(op, "hash") && root_guard_marked(c, op) && root_guard_hides(c, k, op)) return (CplanClassHook){ -1, -1 };
   return (CplanClassHook){ mi, ml.def_class };
 }
 

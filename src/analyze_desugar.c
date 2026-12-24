@@ -58712,9 +58712,9 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         last = bif;
       }
       /* a name every Object has (to_s, inspect, ==): the other classes keep
-         Object's own method, which the else arm reaches by super (not hash:
-         a super in Object#hash does not compile) */
-      if (is_object_method_name(mname) && !sp_streq(mname, "hash")) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
+         Object's own method, which the else arm reaches by super (not a hash
+         with parameters, which that super would pass on) */
+      if (is_object_method_name(mname) && (!sp_streq(mname, "hash") || nt_ref(nt, d, "parameters") < 0)) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
       else {
         rc = fwd_new_node_like(nt, d, "CallNode");
         int ra = fwd_new_node_like(nt, d, "ArgumentsNode");

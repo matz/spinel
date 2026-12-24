@@ -34497,6 +34497,28 @@ static int pf_blk_cell_only_ok(Compiler *c, const Scope *src) {
   return 1;
 }
 
+static int pf_super_in_closure(Compiler *c, Scope *in, int id, int t, int in_closure) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (in_closure && nt_is_super_kind(k) && cplan_super_target(c, id, in, NULL) == t) return 1;
+  if (nt_is_scope_owner_kind(k) || nt_is_class_or_mod_kind(k) || closure_is_method_body(nt, id)) return 0;
+  int blk = k == NK_CallNode && yic_is_closure_call(nt, id) ? nt_ref(nt, id, "block") : -1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (pf_super_in_closure(c, in, ch, t, in_closure || k == NK_LambdaNode || ch == blk)) return 1;
+  return 0;
+}
+/* Does a lambda or proc of a class method run class method t by super? The call there is not spliced in. */
+static int pf_cmethod_super_wanted(Compiler *c, int t) {
+  if (!c->scopes[t].is_cmethod) return 0;
+  for (int k = 0; k < c->nscopes; k++)
+    if (k != t && c->scopes[k].is_cmethod && cr_scope_has_super(c, k) &&
+        c->scopes[k].def_node >= 0 && nt_int(c->nt, c->scopes[k].def_node, "written_def", 0) &&
+        pf_super_in_closure(c, &c->scopes[k], c->scopes[k].body, t, 0)) return 1;
+  return 0;
+}
+
 int make_yield_proc_forms(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -34596,7 +34618,8 @@ int make_yield_proc_forms(Compiler *c) {
     int other_caller = src->class_id < 0 || shadow_clone || exc_init || display || conv || exc_text || hook ||
                        case_eqq || init_version || entry_arm ||
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
-                       pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s));
+                       pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
+                       pf_cmethod_super_wanted(c, s);
     if (!other_caller && !blk_captured) continue;
     /* (a clone the settle may leave unwritten: one for blk_captured alone, of a method nothing else reaches it from) */
     int keep_clone = other_caller || !pf_blk_cell_only_ok(c, src);
@@ -54280,6 +54303,8 @@ static void an_phase_desugar_register(Compiler *c) {
   { top->body = nt_ref(c->nt, c->nt->root_id, "statements"); comp_touch_scope(top->idx); }
   prog_file_scopes(c);   /* and each required file's */
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
+  /* the defs the program writes, before a pass lowers a define_method body into one */
+  NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
@@ -54976,16 +55001,22 @@ static void an_phase_class_structure(Compiler *c) {
           int changed = 0;
           for (int i = 0; i < ns; i++) {
             Scope *s = &c->scopes[i];
-            if (s->yields || s->blk_param || !bare_super[i] || s->class_id < 0 || !s->name) continue;
+            if (s->blk_param || !bare_super[i] || s->class_id < 0 || !s->name) continue;
+            /* a super in a lambda or proc runs later, with no block spliced in: it needs the block by name, for a
+               parent that yields too */
+            /* (only where the nearest method is a def: a define_method body keeps the parent's code) */
+            int closed = s->def_node >= 0 && nt_int(c->nt, s->def_node, "written_def", 0) ? closure_supers(c, s->body, 0, NULL) : 0;
+            if (!closed && s->yields) continue;
             int to[VER_MAX_ARMS], n = cplan_super_runs(c, s, to), keeps = 0;
             for (int k = 0; k < n; k++) {
               const Scope *pm = to[k] < ns ? &c->scopes[to[k]] : NULL;
-              keeps |= pm && pm->blk_param && pm->blk_param[0] && !pm->yields;
+              keeps |= pm && ((pm->blk_param && pm->blk_param[0] && !pm->yields) || (closed && pm->yields));
             }
             if (!(n ? keeps : super_new_init_any(c, s, 1))) continue;
             s->blk_param = sp_xstrdup("__sblk__");
             LocalVar *sblk = scope_local_intern(s, s->blk_param);
             if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
+            if (closed) closure_supers(c, s->body, 0, s->blk_param);
             changed = 1;
           }
           if (!changed) break;

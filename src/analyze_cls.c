@@ -827,6 +827,12 @@ static int cf_el_obj(CF *f, int x) {
   cf_pts_add(f, x, o);
   return o;
 }
+/* The contents of the object x stands for. cf_el_obj may grow obj_cont and so move it: it is called before the
+   array is read. */
+static int cf_el_cont(CF *f, int x) {
+  int o = cf_el_obj(f, x);
+  return f->obj_cont[o];
+}
 /* every set along the edges, until none grows */
 static void cf_drain(CF *f) {
   if (f->draining) return;
@@ -2116,7 +2122,7 @@ static void cf_src_block_params(CF *f, int blk, int src) {
       continue;
     }
     cf_add_set(f, el, cf_bv_set(f));
-    cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]);
+    cf_edge(f, src, cf_el_cont(f, el));
   }
   int poss[64]; unsigned char splats[64];
   n = cf_destructured_params(f, blk, names, poss, splats, 64);
@@ -2124,7 +2130,7 @@ static void cf_src_block_params(CF *f, int blk, int src) {
     int el = cf_lv(f, body >= 0 ? body : blk, names[i]);
     cf_edge(f, src, el);
     cf_load(f, src, el);
-    if (splats[i]) { cf_add_set(f, el, cf_bv_set(f)); cf_edge(f, src, f->obj_cont[cf_el_obj(f, el)]); }
+    if (splats[i]) { cf_add_set(f, el, cf_bv_set(f)); cf_edge(f, src, cf_el_cont(f, el)); }
   }
 }
 
@@ -2510,7 +2516,7 @@ static void cf_proc_value_ready(CF *f, int e) {
 }
 /* the Array of rest parameter re holds the value of element x */
 static void cf_rest_takes(CF *f, int re, int x) {
-  if (f->directed) cf_edge(f, x, f->obj_cont[cf_el_obj(f, re)]);
+  if (f->directed) cf_edge(f, x, cf_el_cont(f, re));
   else cf_store(f, re, x);
 }
 static void cf_bind_block(CF *f, int mi, int blk) {
@@ -2579,7 +2585,7 @@ static void cf_bind_block(CF *f, int mi, int blk) {
     int y0 = cf_yarg_el(f, mi, 0);
     for (int i = 0; i < n; i++) if (names[i]) cf_bind_destructured(f, blk, names[i], y0, 0);
     int re = rest ? cf_lv(f, body >= 0 ? body : blk, rest) : -1;
-    if (re >= 0) cf_load(f, y0, f->directed ? f->obj_cont[cf_el_obj(f, re)] : re);
+    if (re >= 0) cf_load(f, y0, f->directed ? cf_el_cont(f, re) : re);
   }
   const char *dn[64]; int poss[64]; unsigned char splats[64];
   int nd = cf_destructured_params(f, blk, dn, poss, splats, 64);
@@ -4027,7 +4033,7 @@ static int cf_poison_class_call(CF *f, int v, const char *key, const char *nm, c
       for (int i = 0; i < n; i++) if (names[i]) cf_bind_destructured(f, blk, names[i], one, 0);
     int re = plain && rest ? cf_lv(f, body >= 0 ? body : blk, rest) : -1;
     if (re >= 0) {
-      int in = f->directed ? f->obj_cont[cf_el_obj(f, re)] : re;
+      int in = f->directed ? cf_el_cont(f, re) : re;
       cf_add_set(f, re, cf_bv_set(f));
       if (is_fiber) cf_rest_takes(f, re, f->fiber_ch);
       else if (!nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))
@@ -5190,7 +5196,7 @@ static int cf_every_class(CF *f) {
    a value's elements in the value's own set) */
 static void cf_class_reflection_answer(CF *f, int v, int every) {
   cf_add_set(f, v, every);
-  if (f->directed) cf_add_set(f, f->obj_cont[cf_el_obj(f, v)], every);
+  if (f->directed) cf_add_set(f, cf_el_cont(f, v), every);
 }
 /* (directed) a call of method name `nm` the walk does not bind answers what a program method of the name answers,
    either side (cf_byname), its block bound to each (blk, -1 for none), and with `readers` an attr_reader's ivar; a
@@ -5393,7 +5399,7 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
        boxed `[]` reads */
     int set = (is_method_object_maker(nm) && !is_instance_method_name(nm)) || is_bind_name(nm) ? cf_proc_set(f) : cf_bv_set(f);
     cf_add_set(f, v, set);
-    cf_add_set(f, f->obj_cont[cf_el_obj(f, v)], cf_bv_set(f));
+    cf_add_set(f, cf_el_cont(f, v), cf_bv_set(f));
     /* what a call of the Method answers is the Method's too, as a Proc's
        body's value is the Proc's: `[1, 2].map(&K.method(:make))` holds
        what make answers. By the name it spells, the methods of that name

@@ -50690,6 +50690,13 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     int sn = nt_new_frozen_str_like(nt, like, "constant");   /* defined?'s answers are frozen */
     nt_node_set_arr(nt, db, "body", &sn, 1);
   }
+  else if (raising == 3 && from) {
+    /* A block may have set the constant since the class opened. Ask
+       about its qualified path at runtime, without lexical fallback. */
+    int dn = fwd_new_node_like(nt, like, "DefinedNode");
+    nt_node_set_ref(nt, dn, "value", scg_path_node(nt, like, from, cname));
+    nt_node_set_arr(nt, db, "body", &dn, 1);
+  }
   else if (raising == 3) {
     /* nil, typed as defined?'s answer is (a bare nil would make the twin
        return nothing while its siblings return a String) */
@@ -51181,7 +51188,8 @@ int desugar_self_const_get(Compiler *c) {
       scg_add_def_body(nt, m, cname, id, dnode >= 0 ? 3 : 1, NULL, dnode >= 0 ? dname : mname);
     }
     if (dnode >= 0) {
-      scg_add_def_body(nt, owner, cname, id, scg_ancestor_lookup(nt, owner, cname, n0, 1) > 0 ? 2 : 3, NULL, dname);
+      int found = scg_ancestor_lookup(nt, owner, cname, n0, 1);
+      scg_add_def_body(nt, owner, cname, id, found > 0 ? 2 : 3, found == 0 ? q.qn[owner] : NULL, dname);
       int line = (int)nt_int(nt, dnode, "node_line", 0);
       int file = (int)nt_int(nt, dnode, "node_file", 0);
       nt_node_reset(nt, dnode, "CallNode");

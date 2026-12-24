@@ -20473,6 +20473,11 @@ sp_bool sp_poly_range_is_endless(sp_RbVal v) {
   return 0;
 }
 
+sp_Enumerator *sp_lazy_zip_src(sp_RbVal v) { v = sp_arr_res(v);
+  if (v.tag != SP_TAG_OBJ || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(v)));
+  return sp_poly_lazy_src(v);
+}
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag != SP_TAG_OBJ || !v.v.p) sp_raise_nomethod(sp_nomethod_msg("lazy", v));
   if (v.cls_id == SP_BUILTIN_ENUMERATOR) return (sp_Enumerator *)v.v.p;

@@ -3245,7 +3245,9 @@ int lazy_stage_name(const char *nm) {
     "map", "collect", "select", "filter", "find_all", "reject",
     "take_while", "drop_while", "filter_map", "flat_map", "collect_concat",
     /* blockless counter / grouping stages (LAZY_COUNTER_STAGE) */
-    "take", "drop", "each_slice", "each_cons", NULL };
+    "take", "drop", "each_slice", "each_cons",
+    /* value stages the pipeline fuses (OP_COMPACT, OP_UNIQ, OP_ZIP) */
+    "compact", "uniq", "zip", NULL };
   if (!nm) return 0;
   return str_in(nm, ST);
 }

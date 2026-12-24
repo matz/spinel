@@ -8695,7 +8695,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       if ((is_take_drop(nm) ||
            (sp_streq(nm, "each_slice") && cur == recv) ||
            sp_streq(nm, "with_index") || sp_streq(nm, "each_with_index") ||
-           sp_streq(nm, "each_cons")) &&
+           sp_streq(nm, "each_cons") ||
+           sp_streq(nm, "compact") || sp_streq(nm, "uniq") || sp_streq(nm, "zip")) &&
           nt_ref(nt, cur, "block") < 0) {
         saw_op = 1; cur = nt_ref(nt, cur, "receiver");
         if (cur >= 0 && nt_kind(nt, cur) == NK_LocalVariableReadNode) {
@@ -8707,7 +8708,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       if (nt_ref(nt, cur, "block") < 0) { ok = 0; break; }
       if (!is_map_alias(nm) && !sp_streq(nm, "select") &&
           !sp_streq(nm, "filter") && !sp_streq(nm, "find_all") && !sp_streq(nm, "reject") && !sp_streq(nm, "take_while") &&
-          !sp_streq(nm, "drop_while") &&
+          !sp_streq(nm, "drop_while") && !sp_streq(nm, "uniq") &&
           !sp_streq(nm, "filter_map") && !sp_streq(nm, "flat_map") &&
           !sp_streq(nm, "collect_concat")) { ok = 0; break; }
       saw_op = 1;

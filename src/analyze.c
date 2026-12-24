@@ -10525,6 +10525,10 @@ static int bam_local_partly_typed(Compiler *c, int r) {
     int v = nt_ref(nt, w, "value");
     if (param || (v >= 0 && infer_type(c, v) == TY_UNKNOWN)) return 1;
   }
+  /* (and a target of a multiple assignment, `a, b = pair(1)`: the local takes its element of the values boxed,
+     whatever the element's type says, and a typed wrapper's capture raised NameError) */
+  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t)
+    if (c->nscope[t] == sc && !nt_int(nt, t, "depth", 0) && sp_streq(nt_str(nt, t, "name"), nm)) return 1;
   return 0;
 }
 /* Is r a local of the scope whose every write is an empty `{}` (through

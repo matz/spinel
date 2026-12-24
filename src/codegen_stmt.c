@@ -16585,6 +16585,10 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
   emit_line_directive(c, id, b);
   /* a define_method of a name it cannot read, left as its raise (dm_name):
      the plan's refusal where the method it is in can run */
+  if (nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "dm_hook", 0)) {
+    emit_indent(b, indent); buf_puts(b, "(void)"); emit_hook_define_method(c, id, b); buf_puts(b, ";\n");
+    return;
+  }
   if (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   if (nt_kind(c->nt, id) == NK_LoadNode) { emit_with_prelude(c, id, b, indent, emit_load_stmt); return; }   /* (a computed path's temps) */
   if (emit_const_recv_stmt_wrap(c, id, b, indent, 0)) return;

@@ -1777,6 +1777,8 @@ typedef struct {
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */
   int writes_hook_name;
+  char *hook_defs;         /* by node: the def is aliased as its class's method_added hook (in_method_hook) */
+  int hook_ndefs;          /* the nodes it was filed over, 0 before */
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;

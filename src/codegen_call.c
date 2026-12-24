@@ -28836,6 +28836,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a define_method of a name it cannot read, which the scope walk left as
      its raise (dm_name): the plan's refusal, where the method it is in can
      run (a macro form expands it for no name) */
+  if (nt_int(c->nt, id, "dm_hook", 0)) { emit_hook_define_method(c, id, b); return; }
   if (nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef; theirs are
      emit_call_kernel_arms') */

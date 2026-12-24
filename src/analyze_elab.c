@@ -255,6 +255,8 @@ struct LoadRecord {
   unsigned char refl_sg_any;            /* ...or lists the singleton methods of a value (`x.singleton_methods`, `x.methods(false)`): a name of the class side, and of a module an extend mixes in (lr_singleton_mixed) */
   unsigned char refl_sg_cells;          /* ...the same, in a form that reads the class side's cells (lr_value_sg_list): those of a module an extend mixes in */
   unsigned char refl_method_query;      /* runtime-name method_defined? and its visibility variants */
+  unsigned char refl_respond_query;     /* a runtime-name respond_to? on a value (lr_dynamic_respond_query): the
+                                           instance side's cells, the class side's table as refl_any */
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
   /* ...split by its cause: a definition's (a define_method, alias_method or
@@ -4992,6 +4994,16 @@ static int lr_dynamic_method_query(const NodeTable *nt, int id, const char *name
   return argc > 0 && name && is_method_defined_query(name) && lr_refl_sides(nt, id, name) == 1 &&
          !vis_arg_name(nt, args[0]);
 }
+/* ...and a respond_to? of a runtime name on a value that is no constant and no self (an instance's, as a rule):
+   its instance-side answer reads the cells of each name a literal respond_to? of it would read, so the histories
+   it may meet before their first version are late for it as for such a reader (lr_late_make). A class value's
+   answer stays the table's (lr_refl_wide). */
+static int lr_dynamic_respond_query(const NodeTable *nt, int id, const char *name, int argc, const int *args) {
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || !is_respond_to_name(name) || (argc != 1 && argc != 2) || nt_ref(nt, id, "block") >= 0 || recv < 0) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  return rk != NK_SelfNode && !nt_is_const_ref_kind(rk) && nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]);
+}
 static void lr_refl_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -5047,6 +5059,10 @@ static void lr_refl_take(Compiler *c) {
     if (sp_streq(rn, nt_str(nt, n, "name")) && lr_builder_list(c, n)) continue;
     if (!a && lr_dynamic_method_query(nt, n, rn, ac, av)) {
       r->refl_method_query = 1;
+      continue;
+    }
+    if (!a && sp_streq(rn, nt_str(nt, n, "name")) && lr_dynamic_respond_query(nt, n, rn, ac, av)) {
+      r->refl_respond_query = 1;
       continue;
     }
     if ((pq = is_method_presence_query(rn)))
@@ -12936,7 +12952,7 @@ static int lr_refl_has(char *const *l, int n, const char *name) {
    (cplan_list_cells), so no reader asks the body's late bit. (The instance side: lr_late_asked.) */
 static int lr_refl_wide(const LoadRecord *r) {
   /* (a value's singleton list that reads the cells, as its arms per class do, lr_value_sg_list, is no such reader) */
-  return r->refl_any || r->refl_sg_any || (r->refl_cell_list & 4);
+  return r->refl_any || r->refl_respond_query || r->refl_sg_any || (r->refl_cell_list & 4);
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
    the table after all: where the side is not a class's own class side
@@ -13365,7 +13381,8 @@ static void lr_late_make(Compiler *c) {
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     if (!ls && (r->refl_cell_list & 1) && lr_value_sg_list(c->nt, id)) ls = 1;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
-    int query = r->refl_method_query && !pa && lr_dynamic_method_query(c->nt, id, pq, pac, pav);
+    int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) ||
+                        (r->refl_respond_query && lr_dynamic_respond_query(c->nt, id, pq, pac, pav)));
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
     for (int k = 0; k < (all ? r->nvers : nn); k++) {
       LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
@@ -13482,7 +13499,7 @@ int elab_method_reflected(Compiler *c, const char *name, int sg) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || !name) return 0;
   sg = sg != 0;
-  return lr_refl_wide(r) || (!sg && (r->refl_cell_list || r->refl_method_query)) || lr_refl_has(r->refl_table[sg], r->nrefl_table[sg], name) ||
+  return lr_refl_wide(r) || (!sg && (r->refl_cell_list || r->refl_method_query || r->refl_respond_query)) || lr_refl_has(r->refl_table[sg], r->nrefl_table[sg], name) ||
          (sg && lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], name) && lr_singleton_mixed(r)) ||
          lr_refl_cell_table(c, name, sg);
 }

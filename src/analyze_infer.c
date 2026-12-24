@@ -4853,7 +4853,9 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !is_class_value_reflection(nt_str(c->nt, id, "name")) || an_builtin_only || face_active() ||
       comp_ntype(c, recv) != TY_POLY) return 0;
-  if (cplan_poly_cls_values(c, id).n == 0) return 0;
+  /* (or a builtin class value the receiver holds, whose arm the emission tells, cls_value_known_arms) */
+  int nbv = 0;
+  if (cplan_poly_cls_values(c, id).n == 0 && (poly_recv_builtin_class_values(c, id, &nbv), nbv == 0)) return 0;
   an_face_push(recv, TY_CLASS);
   TyKind kt = infer_call(c, id);
   an_face_pop();

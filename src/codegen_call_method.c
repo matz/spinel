@@ -4375,6 +4375,24 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       buf_puts(b, " break;");
     }
     free(owners.items);
+    /* a builtin class or module the receiver holds as a value (poly_recv_builtin_class_values), one the program does
+       not reopen, whose rows and its ancestors' (refl_core_instance_methods) hold no method of the name: CRuby's
+       NameError, the miss below. One that holds it keeps the default's NotImplementedError: its capture is a
+       forwarder only a constant's call makes */
+    int nbv = 0, bids[16];
+    const int *bv = poly_recv_builtin_class_values(c, id, &nbv);
+    if (nbv > 16) nbv = 0;
+    if (nbv) memcpy(bids, bv, sizeof(int) * (size_t)nbv);
+    for (int i = 0; i < nbv; i++) {
+      const char *bcn = builtin_class_name_of_id(bids[i]);
+      if (!bcn || comp_builtin_class_named(c, bcn) >= 0 || !core_class_ancestors(bcn)) continue;
+      ReflNames r = {0};
+      refl_core_instance_methods(c, bcn, (1 << SP_VIS_PUBLIC) | (1 << SP_VIS_PROTECTED) | (1 << SP_VIS_PRIVATE), 1, &r);
+      int has = 0;
+      for (int j = 0; j < r.n && !has; j++) has = sp_streq(r.v[j], sym);
+      refl_free(&r);
+      if (!has) { buf_printf(b, " case %d: break;", bids[i]); may_miss = 1; }
+    }
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
                   "sp_class_val_name(sp_box_class(_cl%d)))); }", name, tc);
     /* All returning arms set the captured method. Share one miss

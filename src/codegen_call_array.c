@@ -2635,6 +2635,14 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "({ sp_PolyArray *_t%d = ", t);
       emit_fresh_lift_recv(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", t);
+      /* a splat gives a count known only at run time: the arguments are gathered first */
+      if (nt_argv_has_splat(nt, argv, argc)) {
+        int ta = ++g_tmp;
+        emit_splat_args(c, ta, 0, argc, argv, b);
+        buf_printf(b, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", t, t);
+        buf_printf(b, "sp_PolyArray_concat_into(_t%d, sp_box_poly_array(_t%d)); _t%d; })", t, ta, t);
+        return 1;
+      }
       /* every argument runs before a frozen receiver raises, as in CRuby */
       int vbase = g_tmp + 1; g_tmp += argc;
       for (int a = 0; a < argc; a++) {

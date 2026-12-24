@@ -12935,12 +12935,15 @@ int an_push_widens_fresh(Compiler *c, int id) {
     }
     return other;
   }
-  if (ins && ac < 2) return 0;
-  /* (a splat behind a value of another kind would go in as one element) */
-  for (int k = 0; !push && !cat && k < ac; k++)
-    if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
+  if (ins && (ac < 2 || nt_kind(nt, av[0]) == NK_SplatNode)) return 0;
   for (int k = ins ? 1 : 0; k < ac; k++) {
-    if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
+    /* (a splat of anything but the receiver's own kind of Array may bring another) */
+    if (nt_kind(nt, av[k]) == NK_SplatNode) {
+      int sx = nt_ref(nt, av[k], "expression");
+      if (sx < 0) return 0;
+      if (infer_type(c, sx) != rt) return 1;
+      continue;
+    }
     TyKind at = infer_type(c, av[k]);
     int scalar = at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL || at == TY_BOOL ||
                  at == TY_BIGINT;

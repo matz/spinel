@@ -19618,7 +19618,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* A missing outer method raises before operator conversion. On
        the fold path, convert the written operator before looking up
        each, including one moved into a synthetic block. */
-    if (!lazy_enum && form != ENE_ARGERR && is_reduce_alias(nm)) {
+    if (!lazy_enum && form != ENE_ARGERR && is_reduce_alias(nm) && !nt_int(nt, id, "rrs_op_held", 0)) {
       int op = (int)nt_int(nt, id, "fold_arg", 0) - 1;
       if (blk < 0 && ac > 0 && ac <= 2) op = cargs[ac - 1];
       if (op >= 0) {

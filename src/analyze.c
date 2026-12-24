@@ -28505,6 +28505,14 @@ static void mark_empty_array_operands(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || recv >= c->node_cap) continue;
+    /* `Array.try_convert([])` / `Hash.try_convert({})` answer the argument, which no use types */
+    if (nm && sp_streq(nm, "try_convert") && nt_kind(nt, recv) == NK_ConstantReadNode) {
+      int tn; const int *tv = nt_call_args(nt, id, &tn);
+      int k = tn == 1 ? an_bare_empty_container(c, tv[0]) ? an_empty_container_kind(c, tv[0]) : 0 : 0;
+      int cls = const_recv_core_class(c, recv);
+      if (k == 1 && cls == CORE_ARRAY) comp_set_empty_arr_recv(c, nt_paren_single(nt, tv[0]), 1);
+      if (k == 2 && cls == CORE_HASH) comp_set_empty_hash_arg(c, nt_paren_single(nt, tv[0]), 1);
+    }
     int an; const int *av = nt_call_args(nt, id, &an);
     int recv_n = empty_array_operand(c, recv);
     int recv_empty = recv_n >= 0;
@@ -28630,6 +28638,9 @@ static void mark_empty_literal_tails(Compiler *c) {
       else if (nt_is_hash_kind(lk_)) { \
         nt_arr(nt, last_, "elements", &en_); \
         if (en_ == 0) { if (wide_hash) comp_set_empty_hash_arg(c, last_, 1); else comp_set_empty_hash_recv(c, last_, 1); } \
+      } \
+      else if ((wide_hash) && lk_ == NK_CallNode && an_bare_empty_container(c, last_)) { \
+        if (an_empty_container_kind(c, last_) == 1) comp_set_empty_arr_recv(c, last_, 1); else comp_set_empty_hash_arg(c, last_, 1); \
       } \
     } \
   } while (0)
@@ -54342,6 +54353,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("synth_to_enum_generators", synth_to_enum_generators(c));
   /* pre-fixpoint: an empty `{}` block-method receiver types as the STR_POLY
      hash so infer_block_params declares its |k, v| params (#2336). */
+  AN_STEP_V("desugar_array_empty_brackets", desugar_array_empty_brackets(c));
   mark_empty_hash_receivers(c);
   mark_empty_hash_enum_locals(c);
   mark_empty_literal_tails(c);

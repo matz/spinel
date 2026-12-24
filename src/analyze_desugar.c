@@ -12162,13 +12162,37 @@ static int dm_zsuper_definer(Compiler *c, LowerCtx *lc, int id) {
   }
   return -1;
 }
+/* A `super()` or `super(x)` with no block of its own in define_method call q's body. CRuby passes a block on
+   implicitly in a def alone, so with no def around q it passes none. A define_method inside a def passes on the def's
+   block, which the body cannot reach: that one is left as written. */
+static int dm_super_passes_none(Compiler *c, LowerCtx *lc, int id, int q) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_SuperNode || nt_ref(nt, id, "block") >= 0) return 0;
+  const int *par = lower_parents(c, lc);
+  for (int p = par[q]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) break;
+    if (k == NK_DefNode) return 0;
+  }
+  return 1;
+}
 int desugar_define_method_zsuper_left(Compiler *c, LowerCtx *lc, int id) {
-  return dm_zsuper_definer(c, lc, id) >= 0;
+  int q = dm_zsuper_definer(c, lc, id);
+  if (q < 0) return 0;
+  return nt_kind(c->nt, id) != NK_SuperNode || dm_super_passes_none(c, lc, id, q);
 }
 /* ... -> `(raise(RuntimeError, "implicit argument passing of super ..."))` */
 int desugar_define_method_zsuper_at(Compiler *c, LowerCtx *lc, int id) {
-  if (dm_zsuper_definer(c, lc, id) < 0) return 0;
+  int q = dm_zsuper_definer(c, lc, id);
+  if (q < 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_kind(nt, id) == NK_SuperNode) {   /* `super(&nil)` */
+    if (!dm_super_passes_none(c, lc, id, q)) return 0;
+    int ba = nt_new_node(nt, "BlockArgumentNode");
+    nt_node_set_ref(nt, ba, "expression", nt_new_node(nt, "NilNode"));
+    nt_node_set_ref(nt, id, "block", ba);
+    return 1;
+  }
   int ea[2] = { ast_const_read(nt, "RuntimeError"),
                 ast_str(nt, "implicit argument passing of super from method defined by define_method() is not supported. "
                             "Specify all arguments explicitly.") };

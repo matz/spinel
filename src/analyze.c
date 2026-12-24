@@ -61477,6 +61477,9 @@ static void an_phase_reconcile_check(Compiler *c) {
 static int an_hash_reshaped(Compiler *c, const NodeTypes *settled, const NodeTypes *calls) {
   for (int id = 0; id < c->nt->count; id++) {
     TyKind now = infer_type(c, id);
+    /* (and a == or != the marks boxed, an Integer or Float reopening's on a receiver that may be nil) */
+    if (now == TY_POLY && nt_kind(c->nt, id) == NK_CallNode && id < settled->n && settled->ty[id] != TY_POLY &&
+        nt_str(c->nt, id, "name") && is_eq_or_ne(nt_str(c->nt, id, "name"))) return 1;
     if (!ty_is_hash(now)) continue;
     const NodeTypes *at[2] = { settled, calls };
     for (int k = 0; k < 2; k++) {

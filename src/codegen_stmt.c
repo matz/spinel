@@ -20898,9 +20898,18 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
 }
 
 /* Instance- and class-variable writes: =, the class-variable operator and or/and writes, the instance-variable operator write (emit_stmt_inner's arms, in their order) */
+/* May boxed value r hold a Class or a Module (by its class facts: any
+   class, a builtin Class object, or a program class's)? */
+static int freeze_recv_may_be_class(Compiler *c, int r) {
+  const ClsSet *rs = cls_fact_node(c, r);
+  if (!rs || rs->all || rs->bc) return 1;
+  int m = cls_set_next(rs, c->cls_fact_ncls - 1);
+  return m >= 0;
+}
 /* Does the program freeze a class or a module (a `freeze` with no argument on
-   a receiver typed a class, or none)? Its writes of class-level variables
-   then check the frozen flag. Read once per compile. */
+   a receiver typed a class, or none, or a boxed one that may hold a class:
+   `[Post, 1][0].freeze`)? Its writes of class-level variables then check the
+   frozen flag. Read once per compile. */
 int program_freezes_class(Compiler *c) {
   static Compiler *seen; static int val;
   if (seen == c && val >= 0) return val;
@@ -20911,7 +20920,8 @@ int program_freezes_class(Compiler *c) {
     const char *nm = nt_str(nt, i, "name");
     if (!nm || !sp_streq(nm, "freeze")) continue;
     int r = nt_ref(nt, i, "receiver");
-    if (r < 0 || repr_as_ty(c, r) == TY_CLASS) val = 1;
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_CLASS;
+    if (rt == TY_CLASS || ((rt == TY_POLY || rt == TY_UNKNOWN) && freeze_recv_may_be_class(c, r))) val = 1;
   }
   return val;
 }

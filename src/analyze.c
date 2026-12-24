@@ -13224,6 +13224,13 @@ static int rrs_hold_operator(Compiler *c, int id) {
   for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
   return 1;
 }
+/* A comparison `reduce` folds by: no fold emitter has one, so its Symbol
+   becomes a block as a method's name does */
+static int rms_compare_op(const char *s) {
+  static const char *const ops[] = { "==", "!=", "===", "<", "<=", ">", ">=", "<=>", NULL };
+  for (int i = 0; ops[i]; i++) if (sp_streq(s, ops[i])) return 1;
+  return 0;
+}
 static int desugar_reduce_method_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -13240,19 +13247,27 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_reduce_alias(nm))) continue;
     if (nt_int(nt, id, "rrs_pending", 0)) { changed |= rrs_hold_operator(c, id); continue; }
-    if (nt_ref(nt, id, "block") >= 0) continue;
+    /* (a `&:==`, where the arguments hold the seed alone) */
+    int ba = nt_ref(nt, id, "block");
+    const char *bsym = NULL;
+    if (ba >= 0) {
+      int ex = nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
+      bsym = ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode ? sym_static_value(c, ex) : NULL;
+      if (!bsym || !rms_compare_op(bsym)) continue;
+    }
     int argn = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
-    if (!av || an < 1 || an > 2) continue;
-    const char *sym = sym_static_value(c, av[an - 1]);
+    if (bsym ? an > 1 : !av || an < 1 || an > 2) continue;
+    const char *sym = bsym ? bsym : sym_static_value(c, av[an - 1]);
     if (!sym || !*sym) continue;
-    /* only an identifier-named method: operators keep their fold emitters */
-    if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_'))
+    /* only an identifier-named method, or a comparison: the other operators keep their fold emitters */
+    if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_') && !rms_compare_op(sym))
       continue;
     int *own = sp_streq(nm, "reduce") ? &own_reduce : &own_inject;
     if (*own < 0) *own = rms_program_defines(c, nm);
     if (*own && !rms_builtin_receiver(c, id, nm)) {
+      if (bsym) continue;
       /* a boxed receiver: the owners' values keep the call, every other
          value's takes the block form (reduce_sym_split_by_owner) */
       int fold = reduce_sym_split_by_owner(c, id, nm);
@@ -13293,9 +13308,11 @@ static int desugar_reduce_method_symbol(Compiler *c) {
        call -- and its plain `yield` has no fold emitter's fallback for a
        symbol naming no real method (`[1, 2].inject(:nope)` must answer
        CRuby's NoMethodError, not fail the C build). See
-       desugar_builtin_enum_calls's carve-out. */
-    nt_node_set_int(nt, id, "sym_fold", 1);
-    reduce_keep_init(nt, id, argn, av, an);
+       desugar_builtin_enum_calls's carve-out. (A comparison is an operator
+       call like any the program writes, and its answer is of another type
+       than the elements, which that definition folds.) */
+    if (!rms_compare_op(sym)) nt_node_set_int(nt, id, "sym_fold", 1);
+    if (!bsym) reduce_keep_init(nt, id, argn, av, an);
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }

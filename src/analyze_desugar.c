@@ -213,11 +213,13 @@ static int bcv_plain_arg(const NodeTable *nt, int a, int depth) {
    NoMethodError does not run; a call with a block is taken only for a name
    no program class defines (a NilClass method of the name would run it).
    Only for arguments given twice without an effect (bcv_plain_arg), and a
-   local that is no parameter (whose value no write binds). */
-static int bcv_nil_guard_takes(Compiler *c, int id, int recv) {
+   local that is no parameter (whose value no write binds). With alias, of
+   a live alias of a record class's constructor (`alias make []`), whatever
+   its name. */
+static int bcv_nil_guard_takes(Compiler *c, int id, int recv, int alias) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !class_object_universal_method(nm) || nt_safe_nav(nt, id) ||
+  if (!nm || (!alias && !class_object_universal_method(nm)) || nt_safe_nav(nt, id) ||
       nt_int(nt, id, "bcv_kept", 0)) return 0;
   if (nt_ref(nt, id, "block") >= 0 && an_user_defines_method(c, nm)) return 0;
   Scope *sc = comp_scope_of(c, recv);
@@ -457,15 +459,19 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       const char *cn = l >= 0 ? t.fact[l] : NULL;
       if (cn == dyn && bcv_alias_guard(c, id, recv)) { changed = 1; continue; }
       if (!cn || cn == dyn) continue;
-      if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv)) continue;
       /* Folding a local to its class can bind an alias that has not run.
          Use the constructor directly only when the alias is live. */
       int anode = cplan_record_index_alias_node(c, t.fact_ci[l], call_node_own_name(nt, id));
       int order = anode >= 0 ? elab_cmp(elab_point_of(c, anode), elab_point_of(c, id)) : PROG_UNKNOWN;
+      /* (a live alias of the record's constructor, `alias make []`, on a local that may hold nil: the nil guard's
+         class arm binds it, as the constant's call does; the class value's own call has no arm of the alias) */
+      int alias_nil = hasnil[l] && anode >= 0 && order == PROG_BEFORE && !nt_int(nt, anode, "record_alias_stop", 0) &&
+                      !nt_int(nt, id, "record_alias_else", 0) && nt_ref(nt, id, "block") < 0;
+      if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv, alias_nil)) continue;
       if (anode >= 0 && nt_int(nt, anode, "record_alias_stop", 0)) continue;
       if (order == PROG_AFTER && nt_int(nt, anode, "record_alias_prior", 0)) continue;
       if (anode >= 0 && order != PROG_AFTER &&
-          (order != PROG_BEFORE || hasnil[l] || nt_int(nt, id, "record_alias_else", 0) ||
+          (order != PROG_BEFORE || (hasnil[l] && !alias_nil) || nt_int(nt, id, "record_alias_else", 0) ||
            nt_ref(nt, id, "block") >= 0)) continue;
       int cr = nt_new_node(nt, "ConstantReadNode");
       if (cr < 0) continue;
@@ -478,6 +484,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       c->nscope[cr] = c->nscope[id];
       if (hasnil[l]) {
         bcv_nil_guard(c, id, recv, cr);
+        if (alias_nil) an_lower_record_index_alias(c, id, t.fact_ci[l], anode);
         changed = 1;
         continue;
       }

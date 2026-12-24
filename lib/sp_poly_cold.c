@@ -6052,6 +6052,13 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
   if (idx.tag == SP_TAG_BIGINT && ((recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) ||
                                    sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  /* an index of a String or a Symbol that is no number and no Array (true, a Hash, a Class, ...) converts to an
+     Integer, or is its TypeError: it read as 0 */
+  if ((recv.tag == SP_TAG_SYM || sp_rbval_is_string(recv)) && idx.tag != SP_TAG_INT && idx.tag != SP_TAG_FLT &&
+      !(idx.tag == SP_TAG_OBJ && sp_poly_is_array_kind(idx.cls_id))) {
+    SP_GC_ROOT_RBVAL(recv);
+    i = sp_poly_arg_int_chk(idx);
+  }
   /* any other kind of key (a Float, nil, an Array, ...) is no key of a String-,
      Symbol- or Integer-keyed Hash: a miss, not a read of key 0 */
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id) &&

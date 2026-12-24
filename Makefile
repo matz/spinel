@@ -3683,6 +3683,11 @@ SEED_VALUE_CHAIN_LIMIT ?= 2.2
 # work at both sizes (5.36M->4.88M, 12.27M->11.32M) and nudges the ratio to
 # 2.32x.
 METHOD_LEAVES_LIMIT ?= 2.4
+# K methods on Object, each called from its own reopening of Array
+# (test/scale/object_overrides.sh), compiled to C at K=200 and K=400. With a
+# walk of the program per Object def and reopening the ratio reads 7.6x; with
+# the reopenings indexed once it reads 2.4x.
+OBJECT_OVERRIDES_LIMIT ?= 3.0
 # A chain of N local reassignments, each selecting the previous local across
 # six case arms, down to two lambda literals passed as &p
 # (test/scale/proc_reach_dag.sh), compiled to C at N=4 and N=8. Without
@@ -4278,6 +4283,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen method_leaves_alias 200 mla2.rb; gen method_leaves_alias 400 mla4.rb; \
 	mlaa=$$(sw -c -o "$$tmp/mla2.c" "$$tmp/mla2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mlab=$$(sw -c -o "$$tmp/mla4.c" "$$tmp/mla4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen object_overrides 200 oo2.rb; gen object_overrides 400 oo4.rb; \
+	ooa=$$(sw -c -o "$$tmp/oo2.c" "$$tmp/oo2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	oob=$$(sw -c -o "$$tmp/oo4.c" "$$tmp/oo4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen proc_reach_dag 4 prd4.rb; gen proc_reach_dag 8 prd8.rb; \
 	prda=$$(sw -c -o "$$tmp/prd4.c" "$$tmp/prd4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	prdb=$$(sw -c -o "$$tmp/prd8.c" "$$tmp/prd8.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4570,6 +4578,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$mlaa" -v b="$$mlab" -v lim="$(METHOD_LEAVES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: whole-compile work at 2x method arms and callers is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (whole-compile work grew superlinearly, e.g. method_value_leaves rescanning per call site: see comp_method_leaves)"; exit 1; }; \
+	awk -v a="$$ooa" -v b="$$oob" -v lim="$(OBJECT_OVERRIDES_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: whole-compile work at 2x Object methods and Array reopenings is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (whole-compile work grew superlinearly, e.g. the program walked per Object def and reopening: see mo_index_build)"; exit 1; }; \
 	awk -v a="$$prda" -v b="$$prdb" -v lim="$(PROC_REACH_DAG_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: proc_literals_reaching through 2x the local-reassignment chain is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (proc_literals_reaching revisited locals exponentially across paths: see vo_walk_run)"; exit 1; }; \

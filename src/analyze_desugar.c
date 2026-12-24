@@ -61678,35 +61678,51 @@ static int mo_object_defines(const NodeTable *nt, int n0, const char *mname) {
 static int mo_dispatch_arm(const char *g) {
   return sp_streq(g, "Hash") || sp_streq(g, "Array") || sp_streq(g, "TrueClass") || sp_streq(g, "FalseClass");
 }
-/* Does a body of class cn change the visibility of method mname
-   (`private :m`, `protected def m`, a bare `private` section before a
-   def of mname in the same body)? The arm in the dispatch does not keep
-   a builtin class's own visibility, and the fold keeps it, so such an
-   override is still folded. */
-static int mo_vis_changed(const NodeTable *nt, int n0, const char *cn, const char *mname) {
-  for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m)) continue;
-    const char *dn = class_def_name(nt, m);
-    if (!dn || !sp_streq(dn, cn) || !mo_def_is_toplevel((NodeTable *)nt, m)) continue;
-    int b = class_def_body(nt, m), bn = 0;
-    const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
-    int section = 0;   /* (a bare `private` or `protected` seen in this body) */
-    for (int k = 0; k < bn; k++) {
-      if (section && nt_kind(nt, bs[k]) == NK_DefNode && nt_ref(nt, bs[k], "receiver") < 0 &&
-          nt_str(nt, bs[k], "name") && sp_streq(nt_str(nt, bs[k], "name"), mname)) return 1;
-      const char *vn = nt_kind(nt, bs[k]) == NK_CallNode && nt_ref(nt, bs[k], "receiver") < 0 ? nt_str(nt, bs[k], "name") : NULL;
-      if (!vn || !visibility_of_name(vn)) continue;
-      int ac; const int *av = nt_call_args(nt, bs[k], &ac);
-      if (!ac) { section = !sp_streq(vn, "public"); continue; }
-      for (int q = 0; q < ac; q++) {
-        NodeKind ak = nt_kind(nt, av[q]);
-        const char *v = nt_is_str_or_sym_kind(ak) ? nt_str(nt, av[q], ak == NK_SymbolNode ? "value" : "content")
-                      : ak == NK_DefNode ? nt_str(nt, av[q], "name") : NULL;
-        if (!v || sp_streq(v, mname)) return 1;
-      }
+/* The defs of the builtin classes' reopenings, by method name, and the names a body of one changes the visibility of
+   (`private :m`, `protected def m`, a bare `private` section before a def of m in the same body; a name only the run
+   time knows is every name: m is NULL). The arm in the dispatch does not keep a builtin class's own visibility, and
+   the fold keeps it, so such an override is still folded. Both are collected once. */
+typedef struct { const char *name, *g, *cn; int def, cls, seq; } MoOvr;
+typedef struct { const char *cn, *m; } MoVis;
+typedef struct { MoOvr *ovr; MoVis *vis; int novr, covr, nvis, cvis; } MoIndex;
+static int mo_ovr_cmp(const void *a, const void *b) {
+  const MoOvr *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  return d ? d : x->seq - y->seq;
+}
+static int mo_vis_cmp(const void *a, const void *b) {
+  const MoVis *x = a, *y = b;
+  int d = strcmp(x->cn, y->cn);
+  if (d) return d;
+  if (!x->m || !y->m) return (x->m != NULL) - (y->m != NULL);
+  return strcmp(x->m, y->m);
+}
+static void mo_vis_add(MoIndex *x, const char *cn, const char *m) {
+  if (x->nvis == x->cvis) { x->cvis = x->cvis ? x->cvis * 2 : 16; x->vis = sp_xrealloc(x->vis, sizeof *x->vis * (size_t)x->cvis); }
+  x->vis[x->nvis++] = (MoVis){ cn, m };
+}
+static void mo_vis_collect(const NodeTable *nt, int m, const char *cn, MoIndex *x) {
+  int b = class_def_body(nt, m), bn = 0;
+  const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+  int section = 0;   /* (a bare `private` or `protected` seen in this body) */
+  for (int k = 0; k < bn; k++) {
+    if (section && nt_kind(nt, bs[k]) == NK_DefNode && nt_ref(nt, bs[k], "receiver") < 0 && nt_str(nt, bs[k], "name"))
+      mo_vis_add(x, cn, nt_str(nt, bs[k], "name"));
+    const char *vn = nt_kind(nt, bs[k]) == NK_CallNode && nt_ref(nt, bs[k], "receiver") < 0 ? nt_str(nt, bs[k], "name") : NULL;
+    if (!vn || !visibility_of_name(vn)) continue;
+    int ac; const int *av = nt_call_args(nt, bs[k], &ac);
+    if (!ac) { section = !sp_streq(vn, "public"); continue; }
+    for (int q = 0; q < ac; q++) {
+      NodeKind ak = nt_kind(nt, av[q]);
+      mo_vis_add(x, cn, nt_is_str_or_sym_kind(ak) ? nt_str(nt, av[q], ak == NK_SymbolNode ? "value" : "content")
+                      : ak == NK_DefNode ? nt_str(nt, av[q], "name") : NULL);
     }
   }
-  return 0;
+}
+static int mo_vis_changed(const MoIndex *x, const char *cn, const char *mname) {
+  MoVis one = { cn, mname }, any = { cn, NULL };
+  return x->nvis && (bsearch(&one, x->vis, (size_t)x->nvis, sizeof one, mo_vis_cmp) ||
+                     bsearch(&any, x->vis, (size_t)x->nvis, sizeof any, mo_vis_cmp));
 }
 
 /* The arms desugar_conditional_defs made of the defs under a run-time condition of a guard class's reopening
@@ -65225,16 +65241,51 @@ int note_root_names_both(Compiler *c) {
   return 0;
 }
 
+static void mo_index_build(Compiler *c, NodeTable *nt, int n0, MoIndex *x) {
+  int owns[2] = { -1, -1 };   /* mo_program_owns of Date and DateTime, asked once */
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m) || !mo_def_is_toplevel(nt, m)) continue;
+    const char *dcn = class_def_name(nt, m);
+    if (dcn && mo_override_class(dcn) && mo_dispatch_arm(dcn)) mo_vis_collect(nt, m, dcn, x);
+    const char *cn = class_def_key(c, m);
+    const char *g = cn ? mo_override_class(cn) : NULL;
+    if (!g) continue;
+    int d = sp_streq(cn, "Date") ? 0 : sp_streq(cn, "DateTime") ? 1 : -1;
+    if (d >= 0 && owns[d] < 0) owns[d] = mo_program_owns(c, nt, n0, cn);
+    if (d >= 0 && owns[d]) continue;
+    int b = class_def_body(nt, m);
+    int bn = 0; const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int k = 0; k < bn; k++) {
+      if (nt_kind(nt, bs[k]) != NK_DefNode || nt_ref(nt, bs[k], "receiver") >= 0) continue;
+      const char *dn = nt_str(nt, bs[k], "name");
+      if (!dn) continue;
+      if (x->novr == x->covr) { x->covr = x->covr ? x->covr * 2 : 32; x->ovr = sp_xrealloc(x->ovr, sizeof *x->ovr * (size_t)x->covr); }
+      x->ovr[x->novr] = (MoOvr){ dn, g, cn, bs[k], m, x->novr };
+      x->novr++;
+    }
+  }
+  if (x->novr) qsort(x->ovr, (size_t)x->novr, sizeof *x->ovr, mo_ovr_cmp);
+  if (x->nvis) qsort(x->vis, (size_t)x->nvis, sizeof *x->vis, mo_vis_cmp);
+}
+
 int desugar_object_method_builtin_overrides(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   static int rm_def[1024], rm_cls[1024];
   int nrm = 0;
-  /* Object's own instance methods */
+  /* Object's own instance methods. Object's reopenings and the index are collected ahead of the first rewrite. */
+  int *oms = NULL, noms = 0, coms = 0;
   for (int om = 0; om < n0; om++) {
     if (!class_def_is_class(nt, om)) continue;
     const char *ocn = class_def_key(c, om);
     if (!ocn || !sp_streq(ocn, "Object") || !mo_def_is_toplevel(nt, om)) continue;
+    if (noms == coms) { coms = coms ? coms * 2 : 8; oms = sp_xrealloc(oms, sizeof *oms * (size_t)coms); }
+    oms[noms++] = om;
+  }
+  MoIndex x = { 0 };
+  if (noms) mo_index_build(c, nt, n0, &x);
+  for (int oi0 = 0; oi0 < noms && x.novr; oi0++) {
+    int om = oms[oi0];
     int ob = class_def_body(nt, om);
     int obn = 0; const int *obs = ob >= 0 ? nt_arr(nt, ob, "body", &obn) : NULL;
     for (int oi = 0; oi < obn; oi++) {
@@ -65246,22 +65297,15 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       if (!mo_params_sig(nt, odef, osig, sizeof osig)) continue;
       /* the overrides */
       int ovr[32], ovc[32]; const char *ocls[32]; int no = 0, bad = 0;
-      for (int m = 0; m < n0 && !bad; m++) {
-        if (!class_def_is_class(nt, m)) continue;
-        const char *cn = class_def_key(c, m);
-        const char *g = cn ? mo_override_class(cn) : NULL;
-        if (!g || !mo_def_is_toplevel(nt, m) || mo_program_owns(c, nt, n0, cn) || (mo_dispatch_arm(g) && !mo_vis_changed(nt, n0, cn, mname))) continue;
-        int b = class_def_body(nt, m);
-        int bn = 0; const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
-        for (int k = 0; k < bn; k++) {
-          if (nt_kind(nt, bs[k]) != NK_DefNode || nt_ref(nt, bs[k], "receiver") >= 0) continue;
-          const char *dn = nt_str(nt, bs[k], "name");
-          if (!dn || !sp_streq(dn, mname)) continue;
-          char sig[1024];
-          if (!mo_params_sig(nt, bs[k], sig, sizeof sig) || strcmp(sig, osig) != 0 ||
-              !mo_defaults_match(nt, odef, bs[k])) { bad = 1; break; }
-          if (no < 32) { ovr[no] = bs[k]; ovc[no] = m; ocls[no] = g; no++; }
-        }
+      int lo = 0, hi = x.novr;
+      while (lo < hi) { int mid = lo + (hi - lo) / 2; if (strcmp(x.ovr[mid].name, mname) < 0) lo = mid + 1; else hi = mid; }
+      for (int e = lo; e < x.novr && sp_streq(x.ovr[e].name, mname); e++) {
+        const MoOvr *o = &x.ovr[e];
+        if (mo_dispatch_arm(o->g) && !mo_vis_changed(&x, o->cn, mname)) continue;
+        char sig[1024];
+        if (!mo_params_sig(nt, o->def, sig, sizeof sig) || strcmp(sig, osig) != 0 ||
+            !mo_defaults_match(nt, odef, o->def)) { bad = 1; break; }
+        if (no < 32) { ovr[no] = o->def; ovc[no] = o->cls; ocls[no] = o->g; no++; }
       }
       if (bad || no == 0) continue;
       mo_fold_defaults(c, nt, odef, ovr, ocls, no);
@@ -65322,6 +65366,9 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
     free(keep);
   }
   if (changed) comp_grow_node_arrays(c);
+  free(oms);
+  free(x.ovr);
+  free(x.vis);
   return changed;
 }
 

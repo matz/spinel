@@ -3892,6 +3892,12 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls);
    still are not). */
 typedef void (*CplanCandFn)(void *ud, const char *name, int vis);
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud);
+/* Does class cls give method nm, which it inherits, a visibility word and no definition of its own? */
+int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
+/* The visibility words on inherited methods that a query on self at id, in a class method of ci, may run before: for
+   each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
+typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
+int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */

@@ -6096,9 +6096,18 @@ struct VerChain {
   ElabStamp stamp;
   ANameHash names;
   struct VerNameClasses { char *name; int *cls, n, nclasses; int *ccls, cn, cnclasses; } *of;   /* [names.n]; ccls: the class side's (ver_cside_classes) */
+  struct VerClassNames { int *ix, n, cap; } *by;   /* [by_n + 1]: ver_names_of_class */
+  int by_n;
+  unsigned by_shape;
 };
+static void ver_class_names_free(struct VerChain *m) {
+  for (int k = 0; m->by && k <= m->by_n; k++) free(m->by[k].ix);
+  free(m->by);
+  m->by = NULL;
+}
 void ver_chain_free(Compiler *c) {
   if (!c->ver_chain) return;
+  ver_class_names_free(c->ver_chain);
   for (int i = 0; i < c->ver_chain->cap; i++) free(c->ver_chain->slot[i].name);
   free(c->ver_chain->slot);
   for (int i = 0; i < c->ver_chain->names.n; i++) {
@@ -6173,6 +6182,49 @@ static int ver_next_class(Compiler *c, const char *name, int after) {
     }
   }
   return next;
+}
+static void ver_class_name_add(struct VerClassNames *l, int i) {
+  if (l->n && l->ix[l->n - 1] == i) return;
+  SP_VEC_ENSURE(l->ix, l->cap, l->n + 1, 4);
+  l->ix[l->n++] = i;
+}
+/* The versioned names (elab_version_name's indexes, ascending, *n of them, the caller's to free) that class cls's
+   instance chain may hold: those with a history in cls or in a class above it, and those with one in a module, a
+   builtin's reopening or main, which any class's chain may reach. A reader on one class asks these, where it asked
+   each name of the program (presence_asks). */
+static int *ver_names_of_class(Compiler *c, int cls, int *n) {
+  struct VerChain *m = ver_chain_sync(c);
+  if (m->by && (m->by_n != c->nclasses || m->by_shape != comp_class_shape_gen())) ver_class_names_free(m);
+  if (!m->by) {
+    m->by_n = c->nclasses;
+    m->by_shape = comp_class_shape_gen();
+    m->by = sp_xcalloc((size_t)m->by_n + 1, sizeof *m->by);
+    const char *nm;
+    for (int i = 0; (nm = elab_version_name(c, i)); i++) {
+      int a, sg;
+      for (int h = elab_method_holder(c, nm, -1, &a, &sg); h >= 0; h = elab_method_holder(c, nm, h, &a, &sg)) {
+        if (sg) continue;
+        if (a < 0 || a >= m->by_n || c->classes[a].is_builtin_const || comp_class_is_module(c, &c->classes[a])) {
+          ver_class_name_add(&m->by[m->by_n], i);
+          continue;
+        }
+        int nd = 0;
+        const int *ds = comp_descendants(c, a, &nd);
+        ver_class_name_add(&m->by[a], i);
+        for (int j = 0; j < nd; j++) ver_class_name_add(&m->by[ds[j]], i);
+      }
+    }
+  }
+  const struct VerClassNames *p = &m->by[cls], *q = &m->by[m->by_n];
+  int *out = sp_xmalloc(sizeof *out * (size_t)(p->n + q->n + 1)), k = 0, x = 0, y = 0;
+  while (x < p->n || y < q->n) {
+    int v = y >= q->n || (x < p->n && p->ix[x] <= q->ix[y]) ? p->ix[x] : q->ix[y];
+    if (x < p->n && p->ix[x] == v) x++;
+    if (y < q->n && q->ix[y] == v) y++;
+    out[k++] = v;
+  }
+  *n = k;
+  return out;
 }
 /* The classes whose class-side chain holds a version of name, ascending, *n of them: kept by name, as
    ver_next_class keeps the instance side's, so a reader of a name only the run knows asks no walk of every class
@@ -9881,6 +9933,16 @@ static void md_query_classes(Compiler *c, int id, int r, const char *rn, const c
   /* Dynamic class value (local var, param, etc.): every class whose chain has versions of qm. */
   for (int k = -1; (k = ver_next_class(c, qm, k)) >= 0;) fn(c, id, qm, k, 0, arg);
 }
+/* The one class whose instance methods a method_defined? kin call on r asks of (md_query_classes): a constant's, or
+   self's where no class below it runs the site; -1 for more than one, or one it does not tell */
+static int md_query_one_class(Compiler *c, int id, int r) {
+  NodeKind rk = r >= 0 ? nt_kind(c->nt, r) : NK_SelfNode;
+  if (nt_is_const_ref_kind(rk)) return class_recv_static_ci(c, r);
+  if (rk != NK_SelfNode) return -1;
+  const Scope *cm = NULL;
+  int ci = cplan_site_self_class(c, id, &cm);
+  return cm && (cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE)) ? -1 : ci;
+}
 static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   if (presence_word(nt, id)) {
@@ -9963,8 +10025,21 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
   /* A name only the run knows can read any live version, just as
      a literal query of that name would. */
   if (!qm && is_method_defined_query(rn)) {
-    int r = nt_ref(nt, id, "receiver");
-    for (int i = 0; elab_version_name(c, i); i++) {
+    int r = nt_ref(nt, id, "receiver"), one = md_query_one_class(c, id, r), from = 0;
+    if (one >= 0) {
+      int n, moved = 0;
+      int *ix = ver_names_of_class(c, one, &n);
+      ElabStamp st = elab_stamp(c);
+      for (int i = 0; i < n && !moved; i++) {
+        const char *nm = elab_version_name(c, ix[i]);
+        if (nm && ct_version_named(c, nm)) md_query_classes(c, id, r, rn, nm, fn, arg);
+        /* (an ask that moved the record: the rest of the names one by one) */
+        if (!elab_stamp_same(st, elab_stamp(c))) { from = ix[i] + 1; moved = 1; }
+      }
+      free(ix);
+      if (!moved) return;
+    }
+    for (int i = from; elab_version_name(c, i); i++) {
       const char *nm = elab_version_name(c, i);
       if (ct_version_read(c, nm)) md_query_classes(c, id, r, rn, nm, fn, arg);
     }
@@ -10449,12 +10524,28 @@ static int presence_module_cells(Compiler *c, int id, int cls, const char *name,
    self may be (LrDef.multi > 1), and its lookup takes no entry: an ancestor's version that surely runs answers every
    call there, yet the copy is the class's own only where a run of the method has self that class. Its cells, of
    that history alone; where none has run the class does not list the name (ver_own_copy_need writes them) */
+/* (or, for a list on self in a method of Class, Module or a module, a version of the class's own first body, ahead of
+   which the body may run the list: no instance is there to take an entry then) */
+static int presence_body_list(Compiler *c, int id, int cls, unsigned side, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  ElabVersion vs[VER_MAX_ARMS];
+  const char *ln = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  if (!ln || !is_instance_method_list(ln) || cls < 0 || cls >= c->nclasses || !(side & CT_OWN) || (side & (CT_CMETHOD | CT_TOP)) || !list_module_method(c, id))
+    return 0;
+  int nv = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  if (nv <= 0 || elab_versions_late(c, name, vs, nv) != 2) return 0;
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->body || vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 0;
+  if (nv == 1 && elab_def_with_class(c, vs[0].v->node)) return 0;
+  int e = call_target(c, id, cls, name, (side & ~CT_OWN) | CT_REACH, &ml);
+  return ml.kind != ML_ENTRY && !entry_named_reads_cells(c, e);
+}
 static int presence_own_copy(Compiler *c, int id, int cls, unsigned side, const char *name) {
   MethodLookup ml = { .def_class = -1 };
   ElabVersion vs[VER_MAX_ARMS];
   if (id < 0 || cls < 0 || cls >= c->nclasses || !(side & CT_OWN) || (side & (CT_CMETHOD | CT_TOP)) ||
       !elab_has_multi_own(c, cls, 0, name))
-    return 0;
+    return presence_body_list(c, id, cls, side, name);
   int nv = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
   for (int i = 0; i < nv; i++)
     if (vs[i].v->multi < 2 || !vs[i].v->body || vs[i].v->kind == LR_REMOVE || vs[i].v->kind == LR_UNDEF) return 0;
@@ -12083,12 +12174,20 @@ static int pr_cmethod_copy(Compiler *c, int si) {
 }
 /* Whether cls's attribute reader (writer: `wr`, name its base) is its own:
    attr readers and writers are flattened into descendants at analyze time,
-   so "own" means present here but not in the parent chain; a `class T <
+   so "own" means present here but not in the parent chain, or declared here
+   too (the record's history of the class); a `class T <
    Struct.new(:a)` member belongs to the anonymous superclass, so it counts
    as the class's with `copies` only. */
 static int pr_accessor_own(Compiler *c, int cls, const char *name, int wr, int copies) {
   int parent = c->classes[cls].parent;
-  if (parent >= 0 && (wr ? comp_writer_in_chain(c, parent, name, NULL) : comp_reader_in_chain(c, parent, name, NULL))) return 0;
+  if (parent >= 0 && (wr ? comp_writer_in_chain(c, parent, name, NULL) : comp_reader_in_chain(c, parent, name, NULL))) {
+    char *wn = wr ? setter_name_of(name) : NULL;
+    ElabVersion v[1];
+    int again = elab_history_versions(c, cls, 0, wn ? wn : name, v, 1) == 1 && (v[0].v->kind == LR_READER || v[0].v->kind == LR_WRITER) &&
+                !v[0].v->body && v[0].v->multi < 2;   /* (not one a method body makes on each class it may run on) */
+    free(wn);
+    return again;
+  }
   return copies || !refl_member_of_struct_superclass(c, cls, name);
 }
 /* The scope of cls's own body of name that a prepended module's method of
@@ -13163,6 +13262,44 @@ static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCa
   }
 }
 /* See call_plan.h. */
+/* See call_plan.h. */
+int cplan_word_on_inherited(Compiler *c, int cls, const char *nm) {
+  ClassInfo *k = &c->classes[cls];
+  int word = 0;
+  for (int i = 0; i < k->nvis && !word; i++) word = sp_streq(k->vis_names[i], nm);
+  if (!word || k->parent < 0) return 0;
+  mtab_enter(c);   /* (the plan's own read: whether the class's own entries hold the name) */
+  char *base = pr_writer_base(nm);
+  int own = call_target(c, -1, cls, nm, CT_OWN, NULL) >= 0 || comp_is_own_reader(k, nm) || (base && comp_is_writer(k, base));
+  free(base);
+  mtab_leave(c);
+  return !own;
+}
+/* See call_plan.h. */
+int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out) {
+  ElabWindow w;
+  int n = 0, cap = 0, nd = 0;
+  *out = NULL;
+  if (elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  mtab_enter(c);   /* (the plan's own read: what the tables hold of the name above the class that gives the word) */
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? ci : ds[i];
+    for (int a = k; a >= 0; a = c->classes[a].parent)
+      for (int j = 0; j < c->classes[a].nvis; j++) {
+        const char *nm = c->classes[a].vis_names[j];
+        int nearer = 0, p = c->classes[a].parent;
+        for (int o = k; o != a && !nearer; o = c->classes[o].parent)
+          nearer = cplan_word_on_inherited(c, o, nm) || call_target(c, -1, o, nm, CT_OWN, NULL) >= 0;
+        if (nearer || !cplan_word_on_inherited(c, a, nm) || !elab_vis_word_after(c, a, 0, nm, &w)) continue;
+        if (call_target(c, -1, p, nm, 0, NULL) < 0 && !comp_reader_in_chain(c, p, nm, NULL)) continue;
+        SP_VEC_ENSURE(*out, cap, n + 1, 4);
+        (*out)[n++] = (CplanLaterWord){ k, nm, (core_bit_of_vis(comp_method_vis_in_chain(c, p, nm)) & mask) != 0 };
+      }
+  }
+  mtab_leave(c);
+  return n;
+}
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud) {
   mtab_enter(c);
   if (side & CT_CMETHOD) list_cmethod_candidates(c, cls, side, fn, ud);

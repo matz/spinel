@@ -10781,7 +10781,8 @@ static int list_self_at(Compiler *c, int id, int *head) {
   return list_self_cm_at(c, id, head, &cm) && !cm;
 }
 /* ...and one in the body of a class method of that class or module (`def self.m`, a def in `class << self`), whose
-   self is the class the method is called on, the class or one below it, or the module (*cm 1) */
+   self is the class the method is called on, the class or one below it, or the module (*cm 1), or in a method of
+   Module, Class or a module, whose self is the class of the scope (*cm 2) */
 static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver"), sdef = 0;
@@ -10795,7 +10796,12 @@ static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
     if (k == NK_ClassNode || k == NK_ModuleNode) {
       int cp = nt_ref(nt, p, "constant_path");
       if (head) *head = cp;
-      return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) && !sdef;
+      if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+      if (!sdef) return 1;
+      /* (a method of Module, Class or a module: a list on its self runs where self is a class) */
+      const char *cn = nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+      *cm = 2;
+      return k == NK_ModuleNode ? !cn || !is_object_root(cn) : cn && (sp_streq(cn, "Module") || sp_streq(cn, "Class"));
     }
     /* (the class method's def: on self, or in a `class << self` body) */
     if (k == NK_DefNode && !*cm && !sdef) {
@@ -10831,6 +10837,13 @@ static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
       }
       p = call;   /* (on self: the self around the call) */
     }
+    /* (...and the copy of one that a class has of its own, which no statement holds) */
+    if (par[p] < 0) {
+      const Scope *s = comp_scope_of(c, id);
+      if (!s || !s->is_cmethod || s->class_id < 0) return 0;
+      *cm = 2;
+      return 1;
+    }
   }
   return 0;
 }
@@ -10844,7 +10857,15 @@ int list_recv_static_ci(Compiler *c, int id) {
 int list_cmethod_class(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver"), head = -1, cm = 0;
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
-  return list_self_cm_at(c, id, &head, &cm) && cm ? class_recv_static_ci(c, head) : -1;
+  if (!list_self_cm_at(c, id, &head, &cm) || !cm) return -1;
+  if (cm == 1) return class_recv_static_ci(c, head);
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->is_cmethod ? s->class_id : -1;
+}
+/* See analyze_internal.h. */
+int list_module_method(Compiler *c, int id) {
+  int cm = 0;
+  return list_self_cm_at(c, id, NULL, &cm) && cm == 2;
 }
 /* See analyze_internal.h. */
 int list_chain_shape(const NodeTable *nt, int id) {

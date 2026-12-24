@@ -74,6 +74,9 @@ typedef struct {
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
                                  (an alias of one); FX_NO_SYM for the method of its own name */
+  const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
+                                 the class that has it */
+  uint8_t home_single;        /* it is in the singleton class of home */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
   unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the

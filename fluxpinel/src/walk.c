@@ -1042,6 +1042,11 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       fx_comparable_eq(self, argv[0], &out);
       return out;
     }
+    /* an alias of an operator of Comparable, from the <=> of the program */
+    if (!m->bound_mod && argc == 1 && fx_is_fx_object(self) &&
+        (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
+        fx_find_method(fx_lookup_class(self), sp_sym_intern("<=>")) && fx_comparable(name, self, argv[0], &out))
+      return out;
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
     if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||

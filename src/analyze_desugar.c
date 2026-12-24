@@ -15943,8 +15943,11 @@ static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, cons
   if (nt_kind(c->nt, blk) != NK_BlockNode && subtree_has_side_effect(c, blk)) return 0;
   for (int i = 0; i < c->nscopes; i++)
     if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 0;
-  /* (a method_missing the receiver may have is given the block of the call it misses) */
+  /* (a method_missing the receiver may have, a class's own among them, is given the block of the call it misses) */
   int mm, guard;
+  if (!ty_is_object(infer_type(c, recv)))
+    for (int k = 0; k < c->nclasses; k++)
+      if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 0;
   return dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) == 0;
 }
 

@@ -34,3 +34,10 @@ pair = Pair.new(1, 2)
 h = Fwd.new(pair)
 h.left = 7
 p pair.left, h.right
+bad = ARGV.empty? ? 7 : nil
+begin
+  t.public_send(n, 13, &bad)
+rescue TypeError => e
+  puts e.message
+end
+p r.size

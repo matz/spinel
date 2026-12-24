@@ -9456,6 +9456,14 @@ static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char
 static int cvb_builtin_takes(const char *bn, const char *m) {
   return builtin_cmethod_known(bn, m) && (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m));
 }
+/* Does the program give builtin bn class methods of its own (tmpdir's `Dir.mktmpdir`)? A splat's arm on such a
+   class does not reach the builtin's spread of the list (`Dir.mkdir(*a)` handed the Array over as the path) */
+static int cvb_builtin_class_side_reopened(Compiler *c, const char *bn) {
+  int k = comp_class_at_ruby_path(c, bn);
+  for (int s = 0; k >= 0 && s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && c->scopes[s].is_cmethod && c->scopes[s].def_node >= 0) return 1;
+  return 0;
+}
 /* ...or one its instances answer too at another count, for a value the facts say may be a builtin's Class object
    (`k = Time; k.utc(2000)`, k a local that may also be nil, where Time#utc takes none): the arm is taken by the
    value, the instance's call is the else */
@@ -9726,7 +9734,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        call on what is no such builtin is far more likely -- IO.write with
        one argument beside an IO's write -- but CRuby's ArgumentError for
        `@m.kill` on Process) */
-    if (bn && (splat ? cvb_builtin_takes(bn, nm) :
+    if (bn && (splat ? cvb_builtin_takes(bn, nm) && !cvb_builtin_class_side_reopened(c, bn) :
                reflect || carg ||
                (cvb_builtin_takes_for(c, rs0, bn, nm, argc) &&
                 (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||

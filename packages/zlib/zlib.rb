@@ -108,16 +108,16 @@ module Zlib
   # The start value is an unsigned long, as CRuby converts it: a negative one
   # wraps, one past 64 bits is a RangeError.
   def crc32(str = "", crc = 0)
-    return 0 if str.nil?
     crc = __int(crc, 0)
     raise RangeError, "bignum too big to convert into 'unsigned long'" if crc.bit_length > 64
+    return 0 if str.nil?
     Native.crc32(str, crc)
   end
 
   def adler32(str = "", adler = 1)
-    return 1 if str.nil?
     adler = __int(adler, 1)
     raise RangeError, "bignum too big to convert into 'unsigned long'" if adler.bit_length > 64
+    return 1 if str.nil?
     Native.adler32(str, adler)
   end
 
@@ -170,10 +170,10 @@ module Zlib
     return ifnil if value.nil?
     return value if value.is_a?(Integer)
     return value.to_i if value.is_a?(Float)
-    unless value.respond_to?(:to_int)
+    unless value.respond_to?(:to_int, true)   # (a private one will do)
       raise TypeError, "no implicit conversion of #{value.class} into Integer"
     end
-    i = value.to_int
+    i = value.__send__(:to_int)
     unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
       got = Kernel.instance_method(:class).bind_call(i)
       raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{got})"
@@ -201,18 +201,24 @@ module Zlib
     __option(level, DEFAULT_COMPRESSION, DEFAULT_COMPRESSION, BEST_COMPRESSION)
   end
 
+  # A strategy is checked, and then not used (see the note at the top).
+  def __strategy(strategy)
+    __option(strategy, DEFAULT_STRATEGY, 0, 4)
+  end
+
   # The bytes a stream is handed: a String, or what #to_str answers.
   def __string(value)
     return value if value.is_a?(String)
-    if value.nil? || value == true || value == false
+    if value.nil? || true == value || false == value
       raise TypeError, "no implicit conversion of #{value.inspect} into String"
     end
-    unless value.respond_to?(:to_str)
+    unless value.respond_to?(:to_str, true)
       raise TypeError, "no implicit conversion of #{value.class} into String"
     end
-    str = value.to_str
-    return str if str.is_a?(String)
-    raise TypeError, "can't convert #{value.class} to String (#{value.class}#to_str gives #{str.class})"
+    str = value.__send__(:to_str)
+    return str if String === str
+    got = Kernel.instance_method(:class).bind_call(str)
+    raise TypeError, "can't convert #{value.class} to String (#{value.class}#to_str gives #{got})"
   end
 
   # ZStream#avail_out='s size, a C int as CRuby takes it. A negative one
@@ -247,6 +253,8 @@ module Zlib
   # libz's, around the same deflate body.
   def gzip(str, level: DEFAULT_COMPRESSION, strategy: nil)
     lv = __level(level)
+    __strategy(strategy)
+    str = __string(str)
     body = raw_deflate(str, lv, -MAX_WBITS)
     t = Time.now.to_i
     xfl = lv == BEST_COMPRESSION ? 2 : (lv == BEST_SPEED ? 4 : 0)
@@ -686,7 +694,7 @@ module Zlib
       level = Zlib.__level(level)
       wbits = Zlib.__flush_mode(window_bits, Zlib::MAX_WBITS)
       Zlib.__option(mem_level, Zlib::DEF_MEM_LEVEL, 1, Zlib::MAX_MEM_LEVEL)
-      Zlib.__option(strategy, Zlib::DEFAULT_STRATEGY, 0, 4)
+      Zlib.__strategy(strategy)
       unless (wbits >= -15 && wbits <= -9) || (wbits >= 8 && wbits <= 15) ||
              (wbits >= 25 && wbits <= 31)
         raise StreamError, "stream error"
@@ -785,6 +793,7 @@ module Zlib
     def params(level, strategy)
       ready
       level = Zlib.__level(level)
+      Zlib.__strategy(strategy)
       out = Native.deflater_params(@z, level)
       Zlib.__raise_code("stream error") if out.nil?
       @total_out += out.bytesize
@@ -1367,6 +1376,7 @@ module Zlib
     def initialize(io, level = Zlib::DEFAULT_COMPRESSION, strategy = nil, **options)
       @io = io
       @level = Zlib.__level(level)
+      Zlib.__strategy(strategy)
       @z = DeflateState.new(@level, -Zlib::MAX_WBITS)
       @mtime = nil
       @orig_name = nil

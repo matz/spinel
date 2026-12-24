@@ -66029,6 +66029,25 @@ static void an_refresh_pre_seal_nodes(Compiler *c) {
   }
 }
 
+/* Mark the name of each `send(:name)` while it is still written, the names of
+   `send(:send, :name)` too: the direct call made of it leaves the Symbol
+   behind (md_conversion_touched). */
+static void an_note_sent_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *n = nt_str(nt, id, "name");
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!n || !is_send_family(n)) continue;
+    for (int i = 0; i < an; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k != NK_SymbolNode && k != NK_StringNode) break;
+      nt_node_set_int(nt, av[i], "sent_name", 1);
+      const char *v = nt_str(nt, av[i], k == NK_SymbolNode ? "value" : "content");
+      if (!v || !is_send_family(v)) break;
+    }
+  }
+}
+
 /* The ivars of the compiler's own namespace renamed out of the program's reach (ivar_compiler_private) */
 static void an_private_ivar_names(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -66048,6 +66067,7 @@ void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
   elab_note_method_ids(c);
+  an_note_sent_names(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;

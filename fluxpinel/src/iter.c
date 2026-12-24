@@ -2103,7 +2103,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
       fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
     return 1;
   if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && FX_IS("with_object") && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {

@@ -13443,6 +13443,16 @@ static int recv_class_set_at(Compiler *c, int recv, char *set, int depth) {
   if (!vn || !sc) return 0;
   for (int i = 0; i < sc->nparams; i++)
     if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return 0;
+  /* (a parameter of a block around the read, `[X].map { |k| k = nil if c; k.new }`:
+     the block's call gives it values its writes do not show) */
+  const int *par = comp_parent_map(c);
+  for (int p = par[recv]; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode || nt_is_class_or_mod_kind(pk) || pk == NK_SingletonClassNode) break;
+    if (pk != NK_BlockNode && pk != NK_LambdaNode) continue;
+    int bp = nt_ref(nt, p, "parameters");
+    if (bp >= 0 && nt_param_binds(nt, bp, vn)) return 0;
+  }
   int nw = 0;
   /* the local's writes in its scope, off the (scope, name) index: the scan
      of every node for them ran once per `new` on a Class value and pass,

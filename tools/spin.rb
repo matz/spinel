@@ -1760,6 +1760,24 @@ def pack_mkdir(d)
   Dir.mkdir(d) unless Dir.exist?(d)
 end
 
+# What a package's C includes: headers, and the `.inc` / `.def` tables C code
+# includes by the same rule (cmark's entities.inc). Skip spin's own build/ and
+# vendor/packages/ outputs so packing two executables of one package does not
+# nest earlier packs into later ones.
+def pack_copy_headers(src_dir, outdir, pdir)
+  abs_out = File.expand_path(outdir)
+  ["*.h", "*.inc", "*.def"].each do |pat|
+    Dir.glob(File.join(src_dir, "**", pat)).each do |hf|
+      rel = hf[(src_dir.length + 1)..-1].to_s
+      next if rel.start_with?("build/") || rel.start_with?("vendor/packages/")
+      next if File.expand_path(hf).start_with?(abs_out + "/")
+      hd = File.join(outdir, pdir, rel)
+      mkdir_p_path(File.dirname(hd))
+      pack_copy(hf, hd)
+    end
+  end
+end
+
 # `spin pack`: a directory that builds the program from C alone -- no spinel,
 # no spin, a C compiler and make.
 #
@@ -1920,15 +1938,7 @@ def cmd_pack(prj, targets, outdir)
         natives += " " + pdir + "/" + pf[2] + ".o"
         unless pack_pkgs.include?(pf[0])
           pack_pkgs.push(pf[0])
-          # what a source includes: headers, and the `.inc` / `.def` tables
-          # C code includes by the same rule (cmark's entities.inc)
-          ["*.h", "*.inc", "*.def"].each do |pat|
-            Dir.glob(File.join(pf[1], "**", pat)).each do |hf|
-              hd = File.join(outdir, pdir, hf[(pf[1].length + 1)..-1].to_s)
-              mkdir_p_path(File.dirname(hd))
-              pack_copy(hf, hd)
-            end
-          end
+          pack_copy_headers(pf[1], outdir, pdir)
           pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) $(CFLAGS) -I" + pdir + " -c $< -o $@\n\n"
         end
       elsif src != ""

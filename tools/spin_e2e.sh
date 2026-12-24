@@ -1411,6 +1411,28 @@ grep -q "SP_PTHREAD" build/pack/plainpack/Makefile && fail "pack: an unthreaded 
   fail "pack: an unthreaded pack did not build on a target without pthread"
 expect "an unthreaded pack runs on a target without pthread" "plain 6" "$( cd build/pack/plainpack && ./plainpack 2>&1 )"
 
+# Packing two executables of a package with carried C skips build/ and
+# vendor/packages/ while keeping the package's own vendor/ headers.
+cd "$WORK"
+mkdir -p twinpack/native twinpack/vendor/lib twinpack/vendor/packages/foreign-0.1.0 twinpack/bin
+printf '[package]\nname = "twinpack"\nversion = "0.1.0"\nsources = ["native/*.c"]\n' > twinpack/spin.toml
+printf '#define VLIB_MUL 4\n' > twinpack/vendor/lib/vlib.h
+printf '#error "vendored spin package header leaked into native tree"\n' > twinpack/vendor/packages/foreign-0.1.0/foreign.h
+printf '#include <stdint.h>\nintptr_t twin_quad(intptr_t x);\n' > twinpack/native/quad.h
+printf '#include "quad.h"\n#include "vendor/lib/vlib.h"\nintptr_t twin_quad(intptr_t x) { return x * VLIB_MUL; }\n' > twinpack/native/quad.c
+printf 'module TwinQuad\n  ffi_func :twin_quad, [:int], :int\nend\nputs TwinQuad.twin_quad(5)\n' > twinpack/bin/one.rb
+cp twinpack/bin/one.rb twinpack/bin/two.rb
+cd twinpack
+"$SPIN" build >/dev/null 2>&1 || fail "pack: twinpack build"
+"$SPIN" pack one >/dev/null 2>&1 || fail "pack: twinpack pack one (1)"
+"$SPIN" pack two >/dev/null 2>&1 || fail "pack: twinpack pack two"
+"$SPIN" pack one >/dev/null 2>&1 || fail "pack: twinpack pack one (2)"
+expect "twinpack does not nest earlier packs" "1" "$(find build/pack/one -name quad.h | wc -l | tr -d ' ')"
+[ -f build/pack/one/native/twinpack/vendor/lib/vlib.h ] || fail "pack: twinpack lost vendor/lib header"
+[ ! -e build/pack/one/native/twinpack/vendor/packages ] || fail "pack: twinpack copied vendor/packages"
+( cd build/pack/one && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in twinpack/one"
+expect "twinpack packed binary runs" "20" "$( cd build/pack/one && ./one 2>&1 )"
+
 # --- `spin build` (which always passes --strict-require) does not refuse a
 # `Kernel.require` written in the RUBY_ENGINE branch spinel never takes. The
 # textual require resolver has treated `Kernel.require`/`::Kernel.require` as

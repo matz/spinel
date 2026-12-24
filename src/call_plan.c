@@ -7078,10 +7078,13 @@ static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name) {
   return ver_chain_undef(c, cls, 0, name) != 0;
 }
 /* See call_plan.h. */
+int cplan_builtin_may_undef(Compiler *c, int core, const char *name) {
+  int ci = comp_core_class(c, core);
+  return ci >= 0 && ci < c->nclasses && elab_method_versions(c, name) &&
+         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name);
+}
 int cplan_string_may_undef(Compiler *c, const char *name) {
-  int ci = comp_core_class(c, CORE_STRING);
-  return ci >= 0 && elab_method_versions(c, name) && builtin_instance_method_known("String", name) &&
-         cplan_chain_undef(c, ci, name);
+  return cplan_builtin_may_undef(c, CORE_STRING, name);
 }
 /* the def whose body holds site, through the blocks between: -1 for none */
 static int cplan_enclosing_def(Compiler *c, int site) {
@@ -26263,15 +26266,18 @@ int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *m
   return 1;
 }
 
-int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {
-  /* (no undef of the name on String's chain: no call misses it, and the
+int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *hook, int *undef) {
+  /* (no undef of the name on the class's chain: no call misses it, and the
      call is not placed to say so) */
-  if (cplan_builtin_call(c, id) || !cplan_string_may_undef(c, name)) return 0;
-  int ci = comp_core_class(c, CORE_STRING);
+  if (cplan_builtin_call(c, id) || !cplan_builtin_may_undef(c, core, name)) return 0;
+  int ci = comp_core_class(c, core);
   *undef = cplan_undef_before(c, id, ci, name) ? 1 : cplan_undef_at(c, id, ci, name);
   if (!*undef) return 0;
   *hook = cplan_mm_owner(c, id, ci, 0).hook;
   return 1;
+}
+int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {
+  return cplan_builtin_missing(c, id, CORE_STRING, name, hook, undef);
 }
 
 static int cplan_string_builtin_fallback(Compiler *c, int id, const char *name) {
@@ -32887,9 +32893,9 @@ int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan) {
 /* See call_plan.h. An undef in this class's own history stops lookup
    only when no prepend answers ahead of it. A non-undef in the same
    history can restore a Ruby method or reveal one behind it. */
-int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
-  int cls = comp_core_class(c, CORE_STRING);
-  if (!builtin_owns_instance_method("String", name)) return -1;
+int cplan_builtin_undef_guard(Compiler *c, int id, int core, const char *name) {
+  int cls = comp_core_class(c, core);
+  if (cls < 0 || cls >= c->nclasses || !builtin_owns_instance_method(c->classes[cls].name, name)) return -1;
   ElabVersion own[VER_MAX_ARMS], chain[VER_MAX_ARMS];
   int nv = undef_versions(c, cls, name, own);
   if (nv <= 0) return -1;
@@ -32903,6 +32909,9 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   if (nc != nv || chain[0].hist != own[0].hist || call_answers(c, id, cls, name, 0, NULL)) return -1;
   ver_need_history_guard(c, cls, 0, name);
   return disp_cell_any((NodeTable *)c->nt, arm, nv);
+}
+int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
+  return cplan_builtin_undef_guard(c, id, CORE_STRING, name);
 }
 
 /* A conditional dispatcher exists even before its first arm runs.

@@ -4565,7 +4565,8 @@ int const_name_resolves_top_level(Compiler *c, const char *cn) {
    or as a program class the path names (A::B, renamed apart from an X::B) */
 int const_seg_resolves(Compiler *c, int seg) {
   const char *cn = const_key_at(c, seg);
-  if (cn && (comp_const(c, cn) || comp_is_wellknown_const(cn))) return 1;
+  /* (a constant of the name, but not in the builtin the path names, is none of its: File::X with a top-level X) */
+  if (cn && ((comp_const(c, cn) && !const_path_in_closed_builtin(c, seg)) || comp_is_wellknown_const(cn))) return 1;
   return const_node_class_index(c, seg) >= 0 || const_seg_builtin(c, seg) ||
          const_path_class(c, seg) >= 0;
 }

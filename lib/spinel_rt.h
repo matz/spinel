@@ -15746,6 +15746,10 @@ sp_Class sp_exc_class(sp_Class k);
    exception class, constructed as `RuntimeError.new(msg)` is, or a class
    the program cannot construct through a class value. */
 sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av);
+/* UncaughtThrowError.new(tag, value, mesg) on its arguments: CRuby's initialize takes the tag and the value and
+   hands the rest to Exception's (2+, then that one's 0..1); the tag and the value its accessors answer, and the
+   message the format mesg makes of the tag (the class name where none is given) */
+sp_Exception *sp_uncaught_throw_new(sp_int argc, const sp_RbVal *av);
 /* ...and with the call's block, which Proc.new and Enumerator.new take */
 sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk);
 /* A boxed yielder's yield (the step of argc values) and its to_proc, for a

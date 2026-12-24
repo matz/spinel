@@ -13394,6 +13394,22 @@ static void sp_enum_proc_gen(sp_Fiber *f) {
   sp_proc_call(blk, 1, &slot);
   f->yielded_value = _sp_proc_poly_ret;
 }
+/* See spinel_rt.h. */
+sp_Exception *sp_uncaught_throw_new(sp_int argc, const sp_RbVal *av) {
+  sp_arity_check(argc, 2, -1, NULL);
+  sp_arity_check(argc - 2, 0, 1, NULL);
+  const char *um = "UncaughtThrowError";
+  if (argc == 3 && sp_rbval_is_string(av[2])) {
+    sp_PolyArray *fa = sp_PolyArray_new(); SP_GC_ROOT(fa);
+    sp_PolyArray_push(fa, av[0]);
+    um = sp_str_format_polyarr(sp_poly_to_s(av[2]), fa);
+  }
+  SP_GC_ROOT_STR(um);
+  sp_Exception *ue = sp_exc_new("UncaughtThrowError", um); SP_GC_ROOT(ue);
+  ue->xkey = av[0];
+  ue->result = av[1];
+  return ue;
+}
 sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   if (cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i))
@@ -13423,6 +13439,7 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
       void *made = sp_user_exc_new_fn(cn, argc, av);
       if (made) return sp_box_obj(made, SP_BUILTIN_EXCEPTION);
     }
+    if (!strcmp(cn, "UncaughtThrowError")) return sp_box_obj(sp_uncaught_throw_new(argc, av), SP_BUILTIN_EXCEPTION);
     sp_dyn_new_arity(argc, 1);
     const char *msg = sp_str_empty;
     if (argc == 1 && av[0].tag != SP_TAG_NIL)

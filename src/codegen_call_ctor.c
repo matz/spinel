@@ -6175,11 +6175,15 @@ static void emit_native_exception_new(Compiler *c, int id, const char *cn, int a
     buf_puts(b, ")");
     return;
   }
-  /* UncaughtThrowError.new(tag, value) requires both arguments; fewer
-     raises ArgumentError like CRuby (#3088) */
-  if (sp_streq(cn, "UncaughtThrowError") && argc < 2) {
-    buf_printf(b, "((sp_Exception *)(sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given %d, expected 2)\"), NULL))", argc);
+  /* UncaughtThrowError.new(tag, value, mesg): the runtime's, which counts
+     them and keeps the tag and the value (sp_uncaught_throw_new) */
+  if (sp_streq(cn, "UncaughtThrowError") && argc <= 8 && nt_argv_kwh(nt, argv, argc) < 0) {
+    int args[8];
+    buf_puts(b, "({ ");
+    for (int i = 0; i < argc; i++) args[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    buf_printf(b, "sp_uncaught_throw_new(%d, (sp_RbVal[]){", argc);
+    for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", args[i]);
+    buf_puts(b, argc ? "}); })" : "sp_box_nil()}); })");
     return;
   }
   /* SystemExit.new(status = true, msg = "exit"): a leading Integer or

@@ -62133,6 +62133,7 @@ void analyze_program(Compiler *c) {
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
+  (void)rt_declares_plainly(c);   /* (kept from here: the program as written) */
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before registration,
      so written-name/symbol tracking and pruning see

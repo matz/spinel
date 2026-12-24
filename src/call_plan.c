@@ -34429,6 +34429,111 @@ static int rt_probe_unfounded(Compiler *c, int id, TyKind rt, const char *qm) {
   return 1;
 }
 
+/* Is n a call by which a class or module body declares what respond_to? reads? */
+static int rt_declaring_call(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "receiver") >= 0 || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  static const char *const names[] = { "private", "public", "protected", "include", "prepend", "undef_method", "remove_method",
+                                       "alias_method", "module_function", "attr", "attr_reader", "attr_writer", "attr_accessor" };
+  for (size_t i = 0; nm && i < sizeof names / sizeof *names; i++)
+    if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* A call that can declare by a road the walk below does not follow: an eval form, a send, a definition asked of a
+   receiver */
+static int rt_dynamic_call(const NodeTable *nt, int n) {
+  const char *nm = nt_str(nt, n, "name");
+  static const char *const names[] = { "define_method", "define_singleton_method", "class_eval", "class_exec",
+                                       "module_eval", "module_exec", "instance_eval", "instance_exec", "eval", "send",
+                                       "__send__", "public_send", "method", "public_method", "extend", "load", "autoload" };
+  for (size_t i = 0; nm && i < sizeof names / sizeof *names; i++)
+    if (sp_streq(nm, names[i])) return 1;
+  /* (`NilClass.include(M)`, `NilClass.undef_method(:x)`) */
+  return nt_ref(nt, n, "receiver") >= 0 && nm &&
+         (sp_streq(nm, "include") ? nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, n, "receiver")))
+                                  : sp_streq(nm, "prepend") || sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method") ||
+                                    sp_streq(nm, "alias_method"));
+}
+/* Whether the subtree at n holds a call, and whether it holds a declaration or a load */
+static void rt_stmt_holds(const NodeTable *nt, int n, int *call, int *decl) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_UndefNode || k == NK_AliasMethodNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode ||
+      k == NK_LoadNode || rt_declaring_call(nt, n))
+    *decl = 1;
+  if (k == NK_CallNode && !rt_declaring_call(nt, n)) *call = 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (ch >= 0) rt_stmt_holds(nt, ch, call, decl);
+}
+/* Walks statements in the order they run. `ok` stays set while each declaration of NilClass, MatchData, what they
+   inherit, or a module (`here`: the body being walked is one of those) is written in the program's main file, directly
+   in such a body or at its top level, ahead of the first statement that can run a call (`ran`). A loaded file is
+   walked where it is loaded; `seen` keeps each to once. */
+static void rt_walk_order(const NodeTable *nt, int stmts, int here, int *ran, int *ok, unsigned char *seen) {
+  int n = 0;
+  const int *body = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
+  for (int i = 0; i < n && *ok; i++) {
+    int s = body[i];
+    NodeKind k = nt_kind(nt, s);
+    int plain = !*ran && nt_int(nt, s, "node_file", 0) == 0;
+    if (k == NK_LoadNode) {
+      int f = (int)nt_int(nt, s, "target_file", 0);
+      if (nt_int(nt, s, "boot", 0) || f <= 0 || f >= nt_nroots(nt) || seen[f]) continue;
+      seen[f] = 1;
+      rt_walk_order(nt, nt_ref(nt, nt_root(nt, f), "statements"), 1, ran, ok, seen);
+    }
+    else if (k == NK_ClassNode || k == NK_ModuleNode) {
+      const char *cn = nt_str(nt, nt_ref(nt, s, "constant_path"), "name");
+      int mine = k == NK_ModuleNode || (cn && (sp_streq(cn, "NilClass") || sp_streq(cn, "MatchData") || sp_streq(cn, "Object") ||
+                                               sp_streq(cn, "BasicObject")));
+      int b = nt_ref(nt, s, "body");
+      if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) rt_walk_order(nt, b, mine, ran, ok, seen);
+      else if (b >= 0) *ok = 0;   /* (a body that rescues) */
+    }
+    else if (k == NK_DefNode || k == NK_UndefNode || k == NK_AliasMethodNode || rt_declaring_call(nt, s)) {
+      int call = 0, decl = 0, ch;   /* (a def inside a def's body is made by a call) */
+      for (NtChildIter it = nt_children(nt, s); k == NK_DefNode && nt_child_next(nt, &it, &ch); )
+        if (ch >= 0) rt_stmt_holds(nt, ch, &call, &decl);
+      if (decl || (here && !plain && !(k == NK_DefNode && nt_ref(nt, s, "receiver") >= 0))) *ok = 0;
+    }
+    else {
+      int call = 0, decl = 0;
+      rt_stmt_holds(nt, s, &call, &decl);
+      if (decl) *ok = 0;
+      if (call) *ran = 1;
+    }
+  }
+}
+/* May a program's own respond_to? on nil or a MatchData answer super from the classes as the program leaves them?
+   Only where each declaration that can touch a name or the class stands plainly ahead of the first call. Asked first
+   on the program as written, before a pass makes a def of a class_eval. */
+int rt_declares_plainly(Compiler *c) {
+  static const Compiler *at; static int answer;
+  if (at != c) {
+    at = c;
+    const NodeTable *nt = c->nt;
+    int ran = 0; answer = 1;
+    unsigned char *seen = (unsigned char *)sp_xcalloc((size_t)nt_nroots(nt), 1);
+    rt_walk_order(nt, nt_ref(nt, nt->root_id, "statements"), 1, &ran, &answer, seen);
+    free(seen);
+    for (int n = 0; n < nt->count && answer; n++) {
+      if (nt_kind(nt, n) != NK_CallNode || !rt_dynamic_call(nt, n)) continue;
+      const char *path = nt_file_path(nt, (int)nt_int(nt, n, "node_file", 0));
+      if (!path || !strstr(path, "/builtins/")) answer = 0;
+    }
+  }
+  return answer;
+}
+
+/* A builtin class whose own respond_to? a boxed receiver runs: its `super`
+   can box self to ask the builtin's answer (emit_super_respond_to). None where the program aliases
+   respond_to?: the alias's calls reach the new method in place of the builtin's, and would call it forever. None either
+   where a declaration is not plainly ahead of the first call (rt_declares_plainly). */
+int respond_to_self_boxes(Compiler *c, const char *cn) {
+  if (an_alias_by_old_first(c, RESPOND_TO_NAME) >= 0 || !rt_declares_plainly(c)) return 0;
+  return sp_streq(cn, "MatchData") || sp_streq(cn, "NilClass");
+}
+
 /* A receiver whose class defines respond_to? itself answers through it: the
    call is an ordinary dispatch, not the compile-time fold. That is a typed
    receiver of such a class, implicit self in one, or a boxed value when a
@@ -34470,8 +34575,14 @@ int cplan_respond_to_user_defined(Compiler *c, int id, int recv) {
     else if (t == TY_CLASS) return obj_own || any_cm;
     else if (tr.kind == RK_BOXED) {
       if (obj_own || cplan_boxed_cmethod(c, id, RESPOND_TO_NAME)) return 1;
-      for (int j = 0; j < c->nclasses; j++)
-        if (c->classes[j].instantiated && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+      for (int j = 0; j < c->nclasses; j++) {
+        if (!c->classes[j].instantiated && !respond_to_self_boxes(c, c->classes[j].name)) continue;
+        int mi = call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL);
+        if (mi < 0) continue;
+        /* (MatchData's and NilClass's arm: inference's own walk of the classes passes them by) */
+        if (g_plan_check && !c->classes[j].instantiated) an_user_call_record(c, id, mi, UC_POLY, j);
+        return 1;
+      }
       return 0;
     }
   }

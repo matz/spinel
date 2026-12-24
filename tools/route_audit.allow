@@ -49,6 +49,7 @@ src/analyze_pass.c infer_block_params_call_arms comp_name_responders which class
 src/analyze_scope.c cm_call_names which classes answer the name
 src/analyze_scope.c poly_recv_defines which classes answer the name
 src/analyze_util.c send_blind_recv_owns comp_name_responders which classes answer the name
+src/codegen_call.c super_respond_declared comp_method_in_class whether the class has its own def of a declared name; no call is dispatched
 src/codegen_call.c case_name_left_builtin comp_method_in_chain whether String, Symbol or Object define the name at all, not which method a call runs
 src/codegen_call.c emit_poly_dispatch_key_pick which exception classes answer the name
 src/codegen_stmt.c masgn_writer_overridden which subclasses override the writer

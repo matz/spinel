@@ -64674,6 +64674,16 @@ int def_never_named(Compiler *c, const ANameHash *named, int d) {
    variable names its variable, never a method -- its read or write, a
    parameter, a block-local, and a scope's list of its locals: `fetch =
    "x"` in one method calls no method fetch. */
+static int nm_literal_load_path(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int args = par[id], call = args >= 0 && nt_kind(nt, args) == NK_ArgumentsNode ? par[args] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  if (!cn || !(sp_streq(cn, "require") || sp_streq(cn, "require_relative") || sp_streq(cn, "load"))) return 0;
+  int an = 0; const int *av = nt_call_args(nt, call, &an);
+  return an >= 1 && av[0] == id;
+}
 int name_mention_nodes(Compiler *c, const char *nm, int **out) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0, *v = NULL;
@@ -64682,6 +64692,9 @@ int name_mention_nodes(Compiler *c, const char *nm, int **out) {
     if (!nd->kind) continue;
     NodeKind k = nt_kind(nt, id);
     if (nt_is_lvar_kind(k) || nt_is_param_kind(k) || k == NK_BlockLocalVariableNode) continue;
+    /* (nor does the literal path of a require, `require_relative "load_all"` beside a file that defines load_all,
+       nor the load it becomes) */
+    if (k == NK_LoadNode || (k == NK_StringNode && nm_literal_load_path(c, id))) continue;
     int hit = nd->name_sym && k != NK_DefNode && sp_streq(nt->sym_cstr[nd->name_sym], nm);
     for (int j = 0; j < nd->ns && !hit; j++) {
       const char *s = nd->s[j].val;

@@ -49182,6 +49182,25 @@ static int cvce_program_makes_classes(Compiler *c) {
     if (comp_class_anonymous(c, k)) return 1;
   return 0;
 }
+/* ...but a receiver r the facts bound to named classes' Class objects
+   and to builtin objects that are no Module (`[Q, 1][0]`) holds no such
+   class: neither a member that is an anonymous class's Class object, nor
+   a builtin Class object (bc), nor a builtin the core table does not list
+   or that is a Module, which a builder's answer may be. */
+static int cvce_recv_holds_no_made_class(Compiler *c, int r) {
+  const ClsSet *rs = cls_fact_node(c, r);
+  if (!rs || rs->all || rs->bc) return 0;
+  if (rs->bv && (!cls_bk_any(rs) || cls_bk_has(rs, CLS_BK_OTHER) || cls_bk_has(rs, CORE_MODULE) || cls_bk_has(rs, CORE_CLASS)))
+    return 0;
+  int ncls = c->cls_fact_ncls, any = 0;
+  for (int m = cls_set_next(rs, -1); m >= 0; m = cls_set_next(rs, m)) {
+    if (m < ncls) continue;
+    int k = m - ncls;
+    if (k >= c->nclasses || !c->classes[k].name || comp_class_anonymous(c, k)) return 0;
+    any = 1;
+  }
+  return any;
+}
 /* `k.class_eval { }` (and module_eval, class_exec, module_exec) with a
    literal block on a Class value known only at run time (a parameter, an
    element, a call's answer; a constant's call is the class's own): the
@@ -49360,7 +49379,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       const char *to = exec ? "instance_exec" : "instance_eval";
       if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
       TyKind rt = infer_type(c, r);
-      if ((rt != TY_CLASS && rt != TY_POLY) || cvce_program_makes_classes(c)) continue;
+      if ((rt != TY_CLASS && rt != TY_POLY) || (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r))) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
       if (pp > 0) continue;
       int strict = pp == -2 || infer_type(c, nt_ref(nt, blk, "expression")) != TY_PROC;
@@ -49379,7 +49398,7 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
     TyKind rt = infer_type(c, r);
     if (rt != TY_CLASS && rt != TY_POLY) continue;
-    if (cvce_program_makes_classes(c)) continue;
+    if (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r)) continue;
     if (rt == TY_POLY) {
       /* (a default runs ahead of the body: the test goes ahead of the call) */
       if (cvce_param_defaults(nt, blk)) {

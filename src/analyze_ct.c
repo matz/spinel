@@ -3356,11 +3356,19 @@ static int ct_ivs_rgoes(const char *nm, int blk, int goes) {
 }
 /* Is call nm on an object an ivar may hold (an Array, a Hash or a String)
    one the program changes? Its name does not say what it does then: it may
-   change its receiver, whether or not its answer is used. `!=` runs `==` */
-static int ct_ivs_core_changed(CtIvsRun *u, const char *nm) {
+   change its receiver, whether or not its answer is used. `!=` runs `==`.
+   Where receiver rv is an ivar whose value is known, its class alone counts
+   -- but not in a block that is kept, which may find another value there */
+static int ct_ivs_core_changed(CtIvsRun *u, int rv, const char *nm) {
   static const char *const cls[] = { "Array", "Hash", "String" };
+  const NodeTable *nt = u->c->nt;
+  char iv[256];
+  const char *nmiv = nt_kind(nt, rv) == NK_InstanceVariableReadNode ? nt_str(nt, rv, "name") :
+                     ct_civ_access(nt, rv, iv, sizeof iv) == CT_CIV_GET && ct_civ_of_class(u->c, u->f, rv) == 1 ? iv : NULL;
+  const CtIv *x = nmiv && !u->kept && !u->other ? ct_ivs_at(u->st, nmiv) : NULL;
   if (!u->f) return 1;
   for (size_t i = 0; i < sizeof cls / sizeof *cls; i++) {
+    if (x && x->known && x->v.k != (i == 0 ? MV_ARR : i == 1 ? MV_HASH : MV_STR)) continue;
     CtRan ran[2] = { { cls[i], nm }, { cls[i], "==" } };
     if (ct_ran_changed(u->c, u->f, ran, sp_streq(nm, "!=") ? 2 : 1)) return 1;
   }
@@ -3405,7 +3413,7 @@ static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
     /* (a String's to_s is the String) */
     int ro = rv >= 0 && ct_readonly_call(nm);
     int op = rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"));
-    if ((ro || op) && !ct_ivs_core_changed(u, nm)) rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
+    if ((ro || op) && !ct_ivs_core_changed(u, rv, nm)) rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
     /* (p answers its argument) */
     if (rv < 0 && is_stmt_output_name(nm) && !an_user_defines_method(u->c, nm)) agoes = sp_streq(nm, "p") ? goes : 0;
     here = blk < 0 || ct_ivs_block_runs_here(u->c, id);

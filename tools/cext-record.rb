@@ -445,6 +445,7 @@ module CextRecord
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -522,6 +523,8 @@ module CextRecord
         lines << "__cext_stub(3, #{name.dump}, 0)"
       end
     end
+    # Keep the class-value allocation path reachable even for a class only C builds.
+    lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"
       lines << "__cext_stub(2, #{name.dump}, 1)"

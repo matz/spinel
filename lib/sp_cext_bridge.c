@@ -271,11 +271,14 @@ static sp_cext_data *data_object(VALUE object) {
         rb_raise(rb_eTypeError,"expected TypedData object");
     return r.v.p;
 }
+static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
         return sp_cext_value(sp_box_obj(sp_cext_class_alloc_fn(value.cls_id),value.cls_id));
+    if(value.tag==SP_TAG_CLASS && value.cls_id>=0)
+        return dispatch(9,"allocate",klass,0,NULL,NULL);
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {

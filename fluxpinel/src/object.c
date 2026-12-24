@@ -3573,12 +3573,29 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
   return fx_invoke(m, a, 1, &b);
 }
 
+static sp_RbVal fx_time_op_u(const char *op, sp_RbVal t, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(t);
+  sp_RbVal n = fx_time_exact(v);
+  SP_GC_ROOT_RBVAL(n);
+  return fx_send(t, op, 1, &n);
+}
+
 static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   *handled = FALSE;
   if (a.tag == SP_TAG_OBJ && fx_kernel_cls(a.cls_id) && fx_kernel_hooks.binop)
     return fx_kernel_hooks.binop(op, a, b, handled);
-  if (!fx_is_fx_object(a)) return sp_box_nil();
   sp_RbVal r;
+  /* Time#+ and Time#- take an object of the program as a number of seconds */
+  if ((!strcmp(op, "+") || !strcmp(op, "-")) && fx_is_fx_object(b) && !fx_timesub_of(fx_bsub_unview(b))) {
+    sp_RbVal t = fx_bsub_unview(a);
+    if (t.tag == SP_TAG_OBJ && t.cls_id == SP_BUILTIN_TIME &&
+        (!fx_is_fx_object(a) || !fx_find_method(fx_lookup_class(a), sp_sym_intern(op)))) {
+      *handled = TRUE;
+      FX_HOOKED(r = fx_time_op_u(op, t, b));
+      return r;
+    }
+  }
+  if (!fx_is_fx_object(a)) return sp_box_nil();
   FX_HOOKED(r = fx_hook_binop_u(op, a, b, handled));
   return r;
 }

@@ -1337,8 +1337,8 @@ module URI
   # with a space as "+", which is what CRuby does here (and what differs from
   # a path escape). The text is walked by byte and copied a run at a time, so
   # the time is linear in its length whatever characters it holds.
-  def self.encode_www_form_component(str)
-    encode_component(str, true)
+  def self.encode_www_form_component(str, enc = nil)
+    encode_component(enc.nil? ? str : form_text(str, enc), true)
   end
 
   # `encode_www_form_component` with a space as "%20", as CRuby's
@@ -1346,9 +1346,29 @@ module URI
   # out in place, rather than a second pass over the encoded text replacing
   # each "+" (every "+" the first pass writes stands for a space, a literal
   # "+" having been escaped to "%2B").
-  def self.encode_uri_component(str)
-    encode_component(str, false)
+  def self.encode_uri_component(str, enc = nil)
+    encode_component(enc.nil? ? str : form_text(str, enc), false)
   end
+
+  # The text transcoded to the encoding named, a character that encoding has
+  # none of written as "&#N;". Binary text is taken as it is.
+  def self.form_text(value, enc)
+    str = value.to_s
+    enc = Encoding.find(enc)
+    return str if str.encoding == Encoding::BINARY || enc == Encoding::BINARY
+    str = str.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+    return str if enc == Encoding::UTF_8
+    out = "".b
+    str.each_char do |c|
+      begin
+        out << c.encode(enc).b
+      rescue Encoding::UndefinedConversionError
+        out << "&##{c.ord};"
+      end
+    end
+    out
+  end
+  private_class_method :form_text
 
   # The percent-encoding shared by the two component encoders above: the
   # unreserved bytes copied a run at a time, a space as "+" with +plus+ and
@@ -1463,14 +1483,14 @@ module URI
   end
 
   # `URI.decode_www_form("a=1&b=x+y")` -> [["a", "1"], ["b", "x y"]]. Keys and
-  # values take the encoding argument, UTF-8 by default. `use__charset_` is not
-  # supported.
+  # values take the encoding argument, UTF-8 by default, or with
+  # use__charset_ the one a `_charset_` pair names.
   def self.decode_www_form(str, enc = Encoding::UTF_8, separator: "&", use__charset_: false, isindex: false)
     raise ArgumentError, "the input of URI.decode_www_form must be ASCII only string" unless str.ascii_only?
-    raise NotImplementedError, "URI.decode_www_form: use__charset_ is not supported" if use__charset_
     raise NotImplementedError, "URI.decode_www_form: an empty separator is not supported" if separator.empty?
     ary = []
     return ary if str.empty?
+    isindex0 = isindex
     pos = 0
     n = str.length
     sl = separator.length
@@ -1493,26 +1513,34 @@ module URI
         end
         isindex = false
       end
+      if use__charset_ && key == "_charset_"
+        named = get_encoding(val)
+        unless named.nil?
+          # the pairs before it are read in that encoding too
+          use__charset_ = false
+          return decode_www_form(str, named, separator: separator, isindex: isindex0)
+        end
+      end
       ary << [decode_www_form_lenient(key, enc), decode_www_form_lenient(val, enc)]
     end
     ary
   end
 
   # `URI.encode_www_form({"a" => 1, "b" => "x y"})` -> "a=1&b=x+y"
-  def self.encode_www_form(pairs)
+  def self.encode_www_form(pairs, enc = nil)
     parts = []
     pairs.each do |k, v|
-      key = encode_www_form_component(k)
+      key = encode_www_form_component(k, enc)
       if v.nil?
         parts << key
       elsif v.respond_to?(:to_ary)
         values = []
         v.to_ary.each do |item|
-          values << (item.nil? ? "" : "#{key}=#{encode_www_form_component(item)}")
+          values << (item.nil? ? "" : "#{key}=#{encode_www_form_component(item, enc)}")
         end
         parts << values.join("&")
       else
-        parts << "#{key}=#{encode_www_form_component(v)}"
+        parts << "#{key}=#{encode_www_form_component(v, enc)}"
       end
     end
     parts.join("&")

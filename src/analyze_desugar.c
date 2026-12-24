@@ -8627,6 +8627,53 @@ static int cvb_branch_taps(NodeTable *nt, int n, int depth) {
   }
   return changed;
 }
+static int body_static_value(Compiler *c, int body, const int *bb, int i, int x, int depth);
+/* The bare visibility word a call of the Proc or lambda literal v leaves the body's default at, or -1: the last of
+   its statements that is one, where no other statement holds a word (cvb_scan). */
+static int cvb_literal_word(const NodeTable *nt, int v) {
+  int blk = nt_kind(nt, v) == NK_LambdaNode ? v : nt_ref(nt, v, "block"), word = -1, bn = 0;
+  if (nt_ref(nt, blk, "parameters") >= 0) return -1;
+  int b = nt_ref(nt, blk, "body");
+  const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    const char *cn = nt_kind(nt, bb[i]) == NK_CallNode ? nt_str(nt, bb[i], "name") : NULL;
+    int an = 0, held = 0;
+    if (cn) nt_call_args(nt, bb[i], &an);
+    if (cn && !an && nt_ref(nt, bb[i], "receiver") < 0 && nt_ref(nt, bb[i], "block") < 0 && visibility_of_name(cn) &&
+        visibility_of_name(cn) != BVIS_MODULE_FUNCTION) { word = bb[i]; continue; }
+    if (!cvb_scan(nt, bb[i], &held) || held) return -1;
+  }
+  return word;
+}
+/* `{ k: -> { private } }[:k].call`, `l = -> { private }; l.call`: the word (cvb_literal_word) that the last call in
+   n of a literal the statement bb[i] reads out of a container or a variable leaves the body's default at, or -1.
+   n runs once, its operands in order. */
+static int cvb_stored_word(Compiler *c, int body, const int *bb, int i, int n) {
+  const NodeTable *nt = c->nt;
+  int w = -1, f;
+  if (n < 0) return -1;
+  NodeKind k = nt_kind(nt, n);
+  switch (k) {
+    case NK_CallNode: case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableWriteNode: case NK_ConstantWriteNode: case NK_ParenthesesNode: case NK_StatementsNode:
+      break;
+    default:
+      return -1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (nt_kind(nt, ch) != NK_BlockNode && (f = cvb_stored_word(c, body, bb, i, ch)) >= 0) w = f;
+  const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  int r = cn ? nt_ref(nt, n, "receiver") : -1, an = 0;
+  if (r < 0 || nt_ref(nt, n, "block") >= 0 || !(sp_streq(cn, "call") || sp_streq(cn, "yield") || sp_streq(cn, "[]"))) return w;
+  nt_call_args(nt, n, &an);
+  if (an > 0) return w;
+  int v = body_static_value(c, body, bb, i, r, 0);
+  if (v == nt_paren_single(nt, r) || !is_proc_create(c, v)) return w;
+  f = cvb_literal_word(nt, v);
+  return f >= 0 ? f : w;
+}
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, grown = 0;
@@ -8644,7 +8691,22 @@ int desugar_called_visibility_block(Compiler *c) {
       if (i < bn - 1 && (stk == NK_IfNode || stk == NK_UnlessNode) && cvb_branch_taps(nt, st, 0)) { changed = 1; continue; }
       int par = -1;
       int call = cvb_find_nested(nt, st, -1, &par);
-      if (call < 0 || cvb_has_def(nt, st)) continue;
+      if (cvb_has_def(nt, st)) continue;
+      if (call < 0) {
+        /* (a literal called through a container or a variable stays, and its word follows the statement) */
+        int w = i < bn - 1 ? cvb_stored_word(c, body, bb, i, st) : -1;
+        if (w < 0) continue;
+        int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+        memcpy(nb, bb, sizeof(int) * (size_t)(i + 1));
+        nb[i + 1] = nt_clone_subtree(nt, w);
+        memcpy(nb + i + 2, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
+        nt_node_set_arr(nt, body, "body", nb, bn + 1);
+        free(nb);
+        bb = nt_arr(nt, body, "body", &bn);
+        i++;
+        changed = grown = 1;
+        continue;
+      }
       blk = cvb_called_block(nt, call, &lam);
       int sb = nt_ref(nt, blk, "body"), sn = 0;
       const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;

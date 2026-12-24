@@ -1,0 +1,70 @@
+# A visibility word in a lambda or a Proc called through a container, a local or a constant of the class body
+# sets the default for the defs after the call
+class H1
+  { k: -> { private }, j: nil }[:k].call
+  def e = 4
+end
+p H1.public_method_defined?(:e)
+class A0
+  h = { k: -> { private } }
+  h[:k] = -> { 1 }
+  h[:k].call
+  def e = 4
+end
+class B
+  l = -> { private }
+  l = -> { 1 } if A0
+  l.call
+  def e = 4
+end
+class C1
+  l = -> { private }
+  [1].each { |l| l }
+  def e = 4
+  l.call
+  def f = 4
+  public
+  def g = 4
+end
+class D
+  l = -> { private }
+  class In
+    l = -> { protected }
+    l.call
+    def e = 1
+  end
+  def e = 4
+end
+class E1
+  V = -> { private; protected }
+  x = V.call
+  def e = 4
+  W = [V, 1]
+  W[0].call
+  def f = 4
+end
+class F1
+  l = -> { n = 0; private; n }
+  p(l.call)
+  def e = 4
+end
+class G1
+  a = [-> { private }, -> { public }]
+  a[0].call
+  def e = 1
+  [a[0].call, a[1].call]
+  def f = 1
+  a.last.call; a.first.call
+  def g = 1
+end
+p [A0, B, C1, D, D::In, E1, F1, G1].map { |k| [k.public_instance_methods(false).sort, k.protected_instance_methods(false).sort, k.private_instance_methods(false).sort] }
+begin; G1.new.g; rescue NoMethodError => e; puts e.message; end
+class H2
+  { k: -> { private }, j: -> { 1 } }[:j].call
+  def e = 4
+  { k: proc { protected } }.fetch(:k).()
+  def f = 4
+  [-> { private }, nil].first.call
+  def g = 4
+end
+p H2.public_instance_methods(false), H2.protected_instance_methods(false), H2.private_instance_methods(false)

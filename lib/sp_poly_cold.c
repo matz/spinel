@@ -6328,6 +6328,12 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(rec
           sp_oint r = sp_IntArray_delete_o((sp_IntArray *)recv.v.p, (sp_int)key.v.f);
           return r.nil ? sp_box_nil() : sp_box_int(r.v);
         }
+        /* a Rational, a Complex, a Bignum or a program object is compared
+           by Ruby's ==, element by element (`[1, 2].delete(2r)`) */
+        if (recv.cls_id == SP_BUILTIN_INT_ARRAY && (key.tag == SP_TAG_OBJ || key.tag == SP_TAG_BIGINT)) {
+          sp_oint r = sp_IntArray_delete_eq((sp_IntArray *)recv.v.p, key);
+          return r.nil ? sp_box_nil() : sp_box_int(r.v);
+        }
         if (key.tag != (recv.cls_id == SP_BUILTIN_INT_ARRAY ? SP_TAG_INT : SP_TAG_SYM))
           return sp_box_nil();
         sp_oint r = sp_IntArray_delete_o((sp_IntArray *)recv.v.p, key.v.i);
@@ -6345,6 +6351,7 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(rec
           sp_FloatArray_delete_nil((sp_FloatArray *)recv.v.p);
           return sp_box_nil();
         }
+        if (key.tag == SP_TAG_OBJ || key.tag == SP_TAG_BIGINT) return sp_box_ofloat(sp_FloatArray_delete_eq((sp_FloatArray *)recv.v.p, key));
         if (key.tag != SP_TAG_FLT && key.tag != SP_TAG_INT) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_delete_o((sp_FloatArray *)recv.v.p,
                                                     key.tag == SP_TAG_FLT ? key.v.f : (sp_float)key.v.i));  /* the element, not the key: -0.0 differs */
@@ -19708,6 +19715,9 @@ int sp_poly_user_include(sp_RbVal recv, sp_RbVal x) {
   SP_GC_ROOT_RBVAL(x);
   SP_POLY_IO_AS_LINES(recv);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_include(recv, x);
+  /* an Array of any kind reached here when the needle is not one its own arm
+     reads (a typed Complex into a boxed Integer Array): Ruby's == per element */
+  if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id)) return sp_poly_arr_include_eq(recv, x);
   /* an Enumerator stops at the first hit, so an endless one answers too */
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)
     return !sp_enum_find_index_val(recv, x).nil;

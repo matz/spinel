@@ -32343,8 +32343,9 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
   /* (a module's own mixin hook: Module's answers where the def did not run) */
   if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
     return 1;
-  /* (a class's own respond_to_missing?: Kernel's, which a class object reaches too, answers false where it did not run) */
-  if (g0->cm && g0->cls >= 0 && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
+  /* (a class's own respond_to_missing?: Kernel's, which a class object reaches too, answers false where it did not run;
+     a module's keeps the dispatcher, which answers Kernel's false there) */
+  if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));

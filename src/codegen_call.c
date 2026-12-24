@@ -23176,15 +23176,20 @@ static void gap_block_arg(Compiler *c, int id, Buf *b) {
 static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const char *nm, Buf *b) {
   TyKind ret = repr_as_ty(c, id);
   int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
-  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
-  buf_puts(b, "\"NotImplementedError\", ({ ");
-  if (!order_operand_inert(c, id, recv, 1)) emit_missing_operand(c, recv, 0, b);
   int argc;
   const int *argv = call_args(c->nt, id, &argc);
+  /* (a count CRuby's method does not take is its ArgumentError, which comes before the method runs) */
+  char eb[96];
+  const char *exp = nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) ? NULL :
+                    builtin_arity_expected(cls, nm, nt_ref(c->nt, id, "block") >= 0, argc, eb, sizeof eb);
+  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
+  buf_printf(b, "\"%s\", ({ ", exp ? "ArgumentError" : "NotImplementedError");
+  if (!order_operand_inert(c, id, recv, 1)) emit_missing_operand(c, recv, 0, b);
   for (int k = 0; k < argc; k++)
     if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
   gap_block_arg(c, id, b);
-  buf_printf(b, "\"spinel: %s#%s is not supported on a value of any class\"; }))", cls, nm);
+  if (exp) buf_printf(b, "\"wrong number of arguments (given %d, expected %s)\"; }))", argc, exp);
+  else buf_printf(b, "\"spinel: %s#%s is not supported on a value of any class\"; }))", cls, nm);
   if (!boxed) emit_raise_placeholder(c, id, b);
 }
 /* A call no emitter wrote, of a name CRuby's class of the value has (builtin_method_tables): a gap of the compiler,
@@ -23462,21 +23467,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
                       " sp_poly_class_name(_t%d))); _t%d; }) : ", tr, ta, tr, tr, tr);
         icv = view_bind(recv, "_t%d", tr);
       }
-      /* (a name CRuby's class of the value has: the boxed dispatch's builtin arms, re-entered once with the
-         receiver boxed, where the receiver is typed; then the gap's NotImplementedError where the value is of
-         such a class) */
-      /* (not a receiver a dispatch's arm reads as its typed value, whose box the dispatch has tested already,
-         nor a call with a block, whose lifted form the re-entry cannot read again; and only a call whose value is
-         held boxed or as the receiver's own type, which the dispatch's answer is read back as: a scalar or a
-         container of another kind the analysis gave the call is not the dispatch's) */
-      if (g_gate_raise && !icopy && nm && recv >= 0 && grt != TY_POLY && gap_builtin_class(grt) && an_written_call(c, id) &&
-          builtin_method_answers(gap_builtin_class(grt), nm, 1) && g_subdispatch_id != id &&
-          g_argov.n < MAX_ARG_OVERRIDE && view_slot_for(recv) < 0 && nt_ref(nt, id, "block") < 0 && !g_arm.dsend && !view_in_typed_face() &&
-          !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) &&
-          (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY || repr_as_ty(c, id) == grt)) {
-        emit_call_reboxed(c, id, recv, b);
-        return 1;
-      }
+      /* (a name CRuby's class of the value has: the gap's NotImplementedError where the value is of such a
+         class, emit_gap_not_implemented) */
       GapMiss gm = { recv, grt, nm, value_gap, argc, argv, dflt };
       if (g_gate_raise && !icopy && emit_gap_not_implemented(c, id, recv, grt, nm, dflt, gap_miss_fn, &gm, b)) ;
       else if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);

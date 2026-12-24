@@ -1,0 +1,2 @@
+test/exception_uncaught_detailed_message_raises.rb:9:in 'block in <main>': Bad
+test/exception_uncaught_detailed_message_raises.rb:10:in '<main>': Fails

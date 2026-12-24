@@ -1447,9 +1447,21 @@ else {
     int kw_idx = -1;
     const char *cat_guard = NULL;   /* literal known category: runtime-gated */
     int cat_dyn = 0;                /* tmp holding a dynamic category name */
+    int cat_opt = 0;                /* ... which is NULL for no category */
     int up0 = 0;                    /* uplevel: 0 -- the call's own location */
     long long upn = 0;              /* uplevel: n >= 1, where warn_upl is set */
     char bad_cat[64]; bad_cat[0] = 0;   /* literal unknown category: ArgumentError */
+    /* the text alone, for the write of $stderr's own object
+       (desugar_std_stream_bare_warn): the messages are one Array, which runs
+       ahead of the keywords. The options of a `**opts` would be passed
+       over, so it is refused. */
+    int to_text = nt_int(c->nt, id, "warn_text", 0) == 3, text_msgs = 0;
+    if (to_text && argc > 0 && nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) {
+      text_msgs = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", text_msgs);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", text_msgs);
+    }
     if (argc > 0) {
       int last = argv[argc - 1];
       NodeKind lk = nt_kind(c->nt, last);
@@ -1460,6 +1472,7 @@ else {
           NodeKind ek = nt_kind(c->nt, elems[e]);
           if (ek == NK_AssocSplatNode) {
             int val = nt_ref(c->nt, elems[e], "value");
+            if (to_text) unsupported(c, elems[e], "warn(**opts) while $stderr can hold an object whose class has its own write");
             if (val >= 0) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n"); }
             continue;
           }
@@ -1467,6 +1480,17 @@ else {
           int val = nt_ref(c->nt, elems[e], "value");
           NodeKind kk = nt_kind(c->nt, key);
           const char *kname = (kk == NK_SymbolNode) ? nt_str(c->nt, key, "value") : NULL;
+          /* (an unknown keyword is an ArgumentError, and a repeated one's
+             last value counts: neither is told apart below) */
+          if (to_text) {
+            int known = kname && (sp_streq(kname, "uplevel") || sp_streq(kname, "category"));
+            for (int p = 0; p < e && known; p++) {
+              int pk = nt_kind(c->nt, elems[p]) == NK_AssocNode ? nt_ref(c->nt, elems[p], "key") : -1;
+              const char *pn = pk >= 0 && nt_kind(c->nt, pk) == NK_SymbolNode ? nt_str(c->nt, pk, "value") : NULL;
+              if (pn && sp_streq(pn, kname)) known = 0;
+            }
+            if (!known) unsupported(c, elems[e], "warn with an unknown or a repeated keyword while $stderr can hold an object whose class has its own write");
+          }
           if (kname && sp_streq(kname, "uplevel")) {
             if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, val, "value", -1) == 0)
               up0 = 1;
@@ -1495,6 +1519,18 @@ else {
               /* validate now (unknown raises), read the flag at each print */
               buf_printf(b, "); (void)sp_warning_aref(_t%d);\n", cat_dyn);
             }
+            else if (to_text && val >= 0) {
+              /* not known to be a Symbol: a nil is no category, and a String
+                 names one */
+              int tv = ++g_tmp;
+              cat_dyn = ++g_tmp; cat_opt = 1;
+              emit_indent(b, indent);
+              buf_printf(b, "sp_RbVal _t%d = ", tv);
+              emit_boxed(c, val, b);
+              buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = sp_poly_nil_p(_t%d) ? NULL : sp_rbval_is_string(_t%d)"
+                            " ? sp_warning_sym_name(sp_thread_local_key_bytes(sp_rbval_string_bytes(_t%d))) : sp_warning_cat_name(_t%d);"
+                            " if (_t%d) (void)sp_warning_aref(_t%d);\n", tv, cat_dyn, tv, tv, tv, tv, cat_dyn, cat_dyn);
+            }
             else if (val >= 0) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n"); }
           }
           else if (val >= 0) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, val, b); buf_puts(b, ");\n"); }
@@ -1506,15 +1542,16 @@ else {
        whichever it holds at the call (nil: never assigned). The only non-IO
        it can hold is a StringIO unless the program has another class with a
        write, whose own write warn would have to call: the plain calls reach
-       it through desugar_std_stream_bare_warn, and what reaches here with a
-       message (keywords, a splat) is refused. No message writes nothing. */
+       it through desugar_std_stream_bare_warn, for which a warn_text 3 makes
+       the text alone, and any other that reaches here with a message (a
+       block argument, `...`) is refused. No message writes nothing. */
     HolderRef serr_h;
     int serr_io = holder_gvar(c, "stderr", &serr_h) && serr_h.r.as_ty == TY_IO;
     int redirect_boxed = -1;
     if (std_stream_boxed(c, "$stderr")) {
       int sio = comp_core_class(c, CORE_STRINGIO);
       if (std_stream_foreign_writer(c)) {
-        if (argc > 0) unsupported(c, id, "warn while $stderr can hold an object whose class has its own write");
+        if (argc > 0 && !to_text) unsupported(c, id, "warn while $stderr can hold an object whose class has its own write");
       }
       else if (sio >= 0) redirect_boxed = sio;
     }
@@ -1524,6 +1561,7 @@ else {
     /* the runtime gate expression, when a category was given */
     char guard[96]; guard[0] = 0;
     if (cat_guard) snprintf(guard, sizeof guard, "sp_warning_enabled(\"%s\")", cat_guard);
+    else if (cat_dyn && cat_opt) snprintf(guard, sizeof guard, "(!_t%d || sp_warning_aref(_t%d))", cat_dyn, cat_dyn);
     else if (cat_dyn) snprintf(guard, sizeof guard, "sp_warning_aref(_t%d)", cat_dyn);
     /* A nil `$VERBOSE` (ruby -W0) silences warn, whatever the category. Only
        a program that can set it nil has the boxed slot to test. */
@@ -1564,7 +1602,7 @@ else {
       for (int k = 0; k < argc && first < 0; k++) if (k != kw_idx) first = argv[k];
       Repr fr = repr_of(c, first);
       TyKind ft = fr.as_ty;
-      if (first >= 0 && g_argov.n < MAX_ARG_OVERRIDE && subtree_has_side_effect(c, first) &&
+      if (first >= 0 && !to_text && g_argov.n < MAX_ARG_OVERRIDE && subtree_has_side_effect(c, first) &&
           !ty_is_nil_void_or_unknown(ft) &&
           fr.kind != RK_STRUCT && fr.kind != RK_VOBJ) {
         Buf fb; memset(&fb, 0, sizeof fb);
@@ -1579,6 +1617,15 @@ else {
         view_bind_temp(first, t);
         up_held = 1;
       }
+    }
+    if (to_text && !bad_cat[0]) {
+      if (text_msgs) {
+        emit_indent(b, indent);
+        if (guard[0]) buf_printf(b, "if (%s) ", guard);
+        buf_printf(b, "_wsink = sp_upl_warn_text(%s, _t%d);\n", up_pre.p ? up_pre.p : "sp_str_empty", text_msgs);
+      }
+      free(up_pre.p);
+      return 1;
     }
     /* with a prefix: the messages, evaluated in order, go into one Array,
        and the prefix and their lines are one write, which another thread's
@@ -1611,7 +1658,7 @@ else {
       argc = 0;
     }
     for (int k = 0; k < argc; k++) {
-      if (k == kw_idx) continue;
+      if (k == kw_idx || to_text) continue;
       if (bad_cat[0]) { emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, ");\n"); continue; }
       TyKind at = repr_of(c, argv[k]).as_ty;
       if (redirect_boxed >= 0) {
@@ -20350,6 +20397,14 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
   if (emit_alias_absent(c, id, b, indent)) return 1;
   /* (where a visibility edit by a run-time name may have closed the old name, the alias carries what it gave) */
   if (emit_dedit_alias_copy(c, id, b, indent)) return 1;
+  /* (an alias_method the registration made the method of, in a begin body of a class body: a declaration, as the body's
+     own are; main has no alias_method) */
+  {
+    int an = 0;
+    const int *av = is_alias_method_name(nt_str(nt, id, "name")) ? nt_call_args(nt, id, &an) : NULL;
+    if (an == 2 && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") < 0 && vis_arg_name(nt, av[0]) && vis_arg_name(nt, av[1]) &&
+        (g_cg.self.class_body_id >= 0 || word_in_sclass_body(c, id)) && elab_alias_runs(c, id)) return 1;
+  }
   if (emit_arysub_call_stmt(c, id, b, indent)) return 1;   /* #7449 */
   /* Reflection-mutation calls (remove_method/undef_method/remove_class_variable)
      in a class body are otherwise dropped silently; report the documented

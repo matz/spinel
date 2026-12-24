@@ -4084,7 +4084,9 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
   if (!n || is_kind_query(n)) return 0;
   MtabMark mt_was = mtab_push_in(c, id);   /* (what the call's name asks of the subclass's chain is the call's) */
   /* (the identity a dispatch over a splat leaves, nt_set_itself_call, is no builtin method: its value is the instance) */
-  int builtin = (cplan_builtin_call(c, id) && !is_itself_name(n)) || comp_arysub_name_is_array(c, id, cid, n);
+  /* (nor is a super into dup or clone of an Array or Hash subclass the embedded value's: the copy is of the class) */
+  int copies = is_object_copy(n) && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid));
+  int builtin = (cplan_builtin_call(c, id) && !is_itself_name(n) && !copies) || comp_arysub_name_is_array(c, id, cid, n);
   mtab_pop(c, mt_was);
   if (!builtin) return 0;
   /* an undef_method of the name on the subclass's chain that has run where

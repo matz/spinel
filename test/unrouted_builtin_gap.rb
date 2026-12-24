@@ -27,7 +27,7 @@ attempt("main") { local_variables }
 attempt("instance method") { K.new.im }
 attempt("class method") { K.cm }
 attempt("explicit Integer receiver") { 5.singleton_methods(trace(false)) }
-attempt("builtin class value") { String.instance_methods(trace(false)) }
+attempt("builtin class value") { String.constants(trace(false)) }
 attempt("module value") { Comparable.constants }
 attempt("module function") { Kernel.local_variables }
 attempt("send") { send(:local_variables) }

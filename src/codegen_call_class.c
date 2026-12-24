@@ -7371,6 +7371,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              have one and the class method each calls */
           for (int ai9 = 0; ai9 < narm9; ai9++) {
             int k = arm_k9[ai9], kmi = arm_mi9[ai9];
+            /* (a module no value in the program holds: its method is pruned) */
+            if (!c->scopes[kmi].reachable) continue;
             int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9, b);
             if (!rarm9) buf_printf(b, " case %d: ", k);
             rdef9 |= rarm9 == 1;

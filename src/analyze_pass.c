@@ -20936,10 +20936,12 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
    (ELEM_ANY: any): a rest's store then needs only the value laid there
    (widen_param_elem_sources). (Kept by the element read's own record,
    wbas_seen's arrays one.) */
+static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth) {
   if (ix == ELEM_ANY) return widen_boxed_elem_sources(c, r, elem, depth);
   if (depth > 6) return 0;
-  return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth);
+  return widen_param_elem_sources(c, r, ix, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
+         widen_block_row_sources(c, r, elem, depth);
 }
 
 /* The same for the arrays that are elements of the container `r` (the
@@ -21001,7 +21003,31 @@ slow:
   return 0;
 }
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
-  return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth);
+  return widen_param_elem_sources(c, r, ELEM_ANY, elem, depth) | widen_elem_literal_sources(c, r, elem, depth) |
+         widen_block_row_sources(c, r, elem, depth);
+}
+/* The rows a builder's block answers, of the builders `r` can be
+   (`Array.new(2) { Box.new(Array.new(2, 0)).v }`, a map's): each widened
+   where it is built, as a literal's element is (widen_elem_literal_sources),
+   the block's value being no literal the rows of which a literal shows */
+static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  if (depth > 6) return 0;
+  ContainerLiterals lits = { .builders = 1 };
+  container_literals(c, r, &lits, 0);
+  int ch = 0;
+  for (int q = 0; q < lits.count; q++) {
+    int b = lits.items[q], blk = nt_kind(nt, b) == NK_CallNode ? nt_ref(nt, b, "block") : -1;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int lv[16];
+    int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
+    for (int i = 0; i < nl; i++) {
+      int l = value_node_or_self(nt, lv[i]);
+      if (l >= 0 && nt_kind(nt, l) == NK_CallNode && !is_fresh_array(c, l)) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
+    }
+  }
+  free_container_literals(&lits);
+  return ch;
 }
 /* The arrays that are elements of the literals `r` can be, a splat's
    elements among them (`[0, *r]`). */

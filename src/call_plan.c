@@ -19922,6 +19922,14 @@ int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat) {
   return cplan_target_binds(c, id, mi);
 }
 
+/* See call_plan.h. */
+int cplan_asks_respond_to_missing(Compiler *c, int id) {
+  int argc = 0;
+  const int *argv = call_args(c->nt, id, &argc);
+  return is_respond_to_missing_method(nt_str(c->nt, id, "name")) && nt_ignore_visibility(c->nt, id) && argc == 2 &&
+         !nt_int(c->nt, id, "rtm_both_unsure", 0) &&
+         !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
+}
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat) {
   CplanClsFallback f = { -1, SP_VIS_PUBLIC, CF_NONE };
   int oc = comp_core_class(c, CORE_OBJECT);
@@ -21936,10 +21944,13 @@ static const char *cplan_eval_what(Compiler *c, int id) {
     KernelFn reach = kernel_reach(c, id, 0);
     if (reach != KF_HELD) return reach != KF_MISS ? "eval of a runtime string is not supported by AOT compilation (define the code statically)" : NULL;
     Scope *self = comp_scope_of(c, id);
-    if (self && self->class_id >= 0 &&
-        call_target(c, -1, self->class_id, name, CT_METHODS | CT_SHARED, NULL) >= 0) return NULL;
-    /* (the refusal keeps the table's answer, as the codegen's own emission of the call does: a def of eval later in the program leaves the call as it is) */
-    if (call_target(c, -1, -1, name, CT_TOP | CT_SHARED, NULL) >= 0) return NULL;
+    mtab_enter(c);   /* (the plan's own reads: whether a method of the program owns the name) */
+    int owned = (self && self->class_id >= 0 &&
+                 call_target(c, -1, self->class_id, name, CT_METHODS | CT_SHARED, NULL) >= 0) ||
+      /* (the refusal keeps the table's answer, as the codegen's own emission of the call does: a def of eval later in the program leaves the call as it is) */
+      call_target(c, -1, -1, name, CT_TOP | CT_SHARED, NULL) >= 0;
+    mtab_leave(c);
+    if (owned) return NULL;
   }
   return "eval of a runtime string is not supported by AOT compilation (define the code statically)";
 }
@@ -29607,9 +29618,10 @@ void cplan_send_arity_free(CplanSendArity *p) {
 }
 
 /* This is the dispatcher's table survey, not a binding at the send
-   site. A public_send that cannot see the method takes the ordinary
-   missing path before arity is checked. */
-CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n) {
+   site. A public_send that cannot see the method is refused before arity
+   is checked, or takes the missing path where the class has a
+   method_missing. */
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n) {
   CplanSendTarget *out = NULL;
   *n = 0;
   if (is_send_family(name)) return NULL;
@@ -29620,13 +29632,14 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, 
       int writer;
       int mi = send_definition(c, k, name, side, &ml, &writer);
       if (mi < 0 && (ml.kind != ML_ATTR || p->given == writer)) continue;
-      if (p->public_only && cplan_method_vis(c, -1, k, name, side ? CPV_CMETHOD : 0, NULL) != SP_VIS_PUBLIC)
-        continue;
+      int vis = p->public_only ? cplan_method_vis(c, id, k, name, side ? CPV_CMETHOD : 0, NULL) : SP_VIS_PUBLIC;
+      if (vis != SP_VIS_PUBLIC &&
+          ((vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) || cplan_has_method_missing(c, id, k, side))) continue;
       if (*n == cap) {
         cap = cap ? cap * 2 : 8;
         out = sp_xrealloc(out, (size_t)cap * sizeof(*out));
       }
-      out[(*n)++] = (CplanSendTarget){ k, side, mi, writer };
+      out[(*n)++] = (CplanSendTarget){ k, side, mi, writer, vis };
     }
   }
   return out;

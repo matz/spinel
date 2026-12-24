@@ -1828,6 +1828,7 @@ int incl_hook_called(const NodeTable *nt, int body, const char *param, int acts_
 int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);
+int desugar_visibility_names(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);
 int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);

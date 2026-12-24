@@ -7534,7 +7534,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (!uret_set9) { uret9 = rty9; uret_set9 = 1; }
           else if (uret9 != rty9) uret9 = TY_POLY;
         }
-        if (!splat9 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2) {
+        if ((!splat9 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2) ||
+            cplan_asks_respond_to_missing(c, id)) {
           if (!uret_set9) { uret9 = TY_BOOL; uret_set9 = 1; }
           else if (uret9 != TY_BOOL) uret9 = TY_POLY;
         }
@@ -7775,6 +7776,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             emit_boxed(c, argv[0], b);
             buf_printf(b, ", %d); break;", op);
           }
+          else if (!rdef9 && fallback.kind == CF_NONE && (slot9 == TY_BOOL || slot9 == TY_POLY) && cplan_asks_respond_to_missing(c, id))
+            buf_printf(b, " default: _t%d = %s; break;", tr9, slot9 == TY_POLY ? "sp_box_bool(0)" : "0");
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
           if (slot9_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr9);

@@ -29095,17 +29095,6 @@ static int scope_is_orphan_method(Compiler *c, int s) {
    turn the opaque downstream reject (or silent nil-stub) into one actionable
    diagnostic anchored to the call site. Skipped entirely if the program defines
    its own method by that name, since then the call resolves normally. */
-/* A reified Binding (name->slot local environment) does not exist in an AOT
-   binary. The one statically-decidable use, `binding.local_variable_get(:name)`
-   for an in-scope name, is rewritten to a direct read in analyze; any binding
-   call that survives (local_variable_set, local_variables, a non-literal name, a
-   name that is not in scope, a bare `binding` value, ...) has no static answer,
-   so reject it loudly at build time instead of aborting at runtime. */
-static void reject_binding(Compiler *c) {
-  /* (a deferred one is refused where it is emitted, refuse_prepass_at_emit) */
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (!defer_refusals_at(c, id)) refuse_from_plan(c, id, CRF_BINDING, "refuse-binding");
-}
-
 /* A receiverless call in a top-level def to a name main has a singleton method
    for: the def has no self of its own here, and which method the call finds
    depends on the object the def runs on (the plan's CRF_TOP_SELF). A def
@@ -34488,7 +34477,6 @@ static void check_program_features(Compiler *c) {
      regardless of how the call's result is later consumed. */
   reject_runtime_send(c);
   reject_runtime_const_get(c);
-  reject_binding(c);
   reject_top_self(c);
   reject_main_chain(c);
   reject_time_parse(c);

@@ -3851,6 +3851,7 @@ int poly_name_cmethod_claimed(Compiler *c, const char *name);
    (sp_builtin_arity_spec_tbl)? 1 for a name the table has no row for. */
 int builtin_arity_admits(const char *cls, const char *name, int argc);
 void warn_unrouted_call(Compiler *c, int id, const char *what);   /* codegen_util.c */
+void refuse_served_in_place(Compiler *c, int id, const char *msg);
 int emitted_nomethod_token(const char *txt); /* codegen.c */
 int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node); /* codegen.c */
 int emitted_no_method(const char *txt);      /* codegen.c */

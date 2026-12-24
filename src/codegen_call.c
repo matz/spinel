@@ -3191,6 +3191,8 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;
+  else if (!rdef8 && (ret == TY_BOOL || ret == TY_POLY) && cplan_asks_respond_to_missing(c, id))
+    buf_printf(b, " default: _t%d = %s; break;", tr, ret == TY_POLY ? "sp_box_bool(0)" : "0");
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");
   free(ccls8); free(cmi8); free(cexp8);
@@ -5158,7 +5160,8 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
    definition takes its count (desugar_dynamic_send's dyn_arity_miss): the
    ArgumentError the receiver's method raises for that count, in CRuby's
    words, chosen by the receiver's class (an object's, or a class value's for
-   its class methods); a receiver none of whose methods has the name falls
+   its class methods), or the NoMethodError of a private or protected method
+   a public_send does not reach; a receiver none of whose methods has the name falls
    through to the default, which raises NoMethodError or calls its
    method_missing, as it did for every such name. Not for a name the
    run-time method table answers (dt), whose entry counts itself, nor one
@@ -5168,25 +5171,31 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
    was a large program's longest lines */
 static void dsend_arity_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
   (void)c;
-  buf_printf(proto, "static SP_UNUSED SP_NOINLINE const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1);\n", fname);
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1, const char **_vis0);\n", fname);
   buf_printf(def, "/* the ArgumentError of a send by a run-time name no definition takes the count of */\n"
-                  "static const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1) {\n  const char *_err0 = NULL; (void)_ck0; (void)_ck1;\n  %s\n  return _err0;\n}\n",
+                  "static const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1, const char **_vis0) {\n  const char *_err0 = NULL; (void)_ck0; (void)_ck1; (void)_vis0;\n  %s\n  return _err0;\n}\n",
              fname, (const char *)ud);
 }
 static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendArity *plan, int rnode,
                                           int t, const int *seen, int nseen, int dt, Buf *b) {
   if (!plan->names.n || rnode < 0) return;
   Buf cases = {0}, tests = {0};
-  int sv_tmp = g_tmp;
+  int sv_tmp = g_tmp, refuses = 0;
   for (int i = 0; i < plan->names.n; i++) {
     const char *name = plan->names.v[i];
     if (dt && dsend_table_answers(c, name)) continue;
     int n;
-    CplanSendTarget *targets = cplan_send_arity_targets(c, plan, name, &n);
+    CplanSendTarget *targets = cplan_send_arity_targets(c, id, plan, name, &n);
     Buf arms = {0};
     for (int j = 0; j < n; j++) {
       CplanSendTarget a = targets[j];
       char msg[512];
+      if (a.vis != SP_VIS_PUBLIC) {
+        buf_printf(&arms, "if (_ck%d == %d) *_vis0 = \"%s\"; ", a.singleton, a.cls,
+                   a.vis == SP_VIS_PRIVATE ? "private" : "protected");
+        refuses = 1;
+        continue;
+      }
       if (a.mi >= 0) {
         Scope *m = &c->scopes[a.mi];
         if (!arity_count_error(c, m, plan->given, msg, sizeof msg) &&
@@ -5224,10 +5233,19 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
     /* Evaluate the supplied arguments once, only on the selected
        rejection. A miss below evaluates its own operands. */
     const char *fn = pd_helper(c, tests.p, dsend_arity_make, tests.p);
-    buf_printf(b, "const char *_err%d = sp_pd_%s(_t%d, _ck0, _ck1); ", t, fn, t);
-    buf_printf(b, "if (_err%d) { ", t);
+    buf_printf(b, "const char *_vis%d = NULL, *_err%d = sp_pd_%s(_t%d, _ck0, _ck1, &_vis%d); (void)_vis%d; ", t, t, fn, t, t, t);
     int argc;
     const int *argv = nt_call_args(c->nt, id, &argc);
+    if (refuses) {
+      int ta = ++g_tmp, td = ++g_tmp, tm = ++g_tmp;
+      buf_printf(b, "if (_vis%d) { SP_GC_ROOT_RBVAL(_t%d); ", t, tk);
+      emit_gather_call_args(c, argv + 1, argc - 1, ta, b);
+      buf_printf(b, " const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
+                    "const char *_t%d = sp_sprintf(\"%%s method '%%s' called for %%s\", _vis%d, sp_sym_to_s(_t%d), _t%d); SP_GC_ROOT_STR(_t%d); "
+                    "sp_raise_nomethod(sp_stage_recv_args_msg(_t%d, _t%d, _t%d->len, _t%d->data)); } ",
+                 td, tk, td, tm, t, t, td, tm, tm, tk, ta, ta);
+    }
+    buf_printf(b, "if (_err%d) { ", t);
     emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"ArgumentError\", _err%d); } ", t);
     buf_puts(b, "}\n/* fall through */\n");
@@ -23465,6 +23483,7 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
 }
 
 static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int argc, const int *argv, Buf *out) {
+  if (cplan_asks_respond_to_missing(c, id)) { buf_puts(out, "sp_box_bool(0)"); return; }   /* (Kernel's answer) */
   const char *written = cls_value_raise_name(c->nt, id, nm);
   /* A call rewritten to method_missing has the written arguments
      after the name. Read the already hoisted values. */
@@ -24108,7 +24127,11 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
       /* Private aliases of Kernel methods need the compiler's spelling
          even when the value turns out to be nil. */
       buf_printf(&text, "(_t%d.tag == SP_TAG_NIL ? \"", temp);
-      buf_printf(&text, nomethod_head(name), name ? c_lit_text(name) : "?");
+      int nvis = SP_VIS_PUBLIC;
+      /* (a private or protected method the program gives nil is closed to the call, not undefined) */
+      if (cplan_nil_closed_method(c, id, name, &nvis) >= 0)
+        buf_printf(&text, "%s method '%s' called for", nvis == SP_VIS_PROTECTED ? "protected" : "private", c_lit_text(name));
+      else buf_printf(&text, nomethod_head(name), name ? c_lit_text(name) : "?");
       buf_puts(&text, " nil\" : ");
     }
     if (!sg) static_missing_text(c, recv, grt, name, anon, &text);
@@ -27657,6 +27680,100 @@ static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+/* A boxed `recv.binding`: a Proc (curried or not) raises the refusal `why`,
+   after a `&expr`; the call of any other value is emitted as it stands. */
+static int g_proc_binding_skip = -1;
+static void emit_boxed_proc_binding(Compiler *c, int id, int recv, int fe, const char *why, Buf *b) {
+  int tv = ++g_tmp;
+  Buf rb = {0}, pre = {0}, call = {0};
+  emit_boxed(c, recv, &rb);
+  buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && "
+                "(_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY)) { ",
+             tv, rb.p ? rb.p : "sp_box_nil()", tv, tv, tv, tv);
+  if (fe >= 0) emit_block_arg_operand(c, id, fe, b);
+  buf_puts(b, "sp_raise_unrouted(\"NotImplementedError\", \"spinel: ");
+  emit_c_escaped(b, why);
+  buf_puts(b, "\"); } ");
+  int sv = g_argov.n, skip = g_proc_binding_skip;
+  Buf *gp = g_pre;
+  view_bind_temp_form(recv, tv, 1);
+  g_proc_binding_skip = id;
+  g_pre = &pre;
+  emit_expr(c, id, &call);
+  g_pre = gp;
+  g_proc_binding_skip = skip;
+  view_unbind(sv);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&call, b);
+  buf_puts(b, "; })");
+  free(rb.p);
+}
+
+/* A Binding, and an eval of a String read at run time, have no compiled form:
+   the call raises NotImplementedError where it runs, after its operands. A
+   refusal under --defer-refusals is left to the statement's own. */
+static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || (!sp_streq(name, "binding") && !is_kernel_eval_name(name))) return 0;
+  /* (a nil behind `&.` answers nil: the guard comes first, and re-enters here) */
+  if (sn_guard_pending(c, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  /* text the program writes out, a literal or an interpolation, keeps the
+     refusal, and so does a binding the program evals in */
+  if (sp_streq(name, "eval")) {
+    NodeKind k = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
+    if (argc == 0 || k == NK_StringNode || k == NK_InterpolatedStringNode) return 0;
+  }
+  else {
+    const int *par = nt_parents((NodeTable *)nt);
+    int p = par ? par[id] : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id &&
+        is_kernel_eval_name(nt_str(nt, p, "name"))) return 0;
+  }
+  const char *why = "binding is unsupported (no reified local environment in an AOT binary)";
+  /* Proc#binding, on a typed Proc or a boxed value that may hold one */
+  int procs = sp_streq(name, "binding") && recv >= 0 && argc == 0 && comp_class_at_ruby_path(c, "Proc") < 0;
+  int boxed_recv = procs && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED;
+  if (boxed_recv && id == g_proc_binding_skip) return 0;
+  if (!boxed_recv && !(procs && comp_ntype(c, recv) == TY_PROC)) {
+    const CallPlan p = cplan_refuse(c, id);
+    if (p.dispatch != CP_REFUSE || (p.rfrom != CRF_BINDING && p.rfrom != CRF_EVAL)) return 0;
+    if (!sp_streq(name, "binding")) why = p.msg;
+    if (g_plan_check) refuse_served_in_place(c, id, p.msg);
+  }
+  char what[32];
+  snprintf(what, sizeof what, "%s", name);
+  warn_unrouted_call(c, id, what);
+  TyKind ret = repr_of(c, id).as_ty;
+  int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
+  /* CRuby evaluates a `&expr` after the positional operands */
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  const char *bcn;
+  if (fe >= 0 && order_operand_inert(c, id, fe, 0) && cplan_block_arg(c, id, &bcn) == CB_BINDS) fe = -1;
+  /* a boxed receiver: a Proc raises here, and the call of any other value
+     runs as it does */
+  if (boxed_recv) {
+    emit_boxed_proc_binding(c, id, recv, fe, why, b);
+    return 1;
+  }
+  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
+  buf_puts(b, "\"NotImplementedError\", ({ ");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !order_operand_inert(c, id, recv, 1))
+    emit_missing_operand(c, recv, 0, b);
+  for (int k = 0; k < argc; k++)
+    if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  if (fe >= 0) emit_block_arg_operand(c, id, fe, b);
+  buf_puts(b, "\"spinel: ");
+  emit_c_escaped(b, why);
+  buf_puts(b, "\"; }))");
+  if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, ret));
+  return 1;
+}
+
 /* A mixin call a documented limit would refuse, in a method only a send of
    a computed name can call (cplan_late_mixin_why): the NotImplementedError
    of the limit's text, raised where the call runs, into b in a slot of the
@@ -27932,6 +28049,7 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;
+  if (emit_reflection_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {

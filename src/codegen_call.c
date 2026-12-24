@@ -19789,6 +19789,8 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
          against the max ("comparison of String with 2 failed"): the run-time
          comparison says it, not this check */
       if (hit && nrt == TY_RATIONAL && sp_streq(nn, "clamp")) hit = 0;
+      /* a lone argument of clamp is no bound: the boxed clamp says it is no Range */
+      if (hit && nc == 1 && sp_streq(nn, "clamp")) hit = 0;
       if (hit && sp_streq(nn, "pow") && nc == 2 && nrt == TY_INT) hit = 0;
       if (hit && (nil_arg || bad_arg)) {
         /* #between? / #clamp compare rather than coerce, and CRuby's failed

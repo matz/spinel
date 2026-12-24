@@ -36025,3 +36025,13 @@ int cplan_program_defines_builtin_aset(Compiler *c, int cn) {
   return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
          !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
 }
+
+int cplan_clamp_arg_no_range(TyKind recv, TyKind arg) {
+  int num = ty_is_numeric(recv) || recv == TY_RATIONAL || recv == TY_BIGINT;
+  if (!num && recv != TY_STRING && recv != TY_TIME && !ty_is_object(recv)) return 0;
+  if (recv == TY_COMPLEX) return 0;   /* (no Comparable) */
+  if (arg == TY_UNKNOWN || arg == TY_POLY || arg == TY_VOID) return 0;
+  /* (a number does not compare with the ends of these Ranges either: the boxed clamp says so) */
+  if (num && (arg == TY_STR_RANGE || arg == TY_TIME_RANGE)) return 1;
+  return !ty_is_range(arg);
+}

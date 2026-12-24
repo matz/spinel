@@ -4015,6 +4015,9 @@ int cplan_class_opens_cmp(Compiler *c, int k);
 /* The program mixes Comparable into Hash: a typed Hash's between? and clamp are
    Comparable's, which compare through the boxed <=> hook */
 int cplan_hash_comparable(Compiler *c);
+/* clamp(x) on a builtin Comparable or a program's, where x is no Range whatever it holds: CRuby's TypeError, raised by
+   the boxed clamp, so the call is typed boxed. */
+int cplan_clamp_arg_no_range(TyKind recv, TyKind arg);
 
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */

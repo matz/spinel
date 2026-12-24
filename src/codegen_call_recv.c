@@ -12967,8 +12967,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
   }
 
-  if (recv >= 0 && ty_is_hash(rt) && sp_streq(name, "clamp") && (argc == 1 || argc == 2) && cplan_hash_comparable(c) &&
-      !user_defines_or_reads(c, name)) {
+  if (recv >= 0 && sp_streq(name, "clamp") &&
+      ((ty_is_hash(rt) && (argc == 1 || argc == 2) && cplan_hash_comparable(c) && !user_defines_or_reads(c, name)) ||
+       (argc == 1 && !ty_is_object(rt) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
+        cplan_clamp_arg_no_range(rt, repr_as_ty(c, argv[0]))))) {
     Buf cb = {0};
     if (argc == 1) emit_poly_clamp1(c, recv, argv[0], &cb);
     else emit_poly_clamp2(c, recv, argv[0], argv[1], &cb);
@@ -13045,6 +13047,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
           buf_puts(b, ".v.p)");
           return 1;
         }
+      }
+      if (nt_kind(c->nt, argv[0]) != NK_SplatNode && cplan_clamp_arg_no_range(rt, repr_as_ty(c, argv[0]))) {
+        emit_poly_clamp1(c, recv, argv[0], b);
+        return 1;
       }
       /* Comparable#clamp(range) on a user object: int endpoints become bounds fed
          to the user `<=>`; beginless/endless clamp one-sided; an exclusive range

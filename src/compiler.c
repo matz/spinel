@@ -1888,6 +1888,25 @@ static int index_may_be_enum(Compiler *c, int node) {
     const char *nm = nt_str(nt, node, "name");
     int r = nt_ref(nt, node, "receiver");
     if (nm && sp_streq(nm, "[]") && r >= 0 && nt_kind(nt, r) == NK_ArrayNode && index_value_enum(c, r)) return 1;
+    /* (a program method's answer: an Enumerator it answers, or the argument of this call a parameter it answers
+       holds, `def id(v) = v` of `id((1..).step(2))`) */
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+      int mi = nm ? comp_self_call_mi(c, node, nm) : -1;
+      if (mi >= 0 && mi < c->nscopes) {
+        int lv[32], nl = method_value_leaves(c, mi, lv, 32);
+        int an = 0; const int *av = nt_call_args(nt, node, &an);
+        const Scope *ms = &c->scopes[mi];
+        for (int l = 0; l < nl; l++) {
+          if (comp_ntype(c, lv[l]) == TY_ENUMERATOR) return 1;
+          if (nt_kind(nt, lv[l]) != NK_LocalVariableReadNode || ms->rest_idx >= 0) continue;
+          const char *pn = nt_str(nt, lv[l], "name");
+          for (int p = 0; pn && p < ms->nparams && p < an; p++)
+            if (ms->pnames[p] && sp_streq(ms->pnames[p], pn) && nt_kind(nt, av[p]) != NK_SplatNode &&
+                index_may_be_enum(c, av[p]))
+              return 1;
+        }
+      }
+    }
     /* (a Range's blockless step or %, on a receiver that may be one) */
     return nm && (sp_streq(nm, "step") || sp_streq(nm, "%")) && r >= 0 && nt_ref(nt, node, "block") < 0 &&
            value_may_be_range(c, r);

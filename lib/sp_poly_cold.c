@@ -8105,6 +8105,12 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
       return sp_box_str_new(sp_str_concat(sp_rbval_string_bytes(recv), bytes));
     }
   }
+  /* a Time shifts by an object as the number of seconds it converts to */
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_TIME && recv.v.p && sp_poly_is_user_obj(arg) &&
+      (op[0] == '+' || op[0] == '-') && !op[1]) {
+    SP_GC_ROOT_RBVAL(recv);
+    return sp_box_time(sp_time_shift_obj((sp_Time *)recv.v.p, arg, op[0] == '-'));
+  }
   if (sp_rbval_is_string(recv) || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into %s",
                                          sp_convert_src_name(arg), rc));
@@ -12017,6 +12023,21 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
   }
   sp_raise_nomethod(sp_nomethod_msg_args(nm, v, n, args));
   return sp_box_nil();
+}
+
+/* A number of seconds as CRuby's num_exact reads an object of the program's:
+   its #to_r where it also has a #to_int (a String-like class may have the one
+   alone), else its #to_int. Any other value is left for the caller, which
+   raises CRuby's TypeError for what is no number. */
+sp_RbVal sp_time_num_v(sp_RbVal v) {
+  sp_RbVal a;
+  if (!sp_poly_is_user_obj(v) || !v.v.p || !sp_obj_conv_fn) return v;
+  SP_GC_ROOT_RBVAL(v);
+  if (!sp_obj_conv_fn((int)v.cls_id, v.v.p, 0, NULL)) return v;
+  if (sp_obj_conv(v, 8, 0, &a) == 1 || sp_obj_conv(v, 0, 0, &a) == 1) {
+    if (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a)) return a;
+  }
+  return v;
 }
 
 /* Time.at's seconds as a boxed value: an Integer and a Rational exactly (a

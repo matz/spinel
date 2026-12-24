@@ -2486,6 +2486,11 @@ void compute_reachable(Compiler *c, int typed) {
        its #to_int (rows 8 and 0): defined, or named by a Symbol (a reader,
        a Struct member, alias_method) */
     c->uses_rat_conv = has_krat && (has_to_r || an_prog_names_method("to_r") || an_prog_names_method("to_int"));
+    /* so does a Time a number of seconds (sp_time_num_v) */
+    c->uses_time_conv = 0;
+    if (an_user_defines_method(c, "to_r") || an_user_defines_method(c, "to_int"))
+      NT_FOREACH_KIND(c->nt, NK_ConstantReadNode, tid)
+        if (nt_str(c->nt, tid, "name") && sp_streq(nt_str(c->nt, tid, "name"), "Time")) { c->uses_time_conv = c->uses_rat_conv = 1; break; }
     /* Kernel#Complex converts a lone program object through its #to_c (row 9):
        defined, or named by a Symbol (alias_method) */
     c->uses_c_conv = has_kcpx && (has_to_c || an_prog_names_method("to_c"));

@@ -244,7 +244,35 @@ int class_new_arity_window(Compiler *c, int initm, int *pmin, int *pmax) {
    boxed value that may hold one (#2638). */
 static int time_sec_fractional(Compiler *c, int node) {
   Repr r = repr_of(c, node);
-  return r.as_ty == TY_RATIONAL || r.as_ty == TY_FLOAT || r.as_ty == TY_POLY;
+  return r.as_ty == TY_RATIONAL || r.as_ty == TY_FLOAT || r.as_ty == TY_POLY || time_num_boxed(c, node);
+}
+
+/* Is it an object of the program's, not a Time's subclass, in a program where
+   one may have a #to_r or a #to_int? */
+int time_num_object(Compiler *c, int node) {
+  TyKind t = repr_of(c, node).as_ty;
+  return c->uses_time_conv && ty_is_object(t) && !comp_ty_is_timesub(c, t);
+}
+/* Is this count of seconds or of a smaller unit read boxed at run time: a
+   boxed value, or an object of the program's that may have a #to_r? */
+int time_num_boxed(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return r.kind == RK_BOXED || time_num_object(c, node);
+}
+/* ...and its boxed text, an object as the number it converts to */
+void emit_time_num_boxed(Compiler *c, int node, Buf *b) {
+  if (c->uses_time_conv) buf_puts(b, "sp_time_num_v(");
+  emit_boxed(c, node, b);
+  if (c->uses_time_conv) buf_puts(b, ")");
+}
+/* Time.at's seconds beside another argument, as a Time */
+void emit_time_at_sec(Compiler *c, int node, Buf *b) {
+  TyKind st = repr_as_ty(c, node);
+  if (st == TY_TIME) { emit_expr(c, node, b); return; }
+  if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, node, b); }
+  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_poly("); emit_time_num_boxed(c, node, b); }
+  else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, node, b); }
+  buf_puts(b, ")");
 }
 
 /* A fractional seconds field as the whole seconds a civil constructor takes,
@@ -252,7 +280,7 @@ static int time_sec_fractional(Compiler *c, int node) {
 static void emit_time_sec_whole(Compiler *c, int node, int ts, Buf *b) {
   Repr r = repr_of(c, node);
   if (r.as_ty == TY_RATIONAL) { buf_puts(b, "sp_time_sec_split_r("); emit_expr(c, node, b); }
-  else if (r.kind == RK_BOXED) { buf_puts(b, "sp_poly_time_sec_split("); emit_boxed(c, node, b); }
+  else if (time_num_boxed(c, node)) { buf_puts(b, "sp_poly_time_sec_split("); emit_time_num_boxed(c, node, b); }
   else { buf_puts(b, "sp_time_sec_split_f("); emit_expr(c, node, b); }
   buf_printf(b, ", &_t%d)", ts);
 }
@@ -515,7 +543,7 @@ else if (argc == 7) {
     Repr utr = repr_of(c, argv[6]);
     TyKind ut = utr.as_ty;
     /* a boxed one is any real number, read through the same float helper */
-    usec_fn = (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec";
+    usec_fn = (ut == TY_FLOAT || ut == TY_RATIONAL || time_num_boxed(c, argv[6])) ? "sp_time_with_usec_v" : "sp_time_with_usec";
     /* (the Time is held rooted while the subsecond, which may allocate --
        a Rational, a box -- is made) */
     ttm = ++g_tmp;
@@ -545,7 +573,7 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
     /* a Float, Rational or boxed count of microseconds is taken exactly
        (sp_time_with_usec_v) */
     TyKind u6 = repr_as_ty(c, argv[6]);
-    if (repr_of(c, argv[6]).kind == RK_BOXED || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_boxed(c, argv[6], b);
+    if (time_num_boxed(c, argv[6]) || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_time_num_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
     if (!is_new) { buf_puts(b, "); })"); return 1; }
   }

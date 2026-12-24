@@ -15982,13 +15982,18 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; SP_TIME_TMP(_t%d) = (sp_Time *)(", tu); emit_expr(c, argv[0], b);
         buf_printf(b, "); sp_time_sub_t(_t%d, _t%d); })", tt, tu);
       }
+      else if (argc > 0 && time_num_object(c, argv[0])) {
+        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_time_shift_obj(_t%d, ", tt); emit_boxed(c, argv[0], b);
+        buf_printf(b, ", %d); })", is_minus_op(name) ? 1 : 0);
+      }
       else if (is_minus_op(name) && ar.kind == RK_BOXED) {
         /* Time - poly: a Time held there gives the Float duration (#2456), a
            number of the tower an earlier Time, anything else a TypeError --
            the boxed subtraction's own Time arm, answering boxed. The operand
            may be a fresh box, so it is rooted across the receiver's box. */
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_time_num_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_sub(sp_box_time(_t%d), _t%d); })", tu, tt, tu);
       }
       else if (ar.kind == RK_BOXED) {
@@ -15997,7 +16002,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
            and raises TypeError for anything else. Read as an Integer, a
            boxed Rational(3, 4) shifted the Time by 0 seconds. */
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_time_num_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_as_time_chk(sp_poly_add(sp_box_time(_t%d), _t%d)); })", tu, tt, tu);
       }
       else if (at == TY_FLOAT) {

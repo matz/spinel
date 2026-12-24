@@ -1352,8 +1352,8 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
              numeric) is read by what it holds: an Integer and a Rational
              exactly, which a Float would not keep past 2**53 or to the
              nanosecond */
-          if (ar.kind == RK_BOXED) {
-            buf_puts(b, "sp_time_at_poly("); emit_expr(c, argv[0], b);
+          if (time_num_boxed(c, argv[0])) {
+            buf_puts(b, "sp_time_at_poly("); emit_time_num_boxed(c, argv[0], b);
             buf_puts(b, ")");
             return 1;
           }
@@ -1387,23 +1387,16 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             struct_kwarg_value(c, argv[argc - 1], "in") >= 0) {
           int inv = struct_kwarg_value(c, argv[argc - 1], "in");
           int ts = ++g_tmp;
-          Repr sr = repr_of(c, argv[0]);
-          TyKind st = sr.as_ty;
           buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
-          if (st == TY_TIME) emit_expr(c, argv[0], b);
-          else if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-          else if (st == TY_RATIONAL) {
-            int trq = ++g_tmp;
-            buf_printf(b, "({ sp_Rational _t%d = ", trq); emit_expr(c, argv[0], b);
-            buf_printf(b, "; sp_time_at_div(_t%d.num, _t%d.den); })", trq, trq);
-          }
-          else if (sr.kind == RK_BOXED || st == TY_UNKNOWN) {
-            buf_puts(b, "sp_time_at_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-          }
-          else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
+          emit_time_at_sec(c, argv[0], b);
           buf_puts(b, ";");
           /* a second positional argument is microseconds */
-          if (argc >= 3) {
+          if (argc >= 3 && time_num_boxed(c, argv[1])) {
+            buf_printf(b, " _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
+            emit_time_num_boxed(c, argv[1], b);
+            buf_puts(b, ", 1000000LL);");
+          }
+          else if (argc >= 3) {
             buf_printf(b, " _t%d = sp_time_add_nsec(_t%d, (int64_t)((", ts, ts);
             emit_int_expr(c, argv[1], b);
             buf_puts(b, ")) * 1000);");
@@ -1428,16 +1421,14 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             return 1;
           }
           if (mult > 0) {
-            TyKind st = repr_as_ty(c, argv[0]);
             int ts = ++g_tmp;
             buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
-            if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-            else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
+            emit_time_at_sec(c, argv[0], b);
             TyKind ut = repr_as_ty(c, argv[1]);
-            if (ut == TY_FLOAT || ut == TY_RATIONAL || repr_of(c, argv[1]).kind == RK_BOXED) {
+            if (ut == TY_FLOAT || ut == TY_RATIONAL || time_num_boxed(c, argv[1])) {
               /* a Float, Rational or boxed count of the unit, exactly (sp_timev_add_sub_unit) */
               buf_printf(b, "; _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
-              emit_boxed(c, argv[1], b);
+              emit_time_num_boxed(c, argv[1], b);
               buf_printf(b, ", %ldLL); _t%d; })", 1000000000L / mult, ts);
               return 1;
             }
@@ -1476,17 +1467,13 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         /* Time.at(sec, usec): the second positional argument is microseconds
            (no unit keyword). tv_nsec = usec * 1000. (#2646) */
         if (argc == 2 && !(nt_is_hash_kind(nt_kind(nt, argv[1])))) {
-          Repr st_repr = repr_of(c, argv[0]);
-          TyKind st = st_repr.as_ty;
           int ts = ++g_tmp;
           buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
-          if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-          else if (st_repr.kind == RK_BOXED || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
-          else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
+          emit_time_at_sec(c, argv[0], b);
           TyKind ut = repr_as_ty(c, argv[1]);
-          if (ut == TY_FLOAT || ut == TY_RATIONAL || repr_of(c, argv[1]).kind == RK_BOXED) {
+          if (ut == TY_FLOAT || ut == TY_RATIONAL || time_num_boxed(c, argv[1])) {
             buf_printf(b, "; _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
-            emit_boxed(c, argv[1], b);
+            emit_time_num_boxed(c, argv[1], b);
             buf_printf(b, ", 1000000LL); _t%d; })", ts);
             return 1;
           }

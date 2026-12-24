@@ -13094,49 +13094,98 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
   return 0;
 }
 
-int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
-  if (!nt || !pred) return 0;
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *dn = nt_str(nt, d, "name");
-    if (dn && sp_streq(dn, pred)) return 1;
+/* The names the program may define, alias, undefine, remove or change the visibility of (md_pred_defined_in_ast),
+   read once over the table and then over the nodes appended since, while no edit touches a node it read
+   (nt_mdx_watch): names, the literal ones; any, a site that may name any method (a name only the run gives) */
+static struct {
+  const NodeTable *nt;
+  uint64_t table;
+  unsigned retype;
+  int to;
+  int any;
+  SpStrSet names;
+} md_ix;
+/* (an argument's names, as md_arg_may_match reads it with no base or predicate) */
+static void md_ix_arg(const NodeTable *nt, int arg) {
+  int ec = 0;
+  const int *el = nt_kind(nt, arg) == NK_ArrayNode ? nt_arr(nt, arg, "elements", &ec) : NULL;
+  for (int e = 0; e < (el ? ec : 1); e++) {
+    int item = el ? el[e] : arg;
+    NodeKind ik = nt_kind(nt, item);
+    if (ik == NK_DefNode) {
+      const char *dn = nt_str(nt, item, "name");
+      if (dn && nt_ref(nt, item, "receiver") < 0) sp_strset_add_copy(&md_ix.names, dn, 64);
+      continue;
+    }
+    const char *nm = ik == NK_SymbolNode ? nt_str(nt, item, "value")
+                   : ik == NK_StringNode ? nt_str(nt, item, "content") : NULL;
+    if (!nm) { md_ix.any = 1; return; }
+    sp_strset_add_copy(&md_ix.names, nm, 64);
   }
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
-    int nn = nt_ref(nt, al, "new_name");
+}
+static void md_ix_node(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+  case NK_DefNode: {
+    const char *dn = nt_str(nt, id, "name");
+    if (dn) sp_strset_add_copy(&md_ix.names, dn, 64);
+    return;
+  }
+  case NK_AliasMethodNode: {
+    int nn = nt_ref(nt, id, "new_name");
     const char *nm = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (!nm || sp_streq(nm, pred)) return 1;
+    if (!nm) md_ix.any = 1;
+    else sp_strset_add_copy(&md_ix.names, nm, 64);
+    return;
   }
-  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+  case NK_UndefNode: {
     int un = 0;
-    const int *uv = nt_arr(nt, u, "names", &un);
+    const int *uv = nt_arr(nt, id, "names", &un);
     for (int i = 0; i < un; i++) {
       const char *nm = nt_str(nt, uv[i], "value");
-      if (!nm || sp_streq(nm, pred)) return 1;
+      if (!nm) md_ix.any = 1;
+      else sp_strset_add_copy(&md_ix.names, nm, 64);
     }
+    return;
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    const char *cn = nt_str(nt, call, "name");
-    if (!cn) continue;
+  case NK_CallNode: {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) return;
     int ac = 0;
-    const int *av = nt_call_args(nt, call, &ac);
+    const int *av = nt_call_args(nt, id, &ac);
     if (is_define_method_name(cn) || sp_streq(cn, "define_singleton_method") || is_alias_method_name(cn)) {
-      if (ac >= 1 && md_arg_may_match(nt, av[0], pred, NULL, NULL)) return 1;
+      if (ac >= 1) md_ix_arg(nt, av[0]);
     } else if (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method") ||
                visibility_of_name(cn) > 0 || class_method_vis_of_name(cn) > 0) {
-      for (int i = 0; i < ac; i++)
-        if (md_arg_may_match(nt, av[i], pred, NULL, NULL)) return 1;
+      for (int i = 0; i < ac; i++) md_ix_arg(nt, av[i]);
     } else if (is_send_family(cn) && ac >= 1) {
       const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                      : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!sn || is_send_family(sn) || is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
+      if (!sn) { md_ix.any = 1; return; }
+      if (is_send_family(sn) || is_define_method_name(sn) || sp_streq(sn, "define_singleton_method") ||
           is_alias_method_name(sn) || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method") ||
-          visibility_of_name(sn) > 0 || class_method_vis_of_name(sn) > 0) {
-        if (!sn) return 1;
-        for (int i = 1; i < ac; i++)
-          if (md_arg_may_match(nt, av[i], pred, NULL, NULL)) return 1;
-      }
+          visibility_of_name(sn) > 0 || class_method_vis_of_name(sn) > 0)
+        for (int i = 1; i < ac; i++) md_ix_arg(nt, av[i]);
     }
+    return;
   }
-  return 0;
+  default:
+    return;
+  }
+}
+int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
+  if (!nt || !pred) return 0;
+  NodeTable *w = (NodeTable *)nt;
+  int from = md_ix.to;
+  if (md_ix.nt != nt || md_ix.table != nt->sym_table_id || md_ix.retype != nt->kind_retype_ver || nt->mdx_touched ||
+      nt->mdx_mark != md_ix.to || nt->count < md_ix.to) {
+    sp_strset_clear_owned(&md_ix.names);
+    md_ix.nt = nt, md_ix.table = nt->sym_table_id, md_ix.retype = nt->kind_retype_ver, md_ix.any = 0;
+    from = 0;
+  }
+  for (int id = from; id < nt->count; id++) md_ix_node(nt, id);
+  md_ix.to = nt->count;
+  nt_mdx_watch(w);
+  return md_ix.any || sp_strset_has(&md_ix.names, pred);
 }
 /* Does the runtime give class or module k, or one above it, an exception
    class nm that no source of the program writes (JSON::ParserError, which

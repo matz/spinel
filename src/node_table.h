@@ -208,6 +208,12 @@ typedef struct {
      the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
+  /* The count the index of the names the program may define (md_pred_defined_in_ast) covers (mdx_mark, set by
+     nt_mdx_watch), and whether an edit since touched a node below it that the index reads: a CallNode, DefNode,
+     AliasMethodNode, UndefNode, ArgumentsNode, ArrayNode, SymbolNode or StringNode, or the table was cut below
+     it (mdx_touched) */
+  int mdx_mark;
+  unsigned char mdx_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -881,6 +887,8 @@ enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
 void nt_sof_watch(NodeTable *nt);
+/* ...and for the index of the names the program may define (mdx_mark). */
+void nt_mdx_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */

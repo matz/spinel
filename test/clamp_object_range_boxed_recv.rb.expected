@@ -1,0 +1,7 @@
+hi V3
+lo V1
+in V2
+open V1
+excl ArgumentError: cannot clamp with an exclusive range
+int 3
+typed V3

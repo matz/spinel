@@ -16728,6 +16728,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     if (clamp_arg) {
       TyKind ct = infer_type(c, nt_ref(nt, clamp_arg - 1, "receiver"));
       if (ty_is_object(ct) && call_target(c, clamp_arg - 1, ty_object_class(ct), "clamp", 0, NULL) >= 0) clamp_arg = 0;
+      /* ...and so does one on a receiver only known at run time, whose
+         clamp is the boxed one (no bounds are folded there) */
+      if (ct == TY_POLY) clamp_arg = 0;
     }
     if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
         (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))

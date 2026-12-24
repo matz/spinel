@@ -17907,6 +17907,8 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       emit_ivar_lhs_otext(c, cid, ix, nm, lhs, ot.p ? ot.p : "", b);
       free(ot.p);
     }
+    /* (one of main's own, a static of the oint type) */
+    else if (ix >= 0 && h.cls_slot && civ_is_oint(c, cid, ix)) masgn_conv_o(c, c->classes[cid].ivar_types[ix], vt, val, b);
     else {
       TyKind ivt = ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN;
       masgn_conv_h(c, id, ivt, ix >= 0 && repr_storage_is_handle(ivt), vt, vt_h, val, b);
@@ -18782,6 +18784,14 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         continue;
       }
       if (!lty) continue;
+      /* `(a, b), c = 1`: a nested list takes the value, or nil, apart as it would an element */
+      if (lk == NK_MultiTargetNode) {
+        Buf vb; memset(&vb, 0, sizeof vb);
+        if (i == 0) emit_boxed(c, value, &vb);
+        emit_massign_poly_target(c, id, mt, lefts[i], i == 0 && vb.p ? vb.p : "sp_box_nil()", TY_POLY, -1, indent, b);
+        free(vb.p);
+        continue;
+      }
       if (lk != NK_LocalVariableTargetNode) {
         Buf vb; memset(&vb, 0, sizeof vb);
         if (i == 0) emit_expr(c, value, &vb);
@@ -18824,6 +18834,17 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
     /* rest target under a scalar RHS: `*a = 5` collects [5]; with fixed
        targets present (`a, *r = 5`) the scalar goes to the first target
        and the rest is empty. */
+    /* (`*o.x, b = $g`: the rest's writer runs before b is stored, and may change what the value reads) */
+    char hv[32] = "";
+    if (ln == 0 && rn > 0 && (rest_gvar || rest_tgt >= 0)) {
+      Buf vb; memset(&vb, 0, sizeof vb);
+      emit_boxed(c, value, &vb);
+      int tv = ++g_tmp;
+      emit_indent(b, indent);
+      emit_root_rbval(b, tv, vb.p ? vb.p : "sp_box_nil()", "\n");
+      free(vb.p);
+      snprintf(hv, sizeof hv, "_t%d", tv);
+    }
     if (rest_var || rest_gvar || rest_tgt >= 0) {
       Scope *rsc0 = comp_scope_of(c, id);
       LocalVar *rlv0 = rest_var ? scope_local(rsc0, rest_var) : rest_glv;
@@ -18864,6 +18885,14 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
     for (int j = 0; j < rn; j++) {
       NodeKind rty2_k = nt_kind(nt, rights[j]);
       if (rty2_k == NK_NONE) continue;
+      if (j == 0 && *hv) { emit_massign_poly_target(c, id, mt, rights[j], hv, TY_POLY, -1, indent, b); continue; }
+      if (rty2_k == NK_MultiTargetNode) {
+        Buf vb; memset(&vb, 0, sizeof vb);
+        if (j == 0 && ln == 0) emit_boxed(c, value, &vb);
+        emit_massign_poly_target(c, id, mt, rights[j], j == 0 && ln == 0 && vb.p ? vb.p : "sp_box_nil()", TY_POLY, -1, indent, b);
+        free(vb.p);
+        continue;
+      }
       if (rty2_k != NK_LocalVariableTargetNode) {
         Buf vb; memset(&vb, 0, sizeof vb);
         if (j == 0 && ln == 0) emit_expr(c, value, &vb);

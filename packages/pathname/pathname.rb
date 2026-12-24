@@ -168,8 +168,10 @@ class Pathname
   # Remove `.` components, resolve `..` against the preceding component, and
   # collapse repeated separators. Purely lexical: a `..` after a symlink is
   # NOT what the filesystem would resolve, which is what #realpath is for.
-  def cleanpath
-    Pathname.new(Pathname.clean_str(@path))
+  # With `consider_symlink` true, a `..` after a name and a trailing `/` or
+  # `/.` stay, as a symlink could give them a meaning.
+  def cleanpath(consider_symlink = false)
+    Pathname.new(consider_symlink ? Pathname.clean_str_keeping_dotdot(@path) : Pathname.clean_str(@path))
   end
 
   def expand_path(base = nil)
@@ -186,7 +188,13 @@ class Pathname
   # over them. So do #descend and #ascend.
   def each_filename
     return to_enum(:each_filename) unless block_given?
-    Pathname.split_str(@path).each { |x| yield x }
+    names = []
+    rest = @path
+    while (r = Pathname.chop_basename(rest))
+      rest = r[0]
+      names.unshift(r[1])
+    end
+    names.each { |x| yield x }
     nil
   end
 
@@ -204,15 +212,16 @@ class Pathname
     nil
   end
 
-  # The Pathnames #descend walks, root first.
+  # The Pathnames #descend walks, root first: the path as written, then with
+  # its last name taken off, down to its first name or the root.
   def descend_paths
-    out = []
-    parts = Pathname.split_str(@path)
-    acc = absolute? ? SEPARATOR : ""
-    out.push(Pathname.new(SEPARATOR)) if absolute?
-    parts.each do |part|
-      acc = acc == "" ? part : (acc == SEPARATOR ? "#{SEPARATOR}#{part}" : "#{acc}#{SEPARATOR}#{part}")
-      out.push(Pathname.new(acc))
+    out = [Pathname.new(@path)]
+    rest = @path
+    while (r = Pathname.chop_basename(rest))
+      rest = r[0]
+      break if rest == ""
+      last = Pathname.chop_basename(rest)
+      out.unshift(Pathname.new(last ? last[0] + last[1] : SEPARATOR))
     end
     out
   end
@@ -798,6 +807,24 @@ class Pathname
     base = File.basename(path)
     return nil if base == "" || base == SEPARATOR
     [path[0, path.rindex(base)], base]
+  end
+
+  # cleanpath(true) on a raw string: only repeated separators, "." names, and
+  # ".." at the root go.
+  def self.clean_str_keeping_dotdot(path)
+    abs = path.start_with?(SEPARATOR)
+    names = split_str(path)
+    names.shift while abs && names.first == ".."
+    return abs ? SEPARATOR : "." if names.empty?
+
+    if names.last != ".."
+      if File.basename(path) == "."
+        names.push(".")
+      elsif path.end_with?(SEPARATOR)
+        names.push("")
+      end
+    end
+    "#{abs ? SEPARATOR : ''}#{names.join(SEPARATOR)}"
   end
 
   def self.split_str(path)

@@ -1464,12 +1464,6 @@ static int sp_sock_read_answers_now(int fd) {
    for one that waits up to n tenths; -1 for a handle that is no such
    terminal. */
 static int sp_io_tty_poll_vtime(int fd) {
-/* the flag of a control list cut short; WASI's sockets carry none */
-#ifdef MSG_CTRUNC
-#define SP_MSG_CTRUNC MSG_CTRUNC
-#else
-#define SP_MSG_CTRUNC 0
-#endif
 #if defined(__wasi__) || defined(_WIN32)
   (void)fd; return -1;
 #else
@@ -6574,6 +6568,12 @@ static void sp_sock_msg_wait(sp_File *f, short events, double deadline, int *wai
   }
   sp_io_wait_deadline(f, events, deadline);
 }
+/* the flag of a control list cut short; WASI's sockets carry none */
+#ifdef MSG_CTRUNC
+#define SP_MSG_CTRUNC MSG_CTRUNC
+#else
+#define SP_MSG_CTRUNC 0
+#endif
 /* recvmsg(maxmesglen, flags, maxcontrollen) -> [message, sender Addrinfo,
    flags], or nil for a connection at its end. A negative length is nil's: it
    starts at 4096 bytes and, for a socket that keeps message boundaries,

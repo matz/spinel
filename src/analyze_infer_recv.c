@@ -1263,11 +1263,11 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          slots cannot hold: the literal is built as the general Array */
       if ((is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
           nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt) &&
-          !nt_argv_has_splat(nt, argv, argc) && !literal_shared_by_calls(nt, recv, id)) {
+          !nt_argv_has_splat(nt, argv, argc)) {
         int from = sp_streq(name, "insert") ? 1 : 0, to = sp_streq(name, "fill") ? 1 : argc;
         for (int i = from; i < to; i++) {
           TyKind at = infer_type(c, argv[i]);
-          if (at == TY_UNKNOWN || at == TY_NIL || at == ty_array_elem(rt)) continue;
+          if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
           comp_set_arr_want(c, recv, TY_POLY_ARRAY);
           *out = TY_POLY_ARRAY;
           return 1;

@@ -535,9 +535,9 @@ static sp_int fx_hook_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   if (!m || !a.v.p) return 0;
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_RbVal c = fx_invoke(m, a, 1, &b);
+  sp_RbVal c = fx_class_cmp_int(fx_invoke(m, a, 1, &b));
   *comparable = c.tag == SP_TAG_INT;
-  return *comparable ? (c.v.i > 0) - (c.v.i < 0) : 0;
+  return *comparable ? c.v.i : 0;
 }
 
 static sp_int fx_hook_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {

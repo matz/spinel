@@ -7036,13 +7036,15 @@ static int iter_proc_arg_name(const char *nm) {
 static int reduce_proc_arg_name(const char *nm) {
   return is_fallback_block_call(nm) || is_hash_merge_bang(nm) || is_hash_transform(nm) ||
          is_reduce_alias(nm) || is_sort_family(nm) || is_extrema_family(nm) || iter_proc_arg_name(nm) ||
-         (nm && sp_streq(nm, "to_h"));
+         (nm && (sp_streq(nm, "to_h") || sp_streq(nm, "match")));
 }
 int desugar_reduce_proc_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
   int *calls, ncalls = an_calls_named_if(c, reduce_proc_arg_name, n0, &calls);
+  /* (whether the program has a match of its own, in a reopened builtin and anywhere: asked once each) */
+  int match_reopened = -1, match_user = -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -7051,6 +7053,20 @@ int desugar_reduce_proc_arg(Compiler *c) {
     int conflict = nm && is_hash_merge_bang(nm);
     int xform = nm && is_hash_transform(nm);
     int iterp = iter_proc_arg_name(nm);
+    /* `re.match(s, &pr)`, and a boxed receiver's `match(&pr)`: a typed String's takes it already. Not
+       where the program defines a match of its own */
+    int matcher = 0;
+    int mblk = nm && sp_streq(nm, "match") ? nt_ref(nt, id, "block") : -1;
+    if (mblk >= 0 && nt_kind(nt, mblk) == NK_BlockArgumentNode) {
+      TyKind mrt = infer_type(c, nt_ref(nt, id, "receiver"));
+      if (mrt == TY_REGEX || mrt == TY_POLY) {
+        if (match_reopened < 0) match_reopened = cplan_builtin_reopened_defines(c, nm);
+        if (mrt == TY_POLY && match_user < 0) match_user = an_user_defines_or_reads(c, nm);
+        /* (a boxed String's block form drops a position: a call that may pass one is left as it is) */
+        int an = 0; const int *av = nt_call_args(nt, id, &an);
+        matcher = !match_reopened && (mrt == TY_REGEX || (!match_user && an == 1 && !nt_argv_has_splat(nt, av, an)));
+      }
+    }
     /* a Struct's or Data's to_h, whose emitter splices the block's body per member: `&pr` built no pair. Not
        where a class of the program defines to_h */
     int srec = 0;
@@ -7061,9 +7077,9 @@ int desugar_reduce_proc_arg(Compiler *c) {
       srec = sk >= 0 && sk < c->nclasses && c->classes[sk].is_struct && sn == 0 && !an_user_defines_or_reads(c, nm);
       if (!srec) continue;
     }
-    if (!nm || (!fallback && !conflict && !xform && !iterp && !srec && !is_reduce_alias(nm) && !is_sort_family(nm) &&
+    if (!nm || (!fallback && !conflict && !xform && !iterp && !matcher && !srec && !is_reduce_alias(nm) && !is_sort_family(nm) &&
                 !is_extrema_family(nm))) continue;
-    int arity = fallback ? 1 : conflict ? 3 : xform ? 1 : iterp ? 1 : 2;
+    int arity = fallback ? 1 : conflict ? 3 : xform ? 1 : iterp || matcher ? 1 : 2;
     if (nt_ref(nt, id, "receiver") < 0) continue;
     int blk = nt_ref(nt, id, "block");
     int reduce = is_reduce_alias(nm), own = 0;
@@ -7109,15 +7125,18 @@ int desugar_reduce_proc_arg(Compiler *c) {
     /* `&method(:m)` / `&Mod.method(:m)` written in place: building the
        Method has no effect, so calling it per element answers as the one
        CRuby builds once */
-    if (!simple && xform && exk == NK_CallNode && exty &&
+    int meth = xform || matcher || (iterp && is_scan_name(nm));
+    if (!simple && meth && exk == NK_CallNode && exty &&
         sp_streq(nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "", "method")) {
       int en; const int *eav = nt_call_args(nt, ex, &en);
       simple = en == 1 && eav && nt_kind(nt, eav[0]) == NK_SymbolNode && nt_ref(nt, ex, "block") < 0;
     }
     TyKind ext = simple ? infer_type(c, ex) : TY_UNKNOWN;
     /* a Method (`&method(:m)`, held in a local) calls the same way, for the
-       one-parameter transforms */
-    if (!(ext == TY_PROC || (xform && ext == TY_METHOD))) continue;
+       one-parameter transforms, scan and match */
+    if (!(ext == TY_PROC || (meth && ext == TY_METHOD))) continue;
+    /* (a Method held under a name may be nil, where scan without a block answers its Array: left as it is) */
+    if (iterp && ext == TY_METHOD && !(exk == NK_CallNode && exty && sp_streq(nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "", "method"))) continue;
     /* the method's own `&b` handed on is nil when its caller gave no block,
        and a comparator then compares by <=>: the forward keeps it. A fold
        takes the block below, and its blockless form where none was given */
@@ -7125,9 +7144,12 @@ int desugar_reduce_proc_arg(Compiler *c) {
       Scope *es = comp_scope_of(c, ex);
       const char *en = nt_str(nt, ex, "name");
       own = es && es->blk_param && en && sp_streq(es->blk_param, en);
-      if (own && !reduce && !iterp && !srec) continue;
+      if (own && !reduce && !iterp && !matcher && !srec) continue;
+      /* (a boxed receiver's match keeps the method's own `&b` as it is: the block form types the call MatchData,
+         which the blockless arm's boxed answer does not fit) */
+      if (own && matcher && infer_type(c, nt_ref(nt, id, "receiver")) == TY_POLY) continue;
       /* (a lambda's or a block's `&b` is no method's: it may be nil, and nothing branches on it) */
-      if (!own && (iterp || srec) && es && en) {
+      if (!own && (iterp || matcher || srec) && es && en) {
         LocalVar *blv = scope_local_intern(es, en);
         if (blv && blv->is_block_param) continue;
       }

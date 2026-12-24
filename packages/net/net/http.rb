@@ -1244,6 +1244,7 @@ module Net
       http.open_timeout = open_timeout
       http.read_timeout = read_timeout
       http.write_timeout = write_timeout
+      return http.start unless block_given?
       http.start { |h| yield h }
     end
 

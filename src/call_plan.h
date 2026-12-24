@@ -2676,6 +2676,9 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis);
    (attr_*, a Struct member), a visibility the chain declares below Object
    (`public :top`), or a method_missing? 0 for Object itself. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name);
+/* May call id of name on a value of type rt run a program's method of Numeric: on an Integer or a Float, and on a
+   Rational or a Complex whose class neither defines nor undefines the name, where the method is open to the call? */
+int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name);
 /* The method an explicit-receiver call id reaches, when it is the
    program's method at the roots (cplan_root_method, from the receiver's
    builtin class) and it, or a builtin's own method found ahead of it, is

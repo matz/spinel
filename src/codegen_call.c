@@ -33468,6 +33468,25 @@ static int emit_arms_recv_checked(Compiler *c, int id, Buf *b, const NodeTable *
   free(mb.p);
   return 1;
 }
+/* `3&.zz?`: a receiver that is never nil has no guard, and a method of the program's whose value has no C nil (true,
+   a Symbol, a Rational) is called under its own type and boxed for the call's slot */
+static int emit_never_nil_safe_nav(Compiler *c, int id, Buf *b) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !nt_safe_nav(c->nt, id) || g_cg.arm.sn_skip == id || repr_of(c, id).kind != RK_BOXED ||
+      repr_of(c, recv).kind == RK_BOXED || sn_guard_pending(c, id)) return 0;
+  int mi = cplan_user(c, id).mi;
+  TyKind nat = mi >= 0 ? repr_method_ret_ty(&c->scopes[mi]) : TY_UNKNOWN;
+  if (ty_is_untyped(nat) || ty_is_nil_or_void(nat) || an_ty_holds_nil(nat)) return 0;
+  int sv_skip = g_cg.arm.sn_skip; g_cg.arm.sn_skip = id;
+  int vw = view_push(c, id, nat);
+  Buf val; memset(&val, 0, sizeof val);
+  emit_expr(c, id, &val);
+  view_pop(c, vw);
+  g_cg.arm.sn_skip = sv_skip;
+  emit_boxed_text(c, nat, val.p ? val.p : "", b);
+  free(val.p);
+  return 1;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -33540,6 +33559,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     }
   }
   if (emit_private_enum_index(c, id, b)) return;
+  if (emit_never_nil_safe_nav(c, id, b)) return;
   /* A reopening owns the name ahead of the builtin arms. */
   CplanReopenArm arm = cplan_reopen_arm(c, id);
   /* (under a boxed dispatch's handle face the receiver is typed for the builtin's own arm) */

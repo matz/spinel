@@ -12161,8 +12161,8 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
       int oc_mi = cplan_core_method(c, id, CORE_HASH, name);
       if (oc_mi >= 0) { *out = c->scopes[oc_mi].ret; return 1; }
     }
-    /* Numeric reopening: integers and floats */
-    if (ty_is_numeric(rt)) {
+    /* Numeric reopening: numbers */
+    if (cplan_numeric_reach(c, id, rt, name)) {
       int oc_mi = cplan_core_method(c, id, CORE_NUMERIC, name);
       if (oc_mi >= 0) { *out = c->scopes[oc_mi].ret; return 1; }
     }

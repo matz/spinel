@@ -2278,7 +2278,9 @@ int emit_op_string_insert(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  if (!bytesplice_form_ok(c, argv, argc)) return 0;
+  /* (four, which CRuby takes in no form: its ArgumentError where the splice would run, after the operands) */
+  int four = argc == 4 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
+  if (!four && !bytesplice_form_ok(c, argv, argc)) return 0;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   /* (a held boxed operand is bound too: the conversions below read the
      node, and must read the value its hold kept, not run it again. Every
@@ -2300,7 +2302,8 @@ int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
   ConvHold *hold0 = g_conv.hold;
   g_conv.hold = NULL;
   buf_puts(b, " (void)");
-  emit_bytesplice_in_place(c, argv, argc, rs, h, b);
+  if (four) buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 4, expected 2, 3, or 5)\")");
+  else emit_bytesplice_in_place(c, argv, argc, rs, h, b);
   buf_puts(b, ";");
   g_conv.hold = hold0;
   str_mut_self_answer(c, x, t, b);

@@ -8935,6 +8935,11 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
   /* A match is a new mutable String, with the needle's encoding. */
   if (sp_rbval_is_string(v))
     return sp_box_nullable_obj(sp_str_slice_key(sp_rbval_string_bytes(v), key), SP_BUILTIN_STRBUF);
+  /* (a Symbol's, read in its name, as Symbol#[] is the name's: it was nil) */
+  if (v.tag == SP_TAG_SYM) {
+    sp_String *nm = sp_sym_to_s_new((sp_sym)v.v.i); SP_GC_ROOT(nm);
+    return sp_box_nullable_obj(sp_str_slice_key(sp_strbuf_read(nm), key), SP_BUILTIN_STRBUF);
+  }
   if (sp_poly_is_call_aref(v)) {
     SP_GC_ROOT_RBVAL(v);
     return sp_poly_call_aref(v, sp_box_str_new(key));
@@ -11725,6 +11730,10 @@ sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) { v = sp_arr_r
 sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT(ops);
+  /* (a receiver that is no Array, a Hash's, a Range's, a Set's or a Struct's Enumerable#zip, walks its
+     items: its Array length was 0, and the zip answered []) */
+  a = sp_arr_res(a);
+  if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) a = sp_box_poly_array(sp_poly_arr_recv(a, "zip"));
   /* Convert each operand once: sp_zip_arg raises CRuby's TypeError for one
      that answers no :each, and every row reads the conversion again. */
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
@@ -20351,8 +20360,9 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
      object with #to_a -- exactly what sp_poly_arr_recv already walks. */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR)
     return sp_Enumerator_to_a((sp_Enumerator *)v.v.p);
+  /* (its members: an Array's copy of it was empty, a column of nils) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE)
-    return sp_poly_to_poly_array(v);
+    return sp_enum_items_from(v);
   /* (the value kinds have no each: a Rational, a Complex, a Time) */
   if (v.tag == SP_TAG_OBJ && (!sp_rbval_is_string(v) || sp_poly_is_str_subclass(v)) &&
       v.cls_id != SP_BUILTIN_RATIONAL && v.cls_id != SP_BUILTIN_BIG_RATIONAL &&
@@ -23393,6 +23403,13 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
         sp_PolyArray_push(hp, sp_penum_call2(blk, k, v));
       }
       return sp_poly_to_h_val(sp_box_obj(hp, SP_BUILTIN_POLY_ARRAY));
+    }
+    /* (a Struct's or Data's yields each member and its value, as the written block's form does: it was read as
+       its values, one each) */
+    if (recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_obj_to_h_fn) {
+      SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
+      sp_RbVal h = sp_obj_to_h_fn(recv);
+      if (h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id)) return sp_poly_to_h_blk(recv, blk);
     }
     sp_RbVal pairs = sp_poly_enum_proc_add(recv, SP_PENUM_MAP, blk, add);
     SP_GC_ROOT_RBVAL(pairs);

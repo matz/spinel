@@ -13137,7 +13137,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
       for (int j = 0; cv && j < cn; j++) {
         if (cv[j] < 0) continue;
         TyKind cat = infer_type(c, cv[j]);
-        if (cat != TY_SYMBOL && cat != TY_UNKNOWN) keep = 1;
+        if (cat != TY_SYMBOL) keep = 1;   /* (an operand not typed yet may be a box too) */
       }
       if (keep) continue;
     }
@@ -42683,6 +42683,8 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "ljust", 1, 2, 0 }, { "rjust", 1, 2, 0 }, { "center", 1, 2, 0 },
     { "to_s", 0, 1, 0 },
     { "slice", 1, 2, 2 }, { "byteslice", 1, 2, 0 }, { "rotate", 0, 1, 0 },
+    /* (CRuby takes 2, 3 or 5: its table records no maximum for the gap) */
+    { "bytesplice", 2, 5, 0 },
     { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 },
     { "pop", 0, 1, 0 }, { "shift", 0, 1, 0 }, { "round", 0, 1, 0 },
     { "floor", 0, 1, 0 }, { "ceil", 0, 1, 0 }, { "truncate", 0, 1, 0 },
@@ -42799,9 +42801,6 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     if (hi) *hi = h;
     return 1;
   }
-  /* (between?'s arms compare the receiver with the elements' boxes as
-     integers, which the C build rejects: it keeps its splat call) */
-  if (sp_streq(name, "between?")) return 0;
   /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
      `m.call { }` of a Method of reduce taking none) */
   if (!builtin_name_arity_span(name, splat_bam_block(nt, nt_ref(nt, id, "block")), &l, &h) || h < 0 || h > l + 3) return 0;

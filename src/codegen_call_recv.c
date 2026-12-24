@@ -960,8 +960,9 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     /* A Complex, a Rational or a Time responds to no :each either, and
        its class is settled: CRuby's TypeError, named as the object arm
        above names it. Read as an array, its struct stopped the C build;
-       boxed into sp_zip_arg, the send of :each answered NoMethodError. */
-    if (at[j] == TY_COMPLEX || at[j] == TY_RATIONAL || at[j] == TY_TIME) {
+       boxed into sp_zip_arg, the send of :each answered NoMethodError.
+       So does a Regexp or a Proc, whose pointer was taken for an Array's. */
+    if (at[j] == TY_COMPLEX || at[j] == TY_RATIONAL || at[j] == TY_TIME || at[j] == TY_REGEX || at[j] == TY_PROC) {
       buf_printf(b, " sp_PolyArray *_t%d = ({ (void)(", tb[j]); emit_expr_for_effect(c, argv[j], b);
       buf_printf(b, "); sp_raise_cls(\"TypeError\", \"wrong argument type %s (must respond to :each)\"); (sp_PolyArray *)0; });",
                  conv_builtin_class_name(at[j]));
@@ -4982,7 +4983,7 @@ static int sub_bang_reenters(Compiler *c, int id, int recv, int argc, const int 
    run before the others convert is held, and bound to its hold, by the
    caller (emit_op_string_bytesplice). */
 /* The call shapes emit_bytesplice_in_place takes: two, three and five
-   arguments. Four stays the NoMethodError it was. */
+   arguments (four is ArgumentError, emit_op_string_bytesplice). */
 /* (range, str) and (range, str, str_range) with an operand whose kind is
    known only at run time, a Range read out of a mixed value, or with one
    that is no Range: the form is chosen and checked when it runs

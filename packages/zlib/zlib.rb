@@ -62,10 +62,23 @@ module Zlib
   class MemError < Error; end
   class BufError < Error; end
   class VersionError < Error; end
-  class GzipFile < Error
+
+  # What GzipReader and GzipWriter are. Like ZStream it is not made itself.
+  class GzipFile
     # CRuby's error for a gzip stream used out of order (a header field set
     # after the header went out, a closed stream)
     class Error < Zlib::Error; end
+
+    def initialize(*)
+      raise TypeError, "allocator undefined for #{self.class}"
+    end
+  end
+
+  # What Inflate and Deflate are.
+  class ZStream
+    def initialize(*)
+      raise TypeError, "allocator undefined for #{self.class}"
+    end
   end
 
   # the OS a gzip header names (CRuby's Zlib::OS_CODE on Unix)
@@ -231,7 +244,7 @@ module Zlib
   # and keeps what the C side needs to go on: the input of the block being
   # read, where in it the last piece stopped, and the last 32K of output,
   # which is as far back as a match reaches.
-  class Inflate
+  class Inflate < ZStream
     WINDOW = 32768
 
     # With a block, the output goes to the block and the call answers nil,
@@ -636,7 +649,7 @@ module Zlib
   # what CRuby holds in its output buffer: what #<< and #params wrote
   # (answered by the next call), and with a block what has not filled the
   # buffer yet.
-  class Deflate
+  class Deflate < ZStream
     def self.deflate(str, level = Zlib::DEFAULT_COMPRESSION)
       out = Zlib.raw_deflate(str, level, Zlib::MAX_WBITS)
       return out unless block_given?
@@ -927,7 +940,9 @@ module Zlib
   # GzipReader / GzipWriter over a whole file. CRuby's take an IO; these take
   # a path or an IO, because the block form on a path is what nearly every
   # caller writes and the IO form is one read away.
-  class GzipReader
+  class GzipReader < GzipFile
+    include Enumerable
+
     # The block's value is carried in a local rather than left as the value of
     # `begin ... ensure ... end`. Both are the same Ruby; the second form is
     # one spinel gets wrong today -- a yielding method whose TAIL is a begin/
@@ -1294,7 +1309,7 @@ module Zlib
     end
   end
 
-  class GzipWriter
+  class GzipWriter < GzipFile
     def self.open(path, level = Zlib::DEFAULT_COMPRESSION)
       w = new(File.open(path.to_s, "wb"), level)
       return w unless block_given?

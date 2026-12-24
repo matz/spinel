@@ -24282,7 +24282,7 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
 }
 /* The operators a reopened builtin exception class answers from the table */
 static const char *const *exc_reopen_ops(void) {
-  static const char *const ops[] = { "==", "===", NULL };
+  static const char *const ops[] = { "==", "!=", "===", NULL };
   return ops;
 }
 static int class_has_exc_reopen_op(Compiler *c, int k, const char *op) {

@@ -31320,13 +31320,19 @@ TyKind ewo_memo_elem_type(Compiler *c, int callid) {
    the AST can see (the runtime meta carries no maximum). -1: unlimited (a
    rest), unknown (untraceable, keywords), or already fixed (the runtime
    validates a non-negative target arity by itself). */
+/* Is body the wrapper a builtin's Method calls through (`__bam_N(receiver, ...)`)? Its parameters count the
+   receiver too, so a curry of it reads the count off the Method's Proc at run time. */
+static int curry_base_is_wrapper(Compiler *c, int body) {
+  Scope *s = body >= 0 ? comp_scope_of(c, body) : NULL;
+  return s && s->name && strncmp(s->name, "__bam_", 6) == 0;
+}
 int curry_count_max(Compiler *c, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = -1, pn = -1;
   /* the walker's return demands a body; the max only needs the params, and
      an empty lambda (`->(x, y = 2) { }`) has params but no body */
   (void)fwd_callable_def(c, recv, &body, &pn);
-  if (pn < 0) return -1;
+  if (pn < 0 || curry_base_is_wrapper(c, body)) return -1;
   if (nt_ref(nt, pn, "rest") >= 0) return -1;
   /* CRuby's max counts the whole keyword hash -- required, optional or
      **rest -- as one more slot */
@@ -31343,7 +31349,7 @@ int curry_count_max(Compiler *c, int recv) {
 static int curry_proc_base(Compiler *c, int recv, int *arity, TyKind *ret) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = -1, pn = -1;
-  if (!fwd_callable_def(c, recv, &body, &pn)) return 0;
+  if (!fwd_callable_def(c, recv, &body, &pn) || curry_base_is_wrapper(c, body)) return 0;
   /* CRuby's curry completes at the MIN arity, which counts trailing posts
      (`->(a, *r, z)`: 2) and required keywords (`->(a, b:)`: 2) alongside the
      leading requireds -- an undercount realized the curry early, calling the

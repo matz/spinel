@@ -2245,10 +2245,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      receiver, where no user class owns or reads the name. */
   if (recv >= 0 && rt == TY_POLY && !has_blk && !UDR()) {
     if (argc == 0 && (sp_streq(name, "subclasses") || sp_streq(name, "allocate") ||
-                      sp_streq(name, "keyword_init?"))) {
+                      sp_streq(name, "keyword_init?") || sp_streq(name, "singleton_class?"))) {
       int ncc = 0;
       comp_cmethod_candidates(c, name, &ncc);
-      if (ncc == 0) { *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : TY_POLY; return 1; }
+      if (ncc == 0) {
+        *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : sp_streq(name, "singleton_class?") ? TY_BOOL : TY_POLY;
+        return 1;
+      }
     }
     if (argc == 1 && is_casecmp_family(name)) { *out = TY_POLY; return 1; }
     /* promote mode: a String's #to_i, #hex or #oct past sp_int is a Bignum,

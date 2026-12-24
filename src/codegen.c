@@ -7690,7 +7690,10 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
   const char *unused = (s->class_id >= 0 && !s->is_cmethod &&
                         !c->classes[s->class_id].instantiated)
                        ? "SP_UNUSED " : "";
-  const char *ihint = form == ROOT_CONTEXT_ENTRY ? "inline SP_ALWAYS_INLINE "
+  /* (a held UnboundMethod is told by its function's address, which an inline function has one of per file of a split
+     build: it is written once) */
+  const char *ihint = cplan_fn_compared(c, (int)(s - c->scopes)) ? ""
+                    : form == ROOT_CONTEXT_ENTRY ? "inline SP_ALWAYS_INLINE "
                     : s->is_ext_entry ? ""   /* exported: no inline linkage */
                     : method_noinline_sjlj(c, s) ? "SP_NOINLINE "
                     : method_inline_force(c, s) ? "inline SP_ALWAYS_INLINE "

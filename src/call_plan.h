@@ -3288,6 +3288,7 @@ int cplan_singleton_bind_targets(Compiler *c, const CallPlan *p, CplanHeldMethod
 int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);
 const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n);
+int cplan_fn_compared(const Compiler *c, int mi);   /* a held UnboundMethod is told by mi's function: one definition */
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an
    instance method (ie_receiverless_self_class), or a receiver held as an object pointer (repr_of: RK_PTR); the
    class its type names where nothing inherits from it, else, with *read, the class read from the head of the object

@@ -25866,7 +25866,7 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
           *changed |= bind_held_params(c, id, targets[k], args + 1, n - 1, narm > 1 || *ncaptures > 1);
         free(targets);
       }
-      else if (c->scopes[mi].class_id >= 0 && !c->scopes[mi].is_cmethod)
+      else if (c->scopes[mi].class_id >= 0 && (!c->scopes[mi].is_cmethod || an_singleton_bind_shared(c, &c->scopes[mi])))
         *changed |= bind_held_params(c, id, mi, args + 1, n - 1, uncertain);
     }
     return 1;

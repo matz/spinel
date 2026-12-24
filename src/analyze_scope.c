@@ -19790,8 +19790,17 @@ static int struct_aset_forwards_super(Compiler *c, int k) {
     else if (kk == NK_SuperNode) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       if (nt_ref(nt, id, "block") >= 0 || an != 2) { ok = 0; continue; }
-      for (int j = 0; j < 2 && ok; j++)
-        if (nt_kind(nt, av[j]) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, av[j], "name"), ms->pnames[j])) ok = 0;
+      /* (a parenthesized argument answers its last statement, `super((log; k), v)`: the body writes neither
+         parameter, as above) */
+      for (int j = 0; j < 2 && ok; j++) {
+        int a = av[j];
+        for (int d = 0; d < 8 && nt_kind(nt, a) == NK_ParenthesesNode; d++) {
+          int pb = nt_ref(nt, a, "body"), pn = 0;
+          const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+          a = pn > 0 ? pv[pn - 1] : -1;
+        }
+        if (a < 0 || nt_kind(nt, a) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, a, "name"), ms->pnames[j])) ok = 0;
+      }
       sup = 1;
     }
   }

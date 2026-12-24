@@ -1,0 +1,2 @@
+#<struct Y n=:sym, m="str">
+[:n, :sym, 1, "str"]

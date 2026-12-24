@@ -24116,7 +24116,6 @@ static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int 
   mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
   m = &c->scopes[mi];
-  if (!str_reopen && !(bcase && sp_streq(c->classes[k].name, "MatchData")) && m->nparams < 1) return -1;
   int api = arm_arg_param(c, m);
   if (api >= 0) {
     char argbuf[160], gb[96];

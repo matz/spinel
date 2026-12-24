@@ -6130,7 +6130,15 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                       " && sp_bm_poly_abi_ok((sp_BoundMethod *)_t%d.v.p, %d) ? (((sp_BoundMethod *)_t%d.v.p)->recv_bound ? ", t, t, t, argc, t);
       else {
         buf_printf(b, "(_t%d.cls_id == SP_BUILTIN_METHOD && ", t);
-        if (method_ok) emit_bm_legacy_ok(b, t, argc, method_sig);
+        if (method_ok) {
+          emit_bm_legacy_ok(b, t, argc, method_sig);
+          /* An Integer argument that may be nil is held boxed, and the slot
+             has no nil: the cast handed the target 0. Its nil goes to the
+             callable helper below, whose thunk reads the boxed argument. */
+          for (int k = 0; aptmp && aptys && k < argc; k++)
+            if (aptys[k] == TY_POLY && repr_as_ty(c, argv[k]) == TY_INT)
+              buf_printf(b, " && _t%d.tag == SP_TAG_INT", aptmp[k]);
+        }
         else buf_puts(b, "0");
         buf_printf(b, " ? (((sp_BoundMethod *)_t%d.v.p)->recv_bound ? ", t);
       }

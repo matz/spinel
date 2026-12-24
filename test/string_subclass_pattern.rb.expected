@@ -1,0 +1,27 @@
+["x", "y", "z"]
+["x", "y.z"]
+["x", "y", "z"]
+["x", "y.z"]
+TypeError: wrong argument type Plain (expected Regexp)
+[".", "."]
+#<MatchData "x">
+false
+["x", ".", "y.z"]
+["x.y", ".", "z"]
+"x-y.z"
+"x-y-z"
+"x-y-z"
+"x-y.z"
+["x", "y.z"]
+["x", ".", "y", " ", "z", ".", ""]
+["x", ".", "y", " ", "z", "."]
+["x.y z."]
+["x", ".y z."]
+["x", "y z", ""]
+["x", "y z"]
+["x.y z."]
+["x", "y z."]
+["x.y", "z."]
+["x.y", "z."]
+["x.y z."]
+["x.y", "z."]

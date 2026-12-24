@@ -30,6 +30,9 @@ static const char *fx_gvar_canon(const char *name) {
   if (FX_IS("$PROGRAM_NAME")) return "$0";
   if (FX_IS("$:") || FX_IS("$-I")) return "$LOAD_PATH";
   if (FX_IS("$\"")) return "$LOADED_FEATURES";
+  if (FX_IS("$>")) return "$stdout";
+  if (FX_IS("$-0")) return "$/";
+  if (FX_IS("$-F")) return "$;";
   if (L.ngvar_aliases) {
     sp_sym s = sp_sym_intern(name);
     for (int i = 0; i < L.ngvar_aliases; i++)
@@ -101,6 +104,8 @@ static sp_RbVal fx_gvar_get(const char *name) {
   if (FX_IS("$$")) return sp_box_int((sp_int)getpid());
   if (FX_IS("$0")) return fx_new_string((const uint8_t *)L.path, strlen(L.path));
   if (FX_IS("$LOAD_PATH")) return sp_box_nullable_obj((void *)sp_get_load_path(), SP_BUILTIN_STR_ARRAY);
+  sp_RbVal argv;
+  if (FX_IS("$*") && fx_const_lookup(L.object, sp_sym_intern("ARGV"), &argv)) return argv;
   if (FX_IS("$LOADED_FEATURES"))
     return sp_box_nullable_obj((void *)sp_get_loaded_features(), SP_BUILTIN_STR_ARRAY);
   if (FX_IS("$VERBOSE") || FX_IS("$DEBUG")) return sp_box_bool(0);
@@ -137,7 +142,7 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
   if (FX_IS("$?") || FX_IS("$$") || FX_IS("$LOAD_PATH") || FX_IS("$LOADED_FEATURES"))
     sp_raise_cls("NameError", sp_sprintf("%s is a read-only variable", given));
   if ((FX_IS("$stdout") || FX_IS("$stderr")) && !fx_gvar_writable(v))
-    sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", name,
+    sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", given,
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
   sp_sym s = sp_sym_intern(name);

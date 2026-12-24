@@ -1705,8 +1705,12 @@ module Psych
         text = obj.nan? ? ".nan" : obj.infinite? ? (obj > 0 ? ".inf" : "-.inf") : obj.to_s
         emit_scalar(text, "plain", simple_key)
       elsif obj.is_a?(Symbol)
-        raise NotImplementedError, "an empty Symbol is not supported in Spinel's psych dump" if obj.to_s.empty?
-        emit_scalar(":#{obj}", "plain", simple_key)
+        if obj.to_s.empty?
+          write_indicator("!ruby/symbol", true, false, false)
+          emit_scalar("", "plain", simple_key)
+        else
+          emit_scalar(":#{obj}", "plain", simple_key)
+        end
       elsif obj.is_a?(String)
         string_node(obj, simple_key)
       else
@@ -1716,7 +1720,11 @@ module Psych
 
     def string_node(o, simple_key)
       style = "plain"
-      if o.match?(/\n(?!\Z)/)
+      if o.encoding == Encoding::BINARY && !o.ascii_only?
+        write_indicator("!binary", true, false, false)
+        emit_scalar([o].pack("m0"), "|", simple_key)
+        return
+      elsif o.match?(/\n(?!\Z)/)
         style = "|"
       elsif o == "<<"
         write_indicator("!!str", true, false, false)
@@ -1763,10 +1771,12 @@ module Psych
       c.nil? || c == " " || c == "\t" || break_char?(c)
     end
 
+    # libyaml's IS_PRINTABLE, which stops at U+FFFD: a character past it (an
+    # emoji) is escaped.
     def printable?(c)
       o = c.ord
       o == 0x0A || (o >= 0x20 && o <= 0x7E) || o == 0x85 || (o >= 0xA0 && o <= 0xD7FF) ||
-        (o >= 0xE000 && o <= 0xFFFD && o != 0xFEFF) || (o >= 0x10000 && o <= 0x10FFFF)
+        (o >= 0xE000 && o <= 0xFFFD && o != 0xFEFF)
     end
 
     # yaml_emitter_analyze_scalar

@@ -277,7 +277,7 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 3);
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]);
         const char *key = text(c, site, av[1]);
-        if (kind < 0 || kind > 7 || argc < 0 || (kind >= 6 && argc != 1))
+        if (kind == 9 ? argc != 0 : (kind < 0 || kind > 7 || argc < 0 || (kind >= 6 && argc != 1)))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
@@ -286,7 +286,10 @@ void desugar_cext_decls(Compiler *c) {
         if (kind == 5 || kind == 7) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
         buf_puts(&b, ", &block)\n__cext_box(block)\n__cext_box(");
-        if (kind == 5) {
+        if (kind == 9) {
+          /* A blank instance, with no arguments or forwarded block. */
+          buf_puts(&b, "r.allocate");
+        } else if (kind == 5) {
           /* An ID the extension computed from a Symbol: sent as Ruby sends a
            * computed name, over the methods the program defines. */
           buf_puts(&b, "r.__send__(name");
@@ -559,7 +562,14 @@ static void emit_missing_cext_send(Compiler *c, Buf *b) {
  * the boxed external ABI to their permanently boxed parameters. */
 void emit_cext_dispatch(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
+  /* rb_obj_alloc uses the Class allocation primitive even when the class
+     overrides .allocate. The stub above keeps the possible layouts live. */
+  int alloc = 0;
+  for (int i = 0; i < c->n_cext_stubs; i++)
+    if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
+  if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
   buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
+  if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
   /* Literal names first; a computed name the literal table does not hold
    * then goes to the send of its arity. */
   for (int computed = 0; computed < 2; computed++)
@@ -568,7 +578,7 @@ void emit_cext_dispatch(Compiler *c, Buf *b) {
     int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
     if (idx < 0) continue;
     CextStub *stub = &c->cext_stubs[idx];
-    if (stub->kind == 7 || (stub->kind == 5) != computed) continue;
+    if (stub->kind == 9 || stub->kind == 7 || (stub->kind == 5) != computed) continue;
     if (computed) buf_printf(b, "if (kind == 0 && argc == %d) return ", stub->argc);
     else {
       buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);

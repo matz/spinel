@@ -20518,26 +20518,31 @@ static int oa_comparator_block(Compiler *c, int blk) {
    any other block takes the element as one plain parameter, or
    none, and is not a block whose parameters desugar_builtin_iter_block_shapes
    lowered; 0 for any other call. */
+static int oa_filter_name_kind(const char *nm) {
+  if (!nm) return 0;
+  if (sp_streq(nm, "sort!") || is_select_reject_bang(nm) || sp_streq(nm, "delete_if") ||
+      sp_streq(nm, "keep_if") || sp_streq(nm, "sort_by!")) return 1;
+  if (sp_streq(nm, "sort") || is_select_alias(nm) || sp_streq(nm, "reject") ||
+      sp_streq(nm, "sort_by")) return 2;
+  return 0;
+}
 static int oa_filter_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
+  int kind = oa_filter_name_kind(nm);
+  if (!kind) return 0;
   int blk = nt_ref(nt, id, "block");
   int args = nt_ref(nt, id, "arguments"), argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
-  if (!nm || argc != 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  if (argc != 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   if (nt_int(nt, blk, "bs_lowered", 0)) return 0;
   /* a comparator takes the two elements it orders, each a plain parameter:
      sort answers a new array of them, sort! the array itself */
-  if (is_sort_family(nm)) {
-    if (!oa_comparator_block(c, blk)) return 0;
-    return sp_streq(nm, "sort!") ? 1 : 2;
-  }
+  if (is_sort_family(nm))
+    return oa_comparator_block(c, blk) ? kind : 0;
   if (block_param_name(c, blk, 1) || block_param_is_multi(c, blk, 0) || block_opt_name(c, blk, 0) ||
       block_post_name(c, blk, 0) || block_keyword_name(c, blk, 0) || block_rest_marker(c, blk)) return 0;
-  if (is_select_reject_bang(nm) || sp_streq(nm, "delete_if") || sp_streq(nm, "keep_if") ||
-      sp_streq(nm, "sort_by!")) return 1;
-  if (is_select_alias(nm) || sp_streq(nm, "reject") || sp_streq(nm, "sort_by")) return 2;
-  return 0;
+  return kind;
 }
 /* narrow_object_arrays' last arm for a call on slot S: a filter claims its
    receiver recv, and any other call answers 0, which kills the slot. The
@@ -23555,79 +23560,228 @@ static int narrowed_local_other_writes_fit(Compiler *c, int s, const LocalVar *l
    the rounds had already passed it by, and `row.each(&h)` stayed in a form
    no emitter takes for a typed row. */
 static int walk_row_kind(TyKind t) { return ty_is_num_array(t); }
+static void nwbp_mark_block_bad(Compiler *c, int blk, Scope *bs, int s,
+                                const int *off, const char *cand_lv, char *bad) {
+  for (int pi = 0; ; pi++) {
+    const char *nm = block_param_name(c, blk, pi);
+    if (!nm) break;
+    LocalVar *lv = scope_local(bs, nm);
+    if (!lv || lv->owner != bs->idx) continue;
+    int gi = off[s] + (int)(lv - bs->locals);
+    if (gi >= off[s] && gi < off[s + 1] && cand_lv[gi]) bad[gi] = 1;
+  }
+}
+static void nwbp_visit_block(Compiler *c, int id, int blk, Scope *bs, int s,
+                             const int *off, const char *cand_lv, TyKind *elem, char *bad,
+                             char *has_elem_sc, int *any_elem) {
+  const NodeTable *nt = c->nt;
+  int gis[8];
+  int np = 0, any_live = 0;
+  for (; ; np++) {
+    const char *nm = block_param_name(c, blk, np);
+    if (!nm) break;
+    LocalVar *lv = scope_local(bs, nm);
+    int gi = -1;
+    if (lv && lv->owner == bs->idx) {
+      int t = off[s] + (int)(lv - bs->locals);
+      if (t >= off[s] && t < off[s + 1] && cand_lv[t] && !bad[t]) { gi = t; any_live = 1; }
+    }
+    if (np < 8) gis[np] = gi;
+  }
+  if (!any_live) return;
+  NodeKind k = nt_kind(nt, id);
+  const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int is_each = cn && is_each_walk_or_with_index(cn);
+  int is_walk_nm = is_each || (cn && (is_map_alias(cn) || oa_filter_call(c, id)));
+  int is_fold_nm = cn && is_reduce_alias(cn);
+  int is_zip_nm = cn && is_zip_name(cn);
+  int walk = 0, fold = 0, zip = 0;
+  TyKind rt = TY_UNKNOWN, zt = TY_UNKNOWN;
+  if (blk != id && (is_walk_nm || is_fold_nm || is_zip_nm)) {
+    int recv = nt_ref(nt, id, "receiver");
+    int ca = nt_ref(nt, id, "arguments");
+    int cac = 0;
+    const int *cav = ca >= 0 ? nt_arr(nt, ca, "arguments", &cac) : NULL;
+    int may_walk = is_walk_nm && ca < 0 &&
+                   (np == 1 || (np == 2 && sp_streq(cn, "each_with_index"))) &&
+                   !block_param_is_multi(c, blk, 0);
+    int may_fold = is_fold_nm && cac <= 1 && np == 2 &&
+                   !block_param_is_multi(c, blk, 0) && !block_param_is_multi(c, blk, 1);
+    int may_zip = is_zip_nm && cac == 1 && cav && np == 2 &&
+                  !block_param_is_multi(c, blk, 0) && !block_param_is_multi(c, blk, 1);
+    if (recv >= 0 && (may_walk || may_fold || may_zip)) {
+      int bp = nt_ref(nt, blk, "parameters"), pn = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+      int extra = 0;
+      if (pn >= 0) {
+        static const char *const more[] = { "optionals", "posts", "keywords", NULL };
+        for (int m = 0; more[m]; m++) { int mn = 0; nt_arr(nt, pn, more[m], &mn); extra |= mn > 0; }
+        extra |= nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0;
+      }
+      if (!extra) {
+        rt = infer_type(c, recv);
+        int table = is_each && (rt == TY_INT_ARRAY_ARRAY || rt == TY_FLOAT_ARRAY_ARRAY);
+        walk = may_walk && (ty_is_obj_array(rt) || table);
+        fold = may_fold && ty_is_obj_array(rt);
+        /* a zip with one operand binds the receiver's element first and the
+           operand's second (nil past a shorter operand's end), each pinned
+           where its side is an object array. Only Array#zip, on a typed Array
+           the program leaves as it is: a zip of the program's own may yield
+           anything into either parameter. */
+        if (may_zip && (ty_is_array(rt) || ty_is_obj_array(rt)) && !cplan_builtin_overridden(c, "Array", cn)) {
+          zt = infer_type(c, cav[0]);
+          zip = ty_is_obj_array(rt) || ty_is_obj_array(zt);
+        }
+      }
+    }
+  }
+  for (int pi = 0; pi < np; pi++) {
+    int gi = -1;
+    if (pi < 8) gi = gis[pi];
+    else {
+      const char *nm = block_param_name(c, blk, pi);
+      LocalVar *lv = nm ? scope_local(bs, nm) : NULL;
+      if (lv && lv->owner == bs->idx) {
+        int t = off[s] + (int)(lv - bs->locals);
+        if (t >= off[s] && t < off[s + 1] && cand_lv[t] && !bad[t]) gi = t;
+      }
+    }
+    if (gi < 0 || bad[gi]) continue;
+    TyKind side = zip ? (pi == 0 ? rt : zt) : rt;
+    if (!((walk && pi == 0) || (fold && pi == 1) || (zip && pi < 2 && ty_is_obj_array(side)))) { bad[gi] = 1; continue; }
+    TyKind ec = ty_array_elem(side);
+    if (elem[gi] == TY_UNKNOWN) {
+      elem[gi] = ec;
+      if (ty_is_object(ec) || walk_row_kind(ec)) { has_elem_sc[s] = 1; *any_elem = 1; }
+    }
+    else if (elem[gi] != ec) bad[gi] = 1;
+  }
+}
+static int nwbp_is_cand(const LocalVar *lv) {
+  return lv->is_block_param && !lv->rbs_seeded &&
+         (lv->type == TY_POLY || ty_is_object(lv->oa_pin) || walk_row_kind(lv->oa_pin));
+}
 static int narrow_walk_block_params(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int ns = c->nscopes, total = 0;
-  int *off = (int *)malloc(sizeof(int) * (size_t)(ns + 1));
-  if (!off) return 0;
-  for (int s = 0; s < ns; s++) { off[s] = total; total += c->scopes[s].nlocals; }
+  int ns = c->nscopes, total = 0, any_cand = 0;
+  int *off = (int *)sp_xmalloc(sizeof(int) * (size_t)(ns + 1));
+  char *cand_sc = (char *)sp_xcalloc((size_t)(ns ? ns : 1), 1);
+  for (int s = 0; s < ns; s++) {
+    off[s] = total;
+    const Scope *sc = &c->scopes[s];
+    total += sc->nlocals;
+    for (int li = 0; li < sc->nlocals; li++) {
+      if (nwbp_is_cand(&sc->locals[li])) {
+        cand_sc[s] = 1;
+        any_cand = 1;
+        break;
+      }
+    }
+  }
   off[ns] = total;
-  TyKind *elem = (TyKind *)malloc(sizeof(TyKind) * (size_t)(total ? total : 1));
-  char *bad = (char *)calloc((size_t)(total ? total : 1), 1);
-  if (!elem || !bad) { free(off); free(elem); free(bad); return 0; }
+  if (!any_cand) { free(off); free(cand_sc); return 0; }
+  TyKind *elem = (TyKind *)sp_xmalloc(sizeof(TyKind) * (size_t)(total ? total : 1));
+  char *bad = (char *)sp_xcalloc((size_t)(total ? total : 1), 1);
+  char *cand_lv = (char *)sp_xcalloc((size_t)(total ? total : 1), 1);
+  char *has_elem_sc = (char *)sp_xcalloc((size_t)(ns ? ns : 1), 1);
   for (int i = 0; i < total; i++) elem[i] = TY_UNKNOWN;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    int blk = k == NK_LambdaNode ? id : nt_ref(nt, id, "block");
-    if (blk < 0 || (!nt_is_block_kind(nt_kind(nt, blk)))) continue;
+  for (int s = 0; s < ns; s++) {
+    if (!cand_sc[s]) continue;
+    const Scope *sc = &c->scopes[s];
+    for (int li = 0; li < sc->nlocals; li++) {
+      if (nwbp_is_cand(&sc->locals[li]))
+        cand_lv[off[s] + li] = 1;
+    }
+  }
+  /* Phase 1: only walk/fold/zip calls (the 21 names matching
+     is_each_walk_or_with_index, is_map_alias, oa_filter_call,
+     is_reduce_alias, is_zip_name) can ever supply an element type. Snapshot
+     via an_calls_named_any before calling infer_type. */
+  static const char *const nwbp_names[] = {
+    "each", "each_entry", "reverse_each", "each_with_index",
+    "map", "collect",
+    "sort", "sort!", "filter!", "reject!", "select!", "delete_if", "keep_if", "sort_by!",
+    "filter", "select", "reject", "sort_by",
+    "inject", "reduce", "zip", NULL
+  };
+  int *calls = NULL;
+  int ncalls = an_calls_named_any(c, nwbp_names, nt->count, &calls);
+  int *p1_ids = NULL, np1 = 0, cp1 = 0;
+  int any_elem = 0;
+  for (int i = 0; i < ncalls; i++) {
+    int id = calls[i];
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     Scope *bs = comp_scope_of(c, blk);
     if (!bs) continue;
     int s = (int)(bs - c->scopes);
-    /* a walk of an object array, with one plain parameter (each_with_index
-       a second, the index) and no other kind of parameter */
-    const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-    int ca = k == NK_CallNode ? nt_ref(nt, id, "arguments") : -1;
-    int recv = k == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
-    int np = 0; while (block_param_name(c, blk, np)) np++;
-    int bp = nt_ref(nt, blk, "parameters"), pn = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
-    int extra = 0;
-    if (pn >= 0) {
-      static const char *const more[] = { "optionals", "posts", "keywords", NULL };
-      for (int m = 0; more[m]; m++) { int mn = 0; nt_arr(nt, pn, more[m], &mn); extra |= mn > 0; }
-      extra |= nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0;
-    }
-    int table = (rt == TY_INT_ARRAY_ARRAY || rt == TY_FLOAT_ARRAY_ARRAY) && cn && is_each_walk_or_with_index(cn);
-    int walk = cn && (is_each_walk_or_with_index(cn) || is_map_alias(cn) || oa_filter_call(c, id)) &&
-               ca < 0 && blk != id && (ty_is_obj_array(rt) || table) && !extra &&
-               (np == 1 || (np == 2 && sp_streq(cn, "each_with_index"))) && !block_param_is_multi(c, blk, 0);
-    /* a reduce or an inject over an object array, its seed given or not,
-       binds the element as its second parameter (emit_reduce_block_expr);
-       the accumulator holds the block's values and is left to them */
-    int cac = 0;
-    if (ca >= 0) nt_arr(nt, ca, "arguments", &cac);
-    int fold = cn && is_reduce_alias(cn) && cac <= 1 && blk != id && ty_is_obj_array(rt) && !extra &&
-               np == 2 && !block_param_is_multi(c, blk, 0) && !block_param_is_multi(c, blk, 1);
-    /* a zip with one operand binds the receiver's element first and the
-       operand's second (nil past a shorter operand's end), each pinned
-       where its side is an object array. Only Array#zip, on a typed Array
-       the program leaves as it is: a zip of the program's own may yield
-       anything into either parameter. */
-    TyKind zt = cn && is_zip_name(cn) && cac == 1 ? infer_type(c, nt_arr(nt, ca, "arguments", &cac)[0]) : TY_UNKNOWN;
-    int zip = cn && is_zip_name(cn) && cac == 1 && blk != id && !extra && np == 2 &&
-              !block_param_is_multi(c, blk, 0) && !block_param_is_multi(c, blk, 1) &&
-              (ty_is_array(rt) || ty_is_obj_array(rt)) && !cplan_builtin_overridden(c, "Array", cn) &&
-              (ty_is_obj_array(rt) || ty_is_obj_array(zt));
-    for (int pi = 0; pi < np; pi++) {
-      const char *nm = block_param_name(c, blk, pi);
-      LocalVar *lv = nm ? scope_local(bs, nm) : NULL;
-      if (!lv || lv->owner != bs->idx) continue;
-      int gi = off[s] + (int)(lv - bs->locals);
-      if (gi < off[s] || gi >= off[s + 1]) continue;
-      TyKind side = zip ? (pi == 0 ? rt : zt) : rt;
-      if (!((walk && pi == 0) || (fold && pi == 1) || (zip && pi < 2 && ty_is_obj_array(side)))) { bad[gi] = 1; continue; }
-      TyKind ec = ty_array_elem(side);
-      if (elem[gi] == TY_UNKNOWN) elem[gi] = ec;
-      else if (elem[gi] != ec) bad[gi] = 1;
-    }
+    if (!cand_sc[s]) continue;
+    SP_VEC_ENSURE(p1_ids, cp1, np1 + 1, 32);
+    p1_ids[np1++] = id;
+    nwbp_visit_block(c, id, blk, bs, s, off, cand_lv, elem, bad, has_elem_sc, &any_elem);
   }
+  free(calls);
+  /* Phase 2: only in scopes where Phase 1 found a qualifying walk/fold/zip
+     element type, disqualify parameters also bound by any lambda or non-walk
+     block in that scope. */
+  if (any_elem) {
+    char *p1_call = (char *)sp_xcalloc((size_t)(nt->count ? nt->count : 1), 1);
+    for (int i = 0; i < np1; i++)
+      if (p1_ids[i] >= 0 && p1_ids[i] < nt->count) p1_call[p1_ids[i]] = 1;
+    NT_FOREACH_KIND(nt, NK_LambdaNode, lam) {
+      Scope *bs = comp_scope_of(c, lam);
+      if (!bs) continue;
+      int s = (int)(bs - c->scopes);
+      if (!has_elem_sc[s]) continue;
+      nwbp_mark_block_bad(c, lam, bs, s, off, cand_lv, bad);
+    }
+    const int *par = nt_parents((NodeTable *)nt);
+    int no_par = !par || !nt->par_nref;
+    char *shared = NULL;
+    int any_shared = 0;
+    if (!no_par) {
+      NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
+        Scope *bs = comp_scope_of(c, blk);
+        if (!bs) continue;
+        int s = (int)(bs - c->scopes);
+        if (!has_elem_sc[s] || !block_param_name(c, blk, 0)) continue;
+        if (blk >= nt->par_cap || nt->par_nref[blk] > 1) {
+          if (!shared) shared = (char *)sp_xcalloc((size_t)(nt->count ? nt->count : 1), 1);
+          shared[blk] = 1;
+          any_shared = 1;
+          continue;
+        }
+        if (nt->par_nref[blk] == 0) continue;
+        int id = par[blk];
+        if (id < 0 || nt_kind(nt, id) == NK_LambdaNode || nt_ref(nt, id, "block") != blk) continue;
+        if (id < nt->count && p1_call[id]) continue;
+        nwbp_mark_block_bad(c, blk, bs, s, off, cand_lv, bad);
+      }
+    }
+    if (no_par || any_shared) {
+      for (int id = 0; id < nt->count; id++) {
+        if (nt_kind(nt, id) == NK_LambdaNode || p1_call[id]) continue;
+        int blk = nt_ref(nt, id, "block");
+        if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+        if (!no_par && !shared[blk]) continue;
+        Scope *bs = comp_scope_of(c, blk);
+        if (!bs) continue;
+        int s = (int)(bs - c->scopes);
+        if (!has_elem_sc[s]) continue;
+        nwbp_mark_block_bad(c, blk, bs, s, off, cand_lv, bad);
+      }
+    }
+    free(shared);
+    free(p1_call);
+  }
+  free(p1_ids);
   int any = 0;
   for (int s = 0; s < ns; s++) {
+    if (!cand_sc[s]) continue;
     Scope *sc = &c->scopes[s];
     for (int li = 0; li < sc->nlocals; li++) {
-      LocalVar *lv = &sc->locals[li];
-      if (!lv->is_block_param || lv->rbs_seeded) continue;
       int gi = off[s] + li;
+      if (!cand_lv[gi]) continue;
+      LocalVar *lv = &sc->locals[li];
       int fits = !bad[gi] && (ty_is_object(elem[gi]) || walk_row_kind(elem[gi])) &&
                  !lvw_any_for_local(c, s, lv);   /* not written in the body */
       /* a pin whose walk no longer qualifies (the array widened, another
@@ -23644,7 +23798,7 @@ static int narrow_walk_block_params(Compiler *c) {
       any = 1;
     }
   }
-  free(off); free(elem); free(bad);
+  free(off); free(cand_sc); free(cand_lv); free(has_elem_sc); free(elem); free(bad);
   return any;
 }
 
@@ -23678,12 +23832,16 @@ static int narrow_locals_from_arrays(Compiler *c) {
          its analyze in this loop. The chain carries hash collisions, so the
          kind/scope/name filters stay. */
       int by_name = lv->is_cell || sc->env_host > 0 || sc->has_env_child;
-      for (int id = by_name ? comp_lvw_first(c, lv->name) : comp_lvw_first_sc(c, s, lv->name);
+      /* Check writes in lv's own scope first (O(1) bucket): almost all TY_POLY
+         locals are disqualified by their first local write, avoiding a
+         whole-program comp_lvw_first(c, lv->name) walk when by_name is set. */
+      for (int pass = 0; pass < (by_name ? 2 : 1) && ok; pass++) {
+      for (int id = pass ? comp_lvw_first(c, lv->name) : comp_lvw_first_sc(c, s, lv->name);
            id >= 0 && ok;
-           id = by_name ? comp_lvw_next(c, id) : comp_lvw_next_sc(c, id)) {
-        const char *ty = nt_type(nt, id);
+           id = pass ? comp_lvw_next(c, id) : comp_lvw_next_sc(c, id)) {
+        if (pass && comp_scope_of(c, id) == sc) continue;
         NodeKind k = nt_kind(nt, id);
-        if (!ty || !lvw_matches_local(c, id, s, lv, by_name)) continue;
+        if (k == NK_NONE || !lvw_matches_local(c, id, s, lv, by_name)) continue;
         /* the local's other writes are checked against the element type
            once it is known; passed over, the pin below held `b ||= 7` in a
            Float slot as 7.0, and a String `||=` into an object one did not
@@ -23694,14 +23852,15 @@ static int narrow_locals_from_arrays(Compiler *c) {
         if (vk == NK_NilNode) continue;
         if (vk != NK_CallNode) { ok = 0; break; }
         const char *cn = nt_str(nt, v, "name");
+        int maybe_idx = cn && is_element_at_alias(cn);
+        int maybe_end = cn && is_endpoint_query(cn);
+        if (!maybe_idx && !maybe_end) { ok = 0; break; }
         int crecv = nt_ref(nt, v, "receiver");
+        if (crecv < 0) { ok = 0; break; }
         int can = 0; { int ca = nt_ref(nt, v, "arguments"); if (ca >= 0) nt_arr(nt, ca, "arguments", &can); }
-        int idx_op = cn && (is_element_at_alias(cn)) && can == 1;
-        int end_op = cn && (is_endpoint_query(cn)) && can == 0;
-        if ((!idx_op && !end_op) || crecv < 0) { ok = 0; break; }
-        /* an index that may be a Range reads a subarray too, boxed
-           (infer_array_call) */
-        if (idx_op && infer_type(c, v) == TY_POLY) { ok = 0; break; }
+        int idx_op = maybe_idx && can == 1;
+        int end_op = maybe_end && can == 0;
+        if (!idx_op && !end_op) { ok = 0; break; }
         TyKind rt = infer_type(c, crecv);
         /* element type of a narrowed obj-array OR the new int-array-array */
         /* a scalar-element array yields its element type; an out-of-range
@@ -23712,8 +23871,12 @@ static int narrow_locals_from_arrays(Compiler *c) {
                   : (ty_is_prim_array(rt))
                     ? ty_array_elem(rt) : TY_UNKNOWN;
         if (ec == TY_UNKNOWN) { ok = 0; break; }
+        /* an index that may be a Range reads a subarray too, boxed
+           (infer_array_call) */
+        if (idx_op && infer_type(c, v) == TY_POLY) { ok = 0; break; }
         if (elem == TY_UNKNOWN) elem = ec; else if (elem != ec) { ok = 0; break; }
         saw = 1;
+      }
       }
       if (ok && saw && other && elem != TY_UNKNOWN)
         ok = narrowed_local_other_writes_fit(c, s, lv, by_name, elem);

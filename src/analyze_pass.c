@@ -35551,7 +35551,12 @@ int infer_block_params(Compiler *c) {
               /* map! as well: a round that read the receiver as the String
                  array its block's value makes it left the param a String, and
                  a Symbol element read through it was an empty String */
-              is_map_bang_alias(name)))
+              is_map_bang_alias(name) ||
+              /* an Enumerator held boxed, walked with its counter: the
+                 element is boxed as each's is (left off, the parameter took
+                 a type from what its block did with it, `q << "!"` an Array
+                 of Strings, and the String it was handed read as nil) */
+              sp_streq(name, "with_index") || sp_streq(name, "each_with_index")))
       pt = TY_POLY;
 
     /* desugar's `{ |__spa| x = __spa[0]; ... }` over an Enumerator that

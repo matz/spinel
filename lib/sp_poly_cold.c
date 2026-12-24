@@ -9274,6 +9274,16 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
   }
   if (v.tag != SP_TAG_OBJ) return 0;
+  /* an object of the program's counts the elements its class's Enumerable
+     walks, as sp_poly_count does: it answered 0 */
+  if (v.cls_id >= 0) {
+    SP_GC_ROOT_RBVAL(x);
+    v = sp_box_poly_array(sp_poly_to_a_arr_as(v, "count", 0));
+    SP_GC_ROOT_RBVAL(v);
+    sp_int cnt = 0;
+    for (sp_int i = 0; i < ((sp_PolyArray *)v.v.p)->len; i++) if (sp_poly_rb_equal(((sp_PolyArray *)v.v.p)->data[i], x)) cnt++;
+    return cnt;
+  }
   /* A Hash counts its [key, value] pairs, a Range its members and an
      Enumerator its values (sp_enum_items_from), as the typed receivers do;
      each answered 0 before. */

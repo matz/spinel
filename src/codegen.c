@@ -31807,6 +31807,18 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
        so the generated accessors use plain member access, not manual offsets.
        Ahead of the externs, whose prototypes name a struct passed by value. */
     for (int si = 0; si < cf->n_ffi_structs; si++) {
+      const FfiStruct *st = &cf->ffi_structs[si];
+      if (st->header) {
+        buf_printf(b, "#include <%s>\ntypedef %s sp_ffi_struct_%s_%s;\n",
+                   st->header, st->name, st->mod, st->name);
+        for (int f = 0; f < st->nfields; f++) {
+          const FfiField *field = &st->fields[f];
+          buf_printf(b, "_Static_assert(_Generic(((%s *)0)->%s, %s: 1, default: 0), "
+                        "\"ffi_struct %s.%s type mismatch\");\n",
+                     st->name, field->name, ffi_c_type(field->spec), st->name, field->name);
+        }
+        continue;
+      }
       buf_puts(b, "typedef struct { ");
       for (int f = 0; f < cf->ffi_structs[si].nfields; f++)
         buf_printf(b, "%s %s; ", ffi_c_type(cf->ffi_structs[si].fields[f].spec),

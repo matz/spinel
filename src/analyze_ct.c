@@ -3354,25 +3354,61 @@ static int ct_ivs_rgoes(const char *nm, int blk, int goes) {
   for (size_t i = 0; goes == CT_GOES && i < sizeof itself / sizeof *itself; i++) if (sp_streq(nm, itself[i])) return CT_GOES;
   return goes || blk >= 0 ? CT_GOES_IN : 0;
 }
+/* the methods read-only call nm of an Array or a Hash runs on what the
+   receiver holds, at any depth (`["a"].include?(x)` runs String#==), which
+   its own name does not tell */
+static const char *ct_elem_runs(const char *nm, int i) {
+  static const struct { const char *nm, *runs[4]; } R[] = {
+    { "==", { "==", "hash", "eql?" } }, { "!=", { "==", "hash", "eql?" } }, { "include?", { "==", "hash", "eql?" } },
+    { "member?", { "==", "hash", "eql?" } }, { "index", { "==" } }, { "find_index", { "==" } }, { "count", { "==" } }, { "key", { "==" } },
+    { "sort", { "<=>" } }, { "sort_by", { "<=>" } }, { "min", { "<=>" } }, { "max", { "<=>" } }, { "sum", { "+" } }, { "dig", { "dig" } },
+    { "inspect", { "inspect" } }, { "to_s", { "inspect" } }, { "join", { "to_str", "to_ary", "to_s" } }, { "flatten", { "to_ary" } },
+    { "eql?", { "eql?", "hash" } }, { "hash", { "hash" } }, { "uniq", { "hash", "eql?" } }, { "-", { "hash", "eql?" } },
+    { "&", { "hash", "eql?" } }, { "|", { "hash", "eql?" } }, { "[]", { "hash", "eql?" } }, { "fetch", { "hash", "eql?" } },
+    { "key?", { "hash", "eql?" } }, { "has_key?", { "hash", "eql?" } }, { "values_at", { "hash", "eql?" } },
+    { "fetch_values", { "hash", "eql?" } }, { "slice", { "hash", "eql?" } }, { "except", { "hash", "eql?" } }, { "merge", { "hash", "eql?" } },
+    { "to_h", { "hash", "eql?", "to_ary" } }, { "invert", { "hash", "eql?" } }, { "transform_keys", { "hash", "eql?" } }, { "group_by", { "hash", "eql?" } },
+  };
+  for (size_t k = 0; k < sizeof R / sizeof *R; k++) if (sp_streq(nm, R[k].nm)) return R[k].runs[i];
+  return NULL;
+}
+/* does v hold a value of kind k, at any depth */
+static int ct_mv_holds_kind(Mv v, MvKind k) {
+  int n = v.k == MV_ARR ? v.n : v.k == MV_HASH ? 2 * v.n : 0;
+  for (int i = 0; i < n; i++) if (v.a[i].k == k || v.a[i].k == MV_REF || ct_mv_holds_kind(v.a[i], k)) return 1;
+  return 0;
+}
 /* Is call nm on an object an ivar may hold (an Array, a Hash or a String)
-   one the program changes? Its name does not say what it does then: it may
-   change its receiver, whether or not its answer is used. `!=` runs `==`.
-   Where receiver rv is an ivar whose value is known, its class alone counts
-   -- but not in a block that is kept, which may find another value there */
+   one the program changes, or does it run one on what that object holds? Its
+   name does not say what it does then: it may change the object, whether or
+   not its answer is used. `!=` runs its receiver's `==`. Where receiver rv is
+   an ivar whose value is known, only its class counts, and those of what it
+   holds -- but not in a block that is kept, which may find another value
+   there. What of the object may change: itself (CT_GOES), only what it holds
+   (CT_GOES_IN), or nothing (0) */
 static int ct_ivs_core_changed(CtIvsRun *u, int rv, const char *nm) {
-  static const char *const cls[] = { "Array", "Hash", "String" };
+  static const struct { const char *cls; MvKind k; } C[] = { { "Array", MV_ARR }, { "Hash", MV_HASH }, { "String", MV_STR } };
   const NodeTable *nt = u->c->nt;
   char iv[256];
   const char *nmiv = nt_kind(nt, rv) == NK_InstanceVariableReadNode ? nt_str(nt, rv, "name") :
                      ct_civ_access(nt, rv, iv, sizeof iv) == CT_CIV_GET && ct_civ_of_class(u->c, u->f, rv) == 1 ? iv : NULL;
   const CtIv *x = nmiv && !u->kept && !u->other ? ct_ivs_at(u->st, nmiv) : NULL;
-  if (!u->f) return 1;
-  for (size_t i = 0; i < sizeof cls / sizeof *cls; i++) {
-    if (x && x->known && x->v.k != (i == 0 ? MV_ARR : i == 1 ? MV_HASH : MV_STR)) continue;
-    CtRan ran[2] = { { cls[i], nm }, { cls[i], "==" } };
-    if (ct_ran_changed(u->c, u->f, ran, sp_streq(nm, "!=") ? 2 : 1)) return 1;
+  if (x && !x->known) x = NULL;
+  int in = 0;
+  if (!u->f) return CT_GOES;
+  for (size_t i = 0; i < sizeof C / sizeof *C; i++) {
+    if (!x || x->v.k == C[i].k) {
+      CtRan ran[2] = { { C[i].cls, nm }, { C[i].cls, "==" } };
+      if (ct_ran_changed(u->c, u->f, ran, sp_streq(nm, "!=") ? 2 : 1)) return CT_GOES;
+    }
+    if (in || (x && !ct_mv_holds_kind(x->v, C[i].k))) continue;
+    const char *runs;
+    for (int j = 0; !in && (runs = ct_elem_runs(nm, j)); j++) {
+      CtRan ran = { C[i].cls, runs };
+      if (ct_ran_changed(u->c, u->f, &ran, 1)) in = CT_GOES_IN;
+    }
   }
-  return 0;
+  return in;
 }
 static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
   const NodeTable *nt = u->c->nt;
@@ -3413,7 +3449,12 @@ static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
     /* (a String's to_s is the String) */
     int ro = rv >= 0 && ct_readonly_call(nm);
     int op = rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"));
-    if ((ro || op) && !ct_ivs_core_changed(u, rv, nm)) rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
+    int changes = ro || op ? ct_ivs_core_changed(u, rv, nm) : CT_GOES;
+    if (changes != CT_GOES) {
+      rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
+      /* (`inject(:<<)` calls it on what the receiver holds) */
+      if (!rgoes && (changes || (args >= 0 && (sp_streq(nm, "inject") || sp_streq(nm, "reduce"))))) rgoes = CT_GOES_IN;
+    }
     /* (p answers its argument) */
     if (rv < 0 && is_stmt_output_name(nm) && !an_user_defines_method(u->c, nm)) agoes = sp_streq(nm, "p") ? goes : 0;
     here = blk < 0 || ct_ivs_block_runs_here(u->c, id);

@@ -1,0 +1,28 @@
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for nil :to_set nil
+undefined method 'to_set' for an instance of Integer :to_set 5
+undefined method 'to_set' for an instance of String :to_set "ab"
+undefined method 'to_set' for an instance of Symbol :to_set :ab
+undefined method 'to_set' for an instance of Float :to_set 1.5
+undefined method 'to_set' for true :to_set true
+nil
+nil
+Set[1, 2]
+Set[10, 20]
+nil
+nil
+Set[[:a, 1]]
+nil
+Set[1, 2]
+nil
+Set[3]
+Set[3]
+Set[1, 2, 3]
+Set[1, 2]
+[Set[1, 2], nil]
+Set[]

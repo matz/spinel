@@ -2426,7 +2426,10 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           int ry = nt_paren_single(c->nt, recv);
           if (ry >= 0 && nt_kind(c->nt, ry) == NK_YieldNode && !ty_is_object(rt) &&
               (g_arm.builtin_arm || !user_defines_or_reads(c, "!"))) {
-            buf_puts(b, "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
+            /* (the call itself is boxed where a site's block gives a value whose
+               own `!` may answer anything) */
+            int bx = repr_of(c, id).kind == RK_BOXED;
+            buf_puts(b, bx ? "sp_box_bool(!sp_poly_truthy(" : "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
             return 1;
           }
           if (rt == TY_BOOL) { buf_puts(b, "(!"); emit_expr(c, recv, b); buf_puts(b, ")"); }

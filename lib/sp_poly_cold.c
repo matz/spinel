@@ -9257,10 +9257,18 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
    builtin classes in cls (names, each ended by a NUL, the list by an empty one), all of which have method nm,
    NotImplementedError naming the class and the method; any other value is answered as it is, for the miss that
    follows. */
-sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm) {
-  for (const char *k = cls; *k; k += strlen(k) + 1)
-    if (sp_poly_kind_of_builtin(v, k))
-      sp_raise_cls("NotImplementedError", sp_sprintf("spinel: %s#%s is not supported on a value of any class", k, nm));
+sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm, int argc) {
+  for (const char *k = cls; *k; k += strlen(k) + 1) {
+    /* `Class=expected`: a count the class's method does not take, its ArgumentError */
+    const char *eq = strchr(k, '=');
+    char name[64];
+    size_t n = eq ? (size_t)(eq - k) : strlen(k);
+    if (n >= sizeof name) n = sizeof name - 1;
+    memcpy(name, k, n); name[n] = 0;
+    if (!sp_poly_kind_of_builtin(v, name)) continue;
+    if (eq) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %s)", argc, eq + 1));
+    sp_raise_cls("NotImplementedError", sp_sprintf("spinel: %s#%s is not supported on a value of any class", name, nm));
+  }
   return v;
 }
 
@@ -9281,6 +9289,16 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
   }
   if (v.tag != SP_TAG_OBJ) return 0;
+  /* an object of the program's counts the elements its class's Enumerable
+     walks, as sp_poly_count does: it answered 0 */
+  if (v.cls_id >= 0) {
+    SP_GC_ROOT_RBVAL(x);
+    v = sp_box_poly_array(sp_poly_to_a_arr_as(v, "count", 0));
+    SP_GC_ROOT_RBVAL(v);
+    sp_int cnt = 0;
+    for (sp_int i = 0; i < ((sp_PolyArray *)v.v.p)->len; i++) if (sp_poly_rb_equal(((sp_PolyArray *)v.v.p)->data[i], x)) cnt++;
+    return cnt;
+  }
   /* A Hash counts its [key, value] pairs, a Range its members and an
      Enumerator its values (sp_enum_items_from), as the typed receivers do;
      each answered 0 before. */

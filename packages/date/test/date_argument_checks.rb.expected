@@ -1,0 +1,68 @@
+leap? 2000.9: [true, true, true]
+leap? 1900.5: [false, false, true]
+leap? -0.5: [false, false, false]
+leap? -3.5: [true, true, true]
+leap? (8001/4): [true, true, true]
+leap? nil: TypeError: invalid year (not numeric)
+leap? "2000": TypeError: invalid year (not numeric)
+leap? :a: TypeError: invalid year (not numeric)
+leap? NaN: FloatDomainError: NaN
+start nil: TypeError: no implicit conversion to float from nil
+new_start nil: TypeError: no implicit conversion to float from nil
+valid_date? nil: TypeError: no implicit conversion to float from nil
+start true: TypeError: no implicit conversion to float from true
+new_start true: TypeError: no implicit conversion to float from true
+valid_date? true: TypeError: no implicit conversion to float from true
+start false: TypeError: no implicit conversion to float from false
+new_start false: TypeError: no implicit conversion to float from false
+valid_date? false: TypeError: no implicit conversion to float from false
+start "x": TypeError: no implicit conversion to float from string
+new_start "x": TypeError: no implicit conversion to float from string
+valid_date? "x": TypeError: no implicit conversion to float from string
+start :a: TypeError: can't convert Symbol into Float
+new_start :a: TypeError: can't convert Symbol into Float
+valid_date? :a: TypeError: can't convert Symbol into Float
+>> nil: TypeError: nil can't be coerced into Integer
+next_month nil: TypeError: nil can't be coerced into Integer
+>> true: TypeError: true can't be coerced into Integer
+next_month true: TypeError: true can't be coerced into Integer
+>> "1": TypeError: String can't be coerced into Integer
+next_month "1": TypeError: String can't be coerced into Integer
+>> :a: TypeError: :a can't be coerced into Integer
+next_month :a: TypeError: :a can't be coerced into Integer
+>> #<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>: TypeError: Date can't be coerced into Integer
+next_month #<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>: TypeError: Date can't be coerced into Integer
+>> 1.9: #<Date: 2001-03-03 ((2451972j,0s,0n),+0s,2299161j)>
+next_month 1.9: #<DateTime: 2001-03-03T04:05:06+07:00 ((2451971j,75906s,0n),+25200s,2299161j)>
+>> -1.1: #<Date: 2000-12-03 ((2451882j,0s,0n),+0s,2299161j)>
+next_month -1.1: #<DateTime: 2000-12-03T04:05:06+07:00 ((2451881j,75906s,0n),+25200s,2299161j)>
+next_year: TypeError: String can't be coerced into Integer
+upto nil: TypeError: no implicit conversion from nil to integer
+downto nil: TypeError: no implicit conversion from nil to integer
+step nil: TypeError: no implicit conversion from nil to integer
+upto "x": TypeError: no implicit conversion from nil to integer
+downto "x": TypeError: no implicit conversion from nil to integer
+step "x": TypeError: no implicit conversion from nil to integer
+upto :a: TypeError: no implicit conversion from nil to integer
+downto :a: TypeError: no implicit conversion from nil to integer
+step :a: TypeError: no implicit conversion from nil to integer
+upto 5: #<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>
+downto 5: 1
+step 5: #<DateTime: 2001-02-03T04:05:06+07:00 ((2451943j,75906s,0n),+25200s,2299161j)>
+upto a day number: [3, 4]
+keys 1: TypeError: wrong argument type Integer (expected Array or nil)
+datetime keys 1: TypeError: wrong argument type Integer (expected Array or nil)
+keys "x": TypeError: wrong argument type String (expected Array or nil)
+datetime keys "x": TypeError: wrong argument type String (expected Array or nil)
+keys {}: TypeError: wrong argument type Hash (expected Array or nil)
+datetime keys {}: TypeError: wrong argument type Hash (expected Array or nil)
+keys :year: TypeError: wrong argument type Symbol (expected Array or nil)
+datetime keys :year: TypeError: wrong argument type Symbol (expected Array or nil)
+keys false: TypeError: wrong argument type FalseClass (expected Array or nil)
+datetime keys false: TypeError: wrong argument type FalseClass (expected Array or nil)
+keys [:year]: {year: 2001}
+datetime keys [:year]: {year: 2001}
+keys []: {}
+datetime keys []: {}
+_load: TypeError: expected an array
+_load array: #<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>

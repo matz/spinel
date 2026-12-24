@@ -11143,6 +11143,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
       TyKind saved_blv = blv ? blv->type : TY_UNKNOWN;
       if (blv && rt != TY_UNKNOWN) lv_set_storage_type(blv, rt);
+      /* (asked for the builtin's answer alone, the builtin is `then`: its
+         block's code is the program's, and calls any class's methods) */
+      int saved_only = an_builtin_only;
+      an_builtin_only = 0;
       g_infer_blv_pin++;
       /* (the builtin-only answer is asked of this call: a call in its block
          still reaches the program's own methods) */
@@ -11151,6 +11155,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       TyKind result = then_block_value_ty(c, bdy, infer_type(c, bbb[bbn - 1]));
       an_builtin_only = only_was;
       g_infer_blv_pin--;
+      an_builtin_only = saved_only;
       if (blv) lv_set_storage_type(blv, saved_blv);
       { *out = result; return 1; }
     }
@@ -14262,7 +14267,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
-  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) return r; }
+  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
+      /* an Integer or Float reopening's == or != on a receiver that may be nil: nil answers NilClass's
+         boolean (cplan_reopen_nil_equality), beside what the method returns */
+      if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&
+          !nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 && nullable_int_value(c, recv)) return TY_POLY;
+      return r;
+    } }
 
   /* obj.method(...) -> the method's return type (walks the superclass chain) */
   /* Object receivers: the user-object face of infer_call (analyze_infer_recv.c). */

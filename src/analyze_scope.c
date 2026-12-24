@@ -13996,7 +13996,11 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       int have = mixin_copy_held(c, ci, src, snap, LR_EXTEND);
       if (have >= 0) { made[ms] = have + 1; continue; }
       mixin_shadow_name(c, ci, src, hidden, sizeof hidden);
-      specialize_cmethod_for(c, ms, hidden, mod_id, ci, 0, -1);
+      /* (a guarded copy the module holds, of an include of its own that may not run: guarded so in ci, by the
+         same cell, with the copy of what it runs until the cell is set behind it) */
+      int gcell = src->mixin_guarded, gb = src->guard_behind;
+      int gbehind = gcell && gb >= 0 && gb < snap && made[gb] ? made[gb] - 1 : -1;
+      specialize_cmethod_for(c, ms, hidden, mod_id, ci, gbehind >= 0 ? gcell : 0, gbehind);
       int cp = comp_cmethod_in_class(c, ci, hidden);
       if (cp >= 0) { c->scopes[cp].is_extend_copy = prepend ? 2 : 1; made[ms] = cp + 1; }
       c->scopes[ms].is_transplanted_source = 1;

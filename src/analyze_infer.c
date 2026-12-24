@@ -4497,7 +4497,14 @@ static int an_to_a_result_returned(Compiler *c, int id) {
     const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &bn) : NULL;
     recv = bb && bn > 0 ? bb[bn - 1] : body;
   }
-  if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
+  if (recv < 0) return 0;
+  /* (a receiver of another form that may be an Array: the answer of a method of the program's, `id(o).to_a`, or
+     an instance variable's value; a builtin's answer, a lazy chain's, has its own emitter) */
+  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) {
+    NodeKind rk = nt_kind(c->nt, recv);
+    int user = (rk == NK_CallNode && cplan_user(c, recv).mi >= 0) || rk == NK_InstanceVariableReadNode;
+    return user && cls_fact_may_hold_builtin(c, recv, CORE_ARRAY) && method_returns_node(c, sc, id);
+  }
   SpSymId rsym = nt_name_sym(c->nt, recv);
   if (!rsym || !an_local_holds_param(c, sc, rsym, nt_sym_cstr(c->nt, rsym))) return 0;
   return method_returns_node(c, sc, id);

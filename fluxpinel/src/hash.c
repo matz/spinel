@@ -717,6 +717,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
           SP_GC_ROOT_RBVAL(args[2]);
           v = fx_yield(blk, 3, args);
           if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+          if (bang) fx_hash_mut(r, name);   /* so can the block */
         }
         sp_PolyPolyHash_set(o, k, v);
       }

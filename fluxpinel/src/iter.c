@@ -245,6 +245,11 @@ static sp_RbVal fx_sorted(sp_PolyArray *vals, sp_PolyArray *keys, const FxBlock 
   return sp_box_poly_array(out);
 }
 
+/* FrozenError for a frozen Array. */
+static void fx_array_mut(sp_RbVal r) {
+  if (sp_poly_array_frozen(r)) sp_raise_frozen_array_at(r.v.p, r.cls_id);
+}
+
 /* Replaces the elements of a mutable Array with those of src. */
 static void fx_array_replace(sp_RbVal r, sp_PolyArray *src) {
   sp_PolyArray *a = (sp_PolyArray *)r.v.p;
@@ -892,27 +897,43 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
-  /* the mutators of an Array: a poly Array takes the new elements itself;
-     a typed one (`str.chars`) takes them through the write-back of the
-     runtime, which refuses an element of another type */
+  /* the mutators of an Array. The block can freeze the receiver, so each
+     change of it checks again. map! stores element by element, as CRuby
+     does. The others write once, at the end, and only when an element goes:
+     a poly Array takes the elements itself; a typed one (`str.chars`) takes
+     them through the write-back of the runtime. */
   int mmap = FX_IS("map!") || FX_IS("collect!");
   int msel = FX_IS("select!") || FX_IS("filter!") || FX_IS("keep_if");
   int mrej = FX_IS("reject!") || FX_IS("delete_if");
   if (argc == 0 && (mmap || msel || mrej)) {
     if (!fx_is_array(r)) return 0;
     sp_poly_array_recv(r, name, 1);   /* FrozenError before any change */
+    if (mmap) {
+      for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
+        y = fx_y1(blk, v);
+        FX_STOP();
+        fx_array_mut(r);
+        sp_poly_arr_live_set(r, i, y);
+      }
+      *out = r;
+      return 1;
+    }
     acc = sp_PolyArray_new();
-    sp_int before = sp_poly_length(r);
+    sp_int before = sp_poly_length(r), gone = 0;
     while (fx_seq_next(&s, &v)) {
       y = fx_y1(blk, v);
       FX_STOP();
-      if (mmap) sp_PolyArray_push(acc, y);
-      else if (sp_poly_truthy(y) == msel) sp_PolyArray_push(acc, v);
+      if (sp_poly_truthy(y) != msel) { gone++; continue; }
+      if (gone) fx_array_mut(r);   /* CRuby moves the element down here */
+      sp_PolyArray_push(acc, v);
     }
-    if (r.cls_id == SP_BUILTIN_POLY_ARRAY) fx_array_replace(r, acc);
-    else sp_poly_arr_writeback(r, acc);
+    if (gone) {
+      fx_array_mut(r);
+      if (r.cls_id == SP_BUILTIN_POLY_ARRAY) fx_array_replace(r, acc);
+      else sp_poly_arr_writeback(r, acc);
+    }
     int bang = name[strlen(name) - 1] == '!';
-    *out = !mmap && bang && acc->len == before ? sp_box_nil() : r;
+    *out = bang && acc->len == before ? sp_box_nil() : r;
     return 1;
   }
   return 0;

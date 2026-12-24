@@ -2437,6 +2437,16 @@ static int fx_math_self(sp_RbVal self, const FxMethod *m, const char *name, int 
   return !blk && fx_math_in(self, m) && fx_math_fn(name, argc, argv, out);
 }
 
+/* The builtin classes with no new, as CRuby 4.0 has them. */
+static int fx_class_without_new(const FxClass *k) {
+  static const char *const names[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
+    "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
+    "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(k->name, names[i])) return 1;
+  return 0;
+}
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
@@ -2466,6 +2476,8 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
         fx_enum_core(self, name, argc, argv, blk, &out))
       return out;
     if (fx_class_core(f, self, name, argc, argv, blk, &out)) return out;
+    /* new of a builtin class, in a class method that the program gives it */
+    if (k && k->cls_id < 0 && !k->is_module && !strcmp(name, "new") && !fx_class_without_new(k)) return fx_send_b(self, name, argc, argv, blk);
   }
   FxMethod *m = fx_find_method(fx_lookup_class(self), s);
   /* (block_given? of Kernel under define_method reads the frame of the call) */
@@ -2575,7 +2587,18 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
     sp_PolyArray_push(out, *fx_local(f, n, ((const pm_required_parameter_node_t *)ps->posts.nodes[i])->name, 0));
   /* **rest, then the keywords with their current values, which replace its
      entries, as CRuby orders them */
-  if (!ps->keywords.size && !kr) return NULL;
+  if (!ps->keywords.size && !kr) {
+    /* the flagged Hash of a ruby2_keywords method is the keywords again */
+    if (!fx_r2k_used || !ps->rest || ps->posts.size || !out->len || !fx_r2k_flagged(out->data[out->len - 1])) return NULL;
+    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    if (sp_poly_length(kv) == 0) {
+      out->len--;
+      return NULL;
+    }
+    out->data[out->len - 1] = kv;
+    sp_gc_wb(out);
+    return kv.v.p;
+  }
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   sp_RbVal kwrest = sp_box_nil();
@@ -4583,11 +4606,13 @@ static void fx_rescue_bind(FxFrame *f, const pm_node_t *t, sp_RbVal v) {
   if (PM_NODE_TYPE_P(t, PM_LOCAL_VARIABLE_TARGET_NODE)) {
     const pm_local_variable_target_node_t *l = (const pm_local_variable_target_node_t *)t;
     *fx_local(f, t, l->name, l->depth) = v;
-  } else if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
-    fx_ivar_set(f->self, fx_sym(((const pm_instance_variable_target_node_t *)t)->name), v);
-  } else {
-    fx_unsupported(t, "rescue target");
+    return;
   }
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *pre = sp_PolyArray_new();
+  SP_GC_ROOT(pre);
+  sp_int pi = 0;
+  if (fx_mw_prepare(f, t, pre)) fx_mw_assign(f, t, v, pre, &pi);
 }
 
 /* Whether a rescue clause takes the exception ev of class cls. A clause
@@ -4620,7 +4645,10 @@ static sp_RbVal fx_rescue_run(FxFrame *f, const pm_rescue_node_t *r, FxCaught c,
   sp_RbVal ev = fx_exc_box(e);
   SP_GC_ROOT_RBVAL(ev);
   for (; r; r = r->subsequent) {
-    if (!fx_rescue_takes(f, r, c.cls, ev)) continue;
+    sp_rescue_push(e);   /* $! in the classes of the clause and their === */
+    const int takes = fx_rescue_takes(f, r, c.cls, ev);
+    sp_rescue_sp--;
+    if (!takes) continue;
     sp_rescue_push(e);
     if (r->reference) fx_rescue_bind(f, r->reference, ev);
     sp_RbVal v = fx_eval_stmts(f, r->statements);

@@ -6728,11 +6728,10 @@ void register_structs(Compiler *c) {
       if (is_recv || !is_write_value) {
         char an[128];
         snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
-        /* `Ns::S = Struct.new(:a)` or a branch of a constant's write
-           (`S = k.new(:x)` with k a Class value that may be Struct, split on
-           it): the write names the class it holds when it runs. */
-        /* (so does a constant written with what a call answers, the class passed to it: `P = id(Struct.new(:a))`,
-           whose method may answer its argument) */
+        /* An anonymous record can reach a constant through a container
+           or a later write. Let the first constant that holds it name it
+           at runtime. The parent walk only identifies reopened classes. */
+        nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
         int cwrite = -1;
         if (!is_recv) {
           VpUp up;
@@ -6741,7 +6740,6 @@ void register_structs(Compiler *c) {
             NodeKind ak = nt_kind(nt, up.parent);
             if ((ak == NK_ConstantWriteNode || ak == NK_ConstantPathWriteNode) &&
                 nt_ref(nt, up.parent, "value") == up.node) {
-              nt_node_set_int((NodeTable *)nt, id, "class_new_anonymous", 2);
               cwrite = up.parent;
               break;
             }

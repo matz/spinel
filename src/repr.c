@@ -494,8 +494,15 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       if (owner->is_struct || owner->is_data) {
         int nkeys = 0;
         const int *keys = nt_call_args(nt, node, &nkeys);
+        ClassInfo *top = owner;
         int m = struct_dig_member(c, &owner, keys, nkeys, NULL);
         if (m >= 0) return ivar_has_nilbit(c, (int)(owner - c->classes), m);
+        /* (a member's Integer or Float Array dug by an index: an index past
+           its end is nil, the read's oint, as the emitter's sp_*Array_oget) */
+        owner = top;
+        if (is_dig_name(nm) && nkeys == 2 && (m = struct_dig_member(c, &owner, keys, 1, NULL)) >= 0 &&
+            (owner->ivar_types[m] == TY_INT_ARRAY || owner->ivar_types[m] == TY_FLOAT_ARRAY))
+          return 1;
       }
     }
     /* `o.instance_variable_get(:@x)` on a typed object: the field's read,

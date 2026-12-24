@@ -7580,6 +7580,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_class(_t%d), %s))", wn9, tk9, wl9.p);
           else
             snprintf(rraise9, sizeof rraise9, "sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d))))", wn9, tk9);
+          /* (`self.class::NAME` of a method of Object on a class no getter was made for, a builtin's, where nothing
+             can hold NAME under it: the path's NameError) */
+          if (!strncmp(name, "__spinel_cdn_", 13)) snprintf(rraise9, sizeof rraise9, "(void)0");
+          if (!strncmp(name, "__spinel_cgn_", 13))
+            snprintf(rraise9, sizeof rraise9, "(sp_exc_stage_recv(sp_box_class(_t%d)), sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))))", tk9, name + 13, tk9);
           free(wl9.p);
           int rdef9 = 0;
           /* the arms the plan answers for the call (cplan_cls_value_arms): the classes that

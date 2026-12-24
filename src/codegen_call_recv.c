@@ -8170,6 +8170,44 @@ int nil_answers_name(const char *n) {
 /* nullable_scalar_nil_only_call's names: a slot whose nil flag is set is
    nil, so it answers nil's value, and any other value raises the receiver
    class's NoMethodError the gate below would have. */
+/* nil_object_own_call: nil answers its own method, and an object raises its class's NoMethodError */
+int emit_nil_object_own(Compiler *c, int id, Buf *b) {
+  if (!nil_object_own_call(c, id) || repr_as_ty(c, id) != TY_POLY) return 0;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  Buf rb = {0}, ap = {0}, av = {0};
+  emit_boxed(c, recv, &rb);
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_rbval(b, tr, rb.p ? rb.p : "sp_box_nil()", " ");
+  /* the argument after the receiver, setup and all (emit_split_pre) */
+  if (argc) {
+    emit_split_pre(c, argv[0], emit_boxed, &ap, &av);
+    buf_printf(b, "%ssp_RbVal _t%d = %s; (void)_t%d; ", ap.p ? ap.p : "", ta, av.p ? av.p : "sp_box_nil()", ta);
+  }
+  buf_printf(b, "if (_t%d.tag != SP_TAG_NIL) sp_raise_nomethod(", tr);
+  if (argc) buf_printf(b, "sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})", nm, tr, tr, ta);
+  else buf_printf(b, "sp_nomethod_msg(\"%s\", _t%d)", nm, tr);
+  buf_puts(b, "); ");
+  if (sp_streq(nm, "to_a")) buf_printf(b, "sp_box_poly_array(sp_poly_to_a_call(_t%d))", tr);
+  else if (sp_streq(nm, "to_h")) buf_printf(b, "sp_poly_to_h_m(_t%d)", tr);
+  else if (sp_streq(nm, "to_i")) buf_puts(b, "sp_box_int(0)");
+  else if (sp_streq(nm, "to_f")) buf_puts(b, "sp_box_float(0.0)");
+  else if (sp_streq(nm, "to_c")) buf_printf(b, "sp_poly_to_c_m(_t%d)", tr);
+  else if (sp_streq(nm, "to_r")) buf_printf(b, "sp_poly_to_r_m(_t%d)", tr);
+  else if (sp_streq(nm, "rationalize")) {
+    buf_printf(b, "sp_poly_rationalize_m(_t%d, %d, ", tr, argc);
+    if (argc) buf_printf(b, "_t%d)", ta);
+    else buf_puts(b, "sp_box_nil())");
+  }
+  else buf_printf(b, "sp_poly_bitop(_t%d, _t%d, %d)", tr, ta, sp_streq(nm, "&") ? 0 : sp_streq(nm, "|") ? 1 : 2);
+  buf_puts(b, "; })");
+  free(rb.p); free(ap.p); free(av.p);
+  return 1;
+}
+
 int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b) {
   if (!nullable_scalar_nil_only_call(c, id)) return 0;
   const NodeTable *nt = c->nt;

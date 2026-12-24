@@ -2765,7 +2765,25 @@ static int flatten_node(const pm_node_t *node) {
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
     R("expression", sp_sclass_plain_expression(n->expression));
-    flat_scoped(id, "body", n->body);
+    /* A body with its own rescue, else or ensure clause (`class << K; ...;
+       rescue; ...; end`) is a BeginNode, where every pass reads a
+       StatementsNode: the begin is the one statement of a list made for it,
+       so the body runs and its defs are the singleton's, as with a `begin`
+       written inside the body. */
+    if (n->body && PM_NODE_TYPE(n->body) == PM_BEGIN_NODE) {
+      decl_push(id);
+      int beg = flatten(n->body);
+      decl_pop();
+      int stmts_id = node_counter++;
+      nt_put_kind(out_nt, stmts_id, NK_StatementsNode);
+      if (in_bi) emit_int(stmts_id, "node_bi", g_bi_base + 1);
+      int *body = malloc(sizeof(int));
+      if (!body) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      body[0] = beg;
+      nt_put_arr(out_nt, stmts_id, "body", body, 1);
+      nt_put_ref(out_nt, id, "body", stmts_id);
+    }
+    else flat_scoped(id, "body", n->body);
     break;
   }
   case PM_DEF_NODE:
@@ -3709,8 +3727,9 @@ int sp_features_required_count(void) {
 
 /* Feature search roots from `-I <dir>` (like ruby -I). A plain `require "X"`
    that is not a bundled lib or native feature is looked up here, in order, as
-   <root>/X.rb (CRuby single-file form) or <root>/X/<last>.rb (the colocated
-   directory form, where one feature's sources share a directory). */
+   <root>/X.rb (CRuby single-file form), and then, where no root has that, as
+   <root>/X/<last>.rb (the colocated directory form, where one feature's sources
+   share a directory). */
 static char **sp_feature_roots = NULL;
 static int sp_feature_roots_n = 0;
 static int sp_feature_roots_cap = 0;
@@ -4379,12 +4398,15 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
   if (sp_lib_file(out)) return SP_LIB_LIB;
   /* `-I <dir>` feature roots: <root>/X.rb, else <root>/X/<last>.rb. They
      come before the pre-installed packages, so a project's package of the
-     same name as a bundled one is the one a require reaches (#7207) */
+     same name as a bundled one is the one a require reaches (#7207). Every
+     root is asked for X.rb first: CRuby has no other form. */
   const char *last = strrchr(lib_name, '/');
   last = last ? last + 1 : lib_name;
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s.rb", sp_feature_roots[ri], lib_name);
     if (sp_lib_file(out)) return SP_LIB_ROOT;
+  }
+  for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s/%s.rb", sp_feature_roots[ri], lib_name, last);
     if (sp_lib_file(out)) return SP_LIB_ROOT;
   }
@@ -5227,6 +5249,8 @@ static int sp_names_word(const uint8_t *b, size_t n) {
 static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   char path[256];
   if (!sup || (PM_NODE_TYPE(sup) != PM_CONSTANT_READ_NODE && PM_NODE_TYPE(sup) != PM_CONSTANT_PATH_NODE)) return;
+  sp_names_const(w, "k:", PM_NODE_TYPE(sup) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)sup)->name
+                                                                     : ((const pm_constant_path_node_t *)sup)->name);
   if (PM_NODE_TYPE(sup) == PM_CONSTANT_READ_NODE) {
     sp_names_const(w, "u:", ((const pm_constant_read_node_t *)sup)->name);
     return;
@@ -5234,6 +5258,55 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   if (!sp_names_path(w->p, sup, path, sizeof path)) return;
   const char *nm = !strncmp(path, "::", 2) ? path + 2 : path;
   sp_names_add(w->s, "u:", nm, strlen(nm));
+}
+
+/* A constant whose value names Queue or SizedQueue (`Impl = ::Queue`, or in
+   an arm of an `if`) is a q: fact, and a superclass's last name a k: one: a
+   name that is both loads builtins/queue.rb as a header that names Queue does */
+typedef struct { SpNamesWalk *w; const pm_constant_t *target; int found; } SpQueueValue;
+static bool sp_names_queue_visit(const pm_node_t *n, void *data) {
+  SpQueueValue *q = data;
+  pm_constant_id_t id = PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)n)->name
+                      : PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE ? ((const pm_constant_path_node_t *)n)->name : 0;
+  if (!id) return true;
+  if (sp_pm_name_is(q->w->p, id, "Queue") || sp_pm_name_is(q->w->p, id, "SizedQueue")) { q->found = 1; return true; }
+  const pm_constant_t *from = sp_pm_constant(q->w->p, id);
+  char edge[600];
+  int len = snprintf(edge, sizeof edge, "%.*s %.*s", (int)from->length, (const char *)from->start,
+                     (int)q->target->length, (const char *)q->target->start);
+  if (len > 0 && (size_t)len < sizeof edge) sp_names_add(q->w->s, "a:", edge, (size_t)len);
+  return true;
+}
+static void sp_names_queue_alias(SpNamesWalk *w, pm_constant_id_t id, const pm_node_t *value) {
+  SpQueueValue q = { w, sp_pm_constant(w->p, id), 0 };
+  pm_visit_node(value, sp_names_queue_visit, &q);
+  if (q.found) sp_names_const(w, "q:", id);
+}
+/* An a: fact is `from to`, a write whose value reads another constant: `to` holds a queue where `from` does,
+   whichever file or block writes first, so the q: facts are spread until none is new */
+static int sp_names_queue_alias_subclassed(SpNames *facts) {
+  char k[600];
+  for (;;) {
+    SpNames more = { 0 };
+    sp_names_has(facts, "");   /* sorted now, and not added to while read */
+    for (int i = 0; i < facts->n; i++) {
+      const char *e = facts->v[i], *to = strncmp(e, "a:", 2) ? NULL : strchr(e, ' ');
+      if (!to) continue;
+      snprintf(k, sizeof k, "q:%.*s", (int)(to - e - 2), e + 2);
+      if (!sp_names_has(facts, k)) continue;
+      snprintf(k, sizeof k, "q:%s", to + 1);
+      if (!sp_names_has(facts, k)) sp_names_add(&more, "q:", to + 1, strlen(to + 1));
+    }
+    if (!more.n) break;
+    for (int i = 0; i < more.n; i++) sp_names_add(facts, "", more.v[i], strlen(more.v[i]));
+    sp_names_free(&more);
+  }
+  for (int i = 0; i < facts->n; i++) {
+    if (strncmp(facts->v[i], "q:", 2)) continue;
+    snprintf(k, sizeof k, "k:%s", facts->v[i] + 2);
+    if (sp_names_has(facts, k)) return 1;
+  }
+  return 0;
 }
 
 /* Is the file whose names are being read one of the program's own, not a
@@ -5266,6 +5339,28 @@ static void sp_names_ruby_const_set(SpNamesWalk *w, const pm_call_node_t *cn) {
   if (a->size == at + 2 && sp_names_literal(a->nodes[at], "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
 }
 
+/* A program that defines detailed_message, whichever way it is written, brings
+   in the call the runtime makes of it (packages/detailed_message). */
+static void sp_names_detailed_message(SpNamesWalk *w) {
+  static const char target[] = "__sp_detailed_message";
+  sp_names_add(w->s, "l:", target, sizeof target - 1);
+}
+/* `define_method(:detailed_message)`, `alias_method :detailed_message, :x`,
+   also through send. (Not a reader of the name: called with highlight: it can
+   only raise.) */
+static void sp_names_detailed_message_call(SpNamesWalk *w, const pm_call_node_t *cn) {
+  if (!cn->arguments) return;
+  const pm_node_list_t *a = &cn->arguments->arguments;
+  size_t at = 0;
+  if (sp_pm_name_is(w->p, cn->name, "send") || sp_pm_name_is(w->p, cn->name, "__send__") ||
+      sp_pm_name_is(w->p, cn->name, "public_send")) {
+    if (a->size == 0 || !(sp_names_literal(a->nodes[0], "define_method") || sp_names_literal(a->nodes[0], "alias_method"))) return;
+    at = 1;
+  }
+  else if (!sp_pm_name_is(w->p, cn->name, "define_method") && !sp_pm_name_is(w->p, cn->name, "alias_method")) return;
+  if (a->size > at && sp_names_literal(a->nodes[at], "detailed_message")) sp_names_detailed_message(w);
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5277,6 +5372,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       const pm_call_node_t *cn = (const pm_call_node_t *)n;
       const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
       sp_names_ruby_const_set(w, cn);
+      sp_names_detailed_message_call(w, cn);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
@@ -5325,6 +5421,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         const pm_string_t *str = &((const pm_symbol_node_t *)old)->unescaped;
         sp_names_add(w->s, "m:", (const char *)pm_string_source(str), pm_string_length(str));
       }
+      if (sp_names_literal(((const pm_alias_method_node_t *)n)->new_name, "detailed_message")) sp_names_detailed_message(w);
       break;
     }
     case PM_ALIAS_GLOBAL_VARIABLE_NODE:
@@ -5343,6 +5440,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
     case PM_CONSTANT_WRITE_NODE:
       sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name);
       sp_names_ruby_assigned(w, ((const pm_constant_write_node_t *)n)->name);
+      sp_names_queue_alias(w, ((const pm_constant_write_node_t *)n)->name, ((const pm_constant_write_node_t *)n)->value);
       break;
     case PM_CONSTANT_TARGET_NODE:
       sp_names_ruby_assigned(w, ((const pm_constant_target_node_t *)n)->name);
@@ -5410,6 +5508,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       w->def = ((const pm_def_node_t *)n)->name;
       /* Kernel#fork calls Process._fork even when an override omits super. */
       if (sp_pm_name_is(w->p, w->def, "_fork")) sp_names_const(w, "m:", w->def);
+      if (sp_pm_name_is(w->p, w->def, "detailed_message")) sp_names_detailed_message(w);
       pm_visit_child_nodes(n, sp_names_visit, w);
       w->def = was;
       return false;
@@ -5466,6 +5565,16 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       if (!sp_names_path(w->p, cpath, own, sizeof own)) return false;
       snprintf(full, sizeof full, "%s%s%s", w->ns, w->ns[0] ? "::" : "", own);
       if (!is_native_class_name(full)) {
+        /* builtins/queue.rb's classes stand above a program's own subclass of
+           Queue or SizedQueue: they are reached by the u: fact of its header */
+        const char *qb = queue_base_builtin(full);
+        if (qb) {
+          char thr[64];
+          snprintf(thr, sizeof thr, "Thread::%s", qb);
+          sp_names_add(w->s, "u:", qb, strlen(qb));
+          sp_names_add(w->s, "u:", thr, strlen(thr));
+          return false;
+        }
         sp_names_add(w->s, "c:", full, strlen(full));   /* created: reached by its constant */
         return false;
       }
@@ -7315,6 +7424,7 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
   for (int i = 0; i < en; i++) {
     const char *e = ev[i];
     if (sp_names_has(facts, e)) return 1;
+    if (!strcmp(e, "u:Queue") && sp_names_queue_alias_subclassed(facts)) return 1;
     if (dyn && e[0] != 'l') {
       char k[300];
       snprintf(k, sizeof k, "s:%s", e + 2);
@@ -7865,8 +7975,7 @@ static void sp_au_implied(SpAuBody *b, const char *name) {
   if (sp_au_name_in(name, call)) sp_au_body_adds(b, sp_au_calls);
   if (sp_au_name_in(name, copy)) sp_au_body_adds(b, sp_au_copies);
 }
-static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) {
-  SpSymId s = sp_au_sym(id);
+static void sp_au_body_name(SpAuBody *b, SpSymId s) {
   for (int t = 0; t < g_aur.ntarget; t++) {
     if (g_aur.target[t] != s) continue;
     for (int i = 0; i < b->ntarget; i++) if (b->target[i] == t) return;
@@ -7875,6 +7984,7 @@ static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) {
     return;
   }
 }
+static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) { sp_au_body_name(b, sp_au_sym(id)); }
 static SpSymId sp_au_lit_sym(const pm_node_t *n) {
   const pm_string_t *u = NULL;
   if (n && PM_NODE_TYPE(n) == PM_SYMBOL_NODE) u = &((const pm_symbol_node_t *)n)->unescaped;
@@ -7886,6 +7996,11 @@ static int sp_au_new_meth(SpSymId name) {
   memset(&g_aur.meth[g_aur.nmeth], 0, sizeof *g_aur.meth);
   g_aur.meth[g_aur.nmeth].name = name;
   return g_aur.nmeth++;
+}
+/* Is n a literal Symbol or String naming one constant, no path? */
+static int sp_au_bare_name(const pm_node_t *n) {
+  SpSymId s = sp_au_lit_sym(n);
+  return s && !strchr(nt_sym_cstr(out_nt, s), ':');
 }
 /* The name a call on a literal goes by: a builtin's method, or one the
    program gives every object or a builtin class (sp_au_note_meth). */
@@ -8043,6 +8158,8 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
         if (s) sp_au_body_add(b, s);
         else b->dynamic = 1;
       }
+      else if (argc && (strcmp(name, "const_get") == 0 || strcmp(name, "const_defined?") == 0) && sp_au_bare_name(a0))
+        sp_au_body_name(b, sp_au_lit_sym(a0));   /* (`const_get(:X)` reads X alone) */
       else if (sp_au_name_in(name, code) && (argc || strcmp(name, "constants") == 0 || strcmp(name, "binding") == 0)) b->all = b->dynamic = 1;
       return true;
     }
@@ -8631,7 +8748,7 @@ SpCliOpts g_opt;
    into a node table (the caller frees it with nt_free), or NULL on error.
    `argv0` locates the stdlib for plain requires. */
 NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
-  g_emit_end = (g_opt_emit_types || g_opt_warn_widen || g_opt_warn_boxed_builtin) ? 1 : 0;
+  g_emit_end = (g_opt_emit_types || g_opt_warn_widen || g_opt_warn_boxed_builtin || g_opt_warn_conditional_def) ? 1 : 0;
   /* `--strict-require` is the flag spelling of SPINEL_STRICT_REQUIRE. An env
      assignment cannot ride inside a flag string, and `spin flags` has to hand
      a caller's Makefile the same gate `spin build` compiles under. */

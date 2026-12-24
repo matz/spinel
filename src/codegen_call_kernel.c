@@ -166,6 +166,10 @@ static const char *kconv_blk_arg(const Compiler *c, int mi) {
   const Scope *s = &c->scopes[mi];
   return s->blk_param && s->blk_param[0] && !s->yields ? ", NULL" : "";
 }
+/* Is conversion method mi a def under a run-time condition (cond_conv_read), which the run-time hook asks the flag of? */
+static int kconv_cond_made(const Compiler *c, int mi) {
+  return c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) >= 0;
+}
 static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, const char *m2, int want_array, Buf *b) {
   int host = ic_operand_host(c, arg);
   MethodLookup ml;
@@ -174,7 +178,7 @@ static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, cons
   if (mi < 0 || !repr_of(c, arg).may_nil) return 0;
   /* a method with a parameter is called by the runtime's hook, which fills its
      defaults or raises; the shortcut would call it with none */
-  if (c->scopes[mi].nparams != 0) return 0;
+  if (c->scopes[mi].nparams != 0 || kconv_cond_made(c, mi)) return 0;
   TyKind rt = (TyKind)c->scopes[mi].ret;
   /* Kernel#Array takes the method's answer only when it is typed an Array: any
      other goes through sp_kernel_array, which raises for an answer that is none */
@@ -645,7 +649,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          for an answer that is no Array and tries to_a for nil; and a method
          with a parameter is called by the runtime's hook, which fills its
          defaults or raises CRuby's ArgumentError for one it cannot fill */
-      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0) {
+      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0 || kconv_cond_made(c, ami)) {
         buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }
@@ -699,6 +703,28 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int hci = ty_object_class(at);
       MethodLookup hml = { .def_class = -1 };
       int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", 0, &hml), hdef = hml.def_class;
+      /* (one whose parameters all have defaults: called with them, as the bridge calls it) */
+      if (c->scopes[hmi].nparams != 0 && conv_takes_no_args(c, hmi)) {
+        /* (a reopening of Numeric takes its self boxed) */
+        int boxed = repr_self_boxed(c, hmi);
+        const char *cn = c->classes[boxed ? hci : hdef].c_name;
+        int t = ++g_tmp;
+        Buf args, pre;
+        memset(&args, 0, sizeof args); memset(&pre, 0, sizeof pre);
+        char self[80];
+        if (boxed) snprintf(self, sizeof self, "sp_box_obj((void *)_t%d, _t%d->cls_id)", t, t);
+        else snprintf(self, sizeof self, "_t%d", t);
+        CgPre sv = cg_pre_enter(&pre, 0);
+        ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[hmi]);   /* (a default that reads the object) */
+        emit_args_filled(c, hmi, -1, ", ", &args);
+        arm_dflt_leave(sv_arm);
+        cg_pre_leave(sv);
+        buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", cn, t, cn); emit_expr(c, av[0], b);
+        buf_printf(b, "); SP_GC_ROOT(_t%d); %s%s(%s%s%s); })", t, pre.p ? pre.p : "", mc_method(c, &c->scopes[hmi]), self,
+                   args.p ? args.p : "", kconv_blk_arg(c, hmi));
+        free(args.p); free(pre.p);
+        return 1;
+      }
       if (sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
       else { buf_puts(b, mc_method(c, &c->scopes[hmi])); buf_puts(b, "("); }
       buf_printf(b, "(sp_%s *)(", c->classes[hdef].c_name);
@@ -1434,6 +1460,13 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   case KOUT_WARN:
     /* a warn's messages rendered as one String, each as puts writes it, for
        the write desugar_std_stream_bare_warn sends it to */
+    if (nt_int(nt, id, "warn_text", 0) == 3) {
+      /* with keywords or a splat: the statement emitter leaves it in _wsink */
+      buf_puts(b, "({ const char *_wsink = NULL; ");
+      emit_output_call(c, id, recv, b, 0);
+      buf_puts(b, "_wsink; })");
+      return 1;
+    }
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
@@ -1482,9 +1515,16 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
      emitter inside a statement-expression and yield the Ruby value (nil for
      warn/printf/p(), the argument for putc). */
   buf_puts(b, "({ ");
+  int mark = g_argov.n;
+  if (op == KOUT_PUTC) {   /* (its argument is written and answered: run once) */
+    CgPre sv = cg_pre_enter(b, 0);
+    hold_and_bind_pre(c, argv[0], 1);
+    cg_pre_leave(sv);
+  }
   emit_output_call(c, id, recv, b, 0);
-  if (op == KOUT_PUTC) emit_expr(c, argv[0], b);  /* putc returns its arg */
+  if (op == KOUT_PUTC) emit_expr(c, argv[0], b);
   else buf_puts(b, "sp_box_nil()");
+  view_unbind(mark);
   buf_puts(b, "; })");
   return 1;
 }
@@ -1627,7 +1667,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       cg_loop_leave(sv_loop);
       emit_indent(g_pre, ind); buf_puts(g_pre, "}\n");
       if (frame) {
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
+        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "SP_EXC_POP(1);\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
@@ -1637,7 +1677,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         emit_indent(g_pre, g_indent + 1);
         buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
         emit_indent(g_pre, g_indent + 1);
-        buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
+        buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
         /* the loop's value is the exhausted iteration's result (#3588) */
         if (bt == TY_POLY) {
           emit_indent(g_pre, g_indent + 1);

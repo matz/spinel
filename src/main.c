@@ -187,6 +187,12 @@ static int proc_id(void) {
 }
 
 /* Build "<tmpdir>/spinel_<tag>_<pid>_<n><ext>" into `out`. */
+/* The directory the generated C is written in under --file-prefix-map (empty for none), removed at exit once the
+   C in it is */
+static char g_c_tmp_dir[4096];
+static void c_tmp_dir_remove(void) {
+  if (g_c_tmp_dir[0]) rmdir(g_c_tmp_dir);
+}
 static void make_temp_path(char *out, size_t sz, const char *tag, int n, const char *ext) {
   snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
 }
@@ -473,6 +479,18 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   return rc;
 }
 
+/* Apple's clang moves a path it thinks unlikely, a write through nil among them, into a `.cold` function, and the
+   linker places those after sp_fiber_text_end, where a fault is not converted. common.mk gives the runtime the
+   same flag. Asked of the compiler: one that does not take the flag is not given it. */
+static int cc_splits_cold(const char *cc_cmd) {
+  static int answer = -1;
+  if (answer >= 0) return answer;
+  char q[1100];
+  snprintf(q, sizeof q, "%s -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1", cc_cmd);
+  answer = system(q) == 0;
+  return answer;
+}
+
 static int cc_is_clang(const char *cc_cmd) {
   static int answer = -1;
   if (answer >= 0) return answer;
@@ -548,6 +566,9 @@ static void usage(void) {
     "              ruby writes by default are always written\n"
     "  --warn-widen  Warn, at the slot, for each parameter or return that\n"
     "              widened to untyped (the boxed slow path)\n"
+    "  --warn-conditional-def  Warn, at the definition, for each method, constant,\n"
+    "              mixin or visibility word that may not run as the program loads\n"
+    "              (under a condition, in a block, in a method body)\n"
     "  --check-stores  Warn, at the store, for each value written raw into a\n"
     "              C slot of another C type (a compiler self-check)\n"
     "  --emit-symbol-map  Dump emitted-symbol -> Ruby-name map as JSON, no binary\n"
@@ -1328,7 +1349,7 @@ typedef struct {
   int write_pch;     /* --write-pch: precompile the runtime header for this build's flags (make) */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
   int emit_rbs, emit_types, emit_symbol_map;
-  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, check_stores;
+  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, warn_conditional_def, check_stores;
   /* Accumulated -e source and the program ARGV after the -E boundary. */
   Str eval_src;
   int eval_used;
@@ -1446,6 +1467,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--defer-refusals")) { g_opt_defer_refusals = 1; i++; }
     else if (sp_streq(a, "--warn-widen"))  { o->warn_widen = 1; i++; }
     else if (sp_streq(a, "--warn-boxed-builtin")) { o->warn_boxed_builtin = 1; i++; }
+    else if (sp_streq(a, "--warn-conditional-def")) { o->warn_conditional_def = 1; i++; }
     else if (sp_streq(a, "-w"))            { g_opt_warn_verbose = 1; i++; }
     else if (sp_streq(a, "--check-stores")) { o->check_stores = 1; i++; }
     /* keep every GC root, so a suspected miscompile can be bisected against
@@ -1521,6 +1543,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
 #endif
     else if (sp_streq(a, "--check-bop-arity")) { *exit_code = builtin_ops_arity_check() ? 1 : 0; return 1; }
     else if (sp_streq(a, "--check-bop-callbacks")) { *exit_code = builtin_ops_callbacks_check() ? 1 : 0; return 1; }
+    else if (sp_streq(a, "--check-bop-features")) { *exit_code = builtin_ops_features_check() ? 1 : 0; return 1; }
     else if (sp_streq(a, "--dump-traits"))  { g_dump_traits = 1; i++; }
     else if (sp_streq(a, "--emit-symbol-map")) { o->emit_symbol_map = 1; i++; }
     else if (table_mode_of(a))             { o->dump_ast = table_mode_of(a); i++; }
@@ -1658,6 +1681,8 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }
   /* --warn-boxed-builtin places each warning at its call, the same way */
   if (o->warn_boxed_builtin) { g_opt_line_map = 1; g_opt_warn_boxed_builtin = 1; }
+  /* --warn-conditional-def places its warnings by the parser's own positions: the C, and --no-line-map, stay as they are */
+  if (o->warn_conditional_def) g_opt_warn_conditional_def = 1;
   /* --check-stores reports each store at its Ruby line, so it needs them too */
   if (o->check_stores) { g_opt_line_map = 1; g_opt_check_stores = 1; }
   /* A decision key names its site by position: forced the same way. */
@@ -1883,6 +1908,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      `target.send(method, *arguments, &block)`), each ending the build of
      its unit. Lifted, in clang's own spelling; gcc has no such limit. */
   if (cc_clang) s_add(cmd, "-fbracket-depth=4096 ");
+  if (cc_clang && target_apple && cc_splits_cold(o->cc_cmd)) s_add(cmd, "-Xclang -fno-split-cold-code ");
   /* With #line on, cc reports against the .rb -- but only the LINE is remapped.
      The column is the C one, and a whole Ruby line is emitted as one C line, so
      it routinely lands hundreds of columns past the end of the source line it
@@ -1978,6 +2004,23 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   s_add(cmd, ov_define); s_add(cmd, " ");
   if (o->want_g) s_add(cmd, "-g ");
   if (o->profile) s_add(cmd, "-fno-omit-frame-pointer ");
+  /* --file-prefix-map reaches the C compiler too: the debug info's directories and the headers' __FILE__; and the
+     directory of the generated C, a temporary one (g_c_tmp_dir), is "." there, so two builds of a program are the
+     same bytes */
+  const char *fpm_old, *fpm_new;
+  for (int i = 0; codegen_file_prefix_map_at(i, &fpm_old, &fpm_new); i++) {
+    Str fa = {0};
+    s_add(&fa, "-ffile-prefix-map="); s_add(&fa, fpm_old); s_add(&fa, "="); s_add(&fa, fpm_new);
+    s_add_arg(cmd, fa.p);
+    bi_put(bi, "cflag", fa.p);
+    free(fa.p);
+    if (i == 0 && g_c_tmp_dir[0]) {
+      Str ca = {0};
+      s_add(&ca, "-ffile-prefix-map="); s_add(&ca, g_c_tmp_dir); s_add(&ca, "=.");
+      s_add_arg(cmd, ca.p);
+      free(ca.p);
+    }
+  }
   *cc_src_at = cmd->p ? strlen(cmd->p) : 0;   /* the flags before the source */
   s_add_arg(cmd, c_path);
   *cc_src_end = cmd->p ? strlen(cmd->p) : 0;
@@ -2626,6 +2669,17 @@ int main(int argc, char **argv) {
   else {
     make_temp_path(c_path, sizeof c_path, "out", 0, ".c");
     c_is_temp = 1;
+    /* (with --file-prefix-map, a directory of its own and the program's name, which the map then makes ".": the
+       temporary name is no part of what the C compiler records, as a debug build's line table) */
+    const char *fpm_o, *fpm_n;
+    if (codegen_file_prefix_map_at(0, &fpm_o, &fpm_n)) {
+      snprintf(g_c_tmp_dir, sizeof g_c_tmp_dir, "%s%cspinel_c_XXXXXX", sp_driver_temp_dir(), PATH_SEP);
+      if (mkdtemp(g_c_tmp_dir)) {
+        snprintf(c_path, sizeof c_path, "%s%c%s.c", g_c_tmp_dir, PATH_SEP, basename);
+        atexit(c_tmp_dir_remove);
+      }
+      else g_c_tmp_dir[0] = 0;
+    }
   }
   if (o.c_only && !inc_flags.on && refuse_overwrite(c_path)) { free(csrc); return 1; }
   double tm_wr = sp_timing_now();

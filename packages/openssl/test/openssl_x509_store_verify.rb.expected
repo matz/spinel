@@ -1,0 +1,40 @@
+fresh: [nil, nil, nil]
+add: true
+int: [true, 0, "ok", 2]
+leaf no int: [false, 20, "unable to get local issuer certificate", 1]
+leaf int: [true, 0, "ok", ["/CN=leaf", "/CN=int", "/CN=root"]]
+leaf nil: false
+old: [false, 10, "certificate has expired"]
+ok again: [true, 0, "ok"]
+bad cert: TypeError: wrong argument type String (expected OpenSSL/X509)
+nil cert: OpenSSL::X509::StoreError: X509_verify_cert: no cert set for us to verify
+bad chain2: TypeError: wrong argument type Integer (expected Array)
+ef2: ["/CN=root", "/CN=leaf"]
+ef bad: TypeError: wrong argument type Integer (expected OpenSSL/X509)
+bc: ["basicConstraints", "CA:TRUE", true]
+nocrit: ["basicConstraints", "CA:TRUE", false]
+crit in value: ["basicConstraints", "CA:FALSE", true]
+one string: ["basicConstraints", "CA:TRUE, pathlen:1", true]
+array: ["keyUsage", "CRL Sign", true]
+hash: ["keyUsage", "CRL Sign", true]
+ext: "subjectAltName = DNS:a.example, IP Address:127.0.0.1"
+unknown: OpenSSL::X509::ExtensionError: nope = x: error in extension (name=nope, value=x)
+bad value: OpenSSL::X509::ExtensionError: basicConstraints = zz: error in extension (name=basicConstraints, value=zz)
+bad ku: OpenSSL::X509::ExtensionError: keyUsage = zz: error in extension (name=keyUsage, value=zz)
+nil oid: TypeError: no implicit conversion of nil into String
+sym oid: TypeError: no implicit conversion of Symbol into String
+nil val: TypeError: no implicit conversion of nil into String
+der val: ["1.2.3.4", "..hi", false]
+skid none: OpenSSL::X509::ExtensionError: subjectKeyIdentifier = hash: error in extension (name=subjectKeyIdentifier, value=hash)
+skid: 59
+akid none: OpenSSL::X509::ExtensionError: authorityKeyIdentifier = keyid:always: error in extension (name=authorityKeyIdentifier, value=keyid:always)
+akid issuer: "DirName:/CN=root"
+exts signed: [["keyUsage", "Digital Signature", true]]
+add ret: true
+add twice: [["keyUsage", "CRL Sign", false], ["keyUsage", "Digital Signature", false]]
+add bad: TypeError: wrong argument type Integer (expected OpenSSL/X509/EXTENSION)
+exts=: [["basicConstraints", "CA:TRUE", false]]
+exts= bad: TypeError: wrong argument (Integer)! (Expected kind of OpenSSL::X509::Extension)
+exts= bad2: TypeError: wrong argument type Integer (expected Array)
+exts kept: 1
+add signed: [2, false]

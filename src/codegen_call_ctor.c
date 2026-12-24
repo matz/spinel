@@ -18,7 +18,25 @@
 #include "value_pos.h"
 #include <ctype.h>
 
-/* A native binding's :float, :bool or :string? argument from a value of any
+/* Is an argument's static class one an :int or :string parameter refuses at
+   run time? The implicit conversion of its box raises CRuby's TypeError where
+   the call runs (`io.seek("1")`, `io.string = 1`); a Symbol went into an :int
+   as its id. A class with the conversion of its own, and what the typed-slot
+   emitters convert, stay theirs. */
+static int native_arg_boxes(Compiler *c, const char *spec, int node) {
+  TyKind want = ffi_spec_to_ty(spec);
+  int is_int = sp_streq(spec, "int"), is_str = sp_streq(spec, "string");
+  Repr r = repr_of(c, node);
+  TyKind got = r.as_ty;
+  if ((!is_int && !is_str) || r.untyped || r.kind == RK_BOXED || nt_kind(c->nt, node) == NK_SplatNode ||
+      ty_is_nil_void_or_unknown(got) || got == TY_POLY) return 0;
+  if (is_int ? got == TY_INT || got == TY_BOOL || got == TY_BIGINT || ty_is_numeric(got) || got == TY_RATIONAL || got == TY_COMPLEX
+             : ty_is_string(got)) return 0;
+  return obj_conv_method(c, node, got, is_str ? "to_str" : "to_int", want, NULL) < 0;
+}
+
+/* A native binding's :int or :string argument of a class the parameter refuses
+   (native_arg_boxes), or its :float, :bool or :string? argument from a value of any
    representation, as emit_ffi_num_arg converts an ffi_func's: a boxed value
    is converted and checked, nil raises the TypeError the other specs raise
    (a :string? takes it as NULL). A boxed value went in raw before and the C
@@ -26,6 +44,12 @@
    spec, which the caller emits as before. */
 int emit_native_value_arg(Compiler *c, const char *spec, int node, Buf *b) {
   if (!spec) return 0;
+  if (native_arg_boxes(c, spec, node)) {
+    buf_puts(b, ffi_spec_to_ty(spec) == TY_INT ? "sp_poly_arg_int_chk(" : "sp_poly_arg_str_chk(");
+    emit_boxed(c, node, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   Repr ar = repr_of(c, node);
   TyKind at = ar.as_ty;
   if (sp_streq(spec, "float") || sp_streq(spec, "double")) {
@@ -63,6 +87,7 @@ void native_arg_check(Compiler *c, int id, const char *what, NativeMethod *m,
     Repr gr = repr_of(c, argv[ai]);
     TyKind got = gr.as_ty;
     if (want == TY_UNKNOWN || gr.untyped || got == TY_POLY || got == TY_NIL) continue;
+    if (native_arg_boxes(c, spec, argv[ai])) continue;
     /* a machine scalar needs a machine scalar, and a C string needs a string:
        everything else at this boundary is a pointer of some other shape */
     int want_scalar = (want == TY_INT || want == TY_FLOAT || want == TY_BOOL);
@@ -137,6 +162,7 @@ static int emit_native_share_ctor(Compiler *c, int id, int ci, const NativeMetho
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     if (ai == 0) buf_puts(b, hb.p);
+    else if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (ffi_spec_to_ty(m->args[ai]) == TY_STRING) emit_str_expr(c, argv[ai], b);
     else emit_expr(c, argv[ai], b);
   }
@@ -156,6 +182,9 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
   if (m->kind != 0 || !(m->share & NSH_KEEPS) || !m->share_csym || m->rest || m->nargs != 1 ||
       argc != 1)
     return 0;
+  /* (an argument that is no String, one with a #to_str among them, has no handle) */
+  Repr ar = repr_of(c, argv[0]);
+  if (ar.kind != RK_BOXED && !ar.untyped && !ty_is_nil_void_or_unknown(ar.as_ty) && !ty_is_string(ar.as_ty)) return 0;
   int shr = native_assign_keeps(c, id) != NULL;
   Buf hb; memset(&hb, 0, sizeof hb);
   buf_printf(&hb, "%s(", m->share_csym);
@@ -5586,8 +5615,21 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
 
 /* Regexp.new(src [, opts]), and Regexp.compile, its alias: the pattern
    into a temp, its source handed over by length */
+/* The keyword check of `Regexp.new(src, opts, timeout: t)`, written after the
+   positional arguments are held */
+static void emit_regexp_new_kw(Compiler *c, int kw) {
+  if (kw < 0) return;
+  Buf kb; memset(&kb, 0, sizeof kb);
+  emit_boxed(c, kw, &kb);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_check(%s);\n", kb.p);
+  free(kb.p);
+}
+
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
   int tp = ++g_tmp, ts = ++g_tmp;
+  /* the keywords are no options argument */
+  int kw = argc > 1 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[--argc] : -1;
   /* Regexp.new(/re/): copying an existing Regexp reuses its source text and
      options (a second arg is ignored by CRuby in that case). Reading the
      source via sp_re_source avoids treating the pattern pointer as a
@@ -5604,6 +5646,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d));\n",
                tp, ts, ts, ts);
     free(rv.p);
+    emit_regexp_new_kw(c, kw);
     buf_printf(b, "_t%d", tp);
     return;
   }
@@ -5628,6 +5671,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
       emit_root_rbval(g_pre, to, ob.p, "\n");
       free(ob.p);
     }
+    emit_regexp_new_kw(c, kw);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d;\n", tp);
     emit_indent(g_pre, g_indent);
@@ -5657,6 +5701,14 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      the internal flag bits (#3055) */
   Buf flagbuf; memset(&flagbuf, 0, sizeof flagbuf);
   emit_re_opts_flags(c, argc, argv, &flagbuf);
+  if (kw >= 0) {
+    int tf = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d); uint32_t _t%d = %s;\n", ts, tf, flagbuf.p);
+    flagbuf.len = 0;
+    buf_printf(&flagbuf, "_t%d", tf);
+    emit_regexp_new_kw(c, kw);
+  }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s);\n",
              tp, ts, ts, ts, flagbuf.p ? flagbuf.p : "0");
@@ -6175,11 +6227,15 @@ static void emit_native_exception_new(Compiler *c, int id, const char *cn, int a
     buf_puts(b, ")");
     return;
   }
-  /* UncaughtThrowError.new(tag, value) requires both arguments; fewer
-     raises ArgumentError like CRuby (#3088) */
-  if (sp_streq(cn, "UncaughtThrowError") && argc < 2) {
-    buf_printf(b, "((sp_Exception *)(sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given %d, expected 2)\"), NULL))", argc);
+  /* UncaughtThrowError.new(tag, value, mesg): the runtime's, which counts
+     them and keeps the tag and the value (sp_uncaught_throw_new) */
+  if (sp_streq(cn, "UncaughtThrowError") && argc <= 8 && nt_argv_kwh(nt, argv, argc) < 0) {
+    int args[8];
+    buf_puts(b, "({ ");
+    for (int i = 0; i < argc; i++) args[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    buf_printf(b, "sp_uncaught_throw_new(%d, (sp_RbVal[]){", argc);
+    for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", args[i]);
+    buf_puts(b, argc ? "}); })" : "sp_box_nil()}); })");
     return;
   }
   /* SystemExit.new(status = true, msg = "exit"): a leading Integer or

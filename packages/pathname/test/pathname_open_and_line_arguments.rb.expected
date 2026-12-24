@@ -1,0 +1,27 @@
+9
+[File, "ab\ncd\nef\n"]
+"ab\n"
+2
+ArgumentError: mode specified twice
+"ab\n"
+"100600"
+"100600"
+Errno::ENOENT
+"ab\n"
+"x"
+ArgumentError: invalid access mode q
+nil
+nil
+nil
+nil
+["ab", "cd", "ef", "gh", "ab\nc", "d\nef\ngh", "ab", "\n", "cd", "\n", "ef", "\n", "gh", "ab", "\nc", "", "\ne", "f\n", "gh"]
+["ab", "cd", "ef", "gh"]
+Pathname
+"40700"
+true
+false
+[1, true]
+#<Pathname:sub/in.txt>
+#<Pathname:in.txt>
+#<Pathname:sub/new.txt>
+Errno::ENOENT

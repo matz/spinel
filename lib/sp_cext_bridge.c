@@ -36,8 +36,10 @@ static void cext_exit_resume(CextExit e) {
     abort();
 }
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
+extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
+VALUE rb_cSymbol, rb_cNumeric;
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 void *(*sp_cext_object_alloc_fn)(int);
 void *(*sp_cext_class_alloc_fn)(int);
@@ -154,6 +156,36 @@ VALUE rb_class_new(VALUE superclass) {
     snprintf(name, sizeof name, "SpinelCextAnonymous_%s_%zu", binding->name, next_anonymous++);
     return define_path(name);
 }
+/* the Struct classes Init defined and how many members each has, which rb_struct_new takes */
+typedef struct StructClass { VALUE klass; int members; struct StructClass *next; } StructClass;
+static StructClass *struct_classes;
+VALUE rb_struct_define(const char *name, ...) {
+    if (name) rb_raise(rb_eNotImpError, "a named Struct under Struct:: is not supported");
+    StructClass *s = malloc(sizeof *s);
+    if (!s) rb_raise(rb_eNoMemError, "Struct definition allocation failed");
+    va_list ap; va_start(ap, name);
+    for (s->members = 0; va_arg(ap, const char *); s->members++) {}
+    va_end(ap);
+    s->klass = rb_class_new(rb_cObject);
+    s->next = struct_classes; struct_classes = s;
+    return s->klass;
+}
+VALUE rb_struct_new(VALUE klass, ...) {
+    for (StructClass *s = struct_classes; s; s = s->next) {
+        if (s->klass != klass) continue;
+        VALUE values[15];
+        if (s->members > 15) break;
+        va_list ap; va_start(ap, klass);
+        for (int i = 0; i < s->members; i++) values[i] = va_arg(ap, VALUE);
+        va_end(ap);
+        return rb_funcallv(klass, rb_intern("new"), s->members, values);
+    }
+    rb_raise(rb_eNotImpError, "rb_struct_new of a class rb_struct_define did not make, or of over 15 members");
+}
+VALUE sp_cext_struct_get(VALUE value, int index) {
+    VALUE at = INT2FIX(index);
+    return rb_funcallv(value, rb_intern("[]"), 1, &at);
+}
 static void bind_function(VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
@@ -172,7 +204,8 @@ void rb_undef_method(VALUE o,const char *n) { (void)o;(void)n; }
 void rb_undef_alloc_func(VALUE o) { (void)o; }
 static const char *const recorder_builtins[] = {"BasicObject","Object","Class","Module","String","Array","Hash",
     "Integer","Float","IO","Exception","StandardError","RuntimeError","TypeError","ArgumentError","RangeError",
-    "NoMemoryError","SystemCallError","NotImplementedError",NULL};
+    "NoMemoryError","SystemCallError","NotImplementedError","Symbol","Numeric","EOFError",
+    "FrozenError",NULL};
 int rb_const_defined(VALUE outer,ID id) {
     const char *name=rb_id2name(id);
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");
@@ -198,6 +231,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     BUILTIN(rb_cString,"String");BUILTIN(rb_cArray,"Array");
     BUILTIN(rb_cHash,"Hash");BUILTIN(rb_cInteger,"Integer");
     BUILTIN(rb_cFloat,"Float");BUILTIN(rb_cIO,"IO");
+    BUILTIN(rb_cSymbol,"Symbol");BUILTIN(rb_cNumeric,"Numeric");
 #undef BUILTIN
     VALUE **addresses=extension->constant_count?malloc(extension->constant_count*sizeof(*addresses)):NULL;
     if(extension->constant_count && !addresses)rb_raise(rb_eNoMemError,"C extension Init root allocation failed");
@@ -349,8 +383,8 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
         sp_Bigint *b=(sp_Bigint *)number.v.p;
         int negative=sp_bigint_sign(b)<0;
         /* (a negative Bignum is a magnitude here: -(2**63), which a Bignum may hold, still wraps) */
-        if(sp_bigint_bit_length(b)>64)
-            rb_raise(rb_eRangeError,negative ? "bignum out of range of %s" : "bignum too big to convert into '%s'",type);
+        /* (the magnitude's size: -(2**64) has a bit length of 64) */
+        if(rb_absint_size(value,NULL)>8)rb_raise(rb_eRangeError,"bignum too big to convert into '%s'",type);
         unsigned char bytes[8]={0};
         sp_bigint_to_le_bytes(b,bytes,sizeof bytes);
         unsigned long long n=0;
@@ -372,6 +406,58 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
     }
     return (unsigned long long)rb_num2long(value);
 }
+static sp_RbVal integer(VALUE value) {
+    sp_RbVal number=sp_cext_rbval(value);
+    if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)rb_raise(rb_eTypeError,"expected an Integer");
+    return number;
+}
+int sp_cext_integer_sign(VALUE value) {
+    sp_RbVal number=integer(value);
+    if(number.tag==SP_TAG_BIGINT)return sp_bigint_sign((sp_Bigint *)number.v.p);
+    return number.v.i<0 ? -1 : number.v.i>0;
+}
+size_t rb_absint_size(VALUE value,int *leading_zero_bits) {
+    sp_RbVal number=integer(value);
+    size_t size;
+    unsigned char top=0;
+    if(number.tag==SP_TAG_BIGINT) {
+        sp_Bigint *b=(sp_Bigint *)number.v.p;
+        /* (the bit length of a negative one is that of its magnitude less one) */
+        size_t room=(size_t)sp_bigint_bit_length(b)/8+2;
+        unsigned char *bytes=calloc(room,1);
+        if(!bytes)rb_raise(rb_eNoMemError,"Integer size allocation failed");
+        sp_bigint_to_le_bytes(b,bytes,room);
+        for(size=room;size && !bytes[size-1];size--);
+        if(size)top=bytes[size-1];
+        free(bytes);
+    }
+    else {
+        uint64_t magnitude=number.v.i<0 ? 0-(uint64_t)number.v.i : (uint64_t)number.v.i;
+        for(size=0;magnitude;size++,magnitude>>=8)top=(unsigned char)magnitude;
+    }
+    if(leading_zero_bits) {
+        int zeros=0;
+        if(size)while(!(top & (0x80>>zeros)))zeros++;
+        *leading_zero_bits=zeros;
+    }
+    return size;
+}
+long long rb_big2ll(VALUE value) {
+    sp_RbVal number=integer(value);
+    if(number.tag==SP_TAG_INT)return (long long)number.v.i;
+    int leading,negative=sp_cext_integer_sign(value)<0;
+    size_t size=rb_absint_size(value,&leading);
+    unsigned long long low=0;
+    if(size<=8) {
+        unsigned char bytes[8]={0};
+        sp_bigint_to_le_bytes((sp_Bigint *)number.v.p,bytes,sizeof bytes);
+        for(int i=7;i>=0;i--)low=(low<<8)|bytes[i];
+    }
+    if(size>8 || low>(unsigned long long)INT64_MAX+(negative ? 1 : 0))
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
+    return negative ? (long long)(0ULL-low) : (long long)low;
+}
+unsigned long long rb_big2ull(VALUE value) { integer(value); return num2unsigned(value,"unsigned long long"); }
 unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
 unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
@@ -392,6 +478,26 @@ int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size
     sp_RbVal number=sp_cext_rbval(value);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
     return sp_cext_integer_pack(number,words,numwords,wordsize);
+}
+VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
+const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
+VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
+    sp_RbVal k=sp_cext_rbval(klass);
+    if(k.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");
+    /* (the program's own is_a answers for a module extended onto the object) */
+    if(sp_poly_is_a_hook_lib && k.cls_id!=SP_CLASS_BY_NAME &&
+       sp_poly_is_a_hook_lib(sp_cext_rbval(value),(sp_Class){k.cls_id,NULL}))return Qtrue;
+    return rb_class_inherited_p(rb_obj_class(value),klass)==Qtrue ? Qtrue : Qfalse;
+}
+VALUE rb_class_inherited_p(VALUE a,VALUE b) {
+    sp_RbVal x=sp_cext_rbval(a),y=sp_cext_rbval(b);
+    if(x.tag!=SP_TAG_CLASS || y.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"compared with non class/module");
+    if(!sp_class_cmp_fn)sp_raise_cls("RuntimeError","C extension class hook is missing");
+    sp_RbVal order=sp_class_cmp_fn(x,y);
+    return order.tag!=SP_TAG_INT ? Qnil : order.v.i<=0 ? Qtrue : Qfalse;
+}
+void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
+    for(;start<end;start++)rb_gc_mark(*start);
 }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
@@ -880,6 +986,30 @@ VALUE rb_hash_new_capa(long capacity) {
 VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
     sp_cext_hash_set(sp_cext_rbval(hash),sp_cext_rbval(key),sp_cext_rbval(value));
     return value;
+}
+size_t sp_cext_hash_size(VALUE hash) { return (size_t)sp_cext_hash_len(sp_cext_rbval(hash)); }
+VALUE rb_hash_lookup2(VALUE hash,VALUE key,VALUE fallback) {
+    sp_RbVal value;
+    return sp_cext_hash_find(sp_cext_rbval(hash),sp_cext_rbval(key),&value) ? sp_cext_value(value) : fallback;
+}
+VALUE rb_hash_lookup(VALUE hash,VALUE key) { return rb_hash_lookup2(hash,key,Qnil); }
+VALUE rb_hash_dup(VALUE hash) {
+    return sp_cext_value(sp_cext_hash_copy(sp_cext_rbval(hash)));
+}
+VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
+VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
+void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
+    sp_int len=sp_cext_hash_len(sp_cext_rbval(hash));
+    for(sp_int i=0;i<len;i++) {
+        sp_RbVal key,value;
+        sp_cext_hash_entry(sp_cext_rbval(hash),i,&key,&value);
+        VALUE k=sp_cext_value(key);
+        VALUE v=sp_cext_value(value);
+        int answer=each(k,v,arg);
+        if(answer==ST_STOP)break;
+        if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_DELETE and ST_REPLACE are not supported");
+        if(sp_cext_hash_len(sp_cext_rbval(hash))!=len)rb_raise(rb_eRuntimeError,"hash modified during iteration");
+    }
 }
 VALUE rb_ary_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative array size");

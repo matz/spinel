@@ -1,0 +1,3 @@
+[RuntimeError, "wrapped [\"boom\"]"]
+[RuntimeError, "wrapped [\"boom\"]"]
+[RuntimeError, "wrapped [\"z\"]"]

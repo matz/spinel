@@ -1,0 +1,57 @@
+1
+1
+1
+true
+false
+true
+nil
+true
+2
+WeakKeyMap keys must be garbage collectable
+WeakKeyMap keys must be garbage collectable
+WeakKeyMap keys must be garbage collectable
+WeakKeyMap keys must be garbage collectable
+WeakKeyMap keys must be garbage collectable
+WeakKeyMap keys must be garbage collectable
+nil
+false
+nil
+nil
+2
+nil
+"no z"
+true
+false
+nil
+"#<ObjectSpace::WeakKeyMap:X size=0>"
+"lease of a"
+"lease of a"
+true
+ObjectSpace::WeakKeyMap
+true
+nil
+false
+nil
+nil
+nil
+nil
+false
+false
+1
+5
+"#<Named:X size=0>"
+:class
+nil
+:array
+:struct
+:id
+nil
+:class
+false
+"#<ObjectSpace::WeakKeyMap:X size=3>"
+2
+2
+false
+true
+true
+false

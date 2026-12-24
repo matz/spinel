@@ -248,6 +248,8 @@ static int _sp_hexval(unsigned char d){return (d<='9')?(d-'0'):(tolower(d)-'a'+1
 
 /* gsub/sub replacement backslash expansion (defined near sp_str_gsub). */
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen);
+static int sp_str_rep_has_context(const char *rep);
+static const char *sp_str_sub_context(const char *s, const char *pat, const char *rep, int once);
 /* String#inspect: wrap in double quotes and escape \, ", \n, \t, \r,
    plus any non-printable byte as \xNN / \uNNNN. */
 static const char *sp_str_inspect_x(const char *s, int xctl) {
@@ -873,8 +875,8 @@ const char *sp_str_dump(const char *s) {
   if (bin) sp_str_mark_binary(r);
   return r;
 }
-const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,pl,sl)&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
-const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)return sp_str_one_answer(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,sl-pl,sl)&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,pl,sl)&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,sl-pl,sl)&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* strip / lstrip / rstrip. CRuby strips the set "\0\t\n\v\f\r " from the
    ends -- i.e. isspace() plus the NUL byte. Use sp_str_byte_len (not
    strlen) so a heap string carrying an embedded NUL (e.g. from pack /
@@ -926,7 +928,7 @@ const char*sp_str_chop(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chop")
 /* slice!(str): s without the first occurrence of pat, or s itself when there
    is none. Unlike sub it sets no `$~`, as CRuby's slice! sets none. */
 const char*sp_str_remove_first(const char*s,const char*pat){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);if(!s||!pat)return sp_str_one_answer(s);size_t pl=sp_str_byte_len(pat),sl=sp_str_byte_len(s);const char*f=sp_bytestr(s,sl,pat,pl);if(!f)return sp_str_one_answer(s);size_t n=(size_t)(f-s);char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,n);memcpy(r+n,f+pl,sl-n-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);return r;}
-const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);SP_GC_ROOT_STR(rep);if(!s)sp_nil_recv("sub");if(!pat||!rep)return sp_str_one_answer(s);size_t pl0=sp_str_byte_len(pat),sl0=sp_str_byte_len(s);const char*f=sp_bytestr(s,sl0,pat,pl0);if(!f){if(sp_re_track_last)sp_re_clear_last_match();return sp_str_dup(s);}sp_re_sub_matched=1;if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)(f-s),(sp_int)(f-s+pl0));size_t el=0;char*rep_exp=sp_str_rep_expand(rep,pat,pl0,&el);const char*rp=rep_exp?rep_exp:rep;size_t pl=pl0,rl=rep_exp?el:sp_str_byte_len(rp),sl=sl0;char*r=sp_str_alloc_raw(sl-pl+rl+1);size_t n=f-s;memcpy(r,s,n);memcpy(r+n,rp,rl);memcpy(r+n+rl,f+pl,sl-n-pl);r[sl-pl+rl]=0;sp_str_set_len(r,sl-pl+rl);if(rep_exp)free(rep_exp);return sp_str_bin_cat_like(s,rep,r);}
+const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);SP_GC_ROOT_STR(rep);if(!s)sp_nil_recv("sub");if(!pat||!rep)return sp_str_one_answer(s);if(sp_str_rep_has_context(rep))return sp_str_sub_context(s,pat,rep,1);size_t pl0=sp_str_byte_len(pat),sl0=sp_str_byte_len(s);const char*f=sp_bytestr(s,sl0,pat,pl0);if(!f){if(sp_re_track_last)sp_re_clear_last_match();return sp_str_dup(s);}sp_re_sub_matched=1;if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)(f-s),(sp_int)(f-s+pl0));size_t el=0;char*rep_exp=sp_str_rep_expand(rep,pat,pl0,&el);const char*rp=rep_exp?rep_exp:rep;size_t pl=pl0,rl=rep_exp?el:sp_str_byte_len(rp),sl=sl0;char*r=sp_str_alloc_raw(sl-pl+rl+1);size_t n=f-s;memcpy(r,s,n);memcpy(r+n,rp,rl);memcpy(r+n+rl,f+pl,sl-n-pl);r[sl-pl+rl]=0;sp_str_set_len(r,sl-pl+rl);if(rep_exp)free(rep_exp);return sp_str_bin_cat_like(s,rep,r);}
 /* (CRuby's capitalize answers the receiver itself for an empty String, in
    every encoding and option: the bytes come back as they are, so the box of
    the answer is the receiver's String) */
@@ -1289,9 +1291,25 @@ static void sc_buf_push(char **buf, size_t *len, size_t *cap, char c) {
   sc_buf_reserve(buf, cap, *len, 1);
   (*buf)[(*len)++] = c;
 }
+/* A String pattern has no groups to name: \k<x> in the replacement of a match raises, as CRuby's does */
+static void sp_str_rep_names_ck(const char *rep) {
+  size_t rl = sp_str_byte_len(rep);
+  for (size_t i = 0; i + 1 < rl; i++) {
+    if (rep[i] != '\\' || rep[++i] != 'k' || i + 1 >= rl || rep[i + 1] != '<') continue;
+    const char *name = rep + i + 2, *end = memchr(name, '>', rl - i - 2);
+    if (!end) sp_raise_cls("RuntimeError", "invalid group name reference format");
+    sp_raise_cls("IndexError", sp_sprintf("undefined group name reference: %.*s", (int)(end - name), name));
+  }
+}
+/* The bytes an empty pattern steps over at s: a character, or a byte of a binary String */
+static size_t sp_str_empty_step(const char *s, size_t left, int binary) {
+  int n = binary ? 1 : sp_utf8_advance(s);
+  return n < 1 ? 1 : (size_t)n > left ? left : (size_t)n;
+}
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen) {
   size_t rl = sp_str_byte_len(rep);
   if (!rep || !memchr(rep, '\\', rl)) return NULL;
+  sp_str_rep_names_ck(rep);
   char *out = NULL; size_t ol = 0, cap = 0;
   sc_buf_reserve(&out, &cap, rl, mlen);
   for (size_t i = 0; i < rl; i++) {
@@ -1310,10 +1328,63 @@ static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, 
   *olen = ol;
   return out;
 }
+/* Does rep name the text before (\`) or after (\') the match? Its expansion then differs from match to match. */
+static int sp_str_rep_has_context(const char *rep) {
+  size_t rl = sp_str_byte_len(rep);
+  if (!memchr(rep, '\\', rl)) return 0;
+  for (size_t i = 0; i + 1 < rl; i++)
+    if (rep[i] == '\\' && (rep[++i] == '`' || rep[i] == '\'')) return 1;
+  return 0;
+}
+/* sub (once) or gsub of a String pattern by such a rep: each match, at m of s, is expanded on its own */
+static const char *sp_str_sub_context(const char *s, const char *pat, const char *rep, int once) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(pat); SP_GC_ROOT_STR(rep);
+  size_t pl = sp_str_byte_len(pat), sl = sp_str_byte_len(s), rl = sp_str_byte_len(rep);
+  size_t at = 0, m = 0, last = 0, ol = 0, cap = 0;
+  char *out = NULL;
+  int hit = 0, binary = sp_str_is_binary(s);
+  while (m <= sl) {
+    if (pl) {
+      const char *f = sp_bytestr(s + m, sl - m, pat, pl);
+      if (!f) break;
+      m = (size_t)(f - s);
+    }
+    if (!hit) { sp_str_rep_names_ck(rep); sc_buf_reserve(&out, &cap, 0, sl + 1); }   /* (the check may raise: nothing is held yet) */
+    hit = 1; last = m;
+    sc_buf_append(&out, &ol, &cap, s + at, m - at);
+    for (size_t i = 0; i < rl; i++) {
+      if (rep[i] != '\\' || i + 1 >= rl) { sc_buf_push(&out, &ol, &cap, rep[i]); continue; }
+      char d = rep[++i];
+      if (d == '`') sc_buf_append(&out, &ol, &cap, s, m);
+      else if (d == '\'') sc_buf_append(&out, &ol, &cap, s + m + pl, sl - m - pl);
+      else if (d == '&' || d == '0') sc_buf_append(&out, &ol, &cap, pat, pl);
+      else if (d == '\\') sc_buf_push(&out, &ol, &cap, '\\');
+      else if (d < '1' || d > '9') { sc_buf_push(&out, &ol, &cap, '\\'); sc_buf_push(&out, &ol, &cap, d); }
+    }
+    at = m + pl;
+    if (once) break;
+    if (pl) m = at;
+    else if (m >= sl) break;
+    else m += sp_str_empty_step(s + m, sl - m, binary);
+  }
+  if (!hit) {
+    if (sp_re_track_last) sp_re_clear_last_match();
+    return sp_str_dup(s);
+  }
+  sc_buf_append(&out, &ol, &cap, s + at, sl - at);
+  sp_re_sub_matched = 1;
+  if (sp_re_track_last) sp_re_set_lit_match(s, (sp_int)last, (sp_int)(last + pl));
+  char *r = sp_str_alloc(ol);
+  memcpy(r, out, ol);
+  sp_str_set_len(r, ol);
+  free(out);
+  return sp_str_bin_cat_like(s, rep, r);
+}
 const char *sp_str_gsub(const char *s, const char *pat, const char *rep) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(pat); SP_GC_ROOT_STR(rep);
   if (!s) sp_nil_recv("gsub");
   if (!pat || !rep) return sp_str_one_answer(s);
+  if (sp_str_rep_has_context(rep)) return sp_str_sub_context(s, pat, rep, 0);
   /* byte lengths and a byte-exact search throughout: strlen/strstr stop at an
      embedded NUL, so a subject or pattern holding one was cut short (the
      opportunistic NUL policy). */
@@ -1332,11 +1403,12 @@ const char *sp_str_gsub(const char *s, const char *pat, const char *rep) {
     if (!out) sp_oom_die();
     size_t ol = 0;
     memcpy(out + ol, rp, rl); ol += rl;
+    int binary = sp_str_is_binary(s);
     for (size_t i = 0; i < sl;) {
-      int n = sp_utf8_advance(s + i); if (n < 1) n = 1; if ((size_t)n > sl - i) n = (int)(sl - i);
-      memcpy(out + ol, s + i, (size_t)n); ol += (size_t)n;
+      size_t n = sp_str_empty_step(s + i, sl - i, binary);
+      memcpy(out + ol, s + i, n); ol += n;
       memcpy(out + ol, rp, rl); ol += rl;
-      i += (size_t)n;
+      i += n;
     }
     out[ol] = 0;
     if (sp_re_track_last) sp_re_set_lit_match(s, (sp_int)sl, (sp_int)sl);   /* `$~`: the last, empty, match at the end */

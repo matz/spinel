@@ -11,7 +11,7 @@
 typedef struct Node {
     char *name, *bytes;
     size_t length;
-    int module, frozen, exported, opaque;
+    int module, frozen, exported, opaque, structure;
     char *superclass;
     unsigned index;
     struct Node *next;
@@ -36,6 +36,7 @@ VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError;
+VALUE rb_cSymbol, rb_cNumeric, rb_eEOFError, rb_eFrozenError;
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
@@ -113,6 +114,11 @@ static VALUE named(const char *name, int module) {
     n->name = copy(name); n->module = module;
     return (VALUE)n;
 }
+/* The declarations make a class from rb_struct_define as `Struct.new(...)`, where nothing else Init defines on
+ * it, under it or from it would land. */
+static void plain(VALUE v, const char *api) {
+    if (owner(v, api)->structure) refuse(api, "a class from rb_struct_define takes no definitions, constants or subclasses");
+}
 static void event(const char *kind, VALUE v) {
     fputs("{\"kind\":", events); quoted(events, kind);
     fputs(",\"owner\":", events); quoted(events, owner(v, kind)->name);
@@ -136,6 +142,8 @@ void sp_cext_record_begin(const char *name) {
     BUILTIN(rb_eArgError, "ArgumentError", 0); BUILTIN(rb_eRangeError, "RangeError", 0);
     BUILTIN(rb_eNoMemError, "NoMemoryError", 0); BUILTIN(rb_eSystemCallError, "SystemCallError", 0);
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
+    BUILTIN(rb_cSymbol, "Symbol", 0); BUILTIN(rb_cNumeric, "Numeric", 0);
+    BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
 #undef BUILTIN
     for (Node *n=nodes; n; n=n->next) { n->builtin=1; bind(rb_cObject,n->name,(VALUE)n); }
 }
@@ -157,6 +165,8 @@ void sp_cext_record_finish(void) {
 }
 static VALUE define(VALUE outer, const char *name, VALUE super, int module) {
     constant_name(name);
+    plain(outer,"rb_define_class/module");
+    if (!module) plain(super,"rb_define_class/module");
     const char *prefix = owner(outer, "rb_define_class/module")->name;
     size_t size = strlen(prefix) + strlen(name) + 3;
     char *full = alloc(size);
@@ -195,24 +205,27 @@ static void method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a, const cha
     event("method", o); field("name", n); field("scope", scope); field("visibility", visibility);
     fprintf(events, ",\"arity\":%d,\"function\":%u", a, function_index++); end();
 }
-void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { method(o,n,f,a,"instance","public"); }
-void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { method(o,n,f,a,"instance","private"); }
-void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { method(o,n,f,a,"singleton","public"); }
+void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_method"); method(o,n,f,a,"instance","public"); }
+void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_private_method"); method(o,n,f,a,"instance","private"); }
+void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_singleton_method"); method(o,n,f,a,"singleton","public"); }
 void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) {
+    plain(o,"rb_define_module_function");
     method(o,n,f,a,"instance","private"); method(o,n,f,a,"singleton","public");
 }
 void rb_define_alloc_func(VALUE o, VALUE (*f)(VALUE)) {
+    plain(o,"rb_define_alloc_func");
     if (!f) refuse("rb_define_alloc_func", "null allocator");
     event("allocator",o); fprintf(events, ",\"function\":%u", function_index++); end();
 }
-void rb_define_alias(VALUE o, const char *n, const char *old) { event("alias",o); field("name",n); field("original",old); end(); }
-void rb_define_attr(VALUE o, const char *n, int r, int w) {
+void rb_define_alias(VALUE o, const char *n, const char *old) { plain(o,"rb_define_alias"); event("alias",o); field("name",n); field("original",old); end(); }
+void rb_define_attr(VALUE o, const char *n, int r, int w) { plain(o,"rb_define_attr"); 
     event("attribute",o); field("name",n); fprintf(events, ",\"read\":%s,\"write\":%s",r?"true":"false",w?"true":"false"); end();
 }
-void rb_include_module(VALUE o, VALUE m) { event("include",o); field("module",owner(m,"rb_include_module")->name); end(); }
-void rb_extend_object(VALUE o, VALUE m) { event("extend",o); field("module",owner(m,"rb_extend_object")->name); end(); }
-void rb_undef_method(VALUE o, const char *n) { event("undef_method",o); field("name",n); end(); }
+void rb_include_module(VALUE o, VALUE m) { plain(o,"rb_include_module"); event("include",o); field("module",owner(m,"rb_include_module")->name); end(); }
+void rb_extend_object(VALUE o, VALUE m) { plain(o,"rb_extend_object"); event("extend",o); field("module",owner(m,"rb_extend_object")->name); end(); }
+void rb_undef_method(VALUE o, const char *n) { plain(o,"rb_undef_method"); event("undef_method",o); field("name",n); end(); }
 void rb_undef_alloc_func(VALUE o) {
+    plain(o,"rb_undef_alloc_func");
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
@@ -234,6 +247,7 @@ VALUE rb_utf8_str_new(const char *s, long len) { return rb_str_new(s,len); }
 VALUE rb_utf8_str_new_cstr(const char *s) { return rb_str_new_cstr(s); }
 VALUE rb_str_freeze(VALUE v) { Node *n = node(v,"rb_str_freeze"); if (n->name || n->opaque) refuse("rb_str_freeze","expected string"); if (n->exported && !n->frozen) refuse("rb_str_freeze","freeze string constants before defining them"); n->frozen=1; return v; }
 void rb_define_const(VALUE o, const char *n, VALUE v) {
+    plain(o,"rb_define_const");
     constant_name(n);
     bind(o,n,v);
     event("constant",o); field("name",n); fputs(",\"value\":{\"type\":",events);
@@ -263,6 +277,24 @@ VALUE rb_class_new(VALUE super) {
     return define(rb_cObject, name, super, 0);
 }
 #define DENIED(api) refuse(api,"Ruby execution or runtime state is not allowed during Init")
+/* rb_struct_define(NULL, members..., NULL): a class under a generated name, as Class.new's, and its members */
+VALUE rb_struct_define(const char *name, ...) {
+    if (name) refuse("rb_struct_define","a named Struct under Struct:: is not supported");
+    char anonymous[256];
+    snprintf(anonymous, sizeof anonymous, "SpinelCextAnonymous_%s_%u", extension, anonymous_index++);
+    VALUE v = named(anonymous, 0);
+    bind(rb_cObject, anonymous, v);
+    owner(v, "rb_struct_define")->structure = 1;
+    event("struct", rb_cObject); field("path", anonymous); fputs(",\"members\":[", events);
+    va_list ap; va_start(ap, name);
+    const char *member;
+    for (int i = 0; (member = va_arg(ap, const char *)); i++) { if (i) fputc(',', events); quoted(events, member); }
+    va_end(ap);
+    fputc(']', events); end();
+    return v;
+}
+VALUE rb_struct_new(VALUE klass, ...) { (void)klass;DENIED("rb_struct_new"); }
+VALUE sp_cext_struct_get(VALUE v, int i) { (void)v;(void)i;DENIED("RSTRUCT_GET"); }
 VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
     /* the one send Init may make: Class.new, with or without a superclass */
     if (v == rb_cClass && argc <= 1 && !strcmp(rb_id2name(id), "new")) {
@@ -314,6 +346,11 @@ void rb_sys_fail(const char *s) { (void)s;DENIED("rb_sys_fail"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }
 void rb_fatal(const char *s,...) { (void)s;DENIED("rb_fatal"); }
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }
+void rb_gc_mark_locations(const VALUE *a,const VALUE *b) { (void)a;(void)b;DENIED("rb_gc_mark_locations"); }
+VALUE rb_obj_frozen_p(VALUE v) { (void)v;DENIED("rb_obj_frozen_p"); }
+const char *rb_obj_classname(VALUE v) { (void)v;DENIED("rb_obj_classname"); }
+VALUE rb_obj_is_kind_of(VALUE v,VALUE k) { (void)v;(void)k;DENIED("rb_obj_is_kind_of"); }
+VALUE rb_class_inherited_p(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_class_inherited_p"); }
 void rb_gc_mark_movable(VALUE v) { (void)v;DENIED("rb_gc_mark_movable"); }
 VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
 
@@ -380,6 +417,13 @@ VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
 VALUE rb_ary_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_ary_subseq"); }
 VALUE rb_hash_aref(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_aref"); }
+VALUE rb_hash_lookup(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_lookup"); }
+VALUE rb_hash_lookup2(VALUE h,VALUE k,VALUE d) { (void)h;(void)k;(void)d;DENIED("rb_hash_lookup2"); }
+VALUE rb_hash_dup(VALUE h) { (void)h;DENIED("rb_hash_dup"); }
+VALUE rb_hash_clear(VALUE h) { (void)h;DENIED("rb_hash_clear"); }
+VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
+void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
+size_t sp_cext_hash_size(VALUE h) { (void)h;DENIED("RHASH_SIZE"); }
 
 int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }
@@ -420,6 +464,10 @@ short rb_num2short(VALUE v) { (void)v;DENIED("NUM2SHORT"); }
 unsigned short rb_num2ushort(VALUE v) { (void)v;DENIED("NUM2USHORT"); }
 char rb_num2chr(VALUE v) { (void)v;DENIED("NUM2CHR"); }
 unsigned long long rb_num2ull(VALUE v) { (void)v;DENIED("NUM2ULL"); }
+int sp_cext_integer_sign(VALUE v) { (void)v;DENIED("RBIGNUM_POSITIVE_P"); }
+size_t rb_absint_size(VALUE v,int *z) { (void)v;(void)z;DENIED("rb_absint_size"); }
+long long rb_big2ll(VALUE v) { (void)v;DENIED("rb_big2ll"); }
+unsigned long long rb_big2ull(VALUE v) { (void)v;DENIED("rb_big2ull"); }
 VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
@@ -440,8 +488,9 @@ void *ruby_xcalloc(size_t c,size_t n) { return alloc(c*n); }
 void *ruby_xrealloc(void *p,size_t n) { void *q=realloc(p,n); if(!q)refuse("xrealloc","out of memory"); return q; }
 void *ruby_xrealloc2(void *p,size_t c,size_t n) { return ruby_xrealloc(p,c*n); }
 int rb_enc_get_index(VALUE v) { (void)v;DENIED("rb_enc_get_index"); }
-int rb_utf8_encindex(void) { DENIED("rb_utf8_encindex"); }
-int rb_usascii_encindex(void) { DENIED("rb_usascii_encindex"); }
+/* a constant of the build, as the bridge answers it */
+int rb_utf8_encindex(void) { return 1; }
+int rb_usascii_encindex(void) { return 2; }
 int rb_enc_find_index(const char *n) { (void)n;DENIED("rb_enc_find_index"); }
 rb_encoding *rb_utf8_encoding(void) { DENIED("rb_utf8_encoding"); }
 rb_encoding *rb_usascii_encoding(void) { DENIED("rb_usascii_encoding"); }
@@ -455,7 +504,8 @@ VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }
 VALUE rb_enc_interned_str_cstr(const char *s,rb_encoding *e) { (void)s;(void)e;DENIED("rb_enc_interned_str_cstr"); }
 VALUE rb_enc_interned_str(const char *s,long n,rb_encoding *e) { (void)s;(void)n;(void)e;DENIED("rb_enc_interned_str"); }
-int rb_ascii8bit_encindex(void) { DENIED("rb_ascii8bit_encindex"); }
+/* a constant of the build, as the bridge answers it */
+int rb_ascii8bit_encindex(void) { return 0; }
 
 void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
                                void (*ubf)(void *), void *ubf_data) {

@@ -215,3 +215,33 @@ This rule applies only when you give `--ext-class`.
   with `SPINEL_GC_HEADROOM_KB=32768`. The run time is 6.2 seconds and
   6.9 seconds.
 - A second way is to make fewer objects in the loop over the data.
+
+### 3.11 Read a setting of the run time in code that the interpreter runs
+
+- **Rule.** When a class gets a method from its singleton class at run
+  time, call that method only in a file that the app loads.
+- **Reason.** The build gives a call on `singleton_class` to the
+  interpreter, and the interpreter alone has the new method. The
+  compiled part does not find it, and the call there raises
+  `NoMethodError`.
+- Example: `set :title, "My Blog"` of the `spinatra` example defines
+  `title` on the singleton class of the app. A route in the file that
+  the app loads reads it with `settings.title`.
+
+### 3.12 Store a value of its kind in a Hash of the compiled part
+
+- **Rule.** In a file that the app loads, store in a Hash that the
+  compiled part made only a key and a value of its kinds. For each
+  other change of such a Hash, call a method of the compiled part.
+- **Reason.** The compiled part keeps such a Hash in a typed form, with
+  one kind of key and one kind of value. The interpreter stores a pair
+  of those kinds with `[]=` or `store`. A pair of another kind raises
+  `TypeError`. A `nil` is a value of another kind for a Hash of String
+  values. Each other method that changes the Hash (`delete`, `merge!`)
+  ends the process, and a `rescue` does not catch it.
+- A read of such a Hash in the loaded file takes a copy of all its
+  entries. Do not read it for each row of a large input, as
+  `counts[key] += 1` does.
+- Example: in the `spinatra` example, the Hash of the headers has
+  String keys and String values. A loaded file stores
+  `headers["x-posts"] = "3"`. With the Integer `3`, it gets `TypeError`.

@@ -1799,6 +1799,7 @@ int exc_attr_written(Compiler *c, const char *name, int argc);
 const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
 int exc_class_writes(Compiler *c, int k, const char *base);
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
+int exc_state_reader(Compiler *c, int id, const char *name, int argc);   /* backtrace or cause, called with nothing */
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
 
@@ -3652,6 +3653,18 @@ void cplan_respond_runtime_each(Compiler *c, int id, CplanRespondFn fn, void *ar
    for the public visibility, or with `all` every one (the include_all argument: the caller reads which of the two
    the call asks, or both where the run decides); 0 where the table answers it */
 int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, int all, CplanCells *out);
+/* ...and the class side: each (name, class) whose class object the respond_to? may ask, of a name with versions
+   (kept by presence_asks), with the arm a literal respond_to? of the name there takes for that class
+   (cplan_class_value_arm) for the public visibility, or with `all` every one; 0 where it has none */
+void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, void *arg);
+int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *name, int all, CplanPresArm *out);
+/* One class k's arm of cplan_class_value_presence_mask's list, for name qm: 0 where k has none */
+int cplan_class_value_arm(Compiler *c, int id, int k, const char *qm, int mask, CplanPresArm *arm);
+/* Does a value of class ci (a module's when mod) answer respond_to?(qm, true) by a builtin private method: Class's or
+   Module's own, or Object's (Kernel's puts), where neither the class's singleton nor Object undefines it? */
+int cplan_class_value_private_answers(Compiler *c, int ci, const char *qm, int mod);
+/* Does the record hold an undef of qm on the class side of ci's chain (a singleton's undef_method), wherever it runs? */
+int cplan_cside_undef_recorded(Compiler *c, int ci, const char *qm);
 /* Whether name answers on cls's chain where presence site id runs, as a
    call of the name there finds it, from call_target with CT_REACH (side: 0
    for an instance's chain, CT_CMETHOD for the class side, with CT_OWN for
@@ -3735,6 +3748,9 @@ void cplan_own_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
    (cplan_omit_absent). */
 typedef struct { char *name; int root, chain, mi, self_main; } CplanOmitCand;
 const CplanOmitCand *cplan_omit_candidates(Compiler *c, int *n);
+/* ...and for one with no root (a top-level def): the cells of main's def of it, every visibility counted, where a
+   respond_to? id of a name only the run knows may run before or after the def (main_unsure_hist); 0 for none */
+int cplan_respond_runtime_main_cells(Compiler *c, int id, const char *name, CplanCells *out);
 /* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent
    without the table asks the candidate already answers)? */
 int cplan_omit_absent(Compiler *c, int call, const CplanOmitCand *k);
@@ -4008,10 +4024,14 @@ int cplan_class_opens_cmp(Compiler *c, int k);
 /* The program mixes Comparable into Hash: a typed Hash's between? and clamp are
    Comparable's, which compare through the boxed <=> hook */
 int cplan_hash_comparable(Compiler *c);
+/* clamp(x) on a builtin Comparable or a program's, where x is no Range whatever it holds: CRuby's TypeError, raised by
+   the boxed clamp, so the call is typed boxed. */
+int cplan_clamp_arg_no_range(TyKind recv, TyKind arg);
 
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
+int conv_takes_one_arg(Compiler *c, int mi);
 /* A conversion can also reach a generated attribute reader. Its
    resolved attribute name and owner identify the field to read. */
 typedef struct { int owner; const char *name; } CplanConvReader;
@@ -4026,6 +4046,11 @@ CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
+/* The marshal_dump or marshal_load (`name`) Marshal calls on an object of
+   class i, and the class its self is an object of; mi -1 for none. */
+CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name);
+/* The _load class method Marshal calls for a `u` record of class i, -1 for none. */
+int cplan_marshal_load_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);
 int cplan_to_json_guarded(Compiler *c, const char *cn);

@@ -1,0 +1,60 @@
+CSV::Table
+[:a, :b]
+[true, false]
+[[[:a, "a"], [:b, "b"]], [[:a, 1], [:b, 2]]]
+a,b
+1,2
+[true, ["a", "b"]]
+[false, ["1", "2"]]
+[{"a" => "a", "b" => "b"}]
+true
+[["x", "x"]]
+true
+true
+true
+false
+{"a" => "1", "b" => "2"}
+[{"a" => "3", "b" => "4"}]
+nil
+true
+[[true, [[:k, "k"]]], [false, [[:k, "1"]]]]
+false
+true
+nil
+[true, [["h", "h"]]]
+[false, [["h", "1"]]]
+[true, [["z", "z"]]]
+[false, [["z", "h"]]]
+[false, [["z", "1"]]]
+nil
+["a", "b"]
+"a,b\r\n"
+["c\r\nd", "e"]
+"\"c\r\nd\",e\r\n"
+["last"]
+"last"
+["a", "b"]
+"a,b\n"
+["c"]
+"c"
+[:integer, :float, :integer]
+2
+:symbol
+3
+4
+false
+false
+false
+false
+nil
+nil
+0
+[:integer, :float, :integer, :float]
+[]
+true
+true
+"#"
+true
+4
+5
+{col_sep: ",", row_sep: :auto, quote_char: "\"", field_size_limit: nil, max_field_size: nil, converters: nil, unconverted_fields: nil, headers: false, return_headers: false, header_converters: nil, skip_blanks: false, skip_lines: nil, liberal_parsing: false, nil_value: nil, empty_value: "", strip: false, write_headers: nil, quote_empty: true, force_quotes: false, write_converters: nil, write_nil_value: nil, write_empty_value: ""}

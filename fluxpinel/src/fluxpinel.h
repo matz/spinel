@@ -9,6 +9,11 @@
 #include "fx_tu.h"
 #include "prism.h"
 
+/* the members of the records are a part of the table of a kernel */
+#ifndef FX_KERNEL
+#undef FX_EXT_RECORD
+#endif
+
 struct FxClass;
 
 /* What a method does when it is called. FX_M_BUILTIN is the builtin
@@ -179,6 +184,10 @@ typedef struct FxClass {
   int frozen;                       /* the class value is frozen (C.freeze) */
   sp_sym *members;                  /* the members of a record class */
   int nmembers;
+  const void *ext_rec;              /* a Struct or a Data class of the kernel: its
+                                       sp_ext_record (host.c), with members and nmembers
+                                       above. record stays 0: an object of it is no
+                                       FxObject, and new is the kernel's */
   int native;                       /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */
@@ -469,7 +478,8 @@ typedef struct {
                             its entry when it ends; a rescue cuts the entries of
                             the frames that a raise unwound */
   FxFrameStack *main_fs;   /* the stack of the frames of a root fiber */
-  int bt_keep;         /* a raise by name is raised again: the next landing keeps bt */
+  const char *bt_keep; /* a raise by name is raised again: its next landing keeps bt. The runtime can take
+                          the raise with no landing, so this is the class name, to tell a later raise by */
   sp_StrArray *bt;     /* the backtrace of a raise by name that landed, for the
                           exception object that fx_caught_obj makes */
   sp_RbVal bt_locs;    /* and its Thread::Backtrace::Location array */
@@ -588,7 +598,7 @@ static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
-static void fx_bt_land(sp_Exception *e);
+static void fx_bt_land(sp_Exception *e, const char *cls);
 static void fx_bt_raise(sp_RbVal v);
 static void fx_sig_hold(FxFrameStack *s);
 static int fx_sig_release(FxFrameStack *s);
@@ -648,7 +658,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   SP_GC_ROOT_STR(_fx_landed_msg);                                                      \
   _fx_landed.msg = _fx_landed_msg;                                                     \
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
-  fx_bt_land(_fx_landed_obj);        /* the trace of the frames, before the cut */   \
+  fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
   L.kwhash = NULL
 
@@ -717,6 +727,7 @@ static int fx_exc_matches(const char *cls, sp_RbVal ev, sp_RbVal target);
 static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_re_graphemes(const char *s);
 static sp_RbVal fx_re_last(void);
+static void fx_re_set_last(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
@@ -751,6 +762,7 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
 static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_blockless_name(const char *name);
+static void fx_exc_from_object(int argc, sp_RbVal *argv);   /* exc.c */
 static void fx_recv_size_attach(sp_Enumerator *e);
 static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -819,11 +831,15 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
 
+static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
+
 /* time.c */
+static void fx_time_zones_mark(void);
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* complex.c */
+static int fx_is_complex(sp_RbVal v);
 static sp_RbVal fx_kernel_complex(int argc, sp_RbVal *argv, int raise);
 static int fx_complex_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_complex_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -876,6 +892,8 @@ static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton)
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_has_row(const char *name);
 static int fx_rs_instance(const char *cls, const char *mn);
+static int fx_rs_exc_responds(sp_RbVal r, const char *mn);
+static int fx_rs_exc_listed(sp_RbVal r);
 static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_private(const char *cls, const char *mn);
 static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit);
@@ -913,12 +931,15 @@ static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_is_proc(sp_RbVal v);
+static int fx_is_rt_proc(sp_RbVal v);
+static sp_RbVal fx_proc_in(sp_RbVal v);
 static int fx_is_range(sp_RbVal v);
 static int fx_is_hash(sp_RbVal v);
 static sp_RbVal fx_clone_kwargs(sp_RbVal h);
 static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp_RbVal kw);
 static int fx_class_copyable(const FxClass *k);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_kernel_drops_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
@@ -952,12 +973,16 @@ static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_gem_known(const char *name);
 static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
+static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
 static sp_sym fx_sym(pm_constant_id_t id);
 static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
+static int fx_singleton_frozen(sp_RbVal v);
+static int fx_is_regexp(sp_RbVal v);   /* re.c */
+static int fx_exc_is(sp_RbVal v, const char *name);   /* exc.c */
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

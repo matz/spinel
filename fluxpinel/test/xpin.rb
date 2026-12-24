@@ -204,8 +204,8 @@ def section_packages(checks, root, prefix, sources)
   out, err, st = run(built, "bin/app.rb", dir: dir)
   checks << ["deps: the binary calls the C code of the package", st.success? && out == "16\ndeps=16\nfalse\n", out + err]
   out, err, st = run(RUBY, "-I", File.join(root, "pkg/gauge"), "bin/app.rb", dir: dir)
-  checks << ["deps: the interpreter alone has no such C code",
-             !st.success? && err.include?("FFI function sp_gauge_scale not found"), out + err]
+  checks << ["deps: the interpreter alone compiles the C code of the package",
+             st.success? && out == "16\ndeps=16\nfalse\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
   checks << ["check: a project with packages only",
              st.success? && out.start_with?("step 1: the project has packages, and no native part of its own\n" \
@@ -890,6 +890,18 @@ def section_select(checks, root, _prefix, _sources)
   kernel = File.expand_path("../kernel", HERE)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/plug.rb", *args, chdir: kept)
   checks << ["select: the files that spinel compiled give the output of CRuby under CRuby", st.success? && out == want, out + err]
+  # bin/procs.rb: a Proc that a compiled method answers is a Proc for the
+  # interpreter too: its methods, `&`, define_method and a default_proc
+  want_procs, = Open3.capture2("ruby", "bin/procs.rb", "procs", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/procs.rb", "-o", "procs", dir: dir)
+  checks << ["select: a program whose compiled methods answer a Proc to the interpreter", st.success?, err]
+  out, err, st = run(File.join(dir, "procs"), "procs", dir: dir)
+  checks << ["select: the interpreter uses a Proc of a compiled method as CRuby does",
+             st.success? && out == want_procs && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "procs"), "procs", chdir: dir)
+  checks << ["select: the interpreter uses such a Proc with the stress of the collector",
+             st.success? && out == want_procs && err.empty?, out + err]
   _, err, st = run(XPIN, "compile", "--select", "bin/wrap.rb", "-o", "wrap", dir: dir)
   head = "xpin: bin/wrap.rb:5: unsupported call\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
@@ -1126,6 +1138,45 @@ def section_select(checks, root, _prefix, _sources)
     want = "xpin: bin/stay.rb:3: the interpreter runs the define_method (the compiled part does not see a method that it " \
            "defines; the send of line 4 stays compiled: #{reason})\n"
     checks << ["select: a send stays compiled with #{title}", st.success? && out.lines.first == want, out + err]
+  end
+  # bin/settings.rb: the interpreter runs the call on a singleton class,
+  # with the self and the locals of its place, and the file that it runs
+  # calls the methods of that call.
+  want_settings, = Open3.capture2("ruby", "bin/settings.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "set", "bin/settings.rb", "-o", "settings", dir: dir)
+  places = "xpin: bin/settings.rb:10: the interpreter runs the singleton_class (the compiled part does not see a method that it defines)\n" \
+           "xpin: bin/settings.rb:27: the interpreter runs the load\n" \
+           "xpin: built settings with the interpreter for those 2 places in "
+  checks << ["select: a program with a call on a singleton class", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "settings"), dir: dir)
+  checks << ["select: the interpreter defines the methods of a singleton class, and the file that it runs calls them",
+             st.success? && out == want_settings && err.empty?, out + err]
+  # The call of the interpreter has the whole call on the singleton
+  # class, and the lines of that call.
+  text = File.read(File.join(dir, "set/bin/settings.rb"))
+  given = '    ::Fluxpinel.eval_with(self, "Config", "singleton_class.class_eval do\n      define_method(option) { value }\n' \
+          '      define_method(\"\#{option}?\") { !!value }\n    end", ["option", "value"], [option, value], __FILE__, 10'
+  checks << ["select: the call of the interpreter has the whole call on a singleton class",
+             text.lines(chomp: true).include?(given) && text.lines.size == File.read(File.join(dir, "bin/settings.rb")).lines.size, text]
+  # A call on a singleton class that the rule leaves, and one that is no
+  # place of the rule.
+  left = {
+    "a global variable in its block" =>
+      ["    singleton_class.define_method(option) { $count }\n",
+       "bin/left.rb:3: a singleton_class with the global variable $count in it"],
+    "a Proc of the compiled part" =>
+      ["    body = proc { value }\n    singleton_class.define_method(option, &body)\n",
+       "bin/left.rb:4: a singleton_class with the local body that is a Proc of the compiled part"],
+    "no call on it" =>
+      ["    s = singleton_class\n    s.define_method(option) { value }\n",
+       "bin/left.rb:3: a singleton_class that is a value"]
+  }
+  left.each do |title, (body, reason)|
+    text = "class Left\n  def self.set(option, value)\n#{body}  end\n  set(ARGV.empty? ? \"a\" : \"b\", 1)\nend\n"
+    at = project(root, "select", "bin/left.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
+    checks << ["select: the rule leaves a call on a singleton class with #{title}",
+               st.success? && out.lines.last == "xpin: the interpreter runs all of the program: #{reason}\n", out + err]
   end
 end
 

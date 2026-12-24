@@ -13,7 +13,7 @@ class Blog < Spinatra::Base
     raise Forbidden, "no key" unless params["key"] == "secret"
   end
 
-  after { headers["x-posts"] = POSTS.size.to_s }
+  after { headers "x-posts" => POSTS.size.to_s }
 
   get("/") { "posts: #{POSTS.keys.join(' ')}" }
 
@@ -48,7 +48,7 @@ end
 # An app on top of the blog: it has the routes, the filters and the
 # handlers of Blog too.
 class Site < Blog
-  before { headers["x-site"] = "1" }
+  before { headers "x-site" => "1" }
 
   get("/about") { "about the site" }
 end

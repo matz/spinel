@@ -1,0 +1,16 @@
+"\x04\bIu:\bVer\b1.2\x06:\x06ET"
+[Ver, 1, 2]
+"\x04\bu:\bRaw\aab"
+#<Encoding:BINARY (ASCII-8BIT)>
+[Ver2, 3]
+true
+:marshal_load
+"_dump() must return string"
+"\x04\bIu:\bEnc\aab\x06:\x06EF"
+"\x04\bIu:\bEnc\aab\x06:\x06EF"
+"\x04\bu:\bEnc\x06x"
+"marshal data too short"
+"marshal data too short"
+"\x04\b[\bIu:\nClock\x06c\x06:\x06ET\"\ttail@\a"
+[:clock, "tail", "tail"]
+"\x04\b[\bU:\vClock2[\x06I\"\x06d\x06:\x06ET\"\ttail@\t"

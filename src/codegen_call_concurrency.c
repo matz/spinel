@@ -561,7 +561,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (is_mx) {
       EnsureCtx region = g_eh.ensure[--g_cg.fn.ensure_depth];
       g_cg.fn.exc_frame_depth--;
-      buf_printf(b, "sp_exc_top--; }\nelse { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; if (sp_unwind_kind == SP_UNWIND_NONE) { _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj(); } } ",
+      buf_printf(b, "SP_EXC_POP(1); }\nelse { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; if (sp_unwind_kind == SP_UNWIND_NONE) { _excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj(); } } ",
                  eid, eid, eid, eid);
       buf_printf(b, "_ensure%d: ; sp_Mutex_unlock(_t%d); ", eid, mtmp);
       buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); ");
@@ -572,7 +572,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         EnsureCtx *o2 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
         int fp2 = g_cg.fn.exc_frame_depth - o2->exc_base;
         buf_printf(b, "if (_nxtf%d) { _nxtf%d = 1; ", eid, o2->lid);
-        if (fp2 > 0) buf_printf(b, "sp_exc_top -= %d; ", fp2);
+        if (fp2 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp2);
         emit_rescue_pops_to(b, o2->rescue_base);
         buf_printf(b, "goto _ensure%d; } ", o2->lid);
       }
@@ -581,13 +581,13 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         EnsureCtx *o3 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
         int fp3 = g_cg.fn.exc_frame_depth - o3->exc_base;
         buf_printf(b, "if (_brkf%d) { _brkf%d = _brkf%d; ", eid, o3->lid, eid);
-        if (fp3 > 0) buf_printf(b, "sp_exc_top -= %d; ", fp3);
+        if (fp3 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp3);
         buf_printf(b, "goto _ensure%d; } ", o3->lid);
       }
       else if (g_cg.loop.c_depth > 0) {
         int fpl = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
         buf_printf(b, "if (_brkf%d) { ", eid);
-        if (fpl > 0) buf_printf(b, "sp_exc_top -= %d; ", fpl);
+        if (fpl > 0) buf_printf(b, "SP_EXC_POP(%d); ", fpl);
         buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; } ", eid);
       }
       emit_ensure_exit(c, &region, b, 0);

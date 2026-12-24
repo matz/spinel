@@ -404,7 +404,14 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       /* (a Comparable class with no `<=>` of its own asks Object's, its
          default or one the program writes on Object, at run time as well) */
       int obj_cmp_b = mi_b < 0 && !between_undef && !between_sub && class_is_comparable(c, cid_b);
-      if ((mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str)) || obj_cmp_b) {
+      /* (a `<=>` that takes more than the other operand, `def <=>(o, k = 0)`, is
+         called by the checked comparison's hook, which fills what it omits; the
+         direct call below passes the operand alone) */
+      /* (and so is a bound a boxed slot holds, `Box.new(o).v`, which the direct call's typed operand cannot take) */
+      int boxed_bound = repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped ||
+                        repr_of(c, argv[1]).kind == RK_BOXED || repr_of(c, argv[1]).untyped;
+      if ((mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str ||
+                         c->scopes[mi_b].nparams != 1 || boxed_bound)) || obj_cmp_b) {
         /* nil-capable `<=>`: checked comparisons (incomparable raises) */
         int ts = hoist_boxed_rooted(c, recv);
         int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
@@ -693,6 +700,10 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       NodeKind ak = nt_kind(nt, argv[0]);
       if (is_immediate_class_name(cn) && (rci < 0 || class_is_builtin_class_reopen(c, rci))) {
         int yn = -1, cslot = builtin_core_class_slot(cn);
+        if (cslot == CORE_NILCLASS && at2 == TY_CLASS && !nt_is_const_ref_kind(ak)) {
+          buf_puts(b, "sp_class_nil_p("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+          return 1;
+        }
         /* an object slot holds nil as NULL: asked at run time below */
         if (cslot == CORE_NILCLASS)
           yn = (at2 == TY_NIL || (ak == NK_NilNode)) ? 1 :
@@ -2791,10 +2802,12 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         }
         if (sn_hold) {
           tsh = ++g_tmp;
+          /* (the handle first: what it hoists runs ahead of the declaration) */
+          Buf hb; memset(&hb, 0, sizeof hb);
+          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_String *_t%d = ", tsh);
-          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), g_pre);
-          buf_printf(g_pre, "; SP_GC_ROOT(_t%d);\n", tsh);
+          buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", tsh, hb.p ? hb.p : "NULL", tsh);
+          free(hb.p);
           buf_printf(&rsn, "_t%d ? sp_String_cstr(_t%d) : (const char *)NULL", tsh, tsh);
         }
         else if (sn_late != 2) {
@@ -3387,8 +3400,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           return 1;
         }
         /* a boxed operand can hold the same singleton: `false <=> key`, the
-           key a boxed false, is 0. A NULL String operand is nil too. */
-        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && at0 == TY_STRING)) {
+           key a boxed false, is 0. A NULL String or Array operand is nil too. */
+        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && (at0 == TY_STRING || ty_is_array(at0)))) {
           buf_puts(b, "sp_box_oint(");
           emit_poly_cmp_ordered(c, "sp_poly_spaceship", rv0, av0[0], b);
           buf_puts(b, ")");
@@ -3672,13 +3685,13 @@ void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;
   char *msg = sp_xmalloc(n);
   snprintf(msg, n, "'%s' is not allowed as an instance variable name", sym ? sym : "");
-  /* a Symbol name is NameError#name as it is; a String one would be the
-     String itself, which the staged text (interned) cannot carry */
-  int as_sym = arg >= 0 && nt_kind(c->nt, arg) == NK_SymbolNode;
+  /* NameError#name is the name as passed, a Symbol or a String */
+  NodeKind ak = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
+  const char *stage = ak == NK_SymbolNode ? "(sp_exc_stage_name(" : ak == NK_StringNode ? "(sp_exc_stage_name_str(" : NULL;
   buf_puts(b, "sp_raise_cls(\"NameError\", ");
-  if (as_sym) { buf_puts(b, "(sp_exc_stage_name("); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
+  if (stage) { buf_puts(b, stage); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
   emit_str_literal(b, msg);
-  if (as_sym) buf_puts(b, ")");
+  if (stage) buf_puts(b, ")");
   buf_puts(b, ")");
   free(msg);
 }

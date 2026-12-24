@@ -74,11 +74,20 @@ while bypassing rescues, as documented in
 The compiler bridge, literal eval, VALUE-aware formatting, send dispatch and
 threaded extension execution remain for the later steps.
 
+`rb_struct_define` takes a NULL name only: the class is named by the first
+constant Init binds it to. `rb_struct_new` and `RSTRUCT_GET` send `new` and
+`[]`, which a subclass that redefines them answers. A method, alias, attribute,
+constant or subclass that Init defines on such a class is refused.
+
 Step 4 adds a standalone definition recorder and a versioned manifest plus
 literal Ruby declaration artifacts. See [the recorder contract](../../docs/internals/cext-recorder.md)
 for its restricted initialization API, build command, import/literal checks
 and the later compiler bridge. `make cext-recorder-test cext-recorder-oracle`
 checks deterministic output and compares the same C fixture against CRuby.
+
+`rb_hash_foreach` takes `ST_CONTINUE` and `ST_STOP`; `ST_DELETE` and
+`ST_REPLACE` raise NotImplementedError, and a Hash that gains or loses a key
+during the walk raises RuntimeError.
 
 Step 5 adds the compiler bridge and an end-to-end CRuby oracle:
 `make cext-compiler-test`. Generated declarations can be required and the exact
@@ -106,3 +115,8 @@ with the other packages'. Their CRuby oracle cases are
 `rb_utf8_str_new_static` and `rb_enc_interned_str` work on the bytes and the
 encoding of a shared String; `rb_utf8_str_new_static` copies the bytes. Their
 CRuby oracle case is `test/cext/compiler/string_copies`.
+
+`rb_class_of` is `rb_obj_class`: a singleton class is not told apart.
+`rb_intern3` takes a literal name and length, as `rb_intern2` does, and does
+not keep the encoding. A program with an extension always has the class
+tables, which `rb_class_inherited_p` and `rb_obj_is_kind_of` read.

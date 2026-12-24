@@ -72,3 +72,36 @@ begin
 rescue => e
   puts "#{e.class}: #{e.message}"
 end
+
+# a `<=>` made by an alias of a method that asks == again
+class AliasedCmp
+  include Comparable
+  attr_reader :n
+  def initialize(n) = @n = n
+  def order(o)
+    return 0 if self == o
+    n <=> o.n
+  end
+  alias <=> order
+end
+p AliasedCmp.new(1) == AliasedCmp.new(1), AliasedCmp.new(1) < AliasedCmp.new(2)
+
+# a `<=>` that always answers a String, a Symbol or true, through sort
+class StrCmp
+  include Comparable
+  def <=>(o) = "x"
+end
+class SymCmp
+  include Comparable
+  def <=>(o) = :s
+end
+class TrueCmp
+  def <=>(o) = true
+end
+[[StrCmp.new, StrCmp.new], [SymCmp.new, SymCmp.new], [TrueCmp.new, TrueCmp.new]].each do |pair|
+  begin
+    p pair.sort
+  rescue => e
+    puts "#{e.class}: #{e.message}"
+  end
+end

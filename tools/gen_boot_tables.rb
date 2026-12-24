@@ -73,6 +73,9 @@ def const_path(node)
   end
 end
 
+# queue_base_builtin's rows (src/builtin_names.h)
+QUEUE_BASES = { "Spinel__Queue" => "Queue", "Spinel__SizedQueue" => "SizedQueue" }.freeze
+
 def collect_entries(node, ns, addon, native_classes, out)
   return unless node
 
@@ -81,6 +84,10 @@ def collect_entries(node, ns, addon, native_classes, out)
     own = const_path(node.constant_path)
     return unless own
     full = ns.empty? ? own : "#{ns}::#{own}"
+    if (queue = QUEUE_BASES[full])
+      out << "u:#{queue}" << "u:Thread::#{queue}"
+      return
+    end
     unless native_classes[full]
       out << "c:#{full}"
       return

@@ -195,7 +195,8 @@ class Date
         end
       end
 
-      result << format_spec_b(spec, flags, colons, width)
+      # An unknown conversion is emitted as written, flags and width included.
+      result << (format_spec_b(spec, flags, colons, width) || "%#{fmt[spec_start...sc.charpos]}")
     end
 
     result
@@ -394,16 +395,15 @@ class Date
                   when 82  then '%H:%M'                    # 'R'
                   when 116 then "\t"                       # 't'
                   when 84  then '%H:%M:%S'                 # 'T'
-                  when 118 then '%e-%^b-%4Y'               # 'v'
+                  when 118 then '%e-%^b-%Y'                # 'v'
                   when 88  then '%H:%M:%S'                 # 'X'
                   when 120 then '%m/%d/%y'                 # 'x'
                   else nil
                   end
       if expansion
         s = internal_strftime(expansion)
-        fmt_str(s, width, flags)
-      else
-        "%#{spec&.chr}"
+        # (`#` changes the case of a name or of %p, not of a composite)
+        fmt_str(s, width, flags & ~FL_CHCASE)
       end
     end
   end

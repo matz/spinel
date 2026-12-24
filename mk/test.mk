@@ -385,16 +385,19 @@ TEST_LOCAL_CFLAGS := -O | -O[0-3] | -Og | -Os | -Oz | -Ofast | \
 TEST_INDIRECT_OPTS := @* | --* | -specs | -specs=* | \
   -I* | -F* | -i* | -vfsoverlay* | --sysroot* | -resource-dir* | -B* | \
   -fmodule-file* | -fmodule-map-file* | -Xclang | -Xpreprocessor | -Xlinker | -Wp,*
+# Apple clang's pair (common.mk, CC_COLD_FLAGS) reads no file: it is taken out
+# of the words inspected. Another -Xclang option stays in them.
+TEST_COLD_PAIR := -Xclang -fno-split-cold-code
 TEST_OPENSSL_INCLUDE := $(if $(SPINEL_OPENSSL_LIBDIR),$(patsubst %/lib,%/include,$(SPINEL_OPENSSL_LIBDIR)))
 # The Makefile may export the Homebrew OpenSSL search path itself. Include
 # that directory's contents in the key. User-supplied search paths fall back.
 TEST_MANAGED_INCLUDE := $(filter $(TEST_OPENSSL_INCLUDE),$(CPATH))
 TEST_INCLUDE_ENV := $(strip $(filter-out $(TEST_MANAGED_INCLUDE),$(CPATH)) $(C_INCLUDE_PATH) $(SDKROOT))
 TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
-  for arg in $(CC); do \
+  for arg in $(subst $(TEST_COLD_PAIR),,$(CC)); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (-* | @* | *=*) printf 1; exit;; esac; \
   done; \
-  for arg in $(PCH_FLAGS); do \
+  for arg in $(subst $(TEST_COLD_PAIR),,$(PCH_FLAGS)); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) printf 1; exit;; esac; \
   done))
 TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) $(if $(filter clang,$(CC_KIND)),'$(subst ','\'',$(CURDIR))')))
@@ -416,7 +419,7 @@ TEST_PCH_FLAG_INPUTS := TEST_WARN_SUPPRESS SEC_FLAGS PLATFORM_FLAGS FP_FLAGS GEN
 TEST_PCH_CHECKED_FLAGS = $(if $(filter-out file undefined,$(foreach v,$(TEST_PCH_FLAG_INPUTS),$(origin $(v)))),,$(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $(GEN_FLAGS))
 .PHONY: test-pch-flags-check
 test-pch-flags-check:
-	@for arg in $(TEST_PCH_CHECKED_FLAGS); do \
+	@for arg in $(subst $(TEST_COLD_PAIR),,$(TEST_PCH_CHECKED_FLAGS)); do \
 	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
 	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS or SEC_FLAGS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
 	done
@@ -1027,6 +1030,26 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (--ext-class keyword host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/methods_rec.rb -c --no-line-map --ext-init Init_ext_methods_rec \
+	      --ext-class all -o "$$tmp/k.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class record emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/methods_rec_host.c "$$tmp/k.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/rechost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/rechost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_methods_rec && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class record host output mismatch, or status $$rc)"; diff -u test/ext/expected_methods_rec "$$tmp/out" || true; ok=0; }; \
+	    SPINEL_GC_STRESS=1 "$$tmp/rechost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_methods_rec && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class record host output mismatch under GC stress, or status $$rc)"; diff -u test/ext/expected_methods_rec "$$tmp/out" || true; ok=0; }; \
+	  else echo "ext-test: FAIL (--ext-class record host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/freeze_guard.rb -c --no-line-map --ext-init Init_ext_freeze \
+	      --ext-entry ExtFreeze.both,ExtFreeze.hit,ExtFreeze.touch --ext-class ExtFreeze::In -o "$$tmp/fz.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class freeze emission)"; ok=0; \
+	  else for k in In Out; do \
+	    awk "/sp_$${k}_bump\(sp_$${k} \*self\) \{/,/^}/" "$$tmp/fz.c" | grep -Fq sp_gc_is_frozen || \
+	      { echo "ext-test: FAIL (a store of $$k does not ask the frozen bit a host can set)"; ok=0; }; \
+	  done; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/unreached_return.rb -c --no-line-map --ext-init Init_ext_unreached \
 	      --ext-entry ExtUnreached.mk,ExtUnreached.add,ExtUnreached.open_ids -o "$$tmp/u.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (unreached_return emission)"; ok=0; \
@@ -1061,6 +1084,31 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (const_recv_waits host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/copy_hook.rb -c --no-line-map --ext-init Init_ext_copy \
+	      --ext-entry ExtCopy.basket,ExtCopy.crate --ext-class all -o "$$tmp/cp.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class copy hook emission)"; ok=0; \
+	  elif ! grep -Fq 'SP_INSTALL_HOOK(sp_user_init_copy_hook' "$$tmp/cp.c"; then \
+	    echo "ext-test: FAIL (a host's dup would not run initialize_copy)"; ok=0; \
+	  else for k in Basket Crate; do \
+	    awk '/^static void sp_user_init_copy_dispatch\(.*\{/,/^}/' "$$tmp/cp.c" | grep -Eq "sp_$${k}[A-Za-z_]*initialize_copy" || \
+	      { echo "ext-test: FAIL (the copy hook leaves out $$k)"; ok=0; }; \
+	  done; fi; \
+	  if ! $(SPINEL) test/ext/copy_hook_alias.rb -c --no-line-map --ext-init Init_ext_copya \
+	      --ext-entry ExtCopyAlias.tray --ext-class all -o "$$tmp/cpa.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of an aliased copy hook)"; ok=0; \
+	  elif ! grep -Eq 'case [0-9]+: sp_Tray_copy_from\(' "$$tmp/cpa.c"; then \
+	    echo "ext-test: FAIL (a host's dup would not run an aliased initialize_copy)"; ok=0; \
+	  fi; \
+	  if ! $(SPINEL) test/ext/copy_hook_object.rb -c --no-line-map --ext-init Init_ext_copyo \
+	      --ext-entry ExtCopyObject.bin --ext-class all -o "$$tmp/cpo.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of a copy hook of Object)"; ok=0; \
+	  elif ! grep -Fq 'SP_INSTALL_HOOK(sp_user_init_copy_hook' "$$tmp/cpo.c"; then \
+	    echo "ext-test: FAIL (a host's dup would not run the initialize_copy of Object)"; ok=0; \
+	  elif ! $(CC) -O0 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" -c "$$tmp/cpo.c" -o "$$tmp/cpo.o" 2>"$$tmp/cc.err"; then \
+	    echo "ext-test: FAIL (the copy hook of Object did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; \
+	  fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/typed_untyped_new.rb -c --no-line-map --ext-init Init_ext_tu \
 	      --ext-entry ExtTU.shape,ExtTU.mk -o "$$tmp/tu.c" >"$$tmp/tu.out" 2>&1; then \
 	    echo "ext-test: FAIL (a typed and an untyped --ext-entry that new one class did not compile)"; sed -n 1,3p "$$tmp/tu.out"; ok=0; \
@@ -1070,6 +1118,17 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	      --ext-entry ExtTC.shape --ext-class $$xc -o "$$tmp/tc.c" >"$$tmp/tc.out" 2>&1 || \
 	      { echo "ext-test: FAIL (a typed --ext-entry and --ext-class $$xc that new one class did not compile)"; sed -n 1,3p "$$tmp/tc.out"; ok=0; }; \
 	  done; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/writers_kind.rb -c --no-line-map --ext-init Init_ext_writers \
+	      --ext-class all -o "$$tmp/k.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class writer emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/writers_kind_host.c "$$tmp/k.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/wkhost" 2>"$$tmp/cc.err"; then \
+	    for gc in 0 1; do \
+	      if [ $$gc = 1 ]; then SPINEL_GC_STRESS=1 "$$tmp/wkhost" > "$$tmp/out" 2>&1; rc=$$?; else "$$tmp/wkhost" > "$$tmp/out" 2>&1; rc=$$?; fi; \
+	      cmp -s "$$tmp/out" test/ext/expected_writers_kind && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (--ext-class writer host output mismatch, GC stress $$gc, or status $$rc)"; diff -u test/ext/expected_writers_kind "$$tmp/out" || true; ok=0; }; \
+	    done; \
+	  else echo "ext-test: FAIL (--ext-class writer host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/dup_leaf.rb -c --no-line-map --ext-init Init_ext_dup \
@@ -1418,6 +1477,19 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  { echo "cli-opts-test: FAIL (--file-prefix-map left a path under OLD in the C)"; grep -nF "$$fr" "$$tmp/fpm1.c" | sed -n 1,3p; ok=0; }; \
 	if $(SPINEL) --file-prefix-map=noequals "$$fr/main.rb" -c -o "$$tmp/fpm2.c" >/dev/null 2>&1; then \
 	  echo "cli-opts-test: FAIL (--file-prefix-map without OLD=NEW was accepted)"; ok=0; fi; \
+	for d in a bbbbbbbb; do mkdir -p "$$tmp/fpmr/$$d/p"; \
+	  printf 'require "date"\nrequire_relative "h"\np Date.new(2024, 1, 2).to_s, __FILE__, __dir__, H.at, proc {}.source_location\n' > "$$tmp/fpmr/$$d/p/main.rb"; \
+	  printf 'module H\n  def self.at = [__FILE__, __LINE__]\nend\n' > "$$tmp/fpmr/$$d/p/h.rb"; done; \
+	fra=$$(cd "$$tmp/fpmr/a/p" && pwd -P); frb=$$(cd "$$tmp/fpmr/bbbbbbbb/p" && pwd -P); \
+	for g in "" --debug; do \
+	  for d in a b; do if [ $$d = a ] ; then r=$$fra; else r=$$frb; fi; \
+	    (cd "$$r" && $(CURDIR)/$(SPINEL) $$g --file-prefix-map "$$r=/src" --file-prefix-map "$(CURDIR)=/spinel" "$$r/main.rb" -c -o "$$tmp/fpmr/$$d.c" >/dev/null 2>&1 && \
+	     $(CURDIR)/$(SPINEL) $$g --file-prefix-map "$$r=/src" --file-prefix-map "$(CURDIR)=/spinel" "$$r/main.rb" -o "$$tmp/fpmr/$$d.bin" >/dev/null 2>&1); done; \
+	  cmp -s "$$tmp/fpmr/a.c" "$$tmp/fpmr/b.c" && ! grep -qF "$(CURDIR)" "$$tmp/fpmr/a.c" || \
+	    { echo "cli-opts-test: FAIL (the C of a program in two directories under --file-prefix-map $$g differs, or has a path under OLD)"; ok=0; }; \
+	  if [ "$$(uname -s)" = Darwin ]; then [ -x "$$tmp/fpmr/a.bin" ] && [ -x "$$tmp/fpmr/b.bin" ]; \
+	  else cmp -s "$$tmp/fpmr/a.bin" "$$tmp/fpmr/b.bin" && ! grep -qF "$$tmp" "$$tmp/fpmr/a.bin"; fi || \
+	    { echo "cli-opts-test: FAIL (a program built from two directories under --file-prefix-map $$g gave other bytes, or a path under OLD)"; ok=0; }; done; \
 	mkdir -p "$$tmp/vgem/lib/vgem"; root=$$(cd "$$tmp/vgem" && pwd -P); \
 	printf 'a\000b' > "$$root/data"; echo old > "$$root/live"; \
 	printf 'module VGem\n  TEXT = File.read(File.expand_path("../../data", __dir__))\nend\n' > "$$root/lib/vgem/text.rb"; \
@@ -1804,7 +1876,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/method_of_package_native_func.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mn.c" >"$$tmp/mn.out" 2>&1; then \
 	  echo "reject-test: FAIL (a Method of a package native_func compiled)"; ok=0; \
-	else grep -q "Base64.method(:strict_decode64) is not supported: a Method object of a package's native function" "$$tmp/mn.out" || \
+	else grep -q "Hasher.method(:hexdigest) is not supported: a Method object of a package's native function" "$$tmp/mn.out" || \
 	  { echo "reject-test: FAIL (a Method of a package native_func refused without saying why)"; sed -n 1,5p "$$tmp/mn.out"; ok=0; }; fi; \
 	for t in test/reject/compare_by_identity_chained*.rb; do \
 	  if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cbi.c" >"$$tmp/cbi.out" 2>&1; then \

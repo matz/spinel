@@ -138,6 +138,13 @@ VALUE rb_ull2inum(unsigned long long);
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))
 #define SIZET2NUM(v) ULL2NUM((size_t)(v))
+/* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
+   RangeError when the value does not fit */
+int sp_cext_integer_sign(VALUE);
+#define RBIGNUM_POSITIVE_P(v) (sp_cext_integer_sign((VALUE)(v)) >= 0)
+size_t rb_absint_size(VALUE, int *);
+long long rb_big2ll(VALUE);
+unsigned long long rb_big2ull(VALUE);
 double rb_num2dbl(VALUE);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
 /* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
@@ -155,6 +162,13 @@ ID sp_cext_scanned_sym2id(VALUE);
 #define SYM2ID(v) ((ID)((VALUE)(v) >> RUBY_SPECIAL_SHIFT))
 #endif
 #define RB_GC_GUARD(v) (v)
+#if defined(__GNUC__) || defined(__clang__)
+#define RB_LIKELY(x) __builtin_expect(!!(x), 1)
+#define RB_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define RB_LIKELY(x) (x)
+#define RB_UNLIKELY(x) (x)
+#endif
 #define RUBY_FUNC_EXPORTED
 void ruby_xfree(void *);
 #define xfree ruby_xfree
@@ -192,11 +206,22 @@ void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
 VALUE rb_obj_freeze(VALUE);
+VALUE rb_obj_frozen_p(VALUE);
+#define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
+#define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
+/* the class of the value; a singleton class is not told apart */
+#define rb_class_of(v) rb_obj_class((VALUE)(v))
+const char *rb_obj_classname(VALUE);
+VALUE rb_obj_is_kind_of(VALUE, VALUE);
+VALUE rb_class_inherited_p(VALUE, VALUE);
+/* a literal name and length, as rb_intern2; the encoding is not kept */
+#define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_mark(VALUE);
+void rb_gc_mark_locations(const VALUE *, const VALUE *);
 void rb_gc_mark_movable(VALUE);
 VALUE rb_gc_location(VALUE);
 void rb_gc_register_address(VALUE *);
@@ -274,6 +299,13 @@ VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
 VALUE rb_block_proc(void);
+/* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
+   NULL. rb_struct_new takes one value for each. */
+VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_new(VALUE, ...);
+VALUE sp_cext_struct_get(VALUE, int);
+#define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
+#define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
@@ -291,6 +323,16 @@ VALUE rb_ary_new_from_values(long, const VALUE *);
 #define rb_ary_new4 rb_ary_new_from_values
 VALUE rb_ary_subseq(VALUE, long, long);
 VALUE rb_hash_aref(VALUE, VALUE);
+/* the value, or nil (lookup2: the fallback) without the Hash's default */
+VALUE rb_hash_lookup(VALUE, VALUE);
+VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
+VALUE rb_hash_dup(VALUE);
+VALUE rb_hash_clear(VALUE);
+VALUE rb_hash_freeze(VALUE);
+/* the callback answers ST_CONTINUE or ST_STOP */
+void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
+size_t sp_cext_hash_size(VALUE);
+#define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_pop(VALUE);
 void rb_ary_store(VALUE, long, VALUE);
@@ -303,6 +345,7 @@ long sp_cext_array_len(VALUE);
 extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 extern VALUE rb_eNotImpError;
+extern VALUE rb_eEOFError, rb_eFrozenError;
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);

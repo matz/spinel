@@ -10,6 +10,8 @@
  * provided: a call to it fails the build and names it. */
 typedef uintptr_t st_data_t;
 typedef st_data_t st_index_t;
+/* what an rb_hash_foreach callback answers */
+enum st_retval { ST_CONTINUE, ST_STOP, ST_DELETE, ST_CHECK, ST_REPLACE };
 
 /* The constants and rotations of CRuby's st.c for the width of st_index_t:
  * its 64-bit set, and its 32-bit set on a 32-bit target (ST_INDEX_BITS <=

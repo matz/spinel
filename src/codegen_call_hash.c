@@ -19,30 +19,9 @@
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
 
-typedef struct {
-  const char *m;
-  int class_is_a;
-  const char *tail;
-} HashPatternArm;
-
-static const HashPatternArm *find_hash_pattern_arm(const char *m) {
-  static const HashPatternArm arms[] = {
-    { "any?",  1, " > 0" },
-    { "none?", 1, " == 0" },
-    { "one?",  1, " == 1" },
-    { "count", 0, "" },
-  };
-  if (!m) return NULL;
-  for (size_t i = 0; i < sizeof arms / sizeof arms[0]; i++)
-    if (sp_streq(arms[i].m, m)) return &arms[i];
-  return NULL;
-}
-
-/* any?(pattern) / none? / one? / count with one argument and no block:
-   compare each [key, value] pair by == (sp_poly_eq covers array-vs-array
-   value equality, which is what a pair pattern is) */
+/* any?(pattern) / none? / one? / count with one argument and no block, over
+   the [key, value] pairs */
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b) {
-  const HashPatternArm *arm = find_hash_pattern_arm(x->name);
   int recv = x->recv;
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
@@ -50,31 +29,28 @@ int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "({ "); th = hold_operand(c, recv, TY_POLY, 1, th, 1, " ", b);
   emit_root_boxed_node(c, argv[0], tv, " ", b);
   buf_printf(b, "sp_int _t%d = sp_poly_length(_t%d); sp_int _t%d = 0;", tn, th, tc2);
-  /* a CLASS pattern is a kind-of test, not equality: `h.any?(Array)`
-     compared each pair to the class value and answered false (#3565).
-     #count is the exception: it counts elements EQUAL to its argument
-     (Enumerable#count uses ==, the predicates use ===), so a class
-     argument counts the class itself, not its instances (#3817). */
-  if (repr_of(c, argv[0]).as_ty == TY_CLASS && (!arm || arm->class_is_a))
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
-                  " sp_RbVal _t%d = sp_poly_each_elem(_t%d, _t%d);"
-                  " if (sp_poly_is_a(_t%d, (sp_Class){(sp_int)_t%d.v.i, NULL})) _t%d++; }",
-               ti, ti, tn, ti, tp, th, ti, tp, tv, tc2);
-  else
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
-                  " sp_RbVal _t%d = sp_poly_each_elem(_t%d, _t%d);"
-                  " if (sp_poly_rb_equal(_t%d, _t%d)) _t%d++; }",
-               ti, ti, tn, ti, tp, th, ti, tp, tv, tc2);
-  buf_printf(b, " _t%d%s; })", tc2, arm ? arm->tail : "");
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
+                " sp_RbVal _t%d = sp_poly_each_elem(_t%d, _t%d);", ti, ti, tn, ti, tp, th, ti);
+  /* the predicates ask `pattern === pair` (a class, a Proc, a program's own
+     ===); #count is the exception: it counts the pairs EQUAL to its
+     argument (#3817) */
+  if (sp_streq(x->name, "count"))
+    buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d); if (sp_poly_rb_equal(_t%d, _t%d)) _t%d++; } _t%d; })", tp, tp, tv, tc2, tc2);
+  else {
+    Buf t = {0};
+    buf_printf(&t, "sp_poly_case_eq(_t%d, _t%d)", tv, tp);
+    buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", tp);
+    emit_quantifier_test(x->name, t.p, tc2, b);
+    buf_puts(b, " }");
+    emit_quantifier_answer(x->name, tc2, b);
+    free(t.p);
+  }
   return 1;
 }
 
 /* all?(pattern) with no block: test each [key, value] pair with
-   `pattern === pair`. An Array pattern (the common destructured-pair form)
-   compares by ==, served by sp_poly_eq; a CLASS pattern is a kind-of test,
-   and comparing the pair to the class value by equality answered false for
-   every pair (#3565). any?/none?/one? with a pattern take
-   emit_op_hash_pattern. */
+   `pattern === pair`, up to the first miss. any?/none?/one? with a pattern
+   take emit_op_hash_pattern. */
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
@@ -87,11 +63,11 @@ int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tp, tpat); emit_boxed(c, argv[0], b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = 0;", tpat, tc);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)", ti, ti, tp, ti);
-  if (repr_as_ty(c, argv[0]) == TY_CLASS)
-    buf_printf(b, " if (sp_poly_is_a(_t%d->data[_t%d], (sp_Class){(sp_int)_t%d.v.i, NULL})) _t%d++;", tp, ti, tpat, tc);
-  else
-    buf_printf(b, " if (sp_poly_rb_equal(_t%d->data[_t%d], _t%d)) _t%d++;", tp, ti, tpat, tc);
-  buf_printf(b, " _t%d == _t%d->len; })", tc, tp);
+  Buf t = {0};
+  buf_printf(&t, "sp_poly_case_eq(_t%d, _t%d->data[_t%d])", tpat, tp, ti);
+  emit_quantifier_test("all?", t.p, tc, b);
+  emit_quantifier_answer("all?", tc, b);
+  free(t.p);
   return 1;
 }
 

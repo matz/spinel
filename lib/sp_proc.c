@@ -61,6 +61,8 @@ const char *sp_proc_inspect(sp_Proc *p) {SP_GC_ROOT(p);
   return sp_proc_inspect_bin(sp_sprintf(p->lambda_p ? "#<Proc:0x%016llx (lambda)>" : "#<Proc:0x%016llx>",
                     (unsigned long long)(uintptr_t)p));
 }
+/* Proc#to_s: inspect's String, or nil's "" for an absent block */
+const char *sp_proc_to_s(sp_Proc *p) { return p ? sp_proc_inspect(p) : SPL(""); }
 /* A curried Proc keeps its target's lambda-ness (#3052), as Proc#inspect
    shows it */
 const char *sp_curry_inspect(sp_Curry *c) {SP_GC_ROOT(c);
@@ -178,6 +180,23 @@ sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg) {
   n->target = c->target; n->arity = c->arity; n->nargs = k + 1;
   for (sp_int i = 0; i < k; i++) n->args[i] = c->args[i];
   n->args[k] = arg;
+  return n;
+}
+
+/* The arguments a splat gathered, appended at once: one accumulator however
+   many there are. */
+sp_Curry *sp_curry_apply_ary(sp_Curry *c, sp_PolyArray *args) {
+  if (!c || !args || args->len == 0) return c;
+  SP_GC_ROOT(c); SP_GC_ROOT(args);
+  size_t k = (size_t)c->nargs, m = (size_t)args->len;
+  if (m >= (SIZE_MAX - sizeof(sp_Curry)) / sizeof(sp_RbVal) - k) {
+    fprintf(stderr, "spinel: out of memory\n");
+    abort();
+  }
+  sp_Curry *n = (sp_Curry *)sp_gc_alloc(sizeof(sp_Curry) + sizeof(sp_RbVal) * (k + m), NULL, sp_curry_scan);
+  n->target = c->target; n->arity = c->arity; n->nargs = (sp_int)(k + m);
+  if (k) memcpy(n->args, c->args, sizeof(sp_RbVal) * k);
+  memcpy(n->args + k, args->data, sizeof(sp_RbVal) * m);
   return n;
 }
 

@@ -1,0 +1,21 @@
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of Symbol with 0 failed
+NoMethodError: undefined method '>' for true
+NoMethodError: undefined method '>' for false
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of Symbol with 0 failed
+NoMethodError: undefined method '>' for true
+false
+false
+ArgumentError: comparison of Symbol with 0 failed
+NoMethodError: undefined method '>' for true
+false
+false
+ArgumentError: comparison of Symbol with 0 failed
+false
+false
+false
+false
+false
+false

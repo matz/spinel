@@ -6,7 +6,7 @@ class method: NotImplementedError: spinel: Kernel#local_variables is not support
 eval false
 explicit Integer receiver: NotImplementedError: spinel: Kernel#singleton_methods is not supported
 eval false
-builtin class value: NotImplementedError: spinel: Module#instance_methods is not supported
+builtin class value: NotImplementedError: spinel: Module#constants is not supported
 module value: NotImplementedError: spinel: Module#constants is not supported
 module function: NotImplementedError: spinel: Kernel.local_variables is not supported
 send: NotImplementedError: spinel: Kernel#local_variables is not supported

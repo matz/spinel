@@ -553,8 +553,8 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
            CRuby's #to_s for these prints the object address, which the
            runtime does not reproduce for them (the IO family above has it);
            the #inspect form is the same shape and actually informative
-           (#3539). */
-        buf_puts(&conv, "sp_poly_inspect(sp_box_nullable_obj((void *)(");
+           (#3539). NULL is nil, which interpolates as the empty string. */
+        buf_puts(&conv, "sp_poly_handle_to_s(sp_box_nullable_obj((void *)(");
         EMIT_IV(); buf_printf(&conv, "), %s))", ty_nullable_builtin_id(t));
       }
       else if (ty_is_object(t)) {
@@ -846,7 +846,8 @@ void emit_interp(Compiler *c, int id, Buf *b) {
   int nwp = pl.nwp, ndyn_or_scalar = pl.ndyn_or_scalar;
   Buf lits = pl.lits;
 
-  if (ndyn_or_scalar == 0) {
+  /* (`"#{}"` has a part, though one that adds nothing: a String of its own) */
+  if (ndyn_or_scalar == 0 && (nt_kind(nt, id) != NK_InterpolatedStringNode || interp_is_literal_fold(nt, id))) {
     /* adjacent literals ("a" "b") fold to one literal: frozen per the
        InterpolatedStringNode's own file pragma flag. A frozen fold is the
        same object as the literal of its bytes, with the full static header
@@ -2546,6 +2547,10 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
   /* the slot's oint where the write answers one (node_is_oint): the field
      beside its nil bit, or the oint static as it is */
   if (oint_kind(wt) && repr_opt_producer(c, id)) {
+    if (slot == TY_POLY) {
+      buf_printf(b, "%s(%s); })", oint_unbox(wt), ref);
+      return;
+    }
     int wcid, wiv, wk = ivar_node_slot(c, id, &wcid, &wiv);
     if (wk == 1) {
       char pfx[128], bt[160];
@@ -2805,6 +2810,11 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        poly-keyed reads typed */
     else if (lv && nt_kind(nt, v) == NK_HashNode && (nt_arr(nt, v, "elements", &ven), ven == 0) &&
              ty_is_hash(lv->type) && emit_empty_literal_as(c, v, lv->type, b)) { }
+    /* ...and a `Hash.new(capacity: e)` whose e runs, at the slot's variant with e evaluated, as the statement
+       form builds it (`u = (h = Hash.new(5, capacity: (p 2; 3)))`) */
+    else if (lv && ty_hash_cname(lv->type) && nt_kind(nt, nt_paren_single(nt, v)) == NK_CallNode &&
+             nt_ref(nt, nt_paren_single(nt, v), "hash_capacity") >= 0 &&
+             emit_empty_container_for_slot(c, nt_paren_single(nt, v), lv->type, b)) { }
     else if (lv && lv->type == TY_POLY_ARRAY && ty_is_array(vr.as_ty) &&
              vr.elem != TY_POLY) {
       /* a typed array into a poly-array slot: convert, as emit_assign does
@@ -2938,6 +2948,22 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         v_empty_hash2 = (nt_arr(nt, v, "elements", &hen2), hen2 == 0);
     }
     buf_puts(b, "({ ");
+    /* A top-level assignment can have a narrower result than its slot.
+       Widen only for the store and return the operand evaluated once. */
+    if (ivt2 == TY_BIGINT && repr_as_ty(c, id) == TY_INT && repr_as_ty(c, v) == TY_INT) {
+      int t = ++g_tmp, opt = repr_opt_producer(c, id);
+      char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
+      buf_printf(b, "%s %s = ", opt ? "sp_oint" : "sp_int", tmp);
+      if (opt) emit_oint_expr(c, v, TY_INT, b);
+      else emit_int_expr(c, v, b);
+      buf_puts(b, "; ");
+      buf_printf(b, "%s = ", ref2e);
+      int mark = view_bind_temp_form(v, t, opt);
+      emit_bigint_operand_ext(c, v, b);
+      view_unbind(mark);
+      emit_ivar_write_result(c, id, v, TY_INT, tmp, b);
+      return 1;
+    }
     if (!cls_slot && emit_static_slot_store(c, repr_rendered(c, ivt2, ivt2_h), ref2e, v, b)) {
       emit_ivar_write_result(c, id, v, ivt2, ref2e, b);
       return 1;
@@ -3103,8 +3129,7 @@ static int emit_backref_gvar(const char *s, Buf *b) {
     {"$&", "sp_re_match_str",        SC_RAW},
     {"$`", "sp_re_pre_match()",      SC_RAW},
     {"$'", "sp_re_post_match()",     SC_RAW},
-    /* last group that participated: scan captures[] backwards */
-    {"$+", "({ int _bri = 9; while (_bri > 0 && !sp_re_captures[_bri-1]) _bri--; _bri > 0 ? sp_re_captures[_bri-1] : NULL; })", SC_RAW},
+    {"$+", "sp_re_last_paren_match()", SC_RAW},
   };
   return EMIT_SCOPED_CONST(rows, s, b);
 }
@@ -3411,13 +3436,13 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     const char *nm = nt_str(nt, id, "name");
     /* predefined punctuation globals: $/ is the record separator "\n"; $! / $; /
        $, read nil (spinel doesn't honor the split/print-sep defaults) */
-    /* A program that REASSIGNS $stdout / $stderr gets a real global for it
-       (gv_stdout / gv_stderr, NULL until the assignment runs). Reading the
+    /* A program that REASSIGNS $stdin / $stdout / $stderr gets a real global
+       for it (gv_stdin / gv_stdout / gv_stderr, NULL until the assignment runs). Reading the
        stream has to consult that global, or `$stderr = $stdout` writes to the
        real stderr anyway and `$stderr == $stdout` answers false (#3406).
        A program that never assigns has no such global and emits as before. */
-    if (nm && (is_standard_output_global(nm))) {
-      const char *base = sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
+    if (nm && (is_std_stream_global(nm))) {
+      const char *base = sp_streq(nm, "$stdin") ? "sp_io_stdin()" : sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
       HolderRef sh;
       LocalVar *sv = holder_of_node_slot(c, id, &sh) ? sh.lv : NULL;
       if (sv && sv->type == TY_IO)
@@ -3433,7 +3458,6 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       return 1;
     }
     static const BuiltinScopedConstRow gvar_rows[] = {
-      {"$stdin", "sp_io_stdin()",            SC_RAW},
       {"$-i",    "sp_argf_inplace",          SC_RAW},
       {"$\\",    NULL,                       SC_ORS},
       {"$/",     NULL,                       SC_RS},
@@ -3466,10 +3490,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     unsupported(c, id, "global variable read");
   }
   if (ty_k == NK_NumberedReferenceReadNode) {
-    /* $1..$9 -> the n-th capture of the last match (NULL when absent) */
+    /* $1, $2, ... -> the n-th capture of the last match (NULL when absent) */
     long long n = nt_int(nt, id, "number", 0);
     if (n >= 1 && n <= 9) buf_printf(b, "sp_re_captures[%lld]", n);
-    else buf_puts(b, "NULL");
+    else buf_printf(b, "sp_re_capture(%lldLL)", n);
     return 1;
   }
   if (ty_k == NK_BackReferenceReadNode) {
@@ -3881,6 +3905,25 @@ static int builtin_path_has_scope(Compiler *c, int id) {
   return par < 0 || (!const_path_misses_member(c, id) && !const_read_raises(c, par));
 }
 
+/* The NameError of a read in the body of `self::X`'s reader
+   (desugar_self_const_get), in a class method that takes the class the call
+   runs on: CRuby's message names that class, which the builtin display
+   prints (a program's own inspect is not called). MN is the name the
+   message would give, whose last segment is the constant's. 0 where the
+   read is not in such a reader. */
+static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) {
+  Scope *rs = comp_scope_of(c, id);
+  const char *leaf = mn ? strrchr(mn, ':') : NULL;
+  if (!(rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
+        (rs->yields || cmethod_takes_self_cls(c, rs)))) return 0;
+  const_raise_open(b);
+  buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
+  emit_c_escaped(b, leaf + 1);
+  buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
+  const_raise_close(b);
+  return 1;
+}
+
 /* A constant read: ConstantReadNode and ConstantPathNode (A::B) (emit_expr_node's arms, in their order).
    `checks` holds the parents' presence checks of a path: the raise of an
    undefined path takes them and empties the buffer, any other form leaves
@@ -3932,22 +3975,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
             warn_undefined_constant(c, id, nm);
           char mname[512];
-          /* the body of `self::X`'s reader (desugar_self_const_get) in a class
-             method that takes the class the call runs on: CRuby's message
-             names that class, which the builtin display prints (a program's
-             own inspect is not called) */
-          Scope *rs = comp_scope_of(c, id);
           const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
-          const char *leaf = strrchr(mn, ':');
-          if (rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
-              (rs->yields || cmethod_takes_self_cls(c, rs))) {
-            const_raise_open(b);
-            buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
-            emit_c_escaped(b, leaf + 1);
-            buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
-            const_raise_close(b);
-          }
-          else emit_const_undefined_raise(b, NULL, mn);
+          if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(b, NULL, mn);
         }
       }
       emit_const_read_close(c, id, NULL, b);
@@ -4441,7 +4470,10 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           const char *ln = nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name") : nt_str(nt, id, "name");
           if (rn && ln && !is_object_root(rn)) snprintf(fullname, sizeof fullname, "%s::%s", rn, ln);
         } }
-      emit_const_undefined_raise(b, checks->p, fullname);
+      /* (`self::X`'s reader of a name only the top level binds reads it by the class's own path, which misses:
+         the message names the class the call runs on, desugar_self_const_get) */
+      if (!(!(checks->p && checks->p[0]) && const_node_class_index(c, par_idc) >= 0 && emit_scg_receiver_raise(c, id, fullname, b)))
+        emit_const_undefined_raise(b, checks->p, fullname);
       checks->len = 0;
     }
     return 1;
@@ -4987,7 +5019,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       if (boxed) { buf_printf(b, "_dr%d = ", t); emit_boxed(c, root, b); buf_printf(b, "; _dk%d = _dr%d.tag == SP_TAG_CLASS; ", t, t); }
       else { buf_puts(b, "(void)("); emit_expr_for_effect(c, root, b); buf_printf(b, "); _dk%d = 1; ", t); }
       if (pk >= 0) { buf_printf(b, "if (_dk%d) { (void)(", t); emit_expr_for_effect(c, root, b); buf_puts(b, "); } "); }
-      buf_printf(b, "sp_exc_top--; } else { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top]; if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); _dk%d = 0; } ", t);
+      buf_printf(b, "SP_EXC_POP(1); } else { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top]; if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); _dk%d = 0; } ", t);
       /* (the name is there when its flag or pointer is set, or its class opened: as the value path tests it) */
       buf_printf(b, "if (_dk%d", t);
       if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) buf_printf(b, " && cst_%s__set", c->consts[ci2].name);
@@ -5099,6 +5131,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
              vk == NK_InterpolatedRegularExpressionNode ||
              vk == NK_SourceFileNode || vk == NK_SourceLineNode ||
              vk == NK_SourceEncodingNode || vk == NK_ForNode ||
+             /* a jump is not taken: `defined?(break)`, `defined?(return x)` */
+             vk == NK_BreakNode || vk == NK_NextNode || vk == NK_RedoNode ||
+             vk == NK_RetryNode || vk == NK_ReturnNode ||
              nt_is_while_or_until_kind(vk))
       res = "expression";
   }
@@ -5119,9 +5154,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   }
   if (!res && vk == NK_NumberedReferenceReadNode) {
     int refn = (int)nt_int(nt, v, "number", 0);
-    if (refn >= 1 && refn <= 9) {
-      /* value reads use sp_re_captures[n] directly ($N = captures[N]) */
-      buf_printf(b, "(sp_re_captures[%d] ? ", refn);
+    if (refn >= 1) {
+      buf_printf(b, "(sp_re_capture(%d) ? ", refn);
       emit_defined_label(b, "global-variable"); buf_puts(b, " : NULL)");
       return 1;
     }
@@ -6736,7 +6770,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     /* restore the handled-exception depth too: a body that exits by raising
        out of its own rescue leaves its push behind, and `$!` would keep
        reading it long after the handler is gone (#3726) */
-    buf_puts(b, " sp_exc_top--;\n}\nelse {\n  sp_exc_top--;\n  sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n  "
+    buf_puts(b, " SP_EXC_POP(1);\n}\nelse {\n  sp_exc_top--;\n  sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n  "
                 "sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n  "
                 "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n  "
                 /* a bare rescue catches StandardError and its descendants only:
@@ -6793,6 +6827,8 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       buf_drain_to(&rpre, b);
       if (r_ret) buf_puts(b, rv.p ? rv.p : "");
       else if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
+      /* (a fallback that only raises has no value of the slot's type) */
+      else if (rt != TY_POLY && rv.p && emitted_nomethod_token(rv.p)) buf_printf(b, "(void)(%s);", rv.p);
       else buf_printf(b, "_t%d = %s;", t, rv.p ? rv.p : "");
       free(rv.p);
     }
@@ -7501,6 +7537,14 @@ static void emit_call_value(Compiler *c, int id, Buf *b) {
     if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) { emit_brk_wrapped_call(c, id, b); return; }
     emit_spliced_block_value(c, id, b);
     return;
+  }
+  /* A call of a program's method that runs its proc form (a reopened
+     builtin's yielding method, `"a".m { break 1 }`) takes the break
+     wrapper too: the lifted block's break throws to the scope the wrapper
+     opens, where it was a bare C `break` in a function with no loop. */
+  if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) {
+    CallPlan bp = cplan_user(c, id);
+    if (bp.mi >= 0 && scope_proc_form_of(c, bp.mi) >= 0) { emit_brk_wrapped_call(c, id, b); return; }
   }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has

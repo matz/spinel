@@ -390,10 +390,12 @@ static int masgn_class_setter_target(const NodeTable *nt, int t) {
 /* ...or a plain setter on a builtin value the store of a multiple
    assignment takes no route for (a Thread's or a Fiber's attr_accessor
    the program adds: `old, t.state = t.state, :b`): written after the
-   values as a single setter call, as a class setter is */
+   values as a single setter call, as a class setter is. So is a global the
+   runtime keeps (`old, $stdout = $stdout, io`), whose write is its own */
 static int masgn_moved_target(Compiler *c, int t) {
   const NodeTable *nt = c->nt;
   if (masgn_class_setter_target(nt, t)) return 1;
+  if (nt_kind(nt, t) == NK_GlobalVariableTargetNode) return nt_str(nt, t, "name") && is_checked_gvar_name(nt_str(nt, t, "name"));
   if (nt_kind(nt, t) != NK_CallTargetNode || !name_is_plain_setter(nt_str(nt, t, "name"))) return 0;
   int r = nt_ref(nt, t, "receiver");
   if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return 0;
@@ -452,6 +454,22 @@ static int masgn_pre_read(Compiler *c, int id, int r, int **pre, int *npre) {
   (*pre)[(*npre)++] = w;
   return rd;
 }
+/* A nested target group of variables alone (`(a, *b)`): it is written late as an assignment of its own */
+static int masgn_late_group(const NodeTable *nt, int t) {
+  static const char *const arrs[] = { "lefts", "rights" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0; const int *l = nt_arr(nt, t, arrs[a], &n);
+    for (int i = 0; i < n; i++) {
+      NodeKind k = nt_kind(nt, l[i]);
+      if (k != NK_LocalVariableTargetNode && k != NK_InstanceVariableTargetNode && k != NK_GlobalVariableTargetNode &&
+          k != NK_ClassVariableTargetNode && !(k == NK_MultiTargetNode && masgn_late_group(nt, l[i]))) return 0;
+    }
+  }
+  int r = nt_ref(nt, t, "rest"), e = r >= 0 && nt_kind(nt, r) == NK_SplatNode ? nt_ref(nt, r, "expression") : -1;
+  NodeKind k = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+  return e < 0 || k == NK_LocalVariableTargetNode || k == NK_InstanceVariableTargetNode ||
+         k == NK_GlobalVariableTargetNode || k == NK_ClassVariableTargetNode;
+}
 /* A target after the first class setter that can be written from a temp
    after the assignment, with the same result: a variable, a plain setter
    on a constant or on an operand above, or an index on such operands */
@@ -461,6 +479,7 @@ static int masgn_late_target(Compiler *c, int mwid, int t) {
   case NK_LocalVariableTargetNode: case NK_InstanceVariableTargetNode:
   case NK_GlobalVariableTargetNode: case NK_ClassVariableTargetNode:
     return 1;
+  case NK_MultiTargetNode: return masgn_late_group(nt, t);
   case NK_CallTargetNode: {
     if (masgn_class_setter_target(nt, t)) return 1;
     return name_is_plain_setter(nt_str(nt, t, "name")) && masgn_late_operand(c, mwid, nt_ref(nt, t, "receiver"));
@@ -501,7 +520,8 @@ static int masgn_late_write(Compiler *c, int id, int t, int rd, int **pre, int *
     nt_set_ignore_visibility(nt, call, nt_ignore_visibility(nt, t));
     return call;
   }
-  nt_node_set_type(nt, t, k == NK_LocalVariableTargetNode ? "LocalVariableWriteNode"
+  nt_node_set_type(nt, t, k == NK_MultiTargetNode ? "MultiWriteNode"
+                        : k == NK_LocalVariableTargetNode ? "LocalVariableWriteNode"
                         : k == NK_InstanceVariableTargetNode ? "InstanceVariableWriteNode"
                         : k == NK_GlobalVariableTargetNode ? "GlobalVariableWriteNode" : "ClassVariableWriteNode");
   nt_node_set_ref(nt, t, "value", rd);
@@ -593,6 +613,12 @@ int desugar_masgn_class_setters(Compiler *c) {
       nt_node_set_str(nt, vtail, "name", vname);
       nt_node_set_ref(nt, mw, "value", vrd);
       scope_local_intern(comp_scope_of(c, id), vname);
+    }
+    /* (a dropped one that ends in such a global's write answers nil, not the write, which is a statement alone) */
+    if (vtail < 0 && nset && nt_kind(nt, sets[nset]) == NK_GlobalVariableWriteNode &&
+        is_checked_gvar_name(nt_str(nt, sets[nset], "name")) && (vtail = nt_new_node(nt, "NilNode")) < 0) {
+      free(sets); free(pre);
+      continue;
     }
     sets[0] = mw;
     int nbody = npre + (vw >= 0) + nset + 1 + (vtail >= 0), nb = 0;

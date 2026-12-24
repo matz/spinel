@@ -348,6 +348,9 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (rt == TY_CURRY && argc == 0 && sp_streq(name, "to_proc")) { *out = TY_PROC; return 1; }
   if (rt == TY_CURRY && argc == 0 && sp_streq(name, "parameters")) { *out = TY_POLY_ARRAY; return 1; }
 
+  /* clamp(x) where x is no Range raises, from the boxed clamp */
+  if (argc == 1 && sp_streq(name, "clamp") && !ty_is_object(rt) && nt_kind(nt, argv[0]) != NK_SplatNode &&
+      cplan_clamp_arg_no_range(rt, comp_ntype(c, argv[0]))) { *out = TY_POLY; return 1; }
   /* clamp(lo, hi) with a nil (open) bound returns the receiver or the applied
      bound unchanged, boxed to preserve its class (#2588). */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 2 &&
@@ -763,6 +766,15 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
 }
 
 
+/* Is op-write id an arithmetic one whose operand, of kind rhs, takes a number out of its kind (a Rational or a Complex)? */
+int op_assign_widens(const NodeTable *nt, int id, TyKind rhs) {
+  return (rhs == TY_RATIONAL || rhs == TY_COMPLEX) && is_arith_op(nt_str(nt, id, "binary_operator"));
+}
+/* ...or, of a Rational variable, one that takes it out of the Rationals of two words: boxed */
+int op_assign_boxes_rational(const NodeTable *nt, int id, TyKind lhs, TyKind rhs) {
+  return lhs == TY_RATIONAL && (rhs == TY_FLOAT || rhs == TY_BIGINT || rhs == TY_COMPLEX) &&
+         is_arith_op(nt_str(nt, id, "binary_operator"));
+}
 /* A Float consumer accepts either result of a seedless Float Array sum:
    Integer zero when empty, Float otherwise. Ask the builtin row so an
    overridden sum keeps its ordinary boxed-result promotion. */
@@ -775,6 +787,9 @@ TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write) {
     TyKind pt = infer_int_pow_type(c, write, -1, value);
     if (pt != TY_UNKNOWN) return pt;
   }
+  /* an Integer by a Rational or a Complex, and a Float by a Complex, is
+     no longer the variable's kind: boxed */
+  if (rhs == TY_RATIONAL || rhs == TY_COMPLEX) return lhs == TY_FLOAT && rhs == TY_RATIONAL ? TY_FLOAT : TY_POLY;
   if (lhs == TY_FLOAT && rhs == TY_POLY && nt_kind(c->nt, value) == NK_CallNode) {
     int recv = nt_ref(c->nt, value, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_FLOAT_ARRAY) {
@@ -981,6 +996,13 @@ int fold_block_may_answer_nil(Compiler *c, int blk) {
 }
 
 /* Array receivers: the array face of infer_call */
+/* Is receiver node recv another call's too? The arms of a send of a computed name share one, and must
+   read it as the send does. */
+static int literal_shared_by_calls(const NodeTable *nt, int recv, int id) {
+  NT_FOREACH_KIND(nt, NK_CallNode, n)
+    if (n != id && nt_ref(nt, n, "receiver") == recv) return 1;
+  return 0;
+}
 /* What a reduce or an inject on Array kind rt answers (infer_array_call's
    arm), its own function so a narrowed Array of one class, whose element
    the fold binds as its sp_X *, takes the same rule (infer_call). */
@@ -1252,6 +1274,20 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        guard an argument's kind (an index, a count, slice!'s Range) */
     {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
+      /* insert, unshift, prepend and fill on a literal given a value its typed
+         slots cannot hold: the literal is built as the general Array */
+      if ((is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
+          nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt) &&
+          !nt_argv_has_splat(nt, argv, argc)) {
+        int from = sp_streq(name, "insert") ? 1 : 0, to = sp_streq(name, "fill") ? 1 : argc;
+        for (int i = from; i < to; i++) {
+          TyKind at = infer_type(c, argv[i]);
+          if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
+          comp_set_arr_want(c, recv, TY_POLY_ARRAY);
+          *out = TY_POLY_ARRAY;
+          return 1;
+        }
+      }
       /* A mutator still returns self when a literal receiver needs
          wider element slots. Record the row before refining its type. */
       if (is_array_push_family(name) && argc && nt_kind(nt, recv) == NK_ArrayNode &&
@@ -1580,6 +1616,15 @@ static int infer_arysub_arg_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    re-inferred with its receiver pinned to the embedded Array's kind, as a
    boxed receiver's face is, and the emitter re-enters the Array emitters under
    the same pin. A method whose answer is its receiver answers the instance. */
+/* May a String subclass's encode be read as the builtin: no method of the name outside the String subclasses, which
+   a reopened String or a module prepended to it could define */
+int comp_strsub_encode_builtin(Compiler *c) {
+  for (int s = an_scopes_named_first(c, "encode"); s >= 0; s = an_scopes_named_next(c, "encode", s)) {
+    const Scope *m = &c->scopes[s];
+    if (!m->is_cmethod && (m->class_id < 0 || !comp_ary_is_str(c, m->class_id))) return 0;
+  }
+  return 1;
+}
 int infer_arysub_call(Compiler *c, int id, TyKind *out) {
   if (!c->has_arysub) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
@@ -1601,6 +1646,9 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
              /* String#+@, #-@ and #dedup, where no method of the program takes the
                 name: the receiver or a copy of its class */
              (hash == 2 && (comp_arysub_answer(c, id, hash) & BOPF_SELF_CLASS) && cplan_user(c, id).mi < 0) ||
+             /* String#encode answers a new instance of the receiver's class */
+             (hash == 2 && sp_streq(nt_str(c->nt, id, "name"), "encode") && cplan_user(c, id).mi < 0 &&
+              comp_strsub_encode_builtin(c)) ||
              (hash == 3 && comp_timesub_copy_name(c, nt_str(c->nt, id, "name")));
   TyKind r = TY_UNKNOWN;
   if (k != TY_UNKNOWN) {
@@ -1749,7 +1797,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
       }
     }
-    if (sp_streq(name, "clamp") && argc == 1 && infer_type(c, argv[0]) == TY_RANGE &&
+    if (sp_streq(name, "clamp") && argc == 1 &&
+        (infer_type(c, argv[0]) == TY_RANGE || (nt_kind(nt, argv[0]) != NK_SplatNode &&
+                                                cplan_clamp_arg_no_range(rt, infer_type(c, argv[0])))) &&
         class_is_comparable(c, cid) && !call_answers(c, id, cid, name, 0, NULL)) {
       int und = cplan_undef_at(c, id, cid, name);
       if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {
@@ -2060,6 +2110,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      top level): main answers it, boxed (emit_main_singleton_on_value) */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk && nt_kind(nt, recv) != NK_SelfNode &&
       an_main_singleton_only(c, name) >= 0) {
+    *out = TY_POLY;
+    return 1;
+  }
+  /* Method#box on a boxed value: a Method's nil, any other value's NoMethodError (emit_call_poly_callable_arms) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk && sp_streq(name, "box") && !nt_safe_nav(nt, id) && !URDM()) {
     *out = TY_POLY;
     return 1;
   }
@@ -2455,7 +2510,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      type, which was the point. */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "empty?") && argc == 0 &&
       !has_blk)
-    { *out = an_user_ret_disagrees(c, name, TY_BOOL) || cls_fact_may_ostruct(c, recv) ? TY_POLY : TY_BOOL; return 1; }
+    { int user = an_user_ret_disagrees(c, id, name, TY_BOOL) ||
+                 (!cplan_builtin_call(c, id) && cls_fact_may_ostruct(c, recv));
+      *out = user ? TY_POLY : TY_BOOL; return 1; }
   /* poly.merge(other) { |k, old, new| } -- a Hash reached through a container.
      The conflict-block form builds the same general boxed-key/value hash the
      blockless one does; without a type it stayed unresolved. */
@@ -2508,7 +2565,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* exception accessors on a poly receiver (an exception rescued into a
      union-typed local) delegate at runtime; message and its renderings are
      Strings, the rest carry boxed values (#3120, #3122). */
-  int kw_only = sp_streq(name, "detailed_message") && argc == 1 &&
+  int kw_only = is_exception_full_message(name) && argc == 1 &&
                 nt_kind(nt, argv[0]) == NK_KeywordHashNode;
   if (recv >= 0 && rt == TY_POLY && (argc == 0 || kw_only) && !has_blk &&
       !URDM() &&

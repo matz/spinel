@@ -29,15 +29,15 @@ SP_RT_EM_NOEXC_NOGC_LIB = lib/wasm32-emscripten/libspinel_rt_noexc_nogc.a
 define em_rt_variant
 build/$(1)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
 	@mkdir -p $$(@D)
-	$$(EMCC) -c $$(COPT) $$(SEC_FLAGS) $$(RE_CASE_FLAGS) $(3) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+	$$(EMCC) -c $$(COPT) $$(CROSS_SEC_FLAGS) $$(RE_CASE_FLAGS) $(3) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
 
 build/$(1)/emscripten/%.o: lib/emscripten/%.c
 	@mkdir -p $$(@D)
-	$$(EMCC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $(3) -Ilib $$< -o $$@
+	$$(EMCC) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $(3) -Ilib $$< -o $$@
 
 build/$(1)/%.o: lib/%.c $$(RT_HDRS)
 	@mkdir -p $$(@D)
-	$$(EMCC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $(3) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+	$$(EMCC) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $(3) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
 
 $(2): $$(patsubst lib/regexp/%.c,build/$(1)/regexp/%.o,$$(RE_SRC)) \
       $$(patsubst lib/emscripten/%.c,build/$(1)/emscripten/%.o,$$(EM_SHIM_SRC)) \
@@ -58,9 +58,9 @@ BUNDLED_NATIVE_EM_OBJS = $(patsubst %.o,%_em.o,$(filter-out packages/openssl/% p
 BUNDLED_NATIVE_EM_NOEXC_OBJS = $(patsubst %_em.o,%_em_noexc.o,$(BUNDLED_NATIVE_EM_OBJS))
 PKG_EM_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_setjmp.h
 packages/%_em.o: packages/%.c $(PKG_EM_HDRS)
-	$(EMCC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(EM_CFLAGS) -Ilib -I$(@D) $< -o $@
+	$(EMCC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(EM_CFLAGS) -Ilib -I$(@D) $< -o $@
 packages/%_em_noexc.o: packages/%.c $(PKG_EM_HDRS)
-	$(EMCC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(EM_NOEXC_CFLAGS) -Ilib -I$(@D) $< -o $@
+	$(EMCC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(EM_NOEXC_CFLAGS) -Ilib -I$(@D) $< -o $@
 
 emscripten-rt: $(SP_RT_EM_LIB) $(SP_RT_EM_NOEXC_LIB) $(SP_RT_EM_NOEXC_REPORT_LIB) $(SP_RT_EM_NOGC_LIB) $(SP_RT_EM_NOEXC_NOGC_LIB) \
                $(BUNDLED_NATIVE_EM_OBJS) $(BUNDLED_NATIVE_EM_NOEXC_OBJS)

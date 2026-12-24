@@ -496,6 +496,12 @@ class Numeric
       raise ArgumentError, "comparison of #{self.class} with #{lim.class} failed"
     end
     raise ArgumentError, "step can't be 0" if st == 0
+    # a small Integer steps by a small one to an infinity as Integers, and a Bignum as Floats
+    if lim.is_a?(Float) && lim.infinite? && self.is_a?(Integer) && st.is_a?(Integer) &&
+       self >= -4611686018427387904 && self <= 4611686018427387903 &&
+       st >= -4611686018427387904 && st <= 4611686018427387903
+      lim = nil if (lim > 0) == (st > 0)
+    end
     if self.is_a?(Float) || lim.is_a?(Float) || st.is_a?(Float)
       b = self.to_f
       u = st.to_f
@@ -515,7 +521,10 @@ class Numeric
       return self if n < 0
       err = (b.abs + e.abs + (e - b).abs) / u.abs * 2.220446049250313e-16
       err = 0.5 if err > 0.5
-      n = (n + err).floor
+      n += err
+      # an infinite span steps until the block breaks, and a NaN has no step
+      return self if n.nan?
+      n = n.floor unless n.infinite?
       i = 0
       while i <= n
         d = i * u + b

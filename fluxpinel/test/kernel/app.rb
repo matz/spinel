@@ -139,6 +139,29 @@ module FxKernel
   #: () -> Tag
   def self.record_tag = Tag.new("t")
 
+  # a class whose copies have a list of their own
+  class Basket
+    attr_reader :items, :copied
+
+    def initialize(items)
+      @items = items
+      @copied = false
+    end
+
+    def initialize_copy(orig)
+      @items = orig.items.dup
+      @copied = true
+    end
+
+    def add(v)
+      @items << v
+      self
+    end
+  end
+
+  #: () -> Basket
+  def self.basket = Basket.new([1, 2])
+
   # records: a Data and a Struct, whose members a script reads, and writes
   # on the Struct, by name through the table of --ext-class
   Point = Data.define(:x, :y)
@@ -149,6 +172,25 @@ module FxKernel
 
   #: () -> Pair
   def self.record_pair = Pair.new([3, 4], "t")
+
+  # a class under a Struct, whose reader the program defines again, a Data
+  # with an initialize of its own, and a Data of Integers
+  class Box < Struct.new(:w, :label)
+    def label = "<#{super}>"
+  end
+  Price = Data.define(:amount, :unit) do
+    def initialize(amount:, unit: "yen") = super
+  end
+  Dot = Data.define(:x, :y)
+
+  #: () -> Box
+  def self.record_box = Box.new(3, "b")
+
+  #: () -> Price
+  def self.record_price = Price.new(amount: 5)
+
+  #: () -> Dot
+  def self.record_dot = Dot.new(1, 2)
 
   #: (Shape) -> Integer
   def self.grow(s) = s.grow
@@ -164,6 +206,27 @@ module FxKernel
   def self.describe(attrs)
     attrs.keys.map(&:to_s).sort.join(",") + " " + attrs[:name].to_s
   end
+
+  # Hashes with one kind of key and one kind of value: a script stores a
+  # pair of that kind, and the kernel reads it
+  class Tables
+    attr_reader :names, :counts, :squares, :labels
+
+    def initialize
+      @names = { "a" => "x" }
+      @counts = { "a" => 1 }
+      @squares = { 2 => 4 }
+      @labels = { 1 => "one" }
+    end
+
+    def show
+      "#{@names["b"]} #{@counts["b"] + 1} #{@squares[3] + 1} #{@labels[2]} " \
+        "#{@names.size} #{@counts.size} #{@squares.size} #{@labels.size}"
+    end
+  end
+
+  #: () -> Tables
+  def self.tables = Tables.new
 
   def self.ping(x) = x
   def self.add(a, b) = a + b

@@ -1,0 +1,12 @@
+"3ne two"
+"2ne two"
+["3ne two", "3ne two"]
+[nil, "one two"]
+["one TWO", "one TWO"]
+"wrong number of arguments (given 1, expected 2)"
+"4ne two"
+"5ne two"
+TypeError
+"2ne two"
+"2ne tw2"
+"wrong argument type nil (expected Regexp)"

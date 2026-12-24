@@ -438,6 +438,12 @@ module CextRecord
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      structs = events.select { _1["kind"] == "struct" }
+      unless structs.empty?
+        manifest["definitions"] = name_structs(events)
+        manifest["literal_ids"] |= ["new", "[]"]
+        manifest["funcall_arities"] |= [1, *structs.map { _1["members"].size }]
+      end
       manifest["computed_ids"] = true if computed_ids
       manifest["spread_sends"] = true if spread_sends
       ruby = render(manifest)
@@ -454,6 +460,24 @@ module CextRecord
 
   # These internal declarations are artifacts for step 5, not runnable Ruby.
   # String arguments are escaped as Ruby literals; no source text is eval'ed.
+  # A Struct takes the name of the first constant Init binds it to, as in CRuby: the declaration moves to that
+  # constant's place, under that name, and keeps the generated one as the name the bridge asks for. The send
+  # names rb_struct_new and RSTRUCT_GET use are declared with it.
+  def name_structs(definitions)
+    definitions.select { _1["kind"] == "struct" }.each do |struct|
+      anonymous = struct["path"]
+      struct["anonymous"] = anonymous
+      at = definitions.index { _1["kind"] == "constant" && _1["value"] == {"type" => "reference", "value" => anonymous} }
+      next unless at
+      constant = definitions[at]
+      struct["path"] = constant["owner"] == "Object" ? constant["name"] : "#{constant["owner"]}::#{constant["name"]}"
+      struct["constant"] = true
+      definitions[at] = struct
+      definitions.delete_at(definitions.index { _1.equal?(struct) })
+    end
+    definitions
+  end
+
   def render(manifest)
     lines = ["# Generated C extension declarations (compiler bridge required).",
              "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
@@ -461,6 +485,7 @@ module CextRecord
       args = case d["kind"]
              when "class" then [d["path"], d["superclass"]]
              when "module" then [d["path"]]
+             when "struct" then [d["path"], d["anonymous"], !!d["constant"], *d["members"]]
              when "reference" then [d["path"]]
              when "method" then d.values_at("owner", "name", "scope", "visibility", "arity", "function")
              when "allocator" then d.values_at("owner", "function")

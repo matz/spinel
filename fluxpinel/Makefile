@@ -237,7 +237,7 @@ KIT_BUILTINS = $(KIT_SPINEL)/builtins
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
 BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
-         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) \
+         -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) $(FX_EXT_RECORD) \
          -Isrc -I$(BUILD) -I$(SPINEL)/lib -I$(SPINEL)/lib/regexp -I$(SPINEL)/vendor/prism/include
 CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
 # spinel 268fb1885 moved the coerce and <=> hooks into the runtime library
@@ -253,6 +253,10 @@ FX_HOOK_LIB := $(if $(shell grep -l sp_user_coerce_hook_lib $(SPINEL)/lib/spinel
 # a method to its row (src/walk.c). The flag is in BASE_CFLAGS, so the
 # host build and the build kit have it. Read off the source of the compiler.
 FX_EXT_KW := $(if $(shell grep -l sp_ext_send_kw $(SPINEL)/src/codegen.c 2>/dev/null),-DFX_EXT_KW)
+# A spinel whose --ext-class tells the members of a Struct and a Data
+# (sp_ext_record_of), which the walker reads for to_h, [], == and the
+# others (src/struct.c). Read off the source of the compiler, as above.
+FX_EXT_RECORD := $(if $(shell grep -l sp_ext_record_of $(SPINEL)/src/codegen.c 2>/dev/null),-DFX_EXT_RECORD)
 HOST_CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(HOST_INT_OVERFLOW)
 # macOS: crypt(3) is in libSystem, with no libcrypt to name, and Homebrew
 # keeps libffi and OpenSSL out of the default paths (keg-only). Their

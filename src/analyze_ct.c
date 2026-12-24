@@ -1332,12 +1332,18 @@ struct CtMacroFacts {
    name: a hash of the names, each with its node ids; the const_set calls
    of a name the scan can't spell kept apart, and so the sends of a name it
    can't spell that the load record reads as running only the program's
-   methods (elab_send_names_nothing): through the run-time send's
-   const_get such a send hands out any constant's object. */
+   methods (elab_send_names_nothing) and that passes an argument on:
+   through the run-time send's const_get such a send hands out any
+   constant's object (`send(n)` alone cannot: const_get takes a name, but
+   for one the program defines), and
+   with them the const_get calls whose answer may be changed or handed on
+   (sce_const_get_kept), of a computed name or of one spelled
+   (ct_hand_misses). */
 struct CtConstIdx {
   const char **name; int **ids; int *nid, *cid; int cap, used;
   int *unsp; int nunsp, cunsp;
   int *hand; int nhand, chand;
+  int own_get;   /* the program defines a const_get: it may take no name, and answer any constant's object */
 };
 static unsigned ct_idx_hash(const char *s) { return sp_strhash(s); }
 static int ct_idx_slot(CtConstIdx *x, const char *leaf, int add) {
@@ -1354,6 +1360,8 @@ static void ct_idx_push(int **v, int *n, int *cap, int id) {
 }
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
   CtConstIdx *x = sp_xcalloc(1, sizeof *x);
+  int *par = NULL;   /* the whole table's map, made at the first const_get */
+  x->own_get = sce_const_get_defined(nt);
   x->cap = 64;
   while (x->cap < count / 2) x->cap *= 2;
   x->name = sp_xcalloc((size_t)x->cap, sizeof *x->name); x->ids = sp_xcalloc((size_t)x->cap, sizeof *x->ids);
@@ -1372,8 +1380,20 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
     case NK_CallNode: {
       const char *cn = nt_str(nt, id, "name");
       if (cn && is_send_family(cn) && elab_send_names_nothing(nt, id)) {
-        ct_idx_push(&x->hand, &x->nhand, &x->chand, id);
+        int ac = 0, used = 0;
+        nt_call_args(nt, id, &ac);
+        call_sent_name(nt, id, &used);
+        if (ac > used || x->own_get) ct_idx_push(&x->hand, &x->nhand, &x->chand, id);
         continue;
+      }
+      int cu = 0, cac;
+      if (cn && ct_eq(call_sent_name(nt, id, &cu), "const_get")) {
+        nt_call_args(nt, id, &cac);
+        if (cac > cu || x->own_get) {
+          if (!par && !(par = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+          if (x->own_get || sce_const_get_kept(nt, par, id)) ct_idx_push(&x->hand, &x->nhand, &x->chand, id);
+          continue;
+        }
       }
       if (!cn || !is_const_set_name(cn)) break;
       int an; const int *av = nt_call_args(nt, id, &an);
@@ -1398,6 +1418,7 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
     int k = ct_idx_slot(x, leaf, 1);
     ct_idx_push(&x->ids[k], &x->nid[k], &x->cid[k], id);
   }
+  free(par);
   return x;
 }
 static const int *ct_const_idx_ids(CtConstIdx *x, const char *leaf, int *n) {
@@ -1407,6 +1428,16 @@ static const int *ct_const_idx_ids(CtConstIdx *x, const char *leaf, int *n) {
 }
 static const int *ct_const_idx_unspelled(CtConstIdx *x, int *n) { *n = x->nunsp; return x->unsp; }
 static const int *ct_const_idx_hands(CtConstIdx *x, int *n) { *n = x->nhand; return x->hand; }
+/* Is hand `id` a const_get that spells the name of another constant than
+   the one of leaf `name` (`send(:const_get, :OTHER)`, "A::OTHER")? One
+   the program defines may answer any constant's object for any name. */
+static int ct_hand_misses(const NodeTable *nt, const CtConstIdx *x, int id, const char *name) {
+  int used = 0, ac = 0;
+  if (x->own_get || !ct_eq(call_sent_name(nt, id, &used), "const_get")) return 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  const char *w = ac > used ? ct_lit_name(nt, av[used]) : NULL;
+  return w && !ct_eq(ct_leaf(w), name);
+}
 static void ct_const_idx_free(CtConstIdx *x) {
   if (!x) return;
   for (int i = 0; i < x->cap; i++) free(x->ids[i]);
@@ -1610,15 +1641,15 @@ static int ct_const_use(const NodeTable *nt, const int *parent, int count, int i
    that may run before the call, and no other use one that may change the
    object (ct_const_use)? A mutable object (`mutable`: an unfrozen Array,
    Hash or String, or one that holds such) no send of a name the
-   source can't spell that may run before the call may hand out
-   (ct_const_idx_hands): its const_get gives the object to code that
-   changes it, which no use of the name shows. */
+   source can't spell, and no const_get of one or of this constant's, that
+   may run before the call may hand out (ct_const_idx_hands): the const_get gives the object
+   to code that changes it, which no use of the name shows. */
 static int ct_const_only_read(const NodeTable *nt, const int *parent, int count, const char *name, const char *cls, int w,
                               int containers, int str, int mutable, const CtLoopAt *at) {
   int m = 0, writes = 0, mine = 0;
   if (mutable) {
     const int *hs = ct_const_idx_hands(at->idx, &m);
-    for (int k = 0; k < m; k++) if (!ct_runs_after(nt, parent, at, hs[k])) return 0;
+    for (int k = 0; k < m; k++) if (!ct_hand_misses(nt, at->idx, hs[k], name) && !ct_runs_after(nt, parent, at, hs[k])) return 0;
   }
   const int *ids = ct_const_idx_ids(at->idx, name, &m);
   for (int k = 0; k < m; k++) {

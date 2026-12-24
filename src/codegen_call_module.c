@@ -499,9 +499,9 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"binread", FOP_READ, 1, 3, NULL, 1}, {"pipe?", FOP_PIPE_P, 1, 1, NULL, 0},
     {"realdirpath", FOP_REALDIRPATH2, 2, 2, NULL, 0}, {"path", FOP_PATH_ID, 1, 1, NULL, 0},
     {"absolute_path", FOP_ABSOLUTE_PATH, 1, 2, NULL, 0}, {"expand_path", FOP_EXPAND_PATH, 1, 2, NULL, 0},
-    {"chown", FOP_CHOWN, 3, 3, NULL, 0}, {"fnmatch", FOP_FNMATCH, 2, -1, NULL, 0},
+    {"chown", FOP_CHOWN, 2, -1, "sp_file_chown", 0}, {"lchown", FOP_CHOWN, 2, -1, "sp_file_lchown", 0}, {"fnmatch", FOP_FNMATCH, 2, -1, NULL, 0},
     {"fnmatch?", FOP_FNMATCH, 2, -1, NULL, 0}, {"dirname", FOP_DIRNAME2, 2, 2, NULL, 0},
-    {"chmod", FOP_CHMOD, 2, 2, NULL, 0}, {"truncate", FOP_TRUNCATE, 2, 2, NULL, 0},
+    {"chmod", FOP_CHMOD, 1, -1, "sp_file_chmod", 0}, {"lchmod", FOP_CHMOD, 1, -1, "sp_file_lchmod", 0}, {"truncate", FOP_TRUNCATE, 2, 2, NULL, 0},
     {"write", FOP_WRITE, 2, 4, NULL, 0}, {"binwrite", FOP_WRITE, 2, 4, NULL, 0},
     {"exists?", FOP_EXISTS_REMOVED, 1, 1, NULL, 0}, {"mkfifo", FOP_MKFIFO, 1, 2, NULL, 0},
     {"umask", FOP_UMASK, 0, 1, NULL, 0}, {"utime", FOP_UTIME, 3, -1, NULL, 0},
@@ -654,13 +654,31 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, arm->op == FOP_EXPAND_PATH ? "sp_file_expand_path(" : "sp_file_absolute_path("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
         if (argc == 2) emit_path_expr(c, argv[1], b); else buf_puts(b, "(const char *)0");
         buf_puts(b, ")"); return 1;
-      case FOP_CHOWN:  /* File.chown(uid, gid, path); nil id -> -1 (#2987) */
-        buf_puts(b, "sp_file_chown("); emit_path_expr(c, argv[2], b); buf_puts(b, ", ");
-        for (int ci = 0; ci < 2; ci++) {
-          if (ci) buf_puts(b, ", ");
-          emit_chown_id(c, argv[ci], b);
+      case FOP_CHOWN:  /* File.chown(uid, gid, *paths); nil id -> -1 (#2987) */
+      case FOP_CHMOD: {  /* File.chmod(mode, *paths) */
+        int ids = arm->op == FOP_CHOWN ? 2 : 1, splat = 0;
+        for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_SplatNode) splat = 1;
+        if (splat) break;
+        int td = ++g_tmp;
+        buf_puts(b, "({ ");
+        for (int k = 0; k < ids; k++) {
+          buf_printf(b, "sp_int _id_%d_%d = ", td, k);
+          if (ids == 2) emit_chown_id(c, argv[k], b); else emit_int_expr(c, argv[k], b);
+          buf_puts(b, "; ");
         }
-        buf_puts(b, ")"); return 1;
+        /* every path is evaluated and checked before the first is changed,
+           as for File.delete below */
+        for (int k = ids; k < argc; k++) {
+          buf_printf(b, "const char *_path_%d_%d = ", td, k); emit_path_expr(c, argv[k], b);
+          buf_printf(b, "; SP_GC_ROOT_STR(_path_%d_%d); ", td, k);
+        }
+        for (int k = ids; k < argc; k++) buf_printf(b, "sp_file_path_check(_path_%d_%d); ", td, k);
+        for (int k = ids; k < argc; k++) {
+          if (ids == 2) buf_printf(b, "%s(_path_%d_%d, _id_%d_0, _id_%d_1); ", arm->fn, td, k, td, td);
+          else buf_printf(b, "%s(_id_%d_0, _path_%d_%d); ", arm->fn, td, td, k);
+        }
+        buf_printf(b, "(sp_int)%d; })", argc - ids); return 1;
+      }
       case FOP_FNMATCH:
         buf_puts(b, "sp_file_fnmatch("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
         emit_path_expr(c, argv[1], b); buf_puts(b, ", ");
@@ -675,9 +693,6 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                    ti2, ti2, td, ti2, td, td, td);
         return 1;
       }
-      case FOP_CHMOD:
-        buf_puts(b, "sp_file_chmod("); emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
-        emit_path_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
       case FOP_TRUNCATE:
         buf_puts(b, "sp_file_truncate("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
         emit_int_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
@@ -1695,6 +1710,13 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   buf_printf(b, "sp_io_select(_t%d, _t%d, _t%d, _t%d); })", arrays[0], arrays[1], arrays[2], timeout);
   return 1;
 }
+/* May a Math argument be a Bignum at run time? An Integer slot, a Float and
+   a Rational convert to a double in range; a Bignum or a boxed value may be
+   past it. */
+static int math_arg_may_be_big(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return r.big || r.as_ty == TY_POLY;
+}
 
 int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* StringIO is a native-bound package class; .open is Ruby in the package. */
@@ -2114,6 +2136,18 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            sub-expression that hoists (an array-literal builder for `[..].max`)
            writes to g_pre AHEAD of this declaration rather than inline into
            the middle of it (#2453). */
+        if (math_arg_may_be_big(c, argv[0]) || math_arg_may_be_big(c, argv[1])) {
+          /* a Bignum past a Float's range is split, not read as Infinity */
+          for (int i = 0; i < 2; i++) {
+            Buf av; memset(&av, 0, sizeof av); emit_boxed(c, argv[i], &av);
+            emit_indent(g_pre, g_indent);
+            buf_printf(g_pre, "sp_RbVal _t%d = %s; ", i ? t1 : t0, av.p ? av.p : "sp_box_nil()"); free(av.p);
+            emit_gc_root_tmp(c, TY_POLY, i ? t1 : t0, g_pre);
+            buf_puts(g_pre, "\n");
+          }
+          buf_printf(b, "sp_poly_math_log_base(_t%d, _t%d)", t0, t1);
+          return 1;
+        }
         Buf a0; memset(&a0, 0, sizeof a0); emit_math_arg(c, argv[0], &a0);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_float _t%d = %s;\n", t0, a0.p ? a0.p : "0"); free(a0.p);
@@ -2148,6 +2182,10 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     BopMathOp mop = bop_math_lookup(name, argc);
     const char *mfn = mop != BMATH_NONE ? bop_math_c_fn(mop) : NULL;
+    if ((mop == BMATH_LOG || mop == BMATH_LOG2 || mop == BMATH_LOG10) && math_arg_may_be_big(c, argv[0])) {
+      buf_printf(b, "sp_poly_math_%s(", name); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
     if (mfn) {
       buf_printf(b, "%s(", mfn);
       emit_math_arg(c, argv[0], b);
@@ -3045,7 +3083,23 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
       switch (arm->op) {
       case RNDCOP_RAND:
-        if (argc >= 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
+        /* Random.rand(*a): none or one, by the list's length (the reopened class's call kept the splat) */
+        if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
+          buf_puts(b, "({ ");
+          int tf = emit_bm_flat_args(c, argv, argc, b);
+          Buf rv; memset(&rv, 0, sizeof rv);
+          buf_printf(&rv, "(_t%d->len > 1 ? (sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments "
+                          "(given %%lld, expected 0..1)\", (long long)_t%d->len)), sp_box_nil()) : "
+                          "_t%d->len ? sp_rand_poly(sp_random_default_get(), sp_PolyArray_get(_t%d, 0), 0) : "
+                          "sp_box_float(sp_Random_rand_float(sp_random_default_get())))", tf, tf, tf, tf);
+          Repr rkr = repr_of(c, id);
+          buf_puts(b, " ");
+          if (rkr.kind == RK_BOXED || rkr.as_ty == TY_UNKNOWN) buf_puts(b, rv.p);
+          else emit_unbox_text(c, rkr.as_ty, rv.p, b);
+          buf_puts(b, "; })");
+          free(rv.p);
+        }
+        else if (argc >= 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
           buf_puts(b, "sp_Random_rand_float_bound(sp_random_default_get(), ");
           emit_expr(c, argv[0], b); buf_puts(b, ")");
         }

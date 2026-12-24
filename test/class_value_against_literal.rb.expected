@@ -1,0 +1,14 @@
+[false, false, false, false, false, false, false]
+[true, true, true]
+:class
+"a class"
+:ne
+[false, false, false, false, false, false, false]
+[true, true, true]
+:class
+"a class"
+:ne
+false
+1
+[true, 1]
+[false, 2]

@@ -69,6 +69,8 @@ int sp_net_connect(const char *host, int port);
 int sp_net_connect_failed_addr(void *out, int cap);
 /* connect an existing fd to a packed sockaddr, waiting as connect does */
 int sp_net_connect_sa(int fd, const void *sa, int len);
+/* the same with a limit in seconds; -2 when it passed first */
+int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s);
 
 /* connect with a deadline: gives up after timeout_s seconds and returns -1
  * (a negative timeout_s waits as connect does). The deadline covers every
@@ -116,6 +118,7 @@ typedef struct {
     int  protocol;
     int  port;
     char ip[64];
+    char canon[256];   /* ai_canonname, "" for none (sp_net_getaddrinfo_hints) */
 } sp_net_addr_row;
 
 int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,

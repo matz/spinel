@@ -47,6 +47,8 @@ void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b);
 int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 int emit_vis_refusal_guard(Compiler *c, int id, Buf *b);   /* the refusal of a call a visibility cell guards, where the cell says private (cplan_guard_closed) */
+/* Does every visibility word of the program run when its class body does? */
+int vis_words_always_run(Compiler *c);
 /* The test of a call that is open when self is an instance of a protected method's owner, and the writer of its
    two forms (codegen_call.c) */
 int protected_self_cond(Compiler *c, int id, int owner, int rcv, Buf *b);
@@ -188,6 +190,8 @@ int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b);
    nothing, where a cell is no Integer slot the test can read; b NULL: only
    asked. */
 int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b);
+/* ...and a class method's cells (cplan_cmethod_presence), els where none of their versions is live */
+void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b);
 /* The answer arm a of a presence list (cplan_presence_list) gives: its cells' (emit_cells_answer), or 1 or 0 */
 void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b);
 /* Each arm of presence list l as `<key><class> ? <answer> : `, to b: key is the test's text ahead of the class id
@@ -467,6 +471,11 @@ typedef enum { FMT_DIRECT, FMT_BYTES, FMT_HANDLE } FormatHold;
 FormatHold str_format_hold(Compiler *c, int recv, int arg);
 int reopen_yields_container(Compiler *c, Scope *m);
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b);
+/* Is node a literal no Class is equal to: a number, a String, a Symbol, true or false, a Regexp, an
+   Array or a Hash? (A variable of such a kind may hold nil, as a Class slot may; a Range's === covers by
+   its ends.) */
+int value_never_a_class(Compiler *c, int node);
+int class_compare_overridden(Compiler *c, int id);
 int parse_named_format(const char *fmt, Buf *rew, const char **names, int *name_len, int maxn);
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b);
 void emit_re_opts_flags(Compiler *c, int argc, const int *argv, Buf *out);
@@ -513,7 +522,7 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b);
 void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b);
 int file_block_param_poly(Compiler *c, int id, const char *pname);
 void gets_sep_arg_texts(Compiler *c, const int *argv, int argc, int strict, Buf *sep, Buf *lim, Buf *chomp);
-int io_line_args_spread(const NodeTable *nt, const int *argv, int argc);
+int io_line_args_spread(Compiler *c, const int *argv, int argc);
 char adapter_arg_kind(TyKind arr, int is_push, int is_set, int pos);
 int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc);
 const char *bm_self_ctype(const Compiler *c, Scope *tm, int shift);

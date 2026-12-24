@@ -298,7 +298,10 @@ static int holder_of_node_impl(const Compiler *c, int node, int body, int bare, 
   switch (hk) {
   case HK_LOCAL: {
     Scope *s = comp_scope_of(mc, node);
-    out->lv = s ? scope_local(s, nm) : NULL;
+    SpSymId sym = nt_name_sym(c->nt, key_node);
+    out->lv = !s ? NULL
+            : (sym && nm == nt_sym_cstr(c->nt, sym)) ? scope_local_sym(c->nt, s, sym)
+            : scope_local(s, nm);
     if (!out->lv) return 0;
     break;
   }

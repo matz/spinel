@@ -501,6 +501,18 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   else sp_mar_b(b, '0');
   sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
 }
+void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str) {
+  if (str.tag != SP_TAG_OBJ || str.cls_id != SP_BUILTIN_STRBUF) mar_raise("TypeError", "_dump() must return string");
+  sp_String *h = (sp_String *)str.v.p;
+  int bin = h && h->binary;
+  if (!bin) sp_mar_b(b, 'I');
+  sp_mar_b(b, 'u'); sp_mar_sym(b, cls);
+  sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
+  if (!bin) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, h && h->ascii_name ? 'F' : 'T'); }
+}
+void sp_mar_w_link(sp_mar_buf *b, void *p) {
+  if (!sp_mar_written(b, p)) sp_mar_seen(b, p);
+}
 void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v) {
   if (sp_json_kind_fn(v) == 2) { sp_mar_w_hash(b, v); return; }
   sp_mar_b(b, '['); sp_int n = sp_json_len_fn(v); sp_mar_long(b, n);
@@ -794,6 +806,13 @@ static long sp_mar_rlong(sp_mar_rd *r) {
   }
   return x;
 }
+/* sp_mar_rlong of a count that must be there: CRuby's ArgumentError where the stream ends in it */
+static long sp_mar_rcount(sp_mar_rd *r) {
+  int c = r->pos < r->len ? (signed char)r->s[r->pos] : 0;
+  size_t more = c >= -4 && c <= 4 ? (size_t)(c < 0 ? -c : c) : 0;
+  if (r->pos >= r->len || r->len - r->pos - 1 < more) mar_raise("ArgumentError", "marshal data too short");
+  return sp_mar_rlong(r);
+}
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
   if (n < 0) n = 0;
   size_t want = (size_t)n;
@@ -912,6 +931,33 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
 static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   sp_RbVal clssym = sp_mar_r0(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
+  /* a class of the program's with a _load: the String, its encoding from
+     the ivars beside it (binary with none), handed to _load; the answer
+     takes its link id after, as CRuby registers it */
+  if (sp_marshal_v.userdef_has && sp_marshal_v.userdef_has(cn)) {
+    long n = sp_mar_rcount(r);
+    if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+    sp_String *s = sp_String_new_inline_len(r->s + r->pos, n);
+    r->pos += (size_t)n;
+    sp_RbVal str = mk_strbuf(s); SP_GC_ROOT_RBVAL(str);
+    int enc = SP_STR_BINARY;
+    long niv = ivars ? sp_mar_rcount(r) : 0;
+    for (long i = 0; i < niv; i++) {
+      sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
+      sp_RbVal val = sp_mar_r(r);
+      const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+      /* (:E true is UTF-8 and false US-ASCII; :encoding names another) */
+      if (!strcmp(kn, "E")) enc = val.tag == SP_TAG_BOOL && !val.v.b ? SP_STR_US_ASCII : SP_STR_UTF8;
+      else if (!strcmp(kn, "encoding")) {
+        const char *en = sp_rbval_string_bytes(val);
+        enc = en && (!strcasecmp(en, "ASCII-8BIT") || !strcasecmp(en, "BINARY")) ? SP_STR_BINARY : SP_STR_UTF8;
+      }
+    }
+    sp_String_force_encoding(s, enc);
+    sp_RbVal v = sp_marshal_v.userdef_load(cn, str);
+    int id = sp_mar_reg(r);
+    return r->objs[id] = v;
+  }
   /* (another class's record is a Time subclass's: an instance of the program's class of the name, made
      before the record is read, as CRuby finds the class first, which takes its own ivars (`@`) after it) */
   int sub = strcmp(cn, "Time") != 0;
@@ -924,7 +970,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     sv = sp_marshal_v.obj_load ? sp_marshal_v.obj_load(cn, mk_nil(), uiv, &ok) : mk_nil();
     char em[320];
     if (!ok) { snprintf(em, sizeof em, "undefined class/module %.256s", cn); mar_raise("ArgumentError", em); }
-    /* (another class of the program's: its own _load is not run) */
+    /* (another class of the program's, one with no _load) */
     if (sv.tag != SP_TAG_OBJ || sv.cls_id != SP_BUILTIN_TIME || !sv.v.p || !sp_bsub_cls_fn || sp_bsub_cls_fn(sv) < 0)
       mar_raise("ArgumentError", "unsupported user class in Marshal.load");
   }

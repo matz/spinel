@@ -1,0 +1,85 @@
+1
+[1, 2, 0]
+[7, 8, 0, true]
+:c
+1
+[1, 2, 0]
+[7, 8, 0, true]
+:c
+1
+[1, 2, 0]
+[7, 8, 0, true]
+:c
+[1]
+[1, 2, 0]
+[[7], 8, 0, true]
+:c
+:no
+:nil
+2
+1
+"x"
+Thread::Queue
+nil
+2
+1
+"x"
+T
+nil
+[1, 5, 0]
+[1, 5, 0]
+[1, 2, 0]
+[1, 2, 0]
+:t
+1
+2
+0
+1
+2
+0
+[1, 1, "s", 1]
+[3, 3]
+4
+4
+4
+4
+4
+4
+[Thread::Queue, T]
+[nil, nil, nil, nil]
+["queue empty", "queue empty", "queue empty", "queue empty"]
+5
+3
+false
+5
+[3, 4]
+:q
+:i
+:s
+:q
+:s
+:s
+:n
+1
+T
+5
+[true, false, true, true, true, true, false]
+["T", "Integer", "S", "Thread::Queue", "Thread::SizedQueue", "S2", "NilClass"]
+[3, 4]
+2
+true
+false
+2
+2
+1
+false
+1
+2
+1
+1
+:g
+1
+1
+1
+3
+3

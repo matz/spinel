@@ -1,0 +1,31 @@
+finf [Infinity, Infinity, Infinity]
+fdig [15, true, true, true, true, 2, 53, 1024, -1021, 308, -307]
+re [[4, 1, 2, 16, 32], 4, [4], 5]
+fseps ["/", nil, ":", "/dev/null"]
+fflags true
+fjoin "a/b"
+io [0, 1, 2, "/dev/null"]
+proc [Integer, [Integer, Integer]]
+cplx (0+1i)
+math [3.141592653589793, 2.718281828459045]
+errno Errno::ENOENT
+sock [Integer, Integer]
+fcntl Integer
+wr IO::WaitReadable
+float_top [[true, Float], [true]]
+regexp ["constant", 2, String, Integer]
+integer 5
+file ["/x", Class]
+string [true, 5]
+status Process::Status
+not_builtin 5
+5
+[5, 6]
+5
+5
+5
+6
+5
+true
+true
+true

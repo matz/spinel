@@ -1,0 +1,11 @@
+pair: Struct/2 with=0 left*=[1, 2] right*="r"
+pair: Struct/2 with=0 left*=[1, 2] right*="new"
+point: Data/2 with=1 x=3 label="p"
+copy: Data/2 with=1 x=3 label="new"
+point: Data/2 with=1 x=3 label="p"
+with raised ArgumentError: unknown keyword: :nope
+box: Struct/2 with=0 w*=4 tag*="t"
+box.tag: "<t>"
+price: Data/2 with=0 amount=5 unit="yen"
+plain: no record
+module: 0

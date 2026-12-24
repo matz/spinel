@@ -1,0 +1,15 @@
+1
+1
+1
+1
+1
+[1, "P", P]
+[1, "Q", Q]
+[5, 1, "P"]
+[5, 1, "Q"]
+[7, "P"]
+[7, "Q"]
+[NoMethodError, :class_exec]
+NoMethodError
+[NoMethodError, "undefined method 'class_exec' for an instance of Integer"]
+[2, "P"]

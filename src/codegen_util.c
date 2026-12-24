@@ -1297,6 +1297,12 @@ int codegen_file_prefix_map(const char *spec) {
   g_fpm_n++;
   return 1;
 }
+int codegen_file_prefix_map_at(int i, const char **old_p, const char **new_p) {
+  if (i < 0 || i >= g_fpm_n) return 0;
+  *old_p = g_fpm[i].old_p;
+  *new_p = g_fpm[i].new_p;
+  return 1;
+}
 const char *codegen_out_path(const char *path, char *buf, size_t sz) {
   if (!path || !g_fpm_n) return path;
   for (int i = g_fpm_n - 1; i >= 0; i--) {
@@ -1575,7 +1581,18 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   }
   /* a site the table does not answer, beside a reopen on the chain: the
      answer the analysis recorded for this site's kind */
-  return an_yield_site_builtin_answer((Compiler *)c, id, rt, out);
+  if (an_yield_site_builtin_answer((Compiler *)c, id, rt, out)) return 1;
+  /* inspect or to_s of a builtin value is its String, which the call emits
+     at this site as it does for the value's own kind. The analysis answers
+     a numeric site so; a String site, reached through a block that yields
+     again (`t { yield }` over `tt { 1 }` and `tt { "x" }`), was left as the
+     poly node, and its String went unboxed into a boxed slot. */
+  if (ac == 0 && (sp_streq(op, "inspect") || sp_streq(op, "to_s")) && rt != TY_POLY &&
+      !ty_is_object(rt) && !ty_is_unknown_or_void(rt)) {
+    *out = TY_STRING;
+    return 1;
+  }
+  return 0;
 }
 
 /* Is `id` an untyped call to a method that yields? Such a method has no
@@ -2022,7 +2039,7 @@ int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard) 
   int pops = g_cg.fn.exc_frame_depth - exc_base;
   if (pops <= 0 && g_cg.fn.rescue_save_depth <= rescue_base) return 0;
   if (guard) buf_printf(b, "if (%s) { ", guard);
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
+  if (pops > 0) buf_printf(b, "SP_EXC_POP(%d); ", pops);
   emit_rescue_pops_to(b, rescue_base);
   if (guard) buf_puts(b, "}");
   return 1;
@@ -2676,6 +2693,8 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
   if (cvar_has_read_modify_write(c, nm)) return 1;
+  /* (class_variables lists the ones set) */
+  if (an_calls_named_first(c, "class_variables") >= 0) return 1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (kk == NK_NONE) continue;
@@ -2695,6 +2714,8 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
       int an = 0; int aa = nt_ref(nt, k, "arguments");
       const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
       if (an < 1) continue;
+      /* (a computed name may be any of them) */
+      if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
       const char *at = nt_type(nt, av[0]);
       NodeKind ak = nt_kind(nt, av[0]);
       const char *s = !at ? NULL : ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
@@ -6823,14 +6844,37 @@ const char *array_index_bad_class(Compiler *c, int id) {
    function of the same spelling: sp_String is the shared-mutable String's own
    type, so `class String; def length` emitted an sp_String_length(const char *)
    beside the runtime's sp_String_length(sp_String *) and the program did not
-   compile at all. The same holds for dup, freeze, insert, prepend, replace and
-   the rest of that family. A reopened method of one of those names takes an
-   `_oc` suffix on the class stem instead; every site that composes the name
-   goes through here or through mc_reopen_cls below. */
-static const char *const sp_rt_string_fns[] = {
-  "append", "append_bin", "append_n", "cstr", "dup", "fin", "freeze",
-  "insert", "is_frozen", "length", "new", "new_len", "new_shared",
-  "prepend", "replace", "set_bin", NULL };
+   compile at all. A reopened method of one of those names takes an `_oc`
+   suffix on the class stem instead. The names are C spellings (mc's), space
+   separated; a Proc's methods are emitted on Object's stem. A name the builtin's
+   own emitter answers in place of the program's method (Fiber#resume,
+   Dir#read) is left off: the build fails there, where the suffix would run the
+   builtin. */
+static const struct { const char *cls, *fns; } sp_rt_method_fns[] = {
+  { "Object", " ivar_defined ivar_get ivar_remove ivar_set ivars scan " },
+  { "Fiber", " alive at attr_get attr_set blocking_proc init_opts new_callable resume_n storage_assign storage_clear "
+    "storage_empty storage_from_hash storage_get storage_hash storage_hash_copy storage_key storage_len "
+    "storage_put storage_replace storage_set storage_val transfer_catch transfer_n with_storage " },
+  { "String", " adopt append append_bin append_enc append_lit append_n binary_copy bytesplice_vals concat_multi cstr "
+    "cstr_nil dup dup_h encode_into fin force_encoding freeze from_cbinstr from_cstr init_embedded insert "
+    "is_frozen is_immutable key_handle length new new_fresh new_inline_len new_len new_shared new_shared_make "
+    "new_static1 new_unfrozen of_literal plus_cstr prepend replace set_bin set_bin_enc set_read_bytes setbyte "
+    "splice_bytes splice_chars splice_match uplus " },
+  { "Thread", " alive current get_abort get_abort_default get_name get_priority get_report get_report_default "
+    "handle_interrupt handle_interrupt_proc join_timeout kill_m list_at list_count main pass "
+    "pending_interrupt_p set_abort set_abort_default set_name set_priority set_report set_report_default "
+    "spawn_fiber spawn_fiber_at spawn_internal stop tls_fetch tls_get tls_key tls_keys tls_set tvar_get "
+    "tvar_key tvar_keys tvar_set " },
+  { NULL, NULL } };
+static int mc_mangle(const char *name, char *buf, size_t cap);
+static int rt_method_name(const char *cls, const char *mname) {
+  char m[64], key[68];
+  if (!cls || !mname || !mc_mangle(mname, m, sizeof m)) return 0;
+  snprintf(key, sizeof key, " %s ", m);
+  for (int i = 0; sp_rt_method_fns[i].cls; i++)
+    if (sp_streq(cls, sp_rt_method_fns[i].cls)) return strstr(sp_rt_method_fns[i].fns, key) != NULL;
+  return 0;
+}
 const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname) {
   static char buf[128];
   const char *stem = c->classes[class_id].c_name;
@@ -6846,12 +6890,10 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname) {
       return buf;
     }
   }
-  if (mname && sp_streq(c->classes[class_id].name, "String")) {
-    for (int i = 0; sp_rt_string_fns[i]; i++)
-      if (sp_streq(mname, sp_rt_string_fns[i])) {
-        snprintf(buf, sizeof buf, "%s_oc", stem);
-        return buf;
-      }
+  /* (and `pool_recycle` on any class, whose sp_<Class>_pool_recycle the collector's side generates) */
+  if (rt_method_name(c->classes[class_id].name, mname) || (mname && sp_streq(mname, "pool_recycle"))) {
+    snprintf(buf, sizeof buf, "%s_oc", stem);
+    return buf;
   }
   return stem;
 }

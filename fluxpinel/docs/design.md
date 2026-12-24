@@ -1663,6 +1663,28 @@ spinel refuses. spinel compiles the rest of the program. With no
     of each.
   - The rule leaves a `define_method` with no block of its own, such as
     one with `&blk`. Such a body can be a block of the compiled part.
+- **The rule of `singleton_class`.** spinel refuses a singleton class
+  as an object. Its `docs/limitations.md` has the limit in the
+  fundamental ones.
+  - The rule is `select/rules/singleton_class.rb`. It takes a
+    `singleton_class` with no receiver or with `self`.
+  - The rule gives the whole call on the singleton class to the
+    interpreter with `eval_with.rb`, for example
+    `singleton_class.class_eval do ... end`. The limits of
+    `eval_with.rb` apply.
+  - A method that the interpreter defines there is one of the
+    interpreter alone. The code that the interpreter runs finds it, and
+    the compiled part does not.
+  - The rule leaves a `singleton_class` that is a value, such as
+    `s = singleton_class` or an argument. The compiled part does not
+    call the methods of a value of the interpreter.
+  - Open problem: spinel compiles
+    `singleton_class.define_method(name) { ... }` with a name of the
+    run, when no code of the program names a method that the call can
+    define. spinel refuses nothing there, so the rule does not start,
+    and the compiled part defines a method that the interpreter does
+    not see. A file that the program loads then gets `NoMethodError`
+    for it.
 - **The rule of `autoload`.** spinel compiles an `autoload` whose path
   the program makes when it runs. The binary of spinel then fails at a
   read of the constant: native code runs no Ruby file. spinel refuses
@@ -2081,7 +2103,10 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
   sets a C default proc that calls the block, and the hash marks the
   `FxProc` through `dproc_self` (`src/hash.c`).
 - **Typed Hash.** A method that reads a typed Hash takes a poly copy
-  (`sp_poly_as_poly_poly_hash`). A method that changes one stops as a gap.
+  (`sp_poly_as_poly_poly_hash`). `[]=` and `store` put a pair of the
+  kinds of the Hash in place (`sp_poly_set_poly`), and a pair of another
+  kind raises `TypeError`. Each other method that changes one stops as a
+  gap.
 - **Array.** Codegen emits most methods of Array at the call site, so the
   table has no wrapper for them. `src/array.c` calls the helpers that the
   AOT code calls on a boxed Array (`sp_poly_sort`, `sp_poly_splice` and
@@ -2236,6 +2261,12 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   takes the keywords as one Hash. The kernel binds them, and raises
   `ArgumentError` for a missing or an unknown keyword. The Makefile sets
   `FX_EXT_KW` when spinel has that function.
+- **A `Struct` and a `Data`.** Their own methods (`to_h`, `[]`, `==`,
+  `members`, `with`, ...) have no row. `sp_ext_record_of` gives the
+  members of such a class, and the walker answers the methods from them,
+  as it does for a record of a script (`src/struct.c`). `with` of a `Data`
+  whose `initialize` the program defines raises `NotImplementedError`. The
+  Makefile sets `FX_EXT_RECORD` when spinel has that function.
 - **`new`.** `new` of a class of the kernel is a singleton method of the
   table, so a script makes an object of the kernel. `Method#arity` of it
   is -1, as `Class#new` has in CRuby. A class with no row of `new`
@@ -2268,6 +2299,39 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
     `LocalJumpError`: the call has no break scope. CRuby raises the same
     for the `break`. For the `return`, CRuby ends the method that made
     the Proc while that method runs.
+- **A Proc that the kernel made.** A method of the kernel answers a Proc
+  of its own, also inside an Array or a Hash. Such a Proc has no block
+  of the walker. `fx_proc_in` (`src/walk.c`) makes a Proc of Fluxpinel
+  for it at the place that uses it as a Proc:
+  - a method of Proc
+  - `&pr`
+  - a body of `define_method`
+  - `default_proc=`
+  - `trap`
+
+  The block of the new Proc calls the Proc of the kernel
+  (`fx_native_block_step`). When the Proc carried a block of the script
+  into the kernel, `fx_proc_in` answers the Proc of that block.
+  - Each use makes a Proc of its own. `==` takes it for the Proc of the
+    kernel, and `equal?` does not. A block of the script that comes
+    back from the kernel is not `==` to the Proc that the script
+    passed.
+  - `arity`, `lambda?` and `parameters` answer those of the Proc of the
+    kernel. `source_location` answers nil, `binding` raises, and the new
+    Proc is not frozen when the Proc of the kernel is.
+  - The Proc of the kernel does not get the block of a call
+    (`pr.call(v) { }`): its block parameter is nil.
+  - `instance_exec`, `instance_eval`, a method of `define_method` and
+    the block of `Class.new` or `Struct.new` run a Proc with another
+    self. The compiler marks a Proc that takes another self, and the
+    runtime binds it (`sp_ie_bind`). A Proc with no mark raises
+    `NotImplementedError`, also when its block reads no self. The
+    kernel of a program gives a mark only to a Proc that its own
+    `instance_exec` can reach, so most calls raise.
+  - A Proc with a mark takes an object of the kernel as its self. Any
+    other self raises `NotImplementedError`: an object or a class of
+    the script, and a value of a builtin class. The kernel does not
+    read the instance variables of such a self.
 
 ### 3.6.4 The state that both sides share
 

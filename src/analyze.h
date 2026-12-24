@@ -50,6 +50,9 @@ int call_reaches_program_method(Compiler *c, int call);
    way. */
 enum { CV_VALUE = 1, CV_SITE = 2 };
 const char *poly_recv_class_values(Compiler *c, int call);
+/* The builtin classes' ids (builtin_class_id) among the class values poly_recv_class_values bounds, *n of them (none
+   where it bounds none); valid until the next query */
+const int *poly_recv_builtin_class_values(Compiler *c, int call, int *n);
 /* Can the Class value at node recv reach a method on class k, by the
    class facts alone? Includes subclasses and universal class methods. */
 int cls_value_reaches(Compiler *c, int recv, int k);
@@ -280,6 +283,15 @@ int elab_map_builds(const Compiler *c);
 long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
 void elab_dump(Compiler *c, FILE *out);
+/* --warn-conditional-def (analyze_elab.c): a definition the load phase may not run, or not as often as it is written,
+   as the record places it. node: the form (a def, an attr or visibility word, an alias, a mixin, a constant write, a
+   class body); what: its text; how: when it runs; why_line, why_col, why_file, why: what decides that (why NULL where
+   no one construct does). Lines are 1-based, columns 0-based. */
+typedef enum { CDH_COND, CDH_ITER, CDH_KEPT, CDH_LATER } CdWhen;
+typedef struct { int node, file, line, col, end_line, end_col, why_file, why_line, why_col; CdWhen how; char *what, *why; } CdWarn;
+extern CdWarn *g_cond_defs;
+extern int g_ncond_defs;
+void elab_note_conditional_defs(Compiler *c);   /* fills g_cond_defs, in source order, from the finished record */
 void elab_free(Compiler *c);
 void elab_note_method_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
@@ -302,6 +314,7 @@ extern int g_dump_load_record;   /* --dump-load-record */
    before p is UNKNOWN. A p with no point (a method body) asks as of the
    end of the load phase. */
 enum { ELAB_NO, ELAB_YES, ELAB_UNKNOWN };
+int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *inner_w, int *outer_w);
 /* (an answer of the method lookups that read an undef: the lookup stops
    there, the name is undefined: elab_main_singleton_at) */
 enum { ELAB_STOP = 3 };
@@ -474,6 +487,11 @@ static inline int const_recv_is_value(Compiler *c, int recv) {
    the tree or the keys change. */
 int const_writes_head(Compiler *c, const char *key);
 int const_writes_next(Compiler *c, int node);
+/* the plain `K::X = v` writes of the key, chained by const_writes_next too */
+int const_path_writes_head(Compiler *c, const char *key);
+/* The one write of the constant `name`, a plain `name = v` or a top-level
+   path write, where the program writes the name once; -1 otherwise. */
+int const_writes_single(Compiler *c, const char *name);
 void const_writes_free(Compiler *c);
 /* What main's own singleton answers for `name` at p, ahead of Object's
    table: ELAB_YES with *out a program's `def self.m` (or alias) there, or
@@ -749,6 +767,10 @@ int elab_method_restricted(Compiler *c, int cls, const char *name);
 int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
+/* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
+   record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
+   side where a module is mixed onto a singleton */
+int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
@@ -853,6 +875,8 @@ int elab_scope_late(Compiler *c, const char *name, int scope);
    cells hold for a class method (sg) does not. */
 int elab_method_reflected(Compiler *c, const char *name, int sg);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
+int elab_main_answers(Compiler *c, const char *name);
+int elab_core_class_unrecorded(Compiler *c, int slot);
 /* The record's histories of method `name`, one class and side at a time:
    the first with i -1, then the one after i; -1 past the last. *cls the
    class (-1 main's), *sg 1 for its singleton side. */
@@ -961,6 +985,9 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* Is the alias or alias_method statement node, in a class body, surely reached where the body runs (a begin body's with a
+   rescue clause too, where nothing ahead of it may raise), so that the registration makes its method? */
+int elab_alias_runs(Compiler *c, int node);
 /* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
    (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
    hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
@@ -1234,6 +1261,10 @@ int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from
    the load region it stands in, where its region's requires order it
    (analyze_elab.c's lr_version_extent); 0 for a version at a point */
 int elab_version_extent(Compiler *c, const ElabVersion *ev);
+/* Does the first version of class cls's history of name on side sg (1 the class side) sit where it may not have run when
+   a reader after it runs (its extent, a condition, or a block around it that may run no time)? 0 where there is no
+   such history. */
+int elab_history_first_unsure(Compiler *c, int cls, int sg, const char *name);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
@@ -1241,6 +1272,10 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev);
    or any earlier statement can run program code. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_capture_undef(Compiler *c, const ElabVersion *ev);
+/* Did the record read a send of a spelled name, or an alias of a class method, on class cls as the call it makes? */
+int elab_class_followed(Compiler *c, int cls);
+/* Is ev a version of a method body no run of the program reaches? */
+int elab_version_never_runs(Compiler *c, const ElabVersion *ev);
 int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
@@ -1333,6 +1368,14 @@ int elab_stamp_same(ElabStamp a, ElabStamp b);
 /* can the program run code the record has not seen: a load whose target
    it could not resolve (a computed path, a load the parse left)? */
 int elab_runs_unseen(Compiler *c);
+/* Does node n, which names load, require, require_relative or autoload,
+   surely not reach Kernel's method of the name nor hand its name on? A call
+   without a receiver or on self that finds its class's own def (the load
+   record's lr_own_file_load), and the Symbol an `alias` in such a class
+   takes as its old name, or a `private` or `private_class_method`, which
+   only hides a method, whose value is dropped. 0 where the record cannot
+   tell. */
+int elab_not_kernel_load(Compiler *c, int n);
 /* does the program define a method by a name the record cannot read (a
    define_method, alias_method or attr_* of a computed name, an eval of a
    String, a send of one of those)? *sends (when given) is set where a send
@@ -1416,6 +1459,9 @@ enum { ELAB_MIXBLK_NONE, ELAB_MIXBLK_NOW, ELAB_MIXBLK_UNPROVED };
 int elab_mixin_block_run(Compiler *c, const LrMixin *m);
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m);   /* the list a conditional include or prepend runs in, inside its body; -1 */
 int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singleton class */
+/* Does class k's ancestry hold the builtin module named mod already apart from k's own include of it (Kernel under
+   Object, String's Comparable), so that the include changes no lookup, as CRuby skips it? */
+int comp_include_held(Compiler *c, int k, const char *mod);
 /* does a body of cls define name with a def of its own on its instance
    side, wherever in the body (under a condition, in a block), placed or
    not? */
@@ -1505,6 +1551,7 @@ void gvar_writes_free(Compiler *c);   /* the names gvar_has_write kept (analyze_
 typedef struct ElabNames ElabNames;
 void elab_names_end(ElabNames *nx);
 int elab_class_named(Compiler *c, ElabNames *nx, int node);   /* the program class a constant read names wherever its lookup finds one, -1 for none known */
+int elab_declared_class_read(Compiler *c, int node);
 int elab_class_candidates(Compiler *c, int node, int **out);   /* the classes a constant read the record cannot settle may name, in a buffer *out the caller frees; -1 for no bounded answer */
 int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a read the record cannot settle may end in makes; -1 for none */
 /* the node -> class map: the class class or module header `node` opens,
@@ -1746,6 +1793,8 @@ int nil_fact_why(const Compiler *c, int node);
 /* May node's value be a nil the program itself leaves: one of NFW_NIL ..
    NFW_UNSET, not a nil the fact cannot bound? */
 int nil_fact_written(const Compiler *c, int node);
+int nil_fact_string_key(const Compiler *c, int node);
+int nil_fact_printed(Compiler *c, int id);
 /* Can an element of Array node `node`'s value be nil: one whose elements
    are pointers that the program stores nil into or leaves a gap in
    (NFW_ELEM_NIL's Arrays)? */
@@ -1933,6 +1982,7 @@ int an_int_nonneg(Compiler *c, int id);
 /* is position pos of a multiple assignment's value, read from a constant Array of a proven length, within it and no nil (a position from the end is not asked)? */
 int masgn_const_elem_in_range(Compiler *c, int value, long long pos);
 int scalar_nil_only_call(Compiler *c, int id, TyKind rt);
+int nil_object_match_call(Compiler *c, int id);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
 int nullable_scalar_nil_only_call(Compiler *c, int id);
 int nullable_int_elem_array(Compiler *c, int node);
@@ -2093,6 +2143,7 @@ void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range 
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_in_typed_face(void);                 /* codegen_view.c: a typed face of a boxed value is open */
 int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);
@@ -2215,6 +2266,10 @@ int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side
 int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */
 int an_poly_size_may_be_inf(Compiler *c, int recv);   /* a boxed receiver's size or count may be Infinity */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
+/* Does a def's parameter list (its ParametersNode pn, -1 for none) take no
+   argument it must be given: no required or post-splat positional, no
+   required keyword? */
+int def_params_all_optional(const NodeTable *nt, int pn);
 int an_user_recv_defines_method(Compiler *c, const char *name);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
    program has a `binding` of its own: the fused read answers a Proc's

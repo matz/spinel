@@ -1,0 +1,30 @@
+a < "b"
+(a <= "b") OR (c >= "b")
+a < nil
+(a <= nil) OR (c >= nil)
+a < 3
+(a <= 3) OR (c >= 3)
+a < 1.5
+(a <= 1.5) OR (c >= 1.5)
+a > "b"
+true
+true
+"t < \"b\""
+["t", "b"]
+8
+nil
+"t < nil"
+["t", nil]
+8
+nil
+"t < 3"
+["t", 3]
+8
+nil
+"t < 1.5"
+["t", 1.5]
+8
+nil
+t < 3!
+U < "B"
+v < nil

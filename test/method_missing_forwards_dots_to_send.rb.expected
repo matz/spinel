@@ -1,0 +1,33 @@
+[1, 2]
+[3, 2]
+[3, 4]
+:none
+1
+{z: 1}
+[1, 2]
+[1, 0]
+10
+[:ghost, [], {}, nil]
+[:ghost, [1], {k: 2}, nil]
+[:ghost, [], {}, 3]
+true
+true
+false
+:nope
+"wrong number of arguments (given 0, expected 1)"
+[1, 2]
+[3, 4]
+:none
+[1, 2]
+[1, 0]
+15
+[:ghost, [1], {k: 2}, nil]
+[:ghost, [], {}, 4]
+[1, 2]
+[3, 4]
+:none
+[1, 2]
+[1, 0]
+15
+[:ghost, [1], {k: 2}, nil]
+[:ghost, [], {}, 4]

@@ -25252,7 +25252,9 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
     g_unsup.deferred_diags = dd1;
     /* the statement may be the value of a statement expression (the last
        one of a block spliced as a find's condition), so the raise keeps a
-       value of its type: void there does not compile */
+       value of its type: void there does not compile. A refused call has
+       no type, and a yield its block answers reads it boxed (the type the
+       block's other answers join to): it keeps a boxed nil */
     TyKind dt = repr_as_ty(c, st);
     /* (a boxed value, or a pointer, as well as a scalar: the raise answers its default) */
     /* (and a statement of no type, which a boxed slot takes: nil) */

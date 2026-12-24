@@ -13,7 +13,9 @@
 # need no eval and answer as CRuby's.
 class ERB
   def initialize(input, trim_mode: nil, eoutvar: "_erbout")
-    @input = input
+    # A copy: CRuby compiles the template here, so a later change to the
+    # caller's String does not reach it.
+    @input = input.dup
     # Only "-" is supported; "<>", ">" and "%" change the output in
     # ways this renderer does not reproduce.
     unless trim_mode.nil? || trim_mode == "-"
@@ -37,7 +39,8 @@ class ERB
 
   def result(_binding = nil)
     raise NotImplementedError, "ERB#result needs eval; render with result_with_hash" if @input.include?("<%")
-    @input
+    # a String of the caller's own, never the template
+    @input.dup
   end
 
   def run(b = nil)

@@ -22,6 +22,13 @@
 class CSV
   include Enumerable
 
+  DEFAULT_OPTIONS = {
+    col_sep: ",", row_sep: :auto, quote_char: "\"", field_size_limit: nil, max_field_size: nil, converters: nil,
+    unconverted_fields: nil, headers: false, return_headers: false, header_converters: nil, skip_blanks: false,
+    skip_lines: nil, liberal_parsing: false, nil_value: nil, empty_value: "", strip: false, write_headers: nil,
+    quote_empty: true, force_quotes: false, write_converters: nil, write_nil_value: nil, write_empty_value: ""
+  }.freeze
+
   # the csv gem whose behavior this package follows
   VERSION = "3.3.8"
 
@@ -608,6 +615,7 @@ class CSV
               (@col_sep_ascii || @col_sep.encoding == str.encoding) &&
               (@quote_char_ascii || (!@quote_char.nil? && @quote_char.encoding == str.encoding))
       @i = 0
+      @from = 0
       @nx0 = -2
       @nx1 = -2
       @nx2 = -2
@@ -644,11 +652,17 @@ class CSV
       @line - 1
     end
 
+    # The text of the row next_row answered last, with its line end.
+    def line
+      @i > @from ? @str.byteslice(@from, @i - @from) : nil
+    end
+
     def next_row
       str = @str
       n = @n
       limit = @limit
       i = @i
+      @from = i
       return nil if i >= limit
       col_sep = @col_sep
       quote_char = @quote_char
@@ -811,6 +825,7 @@ class CSV
           i += eol == 23 ? 2 : 1
           row << (field.nil? ? (quoted ? "" : nil) : field) if started
           @last_end = i
+          @from = i if skip_blanks && row.empty?
           unless skip_blanks && row.empty?
             check_encoding(row) unless @valid
             @line += 1
@@ -870,6 +885,10 @@ class CSV
 
     def lineno
       @scanner.nil? ? 0 : @scanner.lineno
+    end
+
+    def line
+      @scanner.nil? ? nil : @scanner.line
     end
 
     def next_row
@@ -950,7 +969,12 @@ class CSV
       @line - 1
     end
 
+    def line
+      @i > @from ? @str.byteslice(@from, @i - @from).force_encoding(@encoding) : nil
+    end
+
     def next_row
+      @from = @i
       skip_lines unless @skip_lines.nil?
       row = []
       while true
@@ -973,6 +997,7 @@ class CSV
             @line += 1
             return row
           end
+          @from = @i
           skip_lines unless @skip_lines.nil?
         elsif @i >= @n
           return nil if row.empty? && value.nil?
@@ -1004,6 +1029,8 @@ class CSV
         skip = pattern.is_a?(String) ? line.include?(pattern) : pattern.match(line)
         return unless skip
         @i = stop + @row_sep.bytesize
+        @i = @n if @i > @n
+        @from = @i
       end
     end
 
@@ -1078,7 +1105,8 @@ class CSV
     lf == cr + 1 ? "\r\n" : "\r"
   end
 
-  READ_OPTIONS = [:row_sep, :skip_lines, :strip, :max_field_size, :field_size_limit, :nil_value, :empty_value].freeze
+  READ_OPTIONS = [:row_sep, :skip_lines, :strip, :max_field_size, :field_size_limit, :nil_value, :empty_value,
+                  :return_headers].freeze
   private_constant :READ_OPTIONS
 
   # The options a reader's own keywords do not name, checked.
@@ -1089,9 +1117,14 @@ class CSV
     raise ArgumentError, "unknown keyword#{unknown.size > 1 ? "s" : ""}: #{unknown.map(&:inspect).join(", ")}"
   end
 
+  # The row that `return_headers: true` puts ahead of the others.
+  def self.header_row(headers, raw) # :nodoc:
+    Row.new(headers, raw, true)
+  end
+
   # Do the options need OptionScanner?
   def self.scan_options?(opts) # :nodoc:
-    opts.any? { |k, v| v && v != :auto && k != :nil_value && k != :empty_value }
+    opts.any? { |k, v| v && v != :auto && k != :nil_value && k != :empty_value && k != :return_headers }
   end
 
   # The rows of a String, or of an IO read as they are asked for.
@@ -1284,6 +1317,15 @@ class CSV
       spec.nil? || spec == [] ? nil : new(spec, for_headers)
     end
 
+    # The converters as CSV#converters shows them: a name, or a lambda with none.
+    def names
+      table = @for_headers ? HeaderConverters : Converters
+      @procs.map do |converter|
+        found = table.find { |_, value| value.equal?(converter) }
+        found.nil? ? converter : found[0]
+      end
+    end
+
     def add(converter)
       if converter.is_a?(Proc)
         @kinds << (converter.arity == 1 ? :one : :two)
@@ -1405,6 +1447,7 @@ class CSV
     src = (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen? ? str.dup : str
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
+    raw = hdrs
     hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
     scanner = scanner_for(src, col_sep, quote_char, skip_blanks, liberal_parsing, false, options)
 
@@ -1423,10 +1466,17 @@ class CSV
 
     hstate = hdrs.nil? ? nil : header_index_state(hdrs)
     rows = []
+    if options[:return_headers] && !hdrs.nil?
+      head = header_row(hdrs, raw)
+      block_given? ? yield(head) : rows << head
+    end
     while (r = scanner.next_row)
       if hdrs.nil?
         hdrs = convert_row(r, hconv, nil, scanner.lineno)
         hstate = header_index_state(hdrs)
+        next unless options[:return_headers]
+        head = header_row(hdrs, r)
+        block_given? ? yield(head) : rows << head
       else
         row = Row.new(hdrs, convert_row(r, conv, hdrs, scanner.lineno), header_state: hstate)
         if block_given?
@@ -1450,13 +1500,15 @@ class CSV
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
     scanner = scanner_for(str, col_sep, quote_char, skip_blanks, liberal_parsing, false, options)
     if infer
-      hdrs = scanner.next_row
-      return nil if hdrs.nil?
-      hdrs = convert_row(hdrs, hconv, nil, 1)
+      raw = scanner.next_row
+      return nil if raw.nil?
+      hdrs = convert_row(raw, hconv, nil, 1)
+      return header_row(hdrs, raw) if options[:return_headers]
       data = scanner.next_row
       return nil if data.nil?
       return Row.new(hdrs, convert_row(data, conv, hdrs, scanner.lineno))
     end
+    return header_row(convert_row(explicit, hconv), explicit) if options[:return_headers] && !explicit.nil?
     row = scanner.next_row
     return nil if row.nil?
     unless explicit.nil?
@@ -1501,7 +1553,9 @@ class CSV
       conv = FieldsConverter.for(converters, false, read_options(options))
       hconv = FieldsConverter.for(header_converters, true, options)
       hdrs = parse_header_list(headers, col_sep, quote_char)
+      raw = hdrs
       hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
+      yield header_row(hdrs, raw) if options[:return_headers] && !hdrs.nil?
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
       scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, true, options)
@@ -1510,6 +1564,7 @@ class CSV
           hdrs = convert_row(r, hconv, nil, scanner.lineno)
           hstate = header_index_state(hdrs)
           want_hdrs = false
+          yield header_row(hdrs, r) if options[:return_headers]
         elsif hdrs.nil?
           yield convert_row(r, conv, nil, scanner.lineno)
         else
@@ -1748,6 +1803,7 @@ class CSV
     end
     @write_pos = 0
     @peeked = nil
+    @headers_returned = false
     @closed = false
     @bom = false
     @scanner = nil
@@ -1760,8 +1816,10 @@ class CSV
     @write_headers = write_headers
     hconv = FieldsConverter.for(header_converters, true, CSV.read_options(options))
     @infer_headers = false
+    @raw_headers = nil
     if headers.is_a?(String)
       parsed = CSV.parse_line(headers, col_sep: col_sep, quote_char: quote_char)
+      @raw_headers = parsed
       if parsed.nil?
         @headers = headers
         @read_headers = nil
@@ -1774,6 +1832,7 @@ class CSV
         @write_header_list = parsed
       end
     elsif headers.is_a?(Array)
+      @raw_headers = headers
       headers = CSV.convert_row(headers, hconv)
       @headers = headers
       @read_headers = headers
@@ -1820,6 +1879,57 @@ class CSV
 
   def skip_bom # :nodoc:
     @bom = true
+  end
+
+  def converters
+    @converters.names
+  end
+
+  def header_converters
+    @header_converters.names
+  end
+
+  def skip_blanks?
+    @skip_blanks
+  end
+
+  def force_quotes?
+    @force_quotes
+  end
+
+  def return_headers?
+    @options.fetch(:return_headers, false)
+  end
+
+  # (unconverted_fields: is not taken)
+  def unconverted_fields?
+    nil
+  end
+
+  def skip_lines
+    @options[:skip_lines]
+  end
+
+  def field_size_limit
+    @options[:field_size_limit] || (@options[:max_field_size].nil? ? nil : @options[:max_field_size] + 1)
+  end
+
+  def max_field_size
+    @options[:max_field_size] || (@options[:field_size_limit].nil? ? nil : @options[:field_size_limit] - 1)
+  end
+
+  # Is the next row to read the header row?
+  def header_row?
+    @infer_headers && @read_headers.nil?
+  end
+
+  # The text of the row read last.
+  def line
+    @scanner.nil? ? nil : @scanner.line
+  end
+
+  def pos
+    @io.nil? ? @write_pos : @io.pos
   end
 
   def to_io
@@ -1951,6 +2061,7 @@ class CSV
     if @infer_headers && @read_headers.nil?
       first = scanner.next_row
       return nil if first.nil?
+      @raw_headers = first
       @pos += 1
       @read_headers = CSV.convert_row(first, @header_converters, nil, 1)
       @header_state = CSV.header_index_state(@read_headers)
@@ -1962,7 +2073,7 @@ class CSV
   def eof?
     return false unless @peeked.nil?
     @peeked = next_fields
-    @peeked.nil?
+    @peeked.nil? && !header_due?
   rescue MalformedCSVError
     false
   end
@@ -1971,8 +2082,19 @@ class CSV
     eof?
   end
 
+  # Has return_headers a header row still to answer?
+  def header_due? # :nodoc:
+    @options[:return_headers] && !@headers_returned && !@read_headers.nil? && !@raw_headers.nil?
+  end
+
   def shift
     row = next_fields
+    if header_due?
+      @headers_returned = true
+      # (the row read ahead waits, or the end does)
+      @peeked = row
+      return CSV.header_row(@read_headers, @raw_headers)
+    end
     if !@read_headers.nil? && (@header_state.nil? || !@header_state.matches?(@read_headers))
       @header_state = CSV.header_index_state(@read_headers.dup)
     end
@@ -2021,6 +2143,7 @@ class CSV
   def rewind
     @scanner = nil
     @peeked = nil
+    @headers_returned = false
     @write_pos = 0
     @io.rewind unless @io.nil?
     @read_headers = nil if @infer_headers

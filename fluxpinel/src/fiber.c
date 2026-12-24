@@ -736,7 +736,8 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_obj(q, SP_BUILTIN_QUEUE);
     return 1;
   }
-  if (!strcmp(cn, "Thread::Mutex") && FX_IS("new") && argc == 0) {
+  if (!strcmp(cn, "Thread::Mutex") && FX_IS("new")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
     *out = sp_box_obj(sp_Mutex_new(), SP_BUILTIN_MUTEX);
     return 1;
   }
@@ -1103,7 +1104,13 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = fx_synchronize(m, blk);
       return 1;
     }
-    if (strcmp(sp_Mutex_class_name(m), "Monitor")) return 0;
+    if (strcmp(sp_Mutex_class_name(m), "Monitor")) {
+      if (!FX_IS("sleep")) return 0;
+      if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+      sp_RbVal limit = argc ? argv[0] : sp_box_nil();
+      FX_UNLOCKED(*out = sp_poly_mutex_sleep(r, argc, limit));
+      return 1;
+    }
     /* enter, exit, try_enter and their mon_ names are the runtime's (the
        generated wrappers).
        new_cond: MonitorMixin::ConditionVariable.new(self), the condition

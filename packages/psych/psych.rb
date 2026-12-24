@@ -1584,9 +1584,10 @@ module Psych
     # The collections the document reaches more than once, numbered in the
     # order their second visit comes, as Psych's Registrar numbers them.
     # Only an Array or a Hash is registered: a String is written each time.
+    # (by __id__: a class may define its own object_id)
     def number_anchors(obj, seen)
       return unless obj.is_a?(Array) || obj.is_a?(Hash)
-      id = obj.object_id
+      id = obj.__id__
       if seen.key?(id)
         @anchors[id] = @anchors.size + 1 unless @anchors.key?(id)
         return
@@ -1606,7 +1607,7 @@ module Psych
     # written: true when the alias stands for the whole node.
     def anchor_or_alias(obj)
       return false if @anchors.empty?
-      id = obj.object_id
+      id = obj.__id__
       n = @anchors[id]
       return false if n.nil?
       if @written.key?(id)
@@ -1978,16 +1979,24 @@ module Psych
     dump(o, io, options)
   end
 
+  DUMP_CLASSES = %w[TrueClass FalseClass NilClass Integer Float String Array Hash].freeze
+  private_constant :DUMP_CLASSES
+
   # Psych's RestrictedYAMLTree#accept over the whole value: a collection met
   # twice needs `aliases: true`, and a value of another class or a Symbol
   # needs a permit.
   def self.sp_check_dump(o, classes, symbols, aliases, seen)
     if o.is_a?(Hash) || o.is_a?(Array)
-      if seen.key?(o.object_id)
+      if seen.key?(o.__id__)
         raise BadAlias, "Tried to dump an aliased object" unless aliases
         return
       end
-      seen[o.object_id] = true
+      seen[o.__id__] = true
+    end
+    unless o.is_a?(Symbol)
+      # (by the class itself: a subclass of String or Array needs its own permit)
+      name = o.class.to_s
+      raise DisallowedClass.new("dump", name) unless DUMP_CLASSES.include?(name) || classes.include?(name)
     end
     if o.is_a?(Hash)
       o.each do |k, v|
@@ -2000,8 +2009,6 @@ module Psych
       unless classes.include?("Symbol") || symbols.include?(o.to_s)
         raise DisallowedClass.new("dump", "Symbol(#{o.inspect})")
       end
-    elsif !(o.nil? || o == true || o == false || o.is_a?(Integer) || o.is_a?(Float) || o.is_a?(String))
-      raise DisallowedClass.new("dump", o.class.to_s) unless classes.include?(o.class.to_s)
     end
   end
 end

@@ -3685,13 +3685,13 @@ void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;
   char *msg = sp_xmalloc(n);
   snprintf(msg, n, "'%s' is not allowed as an instance variable name", sym ? sym : "");
-  /* a Symbol name is NameError#name as it is; a String one would be the
-     String itself, which the staged text (interned) cannot carry */
-  int as_sym = arg >= 0 && nt_kind(c->nt, arg) == NK_SymbolNode;
+  /* NameError#name is the name as passed, a Symbol or a String */
+  NodeKind ak = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
+  const char *stage = ak == NK_SymbolNode ? "(sp_exc_stage_name(" : ak == NK_StringNode ? "(sp_exc_stage_name_str(" : NULL;
   buf_puts(b, "sp_raise_cls(\"NameError\", ");
-  if (as_sym) { buf_puts(b, "(sp_exc_stage_name("); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
+  if (stage) { buf_puts(b, stage); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
   emit_str_literal(b, msg);
-  if (as_sym) buf_puts(b, ")");
+  if (stage) buf_puts(b, ")");
   buf_puts(b, ")");
   free(msg);
 }

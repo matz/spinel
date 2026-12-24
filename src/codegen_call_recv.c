@@ -18559,28 +18559,15 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
 static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   TyKind st = repr_as_ty(c, arg);
   if (st == TY_SYMBOL) emit_expr(c, arg, b);
-  else if (st == TY_STRING) { buf_puts(b, "sp_sym_intern("); emit_expr(c, arg, b); buf_puts(b, ")"); }
+  else if (st == TY_STRING) { buf_puts(b, "sp_ivar_str_sym("); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-    /* (a program with a #to_str converts an object name through it) */
-    if (prog_has_conv_method(c, arg, "to_str", TY_STRING))
-      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
-    else
-      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
-                 tn, tn, tn);
+    /* (a name that is neither a Symbol nor a String is CRuby's TypeError; an object converts through #to_str) */
+    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_ivar_str_sym(sp_poly_to_name(_t%d)); })", tn, tn, tn);
   }
 }
 
-/* remove_instance_variable's name: one that is neither a Symbol nor a
-   String raises CRuby's TypeError */
-static void emit_ivar_remove_name_sym(Compiler *c, int arg, Buf *b) {
-  TyKind st = repr_as_ty(c, arg);
-  if (st == TY_SYMBOL || st == TY_STRING) { emit_ivar_name_sym(c, arg, b); return; }
-  int tn = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-  buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
-}
 
 /* NameError for a name that is no instance variable's, as CRuby raises
    before it looks anything up */
@@ -18758,7 +18745,7 @@ int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int
   snprintf(obj, sizeof obj, "_t%d", tv);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_remove_name_sym(c, arg, b); buf_puts(b, "; ");
+  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
   if (ivar_sub_switch(c, cid, obj, b)) {
@@ -19111,7 +19098,7 @@ static void emit_poly_ivar_remove_computed(Compiler *c, int id, int recv, TyKind
   snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_remove_name_sym(c, arg, b); buf_puts(b, "; ");
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   char syv[24]; snprintf(syv, sizeof syv, "_sy%d", tv);
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_ivar_remove_named(_t%d, %s); ", out, tv, syv);

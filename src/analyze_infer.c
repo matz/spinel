@@ -10618,6 +10618,9 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       if (oc_ci >= 0) {
         int oc_mi = call_target(c, id, oc_ci, name, 0, NULL);
         if (oc_mi >= 0 && rt == TY_IO && cplan_io_result(c, id, name).mixed) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
+        /* (for a Proc, only what class Proc itself holds: a def of Object
+           the lookup climbs to stands behind Proc's own `call` or `arity`) */
+        if (oc_mi >= 0 && oc_cn == CORE_PROC && c->scopes[oc_mi].class_id != oc_ci) oc_mi = -1;
         if (oc_mi >= 0 && !cplan_reopen_runs_builtin(c, id, oc_mi)) { *out = an_user_call(c, id, oc_mi, UC_REOPEN, oc_ci); return 1; }
       }
     }
@@ -10743,7 +10746,7 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   if (recv >= 0 && (rt == TY_PROC || rt == TY_CURRY) && !cplan_builtin_call(c, id)) {
     int pci = comp_core_class(c, CORE_PROC);
     int pmi = pci >= 0 ? call_target(c, id, pci, name, 0, NULL) : -1;
-    if (pmi >= 0 && !cplan_reopen_runs_builtin(c, id, pmi)) { *out = an_user_call(c, id, pmi, UC_REOPEN, pci); return 1; }
+    if (pmi >= 0 && c->scopes[pmi].class_id == pci && !cplan_reopen_runs_builtin(c, id, pmi)) { *out = an_user_call(c, id, pmi, UC_REOPEN, pci); return 1; }
   }
   /* method(:sym) / <recv>.method(:sym) -> a bound Method object */
   if (name && sp_streq(name, "method") && method_sym_arg(c, id) != NULL &&

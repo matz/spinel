@@ -8467,6 +8467,9 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       int oc_ci = rt == TY_IO ? io_reopen_class(c, id, name) : comp_core_class(c, oc_cn);
       if (oc_ci >= 0) {
         int oc_mi = cplan_method_target(c, id, oc_ci, name, 0, NULL);
+        /* (a def of Object is not class Proc's: the fallback below weighs it
+           against Proc's own, as the inference does) */
+        if (oc_mi >= 0 && oc_cn == CORE_PROC && c->scopes[oc_mi].class_id != oc_ci) oc_mi = -1;
         if (oc_mi >= 0 && rt == TY_IO) { emit_io_reopen_call(c, id, recv, name, b); return 1; }
         if (oc_mi >= 0) {
           if (core_reopen_calls_proc_form(oc_cn) && emit_reopen_block_call(c, id, recv, oc_mi, NULL, b)) return 1;
@@ -8549,7 +8552,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         /* (unplanned, not a name the receiver's builtin class or one ahead
            of Object answers: Integer's own <=> takes `1 <=> obj`, as the
            plan's cplan_root_reopen reads the lookup) */
-        const char *bcn = builtin_class_of_type(rt);
+        const char *bcn = rt == TY_PROC || rt == TY_CURRY ? "Proc" : builtin_class_of_type(rt);
         int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT));
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (g_plan_check && planned) cplan_served("object-fallback");

@@ -2108,6 +2108,7 @@ void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range 
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_in_typed_face(void);                 /* codegen_view.c: a typed face of a boxed value is open */
 int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);

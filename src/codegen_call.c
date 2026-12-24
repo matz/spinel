@@ -23148,6 +23148,31 @@ static const char *const gap_poly_classes[] = {
 /* The gap's raise for a receiver of class cls, after the receiver has run: in the form of emit_unrouted_gap's, whose
    leading sp_raise_unrouted( the arms that build a call from several attempts read as "this attempt found nothing",
    and a slot of a scalar or pointer type takes it with its default */
+/* The index of the `)` that closes the `(` at s[open], past C string and character literals; (size_t)-1 for none */
+static size_t paren_close_at(const char *s, size_t open) {
+  int depth = 0;
+  for (size_t i = open; s[i]; i++) {
+    char ch = s[i];
+    if (ch == '"' || ch == '\'') {
+      for (i++; s[i] && s[i] != ch; i++) if (s[i] == '\\' && s[i + 1]) i++;
+      if (!s[i]) return (size_t)-1;
+      continue;
+    }
+    if (ch == '(') depth++;
+    else if (ch == ')' && --depth == 0) return i;
+  }
+  return (size_t)-1;
+}
+static int gap_public(Compiler *c, int id, const char *cls, const char *nm) {
+  return builtin_method_answers(cls, nm, 1) && cplan_builtin_method_vis(c, id, -1, cls, nm, 1, 0) == 1;
+}
+static void gap_block_arg(Compiler *c, int id, Buf *b) {
+  int blk = nt_ref(c->nt, id, "block");
+  int fe = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
+  const char *bcn;
+  if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS))
+    emit_block_arg_operand(c, id, fe, b);
+}
 static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const char *nm, Buf *b) {
   TyKind ret = repr_as_ty(c, id);
   int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
@@ -23158,6 +23183,7 @@ static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const
   const int *argv = call_args(c->nt, id, &argc);
   for (int k = 0; k < argc; k++)
     if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  gap_block_arg(c, id, b);
   buf_printf(b, "\"spinel: %s#%s is not supported on a value of any class\"; }))", cls, nm);
   if (!boxed) emit_raise_placeholder(c, id, b);
 }
@@ -23169,33 +23195,69 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
                                     void (*miss)(Compiler *, int, Buf *, void *), void *ctx, Buf *b) {
   /* (nor an arm of a send by a run-time name: the arm stands in a form, a String's in-place one among them, that
      takes the call's own value, and the run-time name's miss is the send's) */
-  if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || g_arm.dsend) return 0;
-  if (builtin_method_answers("Object", nm, 1) || builtin_method_answers("BasicObject", nm, 1)) {
-    emit_gap_raise(c, id, recv, "Object", nm, b);
-    return 1;
-  }
+  /* (and only a call the program wrote, as emit_unrouted_gap's: an arm a rewrite builds is guarded by a test that
+     may never pass, a count the method does not take among them) */
+  if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || g_arm.dsend || !an_written_call(c, id)) return 0;
+  /* (a name every object has, Object's or BasicObject's, is left to the miss: the sites that build such a call from
+     several attempts rebuild the miss's own text, a reflection hook's TypeError among them) */
+  if (builtin_method_answers("Object", nm, 1) || builtin_method_answers("BasicObject", nm, 1)) return 0;
   const char *one = grt == TY_POLY ? NULL : gap_builtin_class(grt);
   if (grt != TY_POLY && !one) return 0;
+  /* (a value of a program's subclass of Array, Hash or String is held as its builtin: the subclass may have made the
+     name private or taken it away, which its own miss answers) */
+  if (one && program_has_arysub(c) && (sp_streq(one, "Array") || sp_streq(one, "Hash") || sp_streq(one, "String")))
+    return 0;
   const char *own[32];
   int no = 0;
-  if (one) { if (builtin_method_answers(one, nm, 1)) own[no++] = one; }
-  else for (int k = 0; gap_poly_classes[k] && no < 32; k++) if (builtin_method_answers(gap_poly_classes[k], nm, 1)) own[no++] = gap_poly_classes[k];
+  /* (a public method only: a private one, a hook such as singleton_method_added, called with a receiver is
+     CRuby's NoMethodError, and the sites that build it rebuild that) */
+  if (one) { if (gap_public(c, id, one, nm)) own[no++] = one; }
+  else {
+    /* (nor a boxed Integer or Float whose kind's row the miss's arms answer the call from, poly_kind_arms_open) */
+    int pac; const int *pav = call_args(c->nt, id, &pac);
+    (void)pav;
+    int pblk = nt_ref(c->nt, id, "block") >= 0;
+    for (int k = 0; gap_poly_classes[k] && no < 32; k++) {
+      const char *gc = gap_poly_classes[k];
+      if ((sp_streq(gc, "Integer") && poly_kind_row(c, TY_INT, nm, pac, pblk)) ||
+          (sp_streq(gc, "Float") && poly_kind_row(c, TY_FLOAT, nm, pac, pblk))) continue;
+      if (gap_public(c, id, gc, nm)) own[no++] = gc;
+    }
+  }
   if (!no) return 0;
   if (one) {
+    /* (a receiver a face or a dispatch's arm reads as its typed value is left to the miss: the face takes the
+       miss's own token from the arm, as a boxed value, and the typed raise is not one) */
+    if (view_slot_for(recv) >= 0 || view_in_typed_face()) return 0;
     emit_gap_raise(c, id, recv, one, nm, b);
     return 1;
   }
+  /* (a block argument is taken as a Proc before the method is looked for, an Integer one being CRuby's TypeError,
+     and the miss after the test takes it: the test would come ahead of it) */
+  { int blk = nt_ref(c->nt, id, "block"); if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) return 0; }
+  /* The test, then the miss, with the receiver held in _t<tv>. A miss that is the gate's NoMethodError token
+     alone, `sp_raise_nomethod(<message>)`, keeps the token ahead (the sites that take a slot's value from it read
+     the token there): the test runs where its message is made. */
   int tv = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = sp_poly_gap_check(", tv);
-  emit_boxed(c, recv, b);
-  buf_puts(b, ", \"");
-  for (int k = 0; k < no; k++) buf_printf(b, "%s\\0", own[k]);
-  buf_printf(b, "\", \"%s\"); SP_GC_ROOT_RBVAL(_t%d);", nm, tv);
+  Buf head; memset(&head, 0, sizeof head);
+  buf_printf(&head, "sp_RbVal _t%d = ", tv);
+  emit_boxed(c, recv, &head);
+  buf_printf(&head, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  if (program_has_arysub(c)) buf_printf(&head, "if (sp_bsub_cls_of(_t%d) < 0) ", tv);
+  buf_printf(&head, "(void)sp_poly_gap_check(_t%d, \"", tv);
+  for (int k = 0; k < no; k++) buf_printf(&head, "%s\\0", own[k]);
+  buf_printf(&head, "\", \"%s\"); ", nm);
+  Buf mb; memset(&mb, 0, sizeof mb);
   int vs = view_bind(recv, "_t%d", tv);
-  buf_puts(b, " ");
-  miss(c, id, b, ctx);
+  miss(c, id, &mb, ctx);
   view_unbind(vs);
-  buf_puts(b, "; })");
+  static const char tok[] = "sp_raise_nomethod(";
+  size_t tl = sizeof tok - 1;
+  if (mb.p && mb.len > tl + 1 && strncmp(mb.p, tok, tl) == 0 && mb.p[mb.len - 1] == ')' &&
+      paren_close_at(mb.p, tl - 1) == mb.len - 1)
+    buf_printf(b, "%s({ %s%.*s; }))", tok, head.p, (int)(mb.len - tl - 1), mb.p + tl);
+  else buf_printf(b, "({ %s%s; })", head.p, mb.p ? mb.p : "sp_box_nil()");
+  free(head.p); free(mb.p);
   return 1;
 }
 typedef struct { int recv; TyKind grt; const char *nm; int value_gap, argc; const int *argv; const char *dflt; } GapMiss;
@@ -23404,10 +23466,14 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          receiver boxed, where the receiver is typed; then the gap's NotImplementedError where the value is of
          such a class) */
       /* (not a receiver a dispatch's arm reads as its typed value, whose box the dispatch has tested already,
-         nor a call with a block, whose lifted form the re-entry cannot read again) */
-      if (g_gate_raise && !icopy && nm && recv >= 0 && grt != TY_POLY && gap_builtin_class(grt) &&
+         nor a call with a block, whose lifted form the re-entry cannot read again; and only a call whose value is
+         held boxed or as the receiver's own type, which the dispatch's answer is read back as: a scalar or a
+         container of another kind the analysis gave the call is not the dispatch's) */
+      if (g_gate_raise && !icopy && nm && recv >= 0 && grt != TY_POLY && gap_builtin_class(grt) && an_written_call(c, id) &&
           builtin_method_answers(gap_builtin_class(grt), nm, 1) && g_subdispatch_id != id &&
-          g_argov.n < MAX_ARG_OVERRIDE && view_slot_for(recv) < 0 && nt_ref(nt, id, "block") < 0 && !g_arm.dsend) {
+          g_argov.n < MAX_ARG_OVERRIDE && view_slot_for(recv) < 0 && nt_ref(nt, id, "block") < 0 && !g_arm.dsend && !view_in_typed_face() &&
+          !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) &&
+          (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY || repr_as_ty(c, id) == grt)) {
         emit_call_reboxed(c, id, recv, b);
         return 1;
       }

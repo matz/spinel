@@ -21477,6 +21477,23 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
   }
 }
 
+/* a bare super passes each keyword parameter by name: one naming no member is Data's ArgumentError */
+static void emit_data_zsuper_keyword_check(Compiler *c, ClassInfo *cls, Scope *s, Buf *b) {
+  char ul[512] = ""; int nu = 0;
+  for (int k = 0; k < s->nparams; k++) {
+    const char *pn = s->pnames[k];
+    if (!pn || k == s->kwrest_idx || k == s->rest_idx || !callee_param_is_declared_kwarg(c, s, pn)) continue;
+    int at = -1;
+    for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, pn)) at = a;
+    if (at >= 0) continue;
+    char iv[300]; snprintf(iv, sizeof iv, ":%s", pn);
+    kw_names_add(ul, sizeof ul, &nu, iv);
+  }
+  if (!nu) return;
+  char um[700]; kw_error_message(um, sizeof um, "unknown", nu, ul);
+  buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "); ");
+}
+
 /* `super(...)` inside a Struct's custom `initialize`: Struct's own
    initialize positionally assigns each member from the args. There is no
    C `initialize` symbol for it (members are set inline at the .new site),
@@ -21530,6 +21547,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
      member was a static literal. */
   buf_puts(b, "({ ");
   if (kwh >= 0) emit_struct_super_keyword_check(c, cls, kwh, b);
+  if (is_fwd && cls->is_data) emit_data_zsuper_keyword_check(c, cls, s, b);
   for (int a = 0; a < cls->nmembers; a++) {
     if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
     if (a >= cnt) continue;

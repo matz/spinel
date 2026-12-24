@@ -36232,6 +36232,14 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   if (!qm) return -1;
   int recv = nt_ref(nt, pred, "receiver");
   if (cplan_respond_to_user_defined(c, pred, recv)) return -1;
+  /* a folded guard is not emitted: the receiver must be a read that runs
+     nothing, as static_isa_cond's is */
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  if (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_GlobalVariableReadNode &&
+      rk != NK_ClassVariableReadNode && !nt_is_const_ref_kind(rk) && rk != NK_NilNode && rk != NK_TrueNode &&
+      rk != NK_FalseNode && rk != NK_IntegerNode && rk != NK_FloatNode && rk != NK_StringNode &&
+      rk != NK_SymbolNode)
+    return -1;
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   CplanRespondTo rto = cplan_respond_to_static(c, pred, recv, rt, qm, ac, av, -1);
   int nil_prog = 0, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);

@@ -3118,7 +3118,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
       /* a `next nil` into an Integer or Float slot is the slot's nil, and
          a `next` into the handle carrier adopts its value */
       g_cg.loop.next_ty = (nx_bt == TY_INT || nx_bt == TY_FLOAT || nx_bt == TY_STRING || nx_h ||
-                      ty_is_array(nx_bt) || ty_is_hash(nx_bt)) ? nx_bt : TY_UNKNOWN;
+                      nx_bt == TY_BOOL || ty_is_array(nx_bt) || ty_is_hash(nx_bt)) ? nx_bt : TY_UNKNOWN;
+      if ((nx_bt == TY_SYMBOL || nx_bt == TY_NIL) && next_value_emitted_boxed(c, bbody)) g_cg.loop.next_ty = nx_bt;
       g_cg.loop.next_handle = nx_h;
       g_cg.loop.next_oint = ywo && oint_kind(nx_bt);
       /* the carrier holds the value while an `ensure` the block leaves

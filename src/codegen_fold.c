@@ -6032,7 +6032,8 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
   g_cg.loop.next_ty = TY_UNKNOWN; g_cg.loop.next_handle = 0;
   if (!want_poly && bn > 0) {
     TyKind dt = dest_ty != TY_UNKNOWN ? dest_ty : repr_as_ty(c, bb[bn - 1]);
-    if (ty_is_array(dt) || ty_is_hash(dt)) g_cg.loop.next_ty = dt;
+    if (ty_is_array(dt) || ty_is_hash(dt) || dt == TY_BOOL ||
+        ((dt == TY_SYMBOL || dt == TY_NIL) && next_value_emitted_boxed(c, body))) g_cg.loop.next_ty = dt;
     /* (one representation: a `next` into a handle slot adopts its value, and
        one into a slot its caller declared as the bytes face stores the bytes) */
     else if (ty_is_string(dt)) { g_cg.loop.next_ty = dt; g_cg.loop.next_handle = dest_h; }

@@ -15127,6 +15127,11 @@ static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse us
   int owner = cid, mi = display_method_scope(c, site, cid, use == DISPLAY_INSPECT, &owner);
   return emit_obj_display_of(c, cid, mi, owner, use, recv, armed, -1, b);
 }
+/* The struct a method defined in class owner takes as self: a reopened
+   builtin exception has none of its own, and takes the runtime's. */
+static const char *display_self_struct(Compiler *c, int owner) {
+  return class_is_exc_reopen(c, owner) ? "Exception" : c->classes[owner].c_name;
+}
 /* emit_obj_display_direct's display of method mi, defined in class owner (-1 for the generated one); a
    default text for an answer that is no String sets the int temp _t<neutral> (-1: none), the encoding-neutral
    flag of an interpolation part (sp_interp_string) */
@@ -15160,7 +15165,7 @@ static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayU
   if (zero) {
     Buf at = {0};
     if (display_self_boxed(c, owner, cid)) emit_boxed_text(c, self_ty, self, &at);
-    else if (owner != cid) buf_printf(&at, "((sp_%s *)%s)", c->classes[owner].c_name, self);
+    else if (owner != cid) buf_printf(&at, "((sp_%s *)%s)", display_self_struct(c, owner), self);
     else buf_puts(&at, self);
     emit_zero_arg_boxed_call(c, mi, at.p, &call);
     free(at.p);
@@ -15170,7 +15175,7 @@ static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayU
     buf_printf(&call, "%s)", blk);
   }
   else {
-    if (mi >= 0 && owner != cid) buf_printf(&call, "(sp_%s *)", c->classes[owner].c_name);
+    if (mi >= 0 && owner != cid) buf_printf(&call, "(sp_%s *)", display_self_struct(c, owner));
     buf_printf(&call, "%s%s)", self, blk);
   }
   {
@@ -18929,7 +18934,7 @@ static void emit_inspect_pick_fn(Compiler *c, int i, int mi, int def, int ranked
   buf_printf(b, "static int sp_insp_pick_%d(void *p, int *out) {\n  SP_GC_ROOT(p);\n  sp_RbVal _l = ", i);
   char self[160];
   if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "sp_box_obj(p, %d)", i);
-  else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+  else snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
   emit_zero_arg_boxed_call(c, mi, self, b);
   buf_puts(b, ";\n  SP_GC_ROOT_RBVAL(_l);\n");
   buf_puts(b, "  int _all = _l.tag == SP_TAG_NIL;\n"
@@ -19181,7 +19186,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
       h = conv_live_hook(c, k, "to_str", h);
       int def = h.def_class;
       char self[160];
-      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
       emit_zero_arg_boxed_call(c, h.mi, self, b);
     }
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
@@ -19227,7 +19232,7 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
         CplanClassHook lh = conv_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
         if (lh.mi != mi && !c->scopes[lh.mi].yields) { mi = lh.mi; def = lh.def_class; }
       }
-      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
       if (display_self_boxed(c, def, k)) {
         /* (a reopened Array's or Hash's, for a subclass instance: self boxed as the class boxes) */
         Buf sb = {0};
@@ -19436,7 +19441,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       continue;
     }
     if (class_is_exc_subclass(c, i)) {
-      buf_printf(b, "    case %d: return sp_box_str_new(sp_exc_inspect(p));\n", i);
+      buf_printf(b, "    case %d: return sp_box_str_new(sp_exc_inspect_v(p));\n", i);
       continue;
     }
     /* an Array subclass instance inspects as its Array (#7449) */
@@ -25542,6 +25547,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
+  if (exc_has_user_inspect(c))
+    buf_puts(b, "  sp_user_exc_inspect_fn = sp_user_exc_inspect;\n");
   if (exc_has_reopen_initialize(c))
     buf_puts(b, "  sp_user_exc_reinit_fn = sp_user_exc_reinit;\n  sp_user_exc_new_fn = sp_user_exc_new;\n");
   if (prog_super_names_class(c)) buf_puts(b, "  sp_exc_super_text_fn = sp_super_nomethod_text;\n");
@@ -32806,6 +32813,50 @@ static void emit_exc_text_tail(Compiler *c, Buf *b) {
   }
 }
 
+/* sp_user_exc_inspect: the program's #inspect for an exception the runtime or
+   a site typed as any exception shows, by the class it carries: a class of the
+   program's own first, then the nearest reopening of a builtin one. An answer
+   that is no String leaves the runtime's text. */
+static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
+  if (!exc_has_user_inspect(c)) return;
+  /* (the bytes with their count, for a reader of a NUL among them) */
+  buf_puts(b, "static const char *sp_user_exc_inspect_text(sp_RbVal v) {\n"
+              "  const char *s = sp_strface_b_box(v);\n"
+              "  if (!s || !memchr(s, 0, ((sp_String *)v.v.p)->len)) return s;\n"
+              "  SP_GC_ROOT_RBVAL(v);\n"
+              "  return sp_str_from_bytes(s, ((sp_String *)v.v.p)->len);\n}\n"
+              "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
+              "  SP_GC_ROOT(e); const char *cls = e->cls_name;\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_is_exc_subclass(c, i)) continue;
+    CplanClassHook h = cplan_exc_inspect_hook(c, i);
+    if (h.mi < 0 || class_is_exc_reopen(c, h.def_class)) continue;
+    int def = comp_class_is_module(c, &c->classes[h.def_class]) ? i : h.def_class;
+    const char *cn = c->classes[i].name, *qn = class_ruby_name(c, i);
+    if (!qn) qn = cn;
+    if (!qn) continue;
+    char self[480];
+    snprintf(self, sizeof self, "((sp_%s *)e)", c->classes[def].c_name);
+    buf_printf(b, "  if (!strcmp(cls, \"%s\")) return sp_user_exc_inspect_text(", qn);
+    emit_exc_text_call(c, h.mi, self, b);
+    buf_puts(b, ");\n");
+  }
+  int kept;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, "inspect", EXC_TEXT, -1, &kept);
+  if (kept) {
+    buf_puts(b, "  { ");
+    int pk = emit_exc_reopen_pick_head(c, xr, kept, "cls", b);
+    for (int q = 0; q < kept; q++) {
+      buf_printf(b, " if (_xi%d == %d) return sp_user_exc_inspect_text(", pk, q);
+      emit_exc_text_call(c, xr[q].mi, "e", b);
+      buf_puts(b, ");");
+    }
+    buf_puts(b, " }\n");
+  }
+  free(xr);
+  buf_puts(b, "  return NULL;\n}\n");
+}
+
 /* User exception classes: the class-name to index map a poly dispatch keys them by, and the #message / #to_s override dispatchers (const char * and boxed) (codegen_program's steps, in their order) */
 static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
   /* A boxed exception carries SP_BUILTIN_EXCEPTION, not its user class's
@@ -32912,6 +32963,7 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
                 "static const char *sp_user_exc_message(sp_Exception *);\n"
                 "static const char *sp_user_exc_to_s(sp_Exception *);\n");
   }
+  if (exc_has_user_inspect(c)) buf_puts(b, "static const char *sp_user_exc_inspect(sp_Exception *);\n");
   if (exc_has_reopen_initialize(c))
     buf_puts(b, "static void *sp_user_exc_reinit(const char *, const char *, void *);\n"
                 "static void *sp_user_exc_new(const char *, sp_int, const sp_RbVal *);\n");
@@ -34144,6 +34196,7 @@ static void emit_late_hooks(Compiler *c, Buf *hooks) {
   if (!g_ext_init_name) emit_builtin_display_hook(c, hooks);
   emit_super_nomethod_text(c, hooks);
   emit_exc_text_tail(c, hooks);
+  emit_exc_inspect_tail(c, hooks);
   emit_exc_reinit_dispatch(c, hooks);
   emit_exc_new_dispatch(c, hooks);
   emit_dsend_table(c, hooks);

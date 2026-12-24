@@ -276,7 +276,11 @@ extern void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal 
 extern SP_TLS int sp_exc_user_raise;   /* set by the raise a program wrote (sp_raise_cls_u / sp_raise_u) */
 const char *sp_exc_to_s_fallback(sp_Exception *e);
 const char *sp_exc_to_s_text(sp_Exception *e);
-const char *sp_exc_inspect(void *p);   /* #<Cls: msg>, for the inspect dispatch */
+const char *sp_exc_inspect(void *p);   /* Exception's own #inspect: #<Cls: msg> */
+/* The program's #inspect for the exception's class (sp_user_exc_inspect);
+   NULL where its class has none. NULL when the program defines none. */
+extern const char *(*sp_user_exc_inspect_fn)(sp_Exception *);
+const char *sp_exc_inspect_v(void *p);   /* the text the exception's own class shows it as */
 sp_Exception *sp_exc_cause(volatile sp_Exception *ve);
 sp_RbVal sp_exc_result(volatile sp_Exception *ve);
 sp_RbVal sp_exc_result_acc(sp_Exception *e);   /* StopIteration#result, gated on the class */

@@ -36128,6 +36128,13 @@ CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message) {
   return (CplanClassHook){ -1, -1 };
 }
 
+CplanClassHook cplan_exc_inspect_hook(Compiler *c, int i) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, "inspect", CT_METHODS, &ml);
+  if (mi < 0 || !c->scopes[mi].reachable) return (CplanClassHook){ -1, -1 };
+  return (CplanClassHook){ mi, ml.def_class };
+}
+
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name) {
   if (cid < 0 || cid >= c->nclasses || !c->classes[cid].is_struct) return 0;
   return call_target(c, -1, cid, name, CT_CMETHOD | CT_SHARED, NULL) < 0;

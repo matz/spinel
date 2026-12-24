@@ -6810,6 +6810,14 @@ int exc_has_user_msg_override(Compiler *c) {
   return 0;
 }
 
+/* Does an exception class of the program's, or its reopening of a builtin
+   one, define #inspect (sp_user_exc_inspect)? */
+int exc_has_user_inspect(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++)
+    if ((class_is_exc_subclass(c, i) || class_is_exc_reopen(c, i)) && cplan_exc_inspect_hook(c, i).mi >= 0) return 1;
+  return 0;
+}
+
 /* An override that answers something other than a String: Exception#message
    is #to_s, so such a class carries a non-string value out of #message and the
    result must reach its caller in a box (#3868). This applies equally to a

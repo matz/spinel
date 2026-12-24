@@ -2291,7 +2291,7 @@ int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b) {
        is no def the program wrote: its scope's name stays the answer there,
        until the pass that makes the forwarder is deleted) */
     int fwd = c->scopes[tg4].def_node >= 0 && nt_int(c->nt, c->scopes[tg4].def_node, "alias_forwarder", 0);
-    const char *def_name = fwd ? NULL : method_def_name(c, tg4);
+    const char *def_name = fwd ? nt_str(c->nt, c->scopes[tg4].def_node, "super_target") : method_def_name(c, tg4);
     /* a boxed receiver's wrapper (bam_poly_wrapper) stands for the def each
        class the receiver may be of has: an alias's is the name its def
        gives, by the class the held receiver has at run time */

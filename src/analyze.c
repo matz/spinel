@@ -50612,7 +50612,7 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
   const Scope *st = comp_super_site(c, s);
   if (comp_ary_root(c, st->class_id) < 0) return;
   int init;
-  const char *mname = comp_scope_user_name(st);
+  const char *mname = comp_scope_super_user_name(c, st);
   if (s->is_cmethod) {
     /* (only the class's own: not a copy a module's extend, include or
        prepend in its singleton made) */
@@ -50783,7 +50783,7 @@ static void lower_builtin_supers(Compiler *c) {
     int elems = path == BSP_ELEMENTS;
     if (elems) path = BSP_OBJECT;
     const Scope *st = comp_super_site(c, s);
-    const char *mname = comp_scope_user_name(st);
+    const char *mname = comp_scope_super_user_name(c, st);
     /* (a Hash or Array subclass with its own #each: a method the builtin has from Enumerable walks that #each, not
        the builtin's elements, so its super is Enumerable's) */
     if (path == BSP_ARRAY && mname && !s->is_cmethod && an_builtin_root_enum_each(c, st->class_id, mname)) {

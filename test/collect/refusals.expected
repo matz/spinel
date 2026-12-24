@@ -4890,6 +4890,14 @@ spinel: test/reject/super_freeze_reopened_hash.rb:5: `super` in a `freeze` metho
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
 == test/reject/super_freeze_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
+== test/reject/super_in_reopened_exception_inspect.rb [default] rc=1
+spinel: test/reject/super_in_reopened_exception_inspect.rb:4: super in a reopened Exception method inspect, which reaches Object's or Kernel's method of the name, is not supported
+spinel: test/reject/super_in_reopened_exception_inspect.rb:6: unsupported puts argument: node N (CallNode `inspect`) recv=CallNode/ty17 argc=0
+spinel: 2 refusals, nothing written
+== test/reject/super_in_reopened_exception_inspect.rb [promote] rc=1
+spinel: test/reject/super_in_reopened_exception_inspect.rb:4: super in a reopened Exception method inspect, which reaches Object's or Kernel's method of the name, is not supported
+spinel: test/reject/super_in_reopened_exception_inspect.rb:6: unsupported puts argument: node N (CallNode `inspect`) recv=CallNode/ty17 argc=0
+spinel: 2 refusals, nothing written
 == test/reject/super_init_value.rb [default] rc=1
 spinel: test/reject/super_init_value.rb:13: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
 == test/reject/super_init_value.rb [promote] rc=1

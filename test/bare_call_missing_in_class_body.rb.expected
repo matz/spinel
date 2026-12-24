@@ -1,0 +1,5 @@
+["undefined method 'hy' for class Foo", :hy]
+["undefined method 'hy' for class Foo", :hy]
+["undefined method 'hx' for module Enumerable", :hx]
+["undefined method 'hw' for module Mo", :hw]
+1

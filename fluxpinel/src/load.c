@@ -642,6 +642,21 @@ static bool fx_class_yield(const pm_node_t *n, void *data) {
   return false;
 }
 
+/* The SyntaxError of code from path, which SyntaxError#path answers */
+static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
+  SP_GC_ROOT_STR(err);
+  SP_GC_ROOT_STR(path);
+  sp_exc_stage_key(sp_box_str_new(sp_str_dup(path)));
+  sp_raise_cls("SyntaxError", err);
+}
+
+/* The same for a load, whose path CRuby has whole, with no "." and "..", unless it is a bare name */
+static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) {
+  SP_GC_ROOT_STR(err);
+  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
+  fx_raise_syntax(err, path);
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
@@ -672,7 +687,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     free(scopes);
     if (err) {
       free(key);
-      sp_raise_cls("SyntaxError", err);
+      fx_raise_syntax(err, path);
     }
     if (strstr(src, "yield")) {
       FxYieldScan y = { 0, NULL };
@@ -1082,7 +1097,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   }
   FxSource *s;
   const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
-  if (err) sp_raise_cls("SyntaxError", err);
+  if (err) fx_raise_syntax(err, feature ? feature : real);
   s->file = 1;
   s->loaded = 1;
   const int depth = fx_fs()->depth;
@@ -1735,7 +1750,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     char *real = fx_real_path(path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
-    if (err) sp_raise_cls("SyntaxError", err);
+    if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* the wrap is the module given, else a module of its own; self is a copy
        of main that the wrap extends, so a def of the file is callable there */
@@ -1755,7 +1770,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     if (fx_cext_declarations(buf)) fx_raise_cext(real ? real : strdup(path), buf, path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
-    if (err) sp_raise_cls("SyntaxError", err);
+    if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* a load inside a wrapped load keeps the wrap and its self */
     FxClass *inner = fx_wrap_of(self);

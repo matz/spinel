@@ -265,7 +265,7 @@ module URI
     # components, of this class whatever the scheme -- a Hash (or keywords)
     # by name, or an Array of all nine in #component's order.
     def self.build(args = nil, **kw)
-      h = args.nil? ? kw : args
+      h = args.nil? && !kw.empty? ? kw : args
       if h.is_a?(Array) && h.size == 9
         a = h
         h = {}
@@ -305,7 +305,7 @@ module URI
     # Array of its components after the scheme, in order, or a Hash; the
     # scheme is the class's name.
     def self.components_hash(args, kw)
-      h = args.nil? ? kw : args
+      h = args.nil? && !kw.empty? ? kw : args
       comps = component
       if h.is_a?(Array) && h.size == comps.size - 1
         # built in its own Hash: stored into h, which also holds the
@@ -547,9 +547,18 @@ module URI
       self.class.component
     end
 
-    # Generic.build from a Hash or the components in order, as CRuby's build2.
+    # build, tried again with the String components percent-escaped where one
+    # of them has a character it may not have.
     def self.build2(args)
       build(args)
+    rescue InvalidComponentError
+      if args.is_a?(Array)
+        build(args.map { |x| x.is_a?(String) ? RFC2396_PARSER.escape(x) : x })
+      else
+        escaped = {}
+        args.each { |k, v| escaped[k] = v.is_a?(String) ? RFC2396_PARSER.escape(v) : v }
+        build(escaped)
+      end
     end
 
     def self.use_registry

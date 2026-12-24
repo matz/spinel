@@ -38607,6 +38607,23 @@ static int enum_root_class(const ClassInfo *ci) {
          (sp_streq(ci->name, "Object") || sp_streq(ci->name, "Kernel") || sp_streq(ci->name, "BasicObject"));
 }
 
+/* Does module or class ci include module k, at any depth? */
+static int enum_includes(const Compiler *c, int ci, int k, int depth) {
+  for (int i = 0; depth < 16 && i < c->classes[ci].nincluded_mods; i++) {
+    int m = c->classes[ci].included_mods[i];
+    if (m >= 0 && m < c->nclasses && (m == k || enum_includes(c, m, k, depth + 1))) return 1;
+  }
+  return 0;
+}
+/* ...or a module one of the three includes, which stands behind Enumerable with it */
+static int enum_behind_root(Compiler *c, int k) {
+  if (enum_root_class(&c->classes[k])) return 1;
+  if (!comp_class_is_module(c, &c->classes[k])) return 0;
+  for (int r = 0; r < c->nclasses; r++)
+    if (enum_root_class(&c->classes[r]) && enum_includes(c, r, k, 0)) return 1;
+  return 0;
+}
+
 /* Does the program's reopen of builtin core id cn alias call id's name to a
    method the reopen itself defines? The alias is in front of a program's
    Enumerable method of the name, as the reopen's own def is. */
@@ -39281,10 +39298,12 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
            exact: a subclass that includes Enumerable answers through it */
         if (c->classes[k].is_native_class || is_enumerable_module_name(c->classes[k].name)) continue;
         int defines = comp_poly_arm_defines_n(c, k, qn, an) || (an == 0 && call_attr_target(c, id, k, qn, CT_ATTR, NULL));
-        if (root_behind && enum_root_class(&c->classes[k])) { root_def |= defines; continue; }
+        if (root_behind && enum_behind_root(c, k)) { root_def |= defines; continue; }
         if (root_behind && defines) {
           int mi = call_target(c, id, k, qn, 0, NULL);
-          if (mi >= 0 && c->scopes[mi].class_id >= 0 && enum_root_class(&c->classes[c->scopes[mi].class_id]))
+          if (mi >= 0 && c->scopes[mi].class_id >= 0 &&
+              (enum_behind_root(c, c->scopes[mi].class_id) ||
+               (c->scopes[mi].origin_module_ci > 0 && enum_behind_root(c, c->scopes[mi].origin_module_ci - 1))))
             defines = 0;
         }
         /* a block index or rindex: Enumerable has find_index only, so an includer's call is the
@@ -41715,6 +41734,24 @@ static int bs_binds_rest(TyKind rt, const char *nm, int argc) {
   return arr && is_each_walk(nm);
 }
 
+/* Does each def of name leave a block unrun: no yield or super in it, and its `&` parameter, if any, never read? A
+   block beside such a method is the builtin's alone, so it takes the builtin's shape */
+static int bs_defs_drop_block(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, name)) continue;
+    if (nt_subtree_has_kind(nt, d, NK_YieldNode) || nt_subtree_has_kind(nt, d, NK_SuperNode) ||
+        nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode)) return 0;
+    int pn = nt_ref(nt, d, "parameters"), bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+    const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+    if (bp < 0) continue;
+    if (!bn) return 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+      if (nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), bn) && nt_subtree_contains(nt, d, r)) return 0;
+  }
+  return 1;
+}
+
 /* Does the emitter of builtin iterator `nm` spread the one Array a step
    yields across `np` plain requireds itself, as CRuby's block does (`|a, b|`
    over [1, 2] binds 1 and 2)? The element walks do (emit_poly_auto_splat,
@@ -42602,7 +42639,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
        and so does its own method of the name on a boxed receiver */
     /* (a builtin's receiver, `"a".dup.tap { |s = nil| }` beside a class P1's tap, runs Kernel's unless a def of
        the name is one the call reaches: its class's reopening, or Object's or Kernel's) */
-    if ((rt == TY_POLY || is_tap_alias(nm)) && def_exists_by_name(nt, nm) &&
+    if ((rt == TY_POLY || is_tap_alias(nm)) && def_exists_by_name(nt, nm) && !(sp_streq(nm, "zip") && bs_defs_drop_block(nt, nm)) &&
         (rt == TY_POLY || ty_is_untyped(rt) || ty_is_object(rt) || cplan_user(c, id).mi >= 0 ||
          cplan_object_method_named(c, nm)))
       continue;

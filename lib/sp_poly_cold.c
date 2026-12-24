@@ -22341,6 +22341,18 @@ void sp_enum_product_kw_check(sp_RbVal kw) {
   for (sp_int i = 0; i < ks->len; i++) sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(ks->data[i]));
   sp_raise_kw_error("unknown", cnt, list);
 }
+void sp_re_new_kw_check(sp_RbVal kw) {
+  if (kw.tag != SP_TAG_OBJ) return;
+  SP_GC_ROOT_RBVAL(kw);
+  sp_PolyArray *ks = sp_poly_keys(kw); SP_GC_ROOT(ks);
+  char list[256]; int n = 0, cnt = 0; list[0] = 0;
+  for (sp_int i = 0; i < ks->len; i++) {
+    sp_RbVal k = ks->data[i];
+    if (k.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)k.v.i), "timeout"))
+      sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(k));
+  }
+  if (cnt) sp_raise_kw_error("unknown", cnt, list);
+}
 sp_RbVal sp_Enumerator_next(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_RbVal v = sp_enum_next_item(sp_enum_cursor_receiver(e, "next", 0, NULL));

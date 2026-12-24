@@ -5614,8 +5614,21 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
 
 /* Regexp.new(src [, opts]), and Regexp.compile, its alias: the pattern
    into a temp, its source handed over by length */
+/* The keyword check of `Regexp.new(src, opts, timeout: t)`, written after the
+   positional arguments are held */
+static void emit_regexp_new_kw(Compiler *c, int kw) {
+  if (kw < 0) return;
+  Buf kb; memset(&kb, 0, sizeof kb);
+  emit_boxed(c, kw, &kb);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_check(%s);\n", kb.p);
+  free(kb.p);
+}
+
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
   int tp = ++g_tmp, ts = ++g_tmp;
+  /* the keywords are no options argument */
+  int kw = argc > 1 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[--argc] : -1;
   /* Regexp.new(/re/): copying an existing Regexp reuses its source text and
      options (a second arg is ignored by CRuby in that case). Reading the
      source via sp_re_source avoids treating the pattern pointer as a
@@ -5632,6 +5645,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d));\n",
                tp, ts, ts, ts);
     free(rv.p);
+    emit_regexp_new_kw(c, kw);
     buf_printf(b, "_t%d", tp);
     return;
   }
@@ -5656,6 +5670,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
       emit_root_rbval(g_pre, to, ob.p, "\n");
       free(ob.p);
     }
+    emit_regexp_new_kw(c, kw);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d;\n", tp);
     emit_indent(g_pre, g_indent);
@@ -5685,6 +5700,14 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      the internal flag bits (#3055) */
   Buf flagbuf; memset(&flagbuf, 0, sizeof flagbuf);
   emit_re_opts_flags(c, argc, argv, &flagbuf);
+  if (kw >= 0) {
+    int tf = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d); uint32_t _t%d = %s;\n", ts, tf, flagbuf.p);
+    flagbuf.len = 0;
+    buf_printf(&flagbuf, "_t%d", tf);
+    emit_regexp_new_kw(c, kw);
+  }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s);\n",
              tp, ts, ts, ts, flagbuf.p ? flagbuf.p : "0");

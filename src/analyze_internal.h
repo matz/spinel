@@ -891,8 +891,8 @@ int list_cmethod_class(Compiler *c, int id);
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
    tables) */
 int list_chain_shape(const NodeTable *nt, int id);
-/* ...and `x.public_methods(false)`, an object's list of its class's own public methods (the plan reads their cells as
-   it reads a chain's) */
+/* ...and `x.public_methods(false)`, an object's list of its class's own public methods, or its private_methods(false)
+   or protected_methods(false) (the plan reads their cells as it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
 /* May a respond_to? answer for a name other than by the methods: the program
    defines respond_to_missing? (a method_missing is no answer: respond_to?
@@ -1481,6 +1481,9 @@ LowerFn desugar_alias_method_self_at, desugar_alias_method_self_left;
 LowerFn desugar_reassigned_block_params_at, desugar_reassigned_block_params_left;
 LowerFn desugar_blk_param_writes_at, desugar_blk_param_writes_left;         /* analyze_desugar.c */
 LowerFn desugar_rest_param_writes_at, desugar_rest_param_writes_left;
+int yic_is_closure_call(const NodeTable *nt, int node);
+int closure_supers(Compiler *c, int id, int in_closure, const char *bp);
+int closure_is_method_body(const NodeTable *nt, int id);
 LowerFn desugar_yield_in_closure_at, desugar_yield_in_closure_left;
 LowerFn desugar_safe_nav_attr_write_at, desugar_safe_nav_attr_write_left;
 LowerFn desugar_const_attr_op_assign_at, desugar_const_attr_op_assign_left;
@@ -1706,7 +1709,9 @@ int desugar_enum_no_each_call(Compiler *c);
 int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
+int desugar_array_empty_brackets(Compiler *c);
 int desugar_array_at(Compiler *c);
+int builtin_name_under_scope(Compiler *c, const char *nm);
 int desugar_unused_block_arg(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);

@@ -1,0 +1,20 @@
+[true]
+[true]
+[true, 1]
+ArgumentError: wrong number of arguments (given 0, expected 1)
+TrueClass
+0
+:nm
+[true]
+[false]
+FalseClass
+[:om, true]
+[:om, false]
+NameError: undefined method 'nm' for class 'FalseClass'
+NameError: undefined method 'zzz' for class 'TrueClass'
+[[true]]
+[[:om, true], [:om, false]]
+[[:om, true], [:om, false]]
+[1]
+[[1]]
+:al

@@ -3852,6 +3852,19 @@ void emit_cond(Compiler *c, int id, Buf *b) {
   }
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
+  /* an empty `[]` / `{}` / `Array.new` no use has typed is truthy; a `new` still runs, which may be private or
+     have a `capacity:` of its own */
+  if (ty_is_unknown_or_void(t) && an_bare_empty_container(c, id)) {
+    if (nt_kind(c->nt, nt_paren_single(c->nt, id)) != NK_CallNode) buf_puts(b, "1");
+    else {
+      /* (built as the empty container it is: the call has no type of its own) */
+      buf_puts(b, "((void)(");
+      if (!emit_empty_literal_as(c, id, an_empty_container_kind(c, id) == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH, b))
+        emit_expr_for_effect(c, id, b);
+      buf_puts(b, "), 1)");
+    }
+    return;
+  }
   if (emit_cond_andor(c, id, t, b)) return;
   if (tr.kind == RK_BOXED) { buf_puts(b, "sp_poly_truthy("); emit_expr(c, id, b); buf_puts(b, ")"); return; }
   if (t == TY_NIL)  { buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return; }
@@ -23436,7 +23449,13 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
                the program run with that self, a builtin of Module's, or CRuby's NameError), and no object stands for
                that class at run time */
             if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
-                class_eval_block(nt, stmts[k]) >= 0) continue;
+                class_eval_block(nt, stmts[k]) >= 0) {
+              /* (a word on an inherited class method writes the cells a call before it tests: cplan_vis_cell_after) */
+              Buf wb; memset(&wb, 0, sizeof wb);
+              if (emit_vis_cell_write(c, stmts[k], &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+              free(wb.p);
+              continue;
+            }
             if (!is_class_body_acting_name(snm) || cplan_sclass_body_reaches_user(c, id, snm)) {
               /* (in the words of a documented limit of the name, where it has one) */
               char msg[512];

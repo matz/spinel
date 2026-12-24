@@ -4346,3 +4346,53 @@ int enum_call_blockless_enumerator(const NodeTable *nt, int id) {
     return nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", 0) > 0;
   return 0;
 }
+
+/* The constants CRuby 4.0 holds under a builtin class or module (`constants(false)`, recursively, with etc,
+   stringio, strscan, socket, io/console, fcntl and digest required, Linux's File::Constants and GMP_VERSION), in byte order;
+   Errno's and the encodings' which encoding_const_name has are left out, and the platform families are matched by their prefix below */
+static const char *const cruby_scoped_consts[] = {
+  "AFTER_OUTPUT", "ALT_SEPARATOR", "APPEND", "AbstractSyntaxTree", "AccessError", "AllocationError", "AncillaryData",
+  "ArithmeticSequence", "BIG5_HKSCS_2008", "BIG_ENDIAN", "BINARY", "Backtrace", "Base", "BasicObject",
+  "Big5_HKSCS_2008", "Box", "Buffer", "COPYRIGHT", "CREAT", "CRLF_NEWLINE_DECORATOR", "CR_NEWLINE_DECORATOR", "Chain",
+  "Class", "ClosedError", "CompatibilityError", "ConditionVariable", "ConsoleMode", "Constants", "Converter",
+  "ConverterNotFoundError", "CoreSet", "CsWindows31J", "DEFAULT_PARAMS", "DEFAULT_SIZE", "DESCRIPTION", "DIG", "DIRECT",
+  "DSYNC", "Default", "DomainError", "E", "EAGAINWaitReadable", "EAGAINWaitWritable", "EINPROGRESSWaitReadable",
+  "EINPROGRESSWaitWritable", "ENGINE", "ENGINE_VERSION", "EPSILON", "EWOULDBLOCKWaitReadable",
+  "EWOULDBLOCKWaitWritable", "EXCL", "EXTENDED", "EXTERNAL", "Entry", "Error", "EucCN", "EucJP", "EucJP_ms", "EucKR",
+  "EucTW", "FIXEDENCODING", "FNM_CASEFOLD", "FNM_DOTMATCH", "FNM_EXTGLOB", "FNM_NOESCAPE", "FNM_PATHNAME",
+  "FNM_SHORTNAME", "FNM_SYSCASE", "Formatter", "GID", "GMP_VERSION", "Generator", "Group", "HOST_ENDIAN", "I",
+  "IFNAMSIZ", "IF_NAMESIZE", "IGNORECASE", "INET6_ADDRSTRLEN", "INET_ADDRSTRLEN", "INFINITY", "INSTRUCTION_NAMES",
+  "INTERNAL", "INTERNAL_CONSTANTS", "INVALID_MASK", "INVALID_REPLACE", "Id", "Ifaddr", "Instance",
+  "InstructionSequence", "InvalidByteSequenceError", "InvalidatedError", "IsolationError", "LF_NEWLINE_DECORATOR",
+  "LITTLE_ENDIAN", "LOCAL_PEERCRED", "LOCKED", "Lazy", "Loader", "Location", "LockedError", "MAJOR_VERSION", "MANT_DIG",
+  "MAPPED", "MAX", "MAX_10_EXP", "MAX_EXP", "MAX_LENGTH", "MCAST_BLOCK_SOURCE", "MCAST_EXCLUDE", "MCAST_INCLUDE",
+  "MCAST_JOIN_GROUP", "MCAST_JOIN_SOURCE_GROUP", "MCAST_LEAVE_GROUP", "MCAST_LEAVE_SOURCE_GROUP",
+  "MCAST_UNBLOCK_SOURCE", "MIN", "MINOR_VERSION", "MIN_10_EXP", "MIN_EXP", "MULTILINE", "MacCentEuro", "MacCroatian",
+  "MacCyrillic", "MacGreek", "MacIceland", "MacRoman", "MacRomania", "MacThai", "MacTurkish", "MacUkraine", "MaskError",
+  "MovedError", "MovedObject", "Mutex", "NAN", "NETWORK_ENDIAN", "NOATIME", "NOCTTY", "NOENCODING", "NOFOLLOW",
+  "NONBLOCK", "NULL", "Node", "OPTS", "Option", "PAGE_SIZE", "PARTIAL_INPUT", "PATCHLEVEL", "PATH_SEPARATOR", "PI",
+  "PLATFORM", "PRIORITY", "PRIVATE", "Passwd", "Port", "Producer", "Product", "Profiler", "Queue", "RADIX", "RDONLY",
+  "RDWR", "READABLE", "READONLY", "RELEASE_DATE", "REQUIRE_MUTEX", "REVISION", "RSYNC", "RemoteError",
+  "ResolutionError", "SEPARATOR", "SEPARATOR_PAT", "SHARED", "SHARE_DELETE", "SOMAXCONN", "SYNC", "Separator",
+  "SizedQueue", "Stat", "Stateless_ISO_2022_JP", "Stateless_ISO_2022_JP_KDDI", "Status", "Sys", "TMPFILE", "TRUNC",
+  "TimeoutError", "Tms", "UDPSource", "UID", "UNDEF_HEX_CHARREF", "UNDEF_MASK", "UNDEF_REPLACE", "UNICODE_VERSION",
+  "UNIVERSAL_NEWLINE_DECORATOR", "UndefinedConversionError", "UnsafeError", "VERSION", "Version", "WNOHANG", "WRITABLE",
+  "WRONLY", "WUNTRACED", "WaitReadable", "WaitWritable", "Waiter", "WeakKeyMap", "WeakMap",
+  "XML_ATTR_CONTENT_DECORATOR", "XML_ATTR_QUOTE_DECORATOR", "XML_TEXT_DECORATOR", "YJIT", "Yielder", "ZJIT",
+};
+int is_cruby_scoped_const(const char *nm) {
+  static const char *const families[] = { "AF", "PF", "SO", "SOL", "IP", "IPV6", "IPPROTO", "IPPORT", "TCP", "UDP",
+    "MSG", "SOCK", "SCM", "INADDR", "IN6ADDR", "SHUT", "AI", "NI", "EAI", "IFF", "LOCK", "SEEK", "O", "F", "FD",
+    "CLOCK", "RLIMIT", "RLIM", "PRIO", "SC", "PC", "CS", "LOG", NULL };
+  const char *us = strchr(nm, '_');
+  for (int i = 0; us && families[i]; i++)
+    if (strlen(families[i]) == (size_t)(us - nm) && !strncmp(nm, families[i], (size_t)(us - nm))) return 1;
+  int lo = 0, hi = (int)(sizeof cruby_scoped_consts / sizeof *cruby_scoped_consts) - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2, d = strcmp(nm, cruby_scoped_consts[mid]);
+    if (!d) return 1;
+    if (d < 0) hi = mid - 1;
+    else lo = mid + 1;
+  }
+  return 0;
+}

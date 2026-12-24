@@ -8136,6 +8136,44 @@ int nil_answers_name(const char *n) {
 /* nullable_scalar_nil_only_call's names: a slot whose nil flag is set is
    nil, so it answers nil's value, and any other value raises the receiver
    class's NoMethodError the gate below would have. */
+/* nil_object_own_call: nil answers its own method, and an object raises its class's NoMethodError */
+int emit_nil_object_own(Compiler *c, int id, Buf *b) {
+  if (!nil_object_own_call(c, id) || repr_as_ty(c, id) != TY_POLY) return 0;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  Buf rb = {0}, ap = {0}, av = {0};
+  emit_boxed(c, recv, &rb);
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_rbval(b, tr, rb.p ? rb.p : "sp_box_nil()", " ");
+  /* the argument after the receiver, setup and all (emit_split_pre) */
+  if (argc) {
+    emit_split_pre(c, argv[0], emit_boxed, &ap, &av);
+    buf_printf(b, "%ssp_RbVal _t%d = %s; (void)_t%d; ", ap.p ? ap.p : "", ta, av.p ? av.p : "sp_box_nil()", ta);
+  }
+  buf_printf(b, "if (_t%d.tag != SP_TAG_NIL) sp_raise_nomethod(", tr);
+  if (argc) buf_printf(b, "sp_stage_recv_args_msg(sp_nomethod_msg(\"%s\", _t%d), _t%d, 1, (sp_RbVal[]){_t%d})", nm, tr, tr, ta);
+  else buf_printf(b, "sp_nomethod_msg(\"%s\", _t%d)", nm, tr);
+  buf_puts(b, "); ");
+  if (sp_streq(nm, "to_a")) buf_printf(b, "sp_box_poly_array(sp_poly_to_a_call(_t%d))", tr);
+  else if (sp_streq(nm, "to_h")) buf_printf(b, "sp_poly_to_h_m(_t%d)", tr);
+  else if (sp_streq(nm, "to_i")) buf_puts(b, "sp_box_int(0)");
+  else if (sp_streq(nm, "to_f")) buf_puts(b, "sp_box_float(0.0)");
+  else if (sp_streq(nm, "to_c")) buf_printf(b, "sp_poly_to_c_m(_t%d)", tr);
+  else if (sp_streq(nm, "to_r")) buf_printf(b, "sp_poly_to_r_m(_t%d)", tr);
+  else if (sp_streq(nm, "rationalize")) {
+    buf_printf(b, "sp_poly_rationalize_m(_t%d, %d, ", tr, argc);
+    if (argc) buf_printf(b, "_t%d)", ta);
+    else buf_puts(b, "sp_box_nil())");
+  }
+  else buf_printf(b, "sp_poly_bitop(_t%d, _t%d, %d)", tr, ta, sp_streq(nm, "&") ? 0 : sp_streq(nm, "|") ? 1 : 2);
+  buf_puts(b, "; })");
+  free(rb.p); free(ap.p); free(av.p);
+  return 1;
+}
+
 int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b) {
   if (!nullable_scalar_nil_only_call(c, id)) return 0;
   const NodeTable *nt = c->nt;
@@ -12742,9 +12780,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      sibling did not, #3470.) */
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (rt == TY_MUTEX || rt == TY_QUEUE || rt == TY_CONDVAR ||
-       rt == TY_FIBER || rt == TY_THREAD) &&
+       rt == TY_FIBER || rt == TY_THREAD || rt == TY_TIME) &&
       (is_freeze_family(name)) &&
-      !user_defines_or_reads(c, name)) {
+      /* (another class's method of the name is no Time's) */
+      (rt == TY_TIME || !user_defines_or_reads(c, name))) {
     int tq = ++g_tmp;
     if (rt == TY_QUEUE) {
       if (sp_streq(name, "frozen?")) {
@@ -12757,7 +12796,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       }
       return 1;
     }
-    if (sp_streq(name, "frozen?")) {
+    /* (a nil-able Time's nil is frozen) */
+    if (rt == TY_TIME && sp_streq(name, "frozen?")) {
+      buf_printf(b, "({ sp_Time *_t%d = (sp_Time *)(", tq); emit_expr(c, recv, b);
+      buf_printf(b, "); (sp_bool)(!_t%d || sp_gc_is_frozen((void *)_t%d)); })", tq, tq);
+    }
+    else if (sp_streq(name, "frozen?")) {
       buf_puts(b, "sp_gc_is_frozen((void *)("); emit_expr(c, recv, b); buf_puts(b, "))");
     }
     else {
@@ -13961,6 +14005,8 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       int ft = ++g_tmp;
       char utc_ck[48] = "";
       if (!sp_streq(name, "localtime")) snprintf(utc_ck, sizeof utc_ck, " && _t%d->is_utc != 1", ft);
+      /* (localtime on one already local changes nothing either) */
+      else if (argc == 0) snprintf(utc_ck, sizeof utc_ck, " && _t%d->is_utc != 0", ft);
       buf_printf(b, "({ sp_Time *_t%d = %s; if (sp_gc_is_frozen((void *)_t%d)%s) sp_raise_cls(\"FrozenError\", "
                     "sp_str_concat((&(\"\\xff\" \"can't modify frozen %s: \")[1]), sp_Time_inspect(_t%d))); ",
                  ft, r, ft, utc_ck, rn ? rn : "Time", ft);
@@ -13984,7 +14030,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       else { buf_printf(b, "sp_time_in_zone_v%s(%s, ", bang, r); emit_boxed(c, argv[0], b); buf_puts(b, ", 1"); }
       buf_puts(b, ")");
     }
-    /* (a plain Time's freeze records nothing yet: only a subclass instance's does) */
+    /* (a Time subclass's frozen?, and its super: the receiver is read as a Time) */
     else if (sp_streq(name, "frozen?") && argc == 0 && g_timesub_view.recv == recv && g_timesub_view.cls >= 0)
       buf_printf(b, "({ sp_Time *_ft = (sp_Time *)(%s); (sp_bool)(!_ft || sp_gc_is_frozen((void *)_ft)); })", r);
     else if (sp_streq(name, "localtime")) buf_printf(b, "sp_time_localtime_bang(%s)", r);

@@ -1906,7 +1906,7 @@ static int yic_is_handler_call(const NodeTable *nt, const char *nm, int recv) {
   const char *rn = nt_str(nt, recv, "name");
   return rn && (sp_streq(rn, "Kernel") || (fork && sp_streq(rn, "Process")) || (trap && sp_streq(rn, "Signal")));
 }
-static int yic_is_closure_call(const NodeTable *nt, int node) {
+int yic_is_closure_call(const NodeTable *nt, int node) {
   if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") < 0) return 0;
   const char *nm = nt_str(nt, node, "name");
   if (!nm) return 0;
@@ -2063,6 +2063,40 @@ static int yic_name_used(const NodeTable *nt, int node, const char *name) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (yic_name_used(nt, _ch, name)) return 1; }
   return 0;
 }
+/* A call whose block is a method's body: a super under it is that method's */
+int closure_is_method_body(const NodeTable *nt, int id) {
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return nm && (is_define_method_name(nm) || is_define_singleton_method_name(nm) ||
+                (nt_str(nt, id, "dm_name") && nt_ref(nt, id, "receiver") < 0));
+}
+/* The supers with no block of their own in a lambda or proc under node id (a plain block's passes the method's
+   already): their number, and with bp each is given `&bp` (a bare `super` keeps its arguments). */
+int closure_supers(Compiler *c, int id, int in_closure, const char *bp) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_scope_owner_kind(k) || nt_is_class_or_mod_kind(k) || closure_is_method_body(nt, id)) return 0;
+  int hits = 0;
+  if (in_closure && nt_is_super_kind(k) && nt_ref(nt, id, "block") < 0) {
+    hits++;
+    int rd = bp ? ast_lvar_read(nt, bp) : -1, ba = bp ? nt_new_node(nt, "BlockArgumentNode") : -1;
+    if (rd >= 0 && ba >= 0) {
+      comp_grow_node_arrays(c);
+      c->nscope[rd] = c->nscope[ba] = c->nscope[id];
+      c->node_cbody[rd] = c->node_cbody[ba] = c->node_cbody[id];
+      nt_copy_loc(nt, rd, id);
+      nt_copy_loc(nt, ba, id);
+      nt_node_set_ref(nt, ba, "expression", rd);
+      nt_node_set_ref(nt, id, "block", ba);
+    }
+  }
+  int blk = k == NK_CallNode && yic_is_closure_call(nt, id) ? nt_ref(nt, id, "block") : -1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    hits += closure_supers(c, ch, in_closure || k == NK_LambdaNode || ch == blk, bp);
+  return hits;
+}
+
 int desugar_yield_in_closure_left(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = nt_ref(nt, id, "body");
@@ -18745,6 +18779,33 @@ int desugar_unused_block_arg(Compiler *c) {
   return changed;
 }
 
+/* `Array[]` is `[]`: the literal's rules then type it and test it as one */
+int desugar_array_empty_brackets(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "[]") < 0 || elab_reopen_answers(c, "Array", "[]")) return 0;
+  int changed = 0;
+  /* (`defined?(Array[])` asks about the call) */
+  char *asked = sp_xcalloc((size_t)nt->count, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    if (v >= 0) asked[v] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (asked[id]) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (!nm || !sp_streq(nm, "[]") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode ||
+        nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0 ||
+        const_recv_core_class(c, r) != CORE_ARRAY || cplan_const_user(c, id, r, 1).mi >= 0) continue;
+    nt_node_set_type(nt, id, "ArrayNode");
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_arr(nt, id, "elements", NULL, 0);
+    changed = 1;
+  }
+  free(asked);
+  return changed;
+}
+
 int desugar_array_at(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (an_calls_named_first(c, "at") < 0) return 0;
@@ -19448,7 +19509,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* A boxed receiver (`[b, [1]][i].sort`) that may be such an instance: the call is
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, with arguments held
        before an undef guard or pure and left in the call */
-    EneArm q[8]; int nq = 0;
+    EneArm q[8]; int nq = 0, range_arm = 0;
     int base = nt->count, sc = c->nscope[id];
     int ci = enum_no_each_call_class(c, id);
     int native = -1, resume = -1;
@@ -19502,8 +19563,14 @@ int desugar_enum_no_each_call(Compiler *c) {
           cand[ncand++] = k;
         }
       }
-      if (ncand == 0) continue;
-      nq = ene_poly_classes(c, id, cand, ncand, q, 8);
+      nq = ncand ? ene_poly_classes(c, id, cand, ncand, q, 8) : 0;
+      /* (a Range whose each is gone, where the call walks it: its instances, told apart by
+         instance_of?, raise as a Range local's call does) */
+      if (range_cls >= 0 && nq < 8 && cplan_range_each(c, id) == RANGE_EACH_MISSING &&
+          !cplan_has_method_missing(c, id, range_cls, 0) &&
+          (an_range_uses_each(c, id, nm) || (sp_streq(nm, "sum") && blk < 0 && an_range_sum_route(c, id) == RS_GUARD)) &&
+          core_method_vis("Enumerable", nm, 0, NULL) == 1 && an_reopen_owner(c, id, CORE_RANGE) < 0)
+        { q[nq++] = (EneArm){ range_cls, 1 }; range_arm = 1; }
       if (nq == 0) continue;
       }
     }
@@ -19524,7 +19591,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     if (impure && blk >= 0) continue;
     int test = ci >= 0 ? ene_undef_test(c, id, ci, nm, tn, -1) : -1;
     for (int g = 0; g < nq; g++) test = ene_undef_test(c, id, q[g].cls, nm, tn, test);
-    if (test < 0 && (pair || impure)) continue;
+    if (test < 0 && (pair || (impure && !range_arm))) continue;
+    /* (Range#sum's seed is read again by the endpoint test: held) */
+    int hold_seed = range_arm && sp_streq(nm, "sum") && blk < 0 && ac == 1;
     /* A typed object slot can also hold nil. Its lookup is separate
        (including methods such as nil.to_a that really do answer). */
     int nil_arm = test >= 0 && ci >= 0 && form != ENE_LAZY &&
@@ -19565,7 +19634,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       int a = cargs[i];
       int zip_check = form == ENE_EACH && sp_streq(nm, "zip") && nt_kind(nt, a) != NK_ArrayNode;
       if (!check_count && !zip_check && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
-      if (!check_count && !zip_check && !in_recv && !dyn_count && !deferred) { abody[na++] = a; continue; }
+      if (!check_count && !zip_check && !in_recv && !dyn_count && !deferred && !hold_seed) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -19603,7 +19672,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* A missing outer method raises before operator conversion. On
        the fold path, convert the written operator before looking up
        each, including one moved into a synthetic block. */
-    if (!lazy_enum && form != ENE_ARGERR && is_reduce_alias(nm)) {
+    if (!lazy_enum && form != ENE_ARGERR && is_reduce_alias(nm) && !nt_int(nt, id, "rrs_op_held", 0)) {
       int op = (int)nt_int(nt, id, "fold_arg", 0) - 1;
       if (blk < 0 && ac > 0 && ac <= 2) op = cargs[ac - 1];
       if (op >= 0) {
@@ -19647,8 +19716,35 @@ int desugar_enum_no_each_call(Compiler *c) {
          shortcut. Its missing call has no arguments and retains the range. */
       if (range)
         each = disp_raise_parts(c, "each", ast_str(nt, "undefined method 'each' for an instance of Range"), r, -1, 0, 0);
-      else if (test >= 0 && !lazy_enum && form != ENE_ARGERR) {
+      else if ((test >= 0 || range_arm) && !lazy_enum && form != ENE_ARGERR) {
         each = disp_missing_call(c, r, "each", NULL, 0);
+        /* (Range#sum adds two Integer endpoints to an Integer seed with no each) */
+        if (range_arm && sp_streq(nm, "sum") && blk < 0 && ac <= 1) {
+          int rk = sus_class_const(c, range_cls);
+          int t0 = ast_lvar_read(nt, tn); nt_node_set_int(nt, t0, "depth", 0);
+          int cond = ast_call_args(nt, t0, "instance_of?", &rk, 1);
+          nt_mark_builtin_call(nt, cond);
+          const char *ends[2] = { "begin", "end" };
+          for (int e = 0; e < 2 + ac; e++) {
+            int v;
+            if (e < 2) {
+              int te = ast_lvar_read(nt, tn); nt_node_set_int(nt, te, "depth", 0);
+              v = ast_call_args(nt, te, ends[e], NULL, 0);
+            }
+            else v = nt_clone_subtree(nt, cargs[0]);
+            int ik = ast_const_read(nt, "Integer");
+            int isi = ast_call_args(nt, v, "is_a?", &ik, 1);
+            int and = nt_new_node(nt, "AndNode");
+            nt_node_set_ref(nt, and, "left", cond);
+            nt_node_set_ref(nt, and, "right", isi);
+            cond = and;
+          }
+          int tr = ast_lvar_read(nt, tn); nt_node_set_int(nt, tr, "depth", 0);
+          int sa = ac ? nt_clone_subtree(nt, cargs[0]) : -1;
+          int native = ast_call_args(nt, tr, "sum", ac ? &sa : NULL, ac);
+          nt_node_set_int(nt, native, "ene_kept", 1);
+          each = disp_choose(nt, cond, native, each);
+        }
       }
       else each = ast_call_args(nt, r, "each", NULL, 0);
     }
@@ -21855,7 +21951,8 @@ int desugar_splat_to_a(Compiler *c) {
     /* A MatchData spreads its to_a, the whole match and then each group,
        into any call, proc, yield or `new`; one that is nil (no match)
        spreads nothing, so the call is `md&.to_a` */
-    int md = t == TY_MATCHDATA && !g_infer_optimistic;
+    /* A Time, or an instance of a subclass, spreads its to_a as well; a nil one nothing */
+    int md = (t == TY_MATCHDATA || t == TY_TIME || comp_ty_is_timesub(c, t)) && !g_infer_optimistic;
     if (md) ;
     else if ((t == TY_RANGE || t == TY_STR_RANGE || t == TY_ENUMERATOR) && !g_infer_optimistic &&
         splat_feeds_user_method(c, id)) ;
@@ -38680,6 +38777,23 @@ static int enum_root_class(const ClassInfo *ci) {
          (sp_streq(ci->name, "Object") || sp_streq(ci->name, "Kernel") || sp_streq(ci->name, "BasicObject"));
 }
 
+/* Does module or class ci include module k, at any depth? */
+static int enum_includes(const Compiler *c, int ci, int k, int depth) {
+  for (int i = 0; depth < 16 && i < c->classes[ci].nincluded_mods; i++) {
+    int m = c->classes[ci].included_mods[i];
+    if (m >= 0 && m < c->nclasses && (m == k || enum_includes(c, m, k, depth + 1))) return 1;
+  }
+  return 0;
+}
+/* ...or a module one of the three includes, which stands behind Enumerable with it */
+static int enum_behind_root(Compiler *c, int k) {
+  if (enum_root_class(&c->classes[k])) return 1;
+  if (!comp_class_is_module(c, &c->classes[k])) return 0;
+  for (int r = 0; r < c->nclasses; r++)
+    if (enum_root_class(&c->classes[r]) && enum_includes(c, r, k, 0)) return 1;
+  return 0;
+}
+
 /* Does the program's reopen of builtin core id cn alias call id's name to a
    method the reopen itself defines? The alias is in front of a program's
    Enumerable method of the name, as the reopen's own def is. */
@@ -39354,10 +39468,12 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
            exact: a subclass that includes Enumerable answers through it */
         if (c->classes[k].is_native_class || is_enumerable_module_name(c->classes[k].name)) continue;
         int defines = comp_poly_arm_defines_n(c, k, qn, an) || (an == 0 && call_attr_target(c, id, k, qn, CT_ATTR, NULL));
-        if (root_behind && enum_root_class(&c->classes[k])) { root_def |= defines; continue; }
+        if (root_behind && enum_behind_root(c, k)) { root_def |= defines; continue; }
         if (root_behind && defines) {
           int mi = call_target(c, id, k, qn, 0, NULL);
-          if (mi >= 0 && c->scopes[mi].class_id >= 0 && enum_root_class(&c->classes[c->scopes[mi].class_id]))
+          if (mi >= 0 && c->scopes[mi].class_id >= 0 &&
+              (enum_behind_root(c, c->scopes[mi].class_id) ||
+               (c->scopes[mi].origin_module_ci > 0 && enum_behind_root(c, c->scopes[mi].origin_module_ci - 1))))
             defines = 0;
         }
         /* a block index or rindex: Enumerable has find_index only, so an includer's call is the
@@ -41788,6 +41904,24 @@ static int bs_binds_rest(TyKind rt, const char *nm, int argc) {
   return arr && is_each_walk(nm);
 }
 
+/* Does each def of name leave a block unrun: no yield or super in it, and its `&` parameter, if any, never read? A
+   block beside such a method is the builtin's alone, so it takes the builtin's shape */
+static int bs_defs_drop_block(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, name)) continue;
+    if (nt_subtree_has_kind(nt, d, NK_YieldNode) || nt_subtree_has_kind(nt, d, NK_SuperNode) ||
+        nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode)) return 0;
+    int pn = nt_ref(nt, d, "parameters"), bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
+    const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+    if (bp < 0) continue;
+    if (!bn) return 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+      if (nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), bn) && nt_subtree_contains(nt, d, r)) return 0;
+  }
+  return 1;
+}
+
 /* Does the emitter of builtin iterator `nm` spread the one Array a step
    yields across `np` plain requireds itself, as CRuby's block does (`|a, b|`
    over [1, 2] binds 1 and 2)? The element walks do (emit_poly_auto_splat,
@@ -42675,7 +42809,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
        and so does its own method of the name on a boxed receiver */
     /* (a builtin's receiver, `"a".dup.tap { |s = nil| }` beside a class P1's tap, runs Kernel's unless a def of
        the name is one the call reaches: its class's reopening, or Object's or Kernel's) */
-    if ((rt == TY_POLY || is_tap_alias(nm)) && def_exists_by_name(nt, nm) &&
+    if ((rt == TY_POLY || is_tap_alias(nm)) && def_exists_by_name(nt, nm) && !(sp_streq(nm, "zip") && bs_defs_drop_block(nt, nm)) &&
         (rt == TY_POLY || ty_is_untyped(rt) || ty_is_object(rt) || cplan_user(c, id).mi >= 0 ||
          cplan_object_method_named(c, nm)))
       continue;
@@ -52220,6 +52354,36 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
   free(out);
 }
 
+/* Can nothing hold `cname` under a scope other than the top level: no class or module body writes it, no
+   const_set, autoload or const_missing could, and no builtin has it? */
+static int scg_held_nowhere(Compiler *c, const NodeTable *nt, const int *parent, const char *cname, int n0) {
+  if (builtin_name_under_scope(c, cname)) return 0;
+  for (int m = 0; m < n0; m++) {
+    NodeKind k = nt_kind(nt, m);
+    const char *nm = nt_str(nt, m, "name");
+    if (k == NK_SymbolNode) nm = nt_str(nt, m, "value");
+    if (nm && (sp_streq(nm, "const_set") || sp_streq(nm, "const_missing") || sp_streq(nm, "autoload"))) return 0;
+    int scoped = 0;
+    if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+        k == NK_ConstantPathOperatorWriteNode) {
+      nm = scg_const_name(nt, nt_ref(nt, m, "target"));
+      scoped = 1;
+    }
+    else if (nt_is_class_or_mod_kind(k)) {
+      int cp = nt_ref(nt, m, "constant_path");
+      nm = cp >= 0 ? scg_const_name(nt, cp) : NULL;
+      scoped = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode;
+    }
+    else if (k != NK_ConstantWriteNode && k != NK_ConstantOrWriteNode && k != NK_ConstantAndWriteNode &&
+             k != NK_ConstantOperatorWriteNode && k != NK_ConstantTargetNode) continue;
+    if (!nm || !sp_streq(nm, cname)) continue;
+    for (int p = parent[m]; p >= 0 && !scoped; p = parent[p])
+      scoped = class_def_opens_frame(nt, p) || nt_kind(nt, p) == NK_SingletonClassNode;
+    if (scoped) return 0;
+  }
+  return 1;
+}
+
 static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, int depth);
 static int scg_body_defines(const NodeTable *nt, int cls, const char *cname) {
   return scg_stmts_define(nt, class_def_body(nt, cls), cname, 0);
@@ -52575,6 +52739,10 @@ int desugar_self_const_get(Compiler *c) {
     const char *on = scg_const_name(nt, nt_ref(nt, owner, "constant_path"));
     int of_object = cpath && class_def_is_class(nt, owner) && on && sp_streq(on, "Object");
     if (of_object) snprintf(mname, sizeof mname, "__spinel_cgo_%s", cname);
+    if (of_object && scg_held_nowhere(c, nt, parent, cname, n0)) {
+      snprintf(mname, sizeof mname, "__spinel_cgn_%s", cname);
+      snprintf(dname, sizeof dname, "__spinel_cdn_%s", cname);
+    }
     /* every class body that defines the name */
     int others = 0;
     for (int m = 0; m < n0; m++) {

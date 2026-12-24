@@ -1661,11 +1661,12 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
    from, or of the singleton class of from for a class method (single). */
 static int fx_entry_of(const FxEntry *e, const FxClass *from, int single);
 
-/* The hook (included, extended, prepended) of the module m: its own singleton
-   method, or for an instance of a Module subclass one of its class. */
+/* The hook (included, extended, prepended) of the module m: a singleton
+   method of its own or of a module that it extends, or one of its class. */
+static FxMethod *fx_module_method(FxClass *c, sp_sym sym, int *undef);
 static FxMethod *fx_module_hook(FxClass *m, const char *name) {
-  sp_sym s = sp_sym_intern(name);
-  return m->mod_class ? fx_find_smethod(m, s) : fx_table_get(&m->smethods, s);
+  int undef;
+  return fx_module_method(m, sp_sym_intern(name), &undef);
 }
 
 static int fx_entry_of(const FxEntry *e, const FxClass *from, int single) {

@@ -35500,8 +35500,12 @@ int fold_static_is_a(Compiler *c) {
       if (typed && fold_case_when_classes(c, id, &blocks)) changed = 1;
       continue;
     }
-    if (!nt_is_cond_kind(k)) continue;
-    int pred = nt_ref(nt, id, "predicate");
+    /* `v.is_a?(K) && rhs` whose test is decided no, and `|| rhs` decided
+       yes: rhs never runs, and is read as the literal the whole answers (a
+       guard `in x if x.is_a?(Integer) && x > 0` on an Array subject) */
+    int andor = k == NK_AndNode || k == NK_OrNode;
+    if (!nt_is_cond_kind(k) && !andor) continue;
+    int pred = nt_ref(nt, id, andor ? "left" : "predicate");
     /* `if n` or `if nil.equal?(n)` on an optional parameter of a builtin
        clone whose one call site leaves it out: the parameter is its nil
        default, so the arm is decided. `min_by(n = nil)` and `tally(hash =
@@ -35509,7 +35513,7 @@ int fold_static_is_a(Compiler *c) {
        did `find(ifnone = nil)`, whose `ifnone.call` arm boxed the element
        it found. */
     Scope *ps = NULL;
-    int nil_ans = copy_omitted_nil_test(c, pred, copy_site, n0, &ps);
+    int nil_ans = andor ? -1 : copy_omitted_nil_test(c, pred, copy_site, n0, &ps);
     if (nil_ans >= 0) {
       if (k == NK_UnlessNode) nil_ans = !nil_ans;
       changed |= fold_if_arm(c, id, pred, nil_ans, ps, is_elsif, n0);
@@ -35546,6 +35550,16 @@ int fold_static_is_a(Compiler *c) {
       if (nno == capno) no_ary = sp_xrealloc(no_ary, sizeof *no_ary * (size_t)(capno = capno ? capno * 2 : 16));
       no_ary[nno].lv = lv;
       no_ary[nno++].t = t;
+    }
+    if (andor) {
+      int rhs = nt_ref(nt, id, "right");
+      if (rhs < 0 || ans != (k == NK_OrNode) || nt_kind(nt, rhs) == (ans ? NK_TrueNode : NK_FalseNode)) continue;
+      int lit = fwd_new_node_like(nt, rhs, ans ? "TrueNode" : "FalseNode");
+      if (lit < 0) break;
+      nt_subtree_blank(nt, rhs);
+      nt_node_set_ref(nt, id, "right", lit);
+      changed = 1;
+      continue;
     }
     if (k == NK_UnlessNode) ans = !ans;
     if (!fold_if_arm(c, id, pred, ans, s, is_elsif, n0)) break;

@@ -7631,9 +7631,10 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
      every setbyte on a NUL-prefixed buffer (e.g. Array.new(n, 0).pack("C*"))
      raise IndexError. */
   sp_int n = (sp_int)sp_str_byte_len(s);
+  sp_int i0 = i;
   if (i < 0) i += n;
   if (i < 0 || i >= n) {
-    sp_raise_cls("IndexError", sp_sprintf("index %lld out of string", (long long)i));
+    sp_raise_cls("IndexError", sp_sprintf("index %lld out of string", (long long)i0));
     return s;
   }
   {

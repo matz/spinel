@@ -6065,17 +6065,23 @@ static void lr_word_side_spelled(Compiler *c, const int *par, int n, int node, i
    body's extent as a method body's do? Not one with no body around (a class body at a file's top level, a block a
    class body hands a method that yields: the class body's statement it splices into stays its form). A copy no
    file's root reaches is in the body of the node it copies, as for lr_body_def. LR_RUN_CLASS for a class or module
-   body's, LR_RUN_METHOD for a method body's own, 0 for none. */
+   body's, LR_RUN_METHOD for a method body's own, 0 for none. A lambda or a block of a class body that the body
+   keeps to run later (lr_body_around, LR_LATE: `f = proc { attr_reader :a }; f.call`) is a body of its own there,
+   LR_RUN_METHOD, as a def in it is. */
 static int lr_in_body_run(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   const int *par = lr_par(c, 1);
   int n = c->lrec->n;
+  int late = node >= 0 && node < n && (c->lrec->bits[node] & LR_LATE) ? lr_body_around(nt, par, n, node) : -1, passed = 0;
+  if (late >= 0 && nt_kind(nt, late) != NK_LambdaNode && nt_kind(nt, late) != NK_BlockNode) late = -1;
   for (int depth = 0; node >= 0 && node < n && depth < 64; depth++) {
     int a = node;
     for (int p = par[a]; p >= 0 && p < n; a = p, p = par[p]) {
       NodeKind k = nt_kind(nt, p);
+      passed |= p == late;
       if (k == NK_DefNode) return LR_RUN_METHOD;
-      if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return lr_body_around(nt, par, n, p) >= 0 ? LR_RUN_CLASS : 0;
+      if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode)
+        return lr_body_around(nt, par, n, p) >= 0 ? LR_RUN_CLASS : passed ? LR_RUN_METHOD : 0;
       if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
         int call = par[p], wr = call < n ? par[call] : -1;
         if ((wr >= 0 && wr < n && (class_def_builder(nt, wr) == call || class_def_record(nt, wr) == call)) ||

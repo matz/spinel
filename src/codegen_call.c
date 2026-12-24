@@ -17251,7 +17251,7 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   if (ci < 0 || !cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
-  int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[ci])));
+  int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && cplan_class_value_private_answers(c, ci, qm, comp_class_is_module(c, &c->classes[ci])));
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool" : "");
   emit_class_cells_answer(c, &cs, els, b);
   return 1;

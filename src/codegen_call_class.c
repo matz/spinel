@@ -3071,6 +3071,62 @@ static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccesso
   else buf_printf(b, "_t%d_r; })", tcid);
 }
 
+/* An attr writer on a receiver of one known class, called with a splat
+   for its one value (`r.public_send(:x=, *args)`, and the arm a run-time
+   name's send makes of it): the splat gives its one element, boxed, after
+   the count check, as the boxed receiver's dispatch takes it. The caller
+   has opened a statement expression holding the receiver in _t<receiver>
+   (its text is self) and this closes it with the stored value. Answers 0
+   where arg is no splat. */
+int emit_attr_writer_splat_store(Compiler *c, int id, const HolderRef *h, int owner, int rc,
+                                 int receiver, const char *self, int arg, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || nt_kind(nt, arg) != NK_SplatNode) return 0;
+  int ex = nt_ref(nt, arg, "expression");
+  if (ex < 0) return 0;
+  int iv = h->idx;
+  const char *field = h->name, *base = field + 1;
+  TyKind slot = h->r.as_ty;
+  int tval = ++g_tmp, ta = ++g_tmp;
+  emit_gc_root_tmp(c, ty_object(rc), receiver, b);
+  buf_printf(b, " sp_RbVal _t%d = ({ sp_PolyArray *_t%d = sp_poly_to_poly_array(", tval, ta);
+  emit_boxed(c, ex, b);
+  buf_printf(b, "); sp_arity_check(_t%d->len, 1, 1, NULL); _t%d->data[0]; }); SP_GC_ROOT_RBVAL(_t%d); ",
+             ta, ta, tval);
+  emit_frozen_obj_guard(c, rc, self, b);
+  char mark_buf[300];
+  const char *mark = ivar_set_mark(c, owner, field, self, "->", mark_buf, sizeof mark_buf);
+  char ref[300]; snprintf(ref, sizeof ref, "_t%d->iv_%s", receiver, iv_c(base));
+  buf_printf(b, "%s = ", ref);
+  int nilbit = oint_kind(slot) && iv >= 0 && ivar_has_nilbit(c, owner, iv);
+  if (nilbit) {
+    char pfx[40], ot[80];
+    snprintf(pfx, sizeof pfx, "_t%d->", receiver);
+    snprintf(ot, sizeof ot, "%s(_t%d)", oint_unbox(slot), tval);
+    emit_ivar_text_nilbit(c, owner, iv, pfx, ot, b);
+  }
+  else if (slot == TY_POLY) buf_printf(b, "_t%d", tval);
+  else {
+    char vn[32]; snprintf(vn, sizeof vn, "_t%d", tval);
+    emit_unbox_repr(c, h->r, vn, b);
+  }
+  buf_puts(b, "; ");
+  if (mark) buf_printf(b, "%s ", mark);
+  Repr nr = repr_of(c, id);
+  if (nr.kind == RK_BOXED || nr.as_ty == TY_UNKNOWN) buf_printf(b, "_t%d", tval);
+  else if (nilbit && repr_opt_producer(c, id)) {
+    char bt[320]; char pfx[40];
+    snprintf(pfx, sizeof pfx, "_t%d->", receiver);
+    ivar_nilbit_test(c, owner, iv, pfx, bt, sizeof bt);
+    buf_printf(b, "((%s) ? %s : %s(%s))", bt, oint_nil(slot), oint_of(slot), ref);
+  }
+  else if (h->r.handle && nr.as_ty == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", ref);
+  else if (h->r.handle) emit_strbuf_node_read(c, id, ref, b);
+  else buf_puts(b, ref);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 /* The receiver and any operand that had to run before a frozen check
    are live throughout the store, including the assignment's result. */
 void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, int receiver,
@@ -3809,8 +3865,10 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           char _aself[32]; snprintf(_aself, sizeof _aself, "_t%d", _atmp);
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[_arc].c_name, _atmp); emit_expr(c, recv, b); buf_puts(b, "; ");
           ViewMark mark = view_mark();
-          emit_attr_store_pre(c, _arc, _aself, argc ? argv[0] : -1, _ah.r.as_ty, 1, b);
-          emit_attr_store_value(c, id, &_ah, owner, _atmp, _aself, argc, argv, b);
+          if (!(argc == 1 && emit_attr_writer_splat_store(c, id, &_ah, owner, _arc, _atmp, _aself, argv[0], b))) {
+            emit_attr_store_pre(c, _arc, _aself, argc ? argv[0] : -1, _ah.r.as_ty, 1, b);
+            emit_attr_store_value(c, id, &_ah, owner, _atmp, _aself, argc, argv, b);
+          }
           view_unwind(mark);
           return 1;
         }

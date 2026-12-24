@@ -17854,6 +17854,9 @@ int an_int_step_boxed(Compiler *c, int id, int infer) {
     if (t == TY_FLOAT) flt = 1;
     else if (an_rat_operand(c, sv[k], infer)) rat = 1;
     else if (t == TY_POLY) poly = 1;
+    /* (an object of the program's is compared, as CRuby's step compares
+       it, where the Integer loop took its to_int) */
+    else if (ty_is_object(t)) poly = 1;
   }
   /* Without a limit only the machine Integer pair stays Integer.
      The boxed walk converts a Rational or a wide stride to Float. */

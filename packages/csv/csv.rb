@@ -866,6 +866,17 @@ class CSV
     end
   end
 
+  READ_OPTIONS = [:nil_value, :empty_value].freeze
+  private_constant :READ_OPTIONS
+
+  # The options a reader's own keywords do not name, checked.
+  def self.read_options(opts) # :nodoc:
+    return opts if opts.empty?
+    unknown = opts.keys.reject { |k| READ_OPTIONS.include?(k) }
+    return opts if unknown.empty?
+    raise ArgumentError, "unknown keyword#{unknown.size > 1 ? "s" : ""}: #{unknown.map(&:inspect).join(", ")}"
+  end
+
   # The rows of a String, or of an IO read as they are asked for.
   def self.scanner_for(src, col_sep, quote_char, skip_blanks, liberal, bom = false)
     if src.nil? || src.is_a?(String) || !src.respond_to?(:read)
@@ -1040,7 +1051,10 @@ class CSV
     end
 
     # a nil spec converts nothing
-    def self.for(spec, for_headers = false)
+    def self.for(spec, for_headers = false, opts = {})
+      if !opts.empty? && (opts.key?(:nil_value) || opts.key?(:empty_value))
+        return new(spec, for_headers, nil_value: opts[:nil_value], empty_value: opts.fetch(:empty_value, ""))
+      end
       spec.nil? || spec == [] ? nil : new(spec, for_headers)
     end
 
@@ -1158,9 +1172,10 @@ class CSV
   end
 
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
-                 skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
-    conv = FieldsConverter.for(converters)
-    hconv = FieldsConverter.for(header_converters, true)
+                 skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
+                 **options)
+    conv = FieldsConverter.for(converters, false, read_options(options))
+    hconv = FieldsConverter.for(header_converters, true, options)
     src = (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen? ? str.dup : str
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
@@ -1201,9 +1216,10 @@ class CSV
   end
 
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
-                      skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
-    conv = FieldsConverter.for(converters)
-    hconv = FieldsConverter.for(header_converters, true)
+                      skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
+                 **options)
+    conv = FieldsConverter.for(converters, false, read_options(options))
+    hconv = FieldsConverter.for(header_converters, true, options)
     explicit = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
     scanner = scanner_for(str, col_sep, quote_char, skip_blanks, liberal_parsing)
@@ -1225,41 +1241,44 @@ class CSV
   end
 
   def self.read(path, col_sep: ",", quote_char: "\"", headers: false,
-                skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
+                skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
+                 **options)
     text = File.read(path)
     text = text.byteslice(3, text.bytesize - 3) if text.start_with?("\uFEFF")
     parse(text, col_sep: col_sep, quote_char: quote_char,
           headers: headers, skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
-          liberal_parsing: liberal_parsing)
+          liberal_parsing: liberal_parsing, **options)
   end
 
   def self.readlines(path, col_sep: ",", quote_char: "\"", headers: false,
-                     skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
+                     skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
+                 **options)
     read(path, col_sep: col_sep, quote_char: quote_char, headers: headers,
          skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
-         liberal_parsing: liberal_parsing)
+         liberal_parsing: liberal_parsing, **options)
   end
 
   def self.foreach(path, mode = "r", col_sep: ",", quote_char: "\"", headers: false,
-                   skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
+                   skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
+                 **options)
     unless block_given?
       return Enumerator.new do |y|
         foreach(path, mode, col_sep: col_sep, quote_char: quote_char, headers: headers, skip_blanks: skip_blanks,
                             converters: converters, header_converters: header_converters,
-                            liberal_parsing: liberal_parsing) { |row| y << row }
+                            liberal_parsing: liberal_parsing, **options) { |row| y << row }
       end
     end
     file = File.open(path, mode)
     begin
       col_sep = normalize_col_sep(col_sep)
       quote_char = normalize_quote_char(quote_char)
-      conv = FieldsConverter.for(converters)
-      hconv = FieldsConverter.for(header_converters, true)
+      conv = FieldsConverter.for(converters, false, read_options(options))
+      hconv = FieldsConverter.for(header_converters, true, options)
       hdrs = parse_header_list(headers, col_sep, quote_char)
       hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-      scanner = FileRowScanner.new(file, col_sep, quote_char, skip_blanks, liberal_parsing, bom: true)
+      scanner = scanner_for(file, col_sep, quote_char, skip_blanks, liberal_parsing, true)
       while (r = scanner.next_row)
         if want_hdrs
           hdrs = convert_row(r, hconv, nil, scanner.lineno)
@@ -1460,7 +1479,7 @@ class CSV
                 force_quotes: false, quote_empty: true, headers: false,
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                 liberal_parsing: false, write_converters: nil,
-                 write_nil_value: nil, write_empty_value: "")
+                 write_nil_value: nil, write_empty_value: "", **options)
     file = File.open(path, mode)
     begin
       csv = new(file, col_sep: col_sep, quote_char: quote_char,
@@ -1468,7 +1487,7 @@ class CSV
                 headers: headers, write_headers: write_headers,
                 skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
                 liberal_parsing: liberal_parsing, write_converters: write_converters,
-                write_nil_value: write_nil_value, write_empty_value: write_empty_value)
+                write_nil_value: write_nil_value, write_empty_value: write_empty_value, **options)
       csv.skip_bom
     rescue ::Exception
       file.close
@@ -1490,7 +1509,7 @@ class CSV
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                  liberal_parsing: false, write_converters: nil,
-                 write_nil_value: nil, write_empty_value: "")
+                 write_nil_value: nil, write_empty_value: "", **options)
     raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     if data.is_a?(String)
       @string = data
@@ -1513,7 +1532,7 @@ class CSV
     @force_quotes = force_quotes
     @quote_empty = quote_empty
     @write_headers = write_headers
-    hconv = FieldsConverter.for(header_converters, true)
+    hconv = FieldsConverter.for(header_converters, true, CSV.read_options(options))
     @infer_headers = false
     if headers.is_a?(String)
       parsed = CSV.parse_line(headers, col_sep: col_sep, quote_char: quote_char)
@@ -1540,8 +1559,10 @@ class CSV
       @infer_headers = (headers == true || headers == :first_row)
     end
     @skip_blanks = skip_blanks
-    @converters = FieldsConverter.new(converters)
-    @header_converters = FieldsConverter.new(header_converters, true)
+    options = CSV.read_options(options)
+    @converters = FieldsConverter.new(converters, nil_value: options[:nil_value],
+                                                  empty_value: options.fetch(:empty_value, ""))
+    @header_converters = hconv || FieldsConverter.new(nil, true)
     @pos = 0
     @header_state = nil
     @write_lineno = nil

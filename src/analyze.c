@@ -12149,6 +12149,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
          blockless lane keeps the builtin's Enumerator) */
       enum_send_copy_take(nt, bcall);
       enum_send_copy_take_own(nt, call);
+      /* (a wrapper written after the transform lowerings: its block form of
+         transform_values! lowers once its receiver is typed,
+         desugar_transform_wait) */
+      if (sp_streq(sym, "transform_values!")) nt_node_set_int(nt, bcall, "tf_wait", 1);
       int pred = ast_lvar_read(nt, "__bam_b");
       int ts = ast_stmts(nt, &bcall, 1), es = ast_stmts(nt, &call, 1);
       int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");

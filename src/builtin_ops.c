@@ -443,6 +443,8 @@ static const BuiltinOp bop_rows[] = {
     "sp_enum_sum_start($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_step", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_step($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__enum_pair_chk", 1, 1, BF_NONE, TY_VOID, BOPE_TEMPLATE,
+    "sp_to_h_pair_chk($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_result", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_result($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_sum_walk", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
@@ -1462,8 +1464,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_OBJ_RANGE, "==", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_eq(_t$T, $e0); })", BOP_K(TY_OBJ_RANGE) },
   { TY_OBJ_RANGE, "==", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; (sp_bool)(_a$T.tag == SP_TAG_OBJ && _a$T.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eq(_t$T, (sp_ObjRange *)_a$T.v.p)); })", BOP_K(TY_POLY) },
   { TY_OBJ_RANGE, "==", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($e0), (sp_bool)0)", 0 },
-  { TY_OBJ_RANGE, "eql?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_eq(_t$T, $e0); })", BOP_K(TY_OBJ_RANGE) },
-  { TY_OBJ_RANGE, "eql?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; (sp_bool)(_a$T.tag == SP_TAG_OBJ && _a$T.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eq(_t$T, (sp_ObjRange *)_a$T.v.p)); })", BOP_K(TY_POLY) },
+  { TY_OBJ_RANGE, "eql?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_eql(_t$T, $e0); })", BOP_K(TY_OBJ_RANGE) },
+  { TY_OBJ_RANGE, "eql?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; (sp_bool)(_a$T.tag == SP_TAG_OBJ && _a$T.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eql(_t$T, (sp_ObjRange *)_a$T.v.p)); })", BOP_K(TY_POLY) },
   { TY_OBJ_RANGE, "eql?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($e0), (sp_bool)0)", 0 },
   { TY_OBJ_RANGE, "equal?", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; (sp_bool)(_a$T.tag == SP_TAG_OBJ && _a$T.v.p == (void *)_t$T); })", 0 },
   { TY_OBJ_RANGE, "to_s", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_orange_to_s($r)", 0 },
@@ -1659,6 +1661,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT_RANGE, "eql?",         1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },
   { TY_FLOAT_RANGE, "to_s",         0,   0, BF_ANY,  TY_STRING,      BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_inspect(_t$T); })", 0 },
   { TY_FLOAT_RANGE, "inspect",      0,   0, BF_ANY,  TY_STRING,      BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_inspect(_t$T); })", 0 },
+  /* (a boxed step: a value no number is the failed coerce, sp_poly_step_to_f) */
+  { TY_FLOAT_RANGE, "step",         1,   1, BF_NONE, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_float _st$T = sp_poly_step_to_f($b0); sp_range_step_beg_chk(_t$T.omitted & SP_FRANGE_NO_BEGIN, 1); sp_FloatArray_from_step(_t$T.first, _t$T.last, _st$T, _t$T.excl); })", BOP_K(TY_POLY) },
   { TY_FLOAT_RANGE, "step",         1,   1, BF_NONE, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_float _st$T = $f0; sp_range_step_beg_chk(_t$T.omitted & SP_FRANGE_NO_BEGIN, 1); sp_FloatArray_from_step(_t$T.first, _t$T.last, _st$T, _t$T.excl); })", 0 },
   { TY_FLOAT_RANGE, "step",         0,   0, BF_NONE, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_float _st$T = SP_FLT(1.0); sp_range_step_beg_chk(_t$T.omitted & SP_FRANGE_NO_BEGIN, 1); sp_FloatArray_from_step(_t$T.first, _t$T.last, _st$T, _t$T.excl); })", 0 },  /* no argument: a step of 1 */
   { TY_FLOAT_RANGE, "class",        0,   0, BF_ANY,  TY_CLASS,       BOPE_CLASS_VALUE, "Range" },

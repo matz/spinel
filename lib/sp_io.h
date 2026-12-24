@@ -488,7 +488,7 @@ sp_File *sp_sock_udp_new(sp_int family);
 const char *sp_sock_gethostname(void);
 sp_int sp_sock_named_const(const char *name, sp_int is_family);
 sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family);
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype);
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl);
 const char *sp_sock_getaddress(const char *host);
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer);
 const char *sp_sock_getname(sp_File *f, sp_int peer);
@@ -536,6 +536,16 @@ const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
 const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags);
 sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags);
+/* #recvfrom_nonblock: the pair, nil at a stream's end, or nil with *wait set
+   for :wait_readable (exc 0) */
+void sp_sock_recvfrom_nb_require(sp_File *f);
+sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
+/* #recvmsg and #sendmsg, and their _nonblock forms (lib/sp_io.c) */
+void sp_sock_msg_require(sp_File *f, const char *m);
+sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl,
+                         sp_bool nonblock, sp_bool exc, sp_bool *wait);
+sp_int sp_sock_sendmsg(sp_File *f, const char *data, sp_int flags, const char *sa,
+                       sp_bool nonblock, sp_bool exc, sp_bool *wait);
 sp_int sp_sock_optval(sp_RbVal v);
 sp_int sp_sock_level_arg(sp_RbVal v);
 sp_int sp_sock_shutdown_arg(sp_RbVal v);

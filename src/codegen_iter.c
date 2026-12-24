@@ -7515,7 +7515,10 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
   }
   if (repr_of(c, recv).kind == RK_BOXED) {
     emit_indent(b, indent);
-    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) sp_raise_poly_nomethod(\"zip\", _t%d);\n", tr, tr, tr);
+    /* (any other receiver walks the elements its #each yields, a Hash its
+       pairs: sp_poly_enum_recv_arr raises the NoMethodError for one that
+       has none) */
+    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", tr, tr, tr, tr);
   }
   /* Operands are captured before yielding. The receiver is read again
      per row, so the block can change its later elements. */
@@ -7745,7 +7748,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         hoist_loop_recv_as(c, arg_poly ? TY_POLY : a0t, &ob, b, indent,
                            !arg_poly && !hcv_node_stable(c, body, block, zargv[0]));
         emit_indent(b, indent);
-        buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) sp_raise_poly_nomethod(\"zip\", _t%d);\n", trz, trz, trz);
+        buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", trz, trz, trz, trz);
       }
       else {
         if (arg_poly) emit_boxed(c, zargv[0], &ob); else emit_expr(c, zargv[0], &ob);
@@ -8690,12 +8693,22 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    its guard, so the desugar saw a boxed receiver and kept the `&f`) is
    taken too, and the driver's emitters raise for a nil the desugar's own
    test left (emit_fwd_proc_nil_check). */
+static int self_method_object(Compiler *c, int ex) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, ex) != NK_CallNode || nt_ref(nt, ex, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, ex, "name");
+  int recv = nt_ref(nt, ex, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, ex, &argc);
+  return nm && sp_streq(nm, "method") && !an_user_defines_method(c, "method") && argc == 1 && nt_kind(nt, argv[0]) == NK_SymbolNode &&
+         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
+}
 static int fwd_block_typed_callable(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
-  /* (only a read: the driver evaluates its callable before the receiver) */
+  /* (only a read, or self's own `method(:m)`: the driver evaluates its callable before the receiver) */
   if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
-      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode))
+      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode &&
+       !self_method_object(c, ex)))
     return 0;
   Repr xr = repr_of(c, ex);
   return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;   /* (a boxed one is converted as it is for a boxed receiver) */

@@ -132,6 +132,15 @@ module StringIOPackage
   native_share "new",      [:string, :string], "keeps",   "sp_StringIO_new_hm"
   native_share "string",   [],                 "answers", "sp_StringIO_string_h"
   native_share "string=",  [:string],          "keeps",   "sp_StringIO_set_string_h"
+  # kind "nil": a constructor's nil String makes a StringIO that holds
+  # none, as CRuby's StringIO.new(nil), and a method answers nil while it
+  # holds none. A program that can make one (a nil String handed to a
+  # constructor, or an object a `StringIO.open` block lets out, which holds
+  # none once the block ends: __open_none, by `__attach(nil)`) reads those answers as values
+  # that may be nil; another reads them as it did.
+  native_share "new",      "nil"
+  native_share "string",   "nil"
+  native_share "read",     "nil"
 end
 
 # StringIO.open: sugar over .new -- plain Ruby, no compiler knowledge needed.
@@ -161,12 +170,31 @@ class StringIO
     end
     return io unless block_given?
     # the block's value, and the io closed after it, as CRuby's (whose
-    # #string then answers nil: here it keeps the String, which keeps
-    # #string a String for every caller)
+    # #string then answers nil: a block that lets the io out runs in
+    # __open_none, which drops the String; here nothing reads it after)
     begin
       yield io
     ensure
       io.close unless io.closed?
+    end
+  end
+
+  # StringIO.open where the block lets the object out (the compiler calls
+  # this one there): once the block ends it holds no String, as CRuby's
+  def self.__open_none(init = nil, mode = nil)
+    io = if mode
+      StringIO.new(init, mode)
+    elsif init
+      StringIO.new(init)
+    else
+      StringIO.new
+    end
+    return io unless block_given?
+    begin
+      yield io
+    ensure
+      io.close unless io.closed?
+      io.__attach(nil)   # (attached to no core's String: it holds none from now on)
     end
   end
 

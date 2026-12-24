@@ -1217,6 +1217,12 @@ typedef struct {
   /* a native class whose binding declares that its object
      keeps a String (`native_share ... "keeps"`): its objects are holders */
   int native_share_keeps;
+  /* (a native class some binding of which is `native_share ... "nil"`) the
+     program can make one that holds no String: a constructor is handed a
+     nil String (native_none, the nil fact's, analyze_nil.c), or an object
+     a block of its `open` lets out runs `__open_none` (native_none_open,
+     desugar_native_open_none). The "nil" bindings' answers may be nil. */
+  int native_none, native_none_open;
   /* An Array subclass (#7449): its instances ARE Arrays -- the struct starts
      with the Array by value, so a pointer to one is a pointer to its Array --
      and Array's methods dispatch on them. ary_root is the class right below
@@ -1419,7 +1425,7 @@ typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_s
                                        own calls, so it does not refuse an offload declared outside the packages */
 } FfiCallback;
 typedef struct { char *name; char *spec; } FfiField;                 /* one ffi_struct member */
-typedef struct { char *mod; char *name; FfiField *fields; int nfields; } FfiStruct; /* ffi_struct */
+typedef struct { char *mod; char *name; FfiField *fields; int nfields; char *header; } FfiStruct; /* ffi_struct */
 /* ffi_struct method dispatch (see ffi_struct_method, declared below Compiler). */
 enum { FFI_SM_NONE = 0, FFI_SM_NEW, FFI_SM_GET, FFI_SM_SET };
 typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib names, or "" */
@@ -1479,7 +1485,9 @@ typedef struct {
 enum {
   NSH_KEEPS   = 1,   /* a constructor: the object keeps its first String
                         argument, or with none a String of its own */
-  NSH_ANSWERS = 2    /* answers the String the object keeps */
+  NSH_ANSWERS = 2,   /* answers the String the object keeps */
+  NSH_NONE    = 4    /* a constructor: a nil String makes an object that holds
+                        none; a method: answers nil while it holds none */
 };
 /* Whether a binding accepts a call of argc positional arguments. */
 static inline int native_takes(const NativeMethod *m, int argc) {
@@ -1592,8 +1600,14 @@ typedef struct {
     const char **names;
     int n, built;
   } cvar_unset;   /* the class variables no body statement sets (codegen_util.c, cvar_surely_set) */
+  struct {
+    const char **names;
+    int n, built;
+  } cvar_written;   /* the class variable names a Symbol is written of (codegen_util.c, emit_cvar_name_error_given) */
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
+  void *both_names;   /* the names defined in a builtin class or a module and in Object or Kernel too (root_name_both) */
+  struct RootKinds *root_kinds; int nroot_kinds, croot_kinds;   /* per name, the kinds of value a split default gives the root method (root_kinds_at) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */
   unsigned long long (*cls_bk_sub)[CLS_BK_WORDS]; unsigned char *cls_bk_sub_ok;   /* per builtin class, the mask of it and the classes below it, made on first ask (cls_bk_subtree) */
   int range_unheld; /* while the arguments of a call on a receiver of no known
@@ -2493,6 +2507,7 @@ typedef struct {
      pass-level mode flags). */
   struct {
     int final_bind_pass;
+    int bam_open_recv_boxed;   /* converged: a Method's receiver no round typed is the boxed value codegen reads (desugar_builtin_method_obj) */
     /* Set for the one pass that decides, on the settled types, the container
        seeds a box reached while the fixpoint ran: a parameter's, a return's and
        an ivar's (LocalVar.rbs_box_held, Scope.ret_rbs_box_held,
@@ -2503,6 +2518,7 @@ typedef struct {
     unsigned long pbs_nt_edits;
     int infer_ignore_brk;
     int ret_no_new_poly;
+    int nil_bignum_boxed;   /* a Bignum slot was boxed for a nil: a Bignum return over it boxes too */
     int ivn_entries_hold;
     int vsite_hold;
     int vsite_hold_ready;
@@ -3499,6 +3515,7 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
    its builtin `new` hands the arguments to the program's initialize. */
 int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
+void root_kinds_free(Compiler *c);   /* codegen_call.c: the memo of the kinds of value a split default gives the root method */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
@@ -3989,6 +4006,7 @@ static inline int comp_ty_value_obj(const Compiler *c, TyKind t) {
 /* 1 for a call that hands out one ELEMENT of a container (see compiler.c). */
 int container_elem_read_p(const NodeTable *nt, int id);
 const char *poly_enum_op_for(const char *name);
+int enum_proc_blockless_enum(const char *name);
 int poly_blk_prearm_name(const char *name);
 /* 1 for an Array iterator outside the poly surface that a poly dispatch's
    default arm serves by re-entering the builtin call with the block, given

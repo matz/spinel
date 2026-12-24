@@ -1846,6 +1846,8 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
      nowhere: emit_unresolved_coerced writes the call's raise for the temp's
      type) */
   int vunk = vt == TY_UNKNOWN;
+  /* (a literal nil: the writer takes nil and the node answers it, not the 0 of the slot standing in) */
+  int vnil = nt_kind(nt, nt_paren_single(nt, v)) == NK_NilNode;
   /* TY_NIL joins them: emit_ctype spells it `void`, so a literal nil on the
      right declared a void temp. nil is a value here (`u.g ||= nil` is nil in
      CRuby), and the slot that has to hold it is the poly one. */
@@ -2009,6 +2011,7 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
       /* a writer whose parameter can be nil takes the oint: the plain value
          lifted (`self.count ||= 0` on an Integer? writer) */
       if (vo) buf_puts(b, sw);
+      else if (vnil && pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "((void)%s, %s)", sw, oint_nil(vt));
       else if (pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "%s(%s)", oint_of(vt), sw);
       else emit_text_conversion(c, v, repr_rendered(c, vt, vt_h), repr_rendered(c, pt, pvr.handle), CO_HOLD, sw, "a conditional attribute writer's argument", b);
     }
@@ -2045,6 +2048,10 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
       else if (want == TY_POLY) buf_printf(b, "%s(%s)", oint_box(vt), sw);
       else buf_printf(b, "%s(%s)", oint_arg(vt), sw);
       buf_puts(b, "; }); })");
+      return 1;
+    }
+    if (vnil && (wo || want == TY_POLY)) {
+      buf_printf(b, "((void)%s, %s); }); })", sw, wo ? oint_nil(want) : "sp_box_nil()");
       return 1;
     }
     if (wo) buf_printf(b, "%s(", oint_of(want));
@@ -5598,10 +5605,10 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
           else if (ir.kind == RK_BOXED)
             /* `*poly`: whether it holds an array is only known at runtime, so
                splice one level if it is an array, drop nil, else push as-is
-               (CRuby splat semantics). A Hash, a Range and an Enumerator go
+               (CRuby splat semantics). A Hash, a Range (a Float one raises, as its to_a does) and an Enumerator go
                through sp_splat_to_array for their pairs, members or items, and
                so does a program object when a class defines #to_a. */
-            buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_sv.cls_id) || _sv.cls_id == SP_BUILTIN_RANGE || _sv.cls_id == SP_BUILTIN_STR_RANGE || _sv.cls_id == SP_BUILTIN_ENUMERATOR || _sv.cls_id == SP_BUILTIN_MATCHDATA || _sv.cls_id == SP_BUILTIN_TIME%s || ((_sv.cls_id == SP_BUILTIN_OBJECT || _sv.cls_id == SP_BUILTIN_BASIC_OBJECT) && _sv.v.p && ((sp_Object *)_sv.v.p)->singleton_to_a))) _sv = sp_splat_to_array(_sv); if (!sp_poly_nil_p(_sv)) sp_PolyArray_flatten_into_n(_t%d, _sv, 1); }\n",
+            buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_sv.cls_id) || _sv.cls_id == SP_BUILTIN_RANGE || _sv.cls_id == SP_BUILTIN_STR_RANGE || _sv.cls_id == SP_BUILTIN_FLOAT_RANGE || _sv.cls_id == SP_BUILTIN_OBJ_RANGE || _sv.cls_id == SP_BUILTIN_ENUMERATOR || _sv.cls_id == SP_BUILTIN_MATCHDATA || _sv.cls_id == SP_BUILTIN_TIME%s || ((_sv.cls_id == SP_BUILTIN_OBJECT || _sv.cls_id == SP_BUILTIN_BASIC_OBJECT) && _sv.v.p && ((sp_Object *)_sv.v.p)->singleton_to_a))) _sv = sp_splat_to_array(_sv); if (!sp_poly_nil_p(_sv)) sp_PolyArray_flatten_into_n(_t%d, _sv, 1); }\n",
                        ep, obj_to_a_any(c, els[j], inner) ? " || _sv.cls_id >= 0" : "", t);
           /* (not pushed whole: `*md` is md.to_a, its match and its groups) */
           else if (it == TY_MATCHDATA) {

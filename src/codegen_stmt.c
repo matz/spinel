@@ -1982,13 +1982,37 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
     alloc = repr_of(c, argv[i]).as_ty != ty || operand_may_allocate(c, argv[i]);
   if (alloc) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
 }
+/* CRuby runs a call's arguments before a nil receiver raises: those that
+   run code, for the nil branch of mutator `id`'s receiver read, which raises
+   ahead of the arm that reads them. An interpolated pattern has run already,
+   in the prelude, where its Regexp is built. One nil branch does not open
+   another, so nested mutators do not emit their operands twice a level. */
+static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
+  static int inside;
+  /* (a case mapping's options guard ran them ahead of this read) */
+  if (inside || g_case_opts_node == id) return;
+  int argc = 0, runs = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (argc > 0 && nt_kind(c->nt, argv[0]) == NK_InterpolatedRegularExpressionNode) argv++, argc--;
+  for (int i = 0; i < argc; i++) runs = runs || order_runs_code(c, argv[i]);
+  if (!runs) return;
+  int mark = g_argov.n;
+  CgPre sv = cg_pre_enter(b, g_indent);
+  inside = 1;
+  emit_args_run(c, argv, argc);
+  inside = 0;
+  cg_pre_leave(sv);
+  view_unbind(mark);
+}
 /* A receiver evaluated here may have no other owner. The caller roots
    the result across allocating operands. After the read, only the nil
    branch can allocate. */
-static void emit_checked_str_receiver(const char *text, const char *name, Buf *b) {
+static void emit_checked_str_receiver(Compiler *c, int id, const char *text, Buf *b) {
   int t = ++g_tmp;
-  buf_printf(b, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
-             "sp_nil_recv_raise(\"%s\"); _t%d; })", t, text, t, name, t);
+  const char *name = nt_str(c->nt, id, "name");
+  buf_printf(b, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) { ", t, text, t);
+  emit_nil_recv_operands(c, id, b);
+  buf_printf(b, "sp_nil_recv_raise(\"%s\"); } _t%d; })", name ? name : "", t);
 }
 
 /* Resolve a held or computed receiver before rendering anything. An
@@ -2028,7 +2052,7 @@ static int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
   Buf hb = {0};
   if (bound >= 0) emit_argov_handle(bound, &hb);
   else emit_strbuf_handle_of(c, rp, &hb);
-  if (check) emit_checked_str_receiver(hb.p, name ? name : "", b);
+  if (check) emit_checked_str_receiver(c, id, hb.p, b);
   else buf_puts(b, hb.p);
   free(hb.p);
   return 1;
@@ -2045,7 +2069,7 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   Buf rb = {0};
   if (strbuf_slot_text(c, recv, &rb)) {
     int check = repr_of(c, recv).may_nil;
-    if (check) emit_checked_str_receiver(rb.p, nt_str(c->nt, id, "name"), out);
+    if (check) emit_checked_str_receiver(c, id, rb.p, out);
     else buf_puts(out, rb.p);
     free(rb.p);
     return check ? 2 : 1;
@@ -2056,7 +2080,7 @@ int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   if (!nt_safe_nav(c->nt, id) && one_str_elem_call(c, rp, TY_UNKNOWN)) {
     strh_elem_handle_text(c, rp, &rb);
     if (rb.p) {
-      emit_checked_str_receiver(rb.p, nt_str(c->nt, id, "name"), out);
+      emit_checked_str_receiver(c, id, rb.p, out);
       free(rb.p);
       return 2;
     }
@@ -9288,7 +9312,7 @@ static int emit_when_scalar_class(Compiler *c, int subj, TyKind pt, const char *
   }
   /* (another builtin's value is asked where it can be nil) */
   int null_nil = pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING;
-  if (null_nil && (subj < 0 || !class_test_null_nil(c, subj, pt))) return 0;
+  if (null_nil && pt != TY_BIGINT && (subj < 0 || !class_test_null_nil(c, subj, pt))) return 0;
   int yes = ty_matches_class(c, pt, cn, mod, 0);
   int nilyes = ty_matches_class(c, TY_NIL, cn, mod, 0);
   if (yes >= 0 && nil_class_test_asks(c, cn, mod, 0) && (!oint_kind(pt) || g_case_scrut_oint == t)) {
@@ -9354,6 +9378,18 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     else if (pt == TY_STRING) buf_printf(b, "(_t%d == NULL)", t);
     else buf_printf(b, "((void)_t%d, 0)", t);
     if (!literal_nil) buf_puts(b, ")");
+  }
+  else if (pt == TY_BIGINT && repr_of(c, cond).as_ty == TY_FLOAT && repr_of(c, cond).kind != RK_BOXED) {
+    buf_printf(b, "(_t%d && sp_bigint_cmp_f(_t%d, ", t, t);
+    emit_expr(c, cond, b);
+    buf_puts(b, ") == 0)");
+  }
+  /* a Bignum subject, whose value may be small, against an Integer: compared by value, never the pointer */
+  else if (pt == TY_BIGINT && !literal_nil && nt_kind(c->nt, cond) != NK_SplatNode && (repr_of(c, cond).big || repr_of(c, cond).as_ty == TY_INT) &&
+           repr_of(c, cond).kind != RK_BOXED) {
+    buf_printf(b, "(_t%d && sp_bigint_cmp(_t%d, ", t, t);
+    emit_bigint_operand_ext(c, cond, b);
+    buf_puts(b, ") == 0)");
   }
   else if (by_value && (nt_kind(c->nt, cond) == NK_TrueNode || nt_kind(c->nt, cond) == NK_FalseNode)) {
     buf_printf(b, "((void)_t%d, 0)", t);
@@ -23480,6 +23516,15 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
                function that reads no self runs where it stands. Another call is the singleton class's (a method of
                the program run with that self, a builtin of Module's, or CRuby's NameError), and no object stands for
                that class at run time */
+            int lv = 0;
+            if (snm && visibility_of_name(snm) && elab_word_singleton(c, stmts[k], &lv) >= 0 && lv == 1) {
+              /* (a word that takes a name the class side has no method of raises where it runs, as in a class body) */
+              Buf wb; memset(&wb, 0, sizeof wb);
+              if (emit_vis_word_absent(c, stmts[k], 1, &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+              else if (emit_vis_cell_write(c, stmts[k], &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+              free(wb.p);
+              continue;
+            }
             if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
                 class_eval_block(nt, stmts[k]) >= 0) {
               /* (a word on an inherited class method writes the cells a call before it tests: cplan_vis_cell_after) */
@@ -25262,7 +25307,9 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
     g_unsup.deferred_diags = dd1;
     /* the statement may be the value of a statement expression (the last
        one of a block spliced as a find's condition), so the raise keeps a
-       value of its type: void there does not compile */
+       value of its type: void there does not compile. A refused call has
+       no type, and a yield its block answers reads it boxed (the type the
+       block's other answers join to): it keeps a boxed nil */
     TyKind dt = repr_as_ty(c, st);
     /* (a boxed value, or a pointer, as well as a scalar: the raise answers its default) */
     /* (and a statement of no type, which a boxed slot takes: nil) */

@@ -243,6 +243,9 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
+/* Does a zero-argument boxed call's default arm split between the root method (cplan_root_default) and the builtin
+   default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
+int cplan_root_split0(Compiler *c, int id, TyKind ret);
 /* the most classes cplan_root_default lists ahead, the cap its callers pass */
 #define CPLAN_ROOT_AHEAD 16
 /* The method of the program's that p binds directly to a call on a builtin
@@ -913,6 +916,8 @@ int cplan_kernel_row(Compiler *c, int id, const char *name);
    reflection that answers an Array (ancestors, included_modules,
    subclasses: poly_class_reflect_arm) */
 int cplan_poly_reflect_array_arm(Compiler *c, int id);
+/* 1 when name is a reflection a boxed class value may answer (codegen_poly_plan.c) */
+int poly_is_cls_reflect_name(const char *name);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method, and
@@ -1000,6 +1005,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
 int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
+int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
@@ -3795,6 +3801,8 @@ int root_reopen_defines(Compiler *c, int id, const char *qm);
    (root_reopen_defines is 0 for every call where they do not) */
 int root_reopen_holds(Compiler *c, const char *qm);
 PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char *qm, CplanPresence *pr);   /* what class cls holds of qm where call id runs (the call plan: cplan_presence; the final tables alone for a super or no id) */
+int root_guard_classes(Compiler *c, const char *qm, const char **out);   /* the guard classes Object's marked method qm is for, into out (6 at most) */
+int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in a builtin class or a module and in Object, Kernel or BasicObject too: a boxed call of it keeps to the plain default */
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls);   /* may a value of builtin class bcls (NULL: a program object) call Object's method qm, which a guard class's reopening gave Object */
 int root_guard_marked(Compiler *c, const char *qm);   /* Object's method qm was moved from a guard class's reopening */
 int root_guard_hides(Compiler *c, int cid, const char *qm);   /* the name program class cid reaches is Object's method moved from a guard class: no instance of cid is a receiver of it */
@@ -4008,7 +4016,9 @@ int cplan_runs_before_def_node(Compiler *c, int id, int dn);
 /* Visibility decision helpers owned by call_plan (formerly in codegen_call.c). */
 int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
 int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *name);
-int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm);
+int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm, const char *cls);
+/* ...one whose values a boxed dispatch's key does not tell from the other builtins' (emit_poly_dispatch_key)? */
+int cplan_object_reopen_unkeyed_owns(Compiler *c, int id, int own, const char *vnm);
 int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class);
 int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const char *vnm, int any_class, int cls);
 

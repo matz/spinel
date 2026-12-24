@@ -311,4 +311,24 @@ class CGI
   def self.unescape_element(string, *elements)
     unescapeElement(string, *elements)
   end
+
+  # The functions as a mixin, which a class or a helper module includes to
+  # call them bare (`include CGI::Escape`).
+  module Escape
+    def escape(string) = CGI.escape(string)
+    def escapeURIComponent(string) = CGI.escapeURIComponent(string)
+    def escape_uri_component(string) = CGI.escape_uri_component(string)
+    def escapeHTML(string) = CGI.escapeHTML(string)
+    def escape_html(string) = CGI.escape_html(string)
+    def h(string) = CGI.h(string)
+    def unescapeHTML(string) = CGI.unescapeHTML(string)
+    def unescape_html(string) = CGI.unescape_html(string)
+    def unescape(string, encoding = Encoding::UTF_8) = CGI.unescape(string, encoding)
+    def unescapeURIComponent(string, encoding = Encoding::UTF_8) = CGI.unescapeURIComponent(string, encoding)
+    def unescape_uri_component(string, encoding = Encoding::UTF_8) = CGI.unescape_uri_component(string, encoding)
+    def escapeElement(string, *elements) = CGI.escapeElement(string, *elements)
+    def unescapeElement(string, *elements) = CGI.unescapeElement(string, *elements)
+    def escape_element(string, *elements) = CGI.escape_element(string, *elements)
+    def unescape_element(string, *elements) = CGI.unescape_element(string, *elements)
+  end
 end

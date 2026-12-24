@@ -1,0 +1,3 @@
+TypeError: backtrace must be an Array of String or an Array of Thread::Backtrace::Location
+TypeError: exception class/object expected
+TypeError: backtrace must be an Array of String or an Array of Thread::Backtrace::Location

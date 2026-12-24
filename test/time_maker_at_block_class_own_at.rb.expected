@@ -1,0 +1,3 @@
+["stamp1", "stamp21"]
+[String, Time]
+[Time, NoMethodError]

@@ -1,0 +1,4 @@
+[nil, 1]
+[true, false]
+[:nil, 1]
+[false, false, true, true, true]

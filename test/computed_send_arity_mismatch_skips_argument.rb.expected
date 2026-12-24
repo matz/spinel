@@ -1,0 +1,8 @@
+arg 3
+6
+arg 3
+A#bar: ArgumentError
+arg 3
+4
+arg 3
+B#bar: NoMethodError

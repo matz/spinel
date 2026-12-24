@@ -3463,6 +3463,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
               (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||
               cplan_nil(c, bd3[bn3 - 1]) == CN_ANSWER || cplan_nil(c, bd3[bn3 - 1]) == CN_PROGRAM ||
               output_tail_drops_block(c, bd3[bn3 - 1]))) ||
+            (!ty_is_nil_void_or_unknown(repr_as_ty(c, bd3[bn3 - 1])) && upl_call_site(c, bd3[bn3 - 1])) ||
             ivar_write_tail_marked(c, bd3[bn3 - 1]))) {
     /* a tail call answering its oint, read as the statement expression's
        value in the plain form: emitted as the value, not as a statement
@@ -3472,7 +3473,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
        same, its statement form being the guard around a call whose value is
        dropped, and so is a callable handed to the enumerable driver on a
        boxed receiver (`t { a.map(&pr) }`, iter_fwd_proc_to_driver) when the
-       callable is never nil */
+       callable is never nil; and a call that records its site for a
+       warn(uplevel:) below it, whose statement form is a C block */
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
     for (int k3 = 0; k3 < bn3 - 1; k3++) {
       if (rd_lbl && k3 == rd_head) buf_printf(b, "_redo_%d: ; ", rd_lbl);

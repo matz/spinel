@@ -8342,6 +8342,68 @@ const BuiltinOp *comp_super_kernel_row(Compiler *c, const Scope *s, const char *
   const BuiltinOp *op = uname ? bop_find(BOP_KERNEL, uname, comp_super_plain_argc(c, id, s), 0) : NULL;
   return op && !(op->flags & BOPF_INTERNAL) ? op : NULL;
 }
+/* May a super in a def of respond_to_missing? pass the two arguments respond_to? gives it? Not where a call of the
+   program passes another count, or where the program takes a Method of the name. Read once over the program's calls,
+   and again when nodes are added. */
+static int rtm_callers_pass_two(Compiler *c) {
+  static const NodeTable *at; static int count, answer;
+  const NodeTable *nt = c->nt;
+  if (at == nt && count == nt->count) return answer;
+  at = nt; count = nt->count;
+  int lo, hi;
+  answer = fwd_call_counts(nt, RESPOND_TO_MISSING_NAME, 0, &lo, &hi) && (lo > hi || (lo == 2 && hi == 2));
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!answer) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int an, maker = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      const char *lit = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (maker && lit && is_respond_to_missing_method(lit)) answer = 0;
+      if (i == 0) maker = str_in(nm, method_object_maker_names) || (is_send_family(nm) && lit && str_in(lit, method_object_maker_names));
+      if (i == 0 && str_in(nm, method_object_maker_names) && lit && is_respond_to_missing_method(lit)) answer = 0;
+    }
+  }
+  return answer;
+}
+/* May the subtree at n change the rest parameter named rest? Reading an element or a count does not. */
+static int rtm_may_change_rest(const NodeTable *nt, int n, const char *rest) {
+  NodeKind k = nt_kind(nt, n);
+  int skip = -1;
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, n, "receiver");
+    static const char *const reads[] = { "[]", "first", "last", "length", "size", "count", "empty?", "include?", "==", NULL };
+    const char *m = nt_str(nt, n, "name");
+    if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && m && str_in(m, reads) && nt_ref(nt, n, "block") < 0) skip = r;
+  }
+  else if (k != NK_RestParameterNode) {
+    const char *name = nt_str(nt, n, "name");
+    if (name && sp_streq(name, rest)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (ch >= 0 && ch != skip && rtm_may_change_rest(nt, ch, rest)) return 1;
+  return 0;
+}
+/* A bare super in a respond_to_missing? with a rest: its arguments are the name and include_all, which Kernel's
+   answers false. */
+int comp_super_rest_respond_to_missing(Compiler *c, const Scope *s, const char *uname, int id) {
+  const NodeTable *nt = c->nt;
+  if (!uname || !is_respond_to_missing_method(uname) || nt_kind(nt, id) != NK_ForwardingSuperNode) return 0;
+  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+  int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+  if (rest < 0 || nt_kind(nt, rest) != NK_RestParameterNode || nt_ref(nt, pn, "keyword_rest") >= 0) return 0;
+  int req = 0, posts = 0, kws = 0;
+  (void)nt_arr(nt, pn, "requireds", &req);
+  (void)nt_arr(nt, pn, "posts", &posts);
+  (void)nt_arr(nt, pn, "keywords", &kws);
+  if (req > 2 || posts || kws) return 0;
+  const char *rn = nt_str(nt, rest, "name");
+  int body = nt_ref(nt, s->def_node, "body");
+  if (rn && body >= 0 && rtm_may_change_rest(nt, body, rn)) return 0;
+  return rtm_callers_pass_two(c);
+}
 int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, int id) {
   if (!s || s->is_cmethod || !uname || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
   int kind = 0, nargs = 0, kernel = 0;
@@ -8364,6 +8426,7 @@ int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, in
     break;
   }
   int pargc = comp_super_plain_argc(c, id, s);
+  if (comp_super_rest_respond_to_missing(c, s, uname, id)) { kind = SUPER_OBJ_FALSE; kernel = any_core = 1; nargs = pargc; }
   /* (`def hash(...) = super` hands on the call's arguments, none for the ones a call of the program makes) */
   if ((kind == SUPER_OBJ_HASH || kind == SUPER_OBJ_DUP) && pargc < 0 && nt_kind(c->nt, id) == NK_ForwardingSuperNode &&
       s->def_node >= 0) {

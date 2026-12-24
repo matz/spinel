@@ -4518,6 +4518,12 @@ spinel: 1 refusal, nothing written
 == test/reject/respond_to_missing_forwarder_enumerated.rb [promote] rc=1
 spinel: test/reject/respond_to_missing_forwarder_enumerated.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
 spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_rest_changed_super.rb [default] rc=1
+spinel: test/reject/respond_to_missing_rest_changed_super.rb:10: unsupported condition (non-bool): node N (CallNode `respond_to_missing?`) recv=LocalVariableReadNode/ty1000 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_rest_changed_super.rb [promote] rc=1
+spinel: test/reject/respond_to_missing_rest_changed_super.rb:10: unsupported condition (non-bool): node N (CallNode `respond_to_missing?`) recv=LocalVariableReadNode/ty1000 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/retry_in_ensure.rb [default] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
 == test/reject/retry_in_ensure.rb [promote] rc=1

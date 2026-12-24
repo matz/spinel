@@ -26,3 +26,7 @@ begin
 rescue NoMethodError => e
   p e.class
 end
+
+# the keyword form: the mapping is the keywords' Hash, built once
+ys = [{ a: 1, b: 2 }, Box.new]
+ys.each { |v| p v.transform_keys(a: (puts "k"; :x)) }

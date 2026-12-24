@@ -3,3 +3,7 @@
 {y: 1}
 [:box, {a: :x, b: :y}]
 NoMethodError
+k
+{x: 1, b: 2}
+k
+[:box, {a: :x}]

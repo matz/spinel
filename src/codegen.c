@@ -6294,7 +6294,9 @@ static int g_fi_trunc;
 static void fi_collect_calls(Compiler *c, int body, int *out, int *n, int max, int depth);
 /* Anything in this subtree the emitter lowers through setjmp: a begin with
    a rescue or an ensure (a def's own rescue is one), a rescue modifier,
-   retry. */
+   retry, a call that pulls an Enumerator. A block counts as one, as in
+   fi_body_unforceable: catch, synchronize, loop and an Enumerator's walk
+   each wrap theirs. */
 static int fi_body_setjmp(Compiler *c, int id, int depth) {
   const NodeTable *nt = c->nt;
   if (id < 0) return 0;
@@ -6315,8 +6317,11 @@ static int fi_body_setjmp(Compiler *c, int id, int depth) {
       if (an_rescue_mod_elides_setjmp(c, id))
         return fi_body_setjmp(c, nt_ref(nt, id, "expression"), depth + 1);
       return 1;
-    case NK_RetryNode: case NK_EnsureNode:
+    case NK_RetryNode: case NK_EnsureNode: case NK_BlockNode:
       return 1;
+    case NK_CallNode:
+      if (fi_pulls_enumerator(c, id)) return 1;
+      break;
     default: break;
   }
   int nr = nt_num_refs(nt, id);
@@ -6334,11 +6339,14 @@ static void fi_callees(Compiler *c, int callnode, int *out, int *n, int max);
 /* A call to a yielding method is spliced where it stands (emit_inline_call_x),
    with or without a block: the callee's body becomes the caller's, so a
    rescue or an ensure there lowers through setjmp in the caller, and gcc
-   refuses always_inline on it (Net::HTTP#get, whose request has both). A
-   call whose callees cannot all be listed is taken as one. */
-static int fi_spliced_unforceable(Compiler *c, int body) {
-  enum { FI_SPL_CALLS = 256, FI_SPL_CALLEES = 32 };
+   refuses always_inline on it (Net::HTTP#get, whose request has both). The
+   callee's own calls are spliced with it. A call whose callees cannot all be
+   listed is taken as one. kept: per scope, 1 + the answer for a spliced one,
+   3 while it is asked. */
+static int fi_spliced_unforceable(Compiler *c, int body, unsigned char *kept, int depth) {
+  enum { FI_SPL_CALLS = 256, FI_SPL_CALLEES = 32, FI_SPL_DEPTH = 32 };
   int calls[FI_SPL_CALLS], cal[FI_SPL_CALLEES], nc = 0;
+  if (depth > FI_SPL_DEPTH) return 1;
   g_fi_trunc = 0;
   fi_collect_calls(c, body, calls, &nc, FI_SPL_CALLS, 0);
   if (g_fi_trunc) return 1;
@@ -6355,8 +6363,16 @@ static int fi_spliced_unforceable(Compiler *c, int body) {
         if (!m->name || m->is_cmethod || !m->yields || !sp_streq(m->name, "initialize")) continue;
         if (fi_body_setjmp(c, m->body, 0)) return 1;
       }
-    for (int j = 0; j < n2; j++)
-      if (c->scopes[cal[j]].yields && fi_body_setjmp(c, c->scopes[cal[j]].body, 0)) return 1;
+    for (int j = 0; j < n2; j++) {
+      int si = cal[j];
+      if (!c->scopes[si].yields) continue;
+      if (!kept[si]) {
+        kept[si] = 3;
+        kept[si] = (unsigned char)(1 + (fi_body_setjmp(c, c->scopes[si].body, 0) ||
+                                        fi_spliced_unforceable(c, c->scopes[si].body, kept, depth + 1)));
+      }
+      if (kept[si] == 2) return 1;
+    }
   }
   return 0;
 }
@@ -6782,7 +6798,8 @@ static void fi_build(Compiler *c) {
   if (!g_fi_state) { fi_memo_reset(0); return; }
   unsigned char *cand = (unsigned char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
   /* no state rather than an all-zero one, so the next ask builds again */
-  if (!cand) { free(g_fi_state); g_fi_state = NULL; fi_memo_reset(0); return; }
+  unsigned char *spliced = (unsigned char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  if (!cand || !spliced) { free(cand); free(spliced); free(g_fi_state); g_fi_state = NULL; fi_memo_reset(0); return; }
   int ncand = 0;
   for (int si = 0; si < c->nscopes; si++) {
     Scope *m = &c->scopes[si];
@@ -6797,7 +6814,7 @@ static void fi_build(Compiler *c) {
     if (!ok) continue;
     if (fi_body_unforceable(c, m->body, 0)) continue;
     if (fi_callee_defaults_unforceable(c, m->body)) continue;
-    if (fi_spliced_unforceable(c, m->body)) continue;
+    if (fi_spliced_unforceable(c, m->body, spliced, 0)) continue;
     if (fi_body_has_loop(c, m->body, 0)) continue;
     /* A default moved into a method of its own (#4900) calls back into the
        method whose default it is, and that call emits the default -- a call
@@ -6809,6 +6826,7 @@ static void fi_build(Compiler *c) {
     if (m->name && sp_streq(comp_scope_user_name(m), "to_s") && fi_body_interpolates_boxed(c, m->body, 0)) continue;
     cand[si] = 1; ncand++;
   }
+  free(spliced);
   /* A whole-program cycle search is O(candidates * edges); on a program with
      thousands of small methods that is not worth the compile time, and the
      hint alone still applies. */
@@ -20372,16 +20390,18 @@ static void emit_zsuper_param(Compiler *c, Scope *s, Scope *pm, const ZSuper *z,
 
 /* Can the bare super fill a parameter of pm from its default: one this
    method's like-named keyword, or its positional by the static layout, does
-   not supply? */
+   not supply? 2 where such a default may allocate. */
 static int zsuper_may_default(Compiler *c, Scope *s, Scope *pm, const ZSuper *z) {
+  int may = 0;
   for (int i = 0; i < pm->nparams; i++) {
     if (!pm->pdefault || pm->pdefault[i] < 0 || !pm->pnames[i]) continue;
     int kw = callee_param_is_declared_kwarg(c, pm, pm->pnames[i]);
     if (kw && callee_param_is_declared_kwarg(c, s, pm->pnames[i])) continue;
     if (!kw && z->gather < 0 && z->L.from[i] == ARG_NODE) continue;
-    return 1;
+    if (poly_arm_default_allocates(c, pm, i)) return 2;
+    may = 1;
   }
-  return 0;
+  return may;
 }
 
 static void emit_zsuper_params(Compiler *c, Scope *s, Scope *pm, const char *sep0, Buf *b, int ctor) {
@@ -20392,10 +20412,11 @@ static void emit_zsuper_params(Compiler *c, Scope *s, Scope *pm, const char *sep
      is (#4431): spelled at the super, it named this method's variable, of
      this method's type, which a parameter of the parent's type then boxed
      wrongly. */
-  /* A constructor allocates before initialize sees its arguments. Bind and
-     root defaults first so later allocations cannot collect their results. */
-  int pd = pm->nparams <= 64 && (ctor || default_refs_earlier_param(c, pm)) &&
-           zsuper_may_default(c, s, pm, &z);
+  /* A constructor allocates before initialize sees its arguments, and a
+     default that allocates collects what an earlier argument made. Bind and
+     root the parameters first so later allocations cannot collect them. */
+  int may = pm->nparams <= 64 ? zsuper_may_default(c, s, pm, &z) : 0;
+  int pd = may && (ctor || (may == 2 && pm->nparams > 1) || default_refs_earlier_param(c, pm));
   int uid = pd ? ++g_tmp : 0, ren_base = g_ren.n;
   for (int i = 0; i < pm->nparams; i++) {
     buf_puts(b, i == 0 ? sep0 : ", ");

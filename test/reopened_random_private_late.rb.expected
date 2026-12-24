@@ -1,0 +1,12 @@
+4
+4
+4
+:late
+:late
+private method 'bytes' called for an instance of Random
+private method 'bytes' called for an instance of Random
+private method 'rand' called for an instance of Random
+private method 'with_index' called for an instance of Enumerator
+private method 'each_with_index' called for an instance of Enumerator
+private method 'with_index' called for an instance of Enumerator
+:late

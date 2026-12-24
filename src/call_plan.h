@@ -527,6 +527,10 @@ struct IcCall *call_node_implied_names(Compiler *c, int id, struct IcCall *buf, 
    literal first argument (a send of a send unwound); *used is the number
    of arguments the sends took. NULL when that name is computed or absent. */
 const char *call_sent_name(const NodeTable *nt, int id, int *used);
+/* The method a reopened Random or Enumerator (rt) gives call id's receiver
+   ahead of the builtin: public, and surely defined when the call runs; -1
+   otherwise, where the call stays the builtin's arms' to answer. */
+int cplan_handle_reopen_mi(Compiler *c, int id, TyKind rt, const char *name);
 /* The visibility word call node id runs (private, module_function, private_class_method, ...): its own name, or a
    literal send's (`K.send(:private, :m)`, `public_send` only of the public class-method words), also once the
    lowering retargeted it (send_blind, vis_enforce); *skip the

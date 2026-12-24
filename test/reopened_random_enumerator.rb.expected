@@ -1,0 +1,18 @@
+:mine
+:copy
+"I"
+"bb"
+:mine
+"bbb"
+:mine
+:mine
+:mine
+[:wi, 0]
+[:wi, 1]
+:nx
+"E"
+[:wi, 0]
+[:wi, 2]
+[]
+"b"
+[]

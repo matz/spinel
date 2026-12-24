@@ -629,6 +629,7 @@ int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments
 
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
 int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
+int builtin_alias_answers_differ(const char *m, int lazy);   /* does a class of CRuby's tables other than Array answer m by a method of its own, not Enumerable's or Object's? lazy: ask Enumerator::Lazy too */
 int builtin_answering_classes_under(const char *m, const char *root, const char *base); /* some class does, and every one that does is base or below it */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
@@ -857,6 +858,8 @@ int builtin_method_lib_ok(const char *cls, const char *name, const char *feature
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
 int builtin_method_table_has(const char *cls);
+/* Is anc among builtin cls's ancestors in CRuby? 1 where the tables lack cls. */
+int builtin_class_below(const char *cls, const char *anc);
 /* The first name of the group of builtin cls's instance methods that CRuby's
    Method#== calls one method, name itself when it has no alias. */
 const char *builtin_method_canonical(const char *cls, const char *name);

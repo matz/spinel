@@ -31,6 +31,8 @@ src/analyze.c compute_reachable comp_method_in_chain a send's name, in every cla
 src/analyze_ie.c ie_class_value_target which classes answer the name
 src/analyze_ie.c ie_answered_below which classes below the caller's answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written
+src/analyze_desugar.c ena_boxed_differs whether a class has a method of an alias's old or new name
+src/analyze_desugar.c enum_name_alias_check whether the receiver's class has a method of an alias's old or new name
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze_ie.c ie_poly_self_classes which classes answer the name
 src/analyze.c mixin_call_guarded which classes answer the name

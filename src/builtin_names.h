@@ -844,6 +844,11 @@ typedef struct { const char *name; int module; unsigned flags; const char *const
    NoMethodError because of the answer needs it sure, and an unknown builtin
    is none. */
 int builtin_method_answers(const char *cls, const char *name, int certain);
+/* Does the row of builtin class cls's method `name` that names library `feature` (NULL: the core's) state where CRuby has
+   it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
+   check) */
+int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
 int builtin_method_table_has(const char *cls);

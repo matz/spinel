@@ -14709,6 +14709,17 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   return 1;
 }
 
+/* Does a block in the subtree at n take a parameter of name `nm`, which hides the method's own from its body? */
+static int dsend_mm_param_hidden(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return 0;
+  if (nt_is_param_kind(nt_kind(nt, n))) {
+    const char *pn = nt_str(nt, n, "name");
+    if (pn && sp_streq(pn, nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (dsend_mm_param_hidden(nt, ch, nm)) return 1;
+  return 0;
+}
 /* Is scope si a method_missing whose name is its first parameter, required (a default is a name no call hands it)
    and never assigned in its body (a bare super hands on what it holds)? */
 static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
@@ -14729,7 +14740,8 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
     const char *wn = key_name(c, id);
     if (wn && sp_streq(wn, vn)) return 0;
   }
-  return !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), vn, VW_LOCAL);
+  int body = nt_ref(nt, sc->def_node, "body");
+  return !subtree_writes_var(c, body, vn, VW_LOCAL) && !dsend_mm_param_hidden(nt, body, vn);
 }
 /* Is local read arg the name a method_missing is given (dsend_mm_scope_keeps_name)? */
 static int dsend_is_mm_name_param(Compiler *c, int arg) {
@@ -14765,7 +14777,8 @@ static int dsend_mm_own_block(Compiler *c, int id, int blk) {
   int x = nt_ref(nt, blk, "expression");
   if (!bp || !*bp || nt_kind(nt, x) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, x, "name"), bp)) return 0;
   /* (the whole body: a block in it may assign the parameter) */
-  return !subtree_writes_var(c, nt_ref(nt, c->scopes[si].def_node, "body"), bp, VW_LOCAL);
+  int body = nt_ref(nt, c->scopes[si].def_node, "body");
+  return !subtree_writes_var(c, body, bp, VW_LOCAL) && !dsend_mm_param_hidden(nt, body, bp);
 }
 static void dsend_mm_note_block(DsendMmBlocks *b, const char *name) {
   if (!anh_has(&b->with, name)) anh_add(&b->with, sp_xstrdup(name));

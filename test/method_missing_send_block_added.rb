@@ -42,3 +42,13 @@ p Swap.new(ts[ARGV.size]).other(4)
 p(Swap.new(ts[ARGV.size]).other(5) { |x| "given #{x}" })
 p Late.new(ts[ARGV.size]).wrapped(6)
 p Late.new(ts[ARGV.size]).wrapped(7)
+class Inner
+  def initialize(t) = @t = t
+  def method_missing(name, *args, &blk)
+    out = []
+    [proc { |x| "inner #{x}" }].each { |blk| out << @t.public_send(name, *args, &blk) }
+    out
+  end
+  def respond_to_missing?(n, p = false) = true
+end
+p Inner.new(ts[ARGV.size]).wrapped(8)

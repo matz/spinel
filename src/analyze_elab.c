@@ -32877,8 +32877,19 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
       g0 = i;
       for (g1 = i + 1; g1 < ne && sp_streq(r->hist[es[g1].h].name, h->name); g1++) ;
     }
-    if (es[i].cls_ent) continue;
     int nested = es[i].path[0] != 0;
+    if (es[i].cls_ent) {
+      /* a value written over a class the owner declares, where the write
+         cannot run (lr_over_write_runs), takes a slot of its own beside a
+         namesake */
+      if (nested && !lr_over_write_runs(c, h) &&
+          !(sp_streq(es[g0].path, es[i].path) && sp_streq(es[g1 - 1].path, es[i].path))) {
+        size_t len = (size_t)snprintf(NULL, 0, "__over_%d__%s", es[i].h, h->name) + 1;
+        es[i].key = sp_xmalloc(len);
+        snprintf(es[i].key, len, "__over_%d__%s", es[i].h, h->name);
+      }
+      continue;
+    }
     int collide = 0, sgc = 0;
     collide = !sp_streq(es[g0].path, es[i].path) || !sp_streq(es[g1 - 1].path, es[i].path);
     /* a singleton's constant beside its class's own of the leaf */
@@ -32925,6 +32936,7 @@ char **elab_const_key_map(Compiler *c) {
     const LrHist *h = &r->hist[es[i].h];
     for (int v = 0; es[i].key && v < h->n; v++) {
       int n = h->v[v].node, kn = n >= 0 ? lr_key_node(nt, n) : -1;
+      if (es[i].cls_ent && (n < 0 || lr_write_is_class(c, n))) continue;
       if (n >= 0 && n < nt->count && !m[n]) m[n] = sp_xstrdup(es[i].key);
       if (kn >= 0 && kn < nt->count && !m[kn]) m[kn] = sp_xstrdup(es[i].key);
     }
@@ -33073,7 +33085,7 @@ void elab_const_keys(Compiler *c) {
   r->cwown = sp_xcalloc((size_t)nt->count + 1, sizeof *r->cwown);
   r->nckey = ne; r->ncent = nt->count; r->ckey_gen++;
   for (int i = 0; i < ne; i++) {
-    if (!es[i].cls_ent && es[i].key) {
+    if (es[i].key) {
       r->ckey[i] = sp_xstrdup(es[i].key);
       r->cdiffers[i] = !sp_streq(es[i].key, r->hist[es[i].h].name);
     }
@@ -33096,7 +33108,7 @@ void elab_const_keys(Compiler *c) {
       if (kn >= 0 && kn < nt->count) r->cwown[kn] = own;
     }
     int ei = we ? we - 1 : rent[id] - 1;
-    if (ei < 0 || !r->ckey[ei]) continue;
+    if (ei < 0 || !r->ckey[ei] || (es[ei].cls_ent && lr_write_is_class(c, id))) continue;
     r->cent[id] = ei + 1;
     nt_const_id_set((NodeTable *)nt, id, ei);
     /* (and the node that carries a write's name: a path write's target) */
@@ -33114,6 +33126,10 @@ void elab_const_keys(Compiler *c) {
   free(es);
 }
 
+/* Is k the key of a value written over a class (lr_key_entities)? A read of
+   the name is the class's, so the lookups of value constants pass it by. */
+static int lr_over_class_key(const char *k) { return !strncmp(k, "__over_", 7); }
+
 /* Does a descendant of class cls write leaf `name` as its own value
    constant? A read of `self::NAME` from cls's class method then goes by
    the run-time class (const_get_recv_class_for, the switch of
@@ -33129,7 +33145,7 @@ int elab_const_descendant_writes(Compiler *c, int cls, const char *name) {
     /* (a value's write: one elab_const_keys keyed as a value entity) */
     for (int j = 0; h && j < h->n; j++) {
       int n = h->v[j].node, ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
-      if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return 1;
+      if (ei >= 0 && ei < r->nckey && r->ckey[ei] && !lr_over_class_key(r->ckey[ei])) return 1;
     }
   }
   return 0;
@@ -33138,7 +33154,7 @@ static const char *lr_const_value_key(const LoadRecord *r, const LrHist *h) {
   for (int j = 0; h && j < h->n; j++) {
     int n = h->v[j].node;
     int ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
-    if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return r->ckey[ei];
+    if (ei >= 0 && ei < r->nckey && r->ckey[ei] && !lr_over_class_key(r->ckey[ei])) return r->ckey[ei];
   }
   return NULL;
 }

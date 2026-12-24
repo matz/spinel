@@ -1,5 +1,6 @@
 # A method_missing that hands its super a block of its own makes every name
-# it is given one that comes with a block.
+# it is given one that comes with a block. One that assigns its block, in a
+# nested block too, sends what it assigned.
 class Target
   def wrapped(x) = block_given? ? yield(x) : "bare #{x}"
   def other(x) = block_given? ? yield(x) : "bare #{x}"

@@ -9782,6 +9782,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         int iv2 = comp_ivar_index(ci2, tiv[ti]);
         if (iv2 < 0) continue;
         TyKind tvt = (TyKind)vt;
+        /* (a boxed ivar handed out by its reader, `x.v << "s"`: its Arrays
+           take the value where they are built, as a push through `@v` does) */
+        if (ci2->ivar_types[iv2] == TY_POLY && is_push && !concat_scalar && push_widens_arrays(nt, id, (TyKind)vt))
+          changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, tcls[ti], tiv[ti], (TyKind)vt);
         if (is_push) {
           /* Only an ARRAY slot takes element evidence from a push: `q.push(1)`
              on a Queue attribute is not an array fill. The slot must say it is
@@ -20794,6 +20798,11 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     Scope *sc = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->rbs_seeded) return 0;
+    /* (a tap's block parameter is its receiver, `x.tap { |t| u = t }`) */
+    if (lv->is_block_param) {
+      int tr = tap_param_recv(c, v);
+      if (tr >= 0) return widen_boxed_array_sources(c, tr, elem, depth + 1);
+    }
     /* every read of the local walks the same: keyed by the local, not by
        the read, which a function of W writes copying one local into
        another reads W times */

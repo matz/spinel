@@ -101,6 +101,7 @@ static int int_needle_other_num(Compiler *c, TyKind rt, int node) {
   return r.kind != RK_BOXED && (r.as_ty == TY_FLOAT || r.as_ty == TY_BIGINT || r.big ||
                                 r.as_ty == TY_RATIONAL || r.as_ty == TY_COMPLEX);
 }
+static int needle_compares_boxed(Compiler *c, int node, TyKind ek);
 /* Integer Array#delete(v) as an sp_oint (nil for nothing deleted). A boxed
    needle, or a user object whose class compares, is compared by Ruby's ==
    where it is not an Integer (sp_IntArray_delete_eq): a whole Float or a
@@ -110,6 +111,15 @@ static void emit_int_array_delete(Compiler *c, const char *arr, int arg, int nil
   Repr ar = repr_of(c, arg);
   TyKind at = ar.as_ty;
   int other = int_needle_other_num(c, TY_INT_ARRAY, arg);
+  if (needle_compares_boxed(c, arg, TY_INT)) {
+    if (held) buf_printf(b, "sp_IntArray_delete_eq(%s, %s)", arr, held);
+    else {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, arg, b);
+      buf_printf(b, "; sp_IntArray_delete_eq(%s, _t%d); })", arr, tv);
+    }
+    return;
+  }
   if (held || ar.kind == RK_BOXED || at == TY_NIL || other || value_obj_compares(c, arg)) {
     /* a nil needle deletes the nil elements (the answer is nil either way).
        `held` is the needle already boxed in a temporary of the caller's,
@@ -451,10 +461,23 @@ static int value_kind_misses(Compiler *c, int node, TyKind ek) {
      cannot compares by identity */
   if (ty_is_object(t)) return ty_object_class(t) >= 0 && !value_obj_compares(c, node);
   if (ek == TY_INT && t == TY_BIGINT) return 1;  /* no sp_int equals a Bignum */
+  if (ek == TY_STRING && t != TY_VOID) return 1;  /* String#== asks only an operand with to_str */
   return t == TY_NIL || t == TY_BOOL || t == TY_INT || t == TY_BIGINT || t == TY_FLOAT ||
          t == TY_SYMBOL || t == TY_STRING || t == TY_RANGE ||
          t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME || t == TY_REGEX ||
          ty_is_array(t) || ty_is_hash(t);
+}
+
+/* 1 when a value of the node's static kind may be == to an element of the
+   number kind `ek` but has no place in its slot: a Float or a Rational among
+   Integers, or a kind value_kind_misses does not read (an exception, whose
+   class may define ==). It is compared boxed, by Ruby's ==: put in the slot,
+   2.5 was the Integer 2, and the others did not build. */
+static int needle_compares_boxed(Compiler *c, int node, TyKind ek) {
+  TyKind t = repr_as_ty(c, node);
+  if (!ty_is_int_or_float(ek) || repr_of(c, node).kind == RK_BOXED || t == ek || ty_is_untyped(t) ||
+      ty_is_nil_or_void(t) || ty_is_object(t) || (ek == TY_FLOAT && t == TY_INT)) return 0;
+  return !value_kind_misses(c, node, ek);
 }
 
 /* A null handle is a value in a String-valued Hash. */
@@ -2647,7 +2670,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     /* (and so is a number of another kind than an Integer array's element, which
        its sp_int slot would truncate: `[1, 2].count(1.5)`) */
     int cboxed = (catr.kind == RK_BOXED || cat == TY_NIL || obj_cmp || own_eqq ||
-                  int_needle_other_num(c, rt, argv[0]) ||
+                  int_needle_other_num(c, rt, argv[0]) || needle_compares_boxed(c, argv[0], ty_array_elem(rt)) ||
                   /* (or a Float array's: a Rational, a Bignum, a Complex) */
                   (rt == TY_FLOAT_ARRAY && (cat == TY_RATIONAL || cat == TY_BIGINT || catr.big || cat == TY_COMPLEX)));
     /* an Integer or Float needle is read as its oint: a nil one counts the
@@ -3053,7 +3076,8 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
     buf_puts(b, "); sp_box_nil(); })");
     return 1;
   }
-  if (rt == TY_FLOAT_ARRAY && (ty_is_untyped(a0))) {
+  const int nb = needle_compares_boxed(c, argv[0], ty_array_elem(rt));
+  if (rt == TY_FLOAT_ARRAY && (ty_is_untyped(a0) || nb)) {
     /* boxed needle: the tag-guarded helper compares Float and Integer
        tags and misses every other, where a to-f coercion made false hits */
     int ta = ++g_tmp, tv = ++g_tmp;
@@ -3065,7 +3089,7 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
     return 1;
   }
   int nother = int_needle_other_num(c, rt, argv[0]);
-  if (rt == TY_INT_ARRAY && (a0 == TY_POLY || nother || (a0 == TY_NIL && !nil_needle))) {
+  if (rt == TY_INT_ARRAY && (a0 == TY_POLY || nother || nb || (a0 == TY_NIL && !nil_needle))) {
     /* the Integer twin of the String arm below: only an Integer can be
        there, where unboxing the needle raised TypeError (#4835) */
     int ta = ++g_tmp, tv = ++g_tmp;
@@ -3075,7 +3099,7 @@ static int emit_typed_index_query(Compiler *c, int id, int recv, TyKind rt, cons
     /* a boxed nil finds the array's nil elements */
     if (elem_nil_sentinel(c, recv, rt))
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? sp_box_oint(sp_IntArray_index_nil(_t%d, %d)) : ", tv, ta, is_rindex_name(name) ? 1 : 0);
-    if (a0 == TY_POLY || nother) emit_typed_arr_scan(c, id, rt, ta, tv, 0, is_rindex_name(name), b);
+    if (a0 == TY_POLY || nother || nb) emit_typed_arr_scan(c, id, rt, ta, tv, 0, is_rindex_name(name), b);
     else buf_puts(b, "sp_box_nil()");
     buf_puts(b, "; })");
     return 1;
@@ -3619,7 +3643,8 @@ else {
     /* (a user object whose class compares goes boxed too: sp_FloatArray_delete_any
        compares an object by Ruby's ==) */
     int df_boxed = rt == TY_FLOAT_ARRAY && (ty_is_untyped(a0) || value_obj_compares(c, argv[0]) ||
-                                            a0 == TY_RATIONAL || a0 == TY_COMPLEX || a0 == TY_BIGINT);
+                                            a0 == TY_RATIONAL || a0 == TY_COMPLEX || a0 == TY_BIGINT ||
+                                            needle_compares_boxed(c, argv[0], TY_FLOAT));
     /* a user object whose class compares is deleted by its own == from an
        Integer or Float Array (sp_*Array_delete_eq). From a String Array it
        is not there unless it has #to_str: String#== asks nothing else of it.
@@ -3818,12 +3843,14 @@ else {
       a0 != TY_INT && a0 != TY_FLOAT && a0 != TY_UNKNOWN && a0 != TY_POLY) elem_mismatch = 1;
   /* ... except a number of another kind that == can still find: a Rational
      in either array (`[1, 2].include?(2r)` is true), a Bignum (a Float
-     one holds `2.0**70`), a Complex with a zero imaginary part.
+     one holds `2.0**70`), a Complex with a zero imaginary part, or a value
+     needle_compares_boxed names.
      Integer#== and Float#== compare those by value,
      so the needle goes boxed into the general Array's scan, which does --
      unless the program defines its own == there, which the scan skips. */
   int num_needle = argc == 1 && (ty_is_num_array(rt)) &&
-                   (a0 == TY_RATIONAL || a0 == TY_BIGINT || a0 == TY_COMPLEX) && !program_defines_num_eq(c, id, rt, a0);
+                   (a0 == TY_RATIONAL || a0 == TY_BIGINT || a0 == TY_COMPLEX || needle_compares_boxed(c, argv[0], ty_array_elem(rt))) &&
+                   !program_defines_num_eq(c, id, rt, a0);
   /* ... and a user object whose class defines ==: Integer#== and Float#==
      hand the compare to the object's own ==, which the same scan calls --
      unless the program redefines Integer#== or Float#== (refused below) */
@@ -3883,7 +3910,7 @@ else {
     { *out = 1; return 1; }
   }
   if ((is_membership_alias(name)) && argc == 1 && rt == TY_FLOAT_ARRAY &&
-      (ty_is_untyped(a0)) && elem_nil_sentinel(c, recv, rt)) {
+      (ty_is_untyped(a0) || needle_compares_boxed(c, argv[0], TY_FLOAT)) && elem_nil_sentinel(c, recv, rt)) {
     /* a boxed needle that may be nil: the tag-guarded index finds it,
        the receiver held across the needle as the arm below holds it */
     int ta = ++g_tmp, tv = ++g_tmp;
@@ -3924,7 +3951,7 @@ else {
     /* The same for an Integer array: a search for a value of another kind
        is a well-defined "not there" (false / no index), where unboxing the
        needle raised the conversion TypeError (#4835). */
-    int nother = int_needle_other_num(c, rt, argv[0]);
+    int nother = int_needle_other_num(c, rt, argv[0]) || (rt == TY_INT_ARRAY && needle_compares_boxed(c, argv[0], TY_INT));
     if (rt == TY_INT_ARRAY && (satr.kind == RK_BOXED || nother || (sat == TY_NIL && !nil_needle))) {
       int ta = ++g_tmp, tv = ++g_tmp;
       int isinc = sp_streq(fn, "include");
@@ -8013,10 +8040,11 @@ static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind 
   /* a boxed argument against a typed hash: compared boxed, pair by
      pair, so a value of another kind is simply not found; passed raw,
      the sp_RbVal reached a const char * parameter (#4939) */
-  if (!poly && (repr_of(c, arg).kind == RK_BOXED || vobj)) {
+  int nboxed = !poly && needle_compares_boxed(c, arg, hv);
+  if (!poly && (repr_of(c, arg).kind == RK_BOXED || vobj || nboxed)) {
     int th = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
     buf_puts(b, "({ "); th = hold_operand(c, recv, TY_POLY, 1, th, 1, " ", b);
-    ta = hold_operand(c, arg, TY_POLY, vobj, ta, 1, " ", b);   /* (a native object boxed) */
+    ta = hold_operand(c, arg, TY_POLY, vobj || nboxed, ta, 1, " ", b);   /* (a native object boxed) */
     if (g_cgp.prim_eq_open) {
       if (!recv_never_nil(c, recv)) buf_printf(b, "if (SP_UNLIKELY(_t%d.tag == SP_TAG_NIL)) sp_nil_recv(\"%s\"); ", th, name);
       buf_printf(b, "sp_open_hash_has_value(_t%d, _t%d); })", th, ta);

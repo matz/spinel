@@ -232,6 +232,9 @@ static void emit_object_reopen_responds(Compiler *c, int k, const char *bcls, Bu
 typedef struct { Compiler *c; int k; Buf *pb, *vb; } RtrNames;
 static void rtr_name(void *ud, const char *name) {
   const RtrNames *r = ud;
+  /* (a def only a method body no call reaches makes, `def setup = String.class_eval { def shout ... }`: no object
+     has it, as a literal respond_to? answers) */
+  if (cplan_method_never_defined(r->c, name)) return;
   emit_responds_name(r->c, r->k, name, r->pb, r->vb);
 }
 static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {

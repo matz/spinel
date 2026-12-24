@@ -35786,6 +35786,15 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
         return pi < an && !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
                index_gap_past_len(c, av[pi], k, depth + 1);
       } }
+    /* (a builtin's Array that a String or a Range spells out, `s.bytes`,
+       `(1..n).to_a`: its length is the receiver's, which nothing here
+       knows, so a literal index past 0 can miss it) */
+    if (rr >= 0 && nt_ref(nt, recv, "arguments") < 0 && cplan_user(c, recv).mi < 0) {
+      const char *bn = nt_str(nt, recv, "name");
+      static const char *const SPELL[] = { "bytes", "chars", "codepoints", "to_a", "entries", NULL };
+      TyKind rt = comp_ntype(c, rr);
+      if (bn && str_in(bn, SPELL) && (rt == TY_STRING || ty_is_range(rt))) return 1;
+    }
     /* (a reader: `def v = @v`) */
     if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
     int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);

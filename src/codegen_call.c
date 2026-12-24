@@ -5209,7 +5209,8 @@ static int dsend_kernel_fn_spelled(Compiler *c, int i, const char *nm) {
 /* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
    of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
    raises CRuby's ArgumentError rather than a NoMethodError for a private method (`obj.__send__(:load)`). Only the
-   functions kernel_fn_too_few holds that the program spells, at the send's count (none with a splat). */
+   functions kernel_fn_too_few holds that the program spells, at the send's count (none with a splat). Not for
+   a public_send, which reaches no private method. */
 static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b) {
   for (int a = 0; a < nargs; a++) {
     NodeKind ak = nt_kind(c->nt, args[a]);
@@ -5709,7 +5710,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     int trv = ++g_tmp;
     emit_root_boxed_node(c, recv, trv, " ", b);
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-    emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
+    if (!nt_name_is(nt, id, SYM_PUBLIC_SEND)) emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); } } _r%d; })", t, trv, t, t);
   }
   else {

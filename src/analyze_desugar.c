@@ -55727,7 +55727,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     nt_node_set_ref(nt, ifn, "subsequent", kel);
     int all[2] = { wr, ifn };
     int ost = ast_stmts(nt, all, 2);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    /* (a computed send's arm keeps the marks the dispatch finds it by) */
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", ost);
     comp_stamp_scope_from(c, base, id);
     changed = 1;

@@ -15138,6 +15138,23 @@ const char *builtin_scoped_const_name_at(int i) {
   while (AN_SCOPED_CONSTS[n].name) n++;
   return i >= 0 && i < n ? AN_SCOPED_CONSTS[i].name : NULL;
 }
+/* Does a builtin have a constant `nm` under a class or module: a scoped constant of the tables, or a class? */
+int builtin_name_under_scope(Compiler *c, const char *nm) {
+  (void)c;
+  if (is_cruby_scoped_const(nm) || encoding_const_name(nm) || process_rlimit_const(nm) || process_clock_const(nm)) return 1;
+  for (int i = 0; AN_SCOPED_CONSTS[i].name; i++)
+    if (sp_streq(nm, AN_SCOPED_CONSTS[i].name)) return 1;
+  for (int i = 0; process_platform_const_at(i); i++)
+    if (sp_streq(nm, process_platform_const_at(i))) return 1;
+  const BuiltinClass *br;
+  for (int i = 0; (br = builtin_class_at(i)); i++) {
+    const char *at = br->name ? strstr(br->name, "::") : NULL;
+    for (; at; at = strstr(at + 2, "::"))
+      if (sp_streq(at + 2, nm)) return 1;
+  }
+  return 0;
+}
+
 TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm) {
   if (!nm) return TY_UNKNOWN;
   if (par_id >= 0) {

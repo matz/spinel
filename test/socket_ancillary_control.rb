@@ -8,7 +8,7 @@ class Control
 end
 a, b = UNIXSocket.pair
 p a.sendmsg("one", 0, nil, Control.new(a))
-p a.sendmsg_nonblock("two!", 0, nil, Control.new(a), Control.new(b))
+p a.sendmsg_nonblock("two!", 0, nil, Control.new(a))
 rest = [0, nil, Control.new(b)]
 p a.sendmsg("three", *rest)
 begin

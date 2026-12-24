@@ -28,6 +28,10 @@
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
 #   as CRuby's does without #each_entry.
 module Zlib
+  # the versions of CRuby's extension and of the zlib whose output this makes
+  VERSION = "3.2.3"
+  ZLIB_VERSION = "1.3.1"
+
   MAX_WBITS = 15
 
   NO_COMPRESSION      = 0
@@ -45,6 +49,8 @@ module Zlib
   MAX_MEM_LEVEL = 9
   FILTERED      = 1
   HUFFMAN_ONLY  = 2
+  RLE           = 3
+  FIXED         = 4
   DEFAULT_STRATEGY = 0
 
   # ZStream#data_type: what zlib guesses the input is, from the first block
@@ -82,7 +88,20 @@ module Zlib
   end
 
   # the OS a gzip header names (CRuby's Zlib::OS_CODE on Unix)
+  OS_MSDOS = 0
+  OS_AMIGA = 1
+  OS_VMS = 2
   OS_UNIX = 3
+  OS_VMCMS = 4
+  OS_ATARI = 5
+  OS_OS2 = 6
+  OS_MACOS = 7
+  OS_ZSYSTEM = 8
+  OS_CPM = 9
+  OS_TOPS20 = 10
+  OS_WIN32 = 11
+  OS_QDOS = 12
+  OS_RISCOS = 13
   OS_UNKNOWN = 0xff
   OS_CODE = OS_UNIX
 
@@ -145,7 +164,72 @@ module Zlib
   end
 
   def zlib_version
-    "1.2.11"
+    ZLIB_VERSION
+  end
+
+  # The checksum of two runs of bytes one after the other, from the checksum
+  # of each and the length of the second: zlib's crc32_combine, which
+  # multiplies polynomials modulo the CRC's (bit 31 is x**0).
+  def crc32_combine(crc1, crc2, len2)
+    crc1 = __long(crc1, 64) & 0xffffffff
+    crc2 = __long(crc2, 64) & 0xffffffff
+    n = __long(len2, 63)
+    return 0 if n < 0
+    shift = 0x80000000    # x**0
+    power = 0x00800000    # x**8, a byte
+    while n > 0
+      shift = __crc_multiply(power, shift) if n & 1 == 1
+      power = __crc_multiply(power, power)
+      n >>= 1
+    end
+    __crc_multiply(shift, crc1) ^ crc2
+  end
+
+  def __crc_multiply(a, b)
+    product = 0
+    bit = 0x80000000
+    while bit > 0
+      product ^= b if a & bit != 0
+      b = b & 1 == 1 ? (b >> 1) ^ 0xedb88320 : b >> 1
+      bit >>= 1
+    end
+    product
+  end
+
+  # As crc32_combine; the two halves of an Adler-32 are sums modulo 65521.
+  def adler32_combine(adler1, adler2, len2)
+    adler1 = __long(adler1, 64) & 0xffffffff
+    adler2 = __long(adler2, 64) & 0xffffffff
+    n = __long(len2, 63)
+    return 0xffffffff if n < 0
+    n %= 65521
+    low = (adler1 & 0xffff) + (adler2 & 0xffff) + 65520
+    high = n * (adler1 & 0xffff) % 65521 + (adler1 >> 16) + (adler2 >> 16) + 65521 - n
+    # (zlib takes the modulus off so many times and no more, which shows only
+    # in what no string sums to)
+    low -= 65521 if low >= 65521
+    low -= 65521 if low >= 65521
+    high -= 131042 if high >= 131042
+    high -= 65521 if high >= 65521
+    (low | (high << 16)) & 0xffffffff
+  end
+
+  # A C long, unsigned when it has 64 bits
+  def __long(value, bits)
+    n = if value.is_a?(Integer)
+          value
+        elsif value.is_a?(Float)
+          value.to_i
+        elsif value.respond_to?(:to_int)
+          value.to_int
+        else
+          name = value.nil? || value == true || value == false ? value.inspect : value.class.to_s
+          raise TypeError, "no implicit conversion of #{name} into Integer"
+        end
+    if n.bit_length > bits
+      raise RangeError, "bignum too big to convert into '#{bits == 64 ? "unsigned long" : "long"}'"
+    end
+    n
   end
 
   # A malformed stream answers nil from the C side; the message it left behind

@@ -219,6 +219,8 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   }
   c->name = to;
   c->orig = m && m->orig != FX_NO_SYM ? m->orig : from;
+  c->home = c->owner != k ? k : NULL;
+  c->home_single = singleton != 0;
   /* the alias is at the entry of the method it copies: a method of a
      module that extends itself is not a class method */
   int single = m ? m->single : singleton != 0;
@@ -4319,6 +4321,7 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
     /* the copy is at the entry of the method it copies, as an alias is: a
        method of a module that k extends is not a class method */
     FxMethod *c = fx_method_copy(m, vis);
+    if (c->owner != k) c->home = k, c->home_single = (uint8_t)singleton;
     fx_define_method(k, c, singleton);
     c->single = m->single;
     return;
@@ -4485,6 +4488,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
        the constants of the body stay those of where it was written */
     if (!c->lexical) c->lexical = m->owner;
     c->owner = k;
+    c->home = NULL;
   } else {
     /* a method of a builtin module binds to any class or module, as in CRuby;
        a method of a builtin class binds to that class and its subclasses */
@@ -4621,6 +4625,7 @@ static void fx_copy_methods(FxClass *src, FxClass *dst, int single) {
     m->nest = fx_nest_moved(m->nest, old, now);
     if (m->owner == src) m->owner = dst;
     else if (m->owner == src->meta) m->owner = fx_meta_of(dst);
+    if (m->home == src) m->home = dst;
     fx_table_put(single ? &dst->smethods : &dst->methods, m);
   }
 }
@@ -4763,7 +4768,8 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
       if (!fx_class_inherits(sg->super, mods[i])) fx_include_module(dg, mods[i]);
     for (int i = 0; i < sg->methods.n; i++) {
       FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
-      c->owner = dg;
+      if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
+      else c->owner = dg;
       fx_table_put(&dg->methods, c);
     }
     fx_methods_gen++;
@@ -4779,7 +4785,8 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     for (int i = n - 1; i > at; i--) fx_include_module(dg, mods[i]);
     for (int i = 0; i < sg->methods.n; i++) {
       FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
-      c->owner = dg;
+      if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
+      else c->owner = dg;
       fx_table_put(&dg->methods, c);
     }
   }
@@ -4898,6 +4905,15 @@ static int fx_inherit_singleton_ok(const char *cls) {
   for (int i = 0; ok[i]; i++)
     if (!strcmp(cls, ok[i])) return 1;
   return 0;
+}
+
+/* The public copy that module_function makes of m: a method of the singleton class of k, wherever m comes from. */
+static FxMethod *fx_module_copy(FxClass *k, const FxMethod *m) {
+  FxMethod *c = fx_method_copy(m, FX_VIS_PUBLIC);
+  if (!c->lexical) c->lexical = m->owner;
+  c->owner = k;
+  c->home = NULL;
+  return c;
 }
 
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
@@ -5411,11 +5427,15 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         if (builtin) continue;
         sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for module '%s'", sp_sym_to_s(s), k->name));
       }
-      fx_define_method(k, fx_method_copy(m, FX_VIS_PUBLIC), 1);
+      fx_define_method(k, fx_module_copy(k, m), 1);
       /* the instance method turns private; an inherited one that is not
          private yet gets a private entry in the module */
       if (m->owner == k) m->vis = FX_VIS_PRIVATE;
-      else if (m->vis != FX_VIS_PRIVATE) fx_define_method(k, fx_method_copy(m, FX_VIS_PRIVATE), 0);
+      else if (m->vis != FX_VIS_PRIVATE) {
+        FxMethod *c = fx_method_copy(m, FX_VIS_PRIVATE);
+        if (c->owner != k) c->home = k, c->home_single = 0;
+        fx_define_method(k, c, 0);
+      }
     }
     *out = fx_vis_answer(argc, argv);
     return 1;

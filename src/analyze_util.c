@@ -1577,14 +1577,15 @@ static int const_path_write_reaches(Compiler *c, int t, int k) {
   return 0;
 }
 /* The constant writes by the key written (const_key_at), for the tree as
-   it is: per key, the constant writes (list 0) and the targets of the path
-   writes (list 1), chained through next, newest first. Held by the
+   it is: per key, the constant writes (list 0), the targets of the path
+   writes (list 1) and the plain `K::X = v` writes (list 2), chained through
+   next, newest first. Held by the
    Compiler (c->const_writes): const_path_misses_toplevel, the builtin
    names and a constant read's nil question each walked every write. */
 struct ConstWrites {
   const NodeTable *nt; unsigned cver; unsigned long csets; int gen, nclasses;
   ANameHash names;
-  int *head[2], cap, *next, next_cap;
+  int *head[3], cap, *next, next_cap;
   int *listed, nlisted, clisted;
   /* by the name const_single_write asks, path writes under their last name: the writes counted, and the
      plain or top-level path write among them */
@@ -1595,7 +1596,7 @@ void const_writes_free(Compiler *c) {
   struct ConstWrites *cw = c->const_writes;
   if (!cw) return;
   anh_free(&cw->names);
-  free(cw->head[0]); free(cw->head[1]); free(cw->next); free(cw->listed);
+  free(cw->head[0]); free(cw->head[1]); free(cw->head[2]); free(cw->next); free(cw->listed);
   anh_free(&cw->last); free(cw->last_n); free(cw->last_w); free(cw);
   c->const_writes = NULL;
 }
@@ -1606,11 +1607,11 @@ static void cw_add(struct ConstWrites *cw, int list, const char *nm, int node) {
     anh_add(&cw->names, nm); k = cw->names.n - 1;
     if (k >= cw->cap) {
       cw->cap = cw->cap ? cw->cap * 2 : 64;
-      for (int l = 0; l < 2; l++) {
+      for (int l = 0; l < 3; l++) {
         cw->head[l] = sp_xrealloc(cw->head[l], sizeof(int) * (size_t)cw->cap);
       }
     }
-    cw->head[0][k] = cw->head[1][k] = -1;
+    cw->head[0][k] = cw->head[1][k] = cw->head[2][k] = -1;
   }
   cw->next[node] = cw->head[list][k];
   cw->head[list][k] = node;
@@ -1681,6 +1682,7 @@ static struct ConstWrites *const_writes_of(Compiler *c) {
         if (t >= 0) cw_add(cw, 1, const_key_at(c, t), t);
       }
     NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, t) cw_add(cw, 1, const_key_at(c, t), t);
+    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) cw_add(cw, 2, const_key_at(c, w), w);
     /* a self-alias write the desugaring dropped keeps its target */
     for (int i = 0; i < nt->ndropped_targets; i++) {
       int t = nt->dropped_targets[i];
@@ -1698,6 +1700,11 @@ int const_writes_head(Compiler *c, const char *key) {
   struct ConstWrites *cw = const_writes_of(c);
   int k = key ? anh_find(&cw->names, key) : -1;
   return k < 0 ? -1 : cw->head[0][k];
+}
+int const_path_writes_head(Compiler *c, const char *key) {
+  struct ConstWrites *cw = const_writes_of(c);
+  int k = key ? anh_find(&cw->names, key) : -1;
+  return k < 0 ? -1 : cw->head[2][k];
 }
 int const_writes_next(Compiler *c, int node) {
   return c->const_writes->next[node];
@@ -9365,7 +9372,9 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       const char *cn = nt_str(nt, sc, "name");
       if (!cn || !sp_streq(cn, stores[si])) continue;
       int wr = nt_ref(nt, sc, "receiver");
-      if (wr < 0 || !container_same(c, r, wr)) continue;
+      /* (a store into a method's result, `Box.new(@tab).v[t] = n`, may be into
+         this container, handed out where this walk does not follow it) */
+      if (wr < 0 || (!container_same(c, r, wr) && nt_kind(nt, wr) != NK_CallNode)) continue;
       int an; const int *av = nt_call_args(nt, sc, &an);
       if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
     }

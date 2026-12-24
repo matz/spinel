@@ -515,7 +515,7 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
                          : (bits > 1 ? MRB_BIGINT_BIT_LIMIT / bits
                                      : UINT64_MAX);
     if ((uint64_t)exp > limit) {
-      sp_raise_cls("RangeError", "exponent too large");
+      sp_raise_cls("ArgumentError", "exponent is too large");
     }
   }
   MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);

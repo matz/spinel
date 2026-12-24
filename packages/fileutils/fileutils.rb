@@ -1,6 +1,7 @@
 # Spinel bundled `fileutils` -- plain Ruby over Dir and File.
 #
-# Nothing here is carried C. Every method is a walk and a path calculation on
+# Nothing here is carried C but the lookup of a user's or a group's name,
+# which is etc's. Every method is a walk and a path calculation on
 # primitives spinel already answers (Dir.mkdir / .rmdir / .entries / .exist?,
 # File.directory? / .symlink? / .delete / .rename / .utime, IO.copy_stream),
 # which is why this is a .rb and not a binding.
@@ -12,12 +13,22 @@
 #   and does nothing else. Both are per call; there is no FileUtils::Verbose
 #   / ::NoWrite / ::DryRun module to include.
 # * no `secure:` on rm_r
-# * no chown or chown_R, and no owner: or group: on install
 #
 # Every method takes a single path or a list of them, as CRuby's do, and
 # returns what CRuby's return (mkdir_p and friends answer the list they were
 # given; rm_rf answers it too).
 module FileUtils
+  # The user and group databases, for a name given to chown. Bound here from
+  # etc's C, since requiring etc itself would drag all of Etc into every
+  # program that requires this package.
+  module Names
+    native_lib "etc"
+    native_obj "packages/etc/sp_etc.o"
+    native_func :getpwnam, [:string], :nstring, "sp_etc_getpwnam"
+    native_func :getgrnam, [:string], :nstring, "sp_etc_getgrnam"
+  end
+  private_constant :Names
+
   VERSION = "1.8.0"
 
   module_function
@@ -150,7 +161,7 @@ module FileUtils
 
   def mkdir(list, mode: nil, verbose: nil, noop: nil)
     fu_output_message("mkdir #{mode ? sprintf('-m %03o ', mode) : ''}#{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each do |path|
       Dir.mkdir(path)
       File.chmod(mode, path) if mode
@@ -160,16 +171,33 @@ module FileUtils
 
   def rmdir(list, parents: nil, verbose: nil, noop: nil)
     fu_output_message("rmdir #{parents ? '-p ' : ''}#{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
-    fu_list(list).each { |path| Dir.rmdir(path) }
+    return nil if noop
+    fu_list(list).each do |path|
+      dir = path == "/" ? path : path.chomp("/")
+      Dir.rmdir(dir)
+      fu_rmdir_parents(dir) if parents
+    end
     fu_list(list)
+  end
+
+  # `parents:` goes on up while the directories it leaves are empty.
+  def fu_rmdir_parents(dir)
+    parent = File.dirname(dir)
+    until parent == "." || parent == dir
+      dir = parent
+      Dir.rmdir(dir)
+      parent = File.dirname(dir)
+    end
+    nil
+  rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOENT
+    nil
   end
 
   # rm removes files, never directories: a directory here is an error, as it
   # is in CRuby. rm_f swallows every error, which is what `force: true` means.
   def rm(list, force: nil, verbose: nil, noop: nil)
     fu_output_message("rm#{force ? ' -f' : ''} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each do |path|
       begin
         File.delete(path)
@@ -202,7 +230,7 @@ module FileUtils
   # named, which is the accident this check exists to prevent.
   def rm_r(list, force: nil, verbose: nil, noop: nil, secure: nil)
     fu_output_message("rm -r#{force ? 'f' : ''} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each { |path| fu_rm_tree(path, force ? true : false) }
     fu_list(list)
   end
@@ -437,14 +465,16 @@ module FileUtils
   # contents, making the destination's directory first, then gives the copy
   # mode (read against the source, for a symbolic one) and, with preserve, the source's
   # times. A list of sources, or a destination that is a directory, takes
-  # each source's basename inside it. There is no owner: or group:, which
-  # would be chown.
-  def install(src, dest, mode: nil, preserve: nil, noop: nil, verbose: nil)
+  # each source's basename inside it. owner: and group: are chown's.
+  def install(src, dest, mode: nil, owner: nil, group: nil, preserve: nil, noop: nil, verbose: nil)
     if verbose
-      flags = "#{preserve ? ' -p' : ''}#{mode ? " -m #{fu_mode_to_s(mode)}" : ''}"
+      flags = "#{preserve ? ' -p' : ''}#{mode ? " -m #{fu_mode_to_s(mode)}" : ''}" \
+              "#{owner ? " -o #{owner}" : ''}#{group ? " -g #{group}" : ''}"
       fu_output_message("install -c#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}")
     end
     return nil if noop
+    uid = fu_get_uid(owner)
+    gid = fu_get_gid(group)
     fu_each_src_dest(src, dest) do |s, d|
       st = File.stat(s)
       next if File.exist?(d) && compare_file(s, d)
@@ -459,23 +489,27 @@ module FileUtils
       end
       File.utime(st.atime, st.mtime, d) if preserve
       File.chmod(fu_mode(mode, s), d) if mode
+      File.chown(uid, gid, d) if uid || gid
       nil
     end
   end
 
-  # touch creates what is missing and updates the times of what is not.
+  # touch updates the times and creates what is missing, which then takes
+  # mtime: too. `nocreate:` leaves a missing file the ENOENT it is, as CRuby's
+  # does (touch(1) -c is silent).
   def touch(list, mtime: nil, nocreate: nil, verbose: nil, noop: nil)
     t = mtime || Time.now
     if verbose
       fu_output_message("touch #{nocreate ? '-c ' : ''}#{mtime ? mtime.strftime('-t %Y%m%d%H%M.%S ') : ''}#{fu_list(list).join(' ')}")
     end
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each do |path|
-      if File.exist?(path)
+      begin
         File.utime(t, t, path)
-      else
-        next if nocreate
-        File.open(path, "w") { |f| }
+      rescue Errno::ENOENT
+        raise if nocreate
+        File.open(path, "a") { |f| }
+        File.utime(t, t, path) if mtime
       end
     end
     fu_list(list)
@@ -561,26 +595,92 @@ module FileUtils
 
   def chmod(mode, list, verbose: nil, noop: nil)
     fu_output_message("chmod #{fu_mode_to_s(mode)} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each { |path| File.chmod(fu_mode(mode, path), path) }
     fu_list(list)
   end
 
   def chmod_R(mode, list, verbose: nil, noop: nil, force: nil)
     fu_output_message("chmod -R#{force ? 'f' : ''} #{fu_mode_to_s(mode)} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
-    fu_list(list).each { |path| fu_chmod_tree(mode, path) }
+    return nil if noop
+    fu_list(list).each { |path| fu_chmod_tree(mode, path, force ? true : false) }
     fu_list(list)
   end
 
-  def fu_chmod_tree(mode, path)
-    File.chmod(fu_mode(mode, path), path)
+  def fu_chmod_tree(mode, path, force)
+    begin
+      File.chmod(fu_mode(mode, path), path)
+    rescue StandardError
+      raise unless force
+    end
     return nil unless File.directory?(path) && !File.symlink?(path)
     Dir.entries(path).each do |e|
       next if e == "." || e == ".."
-      fu_chmod_tree(mode, "#{path}/#{e}")
+      fu_chmod_tree(mode, "#{path}/#{e}", force)
     end
     nil
+  end
+
+  # A user or a group is a name, an id, or an id in a String; nil leaves that
+  # one as it is. A link is changed itself, not what it names.
+  def chown(user, group, list, noop: nil, verbose: nil)
+    fu_output_message("chown #{fu_owner_to_s(user, group)} #{fu_list(list).join(' ')}") if verbose
+    return nil if noop
+    uid = fu_get_uid(user)
+    gid = fu_get_gid(group)
+    fu_list(list).each { |path| fu_chown_path(uid, gid, path) }
+    fu_list(list)
+  end
+
+  # force: goes on past an entry that cannot be changed.
+  def chown_R(user, group, list, noop: nil, verbose: nil, force: nil)
+    fu_output_message("chown -R#{force ? 'f' : ''} #{fu_owner_to_s(user, group)} #{fu_list(list).join(' ')}") if verbose
+    return nil if noop
+    uid = fu_get_uid(user)
+    gid = fu_get_gid(group)
+    fu_list(list).each { |path| fu_chown_tree(uid, gid, path, force) }
+    fu_list(list)
+  end
+
+  def fu_owner_to_s(user, group)
+    group ? "#{user}:#{group}" : (user || ":").to_s
+  end
+
+  def fu_chown_path(uid, gid, path)
+    if File.symlink?(path)
+      File.lchown(uid, gid, path)
+    else
+      File.chown(uid, gid, path)
+    end
+  end
+
+  def fu_chown_tree(uid, gid, path, force)
+    begin
+      fu_chown_path(uid, gid, path)
+    rescue StandardError
+      raise unless force
+    end
+    return nil unless File.directory?(path) && !File.symlink?(path)
+    Dir.children(path).each { |e| fu_chown_tree(uid, gid, "#{path}/#{e}", force) }
+    nil
+  end
+
+  def fu_get_uid(user)
+    return nil unless user
+    return user if user.is_a?(Integer)
+    return user.to_i if user.match?(/\A\d+\z/)
+    entry = Names.getpwnam(user)
+    raise ArgumentError, "can't find user for #{user}" unless entry
+    entry.split("\x1f", -1)[2].to_i
+  end
+
+  def fu_get_gid(group)
+    return nil unless group
+    return group if group.is_a?(Integer)
+    return group.to_i if group.match?(/\A\d+\z/)
+    entry = Names.getgrnam(group)
+    raise ArgumentError, "can't find group for #{group}" unless entry
+    entry.split("\x1f", -1)[2].to_i
   end
 
   def cd(dir, verbose: nil, &block)

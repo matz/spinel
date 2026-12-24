@@ -892,6 +892,12 @@ static SP_TLS int sp_zlib_code = 0;   /* last zlib error code, 0 for none */
 const char *sp_zlib_last_error(void) { return sp_zlib_err ? sp_zlib_err : ""; }
 sp_int sp_zlib_last_code(void) { return sp_zlib_code; }
 
+/* How much of its input the last sp_zlib_inflate that gave an answer took,
+   the trailer included. Read right after the call. */
+static SP_TLS size_t sp_zlib_used = 0;
+
+sp_int sp_zlib_inflate_used(void) { return (sp_int)sp_zlib_used; }
+
 /* Skip a gzip header, answering the offset of the deflate data or -1. */
 static long sp_zlib_gzip_header(const unsigned char *p, size_t n) {
   if (n < 10 || p[0] != 0x1f || p[1] != 0x8b || p[2] != 8) return -1;
@@ -977,6 +983,7 @@ const char *sp_zlib_inflate(const char *src, sp_int window_bits) {SP_GC_ROOT_STR
      them. A missing or truncated trailer is a BufError. */
   {
     size_t t = off + s.pos - (size_t)(s.bitcnt / 8);
+    sp_zlib_used = t + (check == 1 ? 4 : check == 2 ? 8 : 0);
     if (check == 1) {
       if (n < t + 4) {
         free(o.p); sp_zlib_err = "buffer error"; sp_zlib_code = -5; return NULL;

@@ -761,8 +761,10 @@ ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k) {
 /* The arms grouped by body through a hash table, each group put out where
    its first arm stood: one pass over the texts, not a comparison of every
    pair (a dispatch over many classes was quadratic in them, scale-test). */
-void arm_texts_flush(ArmText *a, int n, Buf *b) {
+void arm_texts_flush(Compiler *c, ArmText *a, int n, Buf *b) {
   if (n <= 0) return;
+  /* (an Object.new box keys as the builtin Object, SP_BUILTIN_OBJECT: it takes Object's arm) */
+  int oc = comp_core_class(c, CORE_OBJECT);
   const char **body = sp_xmalloc(sizeof *body * (size_t)n);
   size_t *len = sp_xmalloc(sizeof *len * (size_t)n);
   int *lead = sp_xmalloc(sizeof *lead * (size_t)n), *next = sp_xmalloc(sizeof *next * (size_t)n), *tail = sp_xmalloc(sizeof *tail * (size_t)n);
@@ -786,8 +788,14 @@ void arm_texts_flush(ArmText *a, int n, Buf *b) {
   }
   for (int i = 0; i < n; i++) {
     if (lead[i] != i || !a[i].t.p) continue;
-    if (!body[i]) { buf_puts(b, a[i].t.p); continue; }
-    for (int m = i; m >= 0; m = next[m]) buf_printf(b, " case %d:", a[m].k);
+    if (!body[i]) {
+      if (oc >= 0 && a[i].k == oc) buf_puts(b, " case SP_BUILTIN_OBJECT:");
+      buf_puts(b, a[i].t.p); continue;
+    }
+    for (int m = i; m >= 0; m = next[m]) {
+      buf_printf(b, " case %d:", a[m].k);
+      if (oc >= 0 && a[m].k == oc) buf_puts(b, " case SP_BUILTIN_OBJECT:");
+    }
     buf_printf(b, " %s", body[i]);
   }
   for (int i = 0; i < n; i++) { free(a[i].t.p); a[i].t.p = NULL; }
@@ -810,7 +818,7 @@ void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKin
     if (at) at[i].k = arms[i].key;
     emit_poly_user_arm0(c, id, name, ret, tv, tr, blk_tmp0, so, &arms[i], at ? &at[i].t : b);
   }
-  if (at) arm_texts_flush(at, n, b);
+  if (at) arm_texts_flush(c, at, n, b);
   free(at);
   free(arms);
 }
@@ -1102,7 +1110,7 @@ void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUser
     at = arm_text_next(at, &nat, &cat, k);
     emit_poly_user_arm_n_plan(c, id, name, U, &arms[i], &at[nat - 1].t);
   }
-  arm_texts_flush(at, nat, b);
+  arm_texts_flush(c, at, nat, b);
   free(at);
   free(arms);
 }
@@ -1393,8 +1401,17 @@ void emit_freeze_own_test(Compiler *c, int tv, Buf *b) {
 }
 
 /* A String, an Array, a Hash or a Module that reaches the default arm of `freeze` has a freeze of its own, ahead of
-   a reopened Object#freeze: the builtin's. Written ahead of the arm's statement. */
-static void emit_poly_obj_default_own_guard(Compiler *c, const char *name, int argc, TyKind ret, int tv, int tr, Buf *b) {
+   a reopened Object#freeze: the builtin's. So has an exception its cause and its backtrace. Written ahead of the
+   arm's statement. */
+static void emit_poly_obj_default_own_guard(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr, Buf *b) {
+  if (exc_state_reader(c, id, name, argc)) {
+    char ev[64]; snprintf(ev, sizeof ev, "sp_poly_exc_acc(_t%d, \"%s\")", tv, name);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) { _t%d = ",
+               tv, tv, tv, tv, tr);
+    plan_put_result(c, id, ret, ev, b);
+    buf_puts(b, "; break; } ");
+    return;
+  }
   if (argc != 0 || !sp_streq(name, "freeze")) return;
   buf_puts(b, "if ("); emit_freeze_own_test(c, tv, b); buf_puts(b, ") { ");
   if (ret == TY_POLY) buf_printf(b, "_t%d = sp_poly_freeze(_t%d); ", tr, tv);
@@ -1443,7 +1460,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         else buf_printf(&oc, "(_t%d)", (*blk_tmp0));
         TyKind pr = repr_method_ret_ty(&c->scopes[obj_pf]);
         buf_puts(b, " default: ");
-        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
+        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, id, name, argc, ret, tv, tr, b);
         int pconv = PC_SAME;
         if (method_is_void(&c->scopes[obj_pf])) { buf_puts(b, oc.p); pconv = PC_VOID; }
         else {
@@ -1511,7 +1528,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         buf_puts(&ob, ")");
         const char *ocall = ob.p;
         buf_puts(b, " default: ");
-        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
+        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, id, name, argc, ret, tv, tr, b);
         if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
         int pconv = PC_SAME;
         if (method_is_void(&c->scopes[fill_mi])) { buf_puts(b, ocall); pconv = PC_VOID; }
@@ -1541,7 +1558,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
       /* ... and one that needs arguments refuses them for any receiver */
       else { char oexp[600];
         if (poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp)) {
-          buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
+          buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, id, name, argc, ret, tv, tr, b);
           emit_poly_arity_raise(b, oexp); buf_puts(b, " break;");
           done = 1;
           if (g_plan_check) pa_observe(PA_ARITY, PA_KEY_DEFAULT, obj_mi, TY_UNKNOWN, PC_VOID);
@@ -2210,6 +2227,20 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
         buf_puts(b, "; }\nelse ");
       }
     } }
+  /* ...and an IO's each (each_line) reads its lines to the end, where a class of the program's own each beside it
+     made this dispatch: its arms had no IO among them (a forwarding `@io.each(*args, **opts, &block)`) */
+  if (blk_tmp0 >= 0 && sp_streq(name, "each")) {
+    int io = comp_builtin_class_named(c, "IO"), fl = comp_builtin_class_named(c, "File");
+    if (!(io >= 0 && call_answers(c, id, io, name, 0, NULL)) && !(fl >= 0 && call_answers(c, id, fl, name, 0, NULL))) {
+      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
+      char icall[160];
+      snprintf(icall, sizeof icall, "sp_poly_io_each(_t%d, 0, _t%d)", tv, blk_tmp0);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p && !sp_poly_io_is_stat(_t%d)) { _t%d = ",
+                 tv, tv, tv, tv, tr);
+      plan_put_result(c, id, ret, icall, b);
+      buf_puts(b, "; }\nelse ");
+    }
+  }
   /* Builtin block-taking pre-arms (Mutex#synchronize, Array#each_index,
      Integer#times, String/IO#each_line/each_char/each_byte/each_codepoint)
      that drive the shared hoisted proc blk_tmp0 when a user class also
@@ -2512,7 +2543,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
      program classes: any other exception reads it through the runtime's
      gated accessor, whose own NoMethodError answers a class off the gate
      (a File#path or Thread#status default would take it otherwise) */
-  if (!obj_default_done && exc_um_reentered(id) && exc_um_only_acc(name)) {
+  if (!obj_default_done && exc_um_reentered(id) && (exc_um_only_acc(name) || exc_um_state_reader(id, name))) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_EXC_ACC, -1, TY_UNKNOWN, PC_SAME);
     char ev[64]; snprintf(ev, sizeof ev, "sp_poly_exc_acc_m(_t%d, \"%s\")", tv, name);
     buf_printf(b, " default: _t%d = ", tr);

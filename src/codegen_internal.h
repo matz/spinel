@@ -1749,6 +1749,7 @@ void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, B
 void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
+int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *argv, const char *r, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
@@ -1777,6 +1778,8 @@ void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
 int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b);
 void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, int receiver,
                            const char *self, int argc, const int *argv, Buf *b);
+int emit_attr_writer_splat_store(Compiler *c, int id, const HolderRef *h, int owner, int rc,
+                                 int receiver, const char *self, int arg, Buf *b);
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
@@ -3115,7 +3118,7 @@ int operand_may_change_string(Compiler *c, int n);
 int prog_has_hash_default_block(Compiler *c);
 /* One class's arm of a dispatch switch, written apart (arm_texts_flush) */
 typedef struct { int k; Buf t; } ArmText;
-void arm_texts_flush(ArmText *a, int n, Buf *b);
+void arm_texts_flush(Compiler *c, ArmText *a, int n, Buf *b);
 ArmText *arm_text_next(ArmText *a, int *n, int *cap, int k);
 int emit_reader_override_handle(Compiler *c, int id, int cid, const char *name, const char *selfptr,
                                 const char *reader, int boxed, Buf *b);
@@ -3223,6 +3226,8 @@ const char *view_call_name(Compiler *c, int node);
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
 int view_push_class_is(Compiler *c, int node, int ci);
 int view_class_is(Compiler *c, int node, unsigned reads);
+int view_push_core_class_is(Compiler *c, int node, int bid);
+const char *view_core_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
 /* A String bang's builtin transform borrows its wrapper's receiver.
    A substitution block publishes its own match temp back to that wrapper. */
@@ -3744,6 +3749,7 @@ int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_r
 int exc_um_only_acc(const char *name);
 int exc_own_acc(Compiler *c, const char *name);
 int exc_um_reentered(int id);
+int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_has_boxed_bound(Compiler *c, int range);
 void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);

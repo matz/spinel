@@ -1941,9 +1941,15 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
     if (ks[q] != k && is_descendant(c, k, ks[q]) && exc_own_method(c, ks[q], name) >= 0) return 1;
   return 0;
 }
+/* The two readers of an exception's own state a program's class may answer
+   in its place. (A super's call into Exception's is the runtime's.) */
+int exc_state_reader(Compiler *c, int id, const char *name, int argc) {
+  return argc == 0 && (sp_streq(name, "backtrace") || sp_streq(name, "cause")) &&
+         (id < 0 || (nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id)));
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
-  if (exc_surface_name(name)) return 0;
+  if (exc_surface_name(name)) return exc_state_reader(c, id, name, argc) && exc_subclass_defines(c, name);
   /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
   if (!exc_subclass_defines(c, name))
     return id >= 0 && nt_ref(c->nt, id, "block") < 0 && !nt_int(c->nt, id, "rt_probe", 0) && exc_subclass_writes(c, name) &&
@@ -2963,6 +2969,15 @@ static int program_calls_with_block(Compiler *c, const char *name, int owner) {
       }
       else if (recv >= 0 && rt != TY_UNKNOWN && rt != TY_POLY && !send) continue;
       else if (recv >= 0 && owner >= 0 && ct_cls_fact_excludes_subtree(c, recv, owner, 0)) continue;
+      /* (a receiverless or self call in an instance method's own body runs on that class's object: a class
+         whose chain is not owner's reaches none of owner's methods; not in a block, which instance_exec can
+         run on another object) */
+      if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && !call_in_block(c, id)) {
+        const Scope *s = comp_scope_of(c, id);
+        if (s && !s->is_cmethod && s->class_id >= 0 && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode &&
+            nt_ref(nt, s->def_node, "receiver") < 0 && unrelated_record_class(c, s->class_id, owner))
+          continue;
+      }
       return 1;
     }
     if (nt_is_super_kind(k)) {
@@ -11385,7 +11400,23 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
   }
   /* a Method's capture (method, instance_method, an alias) takes a private
      instance method too, as a receiverless call does: a module function */
-  if (flags & CT_CMETHOD) return comp_cmethod_in_chain(c, cls, name, def_class);
+  if (flags & CT_CMETHOD) {
+    int dc = -1, mi = comp_cmethod_in_chain(c, cls, name, &dc);
+    /* (a class-side accessor of a class below the method's, `class << self; attr_reader :m` in a subclass, comes
+       first on the chain: no method, the accessor's; not where the method is itself the accessor's, whose name the
+       class's subclasses list as theirs) */
+    int def = mi >= 0 && dc >= 0 && c->scopes[mi].def_node >= 0 && nt_kind(c->nt, c->scopes[mi].def_node) == NK_DefNode &&
+              !comp_is_sg_reader(&c->classes[dc], name) && !comp_is_sg_writer(&c->classes[dc], name);
+    for (int k = cls, g = 0; def && k >= 0 && k != dc && g <= c->nclasses; k = c->classes[k].parent, g++)
+      if ((comp_is_sg_reader(&c->classes[k], name) || comp_is_sg_writer(&c->classes[k], name)) &&
+          !c->classes[k].has_cm_undef_remove) {   /* (one a remove_method may take away: the record's, as before) */
+        *attr = 1;
+        if (def_class) *def_class = k;
+        return -1;
+      }
+    if (def_class) *def_class = dc;
+    return mi;
+  }
   if (flags & CT_CAPTURE) return comp_self_method_in_chain(c, cls, name, def_class);
   if (flags & CT_ATTR) {
     int adc = -1;
@@ -24684,6 +24715,12 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
   if (live_blk && sp_streq(name, "times")) cpoly_family(p, cap, PB_ENUM_PROC);
   if (live_blk && (is_str_each_iter(name)))
     cpoly_family(p, cap, PB_ENUM_PROC);
+  /* an IO's (a File's) each walking its lines, where no arm of the dispatch is IO's own */
+  if (live_blk && sp_streq(name, "each")) {
+    int io = comp_builtin_class_named(c, "IO"), fl = comp_builtin_class_named(c, "File");
+    if (!(io >= 0 && call_answers(c, id, io, name, 0, NULL)) && !(fl >= 0 && call_answers(c, id, fl, name, 0, NULL)))
+      cpoly_family(p, cap, PB_ENUM_PROC);
+  }
   if (live_blk && sp_streq(name, "synchronize")) cpoly_family(p, cap, PB_SYNC);
   if (is_call_or_yield(name)) cpoly_family(p, cap, PB_CALLABLE);
   PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL, NULL };
@@ -24715,7 +24752,7 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   int blockless = nt_ref(c->nt, id, "block") < 0;
   int fam = -1;
   if (obj_done) fam = -1;
-  else if (exc_um_reentered(id) && exc_um_only_acc(name)) fam = PB_D_EXC_ACC;
+  else if (exc_um_reentered(id) && (exc_um_only_acc(name) || exc_um_state_reader(id, name))) fam = PB_D_EXC_ACC;
   else if (sp_streq(name, "__to_enum#each") && (ret == TY_POLY || ret == TY_ENUMERATOR)) fam = PB_D_ENUM_EACH;
   else if (cplan_boxed_fallback_row(c, id, name, ret, NULL)) fam = PB_D_TO_S;
   else if (cpoly_name_in(name, case_conv)) fam = PB_D_CASE_CONV;
@@ -36080,4 +36117,14 @@ int cplan_program_defines_builtin_aset(Compiler *c, int cn) {
   int mi = ci >= 0 ? comp_method_in_chain(c, ci, "[]=", NULL) : -1;
   return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
          !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
+}
+
+int cplan_clamp_arg_no_range(TyKind recv, TyKind arg) {
+  int num = ty_is_numeric(recv) || recv == TY_RATIONAL || recv == TY_BIGINT;
+  if (!num && recv != TY_STRING && recv != TY_TIME && !ty_is_object(recv)) return 0;
+  if (recv == TY_COMPLEX) return 0;   /* (no Comparable) */
+  if (arg == TY_UNKNOWN || arg == TY_POLY || arg == TY_VOID) return 0;
+  /* (a number does not compare with the ends of these Ranges either: the boxed clamp says so) */
+  if (num && (arg == TY_STR_RANGE || arg == TY_TIME_RANGE)) return 1;
+  return !ty_is_range(arg);
 }

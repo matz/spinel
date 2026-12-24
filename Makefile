@@ -57,7 +57,7 @@ RBS_SRC      = $(wildcard $(RBS_DIR)/src/*.c) $(wildcard $(RBS_DIR)/src/util/*.c
 RBS_OBJ      = $(patsubst $(RBS_DIR)/src/%.c,build/rbs/%.o,$(RBS_SRC))
 RBS_LIB      = build/librbs.a
 
-.PHONY: gap-check arch-kpi-check arch-kpi-report entry-names-check ty-setter-check imemo-shadow-test imemo-shadow-corpus int-min-test all hooks share-strings-test line-map-check unit-stability-test incremental-test incremental-bench gate-tool-test regexp wasm-rt wasm-test emscripten-rt emscripten-test rbs_extract rbs-test rbs-seed-test inline-rbs-test rbs-seed-extractor cident plan-check-test method-table-check timing-test shadow-check signal-default-test source-marker-test magic-comment-test repr-check-test run-scale-test gate-costs arm-check-test traits-check-test poly-cold-test bop-arity-check-test bop-callbacks-test bop-share-check-test share-spec-check bop-callbacks-check arity-spec-check runtime-gvar-check builtin-method-tables-check builtin-method-tables-regen value-edges-check value-edges-regen implied-calls-check implied-calls-regen implied-calls-test lower-rows-check node-kinds-check node-kinds-regen package-facts-check package-facts-regen boot-tables-check boot-tables-regen value-pos-test value-origin-test re-lit-test reject-test cli-opts-test link-names-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test thread-puts-test ext-test ext-cruby-test alloc-report-test no-bigint-test no-alloc-report-test rubyspec rubyspec-gate spin-check \ repr-diff c-costs alloc-diff \
+.PHONY: gap-check arch-kpi-check arch-kpi-report entry-names-check ty-setter-check imemo-shadow-test imemo-shadow-corpus int-min-test all hooks share-strings-test line-map-check unit-stability-test incremental-test incremental-bench gate-tool-test regexp wasm-rt wasm-test emscripten-rt emscripten-test rbs_extract rbs-test rbs-seed-test inline-rbs-test rbs-seed-extractor cident plan-check-test method-table-check timing-test shadow-check signal-default-test source-marker-test magic-comment-test repr-check-test run-scale-test gate-costs arm-check-test traits-check-test poly-cold-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test share-spec-check bop-callbacks-check arity-spec-check runtime-gvar-check builtin-method-tables-check builtin-method-tables-regen value-edges-check value-edges-regen implied-calls-check implied-calls-regen implied-calls-test lower-rows-check node-kinds-check node-kinds-regen package-facts-check package-facts-regen boot-tables-check boot-tables-regen value-pos-test value-origin-test re-lit-test reject-test cli-opts-test link-names-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test thread-puts-test ext-test ext-cruby-test alloc-report-test no-bigint-test no-alloc-report-test rubyspec rubyspec-gate spin-check \ repr-diff c-costs alloc-diff \
         test test-run clean-test-results regen-rbs-expected \
         regen-expected regen-expected-err bench optcarrot gate gate-full check gate-legs gate-test gate-bench gc-phases-test gc-stress-test threaded-render-test gc-locality-test test-corpus test-corpus-summary \
         gate-optcarrot rubyboy gate-rubyboy scale-test clean install uninstall deps tools
@@ -3246,7 +3246,7 @@ gate-test:
 # under the gate's job server (they took 181 s one after another, the
 # longest of the gate's legs; spin-check alone is 72 s).
 gate-props:
-	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check imemo-shadow-test bop-arity-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
+	+@$(MAKE) --no-print-directory alloc-report-test infer-test collect-errors-test spin-check diff-test run-test traits-check-test ty-setter-check imemo-shadow-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test poly-cold-test share-strings-test wrap-test process-clock-test process-fork-fail-test
 .PHONY: process-clock-test
 process-clock-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@CC="$(CC)" REF_RUBY="$(REF_RUBY)" ruby tools/process_clock_test.rb $(SPINEL)
@@ -3342,6 +3342,10 @@ ty-setter-check: $(SPINEL)
 # Method#arity table against the same counts, and no stale keyword exemption.
 bop-arity-check-test: $(SPINEL)
 	@$(SPINEL) --check-bop-arity
+
+# A row of a method CRuby has only with a library names that library (CRuby's method tables).
+bop-features-check-test: $(SPINEL)
+	@$(SPINEL) --check-bop-features
 
 # Committed identity observations; the gate needs no reference CRuby.
 build/csrc/builtin_ops-share-check.o: src/builtin_ops.c tools/builtin_share_spec.inc $(SPINEL_HDRS) | build/csrc
@@ -3669,8 +3673,12 @@ SEED_VALUE_CHAIN_LIMIT ?= 2.2
 # (test/scale/method_leaves_alias.sh), compiled to C at N=200 and N=400.
 # Without caching per-scope return leaves (comp_method_leaves), every call
 # site re-walks the N-arm body and reads 2.97x here; with the cache it reads
-# 1.97x.
-METHOD_LEAVES_LIMIT ?= 2.3
+# 1.97x. Later passes (an_method_backstops at 2.94x, an_post_fixpoint at
+# 3.30x) brought master to 2.29x; cutting an_cls_facts work by ~77-80%
+# (619k->143k at N=200, 1.19M->241k at N=400; 1.92x->1.69x) reduces total
+# work at both sizes (5.36M->4.88M, 12.27M->11.32M) and nudges the ratio to
+# 2.32x.
+METHOD_LEAVES_LIMIT ?= 2.4
 # A chain of N local reassignments, each selecting the previous local across
 # six case arms, down to two lambda literals passed as &p
 # (test/scale/proc_reach_dag.sh), compiled to C at N=4 and N=8. Without
@@ -3862,8 +3870,12 @@ CONST_COLLISIONS_LIMIT ?= 2.2
 # name now (smx, compiler.c), and the pairs read 2.20x and 2.24x.
 # Subsequent passes (notably an_class_structure at 3.54x) brought master to
 # 2.39x; cutting linear fixpoint work (-15M/-30M, 2.00x) nudges the ratio
-# to 2.404x even as total work drops at both sizes.
-MODULE_FUNCTIONS_LIMIT ?= 2.45
+# to 2.404x even as total work drops at both sizes. Skipping settled call
+# sites in an_cls_facts (42.6M to 15.8M and 98.3M to 39.9M) takes 7 to 8%
+# off both sizes of the `read` pair and moves it from 2.444x to 2.466x: what
+# is left of its growth is an_class_structure's, where register_extends asks
+# the load record about every history of a name for each copy (lr_span_live).
+MODULE_FUNCTIONS_LIMIT ?= 2.5
 # N classes that each extend one module, read its method in the body and
 # then define it on their own singleton (test/scale/shadowed_extends.sh), at
 # N=400 and N=800: the work of that program less the work of the same

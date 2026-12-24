@@ -3400,8 +3400,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           return 1;
         }
         /* a boxed operand can hold the same singleton: `false <=> key`, the
-           key a boxed false, is 0. A NULL String operand is nil too. */
-        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && at0 == TY_STRING)) {
+           key a boxed false, is 0. A NULL String or Array operand is nil too. */
+        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && (at0 == TY_STRING || ty_is_array(at0)))) {
           buf_puts(b, "sp_box_oint(");
           emit_poly_cmp_ordered(c, "sp_poly_spaceship", rv0, av0[0], b);
           buf_puts(b, ")");
@@ -3685,13 +3685,13 @@ void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;
   char *msg = sp_xmalloc(n);
   snprintf(msg, n, "'%s' is not allowed as an instance variable name", sym ? sym : "");
-  /* a Symbol name is NameError#name as it is; a String one would be the
-     String itself, which the staged text (interned) cannot carry */
-  int as_sym = arg >= 0 && nt_kind(c->nt, arg) == NK_SymbolNode;
+  /* NameError#name is the name as passed, a Symbol or a String */
+  NodeKind ak = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
+  const char *stage = ak == NK_SymbolNode ? "(sp_exc_stage_name(" : ak == NK_StringNode ? "(sp_exc_stage_name_str(" : NULL;
   buf_puts(b, "sp_raise_cls(\"NameError\", ");
-  if (as_sym) { buf_puts(b, "(sp_exc_stage_name("); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
+  if (stage) { buf_puts(b, stage); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
   emit_str_literal(b, msg);
-  if (as_sym) buf_puts(b, ")");
+  if (stage) buf_puts(b, ")");
   buf_puts(b, ")");
   free(msg);
 }

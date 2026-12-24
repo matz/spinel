@@ -588,6 +588,7 @@ const char *core_class_name(int k);
 static inline int is_builtin_method_host_name(const char *n) { return is_object_root(n) || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || sp_streq(n, "Module"); } /* Object BasicObject Kernel Comparable Enumerable Module */
 static inline int is_boolean_class_name(const char *n) { return n && (sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass")); } /* FalseClass TrueClass */
 static inline int is_numeric_literal_tag(const char *n) { return n && (sp_streq(n, "Int") || sp_streq(n, "Float")); } /* Float Int */
+static inline int is_std_stream_global(const char *n) { return n && (sp_streq(n, "$stdin") || sp_streq(n, "$stdout") || sp_streq(n, "$stderr")); } /* $stderr $stdin $stdout */
 static inline int is_standard_output_global(const char *n) { return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr")); } /* $stderr $stdout */
 static inline int is_program_name_global(const char *n) { return n && (sp_streq(n, "$PROGRAM_NAME") || sp_streq(n, "$0")); } /* $0 $PROGRAM_NAME */
 static inline int is_loaded_features_global(const char *n) { return n && (sp_streq(n, "$\"") || sp_streq(n, "$LOADED_FEATURES")); } /* $" $LOADED_FEATURES */
@@ -844,6 +845,11 @@ typedef struct { const char *name; int module; unsigned flags; const char *const
    NoMethodError because of the answer needs it sure, and an unknown builtin
    is none. */
 int builtin_method_answers(const char *cls, const char *name, int certain);
+/* Does the row of builtin class cls's method `name` that names library `feature` (NULL: the core's) state where CRuby has
+   it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
+   check) */
+int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
 int builtin_method_table_has(const char *cls);

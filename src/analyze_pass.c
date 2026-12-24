@@ -25852,13 +25852,16 @@ static int *boxed_capture_targets(Compiler *c, const int *nodes, int count) {
   return targets;
 }
 
-static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
+static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps,
+                                   int val, TyKind vty) {
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
   /* (`o.instance_eval(&m)` calls the Method with o) */
   int self = nt_ref(nt, id, "receiver");
   if (nt_name_is(nt, id, SYM_INSTANCE_EVAL) && self >= 0) argv = &self, argc = 1;
+  /* (a block argument's one value, of type vty, which `val` gives) */
+  if (val >= 0) argv = &val, argc = 1;
   /* (a keyword hash may hold a boxed value: each target's layout says; a
      typed argument may be of another kind than a target's parameter: see
      below). Each argument up to the first boxed one is inferred, typed or
@@ -25868,7 +25871,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   for (int k = 0; k < argc && !boxed; k++) {
     NodeKind ak = nt_kind(nt, argv[k]);
     TyKind t = ak != NK_SplatNode && ak != NK_BlockArgumentNode && ak != NK_KeywordHashNode
-               ? infer_type(c, argv[k]) : TY_UNKNOWN;
+               ? (val >= 0 ? vty : infer_type(c, argv[k])) : TY_UNKNOWN;
     /* (a splat's elements: boxed unless its operand is a typed array) */
     if (ak == NK_SplatNode) {
       TyKind arr = infer_type(c, nt_ref(nt, argv[k], "expression"));
@@ -25908,7 +25911,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
          receiver-less bind at compile time. The gate still checks the value. */
       if (p->type == TY_METHOD) continue;
       int a = layout_source_arg(c, m, argv, &L, i);
-      TyKind at = a >= 0 ? infer_type(c, a) : TY_UNKNOWN;
+      TyKind at = a >= 0 ? (val >= 0 ? vty : infer_type(c, a)) : TY_UNKNOWN;
       /* a keyword no key names, where the call spreads a `**` hash or
          computes a key: the value the run time finds for it may be of any
          kind */
@@ -25958,6 +25961,10 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   return changed;
 }
 
+static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
+  return bind_values_to_captures(c, id, caps, ctmi, ncaps, -1, TY_UNKNOWN);
+}
+
 /* Do the nmn nodes method_recv_nodes answered for `recv` name every Method
    it may hold: the one the expression names, or one for each write of the
    local? A write that names none (a factory's result) may hold any captured
@@ -25973,6 +25980,53 @@ static int method_recv_all_named(Compiler *c, int recv, int nmn) {
     if (comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn)) nmn--;
   }
   return nmn == 0 && !local_takes_unwritten_value(c, sc, vn);
+}
+
+static int method_recv_all_named(Compiler *c, int recv, int nmn);
+
+static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps,
+                                   int val, TyKind vty);
+/* `xs.map(&m)` left as written hands the runtime the Method's proc, which
+   is called with one element of xs: each method m may be takes the element
+   type of an Array, or any value. */
+static int bind_method_block_elements(Compiler *c, int id, int recv,
+                                      int **caps, int **ctmi, int *ncaps) {
+  static const char *const one_value[] = {
+    "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject",
+    "find", "detect", "find_index", "partition", "group_by", "sort_by", "min_by", "max_by", "sum",
+    "count", "uniq", "any?", "all?", "none?", "one?", "take_while", "drop_while", NULL };
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  const char *name = nt_str(nt, id, "name");
+  if (recv < 0 || !name || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode ||
+      nt_ref(nt, id, "arguments") >= 0) return 0;
+  int ex = nt_ref(nt, blk, "expression"), k = 0;
+  while (one_value[k] && !sp_streq(one_value[k], name)) k++;
+  if (ex < 0 || !one_value[k] || infer_type(c, ex) != TY_METHOD) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_POLY && rt != TY_ENUMERATOR && !ty_is_array(rt)) return 0;
+  TyKind vt = ty_is_array(rt) ? ty_array_elem(rt) : TY_POLY;
+  if (vt == TY_UNKNOWN || vt == TY_NIL) return 0;
+
+  int *nodes, changed = 0;
+  int n = method_recv_nodes(c, ex, &nodes);
+  /* (a capture on self runs a subclass's override too) */
+  int *targets = boxed_capture_targets(c, nodes, n);
+  for (int j = 0; targets[j] >= 0; j++) {
+    int mi = targets[j];
+    if (c->scopes[mi].nparams < 1 || !c->scopes[mi].pnames[0] || c->scopes[mi].rest_idx == 0 ||
+        !method_takes_args(c, &c->scopes[mi], &recv, 1)) continue;
+    LocalVar *p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+    if (!p || p->rbs_seeded || ty_is_untyped(p->type) || p->type == TY_METHOD) continue;
+    if (vt != TY_POLY && ty_unify(p->type, vt) == p->type) continue;
+    changed |= slot_take(c, p, vt, recv);
+    if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
+  }
+  free(targets);
+  free(nodes);
+  if (!method_recv_all_named(c, ex, n))
+    changed |= bind_values_to_captures(c, id, caps, ctmi, ncaps, recv, vt);
+  return changed;
 }
 
 /* A Method and its to_proc trampoline reach the same parameter slots.
@@ -26970,6 +27024,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
       changed |= bind_proc_operation(c, id, recv, name);
     changed |= bind_proc_block_arg(c, id);
+    changed |= bind_method_block_elements(c, id, recv, &caps, &ctmi, &ncaps);
     /* `instance_exec(a, b, &obj.method(m))` with m only the run knows: the Method is called with instance_exec's
        arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation);
        instance_eval's receiver does the same */

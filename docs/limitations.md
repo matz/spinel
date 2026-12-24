@@ -30,7 +30,10 @@ the program uses raises `NoMethodError` at the dispatch, and a computed
 `instance_variable_set` on a String raises `NotImplementedError` (see the
 instance variable rows below). `define_method` with a non-literal name, in a class body or a
 method body, and `Class.new` with a non-constant superclass are refused at
-compile time. `Class.new` and `Module.new` blocks that capture outer locals
+compile time. In a `method_added` or `singleton_method_added` hook a call
+written as a statement compiles and raises `NotImplementedError` where it
+runs, so a hook that returns before the call builds and runs. `Class.new`
+and `Module.new` blocks that capture outer locals
 are refused at compile time unless `--defer-refusals` is supplied.
 A successful compile does not establish CRuby-compatible behavior.
 Separately, `--defer-refusals` explicitly turns eligible compile-time

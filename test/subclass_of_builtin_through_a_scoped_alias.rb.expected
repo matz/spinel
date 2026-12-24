@@ -1,0 +1,18 @@
+[1]
+List
+Array
+1
+{a: 1}
+[:a]
+Hash
+"ab"
+"AB"
+String
+[1, 2, 3]
+Range
+[0, 0]
+true
+:worker
+2
+0
+Integer

@@ -447,21 +447,39 @@ module FileUtils
     Dir.pwd
   end
 
-  def identical?(a, b)
-    return false unless File.exist?(a.to_s) && File.exist?(b.to_s)
-    File.read(a.to_s) == File.read(b.to_s)
-  end
-
+  # Compared by size first, then block by block. A file that is missing is the
+  # caller's error (ENOENT), not a difference.
   def compare_file(a, b)
-    identical?(a, b)
+    return false unless File.size(a) == File.size(b)
+    File.open(a, "rb") do |fa|
+      File.open(b, "rb") { |fb| compare_stream(fa, fb) }
+    end
   end
 
+  def identical?(a, b)
+    compare_file(a, b)
+  end
+
+  def cmp(a, b)
+    compare_file(a, b)
+  end
+
+  def compare_stream(a, b)
+    loop do
+      sa = a.read(16384)
+      sb = b.read(16384)
+      return false if sa != sb
+      return true if sa.nil?
+    end
+  end
+
+  # Newer than every one of old_list that exists; the same time is not newer.
   def uptodate?(new, old_list)
-    return false unless File.exist?(new.to_s)
-    t = File.mtime(new.to_s)
-    fu_list(old_list).each do |o|
+    return false unless File.exist?(new)
+    t = File.mtime(new)
+    old_list.each do |o|
       next unless File.exist?(o)
-      return false if File.mtime(o) > t
+      return false unless t > File.mtime(o)
     end
     true
   end

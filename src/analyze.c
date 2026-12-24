@@ -51841,10 +51841,22 @@ static void mark_scan_rtchecks(Compiler *c) {
             SP_VEC_ENSURE(marks, cap, nmarks + 1, 16);
             marks[nmarks++] = u;
           }
+          /* (a block that may run the program's code, on a subject a
+             variable holds, a global or an instance variable among them:
+             the length check watches the subject's String itself, taken
+             before the first turn, which a rebinding leaves alone:
+             scan_rtcheck 2) */
+          else if (!rt && !trusted && comp_ntype(c, rs) == TY_STRING && share_block_returns(c, blk) &&
+                   (nt_kind(nt, rs) == NK_LocalVariableReadNode || nt_kind(nt, rs) == NK_GlobalVariableReadNode ||
+                    nt_kind(nt, rs) == NK_InstanceVariableReadNode || nt_kind(nt, rs) == NK_ClassVariableReadNode)) {
+            SP_VEC_ENSURE(marks, cap, nmarks + 1, 16);
+            marks[nmarks++] = -1 - u;
+          }
         }
       }
   }
-  for (int i = 0; i < nmarks; i++) nt_node_set_int((NodeTable *)nt, marks[i], "scan_rtcheck", 1);
+  for (int i = 0; i < nmarks; i++)
+    nt_node_set_int((NodeTable *)nt, marks[i] >= 0 ? marks[i] : -1 - marks[i], "scan_rtcheck", marks[i] >= 0 ? 1 : 2);
   free(marks);
 }
 

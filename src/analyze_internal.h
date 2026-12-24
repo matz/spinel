@@ -2051,6 +2051,7 @@ typedef struct { MpEnt **tab; int nb; } MpIx;
 int aname_has(ANameSet *s, const char *nm);
 void a_mark_subtree(Compiler *c, int id, char *inproc);
 int a_call_lifts_block(Compiler *c, int id);
+int an_object_method_reached(Compiler *c, int id, const char *name);
 /* A lifted closure needs the enclosing block for both operations. */
 static inline int an_reads_implicit_block(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);

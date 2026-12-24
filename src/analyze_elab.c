@@ -18294,6 +18294,14 @@ int elab_version_never_runs(Compiler *c, const ElabVersion *ev) {
   return lr_def_from(c->lrec, ev->v->body) == LR_NEVER;
 }
 /* See analyze.h. */
+int elab_history_first_unsure(Compiler *c, int cls, int sg, const char *name) {
+  LoadRecord *r = elab_fresh(c);
+  LrHist *h = r && name && cls >= 0 ? lr_hist(r, cls, sg, name, 0) : NULL;
+  const LrDef *fv = h ? lr_first_version(h) : NULL;
+  return fv && (lr_version_extent(c, h, fv) || lr_version_may_lack(c, h, fv) ||
+                (!fv->body && !fv->unplaced && elab_point_partial(c, fv->node)));
+}
+/* See analyze.h. */
 int elab_version_owner(Compiler *c, const ElabVersion *ev) {
   LoadRecord *r = c->lrec;
   return r && ev && ev->hist >= 0 && ev->hist < r->nhist ? r->hist[ev->hist].a : -1;

@@ -376,6 +376,24 @@ static void emit_respond_guard(void *ud, const char *name) {
    as `(name == _q && no class ahead of Object has it) ? answer : `, every other class's in its case of one switch
    over the value's class (arms), `if (name == _q) _c = answer;`, so a run asks the names of its class alone */
 typedef struct { Buf *b; int tmp, ia; Buf *arms; } RespondCells;   /* ia: its include_all, 0 absent or false, 1 true, 2 the run's; arms: one Buf per class */
+/* The class values whose singleton undefines one of Object's private methods, which respond_to?(name, true) on
+   any other class value answers: ` && !(<class value k> && name == "puts")` per such class and name, into b. Only a
+   name some class side records a history of is asked (elab_history_classes; -1, a mixin on a singleton, asks all) */
+static void emit_cside_private_undefs(Compiler *c, int tv, Buf *b) {
+  const char *const *priv = object_private_method_names();
+  char tvn[24], key[64];
+  snprintf(tvn, sizeof tvn, "_t%d", tv);
+  const char *kx = class_value_key(c, -1, tvn, key, sizeof key);
+  for (int u = 0; priv[u]; u++) {
+    if (elab_history_classes(c, priv[u], 1, NULL, 0) == 0) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!cplan_cside_undef_recorded(c, k, priv[u])) continue;
+      buf_printf(b, " && !(_t%d.tag == SP_TAG_CLASS && %s == %d && !strcmp(_n%d, \"", tv, kx, k, tv);
+      emit_c_escaped(b, priv[u]);
+      buf_puts(b, "\"))");
+    }
+  }
+}
 /* the switch the arms make, `(_c = ({ ...switch... })) >= 0 ? _c : `, into b; nothing where no class has one. key:
    the switch's (the poly key _k; for the class side's arms, the class value's, under `_t.tag == SP_TAG_CLASS`) */
 static int emit_respond_arm_switch(Compiler *c, const RespondCells *g, const char *key, Buf *b) {
@@ -639,10 +657,10 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   }
   /* to include_all, Object's private methods (exit, puts) too, but not on
      a BasicObject one, one whose class undefines the name, or a class value
-     (whose singleton may undefine it); a name an Object reopening defines
-     or undefines is left to the arms above */
+     whose singleton undefines it; a name an Object reopening defines or
+     undefines is left to the arms above */
   const char *const *priv = object_private_method_names();
-  buf_printf(b, "0)) || (_a%d && (!strcmp(_n%d, \"initialize\") || (_t%d.tag != SP_TAG_CLASS && sp_str_in_list(_n%d, (const char *const[]){", tv, tv, tv, tv);
+  buf_printf(b, "0)) || (_a%d && (!strcmp(_n%d, \"initialize\") || (sp_str_in_list(_n%d, (const char *const[]){", tv, tv, tv);
   const CplanRtrLists *held = rtr_held(c);
   for (int u = 0, h = 0; priv[u]; u++) {
     /* (a name no root holds is no root's to define: the record is asked only for the held ones) */
@@ -663,6 +681,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       buf_puts(b, "\"))");
     }
   }
+  emit_cside_private_undefs(c, tv, b);
   buf_puts(b, ")");
   buf_printf(b, " || sp_str_in_list(_n%d, (const char *const[]){", tv);
   for (int s = 0; s < c->nscopes; s++) {

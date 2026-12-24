@@ -1256,6 +1256,10 @@ int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from
    the load region it stands in, where its region's requires order it
    (analyze_elab.c's lr_version_extent); 0 for a version at a point */
 int elab_version_extent(Compiler *c, const ElabVersion *ev);
+/* Does the first version of class cls's history of name on side sg (1 the class side) sit where it may not have run when
+   a reader after it runs (its extent, a condition, or a block around it that may run no time)? 0 where there is no
+   such history. */
+int elab_history_first_unsure(Compiler *c, int cls, int sg, const char *name);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);

@@ -34258,7 +34258,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           else found = km;
         }
         if (several) return changed | block_params_box(c, block) | 2;
-        mi = found;
+        /* (the proc form's yields: it takes its parameters boxed) */
+        int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
+        mi = pfm >= 0 ? pfm : found;
       }
       int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
       /* Class.method { ... }: look up the class method. This is where the

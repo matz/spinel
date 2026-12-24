@@ -10643,8 +10643,9 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed, LocalVar *lv_hint
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN; /* old type */
     if (ct == TY_STRING) newt = TY_STRING;
     /* A boxed addend can promote the accumulator at run time as well. */
-    else if (ty_is_numeric(ct) && (ty_is_numeric(vt) || vt == TY_POLY))
+    else if (ty_is_numeric(ct) && (ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt)))
       newt = infer_op_assign_type(c, ct, id);
+    else if (op_assign_boxes_rational(nt, id, ct, vt)) newt = TY_POLY;
     /* `cmd += ["-c", dir]` with elements of another kind: a poly Array, as
        the binary `cmd = cmd + [...]` gives (infer_type's op-write rule) */
     else if (ty_is_array(ct) && ty_is_array(vt) && vt != ct &&

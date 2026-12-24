@@ -763,6 +763,15 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
 }
 
 
+/* Is op-write id an arithmetic one whose operand, of kind rhs, takes a number out of its kind (a Rational or a Complex)? */
+int op_assign_widens(const NodeTable *nt, int id, TyKind rhs) {
+  return (rhs == TY_RATIONAL || rhs == TY_COMPLEX) && is_arith_op(nt_str(nt, id, "binary_operator"));
+}
+/* ...or, of a Rational variable, one that takes it out of the Rationals of two words: boxed */
+int op_assign_boxes_rational(const NodeTable *nt, int id, TyKind lhs, TyKind rhs) {
+  return lhs == TY_RATIONAL && (rhs == TY_FLOAT || rhs == TY_BIGINT || rhs == TY_COMPLEX) &&
+         is_arith_op(nt_str(nt, id, "binary_operator"));
+}
 /* A Float consumer accepts either result of a seedless Float Array sum:
    Integer zero when empty, Float otherwise. Ask the builtin row so an
    overridden sum keeps its ordinary boxed-result promotion. */
@@ -775,6 +784,9 @@ TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write) {
     TyKind pt = infer_int_pow_type(c, write, -1, value);
     if (pt != TY_UNKNOWN) return pt;
   }
+  /* an Integer by a Rational or a Complex, and a Float by a Complex, is
+     no longer the variable's kind: boxed */
+  if (rhs == TY_RATIONAL || rhs == TY_COMPLEX) return lhs == TY_FLOAT && rhs == TY_RATIONAL ? TY_FLOAT : TY_POLY;
   if (lhs == TY_FLOAT && rhs == TY_POLY && nt_kind(c->nt, value) == NK_CallNode) {
     int recv = nt_ref(c->nt, value, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_FLOAT_ARRAY) {

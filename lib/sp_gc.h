@@ -994,6 +994,9 @@ extern int (*sp_class_kind_of_name_fn)(int cls, const char *name);
 /* is a class value a module? (sp_class_is_module_val in the generated
    program; NULL leaves only the builtin modules known) */
 extern int (*sp_class_is_module_fn)(sp_Class c);
+/* does the == a class value a defines itself take b? Sets *eq and returns 1,
+   or returns 0 for a class with none (NULL in a compiled program) */
+extern int (*sp_class_eq_fn)(sp_RbVal a, sp_RbVal b, sp_bool *eq);
 
 /* ---- Marking addresses and String payload views ---- */
 #ifdef SP_GC_NONE

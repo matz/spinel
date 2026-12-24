@@ -673,6 +673,24 @@ static sp_RbVal fx_hook_class_text(sp_Class c, const char *name, int *found) {
 static sp_RbVal fx_hook_class_to_s(sp_Class c, int *found) { return fx_hook_class_text(c, "to_s", found); }
 static sp_RbVal fx_hook_class_inspect(sp_Class c, int *found) { return fx_hook_class_text(c, "inspect", found); }
 
+/* The == of a class or module that the program defines, for the searches and
+   comparisons of an Array or a Hash (sp_class_eq_fn). The same class is
+   equal to itself with no call, as in CRuby. */
+static int fx_hook_class_eq(sp_RbVal a, sp_RbVal b, sp_bool *eq) {
+  int found = 0;
+  FX_HOOKED({
+    FxClass *k = fx_class_value(a);
+    int undef = 0;
+    if (k && k != fx_class_value(b) && (fx_module_method(k, sp_sym_intern("=="), &undef) || undef)) {
+      SP_GC_ROOT_RBVAL(a);
+      SP_GC_ROOT_RBVAL(b);
+      *eq = sp_poly_truthy(fx_send(a, "==", 1, &b));
+      found = 1;
+    }
+  });
+  return found;
+}
+
 /* The answer of a class's <=> as sort reads it (rb_cmpint): nil stays nil, an Integer or a Bignum by its sign, any
    other value by its > 0 and < 0 (a Float, a Rational; a NaN is 0), which raises for a value with no such order. */
 static sp_RbVal fx_class_cmp_int(sp_RbVal c) {
@@ -791,6 +809,7 @@ static void fx_array_init(void) {
   sp_class_user_to_str_fn = fx_hook_class_to_str;
   sp_class_user_to_s_fn = fx_hook_class_to_s;
   sp_class_user_inspect_fn = fx_hook_class_inspect;
+  sp_class_eq_fn = fx_hook_class_eq;
   sp_class_cmp_fn = fx_hook_class_cmp;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;

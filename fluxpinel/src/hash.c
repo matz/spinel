@@ -584,7 +584,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
         sp_RbVal pair = fx_pair(k, val);
         SP_GC_ROOT_RBVAL(pair);
         if (sp_poly_rb_equal(pair, x)) { *out = sp_box_int(i); return 1; }
-      } else if (sp_poly_rb_equal(name[0] == 'a' ? k : val, x)) {
+      } else if (sp_poly_rb_equal(x, name[0] == 'a' ? k : val)) {   /* (the == of the argument) */
         *out = fx_pair(k, val);
         return 1;
       }
@@ -623,7 +623,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     for (sp_int i = 0; sub && i < SP_HLEN(small); i++) {
       sp_RbVal k = small->keys[small->order[i]];
       sub = sp_PolyPolyHash_has_key(big, k) &&
-            sp_poly_truthy(sp_poly_eq_value(sp_PolyPolyHash_get(big, k), small->vals[small->order[i]], 0));
+            sp_poly_truthy(sp_poly_eq_value(small->vals[small->order[i]], sp_PolyPolyHash_get(big, k), 0));
     }
     *out = sp_box_bool(sub);
     return 1;

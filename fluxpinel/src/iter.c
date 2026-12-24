@@ -1505,7 +1505,8 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return fx_cblock_stop(w->self);
   }
   default: {
-    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v)) : sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
+    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v))
+                     : (v.tag == SP_TAG_CLASS && sp_poly_equal(v, w->arg)) || sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (!eq) { w->index++; return sp_box_nil(); }
     w->hit = 1;

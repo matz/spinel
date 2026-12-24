@@ -10817,11 +10817,13 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
     /* ["AF_UNIX", path], the path empty for an unnamed end */
     extern int sp_net_unix_path(int fd, int peer, char *buf, int cap);
     char path[256];
-    if (sp_net_unix_path(fileno(f->fp), peer, path, (int)sizeof path) != 0) {
-      /* a server's peeraddr: ENOTCONN, naming this end's path as CRuby does */
-      int e = errno;
+    int fd = sp_io_fd_use(f);
+    int bad = sp_net_unix_path(fd, peer, path, (int)sizeof path) != 0, e = errno;
+    /* a server's peeraddr: ENOTCONN, naming this end's path as CRuby does */
+    if (bad) sp_net_unix_path(fd, 0, path, (int)sizeof path);
+    sp_io_fd_unuse(f);
+    if (bad) {
       const char *sys = peer ? "getpeername(2)" : "getsockname(2)";
-      sp_net_unix_path(fileno(f->fp), 0, path, (int)sizeof path);
       sp_raise_cls(sp_errno_class_name(e),
                    path[0] ? sp_sprintf("%s - %s for %s", strerror(e), sys, path)
                            : sp_sprintf("%s - %s", strerror(e), sys));
@@ -10831,7 +10833,8 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
     return a;
   }
   char ip[64], host[1025];
-  int port = sp_net_sock_ip(fileno(f->fp), peer, ip, (int)sizeof ip);
+  int port = sp_net_sock_ip(sp_io_fd_use(f), peer, ip, (int)sizeof ip);
+  sp_io_fd_unuse(f);
   if (port < 0) { ip[0] = '\0'; port = 0; }
   const char *fam = strchr(ip, ':') ? "AF_INET6" : "AF_INET";
   sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", fam)));
@@ -10839,7 +10842,12 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   const char *ips = sp_sprintf("%s", ip);
   SP_GC_ROOT_STR(ips);
   if (rl < 0) rl = f->rev_lookup;
-  if (rl && port > 0 && sp_net_sock_host(fileno(f->fp), peer, host, (int)sizeof host) == 0)
+  int named = 0;
+  if (rl && port > 0) {
+    named = sp_net_sock_host(sp_io_fd_use(f), peer, host, (int)sizeof host) == 0;
+    sp_io_fd_unuse(f);
+  }
+  if (named)
     sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", host)));
   else sp_PolyArray_push(a, sp_box_str_new(ips));
   sp_PolyArray_push(a, sp_box_str_new(ips));
@@ -13549,6 +13557,24 @@ sp_String *sp_string_new_kw(sp_int npos, sp_RbVal src, sp_RbVal opts) {
   return sp_String_force_encoding(copy, mode);
 }
 
+/* Regexp.new's keywords: `timeout:` alone, which CRuby checks ahead of the compile */
+void sp_re_new_kw_names(sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(opts);
+  static const char *const keys[] = { "timeout", NULL };
+  static const char *const none[] = { NULL };
+  sp_kwargs_verify(opts, keys, none, none, 1);
+}
+
+/* ...and its value after the compile: nil or a positive number. Matching takes no timeout here. */
+void sp_re_new_kw_check(sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(opts);
+  sp_bool has = 0;
+  sp_RbVal v = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("timeout")), &has);
+  SP_GC_ROOT_RBVAL(v);
+  if (has && v.tag != SP_TAG_NIL && sp_implicit_float(v) <= 0)
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid timeout: %s", sp_poly_to_s(v)));
+}
+
 sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(av[argc - 1]);
@@ -13924,7 +13950,7 @@ const char *sp_File_read(sp_File *f) {
      This is the one read whose answer depends on the mode -- read(n), pread
      and readpartial are BINARY whatever the handle was opened as. */
   int e = 0;
-  const char *r = (f->own_buf || f->park == 2) ? sp_slurp_stream_parked(f) : sp_slurp_stream_err(f->fp, &e);
+  const char *r = (f->own_buf || f->park == 2) ? sp_slurp_stream_parked(f) : sp_slurp_file_err(f, 0, &e);
   if (e) { errno = e; sp_file_raise_errno("io_fread", f->path); }
   if (r && sp_File_reads_binary(f)) sp_str_mark_binary((char *)r);
   return r;
@@ -22725,18 +22751,6 @@ void sp_enum_product_kw_check(sp_RbVal kw) {
   char list[256]; int n = 0, cnt = 0; list[0] = 0;
   for (sp_int i = 0; i < ks->len; i++) sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(ks->data[i]));
   sp_raise_kw_error("unknown", cnt, list);
-}
-void sp_re_new_kw_check(sp_RbVal kw) {
-  if (kw.tag != SP_TAG_OBJ) return;
-  SP_GC_ROOT_RBVAL(kw);
-  sp_PolyArray *ks = sp_poly_keys(kw); SP_GC_ROOT(ks);
-  char list[256]; int n = 0, cnt = 0; list[0] = 0;
-  for (sp_int i = 0; i < ks->len; i++) {
-    sp_RbVal k = ks->data[i];
-    if (k.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)k.v.i), "timeout"))
-      sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(k));
-  }
-  if (cnt) sp_raise_kw_error("unknown", cnt, list);
 }
 sp_RbVal sp_Enumerator_next(sp_Enumerator *e) {
   SP_GC_ROOT(e);

@@ -19552,6 +19552,8 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
           continue;
         }
         if (!c->classes[k].instantiated) continue;
+        /* (a reopened builtin has no struct to write into: its values take the arms below) */
+        if (class_is_builtin_reopen(c, k)) continue;
         HolderRef h;
         int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
         /* a native class has no slot for the ivar. A write rewritten from an instance_exec literal's `@x` that can
@@ -19607,10 +19609,19 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       const char *bst = sp_namef(&bstn, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
       emit_bivar_arm(c, tv, bst, b);
       /* without the map, a frozen builtin object (a Range) raises too */
-      if (!c->bivar_table)
+      if (!c->bivar_table) {
         buf_printf(b, " default: if (_t%d.cls_id < 0 && sp_poly_frozen(_t%d)) { const char *_w%d = "
                       "sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); "
-                      "sp_raise_frozen_obj(_t%d, _w%d); } break;", tv, tv, tv, tv, tv, tv, tv);
+                      "sp_raise_frozen_obj(_t%d, _w%d); } ", tv, tv, tv, tv, tv, tv, tv);
+        /* (a dup'ed Range takes ivars in CRuby and has nowhere to keep them here: it raises where a read could
+           miss the value, and the write is dropped where the name is never read) */
+        if (an_range_ivar_read(sym))
+          buf_printf(b, "else if (_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || "
+                        "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE || "
+                        "_t%d.cls_id == SP_BUILTIN_OBJ_RANGE) sp_raise_cls(\"NotImplementedError\", "
+                        "\"spinel: an instance variable of a dup'ed Range is not modeled\"); ", tv, tv, tv, tv, tv);
+        buf_puts(b, "break;");
+      }
       buf_puts(b, " } ");
       emit_class_ivar_arm(c, tv, sym, 's', bst, 1, b);
       /* an immediate, a String, a Time: FrozenError, or refused when it runs */
@@ -19657,7 +19668,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_ivar_switch_key(c, tv, b);
       buf_puts(b, ") {");
       for (int k = 0; k < c->nclasses; k++) {
-        if (!c->classes[k].instantiated) continue;
+        if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
         HolderRef h;
         int iv = holder_ivar_slot(c, k, sym, IVS_INST, &h) ? h.idx : -1;
         /* a Struct member is no ivar: it reads nil (#2849) */

@@ -14996,6 +14996,9 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
       (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
     return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
+  /* (`c ? nil : []`: an empty literal in an else is still UNKNOWN, and the unify took the nil beside it for the
+     whole answer. It is the container, as in `c ? [] : nil`.) */
+  if (tt == TY_NIL && et == TY_UNKNOWN && ek && !tk) return ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;
   if (tt == TY_UNKNOWN && tk && ek == 0 && an_empty_container_disagrees(tk, et)) return TY_POLY;

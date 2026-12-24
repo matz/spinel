@@ -13935,6 +13935,22 @@ void emit_as_equality(Compiler *c, int id, int condition, Buf *b) {
   else emit_expr(c, id, b);
   view_pop(c, target);
 }
+/* The builtin kind of an == operand whose slot can hold nil (a NULL, or an Integer's flag): 'a' Array, 'h' Hash,
+   's' String, 'n' Integer or Float, 'o' a plain object of the program with Object's ==; 0 for another. */
+static int eq_nil_slot_kind(Compiler *c, int node, TyKind t) {
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_ArrayNode || ty_is_array(t) || ty_is_obj_array(t)) return 'a';
+  if (k == NK_HashNode || ty_is_hash(t)) return 'h';
+  if (t == TY_STRING) return 's';
+  if (t == TY_INT || t == TY_FLOAT) return 'n';
+  if (!ty_is_object(t) || comp_ty_value_obj(c, t)) return 0;
+  int cid = ty_object_class(t);
+  if (comp_ary_is_str(c, cid) || comp_ary_is_hash(c, cid) || eq_class_has_own_eq(c, cid)) return 0;
+  static const char *const conv[] = { "to_ary", "to_hash", "to_str", NULL };
+  for (int i = 0; conv[i]; i++) if (call_answers(c, -1, cid, conv[i], 0, NULL)) return 0;
+  return 'o';
+}
+
 /* A synthesized inequality negates Ruby truthiness. Re-enter the ordinary
    condition emitter under the protocol's name and return view, so its
    argument layout and callback handling remain those of the user call. */
@@ -14317,6 +14333,18 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       if (boxed) buf_puts(b, ")");
       return 1;
     }
+    /* operands of two builtin kinds are equal only as two nils, which the boxes say */
+    {
+      int lk = eq_nil_slot_kind(c, recv, rt), rk = eq_nil_slot_kind(c, argv[0], a0);
+      /* (a String or number literal is never nil, and its comparison with another kind is decided below) */
+      NodeKind ln = nt_kind(nt, recv), rn = nt_kind(nt, argv[0]);
+      int scalar_lit = ln == NK_StringNode || ln == NK_IntegerNode || ln == NK_FloatNode ||
+                       rn == NK_StringNode || rn == NK_IntegerNode || rn == NK_FloatNode;
+      /* (an Integer or Float the analysis proves never nil is none either) */
+      if (lk == 'n' && !nullable_int_value(c, recv)) scalar_lit = 1;
+      if (rk == 'n' && !nullable_int_value(c, argv[0])) scalar_lit = 1;
+      if (lk && rk && lk != rk && !scalar_lit) { emit_poly_eq_ordered(c, id, recv, argv[0], eq, b); return 1; }
+    }
     /* arr == [] : an array equals the empty literal iff it has no elements */
     {
       int er = eq_empty_array_literal(c, recv);
@@ -14326,8 +14354,11 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         int arr = er ? argv[0] : recv;
         TyKind at = er ? a0 : rt;
         const char *kk = array_kind(at);
-        buf_printf(b, "(%ssp_%sArray_length(", eq ? "" : "!", kk ? kk : "Poly");
-        emit_expr(c, arr, b); buf_puts(b, ") == 0)");
+        /* (a nil Array, NULL, has no elements and equals no literal) */
+        int tn = ++g_tmp;
+        buf_printf(b, "(%s({ sp_%sArray *_t%d = ", eq ? "" : "!", kk ? kk : "Poly", tn);
+        emit_expr(c, arr, b);
+        buf_printf(b, "; _t%d && sp_%sArray_length(_t%d) == 0; }))", tn, kk ? kk : "Poly", tn);
         return 1;
       }
     }

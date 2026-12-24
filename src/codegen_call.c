@@ -27715,9 +27715,77 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
   int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }
+/* Does the program define, alias, undefine or otherwise write the method name `name` on anything (a def, or a Symbol
+   or String of it that is no send's)? */
+static int program_writes_method_name(Compiler *c, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *up = nt_parents(nt);
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode) { if (sp_streq(nt_str(nt, n, "name"), name)) return 1; continue; }
+    if (k == NK_StringNode ? !sp_streq(nt_str(nt, n, "content"), name)
+                           : k != NK_SymbolNode || !sp_streq(nt_str(nt, n, "value"), name)) continue;
+    int args = up[n], call = args >= 0 && nt_kind(nt, args) == NK_ArgumentsNode ? up[args] : args;
+    if (call < 0) {   /* (a send's, which the call by its name replaced, or an undef_method's, which is gone too) */
+      int argc = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+      NodeKind k2 = argc > 1 ? nt_kind(nt, av[1]) : NK_SymbolNode;
+      if (args < 0 || (av && av[0] == n && k2 != NK_SymbolNode)) continue;
+      return 1;
+    }
+    const char *m = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) continue;
+    return 1;
+  }
+  return 0;
+}
+/* The same of eval, class_eval or module_eval, kept for the node table as it stands: a program may hold many calls */
+static int eval_name_written(Compiler *c, const char *name) {
+  static const NodeTable *nt = NULL;
+  static int count = -1;
+  static signed char written[3];
+  int i = sp_streq(name, "eval") ? 0 : sp_streq(name, "class_eval") ? 1 : 2;
+  if (nt != c->nt || count != c->nt->count) {
+    nt = c->nt; count = c->nt->count;
+    written[0] = written[1] = written[2] = -1;
+  }
+  if (written[i] < 0) written[i] = (signed char)program_writes_method_name(c, name);
+  return written[i];
+}
+/* Is each value receiver recv can hold known to have Kernel's methods: not an instance below BasicObject? */
+static int recv_has_kernel(Compiler *c, int recv) {
+  TyKind t = infer_type(c, recv);
+  if (ty_is_object(t)) return cplan_class_kernel(c, ty_object_class(t)) == KERN_HAS;
+  return (t != TY_POLY && !ty_is_untyped(t)) || !program_has_blank_slate(c);
+}
+/* `self.eval(src)`, `x.send(:eval, src)`, `String.class_eval(src)`: CRuby evaluates the text, which no
+   compiled program can, so the call raises NotImplementedError where it runs. Another receiver's own
+   `x.eval(src)` keeps CRuby's NoMethodError, as does a receiver that may lack the method, and a program
+   that writes a method of the name keeps its calls */
+static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (!name || recv < 0 || argc < 1 || nt_ref(nt, id, "block") >= 0) return 0;
+  int kernel = sp_streq(name, "eval");
+  if (!kernel && !sp_streq(name, "class_eval") && !sp_streq(name, "module_eval")) return 0;
+  if (argc > (kernel ? 4 : 3) || nt_safe_nav(nt, id) ||
+      nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  if (kernel ? nt_str(nt, id, "vis_enforce") || (nt_kind(nt, recv) != NK_SelfNode && !nt_str(nt, id, "send_blind")) || !recv_has_kernel(c, recv)
+             : !nt_is_const_ref_kind(nt_kind(nt, recv)) || infer_type(c, recv) != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
+    return 0;
+  if (eval_name_written(c, name)) return 0;
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr(c, av[i], b); buf_puts(b, "); "); }
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a runtime string is not supported\"); %s; })",
+             name, raise_tail_value_node(c, id));
+  return 1;
+}
+
 static void emit_call_inner(Compiler *c, int id, Buf *b) {
   if (emit_main_text_call(c, id, b)) return;
   refuse_prepass_at_emit(c, id);
+  if (emit_eval_text_sent(c, id, b)) return;
   /* a define_method of a name it cannot read, which the scope walk left as
      its raise (dm_name): the plan's refusal, where the method it is in can
      run (a macro form expands it for no name) */

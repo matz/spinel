@@ -21254,6 +21254,7 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
 }
 
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_cycle(arr, n);
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);

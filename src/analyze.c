@@ -14726,10 +14726,12 @@ static int desugar_std_stream_bare_output(Compiler *c) {
      warn a, b   ->  (t = <a, b rendered>; $stderr.write(t) if t; nil)
    The rendered text is the warn call itself, marked warn_text: typed a
    String, emitted as its messages' lines joined, and nil while $VERBOSE
-   is nil. The `if t` is there only when the program assigns $VERBOSE. A warn with keywords
-   (uplevel:, category:), a splat or a block argument is left to the
-   emitter, which still refuses it here; so is one the program defines
-   for itself. */
+   is nil. The `if t` is there only when t can be nil. A warn with keywords
+   (uplevel:, category:) or a splat is marked 3: its messages are one
+   Array, ahead of the keywords, and the emitter's own warn makes the text,
+   nil where it would print nothing. One with a block argument or `...` is
+   left to the emitter, which refuses it here; one the program defines for
+   itself is left alone. */
 static int desugar_std_stream_bare_warn(Compiler *c) {
   if (!gvar_has_write(c, "stderr") || !std_stream_foreign_writer(c)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -14747,18 +14749,38 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     /* no message writes nothing, which the emitter already does */
     if (argc == 0) continue;
-    if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) || id >= c->node_cap) continue;
+    if (nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING) || id >= c->node_cap) continue;
     if (std_stream_bare_call_own(c, id, nm)) continue;
     int first = nt->count;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
+    int mark = verb_nil ? 2 : 1, targv[2];
+    if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) {
+      int kw = nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+      int nmsg = argc - (kw >= 0), nt3 = 0;
+      mark = 3;
+      if (nmsg > 0) {
+        int arr = nt_new_node(nt, "ArrayNode");
+        if (arr < 0) continue;
+        nt_node_set_arr(nt, arr, "elements", argv, nmsg);
+        targv[nt3++] = arr;
+      }
+      if (kw >= 0) targv[nt3++] = kw;
+      argv = targv; argc = nt3;
+    }
     /* the messages are rendered, and so evaluated, before $stderr is read
        and before $VERBOSE is tested, as Kernel#warn's arguments are; a nil
        $VERBOSE makes the rendering answer nil (warn_text 2), tested by
        truth, which dispatches nothing */
     int text = sbo_call(nt, -1, "warn", argv, argc, id);
     if (text < 0) continue;
-    nt_node_set_int(nt, text, "warn_text", verb_nil ? 2 : 1);
+    nt_node_set_int(nt, text, "warn_text", mark);
+    if (mark == 3) {
+      /* uplevel: 0 prints where the warn is written */
+      const char *wp = nt_str(nt, id, "warn_path");
+      nt_node_set_int(nt, text, "warn_line", nt_int(nt, id, "warn_line", 0));
+      if (wp) nt_node_set_str(nt, text, "warn_path", wp);
+    }
     char tn[64];
     snprintf(tn, sizeof tn, "__sbw_%s", comp_node_tag(c, id));
     int w = nt_new_node(nt, "LocalVariableWriteNode");
@@ -14772,7 +14794,7 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     scope_local_intern(sc, tn);
     int wr = sbo_call(nt, sbo_gvar_read(c, id, "$stderr"), "write", &r1, 1, id);
     if (wr < 0) continue;
-    if (verb_nil) {
+    if (mark != 1) {
       int ws = nt_new_node(nt, "StatementsNode"), ifn = nt_new_node(nt, "IfNode");
       if (ws < 0 || ifn < 0) continue;
       nt_node_set_arr(nt, ws, "body", &wr, 1);

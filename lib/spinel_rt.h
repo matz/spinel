@@ -5085,6 +5085,12 @@ static SP_INLINE sp_File *sp_stat_extended_recv(sp_File *f, const char *name) {
   if (!sp_poly_io_is_stat(v)) sp_raise_poly_nomethod(name, v);
   return f;
 }
+/* The handle an Enumerable method's call walks by its each (`f.select { }`): a stat has none of them */
+static SP_INLINE sp_File *sp_io_enum_recv(sp_File *f, const char *name) {
+  sp_RbVal v = sp_box_obj(f, SP_BUILTIN_IO);
+  if (sp_poly_io_is_stat(v)) sp_raise_poly_nomethod(name, v);
+  return f;
+}
 static SP_O0_INLINE sp_bool sp_poly_io_owns(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && ((sp_File *)v.v.p)->is_file;
 }

@@ -12266,8 +12266,8 @@ sp_RbVal sp_poly_min(sp_RbVal v) { v = sp_arr_res(v);
   /* A receiver that is not a container (nil, an Integer, a String) has no
      #min in CRuby; answering nil hid the call entirely (#4192 follow-up). */
   if (v.tag != SP_TAG_OBJ) return sp_raise_nomethod(sp_nomethod_msg("min", v));
-  /* Enumerable#min on a boxed hash: the least [k, v] pair by pair comparison. */
-  if (sp_poly_is_hash_kind(v.cls_id)) return sp_PolyArray_min(sp_poly_to_a_arr(v));
+  /* Enumerable#min on a boxed hash: the least [k, v] pair by pair comparison (a File's or an IO's: its lines). */
+  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_min(sp_poly_to_a_arr(v));
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  return sp_box_oint(sp_IntArray_min_o(sp_IntArray_nil_cmp_ck((sp_IntArray *)v.v.p)));
     case SP_BUILTIN_FLT_ARRAY:  return sp_box_ofloat(sp_FloatArray_min_o(sp_FloatArray_nil_cmp_ck((sp_FloatArray *)v.v.p)));
@@ -12300,7 +12300,7 @@ sp_RbVal sp_poly_max(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_max((*(sp_FloatRange *)v.v.p));
   if (v.tag != SP_TAG_OBJ) return sp_raise_nomethod(sp_nomethod_msg("max", v));
   if (v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return sp_box_int(sp_queue_max_reader((sp_queue *)v.v.p));   /* SizedQueue#max; NoMethodError for a Queue */
-  if (sp_poly_is_hash_kind(v.cls_id)) return sp_PolyArray_max(sp_poly_to_a_arr(v));
+  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_max(sp_poly_to_a_arr(v));
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  return sp_box_oint(sp_IntArray_max_o(sp_IntArray_nil_cmp_ck((sp_IntArray *)v.v.p)));
     case SP_BUILTIN_FLT_ARRAY:  return sp_box_ofloat(sp_FloatArray_max_o(sp_FloatArray_nil_cmp_ck((sp_FloatArray *)v.v.p)));
@@ -12447,6 +12447,8 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
   /* an Enumerator read out of a container drains like the typed receiver does */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_enum_to_a_boxed(v);
+  /* a File or an IO: Enumerable#to_a, the lines each reads from where it is */
+  if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
   /* a user class that includes Enumerable: its elements, through the
      materializer the generated to_a dispatch calls (#3761) */
   { sp_PolyArray *ue = sp_poly_user_elems(v);
@@ -15656,6 +15658,8 @@ sp_RbVal sp_kernel_hash(sp_RbVal v) { v = sp_arr_res(v);
 int sp_poly_enum_find_index_val(sp_RbVal v, sp_RbVal x, sp_oint *out) {
   if (v.tag != SP_TAG_OBJ) return 0;
   SP_GC_ROOT_RBVAL(x);
+  /* (a File or an IO reads its lines only to the first hit) */
+  if (sp_poly_io_lines_p(v)) { *out = sp_enum_find_index_val(sp_poly_io_as_lines(v), x); return 1; }
   sp_PolyArray *items = NULL;
   if (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
       v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR)
@@ -16165,7 +16169,7 @@ sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) { v = sp_arr_res
   if (v.tag != SP_TAG_OBJ) sp_raise_nomethod(sp_nomethod_msg(nm, v));
   if (!(sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
         v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
-        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p))) {
+        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) || sp_poly_io_lines_p(v))) {
     sp_RbVal sv = sp_poly_struct_values(v);
     if (sv.tag == SP_TAG_OBJ && sv.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)sv.v.p;
     sp_PolyArray *ue = sp_poly_user_elems(v);
@@ -17262,6 +17266,9 @@ sp_PolyArray *sp_poly_arr_recv(sp_RbVal v, const char *m) { v = sp_arr_res(v);
      Enumerable name reaching here wants (#3449). The few whose Hash result is
      itself a Hash rebuild one from the pairs at their own call site. */
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_items_from(v);
+  /* a File or an IO enumerates the lines its each reads from where it is (Enumerable's methods; IO's own
+     mutators have no `!` names) */
+  if (sp_poly_io_lines_p(v) && m[0] && m[strlen(m) - 1] != '!') return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
   /* a user object with #each or #to_a (a container-read Set): iterate its
      elements through the generated hooks (#3234) */
   if (v.tag == SP_TAG_OBJ) {
@@ -20329,6 +20336,8 @@ sp_PolyArray *sp_poly_entries(sp_RbVal v) { v = sp_arr_res(v);
   /* a Dir is Enumerable too: its names, as the typed Dir's entries reads them */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && v.v.p)
     return sp_StrArray_to_poly_fmt(sp_Dir_entries_h((sp_Dir *)v.v.p, 0));
+  /* and a File or an IO: its lines from where it is */
+  if (sp_poly_io_lines_p(v)) return sp_poly_to_a_arr(v);
   sp_RbVal sv = sp_poly_struct_values(v);
   if (sv.tag == SP_TAG_OBJ && sv.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)sv.v.p;
   /* a program Enumerable: the elements its #each yields, not what a #to_a of its own answers */

@@ -17907,6 +17907,71 @@ static void refuse_struct_enum_by_own_each(Compiler *c, int id, const char *nm, 
   exit(1);
 }
 
+/* Is the Enumerator call id answers read only by a call that walks it to an answer of its own (`.to_a`,
+   `.first(2)`, a non-lazy one's `.map { }`), where nothing sees the Enumerator itself */
+static int io_enum_consumed(NodeTable *nt, int id, const char *nm) {
+  static const char *const walks[] = { "to_a", "force", "first", "entries", "each", "next", "size", "count",
+                                       "include?", "to_h", "to_set", "sum", "min", "max", "sort", "tally", NULL };
+  /* (a lazy one's steps answer a lazy one again, which the end of the chain walks) */
+  static const char *const lazy_steps[] = { "map", "collect", "select", "filter", "reject", "filter_map", "flat_map",
+                                            "take_while", "drop_while", "take", "drop", "compact", "uniq", "zip",
+                                            "with_index", "each_with_index", NULL };
+  const int *par = nt_parents(nt);
+  for (int cur = id;;) {
+    int p = par[cur];
+    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != cur) return 0;
+    const char *pn = nt_str(nt, p, "name");
+    if (pn && str_in(pn, walks)) return 1;
+    if (!sp_streq(nm, "lazy")) return nt_ref(nt, p, "block") >= 0;
+    if (!pn || !str_in(pn, lazy_steps)) return 0;
+    cur = p;
+  }
+}
+/* An Enumerable method on a File or an IO: the class includes Enumerable,
+   whose methods walk what its each yields, the lines. The call takes the
+   Enumerator its each answers without a block for its receiver,
+   `f.select { }` becoming `f.each.select { }`, which walks the lines from
+   where the handle is as CRuby's does; the call on the handle was refused.
+   A name File or IO answers itself, or one the program's reopening of the
+   class or of an ancestor defines, keeps its call. 1 if any did. */
+static int desugar_io_enum_via_each(Compiler *c) {
+  static const char *const extra[] = { "tally", "lazy", "chunk", "minmax_by", "cycle", "drop_while", "take_while",
+                                       "grep", "grep_v", "collect_concat", "each_with_object", NULL };
+  static const char *const blockless_enum[] = { "each_slice", "each_cons", "each_with_index", "each_with_object",
+                                                "lazy", "chunk_while", "slice_when", "chunk", NULL };
+  static const char *const answers_self[] = { "each_slice", "each_cons", "each_with_index", "reverse_each", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, ntab = 0;
+  while (builtin_enumerable_arity_name(ntab)) ntab++;
+  for (int t = 0;; t++) {
+    const char *nm = t < ntab ? builtin_enumerable_arity_name(t) : extra[t - ntab];
+    if (!nm) break;
+    if (sp_streq(nm, "each_entry") || builtin_method_known("File", nm) || builtin_method_known("IO", nm)) continue;
+    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0 || nt_int(nt, id, "io_enum_each", 0) || infer_type(c, recv) != TY_IO) continue;
+      if (cplan_builtin_reopen_def(c, id, "File", nm, NULL) >= 0) continue;
+      /* (one with no block answers an Enumerator over the handle, whose inspect names the handle, not the each
+         Enumerator; and the forms with a block that answer the receiver answer the handle, not the Enumerator,
+         so either keeps its call where the value is read) */
+      int blk = nt_ref(nt, id, "block") >= 0, an = 0;
+      call_args(nt, id, &an);
+      if (!blk && ((an == 0 && srange_blockless_enum_name(nm)) || str_in(nm, blockless_enum)) &&
+          !ct_value_discarded(nt, nt_parents(nt), id) && !io_enum_consumed(nt, id, nm)) continue;
+      if (blk && str_in(nm, answers_self) && !ct_value_discarded(nt, nt_parents(nt), id)) continue;
+      int each = ast_call(nt, recv, "each", -1);
+      if (each < 0) continue;
+      nt_copy_loc(nt, each, recv);
+      nt_node_set_str(nt, each, "io_enum_of", nm);
+      nt_node_set_ref(nt, id, "receiver", each);
+      nt_node_set_int(nt, id, "io_enum_each", 1);
+      comp_grow_node_arrays(c);
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = enum_stream_unrename(c) | each_entry_unrename(c) | enum_copy_each_bind(c);
@@ -56222,6 +56287,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_ewi_pack_values", desugar_ewi_pack_values(c));          /* multi-yield each: each_with_index packs */
     ch |= AN_PASS("desugar_enum_walk_calls", desugar_enum_walk_calls(c));          /* enum.map { break } -> __enumw_map(enum) { } */
     ch |= AN_PASS("desugar_quant_callable_pattern", desugar_quant_callable_pattern(c));   /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
+    ch |= AN_PASS("desugar_io_enum_via_each", desugar_io_enum_via_each(c));         /* file.select{} -> file.each.select{} */
     ch |= AN_PASS("desugar_enum_method_recv", desugar_enum_method_recv(c));         /* obj.map{} -> obj.__enum_to_a.map{} */
     ch |= AN_PASS("give_native_self_calls_a_receiver", give_native_self_calls_a_receiver(c));  /* native class: implicit self -> self.m */
     ch |= AN_PASS("give_exception_self_calls_a_receiver", give_exception_self_calls_a_receiver(c));  /* exception class: message on implicit self -> self.message */

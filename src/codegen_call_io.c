@@ -2334,7 +2334,11 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       if ((ia->op == IO_EACH_UNIT || ia->op == IO_EACH_LINE) && argc == 0 && nt_ref(nt, id, "block") < 0) {
         int boxed = repr_of(c, id).kind == RK_BOXED;
         if (boxed) buf_puts(b, "sp_box_obj(");
-        buf_printf(b, "sp_io_each_enumerator(%s, SPL(\"%s\"))", r, ia->fn);
+        /* (the each an Enumerable method's call on the handle walks, desugar_io_enum_via_each: a stat raises
+           NoMethodError for that method) */
+        const char *eo = nt_str(nt, id, "io_enum_of");
+        if (eo) buf_printf(b, "sp_io_each_enumerator(sp_io_enum_recv(%s, \"%s\"), SPL(\"%s\"))", r, eo, ia->fn);
+        else buf_printf(b, "sp_io_each_enumerator(%s, SPL(\"%s\"))", r, ia->fn);
         if (boxed) buf_puts(b, ", SP_BUILTIN_ENUMERATOR)");
         free(rb.p); return 1;
       }

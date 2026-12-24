@@ -8994,6 +8994,10 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     {
       const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
+      /* (clamp given one argument that is no Range raises the row's TypeError) */
+      { TyKind a0 = argc == 1 ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+        if (op && sp_streq(name, "clamp") && argc == 1 && !ty_is_untyped(a0) && a0 != TY_POLY && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE)
+          { *out = TY_FLOAT; return 1; } }
     }
     /* clamp with float bounds returns a float (matches codegen in codegen_call.c);
        a mixed/int bound can return the Integer bound, so leave that poly. */

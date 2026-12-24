@@ -4326,6 +4326,7 @@ static void ct_ivs_write(Compiler *c, struct CtMacroFacts *f, const char *nm, in
   if (known && none.nran) known = f && !ct_ran_changed(c, f, none.ran, none.nran);   /* (`"a".upcase`, String#upcase the program's) */
   ct_ivs_after(c, f, value, 0, CT_GOES, st);
   ct_ivs_put(st, nm, known ? v.mv : mv_nil(), known);
+  ct_env_free(&none);
 }
 /* is value w v, or one v holds? */
 static int ct_mv_within(Mv w, Mv v) {

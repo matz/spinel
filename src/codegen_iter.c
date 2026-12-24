@@ -6628,8 +6628,8 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        not compile against it (#4665). A typed limit stays as it is: a Float
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
-    if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      /* a boxed limit: a Float or a Rational stops at its floor (upto) or
+    if (repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, argv[0]))) {
+      /* a boxed limit, or an object, which its own comparison bounds: a Float or a Rational stops at its floor (upto) or
          ceiling (downto), and one that is no number is the comparison's
          ArgumentError (sp_poly_walk_limit) */
       buf_puts(&hi, "sp_poly_walk_limit("); emit_boxed(c, argv[0], &hi); buf_printf(&hi, ", %d)", up);

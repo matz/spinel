@@ -14588,6 +14588,9 @@ sp_RbVal sp_poly_fdiv_v(sp_RbVal a, sp_RbVal b) {
       return sp_box_complex(sp_complex_fdiv(ca, *(sp_Complex *)b.v.p));
     sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Complex", sp_cmperr_desc(b)));
   }
+  /* (Float#fdiv of a Complex is the Complex quotient, as Float#/ answers it) */
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
+    return sp_box_complex(sp_complex_div(sp_complex_new(a.v.f, 0, SP_CPLX_RE_F), *(sp_Complex *)b.v.p));
   return sp_box_float(sp_poly_fdiv(a, b));
 }
 

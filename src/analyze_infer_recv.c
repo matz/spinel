@@ -2175,10 +2175,15 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       an_program_builds_methods(c) && !URDM())
     { *out = TY_POLY; return 1; }
   /* Numeric#fdiv / Complex#fdiv on a boxed receiver: Complex when the
-     receiver may hold one, Float otherwise (#3767). */
+     receiver may hold one, or the argument may be one (Float#fdiv of a
+     Complex is a Complex), Float otherwise. */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && !has_blk &&
-      sp_streq(name, "fdiv") && !UDR())
-    { *out = (an_program_makes_complex(c, nt) && cls_fact_may_hold_builtin(c, recv, CORE_COMPLEX)) ? TY_POLY : TY_FLOAT; return 1; }
+      sp_streq(name, "fdiv") && !UDR()) {
+    TyKind at = infer_type(c, argv[0]);
+    int cx_arg = at == TY_COMPLEX || (ty_is_untyped(at) && an_program_makes_complex(c, nt));
+    *out = (an_program_makes_complex(c, nt) && (cx_arg || cls_fact_may_hold_builtin(c, recv, CORE_COMPLEX))) ? TY_POLY : TY_FLOAT;
+    return 1;
+  }
   /* Complex#real / #imaginary on a poly value (a Complex read out of a
      container): the component is int- or float-classed at runtime, so the
      static result is poly. Without this the call typed nil and the boxed

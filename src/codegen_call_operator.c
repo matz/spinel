@@ -2644,6 +2644,44 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       c->args_in_call = aic;
       return 1;
     }
+    /* a boxed receiver that may hold a class with its own operator, `def self.<(o)`: a class value takes the
+       class-method dispatch (emit_poly_cls_value_prearm), any other value the builtin comparison */
+    if (cfn && rt == TY_POLY && (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_BOOL) && !g_arm.builtin_arm &&
+        g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name)) {
+      int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp, bx = repr_of(c, id).kind == RK_BOXED;
+      /* (any other value: the builtin comparison, or the dispatch over the program's operators) */
+      char other[160];
+      if (!bx) snprintf(other, sizeof other, "%s(_t%d, _t%d)", cfn, tv, ta);
+      else if (user_defines_or_reads(c, name)) snprintf(other, sizeof other, "sp_poly_relop_v(\"%s\", _t%d, _t%d)", name, tv, ta);
+      else snprintf(other, sizeof other, "sp_box_bool(%s(_t%d, _t%d))", cfn, tv, ta);
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+      emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, ta);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s _t%d = %s; ", ta, bx ? "sp_RbVal" : "sp_bool", tr, bx ? "sp_box_nil()" : "0");
+      int atmp[1] = { ta };
+      TyKind aty[1] = { TY_POLY };
+      int sv = g_cg.fn.cls_tag_skip;
+      Buf pb; memset(&pb, 0, sizeof pb);
+      int arms = emit_poly_cls_value_prearm(c, id, name, 1, atmp, aty, NULL, NULL, NULL, tv, tr, bx ? TY_POLY : TY_BOOL, -1, &pb);
+      g_cg.fn.cls_tag_skip = sv;
+      /* (a class with no operator of its own answers Module's: the switch's default, a NoMethodError there) */
+      char miss[160];
+      snprintf(miss, sizeof miss, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+      const char *at = pb.p ? strstr(pb.p, miss) : NULL;
+      if (at) {
+        buf_printf(b, "%.*s", (int)(at - pb.p), pb.p);
+        buf_printf(b, " default: _t%d = %s; break;", tr, other);
+        buf_puts(b, at + strlen(miss));
+      }
+      else buf_puts(b, pb.p ? pb.p : "");
+      free(pb.p);
+      if (arms) buf_puts(b, "{ ");
+      buf_printf(b, "_t%d = %s; ", tr, other);
+      if (arms) buf_puts(b, "} ");
+      buf_printf(b, "_t%d; })", tr);
+      return 1;
+    }
     /* a user operator that answers a non-bool goes through the dispatch */
     if (cfn && repr_of(c, id).kind == RK_BOXED && user_defines_or_reads(c, name)) {
       char lead[16]; snprintf(lead, sizeof lead, "\"%s\", ", name);

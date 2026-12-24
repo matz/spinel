@@ -14559,6 +14559,20 @@ sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
   return sp_complex_cmp_real(a, b);
 }
 
+/* String#<=> of an object that is no String: the object's own <=> asked of
+   the String, its answer's sign turned round, nil for nil (CRuby's
+   rb_invcmp); an object without one answers nil. One with to_str is not
+   asked (*asked 0): it compares as that String */
+sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  *asked = !sp_rbval_is_string(sp_poly_check_str_box(b));
+  if (!*asked) return sp_oint_nil();
+  sp_RbVal u;
+  if (!sp_poly_user_cmp("<=>", b, a, &u) || u.tag == SP_TAG_NIL) return sp_oint_nil();
+  sp_oint r = sp_spaceship_answer(u);
+  if (r.nil) return r;
+  return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
+}
 sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p)
     return sp_complex_cmp_real(*(sp_Complex *)a.v.p, b);

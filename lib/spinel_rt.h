@@ -6620,6 +6620,7 @@ static SP_INLINE sp_oint sp_poly_spaceship_body(sp_RbVal a, sp_RbVal b) {
    operators are not Complex methods, so a boxed Complex compared as nil. */
 sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b);
 sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b);
+sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked);
 static SP_INLINE int sp_poly_complex_cmp_p(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return 1;
   /* a real number's <=> takes a Complex through its #coerce */
@@ -6631,6 +6632,11 @@ static SP_INLINE int sp_poly_complex_cmp_p(sp_RbVal a, sp_RbVal b) {
    caller that tried them itself goes on here */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
   if (SP_UNLIKELY(sp_poly_complex_cmp_p(a, b))) return sp_poly_complex_cmp(a, b);
+  /* String#<=> of a program object asks the object's <=> the other way (rb_invcmp) */
+  if (SP_UNLIKELY(sp_poly_is_user_obj(b) && sp_rbval_is_string(a))) {
+    sp_bool asked; sp_oint r = sp_poly_str_invcmp(a, b, &asked);
+    if (asked) return r;
+  }
   sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (comparable) return sp_oint_of(cmp);
   if (a.tag == b.tag &&

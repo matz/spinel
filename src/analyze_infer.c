@@ -15840,12 +15840,12 @@ int gvar_has_write(Compiler *c, const char *name) {
   return anh_has(&g->set, name);
 }
 
-/* Does the program store something other than an IO into $stdout / $stderr
+/* Does the program store something other than an IO into $stdin / $stdout / $stderr
    (`nm` with its `$`), so the stream's slot is boxed and reads answer what
    it holds? A program that never assigns the stream, or assigns only IOs,
    keeps the direct stream reads. */
 int std_stream_boxed(Compiler *c, const char *nm) {
-  if (!nm || !is_standard_output_global(nm)) return 0;
+  if (!nm || !is_std_stream_global(nm)) return 0;
   LocalVar *sv = comp_gvar(c, nm + 1);
   return sv && sv->type == TY_POLY && gvar_has_write(c, nm + 1);
 }
@@ -16053,10 +16053,11 @@ int std_stream_foreign_writer(Compiler *c) {
   return hit;
 }
 
-/* Does the program assign $stdout / $stderr at all, to an IO or anything
-   else? Then a bare puts writes to what was assigned. */
+/* Does the program assign $stdin / $stdout / $stderr at all, to an IO or
+   anything else? Then a bare gets reads, or a bare puts writes to, what was
+   assigned. */
 int std_stream_assigned(Compiler *c, const char *nm) {
-  if (!nm || !is_standard_output_global(nm)) return 0;
+  if (!nm || !is_std_stream_global(nm)) return 0;
   LocalVar *sv = comp_gvar(c, nm + 1);
   return sv && (sv->type == TY_POLY || sv->type == TY_IO) && gvar_has_write(c, nm + 1);
 }

@@ -6576,8 +6576,7 @@ static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b
   int o = ++g_tmp;
   /* A class with its own class method `===` answers with it. The
      value is passed as is when the method's parameter has its type,
-     boxed when the parameter is boxed. (A class whose method takes
-     another type is left to is_a?.) The answer is boxed when one of
+     boxed when the parameter is boxed. The answer is boxed when one of
      those methods answers more than true or false. */
   TyKind at = repr_as_ty(c, arg);
   int own = some_class_own_cmethod_eqq(c, -1), bx = class_eqq_answers_value(c);
@@ -6599,7 +6598,9 @@ static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b
   char clv[24]; snprintf(clv, sizeof clv, "_cl%d", clt);
   char pre[48], dflt[96];
   snprintf(pre, sizeof pre, "; SP_GC_ROOT_RBVAL(_t%d); ", o);
-  snprintf(dflt, sizeof dflt, bx ? "sp_box_bool(sp_poly_is_a(_t%d, _cl%d))" : "sp_poly_is_a(_t%d, _cl%d)", o, clt);
+  /* (a class the switch leaves out, for its method takes another type, answers by the boxed dispatch) */
+  if (own) snprintf(dflt, sizeof dflt, "sp_poly_case_eq%s(sp_box_class(_cl%d), _t%d)", bx ? "_val" : "", clt, o);
+  else snprintf(dflt, sizeof dflt, bx ? "sp_box_bool(sp_poly_is_a(_t%d, _cl%d))" : "sp_poly_is_a(_t%d, _cl%d)", o, clt);
   if (!(own && emit_class_value_eqq_switch(c, recv, -1, clv, sref, opt_arg ? oref : NULL, at, bx, pre, o, dflt, b)))
     buf_printf(b, "; %s; ", dflt);
   buf_puts(b, "})");

@@ -679,12 +679,33 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
   char go[64];
   if (qop == PQ_ALL) snprintf(go, sizeof go, "_t%d == _t%d", tcnt, tn);
   else snprintf(go, sizeof go, "_t%d < %d", tcnt, qop == PQ_ONE ? 2 : 1);
-  buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
-                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
-                " if (", tn, tcnt, ti, go, ti, ta, ti, tn);
-  if (tp > 0) buf_printf(b, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tp, ta, ti);
-  else buf_printf(b, "sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))", ta, ti);
-  buf_printf(b, ") _t%d++; ", tcnt);
+  if (tp > 0) {
+    /* a pattern of the program's may change the Hash it is asked over: marked
+       as walked, as each marks it, so storing a key raises, and followed by
+       the keys it had at the start, so deleting an entry skips no other */
+    int th = ++g_tmp, tm = ++g_tmp, te = ++g_tmp;
+    buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);"
+                  " int SP_CLEANUP(sp_hash_iter_leave) _t%d = _t%d ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d.v.p, NULL)"
+                  " : sp_poly_recur_save();", th, ta, ta, tm, th, ta);
+    buf_printf(b, " sp_hash_cursor _cur%d = {0}; SP_GC_ROOT(_cur%d.hashes);"
+                  " sp_PolyArray *_keys%d = _t%d ? sp_hash_snapshot_begin(_t%d, &_cur%d) : NULL; SP_GC_ROOT(_keys%d); ",
+               ti, ti, ti, th, ta, ti, ti);
+    emit_root_rbval(b, te, NULL, " ");
+    buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
+                  " for (sp_int _t%d = 0; %s && _t%d < (_t%d ? sp_PolyArray_length(_keys%d) : sp_poly_arr_len_ex(_t%d)); _t%d++) {",
+               tn, tcnt, ti, go, ti, th, ti, ta, ti);
+    buf_printf(b, " if (_t%d) { if (!sp_hash_snapshot_value(_t%d, &_cur%d, _keys%d->data[_t%d], &_t%d)) continue;"
+                  " _t%d = sp_poly_entry_pair(_keys%d->data[_t%d], _t%d); }"
+                  " else _t%d = sp_poly_each_elem(_t%d, _t%d);",
+               th, ta, ti, ti, ti, te, te, ti, ti, te, te, ta, ti);
+    buf_printf(b, " _t%d++; if (sp_poly_case_eq_match(_t%d, _t%d)) _t%d++; } ", tn, tp, te, tcnt);
+  }
+  else {
+    buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
+                  " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
+                  " if (sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))) _t%d++; ",
+               tn, tcnt, ti, go, ti, ta, ti, tn, ta, ti, tcnt);
+  }
   switch (qop) {
     case PQ_ANY:  snprintf(ans, cap, "_t%d > 0", tcnt); break;
     case PQ_ALL:  snprintf(ans, cap, "_t%d == _t%d", tcnt, tn); break;

@@ -35050,7 +35050,8 @@ int nested_row_iter_call(Compiler *c, int id) {
   return ROW_WALK_SPLITS;
 }
 
-/* `recv.any?(pat)` (all?, none?, one?) where `pat` is a Proc or a Method ->
+/* `recv.any?(pat)` (all?, none?, one?) where `pat` is a Proc or a Method, or
+   over a Hash one of the program's objects or a boxed value ->
    `__quantc_any(recv, pat)` (builtins/enumerator.rb), which asks
    `pat === element` of each element the receiver's each yields: the call of
    the Proc or the Method, as grep's pattern is. Any other pattern stays
@@ -35066,8 +35067,13 @@ int desugar_quant_callable_pattern(Compiler *c) {
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (an != 1 || nt_safe_nav(nt, id)) continue;
     TyKind pt = infer_type(c, av[0]);
-    if (pt != TY_PROC && pt != TY_METHOD && pt != TY_CURRY) continue;
     TyKind rt = infer_type(c, recv);
+    /* (over a Hash, a pattern whose === may be the program's own too: it may
+       change the Hash, which each reads as it goes and guards) */
+    int own = ty_is_object(pt) || pt == TY_POLY;
+    if (pt == TY_CLASS && ty_is_hash(rt))
+      for (int k = 0; k < c->nclasses && !own; k++) own = class_any_cmethod_eqq(c, -1, -1, k) >= 0;
+    if (pt != TY_PROC && pt != TY_METHOD && pt != TY_CURRY && !(own && ty_is_hash(rt))) continue;
     if (rt == TY_UNKNOWN || rt == TY_NIL) continue;
     if (call_target(c, -1, -1, r->target, CT_TOP | CT_SHARED, NULL) < 0) continue;   /* not spliced */
     int na[2] = { recv, av[0] };

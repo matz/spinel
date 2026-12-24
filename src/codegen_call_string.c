@@ -456,6 +456,17 @@ static int lookup_match_op(const char *name) {
   return lookup_name_op(rows, sizeof(rows) / sizeof(rows[0]), name);
 }
 
+/* `rx.match?(x)` and `rx.match?(x, pos)`: `pat` the pattern's C text. The
+   call is held boxed where its receiver is (a constant holding a Regexp, in a
+   program whose native class has a match? of another answer: StringScanner's
+   length), and the answer is boxed there. */
+static void emit_re_match_p(Compiler *c, int id, const char *pat, const int *argv, int argc, TyKind a0, Buf *b) {
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  if (argc == 2) emit_re_subject_at(c, "sp_re_match_p_at", pat, argv[0], a0, argv[1], b);
+  else { buf_printf(b, "sp_re_match_p(%s, ", pat); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")"); }  /* nil subject: no match */
+  if (boxed) buf_puts(b, ")");
+}
 static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0) {
   int mop = lookup_match_op(name);
   /* regex literal match predicates (bool-returning, no MatchData/globals):
@@ -467,7 +478,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
       switch (rla->op) {
       case RLA_MATCH_P_1:
         /* /re/.match?(str): a match boolean that leaves $~ alone (CRuby) */
-        buf_printf(b, "sp_re_match_p(%s, ", re_pat_name(rre)); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");  /* nil subject: no match */
+        { char pn[32]; snprintf(pn, sizeof pn, "%s", re_pat_name(rre)); emit_re_match_p(c, id, pn, argv, 1, a0, b); }
         return 1;
       case RLA_CASE_EQ:
         /* /re/ === x updates the $~ registers, unlike match? */
@@ -478,7 +489,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
         /* the subject converts as match(str, pos)'s does: a boxed or nil one
            went into the const char * slot raw */
         char pn[32]; snprintf(pn, sizeof pn, "%s", re_pat_name(rre));
-        emit_re_subject_at(c, "sp_re_match_p_at", pn, argv[0], a0, argv[1], b);
+        emit_re_match_p(c, id, pn, argv, 2, a0, b);
         return 1;
       }
       case RLA_MATCH_OP:
@@ -975,14 +986,9 @@ no_gsub_enum:
         if (emit_regex_dyn_pat(c, recv, is_regex_lv_recv, &rp)) {
           switch (mop) {
           case MOP_MATCH_P:
-            if (argc == 1) {
-              buf_printf(b, "sp_re_match_p(%s, ", rp.p);
-              emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");  /* nil subject: no match */
-              free(rp.p); return 1;
-            }
-            /* (with a position, as the literal's arm: RLA_MATCH_P_2) */
-            if (argc == 2) {
-              emit_re_subject_at(c, "sp_re_match_p_at", rp.p, argv[0], a0, argv[1], b);
+            /* (with a position too, as the literal's arm: RLA_MATCH_P_2) */
+            if (argc == 1 || argc == 2) {
+              emit_re_match_p(c, id, rp.p, argv, argc, a0, b);
               free(rp.p); return 1;
             }
             break;

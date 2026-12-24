@@ -4928,6 +4928,27 @@ static int emit_poly_plan_default_n(Compiler *c, int id, const char *name, int k
    String#index, find_index, then the builtin surface or the raise); for a
    name a builtin answers by its own kind, that name's (first(n), delete,
    dig, values_at, merge, `[]` and fetch). */
+/* The raise of a dispatch's default no arm took (the receiver in _t<tv>): NoMethodError for the name. For the
+   method_missing a call was split into (cls_value_raise_name), on a value whose class has none, the miss of the
+   call as written, its name and its arguments past the name's, as CRuby's BasicObject#method_missing gives it. */
+static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
+  const char *wn = cls_value_raise_name(c->nt, id, name);
+  int argc = T->argc;
+  if (wn == name || argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
+      nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
+    buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+    return;
+  }
+  buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(wn), tv, argc - 1);
+  for (int a = 1; a < argc; a++) {
+    char tn[24]; snprintf(tn, sizeof tn, "_t%d", T->atmp[a]);
+    if (a > 1) buf_puts(b, ", ");
+    if (T->atmp_ty[a] == TY_POLY) buf_puts(b, tn);
+    else emit_poly_temp_boxed(c, T, a, tn, b);
+  }
+  if (argc == 1) buf_puts(b, "sp_box_nil()");
+  buf_puts(b, "})); break;");
+}
 void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const PolySpecialsN *ps,
                           const PolyTemps *T, const PolyKw *kw, int splat_a, int is_aref, int is_aref2,
                           int is_fetch, int blk_tmp2, int is_setter_val, Buf *b) {
@@ -5233,7 +5254,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         (!(answer = emit_poly_aset_default(c, name, argc, atmp, atmp_ty, T->atmp_h, ret, tv, tr, b) ? 2 : 0) &&
          !(answer = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, T->atmp_h,
                                               ret, tv, is_setter_val ? -1 : tr, 0, b) ? 3 : 0))))
-      buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+      emit_poly_miss_raise(c, id, name, T, tv, b);
     view_unbind(kwvmark);
     /* A declined builtin trial may leave a nested frame behind. Its
        result belongs to this switch, as the plan's trial does. */

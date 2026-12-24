@@ -6044,7 +6044,10 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
         buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(reidx)); emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
         return 1;
       }
-      if (pt == TY_NIL || pt == TY_INT || pt == TY_FLOAT || pt == TY_BOOL) {
+      /* (nor does an Array, a Hash or another builtin with no to_str) */
+      if (pt == TY_NIL || pt == TY_INT || pt == TY_FLOAT || pt == TY_BOOL || ty_is_array(pt) || ty_is_hash(pt) ||
+          pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX ||
+          (ty_is_object(pt) && !class_has_to_str_shape(c, ic_operand_host(c, pat), pat, ty_object_class(pt)))) {
         buf_puts(b, "0");
         return 1;
       }

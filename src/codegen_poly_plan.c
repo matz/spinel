@@ -1859,10 +1859,11 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   if (is_poly_to_a) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
-                  " || sp_poly_is_array_kind(_t%d.cls_id)"
-                  " || _t%d.cls_id == SP_BUILTIN_RANGE"
-                  " || _t%d.cls_id == SP_BUILTIN_STR_RANGE)",
-               tv, tv, tv, tv, tv);
+                  " || sp_poly_is_array_kind(_t%d.cls_id)",
+               tv, tv, tv);
+    if (!range_redefines(c, id, name))
+      buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
+    buf_puts(b, ")");
     emit_arysub_own_name_exclusions(c, id, name, b, tv);
     buf_printf(b, ") { _t%d = ", tr);
     /* (an Array answered boxed is itself, as for the call without a dispatch; an Array subclass's to_a is a new
@@ -2001,7 +2002,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
        always did; min/max/first/last since #4192's follow-up), so it
        must not fall into the user switch either. */
     char tg[128];
-    int tn = snprintf(tg, sizeof tg, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
+    /* (a Range whose class in the program answers the name takes the switch too) */
+    int tn = range_redefines(c, id, name) ? (tg[0] = 0, 0)
+           : snprintf(tg, sizeof tg, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
     if (pa->flag)
       snprintf(tg + tn, sizeof tg - (size_t)tn,
                " || _t%d.cls_id == SP_BUILTIN_TIME", tv);

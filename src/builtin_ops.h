@@ -80,6 +80,8 @@ int bop_class_callbacks(const char *recv_class, const char *builtin, const BopCa
 /* --check-bop-callbacks: the generated tables' order and shape; answers the
    number of problems */
 int builtin_ops_callbacks_check(void);
+/* --check-bop-features: every row of a method CRuby has only with a library names it; 1 on a miss */
+int builtin_ops_features_check(void);
 
 /* The runtime call behind a zero-argument IO/String row. Boxed dispatch
    owns its tag and result-slot guards; it shares the call facts with the

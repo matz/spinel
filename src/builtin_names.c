@@ -1919,6 +1919,21 @@ static int bmt_class_side(const BuiltinMethodTable *t, const char *m, unsigned m
   return k && bmt_ancestors_have(k, m, 0, must, 1, NULL, NULL) > 0;
 }
 /* See builtin_names.h. */
+int builtin_method_lib_ok(const char *cls, const char *name, const char *feature) {
+  const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;
+  if (!t) return 1;
+  unsigned libs = 0, fbit = 0;
+  for (unsigned i = 0; i < sizeof BMT_LIBS / sizeof *BMT_LIBS; i++) {
+    libs |= 2u << i;
+    if (feature && sp_streq(BMT_LIBS[i], feature)) fbit = 2u << i;
+  }
+  /* (the core's, or the feature's library's: its row answers where CRuby has the method) */
+  if ((t->flags & 1) && bmt_ancestors_have(t, name, 0, 1, 0, NULL, NULL) > 0) return 1;
+  if (fbit && bmt_ancestors_have(t, name, 0, 1 | fbit, 0, NULL, NULL) > 0) return 1;
+  /* a method only a library gives, and not the row's own */
+  return bmt_ancestors_have(t, name, 0, libs, 0, NULL, NULL) > 0 ? 0 : 1;
+}
+/* See builtin_names.h. */
 int builtin_method_table_has(const char *cls) {
   return cls && bmt_find(cls) != NULL;
 }

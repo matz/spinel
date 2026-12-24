@@ -3229,6 +3229,7 @@ int method_scope_arity(Compiler *c, int target, int *out) {
   if (target < 0 || c->scopes[target].def_node < 0) return 0;
   const NodeTable *nt = c->nt;
   int dn = c->scopes[target].def_node;
+  if (nt_int(nt, dn, "bam_reader", 0)) { *out = 0; return 1; }
   if (nt_int(nt, dn, "bam_native", 0)) {
     const char *owner = nt_str(nt, dn, "bam_owner"), *name = nt_str(nt, dn, "bam_sym");
     if (owner && name && builtin_method_arity(owner, name, out)) return 1;

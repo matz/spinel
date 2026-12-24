@@ -490,11 +490,7 @@ class DateTime < Date
   # Returns a Time object which denotes self.
   def to_time
     y, m, d = self.class.__send__(:jd_to_gregorian, @jd)
-    if @of == 0
-      Time.utc(y, m, d, @hour, @min, @sec + @sec_fraction)
-    else
-      Time.new(y, m, d, @hour, @min, @sec + @sec_fraction, @of)
-    end
+    Time.new(y, m, d, @hour, @min, @sec + @sec_fraction, @of)
   end
 
   # ---------------------------------------------------------------------------

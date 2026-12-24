@@ -1795,6 +1795,7 @@ int nil_fact_why(const Compiler *c, int node);
 int nil_fact_written(const Compiler *c, int node);
 int nil_fact_string_key(const Compiler *c, int node);
 int nil_fact_printed(Compiler *c, int id);
+int nil_fact_block_value(Compiler *c, int id);
 /* Can an element of Array node `node`'s value be nil: one whose elements
    are pointers that the program stores nil into or leaves a gap in
    (NFW_ELEM_NIL's Arrays)? */

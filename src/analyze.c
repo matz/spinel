@@ -40979,7 +40979,7 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
         continue;
       }
     }
-    if (!written && !nil_fact_printed(c, id)) { comp_set_ntype(c, id, ht); continue; }
+    if (!written && !nil_fact_printed(c, id) && !nil_fact_block_value(c, id)) { comp_set_ntype(c, id, ht); continue; }
     { Scope *ls = comp_scope_of(c, id); if (ls && ls->body >= 0) wnh_note(ls->body); }
   }
   if (p1_rn > 0) {

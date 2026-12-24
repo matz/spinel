@@ -13952,6 +13952,7 @@ sp_PolyArray *sp_orange_take(const sp_ObjRange *r, sp_int n);
 sp_ObjRange *sp_orange_new_typed(sp_RbVal f, sp_RbVal l, sp_int x);
 sp_bool sp_orange_cover(const sp_ObjRange *r, sp_RbVal v);
 sp_bool sp_orange_eq(const sp_ObjRange *a, const sp_ObjRange *b);
+sp_bool sp_orange_eql(const sp_ObjRange *a, const sp_ObjRange *b);
 sp_int sp_orange_hash(const sp_ObjRange *r);
 /* a when arm: a variable holding nil matches nil, and Range#=== takes no Range */
 sp_bool sp_orange_case_eq(const sp_ObjRange *r, sp_RbVal v);
@@ -14044,7 +14045,8 @@ static SP_O0_INLINE sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int a
     if (!strcmp(n, "==="))
       return sp_box_bool(!(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover(r, a0));
     if (!strcmp(n, "==") || !strcmp(n, "eql?"))
-      return sp_box_bool(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eq(r, (sp_ObjRange *)a0.v.p));
+      return sp_box_bool(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE &&
+                         (n[0] == 'e' ? sp_orange_eql : sp_orange_eq)(r, (sp_ObjRange *)a0.v.p));
     if (!strcmp(n, "overlap?")) return sp_box_bool(sp_orange_overlap_v(sp_box_obj(r, SP_BUILTIN_OBJ_RANGE), a0));
     if (!strcmp(n, "first")) return sp_box_poly_array(sp_orange_first_n(r, sp_poly_to_i(a0)));
     /* step(n) and %(n) without a block: the members from the begin by `+ n`

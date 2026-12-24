@@ -1,0 +1,6 @@
+back
+builtin
+private method 'max' called for class L
+own entry
+undefined method 'max' for class '#<Class:T>'
+private method 'max' called for class U

@@ -226,6 +226,7 @@ struct LoadRecord {
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
+  int unread_makers;                    /* a call makes methods of names it does not say (lr_name_may_return): 0 not asked, 1 no, 2 yes */
   LrSite *accs; int naccs, caccs;       /* ...and its attr forms' readers and writers (a writer's name with its =), sorted by name, at the form */
   LrSite *als; int nals, cals;          /* ...and its aliases of an old name the source spells, by the name they make, at the alias (lr_alias_old) */
   LrSite *dms; int ndms, cdms;          /* ...and its define_method and define_singleton_method calls of a name the source spells, sorted by name, at the call */
@@ -4241,13 +4242,13 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .owner = cls, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
                                                        .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi, .ordered_remove = ordered });
-  if (kind == LR_VIS && !sg && cls >= 0 && !may && !x->body && !x->cut && !x->unplaced &&
+  if (kind == LR_VIS && cls >= 0 && !may && !x->body && !x->cut && !x->unplaced &&
       bvis != BVIS_MODULE_FUNCTION) {
-    LrHist *h = lr_hist(x->r, cls, 0, name, 0);
+    LrHist *h = lr_hist(x->r, cls, sg, name, 0);
     int j = h->n - 1;
     if (!j || h->v[j - 1].kind == LR_VIS || h->v[j - 1].kind == LR_REMOVE) {
       lr_word_entry(x->c, h, j);
-      lr_settle_add(x->r, SET_VIS, node, cls, 0, 0, j, h->name);
+      lr_settle_add(x->r, SET_VIS, node, cls, sg, 0, j, h->name);
     }
   }
   if (x->nbody && kind <= LR_REMOVE) lr_nbody_note(x->r, x->nbody - 1, cls, sg, name);
@@ -12400,7 +12401,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
   for (int i = 0; i < r->nset; i++) {
     const LrSettle *t = &r->set[i];
     if (t->fam != SET_VIS) continue;
-    LrHist *h = lr_hist(r, t->cls, 0, t->name, 0);
+    LrHist *h = lr_hist(r, t->cls, t->sg, t->name, 0);
     int j = t->vis0;
     if (h && j < h->n && h->v[j].node == t->node) lr_word_entry(c, h, j);
   }
@@ -17392,6 +17393,142 @@ const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, Lo
   int unsure = 0;
   int o = lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
   return !unsure && o == ELAB_NO && d && (d->kind == LR_UNDEF || d->kind == LR_REMOVE) ? d : NULL;
+}
+
+static int lr_makes_methods(const char *n) {
+  return visibility_of_name(n) || class_method_vis_of_name(n) || is_method_naming_call(n) || is_send_family(n) || is_mixin_call(n) || sp_streq(n, "class_eval") || sp_streq(n, "module_eval") ||
+         sp_streq(n, "instance_eval") || sp_streq(n, "class_exec") || sp_streq(n, "module_exec") || sp_streq(n, "instance_exec");
+}
+/* Does call id make methods whose names it does not say: a definer or a send with a computed name, a send of a
+   definer, an eval of a text or a passed block, a mixin of a module no constant gives? */
+static int lr_makes_unread(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *n = nt_str(nt, id, "name");
+  int ac, recv = nt_ref(nt, id, "receiver");
+  const int *av = nt_call_args(nt, id, &ac);
+  if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce")) return 1;   /* (a send of a definer, made the call it sends) */
+  if (is_send_family(n)) {
+    const char *sent = call_sent_name(nt, id, NULL);
+    return !sent || lr_makes_methods(sent);
+  }
+  if (is_mixin_call(n)) {
+    if (recv >= 0 && is_prepend_name(n) && infer_type(c, recv) == TY_STRING) return 0;
+    for (int i = 0; i < ac; i++) if (!nt_is_const_ref_kind(nt_kind(nt, av[i])) && nt_kind(nt, av[i]) != NK_SelfNode) return 1;
+    return 0;
+  }
+  if (visibility_of_name(n) || class_method_vis_of_name(n)) {   /* (of names it does not say: it may give a class an entry) */
+    for (int i = 0; i < ac; i++) {
+      int en = 1;
+      const int *ev = nt_kind(nt, av[i]) == NK_ArrayNode ? nt_arr(nt, av[i], "elements", &en) : &av[i];
+      for (int k = 0; k < en; k++)
+        if (!vis_arg_name(nt, ev[k]) && nt_kind(nt, ev[k]) != NK_DefNode &&
+            !(nt_kind(nt, ev[k]) == NK_CallNode && is_attr_name(nt_str(nt, ev[k], "name")))) return 1;
+    }
+    return 0;
+  }
+  if (!is_method_naming_call(n)) return ac > 0 || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode;
+  int one = is_define_method_name(n) || is_define_singleton_method_name(n);
+  for (int i = 0; i < (one && ac > 1 ? 1 : ac); i++) if (!vis_arg_name(nt, av[i])) return 1;
+  return 0;
+}
+/* May a method `name` an undef took away be there again by a way the histories do not hold: a definition in a method's
+   body or a block, or one of a name the program computes? */
+static int lr_name_may_return(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrSite *const sv[] = { r->defs, r->als, r->accs, r->dms };
+  const int nv[] = { r->ndefs, r->nals, r->naccs, r->ndms };
+  for (int k = 0; k < 4; k++) {
+    int ns = 0;
+    const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
+    for (int i = 0; i < ns; i++)
+      if (s[i].node < r->n && r->at[s[i].node] >= 0 && elab_point_of(c, s[i].node).region < 0) return 1;
+  }
+  if (!r->unread_makers) {
+    int *calls = NULL, n = an_calls_named_if(c, lr_makes_methods, c->nt->count, &calls);
+    r->unread_makers = 1;
+    for (int i = 0; i < n && r->unread_makers == 1; i++) if (lr_makes_unread(c, calls[i])) r->unread_makers = 2;
+    free(calls);
+  }
+  return r->unread_makers == 2;
+}
+typedef struct { Compiler *c; const char *name; LoadPoint p; int unsure; } LrBuiltinMix;
+static int lr_bm_none(void *ud, int cls, int sg) { (void)ud; (void)cls; (void)sg; return 0; }
+/* (an undef in a table on the way hides what a builtin module behind it has) */
+static int lr_bm_own(void *ud, int cls, int sg) {
+  LrBuiltinMix *b = ud;
+  const LrHist *h = lr_hist(b->c->lrec, cls, sg, b->name, 0);
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    int at = v->kind == LR_UNDEF ? elab_cmp(elab_point_of(b->c, v->node), b->p) : PROG_AFTER;
+    if (at == PROG_BEFORE && !v->may && !v->unplaced && !v->body) return LR_W_END;
+    if (at != PROG_AFTER || (v->kind == LR_UNDEF && (v->unplaced || v->body))) b->unsure = 1;
+  }
+  return 0;
+}
+static int lr_bm_core(void *ud, int core) { (void)ud; (void)core; return 0; }
+static int lr_bm_mixin(void *ud, int cls, int ref) {
+  LrBuiltinMix *b = ud;
+  const char *bn = nt_kind_is_constant(nt_kind(b->c->nt, ref)) ? lr_written_name(b->c->nt, ref) : NULL;
+  (void)cls;
+  return bn && is_builtin_module_name(bn) && core_method_vis(bn, b->name, 0, NULL) > 0 ? LR_W_STOP : 0;
+}
+static int lr_bm_skip(void *ud, int cls, const LrMixin *m) {   /* (one that surely comes later) */
+  LrBuiltinMix *b = ud;
+  (void)cls;
+  int later = lr_mixed_before(b->c, m, b->p, 0, elab_mixin_may(b->c, m)) == ELAB_NO;
+  /* (a word in the class itself looks past a prepend, one below it does not, and Ruby leaves out an include of a
+     module the prepend has brought) */
+  if (m->kind == LR_SG_PREPEND && !later) b->unsure = 1;
+  return m->kind == LR_SG_PREPEND || later;
+}
+int elab_word_meets_builtin(Compiler *c, int cls, const char *name, int node, int unsure) {
+  static const LrWalker w = { .own = lr_bm_own, .mixin = lr_bm_mixin, .builtin = lr_bm_none, .done = lr_bm_none, .core = lr_bm_core, .skip = lr_bm_skip };
+  LrBuiltinMix b = { c, name, elab_point_of(c, node), 0 };
+  if (!c->lrec || !c->lrec->recorded || cls < 0) return 0;
+  int met = lr_walk(c, &w, &b, cls, 1, 0) == LR_W_STOP;
+  if (b.unsure || !met) return b.unsure && unsure;
+  const LrHist *h = lr_hist(c->lrec, cls, 1, name, 0);
+  int ran = 0;
+  for (int j = 0; h && j < h->n && !ran; j++)
+    ran = h->v[j].node == node && h->v[j].kind == LR_VIS && !h->v[j].may && !h->v[j].body && !h->v[j].unplaced;
+  int ac;
+  const int *av = nt_call_args(c->nt, node, &ac);
+  for (int i = 0; i < ac; i++) ran &= vis_arg_name(c->nt, av[i]) != NULL;   /* (a list's names are none the record applies) */
+  return b.p.region >= 0 && ran ? 1 : unsure;
+}
+/* Does history h hold a word that may have made an entry, and may have run before `gone`? */
+static int lr_word_entry_before(Compiler *c, const LrHist *h, LoadPoint gone) {
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->kind == LR_VIS && (v->inherited != ELAB_YES || v->may) &&
+        (v->unplaced || v->body || elab_cmp(elab_point_of(c, v->node), gone) != PROG_AFTER)) return 1;
+  }
+  return 0;
+}
+/* May a visibility word have given a class ahead of the undef u an entry of its own for `name`, which u leaves: a word
+   that changed the visibility the class inherits, in class cls or a superclass of it on the way, or in a module? (One
+   after u found no method, and made none.) */
+static int lr_word_entry_ahead(Compiler *c, int cls, int sg, const LrDef *u, const char *name) {
+  LoadRecord *r = c->lrec;
+  LoadPoint gone = elab_point_of(c, u->node);
+  for (int k = cls, d = 0; k >= 0 && k != u->owner && d <= lr_chain_bound(c); k = lr_super(c, k), d++)
+    if (lr_word_entry_before(c, lr_hist(r, k, sg, name, 0), gone)) return 1;
+  const LrVers *x = lr_vers(r, name);
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    if (h->a >= 0 && h->a < c->nclasses && h->a != u->owner && comp_class_is_module(c, &c->classes[h->a]) && lr_word_entry_before(c, h, gone)) return 1;
+  }
+  return 0;
+}
+int elab_undef_met_at(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
+  if (cls < 0 || !name || p.region < 0 || !lr_ready(c, p) || !elab_name_has_undef(c, name)) return 0;
+  if (sg && !elab_cmethod_stops_at(c, cls, name, p)) return 0;
+  const LrDef *d = NULL;
+  int unsure = 0, o = lr_search_found(c, cls, sg, name, -1, p, 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
+  if (unsure || o != ELAB_NO || !d || d->kind != LR_UNDEF || lr_may_not_have_run(c, d, p)) return 0;
+  /* (an undef in a core class's reopening may stand behind a builtin's own method) */
+  return d->owner >= 0 && !lr_core_reopening(c, d->owner) && !lr_word_entry_ahead(c, cls, sg, d, name) &&
+         !lr_name_may_return(c, name);
 }
 
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out) {
@@ -33637,7 +33774,7 @@ static int lr_original_vis(Compiler *c, int cls, const char *name, int node) {
    its ancestors still participate. */
 static int lr_bv_skip_mixin(void *ud, int cls, const LrMixin *mix) {
   LrBVis *b = ud;
-  if (cls == b->origin && mix->kind == LR_PREPEND) return 1;
+  if (cls == b->origin && (mix->kind == LR_PREPEND || mix->kind == LR_SG_PREPEND)) return 1;
   int before = lr_mixed_before(b->c, mix, b->p, 0, elab_mixin_may(b->c, mix));
   if (before == ELAB_UNKNOWN) b->unsure = 1;
   return before != ELAB_YES;
@@ -33657,7 +33794,7 @@ static int lr_word_inherited_vis_side(Compiler *c, LrHist *h, int node, int *own
   return b.vis;
 }
 static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
-  return lr_word_inherited_vis_side(c, h, node, owner, 0);
+  return lr_word_inherited_vis_side(c, h, node, owner, h->b);
 }
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];

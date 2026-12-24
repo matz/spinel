@@ -18593,6 +18593,22 @@ static int body_edit_version(Compiler *c, int id) {
   return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) &&
          cplan_body_remove_targets(c, id, &target, 1) > 0;
 }
+/* Is def the only definition of NilClass#== the program (class ci's body) makes, with no removal of it? */
+static int nil_eq_only_def(Compiler *c, int ci, int def) {
+  const char *nm = nt_str(c->nt, def, "name");
+  if (ci < 0 || ci != comp_core_class(c, CORE_NILCLASS) || !nm || !sp_streq(nm, "==") || nt_ref(c->nt, def, "receiver") >= 0) return 0;
+  for (int i = 0; i < c->nver_entries; i++)
+    if (c->ver_entries[i].cls == ci && !c->ver_entries[i].sg && sp_streq(c->ver_entries[i].name, "==")) return 0;
+  int own = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->class_id != ci || s->is_cmethod || !s->name || !sp_streq(s->name, "==")) continue;
+    if (s->def_node != def) return 0;
+    own = 1;
+  }
+  return own;
+}
+
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
    while emit_class_body_stmts has emit_begin emit that body: emit_stmts
@@ -18625,6 +18641,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         emit_stmt_or_defer(c, stmts[k], b, indent);
       /* (a def anew of a name a run-time edit may have changed, emit_dedit_redef) */
       else emit_dedit_redef(c, stmts[k], b, indent);
+      if (nil_eq_only_def(c, ci, stmts[k])) { emit_indent(b, indent); buf_puts(b, "sp_num_nil_eq = 1;\n"); }
       continue;
     }
     /* (an alias of a method nothing answers is skipped for what it makes, not
@@ -23616,6 +23633,41 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
   else emit_class_definition(c, id, b, indent);
 }
 
+/* Has the subtree at id a `next` whose value is emitted boxed, or is a call
+   with no type? A Symbol or nil slot records its type only then. */
+int next_value_emitted_boxed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_NextNode) {
+    int n = 0; const int *v = nt_call_args(nt, id, &n);
+    if (n == 1) {
+      Repr r = repr_of(c, v[0]);
+      if (r.kind == RK_BOXED || (r.as_ty == TY_UNKNOWN && nt_kind(nt, v[0]) == NK_CallNode)) return 1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (next_value_emitted_boxed(c, ch)) return 1;
+  return 0;
+}
+
+/* A `next` or `break` value emitted boxed, converted to the typed slot it
+   is stored in: the call that makes it may be one inference gave no type,
+   in an arm that cannot run. 0 for any other value or slot. */
+static int emit_jump_unboxed(Compiler *c, int node, TyKind slot, Buf *b) {
+  Repr r = repr_of(c, node);
+  if (slot == TY_UNKNOWN || slot == TY_POLY || ty_is_untyped(slot) ||
+      (r.kind != RK_BOXED && !(r.as_ty == TY_UNKNOWN && nt_kind(c->nt, node) == NK_CallNode)))
+    return 0;
+  Buf v; memset(&v, 0, sizeof v);
+  emit_boxed(c, node, &v);
+  /* (a bool slot holds whether the value is truthy) */
+  if (slot == TY_NIL) buf_printf(b, "((void)(%s), 0)", v.p);
+  else if (slot == TY_BOOL) buf_printf(b, "sp_poly_truthy(%s)", v.p);
+  else emit_unbox_text(c, slot, v.p, b);
+  free(v.p);
+  return 1;
+}
 static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
   if (ty_k == NK_BreakNode) {
@@ -23719,6 +23771,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
            the cast, by the slot's kind; not every value, as a nil one into a
            plain Integer slot would take an oint's nil there) */
         else if (slot_takes_subclass(c, g_cg.loop.break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_cg.loop.break_ty, b);
+        else if (emit_jump_unboxed(c, bvargs[0], g_cg.loop.break_ty, b)) { }
         else emit_expr(c, bvargs[0], b);
         buf_puts(b, ";\n");
       }
@@ -23781,6 +23834,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
           buf_puts(b, "sp_strface_b_box("); emit_expr(c, nv[0], b); buf_puts(b, ")");
         }
         else if (g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty)) emit_oint_expr(c, nv[0], g_cg.loop.next_ty, b);
+        else if (emit_jump_unboxed(c, nv[0], g_cg.loop.next_ty, b)) { }
         else if (ty_is_int_or_float(g_cg.loop.next_ty)) {
           /* a plain slot never holds a nil: the backstop */
           if (node_may_be_nil(c, nv[0])) refuse_nil_store(c, nv[0], g_cg.loop.next_ty, "a `next` value into a plain slot");

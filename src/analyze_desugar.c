@@ -4921,6 +4921,8 @@ static int fpi_has_block_given(const NodeTable *nt, int node) {
       if (fpi_has_block_given(nt, _ch)) return 1; }
   return 0;
 }
+/* See analyze.h. */
+int an_subtree_asks_block_given(const NodeTable *nt, int node) { return fpi_has_block_given(nt, node); }
 /* Does `ex` directly evaluate to a non-nil Proc/lambda? */
 static int fpi_is_proc_lit(const NodeTable *nt, int ex) {
   for (int d = 0; ex >= 0 && d < 8; d++) {
@@ -27510,6 +27512,13 @@ int desugar_enumerable_via_to_a(Compiler *c) {
         "((1..).step(n)) lists the whole sequence first, which never ends; write a finite range or take the "
         "elements first");
     TyKind rt = comp_ntype(c, recv);
+    int sub = 0;
+    /* an object of a Hash subclass is its Hash, but for a method or an each of the class's own (and a zip of nothing with a
+       block, whose member the Array's binds one level deeper) */
+    if (ty_is_object(rt) && !(sp_streq(nm, "zip") && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") >= 0) && comp_ary_is_hash(c, ty_object_class(rt)) && nt_kind(nt, recv) != NK_SelfNode &&
+        call_target(c, id, ty_object_class(rt), nm, 0, NULL) < 0 && call_target(c, id, ty_object_class(rt), "to_a", 0, NULL) < 0 &&
+        call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
+      sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
     /* a run grouping with a block over a Range reads the Range as the
        consumer asks (range_enum_redispatch), which an endless one needs: no
@@ -27557,7 +27566,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     /* Only where the call found no arm at all. A form that IS wired -- a
        blockless each_slice answering an Enumerator, say -- has a type, and
        rerouting it through to_a would answer an Array instead. */
-    if (comp_ntype(c, id) != TY_UNKNOWN) continue;
+    if (comp_ntype(c, id) != TY_UNKNOWN && !(sub && how == 2 && nt_ref(nt, id, "block") >= 0)) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
@@ -57041,6 +57050,27 @@ static int mm_nil_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud)
   return leaf->kind == VPK_NIL ? 1 : 0;
 }
 
+/* The class whose class method call n runs, for a receiver written as a constant or `self.class`, or self in a class method
+   (*self 1: a subclass's own may run there); -1 for another receiver. */
+static int mm_class_method_owner(Compiler *c, int n, int r, int *self) {
+  *self = r < 0 || nt_kind(c->nt, r) == NK_SelfNode;
+  const Scope *s = comp_scope_of(c, n);
+  if (!*self) return nt_is_const_ref_kind(nt_kind(c->nt, r)) ? const_node_class_index(c, r) : s && s->is_cmethod ? -1 : self_class_static_ci(c, r);
+  return s && s->is_cmethod ? s->class_id : -1;
+}
+/* May def `def` answer nil: by its last value, or by a `return` ahead of it? */
+static int mm_def_may_answer_nil(VoWalk *w, const NodeTable *nt, int def, int depth) {
+  int body = nt_ref(nt, def, "body"), *rs = NULL;
+  if (body < 0 || vo_walk_node(w, body, depth + 1)) return 1;
+  int n = def_returns(nt, def, &rs), nil = 0;
+  for (int i = 0; i < n && !nil; i++) {
+    int an = 0;
+    const int *av = nt_call_args(nt, rs[i], &an);
+    nil = an == 0 || (an == 1 && vo_walk_node(w, av[0], depth + 1));
+  }
+  free(rs);
+  return nil;
+}
 static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -57065,6 +57095,19 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
          sp_streq(cn, "min") || sp_streq(cn, "max") || sp_streq(cn, "find") || sp_streq(cn, "detect") ||
          sp_streq(cn, "sample") || sp_streq(cn, "pop") || sp_streq(cn, "shift") || sp_streq(cn, "delete")))
       return VO_STOP_1;
+    /* (a class method: each def of the name the call may run, one made after it too) */
+    int self, k = mm_class_method_owner(c, n, r, &self);
+    if (k >= 0) {
+      int def = 0;
+      for (int si = an_scopes_named_first(c, cn); si >= 0; si = an_scopes_named_next(c, cn, si)) {
+        const Scope *m = &c->scopes[si];
+        if (!m->is_cmethod || m->def_node < 0 || m->class_id < 0 ||
+            (m->class_id != k && !is_descendant(c, k, m->class_id) && !(self && is_descendant(c, m->class_id, k)))) continue;
+        def = 1;
+        if (mm_def_may_answer_nil(w, nt, m->def_node, depth)) return VO_STOP_1;
+      }
+      if (def || r >= 0) return VO_STOP_0;
+    }
     int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
     if (cls == -2) return VO_STOP_0;
     int mi = cls < 0 ? call_target(c, n, -1, cn, CT_TOP, NULL) : call_target(c, n, cls, cn, 0, NULL);
@@ -57913,6 +57956,8 @@ int desugar_missing_method_calls(Compiler *c) {
        level, which a bare call in a blank slate's method does not reach by Object's chain, so a class below
        BasicObject took it to its method_missing) */
     if (r < 0 && strncmp(nm, "__enum_", 7) == 0) continue;
+    /* (nor a helper such a copy calls on its self, take_while's `__take_while_enum`) */
+    if (strncmp(nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(nm) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */

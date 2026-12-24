@@ -9977,8 +9977,11 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     { *out = TY_POLY_ARRAY; return 1; }
 
   /* self.class.new(...) in a class no class inherits from -> an instance of it */
-  if (recv >= 0 && sp_streq(name, "new") && self_class_static_ci(c, recv) >= 0)
-    { *out = ty_object(self_class_static_ci(c, recv)); return 1; }
+  if (recv >= 0 && sp_streq(name, "new") && self_class_static_ci(c, recv) >= 0) {
+    int k = self_class_static_ci(c, recv);
+    *out = cplan_self_class_new_kind(c, id, k) ? TY_POLY : ty_object(k);
+    return 1;
+  }
 
   /* allocate on the class the method runs for: an instance of that class
      (a subclass's, typed as the base, as a bare `new` in a class method is) */

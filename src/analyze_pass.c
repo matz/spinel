@@ -27244,6 +27244,16 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= widen_comparison_operand(c, mi5, TY_STRING);
       }
     }
+    /* a number hands itself, of any kind, to the == the program gives NilClass, where the operand may be nil */
+    if (name && (ty_is_int_or_float(rt) || rt == TY_BIGINT || ty_is_untyped(rt)) &&
+        (sp_streq(name, "==") || sp_streq(name, "!="))) {
+      int nci = comp_core_class(c, CORE_NILCLASS), ac6 = 0;
+      const int *av6 = nci >= 0 ? nt_call_args(nt, id, &ac6) : NULL;
+      NodeKind ak6 = ac6 == 1 ? nt_kind(nt, av6[0]) : NK_SplatNode;
+      int mi6 = ak6 == NK_SplatNode || ak6 == NK_IntegerNode || ak6 == NK_FloatNode || ak6 == NK_StringNode || ak6 == NK_SymbolNode
+                ? -1 : call_target(c, id, nci, "==", 0, NULL);
+      if (mi6 >= 0) changed |= widen_comparison_operand(c, mi6, TY_POLY);
+    }
     if (ty_is_object(rt)) bind_object_receiver(c, id, ty_object_class(rt), name, &changed);
     else if (rt == TY_POLY) bind_boxed_receiver(c, id, recv, name, &targets, &changed);
     /* A builtin receiver's own reopening takes this call's arguments too,
@@ -34451,6 +34461,20 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
   return changed;
 }
 
+/* does a `yield` of method mi's pass an Array or a Hash? */
+static int yields_container(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_YieldNode, id) {
+    if (comp_scope_of(c, id) != &c->scopes[mi]) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      TyKind t = infer_type(c, av[i]);
+      if (ty_is_array(t) || ty_is_hash(t)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* infer_block_params's per-call arms ahead of the receiver's type: a
    forwarded &method into a yielding method, a proc literal, Array.new(n) {
    |i| }, File.open / IO.open, a Struct's to_h, the __enum_ rewrites onto
@@ -34779,13 +34803,14 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            with g_infer_optimistic cleared, and a receiver still UNKNOWN
            there is genuinely untypable. */
         if (rt0 == TY_UNKNOWN && g_infer_optimistic) return changed | 2;
-        int found = -1, ndef = 0;
+        int found = -1, ndef = 0, nans = 0;
         /* (the classes whose chain answers the name, or every class while
            the chain memo cannot be trusted) */
         int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
         for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
           int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
           if (km < 0) continue;
+          nans++;
           if (cplan_forwarded_yield_target(c, km) < 0) continue;
           ndef++; found = km;
         }
@@ -34793,6 +34818,13 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            call too: it hands the block the box, which the one class's
            bindings do not describe, and the widening below boxes it */
         if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
+        /* (beside a class that answers the name without yielding, the call is a dispatch, which runs the yielding
+           one's proc form: it takes its parameters boxed, so an Array or a Hash it makes of them to yield is a
+           boxed one) */
+        if (mi >= 0 && nans > 1 && rt0 == TY_POLY && yields_container(c, mi)) {
+          int pfm = scope_proc_form_of(c, mi);
+          if (pfm >= 0) mi = pfm;
+        }
         /* ...but a name the builtin Enumerable surface also owns can reach
            a container at run time, through the dispatch's builtin arm. The
            adopted method's yield types describe only the user arm, so a

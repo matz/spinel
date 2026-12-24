@@ -10117,6 +10117,14 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (sp_poly_is_user_obj(v)) sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   return sp_enum_src_size(e, v);
 }
+/* ...of the program's object v whose each the caller walked, the Array s (v itself where it did not) */
+sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
+  if (s.cls_id == v.cls_id) return sp_poly_each_enum(v, m);
+  SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *e = sp_Enumerator_new_from(s);
+  sp_enum_set_insp(e, v, m, 0, sp_box_nil());
+  return sp_enum_src_size(e, v);
+}
 
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */

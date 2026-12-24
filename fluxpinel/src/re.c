@@ -667,27 +667,57 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 
+/* A bang method on a frozen String raises, also where nothing matches: gsub! before it reads its arguments, and sub!
+   after. One that a conversion freezes later raises at the write. */
+static inline void fx_re_subst_frozen(sp_RbVal r, const char *name) {
+  if (r.tag == SP_TAG_OBJ && SP_UNLIKELY(sp_String_is_frozen((sp_String *)r.v.p))) fx_str_mut(r, name);
+}
+
+static int fx_re_is_subst(const char *name) { return FX_IS("sub") || FX_IS("gsub") || FX_IS("sub!") || FX_IS("gsub!"); }
+
+/* sub, gsub and their bang forms; tested: the arguments are Strings by the to_str of objects, and the test for a frozen
+   String is done (fx_re_subst_objs) */
 static int fx_re_subst(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
-                         sp_RbVal *out) {
-  if (!(FX_IS("sub") || FX_IS("gsub") || FX_IS("sub!") || FX_IS("gsub!"))) return 0;
-  if (argc == 2 && fx_is_hash(argv[1])) return fx_re_subst_each(r, name, argv[0], argv[1], NULL, out);
-  if (argc == 1 && blk) return fx_re_subst_each(r, name, argv[0], sp_box_nil(), blk, out);
+                         sp_RbVal *out, int tested) {
+  if (!fx_re_is_subst(name)) return 0;
+  const int once = name[0] == 's', bang = name[once ? 3 : 4] == '!';
+  if (bang && !once && !tested && argc > 0) fx_re_subst_frozen(r, name);
+  const int each = argc == 2 ? fx_is_hash(argv[1]) : argc == 1 && blk;
+  if (bang && once && !tested && each && (fx_is_string(argv[0]) || fx_is_regexp(argv[0]))) fx_re_subst_frozen(r, name);
+  if (each) return fx_re_subst_each(r, name, argv[0], argc == 2 ? argv[1] : sp_box_nil(), argc == 2 ? NULL : blk, out);
   /* gsub and gsub! with a pattern alone: the Enumerator of the call */
   if (argc == 1 && name[0] == 'g') {
-    if (name[strlen(name) - 1] == '!') fx_str_mut(r, name);
+    if (bang) fx_str_mut(r, name);
     sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern(name)), argv[0] };
     *out = fx_to_enum(r, 2, ea);
     return 1;
   }
   if (argc == 0 && name[0] == 'g') sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1..2)");
   if (argc != 2) return 0;
-  int once = name[0] == 's', bang = name[strlen(name) - 1] == '!';
   const char *s = fx_re_subject(r, name);
   SP_GC_ROOT_STR(s);
   const char *rep = sp_poly_arg_str_chk(argv[1]);
+  if (bang && once && !tested && (fx_is_string(argv[0]) || fx_is_regexp(argv[0]))) fx_re_subst_frozen(r, name);
   sp_re_sub_matched = 0;
   const char *res = sp_poly_pat_gsub(argv[0], s, rep, once);
   return fx_re_subst_done(r, bang, sp_re_sub_matched, res, out);
+}
+
+/* The same with an object of the program among the arguments: the replacement converts before the pattern. */
+static int fx_re_subst_objs(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  const int once = name[0] == 's', bang = name[once ? 3 : 4] == '!';
+  if (bang && !once) fx_re_subst_frozen(r, name);
+  sp_RbVal conv[2] = { argv[0], argc == 2 ? argv[1] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(conv[0]);
+  SP_GC_ROOT_RBVAL(conv[1]);
+  if (argc == 2 && !fx_is_hash(conv[1])) {
+    if (fx_is_fx_object(conv[1])) conv[1] = fx_to_str_arg(conv[1]);
+    (void)sp_poly_arg_str_chk(conv[1]);
+  }
+  if (fx_is_fx_object(conv[0])) conv[0] = fx_to_str_arg(conv[0]);
+  if (bang && once && (fx_is_string(conv[0]) || fx_is_regexp(conv[0]))) fx_re_subst_frozen(r, name);
+  return fx_re_subst(r, name, argc, conv, blk, out, 1);
 }
 
 /* scan with a block: each match, or the groups of each match, with $~ set.
@@ -755,7 +785,7 @@ static sp_RbVal fx_re_aref(const char *s, int argc, sp_RbVal *argv) {
 static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
   if (fx_re_matcher(r, name, argc, argv, blk, out)) return 1;
-  if (fx_re_subst(r, name, argc, argv, blk, out)) return 1;
+  if (fx_re_subst(r, name, argc, argv, blk, out, 0)) return 1;
   /* scan with a String pattern finds the String itself, as CRuby does: the
      pattern is the String escaped, as the String forms of sub and gsub
      take it */

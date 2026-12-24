@@ -3534,7 +3534,8 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
     strc = sp_time_cmp((sp_Time *)a.v.p, (sp_Time *)b.v.p);
   }
   sp_RbVal c = cmp ? fx_invoke(cmp, a, 1, &b) : strok ? sp_box_int(strc) : same ? sp_box_int(0) : sp_box_nil();
-  if (c.tag != SP_TAG_INT) {
+  c = fx_class_cmp_int(c);
+  if (c.tag == SP_TAG_NIL) {
     if (eq) { *out = sp_box_bool(0); return 1; }
     fx_cmp_failed(a, b);
   }

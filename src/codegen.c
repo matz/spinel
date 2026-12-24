@@ -5776,6 +5776,20 @@ static void emit_iter_collect_proc(void) {
     "  return 0;\n}\n");
 }
 
+/* ...and the collector of a walk ahead of the first value asked, which stops where the program would not have (an each
+   that ends far away, or whose Array grows as it is walked) */
+static void emit_iter_collect_max_proc(void) {
+  if (g_cgp.iter_collect_max_emitted) return;
+  g_cgp.iter_collect_max_emitted = 1;
+  emit_iter_collect_proc();
+  buf_puts(&g_pbuf.proc_protos, "static sp_int _sp_iter_collect_max(void *cap, sp_int argc, sp_int *args);\n");
+  buf_puts(&g_pbuf.procs,
+    "static sp_int _sp_iter_collect_max(void *cap, sp_int argc, sp_int *args) {\n"
+    "  if (((sp_PolyArray *)cap)->len >= 1000000)\n"
+    "    sp_raise_cls(\"NotImplementedError\", \"an Enumerator over more than 1000000 values of a program's each is not supported\");\n"
+    "  return _sp_iter_collect(cap, argc, args);\n}\n");
+}
+
 /* The class's #each in a form that takes a real block, or -1. A `def each(&b)`
    already does; a `def each; ...yield...; end` has a proc-form clone (#3399). */
 static int iter_each_proc_form(Compiler *c, int site, int k) {
@@ -5918,6 +5932,12 @@ static int iter_norm_reads_caller(const char *s) {
     if (p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) return 1;
   return 0;
 }
+static int g_iter_norm_max;   /* emit_poly_iter_obj_walk's: each walks alone, with the bounded collector */
+void emit_poly_iter_obj_walk(Compiler *c, int site, int tv, Buf *b) {
+  g_iter_norm_max = 1;
+  emit_poly_iter_obj_normalize(c, site, tv, b);
+  g_iter_norm_max = 0;
+}
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
   Buf arms; memset(&arms, 0, sizeof arms);
   g_iter_norm_args = 0;
@@ -5950,6 +5970,7 @@ static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
     if (mi >= 0 && !scope_written(c, &c->scopes[mi])) mi = -1;   /* a #to_a nothing reaches is not called */
     Buf tail = {0}, tpre = {0};
     int ok = mi >= 0 && cplan_conv_zero_enters(c, mi);
+    if (ok && g_iter_norm_max) continue;
     if (ok) { obj_to_a_call_args(c, mi, &tpre, &tail); if (c->scopes[mi].nparams > 0 || (tpre.p && tpre.p[0])) g_iter_norm_args = 1; }
     if (!ok) {
       /* No #to_a, but the class defines #each -- the ordinary way to write an
@@ -5958,11 +5979,12 @@ static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
          CONTAINER and found nothing, so the loop body never ran (#4088). */
       int pf = iter_each_proc_form(c, site, k);
       if (pf < 0) continue;
-      emit_iter_collect_proc();
+      if (g_iter_norm_max) emit_iter_collect_max_proc();
+      else emit_iter_collect_proc();
       buf_printf(&arms, " case %d: { sp_PolyArray *_ia%d = sp_PolyArray_new(); SP_GC_ROOT(_ia%d);"
-                        " sp_Proc *_ip%d = sp_proc_new_meta((void *)_sp_iter_collect, (void *)_ia%d,"
+                        " sp_Proc *_ip%d = sp_proc_new_meta((void *)_sp_iter_collect%s, (void *)_ia%d,"
                         " sp_hashproc_cap_scan, 1, FALSE, 1, NULL, NULL); (void)",
-                 k, tv, tv, tv, tv);
+                 k, tv, tv, tv, g_iter_norm_max ? "_max" : "", tv);
       buf_puts(&arms, mc_method(c, &c->scopes[pf]));
       /* the receiver as the class that DEFINES #each: a subclass inherits it,
          and handing the subclass's own pointer type to the definer's function
@@ -21503,6 +21525,23 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
   }
 }
 
+/* a bare super passes each keyword parameter by name: one naming no member is Data's ArgumentError */
+static void emit_data_zsuper_keyword_check(Compiler *c, ClassInfo *cls, Scope *s, Buf *b) {
+  char ul[512] = ""; int nu = 0;
+  for (int k = 0; k < s->nparams; k++) {
+    const char *pn = s->pnames[k];
+    if (!pn || k == s->kwrest_idx || k == s->rest_idx || !callee_param_is_declared_kwarg(c, s, pn)) continue;
+    int at = -1;
+    for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, pn)) at = a;
+    if (at >= 0) continue;
+    char iv[300]; snprintf(iv, sizeof iv, ":%s", pn);
+    kw_names_add(ul, sizeof ul, &nu, iv);
+  }
+  if (!nu) return;
+  char um[700]; kw_error_message(um, sizeof um, "unknown", nu, ul);
+  buf_puts(b, "sp_raise_cls(\"ArgumentError\", "); emit_str_literal(b, um); buf_puts(b, "); ");
+}
+
 /* `super(...)` inside a Struct's custom `initialize`: Struct's own
    initialize positionally assigns each member from the args. There is no
    C `initialize` symbol for it (members are set inline at the .new site),
@@ -21556,6 +21595,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
      member was a static literal. */
   buf_puts(b, "({ ");
   if (kwh >= 0) emit_struct_super_keyword_check(c, cls, kwh, b);
+  if (is_fwd && cls->is_data) emit_data_zsuper_keyword_check(c, cls, s, b);
   for (int a = 0; a < cls->nmembers; a++) {
     if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
     if (a >= cnt) continue;

@@ -535,7 +535,7 @@ sp_bool sp_StringIO_eof_p(sp_StringIO *s) { sio_check_read(s); sio_sync(s); retu
    (File#truncate's shape); a negative n is CRuby's Errno::EINVAL */
 sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) {
   SP_GC_ROOT(s);
-  if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument");
+  if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument - negative length");
   sio_check_write(s);
   if (!sio_trylock(s)) sio_lock_wait(s);
   sio_sync(s);

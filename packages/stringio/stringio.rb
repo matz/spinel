@@ -259,6 +259,38 @@ class StringIO
     n
   end
 
+  # The bytes at an offset, leaving the position alone; a given buffer takes
+  # them and is the answer.
+  def pread(len, offset, outbuf = nil)
+    n = __int_arg(len)
+    off = __int_arg(offset)
+    raise ArgumentError, "negative string size (or size too big): #{n}" if n < 0
+    raise IOError, "not opened for reading" if closed_read?
+    return String.new if n == 0
+    raise Errno::EINVAL, "pread: Invalid offset argument: #{off}" if off < 0
+    str = string
+    raise EOFError, "end of file reached" if off >= str.bytesize
+    s = str.byteslice(off, n).b
+    return s if outbuf.nil?
+    outbuf.replace(s)
+    outbuf.force_encoding(Encoding::BINARY)
+  end
+
+  # an Integer argument, through #to_int, else TypeError
+  def __int_arg(v)
+    return v if v.is_a?(Integer)
+    raise TypeError, "no implicit conversion from nil to integer" if v.nil?
+    unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{__type_name(v)} into Integer"
+    end
+    v.to_int
+  end
+
+  # a value's name in a conversion's TypeError: its class, or itself
+  def __type_name(v)
+    v.nil? || v == true || v == false ? v.inspect : v.class.to_s
+  end
+
   # syswrite: write, of one argument (the bytes written)
   def syswrite(s)
     write(s)
@@ -356,8 +388,9 @@ class StringIO
   end
 
   # printf: the formatted String, written; nil, as IO#printf answers
-  def printf(fmt, *args)
-    write(format(fmt, *args))
+  def printf(*args)
+    raise ArgumentError, "too few arguments" if args.empty?
+    write(format(*args))
     nil
   end
 
@@ -456,7 +489,7 @@ class StringIO
     elsif args.size == 1 && !args[0].is_a?(String)
       o = args[0]
       o = o.to_strio if !o.is_a?(StringIO) && o.respond_to?(:to_strio)
-      raise TypeError, "can't convert #{args[0].class} into StringIO" unless o.is_a?(StringIO)
+      raise TypeError, "can't convert #{__type_name(args[0])} into StringIO" unless o.is_a?(StringIO)
       __attach(o)
     else
       str = __str_arg(args[0])

@@ -15678,6 +15678,18 @@ static int dsend_kernel_unarmed(Compiler *c, int node, char **arms, int narms, i
    Then what the class reaches as an object through Object, which every
    class does (a blank slate's class too): a top-level def, a reopened
    Object's or Kernel's method (dsend_add_every_object_names). */
+/* Is name a `class << self` attr_accessor's reader or writer on cls's chain (sg_readers, sg_writers), which no
+   class method's scope holds? */
+static int dsend_sg_accessor(Compiler *c, int cls, const char *name) {
+  char scratch[256];
+  size_t ln = name ? strlen(name) : 0;
+  const char *wb = ln > 1 && name[ln - 1] == '=' ? setter_base_of(name, scratch, sizeof scratch) : NULL;
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    ClassInfo *ki = &c->classes[k];
+    if (wb ? comp_is_sg_writer(ki, wb) : comp_is_sg_reader(ki, name)) return 1;
+  }
+  return 0;
+}
 static int dsend_class_names(Compiler *c, int cls, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
@@ -15697,9 +15709,16 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
       if (call_target(c, -1, d, sc->name, CT_CMETHOD | CT_SHARED, NULL) >= 0) dsend_add_name(&names, &n, &cap, &seen, sc->name);   /* (a survey of the class side's names: no call's point) */
     }
     /* (and a singleton alias's name, `class << self; alias b a; end`, of the class or an ancestor: no scope
-       of that name is made) */
+       of that name is made; so is a `class << self` attr_accessor's reader and writer, sg_readers and
+       sg_writers) */
     for (int k = d; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
       const ClassInfo *ki = &c->classes[k];
+      for (int a = 0; a < ki->nsg_readers; a++) dsend_add_name(&names, &n, &cap, &seen, ki->sg_readers[a]);
+      for (int a = 0; a < ki->nsg_writers; a++) {
+        char wn[256];
+        snprintf(wn, sizeof wn, "%s=", ki->sg_writers[a]);
+        dsend_add_name(&names, &n, &cap, &seen, wn);
+      }
       for (int a = 0; a < ki->naliases; a++)
         if (ki->alias_sg && ki->alias_sg[a] && ki->alias_new[a] &&
             call_target(c, -1, d, ki->alias_new[a], CT_CMETHOD | CT_SHARED, NULL) >= 0)
@@ -17429,7 +17448,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         int whole = !shaped, oc = comp_builtin_class_named(c, "Object");
         for (int k = 0; k < nown && (shaped || whole); k++)
           if (cplan_record_index_alias_node(c, class_recv, own[k]) < 0 &&
-              call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 &&
+              call_target(c, id, class_recv, own[k], CT_CMETHOD, NULL) < 0 && !dsend_sg_accessor(c, class_recv, own[k]) &&
               (!dsend_every_object_name(c, oc, own[k]) || dsend_top_def_reads_self(c, oc, own[k])) &&
               !(self_sub && dsend_subclass_cmethod(c, id, class_recv, own[k])))
             shaped = whole = 0;

@@ -18617,6 +18617,96 @@ static int io_enum_consumed(NodeTable *nt, int id, const char *nm) {
     cur = p;
   }
 }
+/* Does the object a block's one parameter binds get out of it? A read of
+   it that is not a receiver, a call on it that may answer it (or a copy of
+   it) whose value is read, or a block that reaches its locals by other
+   means (binding, eval), lets it out; so do implicit parameters and any
+   other shape of parameters. */
+static int noe_block_lets_out(Compiler *c, int blk) {
+  static const char *const answers_other[] = {
+    "read", "write", "string", "gets", "getc", "getbyte", "puts", "print", "printf", "putc", "pos", "size",
+    "length", "eof?", "eof", "lineno", "tell", "rewind", "seek", "truncate", "closed?", "close", "close_read",
+    "close_write", "closed_read?", "closed_write?", "readlines", "readline", "readchar", "readbyte", "ungetc",
+    "ungetbyte", "pos=", "lineno=", "string=", "sync", "sync=", "fsync", "fileno", "isatty", "tty?", "pid",
+    "external_encoding", "internal_encoding", "read_nonblock", "readpartial", "sysread", "syswrite",
+    "write_nonblock", "pread", "to_s", "inspect", "nil?", "frozen?", "is_a?", "kind_of?", "instance_of?",
+    "respond_to?", "class", "hash", "==", "!=", "equal?", NULL };
+  static const char *const reach_locals[] = { "binding", "local_variables", "eval", "instance_eval",
+                                              "instance_exec", NULL };
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, blk) != NK_BlockNode) return 1;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 0;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 1;
+  int ps = nt_ref(nt, bp, "parameters");
+  if (ps < 0) return 0;
+  int rn = 0, on = 0, pn2 = 0, kn = 0;
+  const int *req = nt_arr(nt, ps, "requireds", &rn);
+  nt_arr(nt, ps, "optionals", &on); nt_arr(nt, ps, "posts", &pn2); nt_arr(nt, ps, "keywords", &kn);
+  if (rn != 1 || on || pn2 || kn || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
+      nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, req[0]) != NK_RequiredParameterNode)
+    return 1;
+  const char *pn = nt_str(nt, req[0], "name");
+  if (!pn) return 1;
+  const int *par = comp_parent_map(c);
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0) return 0;
+  int *st = sp_xmalloc(sizeof(int) * 64), sn = 0, scap = 64, out = 0;
+  st[sn++] = body;
+  while (sn > 0 && !out) {
+    int id = st[--sn];
+    if (id < 0) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), pn)) {
+      int p = par[id];
+      const char *cn = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? nt_str(nt, p, "name") : NULL;
+      if (!cn || (!str_in(cn, answers_other) && an_def_value_used(nt, par, p))) out = 1;
+      continue;
+    }
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && str_in(nt_str(nt, id, "name"), reach_locals)) { out = 1; continue; }
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch);) {
+      if (sn == scap) { scap *= 2; st = sp_xrealloc(st, sizeof(int) * (size_t)scap); }
+      st[sn++] = ch;
+    }
+  }
+  free(st);
+  return out;
+}
+/* `K.open(...) { |io| ... }` of a native class whose binding can hold no
+   String (`native_share ... "nil"`), where the block lets the object out:
+   CRuby's leaves it holding no String once the block ends, which the
+   package's `__open_none` does, so the call runs that one, and the
+   class's "none" answers may be nil from then on (native_none_open). A
+   block that lets nothing out has no one to see the String go. 1 if any. */
+static int desugar_native_open_none(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n = 0, cap = 0, *ids = NULL;
+  /* (the renames after the walk of the name's calls) */
+  for (int id = an_calls_named_first(c, "open"); id >= 0; id = an_calls_named_next(id)) {
+    if (n == cap) { cap = cap ? 2 * cap : 8; ids = sp_xrealloc(ids, sizeof(int) * (size_t)cap); }
+    ids[n++] = id;
+  }
+  for (int i = 0; i < n; i++) {
+    int id = ids[i];
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (r < 0 || blk < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    int k = const_node_class_index(c, r), nk = -1;
+    for (int q = k, d = 0; q >= 0 && q < c->nclasses && d < 64; q = c->classes[q].parent, d++)
+      if (c->classes[q].is_native_class) { nk = q; break; }
+    if (nk < 0) continue;
+    /* (the plan's answers at the call: the native class's own open, and its __open_none) */
+    int om = call_target(c, id, k, "open", CT_CMETHOD, NULL);
+    if (om < 0 || c->scopes[om].class_id != nk || call_target(c, id, k, "__open_none", CT_CMETHOD, NULL) < 0)
+      continue;
+    if (!noe_block_lets_out(c, blk)) continue;
+    nt_node_set_str(nt, id, "name", "__open_none");
+    if (!c->classes[nk].native_none_open) { c->classes[nk].native_none_open = 1; comp_touch_class(c->classes[nk].idx); }
+    changed = 1;
+  }
+  free(ids);
+  return changed;
+}
 /* An Enumerable method on a File or an IO: the class includes Enumerable,
    whose methods walk what its each yields, the lines. The call takes the
    Enumerator its each answers without a block for its receiver,
@@ -57202,6 +57292,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_enum_walk_calls", desugar_enum_walk_calls(c));          /* enum.map { break } -> __enumw_map(enum) { } */
     ch |= AN_PASS("desugar_quant_callable_pattern", desugar_quant_callable_pattern(c));   /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
     ch |= AN_PASS("desugar_io_enum_via_each", desugar_io_enum_via_each(c));         /* file.select{} -> file.each.select{} */
+    ch |= AN_PASS("desugar_native_open_none", desugar_native_open_none(c));        /* StringIO.open(s) { |i| x = i } -> __open_none */
     ch |= AN_PASS("desugar_enum_method_recv", desugar_enum_method_recv(c));         /* obj.map{} -> obj.__enum_to_a.map{} */
     ch |= AN_PASS("give_native_self_calls_a_receiver", give_native_self_calls_a_receiver(c));  /* native class: implicit self -> self.m */
     ch |= AN_PASS("give_exception_self_calls_a_receiver", give_exception_self_calls_a_receiver(c));  /* exception class: message on implicit self -> self.message */

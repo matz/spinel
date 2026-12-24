@@ -39,6 +39,7 @@ static inline int sio_shut(sp_StringIO *s) { return s->closed | (sio_sh(s)->mode
    the mirror fields are read again on each entry (sio_sync), and a write is
    published back to it (sio_publish). */
 static void sio_sync(sp_StringIO *sio) {
+  if (sio_sh(sio)->none) { sio->buf = NULL; sio->len = sio->cap = 0; sio->borrowed = 0; return; }
   if (!sio_sh(sio)->str) return;
   sio->buf = sio_sh(sio)->str->data; sio->len = sio_sh(sio)->str->len; sio->cap = sio_sh(sio)->str->cap;
 }
@@ -157,6 +158,8 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
      answers before it asks for a modifiable String: no "\0" up to a position
      past the end, no move to the end in append mode */
   if (dl == 0 && !line) { sio_check_writable(sio); return 0; }
+  /* (one that holds no String writes nothing, as CRuby's: 0) */
+  if (sio_sh(sio)->none) { sio_check_writable(sio); return 0; }
   sio_check_write(sio);
   /* CRuby transcodes what it writes into a UTF-16/32 StringIO (one
      #set_encoding_by_bom found the mark of); spinel's Strings are UTF-8 or
@@ -420,6 +423,7 @@ void sp_StringIO_init_saa(sp_StringIO *s, sp_int cls_id, const char *init, sp_Rb
 }
 const char *sp_StringIO_string(sp_StringIO *s) {
   SP_GC_ROOT(s);
+  if (sio_sh(s)->none) return NULL;
   if (sio_sh(s)->str) return sp_String_cstr(sio_sh(s)->str);
   if (!s->buf) return sp_str_empty;
   if (s->borrowed) return s->buf;
@@ -451,6 +455,8 @@ static char *sio_take(const char *p, int64_t n, int bin) {
    change the backing String or the position before this operation runs. */
 static const char *sio_read_chunk(sp_StringIO *s, sp_int count, int rest, sp_String *out) {
   sio_sync(s);
+  /* (no String: nil, as CRuby's, but for a read of no bytes) */
+  if (sio_sh(s)->none && !out) return !rest && count == 0 ? sio_take("", 0, 1) : NULL;
   int64_t available = sio_sh(s)->pos < s->len ? s->len - sio_sh(s)->pos : 0;
   int64_t length = rest || count > available ? available : count;
   int binary = rest ? sio_is_binary(s) : 1;
@@ -537,6 +543,7 @@ sp_int sp_StringIO_truncate(sp_StringIO *s, sp_int l) {
   SP_GC_ROOT(s);
   if (l < 0) sp_raise_cls("Errno::EINVAL", "Invalid argument - negative length");
   sio_check_write(s);
+  if (sio_sh(s)->none) return 0;
   if (!sio_trylock(s)) sio_lock_wait(s);
   sio_sync(s);
   if (l < s->len) { s->len = l; s->buf[l] = '\0'; sio_publish(s); }
@@ -998,13 +1005,14 @@ static void sio_set_mode(sp_StringIO *s, int sides, int append) {
    The StringIO's scan keeps the handle alive, and its finalizer leaves the
    handle's bytes alone. */
 sp_StringIO *sp_StringIO_new_h(sp_int cls_id, sp_String *str) {SP_GC_ROOT(str);
-  if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   sp_StringIO *s = (sp_StringIO *)sp_gc_alloc(sizeof(sp_StringIO), NULL, sp_StringIO_scan_gc);
   SP_GC_ROOT(s);
   memset(s, 0, sizeof *s);
   s->cls_id = cls_id;
   s->sh = sio_core_new();
   sp_gc_wb(s);
+  /* nil: a StringIO that holds no String, as CRuby's */
+  if (!str) { sio_sh(s)->none = 1; return s; }
   sio_sh(s)->str = str;
   sp_gc_wb(s->sh);
   sio_sh(s)->ro = sp_String_is_frozen(str);
@@ -1046,8 +1054,8 @@ sp_StringIO *sp_StringIO_new_hn(sp_int cls_id) {
 }
 /* the in-place twins of the three above, for a subclass (sp_StringIO_init) */
 void sp_StringIO_init_h(sp_StringIO *s, sp_int cls_id, sp_String *str) {SP_GC_ROOT(s);SP_GC_ROOT(str);
-  if (!str) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   sio_init_clear(s, cls_id);
+  if (!str) { sio_sh(s)->none = 1; sp_gc_wb(s); return; }
   sio_sh(s)->str = str;
   sp_gc_wb(s->sh);
   sio_sh(s)->ro = sp_String_is_frozen(str);
@@ -1067,6 +1075,7 @@ void sp_StringIO_init_hn(sp_StringIO *s, sp_int cls_id) {SP_GC_ROOT(s);
    (a frozen one takes no write, nor one opened on a frozen String); the
    String it kept is no longer its own. The value is the String. */
 static void sio_reopen(sp_StringIO *s) {
+  sio_sh(s)->none = 0;
   s->buf = NULL; s->len = s->cap = sio_sh(s)->pos = sio_sh(s)->lineno = 0; s->borrowed = 0;
   sp_gc_wb(s);
 }
@@ -1090,6 +1099,7 @@ sp_String *sp_StringIO_set_string_h(sp_StringIO *s, sp_String *str) {SP_GC_ROOT(
    over its bytes now, which then holds them; over a frozen String it is
    frozen, as #string answers that String itself, and takes no write. */
 sp_String *sp_StringIO_string_h(sp_StringIO *s) {SP_GC_ROOT(s);
+  if (sio_sh(s)->none) return NULL;
   if (!sio_sh(s)->str) {
     sp_String *h = sp_String_new_len(s->buf ? s->buf : "", s->buf ? s->len : 0);
     if (s->borrowed && sp_str_is_frozen_val(s->buf)) sp_String_freeze(h);
@@ -1123,6 +1133,7 @@ sp_StringIO *sp_StringIO_dup(sp_StringIO *s) {SP_GC_ROOT(s);
    raises, a frozen String does too (it cannot change). */
 void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d) {SP_GC_ROOT(s);SP_GC_ROOT_STR(d);
   sio_check_read(s);
+  if (sio_sh(s)->none) return;
   int64_t dl = (int64_t)sp_str_byte_len(d);
   if (dl == 0) return;
   if (sio_sh(s)->str ? sp_String_is_frozen(sio_sh(s)->str) : s->borrowed && sp_str_is_frozen_val(s->buf))
@@ -1162,8 +1173,16 @@ void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d) {SP_GC_ROOT(s);SP_GC_
 
 /* #reopen(stringio): as CRuby's strio_init_copy, the receiver attaches to the
    argument's core and takes its closed sides; the core it shared stays as it
-   was for its other copies */
+   was for its other copies. With nil (StringIO.__open_none, once its block
+   has ended) it holds no String from then on, as CRuby's, it and the copies
+   #dup made, which share its core. */
 void sp_StringIO_attach(sp_StringIO *s, sp_RbVal other) {SP_GC_ROOT(s);
+  if (other.tag == SP_TAG_NIL) {
+    sio_sh(s)->str = NULL;
+    sio_sh(s)->none = 1;
+    sio_sync(s);
+    return;
+  }
   sp_StringIO *o = (sp_StringIO *)other.v.p;   /* (stringio.rb has checked its class) */
   SP_GC_ROOT(o);
   (void)sio_sh(s);

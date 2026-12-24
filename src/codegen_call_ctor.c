@@ -213,6 +213,12 @@ int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     TyKind aw = ffi_spec_to_ty(m->args[ai]);
+    /* a nil String, or a value that may be one, to a constructor whose nil makes an object that holds
+       none (`native_share "new", "nil"`): its NULL */
+    if (ai == 0 && (m->share & NSH_NONE) && aw == TY_STRING &&
+        (repr_as_ty(c, argv[ai]) == TY_NIL || repr_of(c, argv[ai]).kind == RK_BOXED) &&
+        emit_native_value_arg(c, "string?", argv[ai], b))
+      continue;
     if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (sp_streq(m->args[ai], "text")) emit_to_s_expr(c, argv[ai], b);
     /* the typed-slot emitters carry the implicit conversion protocol

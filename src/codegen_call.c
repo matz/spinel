@@ -449,7 +449,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   int din = g_indent + 1;
 
   /* declare the initialize body's locals under renamed names */
-  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, proc_blk >= 0 ? -2 : block, NULL, 0);
+  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, proc_blk >= 0 ? -2 : block, 0, NULL, 0);
 
   /* bind params to the call args (call-site scope: renames off) */
   int args = nt_ref(nt, id, "arguments");
@@ -10423,7 +10423,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   /* a splat into Object's own method (poly_default_obj_spreads) spreads the
      list the dispatch already flattened into its temp, a boxed Array: its
      operand is not read a second time */
-  int spread = gathered || poly_default_obj_spreads(c, id, name);
+  int spread = gathered || poly_default_obj_spreads(c, id, name) || root_mi >= 0;
   int last_splat = spread ? poly_last_splat(nt, argc, argv) : -1;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode && (spread || poly_default_splat_held(c, id, name, argv[a]))) {
@@ -10586,14 +10586,10 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (nt_kind(nt, argv[a]) == NK_KeywordHashNode) {
       if (kwh_values_held(nt, argv[a])) continue;
     }
-    /* (an assignment's right-hand side held as the handle
-       its arms store, which the re-entry reads as that handle) */
-    /* (the same for the value of an index store, `str[i, n] = v`, that the method_missing split holds in its
-       __mm_v local: the last argument, a write of that local) */
-    int mm_held_last = a == argc - 1 && nt_kind(nt, argv[a]) == NK_LocalVariableWriteNode &&
-                       !strncmp(nt_str(nt, argv[a], "name"), "__mm_v", 6);
-    int held_h = atmp_h && atmp_h[a] && (gathered || (((argc == 1 && call_is_setter_assign(nt, id)) || mm_held_last) &&
-                                                      repr_as_ty(c, argv[a]) == TY_STRING));
+    /* (a String argument the dispatch held as its handle, ahead of the arms -- an assignment's right-hand side,
+       the __mm_v value of an index store the method_missing split holds, an element read: the re-entry reads
+       the String of that handle, bi_default_probe, where the argument rendered again would run a second time) */
+    int held_h = atmp_h && atmp_h[a] && (gathered || repr_as_ty(c, argv[a]) == TY_STRING);
     /* a line reader handed a splat walks the keywords beside it again
        (`**kw` would run twice), so they count as the splat does */
     int rereads = is_splat || (splat_ok && is_line_read(name) && nt_kind(nt, argv[a]) == NK_KeywordHashNode);
@@ -13938,6 +13934,22 @@ void emit_as_equality(Compiler *c, int id, int condition, Buf *b) {
   else emit_expr(c, id, b);
   view_pop(c, target);
 }
+/* The builtin kind of an == operand whose slot can hold nil (a NULL, or an Integer's flag): 'a' Array, 'h' Hash,
+   's' String, 'n' Integer or Float, 'o' a plain object of the program with Object's ==; 0 for another. */
+static int eq_nil_slot_kind(Compiler *c, int node, TyKind t) {
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_ArrayNode || ty_is_array(t) || ty_is_obj_array(t)) return 'a';
+  if (k == NK_HashNode || ty_is_hash(t)) return 'h';
+  if (t == TY_STRING) return 's';
+  if (t == TY_INT || t == TY_FLOAT) return 'n';
+  if (!ty_is_object(t) || comp_ty_value_obj(c, t)) return 0;
+  int cid = ty_object_class(t);
+  if (comp_ary_is_str(c, cid) || comp_ary_is_hash(c, cid) || eq_class_has_own_eq(c, cid)) return 0;
+  static const char *const conv[] = { "to_ary", "to_hash", "to_str", NULL };
+  for (int i = 0; conv[i]; i++) if (call_answers(c, -1, cid, conv[i], 0, NULL)) return 0;
+  return 'o';
+}
+
 /* A synthesized inequality negates Ruby truthiness. Re-enter the ordinary
    condition emitter under the protocol's name and return view, so its
    argument layout and callback handling remain those of the user call. */
@@ -14331,6 +14343,18 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       if (boxed) buf_puts(b, ")");
       return 1;
     }
+    /* operands of two builtin kinds are equal only as two nils, which the boxes say */
+    {
+      int lk = eq_nil_slot_kind(c, recv, rt), rk = eq_nil_slot_kind(c, argv[0], a0);
+      /* (a String or number literal is never nil, and its comparison with another kind is decided below) */
+      NodeKind ln = nt_kind(nt, recv), rn = nt_kind(nt, argv[0]);
+      int scalar_lit = ln == NK_StringNode || ln == NK_IntegerNode || ln == NK_FloatNode ||
+                       rn == NK_StringNode || rn == NK_IntegerNode || rn == NK_FloatNode;
+      /* (an Integer or Float the analysis proves never nil is none either) */
+      if (lk == 'n' && !nullable_int_value(c, recv)) scalar_lit = 1;
+      if (rk == 'n' && !nullable_int_value(c, argv[0])) scalar_lit = 1;
+      if (lk && rk && lk != rk && !scalar_lit) { emit_poly_eq_ordered(c, id, recv, argv[0], eq, b); return 1; }
+    }
     /* arr == [] : an array equals the empty literal iff it has no elements */
     {
       int er = eq_empty_array_literal(c, recv);
@@ -14340,8 +14364,11 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         int arr = er ? argv[0] : recv;
         TyKind at = er ? a0 : rt;
         const char *kk = array_kind(at);
-        buf_printf(b, "(%ssp_%sArray_length(", eq ? "" : "!", kk ? kk : "Poly");
-        emit_expr(c, arr, b); buf_puts(b, ") == 0)");
+        /* (a nil Array, NULL, has no elements and equals no literal) */
+        int tn = ++g_tmp;
+        buf_printf(b, "(%s({ sp_%sArray *_t%d = ", eq ? "" : "!", kk ? kk : "Poly", tn);
+        emit_expr(c, arr, b);
+        buf_printf(b, "; _t%d && sp_%sArray_length(_t%d) == 0; }))", tn, kk ? kk : "Poly", tn);
         return 1;
       }
     }
@@ -20635,6 +20662,8 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
 /* The call whose visibility refusal emit_root_vis_refusal has already written ahead of the call itself: its
    own emission refuses nothing (-1 for none) */
 static int g_vis_skip_call = -1;
+static int g_vis_force_call = -1;   /* (a call refused as private whatever the table says: emit_forwarding_vis_guard's closed form) */
+static int g_vis_force_cm = -1;     /* (...as a class method of this class's, where the table says public) */
 /* Emit the root/Object-reopening visibility refusal decided by cplan_call_vis
    (CVR_ROOT). */
 static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, int guard, Buf *b) {
@@ -20786,6 +20815,18 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   if (id == g_vis_skip_call) return 0;
   int vflags = (guard ? CVIS_GUARD : 0) | (sn_guard_pending(c, id) ? CVIS_SN_PENDING : 0);
   cplan_call_vis(c, id, vflags, &vr);
+  if (id == g_vis_force_call && g_vis_force_cm >= 0 && vr.kind == CVR_NONE && vr.plain && vr.vnm) {
+    vr.kind = CVR_CMETHOD;
+    vr.vcid = g_vis_force_cm;
+    vr.cname = NULL;
+    vr.vis = SP_VIS_PRIVATE;
+  }
+  else if (id == g_vis_force_call && g_vis_force_cm < 0 && (vr.kind == CVR_NONE || vr.kind == CVR_INSTANCE) && vr.plain &&
+           vr.vcid >= 0 && vr.vnm) {
+    vr.kind = CVR_INSTANCE;
+    vr.vis = SP_VIS_PRIVATE;
+    vr.at_main = 0;
+  }
   if (vr.kind == CVR_NONE) return 0;
   if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
@@ -21190,6 +21231,96 @@ int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent) 
   free(cond.p); free(closed.p); free(cpre.p);
   return r;
 }
+/* ...pcond, a protected word's test, made to hold only where self, which a superclass's method runs with, is no
+   instance of class owner (protected_self_cond); 0 where it cannot be told */
+static int forwarding_self_cond(Compiler *c, int id, int owner, int rcv, char *pcond, size_t cap) {
+  Buf t = {0};
+  int r = protected_self_cond(c, id, owner, rcv, &t) && strlen(pcond) + t.len + 8 < cap;
+  if (r) {
+    char *was = sp_xstrdup(pcond);
+    snprintf(pcond, cap, "(%s && %s)", was, t.p);
+    free(was);
+  }
+  free(t.p);
+  return r;
+}
+/* The refusal (vis) of call id that emit_forwarding_vis_guard writes under a word's cells, into closed with the
+   statements it hoists into cpre: a class method's of class cm_cls where cm_cls >= 0 */
+static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, int vis, Buf *closed, Buf *cpre) {
+  Buf *sv_pre = g_pre;
+  g_pre = cpre;
+  int sv_force = g_vis_force_call, sv_cm = g_vis_force_cm;
+  g_vis_force_call = forced ? id : sv_force;
+  g_vis_force_cm = forced ? cm_cls : sv_cm;
+  emit_vis_refusal_x(c, id, closed, 0, vis);
+  g_vis_force_call = sv_force;
+  g_vis_force_cm = sv_cm;
+  g_pre = sv_pre;
+}
+/* A private or protected refusal that a word on an inherited method makes only once it has run
+   (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
+static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
+  if (g_vis_skip_call == id || g_prot_guard_id == id || sn_guard_pending(c, id)) return 0;
+  CplanVisRefusal vr;
+  cplan_call_vis(c, id, 0, &vr);
+  char cond[256], pcond[512];
+  /* (the table's answer, the last word's, may be public: a run before it meets a private word's; a class method's
+     the same, its receiver a class constant) */
+  int cm = vr.kind == CVR_CMETHOD, cm_cls = -1;
+  if (vr.kind == CVR_NONE && vr.plain && !vr.at_main && vr.vrecv >= 0 && vr.vcid < 0 && vr.vnm) {
+    cm_cls = class_recv_static_ci(c, vr.vrecv);
+    if (cm_cls >= 0 && cm_cls < c->nclasses) cm = 1, vr.vcid = cm_cls;
+    else cm_cls = -1;
+  }
+  if (cm ? vr.cname != NULL : !(vr.kind == CVR_NONE || (vr.kind == CVR_INSTANCE && vr.protected_guard < 0 &&
+                                                         (vr.vis == SP_VIS_PRIVATE || vr.vis == SP_VIS_PROTECTED))))
+    return 0;
+  int pself = -1;
+  if (!vr.plain || vr.at_main || vr.vcid < 0 || vr.vcid >= c->nclasses || !vr.vnm ||
+      !(cm ? cplan_cforwarding_vis_cond : cplan_forwarding_vis_cond)(c, id, vr.vcid, vr.vnm, cond, sizeof cond, pcond,
+                                                                    sizeof pcond, &pself)) return 0;
+  if (pself >= 0 && !forwarding_self_cond(c, id, pself, vr.vcid, pcond, sizeof pcond)) return 0;
+  /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
+  int forced = cm ? cm_cls >= 0 : 1;
+  Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  if (cond[0] && pcond[0]) {
+    Buf c1 = {0}, p1 = {0}, c2 = {0}, p2 = {0};
+    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PRIVATE, &c1, &p1);
+    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PROTECTED, &c2, &p2);
+    emit_indent(&cpre, g_indent + 1); buf_printf(&cpre, "if (%s) {\n", cond);
+    if (p1.p) buf_puts(&cpre, p1.p);
+    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c1.p ? c1.p : "0");
+    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "} else {\n");
+    if (p2.p) buf_puts(&cpre, p2.p);
+    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c2.p ? c2.p : "0");
+    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "}\n");
+    buf_puts(&closed, "0");
+    free(c1.p); free(p1.p); free(c2.p); free(p2.p);
+    char both[800];
+    snprintf(both, sizeof both, "(%s || %s)", cond, pcond);
+    Buf *sv_pre = g_pre;
+    g_pre = &opre;
+    int sv_skip = g_vis_skip_call;
+    g_vis_skip_call = id;
+    emit_call(c, id, &open);
+    g_vis_skip_call = sv_skip;
+    g_pre = sv_pre;
+    emit_protected_self_split(both, &closed, &cpre, &open, &opre, b);
+    free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+    return 1;
+  }
+  forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
+  Buf *sv_pre = g_pre;
+  g_pre = &opre;
+  int sv_skip = g_vis_skip_call;
+  g_vis_skip_call = id;
+  emit_call(c, id, &open);
+  g_vis_skip_call = sv_skip;
+  g_pre = sv_pre;
+  emit_protected_self_split(cond[0] ? cond : pcond, &closed, &cpre, &open, &opre, b);
+  free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  return 1;
+}
 static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
   if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
@@ -21264,6 +21395,28 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     int sv_pd3 = g_prot_declared; g_prot_declared = id;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
     g_prot_declared = sv_pd3;
+    /* (a word on an inherited method that a run of the call may come before: refused once a private one has run) */
+    char fcond[256], fpcond[512];
+    int fself = -1;
+    int fwd = plain && cplan_forwarding_vis_cond(c, id, k, vnm, fcond, sizeof fcond, fpcond, sizeof fpcond, &fself) &&
+              (fself < 0 || forwarding_self_cond(c, id, fself, k, fpcond, sizeof fpcond));
+    if (fwd) {
+      /* (each refusal its own test: a private word's, a protected one's where the caller's self is no kind_of the
+         word's class) */
+      const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+      for (int pv = 0; pv < 2; pv++) {
+        const char *fc = pv ? fpcond : fcond;
+        if (!fc[0]) continue;
+        char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
+                                 pv ? "protected" : "private", vnm);
+        buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+        buf_printf(b, " && %s) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", fc, tv);
+        char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
+        if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
+        buf_puts(b, "); } ");
+      }
+      continue;
+    }
     if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
     {
@@ -27126,6 +27279,7 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
+  if (emit_forwarding_vis_guard(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;
@@ -31993,6 +32147,29 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
    handle takes the receiver's handle, which the temp is
    not: its call is guarded only where the receiver is read again. Answers
    1 when it emitted the call. */
+/* A typed Enumerator's explicit call of a with_index or each_with_index the program made private: CRuby's
+   NoMethodError, after the receiver and the arguments */
+static int emit_private_enum_index(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *name = view_call_name(c, id);
+  if (recv < 0 || !name || (!sp_streq(name, "with_index") && !sp_streq(name, "each_with_index")) ||
+      nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || repr_as_ty(c, recv) != TY_ENUMERATOR ||
+      g_handle_face_node == id || cplan_builtin_call(c, id))
+    return 0;
+  int ci = comp_core_class(c, CORE_ENUMERATOR);
+  int mi = ci >= 0 ? call_target(c, id, ci, name, 0, NULL) : -1;
+  if (mi < 0 || cplan_reopen_def_public(c, id, mi, name) ||
+      cplan_builtin_reopen_def(c, id, "Enumerator", name, builtin_method_owner("Enumerator", name)) != mi)
+    return 0;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  buf_puts(b, "({ (void)("); emit_expr(c, recv, b); buf_puts(b, "); ");
+  for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr(c, argv[i], b); buf_puts(b, "); "); }
+  buf_printf(b, "sp_raise_nomethod(\"private method '%s' called for an instance of Enumerator\"); %s; })",
+             name, default_value_from_compiler(c, repr_of(c, id).as_ty));
+  return 1;
+}
+
 static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, const char *name, int mi, Buf *b) {
   if (rt == TY_IO) {
     if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) {
@@ -32237,6 +32414,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       nd_stamp(id, ND_SWITCH);
       return;
     } }
+  /* nil's own conversions and boolean operators on an object that may be nil */
+  if (emit_or_take_back(c, id, b, emit_nil_object_own)) return;
   /* a Class value the boxed receiver may hold answers by its class method
      of the name: the dispatch arms it ahead of the builtin shortcuts below,
      which its arm for any other value comes back to (g_cls_tag_skip).
@@ -32280,9 +32459,11 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       }
     }
   }
+  if (emit_private_enum_index(c, id, b)) return;
   /* A reopening owns the name ahead of the builtin arms. */
   CplanReopenArm arm = cplan_reopen_arm(c, id);
-  if (arm.kind != REOPEN_NONE) {
+  /* (under a boxed dispatch's handle face the receiver is typed for the builtin's own arm) */
+  if (arm.kind != REOPEN_NONE && g_handle_face_node != id) {
     int recv = nt_ref(c->nt, id, "receiver");
     if (arm.kind == REOPEN_PRIMITIVE) {
       const char *name = view_call_name(c, id);

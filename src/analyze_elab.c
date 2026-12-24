@@ -33644,17 +33644,20 @@ static int lr_bv_skip_mixin(void *ud, int cls, const LrMixin *mix) {
 }
 /* The inherited visibility, -1 for an existing local method, or -2 if
    the load record cannot determine the method the word reaches. */
-static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
+static int lr_word_inherited_vis_side(Compiler *c, LrHist *h, int node, int *owner, int sg) {
   /* Reopened core methods and record members start as own entries. */
-  if (lr_core_reopening(c, h->a) && core_method_vis(c->classes[h->a].name, h->name, 0, NULL) > 0) return -1;
-  int call = class_def_record(c->nt, c->classes[h->a].def_node);
+  if (lr_core_reopening(c, h->a) && core_method_vis(c->classes[h->a].name, h->name, 0, NULL) > 0) return sg ? -2 : -1;
+  int call = sg ? -1 : class_def_record(c->nt, c->classes[h->a].def_node);
   if (call >= 0 && struct_member_accessor(c, call, h->name)) return -1;
   LrBVis b = { c, h->name, elab_point_of(c, node), -1, -1, h->a, 0, -1 };
   LrWalker w = lr_bv_walker;
   w.skip = lr_bv_skip_mixin;
-  if (b.p.region < 0 || lr_walk(c, &w, &b, h->a, 0, 0) < 0 || b.unsure || b.vis < 0) return -2;
+  if (b.p.region < 0 || lr_walk(c, &w, &b, h->a, sg, 0) < 0 || b.unsure || b.vis < 0) return -2;
   if (owner) *owner = b.owner;
   return b.vis;
+}
+static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
+  return lr_word_inherited_vis_side(c, h, node, owner, 0);
 }
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];
@@ -33667,11 +33670,46 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   v->inherited = vis == -2 ? ELAB_UNKNOWN : vis == v->vis ? ELAB_YES : ELAB_NO;
 }
 
+/* Does a word of h's stand outside the class's first body, where an instance made before it may call the method
+   (a reopening, a word sent from outside)? A word of the first body comes before any instance of the class. */
+static int lr_words_after_first_body(Compiler *c, const LrHist *h, int words) {
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  int first = c->classes[h->a].def_node;
+  for (int i = 0; i < words; i++) {
+    int a = h->v[i].node;
+    while (a >= 0 && a < np && nt_kind(c->nt, a) != NK_ClassNode && nt_kind(c->nt, a) != NK_ModuleNode &&
+           nt_kind(c->nt, a) != NK_SingletonClassNode && nt_kind(c->nt, a) != NK_DefNode)
+      a = par[a];
+    if (a < 0 || a >= np || a != first) return 1;
+  }
+  return 0;
+}
+/* Is a private or protected word among h's (the refusals a call tests, cplan_forwarding_vis_cond), and, with body,
+   is the name called in a def, block or lambda body, which may run before the words? */
+static int lr_words_private_read(Compiler *c, const LrHist *h, int words, int body) {
+  int closes = 0;
+  for (int i = 0; i < words; i++) closes |= h->v[i].vis == SP_VIS_PRIVATE || h->v[i].vis == SP_VIS_PROTECTED;
+  if (!closes || !body) return closes;
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    const char *cn = nt_str(c->nt, id, "name");
+    if (!cn || !sp_streq(cn, h->name)) continue;
+    for (int a = id; a >= 0 && a < np; a = par[a]) {
+      NodeKind k = nt_kind(c->nt, a);
+      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    }
+  }
+  return 0;
+}
 /* A conditional change can leave a local forwarding entry even after
    a later word restores the inherited visibility. Track that distinction
-   for visibility words on a stable inherited method, up to a removal. */
+   for visibility words on a stable inherited method, up to a removal,
+   and for any word an instance made before it may see. */
 static void lr_forwarding_words(Compiler *c, LrHist *h) {
-  if (h->a < 0 || h->a >= c->nclasses || h->b || !h->n || h->v[0].kind != LR_VIS) return;
+  /* (the class side's too: a word on a class method a superclass defines, private_class_method) */
+  if (h->a < 0 || h->a >= c->nclasses || !h->n || h->v[0].kind != LR_VIS) return;
   /* A trailing remove clears this same entry cell. Keep the visibility
      writes that established the forwarding entry before it. */
   int removed = h->v[h->n - 1].kind == LR_REMOVE;
@@ -33684,12 +33722,17 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
   }
   /* A generated member is present and public before its first word.
      Its history has no def to carry the visibility cell. */
-  int call = class_def_record(c->nt, c->classes[h->a].def_node);
+  int call = h->b ? -1 : class_def_record(c->nt, c->classes[h->a].def_node);
   int member = call >= 0 && struct_member_accessor(c, call, h->name);
+  /* (a class side's removal is left to the table, as before) */
+  if (h->b && removed) return;
   /* A removal needs a cell even when the visibility was unconditional.
      String equality can observe an inherited to_str across that change. */
   if (removed && member) return;
-  if (!conditional && !member && !removed && !sp_streq(h->name, "to_str")) return;
+  int later = !conditional && !member && !removed && !sp_streq(h->name, "to_str");
+  if (later && !lr_words_after_first_body(c, h, words)) return;
+  /* (one only a call may read: an unconditional word's, a class side's) */
+  if ((later || h->b) && !lr_words_private_read(c, h, words, later)) return;
   if (!lr_vis_cellable(c, h, NULL)) return;
   if (member) {
     h->forward_owner = h->a;
@@ -33697,11 +33740,14 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     return;
   }
   int owner;
-  int base = lr_word_inherited_vis(c, h, h->v[0].node, &owner);
+  int base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, h->b);
   if (base < 0) return;
+  /* (and the method a program class's, the one a call's test finds: not a builtin's, Class#new, Kernel's) */
+  if ((later || h->b) && (owner < 0 || owner >= c->nclasses || c->classes[owner].is_builtin_const || lr_core_reopening(c, owner)))
+    return;
   for (int i = 1; i < words; i++) {
     int next;
-    if (lr_word_inherited_vis(c, h, h->v[i].node, &next) != base || next != owner) return;
+    if (lr_word_inherited_vis_side(c, h, h->v[i].node, &next, h->b) != base || next != owner) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;
@@ -33717,12 +33763,16 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
 static int lr_forwarding_cell(const LoadRecord *r, const LrHist *h, ElabForwarding *out) {
   if (!h || !h->forwarding) return -1;
   int words = h->n - (h->v[h->n - 1].kind == LR_REMOVE);
-  if (out) *out = (ElabForwarding){ h->v, h->name, words, h->forwarding - 1, h->a, h->forward_owner };
+  if (out) *out = (ElabForwarding){ h->v, h->name, words, h->forwarding - 1, h->a, h->forward_owner, h->b };
   return (int)(h - r->hist);
 }
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 0, name, 0), out) : -1;
+}
+int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
+  LoadRecord *r = c->lrec;
+  return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 1, name, 0), out) : -1;
 }
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out) {
   const LoadRecord *r = c->lrec;

@@ -1464,7 +1464,9 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   /* (a splatted argument or a block: the root method's binder takes them in forms the default's temps do not
      hold, and the block is typed for the dispatch's builtin arms) */
   if (nt_ref(nt, id, "block") >= 0) return -1;
-  for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
+  /* (but a splat that ends the list is one temp holding the flattened
+     operand, which the root method's binder spreads again) */
+  for (int a = 0; a < argc - 1; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
   cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
@@ -5717,6 +5719,111 @@ static int ver_scope_faced(Compiler *c, int t) {
   }
   return t >= 0 && t < c->nscopes && c->ver_scope_face[t];
 }
+static int scalar_copy_self_class(Compiler *c, const Scope *s);
+static int block_self_call_in(Compiler *c, const int *par, int n, int node, const CplanTreeFacts *tree);
+/* Is a protected entry of class at open to call id's caller (on class cls's instance; with sg, a class method on
+   class at): 1, its self is kind_of at for every run; 0, for none; 2, a superclass's method whose self, which the
+   run tells, may be at's instance (protected_self_cond); -1 where nothing tells (a module's, a block whose self
+   the run gives) */
+static int forwarding_prot_open(Compiler *c, int id, int at, int cls, int sg) {
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv >= 0 && nt_kind(c->nt, rv) == NK_SelfNode && !nt_str(c->nt, id, "vis_enforce")) return 1;
+  Scope *cs = comp_scope_of(c, id);
+  int n = 0;
+  const int *par = elab_node_parents(c, &n);
+  int bsc = block_self_call_in(c, par, n, id, NULL), rebound = bsc >= 0;
+  if (sg) {
+    if (rebound) {
+      /* (an eval block on a class constant: self is that class) */
+      const char *bn = nt_kind(c->nt, bsc) == NK_CallNode ? call_sent_name(c->nt, bsc, NULL) : NULL;
+      int brv = bn ? nt_ref(c->nt, bsc, "receiver") : -1;
+      if (bn && (is_instance_eval_family(bn) || is_class_eval_family(bn)) && brv >= 0 &&
+          nt_is_const_ref_kind(nt_kind(c->nt, brv))) {
+        int ci = const_node_class_index(c, brv);
+        if (ci < 0 || ci >= c->nclasses) return 0;
+        return ci == at || is_descendant(c, ci, at) ? 1 : is_descendant(c, at, ci) ? -1 : 0;
+      }
+      return cplan_protected_caller(c, id, -1) >= 0 ? 0 : -1;
+    }
+    if (!cs || !cs->is_cmethod || cs->class_id < 0) return 0;
+    if (cs->class_id == at || is_descendant(c, cs->class_id, at)) return 1;
+    return is_descendant(c, at, cs->class_id) || comp_class_is_module(c, &c->classes[cs->class_id]) ? -1 : 0;
+  }
+  int scope = cs && !cs->is_cmethod ? cs->class_id : -1;
+  if (scope < 0 && cs && !cs->is_cmethod && scalar_copy_self_class(c, cs) >= 0) return -1;
+  int caller = rebound ? cplan_protected_caller(c, id, scope) : scope;
+  if (caller == CPLAN_SELF_UNKNOWN) return -1;
+  if (caller < 0) return 0;
+  if (cplan_protected_owner_open(c, caller, 0, at)) return 1;
+  if (comp_class_is_module(c, &c->classes[caller])) return -1;
+  return cplan_protected_self_below(c, id, at, cls) ? (rebound ? -1 : 2) : 0;
+}
+/* (cell `$name` equal to v, as its slot holds it: boxed where the promote build widens it, emit_vis_cell_eq) */
+static void forwarding_cell_eq(Compiler *c, const char *cell, int v, char *out, size_t cap) {
+  const LocalVar *g = comp_gvar(c, cell + 1);
+  if (g && repr_slot_kind(c, g) == RK_BOXED) snprintf(out, cap, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", cell + 1, v);
+  else snprintf(out, cap, "gv_%s == %dLL", cell + 1, v);
+}
+static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap,
+                               char *pcond, size_t pcap, int *pself) {
+  cond[0] = pcond[0] = 0;
+  *pself = -1;
+  ElabForwarding f;
+  int cell = -1, at = cls;
+  /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
+     the method cls reaches is the inherited one the word forwards to) */
+  for (int g = 0; name && c->ver_built && cell < 0 && at >= 0 && at < c->nclasses && g <= c->nclasses; g++) {
+    cell = sg ? elab_cforwarding_cell(c, at, name, &f) : elab_forwarding_cell(c, at, name, &f);
+    if (cell < 0) at = c->classes[at].parent;
+  }
+  if (cell < 0 || f.owner < 0 || f.owner == at || f.vis != SP_VIS_PUBLIC) return 0;
+  int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
+  if (t < 0 || c->scopes[t].class_id != f.owner) return 0;
+  int priv = 0, prot = 0;
+  for (int j = 0; j < f.n; j++) {
+    priv |= f.words[j].vis == SP_VIS_PRIVATE;
+    prot |= f.words[j].vis == SP_VIS_PROTECTED;
+  }
+  /* (a protected word: open to a caller whose self is kind_of the word's class, a refusal to any other) */
+  if (prot) {
+    int open = forwarding_prot_open(c, id, at, cls, sg);
+    if (open < 0) return 0;
+    if (open == 2) *pself = at;
+    else if (open) prot = 0;
+  }
+  if (!priv && !prot) return 0;
+  /* (a call every run of which comes after the words, each made for sure: the table's answer, the last word's) */
+  ElabWindow w;
+  if (elab_call_window(c, id, &w) == ELAB_YES && !w.post) {
+    int fixed = 1;
+    for (int j = 0; j < f.n && fixed; j++) {
+      int node = f.words[j].node;
+      LoadPoint d = elab_point_of(c, node);
+      fixed = !f.words[j].may && d.region >= 0 && !elab_point_may(c, node) && elab_cmp(d, w.from) == PROG_BEFORE;
+    }
+    if (fixed) return 0;
+  }
+  char ver[32], vis[32];
+  ver_cell_name(cell, ver);
+  ver_vis_cell_name(cell, vis);
+  char made[96], vpriv[96], vprot[96];
+  forwarding_cell_eq(c, ver, 1, made, sizeof made);
+  forwarding_cell_eq(c, vis, SP_VIS_PRIVATE, vpriv, sizeof vpriv);
+  forwarding_cell_eq(c, vis, SP_VIS_PROTECTED, vprot, sizeof vprot);
+  if (priv) snprintf(cond, cap, "(%s && %s)", made, vpriv);
+  if (prot) snprintf(pcond, pcap, "(%s && %s)", made, vprot);
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_forwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap, char *pcond,
+                              size_t pcap, int *pself) {
+  return forwarding_vis_cond(c, id, cls, 0, name, cond, cap, pcond, pcap, pself);
+}
+/* See call_plan.h. */
+int cplan_cforwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap, char *pcond,
+                               size_t pcap, int *pself) {
+  return forwarding_vis_cond(c, id, cls, 1, name, cond, cap, pcond, pcap, pself);
+}
 int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name) {
   if (!c->ver_built || !cplan_call_enforces_vis(c, id)) return 0;
   MethodLookup ml = { .def_class = -1 };
@@ -8422,6 +8529,13 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
   }
   int face = ct_face_for(c, rcls, sg, name, flags);
   if (face == VF_PRIVATE && !sg && rcls != comp_core_class(c, CORE_OBJECT) && ver_protected_closed(c, id, rcls, name)) face = VF_PUBLIC;
+  /* (a class method a word may make protected, called where self is no class at or below the history's: the
+     protected version is closed too) */
+  if (face == VF_PRIVATE && sg && id >= 0 && elab_method_may_be_protected(c, name)) {
+    ElabVersion vs[1];
+    for (int a = rcls, k = 0; face == VF_PRIVATE && a >= 0 && a < c->nclasses && k <= c->nclasses; a = c->classes[a].parent, k++)
+      if (elab_history_versions(c, a, 1, name, vs, 1) > 0 && forwarding_prot_open(c, id, a, rcls, 1) == 0) face = VF_PUBLIC;
+  }
   /* (a class method a word may make protected, `class << K; protected :m if c; end`, called where self is main:
      main is no kind of K's singleton class, so the protected version is closed too) */
   if (face == VF_PRIVATE && sg && id >= 0 && elab_method_may_be_protected(c, name) && self_is_main(c, id) &&
@@ -21805,10 +21919,24 @@ static int cplan_call_shape_op(const char *name) {
   return CRCS_NONE;
 }
 
+/* See call_plan.h. */
+int cplan_handle_reopen_mi(Compiler *c, int id, TyKind rt, const char *name) {
+  const char *cls = rt == TY_RANDOM ? "Random" : "Enumerator";
+  int ci = comp_core_class(c, rt == TY_RANDOM ? CORE_RANDOM : CORE_ENUMERATOR);
+  int mi = ci >= 0 && name ? call_target(c, id, ci, name, 0, NULL) : -1;
+  if (mi < 0 || !cplan_reopen_def_public(c, id, mi, name)) return -1;
+  /* (in a Method's wrapper the question is its maker's: bam_site) */
+  const Scope *ws = comp_scope_of(c, id);
+  int made = ws && ws->def_node >= 0 ? (int)nt_int(c->nt, ws->def_node, "bam_site", 0) : 0;
+  int site = made ? made - 1 : id;
+  return cplan_builtin_reopen_def(c, site, cls, name, builtin_method_owner(cls, name)) == mi ? mi : -1;
+}
+
 /* May call `id` take a reopening's own method of its name ahead of the
    builtin arms (emit_call_body)? One without a block may; so may one with a
    literal block whose String method of the program's own yields, or a
-   non-yielding reopen of Array/Hash/Range/String/Symbol/IO. */
+   non-yielding reopen of Array/Hash/Range/String/Symbol/IO/Random, or of
+   Enumerator#with_index. */
 static int reopen_override_block_ok(Compiler *c, int id, const char *nm) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0) return 1;
@@ -21822,8 +21950,10 @@ static int reopen_override_block_ok(Compiler *c, int id, const char *nm) {
         return !c->scopes[ami].yields || ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(nm, "concat"));
     }
     if (nm && rt == TY_IO) return cplan_io_block(c, id, nm).overrides;
-    if (nm && (rt == TY_STRING || rt == TY_SYMBOL)) {
-      int sci = comp_core_class(c, rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
+    /* (of an Enumerator's names, with_index: the others reach the program's method through the plan) */
+    if (nm && (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_RANDOM ||
+               (rt == TY_ENUMERATOR && sp_streq(nm, "with_index")))) {
+      int sci = comp_core_class(c, rt == TY_SYMBOL ? CORE_SYMBOL : rt == TY_STRING ? CORE_STRING : core_of_type(rt));
       MethodLookup ml = { .def_class = -1 };
       int smi = sci >= 0 ? call_target(c, id, sci, nm, 0, &ml) : -1;
       if (smi >= 0 && ml.def_class == sci && c->scopes[smi].name && sp_streq(c->scopes[smi].name, nm) &&
@@ -21860,6 +21990,11 @@ CplanReopenArm cplan_reopen_arm(Compiler *c, int id) {
   int reopen_ok = reopen_override_block_ok(c, id, nm);
   if (!reopen_ok && !(blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) return none;
   TyKind rt = repr_as_ty(c, recv);
+  if (rt == TY_RANDOM || rt == TY_ENUMERATOR) {
+    int hmi = cplan_handle_reopen_mi(c, id, rt, nm);
+    if (hmi < 0 || (!reopen_ok && c->scopes[hmi].yields)) return none;
+    return (CplanReopenArm){ REOPEN_PRIMITIVE, hmi, c->scopes[hmi].class_id, rt };
+  }
   const char *oc = ty_is_string(rt) ? "String"
                  : rt == TY_INT ? "Integer"
                  : rt == TY_FLOAT ? "Float"
@@ -33261,7 +33396,7 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
     ElabVersion vs[VER_MAX_ARMS];
     /* Readers can select a prepend before reaching the forwarding
        entry. Place and keep the visibility writes along the full chain. */
-    int nv = forwarding_versions(c, f.cls, f.name, vs);
+    int nv = f.sg ? 0 : forwarding_versions(c, f.cls, f.name, vs);
     if (!keep && nv > 0) ver_need_history_vis(c, f.cls, 0, f.name);
     for (int i = 0; keep && i < nv; i++) {
       ver_cell_name(vs[i].cell, entry);
@@ -35363,6 +35498,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
     }
   }
+  /* (a Time subclass instance is a pointer that may hold nil, whatever decided the answer) */
+  if (resolved && recv >= 0 && comp_ty_is_timesub(c, rt)) rto.nil_obj = 1;
   if (resolved) rto.ans = yes;
   return rto;
 }

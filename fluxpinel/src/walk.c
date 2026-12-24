@@ -4878,6 +4878,9 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk) {
   const int rescue_sp = sp_rescue_sp;
   sp_catch_check_depth();
   const int top = sp_catch_top;
+  /* a throw out of a method of the kernel leaves the break scope of its
+     call (fx_extm_invoke_landed): the landing drops the scopes above */
+  const int brk_top = sp_brk_top;
   sp_catch_tag[top] = sp_catch_tag_of(tag, &sp_catch_tag_kind[top]);
   sp_catch_val[top] = sp_box_nil();
   sp_catch_exc_top[top] = sp_exc_top;
@@ -4896,6 +4899,7 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk) {
      lock is back: a lock can park and collect. */
   fx_lock_set_depth(lockmark);
   sp_catch_top = top;
+  sp_brk_top = brk_top;
   fx_fs()->depth = depth;
   L.ctl = FX_CTL_NONE;
   L.kwhash = NULL;

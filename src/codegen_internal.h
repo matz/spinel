@@ -1665,7 +1665,7 @@ int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *id
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
 /* An inlined call owns its match frame. If an argument can write the
    caller's match registers, push the frame after the arguments run. */
-typedef struct { int tag, block, deferred; } InlineMatchFrame;
+typedef struct { int tag, block, deferred, block_fwd; } InlineMatchFrame;   /* block_fwd: the literal block came through `&b` */
 void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
                              const ArgLayout *L, InlineMatchFrame frame, int saved_nren,
                              int din, Buf *b, const InlineBlockCtx *caller_bc);
@@ -1859,6 +1859,7 @@ int box_nullable_arg(Compiler *c, int v);
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
 int nil_answers_name(const char *n);
+int emit_nil_object_own(Compiler *c, int id, Buf *b);
 int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b);
 int emit_nil_object_match(Compiler *c, int id, Buf *b);
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent);
@@ -1879,7 +1880,7 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
 InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
-                                     int blk, const int *argv, int argc);
+                                     int blk, int blk_fwd, const int *argv, int argc);
 void emit_quantifier_test(const char *name, const char *test, int tc, Buf *b);
 void emit_quantifier_answer(const char *name, int tc, Buf *b);
 void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din);
@@ -3829,6 +3830,7 @@ int poly_name_cmethod_claimed(Compiler *c, const char *name);
 int builtin_arity_admits(const char *cls, const char *name, int argc);
 void warn_unrouted_call(Compiler *c, int id, const char *what);   /* codegen_util.c */
 int emitted_nomethod_token(const char *txt); /* codegen.c */
+int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node); /* codegen.c */
 int emitted_no_method(const char *txt);      /* codegen.c */
 int comp_has_anon_struct_class(Compiler *c);   /* codegen_call_method.c */
 int order_operand_inert(Compiler *c, int call, int op, int is_recv);   /* codegen_stmt.c */

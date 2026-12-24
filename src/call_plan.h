@@ -527,6 +527,10 @@ struct IcCall *call_node_implied_names(Compiler *c, int id, struct IcCall *buf, 
    literal first argument (a send of a send unwound); *used is the number
    of arguments the sends took. NULL when that name is computed or absent. */
 const char *call_sent_name(const NodeTable *nt, int id, int *used);
+/* The method a reopened Random or Enumerator (rt) gives call id's receiver
+   ahead of the builtin: public, and surely defined when the call runs; -1
+   otherwise, where the call stays the builtin's arms' to answer. */
+int cplan_handle_reopen_mi(Compiler *c, int id, TyKind rt, const char *name);
 /* The visibility word call node id runs (private, module_function, private_class_method, ...): its own name, or a
    literal send's (`K.send(:private, :m)`, `public_send` only of the public class-method words), also once the
    lowering retargeted it (send_blind, vis_enforce); *skip the
@@ -3949,6 +3953,17 @@ enum {
    copy `out` by value when `out->kind == CVR_ROOT`, as `out->cname` may point
    into `out->cvname`). */
 void cplan_call_vis(Compiler *c, int id, int flags, CplanVisRefusal *out);
+/* A private or protected refusal of call id on class cls that a word on an inherited method makes, in a reopening or
+   under a condition, where a run of the call may come before the word: the run-time tests of the word's cells (the
+   forwarding entry is made and private) into cond, and (made and protected, where the caller's self is no kind_of
+   the word's class) into pcond, each "" where it cannot refuse, 1; 0 where the table's answer holds for every run,
+   or nothing tells a protected word's caller. *pself: the class whose instance self must be for pcond to hold
+   too, where a superclass's method makes the call (protected_self_cond), else -1 */
+int cplan_forwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap, char *pcond,
+                              size_t pcap, int *pself);
+/* ...and of a class method's call on class cls (private_class_method on a superclass's class method) */
+int cplan_cforwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap, char *pcond,
+                               size_t pcap, int *pself);
 
 /* Is call id in a def's body: the nearest definition around it a def,
    not a class, module or `class << x` body (a block between them counts

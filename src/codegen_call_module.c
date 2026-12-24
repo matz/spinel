@@ -1331,8 +1331,14 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
            which the runtime reads as Time.at's arguments, as for a lone splat */
         if (argc >= 2 && nt_argv_has_splat(nt, argv, argc)) {
           buf_puts(b, "({ ");
-          int tf = emit_bm_flat_args(c, argv, argc, b);
-          buf_printf(b, " sp_time_at_args(sp_box_poly_array(_t%d)); })", tf);
+          /* (keywords, a `**` among them, go beside the list: empty, they pass nothing) */
+          int kh = nt_argv_kwh(nt, argv, argc);
+          int tf = emit_bm_flat_args(c, argv, kh >= 0 ? argc - 1 : argc, b);
+          if (kh >= 0) {
+            buf_printf(b, " sp_time_at_args_kw(sp_box_poly_array(_t%d), ", tf);
+            emit_boxed(c, kh, b); buf_puts(b, "); })");
+          }
+          else buf_printf(b, " sp_time_at_args(sp_box_poly_array(_t%d)); })", tf);
           return 1;
         }
         /* Time.at(*args): the runtime reads the list as Time.at's arguments */

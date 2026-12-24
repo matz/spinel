@@ -4357,15 +4357,8 @@ static int fx_mw_prepare(FxFrame *f, const pm_node_t *t, sp_PolyArray *pre) {
 static sp_RbVal fx_mw_array(sp_RbVal v) {
   if (fx_is_array_value(v)) return v;
   SP_GC_ROOT_RBVAL(v);
-  if (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_ary"))) {
-    sp_RbVal a = fx_send(v, "to_ary", 0, NULL);
-    if (fx_is_array_value(a)) return a;
-    if (a.tag != SP_TAG_NIL) {
-      const char *cn = sp_poly_class_name(v);
-      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives %s)", cn, cn,
-                                           sp_poly_class_name(a)));
-    }
-  }
+  sp_RbVal c = fx_to_ary_of(v);
+  if (fx_is_array_value(c)) return c;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, v);

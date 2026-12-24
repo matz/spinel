@@ -92,7 +92,13 @@ class I2
   def f = 1
 end
 class I3
-  { 9223372036854775808 => -> { private }, 9223372036854775809 => -> { public } }[9223372036854775809].call
+  { 9223372036854775808 => -> { private }, 9223372036854775809 => -> { public } }[9223372036854775808].call
   def e = 1
 end
-p [I1, I2, I3].map { |k| [k.public_instance_methods(false).sort, k.private_instance_methods(false).sort] }
+class I4
+  l = -> { private }
+  q = proc { public }
+  l.call.tap(&q)
+  def e = 1
+end
+p [I1, I2, I3, I4].map { |k| [k.public_instance_methods(false).sort, k.private_instance_methods(false).sort] }

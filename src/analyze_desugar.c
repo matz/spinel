@@ -8665,7 +8665,8 @@ static int cvb_stored_word(Compiler *c, int body, const int *bb, int i, int n) {
   int blk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1, args = k == NK_CallNode && nt_safe_nav(nt, n) ? nt_ref(nt, n, "arguments") : -1;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
     if (ch != blk && (f = cvb_stored_word(c, body, bb, i, ch)) != -1) w = ch == args ? -2 : f;
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !is_proc_create(c, n)) {
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) w = -2;   /* (`l.call.tap(&q)`: q may hold a word) */
+  else if (blk >= 0 && !is_proc_create(c, n)) {
     int held = 0, b = nt_ref(nt, blk, "body");
     if (!cvb_scan(nt, b, &held) || held || cvb_stored_word(c, body, bb, i, b) != -1) w = -2;
   }
@@ -65570,6 +65571,16 @@ static int cpv_named_by_program(const NodeTable *nt, const char *nm) {
 }
 /* Has element e of a literal an effect when the literal runs? (making a Proc has none) */
 static int cpv_elem_runs(Compiler *c, int e) { return !is_proc_create(c, e) && subtree_has_side_effect(c, e); }
+/* Are Integer literals a and b equal? (the "value" of one past 64 bits is cut: its "bigval" is exact) */
+static int cpv_same_int(const NodeTable *nt, int a, int b) {
+  const char *x = nt_str(nt, a, "bigval"), *y = nt_str(nt, b, "bigval");
+  if (x || y) return x && y && sp_streq(x, y);
+  return nt_int(nt, a, "value", 0) == nt_int(nt, b, "value", 0);
+}
+/* May a call write a constant (`Object.const_set(:K, J)`)? */
+static int bsv_const_calls(Compiler *c) {
+  return an_calls_named_first(c, "const_set") >= 0 || an_calls_named_first(c, "remove_const") >= 0;
+}
 /* The part call v picks out of the Array or Hash literal lit by a literal index or key, or -1 */
 static int cpv_pick_from(Compiler *c, int v, int lit) {
   const NodeTable *nt = c->nt;
@@ -65580,15 +65591,14 @@ static int cpv_pick_from(Compiler *c, int v, int lit) {
   if (nt_kind(nt, lit) == NK_HashNode) {
     if (!keyed) return -1;
     NodeKind kk = nt_kind(nt, av[0]);
-    if (nt_str(nt, av[0], "bigval")) return -1;   /* (its "value" is cut to 64 bits) */
     if (kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode) return -1;
     for (int i = 0; i < en; i++) {
       int ek = nt_kind(nt, ev[i]) == NK_AssocNode ? nt_ref(nt, ev[i], "key") : -1, val = nt_ref(nt, ev[i], "value");
       NodeKind k = ek >= 0 ? nt_kind(nt, ek) : NK_NONE;
-      if ((k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode) || val < 0 || nt_str(nt, ek, "bigval")) return -1;
+      if ((k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode) || val < 0) return -1;
       if (k != kk) continue;
       const char *a = k == NK_IntegerNode ? NULL : sym_or_str_literal(nt, ek), *b = a ? sym_or_str_literal(nt, av[0]) : NULL;
-      if (k == NK_IntegerNode ? nt_int(nt, ek, "value", 0) == nt_int(nt, av[0], "value", 0) : a && b && sp_streq(a, b)) { at = i; pick = val; }
+      if (k == NK_IntegerNode ? cpv_same_int(nt, ek, av[0]) : a && b && sp_streq(a, b)) { at = i; pick = val; }
     }
     if (at < 0) return -1;
     for (int i = 0; i < en; i++) if (i != at && cpv_elem_runs(c, nt_ref(nt, ev[i], "value"))) return -1;
@@ -65677,6 +65687,7 @@ static int bsv_written(Compiler *c, int body, const int *bb, int *i, int x, int 
                   !(nt_kind_traits(nt_kind(nt, nt_ref(nt, val, "receiver"))) & NTK_READ))) return -1;
   *kept = 1;
   *i = at;
+  if (cst && bsv_const_calls(c)) return -1;
   if (!cst) return bsv_local_uses(nt, body, w, nm, kept) ? val : -1;
   const int *par = nt_parents(nt);
   for (int id = 0; par && id < nt->count; id++) if (!bsv_use(nt, id, par[id], w, nm, 1, kept)) return -1;
@@ -65747,7 +65758,7 @@ int desugar_local_class_eval_recv(Compiler *c) {
     int kept = 1, one = 1;
     const char *vn = nt_kind(nt, v) != NK_SelfNode ? nt_str(nt, v, "name") : NULL;
     for (int x = 0; vn && one && x < nt->count; x++) one = nt_is_const_ref_kind(nt_kind(nt, x)) || bsv_use(nt, x, -1, -1, vn, 1, &kept);
-    if (!one) continue;
+    if (!one || (vn && bsv_const_calls(c))) continue;
     nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, v));
     changed = 1;
   }

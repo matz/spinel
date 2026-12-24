@@ -106,7 +106,7 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       sp_int fam = argc > 2 && argv[2].tag != SP_TAG_NIL ? sp_sock_addrinfo_hint(argv[2], 1) : 0;
       sp_int st = argc > 3 && argv[3].tag != SP_TAG_NIL ? sp_sock_addrinfo_hint(argv[3], 0) : 0;
       sp_PolyArray *a;
-      FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st), SP_GC_ROOT(a));
+      FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st, -1), SP_GC_ROOT(a));
       *out = sp_box_poly_array(a);
       return 1;
     }

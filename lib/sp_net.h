@@ -126,6 +126,20 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
 /* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap);
+/* What gethostbyname(3) and gethostbyaddr(3) say of a host. `names` is
+   malloc'd: the name and each alias, NUL-terminated, and an empty string at
+   the end; `addrs` is malloc'd: naddrs addresses of addrlen bytes. */
+typedef struct {
+    int family, addrlen, naddrs;
+    char *names;
+    unsigned char *addrs;
+} sp_net_hostent;
+/* the stream addresses +host+ resolves to and its canonical name (empty when
+   the resolver gives none): the entry count, or -1 when the lookup failed */
+int sp_net_getaddrinfo_canon(const char *host, char *canon, int ccap, sp_net_addr_row *rows, int cap);
+/* 0 with *out filled (free its two buffers), or -1 when no host is found */
+int sp_net_host_by_name(const char *name, sp_net_hostent *out);
+int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *out);
 /* the port a service name or a String of digits stands for, or -1 */
 int sp_net_service_port(const char *service, int socktype);
 

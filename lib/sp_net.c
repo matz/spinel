@@ -55,6 +55,9 @@
 #include <limits.h>   /* INT_MAX */
 #include <time.h>     /* clock_gettime: recv_some_timeout's deadline */
 #include "sp_sched.h"  /* sp_native_enter / sp_native_leave */
+#if defined(SP_THREADS) && !defined(_WIN32)
+#include <pthread.h>  /* sp_net_hostent_run's lock */
+#endif
 
 #define SP_NET_BUFSIZE 65536
 
@@ -1139,6 +1142,99 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
     }
     freeaddrinfo(res);
     return n;
+}
+
+int sp_net_getaddrinfo_canon(const char *host, char *canon, int ccap, sp_net_addr_row *rows, int cap) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags    = AI_CANONNAME;
+    if (sp_net_resolve(host, NULL, &hints, &res) != 0) return -1;
+    snprintf(canon, (size_t)ccap, "%s", res && res->ai_canonname ? res->ai_canonname : "");
+    int n = 0;
+    for (struct addrinfo *ai = res; ai && n < cap; ai = ai->ai_next) {
+        memset(&rows[n], 0, sizeof rows[n]);
+        rows[n].family = ai->ai_family;
+        if (sp_net_sa_ip(ai->ai_addr, rows[n].ip, (int)sizeof rows[n].ip, &rows[n].port) >= 0) n++;
+    }
+    freeaddrinfo(res);
+    return n;
+}
+
+/* gethostbyname(3) (no addr) or gethostbyaddr(3), run off the world as
+   getaddrinfo is (sp_net_resolve). Both answer in a buffer the process
+   shares, so one lookup at a time makes the call and copies its answer. */
+struct sp_net_hostent_job {
+    const char *name;
+    const void *addr;
+    int len, family;
+    sp_net_hostent *out;
+    int rc;
+};
+#if !defined(__wasi__) && !defined(SP_NEWLIB_NETDB_H)
+static int sp_net_hostent_copy(const struct hostent *h, sp_net_hostent *out) {
+    const char *name = h->h_name ? h->h_name : "";
+    size_t nb = strlen(name) + 2;
+    int na = 0;
+    for (char **p = h->h_aliases; p && *p; p++) nb += strlen(*p) + 1;
+    while (h->h_addr_list && h->h_addr_list[na]) na++;
+    char *names = malloc(nb);
+    unsigned char *addrs = malloc((size_t)na * (size_t)h->h_length + 1);
+    if (!names || !addrs) { free(names); free(addrs); return -1; }
+    char *w = names;
+    memcpy(w, name, strlen(name) + 1); w += strlen(name) + 1;
+    for (char **p = h->h_aliases; p && *p; p++) { memcpy(w, *p, strlen(*p) + 1); w += strlen(*p) + 1; }
+    *w = '\0';
+    for (int i = 0; i < na; i++) memcpy(addrs + (size_t)i * (size_t)h->h_length, h->h_addr_list[i], (size_t)h->h_length);
+    out->family = h->h_addrtype; out->addrlen = h->h_length; out->naddrs = na;
+    out->names = names; out->addrs = addrs;
+    return 0;
+}
+#endif
+static void sp_net_hostent_run(void *p) {
+    struct sp_net_hostent_job *j = p;
+#if defined(__wasi__) || defined(SP_NEWLIB_NETDB_H)
+    j->rc = -1;   /* (no resolver) */
+#else
+#if defined(SP_THREADS) && !defined(_WIN32)
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&mu);
+#endif
+    struct hostent *h = j->addr ? gethostbyaddr(j->addr, (socklen_t)j->len, j->family) : gethostbyname(j->name);
+    j->rc = h ? sp_net_hostent_copy(h, j->out) : -1;
+#if defined(SP_THREADS) && !defined(_WIN32)
+    pthread_mutex_unlock(&mu);
+#endif
+#endif
+}
+/* A Thread#raise or #kill that comes during the lookup is held back until
+   the answer it would leave behind is freed. */
+static int sp_net_hostent_lookup(struct sp_net_hostent_job *j) {
+#if defined(SP_THREADS) && !defined(_WIN32)
+    sp_fiber_defer_inject();
+    sp_offload_call(sp_net_hostent_run, j);
+    sp_fiber_undefer_inject();
+    if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) {
+        if (j->rc == 0) { free(j->out->names); free(j->out->addrs); j->out->names = NULL; j->out->addrs = NULL; }
+        j->rc = -1;
+        sp_fiber_fire_inject_if_pending();
+    }
+#else
+    sp_native_enter();
+    sp_net_hostent_run(j);
+    sp_native_leave();
+#endif
+    return j->rc;
+}
+/* (the caller's name and address are its own copies, off the GC heap) */
+int sp_net_host_by_name(const char *name, sp_net_hostent *out) {
+    struct sp_net_hostent_job j = { name, NULL, 0, 0, out, -1 };
+    return sp_net_hostent_lookup(&j);
+}
+int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *out) {
+    struct sp_net_hostent_job j = { NULL, addr, len, family, out, -1 };
+    return sp_net_hostent_lookup(&j);
 }
 
 /* getaddrinfo(3) with every hint CRuby passes: family, socket type,

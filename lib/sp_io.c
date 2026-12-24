@@ -4480,36 +4480,107 @@ sp_int sp_sock_getservbyname(const char *service, const char *proto) {
   return port;
 }
 
-/* Socket.gethostbyname(host), obsolete in CRuby but there: [name, aliases,
-   family, packed address...], the addresses of the first family the name
-   resolves to, each 4 or 16 bytes. "<broadcast>" and "<any>" stand for
-   255.255.255.255 and 0.0.0.0, as CRuby reads them. */
-sp_PolyArray *sp_sock_gethostbyname(const char *host) {SP_GC_ROOT_STR(host);
-  const char *h = host ? host : "";
-  if (strcmp(h, "<broadcast>") == 0) h = "255.255.255.255";
-  else if (strcmp(h, "<any>") == 0) h = "0.0.0.0";
-  sp_net_addr_row rows[16];
-  int n = sp_net_getaddrinfo_all(h, 0, 0, SOCK_STREAM, rows, 16);
-  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
-  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", h));
+/* A String argument: a String as it is, anything else as to_str converts it */
+static const char *sp_sock_str_arg(sp_RbVal v) {
+  extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
+  extern sp_String *sp_poly_arg_str_obj(sp_RbVal v);
+  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_String_cstr_nil(sp_poly_arg_str_obj(v));
+  return sp_poly_arg_str_chk_slow(v);
+}
+/* A String of a gethostby* answer: ASCII-8BIT, as CRuby makes each */
+static void sp_sock_push_bytes(sp_PolyArray *out, const char *p, size_t n) {
+  SP_GC_ROOT(out);
+  char *s = (char *)sp_str_from_bytes(p, n);
+  sp_str_mark_binary(s);
+  sp_PolyArray_push(out, sp_box_str_new(s));
+}
+/* The first three elements of a gethostby* answer: the name, the array of
+   `names`' aliases (those after its first entry; NULL for none), the family */
+static sp_PolyArray *sp_sock_hostent_head(const char *name, const char *names, int family) {
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
-  sp_PolyArray_push(out, sp_box_str_new(sp_str_from_bytes(h, strlen(h))));
-  sp_PolyArray_push(out, sp_box_poly_array(sp_PolyArray_new()));
-  int fam = rows[0].family;
-  sp_PolyArray_push(out, sp_box_int((sp_int)fam));
-  for (int i = 0; i < n; i++) {
-    if (rows[i].family != fam) continue;
-    unsigned char b[16];
-    if (inet_pton(fam, rows[i].ip, b) != 1) continue;
-    int len = fam == AF_INET6 ? 16 : 4;
-    int dup = 0;
-    for (int j = 0; j < i; j++) if (rows[j].family == fam && strcmp(rows[j].ip, rows[i].ip) == 0) dup = 1;
-    if (dup) continue;
-    char *s = (char *)sp_str_from_bytes((const char *)b, (size_t)len);
-    sp_str_mark_binary(s);
-    sp_PolyArray_push(out, sp_box_str_new(s));
+  sp_sock_push_bytes(out, name, strlen(name));
+  sp_PolyArray *al = sp_PolyArray_new();
+  SP_GC_ROOT(al);
+  if (names)
+    for (const char *p = names + strlen(names) + 1; *p; p += strlen(p) + 1) sp_sock_push_bytes(al, p, strlen(p));
+  sp_PolyArray_push(out, sp_box_poly_array(al));
+  sp_PolyArray_push(out, sp_box_int((sp_int)family));
+  return out;
+}
+
+/* Socket.gethostbyname(host) and TCPSocket.gethostbyname(host), obsolete in
+   CRuby but there: [name, aliases, family, address...], every address the
+   name resolves to, packed in 4 or 16 bytes, or as text for TCPSocket's. The
+   name is the resolver's canonical one and the aliases gethostbyname(3)'s
+   for it. As CRuby reads the host, an Integer is an IPv4 address, "<any>" and
+   "" are 0.0.0.0, "<broadcast>" is 255.255.255.255, and nil names no host. */
+sp_PolyArray *sp_sock_gethostbyname(sp_RbVal host, sp_bool text) {
+  char h[NI_MAXHOST];
+  int none = 0;
+  if (host.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'unsigned long'");
+  if (host.tag == SP_TAG_INT) {
+    if ((long long)host.v.i > 4294967295LL)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'unsigned int'", (long long)host.v.i));
+    if ((long long)host.v.i < INT_MIN)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'unsigned int'", (long long)host.v.i));
+    unsigned long a = (unsigned long)(uint32_t)host.v.i;
+    snprintf(h, sizeof h, "%lu.%lu.%lu.%lu", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
   }
+  else if (host.tag == SP_TAG_NIL) none = 1;
+  else {
+    const char *s = sp_sock_str_arg(host);
+    size_t n = (size_t)sp_str_byte_len(s);
+    if (memchr(s, 0, n)) sp_raise_cls("ArgumentError", "string contains null byte");
+    if (n >= sizeof h) sp_raise_cls("ArgumentError", sp_sprintf("hostname too long (%llu)", (unsigned long long)n));
+    snprintf(h, sizeof h, "%s", n == 0 || strcmp(s, "<any>") == 0 ? "0.0.0.0"
+                              : strcmp(s, "<broadcast>") == 0 ? "255.255.255.255" : s);
+  }
+  char canon[NI_MAXHOST];
+  sp_net_addr_row rows[64];
+  int n = sp_net_getaddrinfo_canon(none ? NULL : h, canon, (int)sizeof canon, rows, 64);
+  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", h));
+  sp_net_hostent he = {0};
+  if (canon[0] && sp_net_host_by_name(canon, &he) != 0) he.names = NULL;
+  sp_PolyArray *out = sp_sock_hostent_head(canon[0] ? canon : h, he.names, rows[0].family);
+  SP_GC_ROOT(out);
+  free(he.names); free(he.addrs);
+  for (int i = 0; i < n; i++) {
+    unsigned char b[16];
+    if (text) { sp_sock_push_bytes(out, rows[i].ip, strlen(rows[i].ip)); continue; }
+    rows[i].ip[strcspn(rows[i].ip, "%")] = '\0';   /* (an IPv6 scope, which the bytes leave out) */
+    if (inet_pton(rows[i].family, rows[i].ip, b) == 1)
+      sp_sock_push_bytes(out, (const char *)b, rows[i].family == AF_INET6 ? 16 : 4);
+  }
+  return out;
+}
+
+/* Socket.gethostbyaddr(address, family = nil), obsolete too: the same array,
+   packed, for the host a packed address reverse-resolves to. Without a family
+   16 bytes are an IPv6 address, and any other count an IPv4 one. */
+sp_PolyArray *sp_sock_gethostbyaddr(sp_RbVal addr, sp_RbVal family) {
+  SP_GC_ROOT_RBVAL(addr); SP_GC_ROOT_RBVAL(family);
+  const char *s = sp_sock_str_arg(addr);
+  size_t n = (size_t)sp_str_byte_len(s);
+  /* (no address is longer than IPv6's: the length alone fails the lookup) */
+  unsigned char buf[17] = {0};
+  if (n > sizeof buf) n = sizeof buf;
+  memcpy(buf, s, n);
+  extern sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
+  int fam = family.tag == SP_TAG_NIL ? (n == 16 ? AF_INET6 : AF_INET)
+          : family.tag == SP_TAG_INT ? sp_sock_int_arg(family.v.i)
+          : family.tag == SP_TAG_SYM ? (int)sp_sock_named_const(sp_sym_to_s_frozen((sp_sym)family.v.i), 1)
+          : sp_rbval_is_string(family) ? (int)sp_sock_named_const(sp_rbval_string_bytes(family), 1)
+          : sp_sock_int_arg(sp_poly_arg_int_chk_slow(family));
+  sp_net_hostent he = {0};
+  if (sp_net_host_by_addr(buf, (int)n, fam, &he) != 0) sp_raise_cls("SocketError", "host not found");
+  sp_PolyArray *out = sp_sock_hostent_head(he.names, he.names, he.family);
+  SP_GC_ROOT(out);
+  for (int i = 0; i < he.naddrs; i++)
+    sp_sock_push_bytes(out, (const char *)he.addrs + (size_t)i * (size_t)he.addrlen, (size_t)he.addrlen);
+  free(he.names); free(he.addrs);
   return out;
 }
 
@@ -4598,10 +4669,24 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
   a->protocol = pr;
   return a;
 }
+/* The host name a numeric address reverse-resolves to, into buf: 0, or -1 when it has none */
+static int sp_sock_ip_name(const char *ip, int family, char *buf, int cap) {
+#ifdef NI_NAMEREQD
+  struct sockaddr_storage ss;
+  int gai = 0;
+  int n = sp_net_first_sockaddr(ip, NULL, family, SOCK_STREAM, &ss, (int)sizeof ss, &gai);
+  return n > 0 && sp_net_nameinfo(&ss, n, buf, cap, NULL, 0, NI_NAMEREQD) == 0 ? 0 : -1;
+#else
+  return -1;   /* (WASI and bare newlib have no resolver) */
+#endif
+}
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
-   of 0 (nil) leaves it unrestricted, as in CRuby. */
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);
+   of 0 (nil) leaves it unrestricted, as in CRuby. The host element is the name
+   the address reverse-resolves to where rl (reverse_lookup) asks for it, 1, or
+   is -1 with BasicSocket.do_not_reverse_lookup false, and else the address. */
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl) {SP_GC_ROOT_STR(host);
   sp_net_addr_row rows[64];
+  if (rl < 0) rl = !sp_sock_dnrl_default;
   int n = sp_net_getaddrinfo_all(host, (int)port, (int)family, (int)socktype, rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   sp_PolyArray *out = sp_PolyArray_new();
@@ -4616,7 +4701,10 @@ sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, 
     /* The numeric host and IP share one String in this row. */
     sp_RbVal address = sp_box_str_new(ips);
     SP_GC_ROOT_RBVAL(address);
-    sp_PolyArray_push(row, address);
+    char name[NI_MAXHOST];
+    if (rl > 0 && sp_sock_ip_name(rows[i].ip, rows[i].family, name, (int)sizeof name) == 0)
+      sp_PolyArray_push(row, sp_box_str_new(sp_str_from_bytes(name, strlen(name))));
+    else sp_PolyArray_push(row, address);
     sp_PolyArray_push(row, address);
     sp_PolyArray_push(row, sp_box_int((sp_int)rows[i].family));
     sp_PolyArray_push(row, sp_box_int((sp_int)rows[i].socktype));

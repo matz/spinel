@@ -748,7 +748,9 @@ before each `read(2)`.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
 - Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at
-  compile time), `.gethostbyname`, `Socket.getservbyname`.
+  compile time), `Socket.getservbyname`.
+- `TCPSocket.gethostbyname`, `Socket.gethostbyname` and `Socket.gethostbyaddr`
+  do not print the deprecation warning CRuby writes to stderr at each call.
 - `TCPServer.new` takes no backlog argument (the listen backlog is fixed);
   `TCPSocket.new` has no four-argument local-address form.
 - A class Spinel recognizes but has not implemented reports the missing

@@ -5716,8 +5716,10 @@ sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
   return sp_box_nil();
 }
 int sp_enum_with_index_streams(sp_Enumerator *e) {
-  return e && e->gen && e->gen != sp_enum_direct_generate && !e->items &&
-         e->source.tag == SP_TAG_NIL && e->meth && strcmp(e->meth, "each") == 0;
+  if (!e || !e->gen || e->items || !e->meth) return 0;
+  /* (a bsearch is steered by the block's answers too, an Array's through sp_enum_ary_bsearch) */
+  if (strcmp(e->meth, "bsearch") == 0) return 1;
+  return e->gen != sp_enum_direct_generate && e->source.tag == SP_TAG_NIL && strcmp(e->meth, "each") == 0;
 }
 int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cursor, sp_RbVal feed,
                             sp_RbVal *out, sp_RbVal *ret) {

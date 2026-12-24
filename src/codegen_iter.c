@@ -7200,6 +7200,10 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       TyKind gt = gx >= 0 ? repr_as_ty(c, gx) : TY_UNKNOWN;
       if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && (gt == TY_STRING || gt == TY_POLY)) return 0;
     }
+    /* (nor `r.bsearch.with_index { }`: the block's answers steer the search, which the expression path's walk
+       feeds back) */
+    if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
+        sp_streq(nt_str(nt, recv, "name"), "bsearch")) return 0;
     /* (nor `a.map!.with_index { }`: the block's values change the receiver,
        which the expression path's sp_enum_with_index_kept applies) */
     if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
@@ -7207,9 +7211,10 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         repr_of(c, nt_ref(nt, recv, "receiver")).kind == RK_BOXED) return 0;
     /* (nor a receiver that is no call, a local or a sequence holding the
        Enumerator: it may be a gsub!'s or a map!'s, whose block's values
-       the expression path's walk writes back, as it asks at run time) */
+       the expression path's walk writes back, as it asks at run time; nor
+       a method of the program's own, which may answer any of these) */
     { int rv = nt_paren_single(nt, recv);
-      if (nt_kind(nt, rv) != NK_CallNode) return 0; }
+      if (nt_kind(nt, rv) != NK_CallNode || an_user_defines_method(c, nt_str(nt, rv, "name"))) return 0; }
     int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);

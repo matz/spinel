@@ -30911,6 +30911,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        its name, so every two of them would compare equal by id */
     buf_puts(b, "    if(sp_class_eq(cur,anc))return 1;\n");
     buf_puts(b, "    if(cur.cls_id==-117)break;\n"); /* BasicObject: root */
+    buf_puts(b, "    if(_i==0&&sp_class_is_module_val(cur))break;\n"); /* a module has no superclass */
     buf_puts(b, "    sp_Class next=cur.cls_id>=0?sp_class_superclass(cur):sp_builtin_superclass(cur);\n");
     buf_puts(b, "    if(sp_class_eq(next,cur))break;\n");
     buf_puts(b, "    cur=next;\n");

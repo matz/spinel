@@ -503,6 +503,10 @@ static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) *no = 1;
     break;
+  /* Proc#ruby2_keywords flags the block of one run (fx_r2k_note) */
+  case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+    if (fx_r2k_block(n)) *no = 1;
+    break;
   case PM_CALL_NODE:
     if (!strcmp(sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name)), "using")) *no = 1;
     break;

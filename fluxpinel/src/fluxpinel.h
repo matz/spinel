@@ -828,6 +828,8 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
 
+static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
+
 /* time.c */
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -967,6 +969,8 @@ static sp_sym fx_sym(pm_constant_id_t id);
 static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
+static int fx_singleton_frozen(sp_RbVal v);
+static int fx_is_regexp(sp_RbVal v);   /* re.c */
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

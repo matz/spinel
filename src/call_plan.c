@@ -35420,6 +35420,12 @@ CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name) {
   return (CplanClassHook){ mi, def };
 }
 
+int cplan_marshal_load_hook(Compiler *c, int i) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, "_load", CT_CMETHOD, &ml);
+  return mi >= 0 && c->scopes[mi].reachable && !c->scopes[mi].yields ? mi : -1;
+}
+
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i) {
   CplanClassHook none = { -1, -1 };
   MethodLookup ml = { .def_class = -1 };

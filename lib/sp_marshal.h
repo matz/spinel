@@ -58,6 +58,13 @@ void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v);
 /* An exception's `o` record up to its own ivars: the class, `nivar` + 2, its
    message and its backtrace (an sp_Exception or a subclass laid out like one). */
 void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar);
+/* A _dump's record: `u`, the class and the String's bytes, under `I` with
+   its encoding beside it unless the String is binary; TypeError for an
+   answer that is no String. The caller has taken the object's link. */
+void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str);
+/* Object p's link id, for one written with none yet: an instance of a Time
+   subclass, which takes it after its own `u` record, ahead of a `U`'s data. */
+void sp_mar_w_link(sp_mar_buf *b, void *p);
 
 /* Runtime vtable filled by the generated TU (sp_tu_init). The read side uses
    the sp_json_* hooks in sp_gc.h instead. */
@@ -93,6 +100,10 @@ typedef struct {
   int      exceptions;
   int      (*hash_kwflagged)(sp_RbVal h);                /* ruby2_keywords_hash?; the :K ivar */
   void     (*hash_kwflag)(sp_RbVal h);
+  /* a `u` record of a class of the program's with a _load: whether the
+     class named has one, and the object it answers for the String */
+  int      (*userdef_has)(const char *clsname);
+  sp_RbVal (*userdef_load)(const char *clsname, sp_RbVal str);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 

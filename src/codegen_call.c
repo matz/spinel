@@ -29512,12 +29512,17 @@ void gets_sep_arg_texts(Compiler *c, const int *argv, int argc, int strict, Buf 
   gets_sep_arg_texts_impl(c, argv, argc, gsep, glim, gpoly, strict, 0, sep, lim, chomp);
 }
 
-/* Do a line reader's arguments come through a splat or a `**`? Their count
-   and kinds are then the run time's, which gets_sep_arg_texts cannot read:
-   it sees one array or hash node, and dropped the separator, the limit and
-   `chomp:` alike. */
-int io_line_args_spread(const NodeTable *nt, const int *argv, int argc) {
-  return nt_argv_has_splat(nt, argv, argc) || nt_argv_has_kwsplat(nt, argv, argc);
+/* Does the run time tell a line reader's arguments apart? Their count and
+   kinds are its when a splat or a `**` carries them, and gets_sep_arg_texts
+   sees one array or hash node there. A boxed argument may be the separator,
+   the limit or neither (TypeError), and read here it was dropped beside a
+   `chomp:` and taken for nil when it was a Symbol. */
+int io_line_args_spread(Compiler *c, const int *argv, int argc) {
+  const NodeTable *nt = c->nt;
+  if (nt_argv_has_splat(nt, argv, argc) || nt_argv_has_kwsplat(nt, argv, argc)) return 1;
+  for (int k = 0; k < argc; k++)
+    if (nt_kind(nt, argv[k]) != NK_KeywordHashNode && repr_of(c, argv[k]).kind == RK_BOXED) return 1;
+  return 0;
 }
 
 /* The sp_File_ reader for gets / readline: the limit pair when the call

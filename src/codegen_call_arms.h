@@ -519,7 +519,7 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b);
 void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b);
 int file_block_param_poly(Compiler *c, int id, const char *pname);
 void gets_sep_arg_texts(Compiler *c, const int *argv, int argc, int strict, Buf *sep, Buf *lim, Buf *chomp);
-int io_line_args_spread(const NodeTable *nt, const int *argv, int argc);
+int io_line_args_spread(Compiler *c, const int *argv, int argc);
 char adapter_arg_kind(TyKind arr, int is_push, int is_set, int pos);
 int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc);
 const char *bm_self_ctype(const Compiler *c, Scope *tm, int shift);

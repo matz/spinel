@@ -1,0 +1,10 @@
+hash :no
+hash in false
+array :no
+array => NoMatchingPatternError: [1, "a"]: /a/ === [1, "a"] does not return true
+range false
+object :no
+object in false
+to_str true
+sym true
+boxed false

@@ -1213,6 +1213,15 @@ static int an_program_has_struct(Compiler *c) {
   return ans;
 }
 
+/* See call_plan.h. */
+int an_poly_scan_block_builtin(Compiler *c, int id) {
+  const char *nm = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
+  if (!nm) return 0;
+  if (!an_user_defines_or_reads(c, nm)) return 1;
+  int n = 0;
+  (void)comp_poly_candidates_at(c, id, nm, &n);
+  return n == 0 && an_builtin_reopen_owner(c, id, CORE_STRING, nm) < 0;
+}
 int an_user_defines_or_reads(Compiler *c, const char *name) {
   if (an_builtin_only) return 0;
   if (!name) return 0;
@@ -4488,7 +4497,14 @@ static int an_to_a_result_returned(Compiler *c, int id) {
     const int *bb = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &bn) : NULL;
     recv = bb && bn > 0 ? bb[bn - 1] : body;
   }
-  if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
+  if (recv < 0) return 0;
+  /* (a receiver of another form that may be an Array: the answer of a method of the program's, `id(o).to_a`, or
+     an instance variable's value; a builtin's answer, a lazy chain's, has its own emitter) */
+  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) {
+    NodeKind rk = nt_kind(c->nt, recv);
+    int user = (rk == NK_CallNode && cplan_user(c, recv).mi >= 0) || rk == NK_InstanceVariableReadNode;
+    return user && cls_fact_may_hold_builtin(c, recv, CORE_ARRAY) && method_returns_node(c, sc, id);
+  }
   SpSymId rsym = nt_name_sym(c->nt, recv);
   if (!rsym || !an_local_holds_param(c, sc, rsym, nt_sym_cstr(c->nt, rsym))) return 0;
   return method_returns_node(c, sc, id);
@@ -7491,6 +7507,7 @@ static int infer_builder_new(Compiler *c, int id, const char *cn, int argc, TyKi
 static TyKind infer_hash_new(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") >= 0 ||
+      (c->empty_hash_arg && id < c->node_cap && c->empty_hash_arg[id]) ||
       (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH) ||
       hash_needs_boxed_layout(c, id))
     return TY_POLY_POLY_HASH;
@@ -7696,6 +7713,28 @@ static int rand_lit_range_float(Compiler *c, int arg) {
    exponent is not an Integer literal (a negative real ** a fraction)? Asked
    once per compile, for the boxed result of Math.sqrt, so a program with no
    Complex keeps a Float one. */
+/* Can a boxed value hold a Bignum in the default mode: does the program
+   write an Integer literal past sp_int, or a call that answers a Bignum
+   (`2 ** 70`)? Asked again each round, as the calls' types settle. */
+int an_program_makes_bigint(Compiler *c) {
+  static const Compiler *mb_c; static int mb_round = -1, mb;
+  if (mb_c == c && mb_round == g_infer_round) return mb;
+  mb_c = c; mb_round = g_infer_round;
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_IntegerNode, &n);
+  mb = 0;
+  for (int i = 0; !mb && i < n; i++) mb = nt_str(nt, ids[i], "bigval") != NULL;
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
+  return mb;
+}
+/* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
+   holds, itself (an_program_makes_bigint): the answer is boxed */
+static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
+  return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
+         an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
+}
 int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
   static const Compiler *mc_c; static int mc;
   if (mc_c == c) return mc;
@@ -8202,8 +8241,8 @@ static void an_bind_line_param(LocalVar *blv) {
 
 /* A runtime handle receiver: Random, ARGF, Dir, Socket::Option and Addrinfo, IO, Time (infer_call_inner's rules, in their order) */
 static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind *out) {
-  /* TY_RANDOM instance methods */
-  if (recv >= 0 && rt == TY_RANDOM) {
+  /* TY_RANDOM instance methods, but a reopening's own */
+  if (recv >= 0 && rt == TY_RANDOM && cplan_handle_reopen_mi(c, (int)id, rt, name) < 0) {
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op) { *out = bop_result(op, rt); return 1; }
     if (sp_streq(name, "rand")) {
@@ -8994,6 +9033,10 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     {
       const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
+      /* (clamp given one argument that is no Range raises the row's TypeError) */
+      { TyKind a0 = argc == 1 ? comp_ntype(c, argv[0]) : TY_UNKNOWN;
+        if (op && sp_streq(name, "clamp") && argc == 1 && !ty_is_untyped(a0) && a0 != TY_POLY && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE)
+          { *out = TY_FLOAT; return 1; } }
     }
     /* clamp with float bounds returns a float (matches codegen in codegen_call.c);
        a mixed/int bound can return the Integer bound, so leave that poly. */
@@ -11030,6 +11073,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      return any type -- honored via the sp_obj_hash_hook for keys). */
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
       !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
+  /* clamp between bounds of the receiver's own Time subclass gives one of the three: an object of it */
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
   if ((sp_streq(name, "between?") ? argc == 2 : sp_streq(name, "clamp") && (argc == 1 || argc == 2)) && ty_is_hash(rt) &&
       cplan_hash_comparable(c))
@@ -11064,6 +11108,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     /* String#match with a String pattern (regexp source) -> MatchData */
     if ((ty_is_string(rt)) && a0t == TY_STRING)
       { *out = nt_ref(nt, id, "block") >= 0 ? TY_POLY : TY_MATCHDATA; return 1; }
+    /* ...or an object, whose to_str gives the source or whose class is
+       named in the TypeError (str_pattern_always_wrong) */
+    if (ty_is_string(rt) && argc == 1 && ty_is_object(a0t) && nt_ref(nt, id, "block") < 0)
+      { *out = TY_MATCHDATA; return 1; }
   }
   /* /re/.source -> String, /re/.options -> Integer (compile-time constants) */
   if (recv >= 0 && argc == 0 && nt_kind(nt, recv) == NK_RegularExpressionNode) {
@@ -11099,6 +11147,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      above for why this is the mode-gated one (#4688) */
   if (g_promote_mode && recv >= 0 && rt == TY_POLY && argc == 0 &&
       (is_to_integer(name))) { *out = TY_POLY; return 1; }
+  if (rt == TY_POLY && an_poly_to_i_may_big(c, recv, name, argc)) { *out = TY_POLY; return 1; }
   if (sp_streq(name, "to_i") || sp_streq(name, "to_int") ||
       is_len_alias(name) ||
       sp_streq(name, "count") ||
@@ -13486,13 +13535,22 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
         return TY_POLY;
     }
     if (g_promote_mode && at == TY_POLY) return TY_POLY;
+    if (at == TY_COMPLEX) return TY_POLY;   /* (the boxed tower's, sp_poly_pow) */
   }
   if (is_pow_op(name)) {
     if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);
-    if (rt == TY_INT && at == TY_COMPLEX) return TY_COMPLEX;
+    if ((rt == TY_INT || rt == TY_FLOAT) && at == TY_COMPLEX) return TY_COMPLEX;
     /* The denominator and the base's sign decide Rational, Float or Complex. */
     if (rt == TY_INT && at == TY_RATIONAL) return TY_POLY;
   }
+  /* a real number's % by a Complex: the Complex's NoMethodError,
+     at run time (sp_poly_complex_divisor) */
+  if ((rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL) && at == TY_COMPLEX &&
+      (sp_streq(name, "%") || sp_streq(name, "modulo")))
+    return TY_POLY;
+  /* a Bignum with a Rational: the boxed tower's exact answer */
+  if (((rt == TY_BIGINT && at == TY_RATIONAL) || (rt == TY_RATIONAL && at == TY_BIGINT)) && is_arith_op(name))
+    return TY_POLY;
   if (rt == TY_INT && (at == TY_RATIONAL || at == TY_COMPLEX)) {
     if (is_fdiv_name(name)) return TY_FLOAT;
     if (is_div_name(name)) return at == TY_RATIONAL && g_promote_mode ? TY_POLY : TY_INT;
@@ -13776,6 +13834,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
        slot "the wider question of #2024". promote mode is where the answer
        is already promised, so it widens there and nowhere else (#4688). */
     if (g_promote_mode && argc == 0 && sp_streq(name, "to_i")) return TY_POLY;
+    if (an_poly_to_i_may_big(c, recv, name, argc)) return TY_POLY;
     /* (a class method of the name on a Class value the box holds is the
        dispatch's to answer beside the String's: an Array answer meets it in
        the boxed Array, as on infer_poly_call's path) */
@@ -14091,6 +14150,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      slot turns out able to hold nil. Typed only once the marking had settled
      (after the fixpoint), the call was still unknown to every expression
      around it, and `b.to_a.inspect` raised NoMethodError for the nil. */
+  if (nil_object_own_call(c, id)) return TY_POLY;
   if (scalar_nil_only_call(c, id, rt)) return sp_streq(name, "!~") ? TY_BOOL : TY_POLY;
   if (nil_object_match_call(c, id)) return TY_POLY;
 
@@ -14285,6 +14345,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
+  /* a boxed receiver's transform_keys(mapping) left to the dispatch for the program's own method of the name
+     (desugar_transform_wait): a Hash answers its new Hash beside the methods' values */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 && sp_streq(name, "transform_keys") &&
+      nt_ref(nt, id, "block") < 0) return TY_POLY;
   { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       /* an Integer or Float reopening's == or != on a receiver that may be nil: nil answers NilClass's
          boolean (cplan_reopen_nil_equality), beside what the method returns */
@@ -14996,6 +15060,9 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
       (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
     return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
+  /* (`c ? nil : []`: an empty literal in an else is still UNKNOWN, and the unify took the nil beside it for the
+     whole answer. It is the container, as in `c ? [] : nil`.) */
+  if (tt == TY_NIL && et == TY_UNKNOWN && ek && !tk) return ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;
   if (tt == TY_UNKNOWN && tk && ek == 0 && an_empty_container_disagrees(tk, et)) return TY_POLY;
@@ -15196,6 +15263,23 @@ const char *builtin_scoped_const_name_at(int i) {
   while (AN_SCOPED_CONSTS[n].name) n++;
   return i >= 0 && i < n ? AN_SCOPED_CONSTS[i].name : NULL;
 }
+/* Does a builtin have a constant `nm` under a class or module: a scoped constant of the tables, or a class? */
+int builtin_name_under_scope(Compiler *c, const char *nm) {
+  (void)c;
+  if (is_cruby_scoped_const(nm) || encoding_const_name(nm) || process_rlimit_const(nm) || process_clock_const(nm)) return 1;
+  for (int i = 0; AN_SCOPED_CONSTS[i].name; i++)
+    if (sp_streq(nm, AN_SCOPED_CONSTS[i].name)) return 1;
+  for (int i = 0; process_platform_const_at(i); i++)
+    if (sp_streq(nm, process_platform_const_at(i))) return 1;
+  const BuiltinClass *br;
+  for (int i = 0; (br = builtin_class_at(i)); i++) {
+    const char *at = br->name ? strstr(br->name, "::") : NULL;
+    for (; at; at = strstr(at + 2, "::"))
+      if (sp_streq(at + 2, nm)) return 1;
+  }
+  return 0;
+}
+
 TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm) {
   if (!nm) return TY_UNKNOWN;
   if (par_id >= 0) {
@@ -15215,6 +15299,9 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   }
   else if (par_nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id))
     grp = sp_streq(par_nm, "File") ? SC_FILE : SC_IO;
+  /* the wire format's version, the one Marshal.dump writes */
+  else if (par_nm && sp_streq(par_nm, "Marshal"))
+    return sp_streq(nm, "MAJOR_VERSION") || sp_streq(nm, "MINOR_VERSION") ? TY_INT : TY_UNKNOWN;
   else if (par_nm && sp_streq(par_nm, "Process")) {
     if (process_rlimit_const(nm) || process_clock_const(nm)) return TY_INT;
     grp = SC_PROCESS;
@@ -16386,7 +16473,7 @@ static TyKind infer_empty_array_kind(Compiler *c, int id) {
 
 static TyKind infer_array_literal(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-    if (nt_int(nt, id, "cext_args", 0)) return TY_POLY_ARRAY;
+    if (nt_int(nt, id, "cext_args", 0) || nt_int(nt, id, "rest_empty", 0)) return TY_POLY_ARRAY;
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     if (n == 0) {

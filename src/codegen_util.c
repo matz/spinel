@@ -47,8 +47,16 @@ int defer_refusals(void) {
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build
    (codegen_program). */
+/* A define_method by a computed name in a method_added or singleton_method_added hook: the hook runs on each
+   def, and one that returns before the call defines nothing, so the refusal is the run's */
+static int hook_define_method(const Compiler *c, int node) {
+  if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
+  int sc = c->nscope[node];
+  const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
+  return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
+}
 int defer_refusals_at(const Compiler *c, int node) {
-  if (defer_refusals()) return 1;
+  if (defer_refusals() || hook_define_method(c, node)) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
 int collect_emit_anyway(void) {
@@ -425,6 +433,8 @@ void ucall_report(Compiler *c) {
     const UcallObs *o = id < g_ucobs_cap ? &g_ucobs[id] : NULL;
     int seen = o && o->seen;
     if (inf->via == UC_NONE && !seen) continue;
+    /* (a call in the value of a constant the C does not build, cg_prune_unread_pure_consts) */
+    if (!seen && cg_const_node_pruned(id)) continue;
     const char *nm = nt_str(c->nt, id, "name");
     char cg[256], in[256];
     ucall_scope_name(c, seen ? o->mi : -1, cg, sizeof cg);
@@ -6702,6 +6712,16 @@ static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b) {
   /* Borrow the String's current bytes. The Hash owns any key it keeps. */
   TyKind at = repr_as_ty(c, key);
   if (kt == TY_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) emit_str_expr(c, key, b);
+  else if (at == TY_UNKNOWN) {
+    /* a call no method answers has no type of its own, and its raise is an sp_RbVal in C:
+       kept for the raise, the key's own miss value after it */
+    Buf raw; memset(&raw, 0, sizeof raw);
+    emit_expr(c, key, &raw);
+    const char *text = raw.p ? raw.p : "";
+    const char *miss = kt == TY_STRING ? "(const char *)0" : kt == TY_SYMBOL ? "(sp_sym)-1" : "0";
+    if (!coerce_const_raise(text, miss, b, key)) buf_puts(b, text);
+    free(raw.p);
+  }
   else emit_expr(c, key, b);
 }
 /* 1 when `kwh` is a keyword list made only of `**` spreads (`m(**a, **b)`).
@@ -9684,6 +9704,8 @@ static int cp_program_has_const_reflection(Compiler *c) {
   return 0;
 }
 
+int cg_program_has_const_reflection(Compiler *c) { return cp_program_has_const_reflection(c); }
+
 /* Strictly an unconditional statement in a file top level or a class/module
    body chain reaching a file's ProgramNode: never inside a branch, loop,
    method, block, singleton class, or value-returning expression. */
@@ -9807,6 +9829,7 @@ static int cp_is_wellknown_float_or_math_const(Compiler *c, int id) {
 }
 
 static int cp_expr_is_pure(Compiler *c, int id, int depth);
+int cg_expr_is_pure(Compiler *c, int id) { return cp_expr_is_pure(c, id, 0); }
 
 static int cp_hash_key_pure(Compiler *c, int id, int site, int depth) {
   const NodeTable *nt = c->nt;
@@ -10244,7 +10267,8 @@ void cg_prune_unread_pure_consts(Compiler *c) {
       int crecv = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
       if (crecv >= 0 && !cp_static_class_path_pure(c, crecv, 0)) continue;
     }
-    if (!cp_expr_is_pure(c, nt_ref(nt, w, "value"), 0)) continue;
+    /* (or a value the analysis left unbuilt, an_dead_const_write: its lambdas are made, not run) */
+    if (!cp_expr_is_pure(c, nt_ref(nt, w, "value"), 0) && !an_dead_const_write(w)) continue;
     pruned[i] = 1;
     any_cand = 1;
   }

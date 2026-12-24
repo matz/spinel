@@ -1315,7 +1315,7 @@ void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char
    emitters keep the raise, void the struct, and yield a typed zero -- dead
    code, the raise fires first. Text-matched on the gate's own token, like
    emit_str_expr's sp_raise_nomethod coerce (the node stays TY_UNKNOWN). */
-static int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
+int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node) {
   /* (parentheses that end in one, `(f; zz)`, whose text leads with their
      first statement: emit_paren_value notes them) */
   if (node >= 0 && node == g_paren_raised_node) {
@@ -13086,7 +13086,9 @@ static void inline_block_re_frame_set(int blk, int v) {
 }
 /* Is m Enumerable's grep or grep_v? CRuby's is a C function, with no frame of
    its own: given a block, each === it asks sets its caller's $~, which the
-   block reads (`grep(/a(.)/) { $1 }`). Without one it leaves $~ as it was. */
+   block reads (`grep(/a(.)/) { $1 }`). Without one it leaves $~ as it was.
+   (A block handed on by `&b` reads the registers of the method it was written
+   in, not of grep's caller.) */
 static int scope_is_builtin_grep(Compiler *c, Scope *m) {
   const char *nm = m->name;
   if (!nm || !comp_scope_is_prelude(c, (int)(m - c->scopes))) return 0;
@@ -13106,7 +13108,7 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
      this body. Its block is its caller's, and runs in the caller's registers
      where it is spliced (emit_block_invoke_h). */
   if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0 &&
-      !(blk >= 0 && scope_is_builtin_grep(c, m))) {
+      !(blk >= 0 && !frame.block_fwd && scope_is_builtin_grep(c, m))) {
     int reads = method_reads_match_regs(c, m);
     if (reads || scope_performs_match(c, si)) {
       emit_indent(b, din);
@@ -13122,8 +13124,11 @@ int subtree_touches_match_regs(Compiler *c, int id) {
 /* Declare the renamed locals. blk is the literal block, -1 for no
    block, or -2 for a proc known only at run time. */
 InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
-                                     int blk, const int *argv, int argc) {
-  InlineMatchFrame frame = { tag, blk, args_perform_match(c, argv, argc) };
+                                     int blk, int blk_fwd, const int *argv, int argc) {
+  /* (`&b` of a call lowered to `{ |__fwd_..| b.call(__fwd_..) }` is one handed on too) */
+  const char *bp = blk >= 0 ? block_param_name(c, blk, 0) : NULL;
+  if (bp && strncmp(bp, "__fwd_", 6) == 0) blk_fwd = 1;
+  InlineMatchFrame frame = { tag, blk, args_perform_match(c, argv, argc), blk_fwd };
   int si = (int)(m - c->scopes);
   if (si >= 0 && si < c->nscopes) {
     if (si >= g_spliced_n) {
@@ -17559,12 +17564,16 @@ static void emit_basicobject_singleton_to_a_wrappers(Compiler *c, Buf *b) {
     free(call.p); free(boxed.p);
   }
 }
-/* The switch of a conversion hook: on the value's class, which for a Hash
-   subclass's instance, boxed as its Hash, is the class its box reads back
+/* The switch of a conversion hook: on the value's class, which for a Hash or
+   Time subclass's instance, boxed as its builtin, is the class its box reads back
    (sp_bsub_cls_of; -1, the default arm, for a plain Hash) */
+static unsigned char program_bsub_flags(Compiler *c);
 static void emit_hook_cls_switch(Compiler *c, Buf *b) {
-  if (program_has_arysub(c) && program_has_hashsub(c))
-    buf_puts(b, "  switch ((v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) ? sp_bsub_cls_of(v) : v.cls_id) {\n");
+  int f = program_has_arysub(c) ? program_bsub_flags(c) : 0;
+  const char *hash = (f & 1) ? "sp_poly_is_hash_kind(v.cls_id)" : NULL, *time = (f & 4) ? "v.cls_id == SP_BUILTIN_TIME" : NULL;
+  if (hash || time)
+    buf_printf(b, "  switch ((v.tag == SP_TAG_OBJ && (%s%s%s)) ? sp_bsub_cls_of(v) : v.cls_id) {\n",
+               hash ? hash : "", hash && time ? " || " : "", time ? time : "");
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
@@ -19594,6 +19603,12 @@ static int marshal_sg_raises(Compiler *c, int i) {
   return c->classes[i].is_singleton_of && sg_has_own_method(c, i);
 }
 /* the rows of class i, ahead of the table; 1 when it has one */
+/* A Struct.new class a local holds and no constant write names: it has no
+   name to dump under (CRuby: can't dump anonymous class), and none a
+   stream can name it by */
+static int marshal_nameless(Compiler *c, int i) {
+  return c->classes[i].is_anon_struct && !comp_class_anonymous(c, i);
+}
 static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   ClassInfo *ci = &c->classes[i];
   if (marshal_sg_raises(c, i)) {
@@ -19672,6 +19687,7 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   if (nmem >= 0) flags |= 32 | (ci->is_data ? 64 : 0);
   buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { ", i);
   if (comp_class_anonymous(c, i)) buf_printf(b, "NULL, &sp_class_assigned_name_%d, ", i);
+  else if (marshal_nameless(c, i)) buf_puts(b, "NULL, NULL, ");
   else buf_printf(b, "\"%s\", NULL, ", mname);
   buf_printf(b, "%d, %d, %d, %d, ", flags, repr_dyn_cls(c, ty_object(i)) ? 1 : 0, niv, nmem >= 0 ? nmem : 0);
   if (ranked) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), __builtin_offsetof(sp_%s, _sp_ord), ", ci->c_name, ci->c_name);
@@ -19808,8 +19824,9 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "}\n",
     c->n_cext_extensions ? "  _sp_cext_marshal_check(cls_id, p);\n" : "",
     c->nclasses > 0 ? c->nclasses : 1, anon_load,
-    any_anon ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", "
-               "sp_class_display((sp_Class){cls_id})));\n" : "",
+    any_anon ? (c->has_anonymous_classes
+                ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_display((sp_Class){cls_id})));\n"
+                : "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_to_s((sp_Class){cls_id})));\n") : "",
     program_has_timesub(c) ? "  if (d->flags & SP_MARC_ARY)\n"
                              "    sp_mar_w_bsub_end(b, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid));\n" : "");
   buf_printf(b,
@@ -20046,7 +20063,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   int any_anon = 0;
   for (int i = 0; i < c->nclasses; i++) {
     has[i] = class_has_obj_arm(c, i) ? (unsigned char)emit_marshal_class_row(c, i, &R, &rows) : 0;
-    any_anon |= has[i] && !marshal_sg_raises(c, i) && comp_class_anonymous(c, i);
+    any_anon |= has[i] && !marshal_sg_raises(c, i) && (comp_class_anonymous(c, i) || marshal_nameless(c, i));
   }
   /* the conversion pairs, then the pool, the rows and the table */
   for (int k = 0; k < R.nk; k++) emit_marshal_kind_fns(c, R.kinds[k], k, b);
@@ -20073,7 +20090,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   int nn = 0, nanon = 0;
   buf_puts(b, "static const int sp_mar_anon[] = {");
   for (int i = 0; i < c->nclasses; i++) {
-    if (!has[i] || marshal_sg_raises(c, i) || class_is_exc_subclass(c, i)) continue;
+    if (!has[i] || marshal_sg_raises(c, i) || class_is_exc_subclass(c, i) || marshal_nameless(c, i)) continue;
     if (comp_class_anonymous(c, i)) { buf_printf(b, " %d,", i); nanon++; continue; }
     names[2 * nn] = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
     names[2 * nn + 1] = (const char *)(intptr_t)i;
@@ -21014,7 +21031,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int args = nt_ref(c->nt, id, "arguments");
   int argc = 0;
   const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
-  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fwd_yield_proc ? -2 : block,
+  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fwd_yield_proc ? -2 : block, 1,
                                                 argv, is_forwarding ? 0 : argc);
   /* Explicit arguments bind as an inlined call's do: binding them slot by
      slot put `super(*r)`'s whole Array into the first parameter, and a rest,
@@ -21512,7 +21529,8 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
       emit_boxed_text(c, rv ? rv->type : TY_POLY_ARRAY, src.p, &ra);
       Buf el; memset(&el, 0, sizeof el);
       buf_printf(&el, "sp_poly_index_poly(%s, sp_box_int(%d))", ra.p ? ra.p : "sp_box_nil()", roff);
-      emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), el.p, b);
+      if (oint_kind(ivt) && !ivar_has_nilbit(c, (int)(cls - c->classes), a)) emit_unbox_text(c, ivt, el.p, b);
+      else emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), el.p, b);
       free(ra.p); free(el.p); free(src.p);
     }
     else if (is_fwd) {
@@ -21536,6 +21554,8 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
          growing append moves them */
       /* (one representation: the member is the handle itself, as CRuby's member is the String) */
       else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_repr(c, repr_rendered(c, at, pv && repr_of_slot(c, pv).handle), src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
+      /* (a number member with no nil bit takes the plain number: no call the program makes stores nil there) */
+      else if (oint_kind(ivt) && at == TY_POLY) emit_unbox_text(c, ivt, src.p, b);
       else if (ivt != TY_POLY && at == TY_POLY) emit_unbox_nilable_repr(c, repr_rendered(c, ivt, ivt_h), src.p, b);
       else if (ty_is_string(ivt) && ty_is_string(at)) {
         int src_h = pv && repr_of_slot(c, pv).handle;
@@ -28164,6 +28184,9 @@ static int program_needs_class_machinery(Compiler *c) {
           int sci = const_node_class_index(c, nt_ref(nt, scls, "constant_path"));
           if (sci >= 0 && c->classes[sci].no_instance) continue;
         }
+        /* (the receiver of `F = Struct.new(:a)` where nothing reads F: its class has no instance) */
+        if (par && par[i] >= 0 && par[par[i]] >= 0 && nt_ref(nt, par[i], "receiver") == i &&
+            an_dead_const_write(par[par[i]])) continue;
         need = 1;
       }
     }

@@ -255,7 +255,8 @@ the next `spin lock` rewrites the pin.
 ### Offline and vendoring
 
 Fetched packages live in a shared cache (`$XDG_CACHE_HOME/spin/packages/`),
-keyed by the commit SHA. `spin vendor` copies the resolved tree into
+named by version and commit, so projects pinning different commits of one version share
+it. `spin vendor` copies the resolved tree into
 `vendor/packages/` for hermetic builds; with `SPIN_OFFLINE=1`, resolution uses
 only the cache and `vendor/` -- nothing touches the network.
 

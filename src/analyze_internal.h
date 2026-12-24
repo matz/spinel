@@ -1168,6 +1168,7 @@ int desugar_kw_init_zsuper(Compiler *c);
 int desugar_kw_init_hash_new(Compiler *c);
 int desugar_json_parse_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
+int desugar_bare_sg_reader_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
 int desugar_main_singleton_calls(Compiler *c);
 int desugar_bare_attr_method_obj(Compiler *c);

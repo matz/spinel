@@ -1169,6 +1169,62 @@ int desugar_bare_class_self_calls(Compiler *c) {
   return changed;
 }
 
+/* A receiverless call in a class method or class body naming a `class << self`
+   attribute reader is self's: written `self.name`, it reads the attribute
+   ahead of a top-level def, and takes a splat or a block. */
+int desugar_bare_sg_reader_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, rebinds = -1;
+  ANameHash asked = {0};
+  for (int k = 0; k < c->nclasses; k++)
+    for (int r = 0; r < c->classes[k].nsg_readers; r++) {
+      const char *nm = c->classes[k].sg_readers[r];
+      if (anh_has(&asked, nm)) continue;
+      anh_add(&asked, nm);
+      for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+        if (id >= n0 || id >= c->node_cap || nt_kind(nt, id) != NK_CallNode ||
+            nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) ||
+            nt_int(nt, id, "other_self", 0)) continue;
+        Scope *sc = comp_scope_of(c, id);
+        int ci = sc && sc->name && sc->is_cmethod ? sc->class_id
+                 : !sc || !sc->name ? self_class_body(c, id) : -1;
+        if (ci < 0 || !comp_is_sg_reader(&c->classes[ci], nm) ||
+            call_target(c, id, ci, nm, CT_CMETHOD, NULL) >= 0 || elab_name_has_undef(c, nm) ||
+            elab_removes_name(c, ci, nm)) continue;
+        const int *par = comp_parent_map(c);
+        /* (a statement of a `class << self` body has the singleton class as self) */
+        if (!sc || !sc->name) {
+          int a = par[id];
+          while (a >= 0 && nt_kind(nt, a) != NK_ClassNode && nt_kind(nt, a) != NK_ModuleNode &&
+                 nt_kind(nt, a) != NK_SingletonClassNode) a = par[a];
+          if (a >= 0 && nt_kind(nt, a) == NK_SingletonClassNode) continue;
+        }
+        /* (a block an instance_eval runs has another self) */
+        int blk = 0;
+        for (int a = par[id]; a >= 0 && !blk && (!sc || a != sc->def_node); a = par[a])
+          blk = nt_is_block_kind(nt_kind(nt, a));
+        if (blk && rebinds < 0) {
+          rebinds = 0;
+          NT_FOREACH_KIND(nt, NK_CallNode, u)
+            rebinds |= nt_ref(nt, u, "block") >= 0 && nt_name_is2(nt, u, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC);
+        }
+        if (blk && (rebinds > 0 || ie_class_of(c, id) != -1)) {
+          nt_node_set_int(nt, id, "other_self", 1);   /* (a later round finds the block spliced away) */
+          continue;
+        }
+        int sn = nt_new_node(nt, "SelfNode");
+        if (sn < 0) continue;
+        comp_grow_node_arrays(c);
+        c->nscope[sn] = c->nscope[id];
+        c->node_cbody[sn] = c->node_cbody[id];
+        nt_set_self_receiver(nt, id, sn);
+        changed = 1;
+      }
+    }
+  anh_free(&asked);
+  return changed;
+}
+
 /* Inside an instance_eval / instance_exec block self is the receiver, so a
    receiverless `is_a?(Box)` or `respond_to?(:v)` there asks the receiver.
    A user method of the name already resolves through the block's receiver

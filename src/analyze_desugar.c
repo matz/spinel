@@ -36538,8 +36538,8 @@ int desugar_builtin_splat_forward(Compiler *c) {
     const char *kwn = an == prefix + 2 && tkw < 0 && !nt_int(nt, id, "spl_kw_kept", 0) ? spl_kwsplat_local(nt, av[an - 1]) : NULL;
     if ((an != 1 && tkw < 0 && !kwn) || nt_kind(nt, av[prefix]) != NK_SplatNode) continue;
     int sv = nt_ref(nt, av[prefix], "expression");
-    if (sv < 0 || nt_kind(nt, sv) != NK_LocalVariableReadNode) continue;
-    const char *rest = nt_str(nt, sv, "name");
+    if (sv < 0) continue;
+    const char *rest = nt_kind(nt, sv) == NK_LocalVariableReadNode ? nt_str(nt, sv, "name") : NULL;
     Scope *ms = comp_scope_of(c, id);
     if (kwn && (!ms || ms->kwrest_idx < 0 || ms->kwrest_idx >= ms->nparams || !ms->pnames ||
                 !ms->pnames[ms->kwrest_idx] || !sp_streq(ms->pnames[ms->kwrest_idx], kwn))) continue;
@@ -36550,7 +36550,8 @@ int desugar_builtin_splat_forward(Compiler *c) {
                sp_streq(key_name(c, recv), "Time") &&
                /* (a reopen of Time leaves Time.new alone unless it defines its own) */
                (comp_core_class(c, CORE_TIME) < 0 || cplan_user_new(c, id, comp_core_class(c, CORE_TIME)) < 0) &&
-               sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && rest && ms && ty_is_array(infer_type(c, sv));
+               sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && ms;
+    if (!tnew && !rest) continue;
     if (!tnew && (tkw >= 0 || !comp_scope_rest_param_is(ms, rest))) continue;
     if (tkw >= 0 && (c->nscope[id] < 0 || c->nscope[id] >= c->nscopes)) continue;
     /* the block: none, the method's own (`&block`, or the yielding literal
@@ -36637,7 +36638,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     int pack = -1;
     char packed[64];
-    if (pack_kw) {
+    /* Time.new dispatches on the expanded count. Materialize the
+       splat once when the operand is not already an array local. */
+    if (tnew && (!rest || !ty_is_array(infer_type(c, sv)))) {
+      snprintf(packed, sizeof packed, "_sptm%s", comp_node_tag(c, id));
+      scope_local_intern(ms, packed);
+      nt_node_set_int(nt, sv, "splat_value", 1);
+      pack = hwi_lwrite(nt, packed, av[0], -1);
+      rest = packed;
+    }
+    else if (pack_kw) {
       snprintf(packed, sizeof packed, "_spkw%s", comp_node_tag(c, id));
       scope_local_intern(comp_scope_of(c, id), packed);
       /* The prefix runs before the splat. An empty keyword hash contributes no element. */
@@ -50733,6 +50743,13 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     int sn = nt_new_frozen_str_like(nt, like, "constant");   /* defined?'s answers are frozen */
     nt_node_set_arr(nt, db, "body", &sn, 1);
   }
+  else if (raising == 3 && from) {
+    /* A block may have set the constant since the class opened. Ask
+       about its qualified path at runtime, without lexical fallback. */
+    int dn = fwd_new_node_like(nt, like, "DefinedNode");
+    nt_node_set_ref(nt, dn, "value", scg_path_node(nt, like, from, cname));
+    nt_node_set_arr(nt, db, "body", &dn, 1);
+  }
   else if (raising == 3) {
     /* nil, typed as defined?'s answer is (a bare nil would make the twin
        return nothing while its siblings return a String) */
@@ -51224,7 +51241,8 @@ int desugar_self_const_get(Compiler *c) {
       scg_add_def_body(nt, m, cname, id, dnode >= 0 ? 3 : 1, NULL, dnode >= 0 ? dname : mname);
     }
     if (dnode >= 0) {
-      scg_add_def_body(nt, owner, cname, id, scg_ancestor_lookup(nt, owner, cname, n0, 1) > 0 ? 2 : 3, NULL, dname);
+      int found = scg_ancestor_lookup(nt, owner, cname, n0, 1);
+      scg_add_def_body(nt, owner, cname, id, found > 0 ? 2 : 3, found == 0 ? q.qn[owner] : NULL, dname);
       int line = (int)nt_int(nt, dnode, "node_line", 0);
       int file = (int)nt_int(nt, dnode, "node_file", 0);
       nt_node_reset(nt, dnode, "CallNode");

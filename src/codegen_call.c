@@ -401,9 +401,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   int cargc; const int *cargv = nt_call_args(nt, id, &cargc);
   g_indent++;
   int ran_first = emit_args_before_binding(c, m, cargv, cargc, b);
-  /* arguments that match write the caller's registers: they run ahead of the frame */
+  /* arguments that match or read captures use the caller's registers: they run ahead of the frame */
   if (!ran_first && args_perform_match(c, cargv, cargc)) {
-    emit_args_before(c, cargv, cargc, NULL, 0, b);
+    emit_args_before_match_regs(c, cargv, cargc, b);
     ran_first = 1;
   }
   g_indent--;
@@ -3426,11 +3426,13 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
       n = class_stmts_constants(c, nt_ref(nt, blk, "body"), out, shown, max, n, depth + 1);
     return n;
   }
-  if (sk == NK_LocalVariableWriteNode && depth < 16) {
+  /* Assigning the result of a call still runs its block in this
+     lexical scope. The runtime write flag filters skipped writes. */
+  if (nt_is_var_write_kind(sk) && depth < 16) {
     int v = nt_ref(nt, x, "value");
-    if (v >= 0 && nt_kind(nt, v) == NK_LambdaNode)
-      n = class_stmts_constants(c, nt_ref(nt, v, "body"), out, shown, max, n, depth + 1);
-    return n;
+    if (sk == NK_LocalVariableWriteNode && v >= 0 && nt_kind(nt, v) == NK_LambdaNode)
+      return class_stmts_constants(c, nt_ref(nt, v, "body"), out, shown, max, n, depth + 1);
+    return class_stmt_constants(c, v, out, shown, max, n, depth + 1);
   }
   const char *nm = NULL, *sh = NULL;
   /* (`K ||= v` defines K where it is unset, as `K = v` does) */

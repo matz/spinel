@@ -14797,10 +14797,40 @@ static void dsend_add_name(char ***names, int *n, int *cap, ANameHash *seen, con
 static const char *const object_methods[] = { "to_s", "inspect", "class", "hash", "frozen?", "nil?",
   "==", "!=", "equal?", "eql?", "respond_to?", "is_a?", "kind_of?", "instance_of?", "freeze", "dup",
   "itself", "object_id",
-  /* (and Kernel's other public methods a value of any class answers, which take its block: then, tap) */
+  /* (and Kernel's other public methods a value of any class answers, which take its block: then, tap; an arm
+     only where the program spells the name, object_method_arm) */
   /* (not clone: its arm compiles a class's initialize_clone for a name the run may never give; nor
      singleton_class, which spinel refuses: a Method's arm of it, `v.method(name)`, refused the program) */
   "then", "yield_self", "tap", "===", "<=>", "!~", "!", "enum_for", "to_enum", "display", NULL };
+/* Is object_methods[k] an arm of a run-time name: the first ones always; Kernel's others (then, tap, ===) only
+   where a Symbol or String literal of the program is the name or a piece of its start ("ta" + "p"), as an arm of
+   tap in every computed send with a block gave the block the receiver, and a block parameter every receiver's
+   class */
+static int object_method_arm(Compiler *c, int k) {
+  static const NodeTable *m_nt; static unsigned m_ver; static unsigned long m_edits; static unsigned m_bits;
+  static int first_extra = -1;
+  if (first_extra < 0)
+    for (int i = 0; object_methods[i]; i++) if (sp_streq(object_methods[i], "then")) { first_extra = i; break; }
+  if (k < first_extra) return 1;
+  const NodeTable *nt = c->nt;
+  if (!(m_nt == nt && m_ver == nt->version && m_edits == nt->edits)) {
+    unsigned bits = 0;
+    static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
+    for (int q = 0; q < 2; q++)
+      NT_FOREACH_KIND(nt, kinds[q], id) {
+        const char *v = nt_str(nt, id, q == 0 ? "value" : "content");
+        size_t l = v ? strlen(v) : 0;
+        if (!l) continue;
+        for (int i = first_extra; object_methods[i] && i - first_extra < 32; i++) {
+          size_t ml = strlen(object_methods[i]);
+          if (l == ml ? strcmp(v, object_methods[i]) == 0 : l >= 2 && l < ml && strncmp(v, object_methods[i], l) == 0)
+            bits |= 1u << (i - first_extra);
+        }
+      }
+    m_nt = nt; m_ver = nt->version; m_edits = nt->edits; m_bits = bits;
+  }
+  return k - first_extra < 32 && (m_bits >> (k - first_extra)) & 1u;
+}
 /* ...and the reflections on ivars, which a name the program computes reaches
    only where it spells one (an_ivar_reflection_spelled): an arm of
    instance_variable_set in every computed send would write any ivar of any
@@ -15095,7 +15125,7 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
     }
   }
   if (cls >= 0) dsend_add_every_object_names(c, cls, in, nin, &names, &n, &cap, &seen);
-  for (int k = 0; object_methods[k]; k++) dsend_add_name(&names, &n, &cap, &seen, object_methods[k]);
+  for (int k = 0; object_methods[k]; k++) if (object_method_arm(c, k)) dsend_add_name(&names, &n, &cap, &seen, object_methods[k]);
   if (an_ivar_reflection_spelled(c))
     for (int k = 0; object_ivar_reflections[k]; k++) dsend_add_name(&names, &n, &cap, &seen, object_ivar_reflections[k]);
   anh_free(&seen);
@@ -16546,7 +16576,7 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   const char *bnames[512];
   int nb = builtin_method_names(bcls, bnames, 512);
   for (int k = 0; k < nb; k++) dsend_add_name(own, nown, cap, seen, bnames[k]);
-  for (int k = 0; object_methods[k]; k++) dsend_add_name(own, nown, cap, seen, object_methods[k]);
+  for (int k = 0; object_methods[k]; k++) if (object_method_arm(c, k)) dsend_add_name(own, nown, cap, seen, object_methods[k]);
   if (an_ivar_reflection_spelled(c))
     for (int k = 0; object_ivar_reflections[k]; k++) dsend_add_name(own, nown, cap, seen, object_ivar_reflections[k]);
   const char *anc = core_class_ancestors(bcls);
@@ -17701,7 +17731,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int drop_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, use[k], 0) &&
                      (builtin_read_ignores_block(use[k]) || is_ivar_reflection_name(use[k]));
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
-      if (sblk >= 0 && !drop_blk) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
+      /* (and a Kernel arm that yields the receiver, tap's, then's, on any receiver where no method of the program's
+         has the name: its block parameter is the receiver, which the program's methods' arms sharing one block
+         would type by turns, and the inference did not settle) */
+      int kyield = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, use[k], 0) &&
+                   (sp_streq(use[k], "tap") || sp_streq(use[k], "then") || sp_streq(use[k], "yield_self"));
+      if (sblk >= 0 && !drop_blk)
+        nt_node_set_ref(nt, call, "block", bi_blk || kyield ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
       if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||

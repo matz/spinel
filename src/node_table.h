@@ -252,6 +252,10 @@ typedef struct {
      in the list too: the reader leaves out what was not there before. */
   int edited[NT_EDITED_MAX];
   int nedited, edited_over;
+  /* The nodes edited since nt_watch_start, each as edited counts it, for one
+     reader that keeps a table over the program (nt_watch_start empties it);
+     watch_over where an edit named no node. Off (watching 0) but there. */
+  int *watched, nwatched, cwatched; unsigned char watching, watch_over;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being
@@ -844,6 +848,9 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 /* see NodeTable.edited */
 static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
 void nt_version_bump_unnoted(NodeTable *nt);
+/* see NodeTable.watched */
+static inline void nt_watch_start(NodeTable *nt) { nt->watching = 1; nt->nwatched = 0; nt->watch_over = 0; }
+void nt_watch_stop(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);

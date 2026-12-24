@@ -3921,7 +3921,8 @@ int static_isa_cond(Compiler *c, int pred) {
        instance_of?, and a no are asked of the value. */
     if (rt == TY_IO) {
       if (sp_streq(nm, "instance_of?")) return -1;
-      return ty_matches_class(c, rt, target_name, const_node_class_index(c, av[0]), 0) == 1 ? 1 : -1;
+      return ty_matches_class(c, rt, target_name, const_node_class_index(c, av[0]), 0) == 1 &&
+             (is_object_root(target_name) || nt_int(nt, pred, "io_form", 0) || !class_test_null_nil(c, recv, rt)) ? 1 : -1;
     }
     /* a nullable scalar (a String whose nil is NULL, an Integer or a Float
        that also sees nil) is answered at run time: the emitter tests the
@@ -3933,7 +3934,11 @@ int static_isa_cond(Compiler *c, int pred) {
       if (ans == 1 || sp_streq(target_name, "NilClass")) return -1;
       return ans;
     }
-    return ty_matches_class(c, rt, target_name, const_node_class_index(c, av[0]), sp_streq(nm, "instance_of?"));
+    int tci = const_node_class_index(c, av[0]), iof = sp_streq(nm, "instance_of?");
+    int ans = ty_matches_class(c, rt, target_name, tci, iof);
+    /* so is another builtin's value that can be nil, where nil answers otherwise */
+    if (ans != ty_matches_class(c, TY_NIL, target_name, tci, iof) && class_test_null_nil(c, recv, rt)) return -1;
+    return ans;
   }
   int target = const_node_class_index(c, av[0]);
   /* Comparable, Enumerable and Math name no class of the table: the includes
@@ -4417,13 +4422,23 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
 
 /* Emit `when ClassName` test against a poly (sp_RbVal) scrutinee temp.
    Returns 1 if the class is known and the check was emitted, 0 otherwise. */
+static void emit_runtime_class_match_tmp(Compiler *c, TyKind pt, int t, int cls_node, Buf *b);
 /* `ClassName === _t<t>` for a Class-typed scrutinee: a class or module value
    is an instance of Module and the roots, and of Class unless it is a
-   module. */
-static void emit_class_val_when(const char *cn, int t, Buf *b) {
-  if (sp_streq(cn, "Class")) buf_printf(b, "!sp_class_is_module_val(_t%d)", t);
-  else buf_puts(b, (sp_streq(cn, "Module") || sp_streq(cn, "Object") ||
-                    sp_streq(cn, "BasicObject") || sp_streq(cn, "Kernel")) ? "1" : "0");
+   module; the slot's nil is a NilClass. A module a reopened builtin class
+   includes (label its constant) is asked of the value. */
+static void emit_class_val_when(Compiler *c, const char *cn, int label, int t, Buf *b) {
+  if (builtin_reopen_includes_module(c, const_node_class_index(c, label))) { emit_runtime_class_match_tmp(c, TY_CLASS, t, label, b); return; }
+  if (sp_streq(cn, "Class")) buf_printf(b, "(!sp_class_nil_p(_t%d) && !sp_class_is_module_val(_t%d))", t, t);
+  else if (sp_streq(cn, "Module")) buf_printf(b, "!sp_class_nil_p(_t%d)", t);
+  else if (sp_streq(cn, "NilClass")) buf_printf(b, "sp_class_nil_p(_t%d)", t);
+  else buf_puts(b, is_object_root(cn) ? "1" : "0");
+}
+
+/* The rest of `(<not nil> ? yes : <nil's own class test against module mod>)` */
+static void emit_nil_class_ask(int mod, int yes, Buf *b) {
+  g_cgp.needs_class_machinery = 1;
+  buf_printf(b, " ? %d : sp_poly_is_a(sp_box_nil(), ((sp_Class){%d, NULL})))", yes, mod);
 }
 
 /* One case/in's pattern emission context, made by emit_case_match and passed down its condition, binding and
@@ -5989,7 +6004,9 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
     }
     /* a no-match MatchData is a NULL pointer, a String slot holds nil as
        NULL, and so does a typed Hash or Array slot; `in nil` matches it */
-    else if (pt == TY_MATCHDATA || ty_null_is_nil(pt)) buf_printf(b, "(_t%d == NULL)", t);
+    else if (pt == TY_MATCHDATA || pt == TY_TIME || ty_null_is_nil(pt)) buf_printf(b, "(_t%d == NULL)", t);
+    else if (pt == TY_SYMBOL) buf_printf(b, "(_t%d == (sp_sym)-1)", t);
+    else if (pt == TY_CLASS) buf_printf(b, "sp_class_nil_p(_t%d)", t);
     else if (ty_is_object(pt)) emit_obj_nil(c, pt, t, b);
     else buf_puts(b, (pt == TY_NIL) ? "1" : "0");
     return 1;
@@ -6060,7 +6077,7 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
       return 1;
     }
     if (pt == TY_CLASS) {
-      emit_class_val_when(cn2, t, b);
+      emit_class_val_when(c, cn2, pat, t, b);
       return 1;
     }
     if (emit_io_kind_when(pt, cn2, t, b)) return 1;
@@ -6070,16 +6087,22 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
       return 1;
     }
     int yes = ty_matches_class(c, pt, cn2, pcls, 0);
-    int nilcls = sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, pcls, 0) == 1;
+    int nilyes = ty_matches_class(c, TY_NIL, cn2, pcls, 0), asks = nil_class_test_asks(c, cn2, pcls, 0);
     /* a scalar subject holding nil (its nil flag) is a NilClass, and is not
-       the Integer or Float its slot is; Object and its ancestors hold for
-       nil too, as in the is_a? fold. A String slot, a typed Hash or Array
-       slot and the other builtin pointers hold nil as NULL. */
-    if ((t == g_pm_sentinel_t || ty_null_is_nil(pt)) && !is_object_root(cn2) &&
-        (yes > 0 || nilcls)) {
+       the Integer or Float its slot is; Object, its ancestors and a module
+       they include hold for nil too, as in the is_a? fold. A String slot, a
+       typed Hash or Array slot and the other builtin pointers hold nil as
+       NULL. */
+    if ((t == g_pm_sentinel_t || ty_null_is_nil(pt) || pt == TY_SYMBOL || pt == TY_TIME) &&
+        yes >= 0 && (asks || (nilyes >= 0 && nilyes != yes))) {
       /* the nullable subject's oint (emit_case_match); a pointer subject is its pointer */
       char ref[24]; snprintf(ref, sizeof ref, t == g_pm_sentinel_t ? "_o%d" : "_t%d", t);
-      if (!nilcls) emit_slot_truthy(pt, ref, b);
+      if (asks) {
+        buf_puts(b, "("); emit_slot_truthy(pt, ref, b);
+        emit_nil_class_ask(pcls, yes, b);
+        return 1;
+      }
+      if (!nilyes) emit_slot_truthy(pt, ref, b);
       else { buf_puts(b, "!"); emit_slot_truthy(pt, ref, b); }
       return 1;
     }
@@ -9138,7 +9161,7 @@ static int when_builtin_value_const(Compiler *c, int cond) {
   return ct == TY_POLY && enc_const_path(c->nt, cond);
 }
 
-static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int mod, int t, Buf *b) {
+static int emit_when_scalar_class(Compiler *c, int subj, TyKind pt, const char *cn, int mod, int t, Buf *b) {
   if (emit_io_kind_when(pt, cn, t, b)) return 1;
   /* an Enumerator's subclass (Chain, Product, ArithmeticSequence) is one
      runtime object told apart by its flag, as is_a? asks it */
@@ -9151,15 +9174,24 @@ static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int mo
     buf_printf(b, "(_t%d && %s_t%d->unbound)", t, sp_streq(cn, "UnboundMethod") ? "" : "!", t);
     return 1;
   }
-  if (pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING) return 0;
+  /* (another builtin's value is asked where it can be nil) */
+  int null_nil = pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING;
+  if (null_nil && (subj < 0 || !class_test_null_nil(c, subj, pt))) return 0;
   int yes = ty_matches_class(c, pt, cn, mod, 0);
-  int nilcls = sp_streq(cn, "NilClass") && ty_matches_class(c, TY_NIL, cn, mod, 0) == 1;
-  int univ = is_object_root(cn);
-  if (yes < 0 || (!nilcls && (!yes || univ))) return 0;
+  int nilyes = ty_matches_class(c, TY_NIL, cn, mod, 0);
+  if (yes >= 0 && nil_class_test_asks(c, cn, mod, 0) && (!oint_kind(pt) || g_case_scrut_oint == t)) {
+    buf_puts(b, "(");
+    if (oint_kind(pt)) case_nil_test(t, 0, b);
+    else buf_printf(b, pt == TY_SYMBOL ? "_t%d != (sp_sym)-1" : "_t%d != NULL", t);
+    emit_nil_class_ask(mod, yes, b);
+    return 1;
+  }
+  if (yes < 0 || nilyes < 0 || nilyes == yes) return 0;
   /* an Integer or Float scrutinee that can be nil has its sp_oint beside
      the temp (emit_case_scrutinee); a plain one is never nil */
-  if (oint_kind(pt)) case_nil_test(t, nilcls, b);
-  else buf_printf(b, "(_t%d %s NULL)", t, nilcls ? "==" : "!=");
+  if (oint_kind(pt)) case_nil_test(t, nilyes, b);
+  else if (pt == TY_SYMBOL) buf_printf(b, "(_t%d %s (sp_sym)-1)", t, nilyes ? "==" : "!=");
+  else buf_printf(b, "(_t%d %s NULL)", t, nilyes ? "==" : "!=");
   return 1;
 }
 
@@ -9745,7 +9777,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           else if (cn2 && pt == TY_CLASS) {
             /* `when <ClassName>` is ===: a Class VALUE is an instance only
                of Class/Module and the roots, never of the named class itself. */
-            emit_class_val_when(cn2, t, b);
+            emit_class_val_when(c, cn2, conds[j], t, b);
           }
           else if (cn2 && pt == TY_EXCEPTION) {
             /* an exception scrutinee matches by name up its class chain (#2759) */
@@ -9757,7 +9789,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
                not decidable from the static TY_BOOL type (#2966) */
             buf_printf(b, "(_t%d %s)", t, sp_streq(cn2, "TrueClass") ? "!= 0" : "== 0");
           }
-          else if (cn2 && emit_when_scalar_class(c, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
+          else if (cn2 && emit_when_scalar_class(c, pred, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
           else if (cn2) {
             int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0);
             if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, conds[j], b);
@@ -10151,7 +10183,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         else if (cn2 && pt == TY_CLASS) {
           /* a Class VALUE is an instance only of Class/Module and the roots
              (see the statement chain's arm) */
-          emit_class_val_when(cn2, t, b);
+          emit_class_val_when(c, cn2, conds[j], t, b);
         }
         else if (cn2 && pt == TY_EXCEPTION) {
           /* an exception scrutinee matches by name up its class chain (#2759) */
@@ -10162,7 +10194,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
           /* a boolean's class is a runtime value, not the static TY_BOOL (#2966) */
           buf_printf(b, "(_t%d %s)", t, sp_streq(cn2, "TrueClass") ? "!= 0" : "== 0");
         }
-        else if (cn2 && emit_when_scalar_class(c, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
+        else if (cn2 && emit_when_scalar_class(c, pred, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
         else if (cn2) {
           int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0);
           if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, conds[j], b);

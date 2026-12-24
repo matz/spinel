@@ -5997,10 +5997,16 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       emit_root_rbvalf(g_pre, tb, "\n", "sp_box_ptr_array_k((void *)(%s), %s)", rb.p ? rb.p : "NULL", ptr_array_stamp(c, rt));
       free(rb.p);
       if (!blk) {
+        /* (a class test answers for nil as well: its view is NULL then) */
+        int kq = is_kind_query(name);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
-        emit_indent(g_pre, g_indent);
-        emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p)", tb);
+        if (!kq) {
+          buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\");\n", tb, name);
+          emit_indent(g_pre, g_indent);
+        }
+        emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n",
+                       kq ? "_t%d.tag == SP_TAG_NIL ? NULL : sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p)"
+                          : "sp_PtrArray_to_poly((sp_PtrArray *)_t%d.v.p)", tb, tb);
       }
       ViewMark vm = view_bind_typed_temp(c, recv, blk ? tb : ta, blk ? TY_POLY : TY_POLY_ARRAY);
       emit_expr(c, id, b);

@@ -39811,6 +39811,7 @@ int desugar_io_console_modes(Compiler *c) {
       int ioc = ast_const_read(nt, "IO");
       int iaa = ast_args(nt, &ioc, 1);
       int isa = ast_call(nt, rio5, "is_a?", iaa);
+      nt_node_set_int(nt, isa, "io_form", 1);   /* (its other arm has no form for an IO: static_isa_cond) */
       nt_node_set_ref(nt, isa, "block", -1);
       int ifn = nt_new_node(nt, "IfNode");
       nt_node_set_ref(nt, ifn, "predicate", isa);

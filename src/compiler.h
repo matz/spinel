@@ -530,6 +530,8 @@ typedef struct {
                        values a block answers, left untyped by widen_block_key_cmp_params:
                        the runtime hands it any class, so the body-usage inferences leave
                        it alone and the method backstop boxes it after the fixpoint */
+  unsigned char pat_part; /* (parameter) a pattern or another target gives it more than a whole subject of its
+                       type, so its nil mark is left as the callers make it (mark_nullable_pattern_locals) */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices

@@ -41365,6 +41365,88 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
   anh_free(&removed);
   return changed;
 }
+/* May pattern pat match nil? A number, a range or a number's class does not. */
+static int pattern_matches_nil(const NodeTable *nt, int pat) {
+  if (pat < 0) return 0;
+  switch (nt_kind(nt, pat)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_RangeNode: return 0;
+    case NK_ConstantReadNode: {
+      const char *cn = nt_str(nt, pat, "name");
+      return !(cn && (sp_streq(cn, "Integer") || sp_streq(cn, "Float") || sp_streq(cn, "Numeric")));
+    }
+    case NK_AlternationPatternNode: return pattern_matches_nil(nt, nt_ref(nt, pat, "left")) || pattern_matches_nil(nt, nt_ref(nt, pat, "right"));
+    case NK_CapturePatternNode: return pattern_matches_nil(nt, nt_ref(nt, pat, "value"));
+    default: return 1;
+  }
+}
+/* Pattern pat without its guard, or -1 */
+static int pattern_unguarded(const NodeTable *nt, int pat) {
+  if (pat >= 0 && (nt_kind(nt, pat) == NK_IfNode || nt_kind(nt, pat) == NK_UnlessNode)) {
+    int n = 0;
+    const int *b = nt_arr(nt, nt_ref(nt, pat, "statements"), "body", &n);
+    pat = n == 1 ? b[0] : -1;
+  }
+  return pat;
+}
+/* The target an unguarded pattern (`x`, `P => x`) binds its whole subject
+   to, or -1 */
+static int pattern_whole_target(const NodeTable *nt, int pat) {
+  if (pat >= 0 && nt_kind(nt, pat) == NK_CapturePatternNode) pat = nt_ref(nt, pat, "target");
+  return pat >= 0 && nt_kind(nt, pat) == NK_LocalVariableTargetNode ? pat : -1;
+}
+static LocalVar *target_local(Compiler *c, int t) {
+  Scope *s = comp_scope_of(c, t);
+  const char *nm = nt_str(c->nt, t, "name");
+  return s && nm ? scope_local(s, nm) : NULL;
+}
+/* A pattern that binds its whole subject binds the subject's nil: mark the
+   local, where it has the subject's type. A pattern does not widen a
+   parameter, so a parameter is marked only where each target of its name
+   binds a whole subject of the parameter's type. */
+static int mark_nullable_pattern_locals(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_CaseMatchNode, NK_MatchRequiredNode, NK_MatchPredicateNode };
+  int changed = 0, np = 0, cp = 0, *params = NULL;
+  for (int k = 0; k < 3; k++) NT_FOREACH_KIND(nt, kinds[k], id) {
+    int is_case = kinds[k] == NK_CaseMatchNode, sub = nt_ref(nt, id, is_case ? "predicate" : "value"), nw = 1;
+    const int *whens = is_case ? nt_arr(nt, id, "conditions", &nw) : NULL;
+    TyKind st = sub >= 0 ? infer_type(c, sub) : TY_UNKNOWN;
+    if (!ty_is_int_or_float(st) || !nullable_int_value(c, sub)) continue;
+    for (int w = 0; w < nw; w++) {
+      int pat = pattern_unguarded(nt, nt_ref(nt, is_case ? whens[w] : id, "pattern")), t = pattern_whole_target(nt, pat);
+      LocalVar *tl = t >= 0 ? target_local(c, t) : NULL;
+      if (!tl || tl->type != st || tl->nullable_int) continue;
+      if (nt_kind(nt, pat) == NK_CapturePatternNode && !pattern_matches_nil(nt, pat)) continue;
+      if (tl->is_param || tl->is_block_param) {
+        SP_VEC_ENSURE(params, cp, np + 1, 8);
+        params[np++] = t;
+      }
+      else { tl->nullable_int = 1; changed = 1; }
+    }
+  }
+  if (!np) return changed;
+  char *whole = sp_xcalloc((size_t)nt->count, 1);
+  for (int k = 0; k < 3; k++) NT_FOREACH_KIND(nt, kinds[k], id) {
+    int is_case = kinds[k] == NK_CaseMatchNode, sub = nt_ref(nt, id, is_case ? "predicate" : "value"), nw = 1;
+    const int *whens = is_case ? nt_arr(nt, id, "conditions", &nw) : NULL;
+    for (int w = 0; w < nw && sub >= 0; w++) {
+      int t = pattern_whole_target(nt, pattern_unguarded(nt, nt_ref(nt, is_case ? whens[w] : id, "pattern")));
+      LocalVar *tl = t >= 0 ? target_local(c, t) : NULL;
+      if (tl && tl->type == infer_type(c, sub)) whole[t] = 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
+    LocalVar *tl = whole[t] ? NULL : target_local(c, t);
+    if (tl) tl->pat_part = 1;
+  }
+  free(whole);
+  for (int i = 0; i < np; i++) {
+    LocalVar *tl = target_local(c, params[i]);
+    if (!tl->pat_part && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
+  }
+  free(params);
+  return changed;
+}
 
 /* Propagate nilable-scalar marks through call arguments, block params, and destructuring. */
 static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth, int nimeth,
@@ -41669,6 +41751,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
     }
   }
+  changed |= mark_nullable_pattern_locals(c);
   *cm_cls_p = cm_cls;
   *cm_cap_p = cm_cap;
   return changed;

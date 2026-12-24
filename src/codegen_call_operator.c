@@ -494,7 +494,9 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
       /* is_a?(Queue) is true for both (SizedQueue < Queue); instance_of? and
          is_a?(SizedQueue) read the bound. */
       if (!want_sized && !is_instance_of_query(name))
-        buf_printf(b, "; (void)_t%d; (sp_bool)1; })", tq3);
+        buf_printf(b, class_test_null_nil(c, recv, eff_rt) ? "; (sp_bool)(_t%d != NULL); })" : "; (void)_t%d; (sp_bool)1; })", tq3);
+      else if (class_test_null_nil(c, recv, eff_rt))
+        buf_printf(b, "; (sp_bool)(_t%d && (sp_Queue_max(_t%d) > 0) == %d); })", tq3, tq3, want_sized ? 1 : 0);
       else
         buf_printf(b, "; (sp_bool)((sp_Queue_max(_t%d) > 0) == %d); })", tq3, want_sized ? 1 : 0);
       return 1;

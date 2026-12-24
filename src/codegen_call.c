@@ -7872,18 +7872,30 @@ int poly_pred_kind(const char *name, int argc) {
   return 0;
 }
 
+/* Can the value of node, held as t, be a nil that t's slot keeps as NULL
+   (a Symbol's as its nil id)? A user object's is asked by its own arms. */
+int class_test_null_nil(Compiler *c, int node, TyKind t) {
+  /* (a Time is nil only in a local no write has reached) */
+  if (t == TY_TIME)
+    return nt_kind(c->nt, node) == NK_LocalVariableReadNode && du_read_maybe_unset(c, node, nt_str(c->nt, node, "name"));
+  return (t == TY_SYMBOL || (ty_null_is_nil(t) && !ty_is_object(t))) &&
+         node_may_be_null_nil(c, node) && nt_kind(c->nt, node) != NK_SymbolNode && repr_of(c, node).may_nil;
+}
+/* Is a class test of nil against cn only known at run time: a module that a
+   reopened builtin class (Object, NilClass) includes? */
+int nil_class_test_asks(Compiler *c, const char *cn, int mod, int exact) {
+  return mod >= 0 && !exact && ty_matches_class(c, TY_NIL, cn, mod, exact) < 0 && builtin_reopen_includes_module(c, mod);
+}
 /* A class test (is_a?, kind_of?, instance_of?, Class ===) of an Integer,
-   Float or String value, or of an Array or Hash that can be nil. Such a slot
-   can hold nil (its nil flag, NULL for a String), which the static type
+   Float or String value, or of another builtin's that can be nil. Such a slot
+   can hold nil (its nil flag, or NULL), which the static type
    cannot say, so the test reads that nil
    the way `nil?` does: nil is a NilClass and not an Integer, and only the
    universal classes hold for both. A literal is never nil and keeps the
    constant. Answers 0 (nothing emitted) for any other operand or class. */
 int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* (a typed Array or Hash holds nil as NULL where the nil fact says it can
-     be nil: a seeded nilable return, an ivar set later) */
-  int ptr = ((ty_is_array(t) || ty_is_hash(t)) && repr_of(c, node).may_nil) || t == TY_METHOD;
+  int ptr = t == TY_METHOD || class_test_null_nil(c, node, t);
   if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING && !ptr) || !cn) return 0;
   NodeKind nk = nt_kind(nt, node);
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
@@ -7899,14 +7911,14 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   }
   int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact);
   if (nilyes < 0) {
-    if (mod >= 0 && !exact && builtin_reopen_includes_module(c, mod)) {
+    if (nil_class_test_asks(c, cn, mod, exact)) {
       g_cgp.needs_class_machinery = 1;
       int tn = ++g_tmp;
       buf_puts(b, "({ "); emit_res_ctype(c, t, oint_kind(t), b); buf_printf(b, " _t%d = ", tn);
       if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
       buf_puts(b, "; ");
       if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
-      else buf_printf(b, "_t%d == NULL", tn);
+      else buf_printf(b, t == TY_SYMBOL ? "_t%d == (sp_sym)-1" : "_t%d == NULL", tn);
       buf_printf(b, " ? sp_poly_is_a(sp_box_nil(), ((sp_Class){%d, NULL})) : %d; })", mod, yes);
       return 1;
     }
@@ -7919,7 +7931,7 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
   buf_printf(b, "; %s(", nilyes ? "" : "!");
   if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
-  else buf_printf(b, "_t%d == NULL", tn);
+  else buf_printf(b, t == TY_SYMBOL ? "_t%d == (sp_sym)-1" : "_t%d == NULL", tn);
   buf_puts(b, "); })");
   return 1;
 }

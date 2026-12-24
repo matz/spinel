@@ -34749,7 +34749,7 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
      `-other` against a Class */
   if (t == TY_CLASS) {
     static const char *const value_classes[] = {"Integer", "Float", "String", "Symbol", "Array", "Hash",
-                                                "NilClass", "TrueClass", "FalseClass", "Range", "Rational", "Complex", NULL};
+                                                "TrueClass", "FalseClass", "Range", "Rational", "Complex", NULL};
     for (int i = 0; value_classes[i]; i++) if (sp_streq(kn, value_classes[i])) return 0;
     return -1;
   }
@@ -34758,7 +34758,12 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
      builtin and its modules: only the run-time test knows those */
   if (comp_ty_ary_root(c, t) >= 0) return -1;
   int is_array_class = ty_matches_class(c, TY_POLY_ARRAY, kn, mod, 1) == 1;
-  if (!case_eq && !exact && is_array_class) return ty_is_array(t) || ty_is_obj_array(t);
+  /* (a program's local may hold nil, which the nil facts tell once inference
+     is done: static_isa_cond decides it then. A builtin's own, a type
+     clone's and a block's are decided here, for their arms' types.) */
+  if (!case_eq && !exact && is_array_class)
+    return !(ty_is_array(t) || ty_is_obj_array(t)) ? 0 :
+           s && (s->ts_source || lv->is_block_param || comp_scope_is_prelude(c, (int)(s - c->scopes))) ? 1 : -1;
   if (!ty_is_array(t) && !ty_is_obj_array(t)) return -1;
   int ans = ty_matches_class(c, TY_POLY_ARRAY, kn, mod, exact);
   return ans == ty_matches_class(c, TY_NIL, kn, mod, exact) ? ans : -1;

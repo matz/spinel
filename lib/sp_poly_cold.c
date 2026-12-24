@@ -23171,7 +23171,11 @@ void sp_PolyPolyHash_update(sp_PolyPolyHash *a, sp_PolyPolyHash *b) {
     sp_PolyPolyHash_set(a, b->keys[idx], b->vals[idx]);
   }
 }
-void sp_marv_hash_set(sp_RbVal h, sp_RbVal k, sp_RbVal v) { sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, k, v); }
+/* (an instance of a Hash subclass is of the kind the program's own stores gave it) */
+void sp_marv_hash_set(sp_RbVal h, sp_RbVal k, sp_RbVal v) {
+  if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, k, v);
+  else sp_poly_set_poly(h, k, v);
+}
 void sp_marv_hash_set_default(sp_RbVal h, sp_RbVal d) {
   sp_gc_wb(h.v.p);
   ((sp_PolyPolyHash *)h.v.p)->default_v = d;

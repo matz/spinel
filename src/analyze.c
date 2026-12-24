@@ -30840,17 +30840,15 @@ static int hash_key_slot_same(Compiler *c, const HashKeySlot *a, const HashKeySl
 /* Can the method this call sits in run? Reachability is settled before a
    `send(:m)` is rewritten to the call it is, so a method it leaves out still
    runs when its name is written anywhere: called, or a Symbol or a String.
-   One nothing names is not emitted. `written` holds those names, gathered
-   by the first call that asks: one walk a pass, however many calls ask. */
-static int hash_key_call_can_run(Compiler *c, int id, ANameHash *written) {
+   One nothing names is not emitted. Call names come from the call-name index;
+   `written` holds Symbol and String names, gathered lazily once per pass. */
+static int hash_key_call_can_run(Compiler *c, int id, ANameHash *written, int *written_built) {
   const NodeTable *nt = c->nt;
   const Scope *s = comp_scope_of(c, id);
   if (s->reachable || !s->name) return 1;
-  if (!written->nb) {
-    NT_FOREACH_KIND(nt, NK_CallNode, q) {
-      const char *nm = nt_str(nt, q, "name");
-      if (nm && !anh_has(written, nm)) anh_add(written, nm);
-    }
+  if (an_calls_named_first(c, s->name) >= 0) return 1;
+  if (!*written_built) {
+    *written_built = 1;
     NT_FOREACH_KIND(nt, NK_SymbolNode, q) {
       const char *nm = nt_str(nt, q, "value");
       if (nm && !anh_has(written, nm)) anh_add(written, nm);
@@ -30863,185 +30861,347 @@ static int hash_key_call_can_run(Compiler *c, int id, ANameHash *written) {
   }
   return anh_has(written, s->name);
 }
+/* HashKeySlot index keyed by (kind, sc, nm) — the exact prefix required by
+   hash_key_slot_same for both exact (related=0) and inheritance-related
+   (related=1) matches. */
+typedef struct {
+  HashKeySlot *v;
+  int *next;
+  int *head;
+  int n, cap, nb;
+  unsigned kind_mask;
+} HashKeySlotMap;
+static unsigned hks_hash(const HashKeySlot *s) {
+  unsigned h = (2166136261u ^ (unsigned)s->kind) * 16777619u;
+  uint64_t p = (uint64_t)(uintptr_t)s->sc;
+  h = (h ^ (unsigned)p ^ (unsigned)(p >> 32)) * 16777619u;
+  for (const unsigned char *q = (const unsigned char *)s->nm; *q; q++)
+    h = (h ^ *q) * 16777619u;
+  return h;
+}
+static int hks_head(const HashKeySlotMap *m, const HashKeySlot *s) {
+  return m->nb ? m->head[hks_hash(s) & (unsigned)(m->nb - 1)] : -1;
+}
+static void hks_rehash(HashKeySlotMap *m, int nb) {
+  free(m->head);
+  m->head = sp_xmalloc(sizeof(int) * (size_t)nb);
+  for (int i = 0; i < nb; i++) m->head[i] = -1;
+  m->nb = nb;
+  unsigned mask = (unsigned)(nb - 1);
+  for (int i = 0; i < m->n; i++) {
+    unsigned b = hks_hash(&m->v[i]) & mask;
+    m->next[i] = m->head[b];
+    m->head[b] = i;
+  }
+}
+static int hks_has_key(const HashKeySlotMap *m, const HashKeySlot *hs) {
+  if (!(m->kind_mask & (1u << (unsigned)hs->kind))) return 0;
+  for (int q = hks_head(m, hs); q >= 0; q = m->next[q])
+    if (m->v[q].kind == hs->kind && m->v[q].sc == hs->sc && sp_streq(m->v[q].nm, hs->nm))
+      return 1;
+  return 0;
+}
+static void hks_add(HashKeySlotMap *m, const HashKeySlot *hs, unsigned kb, unsigned vb) {
+  unsigned h = hks_hash(hs);
+  if (m->nb) {
+    for (int q = m->head[h & (unsigned)(m->nb - 1)]; q >= 0; q = m->next[q]) {
+      const HashKeySlot *e = &m->v[q];
+      if (e->kind == hs->kind && e->cls == hs->cls && e->sc == hs->sc && sp_streq(e->nm, hs->nm)) {
+        m->v[q].kbits |= kb;
+        m->v[q].vbits |= vb;
+        return;
+      }
+    }
+  }
+  if (m->n >= m->cap) {
+    int ncap = m->cap ? m->cap * 2 : 32;
+    m->v = sp_xrealloc(m->v, sizeof(*m->v) * (size_t)ncap);
+    m->next = sp_xrealloc(m->next, sizeof(*m->next) * (size_t)ncap);
+    m->cap = ncap;
+  }
+  int f = m->n++;
+  m->v[f] = *hs;
+  m->v[f].kbits = kb;
+  m->v[f].vbits = vb;
+  m->kind_mask |= 1u << (unsigned)hs->kind;
+  if (!m->nb || m->n * 2 > m->nb) hks_rehash(m, m->nb ? m->nb * 2 : 64);
+  else {
+    unsigned b = h & (unsigned)(m->nb - 1);
+    m->next[f] = m->head[b];
+    m->head[b] = f;
+  }
+}
+static void hks_add_key(HashKeySlotMap *m, const HashKeySlot *hs) {
+  HashKeySlot k = *hs;
+  k.cls = -1;
+  hks_add(m, &k, 0, 0);
+}
+static void hks_free(HashKeySlotMap *m) {
+  free(m->v);
+  free(m->next);
+  free(m->head);
+}
+static int is_hash_new_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int hr = nt_ref(nt, id, "receiver");
+  if (hr < 0 || nt_kind(nt, hr) != NK_ConstantReadNode) return 0;
+  const char *cn = nt_str(nt, id, "name");
+  if (!cn || !sp_streq(cn, "new")) return 0;
+  const char *kn = key_name(c, hr);
+  return kn && sp_streq(kn, "Hash");
+}
+static void hash_key_record_store(Compiler *c, int id, int is_call, int is_upd, int is_dflt,
+                                  int is_op_write, const HashKeySlotMap *cand_keys,
+                                  HashKeySlotMap *sm, ANameHash *written, int *written_built) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return;
+  HashKeySlot hs;
+  if (hash_key_slot_of(c, recv, &hs) < 0 || !hks_has_key(cand_keys, &hs)) return;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (!av || (!is_upd && an != (is_call && !is_dflt ? 2 : 1))) return;
+  unsigned kb = 0, vb = 0;
+  if (is_dflt) {
+    /* `h.default = v`: a value the hash answers for a missing key, so
+       the value evidence a store is, under the key class it has. A nil
+       literal is none: a typed hash keeps it in its values' slot, as
+       the nil a missing key already answers. */
+    if (nt_kind(nt, av[0]) == NK_NilNode) return;
+    kb = hash_key_class_bit(ty_hash_key(infer_type(c, recv)));
+    if (!kb) return;
+    vb = hash_value_class_bit(infer_type(c, av[0]));
+  }
+  else if (is_upd) {
+    /* `h.update("e" => 1.5)` stores each pair of the merged literals,
+       as `h["e"] = 1.5` would */
+    for (int q = 0; q < an; q++) {
+      NodeKind ak = nt_kind(nt, av[q]);
+      if (!nt_is_hash_kind(ak)) {
+        /* A Hash that is not written out here (`h.update(opts)`) stores
+           its pairs too, and a Symbol-keyed one says so by its variant.
+           The other key classes stay with the usage fold, which widens
+           a local for them and leaves it as it is for a Symbol key
+           (fold_container_evidence). A call in a method that cannot run
+           widens nothing. */
+        if (ty_hash_key(infer_type(c, av[q])) == TY_SYMBOL &&
+            infer_type(c, recv) != TY_POLY_POLY_HASH &&
+            hash_key_call_can_run(c, id, written, written_built))
+          kb |= hash_key_class_bit(TY_SYMBOL);
+        continue;
+      }
+      int en = 0; const int *els = nt_arr(nt, av[q], "elements", &en);
+      for (int e = 0; e < en; e++) {
+        if (nt_kind(nt, els[e]) != NK_AssocNode) continue;
+        kb |= hash_key_class_bit(infer_type(c, nt_ref(nt, els[e], "key")));
+        vb |= hash_value_class_bit(infer_type(c, nt_ref(nt, els[e], "value")));
+      }
+    }
+    if (!kb) return;
+    /* and the conflict block's value under a colliding key */
+    vb |= hash_value_class_bit(hash_merge_block_value_ty(c, id));
+  }
+  else {
+    kb = hash_key_class_bit(infer_type(c, av[0]));
+    if (!kb) return;
+    /* `h[k] op= v` stores the operator's result, which the key's own reads
+       decide; only a plain store and `||=` / `&&=` name the value. */
+    int vnode = is_call ? av[1] : is_op_write ? -1 : nt_ref(nt, id, "value");
+    TyKind vt = vnode >= 0 ? infer_type(c, vnode) : TY_UNKNOWN;
+    vb = hash_value_class_bit(vt);
+    /* A boxed parameter of the storing method is boxed because its
+       callers pass values of more than one class: the typed setter cannot
+       convert them all. */
+    if (!vb && vt == TY_POLY &&
+        unassigned_param_read(c, comp_scope_of(c, vnode), vnode) >= 0)
+      vb = 8u;
+  }
+  hks_add(sm, &hs, kb, vb);
+}
 static int widen_mixed_key_hash_slots(Compiler *c) {
   if (!c->hash_want) return 0;
   const NodeTable *nt = c->nt;
-  HashKeySlot *slots = NULL; int ns = 0, cap = 0;
-  ANameHash written; memset(&written, 0, sizeof written);
-  static const NodeKind wkinds[] = {
-    NK_CallNode, NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
-  for (size_t wk = 0; wk < sizeof(wkinds) / sizeof(wkinds[0]); wk++) {
-    NT_FOREACH_KIND(nt, wkinds[wk], id) {
-      int is_call = wkinds[wk] == NK_CallNode;
-      int is_upd = 0, is_dflt = 0;
-      if (is_call) {
-        const char *nm = nt_str(nt, id, "name");
-        if (!nm) continue;
-        is_upd = is_hash_merge_bang(nm);
-        is_dflt = is_hash_default_setter(nm);
-        if (!is_upd && !is_dflt && !is_store_alias(nm)) continue;
-      }
-      int recv = nt_ref(nt, id, "receiver");
-      int an; const int *av = nt_call_args(nt, id, &an);
-      if (recv < 0 || !av || (!is_upd && an != (is_call && !is_dflt ? 2 : 1))) continue;
-      HashKeySlot hs;
-      if (hash_key_slot_of(c, recv, &hs) < 0) continue;
-      unsigned kb = 0, vb = 0;
-      if (is_dflt) {
-        /* `h.default = v`: a value the hash answers for a missing key, so
-           the value evidence a store is, under the key class it has. A nil
-           literal is none: a typed hash keeps it in its values' slot, as
-           the nil a missing key already answers. */
-        if (nt_kind(nt, av[0]) == NK_NilNode) continue;
-        kb = hash_key_class_bit(ty_hash_key(infer_type(c, recv)));
-        vb = hash_value_class_bit(infer_type(c, av[0]));
-      }
-      else if (is_upd) {
-        /* `h.update("e" => 1.5)` stores each pair of the merged literals,
-           as `h["e"] = 1.5` would */
-        for (int q = 0; q < an; q++) {
-          NodeKind ak = nt_kind(nt, av[q]);
-          if (!nt_is_hash_kind(ak)) {
-            /* A Hash that is not written out here (`h.update(opts)`) stores
-               its pairs too, and a Symbol-keyed one says so by its variant.
-               The other key classes stay with the usage fold, which widens
-               a local for them and leaves it as it is for a Symbol key
-               (fold_container_evidence). A call in a method that cannot run
-               widens nothing. */
-            if (ty_hash_key(infer_type(c, av[q])) == TY_SYMBOL &&
-                infer_type(c, recv) != TY_POLY_POLY_HASH &&
-                hash_key_call_can_run(c, id, &written))
-              kb |= hash_key_class_bit(TY_SYMBOL);
-            continue;
-          }
-          int en = 0; const int *els = nt_arr(nt, av[q], "elements", &en);
-          for (int e = 0; e < en; e++) {
-            if (nt_kind(nt, els[e]) != NK_AssocNode) continue;
-            kb |= hash_key_class_bit(infer_type(c, nt_ref(nt, els[e], "key")));
-            vb |= hash_value_class_bit(infer_type(c, nt_ref(nt, els[e], "value")));
-          }
-        }
-        /* and the conflict block's value under a colliding key */
-        vb |= hash_value_class_bit(hash_merge_block_value_ty(c, id));
-      }
-      else {
-        kb = hash_key_class_bit(infer_type(c, av[0]));
-        /* `h[k] op= v` stores the operator's result, which the key's own reads
-           decide; only a plain store and `||=` / `&&=` name the value. */
-        int vnode = is_call ? av[1] : wkinds[wk] == NK_IndexOperatorWriteNode ? -1 : nt_ref(nt, id, "value");
-        vb = vnode >= 0 ? hash_value_class_bit(infer_type(c, vnode)) : 0;
-        /* A boxed parameter of the storing method is boxed because its
-           callers pass values of more than one class: the typed setter cannot
-           convert them all. */
-        if (!vb && vnode >= 0 && infer_type(c, vnode) == TY_POLY &&
-            unassigned_param_read(c, comp_scope_of(c, vnode), vnode) >= 0)
-          vb = 8u;
-      }
-      if (!kb) continue;
-      int f = -1;
-      for (int q = 0; q < ns; q++) if (hash_key_slot_same(c, &slots[q], &hs, 0)) { f = q; break; }
-      if (f < 0) {
-        slots = an_grow(slots, ns, &cap, sizeof(*slots));
-        f = ns++;
-        slots[f] = hs;
-      }
-      slots[f].kbits |= kb;
-      slots[f].vbits |= vb;
-    }
-  }
-  int changed = 0;
+  typedef struct { int val; HashKeySlot hs; int is_or; } HashKeyCand;
+  HashKeyCand *cands = NULL;
+  int nc = 0, ccap = 0;
+  typedef struct { int val; HashKeySlot hs; } HashKeyLit;
+  HashKeyLit *lits = NULL;
+  int nl = 0, lcap = 0;
+  HashKeySlotMap cand_keys = { 0 };
   static const NodeKind vkinds[] = {
     NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
     NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode,
     NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode,
     NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode };
+  /* Scan hash-valued writes once to find which (kind, sc, nm) containers hold
+     an unwidened hash literal / Hash.new / nil-fallback hash. Stores to any
+     other container (arrays, strings, parameters, already-widened hashes)
+     cannot widen any candidate and skip all type inference. */
+  for (size_t vk = 0; vk < sizeof(vkinds) / sizeof(vkinds[0]); vk++) {
+    NT_FOREACH_KIND(nt, vkinds[vk], id) {
+      int val = nt_ref(nt, id, "value");
+      if (val < 0) continue;
+      NodeKind vkd = nt_kind(nt, val);
+      if (vkd == NK_HashNode) {
+        int en = 0;
+        (void)nt_arr(nt, val, "elements", &en);
+        int is_cand = val < c->node_cap && c->hash_want[val] != TY_POLY_POLY_HASH;
+        if (!is_cand && en <= 0) continue;
+        HashKeySlot hs;
+        if (hash_key_slot_of(c, id, &hs) < 0) continue;
+        if (en > 0) {
+          lits = an_grow(lits, nl, &lcap, sizeof(*lits));
+          lits[nl++] = (HashKeyLit){ val, hs };
+        }
+        if (!is_cand) continue;
+        cands = an_grow(cands, nc, &ccap, sizeof(*cands));
+        cands[nc++] = (HashKeyCand){ val, hs, 0 };
+        hks_add_key(&cand_keys, &hs);
+        continue;
+      }
+      if (vkd == NK_CallNode) {
+        if (val >= c->node_cap || c->hash_want[val] == TY_POLY_POLY_HASH ||
+            !is_hash_new_call(c, val)) continue;
+      }
+      else if (vkd == NK_OrNode) {
+        /* Cheap structural pre-check matching an_or_empty_hash_fallback; the
+           type check on the left arm stays in the widening loop below. */
+        int r;
+        if (vp_one(nt, nt_ref(nt, val, "right"), VPS_NONE | VP_PARENS_ONLY, &r) != VP1_NODE) continue;
+        if (r < 0 || r >= c->node_cap || c->hash_want[r] == TY_POLY_POLY_HASH) continue;
+        NodeKind rk = nt_kind(nt, r);
+        if (rk == NK_HashNode) {
+          int en = 0;
+          (void)nt_arr(nt, r, "elements", &en);
+          if (en != 0) continue;
+        }
+        else if (rk == NK_CallNode) {
+          if (!is_hash_new_call(c, r)) continue;
+        }
+        else continue;
+      }
+      else continue;
+      HashKeySlot hs;
+      if (hash_key_slot_of(c, id, &hs) < 0) continue;
+      cands = an_grow(cands, nc, &ccap, sizeof(*cands));
+      cands[nc++] = (HashKeyCand){ val, hs, vkd == NK_OrNode };
+      hks_add_key(&cand_keys, &hs);
+    }
+  }
+  if (!nc) {
+    free(cands);
+    free(lits);
+    hks_free(&cand_keys);
+    return 0;
+  }
+  HashKeySlotMap sm = { 0 };
+  ANameHash written = { 0 };
+  int written_built = 0;
+  /* Snapshot matching calls before calling infer_type (which may rename
+     aliased CallNodes or query an_calls_named_first). Matches is_store_alias /
+     is_hash_merge_bang / is_hash_default_setter. */
+  static const char *const call_names[] = { "[]=", "store", "merge!", "update", "default=", NULL };
+  int *calls = NULL;
+  int ncalls = an_calls_named_any(c, call_names, nt->count, &calls);
+  for (int i = 0; i < ncalls; i++) {
+    int id = calls[i];
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int is_upd = is_hash_merge_bang(nm);
+    int is_dflt = is_hash_default_setter(nm);
+    if (!is_upd && !is_dflt && !is_store_alias(nm)) continue;
+    hash_key_record_store(c, id, 1, is_upd, is_dflt, 0, &cand_keys, &sm, &written, &written_built);
+  }
+  free(calls);
+  static const NodeKind wkinds[] = {
+    NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
+  for (size_t wk = 0; wk < sizeof(wkinds) / sizeof(wkinds[0]); wk++) {
+    int is_op_write = wkinds[wk] == NK_IndexOperatorWriteNode;
+    NT_FOREACH_KIND(nt, wkinds[wk], id)
+      hash_key_record_store(c, id, 0, 0, 0, is_op_write, &cand_keys, &sm, &written, &written_built);
+  }
   /* A slot's keys include those of every literal assigned to it: with
      `@c = {1 => 2}`, `@c = {}` and `@c["x"] = 3`, the empty literal has to
      widen too, or the two literals' variants unify to a plain boxed value
      rather than the poly-keyed hash. */
-  for (size_t vk = 0; ns > 0 && vk < sizeof(vkinds) / sizeof(vkinds[0]); vk++) {
-    NT_FOREACH_KIND(nt, vkinds[vk], id) {
-      int val = nt_ref(nt, id, "value");
-      if (val < 0 || nt_kind(nt, val) != NK_HashNode) continue;
-      int en = 0; const int *els = nt_arr(nt, val, "elements", &en);
-      unsigned lb = 0;
-      for (int e = 0; e < en; e++) {
-        if (nt_kind(nt, els[e]) != NK_AssocNode) { lb = 0; break; }
-        unsigned b = hash_key_class_bit(infer_type(c, nt_ref(nt, els[e], "key")));
-        if (!b) { lb = 0; break; }
-        lb |= b;
-      }
-      if (!lb) continue;
-      HashKeySlot hs;
-      if (hash_key_slot_of(c, id, &hs) < 0) continue;
-      for (int q = 0; q < ns; q++)
-        if (hash_key_slot_same(c, &slots[q], &hs, 1)) slots[q].kbits |= lb;
+  for (int i = 0; sm.n > 0 && i < nl; i++) {
+    const HashKeySlot *hs = &lits[i].hs;
+    int first = -1;
+    for (int q = hks_head(&sm, hs); q >= 0; q = sm.next[q])
+      if (hash_key_slot_same(c, &sm.v[q], hs, 1)) { first = q; break; }
+    if (first < 0) continue;
+    int en = 0; const int *els = nt_arr(nt, lits[i].val, "elements", &en);
+    unsigned lb = 0;
+    for (int e = 0; e < en; e++) {
+      if (nt_kind(nt, els[e]) != NK_AssocNode) { lb = 0; break; }
+      unsigned b = hash_key_class_bit(infer_type(c, nt_ref(nt, els[e], "key")));
+      if (!b) { lb = 0; break; }
+      lb |= b;
     }
+    if (!lb) continue;
+    for (int q = first; q >= 0; q = sm.next[q])
+      if (hash_key_slot_same(c, &sm.v[q], hs, 1)) sm.v[q].kbits |= lb;
   }
-  for (size_t vk = 0; ns > 0 && vk < sizeof(vkinds) / sizeof(vkinds[0]); vk++) {
-    NT_FOREACH_KIND(nt, vkinds[vk], id) {
-      int val = nt_ref(nt, id, "value");
-      { int fb = an_or_empty_hash_fallback(c, val); if (fb >= 0) val = fb; }
+  int changed = 0;
+  for (int i = 0; sm.n > 0 && i < nc; i++) {
+    int val = cands[i].val;
+    if (cands[i].is_or) {
+      val = an_or_empty_hash_fallback(c, val);
       if (val < 0 || val >= c->node_cap || c->hash_want[val] == TY_POLY_POLY_HASH) continue;
-      NodeKind vkd = nt_kind(nt, val);
-      if (vkd == NK_CallNode) {
-        const char *cn = nt_str(nt, val, "name");
-        int hr = nt_ref(nt, val, "receiver");
-        if (!cn || !sp_streq(cn, "new") || hr < 0 || nt_kind(nt, hr) != NK_ConstantReadNode ||
-            !key_name(c, hr) || !sp_streq(key_name(c, hr), "Hash")) continue;
-      }
-      else if (vkd != NK_HashNode) continue;
-      HashKeySlot hs;
-      if (hash_key_slot_of(c, id, &hs) < 0) continue;
-      unsigned kmask = 0, vmask = 0;
-      for (int q = 0; q < ns; q++)
-        if (hash_key_slot_same(c, &slots[q], &hs, 1)) { kmask |= slots[q].kbits; vmask |= slots[q].vbits; }
-      if (!kmask) continue;
-      int en = 0; const int *els = vkd == NK_HashNode ? nt_arr(nt, val, "elements", &en) : NULL;
-      for (int e = 0; e < en && kmask; e++) {
-        if (nt_kind(nt, els[e]) != NK_AssocNode) { kmask = 0; break; }
-        unsigned b = hash_key_class_bit(infer_type(c, nt_ref(nt, els[e], "key")));
-        if (!b) { kmask = 0; break; }
-        kmask |= b;
-      }
-      if (!kmask) continue;
-      int widen = (kmask & (kmask - 1)) != 0;
-      /* A non-empty literal's value class is its own; an empty one's variant
-         already reads every store's value (aset_value_type_ex), and a local
-         converts to the String-keyed poly variant its stores unify to. */
-      if (!widen && en > 0 && hs.kind != 3) {
-        TyKind lt = infer_type(c, val);
-        if (lt == TY_INT_INT_HASH || lt == TY_STR_INT_HASH)
-          widen = (vmask & ~4u) != 0;
-        else if (lt == TY_INT_STR_HASH || lt == TY_STR_STR_HASH)
-          widen = (vmask & ~1u) != 0;
-      }
-      if (!widen) continue;
-      comp_set_hash_want(c, val, TY_POLY_POLY_HASH);
-      changed = 1;
-      /* The slot may already hold the literal's old variant, and two hash
-         variants unify to a plain boxed value: move a typed-hash slot along
-         with its literal. A local is re-typed every round. */
-      TyRef slot = NULL;
-      if (hs.kind == 0) {
-        ClassInfo *ci = &c->classes[hs.cls];
-        int iv = comp_ivar_index(ci, hs.nm);
-        if (iv >= 0) slot = &ci->ivar_types[iv];
-      }
-      else if (hs.kind == 1) {
-        ClassInfo *ci = &c->classes[comp_cvar_owner(c, hs.cls, hs.nm)];
-        int cv = comp_cvar_index(ci, hs.nm);
-        if (cv >= 0) slot = &ci->cvar_types[cv];
-      }
-      else if (hs.kind == 2) {
-        const char *rn = comp_resolve_gvar(c, hs.nm + 1);
-        LocalVar *gv = rn ? comp_gvar(c, rn) : NULL;
-        if (gv) slot = &gv->type;
-      }
-      if (slot && ty_is_hash(*slot)) ty_ref_set(c, slot, TY_POLY_POLY_HASH);
     }
+    else if (c->hash_want[val] == TY_POLY_POLY_HASH) continue;
+    HashKeySlot hs = cands[i].hs;
+    unsigned kmask = 0, vmask = 0;
+    for (int q = hks_head(&sm, &hs); q >= 0; q = sm.next[q])
+      if (hash_key_slot_same(c, &sm.v[q], &hs, 1)) { kmask |= sm.v[q].kbits; vmask |= sm.v[q].vbits; }
+    if (!kmask) continue;
+    NodeKind vkd = nt_kind(nt, val);
+    int en = 0; const int *els = vkd == NK_HashNode ? nt_arr(nt, val, "elements", &en) : NULL;
+    for (int e = 0; e < en && kmask; e++) {
+      if (nt_kind(nt, els[e]) != NK_AssocNode) { kmask = 0; break; }
+      unsigned b = hash_key_class_bit(infer_type(c, nt_ref(nt, els[e], "key")));
+      if (!b) { kmask = 0; break; }
+      kmask |= b;
+    }
+    if (!kmask) continue;
+    int widen = (kmask & (kmask - 1)) != 0;
+    /* A non-empty literal's value class is its own; an empty one's variant
+       already reads every store's value (aset_value_type_ex), and a local
+       converts to the String-keyed poly variant its stores unify to. */
+    if (!widen && en > 0 && hs.kind != 3) {
+      TyKind lt = infer_type(c, val);
+      if (lt == TY_INT_INT_HASH || lt == TY_STR_INT_HASH)
+        widen = (vmask & ~4u) != 0;
+      else if (lt == TY_INT_STR_HASH || lt == TY_STR_STR_HASH)
+        widen = (vmask & ~1u) != 0;
+    }
+    if (!widen) continue;
+    comp_set_hash_want(c, val, TY_POLY_POLY_HASH);
+    changed = 1;
+    /* The slot may already hold the literal's old variant, and two hash
+       variants unify to a plain boxed value: move a typed-hash slot along
+       with its literal. A local is re-typed every round. */
+    TyRef slot = NULL;
+    if (hs.kind == 0) {
+      ClassInfo *ci = &c->classes[hs.cls];
+      int iv = comp_ivar_index(ci, hs.nm);
+      if (iv >= 0) slot = &ci->ivar_types[iv];
+    }
+    else if (hs.kind == 1) {
+      ClassInfo *ci = &c->classes[comp_cvar_owner(c, hs.cls, hs.nm)];
+      int cv = comp_cvar_index(ci, hs.nm);
+      if (cv >= 0) slot = &ci->cvar_types[cv];
+    }
+    else if (hs.kind == 2) {
+      const char *rn = comp_resolve_gvar(c, hs.nm + 1);
+      LocalVar *gv = rn ? comp_gvar(c, rn) : NULL;
+      if (gv) slot = &gv->type;
+    }
+    if (slot && ty_is_hash(*slot)) ty_ref_set(c, slot, TY_POLY_POLY_HASH);
   }
-  free(slots);
+  free(cands);
+  free(lits);
+  hks_free(&cand_keys);
+  hks_free(&sm);
   anh_free(&written);
   return changed;
 }

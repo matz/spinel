@@ -51816,6 +51816,16 @@ static int scg_qual_reaches(const NodeTable *nt, const int *parent, const ScgQua
   return scg_qual_reaches(nt, parent, q, scg_qual_super(nt, parent, q, g), og, seen);
 }
 
+/* Does a const_set of the program name `cname` by a literal? */
+static int scg_const_set_names(Compiler *c, const char *cname) {
+  const NodeTable *nt = c->nt;
+  for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *n = an >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (n && sp_streq(n, cname)) return 1;
+  }
+  return 0;
+}
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -51939,6 +51949,14 @@ int desugar_self_const_get(Compiler *c) {
       const char *cm = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
       if (r == 0 && of_object ? cm && sp_streq(cm, "Object")
           : r == 0 && (og < 0 || !scg_qual_reaches(nt, parent, &q, q.grp[m], og, seen))) continue;
+      /* (a const_set of the name, run on a class its text does not say --
+         a hook's `base.const_set(:LABEL, x)`: the class's own constant,
+         read by its path, which raises as the lookup would where it has
+         not run) */
+      if (r == 0 && dnode < 0 && q.qn[m] && scg_const_set_names(c, cname)) {
+        scg_add_def_body(nt, m, cname, id, 0, q.qn[m], mname);
+        continue;
+      }
       scg_add_def_body(nt, m, cname, id, dnode >= 0 ? 3 : 1, NULL, dnode >= 0 ? dname : mname);
     }
     if (dnode >= 0) {

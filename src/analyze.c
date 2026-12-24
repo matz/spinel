@@ -46356,6 +46356,67 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
   }
 }
 
+/* In a program that reads a Hash's default_proc, `Hash.new { |h, k| }` is
+   `(t = Hash.new; t.default_proc = proc { |h, k| }; t)`. A block compiled into the Hash takes a Hash of its
+   own storage only, so the Proc read back ran it with a new empty Hash where the call passed one of another
+   kind (`h.default_proc.call({a: 1}, 5)`) or any other object; a Proc set is the one read, with its own
+   parameters. (A block with a break of its own keeps the call: its break is the constructor's.) */
+static void desugar_hash_new_read_proc(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int reads = 0, n0 = nt->count;
+  for (int a = an_calls_named_first(c, "default_proc"); a >= 0 && !reads; a = an_calls_named_next(a)) {
+    int ac = 0;
+    nt_call_args(nt, a, &ac);
+    reads = ac == 0;
+  }
+  if (!reads) return;
+  /* an empty Hash passed to a Proc's call may be the one the block stores into, with keys of any class */
+  static const char *const runs[] = { "call", "()", "yield", "===", "[]", NULL };
+  int *rc, nrc = an_calls_named_any(c, runs, n0, &rc);
+  for (int q = 0; q < nrc; q++) {
+    int ac = 0; const int *av = nt_call_args(nt, rc[q], &ac);
+    if (ac < 1 || nt_kind(nt, av[0]) != NK_HashNode) continue;
+    int en = 0; nt_arr(nt, av[0], "elements", &en);
+    if (en == 0) comp_set_hash_want(c, av[0], TY_POLY_POLY_HASH);
+  }
+  free(rc);
+  static const char *const names[] = { "new", NULL };
+  int *calls, nc = an_calls_named_any(c, names, n0, &calls);
+  for (int q = 0; q < nc; q++) {
+    int id = calls[q];
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (nt_kind(nt, id) != NK_CallNode || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (const_recv_core_class(c, recv) != CORE_HASH) continue;
+    if (cplan_const_user(c, id, recv, 1).mi >= 0) continue;   /* the program's own Hash.new takes the block */
+    /* (a positional argument beside the block is the constructor's ArgumentError) */
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (ac > 1 || (ac == 1 && nt_kind(nt, av[0]) != NK_KeywordHashNode)) continue;
+    if (vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0) continue;
+    int base = nt->count;
+    char tn[64]; snprintf(tn, sizeof tn, "__hnp_%s", comp_node_tag(c, id));
+    int made = ast_call(nt, recv, "new", nt_ref(nt, id, "arguments"));
+    int pr = ast_call(nt, -1, "proc", -1);
+    nt_node_set_ref(nt, pr, "block", blk);
+    int seq[3] = { ast_lvar_write(nt, tn, made),
+                   ast_call_args(nt, ast_lvar_read(nt, tn), "default_proc=", &pr, 1), ast_lvar_read(nt, tn) };
+    int st = ast_stmts(nt, seq, 3);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", st);
+    comp_grow_node_arrays(c);
+    comp_set_hash_want(c, made, TY_POLY_POLY_HASH);   /* the table a Hash.new with a block is */
+    long long line = nt_int(nt, id, "node_line", 0);
+    nt_node_set_int(nt, made, "node_line", line);
+    nt_node_set_int(nt, pr, "node_line", line);
+    nt_node_set_int(nt, seq[1], "node_line", line);
+    /* (Kernel's and Hash's own, whatever a class of the program names so) */
+    nt_mark_builtin_call(nt, pr); nt_mark_builtin_call(nt, seq[1]);
+    comp_stamp_scope_from(c, base, id);
+    Scope *sc = comp_scope_of(c, id);
+    if (sc) scope_local_intern(sc, tn);
+  }
+  free(calls);
+}
+
 /* `recv.upcase(*a)` and the other case mappings: the receiver is taken once, ahead of the splat, which may
    rebind what it reads or change its String in place. Held in a local, the String is the receiver's own
    (the alias analysis shares it), so the splat's changes show and a rebinding does not. */
@@ -53997,6 +54058,7 @@ static void an_phase_desugar_register(Compiler *c) {
      raise NameError until its header runs, so presence must be known
      before moving a block expression across its receiver or arguments. */
   AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c, 0, c->nt->count));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
+  an_work_step(c, "desugar_hash_new_read_proc", desugar_hash_new_read_proc);   /* Hash.new { } where a default_proc is read */
   AN_STEP_V("desugar_case_splat_recv", desugar_case_splat_recv(c));   /* recv.upcase(*a): the receiver first */
   an_work_step(c, "build_node_class_map", comp_build_node_class_map);
 }

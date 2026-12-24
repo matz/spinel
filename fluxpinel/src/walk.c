@@ -2640,6 +2640,7 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
   return h;
 }
 
+static int fx_builtin_above(const char *cls, const char *name);
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder);
 
@@ -2774,6 +2775,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   }
   /* the [] that the program gives to Array itself has none above it */
   if (sk && sk->cls_id < 0 && !strcmp(name, "[]") && !strcmp(sk->name, "Array") && !m->owner->is_module)
+    return fx_super_missing(f->self, name, argc, argv, blk);
+  /* a method that the program gives to a builtin class is in the place of the builtin one, so a super goes on past
+     the class */
+  if (!m->single && !m->owner->is_module && m->owner->cls_id < FX_CLS_BASE && !m->owner->singleton &&
+      m->owner != L.object && !fx_super_has(f, name) && !fx_builtin_above(m->owner->name, name))
     return fx_super_missing(f->self, name, argc, argv, blk);
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
   /* an object of the program: the defaults of Object, which do not call

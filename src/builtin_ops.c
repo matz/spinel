@@ -2125,7 +2125,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "write",          0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "syswrite",       0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "seek",           1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_seek($r, $o0, 0)", TY_UNKNOWN },
-  { TY_IO, "seek",           2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_seek($r, $o0, $i1)", TY_UNKNOWN },
+  { TY_IO, "seek",           2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_seek($r, $o0, sp_io_whence($b1))", TY_UNKNOWN },
   { TY_IO, "seek",           0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "rewind",         0, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_rewind($r)", TY_UNKNOWN },
   { TY_IO, "to_i",           0,   0, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_fileno($r)", TY_UNKNOWN },

@@ -47281,6 +47281,20 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
                sp_streq(nm, "reverse") || sp_streq(nm, "rotate") || sp_streq(nm, "sort") || sp_streq(nm, "uniq") ||
                sp_streq(nm, "shuffle") || sp_streq(nm, "tap")) && nt_ref(nt, node, "arguments") < 0)
       psb_collect(c, nt_ref(nt, node, "receiver"), elems, s, depth + 1);
+    /* `v.then { |s| ... }`: what its literal block answers, its last value and each `next`'s */
+    if (nm && (sp_streq(nm, "then") || sp_streq(nm, "yield_self")) && nt_ref(nt, node, "arguments") < 0 &&
+        nt_kind(nt, nt_ref(nt, node, "block")) == NK_BlockNode && !an_user_defines_or_reads(c, nm)) {
+      int blk = nt_ref(nt, node, "block"), *jv = NULL, nj = 0, cap = 0;
+      psb_collect(c, nt_ref(nt, blk, "body"), elems, s, depth + 1);
+      if (block_jumps_d(nt, nt_ref(nt, blk, "body"), NK_NextNode, &jv, &nj, &cap, 0) < 0) { if (!elems && !s->spec) s->dyn = 1; }
+      for (int j = 0; j < nj; j++) {
+        int ja = nt_ref(nt, jv[j], "arguments"), jn = 0;
+        const int *jav = ja >= 0 ? nt_arr(nt, ja, "arguments", &jn) : NULL;
+        if (jn == 1) psb_collect(c, jav[0], elems, s, depth + 1);
+      }
+      free(jv);
+      return;
+    }
     /* a program method's answers: `def ident(v) = v` answers what its
        calls pass (`ident(:upcase)`); a call on a receiver that may be no
        program object's is followed on a guess (`opts[:as_json]` of a Hash

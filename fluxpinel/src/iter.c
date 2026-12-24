@@ -2171,6 +2171,7 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 static int fx_proc_arity(const FxBlock *b) {
   if (b->cfn == fx_method_value_step) return fx_method_value_arity((const FxMethodValue *)b->ctx);
   if (b->cfn == fx_hash_proc_step) return 1;
+  if (b->cfn == fx_native_block_step) return (int)sp_proc_arity((sp_Proc *)b->ctx);
   if (b->cfn == fx_curry_step || b->cfn == fx_compose_step) return -1;
   if (!b->node) return -2;   /* &:sym, as CRuby answers for a lambda from a Symbol */
   const pm_constant_id_list_t *locals;
@@ -2259,7 +2260,7 @@ static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
 static sp_RbVal fx_compose(sp_RbVal r, const char *name, sp_RbVal g, int lambda) {
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(g);
-  if (!fx_is_proc(g) && !fx_is_method_value(g) && !sp_poly_truthy(fx_respond_to(g, sp_box_sym(sp_sym_intern("call")), sp_box_bool(1))))
+  if (!fx_is_rt_proc(g) && !fx_is_method_value(g) && !sp_poly_truthy(fx_respond_to(g, sp_box_sym(sp_sym_intern("call")), sp_box_bool(1))))
     sp_raise_cls("TypeError", "callable object is expected");
   FxCompose *c = (FxCompose *)sp_gc_alloc(sizeof *c, NULL, fx_compose_scan);
   SP_GC_ROOT(c);   /* the Proc's allocation collects */
@@ -3033,6 +3034,7 @@ static sp_RbVal fx_params_list(const pm_parameters_node_t *ps) {
 static sp_RbVal fx_block_params(const FxBlock *b) {
   const pm_constant_id_list_t *locals;
   const pm_node_t *params, *body;
+  if (b->cfn == fx_native_block_step) return sp_box_poly_array(sp_proc_parameters((sp_Proc *)b->ctx));
   if (!b->node) return fx_params_list(NULL);
   fx_block_parts(b->node, &locals, &params, &body);
   if (params && PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE))

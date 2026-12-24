@@ -2299,6 +2299,39 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
     `LocalJumpError`: the call has no break scope. CRuby raises the same
     for the `break`. For the `return`, CRuby ends the method that made
     the Proc while that method runs.
+- **A Proc that the kernel made.** A method of the kernel answers a Proc
+  of its own, also inside an Array or a Hash. Such a Proc has no block
+  of the walker. `fx_proc_in` (`src/walk.c`) makes a Proc of Fluxpinel
+  for it at the place that uses it as a Proc:
+  - a method of Proc
+  - `&pr`
+  - a body of `define_method`
+  - `default_proc=`
+  - `trap`
+
+  The block of the new Proc calls the Proc of the kernel
+  (`fx_native_block_step`). When the Proc carried a block of the script
+  into the kernel, `fx_proc_in` answers the Proc of that block.
+  - Each use makes a Proc of its own. `==` takes it for the Proc of the
+    kernel, and `equal?` does not. A block of the script that comes
+    back from the kernel is not `==` to the Proc that the script
+    passed.
+  - `arity`, `lambda?` and `parameters` answer those of the Proc of the
+    kernel. `source_location` answers nil, `binding` raises, and the new
+    Proc is not frozen when the Proc of the kernel is.
+  - The Proc of the kernel does not get the block of a call
+    (`pr.call(v) { }`): its block parameter is nil.
+  - `instance_exec`, `instance_eval`, a method of `define_method` and
+    the block of `Class.new` or `Struct.new` run a Proc with another
+    self. The compiler marks a Proc that takes another self, and the
+    runtime binds it (`sp_ie_bind`). A Proc with no mark raises
+    `NotImplementedError`, also when its block reads no self. The
+    kernel of a program gives a mark only to a Proc that its own
+    `instance_exec` can reach, so most calls raise.
+  - A Proc with a mark takes an object of the kernel as its self. Any
+    other self raises `NotImplementedError`: an object or a class of
+    the script, and a value of a builtin class. The kernel does not
+    read the instance variables of such a self.
 
 ### 3.6.4 The state that both sides share
 

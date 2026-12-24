@@ -2777,7 +2777,16 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
 static const void *fx_time_fresh[16];
 static unsigned fx_time_fresh_n;
 
-static void fx_time_fresh_add(sp_RbVal t) { fx_time_fresh[fx_time_fresh_n++ % 16] = t.v.p; }
+static void fx_time_fresh_drop(sp_RbVal t) {
+  for (unsigned i = 0; i < 16; i++)
+    if (fx_time_fresh[i] == t.v.p) fx_time_fresh[i] = NULL;
+}
+
+/* (a copy that is gone can have had the address, with a hook that did not call super) */
+static void fx_time_fresh_add(sp_RbVal t) {
+  fx_time_fresh_drop(t);
+  fx_time_fresh[fx_time_fresh_n++ % 16] = t.v.p;
+}
 
 static void fx_time_copy_super(sp_RbVal self, sp_RbVal from) {
   unsigned i = 0;

@@ -31594,6 +31594,568 @@ static int dmo_computed_recv_split(Compiler *c, LowerCtx *lc, int i, int id, int
   }
   return 1;
 }
+/* ---- `T.define_singleton_method(:m, B.method(:x).unbind)`: a class method copied to another class ---- */
+
+/* The innermost class, module, `class << x`, def or block body around node id, or -1 */
+static int sco_around(NodeTable *nt, int id) {
+  const int *par = nt_parents(nt);
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode || nt_is_block_kind(k)) return p;
+  }
+  return -1;
+}
+/* The class or module whose methods of its own a body holds or a receiver takes: constant n's, or for self (or -1) the
+   class or module body `at` is; NULL where neither tells */
+static const char *sco_class_of(const NodeTable *nt, int n, int at) {
+  if (n >= 0 && nt_is_const_ref_kind(nt_kind(nt, n))) return nt_str(nt, n, "name");
+  if (n >= 0 && nt_kind(nt, n) != NK_SelfNode) return NULL;
+  return at >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, at)) ? class_def_name(nt, at) : NULL;
+}
+/* The nodes the plans below ask for, by name, so that a copy does not read the whole table: SX_CLASS the bodies of a
+   class or module and the constant writes, SX_METH the defs, aliases and definers of a method, SX_LOCAL the writes and
+   parameters of a local. `wild` holds the definers whose name no literal gives, `frz` the calls of freeze. Ids ascend in each list; a node a
+   rewrite reset is no longer of its kind, which the readers check. */
+enum { SX_CLASS, SX_METH, SX_LOCAL, SX_LISTS };
+typedef struct { char *name; int *ids, n, cap, next; } SxName;
+typedef struct { NodeTable *nt; SxName *v; int n, cap, *head, nhead; int *wild, nwild, wcap; int *frz, nfrz, fcap; } ScoIx;
+static unsigned sx_hash(const char *s, int list) {
+  unsigned h = 2166136261u + (unsigned)list;
+  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+  return h;
+}
+static const int *sx_ids(const ScoIx *x, int list, const char *name, int *n) {
+  *n = 0;
+  if (!name) return NULL;
+  for (int e = x->head[sx_hash(name, list) % (unsigned)x->nhead]; e >= 0; e = x->v[e].next)
+    if (x->v[e].name[0] == (char)('0' + list) && sp_streq(x->v[e].name + 1, name)) { *n = x->v[e].n; return x->v[e].ids; }
+  return NULL;
+}
+static void sx_add(ScoIx *x, int list, const char *name, int id) {
+  if (!name) return;
+  unsigned b = sx_hash(name, list) % (unsigned)x->nhead;
+  int e = x->head[b];
+  while (e >= 0 && !(x->v[e].name[0] == (char)('0' + list) && sp_streq(x->v[e].name + 1, name))) e = x->v[e].next;
+  if (e < 0) {
+    SP_VEC_ENSURE(x->v, x->cap, x->n + 1, 64);
+    e = x->n++;
+    size_t len = strlen(name);
+    x->v[e] = (SxName){ sp_xmalloc(len + 2), NULL, 0, 0, x->head[b] };
+    x->v[e].name[0] = (char)('0' + list);
+    memcpy(x->v[e].name + 1, name, len + 1);
+    x->head[b] = e;
+  }
+  SxName *m = &x->v[e];
+  if (m->n && m->ids[m->n - 1] == id) return;
+  SP_VEC_ENSURE(m->ids, m->cap, m->n + 1, 2);
+  m->ids[m->n++] = id;
+}
+static void sx_wild(ScoIx *x, int id) {
+  SP_VEC_ENSURE(x->wild, x->wcap, x->nwild + 1, 16);
+  x->wild[x->nwild++] = id;
+}
+static void sx_freeze(ScoIx *x, int id) {
+  SP_VEC_ENSURE(x->frz, x->fcap, x->nfrz + 1, 16);
+  x->frz[x->nfrz++] = id;
+}
+/* The method call id defines, hides or takes away methods by, through a send too (*base its first name's place), or NULL */
+static const char *sco_maker(const NodeTable *nt, int id, int *base) {
+  static const char *const makers[] = { "define_singleton_method", "define_method", "alias_method", "attr_accessor",
+    "attr_reader", "attr_writer", "attr", "private_class_method", "private", "protected", "undef_method",
+    "remove_method", "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators",
+    "delegate", "module_function", NULL };
+  const char *cn = nt_str(nt, id, "name");
+  int an; const int *av = nt_call_args(nt, id, &an);
+  *base = 0;
+  if (cn && is_send_family(cn) && an > 0) {
+    const char *sent = sym_or_str_literal(nt, av[0]);
+    if (sent) { cn = sent; *base = 1; }
+  }
+  for (int q = 0; cn && makers[q]; q++) if (sp_streq(cn, makers[q])) return cn;
+  return NULL;
+}
+static void sx_node(ScoIx *x, int id) {
+  const NodeTable *nt = x->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_lvar_write_kind(k) || nt_is_param_kind(k) || k == NK_LocalVariableTargetNode) { sx_add(x, SX_LOCAL, nt_str(nt, id, "name"), id); return; }
+  if (class_def_is_class(nt, id) || class_def_is_module(nt, id)) sx_add(x, SX_CLASS, class_def_name(nt, id), id);
+  sx_add(x, SX_CLASS, dmo_const_write_name(nt, id), id);
+  const char *lit = sym_or_str_literal(nt, id);
+  if ((lit && sp_streq(lit, "freeze")) || (k == NK_CallNode && nt_name_is(nt, id, SYM_FREEZE))) sx_freeze(x, id);
+  if (k == NK_DefNode) sx_add(x, SX_METH, nt_str(nt, id, "name"), id);
+  else if (k == NK_UndefNode) sx_wild(x, id);
+  else if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, id, "new_name");
+    if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode) sx_add(x, SX_METH, nt_str(nt, nn, "value"), id);
+    else sx_wild(x, id);
+  }
+  else if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    int base, an;
+    int text = cn && is_class_eval_text_name(cn) && nt_ref(nt, id, "block") < 0;
+    if (!text && !sco_maker(nt, id, &base)) return;
+    const int *av = nt_call_args(nt, id, &an);
+    if (text || an == base || !sym_or_str_literal(nt, av[base])) { sx_wild(x, id); return; }
+    for (int q = base; q < an; q++) sx_add(x, SX_METH, sym_or_str_literal(nt, av[q]), id);
+  }
+}
+static void sx_open(ScoIx *x, NodeTable *nt) {
+  memset(x, 0, sizeof *x);
+  x->nt = nt;
+  x->nhead = nt->count / 8 + 64;
+  x->head = sp_xmalloc(sizeof(int) * (size_t)x->nhead);
+  for (int i = 0; i < x->nhead; i++) x->head[i] = -1;
+  for (int id = 0; id < nt->count; id++) sx_node(x, id);
+}
+static void sx_close(ScoIx *x) {
+  for (int e = 0; e < x->n; e++) { free(x->v[e].name); free(x->v[e].ids); }
+  free(x->v); free(x->head); free(x->wild); free(x->frz);
+}
+/* Is name the one class (1) or module (2) of the program it spells: each body of the name in the same place, and no
+   constant write of it; 0 for another */
+static int sco_one_class(const ScoIx *x, const char *name) {
+  NodeTable *nt = x->nt;
+  int r = 0, at = -1, n;
+  const int *v = sx_ids(x, SX_CLASS, name, &n);
+  for (int i = 0; i < n; i++) {
+    int id = v[i];
+    const char *wn = dmo_const_write_name(nt, id);
+    if (wn && sp_streq(wn, name)) return 0;
+    if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
+    const char *cn = class_def_name(nt, id);
+    if (!cn || !sp_streq(cn, name)) continue;
+    int kind = class_def_is_class(nt, id) ? 1 : 2, up = sco_around(nt, id);
+    if (r && (r != kind || (up < 0) != (at < 0))) return 0;
+    if (up >= 0) {
+      const char *un = sco_class_of(nt, -1, up), *an = r ? sco_class_of(nt, -1, at) : un;
+      if (!un || !an || !sp_streq(un, an)) return 0;
+    }
+    r = kind; at = up;
+  }
+  return r;
+}
+/* The superclass constant's name of class k, NULL for none; *ok 0 where the bodies do not tell */
+static const char *sco_super(const ScoIx *x, const char *k, int *ok) {
+  const NodeTable *nt = x->nt;
+  const char *sup = NULL;
+  int n;
+  const int *v = sx_ids(x, SX_CLASS, k, &n);
+  for (int i = 0; i < n; i++) {
+    int id = v[i];
+    const char *cn = class_def_is_class(nt, id) ? class_def_name(nt, id) : NULL;
+    int sc = cn && sp_streq(cn, k) ? class_def_super(nt, id) : -1;
+    if (sc < 0) continue;
+    const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+    if (!sn || (sup && !sp_streq(sup, sn))) { *ok = 0; return NULL; }
+    sup = sn;
+  }
+  return sup;
+}
+/* Is class cls anc or one under it: 1, 0, or -1 where the bodies do not tell */
+static int sco_descends(const ScoIx *x, const char *cls, const char *anc) {
+  int ok = 1;
+  for (int d = 0; cls; d++) {
+    if (sp_streq(cls, anc)) return 1;
+    int n;
+    sx_ids(x, SX_CLASS, cls, &n);
+    if (!n) return 0;
+    if (d > 64 || sco_one_class(x, cls) != 1) return -1;
+    cls = sco_super(x, cls, &ok);
+    if (!ok) return -1;
+  }
+  return 0;
+}
+/* May node v, the name a definer gives, be x: a literal of the name, or no literal and no local that holds other
+   literals alone, by its writes or as the parameter of an `each` over literals */
+static int sco_name_may_be(const ScoIx *ix, int v, const char *x) {
+  NodeTable *nt = ix->nt;
+  const char *lit = sym_or_str_literal(nt, v);
+  if (lit) return sp_streq(lit, x);
+  const char *ln = nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+  if (!ln) return 1;
+  int seen = 0, ln_n;
+  const int *lv = sx_ids(ix, SX_LOCAL, ln, &ln_n);
+  for (int i = 0; i < ln_n; i++) {
+    int id = lv[i];
+    NodeKind k = nt_kind(nt, id);
+    if (!nt_is_lvar_write_kind(k) && !nt_is_param_kind(k) && k != NK_LocalVariableTargetNode) continue;
+    seen = 1;
+    if (k == NK_LocalVariableWriteNode) {
+      const char *wl = sym_or_str_literal(nt, nt_ref(nt, id, "value"));
+      if (!wl || sp_streq(wl, x)) return 1;
+      continue;
+    }
+    int blk = k == NK_RequiredParameterNode ? sco_around(nt, id) : -1;
+    int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_parents(nt)[blk] : -1;
+    int arr = call >= 0 && nt_name_is(nt, call, SYM_EACH) ? nt_ref(nt, call, "receiver") : -1, en = 0;
+    const int *ev = arr >= 0 && nt_kind(nt, arr) == NK_ArrayNode ? nt_arr(nt, arr, "elements", &en) : NULL;
+    if (!ev) return 1;
+    for (int q = 0; q < en; q++) {
+      const char *el = sym_or_str_literal(nt, ev[q]);
+      if (!el || sp_streq(el, x)) return 1;
+    }
+  }
+  return !seen;
+}
+/* Is node n's value never a class: a literal, an object `new` makes, or a local that holds those alone */
+static int sco_no_class(const ScoIx *x, int n, int depth) {
+  NodeTable *nt = x->nt;
+  if (n < 0 || depth > 8) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_simple_literal_kind(k) || k == NK_InterpolatedStringNode || k == NK_HashNode || k == NK_ArrayNode) return 1;
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, n, "receiver");
+    if (r >= 0 && (nt_name_is(nt, n, SYM_DUP) || nt_name_is(nt, n, SYM_CLONE))) return sco_no_class(x, r, depth + 1);
+    return r >= 0 && nt_name_is(nt, n, SYM_NEW) && nt_is_const_ref_kind(nt_kind(nt, r));
+  }
+  if (k != NK_LocalVariableReadNode) return 0;
+  int wn;
+  const int *w = sx_ids(x, SX_LOCAL, nt_str(nt, n, "name"), &wn);
+  for (int i = 0; i < wn; i++)
+    if (nt_kind(nt, w[i]) != NK_LocalVariableWriteNode || !sco_no_class(x, nt_ref(nt, w[i], "value"), depth + 1)) return 0;
+  return wn > 0;
+}
+/* May class t be frozen when call id runs? Not by a freeze of another class or of no class, or by one that stands in no
+   def or block on a later line. */
+static int sco_may_be_frozen(const ScoIx *x, const char *t, int id) {
+  NodeTable *nt = x->nt;
+  for (int i = 0; i < x->nfrz; i++) {
+    int f = x->frz[i], at = sco_around(nt, f);
+    NodeKind ak = at >= 0 ? nt_kind(nt, at) : NK_ProgramNode;
+    if ((at < 0 || nt_is_class_or_mod_kind(ak)) && nt_int(nt, f, "node_file", -1) == nt_int(nt, id, "node_file", -1) &&
+        nt_int(nt, f, "node_line", 0) > nt_int(nt, id, "node_line", 0)) continue;
+    if (sym_or_str_literal(nt, f)) return 1;
+    if (nt_kind(nt, f) != NK_CallNode) continue;
+    int r = nt_ref(nt, f, "receiver");
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && ak == NK_DefNode && nt_ref(nt, at, "receiver") < 0) {
+      int up = sco_around(nt, at);
+      const char *un = up >= 0 && nt_kind(nt, up) == NK_ClassNode ? class_def_name(nt, up) : NULL;
+      if (un && !is_builtin_class_name(un)) continue;   /* (an instance freezes itself) */
+      return 1;
+    }
+    const char *of = sco_class_of(nt, r, at);
+    if (!of || !sco_one_class(x, of)) return 1;
+    if (sp_streq(of, t)) return 1;
+  }
+  return 0;
+}
+/* Leave the freezes of no class out of the list, which each copy reads */
+static void sco_trim_freezes(ScoIx *x) {
+  int k = 0;
+  for (int i = 0; i < x->nfrz; i++)
+    if (nt_kind(x->nt, x->frz[i]) != NK_CallNode || !sco_no_class(x, nt_ref(x->nt, x->frz[i], "receiver"), 0)) x->frz[k++] = x->frz[i];
+  x->nfrz = k;
+}
+static int sco_has_super(NodeTable *nt, int s) {
+  int ch;
+  if (s >= 0 && nt_is_super_kind(nt_kind(nt, s))) return 1;
+  for (NtChildIter it = nt_children(nt, s); nt_child_next(nt, &it, &ch); ) if (sco_has_super(nt, ch)) return 1;
+  return 0;
+}
+/* The defs of class method x that k has of its own (the last in def[0], def[1] 1 where one calls super), leaving out
+   call `self_id`; -1 where another form may define, hide or take away one */
+static int sco_own_defs(const ScoIx *ix, const char *k, const char *x, int self_id, int *def) {
+  NodeTable *nt = ix->nt;
+  int n = 0, mn;
+  const int *mv = sx_ids(ix, SX_METH, x, &mn);
+  for (int i = 0; i < mn + ix->nwild; i++) {
+    int id = i < mn ? mv[i] : ix->wild[i - mn];
+    NodeKind nk = nt_kind(nt, id);
+    if (id == self_id || (nk != NK_DefNode && nk != NK_CallNode && nk != NK_AliasMethodNode && nk != NK_UndefNode)) continue;
+    int at = sco_around(nt, id);
+    int sing = at >= 0 && nt_kind(nt, at) == NK_SingletonClassNode;
+    const char *of = sing ? sco_class_of(nt, nt_ref(nt, at, "expression"), sco_around(nt, at)) : NULL;
+    if (nk == NK_DefNode) {
+      const char *dn = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!dn || !sp_streq(dn, x)) continue;
+      if (recv >= 0) of = sco_class_of(nt, recv, at);
+      else if (!sing) {
+        /* (a module's, which an extend may bring) */
+        if (at >= 0 && nt_kind(nt, at) == NK_ClassNode) continue;
+        return -1;
+      }
+      if (!of) return -1;
+      if (sp_streq(of, k)) { n++; def[0] = id; def[1] |= sco_has_super(nt, id); }
+      continue;
+    }
+    if (nk == NK_AliasMethodNode || nk == NK_UndefNode) {
+      if (at >= 0 && nt_kind(nt, at) == NK_ClassNode) continue;
+      if (sing && of && !sp_streq(of, k)) continue;
+      int nn = nk == NK_AliasMethodNode ? nt_ref(nt, id, "new_name") : -1;
+      const char *an = nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL;
+      if (!an || sp_streq(an, x)) return -1;
+      continue;
+    }
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    if (is_class_eval_text_name(cn) && nt_ref(nt, id, "block") < 0) return -1;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    int base = 0;
+    cn = sco_maker(nt, id, &base);
+    if (!cn) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    int on_self = sp_streq(cn, "define_singleton_method") || sp_streq(cn, "private_class_method");
+    const char *t = recv >= 0 || on_self ? sco_class_of(nt, recv, at) : of;
+    if (t && !sp_streq(t, k)) continue;
+    if (!on_self && recv < 0 && at >= 0 && nt_kind(nt, at) == NK_ClassNode) continue;   /* (an instance method) */
+    if (an == base) { if (sing || sp_streq(cn, "module_function")) return -1; continue; }
+    for (int q = base; q < an; q++)
+      if (q == base ? sco_name_may_be(ix, av[q], x) : sym_or_str_literal(nt, av[q]) && sp_streq(sym_or_str_literal(nt, av[q]), x)) return -1;
+  }
+  return n;
+}
+/* Would def body node s read otherwise in another class's singleton body: a super, a class variable, __method__, or a
+   constant a class or module body defines */
+static int sco_unmovable(const ScoIx *x, int s) {
+  NodeTable *nt = x->nt;
+  if (s < 0) return 0;
+  NodeKind k = nt_kind(nt, s);
+  if (nt_is_super_kind(k) || k == NK_ClassVariableReadNode || k == NK_ClassVariableWriteNode ||
+      k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode ||
+      k == NK_ClassVariableTargetNode) return 1;
+  const char *cn = k == NK_CallNode ? nt_str(nt, s, "name") : sym_or_str_literal(nt, s);
+  if (cn && sp_streq(cn, "__method__")) return 1;
+  if (k == NK_ConstantReadNode) {
+    int n;
+    const int *v = sx_ids(x, SX_CLASS, nt_str(nt, s, "name"), &n);
+    for (int i = 0; i < n; i++) if (sco_around(nt, v[i]) >= 0) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, s); nt_child_next(nt, &it, &ch); ) if (sco_unmovable(x, ch)) return 1;
+  return 0;
+}
+/* A read of a local that one statement of body before i writes, and nothing else does: the value written, *held 1;
+   any other node: itself */
+static int sco_held(const ScoIx *x, int body, int i, int v, int *held) {
+  NodeTable *nt = x->nt;
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode || nt_int(nt, v, "depth", 0) != 0 || body < 0) return v;
+  const char *ln = nt_str(nt, v, "name");
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  int wn;
+  sx_ids(x, SX_LOCAL, ln, &wn);
+  if (!ln || (wn != 1 && dmp_local_writes(nt, body, 0, ln) != 1)) return v;
+  for (int j = 0; j < i && j < bn; j++)
+    if (nt_kind(nt, bv[j]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, bv[j], "name"), ln)) {
+      *held = 1;
+      return nt_ref(nt, bv[j], "value");
+    }
+  return v;
+}
+enum { SCO_NONE, SCO_ALIAS, SCO_COPY, SCO_TYPE_ERROR };
+typedef struct { const char *m, *x; int def[2]; } ScoCopy;
+/* What call id, `T.define_singleton_method(:m, B.method(:x))` or with `.unbind`, does (statement i of body, or -1), in
+   class or module body `at`. CRuby binds x where T is the class that owns x or one below it, and raises TypeError where
+   it is not. `elem` is the literal a block's parameter `pn` stands for. */
+static int sco_plan(const ScoIx *ix, int id, int body, int i, int at, const char *pn, int elem, ScoCopy *o) {
+  NodeTable *nt = ix->nt;
+  const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!cn || !sp_streq(cn, "define_singleton_method") || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) return SCO_NONE;
+  int an, sn, hn = 0, hv = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (an != 2) return SCO_NONE;
+#define SCO_LIT(v, h) sym_or_str_literal(nt, pn && nt_kind(nt, v) == NK_LocalVariableReadNode && nt_str(nt, v, "name") && \
+                                         sp_streq(nt_str(nt, v, "name"), pn) ? elem : sco_held(ix, body, i, v, h))
+  const char *t = sco_class_of(nt, nt_ref(nt, id, "receiver"), at);
+  int src = sco_held(ix, body, i, av[1], &hv);
+  o->m = SCO_LIT(av[0], &hn);
+  if (!t || src < 0 || nt_kind(nt, src) != NK_CallNode) return SCO_NONE;
+  if (sp_streq(nt_str(nt, src, "name"), "unbind") && !nt_safe_nav(nt, src) && nt_ref(nt, src, "arguments") < 0 && nt_ref(nt, src, "receiver") >= 0)
+    src = sco_held(ix, body, i, nt_ref(nt, src, "receiver"), &hv);
+  const char *sm = src >= 0 && nt_kind(nt, src) == NK_CallNode ? nt_str(nt, src, "name") : NULL;
+  const int *sv = sm ? nt_call_args(nt, src, &sn) : NULL;
+  if (!sm || !(sp_streq(sm, "method") || sp_streq(sm, "public_method")) || nt_safe_nav(nt, src) || !sv || sn != 1 ||
+      nt_ref(nt, src, "block") >= 0) return SCO_NONE;
+  const char *b = sco_class_of(nt, nt_ref(nt, src, "receiver"), at);
+  o->x = SCO_LIT(sv[0], &hn);
+#undef SCO_LIT
+  int tk = sco_one_class(ix, t);
+  if (!b || !o->x || !tk || is_builtin_class_name(t)) return SCO_NONE;
+  /* the class above b that owns x */
+  const char *own = b;
+  int ok = 1, n = 0;
+  for (int d = 0; own; d++) {
+    if (d > 64 || !sco_one_class(ix, own) || is_builtin_class_name(own)) return SCO_NONE;
+    o->def[0] = -1; o->def[1] = 0;
+    n = sco_own_defs(ix, own, o->x, id, o->def);
+    if (n < 0) return SCO_NONE;
+    if (n) break;
+    own = sco_super(ix, own, &ok);
+  }
+  if (!own || !ok || (hv && n > 1)) return SCO_NONE;
+  int under = sp_streq(t, own) ? 1 : tk == 2 || sco_one_class(ix, own) == 2 ? 0 : sco_descends(ix, t, own);
+  if (under < 0) return SCO_NONE;
+  if (!under) return SCO_TYPE_ERROR;
+  /* (a super in it goes on above t, which has x from own: not what an alias does) */
+  if (!o->m || (o->def[1] && !sp_streq(t, own)) || sco_may_be_frozen(ix, t, id)) return SCO_NONE;
+  for (const char *k = t; k && !sp_streq(k, own); k = sco_super(ix, k, &ok)) {
+    int d[2] = { -1, 0 }, kn = sco_own_defs(ix, k, o->x, id, d);
+    if (kn < 0 || !sco_one_class(ix, k)) return SCO_NONE;
+    if (kn) return n == 1 && !sco_unmovable(ix, o->def[0]) ? SCO_COPY : SCO_NONE;
+  }
+  return ok ? SCO_ALIAS : SCO_NONE;
+}
+/* Take the subtree at n, which nothing holds any more, out of the program: the passes read the table whole */
+static void sco_drop(NodeTable *nt, int n) {
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) sco_drop(nt, ch);
+  nt_node_reset(nt, n, "NilNode");
+}
+/* `class << T; alias m x; end`, or with a copy of x's def named m for its body */
+static int sco_sclass(Compiler *c, int id, int plan, const ScoCopy *o) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int made = nt->count;
+  const char *m = nt_name_hold(nt, o->m), *x = nt_name_hold(nt, o->x);
+  SnipFrame sf = { NULL, 0, 1, NULL, nt_int(nt, id, "node_line", 1), (int)nt_int(nt, id, "node_file", -1) };
+  NodeTable *tmp = sp_parse_snippet_in("class << self\n  alias __sco_m __sco_x\nend\n", &sf);
+  if (!tmp) return -1;
+  int sn = 0, st = nt_ref(tmp, tmp->root_id, "statements");
+  const int *ss = st >= 0 ? nt_arr(tmp, st, "body", &sn) : NULL;
+  int r = sn == 1 ? comp_import_subtree(c, tmp, ss[0]) : -1;
+  nt_free(tmp);
+  if (r < 0) return -1;
+  int recv = nt_ref(nt, id, "receiver"), body = nt_ref(nt, r, "body"), bn = 0;
+  if (recv >= 0) nt_node_set_ref(nt, r, "expression", nt_clone_subtree(nt, recv));
+  const int *bv = nt_arr(nt, body, "body", &bn);
+  if (bn != 1) return -1;
+  if (plan == SCO_ALIAS) {
+    int al = bv[0];
+    nt_node_set_str(nt, nt_ref(nt, al, "new_name"), "value", m);
+    nt_node_set_str(nt, nt_ref(nt, al, "old_name"), "value", x);
+  } else {
+    int d = nt_clone_subtree(nt, o->def[0]);
+    if (d < 0) return -1;
+    sco_drop(nt, nt_arr(nt, body, "body", &bn)[0]);
+    nt_node_set_str(nt, d, "name", m);
+    nt_node_set_ref(nt, d, "receiver", -1);
+    nt_node_set_arr(nt, body, "body", &d, 1);
+  }
+  for (int k = made; k < nt->count; k++) nt_pass_flag_set(nt, k, NT_PF_NODE_IN_PLACE);   /* runs where the call stood */
+  return r;
+}
+/* Statement i of body gives way to the statements put[0..n), and stays after them where `keep` */
+static void sco_put(NodeTable *nt, int body, int i, const int *put, int n, int keep) {
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 1)), k = 0;
+  for (int j = 0; j < bn; j++) {
+    for (int q = 0; j == i && q < n; q++) nb[k++] = put[q];
+    if (j != i || keep) nb[k++] = bv[j];
+  }
+  nt_node_set_arr(nt, body, "body", nb, k);
+  free(nb);
+}
+/* The call of statement s whose value the statement uses first: s, the value of its write, or the first argument of its
+   p, puts or print */
+static int sco_first_call(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_LocalVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_ConstantWriteNode) return nt_ref(nt, s, "value");
+  if (k != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) return s;
+  const char *nm = nt_str(nt, s, "name");
+  int an; const int *av = nt_call_args(nt, s, &an);
+  return nm && an > 0 && (sp_streq(nm, "p") || sp_streq(nm, "puts") || sp_streq(nm, "print")) ? av[0] : s;
+}
+/* `[:a, :b].each { |n| T.define_singleton_method(n, B.method(n)) }`: the call once for each literal */
+static int sco_each(Compiler *c, ScoIx *x, int body, int i, int s, int at) {
+  NodeTable *nt = x->nt;
+  int arr = nt_ref(nt, s, "receiver"), blk = nt_ref(nt, s, "block");
+  if (!nt_name_is(nt, s, SYM_EACH) || arr < 0 || nt_kind(nt, arr) != NK_ArrayNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bb = nt_ref(nt, blk, "body"), bp = nt_ref(nt, blk, "parameters"), en = 0, sn = 0, rn = 0;
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  const int *rv = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  const int *ev = nt_arr(nt, arr, "elements", &en);
+  const int *sv = bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &sn) : NULL;
+  if (rn != 1 || sn != 1 || en < 1 || en > 64 || nt_kind(nt, rv[0]) != NK_RequiredParameterNode) return 0;
+  const char *pn = nt_str(nt, rv[0], "name");
+  int put[64], call = sv[0];
+  ScoCopy o[64]; int plan[64];
+  for (int k = 0; k < en; k++) {
+    if (!sym_or_str_literal(nt, ev[k])) return 0;
+    plan[k] = sco_plan(x, call, -1, 0, at, pn, ev[k], &o[k]);
+    if (plan[k] != SCO_ALIAS && plan[k] != SCO_COPY) return 0;
+  }
+  int made = nt->count;
+  for (int k = 0; k < en; k++) if ((put[k] = sco_sclass(c, call, plan[k], &o[k])) < 0) return 0;
+  sco_put(nt, body, i, put, en, 0);
+  sco_drop(nt, s);
+  for (int k = made; k < nt->count; k++) sx_node(x, k);
+  return en;
+}
+static void sco_body(Compiler *c, ScoIx *x, int body, int at) {
+  NodeTable *nt = x->nt;
+  if (body < 0) return;
+  if (nt_kind(nt, body) == NK_ElseNode) body = nt_ref(nt, body, "statements");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return;
+  int bn = 0;
+  nt_arr(nt, body, "body", &bn);
+  for (int i = 0; i < bn; i++) {
+    int s = nt_arr(nt, body, "body", &bn)[i];
+    NodeKind k = nt_kind(nt, s);
+    if (nt_is_class_or_mod_kind(k)) { sco_body(c, x, nt_ref(nt, s, "body"), s); continue; }
+    if (k == NK_IfNode || k == NK_UnlessNode) {
+      sco_body(c, x, nt_ref(nt, s, "statements"), at);
+      sco_body(c, x, nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause"), at);
+      continue;
+    }
+    if (k == NK_BeginNode) { sco_body(c, x, nt_ref(nt, s, "statements"), at); continue; }
+    if (k == NK_CallNode && nt_ref(nt, s, "block") >= 0) {
+      int n = sco_each(c, x, body, i, s, at);
+      if (n) { i += n - 1; nt_arr(nt, body, "body", &bn); }
+      continue;
+    }
+    int id = sco_first_call(nt, s);
+    ScoCopy o;
+    int plan = id >= 0 ? sco_plan(x, id, body, i, at, NULL, -1, &o) : SCO_NONE;
+    if (plan != SCO_ALIAS && plan != SCO_COPY) continue;
+    const char *m = nt_name_hold(nt, o.m);
+    int made = nt->count, put = sco_sclass(c, id, plan, &o);
+    if (put < 0) continue;
+    /* (the call's value, the name, where the statement or the body's end reads it) */
+    int keep = id != s || i == bn - 1;
+    sco_put(nt, body, i, &put, 1, keep);
+    int line = (int)nt_int(nt, id, "node_line", 0);
+    sco_drop(nt, id);
+    if (keep) { nt_node_reset(nt, id, "SymbolNode"); nt_node_set_str(nt, id, "value", m); nt_node_set_int(nt, id, "node_line", line); i++; }
+    for (int q = made; q < nt->count; q++) sx_node(x, q);
+    nt_arr(nt, body, "body", &bn);
+  }
+}
+static int sco_is_definer(const NodeTable *nt, int id) {
+  const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return cn && sp_streq(cn, "define_singleton_method");
+}
+/* The calls that bind to a class not under the owner raise */
+static void sco_type_errors(ScoIx *x) {
+  NodeTable *nt = x->nt;
+  for (int id = 0, n0 = nt->count; id < n0; id++) {
+    ScoCopy o;
+    int at = nt_kind(nt, id) == NK_CallNode && sco_is_definer(nt, id) ? sco_around(nt, id) : -1;
+    if (nt_kind(nt, id) != NK_CallNode || sco_plan(x, id, -1, 0, at, NULL, -1, &o) != SCO_TYPE_ERROR) continue;
+    sco_drop(nt, nt_ref(nt, id, "arguments"));
+    int ea[2] = { ast_const_read(nt, "TypeError"), ast_str(nt, "can't bind singleton method to a different class") };
+    int rz = ast_call_args(nt, -1, "raise", ea, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, &rz, 1));
+  }
+}
+/* T.define_singleton_method(:m, B.method(:x).unbind), T and B classes of the program: T takes B's class method x under
+   the name m where T is under the class that owns x, and the call raises TypeError where it is not. No Method held at
+   run time can define a method, so the call defined nothing. */
+void desugar_singleton_method_copy(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) any |= sco_is_definer(nt, id) && nt_ref(nt, id, "arguments") >= 0;
+  if (!any || an_user_defines_method(c, "define_singleton_method") || an_user_defines_method(c, "method") ||
+      an_user_defines_method(c, "public_method") || an_user_defines_method(c, "unbind")) return;
+  ScoIx x;
+  sx_open(&x, nt);
+  sco_trim_freezes(&x);
+  sco_type_errors(&x);
+  sco_body(c, &x, nt_ref(nt, nt->root_id, "statements"), -1);
+  sco_type_errors(&x);   /* (of a method a copy above defines) */
+  sx_close(&x);
+  comp_grow_node_arrays(c);
+}
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` in a class,
    module or `class << self` body, where <proc> is a Proc literal or a body
    local assigned one once, earlier in the body -> `define_method(:m) { }`

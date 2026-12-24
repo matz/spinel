@@ -789,7 +789,7 @@ int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *arg
   return ctor_arm_incompat_as(c, is, L, argv, 0);
 }
 /* The layout from the call's nodes can upcast. For hoisted boxes the
-   checked pointer unbox also accepts descendants (sp_poly_unbox_cls_slow).
+   checked pointer unbox also accepts descendants (sp_class_tab_unbox).
    A value object instead needs its own layout. */
 static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast) {
   for (int j = 0; is && argv && j < is->nparams; j++) {

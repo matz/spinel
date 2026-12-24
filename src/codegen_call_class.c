@@ -26,6 +26,13 @@ void emit_builtin_class_value(Compiler *c, const char *name, Buf *b) {
   else buf_printf(b, "((sp_Class){%d, SPL(\"%s\")})", builtin_class_val_id(name), name);
 }
 
+/* The same, as the initializer of an sp_Class in static data. */
+void emit_builtin_class_init(Compiler *c, const char *name, Buf *b) {
+  int k = cv_builtin_class_index(c, name);
+  if (k >= 0) buf_printf(b, "{%d}", k);
+  else buf_printf(b, "{%d, SPL(\"%s\")}", builtin_class_val_id(name), name);
+}
+
 /* The class value the builtin chain answers (a superclass), its C written
    as fmt: named as emit_builtin_class_value names a class, through the
    generated sp_cls_canon when the program reopens a builtin, so a reopened

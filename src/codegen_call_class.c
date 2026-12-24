@@ -1569,9 +1569,11 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
       int ans = rto.ans;
       int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-      /* (a String slot that may hold nil holds it as NULL, as an object's) */
-      int nil_str = ans >= 0 && !rto.nil_obj && recv >= 0 && nil_prog &&
-                    (ty_is_string(rt)) && repr_of(c, recv).may_nil;
+      /* (a String slot that may hold nil holds it as NULL, as an object's,
+         and so does a MatchData slot) */
+      int nil_str = ans >= 0 && !rto.nil_obj && recv >= 0 &&
+                    ((nil_prog && ty_is_string(rt) && repr_of(c, recv).may_nil) ||
+                     cplan_matchdata_may_be_nil(c, recv, rt));
       if (ans >= 0 && (rto.nil_obj || nil_str)) {
         /* (nil's answer is the include_all, read after the receiver) */
         if (nil_too == 2) {

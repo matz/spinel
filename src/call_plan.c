@@ -35498,6 +35498,28 @@ int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, con
   return r >= 0 ? r : nil_answers_name(qm) || sp_streq(qm, "rationalize");
 }
 
+/* Does recv read a MatchData slot that may hold nil? Not where nil answers
+   by a respond_to_missing? of the program's on NilClass, Kernel or the top
+   level, which the static answer does not read. */
+int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt) {
+  if (rt != TY_MATCHDATA || !node_may_be_null_nil(c, recv)) return 0;
+  int k = comp_builtin_class_named(c, "NilClass");
+  mtab_enter(c);   /* (the plan's own read: a respond_to_missing? of nil's) */
+  int hook = k >= 0 && comp_method_in_class(c, k, "respond_to_missing?") >= 0;
+  mtab_leave(c);
+  if (hook) return 0;
+  /* (Kernel's def is filed with the top level's) */
+  return call_target(c, -1, -1, "respond_to_missing?", CT_TOP, NULL) < 0;
+}
+/* Does a module prepended to NilClass give the name? A guarded call of it on
+   a nil MatchData slot does not reach it, and the branch would not build. */
+static int cplan_nil_prepends(Compiler *c, const char *name) {
+  int k = comp_builtin_class_named(c, "NilClass");
+  mtab_enter(c);   /* (the plan's own read: the copy the table holds) */
+  int mi = k >= 0 ? comp_method_in_class(c, k, name) : -1;
+  mtab_leave(c);
+  return mi >= 0 && c->scopes[mi].is_prepend_copy;
+}
 int cplan_static_respond_to_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
@@ -35522,6 +35544,9 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && nil_prog &&
       (((ty_is_string(rt)) && repr_of(c, recv).may_nil) ||
        ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv))))
+    return -1;
+  if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && cplan_matchdata_may_be_nil(c, recv, rt) &&
+      !cplan_nil_prepends(c, qm))
     return -1;
   return rto.ans;
 }

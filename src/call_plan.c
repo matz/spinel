@@ -24373,8 +24373,16 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
         continue;
       }
-      if (!kw_pos || has_splat_arg || !c->classes[k].instantiated) continue;
+      if (has_splat_arg || !c->classes[k].instantiated) continue;
       TyKind mret = TY_UNKNOWN;
+      if (!kw_pos) {
+        TyKind held = atmp_ty[pos_argc];
+        atmp_ty[pos_argc] = TY_SYM_POLY_HASH;   /* the keywords as one Hash */
+        int nmi = poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL);
+        atmp_ty[pos_argc] = held;
+        if (nmi >= 0) cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));
+        continue;
+      }
       if (!kw_ds) {
         if (poly_native_arm_fits(c, k, name, argc, argv, atmp_ty, NULL, &mret, NULL) < 0) continue;
         cpoly_add(p, &cap, PA_NATIVE, k, -1, mret, cpoly_native_conv(mret, ret, is_setter_val));

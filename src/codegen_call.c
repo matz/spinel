@@ -19532,9 +19532,7 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
   const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
   int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(c->nt, recv, "receiver") : -1;
   TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
-  /* (a Struct's or Data's size is generated, no method of the class's) */
   return ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
-         !c->classes[ty_object_class(it)].is_struct &&
          !class_answers_size(c, id, ty_object_class(it));
 }
 /* A blockless call on a String Range, or on a Range of the program's

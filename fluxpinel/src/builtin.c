@@ -925,6 +925,8 @@ static int fx_builtin_responds(sp_RbVal r, const char *name) {
   const char *fam, *var;
   fx_kind_of(r, &fam, &var);
   if (!fam) return 0;
+  /* one family for each exception: its rows hold StopIteration's result, KeyError's key */
+  if (!strcmp(fam, "exception") && (fx_rs_exc_responds(r, name) || fx_rs_exc_listed(r))) return fx_rs_exc_responds(r, name);
   int n;
   const FxBop **rows = fx_bop_rows(name, &n);
   for (int i = 0; i < n; i++)

@@ -279,6 +279,31 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
   return b && fx_rs_instance(b->name, mn);
 }
 
+/* Whether the methods of the class of the exception r are known: a class of
+   the program, or a builtin one with a row (or one of Errno or Encoding: fx_rs_exc_responds).
+   Another builtin one, as Socket::ResolutionError, can have more of its own. */
+static int fx_rs_exc_listed(sp_RbVal r) {
+  const FxClass *k = fx_class_of(r);
+  while (k && k->cls_id >= 0) k = k->super;
+  return !k || fx_rs_has_row(k->name) || !strncmp(k->name, "Errno::", 7) || !strncmp(k->name, "Encoding::", 10);
+}
+
+/* Whether the exception r has the public method mn from a builtin class: the
+   nearest one with a row (SystemCallError for Errno::ENOENT). */
+static int fx_rs_exc_responds(sp_RbVal r, const char *mn) {
+  /* the two of Encoding with fields have no row */
+  static const char *const both[] = { "destination_encoding", "destination_encoding_name", "source_encoding",
+                                      "source_encoding_name", NULL };
+  static const char *const invalid[] = { "error_bytes", "incomplete_input?", "readagain_bytes", NULL };
+  const int undef = fx_exc_is(r, "Encoding::UndefinedConversionError");
+  if (undef || fx_exc_is(r, "Encoding::InvalidByteSequenceError")) {
+    if (fx_rs_in(both, mn) || (undef ? !strcmp(mn, "error_char") : fx_rs_in(invalid, mn))) return 1;
+  }
+  for (const FxClass *k = fx_class_of(r); k; k = k->super)
+    if (k->cls_id < 0 && fx_rs_has_row(k->name)) return fx_rs_instance(k->name, mn);
+  return 0;
+}
+
 /* Whether CRuby has the class Errno::name, on any system. */
 static int fx_rs_errno_name(const char *name) { return fx_rs_in(fx_rs_errno_names, name); }
 

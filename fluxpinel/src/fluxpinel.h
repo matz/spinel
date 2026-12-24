@@ -887,6 +887,8 @@ static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton)
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_has_row(const char *name);
 static int fx_rs_instance(const char *cls, const char *mn);
+static int fx_rs_exc_responds(sp_RbVal r, const char *mn);
+static int fx_rs_exc_listed(sp_RbVal r);
 static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_private(const char *cls, const char *mn);
 static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit);
@@ -971,6 +973,7 @@ static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
 static int fx_singleton_frozen(sp_RbVal v);
 static int fx_is_regexp(sp_RbVal v);   /* re.c */
+static int fx_exc_is(sp_RbVal v, const char *name);   /* exc.c */
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

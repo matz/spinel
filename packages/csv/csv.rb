@@ -1228,15 +1228,62 @@ class CSV
   DateTimeMatcher =
     /\A(?:(\w+,?\s+)?\w+\s+\d{1,2}\s+\d{1,2}:\d{1,2}:\d{1,2},?\s+\d{2,4}|\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?(?:[+-]\d{2}(?::\d{2})|Z)?)?)?)\z/
 
+  # What the converters below run. They stand apart from CSV's own methods, as
+  # the Hash is built when the file loads: a call of a method of CSV there
+  # would make a program that only requires csv carry all of it.
+  module FieldConversion # :nodoc:
+    # what Integer() or Float() accepts (" 7", "0x10", "1_000"), or the field
+    def self.to_integer(f) # :nodoc:
+      i = Integer(f, exception: false)
+      i.nil? ? f : i
+    end
+
+    def self.to_float(f) # :nodoc:
+      x = Float(f, exception: false)
+      x.nil? ? f : x
+    end
+
+    def self.to_date(f) # :nodoc:
+      return f unless f.is_a?(String) && f.match?(DateMatcher)
+      if defined?(Date) && defined?(Date::GREGORIAN)
+        begin
+          Date.parse(f)
+        rescue ArgumentError
+          f
+        end
+      else
+        raise NotImplementedError, 'the :date converter needs `require "date"` in Spinel\'s csv'
+      end
+    end
+
+    def self.to_date_time(f) # :nodoc:
+      return f unless f.is_a?(String) && f.match?(DateTimeMatcher)
+      if defined?(DateTime) && defined?(Date::GREGORIAN)
+        begin
+          DateTime.parse(f)
+        rescue ArgumentError
+          f
+        end
+      else
+        raise NotImplementedError, 'the :date_time converter needs `require "date"` in Spinel\'s csv'
+      end
+    end
+
+    def self.to_time(f) # :nodoc:
+      return f unless f.is_a?(String) && f.match?(DateTimeMatcher)
+      raise NotImplementedError, "the :time converter is not supported in Spinel's csv"
+    end
+  end
+
   # The converters by name. A program can add its own, a lambda or an Array of
   # names; the reader looks a name up here.
   Converters = {
-    integer: ->(f) { CSV.to_integer(f) },
-    float: ->(f) { CSV.to_float(f) },
+    integer: ->(f) { FieldConversion.to_integer(f) },
+    float: ->(f) { FieldConversion.to_float(f) },
     numeric: [:integer, :float],
-    date: ->(f) { CSV.to_date(f) },
-    date_time: ->(f) { CSV.to_date_time(f) },
-    time: ->(f) { CSV.to_time(f) },
+    date: ->(f) { FieldConversion.to_date(f) },
+    date_time: ->(f) { FieldConversion.to_date_time(f) },
+    time: ->(f) { FieldConversion.to_time(f) },
     all: [:date_time, :numeric]
   }
 
@@ -1245,48 +1292,6 @@ class CSV
     symbol: ->(h) { h.downcase.gsub(/[^\s\w]+/, "").strip.gsub(/\s+/, "_").to_sym },
     symbol_raw: ->(h) { h.to_sym }
   }
-
-  # What Integer() or Float() accepts (" 7", "0x10", "1_000"), or the field.
-  def self.to_integer(f) # :nodoc:
-    i = Integer(f, exception: false)
-    i.nil? ? f : i
-  end
-
-  def self.to_float(f) # :nodoc:
-    x = Float(f, exception: false)
-    x.nil? ? f : x
-  end
-
-  def self.to_date(f) # :nodoc:
-    return f unless f.is_a?(String) && f.match?(DateMatcher)
-    if defined?(Date) && defined?(Date::GREGORIAN)
-      begin
-        Date.parse(f)
-      rescue ArgumentError
-        f
-      end
-    else
-      raise NotImplementedError, 'the :date converter needs `require "date"` in Spinel\'s csv'
-    end
-  end
-
-  def self.to_date_time(f) # :nodoc:
-    return f unless f.is_a?(String) && f.match?(DateTimeMatcher)
-    if defined?(DateTime) && defined?(Date::GREGORIAN)
-      begin
-        DateTime.parse(f)
-      rescue ArgumentError
-        f
-      end
-    else
-      raise NotImplementedError, 'the :date_time converter needs `require "date"` in Spinel\'s csv'
-    end
-  end
-
-  def self.to_time(f) # :nodoc:
-    return f unless f.is_a?(String) && f.match?(DateTimeMatcher)
-    raise NotImplementedError, "the :time converter is not supported in Spinel's csv"
-  end
 
   # The converters a reader was given, in order: names, lambdas, or an Array
   # of either. Each field goes through them until one answers a non-String.
@@ -1369,9 +1374,9 @@ class CSV
         return field if field.nil? && @for_headers
         kind = @kinds[k]
         if kind == :integer
-          field = CSV.to_integer(field) unless field.nil?
+          field = FieldConversion.to_integer(field) unless field.nil?
         elsif kind == :float
-          field = CSV.to_float(field) unless field.nil?
+          field = FieldConversion.to_float(field) unless field.nil?
         elsif kind == :unknown
           raise NoMethodError, "undefined method 'arity' for nil"
         elsif kind == :one

@@ -6353,7 +6353,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     if (live && !an_poly_class_live(c, k)) continue;
     /* (of every class's: not a module nothing can place, whose method no
        object answers) */
-    if (every && an_module_unplaced(c, k)) continue;
+    if (every && an_module_unplaced(c, k)) { refused = 1; continue; }
     /* the method the call plan binds on k, which the dispatch's arm
        calls (cplan_cand_target): for a name with versions, a version or
        rcls's entry, whose else arm's answer joins the union */
@@ -6428,8 +6428,9 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       r = found ? ty_unify(r, rt2) : rt2; found = 1;
     }
   }
-  /* (where every method of the name refused the arguments, the call is
-     still the dispatch's boxed slot, which its raising arms leave nil) */
+  /* (where every method of the name refused the arguments, or is a module's
+     nothing can place, the call is still the dispatch's boxed slot, which
+     its raising arms leave nil) */
   if (!found && refused) { r = TY_POLY; found = 1; }
   /* The dispatch also answers a receiver that is a Class through the class
      methods of the name (the SP_TAG_CLASS arms), into the same result
@@ -6609,6 +6610,12 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
        NoMethodError) */
     if (ty_is_unknown_or_void(bt) && r != TY_POLY && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) &&
         poly_recv_builtin_has(c, recv, name)) { *out = TY_POLY; return 1; }
+  }
+  /* (an exception answers its own cause and backtrace ahead of a reopened Object's: emit_poly_obj_default_own_guard) */
+  if (found && r != TY_POLY && exc_state_reader(c, id, name, argc) &&
+      r != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && call_target(c, id, oc, name, 0, NULL) >= 0) { *out = TY_POLY; return 1; }
   }
   if (found) { *out = r; return 1; }
   /* Every user method of a container-read name is still unsettled -- one
@@ -8756,12 +8763,12 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if (sp_streq(name, "unpack1") && (argc == 1 || argc == 2)) { *out = an_unpack1_lit_type(nt, argv[0]); return 1; }
     if (sp_streq(name, "unpack") && nt_ref(nt, id, "block") < 0 && (argc == 1 || argc == 2))
       { *out = argc == 1 ? an_unpack_lit_type(nt, argv[0]) : TY_POLY_ARRAY; return 1; }
-    /* byteindex/byterindex over a String or Regexp needle -> byte offset or
-       nil. A poly needle too: str_arms_poly_pattern dispatches it to the same
-       String and Regexp arms, so the call answers the same oint. */
+    /* byteindex/byterindex -> byte offset or nil. A poly needle too:
+       str_arms_poly_pattern dispatches it to the String and Regexp arms, so
+       the call answers the same oint. An object's to_str is the needle, and
+       any other value raises. */
     if ((sp_streq(name, "byteindex") || sp_streq(name, "byterindex")) &&
-        (argc == 1 || argc == 2) &&
-        (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_REGEX || comp_ntype(c, argv[0]) == TY_POLY))
+        (argc == 1 || argc == 2) && comp_ntype(c, argv[0]) != TY_UNKNOWN)
       { *out = TY_INT; return 1; }
     if (sp_streq(name, "each_line") && nt_ref(nt, id, "block") < 0 &&
         string_line_args(c, argc, argv))
@@ -11451,6 +11458,8 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       for (int q = 1; q < n; q++)
         if (method_call_ret(c, a[q].mi, id) != xt) { xt = TY_POLY; break; }
       free(a);
+      /* (an exception none of the reopenings is above answers the runtime's) */
+      if (exc_state_reader(c, id, name, argc) && xt != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) xt = TY_POLY;
       *out = xt;
       return 1;
     }
@@ -12872,8 +12881,8 @@ static int is_poly_exc_boxed_call(Compiler *c, int id, const char *name, int arg
   return (argc == 0 && is_poly_exc_boxed_accessor(c, id, name)) || (argc <= 1 && sp_streq(name, "exception"));
 }
 
-/* A push onto a typed Array a builtin call just built (`s.scan(/\d+/) << 99`,
-   `str.split << x`), given an element of another kind the typed Array cannot
+/* A push, unshift, prepend or insert onto a typed Array a builtin call just built
+   (`s.scan(/\d+/) << 99`, `str.split << x`), given an element of another kind the typed Array cannot
    hold: no variable holds the Array to widen, so the push answers the general
    Array it becomes (the codegen rebuilds the fresh Array as one,
    emit_push_lift). 1 for such a call. */
@@ -12883,7 +12892,9 @@ int an_push_widens_fresh(Compiler *c, int id) {
   int push = nt_name_has(nt, id, BN_P_IS_PUSH_ALIAS);
   const char *nm = nt_str(nt, id, "name");
   int cat = !push && nm && sp_streq(nm, "concat");
-  if (!nm || !(push || cat)) return 0;
+  /* (unshift, prepend and insert take values as push does, insert after its index) */
+  int ins = !push && nm && sp_streq(nm, "insert");
+  if (!nm || !(push || cat || ins || is_prepend_alias(nm))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   TyKind rt = infer_type(c, recv);
@@ -12924,7 +12935,11 @@ int an_push_widens_fresh(Compiler *c, int id) {
     }
     return other;
   }
-  for (int k = 0; k < ac; k++) {
+  if (ins && ac < 2) return 0;
+  /* (a splat behind a value of another kind would go in as one element) */
+  for (int k = 0; !push && !cat && k < ac; k++)
+    if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
+  for (int k = ins ? 1 : 0; k < ac; k++) {
     if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
     TyKind at = infer_type(c, av[k]);
     int scalar = at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL || at == TY_BOOL ||
@@ -13796,7 +13811,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      frames, and the two message renderings strings */
   if (recv >= 0 && argc == 0 && ty_is_object(infer_type(c, recv)) &&
       class_is_exc_subclass(c, ty_object_class(infer_type(c, recv))) &&
-      call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL) < 0) {
+      call_target(c, id, ty_object_class(infer_type(c, recv)), name, 0, NULL) < 0 &&
+      !(exc_state_reader(c, id, name, argc) && cplan_exc_reopened(c, name, -1))) {   /* (a reopened builtin's: infer_exception_call) */
     if (sp_streq(name, "exception")) return infer_type(c, recv);
     if (sp_streq(name, "cause")) return TY_EXCEPTION;
     if (sp_streq(name, "backtrace")) return TY_STR_ARRAY;
@@ -16900,8 +16916,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     /* a String handle local's value is its String face, as its read
        is: the operator answers a new String (`s += x`) */
     if (ty_is_string(ct2)) return TY_STRING;
-    if (ty_is_numeric(ct2) && (ty_is_numeric(vt2) || vt2 == TY_POLY))
+    if (ty_is_numeric(ct2) && (ty_is_numeric(vt2) || vt2 == TY_POLY || op_assign_widens(nt, id, vt2)))
       return infer_op_assign_type(c, ct2, id);
+    if (op_assign_boxes_rational(nt, id, ct2, vt2)) return TY_POLY;
     /* `cmd += ["-c", dir]` with elements of another kind than the local's
        (a String Array and a boxed one): the concatenation answers a poly
        Array, as `cmd = cmd + [...]` does, and the local widens to hold it */

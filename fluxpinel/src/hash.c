@@ -543,7 +543,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   /* default_proc=: a Proc, or nil for none; the default value goes */
   if (argc == 1 && !blk && FX_IS("default_proc=")) {
-    sp_RbVal p = argv[0];
+    sp_RbVal p = fx_proc_in(argv[0]);
+    SP_GC_ROOT_RBVAL(p);
     if (p.tag != SP_TAG_NIL && !fx_is_proc(p))
       sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(p)));
     sp_PolyPolyHash *m = fx_hash_mut(r, name);

@@ -890,6 +890,18 @@ def section_select(checks, root, _prefix, _sources)
   kernel = File.expand_path("../kernel", HERE)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/plug.rb", *args, chdir: kept)
   checks << ["select: the files that spinel compiled give the output of CRuby under CRuby", st.success? && out == want, out + err]
+  # bin/procs.rb: a Proc that a compiled method answers is a Proc for the
+  # interpreter too: its methods, `&`, define_method and a default_proc
+  want_procs, = Open3.capture2("ruby", "bin/procs.rb", "procs", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/procs.rb", "-o", "procs", dir: dir)
+  checks << ["select: a program whose compiled methods answer a Proc to the interpreter", st.success?, err]
+  out, err, st = run(File.join(dir, "procs"), "procs", dir: dir)
+  checks << ["select: the interpreter uses a Proc of a compiled method as CRuby does",
+             st.success? && out == want_procs && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "procs"), "procs", chdir: dir)
+  checks << ["select: the interpreter uses such a Proc with the stress of the collector",
+             st.success? && out == want_procs && err.empty?, out + err]
   _, err, st = run(XPIN, "compile", "--select", "bin/wrap.rb", "-o", "wrap", dir: dir)
   head = "xpin: bin/wrap.rb:5: unsupported call\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \

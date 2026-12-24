@@ -756,8 +756,13 @@ class Date
   #    DateTime.new(2001,2,3,4,5,6,'+7').ajd	#=> (11769328217/4800)
   #    DateTime.new(2001,2,2,14,5,6,'-7').ajd	#=> (11769328217/4800)
   def ajd
-    r = Rational(@jd * 2 - 1, 2)
-    r + day_fraction
+    exact = exact_ajd
+    # whole only at a noon, where the C extension answers an Integer
+    exact.denominator == 1 ? exact.numerator : exact
+  end
+
+  private def exact_ajd
+    Rational(@jd * 2 - 1, 2) + day_fraction
   end
 
   # call-seq:
@@ -769,7 +774,7 @@ class Date
   #    DateTime.new(2001,2,3,4,5,6,'+7').amjd	#=> (249325817/4800)
   #    DateTime.new(2001,2,2,14,5,6,'-7').amjd	#=> (249325817/4800)
   def amjd
-    ajd - Rational(4800001, 2)
+    exact_ajd - Rational(4800001, 2)
   end
 
   # call-seq:
@@ -1068,7 +1073,7 @@ class Date
     when Date
       utc_parts <=> other.__send__(:utc_parts)
     when Numeric
-      cmp = ajd <=> other
+      cmp = exact_ajd <=> other
       cmp <=> 0 unless cmp.nil?
     else
       nil
@@ -1087,6 +1092,14 @@ class Date
     whole = seconds.floor
     [@jd, whole, Rational(seconds - whole)]
   end
+
+  # The C extension's Date has the time readers too, as private methods;
+  # DateTime's are public. They are 0 whatever the day fraction is.
+  private def hour = 0
+  private def min = 0
+  private def sec = 0
+  private def minute = min
+  private def second = sec
 
   def hash
     utc_parts.hash
@@ -1207,7 +1220,7 @@ class Date
     when Date
       # one answer for Date and DateTime alike, as the C extension's one
       # method gives it: a DateTime's offset counts
-      ajd - other.ajd
+      exact_ajd - other.__send__(:exact_ajd)
     when Integer
       _plus_days(-other)
     when Numeric

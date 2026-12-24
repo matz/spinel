@@ -1888,7 +1888,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* (the kept splat call of slice: its one element, any other count the
        arity error the splat records) */
     if (nt_kind(nt, argv[0]) == NK_SplatNode) emit_int_expr(c, argv[0], b);
-    else if (a0 == TY_POLY) { buf_puts(b, "sp_poly_arg_int_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+    else if (a0 != TY_INT && a0 != TY_FLOAT && a0 != TY_BIGINT && a0 != TY_UNKNOWN) { buf_puts(b, "sp_poly_arg_int_chk("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
     else if (a0 == TY_BIGINT) emit_int_expr(c, argv[0], b);   /* a widened counter used as an index */
     else emit_expr(c, argv[0], b);
     buf_puts(b, ")");
@@ -3314,6 +3314,21 @@ else {
   }
   if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
     emit_kind_array_fetch(c, id, b, recv, argc, argv, rt, k);
+    { *out = 1; return 1; }
+  }
+  /* unshift, prepend and insert of another kind onto a fresh typed Array (an_push_widens_fresh): into the general
+     Array it becomes. A negative index takes each value at the same place, after the one before. */
+  if ((is_prepend_alias(name) || sp_streq(name, "insert")) && an_push_widens_fresh(c, id)) {
+    int first = sp_streq(name, "insert") ? 1 : 0, t = ++g_tmp, ti = ++g_tmp, vbase = g_tmp + 1;
+    g_tmp += argc;
+    buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_fresh_lift_recv(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti);
+    if (first) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+    buf_puts(b, "; ");
+    for (int a = first; a < argc; a++) emit_root_boxed_node(c, argv[a], vbase + a, " ", b);
+    for (int a = first; a < argc; a++)
+      buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + %d, _t%d); ", t, ti, ti, ti, a - first, vbase + a);
+    buf_printf(b, "_t%d; })", t);
     { *out = 1; return 1; }
   }
   if ((is_prepend_alias(name)) && argc >= 1) {
@@ -8904,7 +8919,8 @@ static int str_arms_byte_search(Compiler *c, Buf *b, const char *name, int argc,
     else buf_puts(b, "0");
     buf_puts(b, "); })");
   }
-  else if (str_needle_p(c, argv[0])) {
+  /* (any other value converts, or raises, as index's needle does) */
+  else if (repr_as_ty(c, argv[0]) != TY_UNKNOWN) {
     buf_printf(b, "sp_str_%s%s(%s, ", name, argc == 2 ? "_from" : "", r);
     emit_str_expr(c, argv[0], b);
     if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
@@ -9743,6 +9759,11 @@ static int str_arms_poly_pattern(Compiler *c, int id, Buf *b, const NodeTable *n
   else if (g_pre && g_pre->len > pre_mark) { g_pre->len = pre_mark; g_pre->p[pre_mark] = '\0'; }
   free(eb.p);
   return ok;
+}
+
+/* The fields of String text r split by a boxed pattern, for a split with a block; 0 for a pattern of a known type */
+int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *argv, const char *r, Buf *b) {
+  return str_arms_poly_pattern(c, id, b, c->nt, "split", recv, argc, argv, r);
 }
 
 /* A String, Integer or Float receiver, evaluated once into rs and spliced into each arm (emit_scalar_call_arms's arms, in their order) */
@@ -12987,8 +13008,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
   }
 
-  if (recv >= 0 && ty_is_hash(rt) && sp_streq(name, "clamp") && (argc == 1 || argc == 2) && cplan_hash_comparable(c) &&
-      !user_defines_or_reads(c, name)) {
+  if (recv >= 0 && sp_streq(name, "clamp") &&
+      ((ty_is_hash(rt) && (argc == 1 || argc == 2) && cplan_hash_comparable(c) && !user_defines_or_reads(c, name)) ||
+       (argc == 1 && !ty_is_object(rt) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
+        cplan_clamp_arg_no_range(rt, repr_as_ty(c, argv[0]))))) {
     Buf cb = {0};
     if (argc == 1) emit_poly_clamp1(c, recv, argv[0], &cb);
     else emit_poly_clamp2(c, recv, argv[0], argv[1], &cb);
@@ -13065,6 +13088,10 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
           buf_puts(b, ".v.p)");
           return 1;
         }
+      }
+      if (nt_kind(c->nt, argv[0]) != NK_SplatNode && cplan_clamp_arg_no_range(rt, repr_as_ty(c, argv[0]))) {
+        emit_poly_clamp1(c, recv, argv[0], b);
+        return 1;
       }
       /* Comparable#clamp(range) on a user object: int endpoints become bounds fed
          to the user `<=>`; beginless/endless clamp one-sided; an exclusive range
@@ -19849,6 +19876,14 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;
     int sbody = nt_ref(nt, sblk, "body");
+    /* (a block typed for a program's scan takes no String row, so the boxed dispatch's String arm raises) */
+    LocalVar *slv = g_arm.builtin_arm && sp0 ? scope_local(comp_scope_of(c, sblk), sp0) : NULL;
+    if (slv && slv->type != TY_STRING && slv->type != TY_POLY && slv->type != TY_UNKNOWN) {
+      buf_puts(b, "({ (void)sp_poly_recv_strbuf("); emit_expr(c, recv, b);
+      buf_puts(b, ", \"scan\"); sp_raise_cls(\"NotImplementedError\", \"spinel: String#scan beside a program's scan "
+                  "with this block is not modeled\"); (const char *)NULL; })");
+      return 1;
+    }
     int sbn = 0; if (sbody >= 0) nt_arr(nt, sbody, "body", &sbn);
     int re_i = re_lit_index(c, argv[0]);
     TyKind pat_t = repr_as_ty(c, argv[0]);

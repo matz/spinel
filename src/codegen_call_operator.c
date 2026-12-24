@@ -1340,14 +1340,17 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        (`[] <=> []` is 0) (#2984). */
     int rlit0 = nt_kind(nt, recv) == NK_ArrayNode;
     int alit0 = nt_kind(nt, argv[0]) == NK_ArrayNode;
+    /* (a typed Array that is nil, an unset attribute's, compares as nil does:
+       0 with nil, else nil) */
     if ((ty_is_array(lrt) || (rlit0 && lrt == TY_UNKNOWN)) &&
-        (ty_is_array(lat) || (alit0 && latr.untyped))) {
+        (ty_is_array(lat) || lat == TY_NIL || (alit0 && latr.untyped))) {
       int ta = ++g_tmp, tb = ++g_tmp, tk = ++g_tmp, tr = ++g_tmp;
       oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
       buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; sp_bool _t%d; sp_int _t%d = sp_poly_arr_cmp(_t%d, _t%d, &_t%d);"
-                    " _t%d ? sp_oint_of(_t%d) : sp_oint_nil(); })", tk, tr, ta, tb, tk, tk, tr);
+      buf_printf(b, "; sp_bool _t%d = 0; sp_int _t%d = 0; if (_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_NIL)"
+                    " _t%d = _t%d.tag == _t%d.tag; else _t%d = sp_poly_arr_cmp(_t%d, _t%d, &_t%d);"
+                    " _t%d ? sp_oint_of(_t%d) : sp_oint_nil(); })", tk, tr, ta, tb, tk, ta, tb, tr, ta, tb, tk, tk, tr);
       oint_unwrap_close(c, id, b);
       return 1;
     }

@@ -6692,7 +6692,14 @@ static int split_write_reopened(Compiler *c, int w) {
   int found = -1;
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
-    if (!ci->name || !sp_streq(ci->name, nm)) continue;
+    /* (or a header in the same body as the write whose class a namesake elsewhere, `M::Pair`, has named by its
+       path, `S__Pair`) */
+    int hd = ci->def_node;
+    size_t cl = ci->name ? strlen(ci->name) : 0, nl = strlen(nm);
+    int pathed = hd >= 0 && nt_kind(nt, hd) == NK_ClassNode && cl > nl + 2 && !strcmp(ci->name + cl - nl, nm) &&
+                 ci->name[cl - nl - 1] == '_' && ci->name[cl - nl - 2] == '_' && c->node_cbody &&
+                 c->node_cbody[hd] == c->node_cbody[w];
+    if (!ci->name || !(sp_streq(ci->name, nm) || pathed)) continue;
     if (found >= 0) return -1;
     int h = ci->def_node;
     if (h < 0 || nt_kind(nt, h) != NK_ClassNode || class_def_super(nt, h) >= 0 || ci->is_struct || ci->is_data ||
@@ -10170,6 +10177,7 @@ int infer_global_const_types(Compiler *c) {
            had no slot to land in */
         vt = (cur == TY_FLOAT || v == TY_FLOAT) ? TY_FLOAT
            : (cur == TY_BIGINT || v == TY_BIGINT) ? TY_BIGINT : TY_INT;
+      else if (ty_is_numeric(cur) && op_assign_widens(nt, id, v)) vt = infer_op_assign_type(c, cur, id);
       else vt = cur;
     }
     else if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {

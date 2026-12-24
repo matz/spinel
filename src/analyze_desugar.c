@@ -7001,6 +7001,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
    takes two, the member and its value: its emitter splices the body per
    member, and a Proc built no pair (the C build stopped). */
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
+static int fwd_local_may_nil(Compiler *c, int cx);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
 /* `inject(seed, :op) { }` folds by the operator, and its block, written or
@@ -7130,6 +7131,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
         LocalVar *blv = scope_local_intern(es, en);
         if (blv && blv->is_block_param) continue;
       }
+      /* (so is a local that may hold that block or a nil, `t = b`: the forward tests it where the call runs) */
+      if (!own && !reduce && !iterp && !srec && fwd_local_may_nil(c, ex)) continue;
     }
 
     int base = nt->count;
@@ -28689,6 +28692,7 @@ typedef struct {
   int spelled[DMO_NBIND];       /* Symbol or String literals spelling the name or the name and `=` */
   int asked[DMO_NBIND];         /* ... of them, the arguments of Kernel/Object.instance_method calls */
   int texts[DMO_NBIND];         /* a class_eval or module_eval text that may define the name */
+  int aref;                     /* a def of `[]`, or a literal spelling it: a Hash's `[]` may be the program's */
 } DmoBindFacts;
 static int dmo_bindable_index(const char *x) {
   for (int k = 0; dmo_bindable[k]; k++) if (sp_streq(dmo_bindable[k], x)) return k;
@@ -28724,6 +28728,8 @@ static void dmo_eval_text_note(const NodeTable *nt, int call, DmoBindFacts *f) {
     for (int b = 0; b < DMO_NBIND; b++) if (!f->texts[b] && dmo_text_has_word(t, dmo_bindable[b])) f->texts[b] = 1;
   }
 }
+static const char *sym_or_str_literal_read(const NodeTable *nt, int node);
+static const char *sym_or_str_no_nul(const NodeTable *nt, int node);
 static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
   static DmoBindFacts f; static const NodeTable *fnt; static int fcount = -1;
   if (fnt != nt || nt->count < fcount) { memset(&f, 0, sizeof f); fnt = nt; fcount = 0; }
@@ -28734,11 +28740,13 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
       if (!dn) continue;
       if (sp_streq(dn, "define_method")) f.own_dm = 1;
       if (sp_streq(dn, "instance_method")) f.own_im = 1;
+      if (sp_streq(dn, "[]")) f.aref = 1;
       int b = dmo_bindable_index(dn);
       if (b >= 0) f.defs[b]++;
     } else if (k == NK_SymbolNode || k == NK_StringNode) {
       const char *lit = sym_or_str_literal(nt, id);
       if (lit && sp_streq(lit, "define_method")) f.own_dm = 1;
+      if (lit && sp_streq(lit, "[]")) f.aref = 1;
       const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
       if (!v) continue;
       for (int b = 0; dmo_bindable[b]; b++) {
@@ -28754,7 +28762,8 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
       const char *rn = nt_str(nt, ir, "name");
       int in_; const int *iv = nt_call_args(nt, id, &in_);
       if (!rn || !(sp_streq(rn, "Kernel") || sp_streq(rn, "Object")) || in_ != 1) continue;
-      const char *v = sym_or_str_literal(nt, iv[0]);
+      /* (a name a literal Hash gives, `{ k: :class }[:k]`, is the one its value spells) */
+      const char *v = sym_or_str_literal_read(nt, iv[0]);
       int b = v ? dmo_bindable_index(v) : -1;
       if (b >= 0) f.asked[b]++;
     }
@@ -28763,6 +28772,36 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
   return &f;
 }
 
+/* The text of a literal String or Symbol, or of the value a literal Hash of such keys and values answers for a
+   literal key (`{ k: :class, j: :x }[:k]`), else NULL. A key the Hash lacks, or one it repeats, or a value that
+   is not such a literal, gives NULL. */
+static const char *sym_or_str_literal_read(const NodeTable *nt, int node) {
+  const char *t = sym_or_str_literal(nt, node);
+  if (t || node < 0 || nt_kind(nt, node) != NK_CallNode || nt_safe_nav(nt, node) || nt_ref(nt, node, "block") >= 0)
+    return t;
+  const char *nm = nt_str(nt, node, "name");
+  int h = nt_ref(nt, node, "receiver");
+  int an; const int *av = nt_call_args(nt, node, &an);
+  if (!nm || !sp_streq(nm, "[]") || h < 0 || nt_kind(nt, h) != NK_HashNode || an != 1) return NULL;
+  NodeKind kk = nt_kind(nt, av[0]);
+  const char *key = sym_or_str_no_nul(nt, av[0]);
+  if (!key) return NULL;
+  int en; const int *els = nt_arr(nt, h, "elements", &en);
+  const char *found = NULL;
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, els[e]) != NK_AssocNode) return NULL;
+    int ek = nt_ref(nt, els[e], "key"), ev = nt_ref(nt, els[e], "value");
+    const char *etext = sym_or_str_no_nul(nt, ek);
+    if (!etext) return NULL;
+    /* (every value a literal: dropping the Hash drops no work it does) */
+    const char *vtext = sym_or_str_no_nul(nt, ev);
+    if (!vtext) return NULL;
+    if (nt_kind(nt, ek) != kk || !sp_streq(etext, key)) continue;
+    if (found) return NULL;
+    found = vtext;
+  }
+  return found;
+}
 /* `define_method(:m, Kernel.instance_method(:x))` (or Object's: every object may take them) -> a def
    of m that binds the builtin's method to self. The call was left for the run time, which has no UnboundMethod to
    give it, and m was never defined. Returns the def that replaces the call, or -1. */
@@ -28777,7 +28816,7 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
   int sn; const int *sv = nt_call_args(nt, src, &sn);
   int an; const int *av = nt_call_args(nt, call, &an);
   if (sn != 1 || an != 2) return -1;
-  const char *m = sym_or_str_literal(nt, av[0]), *x = sym_or_str_literal(nt, sv[0]);
+  const char *m = sym_or_str_literal(nt, av[0]), *x = sym_or_str_literal_read(nt, sv[0]);
   if (!m || !x) return -1;
   for (const char *q = m; *q; q++)
     if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_' || (q > m && *q >= '0' && *q <= '9') ||
@@ -28792,6 +28831,8 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
   int k = dmo_bindable_index(x);
   if (k < 0) return -1;
   const DmoBindFacts *f = dmo_bind_facts(nt);
+  /* (a name read from a literal Hash: the program's own `[]` may answer another) */
+  if (f->aref && !sym_or_str_literal(nt, sv[0])) return -1;
   /* a def of x in the program (an override in some class) would run where Kernel's must: left as it was;
      ... and so is a define_method, alias, attr_*, Struct member of it: any Symbol or String literal spelling x
      (or x=), less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites; ... and so is the
@@ -30931,6 +30972,15 @@ static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
   nt_node_set_ref(nt, id, "arguments", args);
 }
 
+/* Does call nm (a presence reader with ac arguments av) answer the same for lone def `name` whether its branch ran or
+   not? So for one of the names Ruby makes private by itself, which the builtin has on every object
+   (`respond_to_missing?`, `initialize`): respond_to? does not see it or sees the builtin's, and method_defined? and its
+   kin through the chain find the builtin's, private either way */
+static int cdef_reader_same_either_way(const NodeTable *nt, const char *nm, int ac, const int *av, const char *name) {
+  if (!is_implicitly_private_name(name)) return 0;
+  if (is_respond_to_name(nm)) return 1;
+  return ac < 2 || nt_kind(nt, av[1]) == NK_TrueNode;
+}
 static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int nlone) {
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
@@ -30942,8 +30992,8 @@ static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int n
     NodeKind ak = nt_kind(nt, av[0]);
     const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                     ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!q) hit = 1;
-    for (int j = 0; j < nlone && !hit; j++) hit = sp_streq(q, lone[j]);
+    for (int j = 0; j < nlone && !hit; j++)
+      hit = (!q || sp_streq(q, lone[j])) && !cdef_reader_same_either_way(nt, nm, ac, av, lone[j]);
     if (hit) cdef_refuse(nt, id, "cond_def_reflect");
   }
 }
@@ -32337,6 +32387,9 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
   /* (a module's own mixin hook: Module's answers where the def did not run) */
   if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
     return 1;
+  /* (a class's own respond_to_missing?: Kernel's, which a class object reaches too, answers false where it did not run;
+     a module's keeps the dispatcher, which answers Kernel's false there) */
+  if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));
@@ -32357,12 +32410,45 @@ static int cdef_cond_in_body(Compiler *c, const NodeTable *nt, int d) {
   }
   return 0;
 }
+/* The presence readers of the program, read once for the defs cdef_form_groups forms: every name is asked (a method
+   list, or respond_to?, method_defined? and its kin naming a name only the run knows), or only the literal names
+   kept. A lone def of an asked name under a run-time condition is left to the load record, whose version cell the
+   readers read, instead of the dispatcher that answers for the name from the start. None in a program that lists an
+   object's private or protected methods (`o.private_methods`), which read no cell yet: the dispatcher's refusal
+   stands there (feature_limit) */
+typedef struct { int state, n; const char **names; } CdefReaders;   /* (state: -1 unread, 0 none, 1 every name, 2 names) */
+static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *base) {
+  if (rd->state < 0) {
+    rd->state = 2;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"))) { rd->state = 0; break; }
+      int pq = nm ? is_method_presence_query(nm) : 0;
+      if (rd->state == 1 || pq == 0) continue;
+      if (pq >= 2) { rd->state = 1; continue; }
+      int args = nt_ref(nt, id, "arguments"), ac = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+      if (pq != 1 || ac < 1) continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!q) { rd->state = 1; continue; }
+      rd->names = sp_xrealloc(rd->names, sizeof *rd->names * (size_t)(rd->n + 1));
+      rd->names[rd->n++] = q;
+    }
+  }
+  if (rd->state < 2) return rd->state;
+  for (int i = 0; i < rd->n; i++)
+    if (sp_streq(rd->names[i], base)) return 1;
+  return 0;
+}
+static int cdef_parent_answers(NodeTable *nt, int cls, const char *name);
 static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
   cg->g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));   /* (the groups partition the defs of v: each takes its next ng slots) */
   cg->gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int used = 0;
+  CdefReaders rd = { -1, 0, NULL };
   for (int i = 0; i < n; i++) {
     if (v[i].def < 0 || !v[i].cond) continue;
     cg->grp = sp_xrealloc(cg->grp, sizeof(CdefGroup) * (size_t)(cg->ngrp + 1));
@@ -32377,8 +32463,14 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
        NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
+    /* (not one whose superclass answers the name, which the dispatcher's super runs where the def did not: a
+       question about it is true either way, cdef_parent_answers) */
+    if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base) &&
+        !(g0->cls >= 0 && class_def_is_class(nt, g0->cls) && cdef_parent_answers(nt, g0->cls, r->base)))
+      r->left = 4;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
+  free(rd.names);
   c->cond_groups = cg;
 }
 static void cdef_free_groups(struct CondGroups *cg) {
@@ -35065,6 +35157,10 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
       nt_safe_nav(nt, v)) return -1;
   while (!wi && meths[k] && !sp_streq(m, meths[k])) k++;
   if ((!wi && !meths[k]) || program_defines_name(nt, n0, m)) return -1;
+  /* (an alias renamed to the name its definition has, `collect_concat` to flat_map, is the program's own method
+     when the program defines the name it was written with) */
+  { const char *on = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "orig_name") : NULL;
+    if (on && program_defines_name(nt, n0, on)) return -1; }
   if (sew_param_named(nt, n0, vn)) return -1;
   return w;
 }
@@ -38192,7 +38288,15 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (chained[id]) continue;
+    /* (a chained call renamed to the name its definition has, `C.new.collect_concat.each { }`, on an object whose
+       class has its own method of the name it was written with takes that name back, as the unchained call does
+       below: renamed, the class has no flat_map) */
+    if (chained[id]) {
+      const char *cq = nt_str(nt, id, "orig_name");
+      if (cq && ty_is_object(rt) && !comp_enum_answers_first(c, id, ty_object_class(rt), cq) && enum_unrename(nt, id))
+        changed = 1;
+      continue;
+    }
     /* A call of the enclosing method's own name, in a class's instance
        method, on a receiver the optimistic rounds have typed a builtin
        (`def none?(&b) = @nodes.none?(&b)`, @nodes an Array from the first
@@ -40050,10 +40154,37 @@ static int bx_call_keywords_fit(const NodeTable *nt, int pn, int kwh) {
    where CRuby sends it to the String. A call to another of the container's methods
    (bx_copy) or a Kernel function that ignores self is fine. Kept on the
    copy (bx_self_free: 1 yes, 2 no). */
+static int bx_subtree_self_free(Compiler *c, int copy, int depth);
+/* A receiverless call of a top-level def of the program's: CRuby sends it
+   to the receiver, which finds the def on Object, the same method main's
+   call finds. It is the same call where the def's body reads no self
+   either (bx_subtree_self_free), and no class of the program's or core
+   class a receiver may be of has a method of the name. */
+static int bx_toplevel_call_self_free(Compiler *c, const char *cn, int depth) {
+  if (!cn || depth > 4) return 0;
+  int top = -1;
+  for (int i = 1; i < c->nscopes; i++) {
+    const Scope *sc = &c->scopes[i];
+    if (!sc->name || sc->def_node < 0 || !sp_streq(sc->name, cn)) continue;
+    if (sc->class_id >= 0 || sc->is_cmethod || top >= 0) return 0;
+    top = i;
+  }
+  if (top < 0) return 0;
+  for (int r = 0; bx_cmp_recv_cls[r]; r++)
+    if (core_method_vis(bx_cmp_recv_cls[r], cn, 0, NULL) > 0) return 0;
+  int body = nt_ref(c->nt, c->scopes[top].def_node, "body");
+  return body < 0 || bx_subtree_self_free(c, body, depth + 1);
+}
 static int bx_copy_self_free(Compiler *c, int copy) {
   NodeTable *nt = (NodeTable *)c->nt;
   int known = (int)nt_int(nt, copy, "bx_self_free", 0);
   if (known) return known == 1;
+  int ok = bx_subtree_self_free(c, copy, 0);
+  nt_node_set_int(nt, copy, "bx_self_free", ok ? 1 : 2);
+  return ok;
+}
+static int bx_subtree_self_free(Compiler *c, int copy, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
   static const char *const self_free[] = { "raise", "puts", "p", "print", "format", "sprintf",
                                            "block_given?", "loop", "lambda", "proc", NULL };
   int n = 0, ok = 1;
@@ -40081,14 +40212,13 @@ static int bx_copy_self_free(Compiler *c, int copy) {
       while (cn && self_free[k] && !sp_streq(cn, self_free[k])) k++;
       /* the program's own String#p (or Object#format) answers in CRuby,
          not Kernel's */
-      if (!cn || !self_free[k] || bx_kernel_name_own(c, cn)) ok = 0;
+      if (!cn || ((!self_free[k] || bx_kernel_name_own(c, cn)) && !bx_toplevel_call_self_free(c, cn, depth))) ok = 0;
       break;
     }
     default: break;
     }
   }
   free(ids);
-  nt_node_set_int(nt, copy, "bx_self_free", ok ? 1 : 2);
   return ok;
 }
 

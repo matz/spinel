@@ -29,7 +29,7 @@ type and share what the code holds (to be offered upstream):
 - `deconstruct_keys`' `each` block ends in `nil`;
 - `+` and `-` are Date's for DateTime too, as CRuby's one method serves both
   classes: they come down to private `_plus_days` / `_plus_fraction` hooks
-  DateTime defines for itself, and `Date - Date` is `ajd - other.ajd` for
+  DateTime defines for itself, and `Date - Date` is the difference of `ajd` for
   both (a DateTime's offset counts, as in the C extension). An alias a
   program takes of `+` in Date (activesupport's `plus_without_duration`) is
   then the method a DateTime runs as well;
@@ -48,6 +48,12 @@ The changes that fix that commit's answers, to be offered upstream:
   `deconstruct_keys`, `_load` and of a start raises what the C extension's
   conversion raises;
 - `step` by 0 yields the date until the block leaves, where upstream raises;
+- `ajd` answers an Integer where it is whole;
+- Date has the private `hour`, `min`, `minute`, `sec` and `second`;
+- `strptime` with `%U` or `%W` refuses a week whose day is in another year
+  ("invalid date");
+- `%n` and `%t` in `strptime` fail at the end of the string, as every other
+  conversion does;
 - `Date._parse(str, false)` drops its century marker (`_comp`) from the
   hash, as the C extension does;
 - the Hashes of `_parse`, `_iso8601`, `_rfc3339` and `deconstruct_keys(nil)`

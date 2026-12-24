@@ -3400,8 +3400,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           return 1;
         }
         /* a boxed operand can hold the same singleton: `false <=> key`, the
-           key a boxed false, is 0. A NULL String operand is nil too. */
-        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && at0 == TY_STRING)) {
+           key a boxed false, is 0. A NULL String or Array operand is nil too. */
+        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && (at0 == TY_STRING || ty_is_array(at0)))) {
           buf_puts(b, "sp_box_oint(");
           emit_poly_cmp_ordered(c, "sp_poly_spaceship", rv0, av0[0], b);
           buf_puts(b, ")");

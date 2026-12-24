@@ -1189,10 +1189,49 @@ int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp
   if (pparam && ptr == 1)
     unsupported_feature(c, id, "instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal");
   if (pparam && rc >= 0 && !c->classes[rc].is_value_type) rb = -2;
+  /* a boxed receiver handed the method's own block (`id(x).instance_eval(&block)`): the literals its callers hand
+     were marked to run on the class their self calls pick (ie_fwd_resolve), and the proc is checked against the
+     value's class at run time, as against a typed receiver's */
+  int poly = rc < 0 && self_cls < 0 && !tramp && rt == TY_POLY && repr_of(c, recv).kind == RK_BOXED &&
+             fn && es->blk_param && sp_streq(fn, es->blk_param) && !c->an.ie_own_procs &&
+             !nt_int(nt, id, "ie_usite", 0) && nt_kind(nt, recv) != NK_SelfNode;
+  if (poly && (rb < 0 || rb != blk)) return 0;
+  if (poly) goto emit;
   if (rc < 0 || c->classes[rc].is_value_type || (rb >= 0 && rb != blk) || (rb == -1 && !g_cg.yield.proc_ref) ||
       (rb >= 0 && !tramp && !(fn && es->blk_param && sp_streq(fn, es->blk_param)) && (k < 0 || !is_descendant(c, rc, k))))
     return 0;
+emit:;
   Buf pb, sb, eb; memset(&pb, 0, sizeof pb); memset(&sb, 0, sizeof sb); memset(&eb, 0, sizeof eb);
+  if (poly) {
+    if (!emit_block_arg_proc(c, fe, &pb)) { free(pb.p); return 0; }
+    emit_boxed(c, recv, &sb);
+    int tp = ++g_tmp, ts = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_Proc *_t%d = %s; ", tp, pb.p);
+    emit_root_rbval(g_pre, ts, sb.p ? sb.p : "sp_box_nil()", "\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
+               exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d->ie_cls != -1 && !(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
+               "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
+               tp, ts, ts, tp);
+    Buf ref; memset(&ref, 0, sizeof ref);
+    buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, _t%d) : (_sp_ie_self = _t%d.v.p, _t%d))", tp, tp, ts, ts, tp);
+    const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
+    char self[24]; snprintf(self, sizeof self, "_t%d", ts);
+    int io = tr.kind != RK_BOXED && oint_kind(t) && repr_opt_producer(c, id);
+    if (exec && !io) emit_yield_proc_call(c, id, t, b, g_indent, 1);
+    else if (exec) emit_yield_proc_call(c, id, TY_POLY, &eb, g_indent, 1);
+    else buf_printf(&eb, "sp_penum_call1(%s, %s)", ref.p, self);
+    if (io) buf_printf(b, "%s(%s)", oint_unbox(t), eb.p ? eb.p : "sp_box_nil()");
+    else if (!exec) {
+      if (tr.kind == RK_BOXED || t == TY_UNKNOWN) buf_puts(b, eb.p); else emit_unbox_text(c, t, eb.p, b);
+    }
+    g_cg.yield.proc_ref = sv;
+    free(pb.p); free(sb.p); free(eb.p); free(ref.p);
+    return 1;
+  }
   if (rb == -2) emit_expr(c, fe, &pb);
   else if (rb < 0) buf_puts(&pb, g_cg.yield.proc_ref);
   else if (!emit_block_arg_proc(c, fe, &pb)) { free(pb.p); return 0; }
@@ -1578,7 +1617,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      poly_ary_blk_default_name; that arm's own emission is the builtin's) */
   /* the self of a program class's method is an object of the program's, which has no builtin
      walk, whatever the name */
-  if (!poly_enum_op_for(name) && !poly_recv_only_objects(c, id)) {
+  /* (one? has no op of its own; its quantifier siblings do, and the walk it stands down for is the same) */
+  if (!poly_enum_op_for(name) && !is_quantifier(name) && !poly_recv_only_objects(c, id)) {
     int args = nt_ref(nt, id, "arguments"), an = 0;
     if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
     if (!poly_ary_blk_default_name(name, an) || (view_builtin_arm_call(id))) return 0;
@@ -6016,6 +6056,12 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      /* (a class of the program's the call may meet before its header has run: present only after, else the miss,
+         as CRuby's NameError; analyze_const marks the flag read) */
+      int kc = -1;
+      if (!def && nt_kind(nt, arm) != NK_ConstantReadNode && at == TY_CLASS && (rk >= 0 || rk == CG_OBJECT) &&
+          !const_get_resolve(c, rk, nm, &kc) && kc >= 0 && an_class_presence_is_read(c, kc))
+        buf_printf(b, " && sp_class_present_%d", kc);
       /* an arm on a class below self's answers when self is it or below it */
       const char *bl = ts >= 0 ? nt_str(nt, arm, "dyn_arm_below") : NULL;
       if (bl) buf_printf(b, " && sp_class_le(_t%d, (sp_Class){%d})", ts, atoi(bl));
@@ -17216,7 +17262,7 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   if (ci < 0 || !cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
-  int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[ci])));
+  int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && cplan_class_value_private_answers(c, ci, qm, comp_class_is_module(c, &c->classes[ci])));
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool" : "");
   emit_class_cells_answer(c, &cs, els, b);
   return 1;
@@ -19850,6 +19896,8 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
          against the max ("comparison of String with 2 failed"): the run-time
          comparison says it, not this check */
       if (hit && nrt == TY_RATIONAL && sp_streq(nn, "clamp")) hit = 0;
+      /* a lone argument of clamp is no bound: the boxed clamp says it is no Range */
+      if (hit && nc == 1 && sp_streq(nn, "clamp")) hit = 0;
       if (hit && sp_streq(nn, "pow") && nc == 2 && nrt == TY_INT) hit = 0;
       if (hit && (nil_arg || bad_arg)) {
         /* #between? / #clamp compare rather than coerce, and CRuby's failed

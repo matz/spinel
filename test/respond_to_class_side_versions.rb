@@ -79,3 +79,23 @@ e = [:e, :j][ARGV.size]
 p Extended.respond_to?(e)
 Extended.extend(Ext)
 p Extended.respond_to?(e)
+
+# A later reopening's visibility word, and a top-level def, seen by readers in a method
+class Go
+  def go = 1
+end
+def go_ask(o, n) = [o.respond_to?(n), o.respond_to?(:go)]
+g = [:go, :j][ARGV.size]
+p go_ask(Go.new, g)
+class Go
+  private :go
+end
+p go_ask(Go.new, g)
+
+class Plain
+end
+def top_ask(o, n) = [o.respond_to?(n, true), o.respond_to?(:top_later, true), o.respond_to?(n)]
+t = [:top_later, :j][ARGV.size]
+p top_ask(Plain.new, t)
+def top_later = 1
+p top_ask(Plain.new, t)

@@ -140,6 +140,9 @@ typedef struct {
 
 static void fx_extm_block_scan(void *p) { sp_gc_mark(((FxExtmBlock *)p)->proc); }
 
+/* The block of the script that the cap of fx_extm_block_fn carries. */
+static FxProc *fx_extm_block_proc(void *cap) { return ((FxExtmBlock *)cap)->proc; }
+
 /* Whether the break scope of the call is live in the running thread. It
    is not when the kernel kept the Proc and calls it after the call, or
    calls it in another thread. */

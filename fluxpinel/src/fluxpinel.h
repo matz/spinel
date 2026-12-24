@@ -931,6 +931,8 @@ static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_is_proc(sp_RbVal v);
+static int fx_is_rt_proc(sp_RbVal v);
+static sp_RbVal fx_proc_in(sp_RbVal v);
 static int fx_is_range(sp_RbVal v);
 static int fx_is_hash(sp_RbVal v);
 static sp_RbVal fx_clone_kwargs(sp_RbVal h);

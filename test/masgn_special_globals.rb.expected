@@ -1,0 +1,29 @@
+"\n"
+"x"
+"line"
+3
+"captured\n"
+2
+5
+6
+["a|", "b|", "c"]
+"\n"
+"value of $/ must be String"
+1
+["z", "y"]
+"z"
+"y"
+"b"
+nil
+"no implicit conversion of Integer into String"
+nil
+nil
+nil
+1
+[2, 3]
+4
+5
+6
+["\n", 7]
+7
+nil

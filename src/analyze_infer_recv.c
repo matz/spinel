@@ -350,6 +350,9 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (rt == TY_CURRY && argc == 0 && sp_streq(name, "to_proc")) { *out = TY_PROC; return 1; }
   if (rt == TY_CURRY && argc == 0 && sp_streq(name, "parameters")) { *out = TY_POLY_ARRAY; return 1; }
 
+  /* clamp(x) where x is no Range raises, from the boxed clamp */
+  if (argc == 1 && sp_streq(name, "clamp") && !ty_is_object(rt) && nt_kind(nt, argv[0]) != NK_SplatNode &&
+      cplan_clamp_arg_no_range(rt, comp_ntype(c, argv[0]))) { *out = TY_POLY; return 1; }
   /* clamp(lo, hi) with a nil (open) bound returns the receiver or the applied
      bound unchanged, boxed to preserve its class (#2588). */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 2 &&
@@ -765,6 +768,15 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
 }
 
 
+/* Is op-write id an arithmetic one whose operand, of kind rhs, takes a number out of its kind (a Rational or a Complex)? */
+int op_assign_widens(const NodeTable *nt, int id, TyKind rhs) {
+  return (rhs == TY_RATIONAL || rhs == TY_COMPLEX) && is_arith_op(nt_str(nt, id, "binary_operator"));
+}
+/* ...or, of a Rational variable, one that takes it out of the Rationals of two words: boxed */
+int op_assign_boxes_rational(const NodeTable *nt, int id, TyKind lhs, TyKind rhs) {
+  return lhs == TY_RATIONAL && (rhs == TY_FLOAT || rhs == TY_BIGINT || rhs == TY_COMPLEX) &&
+         is_arith_op(nt_str(nt, id, "binary_operator"));
+}
 /* A Float consumer accepts either result of a seedless Float Array sum:
    Integer zero when empty, Float otherwise. Ask the builtin row so an
    overridden sum keeps its ordinary boxed-result promotion. */
@@ -777,6 +789,9 @@ TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write) {
     TyKind pt = infer_int_pow_type(c, write, -1, value);
     if (pt != TY_UNKNOWN) return pt;
   }
+  /* an Integer by a Rational or a Complex, and a Float by a Complex, is
+     no longer the variable's kind: boxed */
+  if (rhs == TY_RATIONAL || rhs == TY_COMPLEX) return lhs == TY_FLOAT && rhs == TY_RATIONAL ? TY_FLOAT : TY_POLY;
   if (lhs == TY_FLOAT && rhs == TY_POLY && nt_kind(c->nt, value) == NK_CallNode) {
     int recv = nt_ref(c->nt, value, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_FLOAT_ARRAY) {
@@ -1265,11 +1280,11 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          slots cannot hold: the literal is built as the general Array */
       if ((is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
           nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt) &&
-          !nt_argv_has_splat(nt, argv, argc) && !literal_shared_by_calls(nt, recv, id)) {
+          !nt_argv_has_splat(nt, argv, argc)) {
         int from = sp_streq(name, "insert") ? 1 : 0, to = sp_streq(name, "fill") ? 1 : argc;
         for (int i = from; i < to; i++) {
           TyKind at = infer_type(c, argv[i]);
-          if (at == TY_UNKNOWN || at == TY_NIL || at == ty_array_elem(rt)) continue;
+          if (at == TY_UNKNOWN || (at == TY_NIL && rt != TY_STR_ARRAY) || at == ty_array_elem(rt)) continue;
           comp_set_arr_want(c, recv, TY_POLY_ARRAY);
           *out = TY_POLY_ARRAY;
           return 1;
@@ -1784,7 +1799,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
       }
     }
-    if (sp_streq(name, "clamp") && argc == 1 && infer_type(c, argv[0]) == TY_RANGE &&
+    if (sp_streq(name, "clamp") && argc == 1 &&
+        (infer_type(c, argv[0]) == TY_RANGE || (nt_kind(nt, argv[0]) != NK_SplatNode &&
+                                                cplan_clamp_arg_no_range(rt, infer_type(c, argv[0])))) &&
         class_is_comparable(c, cid) && !call_answers(c, id, cid, name, 0, NULL)) {
       int und = cplan_undef_at(c, id, cid, name);
       if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {

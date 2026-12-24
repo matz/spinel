@@ -1423,9 +1423,9 @@ static const char *sp_ors = NULL;
    when ARGV is empty (a `-` filename also means stdin). The state is a single
    global; the ARGF constant is a marker pointer to it. */
 #ifdef SPINEL_EXT_HOST
-extern sp_Argf sp_argf_obj;
+extern sp_static_argf sp_argf_box;
 #else
-sp_Argf sp_argf_obj = {NULL, 0, NULL};   /* type in sp_argf.h */
+sp_static_argf sp_argf_box = { SP_STATIC_GC_HDR_INIT, {NULL, 0, NULL} };   /* type in sp_argf.h */
 #endif
 /* `$/` (sp_alloc.h): written only by a program that assigns it */
 #ifndef SPINEL_EXT_HOST
@@ -1434,7 +1434,7 @@ int sp_rs_set = 0;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
-sp_env_object sp_env_obj = {0};
+sp_static_env sp_env_box = { SP_STATIC_GC_HDR_INIT, {0} };
 #endif
 /* ENV boxed: the one object under its own class id, so it keeps its
    identity in a slot that holds other values too (#11340) */
@@ -10239,6 +10239,9 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
        mark, and frozen already, as the typed Regexp#frozen? answers) */
     if (v.cls_id == SP_BUILTIN_REGEX) return v;
+    /* (a foreign pointer is C's own memory, with no header either) */
+    if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
+    if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10268,6 +10271,7 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
   /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the

@@ -69,14 +69,14 @@ uint64_t sp_krand_next(void) {
 /* The default stream is a static, not a GC allocation -- but the class-method
    forms (`Random.bytes`, `Random.rand`) hand it to the same entry points an
    instance uses, and those root their receiver, which puts a .bss address on
-   the mark path. Lay the SP_STATIC_GUARD byte directly before it so sp_gc_mark's
+   the mark path. Give it a static object's header (sp_static_gc_hdr) so sp_gc_mark's
    tag-byte protocol bails out instead of reading whatever precedes it as a GC
    header: under SPINEL_GC_STRESS=1 that read reached a bogus scan hook and
    crashed inside the mark walk. Same shape, and the same reason, as the root
-   fiber in sp_fiber.c: the guard array is exactly one alignment unit, so its
-   last byte always directly precedes the struct with no padding in between. */
-static SP_TLS struct { char guard[_Alignof(sp_Random)]; sp_Random r; } sp_random_default_box
-    = { .guard = { [_Alignof(sp_Random) - 1] = (char)SP_STATIC_GUARD } };
+   fiber in sp_fiber.c: the header's last byte is SP_STATIC_GUARD and directly
+   precedes the struct. */
+static SP_TLS struct { sp_static_gc_hdr g; sp_Random r; } sp_random_default_box = { .g = SP_STATIC_GC_HDR_INIT };
+_Static_assert(offsetof(__typeof__(sp_random_default_box), r) == sizeof(sp_gc_hdr), "the header must sit immediately before the stream");
 #define sp_random_default (sp_random_default_box.r)
 
 /* Resolve the underlying PCG state pointer for `r`, lazily auto-seeding the

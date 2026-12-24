@@ -6826,6 +6826,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     if (sp_streq(name, "recv_nonblock") && !nt_argv_has_splat(nt, argv, argc) &&
         argc - (nt_argv_kwh(nt, argv, argc) >= 0) == 1)
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_STRING); return 1; }
+    /* the pair, nil at a stream's end, or the wait marker */
+    if (sp_streq(name, "recvfrom_nonblock") || sp_streq(name, "recvmsg") || sp_streq(name, "recvmsg_nonblock"))
+      { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+    if (sp_streq(name, "sendmsg") || sp_streq(name, "sendmsg_nonblock"))
+      { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) ? TY_POLY : TY_INT); return 1; }
     if (sp_streq(name, "accept_nonblock"))
       { *out = an_poly_concrete(c, id, name, an_nonblock_no_exception(c, id) || program_makes_socket_class(c)
                                               ? TY_POLY : TY_IO); return 1; }
@@ -8133,6 +8138,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         if (sp_streq(name, "getaddress") && argc == 1 &&
             (bcore == CORE_IPSOCKET || bcore == CORE_TCPSOCKET || bcore == CORE_UDPSOCKET))
           { *out = TY_STRING; return 1; }
+        if (sp_streq(name, "gethostbyname") && argc == 1 && bcore == CORE_TCPSOCKET)
+          { *out = TY_POLY_ARRAY; return 1; }
       }
     }
     if (bcore == CORE_SOCKET && sp_feature_required("socket")) {
@@ -8144,6 +8151,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "socketpair",         2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "gethostbyname",      1, 1,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "gethostbyaddr",      1, 2,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
         { CORE_SOCKET, "ip_address_list",    0, 0,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "__sp_ifaddr_rows",   0, 0,          0,            TY_POLY_ARRAY },
@@ -8372,6 +8380,10 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
                : sp_streq(name, "accept_nonblock") ? (program_makes_socket_class(c) ? TY_POLY : TY_IO)
                : sp_streq(name, "recv_nonblock") ? TY_STRING : TY_INT; return 1; }
       if (sp_streq(name, "recv") && (argc == 1 || argc == 2)) { *out = TY_STRING; return 1; }
+      if (sp_streq(name, "recvfrom_nonblock") || sp_streq(name, "recvmsg") || sp_streq(name, "recvmsg_nonblock"))
+        { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "sendmsg") || sp_streq(name, "sendmsg_nonblock"))
+        { *out = an_nonblock_no_exception(c, id) ? TY_POLY : TY_INT; return 1; }
       if (sp_streq(name, "recvfrom") && (argc == 1 || argc == 2)) { *out = TY_POLY_ARRAY; return 1; }
       /* bind and connect take a host and a port, or (Socket's) a packed
          sockaddr */

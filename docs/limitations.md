@@ -705,7 +705,8 @@ address or options; they answer a `Socket`, as CRuby's do).
 `#optname`, `#family`, `#inspect`.
 
 **Non-blocking.** `#accept_nonblock`, `#connect_nonblock`, `#recv_nonblock`,
-`#read_nonblock`, `#write_nonblock`. Would-block raises the CRuby exception --
+`#recvfrom_nonblock` (of a `Socket` and a `UDPSocket`), `#recvmsg_nonblock`,
+`#sendmsg_nonblock`, `#read_nonblock`, `#write_nonblock`. Would-block raises the CRuby exception --
 `IO::EAGAINWaitReadable` and friends, which answer to `IO::WaitReadable`, to
 `Errno::EAGAIN` and to `SystemCallError` alike -- or, with `exception: false`,
 returns the `:wait_readable` / `:wait_writable` marker.
@@ -741,14 +742,18 @@ before each `read(2)`.
 - `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
   answer the `Socket`; their block forms, which close it after the block, are
   refused. `Addrinfo.foreach` and `#marshal_dump` are missing.
-- `#recvfrom_nonblock`, `#sendmsg` and `#recvmsg` are missing; the rest of
-  the non-blocking family (`#accept_nonblock`, `#connect_nonblock`,
-  `#recv_nonblock`, `#read_nonblock`, `#write_nonblock`, and their
-  `exception: false` forms) is supported.
+- `Socket::AncillaryData` is missing, so `#sendmsg` and `#recvmsg` (and their
+  non-blocking forms) carry no control data: `#sendmsg` with controls,
+  `#recvmsg` with `scm_rights: true`, and a `#recvmsg` that receives control
+  data raise `NotImplementedError`. Descriptors such a message passes are
+  closed. `recvmsg(len, flags, 0)` takes no control data and answers the
+  message alone. On native Windows and WASI all four raise `Errno::ENOSYS`.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
 - Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at
-  compile time), `.gethostbyname`, `Socket.getservbyname`.
+  compile time), `Socket.getservbyname`.
+- `TCPSocket.gethostbyname`, `Socket.gethostbyname` and `Socket.gethostbyaddr`
+  do not print the deprecation warning CRuby writes to stderr at each call.
 - `TCPServer.new` takes no backlog argument (the listen backlog is fixed);
   `TCPSocket.new` has no four-argument local-address form.
 - A class Spinel recognizes but has not implemented reports the missing

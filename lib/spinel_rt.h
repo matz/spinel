@@ -9610,6 +9610,13 @@ sp_String *sp_io_pread_buffer(sp_File *f, sp_int length, sp_int offset,
    returned by #to_str. EOF clears it and would-block leaves it alone. */
 sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
                                              const sp_RbVal *exception, sp_bool *eof);
+/* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
+sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
+/* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
+sp_RbVal sp_sock_recvmsg_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights);
+sp_RbVal sp_sock_recvmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights, sp_RbVal exc, sp_bool *wait);
+sp_int sp_sock_sendmsg_args(sp_File *f, sp_PolyArray *a);
+sp_int sp_sock_sendmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* The same through a receiver that is no variable -- an element read, a Hash
    value: a shared handle absorbs the new contents and every alias observes
    the change; a plain string box has nowhere to send them, and the call
@@ -13561,9 +13568,11 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
                                       sp_RbVal flags);
 /* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
 sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit);
-/* Socket.getservbyname / Socket.gethostbyname (lib/sp_io.c) */
+/* Socket.getservbyname, Socket.gethostbyname (TCPSocket's with text) and
+   Socket.gethostbyaddr (lib/sp_io.c) */
 sp_int sp_sock_getservbyname(const char *service, const char *proto);
-sp_PolyArray *sp_sock_gethostbyname(const char *host);
+sp_PolyArray *sp_sock_gethostbyname(sp_RbVal host, sp_bool text);
+sp_PolyArray *sp_sock_gethostbyaddr(sp_RbVal addr, sp_RbVal family);
 /* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
 sp_int sp_sock_port_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);

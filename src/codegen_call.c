@@ -27538,6 +27538,100 @@ static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+/* A boxed `recv.binding`: a Proc (curried or not) raises the refusal `why`,
+   after a `&expr`; the call of any other value is emitted as it stands. */
+static int g_proc_binding_skip = -1;
+static void emit_boxed_proc_binding(Compiler *c, int id, int recv, int fe, const char *why, Buf *b) {
+  int tv = ++g_tmp;
+  Buf rb = {0}, pre = {0}, call = {0};
+  emit_boxed(c, recv, &rb);
+  buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && "
+                "(_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY)) { ",
+             tv, rb.p ? rb.p : "sp_box_nil()", tv, tv, tv, tv);
+  if (fe >= 0) emit_block_arg_operand(c, id, fe, b);
+  buf_puts(b, "sp_raise_unrouted(\"NotImplementedError\", \"spinel: ");
+  emit_c_escaped(b, why);
+  buf_puts(b, "\"); } ");
+  int sv = g_argov.n, skip = g_proc_binding_skip;
+  Buf *gp = g_pre;
+  view_bind_temp_form(recv, tv, 1);
+  g_proc_binding_skip = id;
+  g_pre = &pre;
+  emit_expr(c, id, &call);
+  g_pre = gp;
+  g_proc_binding_skip = skip;
+  view_unbind(sv);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&call, b);
+  buf_puts(b, "; })");
+  free(rb.p);
+}
+
+/* A Binding, and an eval of a String read at run time, have no compiled form:
+   the call raises NotImplementedError where it runs, after its operands. A
+   refusal under --defer-refusals is left to the statement's own. */
+static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || (!sp_streq(name, "binding") && !is_kernel_eval_name(name))) return 0;
+  /* (a nil behind `&.` answers nil: the guard comes first, and re-enters here) */
+  if (sn_guard_pending(c, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  /* text the program writes out, a literal or an interpolation, keeps the
+     refusal, and so does a binding the program evals in */
+  if (sp_streq(name, "eval")) {
+    NodeKind k = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
+    if (argc == 0 || k == NK_StringNode || k == NK_InterpolatedStringNode) return 0;
+  }
+  else {
+    const int *par = nt_parents((NodeTable *)nt);
+    int p = par ? par[id] : -1;
+    if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id &&
+        is_kernel_eval_name(nt_str(nt, p, "name"))) return 0;
+  }
+  const char *why = "binding is unsupported (no reified local environment in an AOT binary)";
+  /* Proc#binding, on a typed Proc or a boxed value that may hold one */
+  int procs = sp_streq(name, "binding") && recv >= 0 && argc == 0 && comp_class_at_ruby_path(c, "Proc") < 0;
+  int boxed_recv = procs && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED;
+  if (boxed_recv && id == g_proc_binding_skip) return 0;
+  if (!boxed_recv && !(procs && comp_ntype(c, recv) == TY_PROC)) {
+    const CallPlan p = cplan_refuse(c, id);
+    if (p.dispatch != CP_REFUSE || (p.rfrom != CRF_BINDING && p.rfrom != CRF_EVAL)) return 0;
+    if (!sp_streq(name, "binding")) why = p.msg;
+    if (g_plan_check) refuse_served_in_place(c, id, p.msg);
+  }
+  char what[32];
+  snprintf(what, sizeof what, "%s", name);
+  warn_unrouted_call(c, id, what);
+  TyKind ret = repr_of(c, id).as_ty;
+  int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
+  /* CRuby evaluates a `&expr` after the positional operands */
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  const char *bcn;
+  if (fe >= 0 && order_operand_inert(c, id, fe, 0) && cplan_block_arg(c, id, &bcn) == CB_BINDS) fe = -1;
+  /* a boxed receiver: a Proc raises here, and the call of any other value
+     runs as it does */
+  if (boxed_recv) {
+    emit_boxed_proc_binding(c, id, recv, fe, why, b);
+    return 1;
+  }
+  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
+  buf_puts(b, "\"NotImplementedError\", ({ ");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !order_operand_inert(c, id, recv, 1))
+    emit_missing_operand(c, recv, 0, b);
+  for (int k = 0; k < argc; k++)
+    if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  if (fe >= 0) emit_block_arg_operand(c, id, fe, b);
+  buf_puts(b, "\"spinel: ");
+  emit_c_escaped(b, why);
+  buf_puts(b, "\"; }))");
+  if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, ret));
+  return 1;
+}
+
 /* A mixin call a documented limit would refuse, in a method only a send of
    a computed name can call (cplan_late_mixin_why): the NotImplementedError
    of the limit's text, raised where the call runs, into b in a slot of the
@@ -27813,6 +27907,7 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;
+  if (emit_reflection_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {

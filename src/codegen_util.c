@@ -426,6 +426,13 @@ static void refuse_observe(const char *msg) {
   g_rf_node = -1;
 }
 
+/* --plan-check: codegen raises the planned refusal of call `id` where it
+   runs, which is the plan served. */
+void refuse_served_in_place(Compiler *c, int id, const char *msg) {
+  refuse_at(c, id);
+  refuse_observe(msg);
+}
+
 void ucall_report(Compiler *c) {
   refuse_report(c);
   ucall_resolver_report(c);

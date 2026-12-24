@@ -18807,7 +18807,7 @@ static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
 static int g_poly_native_node = -1;
 static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_poly_native_node == id || g_argov.n >= MAX_ARG_OVERRIDE || c->n_native_methods == 0) return 0;
+  if (g_poly_native_node == id || c->n_native_methods == 0) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
@@ -18817,7 +18817,7 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
   if (rr.kind != RK_BOXED || rr.as_ty != TY_POLY) return 0;
   int argc = 0;
   const int *argv = nt_call_args(nt, id, &argc);
-  if (argc > 6) return 0;
+  if (argc > 6 || g_argov.n + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   for (int i = 0; i < argc; i++) {
     NodeKind ak = nt_kind(nt, argv[i]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
@@ -18844,6 +18844,18 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
   }
   if (!nk) return 0;
   int tv = hoist_boxed_rooted(c, recv), tr = ++g_tmp;
+  /* (each arm renders the arguments, and the statements an argument hoists
+     would run once for each: one that does more than read is held here, with
+     those before it, for every arm to read) */
+  ViewMark args = view_mark();
+  int held = argc;
+  while (held > 0 && subtree_is_pure_read(c, argv[held - 1])) held--;
+  for (int i = 0; i < held; i++) {
+    TyKind at = repr_as_ty(c, argv[i]);
+    int boxed = at == TY_POLY || ty_is_nil_void_or_unknown(at) || (oint_kind(at) && repr_has_opt(c, argv[i]));
+    if (boxed) at = TY_POLY;
+    view_bind_typed_temp(c, argv[i], hold_operand_pre(c, argv[i], at, boxed, ++g_tmp, 1), at);
+  }
   buf_puts(b, "({ ");
   if (so) buf_puts(b, "sp_oint");
   else if (ret == TY_POLY) buf_puts(b, "sp_RbVal");
@@ -18871,7 +18883,7 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
   int sv = g_poly_native_node; g_poly_native_node = id;
   emit_call(c, id, b);
   g_poly_native_node = sv;
-  view_unbind(g_argov.n - 1);
+  view_unwind(args);
   buf_printf(b, "; _t%d; })", tr);
   return 1;
 }

@@ -3138,7 +3138,7 @@ static int cmc_cap = 0, cmc_nnames = 0, cmc_n = 0, cmc_resp_cap = 0;
 static unsigned cmc_epoch;   /* bumped when a slot's index can move: a clear, a growth */
 static const Compiler *cmc_c; static uint64_t cmc_sym_id;
 static unsigned cmc_gen, cmc_shape_at, cmc_table_at, cmc_vis_at, cmc_mixin_at, cmc_scope_name_at;
-static int cmc_nscopes = -1, cmc_nclasses = -1;
+static int cmc_nscopes = -1, cmc_nclasses = -1, cmc_any_alias;
 enum { CMC_PCACHE_N = 4096 };
 /* Direct-mapped pointer cache for immutable name pointers (either nt->syms
    interned strings or cmc_slots[j].name itself). Because no mutable/stack
@@ -3240,6 +3240,57 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
    defined by any class in this frozen shape epoch, recording which sides
    (def_mask bits 0..7) exist anywhere in the program. Lookups for undefined
    names then return -2 in O(1) without allocating a slot or polluting cmc_pair. */
+/* (a scope's slot: the sides its class answers its name on, linked into the name's scopes) */
+static int cmc_slot_find(const char *name) {
+  unsigned h0 = sp_strhash(name), mask = (unsigned)(cmc_cap - 1);
+  for (unsigned j = h0 & mask; cmc_cap && cmc_slots[j].name; j = (j + 1) & mask)
+    if (cmc_slots[j].hash == h0 && (cmc_slots[j].name == name || sp_streq(cmc_slots[j].name, name))) return (int)j;
+  return -1;
+}
+static unsigned char cmc_scope_bits(Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  if (!sc->name || sc->class_id < 0 || sc->attr_version) return 0;
+  unsigned char bits = 0;
+  if (sm_owns_side(c, s, sc->class_id, 0)) bits |= (1u << 0) | (1u << 2);
+  if (sm_owns_side(c, s, sc->class_id, 1)) bits |= (1u << 1);
+  if (sm_owns_side(c, s, sc->class_id, 2)) bits |= (1u << 2);
+  return bits;
+}
+static void cmc_scope_note(Compiler *c, int s, int added) {
+  unsigned char bits = cmc_scope_bits(c, s);
+  const char *nm = c->scopes[s].name;
+  cmc_sbits[s] = bits;
+  cmc_snext[s] = -1;
+  int j = bits ? cmc_slot_add(nm, bits) : added && nm ? cmc_slot_find(nm) : -1;
+  if (j >= 0) {
+    if (bits) { cmc_snext[s] = cmc_slots[j].shead; cmc_slots[j].shead = s; }
+    if (!added) return;
+    /* (and the name's older scopes asked again: the new one may stand over one, which then owns no side) */
+    int *at = &cmc_slots[j].shead;
+    while (*at >= 0) {
+      int t = *at;
+      if (t != s && !(cmc_sbits[t] = cmc_scope_bits(c, t))) *at = cmc_snext[t];
+      else at = &cmc_snext[t];
+    }
+    /* (the answers kept of the name are dropped: its slot asks afresh under new ids, the old pairs unread) */
+    for (int i = 0; i < 8; i++) {
+      int sid = cmc_slots[j].sid[i];
+      if (sid >= 0 && sid < cmc_resp_cap) { free(cmc_resp[sid].resp); cmc_resp[sid].resp = NULL; cmc_resp[sid].n = -1; }
+      cmc_slots[j].sid[i] = -1;
+    }
+  }
+}
+/* Scopes made since the table was populated (a version's entry, made one at a time while the plan asks), with
+   nothing else moved: only their names' slots change, so they are added, where a populate of every scope for each
+   would make the plan's work grow as the square of the entries. Not where a class aliases a name: a lookup of one
+   hops to another name's slot, whose answers would be kept */
+static void cmc_scopes_added(Compiler *c) {
+  cmc_snext = sp_xrealloc(cmc_snext, sizeof(int) * (size_t)(c->nscopes + 1));
+  cmc_sbits = sp_xrealloc(cmc_sbits, (size_t)c->nscopes + 1);
+  for (int s = cmc_nscopes; s < c->nscopes; s++) cmc_scope_note(c, s, 1);
+  cmc_nscopes = c->nscopes;
+  cmc_bump_epoch();   /* (a name the cache held as no class's may be one now) */
+}
 static void cmc_def_populate(Compiler *c) {
   int est = c->nscopes / 4 + 64;
   int cap = 512;
@@ -3248,23 +3299,14 @@ static void cmc_def_populate(Compiler *c) {
   cmc_cap = cap;
   cmc_snext = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
   cmc_sbits = sp_xcalloc((size_t)c->nscopes + 1, 1);
-  for (int s = 0; s < c->nscopes; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (!sc->name || sc->class_id < 0 || sc->attr_version) continue;
-    unsigned char bits = 0;
-    if (sm_owns_side(c, s, sc->class_id, 0)) bits |= (1u << 0) | (1u << 2);
-    if (sm_owns_side(c, s, sc->class_id, 1)) bits |= (1u << 1);
-    if (sm_owns_side(c, s, sc->class_id, 2)) bits |= (1u << 2);
-    if (bits) {
-      int j = cmc_slot_add(sc->name, bits);
-      cmc_sbits[s] = bits; cmc_snext[s] = cmc_slots[j].shead; cmc_slots[j].shead = s;
-    }
-  }
+  for (int s = 0; s < c->nscopes; s++) cmc_scope_note(c, s, 0);
+  cmc_any_alias = 0;
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
     for (int i = 0; i < ci->naliases; i++) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
+      cmc_any_alias = 1;
       unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
       int j = cmc_slot_add(an, bits);
       cmc_slots[j].aliased = 1;
@@ -3316,10 +3358,11 @@ static void cmc_def_populate(Compiler *c) {
 static int cmc_slot_idx(Compiler *c, const char *name) {
   if (!sm_frozen || mv_n || !name || c->nclasses <= 0) return -1;
   uint64_t sym_id = c->nt ? c->nt->sym_table_id : 0;
-  if (cmc_c != c || cmc_sym_id != sym_id || cmc_gen != sm_gen || cmc_shape_at != cmc_shape ||
-      cmc_nscopes != c->nscopes || cmc_nclasses != c->nclasses || cmc_table_at != comp_table_gen ||
-      cmc_vis_at != comp_vis_gen || cmc_mixin_at != c->mixin_gen ||
-      cmc_scope_name_at != c->scope_name_gen) {
+  int same = cmc_c == c && cmc_sym_id == sym_id && cmc_gen == sm_gen && cmc_shape_at == cmc_shape &&
+             cmc_nclasses == c->nclasses && cmc_table_at == comp_table_gen && cmc_vis_at == comp_vis_gen &&
+             cmc_mixin_at == c->mixin_gen && cmc_scope_name_at == c->scope_name_gen;
+  if (same && cmc_nscopes < c->nscopes && !cmc_any_alias) cmc_scopes_added(c);
+  else if (!same || cmc_nscopes != c->nscopes) {
     cmc_clear();
     cmc_c = c; cmc_sym_id = sym_id; cmc_gen = sm_gen; cmc_shape_at = cmc_shape; cmc_table_at = comp_table_gen;
     cmc_vis_at = comp_vis_gen; cmc_mixin_at = c->mixin_gen; cmc_scope_name_at = c->scope_name_gen;

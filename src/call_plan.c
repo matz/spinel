@@ -35688,7 +35688,8 @@ CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, 
    only the program object hook, or just a nil test if neither can run. */
 CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
   if (core_eq_hook(c, id, CORE_INTEGER) || core_eq_hook(c, id, CORE_FLOAT) ||
-      core_eq_hook(c, id, CORE_NUMERIC) || core_eq_hook(c, id, CORE_COMPARABLE)) return CNE_NUMERIC;
+      core_eq_hook(c, id, CORE_NUMERIC) || core_eq_hook(c, id, CORE_COMPARABLE) ||
+      core_eq_hook(c, id, CORE_NILCLASS)) return CNE_NUMERIC;
   int md = comp_core_class(c, CORE_MATCHDATA);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];

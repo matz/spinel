@@ -1311,6 +1311,7 @@ void emit_lowered_yield(Compiler *c, int id, Buf *b) {
   free(ref.p);
 }
 
+static TyKind builtin_yield_self_pair(Compiler *c, int arg, int *item_step);
 /* The call of a block proc `ref` with the yielded args. A splat, or a
    trailing `**h` that passes nothing when empty, makes the count dynamic:
    the args are collected into an array and spread at run time. */
@@ -1325,6 +1326,32 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     int ta = emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp);
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
     return;
+  }
+  /* (a builtin that hands its block every value of a step of a receiver
+     known only at run time, builtin_yield_self_pair, forwarding the step
+     it took to the program's block: a step that yielded several values
+     is spread into them, as the block binds the values of an
+     Enumerator's step) */
+  {
+    int item = 0;
+    TyKind st = yargc == 1 && nt_kind(c->nt, yargv[0]) == NK_LocalVariableReadNode
+                ? builtin_yield_self_pair(c, yargv[0], &item) : TY_UNKNOWN;
+    if (st != TY_UNKNOWN && !item) {
+      /* (the generator's pack of the step's values, or its empty step:
+         told apart by the value itself, where the receiver is out of
+         reach in the block's Proc) */
+      Buf vb; memset(&vb, 0, sizeof vb);
+      emit_boxed(c, yargv[0], &vb);
+      const char *v = vb.p ? vb.p : "sp_box_nil()";
+      buf_printf(b, "(sp_yielded_packed(SP_PAIR_PACKED, %s) ? (void)sp_proc_yield_spread(%s, sp_box_poly_array(sp_yielded_args(SP_PAIR_PACKED, %s)), 1) : (void)",
+                 v, ref, v);
+      free(vb.p);
+      buf_printf(b, "sp_proc_yield(%s, ", ref);
+      c->proc_arg_src = pf_src;
+      emit_proc_call_args(c, -1, yargc, yargv, b, 1);
+      buf_puts(b, ")");
+      return;
+    }
   }
   int empty_tmp = g_cg.loop.enum_item_empty_tmp > 0 && yargc == 1 ? g_cg.loop.enum_item_empty_tmp : 0;
   if (empty_tmp) buf_printf(b, "(_t%d ? sp_proc_yield(%s, 0, NULL) : ", empty_tmp, ref);

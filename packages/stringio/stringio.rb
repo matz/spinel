@@ -171,8 +171,16 @@ class StringIO
   end
 
   # No descriptor and no process: nil, as CRuby's StringIO answers
-  def fileno = nil
-  def pid = nil
+  # (a frozen one raises, as from any call that reads its state: #sync does)
+  def fileno
+    sync
+    nil
+  end
+
+  def pid
+    sync
+    nil
+  end
 
   def fcntl(*)
     raise NotImplementedError, "fcntl() function is unimplemented on this machine"
@@ -193,6 +201,7 @@ class StringIO
       outbuf.replace(s)
       return outbuf
     end
+    sync   # (a frozen StringIO raises ahead of a bad length)
     n = __read_len(maxlen)
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
@@ -212,13 +221,13 @@ class StringIO
   alias sysread readpartial
 
   def read_nonblock(maxlen, outbuf = nil, exception: true)
-    raise FrozenError, "can't modify frozen StringIO" if frozen?
     if maxlen.nil?
       s = read
       return s unless outbuf
       outbuf.replace(s)
       return outbuf
     end
+    sync   # (a frozen StringIO raises ahead of a bad length)
     n = __read_len(maxlen)
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
@@ -258,6 +267,7 @@ class StringIO
   # The iteration surface, plain Ruby over gets / getc / getbyte. Without a
   # block each answers an Enumerator, as CRuby's does.
   def each_line(sep = $/, limit = nil, chomp: false)
+    raise IOError, "not opened for reading" if closed_read?
     return to_enum(:each_line, sep, limit, chomp: chomp) unless block_given?
     # new locals: the spliced parameters would follow a block that rebinds the
     # variables passed in
@@ -317,6 +327,7 @@ class StringIO
   # of that codepoint, or that byte) back in front of the position, as
   # CRuby's StringIO does; nil pushes nothing. Both answer nil.
   def ungetc(c)
+    raise IOError, "not opened for reading" if closed_read?
     return nil if c.nil?
     if c.is_a?(Integer)
       __ungetbytes(external_encoding == Encoding::BINARY ? c.chr : c.chr(Encoding::UTF_8))
@@ -327,6 +338,7 @@ class StringIO
   end
 
   def ungetbyte(c)
+    raise IOError, "not opened for reading" if closed_read?
     return nil if c.nil?
     if c.is_a?(Integer)
       __ungetbytes((c & 0xff).chr)
@@ -356,6 +368,7 @@ class StringIO
 
   # A StringIO is always in sync
   def sync=(v)
+    sync
     v
   end
 
@@ -405,7 +418,6 @@ class StringIO
   # UTF-16/32 Strings: under their marks the StringIO reads BINARY, and a
   # write raises NotImplementedError.
   def set_encoding_by_bom
-    raise FrozenError, "can't modify frozen StringIO: #{inspect}" if frozen?
     return nil if closed_read?
     s = string
     n = s.bytesize

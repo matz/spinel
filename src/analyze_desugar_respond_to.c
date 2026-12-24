@@ -516,8 +516,10 @@ int desugar_respond_to_missing(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    /* (a send's arm too, `k.__send__(name, :m, true)`, made after the program's own calls were rewritten: it keeps
+       the marks the dispatch finds it by, sd_reset_keeping_arm) */
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
-        nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
+        nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
@@ -606,7 +608,7 @@ int desugar_respond_to_missing(Compiler *c) {
     stm[ns++] = orn;
     int body = ast_stmts(nt, stm, ns);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", body);
     if (!computed) comp_sym_intern(c, sbuf);
     comp_grow_node_arrays(c);

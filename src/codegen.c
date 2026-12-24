@@ -2855,12 +2855,15 @@ void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b) {
    The caller closes with `<compare> : <fallback>; })`. Nothing may allocate
    between the two -- the converted string is live only in _ts. */
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
-                           int *tr, int *to, int *ts, Buf *b) {
+                           int *tr, int *to, int *ts, const char *nil_op, Buf *b) {
   *tr = ++g_tmp; *to = ++g_tmp; *ts = ++g_tmp;
   buf_printf(b, "({ const char *_t%d = (%s); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ",
              *tr, rtxt, *tr, *to);
   emit_boxed(c, operand, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d = ", *to, *ts);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", *to);
+  /* (a nil receiver raises for `nil_op` once the operand has run, ahead of its conversion) */
+  if (nil_op) buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", *tr, nil_op);
+  buf_printf(b, "const char *_t%d = ", *ts);
   emit_str_cmp_conv(c, operand, *to, b);
   buf_printf(b, "; _t%d ? ", *ts);
 }

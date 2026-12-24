@@ -1,0 +1,19 @@
+"aé"
+"aé"
+Encoding::UndefinedConversionError: U+00E9 from UTF-8 to US-ASCII
+"a?"
+"a?"
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+"aé"
+"aé"
+Encoding::UndefinedConversionError: U+00E9 from UTF-8 to US-ASCII
+"a?"
+"a?"
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+"a"
+Buffer
+Buffer
+Buffer
+String
+String
+String

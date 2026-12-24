@@ -1484,13 +1484,15 @@ static const NodeKind ivn_write_kinds[5] = {
   NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode};
 
 static void ivn_reset(IvnSet *v) {
+  /* (the set's own copies: inherit_members frees and replaces a class's ivar names) */
+  for (int i = 0; i < v->names.n; i++) free((char *)v->names.key[i]);
   anh_free(&v->names); free(v->head); free(v->cls); free(v->next);
   memset(v, 0, sizeof *v);
 }
 
 static void ivn_note(IvnSet *v, const char *nm, int cls) {
   int k = anh_find(&v->names, nm);
-  if (k < 0) { anh_add(&v->names, nm); k = anh_find(&v->names, nm); }
+  if (k < 0) { anh_add(&v->names, sp_xstrdup(nm)); k = anh_find(&v->names, nm); }
   if (k >= v->hcap) {
     int nc = v->hcap ? v->hcap * 2 : 64;
     while (nc <= k) nc *= 2;
@@ -2187,6 +2189,8 @@ static int infer_case_pattern_locals(Compiler *c) {
           const char *lnm = nt_str(nt, el, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
           if (!lv || lv->is_param || lv->is_block_param) continue;
+          /* A numeric array holds nil in a gap, which the element may bind */
+          if (ty_is_num_array(array_scrutinee) && !lv->rbs_seeded) lv->nullable_int = 1;
           /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
              binding is poly -- not int. TY_INT here reinterpreted a boxed
              element's bits and produced garbage. An object scrutinee's elements
@@ -34279,7 +34283,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           else found = km;
         }
         if (several) return changed | block_params_box(c, block) | 2;
-        mi = found;
+        /* (the proc form's yields: it takes its parameters boxed) */
+        int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
+        mi = pfm >= 0 ? pfm : found;
       }
       int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
       /* Class.method { ... }: look up the class method. This is where the
@@ -35492,6 +35498,11 @@ int infer_block_params(Compiler *c) {
               sp_streq(name, "delete_if") || sp_streq(name, "keep_if") ||
               sp_streq(name, "select!") || sp_streq(name, "filter!") ||
               sp_streq(name, "reject!") ||
+              /* the block of a boxed value's to_h, which the runtime walks as a proc (__to_h_blk,
+                 sp_poly_to_h_blk): an Array's element, a Hash's key and value, boxed. Left off, a param no other
+                 site typed took the Array its body's `e << x` reads it as, and the Integer the walk handed it was
+                 read as an Array pointer */
+              sp_streq(name, "__to_h_blk") ||
               /* map! as well: a round that read the receiver as the String
                  array its block's value makes it left the param a String, and
                  a Symbol element read through it was an empty String */
@@ -35635,6 +35646,19 @@ static int scope_value_may_be_range(Compiler *c, int s) {
 /* Does this method's body end in a call that resolves to nothing -- no user
    method, no reader, no builtin the emitter knows? Codegen answers such a call
    with a NoMethodError raise, so the method never returns a value. */
+/* Is the tail of scope s a call of == or != the nullable marks typed poly (infer_call: an Integer or Float
+   reopening's method on a receiver that may be nil)? */
+static int scope_tail_nil_equality(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int body = c->scopes[s].body;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  if (bn <= 0 || nt_kind(nt, bb[bn - 1]) != NK_CallNode) return 0;
+  int last = bb[bn - 1], recv = nt_ref(nt, last, "receiver");
+  const char *nm = nt_str(nt, last, "name");
+  return recv >= 0 && nm && is_eq_or_ne(nm) && infer_type(c, last) == TY_POLY &&
+         ty_is_int_or_float(infer_type(c, recv)) && nullable_int_value(c, recv);
+}
 static int scope_tail_unresolved_call(Compiler *c, int s) {
   const NodeTable *nt = c->nt;
   int body = c->scopes[s].body;
@@ -36620,9 +36644,12 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      Under promote a number's return does not box here either: what boxed
      its body is promote's own widening, which leaves a Bignum or a Float
      return as it is (an_phase_late_widen). */
+  /* (nor where the tail is an Integer or Float reopening's == or != the marks boxed: nil's boolean beside the
+     method's value, infer_call; under promote too, where the method answers a number) */
   if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
+      !(r == TY_POLY && (sc->ret == TY_NIL || sc->ret == TY_VOID) && scope_tail_nil_equality(c, s)) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
-       (g_promote_mode && ty_is_numeric(sc->ret)))) return ch;
+       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s))))) return ch;
   if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&

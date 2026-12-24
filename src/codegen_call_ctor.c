@@ -18,7 +18,25 @@
 #include "value_pos.h"
 #include <ctype.h>
 
-/* A native binding's :float, :bool or :string? argument from a value of any
+/* Is an argument's static class one an :int or :string parameter refuses at
+   run time? The implicit conversion of its box raises CRuby's TypeError where
+   the call runs (`io.seek("1")`, `io.string = 1`); a Symbol went into an :int
+   as its id. A class with the conversion of its own, and what the typed-slot
+   emitters convert, stay theirs. */
+static int native_arg_boxes(Compiler *c, const char *spec, int node) {
+  TyKind want = ffi_spec_to_ty(spec);
+  int is_int = sp_streq(spec, "int"), is_str = sp_streq(spec, "string");
+  Repr r = repr_of(c, node);
+  TyKind got = r.as_ty;
+  if ((!is_int && !is_str) || r.untyped || r.kind == RK_BOXED || nt_kind(c->nt, node) == NK_SplatNode ||
+      ty_is_nil_void_or_unknown(got) || got == TY_POLY) return 0;
+  if (is_int ? got == TY_INT || got == TY_BOOL || got == TY_BIGINT || ty_is_numeric(got) || got == TY_RATIONAL || got == TY_COMPLEX
+             : ty_is_string(got)) return 0;
+  return obj_conv_method(c, node, got, is_str ? "to_str" : "to_int", want, NULL) < 0;
+}
+
+/* A native binding's :int or :string argument of a class the parameter refuses
+   (native_arg_boxes), or its :float, :bool or :string? argument from a value of any
    representation, as emit_ffi_num_arg converts an ffi_func's: a boxed value
    is converted and checked, nil raises the TypeError the other specs raise
    (a :string? takes it as NULL). A boxed value went in raw before and the C
@@ -26,6 +44,12 @@
    spec, which the caller emits as before. */
 int emit_native_value_arg(Compiler *c, const char *spec, int node, Buf *b) {
   if (!spec) return 0;
+  if (native_arg_boxes(c, spec, node)) {
+    buf_puts(b, ffi_spec_to_ty(spec) == TY_INT ? "sp_poly_arg_int_chk(" : "sp_poly_arg_str_chk(");
+    emit_boxed(c, node, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   Repr ar = repr_of(c, node);
   TyKind at = ar.as_ty;
   if (sp_streq(spec, "float") || sp_streq(spec, "double")) {
@@ -63,6 +87,7 @@ void native_arg_check(Compiler *c, int id, const char *what, NativeMethod *m,
     Repr gr = repr_of(c, argv[ai]);
     TyKind got = gr.as_ty;
     if (want == TY_UNKNOWN || gr.untyped || got == TY_POLY || got == TY_NIL) continue;
+    if (native_arg_boxes(c, spec, argv[ai])) continue;
     /* a machine scalar needs a machine scalar, and a C string needs a string:
        everything else at this boundary is a pointer of some other shape */
     int want_scalar = (want == TY_INT || want == TY_FLOAT || want == TY_BOOL);
@@ -156,6 +181,9 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
   if (m->kind != 0 || !(m->share & NSH_KEEPS) || !m->share_csym || m->rest || m->nargs != 1 ||
       argc != 1)
     return 0;
+  /* (an argument that is no String, one with a #to_str among them, has no handle) */
+  Repr ar = repr_of(c, argv[0]);
+  if (ar.kind != RK_BOXED && !ar.untyped && !ty_is_nil_void_or_unknown(ar.as_ty) && !ty_is_string(ar.as_ty)) return 0;
   int shr = native_assign_keeps(c, id) != NULL;
   Buf hb; memset(&hb, 0, sizeof hb);
   buf_printf(&hb, "%s(", m->share_csym);

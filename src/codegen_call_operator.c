@@ -1855,7 +1855,13 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     int inst_of = is_instance_of_query(name);
-    if (builtin_rt)
+    /* (is_a? asks the class's ancestry, where a module of the program's a
+       reopened builtin includes is found: `{}.is_a?(m)`) */
+    if (builtin_rt && !inst_of) {
+      g_cgp.needs_class_machinery = 1;
+      buf_printf(b, "sp_poly_is_a(_t%d, _t%d); })", t, k);
+    }
+    else if (builtin_rt)
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
     else if (inst_of) {
@@ -2420,7 +2426,10 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           int ry = nt_paren_single(c->nt, recv);
           if (ry >= 0 && nt_kind(c->nt, ry) == NK_YieldNode && !ty_is_object(rt) &&
               (g_arm.builtin_arm || !user_defines_or_reads(c, "!"))) {
-            buf_puts(b, "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
+            /* (the call itself is boxed where a site's block gives a value whose
+               own `!` may answer anything) */
+            int bx = repr_of(c, id).kind == RK_BOXED;
+            buf_puts(b, bx ? "sp_box_bool(!sp_poly_truthy(" : "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
             return 1;
           }
           if (rt == TY_BOOL) { buf_puts(b, "(!"); emit_expr(c, recv, b); buf_puts(b, ")"); }

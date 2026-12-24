@@ -1,6 +1,6 @@
 # A macro named by a symbol may be called through it: a send of it writes the
 # state where the compiler does not follow, so a later macro reading the state
-# is left as written (a run-time public_send, refused).
+# is left as written, a run-time public_send over the class's methods.
 module Consts
   def kind(k)
     @kind = k

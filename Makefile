@@ -2794,6 +2794,18 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/infer/nil_narrowing_operands.rb -c --no-line-map -o "$$tmp/nno.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nil_narrowing_operands: -c)"; ok=0; }; \
 	grep -q 'lv_s = (lv_a.v > 1LL);' "$$tmp/nno.c" || { echo "infer-test: FAIL (a local an Integer operator took still tests for nil)"; ok=0; }; \
 	grep -q 'sp_int _t[0-9]* = sp_oint_val(lv_b, ">"), _t[0-9]*_r = 1LL;' "$$tmp/nno.c" || { echo "infer-test: FAIL (a local after == lost its nil test)"; ok=0; }; \
+	$(SPINEL) test/nil_narrowing_operands_unrelated_reopen.rb -c --no-line-map -o "$$tmp/nur.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nil_narrowing_operands_unrelated_reopen: -c)"; ok=0; }; \
+	grep -q '^ *sp_int lv_B[0-9]*_[A-Za-z0-9_]*fill_[0-9]*_k = 0;' "$$tmp/nur.c" || { echo "infer-test: FAIL (a reopened Kernel, Object, Integer or NilClass that holds no operator kept the nil test of a number an operator took)"; ok=0; }; \
+	$(SPINEL) test/nil_narrowing_operands_top_level_coerce.rb -c --no-line-map -o "$$tmp/ntc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nil_narrowing_operands_top_level_coerce: -c)"; ok=0; }; \
+	grep -q '^ *sp_oint lv_B[0-9]*_[A-Za-z0-9_]*fill_[0-9]*_k = ' "$$tmp/ntc.c" || { echo "infer-test: FAIL (an operator proved a number non-nil where a top-level coerce may take the nil)"; ok=0; }; \
+	$(SPINEL) test/nil_narrowing_operands_block_include.rb -c --no-line-map -o "$$tmp/nbi.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nil_narrowing_operands_block_include: -c)"; ok=0; }; \
+	grep -q '^ *sp_oint lv_B[0-9]*_[A-Za-z0-9_]*fill_[0-9]*_k = ' "$$tmp/nbi.c" || { echo "infer-test: FAIL (an operator proved a number non-nil where a module included in a block answers it for nil)"; ok=0; }; \
+	$(SPINEL) test/const_early_builtin_new_names.rb -c --no-line-map -o "$$tmp/cen.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (const_early_builtin_new_names: -c)"; ok=0; }; \
+	grep -q 'cst_[A-Za-z0-9_]*STRIDE' "$$tmp/cen.c" && ! grep -q 'STRIDE__set' "$$tmp/cen.c" || { echo "infer-test: FAIL (a def of a new name in a builtin made later constants test whether they are assigned)"; ok=0; }; \
+	$(SPINEL) test/const_early_singleton_def_on_path.rb -c --no-line-map -o "$$tmp/ces.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (const_early_singleton_def_on_path: -c)"; ok=0; }; \
+	grep -q 'cst_[A-Za-z0-9_]*CESP_K' "$$tmp/ces.c" && ! grep -q 'CESP_K__set' "$$tmp/ces.c" || { echo "infer-test: FAIL (a def on a path of the program's own classes made later constants test whether they are assigned)"; ok=0; }; \
+	$(SPINEL) test/singleton_def_leaves_nested_array_typed.rb -c --no-line-map -o "$$tmp/sna.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (singleton_def_leaves_nested_array_typed: -c)"; ok=0; }; \
+	awk '/^struct sp_Grid_s \{/,/^\}/' "$$tmp/sna.c" | grep -Fq 'sp_PtrArray * iv_rows;' || { echo "infer-test: FAIL (a def on the class Array boxed the rows of a nested array)"; ok=0; }; \
 	$(SPINEL) test/gc_root_hoisted_arg_once.rb -c --no-line-map -o "$$tmp/rha.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (gc_root_hoisted_arg_once: -c)"; ok=0; }; \
 	awk '/ sp_make_tree\(sp_int lv_depth\) \{/,/^}/' "$$tmp/rha.c" > "$$tmp/rha_mt.c"; \
 	grep -q 'sp_make_tree(' "$$tmp/rha_mt.c" && ! grep -Eq '_gcf\.v\[[0-9]+\] = _gcf\.v\[[0-9]+\];|_t[0-9]+ = _t[0-9]+;' "$$tmp/rha_mt.c" || { echo "infer-test: FAIL (an argument the call hoisted into a rooted temp is copied into a second rooted one)"; ok=0; }; \

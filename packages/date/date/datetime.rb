@@ -335,6 +335,9 @@ class DateTime < Date
   #      puts "Working time, first week of the month"
   #    end
   def deconstruct_keys(keys)
+    unless keys.nil? || Array === keys
+      raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)"
+    end
     if keys
       if keys.size == 1
         case keys[0]
@@ -370,7 +373,7 @@ class DateTime < Date
         h
       end
     else
-      { year:, month:, day:, wday:, yday:,
+      { year:, month:, day:, yday:, wday:,
         hour:, min:, sec:, sec_fraction:, zone: }
     end
   end
@@ -490,11 +493,7 @@ class DateTime < Date
   # Returns a Time object which denotes self.
   def to_time
     y, m, d = self.class.__send__(:jd_to_gregorian, @jd)
-    if @of == 0
-      Time.utc(y, m, d, @hour, @min, @sec + @sec_fraction)
-    else
-      Time.new(y, m, d, @hour, @min, @sec + @sec_fraction, @of)
-    end
+    Time.new(y, m, d, @hour, @min, @sec + @sec_fraction, @of)
   end
 
   # ---------------------------------------------------------------------------

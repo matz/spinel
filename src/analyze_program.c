@@ -1088,8 +1088,9 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    (prog_file_load_src): its number, the lowest number it reaches, and a
    stack of the roots whose cycle is open, nstk deep; cur, the root being
    walked, 0 for none. bodies: the walk is of a body a call may run.
-   marked: per root, 1 << load once its list is marked (prog_rescue_mark_in). */
-typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies; } LoadSrc;
+   marked: per root, 1 << load once its list is marked (prog_rescue_mark_in).
+   edits: the program may take a method away or run a definition hook (prog_alias_quiet). */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1394,10 +1395,77 @@ static void prog_rescue_put(NodeTable *nt, int st, int rs) {
   int was = (int)nt_int(nt, st, "rescue_sure", 0);
   if (!was || rs + 1 < was) nt_node_set_int(nt, st, "rescue_sure", rs + 1);
 }
+/* The new and original names of an alias, or of an alias_method on no receiver with literal names; 0 for any other */
+static int prog_alias_names(const NodeTable *nt, int st, const char **nw, const char **od) {
+  NodeKind k = nt_kind(nt, st);
+  int n = nt_ref(nt, st, "new_name"), o = nt_ref(nt, st, "old_name");
+  if (k == NK_CallNode) {
+    int ac = 0;
+    const int *av = nt_call_args(nt, st, &ac);
+    if (ac != 2 || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0 || !is_alias_method_name(nt_str(nt, st, "name"))) return 0;
+    n = av[0]; o = av[1];
+  }
+  else if (k != NK_AliasMethodNode) return 0;
+  *nw = n >= 0 ? vis_arg_name(nt, n) : NULL;
+  *od = o >= 0 ? vis_arg_name(nt, o) : NULL;
+  return *nw && *od;
+}
+/* Does a statement of the first i of list v make the instance method name (a def, or with al an alias)? */
+static int prog_stmts_make(const NodeTable *nt, const int *v, int i, const char *name, int al) {
+  for (int j = 0; j < i; j++) {
+    const char *nw, *od;
+    if (nt_kind(nt, v[j]) == NK_DefNode ? nt_ref(nt, v[j], "receiver") < 0 && sp_streq(nt_str(nt, v[j], "name"), name)
+                                        : al && prog_alias_names(nt, v[j], &nw, &od) && sp_streq(nw, name)) return 1;
+  }
+  return 0;
+}
+/* Does alias v[i] of a rescued begin's list v raise nothing: its original is made by a statement of the list ahead of it
+   (each of which is quiet), or by a def of the list the begin stands in ahead of the begin, in a program that takes no
+   method away and runs no definition hook (LoadSrc.edits)? */
+static int prog_alias_quiet(const LoadSrc *s, const int *v, int i) {
+  const NodeTable *nt = s->c->nt;
+  const char *nw, *od;
+  if (s->edits || !prog_alias_names(nt, v[i], &nw, &od)) return 0;
+  if (prog_stmts_make(nt, v, i, od, 1)) return 1;
+  const int *par = comp_parent_map(s->c);
+  int list = par[v[i]], b = list >= 0 ? par[list] : -1, up = b >= 0 && nt_kind(nt, b) == NK_BeginNode ? par[b] : -1, m = 0, at = 0;
+  if (up < 0 || nt_kind(nt, up) != NK_StatementsNode || nt_ref(nt, b, "statements") != list) return 0;
+  const int *u = nt_arr(nt, up, "body", &m);
+  while (at < m && u[at] != b) at++;
+  return prog_stmts_make(nt, u, at, od, 0);
+}
+/* May an alias make no method though its original is there: a program's own alias_method (a def of the name anywhere, a
+   module's that a class extends too) is no alias, and one in a frozen class raises FrozenError (a freeze on self, or on
+   a constant but one written with a value that is no call, which is no class) */
+static int prog_alias_unsure(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_alias_method_name(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int rv = nt_ref(nt, id, "receiver"), value = 0;
+    if (!nm || !sp_streq(nm, "freeze")) continue;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return 1;
+    if (!nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    const char *cn = nt_str(nt, rv, "name");
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+      value |= cn && sp_streq(nt_str(nt, w, "name"), cn) && nt_kind(nt, nt_ref(nt, w, "value")) != NK_CallNode;
+    if (!value) return 1;
+  }
+  return 0;
+}
+static int prog_edits_methods(const Compiler *c, int hooks) {
+  const NodeTable *nt = c->nt;
+  if (hooks || c->alias_unsure) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; return 1; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (is_undef_method_name(nm) || is_remove_method_name(nm)) return 1;
+  }
+  return 0;
+}
 static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
   NodeTable *nt = (NodeTable *)s->c->nt;
   int i = 0;
-  for (; i < m && (load ? !prog_load_src(s, v[i]) : prog_stmt_quiet(nt, v[i])); i++) prog_rescue_put(nt, v[i], PROG_RS_SURE);
+  for (; i < m && (load ? !prog_load_src(s, v[i]) : prog_stmt_quiet(nt, v[i]) || prog_alias_quiet(s, v, i)); i++) prog_rescue_put(nt, v[i], PROG_RS_SURE);
   if (i < m) {
     prog_rescue_put(nt, v[i], PROG_RS_STARTS);
     prog_rescue_mark_in(s, load, v[i++]);
@@ -1468,6 +1536,7 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
    Asked ahead of the reach (prog_reach), which reads it. */
 static void prog_note_rescues(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  c->alias_unsure = prog_alias_unsure(nt);
   int nrc = 0;
   (void)nt_nodes_of_kind(nt, NK_RescueNode, &nrc);
   int nrm = 0;
@@ -1485,6 +1554,7 @@ static void prog_note_rescues(Compiler *c) {
     while (a >= 0 && nt_kind(nt, a) != NK_RescueNode) a = parent[a];
     if (a >= 0) retry[a] = 1;
   }
+  src.edits = prog_edits_methods(c, hooks);
   src.idx = scc;
   src.low = scc + nt_nroots(nt) + 1;
   src.stk = scc + 2 * (nt_nroots(nt) + 1);

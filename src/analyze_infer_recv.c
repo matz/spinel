@@ -2096,6 +2096,11 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     *out = TY_POLY;
     return 1;
   }
+  /* Method#box on a boxed value: a Method's nil, any other value's NoMethodError (emit_call_poly_callable_arms) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk && sp_streq(name, "box") && !nt_safe_nav(nt, id) && !URDM()) {
+    *out = TY_POLY;
+    return 1;
+  }
   /* The builtin display answers a String. When dispatch can reach an
      override, its native box carries whatever that method answers. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && is_text_conversion(name) &&
@@ -2543,7 +2548,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* exception accessors on a poly receiver (an exception rescued into a
      union-typed local) delegate at runtime; message and its renderings are
      Strings, the rest carry boxed values (#3120, #3122). */
-  int kw_only = sp_streq(name, "detailed_message") && argc == 1 &&
+  int kw_only = is_exception_full_message(name) && argc == 1 &&
                 nt_kind(nt, argv[0]) == NK_KeywordHashNode;
   if (recv >= 0 && rt == TY_POLY && (argc == 0 || kw_only) && !has_blk &&
       !URDM() &&

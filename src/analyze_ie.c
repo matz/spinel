@@ -2375,6 +2375,7 @@ static void ie_rself_mark_literals(Compiler *c) {
      `class_eval do ... end` (its statements now a class body's own) the
      body's ivar write became another self's reflective set */
   unsigned char *live = ie_live_nodes(nt);
+  int nlive = nt->count;   /* (a rewrite below adds nodes, which live does not cover) */
   /* Classify the inner calls before rewriting an enclosing literal. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (!live[id]) continue;
@@ -2395,9 +2396,9 @@ static void ie_rself_mark_literals(Compiler *c) {
     if (take) nt_node_set_int((NodeTable *)nt, blk, "ie_kept_block", 1);
     else if (known < 0) nt_node_set_int((NodeTable *)nt, id, "ie_runs_block", 1);
   }
-  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (live[l]) ie_rself_literal(c, l);
+  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (l < nlive && live[l]) ie_rself_literal(c, l);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (!live[id]) continue;
+    if (id >= nlive || !live[id]) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_int(nt, blk, "ie_kept_block", 0)) ie_rself_literal(c, blk);
   }

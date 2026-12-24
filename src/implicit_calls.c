@@ -413,6 +413,15 @@ int ic_call_converts_to_str(Compiler *c, int id) {
     }
   }
   if (!has_obj) return 0;
+  /* a package's native_func, which the module's constant calls in C: its :string arguments convert the same way */
+  int recv = nt_ref(nt, id, "receiver");
+  int nvi = c->n_native_funcs > 0 && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))
+              ? comp_native_find(c, const_key_at(c, recv), name) : -1;
+  if (nvi >= 0) {
+    const NativeFunc *nf = &c->native_funcs[nvi];
+    for (int a = 0; a < an && a < nf->nargs; a++)
+      if (sp_streq(nf->args[a], "string") && ty_is_object(comp_ntype(c, av[a]))) return 1;
+  }
   /* (the method the call plan binds, and the parameters the call's layout gives each argument) */
   int mi = cplan_user_fresh(c, id).mi;
   if (mi < 0) return 0;

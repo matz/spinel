@@ -1,0 +1,37 @@
+"N,E,1\n"
+"a,-,\"\"\n"
+"1!,!\nx!\n"
+"a,b\n021,122\n03,133\n"
+"10,0\n"
+TypeError: no implicit conversion of nil into String
+"1,\"2\",3\n,\"\"\n"
+"\"a\",\"b\"\n\"1\",\"2\",3\n"
+"\"1\",2\n"
+ArgumentError: :headers is required when you use field name in :force_quotes: "b": ["b"]
+ArgumentError: :force_quotes element must be field index or field name: 1.5: [1.5]
+NoMethodError: undefined method 'collect' for an instance of Integer
+NoMethodError: undefined method 'collect' for nil
+NoMethodError: undefined method 'each' for nil
+NoMethodError: undefined method 'collect' for nil
+"1,2,3\nx,\n"
+"1,2\n3,\n"
+"a;b\n"
+""
+"1,,\"a,b\"\n"
+"1;2\n"
+"\"a\"\n"
+["a", "b"]
+[1, 2]
+nil
+CSV::Table
+[:first_name, :n]
+[{first_name: "x", n: 1}, {first_name: "y", n: 2.5}]
+{first_name: "x", n: "1"}
+"a,b,x\nc,d,x\n"
+"\"A\"|\"B\"\n\"C\"|\"D\"\n"
+"a,b,9\n1,2\n"
+true
+[["a", "b"]]
+[["a", "b"]]
+"1,2\n"
+to,stdout

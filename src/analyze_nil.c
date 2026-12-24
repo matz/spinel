@@ -2432,6 +2432,32 @@ int nil_fact_written(const Compiler *c, int node) {
   return w == NFW_NIL || w == NFW_NO_ELSE || w == NFW_SAFE_NAV || w == NFW_UNSET;
 }
 
+/* a String key that may be nil: a nil the program writes, or a read of an
+   ivar before a write of it */
+int nil_fact_string_key(const Compiler *c, int node) {
+  return nil_fact_written(c, node) || nil_fact_why(c, node) == NFW_IVAR;
+}
+/* Is the Hash literal `id`, in parentheses or not, an argument of a `p` or `pp`
+   whose value nothing reads? p takes any kind of Hash; a slot it is returned
+   to may keep the String-keyed kind. */
+int nil_fact_printed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (id < 0 || id >= nt->count) return 0;
+  for (int body; (body = par[id]) >= 0 && nt_kind(nt, body) == NK_StatementsNode && par[body] >= 0 &&
+                 nt_kind(nt, par[body]) == NK_ParenthesesNode;) {
+    int n = 0; nt_arr(nt, body, "body", &n);
+    if (n != 1) return 0;
+    id = par[body];
+  }
+  int a = par[id];
+  int call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0) return 0;
+  const char *nm = nt_str(nt, call, "name");
+  return nm && (sp_streq(nm, "p") || sp_streq(nm, "pp")) && comp_self_call_mi(c, call, nm) < 0 &&
+         ct_value_discarded(nt, par, call);
+}
+
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 1;
   const ClassInfo *ci = &c->classes[cid];

@@ -1559,6 +1559,9 @@ typedef struct {
                         (LocalVar.obj_elem_may_nil); read through repr_of's
                         elem_nil_marked */
   int nil_fact_n;
+  unsigned char *unset_key_lit; /* [nil_fact_n] the Hash literals widened to boxed keys
+                                   for a key that reads an unset ivar, which a later
+                                   inference keeps (nil facts name no such key) */
   unsigned char *scope_may_raise; /* [scope_may_raise_n] 1 if scope may raise or
                         non-locally unwind, 0 if provably nothrow (analyze_raise.c) */
   int scope_may_raise_n;
@@ -1746,6 +1749,9 @@ typedef struct {
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */
   int writes_hook_name;
+  /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
+     or freezes what may be a class (prog_alias_unsure) */
+  int alias_unsure;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever
@@ -2282,6 +2288,7 @@ typedef struct {
   int n_rsc_names;
   int nvcall_twins;   /* the VF_VCALL twins ver_vcall_twins made: call_target asks for one only when there are any */
   int has_removes;    /* 1 once any class records a remove_method (comp_add_remove): ct_removed_at skips chain walks when 0 */
+  int has_main_split; /* 1 once bare_main_split tags a node with "main_split": call_target / ct_lookup skip nt_int scan when 0 */
   /* the thunks of class methods taking their receiving class (cmethod_takes_self_cls) a
      bind site stamps, one per (method scope, class) (emit_method_thunk): ok 0 where the
      trampoline declines */

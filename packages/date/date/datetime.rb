@@ -143,15 +143,7 @@ class DateTime < Date
       Rational(@sec_fraction.numerator, @sec_fraction.denominator * 86400)
   end
 
-  # call-seq:
-  #    d.ajd  ->  rational
-  #
-  # Returns the astronomical Julian day number.  This is a fractional
-  # number, which is not adjusted by the offset.
-  #
-  #    DateTime.new(2001,2,3,4,5,6,'+7').ajd	#=> (11769328217/4800)
-  #    DateTime.new(2001,2,2,14,5,6,'-7').ajd	#=> (11769328217/4800)
-  def ajd
+  private def exact_ajd
     Rational(@jd) + day_fraction - offset - 0.5r
   end
 

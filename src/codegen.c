@@ -18511,7 +18511,9 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
      answer ("B#to_int gives String"), where no row was "no implicit
      conversion of B" */
   int with_ok = result == TY_INT;
-  int shape = result == TY_STRING ? 0 : 2;
+  /* (a #to_path is called whatever it answers too: CRuby's rb_get_path names a non-String answer, "no implicit
+     conversion of Integer into String", where no row named the object) */
+  int shape = result == TY_STRING && !sp_streq(mname, "to_path") ? 0 : 2;
   for (int i = 0; i < c->nclasses; i++) {
     CplanClassHook h = cplan_conv_bridge_hook(c, i, mname, want, shape, NULL);
     int tmi = h.mi, callee = h.def_class;
@@ -18553,7 +18555,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       else {
         buf_puts(b, "{ sp_RbVal r = ");
         emit_boxed_ret_call(c, m, call, b);
-        buf_puts(b, "; return sp_poly_unbox_s(r); }\n");
+        buf_puts(b, ty_is_string(m->ret) ? "; return sp_poly_unbox_s(r); }\n"
+                                         : "; return sp_rbval_is_string(r) ? sp_poly_unbox_s(r) : sp_poly_arg_str_chk(r); }\n");
       }
       free(cb.p);
       continue;

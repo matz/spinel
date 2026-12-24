@@ -15169,9 +15169,9 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
         int an = 0;
         const int *av = nt_call_args(nt, call, &an);
         int from = cla_layout_arg(c, call, si, sc, av, an, pi);
-        if (from < 0 || from >= an) continue;
-        int hit = 1;
-        if (raw < 0) {   /* (asked afresh, as the walk past the list asks each call) */
+        int hit = from >= 0 && from < an;
+        if (!hit) ;   /* (a layout may ask a `**` value's type, whose walk may grow the table: e is read again below) */
+        else if (raw < 0) {   /* (asked afresh, as the walk past the list asks each call) */
           hit = 0;
           if (cplan_entries_typed(c, call)) {
             int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);

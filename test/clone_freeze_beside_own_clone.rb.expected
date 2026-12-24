@@ -1,0 +1,33 @@
+:c
+[1970-01-01 00:00:02 UTC, true]
+["ab", true]
+[[1], true]
+[7, true]
+[1970-01-01 00:00:02 UTC, false]
+["ab", false]
+[[1], false]
+"can't unfreeze Integer"
+[1970-01-01 00:00:02 UTC, false]
+["ab", true]
+[[1], false]
+[7, true]
+"unexpected value for freeze: Integer"
+"unexpected value for freeze: Integer"
+"unexpected value for freeze: Integer"
+"unexpected value for freeze: Integer"
+[:k, true]
+[:k, true]
+[:k, true]
+[:k, true]
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 1, expected 0)"
+[Plain, true]
+[Plain, true]
+[String, true]
+[String, true]
+[:k, true]
+true
+false
+true
+true
+true

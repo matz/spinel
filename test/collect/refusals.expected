@@ -284,6 +284,12 @@ spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_struct_ancestors.rb [promote] rc=1
 spinel: test/reject/anon_superclass_struct_ancestors.rb:6: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
 spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_spaceship_nil.rb [default] rc=1
+spinel: test/reject/array_eq_to_ary_spaceship_nil.rb:6: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_spaceship_nil.rb [promote] rc=1
+spinel: test/reject/array_eq_to_ary_spaceship_nil.rb:6: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
 == test/reject/array_eq_to_ary_spaceship_no_parameter.rb [default] rc=1
 spinel: test/reject/array_eq_to_ary_spaceship_no_parameter.rb:7: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
 spinel: 1 refusal, nothing written

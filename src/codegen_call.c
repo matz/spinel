@@ -14599,17 +14599,21 @@ static int eq_nil_slot_kind(Compiler *c, int node, TyKind t) {
   return 'o';
 }
 
-/* Does the boxed == run class cls's == with an Array as CRuby does: the ==, or
-   the one-parameter <=> Comparable#== asks, takes a value of any kind? */
+/* Does the boxed == run class cls's == with an Array as CRuby does: the ==
+   takes one, or the <=> Comparable#== asks has one parameter of any kind and
+   an answer the derived == reads (user_op_derive_eq_scope)? */
 static int eq_boxed_takes_array(Compiler *c, int cls) {
   int mi = cplan_op_hook(c, cls, "==", 1).mi, own = mi >= 0;
   if (!own) mi = cplan_op_hook(c, cls, "<=>", 1).mi;
   if (mi < 0) return 1;
   Scope *m = &c->scopes[mi];
-  if (m->nparams < 1 || (!own && (m->nparams != 1 || m->rest_idx >= 0))) return 0;
-  if (m->rest_idx == 0) return 1;
-  LocalVar *p = scope_local(m, m->pnames[0]);
-  return !p || p->type == TY_UNKNOWN || p->type == TY_POLY;
+  if (m->nparams < 1) return 0;
+  if (!own && (m->nparams != 1 || m->rest_idx >= 0 ||
+               (m->ret != TY_INT && m->ret != TY_FLOAT && m->ret != TY_BIGINT && m->ret != TY_POLY))) return 0;
+  int pi = arm_arg_param(c, m);
+  if (pi < 0 || pi == m->rest_idx) return 1;
+  LocalVar *p = scope_local(m, m->pnames[pi]);
+  return !p || p->type == TY_UNKNOWN || p->type == TY_POLY || (own && p->type == TY_POLY_ARRAY);
 }
 /* The C test that == operand node of type t is nil at run time, into b; 0
    where its slot holds none (a literal, a value object) or it is boxed. */

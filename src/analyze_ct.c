@@ -3355,13 +3355,15 @@ static int ct_ivs_rgoes(const char *nm, int blk, int goes) {
   return goes || blk >= 0 ? CT_GOES_IN : 0;
 }
 /* the methods read-only call nm of an Array or a Hash runs on what the
-   receiver holds, at any depth (`["a"].include?(x)` runs String#==), which
-   its own name does not tell */
+   receiver or an argument holds, at any depth (`["a"].include?(x)` runs
+   String#==, `["a"].any?(x)` x's ===), which its own name does not tell. A
+   number runs `coerce` of what it is added to or compared with */
 static const char *ct_elem_runs(const char *nm, int i) {
   static const struct { const char *nm, *runs[4]; } R[] = {
     { "==", { "==", "hash", "eql?" } }, { "!=", { "==", "hash", "eql?" } }, { "include?", { "==", "hash", "eql?" } },
     { "member?", { "==", "hash", "eql?" } }, { "index", { "==" } }, { "find_index", { "==" } }, { "count", { "==" } }, { "key", { "==" } },
-    { "sort", { "<=>" } }, { "sort_by", { "<=>" } }, { "min", { "<=>" } }, { "max", { "<=>" } }, { "sum", { "+" } }, { "dig", { "dig" } },
+    { "sort", { "<=>", "coerce" } }, { "sort_by", { "<=>", "coerce" } }, { "min", { "<=>", "coerce" } }, { "max", { "<=>", "coerce" } },
+    { "sum", { "+", "coerce" } }, { "dig", { "dig" } }, { "any?", { "===" } }, { "all?", { "===" } }, { "none?", { "===" } },
     { "inspect", { "inspect" } }, { "to_s", { "inspect" } }, { "join", { "to_str", "to_ary", "to_s" } }, { "flatten", { "to_ary" } },
     { "eql?", { "eql?", "hash" } }, { "hash", { "hash" } }, { "uniq", { "hash", "eql?" } }, { "-", { "hash", "eql?" } },
     { "&", { "hash", "eql?" } }, { "|", { "hash", "eql?" } }, { "[]", { "hash", "eql?" } }, { "fetch", { "hash", "eql?" } },
@@ -3378,32 +3380,67 @@ static int ct_mv_holds_kind(Mv v, MvKind k) {
   for (int i = 0; i < n; i++) if (v.a[i].k == k || v.a[i].k == MV_REF || ct_mv_holds_kind(v.a[i], k)) return 1;
   return 0;
 }
+/* May argument (or arguments) id be an object of a class of the program's:
+   anything but a literal of a core class, or an Array or Hash of those */
+static int ct_arg_may_be_own(const NodeTable *nt, int id) {
+  switch (id >= 0 ? nt_kind(nt, id) : NK_NONE) {
+  case NK_NONE: return 0;
+  case NK_ArgumentsNode: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode: {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) if (ct_arg_may_be_own(nt, ch)) return 1;
+    return 0;
+  }
+  default: return !ct_text_const_lit(nt, id);
+  }
+}
+/* Does read-only call nm with arguments args hand its receiver, or what the
+   receiver holds, to a method of an argument's class (`"a" == x` runs x's ==
+   where x has a to_str, `["a"].sum(x)` x's +)? As ct_ivs_core_changed answers */
+static int ct_ivs_arg_changes(Compiler *c, int args, const char *nm) {
+  static const char *const takes[] = { "==", "eql?", "+", "===", "coerce" };
+  const char *runs;
+  if (!ct_arg_may_be_own(c->nt, args)) return 0;
+  /* (Comparable's == runs <=>) */
+  int eq = an_user_defines_method(c, "==") || an_user_defines_method(c, "<=>");
+  if (eq && (sp_streq(nm, "==") || sp_streq(nm, "!="))) return CT_GOES;
+  for (int j = 0; (runs = ct_elem_runs(nm, j)); j++)
+    for (size_t i = 0; i < sizeof takes / sizeof *takes; i++)
+      if (sp_streq(runs, takes[i]) && (i ? an_user_defines_method(c, runs) : eq)) return CT_GOES_IN;
+  return 0;
+}
 /* Is call nm on an object an ivar may hold (an Array, a Hash or a String)
-   one the program changes, or does it run one on what that object holds? Its
-   name does not say what it does then: it may change the object, whether or
-   not its answer is used. `!=` runs its receiver's `==`. Where receiver rv is
-   an ivar whose value is known, only its class counts, and those of what it
-   holds -- but not in a block that is kept, which may find another value
-   there. What of the object may change: itself (CT_GOES), only what it holds
-   (CT_GOES_IN), or nothing (0) */
-static int ct_ivs_core_changed(CtIvsRun *u, int rv, const char *nm) {
-  static const struct { const char *cls; MvKind k; } C[] = { { "Array", MV_ARR }, { "Hash", MV_HASH }, { "String", MV_STR } };
+   one the program changes, or does it run one on what that object or an
+   argument holds? Its name does not say what it does then: it may change the
+   object, whether or not its answer is used. `!=` runs its receiver's `==`.
+   Where receiver rv is an ivar whose value is known, only its class counts,
+   and those of what it holds -- but not in a block that is kept, which may
+   find another value there. What of the object may change: itself (CT_GOES),
+   only what it holds (CT_GOES_IN), or nothing (0) */
+static int ct_ivs_core_changed(CtIvsRun *u, int rv, int args, const char *nm) {
+  static const struct { const char *cls; MvKind k; } C[] = { { "Array", MV_ARR }, { "Hash", MV_HASH }, { "String", MV_STR },
+    { "Integer", MV_INT }, { "Symbol", MV_SYM }, { "NilClass", MV_NIL }, { "TrueClass", MV_TRUE }, { "FalseClass", MV_FALSE },
+    { "Float", MV_UNDEF } };   /* (one no known value holds) */
   const NodeTable *nt = u->c->nt;
   char iv[256];
   const char *nmiv = nt_kind(nt, rv) == NK_InstanceVariableReadNode ? nt_str(nt, rv, "name") :
                      ct_civ_access(nt, rv, iv, sizeof iv) == CT_CIV_GET && ct_civ_of_class(u->c, u->f, rv) == 1 ? iv : NULL;
   const CtIv *x = nmiv && !u->kept && !u->other ? ct_ivs_at(u->st, nmiv) : NULL;
   if (x && !x->known) x = NULL;
-  int in = 0;
   if (!u->f) return CT_GOES;
+  int in = ct_ivs_arg_changes(u->c, args, nm);
+  if (in == CT_GOES) return in;
   for (size_t i = 0; i < sizeof C / sizeof *C; i++) {
-    if (!x || x->v.k == C[i].k) {
+    if (i < 3 && (!x || x->v.k == C[i].k)) {
       CtRan ran[2] = { { C[i].cls, nm }, { C[i].cls, "==" } };
       if (ct_ran_changed(u->c, u->f, ran, sp_streq(nm, "!=") ? 2 : 1)) return CT_GOES;
     }
-    if (in || (x && !ct_mv_holds_kind(x->v, C[i].k))) continue;
+    int held = !x || ct_mv_holds_kind(x->v, C[i].k);
     const char *runs;
     for (int j = 0; !in && (runs = ct_elem_runs(nm, j)); j++) {
+      /* (`sum` starts from an Integer or its argument, `["a"] | [1]` asks
+         1.eql?("a"); `==` and `<=>` are asked of what the receiver holds) */
+      if (!held && !sp_streq(nm, "sum") && (args < 0 || sp_streq(runs, "==") || sp_streq(runs, "<=>"))) continue;
+      if (C[i].k == MV_STR && sp_streq(nm, "join")) continue;   /* (join takes a String as it is) */
       CtRan ran = { C[i].cls, runs };
       if (ct_ran_changed(u->c, u->f, &ran, 1)) in = CT_GOES_IN;
     }
@@ -3449,7 +3486,7 @@ static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
     /* (a String's to_s is the String) */
     int ro = rv >= 0 && ct_readonly_call(nm);
     int op = rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"));
-    int changes = ro || op ? ct_ivs_core_changed(u, rv, nm) : CT_GOES;
+    int changes = ro || op ? ct_ivs_core_changed(u, rv, args, nm) : CT_GOES;
     if (changes != CT_GOES) {
       rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
       /* (`inject(:<<)` calls it on what the receiver holds) */

@@ -1734,6 +1734,32 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     for (int i = 0; i < nl && !r; i++) r = array_src_holds_range(w, c, lv[i], depth + 1);
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
+  /* (a call of a program method that answers a positional parameter: the
+     argument the call passes, `def id(v) = v` of `id(h)[:k]`; its other
+     answers as above) */
+  if (rk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && depth < 64) {
+    const char *nm = nt_str(nt, recv, "name");
+    int rr = nt_ref(nt, recv, "receiver");
+    int mi = nm && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode) ? comp_self_call_mi(c, recv, nm) : -1;
+    if (mi < 0 || mi >= c->nscopes) return 0;
+    const Scope *ms = &c->scopes[mi];
+    int an = 0; const int *av = nt_call_args(nt, recv, &an);
+    if (ms->rest_idx >= 0 || ms->kwrest_idx >= 0 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING))
+      return 0;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int lv[16], nl = method_value_leaves(c, mi, lv, 16), r = 0;
+    if (nl > 16) nl = 16;
+    for (int i = 0; i < nl && !r; i++) {
+      const char *pn = nt_kind(nt, lv[i]) == NK_LocalVariableReadNode && nt_int(nt, lv[i], "depth", 0) == 0 ? nt_str(nt, lv[i], "name") : NULL;
+      int pi = -1;
+      for (int q = 0; pn && q < ms->nparams; q++)
+        if (ms->pnames[q] && sp_streq(ms->pnames[q], pn)) { pi = q; break; }
+      r = pi >= 0 ? pi < an && array_src_holds_range(w, c, av[pi], depth + 1) : array_src_holds_range(w, c, lv[i], depth + 1);
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
   if (rk == NK_LocalVariableReadNode) {
     SpSymId vsym = nt_name_sym(nt, recv);
     const char *vn = nt_sym_cstr(nt, vsym);

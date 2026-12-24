@@ -5530,10 +5530,69 @@ static int data_new_recv_class(Compiler *c, int id, int recv) {
   int ci = class_recv_static_ci(c, recv);
   return ci >= 0 ? ci : self_class_static_ci(c, recv);
 }
-static void desugar_data_positional_new(Compiler *c, int start, int end) {
+/* Does the node sit straight in an ordinary class body, where a definer gives instances their method and leaves
+   the class's `new` alone? A singleton class, a module (it may be extended), a def, a block or the top level leaves
+   that open. */
+static int in_plain_class_body(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode) {
+      const char *nm = nt_str(nt, nt_ref(nt, p, "constant_path"), "name");
+      return nm && !sp_streq(nm, "Class") && !sp_streq(nm, "Module");
+    }
+    if (k == NK_SingletonClassNode || k == NK_ModuleNode || k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode)
+      return 0;
+  }
+  return 0;
+}
+/* May a `new` of the program's own be given to a class in a way the class tables do not hold: by a definer call
+   of the name or of a computed one, an `alias`, or a def on a local? */
+static int data_new_defined_on_the_fly(const NodeTable *nt) {
+  int *parent = an_parent_map(nt), found = !parent;
+  for (int id = 0; id < nt->count && !found; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_AliasMethodNode) {
+      const char *to = nt_str(nt, nt_ref(nt, id, "new_name"), "value");
+      if (to && sp_streq(to, "new") && !in_plain_class_body(nt, parent, id)) found = 1;
+    }
+    else if (k == NK_DefNode) {
+      int r = nt_ref(nt, id, "receiver");
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, r)) &&
+          sp_streq(nt_str(nt, id, "name"), "new")) found = 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, id, "name");
+      if (!m) continue;
+      int an = 0, at = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      if (an > 1 && is_send_family(m) && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
+        m = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+        at = 1;
+      }
+      int singleton = m && sp_streq(m, "define_singleton_method");
+      if (an <= at || !m || (!singleton && !sp_streq(m, "define_method") && !sp_streq(m, "alias_method"))) continue;
+      NodeKind nk = nt_kind(nt, av[at]);
+      /* (`define_method` and `alias_method` written bare in a class body make instance methods) */
+      if (!singleton && !at && nt_ref(nt, id, "receiver") < 0 && in_plain_class_body(nt, parent, id)) continue;
+      if (nt_is_str_or_sym_kind(nk)) {
+        const char *to = nt_str(nt, av[at], nk == NK_SymbolNode ? "value" : "content");
+        if (to && sp_streq(to, "new")) found = 1;
+      }
+      else if (singleton) found = 1;
+    }
+  }
+  free(parent);
+  return found;
+}
+
+/* The calls are all asked about before one is rewritten: a query after a rewrite reads the tree again */
+void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
-  for (int id = start; id < end; id++) {
+  struct { int id, dc; } *take = sp_xmalloc(sizeof *take * (size_t)(n > 0 ? n : 1));
+  int ntake = 0, ways = -1;
+  for (int i = 0; i < n; i++) {
+    int id = ids[i];
     mtab_pop(c, mt_pass);
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -5544,16 +5603,27 @@ static void desugar_data_positional_new(Compiler *c, int start, int end) {
     int dc = ci;
     for (int g = 0; dc >= 0 && !c->classes[dc].is_data && g < 64; g++) dc = c->classes[dc].parent;
     if (dc < 0 || !c->classes[dc].is_data) continue;
-    mtab_push_in(c, id);
-    /* Only the builtin Data constructor converts positional arguments to
-       member keywords. A program's new or [] receives the original call. */
-    if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
-    ClassInfo *dcls = &c->classes[dc];
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (an == 0 || an > dcls->nmembers) continue;
+    if (an == 0 || an > c->classes[dc].nmembers) continue;
     if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    mtab_push_in(c, id);
+    /* (a send keeps main's arguments where the class gets a `new` of its own anywhere: what runs ahead of that
+       definition is chosen as the program runs, and the keywords named here would reach the program's `new`) */
+    if (sent && ways < 0) ways = data_new_defined_on_the_fly(nt);
+    if (sent && (ways || call_target(c, -1, ci, "new", CT_CMETHOD, NULL) >= 0)) continue;
+    /* Only the builtin Data constructor converts positional arguments to
+       member keywords. A program's new or [] receives the original call. */
+    if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
+    take[ntake].id = id;
+    take[ntake++].dc = dc;
+  }
+  mtab_pop(c, mt_pass);
+  for (int t = 0; t < ntake; t++) {
+    int id = take[t].id, args = nt_ref(nt, id, "arguments"), an = 0;
+    const int *av = nt_arr(nt, args, "arguments", &an);
+    ClassInfo *dcls = &c->classes[take[t].dc];
     int *els = malloc(sizeof(int) * (size_t)an);
     if (!els) continue;
     int first = nt->count;
@@ -5571,7 +5641,13 @@ static void desugar_data_positional_new(Compiler *c, int start, int end) {
     int sc = id < c->node_cap ? c->nscope[id] : 0;
     comp_stamp_new_scope(c, first, sc);
   }
-  mtab_pop(c, mt_pass);
+  free(take);
+}
+static void desugar_data_positional_new(Compiler *c, int start, int end) {
+  int n = end > start ? end - start : 0, *ids = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int i = 0; i < n; i++) ids[i] = start + i;
+  desugar_data_positional_new_at(c, ids, n, 0);
+  free(ids);
 }
 
 /* Does Struct class `cls` have a member named `nm`? Its accessor is the

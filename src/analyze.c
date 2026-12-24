@@ -52116,15 +52116,22 @@ static int nesting_path(const NodeTable *nt, int cp, const char **segs, int n) {
 }
 /* `Module.nesting` is lexical: the classes and modules whose bodies hold
    the call, innermost first, each read by its full path from the top level */
+static void lower_module_nesting(Compiler *c, int id);
 static void desugar_module_nesting(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  for (int id = 0; id < n0; id++) lower_module_nesting(c, id);
+}
+/* See analyze_internal.h. */
+void an_lower_module_nesting(Compiler *c, int id) { lower_module_nesting(c, id); }
+static void lower_module_nesting(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  {
     if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "nesting") ||
-        nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
+        nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return;
     int rv = nt_ref(nt, id, "receiver");
     if (rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rv)) || !sp_streq(nt_str(nt, rv, "name"), "Module") ||
-        (nt_kind(nt, rv) == NK_ConstantPathNode && nt_ref(nt, rv, "parent") >= 0)) continue;
+        (nt_kind(nt, rv) == NK_ConstantPathNode && nt_ref(nt, rv, "parent") >= 0)) return;
     const int *par = nt_parents(nt);
     int hdr[32], nh = 0;
     for (int cur = id, p = par[id]; p >= 0; cur = p, p = par[p]) {

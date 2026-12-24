@@ -35492,6 +35492,11 @@ int infer_block_params(Compiler *c) {
               sp_streq(name, "delete_if") || sp_streq(name, "keep_if") ||
               sp_streq(name, "select!") || sp_streq(name, "filter!") ||
               sp_streq(name, "reject!") ||
+              /* the block of a boxed value's to_h, which the runtime walks as a proc (__to_h_blk,
+                 sp_poly_to_h_blk): an Array's element, a Hash's key and value, boxed. Left off, a param no other
+                 site typed took the Array its body's `e << x` reads it as, and the Integer the walk handed it was
+                 read as an Array pointer */
+              sp_streq(name, "__to_h_blk") ||
               /* map! as well: a round that read the receiver as the String
                  array its block's value makes it left the param a String, and
                  a Symbol element read through it was an empty String */

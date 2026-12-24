@@ -55380,7 +55380,13 @@ int desugar_missing_cvalue_calls(Compiler *c) {
     }
     if (!all_mod && (builtin_method_answers("Class", nm, 0) || builtin_cmethod_name_any(nm))) continue;
     if (rs->bv) {
-      int bok = !cls_bk_has(rs, CLS_BK_OTHER);
+      /* (a builtin the core table does not list, where no builtin class has a method of the name and no
+         reopened builtin defines it or a hook: any builtin value misses it as well) */
+      int other = cls_bk_has(rs, CLS_BK_OTHER);
+      int bok = !other || (!core_method_name_any(nm) && !builtin_method_known_any(nm));
+      for (int k = 0; bok && other && k < nc; k++)
+        if ((c->classes[k].is_builtin_const || c->classes[k].core_slot >= 0) &&
+            (call_target(c, id, k, nm, 0, NULL) >= 0 || call_target(c, id, k, "method_missing", 0, NULL) >= 0)) bok = 0;
       for (int q = 0; bok && q < CORE_N; q++) {
         if (!cls_bk_has(rs, q)) continue;
         /* (a builtin the program reopens is asked as its class: a def of the name or a hook keeps the dispatch) */

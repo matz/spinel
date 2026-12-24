@@ -3627,6 +3627,9 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
         }
       }
       if (!marker) kr_object_arms(nt, d, names, priv, nn), rest[nrest++] = d;
+      /* (its copy in Object's reopening is the word now: left a word in no body, this one would be a change to the
+         visibility of every name that the record cannot place, elab_method_vis_unplaced) */
+      else nt_node_set_type(nt, d, "NilNode");
     }
     for (int o = 0; o < nobj; o++) {
       int od = nt_kind(nt, objd[o]) == NK_DefNode ? objd[o] : kr_worded_def(nt, objd[o]);

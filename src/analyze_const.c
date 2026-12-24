@@ -416,6 +416,7 @@ static int cw_header_adds_names(const NodeTable *nt, int id) {
   for (int i = 0; i < n; i++) {
     const char *nm = nt_str(nt, ids[i], "name");
     NodeKind sk = nt_kind(nt, ids[i]);
+    if (sk == NK_NilNode) continue;   /* (what a reopening's bare word leaves: kernel_reopen_top) */
     if (!nm) return 0;
     /* a bare `private` */
     if (sk == NK_CallNode && visibility_of_name(nm) && nt_ref(nt, ids[i], "receiver") < 0 &&

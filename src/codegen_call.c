@@ -16656,6 +16656,10 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     buf_printf(&boxed, "((void)(%s), sp_box_nil())", inner.p);
   else if (foreach_nil)
     buf_puts(&boxed, "sp_box_nil()");
+  /* (a call of a method whose C function answers nothing, its value read by nothing past the break's carrier:
+     `pool.post { break v if c; ... }` as a statement) */
+  else if (inner.p && inner.p[0] && !stmt_form && !enum_walk && nt_kind(nt, id) == NK_CallNode && call_answers_no_value(c, id))
+    buf_printf(&boxed, "((void)(%s), sp_box_nil())", inner.p);
   /* a call answering its oint (node_is_oint) boxes with its nil */
   /* (one that raises, an arm of a computed name the receiver has no method
      for, is its raise and a plain dummy: the nil after it is never reached) */

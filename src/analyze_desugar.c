@@ -20323,6 +20323,9 @@ int desugar_to_h_block(Compiler *c) {
        Enumerator at run time, whose to_h is Enumerable's) */
     { int rc = nt_paren_single(nt, recv);
       int hop = rc >= 0 && nt_kind(nt, rc) == NK_CallNode && (nt_str(nt, rc, "enum_hop") || nt_int(nt, rc, "made_to_a", 0));
+      /* (nor is the Array a program's Enumerable was walked into its receiver) */
+      const char *hn = rc >= 0 && nt_kind(nt, rc) == NK_CallNode ? nt_str(nt, rc, "name") : NULL;
+      if (hn && strncmp(hn, "__enum_to_a", 11) == 0) hop = 1;
       const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_CallNode && nt_ref(nt, rc, "block") < 0 &&
                        nt_ref(nt, rc, "arguments") < 0 ? nt_str(nt, rc, "name") : NULL;
       /* (by name only where no class of the program defines it: a program's

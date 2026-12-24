@@ -1744,6 +1744,19 @@ static Buf block_cond_buf(Compiler *c, int block, const int *bb, int bn) {
   return cb;
 }
 
+/* Does to_h read pairs that are not an Array's own elements: a Hash's, a Range's or an Enumerator's block form
+   (NT_PF_TO_H_PAIRS), or the Array a program's Enumerable was walked into? Its errors are Enumerable#to_h's. */
+static int to_h_pairs_walked(Compiler *c, int id) {
+  if (nt_pass_flag(c->nt, id, NT_PF_TO_H_PAIRS)) return 1;
+  int r = nt_paren_single(c->nt, nt_ref(c->nt, id, "receiver"));
+  while (r >= 0 && nt_kind(c->nt, r) == NK_CallNode) {
+    const char *nm = nt_str(c->nt, r, "name");
+    if (nm && strncmp(nm, "__enum_to_a", 11) == 0) return 1;
+    if (!nm || !is_map_alias(nm) || nt_ref(c->nt, r, "block") < 0) return 0;   /* (the block form's pairs) */
+    r = nt_paren_single(c->nt, nt_ref(c->nt, r, "receiver"));
+  }
+  return 0;
+}
 /* to_h on an Array of Integers, Floats or Strings: no element is a pair, so
    the call raises CRuby's TypeError, or answers {} when the Array is empty.
    A program with a def, alias or define_method of to_h in a class or module
@@ -1757,7 +1770,7 @@ static int emit_scalar_array_conversion(Compiler *c, int id, int recv, TyKind rt
     return 0;
   /* (the pairs a Hash's, a Range's or an Enumerator's block form mapped are
      refused with Enumerable#to_h's words, NT_PF_TO_H_PAIRS) */
-  buf_printf(b, "((sp_PolyPolyHash *)%s(", nt_pass_flag(c->nt, id, NT_PF_TO_H_PAIRS) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
+  buf_printf(b, "((sp_PolyPolyHash *)%s(", to_h_pairs_walked(c, id) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
   emit_boxed(c, recv, b); buf_puts(b, ").v.p)");
   return 1;
 }
@@ -2147,7 +2160,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this
        same emitter but is laxer, so it opts out. */
-    if (nt_pass_flag(nt, id, NT_PF_TO_H_PAIRS))
+    if (to_h_pairs_walked(c, id))
     /* a Hash's, a Range's or an Enumerator's block form: Enumerable#to_h's
        words, which name no index and say nil, true and false as themselves */
     buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"

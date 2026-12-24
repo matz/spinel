@@ -54585,9 +54585,93 @@ static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args,
 }
 
 /* A receiver with a hook still answers its builtin and user methods. */
-static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm) {
+/* May the program take a method_missing away: an undef, remove_method or undef_method that can name it? */
+static int mm_hook_may_go(const NodeTable *nt) {
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    const int *av = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *s = nt_str(nt, av[i], "value");
+      if (!s || sp_streq(s, "method_missing")) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
+    const int *av = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      const char *s = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (!s || sp_streq(s, "method_missing")) return 1;
+    }
+  }
+  return 0;
+}
+/* Has the def node d run by the time id does: d stands higher up in a statement list id is in, or in a class or
+   module body there, with no branch between? */
+static int mm_def_ran_before(const NodeTable *nt, const int *parent, int d, int id) {
+  for (int dc = d; parent[dc] >= 0; dc = parent[dc]) {
+    int list = parent[dc];
+    if (nt_kind(nt, list) == NK_StatementsNode) {
+      int ic = id;
+      while (ic >= 0 && parent[ic] != list) ic = parent[ic];
+      if (ic >= 0) {
+        int n = 0;
+        const int *st = nt_arr(nt, list, "body", &n);
+        for (int i = 0; i < n && st[i] != ic; i++)
+          if (st[i] == dc) return 1;
+        return 0;
+      }
+    }
+    NodeKind k = nt_kind(nt, list);
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
+/* Is the hook's def d in a module k extends only after id, or one no `extend` written ahead of id names? */
+static int mm_extend_behind(Compiler *c, const int *parent, int d, int id, int k) {
   const NodeTable *nt = c->nt;
-  if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm)) return 0;
+  int p = parent[d];
+  while (p >= 0 && nt_kind(nt, p) != NK_ModuleNode && nt_kind(nt, p) != NK_ClassNode) p = parent[p];
+  if (p < 0 || nt_kind(nt, p) != NK_ModuleNode) return 0;
+  int m = const_node_class_index(c, nt_ref(nt, p, "constant_path"));
+  if (m == k) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    const char *cn = nt_str(nt, x, "name");
+    if (!cn || !sp_streq(cn, "extend") || nt_ref(nt, x, "receiver") >= 0) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, x, &n);
+    for (int i = 0; i < n; i++)
+      if (nt_is_const_ref_kind(nt_kind(nt, av[i])) && const_node_class_index(c, av[i]) == m &&
+          mm_def_ran_before(nt, parent, x, id))
+        return 0;
+  }
+  return 1;
+}
+/* Is id, in the body of class k, a call k's method_missing takes: a name no method of Object's, Kernel's or
+   Module's has, and a hook without `super` that is defined by then? */
+static int mm_body_hook_call(Compiler *c, int id, int k, const char *nm, const int *parent) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || s != &c->scopes[0] || k == c->toplevel_class) return 0;
+  /* (nor a call of the compiler's own, __mm_why_set's among them) */
+  if (bop_kernel_internal(nm) || is_codegen_intrinsic_name(nm) || strncmp(nm, "__enum_", 7) == 0) return 0;
+  const char *own = NULL;
+  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || builtin_object_method_known(nm) || is_kernel_module_function(nm) ||
+      core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own))
+    return 0;
+  int mi = call_target(c, id, k, "method_missing", CT_CMETHOD, NULL);
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return d >= 0 && nt_kind(nt, d) == NK_DefNode && !mm_scope_has_super(c, mi) &&
+         !nt_int(nt, c->scopes[mi].body, "mm_super_raise", 0) && mm_def_ran_before(nt, parent, d, id) &&
+         !mm_extend_behind(c, parent, d, id, k) && !mm_hook_may_go(nt);
+}
+static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
+  const NodeTable *nt = c->nt;
+  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) {
+    if (!mm_body_hook_call(c, id, k, nm, parent)) return 0;
+  }
+  else if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent)) return 0;
   /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
      module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
      the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
@@ -54606,7 +54690,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      before it: cplan_cmethod_undef_at; a statically closed explicit-receiver class method also dispatches to
      class-side method_missing in CRuby) */
   int mi = call_target(c, id, k, nm, CT_CMETHOD, &ml);
-  int closed = r >= 0 && mi >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
+  int closed = r >= 0 && nt_kind(nt, r) != NK_SelfNode && mi >= 0 &&
+               cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
@@ -54641,7 +54726,19 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     /* (a bare call in a class body, whose self is the class, comes too where an undef takes the name away on the
        class side: cplan_cmethod_undef_at, below) */
-    if (!nm || (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
+    /* (in a class or module body, or a Class builder's block, `S = Struct.new do ... end`, self is that class, and
+       `self.m` asks what a bare `m` there asks; a `class << self` body's self is the singleton class) */
+    int side_cls = -1;
+    int body = comp_scope_of(c, id) == &c->scopes[0] && ie_class_of(c, id) < 0 &&
+               holder_ivar_side(c, id, &side_cls) == IVS_CLASS && side_cls != c->toplevel_class;
+    if (body) {
+      if (!parent) parent = an_parent_map(nt);
+      for (int p = parent[id]; p >= 0 && body; p = parent[p])
+        if (nt_kind(nt, p) == NK_SingletonClassNode) body = 0;
+    }
+    if (!body) side_cls = -1;
+    int self_cls = body && r >= 0 && nt_kind(nt, r) == NK_SelfNode;
+    if (!nm || (r >= 0 && !self_cls && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
@@ -54655,15 +54752,21 @@ int desugar_missing_cmethod_calls(Compiler *c) {
       if (parent[id] < 0 || !comp_scope_of(c, id) || an < 1 || nt_kind(nt, av[an - 1]) == NK_SplatNode) continue;
     }
     if (is_method_missing_method(nm)) continue;
-    int k = r >= 0 ? const_node_class_index(c, r) : cplan_self_class(c, id);
+    int k = r >= 0 && !self_cls ? const_node_class_index(c, r) : cplan_self_class(c, id);
+    /* (a block of a Class builder call the plan places no self for: the class the block writes its ivars to) */
+    if (k < 0 && (self_cls || r < 0) && side_cls >= 0) k = side_cls;
     if (k < 0 || k >= c->nclasses) continue;
     /* Even a builtin class can supply its own hook when its inherited
        Class#new is inaccessible. An admitted constructor keeps its plan. */
-    int access = cplan_inherited_new_access(c, id, r, k, 1);
+    int access = cplan_inherited_new_access(c, id, self_cls ? -1 : r, k, 1);
     if (access == SP_VIS_PUBLIC) continue;
     if (access < 0 && (c->classes[k].is_native_class || c->classes[k].core_slot >= 0)) continue;
     if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
-    if (access < 0 && !mm_class_call_missing(c, id, r, k, nm)) continue;
+    if (access < 0) {
+      if (!parent) parent = an_parent_map(nt);
+      if (!mm_class_call_missing(c, id, r, k, nm, parent)) continue;
+    }
+    else if (self_cls) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

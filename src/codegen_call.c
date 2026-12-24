@@ -20943,10 +20943,11 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   if (mi < 0) return;
   Buf own; memset(&own, 0, sizeof own);
   int tk = ++g_tmp;
-  /* when a reopened builtin answers the name, only the program's own
-     classes that do not are refused, by name (a positive list); else every
-     class but those that answer it (a negative list) */
-  int positive = cplan_object_reopen_builtin_owns(c, id, c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci, vnm);
+  /* when a reopened builtin that the key does not tell from the others
+     answers the name, only the program's own classes that do not are
+     refused, by name (a positive list); else every class but those that
+     answer it (a negative list) */
+  int positive = cplan_object_reopen_unkeyed_owns(c, id, c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci, vnm);
   for (int k = 0; k < c->nclasses; k++) {
     if (k == oci || comp_class_is_module(c, &c->classes[k])) continue;
     int owns = cplan_class_answers_ahead_of_object(c, id, k, vnm);

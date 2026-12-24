@@ -33780,7 +33780,7 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       /* and an Object reopening's, on a builtin receiver, with a block or
          without one: the Object fallback reaches it the same way */
       int obj = comp_core_class(c, CORE_OBJECT);
-      if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && (builtin_class_of_type(rt) || rt == TY_BOOL) &&
+      if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && root_receiver_class(rt) &&
           (comp_method_in_class(c, obj, name) >= 0 || (asker->shadow == SHADOW_INC && asker->class_id == obj))) return 1;
     }
     /* a builtin class's reopening's method (Object's, Array's) on an object

@@ -617,9 +617,7 @@ int a_call_lifts_block(Compiler *c, int id) {
       /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
          same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */
       else if (!ty_is_untyped(rt) && !ty_is_object(rt) &&
-               (builtin_class_of_type(rt) || rt == TY_BOOL || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
-                rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
-               a_reopen_yielder_takes_block(c, id, rt, name))
+               root_receiver_class(rt) && a_reopen_yielder_takes_block(c, id, rt, name))
         return 1;
       /* A program Array#concat owns its block too. The reopening's proc
          form receives it, so captured writes need cells. */

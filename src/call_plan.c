@@ -26248,12 +26248,9 @@ int cplan_root_closed(Compiler *c, int id, int *vis) {
   /* the lookup from the receiver's builtin class; a boxed value's from
      Object, which the arms ask at run time of a value whose own class
      answers the name ahead of Object (cplan_send_split_owners) */
-  int bcls = object_fallback_class_of_type(rt);
   const char *cls = ty_is_object(rt) ? cplan_builtin_name_of(c, ty_object_class(rt))
                   : rt == TY_CLASS ? core_class_name(CORE_MODULE)
-                  : rt == TY_BOOL ? core_class_name(CORE_TRUECLASS)
-                  : bcls >= 0 ? core_class_name(bcls)
-                  : rt == TY_POLY ? core_class_name(CORE_OBJECT) : NULL;
+                  : rt == TY_POLY ? core_class_name(CORE_OBJECT) : root_receiver_class(rt);
   /* the receiver's own class answers first: a program object's, or a
      subclass's the value may be an instance of; a builtin value's
      reopened class (a boxed value's is asked at run time) */
@@ -34360,12 +34357,31 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
 }
 
 /* Does a reopened builtin class or module (`class Proc; def top`, `module
-   Comparable; def top`) other than own (the closed method's) answer vnm? */
-int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm) {
+   Comparable; def top`) other than own (the closed method's) answer vnm?
+   For a receiver of builtin class cls, one in the class's own ancestry; NULL
+   for a receiver of any class. */
+int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *vnm, const char *cls) {
+  int slot = cls ? builtin_core_class_slot(cls) : -1;
   for (int k = 0; k < c->nclasses; k++) {
-    if (k == own || !c->classes[k].name) continue;
+    /* (BasicObject's comes behind any other root's) */
+    if (k == own || !c->classes[k].name || k == comp_core_class(c, CORE_BASIC_OBJECT)) continue;
     if (!class_is_builtin_reopen(c, k) && builtin_class_id(c->classes[k].name) == 0) continue;
+    int ks = slot >= 0 ? builtin_core_class_slot(c->classes[k].name) : -1;
+    if (ks >= 0 && !builtin_core_is_a(slot, ks)) continue;
     if (call_target(c, id, k, vnm, CT_OWN, NULL) >= 0 || call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_object_reopen_unkeyed_owns(Compiler *c, int id, int own, const char *vnm) {
+  static const short keyed[] = { CORE_INTEGER, CORE_FLOAT, CORE_STRING, CORE_SYMBOL, CORE_NILCLASS, CORE_TRUECLASS,
+                                 CORE_FALSECLASS, CORE_ARRAY, CORE_HASH, CORE_TIME };
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == own || !c->classes[k].name || k == comp_core_class(c, CORE_BASIC_OBJECT)) continue;
+    if (!class_is_builtin_reopen(c, k) && builtin_class_id(c->classes[k].name) == 0) continue;
+    int is_keyed = 0;
+    for (size_t i = 0; i < sizeof keyed / sizeof keyed[0] && !is_keyed; i++) is_keyed = k == comp_core_class(c, keyed[i]);
+    if (!is_keyed && (call_target(c, id, k, vnm, CT_OWN, NULL) >= 0 || call_attr_target(c, id, k, vnm, CT_ATTR, NULL))) return 1;
   }
   return 0;
 }
@@ -34442,7 +34458,8 @@ static int cplan_resolve_root_vis_refusal(Compiler *c, int id, int vrecv, TyKind
   if ((stamped && nt_safe_nav(c->nt, id)) || sn_pending) return 0;
   int own = c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci;
   if (vcid != oci && !(vcid >= 0 && !class_is_builtin_reopen(c, vcid)) &&
-      cplan_object_reopen_builtin_owns(c, id, own, vnm))
+      (cplan_object_reopen_builtin_owns(c, id, own, vnm, ty_is_object(vrt) || vrt == TY_CLASS ? NULL : root_receiver_class(vrt)) ||
+       (vrt == TY_BOOL && cplan_object_reopen_builtin_owns(c, id, own, vnm, core_class_name(CORE_FALSECLASS)))))
     return 0;
   const char *cname = NULL;
   int boxed = 0, named = 0, any_class = 0;
@@ -34505,6 +34522,7 @@ static int cplan_resolve_root_vis_refusal(Compiler *c, int id, int vrecv, TyKind
   else {
     cname = builtin_class_of_type(rr.as_ty);
     boxed = rr.may_nil || (cname ? is_immediate_class_name(cname) : rr.kind == RK_SCALAR);
+    if (!cname && !boxed) cname = root_receiver_class(rr.as_ty);
     if (!cname && !boxed) return 0;
   }
   if (boxed && rr.as_ty == TY_NIL) { cname = "nil"; named = 1; boxed = 0; }

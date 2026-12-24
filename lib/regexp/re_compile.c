@@ -2648,7 +2648,8 @@ flen_push(mrb_state *mrb, flen_stack *s, const flen_frame *f)
  * subject needs, one per consuming instruction since such a subject
  * advances one byte whatever the instruction is, and stores in *chars_out
  * the character count a UTF-8 subject needs. Returns -1 if the sub-pattern
- * has no fixed width (a quantifier, or a fork whose arms disagree).
+ * has no fixed width (a quantifier, or a fork whose arms disagree in
+ * characters).
  *
  * A measure the walk cannot finish before taking another stands on `stack`
  * rather than in a C frame of its own, so a body forking as often as it is
@@ -2856,8 +2857,14 @@ fixed_len_walk(re_compiler *c, uint32_t start, uint32_t end, int *chars_out,
       goto enter;
     }
     default: {  /* FLEN_ARM_B */
-      if (r_len != f->a_len || r_chars != f->a_chars) goto fail;
-      r_len = f->len + f->a_len;
+      /* Arms agree by the unit the rewind counts in, a character:
+         `(?<=(?:р|a)c)` is two whichever arm runs, though its bytes differ.
+         A BINARY pattern's unit is the byte. The bytes serve a binary
+         subject, in which an arm past ASCII matches nothing, so the fewest,
+         an ASCII arm's own, are the ones that count. */
+      mrb_bool bytes = c->binary || (c->orig_flags & (RE_FLAG_NOENCODING | RE_FLAG_ENC_BINARY));
+      if (r_chars != f->a_chars || (bytes && r_len != f->a_len)) goto fail;
+      r_len = f->len + (r_len < f->a_len ? r_len : f->a_len);
       r_chars = f->chars + f->a_chars;
       goto unwind;
     }

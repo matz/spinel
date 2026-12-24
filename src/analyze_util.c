@@ -9365,7 +9365,9 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       const char *cn = nt_str(nt, sc, "name");
       if (!cn || !sp_streq(cn, stores[si])) continue;
       int wr = nt_ref(nt, sc, "receiver");
-      if (wr < 0 || !container_same(c, r, wr)) continue;
+      /* (a store into a method's result, `Box.new(@tab).v[t] = n`, may be into
+         this container, handed out where this walk does not follow it) */
+      if (wr < 0 || (!container_same(c, r, wr) && nt_kind(nt, wr) != NK_CallNode)) continue;
       int an; const int *av = nt_call_args(nt, sc, &an);
       if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
     }

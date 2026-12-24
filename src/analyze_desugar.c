@@ -37769,7 +37769,7 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
 }
 /* The class whose reopening defines `hook` for a value of builtin class
    `cls`: cls itself, else Object, Kernel or BasicObject; NULL for none */
-static const char *conv_hook_owner(const char *cls, const char *hook) {
+const char *conv_hook_owner(const char *cls, const char *hook) {
   static const char *const base[] = { "Object", "Kernel", "BasicObject", NULL };
   for (int i = 0; i < chk_n; i++) if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook)) return chk_pairs[i][0];
   for (int b = 0; base[b]; b++)
@@ -37809,7 +37809,8 @@ void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
   if (t == TY_BOOL && sp_streq(hook, "to_proc") &&
       ((vk == NK_TrueNode && !conv_hook_owner("TrueClass", hook)) ||
        (vk == NK_FalseNode && !conv_hook_owner("FalseClass", hook)))) return;
-  refuse_conv_hook_ty(c, site, t, hook, NULL);
+  /* (String#+, the one site that asks to_str here, runs a boxed Rational's or Complex's) */
+  refuse_conv_hook_ty(c, site, t, hook, sp_streq(hook, "to_str") ? "Rational Complex" : NULL);
 }
 /* is cls one of the space-separated class names in also (NULL for none) */
 static int chk_named_in(const char *cls, const char *also) {
@@ -38175,6 +38176,11 @@ static void refuse_num_eq_operands(Compiler *c) {
     unsupported_feature_collect(c, id, msg);
   }
 }
+/* The to_str_takers whose boxed argument does not run a Rational's or a Complex's own to_str */
+static int to_str_taker_misses_num(const char *nm) {
+  static const char *const miss[] = { "<<", "insert", "<=>", "=~", "encode", "encode!", "force_encoding", NULL };
+  return str_in(nm, miss);
+}
 static void refuse_to_str_takers(Compiler *c) {
   int any = exc_subclass_defines(c, "to_str");
   for (int i = 0; i < chk_n && !any; i++) any = sp_streq(chk_pairs[i][1], "to_str");
@@ -38223,8 +38229,9 @@ static void refuse_to_str_takers(Compiler *c) {
          Regexp.escape answer a Symbol right: String() calls its to_str,
          Regexp.escape takes its name) */
       TyKind at = chk_type(c, av[a]);
-      const char *also = sp_streq(nm, "<<") || sp_streq(nm, "concat") ? "Integer"
-                       : !rk || sp_streq(nm, "escape") || sp_streq(nm, "quote") ? "Symbol" : NULL;
+      const char *also = sp_streq(nm, "<<") ? "Integer" : sp_streq(nm, "concat") ? "Integer Rational Complex"
+                       : !rk || sp_streq(nm, "escape") || sp_streq(nm, "quote") ? "Symbol Rational Complex"
+                       : to_str_taker_misses_num(nm) ? NULL : "Rational Complex";
       refuse_conv_hook_ty(c, av[a], at, "to_str", also);
     }
   }

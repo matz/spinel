@@ -8498,7 +8498,8 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b) {
                   " (const char *)0; })", tb);
     return;
   }
-  const char *cn = conv_wrong_cls_name(t);
+  if (num_has_to_str(t)) { emit_str_expr(c, node, b); return; }
+  const char *cn = conv_wrong_str_cls_name(t);
   if (cn && !ty_is_string(t)) {
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, node, b);
     buf_printf(b, "); sp_raise_cls(\"TypeError\", \"wrong argument type %s (expected Regexp)\"); (const char *)0; })", cn);
@@ -8551,7 +8552,8 @@ int str_pattern_always_wrong(Compiler *c, int node) {
   /* (an object, when no class of the program has a to_str: CRuby's get_pat
      finds no String in it and names its class, which the run time reads) */
   if (ty_is_object(t)) return !obj_tree_has_to_str(c, node, t);
-  const char *cn = conv_wrong_cls_name(t);
+  if (num_has_to_str(t)) return 0;
+  const char *cn = conv_wrong_str_cls_name(t);
   return cn && !ty_is_string(t);
 }
 
@@ -8604,7 +8606,7 @@ void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) 
   buf_printf(b, "); sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
   buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (sp_raise_cls(\"TypeError\","
                 " \"wrong argument type %s (expected Regexp)\"), (sp_StrArray *)0); })",
-             tl, r, conv_wrong_cls_name(t));
+             tl, r, conv_wrong_str_cls_name(t));
 }
 
 static int emit_scalar_call_arms(Compiler *c, int id, Buf *b);
@@ -9577,9 +9579,12 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      another call: sub's arity error, gsub's Enumerator. */
   int pat_nil = argc >= 1 && repr_as_ty(c, argv[0]) == TY_NIL;
   int pat_bool = argc >= 1 && repr_as_ty(c, argv[0]) == TY_BOOL;
+  if (argc >= 1 && (sp_streq(name, "scan") || sp_streq(name, "match") || sp_streq(name, "match?")) &&
+      num_has_to_str(repr_as_ty(c, argv[0])))
+    unsupported_feature(c, argv[0], "a Rational or Complex pattern converted through the program's to_str; call to_str explicitly here");
   const char *pat_cls = argc >= 1 && !pat_nil && !pat_bool && str_pattern_always_wrong(c, argv[0])
                         && !(is_substitution(name) && argc == 1 && nt_ref(nt, id, "block") < 0)
-                        ? (ty_is_object(repr_as_ty(c, argv[0])) ? "" : conv_wrong_cls_name(repr_as_ty(c, argv[0]))) : NULL;
+                        ? (ty_is_object(repr_as_ty(c, argv[0])) ? "" : conv_wrong_str_cls_name(repr_as_ty(c, argv[0]))) : NULL;
   if (((is_substitution(name) || sp_streq(name, "match") || sp_streq(name, "match?") ||
         sp_streq(name, "scan") || is_partition_family(name)) &&
        (pat_nil || pat_bool || pat_cls)) ||

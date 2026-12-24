@@ -1,5 +1,5 @@
-# gem.rb -- Gem.path, and Gem.find_files over $LOAD_PATH and the gems on
-# the disk.
+# gem.rb -- Gem.path, Gem.find_files over $LOAD_PATH and the gems on the
+# disk, and Gem::Deprecate, with which a gem marks a method as deprecated.
 #
 # The Gem of spinel is for a compiled program, which has no gems. This file
 # runs after it (src/load.c). The gems are those of the gem directories
@@ -38,4 +38,58 @@ module Gem
     gems.sort { |a, b| a[0] == b[0] ? b[1] <=> a[1] : a[0] <=> b[0] }.flat_map { |g| g[2] }
   end
   private_class_method :__fx_gem_lib_dirs
+
+  def self.rubygems_version = @rubygems_version ||= Version.new(VERSION)
+
+  # The file and the line depth frames out of the caller.
+  def self.location_of_caller(depth = 1)
+    at = caller_locations(depth + 1, 1)&.first
+    at && [at.path, at.lineno]
+  end
+
+  module Deprecate
+    class << self
+      attr_writer :skip
+
+      def skip = @skip ||= false
+
+      def next_rubygems_major_version
+        Version.new((Gem.rubygems_version.segments.first + 1).to_s)
+      end
+    end
+
+    # Runs the block with no warning.
+    def skip_during
+      original = Deprecate.skip
+      Deprecate.skip = true
+      yield
+    ensure
+      Deprecate.skip = original
+    end
+    module_function :skip_during
+
+    def deprecate(name, repl, year, month)
+      __fx_deprecate(name, repl, format("on or after %4d-%02d.", year, month))
+    end
+
+    def rubygems_deprecate(name, replacement = :none, version = nil)
+      __fx_deprecate(name, replacement, "in Rubygems #{version || Deprecate.next_rubygems_major_version}")
+    end
+
+    private def __fx_deprecate(name, repl, removal)
+      old = "_deprecated_#{name}"
+      class_eval do
+        alias_method old, name
+        define_method(name) do |*args, **opts, &block|
+          unless Deprecate.skip
+            target = is_a?(Module) ? "#{self}." : "#{self.class}#"
+            use = repl == :none ? " with no replacement" : "; use #{repl} instead"
+            warn "NOTE: #{target}#{name} is deprecated#{use}. It will be removed #{removal}\n" \
+                 "#{target}#{name} called from #{Gem.location_of_caller.join(":")}."
+          end
+          send(old, *args, **opts, &block)
+        end
+      end
+    end
+  end
 end

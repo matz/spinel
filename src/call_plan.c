@@ -32252,6 +32252,18 @@ int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, 
   ver_list_put(nt, list, at, 1, conditional);
   return g;
 }
+/* `cell = v` where cell `if_cell` is set (1), put after statement `at` of list `list`: an include whose copy of a
+   module's guarded copy stands only where the module's own include ran too */
+int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, g = ver_cell_node(c, cell, at, v);
+  DispArm set = { if_cell, 1, NULL, 0 };
+  int conditional = disp_cell_guard(nt, &set, 1, g);
+  comp_grow_node_arrays(c);
+  for (int n = first; n < nt->count; n++) c->nscope[n] = c->nscope[at];
+  ver_list_put(nt, list, at, 1, conditional);
+  return g;
+}
 /* A duplicate prepend selects this position only if none ran earlier. */
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
   NodeTable *nt = (NodeTable *)c->nt;

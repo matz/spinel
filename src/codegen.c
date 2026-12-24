@@ -14307,6 +14307,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* (the caller's lowered context, for a block of the caller's that a
      spliced method made a proc: its yields reach the caller's block) */
   if (caller_lowered) { g_cg.fn.current_scope_is_lowered = 1; g_cg.fn.lowered_blk_name = caller_lbn; }
+  /* (a proc a spliced method was given is a local of the function around: none of this one's) */
+  g_cg.yield.proc_ref = NULL;
   /* the proc body is a function of its own: a conversion in it is held in
      front of its own statement, not in the call whose operands were being
      collected when the block met it (#8525) */

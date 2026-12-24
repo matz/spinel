@@ -608,6 +608,7 @@ int synth_def_scope(Compiler *c, int k, const char *name, int def, int run);
 char *dm_eval_name(Compiler *c, int node, const char *bv, int lit);
 const char *builtin_class_of_type(TyKind t);
 int object_fallback_class_of_type(TyKind t);
+const char *root_receiver_class(TyKind t);
 /* Whether method `m` can take call `call_id`'s arguments (analyze_pass.c) */
 int method_takes_call_args(Compiler *c, Scope *m, int call_id);
 const char *resolve_class_alias(Compiler *c, const char *cname);
@@ -1717,7 +1718,9 @@ int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
 int desugar_array_at(Compiler *c);
+void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int builtin_name_under_scope(Compiler *c, const char *nm);
+void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int desugar_unused_block_arg(Compiler *c);
 int desugar_unpack_block(Compiler *c);
 int desugar_interp_reopened_to_s(Compiler *c);

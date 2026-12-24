@@ -1,0 +1,26 @@
+puts
+1
+helper 2
+mm reg [:a] 5
+:reg
+mm reg [:b] -
+mm reg [3] -
+mm reg [4] -
+"Sub"
+Base
+mm reg [] -
+Mo hello [1]
+Mo world []
+S inside
+S other
+NameError
+mm made [:k] -
+mm made2 [] -
+Dsl reg [:a]
+Dsl reg [:b]
+mm early [] -
+mm early [] -
+own early
+own early
+NameError
+NoMethodError

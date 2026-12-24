@@ -1267,6 +1267,15 @@ int object_fallback_class_of_type(TyKind t) {
   return builtin_class_of_type(t) ? core_of_type(t) : -1;
 }
 
+/* The class where a call on a builtin value of type t starts its lookup, for a method of Object's; NULL for a boxed
+   value, a program object and a type with no class */
+const char *root_receiver_class(TyKind t) {
+  if (t == TY_BOOL) return core_class_name(CORE_TRUECLASS);
+  if (t == TY_METHOD) return "Method";
+  if (t == TY_CURRY) return core_class_name(CORE_PROC);
+  return core_of_type(t) >= 0 ? core_class_name(core_of_type(t)) : NULL;
+}
+
 /* The class constant local read `v` holds when every write of that local
    in the program that can hold a class assigns that one constant
    (`q = Module.new do ... end`, by now a read of the module the call

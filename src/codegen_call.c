@@ -7898,6 +7898,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "sp_float_%s%s(", name, g_promote_mode ? "_v" : ""); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
+    /* a Bignum operand compares by value, ahead of the rows below, which take it as another kind */
+    if (crt == TY_RATIONAL && argc == 1 && (sp_streq(name, "==") || sp_streq(name, "===")) &&
+        emit_bigint_rational_cmp(c, recv, argv[0], "==", b)) return 1;
     /* Rational: builtin-op rows (builtin_ops.c) */
     if (crt == TY_RATIONAL && emit_builtin_op(c, id, recv, crt, name, b)) return 1;
     /* Float % Rational: floor modulo in doubles (1.5 % (1/2r) is 0.0) */
@@ -14169,12 +14172,23 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   /* `===` on a scalar comparable (bool/int/float/string/symbol) is case
      equality == value equality. Range/Class/Regexp `===` have their own
      handlers and fall through here. */
+  if (argc == 1 && sp_streq(name, "equal?") && rt == TY_BIGINT && (a0 == TY_INT || a0 == TY_BIGINT)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Bigint *_t%d = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_bigint_identical(_t%d, ", t, t); emit_bigint_operand(c, argv[0], b);
+    buf_puts(b, "); })");
+    return 1;
+  }
   if (argc == 1 && sp_streq(name, "===")) {
     int fr = eq_family(rt), fa = eq_family(a0);
     /* Integer#=== a Bignum (either side) compares by value, not the pointer
        identity a plain `==` on the sp_Bigint* would give (#2584). */
     /* Integer#=== / Rational#=== between a Bignum and a Rational is == */
     if (emit_bigint_rational_cmp(c, recv, argv[0], "==", b)) return 1;
+    if ((rt == TY_FLOAT && a0 == TY_BIGINT) || (rt == TY_BIGINT && a0 == TY_FLOAT)) {
+      emit_poly_cmp_ordered(c, "sp_poly_eq", recv, argv[0], b);
+      return 1;
+    }
     if ((rt == TY_INT || rt == TY_BIGINT) && (a0 == TY_INT || a0 == TY_BIGINT) &&
         (rt == TY_BIGINT || a0 == TY_BIGINT)) {
       buf_puts(b, "(sp_bigint_cmp(");
@@ -21182,10 +21196,11 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
   if (mi < 0) return;
   Buf own; memset(&own, 0, sizeof own);
   int tk = ++g_tmp;
-  /* when a reopened builtin answers the name, only the program's own
-     classes that do not are refused, by name (a positive list); else every
-     class but those that answer it (a negative list) */
-  int positive = cplan_object_reopen_builtin_owns(c, id, c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci, vnm);
+  /* when a reopened builtin that the key does not tell from the others
+     answers the name, only the program's own classes that do not are
+     refused, by name (a positive list); else every class but those that
+     answer it (a negative list) */
+  int positive = cplan_object_reopen_unkeyed_owns(c, id, c->scopes[mi].class_id >= 0 ? c->scopes[mi].class_id : oci, vnm);
   for (int k = 0; k < c->nclasses; k++) {
     if (k == oci || comp_class_is_module(c, &c->classes[k])) continue;
     int owns = cplan_class_answers_ahead_of_object(c, id, k, vnm);

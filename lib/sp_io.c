@@ -2104,16 +2104,14 @@ sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size) {
    obj - sizeof(sp_gc_hdr) and calls the scan pointer read out of it (#3410).
 
    Give them the tag the collector already reads as "static storage, leave it
-   alone", the same one a rodata string literal carries. The mark then returns
-   before it can walk a header that was never written. The eight-byte lead-in
-   puts that byte immediately before the struct; sp_File begins with a pointer,
-   so the compiler adds no padding of its own, and the assertion pins it. */
-typedef struct { unsigned char lead[8]; sp_File f; } sp_StaticFile;
-_Static_assert(offsetof(sp_StaticFile, f) == 8, "the skip tag must sit immediately before the sp_File");
-#define SP_STATIC_FILE_LEAD { 0, 0, 0, 0, 0, 0, 0, 0xff }
+   alone", the same one a rodata string literal carries, in the last byte of a
+   whole header (sp_static_gc_hdr): the mark returns at the byte, and freeze
+   and frozen? have a header of the stream's own. */
+typedef struct { sp_static_gc_hdr g; sp_File f; } sp_StaticFile;
+_Static_assert(offsetof(sp_StaticFile, f) == sizeof(sp_gc_hdr), "the header must sit immediately before the sp_File");
 
 sp_File *sp_io_stdout(void) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDOUT>"), SPL("w") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("<STDOUT>"), SPL("w") } };
   if (!s.f.fp) s.f.fp = stdout;
   return &s.f;
 }
@@ -2234,13 +2232,13 @@ void sp_io_stdout_rest(const char *s, size_t n, int nl, size_t put, int err) {SP
 }
 
 sp_File *sp_io_stderr(void) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDERR>"), SPL("w") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("<STDERR>"), SPL("w") } };
   if (!s.f.fp) { s.f.fp = stderr; s.f.sync_on = 1; }   /* sync, as in CRuby; stdio starts stderr unbuffered */
   return &s.f;
 }
 
 sp_File *sp_io_stdin(void) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDIN>"), SPL("r") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("<STDIN>"), SPL("r") } };
   if (!s.f.fp) s.f.fp = stdin;
   return &s.f;
 }
@@ -2249,7 +2247,7 @@ sp_File *sp_io_stdin(void) {
    chomp: (sp_argf_gets_limit). Another stream (NULL once one ends) starts it
    afresh. */
 sp_File *sp_io_argf(FILE *fp) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("ARGF"), SPL("r") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("ARGF"), SPL("r") } };
   if (s.f.fp != fp) {
     sp_File z = { fp, SPL("ARGF"), SPL("r") };
     s.f = z;

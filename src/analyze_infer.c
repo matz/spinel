@@ -13978,7 +13978,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      other's) and boxes it. Left to the poly-receiver rows, `yield.sort` typed
      an sp_PolyArray slot, which neither site's array fits, and the tail was
      dropped for the slot's nil. */
-  if (rt == TY_POLY && yield_recv_builtin_every_site(c, id)) return TY_POLY;
+  /* (a comparison or a class test is a C bool at every site, and stays one: the emitter boxes none itself) */
+  if (rt == TY_POLY && !(name && (sp_streq(name, "!=") || sp_streq(name, "==") || sp_streq(name, "is_a?"))) &&
+      yield_recv_builtin_every_site(c, id)) return TY_POLY;
   /* A program's own method on Range / Time / File / Class, ahead of the
      builtin rules for those receivers: the Time block below answers Integer
      for a name it does not know, which typed `t.stamp` as an int slot around

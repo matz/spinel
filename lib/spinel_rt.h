@@ -1423,9 +1423,9 @@ static const char *sp_ors = NULL;
    when ARGV is empty (a `-` filename also means stdin). The state is a single
    global; the ARGF constant is a marker pointer to it. */
 #ifdef SPINEL_EXT_HOST
-extern sp_Argf sp_argf_obj;
+extern sp_static_argf sp_argf_box;
 #else
-sp_Argf sp_argf_obj = {NULL, 0, NULL};   /* type in sp_argf.h */
+sp_static_argf sp_argf_box = { SP_STATIC_GC_HDR_INIT, {NULL, 0, NULL} };   /* type in sp_argf.h */
 #endif
 /* `$/` (sp_alloc.h): written only by a program that assigns it */
 #ifndef SPINEL_EXT_HOST
@@ -1434,7 +1434,7 @@ int sp_rs_set = 0;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
-sp_env_object sp_env_obj = {0};
+sp_static_env sp_env_box = { SP_STATIC_GC_HDR_INIT, {0} };
 #endif
 /* ENV boxed: the one object under its own class id, so it keeps its
    identity in a slot that holds other values too (#11340) */
@@ -3221,6 +3221,10 @@ sp_int sp_obj_to_int_answer(int cls_id, sp_RbVal r);   /* a user #to_int's answe
    and fits. */
 static SP_O0_INLINE int sp_bigint_fits_int(sp_Bigint *b) {
   return sp_bigint_bit_length(b) <= (sp_int)(sizeof(sp_int) * 8 - 1);
+}
+/* equal?: the same object, or two values CRuby holds as the same Integer */
+static inline sp_bool sp_bigint_identical(sp_Bigint *a, sp_Bigint *b) {
+  return a == b || (a && b && sp_bigint_fits_int(a) && sp_bigint_fits_int(b) && sp_bigint_cmp(a, b) == 0);
 }
 /* A Bignum shift count as an sp_int: one past the word's range is held at
    the largest count of its sign, which shifts every bit out (`5 >> 2**65`
@@ -10327,6 +10331,9 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
        mark, and frozen already, as the typed Regexp#frozen? answers) */
     if (v.cls_id == SP_BUILTIN_REGEX) return v;
+    /* (a foreign pointer is C's own memory, with no header either) */
+    if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
+    if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10356,6 +10363,7 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
   /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the

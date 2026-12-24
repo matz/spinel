@@ -9775,11 +9775,11 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          both 1 and 2**200 typed its parameter sp_Bigint* and then passed it a
          raw sp_int. */
       if (pt == TY_BIGINT && !ar.big && ar.kind != RK_BOXED && ty_is_numeric(at)) {
-        if (!emit_bigint_lit(c, provided, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, provided, out); buf_puts(out, ")"); }
+        emit_bigint_operand(c, provided, out);
         return;
       }
       if (pt == TY_BIGINT && ar.kind == RK_BOXED) {
-        buf_puts(out, "sp_poly_as_bigint("); emit_expr(c, provided, out); buf_puts(out, ")");
+        buf_puts(out, "sp_poly_as_bigint_or_nil("); emit_expr(c, provided, out); buf_puts(out, ")");
         return;
       }
       /* a Float held boxed (promote's `x - 0.5`, an Integer local's
@@ -10157,7 +10157,7 @@ else if (dk == NK_NilNode) {
     case TY_STRING: buf_printf(out, "sp_poly_to_s_or_nil(%s)", dx); break;
     case TY_SYMBOL: buf_printf(out, "(sp_sym)sp_poly_to_i(%s)", dx); break;
     case TY_BOOL: buf_printf(out, "sp_poly_to_i(%s)", dx); break;
-    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint(%s)", dx); break;
+    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint_or_nil(%s)", dx); break;
     default: emit_unbox_text(c, pt, dx, out); break;
     }
     free(db.p);
@@ -10167,7 +10167,7 @@ else if (dk == NK_NilNode) {
      sp_Bigint* slot without it. */
   else if (pt == TY_BIGINT && !repr_of(c, dv).big &&
            ty_is_numeric(repr_as_ty(c, dv))) {
-    if (!emit_bigint_lit(c, dv, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, dv, out); buf_puts(out, ")"); }
+    emit_bigint_operand(c, dv, out);
   }
   /* a number slot that holds its nil beside the value takes the default's
      oint form (a plain default is wrapped as never nil) */
@@ -14189,10 +14189,15 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
     }
   }
   if (sp && sp->type == TY_POLY && !ty_is_untyped(set)) {
-    /* a scalar splat element into a poly-widened param: box it */
-    Buf raw; memset(&raw, 0, sizeof raw);
-    emit_array_elem_at(at, tmp, off, &raw);
-    emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
+    /* a scalar splat element into a poly-widened param: box it, an Integer or Float with its nil */
+    if (oint_kind(set) && !gathered)
+      buf_printf(&eb, "%s(sp_%sArray_oget(_t%d, %d))", set == TY_INT ? "sp_box_oint" : "sp_box_ofloat",
+                 set == TY_INT ? "Int" : "Float", tmp, off);
+    else {
+      Buf raw; memset(&raw, 0, sizeof raw);
+      emit_array_elem_at(at, tmp, off, &raw);
+      emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
+    }
   }
   else if (handle) {
     Buf raw; memset(&raw, 0, sizeof raw);

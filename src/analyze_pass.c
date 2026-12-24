@@ -25862,8 +25862,21 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   }
   return ch;
 }
+/* Does the send ID, which reaches the top-level def MI, give its parameters a type? Not a name the send
+   cannot spell; nor where no other call has typed them: they take boxed values then, and the def's own
+   tests (`case a when Integer`) are asked when it runs */
+static int plan_send_types_def(Compiler *c, int id, int mi) {
+  if (nt_int(c->nt, id, "dsend_unfit", 0)) return 0;
+  const Scope *m = &c->scopes[mi];
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *p = i != m->rest_idx && i != m->kwrest_idx && m->pnames[i] ? scope_local(&c->scopes[mi], m->pnames[i]) : NULL;
+    if (p && p->type == TY_UNKNOWN) return 0;
+  }
+  return 1;
+}
 /* The top-level def the call plan binds call id to as a reopening of no class (a public def
-   reached with an explicit receiver), -1 where it binds none or the call is a builtin's */
+   reached with an explicit receiver) or as a send's name (`dog.send(:m, x)` and a computed send's arms),
+   -1 where it binds none or the call is a builtin's */
 static int plan_top_def_target(Compiler *c, int id) {
   if (cplan_builtin_call(c, id)) return -1;
   /* (the plan is asked only where a top-level def of the name, or one an alias names it by, exists: building it for every call was most of the time here) */
@@ -25873,7 +25886,9 @@ static int plan_top_def_target(Compiler *c, int id) {
     if (tm < 0 || c->scopes[tm].class_id >= 0 || c->scopes[tm].is_cmethod) return -1;
   }
   const CallPlan tp = cplan_user_fresh(c, id);
-  return tp.mi >= 0 && tp.via == UC_REOPEN && tp.dispatch == CP_DIRECT && c->scopes[tp.mi].class_id < 0 && !c->scopes[tp.mi].is_cmethod ? tp.mi : -1;
+  if (tp.send_fallback >= 0) return plan_send_types_def(c, id, tp.send_fallback) ? tp.send_fallback : -1;   /* (a boxed receiver's send) */
+  if (tp.mi < 0 || tp.dispatch != CP_DIRECT || c->scopes[tp.mi].class_id >= 0 || c->scopes[tp.mi].is_cmethod) return -1;
+  return tp.via == UC_REOPEN || (tp.via == UC_SEND_BLIND && plan_send_types_def(c, id, tp.mi)) ? tp.mi : -1;
 }
 
 /* `slot OP= val` reaching class k's operator: its parameter takes val's
@@ -26454,6 +26469,8 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
   bind_param_candidates(c, id, name, 0, NULL, targets, changed);
   bind_param_candidates(c, id, name, CT_CMETHOD, NULL, targets, changed);
   c->range_unheld = 0;
+  /* a send's name reaches a top-level def past the classes' own methods */
+  if (name && nt_str(nt, id, "send_blind")) *changed |= bind_call_params(c, id, plan_top_def_target(c, id));
 }
 
 /* The positional parameters of the write of an object a program's $stdout or
@@ -37026,7 +37043,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
       !(r == TY_POLY && (sc->ret == TY_NIL || sc->ret == TY_VOID) && scope_tail_nil_equality(c, s)) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
-       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s))))) return ch;
+       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s)) &&
+        !(c->an.nil_bignum_boxed && sc->ret == TY_BIGINT)))) return ch;
   if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&

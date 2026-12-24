@@ -23630,6 +23630,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     TyKind cm_pty[4];
     int cm_arity = fwd_cmethod_runs(c, id, recv, cm_pty);
     int blockless_form = rt == TY_STRING || rt == TY_IO ||
+                         ((rt == TY_FLOAT || rt == TY_FLOAT_RANGE) && sp_streq(name, "step")) ||
                          (rt == TY_INT && (sp_streq(name, "times") || sp_streq(name, "upto") ||
                                            sp_streq(name, "downto") || sp_streq(name, "step"))) ||
                          ((ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) &&
@@ -23870,6 +23871,16 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       arity = ty_block_yield(rt, name, pty, 4);
       if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, anon, pty);
+      /* step yields Integers or Floats by its receiver, limit and step: the
+         parameter is left untyped, and typed as a literal block's is. The
+         emitters run a literal block's body: left as `&b`, the walk of a
+         number or a Range ran no block at all. */
+      if (arity < 1 && sp_streq(name, "step") &&
+          (rt == TY_INT || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_POLY) &&
+          !recv_may_reach_program_method(c, id, rt, name)) {
+        arity = 1;
+        pty[0] = TY_UNKNOWN;
+      }
       if (arity < 1) {
         /* not a context-free iterator (or recv unresolved): the call keeps
            its `&b` form. A boxed receiver's is run by the enumerable driver

@@ -112,6 +112,7 @@ module StringIOPackage
   # #reopen's in-place restart (below, in Ruby): the String, the sides its
   # mode leaves closed (1 read, 2 write), truncate, append
   native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_restart"
+  native_method :__check_mode, [:string], :nil, "sp_StringIO_check_mode"
   native_method :__attach,  [:any], :nil, "sp_StringIO_attach"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
@@ -456,6 +457,7 @@ class StringIO
         __reopen(str, sides, (m & File::TRUNC) != 0 ? 1 : 0, (m & File::APPEND) != 0 ? 1 : 0)
       else
         ms = __str_arg(args[1])
+        __check_mode(ms)
         c = ms[0]
         sides = ms.include?("+") ? 0 : (c == "r" ? 2 : 1)
         __reopen(str, sides, c == "w" ? 1 : 0, c == "a" ? 1 : 0)

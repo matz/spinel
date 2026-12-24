@@ -2321,7 +2321,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_REGEX, "names",           0, 127, BF_ANY,      TY_STR_ARRAY,     BOPE_NONE },
   { TY_REGEX, "named_captures",  0,   0, BF_ANY,      TY_STR_POLY_HASH, BOPE_TEMPLATE, "({ const void *_t$t = (const void *)($r); sp_StrPolyHash *_t$u = sp_StrPolyHash_new(); SP_GC_ROOT(_t$u); int _n$v = re_num_named((const mrb_regexp_pattern *)_t$t); for (int _t$v = 0; _t$v < _n$v; _t$v++) { int _g$v = 0; const char *_nm$v = sp_str_dup_external(re_named_name((const mrb_regexp_pattern *)_t$t, _t$v, &_g$v)); SP_GC_ROOT_STR(_nm$v); if (_nm$v) { sp_RbVal _cur$v = sp_StrPolyHash_get(_t$u, _nm$v); sp_IntArray *_ia$v; if (_cur$v.tag == SP_TAG_NIL) { _ia$v = sp_IntArray_new(); sp_StrPolyHash_set(_t$u, _nm$v, sp_box_int_array(_ia$v)); }\nelse _ia$v = (sp_IntArray *)_cur$v.v.p; sp_IntArray_push(_ia$v, _g$v); } } _t$u; })", 0 },
   { TY_REGEX, "named_captures",  0, 127, BF_ANY,      TY_STR_POLY_HASH, BOPE_NONE },  /* {name => [group indices]} */
-  { TY_REGEX, "freeze",          0,   0, BF_ANY,      TY_REGEX,      BOPE_TEMPLATE, "$r", 0 },
+  { TY_REGEX, "freeze",          0,   0, BF_ANY,      TY_REGEX,      BOPE_TEMPLATE, "sp_re_freeze($r)", 0, 0, 0, 1 },
   { TY_REGEX, "freeze",          0, 127, BF_ANY,      TY_REGEX,         BOPE_NONE },
   { TY_REGEX, "dup",             0,   0, BF_ANY,      TY_REGEX,      BOPE_TEMPLATE, "$r", 0 },
   { TY_REGEX, "dup",             0, 127, BF_ANY,      TY_REGEX,         BOPE_NONE },
@@ -2329,7 +2329,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_REGEX, "clone",           0, 127, BF_ANY,      TY_REGEX,         BOPE_NONE, NULL, 0, 0, BOPF_KEYWORDS },
   { TY_REGEX, "itself",          0,   0, BF_ANY,      TY_REGEX,      BOPE_TEMPLATE, "$r", 0 },
   { TY_REGEX, "itself",          0, 127, BF_ANY,      TY_REGEX,         BOPE_NONE },
-  { TY_REGEX, "frozen?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), 1)", 0 },
+  { TY_REGEX, "frozen?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_re_frozen($r)", 0 },
   { TY_REGEX, "frozen?",         0, 127, BF_ANY,      TY_BOOL,          BOPE_NONE },
   { TY_REGEX, "fixed_encoding?", 0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_re_fixed_encoding_p((void *)($r))", 0 },
   { TY_REGEX, "fixed_encoding?", 0, 127, BF_ANY,      TY_BOOL,          BOPE_NONE },

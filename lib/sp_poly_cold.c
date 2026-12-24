@@ -14382,7 +14382,7 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return sp_re_union_one(v);
   SP_GC_ROOT_RBVAL(v);
   sp_PolyArray *a = sp_poly_to_poly_array(v); SP_GC_ROOT(a);
-  if (a->len == 0) return re_compile("(?!)", 4, 0);
+  if (a->len == 0) return sp_re_unfrozen(re_compile("(?!)", 4, 0));
   if (a->len == 1) return sp_re_union_one(sp_PolyArray_get(a, 0));
   const char *s = NULL; SP_GC_ROOT_STR(s);
   uint32_t flags = 0;
@@ -14390,7 +14390,7 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v) { v = sp_arr_res(v);
     const char *part = sp_re_union_operand_f(sp_PolyArray_get(a, i), &flags);
     s = i == 0 ? part : sp_re_alt_join(s, part);
   }
-  return re_compile(s, (int64_t)sp_str_byte_len(s), flags);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 
 sp_float sp_poly_to_f_meth(sp_RbVal v) {

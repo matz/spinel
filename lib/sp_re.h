@@ -33,6 +33,10 @@
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 mrb_regexp_pattern* re_compile(const char *pattern, int64_t len, uint32_t flags);
 void re_free(mrb_regexp_pattern *pat);
+/* Regexp#frozen?: a literal is frozen, what Regexp.new or union built is not until frozen */
+mrb_regexp_pattern *sp_re_unfrozen(mrb_regexp_pattern *pat);
+mrb_regexp_pattern *sp_re_freeze(mrb_regexp_pattern *pat);
+int sp_re_frozen(const mrb_regexp_pattern *pat);
 
 /* Compile a regex literal on first use and cache it in *slot.
    Under SP_THREADS, the fast path uses an acquire load and the slow path

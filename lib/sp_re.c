@@ -1891,7 +1891,7 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
    regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)` so its
    options survive. An empty array yields the never-matching /(?!)/. */
 mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
-  if (!a || a->len == 0) return re_compile("(?!)", 4, 0);
+  if (!a || a->len == 0) return sp_re_unfrozen(re_compile("(?!)", 4, 0));
   /* a lone Regexp is the answer itself, its source and flags as they are */
   if (a->len == 1) {
     sp_RbVal v0 = sp_PolyArray_get(a, 0);
@@ -1916,7 +1916,7 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
     }
     else { sp_raise_cls("TypeError", "no implicit conversion of element into String or Regexp"); return NULL; }
   }
-  return re_compile(b->data, b->len, flags);
+  return sp_re_unfrozen(re_compile(b->data, b->len, flags));
 }
 sp_PolyArray *sp_re_scan_poly(mrb_regexp_pattern *pat, const char *str) {
   sp_re_check_subject(str);

@@ -15855,6 +15855,8 @@ sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
                                v.cls_id == SP_BUILTIN_METHOD)))
     return v;
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return sp_box_obj(sp_poly_hash_to_proc(v), SP_BUILTIN_PROC);
+  /* (Enumerator::Yielder#to_proc: a Proc that yields its arguments) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_YIELDER) return sp_yielder_to_proc(v);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);

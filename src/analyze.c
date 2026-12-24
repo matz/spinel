@@ -10874,6 +10874,15 @@ static int bam_class_value_reflects(Compiler *c, int id, int recv) {
   return 0;
 }
 
+/* `v.method(:name)` on a Class value no static fact names (not a constant, self, or a one-class local or reader:
+   class_recv_static_ci), of a name some class of the program has a class method of */
+static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || !sym[0] || sym[0] == '_' || nt_is_const_ref_kind(nt_kind(c->nt, recv)) || nt_kind(c->nt, recv) == NK_SelfNode) return 0;
+  if (class_recv_static_ci(c, recv) >= 0) return 0;
+  return cplan_any_cmethod_at(c, -1, sym);
+}
+
 /* the capture `id` of `sym` made a capture of the wrapper `wname` */
 static void bam_retarget(NodeTable *nt, int id, const char *sym, const char *wname) {
   int an; const int *av = nt_call_args(nt, id, &an);
@@ -10919,6 +10928,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
         (reader_of[q] = bam_class_value_reflects(c, id, r)))
+      rt_of[q] = TY_POLY;
+    /* (a Class value only the run time names, `y(P) { |v| v }.method(:read)`, of a class method the program defines:
+       the capture binds no target of its own, and takes the boxed receiver's wrapper, which dispatches on the class) */
+    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_dyn_class_cmethod(c, id, r))
       rt_of[q] = TY_POLY;
     /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
        Method would bind no function at all. Nothing but the Method holds

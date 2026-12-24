@@ -1,12 +1,8 @@
-# Regression: a Method bound to a class value that is not a statically-known
-# constant (`self.class.method(:cm)` in a class another class inherits from,
-# so self.class names no one class) resolves no callable target and stamps a
-# NULL fn. Invoking it -- directly, through a poly slot, or through #to_proc --
-# must raise NoMethodError rather than jump through NULL. CRuby answers these
-# specific shapes, so the raise is a documented limitation; the guarantee pinned
-# here is that every route raises in BOTH int-overflow modes (raise/wrap and
-# --int-overflow=promote, where the poly-callable pre-arm has no legacy ABI gate
-# and would otherwise call the NULL fn unconditionally).
+# A Method bound to a class value that is not a statically-known constant
+# (`self.class.method(:cm)` in a class another class inherits from, so
+# self.class names no one class) calls the class method of the class the
+# value holds at run time: directly, through a poly slot, or through
+# #to_proc, in both int-overflow modes, as CRuby does.
 
 def expect_nome(label)
   yield

@@ -11,20 +11,24 @@
 #   operation, spelled as CRuby spells it, and `noop:` prints (when verbose)
 #   and does nothing else. Both are per call; there is no FileUtils::Verbose
 #   / ::NoWrite / ::DryRun module to include.
-# * no `preserve:` on cp/mv, no `dereference_root:`, no `secure:` on rm_r
-# * no ln_sf, no chown, no cp_lr, and no owner: or group: on install
+# * no `secure:` on rm_r
+# * no chown or chown_R, and no owner: or group: on install
 #
 # Every method takes a single path or a list of them, as CRuby's do, and
 # returns what CRuby's return (mkdir_p and friends answer the list they were
 # given; rm_rf answers it too).
 module FileUtils
+  VERSION = "1.8.0"
+
   module_function
 
-  # CRuby accepts a String, a Pathname, or an Array of either. `to_s` covers
-  # the Pathname case without naming the class, which would drag the pathname
-  # package into every program that requires this one.
+  # CRuby accepts a String, a Pathname, or an Array of either, nested or not.
+  # `File.path` takes a Pathname without naming the class, which would drag the
+  # pathname package into every program that requires this one, and raises
+  # TypeError for anything that is not a path (nil, 1): `to_s` made those the
+  # names "" and "1".
   def fu_list(arg)
-    arg.is_a?(Array) ? arg.map { |x| x.to_s } : [arg.to_s]
+    [arg].flatten.map { |x| File.path(x) }
   end
 
   # `verbose: true` reports the shell command CRuby's FileUtils reports,
@@ -112,7 +116,8 @@ module FileUtils
     fu_output_message("mkdir -p #{mode ? sprintf('-m %03o ', mode) : ''}#{fu_list(list).join(' ')}") if verbose
     return fu_list(list) if noop
     fu_list(list).each do |path|
-      next if path.empty?
+      # Dir.mkdir raises ENOENT for the empty name, which has no component
+      Dir.mkdir(path) if path.empty?
       # Walk down from the root building each missing component. Splitting on
       # "/" keeps a leading "/" as an empty first element, which is what makes
       # an absolute path rebuild as absolute.
@@ -179,12 +184,16 @@ module FileUtils
     rm(list, force: true, verbose: verbose, noop: noop)
   end
 
+  def safe_unlink(list, verbose: nil, noop: nil)
+    rm(list, force: true, verbose: verbose, noop: noop)
+  end
+
   def remove(list, force: nil, verbose: nil, noop: nil)
     rm(list, force: force, verbose: verbose, noop: noop)
   end
 
   def remove_file(path, force = false)
-    rm([path.to_s], force: force)
+    rm([File.path(path)], force: force)
     nil
   end
 
@@ -207,12 +216,17 @@ module FileUtils
   end
 
   def remove_entry(path, force = false)
-    fu_rm_tree(path.to_s, force ? true : false)
+    fu_rm_tree(File.path(path), force ? true : false)
     nil
   end
 
+  def remove_dir(path, force = false)
+    raise Errno::ENOTDIR, File.path(path) unless force || File.directory?(path)
+    remove_entry(path, force)
+  end
+
   def remove_entry_secure(path, force = false)
-    fu_rm_tree(path.to_s, force ? true : false)
+    fu_rm_tree(File.path(path), force ? true : false)
     nil
   end
 
@@ -244,79 +258,175 @@ module FileUtils
     nil
   end
 
-  # cp copies file contents. A destination that is an existing DIRECTORY takes
-  # the source's basename inside it, which is what makes `cp(files, dir)` work.
+  # cp copies file contents and, for a file it creates, the mode. A destination
+  # that is an existing DIRECTORY takes the source's basename inside it, which
+  # is what makes `cp(files, dir)` work.
   def cp(src, dest, preserve: nil, verbose: nil, noop: nil)
     fu_output_message("cp#{preserve ? ' -p' : ''} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
     return nil if noop
-    fu_list(src).each { |s| fu_copy_file(s, fu_dest_path(s, dest.to_s)) }
-    nil
+    fu_each_src_dest(src, dest) { |s, d| copy_file(s, d, preserve ? true : false) }
   end
 
   def copy(src, dest, preserve: nil, verbose: nil, noop: nil)
     cp(src, dest, preserve: preserve, verbose: verbose, noop: noop)
   end
 
-  def cp_r(src, dest, preserve: nil, verbose: nil, noop: nil, dereference_root: nil, remove_destination: nil)
-    fu_output_message("cp -r#{preserve ? 'p' : ''} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
+  # A source that is itself a symbolic link is followed unless
+  # `dereference_root: false`; a link inside the tree is copied as a link.
+  def cp_r(src, dest, preserve: nil, verbose: nil, noop: nil, dereference_root: true, remove_destination: nil)
+    if verbose
+      flags = "#{preserve ? 'p' : ''}#{remove_destination ? ' --remove-destination' : ''}"
+      fu_output_message("cp -r#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}")
+    end
     return nil if noop
-    fu_list(src).each { |s| fu_copy_tree(s, fu_dest_path(s, dest.to_s)) }
+    fu_each_src_dest(src, dest) do |s, d|
+      fu_copy_tree(dereference_root ? File.realpath(s) : s, d, preserve ? true : false, remove_destination ? true : false)
+    end
+  end
+
+  # One entry, a whole tree when it is a directory, to exactly dest.
+  def copy_entry(src, dest, preserve = false, dereference_root = false, remove_destination = false)
+    s = dereference_root ? File.realpath(src) : File.path(src)
+    fu_copy_tree(s, File.path(dest), preserve ? true : false, remove_destination ? true : false)
+  end
+
+  def copy_stream(src, dest)
+    IO.copy_stream(src, dest)
+  end
+
+  # cp_r with hard links for the files: the directories are new, their files
+  # are the source's.
+  def cp_lr(src, dest, verbose: nil, noop: nil, dereference_root: true, remove_destination: false)
+    if verbose
+      flags = remove_destination ? " --remove-destination" : ""
+      fu_output_message("cp -lr#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}")
+    end
+    return nil if noop
+    fu_each_src_dest(src, dest) { |s, d| link_entry(s, d, dereference_root, remove_destination) }
+  end
+
+  def link_entry(src, dest, dereference_root = false, remove_destination = false)
+    s = File.path(src)
+    fu_link_tree(s, File.path(dest), dereference_root && File.directory?(s), remove_destination ? true : false)
+    nil
+  end
+
+  # `follow` is for the root only: a link inside the tree is linked as itself.
+  def fu_link_tree(src, dest, follow, remove_destination)
+    st = follow ? File.stat(src) : File.lstat(src)
+    File.unlink(dest) if remove_destination && File.file?(dest)
+    unless st.directory?
+      File.link(src, dest)
+      return nil
+    end
+    if !File.exist?(dest) && File.expand_path(File.dirname(dest)) == File.expand_path(src)
+      raise ArgumentError, "cannot link directory #{src} to itself #{dest}"
+    end
+    begin
+      Dir.mkdir(dest)
+    rescue SystemCallError
+      raise unless File.directory?(dest)
+    end
+    Dir.children(src).each { |e| fu_link_tree("#{src}/#{e}", "#{dest}/#{e}", false, remove_destination) }
     nil
   end
 
   # copy_file copies one file's contents to dest, which takes the source's
-  # mode when it is created; preserve also copies the times and the mode.
-  # Symbolic links are always followed.
+  # mode when it is created; preserve also copies the times, the owner and the
+  # mode. Symbolic links are always followed.
   def copy_file(src, dest, preserve = false, dereference = true)
-    st = File.stat(src.to_s)
     File.open(src.to_s, "rb") do |s|
-      File.open(dest.to_s, "wb", st.mode) { |f| IO.copy_stream(s, f) }
+      File.open(dest.to_s, "wb", s.stat.mode) { |f| IO.copy_stream(s, f) }
     end
-    if preserve
-      File.utime(st.atime, st.mtime, dest.to_s)
-      File.chmod(st.mode & 0o7777, dest.to_s)
-    end
-    nil
+    preserve ? fu_copy_metadata(File.stat(src.to_s), dest.to_s) : nil
   end
 
-  def fu_dest_path(src, dest)
-    Dir.exist?(dest) ? "#{dest}/#{File.basename(src)}" : dest
-  end
-
-  def fu_copy_file(src, dest)
-    IO.copy_stream(src, dest)
-    nil
-  end
-
-  def fu_copy_tree(src, dest)
-    if File.directory?(src) && !File.symlink?(src)
-      Dir.mkdir(dest) unless Dir.exist?(dest)
-      Dir.entries(src).each do |e|
-        next if e == "." || e == ".."
-        fu_copy_tree("#{src}/#{e}", "#{dest}/#{e}")
+  # Yields each source with the path it goes to. A LIST always goes inside
+  # dest, which must then be a directory (naming a file is the ENOENT or
+  # ENOTDIR of "dest/name"); a single source goes inside only when dest is a
+  # directory. `target_directory` false never looks inside dest, which one
+  # source at most can then have. Answers the list, or the block's value for a
+  # single source.
+  def fu_each_src_dest0(src, dest, target_directory = true)
+    if src.is_a?(Array)
+      raise ArgumentError, "extra target #{fu_list(src)}" if !target_directory && src.size > 1
+      src.each do |e|
+        s = File.path(e)
+        yield s, (target_directory ? File.join(File.path(dest), File.basename(s)) : File.path(dest))
       end
     else
-      fu_copy_file(src, dest)
+      s = File.path(src)
+      d = File.path(dest)
+      d = File.join(d, File.basename(s)) if target_directory && File.directory?(d)
+      yield s, d
     end
-    nil
+  end
+
+  # The same, refusing a source that IS its destination: opening the copy for
+  # writing would empty the one file both names stand for.
+  def fu_each_src_dest(src, dest)
+    fu_each_src_dest0(src, dest) do |s, d|
+      raise ArgumentError, "same file: #{s} and #{d}" if File.identical?(s, d)
+      yield s, d
+    end
+  end
+
+  def fu_copy_metadata(st, dest)
+    File.utime(st.atime, st.mtime, dest)
+    mode = st.mode
+    begin
+      File.chown(st.uid, st.gid, dest)
+    rescue Errno::EPERM, Errno::EACCES
+      # someone else's file: the copy must not be setuid or setgid as us
+      mode &= 0o1777
+    end
+    File.chmod(mode & 0o7777, dest)
+  end
+
+  def fu_copy_tree(src, dest, preserve, remove_destination)
+    st = File.lstat(src)
+    File.unlink(dest) if remove_destination && (File.file?(dest) || File.symlink?(dest))
+    if st.symlink?
+      File.symlink(File.readlink(src), dest)
+      return nil
+    elsif st.directory?
+      if !File.exist?(dest) && File.expand_path(File.dirname(dest)) == File.expand_path(src)
+        raise ArgumentError, "cannot copy directory #{src} to itself #{dest}"
+      end
+      begin
+        Dir.mkdir(dest)
+      rescue SystemCallError
+        raise unless File.directory?(dest)
+      end
+      Dir.children(src).each { |e| fu_copy_tree("#{src}/#{e}", "#{dest}/#{e}", preserve, remove_destination) }
+    elsif st.file?
+      copy_file(src, dest)
+    else
+      raise "cannot copy #{st.ftype}: #{src}"
+    end
+    preserve ? fu_copy_metadata(st, dest) : nil
   end
 
   # mv renames when it can. Across filesystems rename(2) answers EXDEV, and
   # there the move is a copy followed by a delete -- without the fallback,
-  # moving out of /tmp onto another mount raised where CRuby succeeds.
+  # moving out of /tmp onto another mount raised where CRuby succeeds. Any
+  # other failure is the caller's, and leaves the source alone.
   def mv(src, dest, force: nil, verbose: nil, noop: nil, secure: nil)
     fu_output_message("mv#{force ? ' -f' : ''} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
     return nil if noop
-    fu_list(src).each do |s|
-      d = fu_dest_path(s, dest.to_s)
+    fu_each_src_dest(src, dest) do |s, d|
       begin
-        File.rename(s, d)
-      rescue StandardError
-        fu_copy_tree(s, d)
-        fu_rm_tree(s, true)
+        raise Errno::EEXIST, d if File.directory?(d)
+        begin
+          File.rename(s, d)
+        rescue Errno::EXDEV, Errno::EPERM
+          fu_copy_tree(s, d, true, false)
+          fu_rm_tree(s, force ? true : false)
+        end
+      rescue SystemCallError
+        raise unless force
       end
     end
-    nil
   end
 
   def move(src, dest, force: nil, verbose: nil, noop: nil, secure: nil)
@@ -335,10 +445,7 @@ module FileUtils
       fu_output_message("install -c#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}")
     end
     return nil if noop
-    into = src.is_a?(Array) || File.directory?(dest.to_s)
-    fu_list(src).each do |s|
-      d = into ? File.join(dest.to_s, File.basename(s)) : dest.to_s
-      raise ArgumentError, "same file: #{s} and #{d}" if File.identical?(s, d)
+    fu_each_src_dest(src, dest) do |s, d|
       st = File.stat(s)
       next if File.exist?(d) && compare_file(s, d)
       remove_file(d, true)
@@ -352,8 +459,8 @@ module FileUtils
       end
       File.utime(st.atime, st.mtime, d) if preserve
       File.chmod(fu_mode(mode, s), d) if mode
+      nil
     end
-    nil
   end
 
   # touch creates what is missing and updates the times of what is not.
@@ -374,30 +481,78 @@ module FileUtils
     fu_list(list)
   end
 
-  def ln_s(src, dest, force: nil, verbose: nil, noop: nil)
-    fu_output_message("ln -s#{force ? 'f' : ''} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
+  def ln_s(src, dest, force: nil, relative: false, target_directory: true, verbose: nil, noop: nil)
+    if relative
+      return ln_sr(src, dest, target_directory: target_directory, force: force, verbose: verbose, noop: noop)
+    end
+    flags = "#{force ? 'f' : ''}#{target_directory ? '' : 'T'}"
+    fu_output_message("ln -s#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
     return nil if noop
-    fu_list(src).each do |s|
-      d = fu_dest_path(s, dest.to_s)
-      begin
-        File.delete(d)
-      rescue StandardError
-        # nothing there to unlink, which is the ordinary case
-      end if force
+    fu_each_src_dest0(src, dest, target_directory ? true : false) do |s, d|
+      remove_file(d, true) if force
       File.symlink(s, d)
     end
-    nil
   end
 
-  def symlink(src, dest, force: nil, verbose: nil, noop: nil)
-    ln_s(src, dest, force: force, verbose: verbose, noop: noop)
+  def symlink(src, dest, force: nil, relative: false, target_directory: true, verbose: nil, noop: nil)
+    ln_s(src, dest, force: force, relative: relative, target_directory: target_directory, verbose: verbose, noop: noop)
+  end
+
+  def ln_sf(src, dest, verbose: nil, noop: nil)
+    ln_s(src, dest, force: true, verbose: verbose, noop: noop)
+  end
+
+  # A link that names its target relative to the directory the link is in,
+  # through the names as given or, when that is shorter, the real ones.
+  def ln_sr(src, dest, target_directory: true, force: nil, verbose: nil, noop: nil)
+    flags = "#{force ? 'f' : ''}#{target_directory ? '' : 'T'}"
+    fu_each_src_dest0(src, dest, target_directory ? true : false) do |s, d|
+      dir = File.dirname(d)
+      link = fu_relative_names(fu_split_path(s), fu_split_path(dir))
+      real = begin
+        fu_relative_names(fu_split_path(File.realdirpath(s)), fu_split_path(File.realpath(dir)))
+      rescue SystemCallError
+        link
+      end
+      link = real if link.size > real.size
+      target = File.join(link)
+      fu_output_message("ln -s#{flags} #{target} #{d}") if verbose
+      next if noop
+      remove_file(d, true) if force
+      File.symlink(target, d)
+    end
+  end
+
+  # The names of a path, a leading "." or "/" first; ".." takes back the name
+  # before it unless that is a symbolic link.
+  def fu_split_path(path)
+    list = [path.start_with?("/") ? "/" : "."]
+    path.split("/").each do |name|
+      next if name.empty? || name == "."
+      if name == ".." && list.size > 1 && list.last != ".." && !File.symlink?(File.join(list))
+        list.pop
+      else
+        list << name
+      end
+    end
+    list
+  end
+
+  def fu_relative_names(target, base)
+    i = 0
+    i += 1 while i < target.size && i < base.size && target[i] == base[i]
+    names = [".."] * (base.size - i) + target[i..]
+    names.shift while names.size > 1 && names.first == "."
+    names
   end
 
   def ln(src, dest, force: nil, verbose: nil, noop: nil)
     fu_output_message("ln#{force ? ' -f' : ''} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
     return nil if noop
-    fu_list(src).each { |s| File.link(s, fu_dest_path(s, dest.to_s)) }
-    nil
+    fu_each_src_dest0(src, dest) do |s, d|
+      remove_file(d, true) if force
+      File.link(s, d)
+    end
   end
 
   def link(src, dest, force: nil, verbose: nil, noop: nil)
@@ -430,7 +585,7 @@ module FileUtils
 
   def cd(dir, verbose: nil, &block)
     fu_output_message("cd #{dir}") if verbose
-    result = Dir.chdir(dir.to_s, &block)
+    result = Dir.chdir(File.path(dir), &block)
     fu_output_message("cd -") if verbose && block
     result
   end
@@ -447,21 +602,39 @@ module FileUtils
     Dir.pwd
   end
 
-  def identical?(a, b)
-    return false unless File.exist?(a.to_s) && File.exist?(b.to_s)
-    File.read(a.to_s) == File.read(b.to_s)
-  end
-
+  # Compared by size first, then block by block. A file that is missing is the
+  # caller's error (ENOENT), not a difference.
   def compare_file(a, b)
-    identical?(a, b)
+    return false unless File.size(a) == File.size(b)
+    File.open(a, "rb") do |fa|
+      File.open(b, "rb") { |fb| compare_stream(fa, fb) }
+    end
   end
 
+  def identical?(a, b)
+    compare_file(a, b)
+  end
+
+  def cmp(a, b)
+    compare_file(a, b)
+  end
+
+  def compare_stream(a, b)
+    loop do
+      sa = a.read(16384)
+      sb = b.read(16384)
+      return false if sa != sb
+      return true if sa.nil?
+    end
+  end
+
+  # Newer than every one of old_list that exists; the same time is not newer.
   def uptodate?(new, old_list)
-    return false unless File.exist?(new.to_s)
-    t = File.mtime(new.to_s)
-    fu_list(old_list).each do |o|
+    return false unless File.exist?(new)
+    t = File.mtime(new)
+    old_list.each do |o|
       next unless File.exist?(o)
-      return false if File.mtime(o) > t
+      return false unless t > File.mtime(o)
     end
     true
   end

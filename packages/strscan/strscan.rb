@@ -78,6 +78,12 @@ module StringScannerPackage
 end
 
 class StringScanner
+  Version = "3.1.6"
+  Id = "$Id$"
+
+  # CRuby's answer to "is this the C version": the class itself
+  def self.must_C_version = self
+
   # scan_full / search_full: the general forms CRuby's scan, skip, check and
   # match? (and their _until kin) are made of -- whether the scan pointer
   # advances, and whether the answer is the matched String or its length

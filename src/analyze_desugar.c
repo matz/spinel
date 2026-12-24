@@ -9414,9 +9414,31 @@ static int cvb_mask_call(const NodeTable *nt, int id) {
   const char *nm = nt_str(nt, id, "name");
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nm && sp_streq(nm, "handle_interrupt");
 }
+/* A maker's literal block (`k.new { 5 }`, Thread's body): each arm takes its copy, as handle_interrupt's does. Not
+   one with parameters, which each builtin passes its own, nor one that defines a method, where every copy would
+   (each copy's locals are the scope's around it) */
+static int cvb_subtree_has_def(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) if (cvb_subtree_has_def(nt, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (cvb_subtree_has_def(nt, v[j])) return 1;
+  }
+  return 0;
+}
+static int cvb_new_block_call(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_name_is(nt, id, SYM_NEW) &&
+         nt_ref(nt, blk, "parameters") < 0 && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body"));
+}
 /* Does call id's block keep it from cvb_split (any block but cvb_mask_call's)? */
 static int cvb_block_kept(const NodeTable *nt, int id) {
-  return nt_ref(nt, id, "block") >= 0 && !cvb_mask_call(nt, id);
+  return nt_ref(nt, id, "block") >= 0 && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
 }
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;

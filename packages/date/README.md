@@ -48,7 +48,10 @@ The changes that fix that commit's answers, to be offered upstream:
 - upstream's `to_string_value` (the parsers' and `strptime`'s StringValue)
   names what a `to_str` gave (`can't convert X to String (X#to_str gives
   Integer)`), names an anonymous class as `#<Class:0x...>`, and serves
-  `strftime` too, which upstream still reads through a public `to_str`.
+  `strftime` too, which upstream still reads through a public `to_str`;
+- `strftime` leaves the case of a composite (`%#c`, `%#r`, `%#v`) alone,
+  emits an unknown conversion with its flags and width (`%5q`), and pads a
+  negative year in `%v` as `%Y` does.
 
 `date/constants.rb`, `date/core.rb` and `date/datetime.rb` lose their
 `# encoding: US-ASCII` line: Spinel reads every source file as UTF-8 and

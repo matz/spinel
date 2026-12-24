@@ -7644,7 +7644,7 @@ static void synth_to_enum_generators(Compiler *c) {
       if (clash) strcat(szp, "_");
     }
     int mcall = te_call(nt, -1, m, margs, inner_blk);
-    if (range_walk) {
+    if (range_walk || (nreq == 0 && sp_streq(m, "each"))) {
       RangeEachVersions versions;
       cplan_range_each_versions(c, ci, &versions);
       mcall = cplan_range_each_call(c, &versions, mcall);

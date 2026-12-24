@@ -38271,15 +38271,21 @@ int cplan_range_each_source(Compiler *c, int mi) {
 
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   *out = (RangeEachVersions){0};
-  if (ci != comp_core_class(c, CORE_RANGE)) return;
+  int range = ci == comp_core_class(c, CORE_RANGE);
+  if (!range && (ci < 0 || is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_builtin_const)) return;
   ElabVersion *vs;
   int nv = range_each_chain(c, ci, &vs);
   if (nv < 2) { free(vs); return; }
   out->arms = sp_xmalloc((size_t)nv * sizeof *out->arms);
-  int n = 0;
-  for (int i = 0; i < nv; i++) {
+  int n = 0, from = nv - 1;
+  /* (a version ahead of one made before any object of the class exists runs for none) */
+  while (!range && from > 0 && !vs[from].v->early) from--;
+  if (!range && from == nv - 1) goto done;
+  for (int i = range ? 0 : from; i < nv; i++) {
     const LrDef *v = vs[i].v;
     if (vs[i].hist != vs[0].hist || v->body) goto done;
+    /* (a class of the program has no iterator behind its own: only defs that all run, one after the other) */
+    if (!range && (v->kind != LR_DEF || v->may || v->arm1)) goto done;
     if (v->kind == LR_UNDEF) continue;
     if (v->kind != LR_DEF && v->kind != LR_ALIAS) goto done;
     int owner = -1;

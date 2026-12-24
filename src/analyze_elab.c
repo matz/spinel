@@ -20773,6 +20773,9 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
      only, and under --ext-entry the host calls into the program after it) */
   w->post = !w->closed && r->post;
   int run = lr_def_from(r, a);
+  /* (a method of builtins/, Enumerable#any? or Comparable#<: a later pass binds the program's calls to it, which
+     lr_rta does not see, and its def stands where the parser put it, so its body may run anywhere) */
+  if (run == LR_NEVER && nt_kind(c->nt, a) == NK_DefNode && ext_def_in_builtins(c->nt, a)) run = w->from.seq = 0;
   w->never = !g_ext_entries && nt_kind(c->nt, a) == NK_DefNode && run == LR_NEVER;
   /* (an exit handler's body, which lr_rta runs once the load is over, and a method body first run there; not that
      method where a handler's Proc may be kept and called during the load, which lr_rta does not follow, and the

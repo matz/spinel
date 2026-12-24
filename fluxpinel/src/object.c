@@ -1800,7 +1800,8 @@ static int fx_basic_only(sp_RbVal r, const char *name) {
                                        "singleton_method_removed", "singleton_method_undefined", NULL };
   if (!fx_is_fx_object(r) || fx_is_a(r, L.object)) return 0;
   for (int i = 0; basic[i]; i++) if (!strcmp(name, basic[i])) return 0;
-  return 1;
+  /* (a class under BasicObject that includes Kernel has the methods of Kernel) */
+  return !fx_is_a(r, fx_builtin("Kernel")) || !(fx_object_method_name(name) || fx_kernel_private(name) || fx_rs_instance("Kernel", name));
 }
 
 /* Whether the builtin Kernel is after the module of m in the ancestors c:

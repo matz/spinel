@@ -6702,6 +6702,16 @@ static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b) {
   /* Borrow the String's current bytes. The Hash owns any key it keeps. */
   TyKind at = repr_as_ty(c, key);
   if (kt == TY_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) emit_str_expr(c, key, b);
+  else if (at == TY_UNKNOWN) {
+    /* a call no method answers has no type of its own, and its raise is an sp_RbVal in C:
+       kept for the raise, the key's own miss value after it */
+    Buf raw; memset(&raw, 0, sizeof raw);
+    emit_expr(c, key, &raw);
+    const char *text = raw.p ? raw.p : "";
+    const char *miss = kt == TY_STRING ? "(const char *)0" : kt == TY_SYMBOL ? "(sp_sym)-1" : "0";
+    if (!coerce_const_raise(text, miss, b, key)) buf_puts(b, text);
+    free(raw.p);
+  }
   else emit_expr(c, key, b);
 }
 /* 1 when `kwh` is a keyword list made only of `**` spreads (`m(**a, **b)`).

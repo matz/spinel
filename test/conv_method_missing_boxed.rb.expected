@@ -23,3 +23,6 @@ can't convert Cm into Integer
 (1/6)
 to_int
 can't convert Rs into Rational
+true
+true
+false

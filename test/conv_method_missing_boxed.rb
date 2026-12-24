@@ -111,3 +111,9 @@ begin
 rescue TypeError => e
   puts e.message
 end
+
+# a method the program itself defines by a helper's kind of name is still listed
+class Rt < Ra
+  define_method(:"__mmc user") { 1 }
+end
+["__mmc user", "method_missing", "none"].each { |n| p Rt.method_defined?(n) }

@@ -766,7 +766,11 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
   /* ...and so is one that finds none of the program's methods of its name
      where it runs (`zz` before `def self.zz`): CRuby's NameError there
      (cplan_missing) */
-  if (!is_user && cn && ci >= 0 && !is_class_body_acting_name(cn) && !blk_arg) {
+  /* (a visibility word is Module's where none of the program's is in force yet, `private_class_method :m` ahead of
+     an `extend` of a module that defines one: the word the record reads, a declaration) */
+  int builtin_word = cn && (visibility_of_name(cn) || class_method_vis_of_name(cn)) &&
+                     core_method_vis(ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "Module" : "Class", cn, 1, NULL) > 0;
+  if (!is_user && cn && ci >= 0 && !is_class_body_acting_name(cn) && !blk_arg && !builtin_word) {
     char st[160];
     int an = -1;
     is_user = cplan_missing(c, id, st, sizeof st, &an) != CM_NONE;

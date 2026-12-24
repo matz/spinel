@@ -1676,6 +1676,9 @@ typedef struct {
   enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
+/* Is call id respond_to?'s own ask of respond_to_missing? (desugar_respond_to_missing), which a class with no such
+   hook answers false, Kernel's? (Not where a class's own respond_to? may have answered already.) */
+int cplan_asks_respond_to_missing(Compiler *c, int id);
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);

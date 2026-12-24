@@ -3191,6 +3191,8 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;
+  else if (!rdef8 && (ret == TY_BOOL || ret == TY_POLY) && cplan_asks_respond_to_missing(c, id))
+    buf_printf(b, " default: _t%d = %s; break;", tr, ret == TY_POLY ? "sp_box_bool(0)" : "0");
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");
   free(ccls8); free(cmi8); free(cexp8);
@@ -23329,6 +23331,7 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
 }
 
 static void cls_dispatch_miss(Compiler *c, int id, int tv, const char *nm, int argc, const int *argv, Buf *out) {
+  if (cplan_asks_respond_to_missing(c, id)) { buf_puts(out, "sp_box_bool(0)"); return; }   /* (Kernel's answer) */
   const char *written = cls_value_raise_name(c->nt, id, nm);
   /* A call rewritten to method_missing has the written arguments
      after the name. Read the already hoisted values. */

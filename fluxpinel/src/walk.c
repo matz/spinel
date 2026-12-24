@@ -5500,7 +5500,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     const char *g = fx_gvar_canon(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)));
     if (!strcmp(g, "$~")) return fx_re_last();
     if (strcmp(g, "$!")) return fx_gvar_eval(f, n);
-    return sp_rescue_sp > 0 ? fx_exc_box((sp_Exception *)sp_exc_handling[sp_rescue_sp - 1]) : sp_box_nil();
+    /* nil while a kill unwinds the thread (sp_errinfo) */
+    void *e = sp_errinfo();
+    return e ? fx_exc_box((sp_Exception *)e) : sp_box_nil();
   }
   case PM_GLOBAL_VARIABLE_WRITE_NODE:
   case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE:

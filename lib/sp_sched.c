@@ -4070,12 +4070,19 @@ sp_thread *sp_Thread_list_at(sp_int i) {
   return t ? t : &g_main_thread;
 }
 
-/* #status: "run" while runnable/running, "sleep" while blocked, false when it
-   finished normally, nil when it died with an unhandled exception. */
+/* The fiber f takes the kill signal queued on it: a #kill of the current
+   thread when f is its body, else a Fiber#kill. */
+void sp_sched_kill_taken(sp_Fiber *f) {
+  if (g_current && g_current != &g_main_thread && g_current->fiber == f) g_current->aborting = 1;
+}
+
+/* #status: "run" while runnable/running ("aborting" once a #kill unwinds it),
+   "sleep" while blocked, false when it finished normally, nil when it died with
+   an unhandled exception. */
 sp_RbVal sp_Thread_status(sp_thread *t) {
   switch (SP_TH_STATE(t)) {
     /* (a thread between the parks of one wait, sp_sched_wait_span, is asleep in it) */
-    case SP_TH_RUNNING: case SP_TH_RUNNABLE: return sp_box_str_fresh(t->wait_span ? &("\xff" "sleep")[1] : &("\xff" "run")[1]);
+    case SP_TH_RUNNING: case SP_TH_RUNNABLE: return sp_box_str_fresh(t->wait_span ? &("\xff" "sleep")[1] : t->aborting ? &("\xff" "aborting")[1] : &("\xff" "run")[1]);
     case SP_TH_BLOCKED:                       return sp_box_str_fresh(&("\xff" "sleep")[1]);
     default:                                  return t->has_exc ? sp_box_nil() : sp_box_bool(0);
   }
@@ -5779,7 +5786,7 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
       }
       return;
     }
-    if (is_kill) sp_fiber_raise_kill_self();   /* noreturn */
+    if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_self(); }   /* noreturn */
     sp_fiber_reraise_inject(cls, msg, obj);    /* noreturn */
   }
   SCHED_LOCK();
@@ -6517,7 +6524,7 @@ const char *sp_Thread_inspect(sp_thread *t) {
   if (!t) return "nil";
   const char *st = "dead";
   switch (SP_TH_STATE(t)) {
-    case SP_TH_RUNNING: case SP_TH_RUNNABLE: st = t->wait_span ? "sleep" : "run"; break;
+    case SP_TH_RUNNING: case SP_TH_RUNNABLE: st = t->wait_span ? "sleep" : t->aborting ? "aborting" : "run"; break;
     case SP_TH_BLOCKED: st = "sleep"; break;
     default: st = t->has_exc ? "aborting" : "dead"; break;
   }

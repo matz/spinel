@@ -63,6 +63,7 @@ typedef struct sp_thread {
   sp_thread_state   state;
   int               has_exc;     /* body left an unhandled exception (re-raised at #join/#value) */
   unsigned char lock_wait;       /* Fluxpinel: takes the walker lock, so it waits for its turn to run */
+  int               aborting;    /* a #kill unwinds it: #status is "aborting" */
   const char       *exc_cls, *exc_msg;
   void             *exc_obj;
   unsigned char     report_on_exception;

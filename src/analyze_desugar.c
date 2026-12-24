@@ -28041,6 +28041,7 @@ typedef struct {
   int spelled[DMO_NBIND];       /* Symbol or String literals spelling the name or the name and `=` */
   int asked[DMO_NBIND];         /* ... of them, the arguments of Kernel/Object.instance_method calls */
   int texts[DMO_NBIND];         /* a class_eval or module_eval text that may define the name */
+  int aref;                     /* a def of `[]`, or a literal spelling it: a Hash's `[]` may be the program's */
 } DmoBindFacts;
 static int dmo_bindable_index(const char *x) {
   for (int k = 0; dmo_bindable[k]; k++) if (sp_streq(dmo_bindable[k], x)) return k;
@@ -28087,11 +28088,13 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
       if (!dn) continue;
       if (sp_streq(dn, "define_method")) f.own_dm = 1;
       if (sp_streq(dn, "instance_method")) f.own_im = 1;
+      if (sp_streq(dn, "[]")) f.aref = 1;
       int b = dmo_bindable_index(dn);
       if (b >= 0) f.defs[b]++;
     } else if (k == NK_SymbolNode || k == NK_StringNode) {
       const char *lit = sym_or_str_literal(nt, id);
       if (lit && sp_streq(lit, "define_method")) f.own_dm = 1;
+      if (lit && sp_streq(lit, "[]")) f.aref = 1;
       const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
       if (!v) continue;
       for (int b = 0; dmo_bindable[b]; b++) {
@@ -28118,7 +28121,8 @@ static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
 }
 
 /* The text of a literal String or Symbol, or of the value a literal Hash of such keys and values answers for a
-   literal key (`{ k: :class, j: :x }[:k]`), else NULL. A key the Hash lacks, or one it repeats, gives NULL. */
+   literal key (`{ k: :class, j: :x }[:k]`), else NULL. A key the Hash lacks, or one it repeats, or a value that
+   is not such a literal, gives NULL. */
 static const char *sym_or_str_literal_read(const NodeTable *nt, int node) {
   const char *t = sym_or_str_literal(nt, node);
   if (t || node < 0 || nt_kind(nt, node) != NK_CallNode || nt_safe_nav(nt, node) || nt_ref(nt, node, "block") >= 0)
@@ -28137,10 +28141,12 @@ static const char *sym_or_str_literal_read(const NodeTable *nt, int node) {
     int ek = nt_ref(nt, els[e], "key"), ev = nt_ref(nt, els[e], "value");
     const char *etext = sym_or_str_literal(nt, ek);
     if (!etext) return NULL;
+    /* (every value a literal: dropping the Hash drops no work it does) */
+    const char *vtext = sym_or_str_literal(nt, ev);
+    if (!vtext) return NULL;
     if (nt_kind(nt, ek) != kk || !sp_streq(etext, key)) continue;
     if (found) return NULL;
-    found = sym_or_str_literal(nt, ev);
-    if (!found) return NULL;
+    found = vtext;
   }
   return found;
 }
@@ -28173,6 +28179,8 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
   int k = dmo_bindable_index(x);
   if (k < 0) return -1;
   const DmoBindFacts *f = dmo_bind_facts(nt);
+  /* (a name read from a literal Hash: the program's own `[]` may answer another) */
+  if (f->aref && !sym_or_str_literal(nt, sv[0])) return -1;
   /* a def of x in the program (an override in some class) would run where Kernel's must: left as it was;
      ... and so is a define_method, alias, attr_*, Struct member of it: any Symbol or String literal spelling x
      (or x=), less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites; ... and so is the

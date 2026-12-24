@@ -15185,6 +15185,13 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
     *bname = "Kernel";
     return -1;
   }
+  /* (a Struct's or a Data class's new and [], the wrapper of bam_class_new: singleton methods the class's making
+     defines, owned by its singleton class, not Class) */
+  int kc = m->def_node >= 0 ? (int)nt_int(c->nt, m->def_node, "bam_ctor", 0) - 1 : -1;
+  if (kc >= 0 && kc < c->nclasses && (c->classes[kc].is_struct || c->classes[kc].is_data)) {
+    *sg = !unbound;
+    return kc;
+  }
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;

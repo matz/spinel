@@ -421,7 +421,14 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   int ctor = bam_ctor_class(c, mi);
   if (ctor >= 0) {
     Buf d; memset(&d, 0, sizeof d);
-    if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
+    /* (a Struct's or a Data class's new and [] are its own singleton methods, which the class's making defines:
+       `S.[](*)`) */
+    const char *cs = nt_str(c->nt, m->def_node, "bam_sym");
+    if ((c->classes[ctor].is_struct || c->classes[ctor].is_data) && cs) {
+      if (unbound) buf_printf(&d, "#<UnboundMethod: #<Class:%s>#%s(*)>", method_desc_class_name(c, ctor), cs);
+      else buf_printf(&d, "#<Method: %s.%s(*)>", method_desc_class_name(c, ctor), cs);
+    }
+    else if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
     else buf_printf(&d, "#<Method: #<Class:%s>(Class)#new(*)>", method_desc_class_name(c, ctor));
     emit_str_literal(b, d.p);
     free(d.p);

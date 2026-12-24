@@ -10245,7 +10245,8 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
   /* `&__bam_b` always, as the Method's own wrapper takes it: a call
      lane the sites do not name (a boxed read) carries a block too */
   bam_wrapper_params_kw(nt, NULL, knf, 1, ckw, &kparams, &kargs);
-  int kcall = ast_call(nt, -1, ksym, kargs);
+  /* (a Struct's or a Data class's `[]` constructs as its new does) */
+  int kcall = ast_call(nt, -1, ctor && sp_streq(ksym, "[]") ? "new" : ksym, kargs);
   /* (a class method's capture of Module's const_get is the builtin's, whatever the class defines afterwards; a Kernel
      function's wrapper calls Kernel's own, not a singleton method of the program's on Kernel) */
   if (ctor) {
@@ -10570,12 +10571,16 @@ static int bam_class_new(Compiler *c, int id, int recv, const char *sym) {
   /* (an arm of a run-time name's capture, desugar_dynamic_method, shares its receiver with the call: on a constant,
      which only reads, the arm leaves it to the call) */
   int dyn = nt_int(nt, id, "dyn_of", -1) >= 0;
-  if (!is_new_name(sym) || nt_ref(nt, id, "block") >= 0 || (dyn && !(recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)))))
+  /* (and a Struct's or a Data class's `[]`, which is its new: `S.method(:[])`) */
+  int brk = sp_streq(sym, "[]");
+  if (!(is_new_name(sym) || brk) || nt_ref(nt, id, "block") >= 0 || (dyn && !(recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)))))
     return 0;
   int an = 0; nt_call_args(nt, id, &an);
   if (an != 1) return 0;
+  if (brk && !(recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
   if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
     int kc = const_node_class_index(c, recv);
+    if (brk && (kc < 0 || kc >= c->nclasses || !(c->classes[kc].is_struct || c->classes[kc].is_data))) return 0;
     if (!bam_class_new_takes(c, id, kc, sym)) return 0;
     nt_node_set_ref(nt, id, "receiver", -1);
     if (!dyn) nt_subtree_blank(nt, recv);

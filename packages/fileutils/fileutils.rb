@@ -22,11 +22,13 @@ module FileUtils
 
   module_function
 
-  # CRuby accepts a String, a Pathname, or an Array of either. `to_s` covers
-  # the Pathname case without naming the class, which would drag the pathname
-  # package into every program that requires this one.
+  # CRuby accepts a String, a Pathname, or an Array of either, nested or not.
+  # `File.path` takes a Pathname without naming the class, which would drag the
+  # pathname package into every program that requires this one, and raises
+  # TypeError for anything that is not a path (nil, 1): `to_s` made those the
+  # names "" and "1".
   def fu_list(arg)
-    arg.is_a?(Array) ? arg.map { |x| x.to_s } : [arg.to_s]
+    [arg].flatten.map { |x| File.path(x) }
   end
 
   # `verbose: true` reports the shell command CRuby's FileUtils reports,
@@ -114,7 +116,8 @@ module FileUtils
     fu_output_message("mkdir -p #{mode ? sprintf('-m %03o ', mode) : ''}#{fu_list(list).join(' ')}") if verbose
     return fu_list(list) if noop
     fu_list(list).each do |path|
-      next if path.empty?
+      # Dir.mkdir raises ENOENT for the empty name, which has no component
+      Dir.mkdir(path) if path.empty?
       # Walk down from the root building each missing component. Splitting on
       # "/" keeps a leading "/" as an empty first element, which is what makes
       # an absolute path rebuild as absolute.
@@ -190,7 +193,7 @@ module FileUtils
   end
 
   def remove_file(path, force = false)
-    rm([path.to_s], force: force)
+    rm([File.path(path)], force: force)
     nil
   end
 
@@ -213,7 +216,7 @@ module FileUtils
   end
 
   def remove_entry(path, force = false)
-    fu_rm_tree(path.to_s, force ? true : false)
+    fu_rm_tree(File.path(path), force ? true : false)
     nil
   end
 
@@ -223,7 +226,7 @@ module FileUtils
   end
 
   def remove_entry_secure(path, force = false)
-    fu_rm_tree(path.to_s, force ? true : false)
+    fu_rm_tree(File.path(path), force ? true : false)
     nil
   end
 
@@ -582,7 +585,7 @@ module FileUtils
 
   def cd(dir, verbose: nil, &block)
     fu_output_message("cd #{dir}") if verbose
-    result = Dir.chdir(dir.to_s, &block)
+    result = Dir.chdir(File.path(dir), &block)
     fu_output_message("cd -") if verbose && block
     result
   end

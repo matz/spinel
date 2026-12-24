@@ -352,6 +352,8 @@ typedef struct FxFrame {
   int depth;                  /* the index of this frame in its frame stack */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
   int heap;                   /* the frame of a FxEnv */
+  uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
+  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end

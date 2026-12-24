@@ -5885,11 +5885,20 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       repr_of(c, recv).kind == RK_BOXED &&
       (g_cg.fn.cls_tag_skip == id || !cls_value_sg_accessor_named(c, name, argc))) {
     int has_user_call = 0;
+    /* (a splat's count is the run's: any method of the name may take it) */
+    /* (but beside `&blk` the general dispatch refuses a splat that is not
+       the last positional, so such a call keeps the count check) */
+    int splatted = call_args_need_spread(nt, argv, argc);
+    if (splatted && nt_call_has_block_arg(nt, id)) {
+      int npos = argc - (nt_argv_kwh(nt, argv, argc) >= 0);
+      for (int a = 0; a < npos - 1; a++)
+        if (nt_kind(nt, argv[a]) == NK_SplatNode) splatted = 0;
+    }
     for (int _k = 0; _k < c->nclasses && !has_user_call; _k++) {
       int umi = cplan_method_target(c, id, _k, name, CT_OWN, NULL);
       int cmi = g_cg.fn.cls_tag_skip != id ? cplan_cmethod_arm(c, id, _k, name, NULL, NULL, NULL) : -1;
-      if ((umi >= 0 && (is_aref0 || argc >= c->scopes[umi].nrequired)) ||
-          (cmi >= 0 && (is_aref0 || argc >= c->scopes[cmi].nrequired)) ||
+      if ((umi >= 0 && (is_aref0 || splatted || argc >= c->scopes[umi].nrequired)) ||
+          (cmi >= 0 && (is_aref0 || splatted || argc >= c->scopes[cmi].nrequired)) ||
           (argc == 0 && call_attr_target(c, id, _k, name, CT_ATTR, NULL)))
         has_user_call = 1;
     }

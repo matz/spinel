@@ -1464,7 +1464,9 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   /* (a splatted argument or a block: the root method's binder takes them in forms the default's temps do not
      hold, and the block is typed for the dispatch's builtin arms) */
   if (nt_ref(nt, id, "block") >= 0) return -1;
-  for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
+  /* (but a splat that ends the list is one temp holding the flattened
+     operand, which the root method's binder spreads again) */
+  for (int a = 0; a < argc - 1; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
   cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);

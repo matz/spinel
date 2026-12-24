@@ -4519,10 +4519,16 @@ sp_int sp_file_chmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path); sp_fi
   return 1;
 }
 /* File.lchmod / File.lchown: the change on the link itself, not on what it
-   names. Linux keeps no mode on a link and refuses one (ENOTSUP). */
+   names. Linux keeps no mode on a link and refuses one (ENOTSUP); Windows
+   has no such call, and CRuby's lchmod there is the NotImplementedError. */
 sp_int sp_file_lchmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path);
+#if defined(_WIN32)
+  (void)mode;
+  sp_raise_cls("NotImplementedError", "lchmod() function is unimplemented on this machine");
+#else
   sp_file_path_check(path);
   if (fchmodat(AT_FDCWD, path, (mode_t)mode, AT_SYMLINK_NOFOLLOW) != 0) sp_file_raise_errno("apply2files", path);
+#endif
   return 1;
 }
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid) {SP_GC_ROOT_STR(path);

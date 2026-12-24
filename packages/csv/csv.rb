@@ -592,6 +592,7 @@ class CSV
                              (@quote_char.nil? || @quote_char.valid_encoding?)
       @col_sep_ascii = @col_sep.ascii_only?
       @quote_char_ascii = @quote_char.nil? || @quote_char.ascii_only?
+      @eol = 0
       reset(str, partial: partial)
     end
 
@@ -602,6 +603,7 @@ class CSV
       @limit = partial ? (@n - (@width > 1 ? @width : 2) + 1) : @n
       @last_end = 0
       @valid = str.valid_encoding?
+      find_eol if @eol == 0
       @fast = @valid && @opts_valid_encoding &&
               (@col_sep_ascii || @col_sep.encoding == str.encoding) &&
               (@quote_char_ascii || (!@quote_char.nil? && @quote_char.encoding == str.encoding))
@@ -610,6 +612,27 @@ class CSV
       @nx1 = -2
       @nx2 = -2
       @nx3 = -2
+    end
+
+    # The line end the text uses first is the one it has to keep to: 10 for
+    # "\n", 13 for "\r", 23 for "\r\n", and 0 while none has been seen.
+    def find_eol
+      cr = @str.byteindex("\r")
+      lf = @str.byteindex("\n")
+      return if cr.nil? && lf.nil?
+      return if @partial && cr == @n - 1
+      @eol = cr.nil? || (!lf.nil? && lf < cr) ? 10 : lf == cr + 1 ? 23 : 13
+    end
+
+    def wrong_line_end(b, crlf, quoted, value)
+      found = crlf ? "\r\n" : b == 13 ? "\r" : "\n"
+      if quoted
+        raise MalformedCSVError.new("Illegal end-of-line sequence outside of a quoted field <#{found.inspect}>", @line) if @liberal
+        raise MalformedCSVError.new("Any value after quoted field isn't allowed", @line)
+      end
+      raise MalformedCSVError.new("Unquoted fields do not allow new line <#{found.inspect}>", @line) unless value.nil?
+      want = @eol == 10 ? "\n" : @eol == 13 ? "\r" : "\r\n"
+      raise MalformedCSVError.new("New line must be <#{want.inspect}> not <#{found.inspect}>", @line)
     end
 
     def last_end
@@ -635,6 +658,7 @@ class CSV
       qb = @qb
       fast = @fast
       partial = @partial
+      eol = @eol
       liberal = @liberal
       skip_blanks = @skip_blanks
       nx0 = @nx0
@@ -707,7 +731,6 @@ class CSV
           field = field.nil? ? quote_char : field + quote_char
           i += ql
         elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql))
-          q0 = i
           quoted = true
           started = true
           i += ql
@@ -771,13 +794,21 @@ class CSV
             b = str.getbyte(i)
             unless b == 10 || b == 13 || (b == sb && (sl == 1 || CSV.bytes_at?(str, i, col_sep, sl)))
               raise MalformedCSVError.new("Any value after quoted field isn't allowed", @line) unless liberal
-              field = str.byteslice(q0, i - q0)
-              quoted = false
+              field = quote_char + field + quote_char
             end
           end
         else
           crlf = b == 13 && i + 1 < n && str.getbyte(i + 1) == 10
-          i += crlf ? 2 : 1
+          if crlf ? eol != 23 && eol != 13 : b != eol
+            # (with no quotes it is a character like another)
+            wrong_line_end(b, crlf, quoted, field) unless quote_char.nil?
+            piece = str.byteslice(i, 1)
+            field = field.nil? ? piece : field + piece
+            started = true
+            i += 1
+            next
+          end
+          i += eol == 23 ? 2 : 1
           row << (field.nil? ? (quoted ? "" : nil) : field) if started
           @last_end = i
           unless skip_blanks && row.empty?

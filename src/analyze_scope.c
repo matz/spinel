@@ -5850,6 +5850,14 @@ static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   cif->included_mods[cif->nincluded_mods++] = mod_ci;
   c->mixin_gen++;
 }
+/* Records an include which added nothing because a superclass had the module; asked before the include is noted */
+static void note_inherited_mod(Compiler *c, int ci, int mod_id) {
+  ClassInfo *cls = &c->classes[ci];
+  for (int m = 0; m < cls->nincluded_mods; m++)
+    if (cls->included_mods[m] == mod_id) return;
+  SP_VEC_ENSURE(cls->inherited_mods, cls->cinherited_mods, cls->ninherited_mods + 1, 4);
+  cls->inherited_mods[cls->ninherited_mods++] = mod_id;
+}
 static void class_note_prepended_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nprepended_mods; m++)
@@ -13096,6 +13104,7 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     }
     /* record membership for `rescue M` matching (dedup across reopenings;
        not a conditional one's, which may not have run) */
+    if (brought) note_inherited_mod(c, ci, mod_id);
     if (!mx[j].conditional) class_note_included_mod(c, ci, mod_id);
     if (brought) {
       if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
@@ -13317,6 +13326,41 @@ static void mixin_ancestry_cells(Compiler *c) {
 }
 
 static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
+/* An undef written in a module takes the name from a class that includes it, where neither the class itself nor a
+   module included ahead of it defines the name */
+static void register_module_undefs(Compiler *c) {
+  int n = 0;
+  ElabEntry *a = elab_entries(c, 1u << LR_UNDEF, &n);
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    ClassInfo *cls = &c->classes[ci];
+    if (comp_class_is_module(c, cls)) continue;
+    for (int k = cls->nincluded_mods - 1; k >= 0; k--) {
+      int md = cls->included_mods[k];
+      if (md < 0 || md >= c->nclasses) continue;
+      int inert = 0;
+      for (int j = 0; j < cls->ninherited_mods && !inert; j++) inert = cls->inherited_mods[j] == md;
+      if (inert) continue;
+      for (int u = 0; u < c->classes[md].nundefs; u++) {
+        const char *name = c->classes[md].undefs[u];
+        int mi = comp_method_in_class(c, ci, name);
+        if ((mi >= 0 && !c->scopes[mi].is_include_copy) || comp_is_own_reader(cls, name)) continue;
+        int ahead = 0;
+        for (int j = cls->nincluded_mods - 1; j > k && !ahead; j--) {
+          int m = cls->included_mods[j];
+          ahead = m >= 0 && m < c->nclasses && (comp_method_in_class(c, m, name) >= 0 || comp_is_reader(&c->classes[m], name));
+        }
+        /* (only an undef written ahead of the class: a module reopened later leaves the calls before it) */
+        int early = 0;
+        for (int i = 0; i < n && !early; i++)
+          early = a[i].cls == md && !a[i].sg && sp_streq(a[i].name, name) && cls->def_node >= 0 &&
+                  elab_def_before_call(c, cls->def_node, a[i].node);
+        if (!ahead && early) comp_add_module_undef(cls, name);
+      }
+    }
+  }
+  free(a);
+}
+
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -13470,6 +13514,7 @@ void register_includes(Compiler *c) {
         sc->is_transplanted_source = 1;
       }
   }
+  register_module_undefs(c);
   unbound_module_methods_away(c);
   if (c->an.inc_did_clone) register_locals(c);
   mtab_leave(c);

@@ -4320,6 +4320,7 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
     Scope *sc = comp_scope_of(c, id);
     if (sc && !comp_super_shadow(c, comp_super_site(c, sc))) own = cplan_super_chain_mi(c, id, sc, ci, name, NULL);
   }
+  if (!cmeth && own >= 0 && comp_module_undef_hides(c, ci, name, own)) return;
   if (own >= 0)
     fprintf(stderr, "plan-check: cplan-missing: %s node %d %s: chain %d\n", site, id, name, own);
 }
@@ -12277,7 +12278,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   }
   /* (a remove_method on the chain that has run where the call runs and left no method of the name: none, as the
      record proves it; the tables keep the method for the calls before it, ct_removed_at) */
-  if (r >= 0 && ct_removed_at(c, id, cls, name, flags)) {
+  if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags))) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
   }
@@ -18636,6 +18637,15 @@ int cplan_bare_raises(Compiler *c, int id) {
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
+  /* (in an instance_eval block: self's class has lost the name to an included module's undef, and no top-level method
+     stands for it) */
+  if (iec >= 0 && !nt_str(nt, id, "vis_enforce") && nt_ref(nt, id, "block") < 0) {
+    const char *nm = nt_str(nt, id, "name");
+    MethodLookup ml = { .kind = ML_NONE };
+    if (nm && call_target(c, id, iec, nm, 0, &ml) < 0 && ml.why == MLW_RECORD &&
+        call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) < 0)
+      return 1;
+  }
   if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;

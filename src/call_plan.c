@@ -29595,9 +29595,10 @@ void cplan_send_arity_free(CplanSendArity *p) {
 }
 
 /* This is the dispatcher's table survey, not a binding at the send
-   site. A public_send that cannot see the method takes the ordinary
-   missing path before arity is checked. */
-CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n) {
+   site. A public_send that cannot see the method is refused before arity
+   is checked, or takes the missing path where the class has a
+   method_missing. */
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n) {
   CplanSendTarget *out = NULL;
   *n = 0;
   if (is_send_family(name)) return NULL;
@@ -29608,13 +29609,14 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, 
       int writer;
       int mi = send_definition(c, k, name, side, &ml, &writer);
       if (mi < 0 && (ml.kind != ML_ATTR || p->given == writer)) continue;
-      if (p->public_only && cplan_method_vis(c, -1, k, name, side ? CPV_CMETHOD : 0, NULL) != SP_VIS_PUBLIC)
-        continue;
+      int vis = p->public_only ? cplan_method_vis(c, id, k, name, side ? CPV_CMETHOD : 0, NULL) : SP_VIS_PUBLIC;
+      if (vis != SP_VIS_PUBLIC &&
+          ((vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) || cplan_has_method_missing(c, id, k, side))) continue;
       if (*n == cap) {
         cap = cap ? cap * 2 : 8;
         out = sp_xrealloc(out, (size_t)cap * sizeof(*out));
       }
-      out[(*n)++] = (CplanSendTarget){ k, side, mi, writer };
+      out[(*n)++] = (CplanSendTarget){ k, side, mi, writer, vis };
     }
   }
   return out;

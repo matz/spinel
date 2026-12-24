@@ -5160,7 +5160,8 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
    definition takes its count (desugar_dynamic_send's dyn_arity_miss): the
    ArgumentError the receiver's method raises for that count, in CRuby's
    words, chosen by the receiver's class (an object's, or a class value's for
-   its class methods); a receiver none of whose methods has the name falls
+   its class methods), or the NoMethodError of a private or protected method
+   a public_send does not reach; a receiver none of whose methods has the name falls
    through to the default, which raises NoMethodError or calls its
    method_missing, as it did for every such name. Not for a name the
    run-time method table answers (dt), whose entry counts itself, nor one
@@ -5170,25 +5171,31 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
    was a large program's longest lines */
 static void dsend_arity_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
   (void)c;
-  buf_printf(proto, "static SP_UNUSED SP_NOINLINE const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1);\n", fname);
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1, const char **_vis0);\n", fname);
   buf_printf(def, "/* the ArgumentError of a send by a run-time name no definition takes the count of */\n"
-                  "static const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1) {\n  const char *_err0 = NULL; (void)_ck0; (void)_ck1;\n  %s\n  return _err0;\n}\n",
+                  "static const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1, const char **_vis0) {\n  const char *_err0 = NULL; (void)_ck0; (void)_ck1; (void)_vis0;\n  %s\n  return _err0;\n}\n",
              fname, (const char *)ud);
 }
 static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendArity *plan, int rnode,
                                           int t, const int *seen, int nseen, int dt, Buf *b) {
   if (!plan->names.n || rnode < 0) return;
   Buf cases = {0}, tests = {0};
-  int sv_tmp = g_tmp;
+  int sv_tmp = g_tmp, refuses = 0;
   for (int i = 0; i < plan->names.n; i++) {
     const char *name = plan->names.v[i];
     if (dt && dsend_table_answers(c, name)) continue;
     int n;
-    CplanSendTarget *targets = cplan_send_arity_targets(c, plan, name, &n);
+    CplanSendTarget *targets = cplan_send_arity_targets(c, id, plan, name, &n);
     Buf arms = {0};
     for (int j = 0; j < n; j++) {
       CplanSendTarget a = targets[j];
       char msg[512];
+      if (a.vis != SP_VIS_PUBLIC) {
+        buf_printf(&arms, "if (_ck%d == %d) *_vis0 = \"%s\"; ", a.singleton, a.cls,
+                   a.vis == SP_VIS_PRIVATE ? "private" : "protected");
+        refuses = 1;
+        continue;
+      }
       if (a.mi >= 0) {
         Scope *m = &c->scopes[a.mi];
         if (!arity_count_error(c, m, plan->given, msg, sizeof msg) &&
@@ -5226,10 +5233,19 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
     /* Evaluate the supplied arguments once, only on the selected
        rejection. A miss below evaluates its own operands. */
     const char *fn = pd_helper(c, tests.p, dsend_arity_make, tests.p);
-    buf_printf(b, "const char *_err%d = sp_pd_%s(_t%d, _ck0, _ck1); ", t, fn, t);
-    buf_printf(b, "if (_err%d) { ", t);
+    buf_printf(b, "const char *_vis%d = NULL, *_err%d = sp_pd_%s(_t%d, _ck0, _ck1, &_vis%d); (void)_vis%d; ", t, t, fn, t, t, t);
     int argc;
     const int *argv = nt_call_args(c->nt, id, &argc);
+    if (refuses) {
+      int ta = ++g_tmp, td = ++g_tmp, tm = ++g_tmp;
+      buf_printf(b, "if (_vis%d) { SP_GC_ROOT_RBVAL(_t%d); ", t, tk);
+      emit_gather_call_args(c, argv + 1, argc - 1, ta, b);
+      buf_printf(b, " const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); "
+                    "const char *_t%d = sp_sprintf(\"%%s method '%%s' called for %%s\", _vis%d, sp_sym_to_s(_t%d), _t%d); SP_GC_ROOT_STR(_t%d); "
+                    "sp_raise_nomethod(sp_stage_recv_args_msg(_t%d, _t%d, _t%d->len, _t%d->data)); } ",
+                 td, tk, td, tm, t, t, td, tm, tm, tk, ta, ta);
+    }
+    buf_printf(b, "if (_err%d) { ", t);
     emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"ArgumentError\", _err%d); } ", t);
     buf_puts(b, "}\n/* fall through */\n");
@@ -23975,7 +23991,11 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
       /* Private aliases of Kernel methods need the compiler's spelling
          even when the value turns out to be nil. */
       buf_printf(&text, "(_t%d.tag == SP_TAG_NIL ? \"", temp);
-      buf_printf(&text, nomethod_head(name), name ? c_lit_text(name) : "?");
+      int nvis = SP_VIS_PUBLIC;
+      /* (a private or protected method the program gives nil is closed to the call, not undefined) */
+      if (cplan_nil_closed_method(c, id, name, &nvis) >= 0)
+        buf_printf(&text, "%s method '%s' called for", nvis == SP_VIS_PROTECTED ? "protected" : "private", c_lit_text(name));
+      else buf_printf(&text, nomethod_head(name), name ? c_lit_text(name) : "?");
       buf_puts(&text, " nil\" : ");
     }
     if (!sg) static_missing_text(c, recv, grt, name, anon, &text);

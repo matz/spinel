@@ -3550,9 +3550,11 @@ typedef struct {
 CplanSendArity cplan_send_arity(Compiler *c, int id);
 void cplan_send_arity_free(CplanSendArity *p);
 /* For a method, mi names the scope whose count and keywords apply.
-   For an accessor, mi is -1 and expected is its fixed count. Caller frees. */
-typedef struct { int cls, singleton, mi, expected; } CplanSendTarget;
-CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n);
+   For an accessor, mi is -1 and expected is its fixed count. vis is the
+   private or protected word that closes the method to a public_send, else
+   SP_VIS_PUBLIC. Caller frees. */
+typedef struct { int cls, singleton, mi, expected, vis; } CplanSendTarget;
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)

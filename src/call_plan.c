@@ -35630,24 +35630,32 @@ int cplan_class_opens_cmp(Compiler *c, int k) {
 
 /* Does default node read a local other than one of the method's parameters
    before parameter `upto` (which the bridge binds ahead of it,
-   bridge_call_text), or yield? */
+   bridge_call_text), or yield? A block's or a lambda's own locals, `lvl`
+   of them deep, are no such reads. */
+static int conv_dflt_reads_local_at(Compiler *c, const Scope *s, int upto, int node, int lvl);
 static int conv_dflt_reads_local(Compiler *c, const Scope *s, int upto, int node) {
+  return conv_dflt_reads_local_at(c, s, upto, node, 0);
+}
+static int conv_dflt_reads_local_at(Compiler *c, const Scope *s, int upto, int node, int lvl) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
   if (k == NK_YieldNode) return 1;
+  if (k == NK_BlockNode || k == NK_LambdaNode) lvl++;
   if (k == NK_LocalVariableReadNode) {
     const char *nm = nt_str(c->nt, node, "name");
-    if (!nm || nt_int(c->nt, node, "depth", 0) != 0) return 1;
+    int depth = (int)nt_int(c->nt, node, "depth", 0);
+    if (nm && depth < lvl) return 0;
+    if (!nm || depth != lvl) return 1;
     for (int p = 0; p < upto; p++)
       if (p != s->kwrest_idx && s->pnames[p] && sp_streq(s->pnames[p], nm)) return 0;
     return 1;
   }
   for (int i = 0, nr = nt_num_refs(c->nt, node); i < nr; i++)
-    if (conv_dflt_reads_local(c, s, upto, nt_ref_at(c->nt, node, i))) return 1;
+    if (conv_dflt_reads_local_at(c, s, upto, nt_ref_at(c->nt, node, i), lvl)) return 1;
   for (int i = 0, na = nt_num_arrs(c->nt, node); i < na; i++) {
     int an = 0; const int *ids = nt_arr_at(c->nt, node, i, &an);
     for (int j = 0; j < an; j++)
-      if (conv_dflt_reads_local(c, s, upto, ids[j])) return 1;
+      if (conv_dflt_reads_local_at(c, s, upto, ids[j], lvl)) return 1;
   }
   return 0;
 }

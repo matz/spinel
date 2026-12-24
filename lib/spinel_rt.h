@@ -6396,6 +6396,15 @@ extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 static sp_obj_infinite_fn sp_obj_infinite_hook = NULL;
 extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 #endif
+/* `floor` of a program's class, for the quotient Float#div and Rational#div
+   floor (Numeric#div) where #coerce made it an object; the same switch. */
+#ifdef SPINEL_EXT_HOST
+extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
+#define sp_obj_floor_hook sp_obj_floor_hook_lib
+#else
+static sp_obj_infinite_fn sp_obj_floor_hook = NULL;
+extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
+#endif
 #define SP_IS_BUILTIN_ARRAY(id) ((id) == SP_BUILTIN_INT_ARRAY || (id) == SP_BUILTIN_STR_ARRAY || \
                                  (id) == SP_BUILTIN_FLT_ARRAY || (id) == SP_BUILTIN_POLY_ARRAY)
 /* A String compared with a user object that answers #to_str: CRuby's

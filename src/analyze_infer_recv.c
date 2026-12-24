@@ -287,12 +287,14 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      as an Integer and printed 4611686018427387904. The comparisons keep their
      bool and `<=>` its int, which the protocol cannot widen. This mirrors
      emit_numeric_coerce_call's guard so the two agree on every shape. */
-  if (argc == 1 && recv >= 0 && is_numeric_coerce_op(name) &&
+  if (argc == 1 && recv >= 0 &&
+      (is_numeric_coerce_op(name) || (sp_streq(name, "pow") && (rt == TY_INT || rt == TY_BIGINT))) &&
       !is_cmp_op(name) && !sp_streq(name, "<=>") &&
       nt_ref(nt, id, "block") < 0 &&
       (rt == TY_INT || rt == TY_FLOAT || rt == TY_RATIONAL || rt == TY_BIGINT)) {
     TyKind ac = comp_ntype(c, argv[0]);
-    if (ty_is_object(ac) && class_has_coerce_shape(c, id, argv[0], ty_object_class(ac))) {
+    if ((ty_is_object(ac) && class_has_coerce_shape(c, id, argv[0], ty_object_class(ac))) ||
+        numeric_coerce_boxed_op(c, name, rt, ac)) {
       *out = TY_POLY;
       return 1;
     }

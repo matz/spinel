@@ -40435,6 +40435,14 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       if (od >= 0 && cplan_runs_before_def_node(c, id, od)) continue; }
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    /* Integer#fdiv by an object is the Float of what its #coerce's pair
+       answers to fdiv, which the runtime asks (sp_poly_named_div_obj); the
+       generic divides the receiver's Float by it */
+    if (bx == SP_BX_INTEGER && an == 1 && sp_streq(name, "fdiv") && nt_int(nt, copy, "bx_orig_def", 0) == 0 &&
+        an_user_defines_method(c, "coerce")) {
+      TyKind at = infer_type(c, av[0]);
+      if (ty_is_object(at) || ty_is_untyped(at)) continue;
+    }
     if (!bx_args_fit_copy(nt, copy, av, an)) continue;
     int encl = c->nscope[id];
     int base = nt->count;

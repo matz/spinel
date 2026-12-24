@@ -1970,9 +1970,22 @@ int exc_own_eq_name(Compiler *c, const char *name) {
 static int exc_own_eq_call(Compiler *c, int id, const char *name, int argc) {
   return argc == 1 && id >= 0 && nt_ref(c->nt, id, "block") < 0 && exc_own_eq_name(c, name) && !cplan_builtin_call(c, id);
 }
+/* Object's methods an exception class of the program's, or its reopening of
+   a builtin one, may define in Object's place. (The rest of
+   exc_surface_name's have paths of their own.) */
+static int exc_object_method_name(const char *name) {
+  static const char *const own[] = { "hash", "eql?", "equal?", "<=>", "=~", "!", "object_id", "nil?", "frozen?", "is_a?", "kind_of?",
+    "instance_of?", "respond_to?", "itself", "dup", "clone", "freeze", NULL };
+  for (int i = 0; own[i]; i++) if (sp_streq(name, own[i])) return 1;
+  return 0;
+}
+int exc_own_object_call(Compiler *c, int id, const char *name) {
+  return exc_object_method_name(name) && (id < 0 || !cplan_builtin_call(c, id)) &&
+         (exc_subclass_defines(c, name) || (!sp_streq(name, "respond_to?") && cplan_exc_reopened(c, name, -1)));   /* (a reopened respond_to? has cplan_exc_reopen) */
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
-  if (exc_own_eq_call(c, id, name, argc)) return 1;
+  if (exc_own_eq_call(c, id, name, argc) || exc_own_object_call(c, id, name)) return 1;
   if (exc_surface_name(name))
     return exc_state_reader(c, id, name, argc) &&
            (exc_subclass_defines(c, name) || (cplan_exc_reopened(c, name, -1) && nil_answers_own(c, name)));

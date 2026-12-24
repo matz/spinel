@@ -9305,6 +9305,21 @@ static void bam_tab_free(void) {
   memset(&bam_tab, 0, sizeof bam_tab);
   bam_tab.nodes = -1;
 }
+/* A site called on a local that holds a run-time name's Method (`m = x.method(name); m.call(2)`): method_recv_nodes
+   names only a Method of a written name, so the site is chained under the `method` call the local is written from,
+   as one called on it directly is. Counted as called by no site, the wrappers of its arms took no argument, and the
+   call raised ArgumentError. */
+static void bam_tab_add_dyn(Compiler *c, int recv, int site) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return;
+  const char *vn = nt_str(nt, recv, "name");
+  const Scope *sc = comp_scope_of(c, recv);
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    int val = comp_scope_of(c, w) == sc ? nt_ref(nt, w, "value") : -1, n = 0;
+    if (val >= 0 && nt_kind(nt, val) == NK_CallNode && is_bound_method_maker(nt_str(nt, val, "name")) &&
+        nt_arr(nt, val, "dyn_send_arms", &n) && n > 0) bam_tab_add(val, site);
+  }
+}
 static void bam_tab_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nn = nt->count;
@@ -9359,6 +9374,7 @@ static void bam_tab_build(Compiler *c) {
     bam_tab_add(recv, id);
     for (int j = 0; j < nmn; j++) if (mns[j] != recv) bam_tab_add(mns[j], id);
     free(mns);
+    bam_tab_add_dyn(c, recv, id);
     /* (`m.to_proc.call(..)` is a call of m's too: its keywords reach the wrapper) */
     const char *rn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
     int rr = rn && sp_streq(rn, "to_proc") && nt_ref(nt, recv, "arguments") < 0 ? nt_ref(nt, recv, "receiver") : -1;

@@ -583,7 +583,7 @@ class Set
       _i = 0
       while _i < @data.size
         x = @data[_i]
-        out = !yield(x)
+        out = yield(x) ? false : true
         next unless _i < @data.size && @data[_i].equal?(x)
         if out && filter_now?
           filter_out(_i)
@@ -634,7 +634,7 @@ class Set
       _i = 0
       while _i < @data.size
         x = @data[_i]
-        out = !yield(x)
+        out = yield(x) ? false : true
         next unless _i < @data.size && @data[_i].equal?(x)
         if out && filter_now?
           filter_out(_i)

@@ -10,7 +10,8 @@
 # open, the instance reader (#each / #shift / #read / #<<), headers (true,
 # :first_row, a header string, or an explicit array) with write_headers,
 # Hash rows, CSV::Row and CSV::Table, :numeric / :integer / :float converters,
-# skip_blanks, force_quotes, quote_empty and liberal_parsing. A quote inside
+# skip_blanks, force_quotes, quote_empty, the write_ options, liberal_parsing,
+# filter, table and instance. A quote inside
 # an unquoted field, or text after a quoted one, is MalformedCSVError as in
 # CRuby; under liberal_parsing it is read as literal text instead.
 #
@@ -1023,8 +1024,12 @@ class CSV
     INTEGER = Converters[:integer]
     FLOAT = Converters[:float]
 
-    def initialize(spec, for_headers = false)
+    # A nil field becomes nil_value first, and an empty one empty_value.
+    def initialize(spec, for_headers = false, nil_value: nil, empty_value: "")
       @for_headers = for_headers
+      @nil_value = nil_value
+      @empty_value = empty_value
+      @static = !nil_value.nil? || empty_value != ""
       @procs = []
       @kinds = []
       if spec.is_a?(Array)
@@ -1070,6 +1075,13 @@ class CSV
     end
 
     def convert_field(field, index, headers, lineno)
+      if @static
+        if field.nil?
+          field = @nil_value
+        elsif field.is_a?(String) && field.empty?
+          field = @empty_value
+        end
+      end
       k = 0
       while k < @kinds.size
         return field if field.nil? && @for_headers
@@ -1091,6 +1103,46 @@ class CSV
       end
       field
     end
+  end
+
+  # The converter a writer's fields go through, or nil for none.
+  def self.write_converter(converters, nil_value, empty_value) # :nodoc:
+    return nil if (converters.nil? || converters == []) && nil_value.nil? && empty_value == ""
+    # (csv looks no name up for a writer)
+    unless converters.nil? || (converters.is_a?(Array) ? converters : [converters]).all? { |c| c.is_a?(Proc) }
+      raise TypeError, "no implicit conversion of nil into String"
+    end
+    FieldsConverter.new(converters, nil_value: nil_value, empty_value: empty_value)
+  end
+
+  # The columns `force_quotes: [0, "name"]` quotes; true and false as they are.
+  def self.force_quotes_columns(force_quotes, headers) # :nodoc:
+    return force_quotes unless force_quotes.is_a?(Array)
+    out = []
+    force_quotes.each do |column|
+      if column.is_a?(Integer)
+        out << column
+      elsif column.is_a?(String) || column.is_a?(Symbol)
+        if headers.nil?
+          raise ArgumentError, ":headers is required when you use field name in :force_quotes: " \
+                               "#{column.inspect}: #{force_quotes.inspect}"
+        end
+        index = headers.index(column.to_s)
+        out << index unless index.nil?
+      else
+        raise ArgumentError, ":force_quotes element must be field index or field name: " \
+                             "#{column.inspect}: #{force_quotes.inspect}"
+      end
+    end
+    out
+  end
+
+  # The fields of a row to write: a Row's, or anything's that has a collect.
+  def self.fields_to_write(row, needs = "collect") # :nodoc:
+    return row if row.is_a?(Array)
+    return row.own_fields if row.is_a?(Row)
+    return row.to_a if row.is_a?(Struct) || row.is_a?(Enumerable)
+    raise NoMethodError, "undefined method '#{needs}' for #{row.nil? ? "nil" : "an instance of #{row.class}"}"
   end
 
   def self.convert_row(fields, converter, headers = nil, lineno = 0)
@@ -1303,19 +1355,29 @@ class CSV
 
   # One CSV line (with its row separator) for `row`.
   def self.generate_line(row, col_sep: ",", quote_char: "\"", row_sep: "\n",
-                         force_quotes: false, quote_empty: true)
-    fields = row.is_a?(Row) ? row.own_fields : row
+                         force_quotes: false, quote_empty: true, write_converters: nil,
+                         write_nil_value: nil, write_empty_value: "")
+    raise NoMethodError, "undefined method 'collect' for nil" if row.is_a?(Hash)
+    converter = write_converter(write_converters, write_nil_value, write_empty_value)
+    fields = convert_row(fields_to_write(row, "each"), converter, nil, 1)
+    format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+  end
+
+  def self.format_line(fields, col_sep, quote_char, row_sep, force_quotes, quote_empty) # :nodoc:
     col_sep = col_sep.nil? ? "" : col_sep.to_s unless col_sep.is_a?(String)
     row_sep = row_sep == :auto ? "\n" : row_sep.to_s unless row_sep.is_a?(String)
     # Only the reader accepts a non-String quote_char through to_s.
     sb = separator_byte(col_sep)
     qb = quote_char.bytesize == 1 ? quote_char.getbyte(0) : -1
     out = String.new
+    forced = force_quotes.is_a?(Array) ? force_quotes : nil
+    force = forced.nil? && force_quotes ? true : false
     i = 0
     size = fields.size
     while i < size
       out << col_sep if i > 0
-      append_field(out, fields[i], col_sep, quote_char, force_quotes, quote_empty, sb, qb)
+      force = forced.include?(i) unless forced.nil?
+      append_field(out, fields[i], col_sep, quote_char, force, quote_empty, sb, qb)
       i += 1
     end
     out << row_sep
@@ -1325,14 +1387,71 @@ class CSV
   # CSV.generate { |csv| csv << row } -- the accumulated string.
   def self.generate(str = +"", col_sep: ",", quote_char: "\"", row_sep: "\n",
                     force_quotes: false, quote_empty: true,
-                    headers: false, write_headers: nil)
+                    headers: false, write_headers: nil, write_converters: nil,
+                    write_nil_value: nil, write_empty_value: "")
     csv = new(str, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
-              headers: headers)
+              headers: headers, write_converters: write_converters,
+              write_nil_value: write_nil_value, write_empty_value: write_empty_value)
     # the rows go onto the String handed in, which the call answers
     csv.append_to(str, write_headers)
     yield csv
     str
+  end
+
+  def self.generate_lines(rows, **options)
+    generate(**options) do |csv|
+      rows.each { |row| csv << row }
+    end
+  end
+
+  # The file as a Table of numbers and Strings under Symbol headers.
+  def self.table(path, headers: true, converters: :numeric, header_converters: :symbol, **options)
+    read(path, headers: headers, converters: converters, header_converters: header_converters, **options)
+  end
+
+  # The CSV made for `data` and these options before, or a new one.
+  def self.instance(data = $stdout, **options)
+    @instances ||= {}
+    csv = (@instances[[data.object_id, options]] ||= new(data, **options))
+    return csv unless block_given?
+    yield csv
+  end
+
+  # Hands each row of `input` to the block, then writes it to `output`. An
+  # option goes to both sides, or to one under in_/input_ or out_/output_.
+  def self.filter(input = nil, output = nil, **options)
+    in_options = {}
+    out_options = {}
+    options.each do |key, value|
+      name = key.to_s
+      if name.start_with?("in_", "input_")
+        in_options[name.sub(/\Ain(?:put)?_/, "").to_sym] = value
+      elsif name.start_with?("out_", "output_")
+        out_options[name.sub(/\Aout(?:put)?_/, "").to_sym] = value
+      else
+        in_options[key] = value
+        out_options[key] = value
+      end
+    end
+    source = new(input || ARGF, **in_options)
+    sink = new(output || $stdout, **out_options)
+    if in_options[:headers] && out_options[:headers] == true && out_options[:write_headers]
+      first = source.shift
+      unless first.nil?
+        if first.is_a?(Row)
+          names = first.headers
+          yield names
+          sink << names
+        end
+        yield first
+        sink << first
+      end
+    end
+    source.each do |row|
+      yield row
+      sink << row
+    end
   end
 
   # CSV.open(path, "w") { |csv| csv << row } / CSV.open(path) { |csv| csv.each }
@@ -1340,14 +1459,16 @@ class CSV
   def self.open(path, mode = "r", col_sep: ",", quote_char: "\"", row_sep: :auto,
                 force_quotes: false, quote_empty: true, headers: false,
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
-                liberal_parsing: false)
+                liberal_parsing: false, write_converters: nil,
+                 write_nil_value: nil, write_empty_value: "")
     file = File.open(path, mode)
     begin
       csv = new(file, col_sep: col_sep, quote_char: quote_char,
                 row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
                 headers: headers, write_headers: write_headers,
                 skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
-                liberal_parsing: liberal_parsing)
+                liberal_parsing: liberal_parsing, write_converters: write_converters,
+                write_nil_value: write_nil_value, write_empty_value: write_empty_value)
       csv.skip_bom
     rescue ::Exception
       file.close
@@ -1368,7 +1489,8 @@ class CSV
   def initialize(data, col_sep: ",", quote_char: "\"", row_sep: :auto,
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
-                 liberal_parsing: false)
+                 liberal_parsing: false, write_converters: nil,
+                 write_nil_value: nil, write_empty_value: "")
     raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     if data.is_a?(String)
       @string = data
@@ -1423,9 +1545,13 @@ class CSV
     @pos = 0
     @header_state = nil
     @write_lineno = nil
+    @force_columns = nil
+    # (the header row is written as it is)
+    @write_converter = nil
     if @write_headers && !@write_header_list.nil?
       write_line(@write_header_list)
     end
+    @write_converter = CSV.write_converter(write_converters, write_nil_value, write_empty_value)
   end
 
   def string
@@ -1437,7 +1563,11 @@ class CSV
   def append_to(str, write_headers) # :nodoc:
     @write_pos = str.bytesize
     @write_headers = write_headers
-    write_line(@write_header_list) if write_headers && !@write_header_list.nil?
+    return if !write_headers || @write_header_list.nil?
+    converter = @write_converter
+    @write_converter = nil
+    write_line(@write_header_list)
+    @write_converter = converter
   end
 
   def skip_bom # :nodoc:
@@ -1656,9 +1786,9 @@ class CSV
   end
 
   def write_line(fields)
-    line = CSV.generate_line(fields, col_sep: @col_sep, quote_char: @quote_char,
-                             row_sep: @row_sep, force_quotes: @force_quotes,
-                             quote_empty: @quote_empty)
+    @force_columns = CSV.force_quotes_columns(@force_quotes, @write_header_list) if @force_columns.nil?
+    fields = CSV.convert_row(CSV.fields_to_write(fields), @write_converter, nil, (@write_lineno || 0) + 1)
+    line = CSV.format_line(fields, @col_sep, @quote_char, @row_sep, @force_columns, @quote_empty)
     if !@io.nil?
       @io.write(line)
     elsif @closed || @string.frozen?
@@ -1696,5 +1826,22 @@ class CSV
 
   def puts(row)
     self << row
+  end
+end
+
+# CSV.instance by a shorter name: CSV("a,b") { |csv| csv.read }
+def CSV(*args, **options, &block)
+  CSV.instance(*args, **options, &block)
+end
+
+class Array
+  def to_csv(**options)
+    CSV.generate_line(self, **options)
+  end
+end
+
+class String
+  def parse_csv(**options)
+    CSV.parse_line(self, **options)
   end
 end

@@ -695,7 +695,9 @@ address or options; they answer a `Socket`, as CRuby's do).
 
 **Addrinfo.** `Addrinfo.tcp` / `.udp` / `.ip` (a host name resolved to its first address) / `.unix`, and `#ip_address`,
 `#ip_port`, `#afamily`, `#pfamily`, `#socktype`, `#protocol`, `#unix_path`,
-`#ipv4?`, `#ipv6?`, `#unix?`, `#ip?`, `#to_sockaddr`, `#inspect`.
+`#ipv4?`, `#ipv6?`, `#unix?`, `#ip?`, `#to_sockaddr`, `#inspect`, `#ip_unpack`,
+`#ipv6_to_ipv4`, `#canonname`, `#getnameinfo`, `#family_addrinfo`, and
+`#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`, which answer a `Socket`.
 `#local_address` and `#remote_address` answer one.
 
 **Socket::Option.** What `#getsockopt` returns: `#int`, `#bool`, `#level`,
@@ -735,10 +737,9 @@ before each `read(2)`.
 - Only the **integer-valued** socket options are reachable, so
   `Socket::Option` carries an int rather than a byte string: `#data` and
   `#unpack` are missing, and `SO_LINGER` cannot be read back.
-- `Addrinfo` covers the address itself, not the resolver surface:
-  `Addrinfo.getaddrinfo`, `#getnameinfo`, `#canonname`, `#bind`, `#connect`,
-  `#listen` are missing. `Socket.getaddrinfo` returns CRuby's
-  array-of-arrays form, which is the usual way in.
+- `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
+  answer the `Socket`; their block forms, which close it after the block, are
+  refused. `Addrinfo.foreach` and `#marshal_dump` are missing.
 - `#recvfrom_nonblock`, `#sendmsg` and `#recvmsg` are missing; the rest of
   the non-blocking family (`#accept_nonblock`, `#connect_nonblock`,
   `#recv_nonblock`, `#read_nonblock`, `#write_nonblock`, and their

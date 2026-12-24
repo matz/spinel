@@ -10294,6 +10294,7 @@ void sp_addrinfo_scan(void *p) {
   if (a->afname) sp_mark_string((void *)a->afname);
   if (a->canon) sp_mark_string((void *)a->canon);
   if (a->raw) sp_mark_string((void *)a->raw);
+  if (a->canonname) sp_mark_string((void *)a->canonname);
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
@@ -10314,7 +10315,7 @@ sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const ch
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix) {SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = (sp_Addrinfo *)sp_gc_alloc(sizeof(sp_Addrinfo), NULL, sp_addrinfo_scan);
-  a->ip = NULL; a->afname = NULL; a->canon = NULL; a->raw = NULL;
+  a->ip = NULL; a->afname = NULL; a->canon = NULL; a->raw = NULL; a->canonname = NULL;
   SP_GC_ROOT(a);
   /* each sprintf can collect and promote the rooted object, so each store
      takes the barrier after the allocation it stores: one barrier after

@@ -13415,6 +13415,13 @@ sp_PolyArray *sp_sock_ifaddr_rows(void);
 const char *sp_addrinfo_ip_address(sp_Addrinfo *a);
 sp_int sp_addrinfo_ip_port(sp_Addrinfo *a);
 const char *sp_addrinfo_unix_path(sp_Addrinfo *a);
+sp_PolyArray *sp_addrinfo_ip_unpack(sp_Addrinfo *a);
+sp_RbVal sp_addrinfo_ipv6_to_ipv4(sp_Addrinfo *a);
+/* Addrinfo#bind, #listen, #connect, #connect_to and #connect_from (lib/sp_io.c) */
+sp_File *sp_addrinfo_bind(sp_Addrinfo *a);
+sp_File *sp_addrinfo_listen(sp_Addrinfo *a, sp_RbVal backlog);
+sp_File *sp_addrinfo_connect(sp_Addrinfo *a, sp_RbVal opts);
+sp_File *sp_addrinfo_connect_args(sp_Addrinfo *a, int from, int argc, sp_RbVal x, sp_RbVal y, sp_RbVal z);
 sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);

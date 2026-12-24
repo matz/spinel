@@ -20112,6 +20112,8 @@ SP_UNUSED sp_RbVal sp_kwargs_one_key(sp_RbVal h, const char *name) {
   if (cnt) sp_raise_kw_error("unknown", cnt, list);
   return found;
 }
+/* sp_poly_time_interval for lib/sp_io.c (Addrinfo#connect's timeout:) */
+double sp_time_interval_arg(sp_RbVal v) { return sp_poly_time_interval(v); }
 
 sp_Exception *sp_syserr_build(const char *cls, sp_int argc, const sp_RbVal *av) {
   if (sp_syserr_kind(cls, NULL) == SP_SYSERR_BASE) return sp_syserr_new_v(argc, av);

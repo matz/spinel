@@ -42909,6 +42909,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int via_enum = m != 0;
     hash_pair = 0;
     if (m == 0) m = iter_shape_count(rt, nm, argc, &elem, &hash_pair);
+    /* tap and then yield their receiver: one with no type yet after the optimistic rounds (`[].then`) is spread by
+       what it holds when the block runs */
+    if (m == 0 && !g_infer_optimistic && rt == TY_UNKNOWN && argc == 0 && is_tap_alias(nm)) {
+      m = 1;
+      elem = TY_POLY;
+    }
     /* A method's parameter may hold, at this round, the type of one caller's
        argument the narrowing of an `is_a?` arm has not yet taken out (json's
        `__hash(h)`, typed an Integer Array from `generate([5])` though only a
@@ -43033,6 +43039,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       int cr = bs_new(&b, "ConstantReadNode");
       if (cr >= 0) nt_node_set_str(nt, cr, "name", "Array");
       int pred = bs_call(&b, bs_read(&b, argn[0]), "is_a?", &cr, 1);
+      if (pred >= 0) nt_mark_builtin_call(nt, pred);
       pro[np++] = bs_if(&b, pred, dw, nd, sw, ns);
     }
     for (int i = 0; i < np; i++) if (pro[i] < 0) b.ok = 0;

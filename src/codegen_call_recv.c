@@ -8770,8 +8770,8 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
      plain arm below declared it a C string, and it did not compile. */
   else if (sp_streq(name, "clamp") && argc == 2 &&
            (repr_as_ty(c, argv[0]) == TY_POLY || repr_as_ty(c, argv[1]) == TY_POLY ||
-            (str_cmp_bound_foreign(c, argv[0]) && repr_as_ty(c, argv[0]) != TY_NIL && !ty_is_object(repr_as_ty(c, argv[0]))) ||
-            (str_cmp_bound_foreign(c, argv[1]) && repr_as_ty(c, argv[1]) != TY_NIL && !ty_is_object(repr_as_ty(c, argv[1]))))) {
+            (str_cmp_bound_foreign(c, argv[0]) && repr_as_ty(c, argv[0]) != TY_NIL && !(ty_is_object(repr_as_ty(c, argv[0])) && comp_ary_is_str(c, ty_object_class(repr_as_ty(c, argv[0]))))) ||
+            (str_cmp_bound_foreign(c, argv[1]) && repr_as_ty(c, argv[1]) != TY_NIL && !(ty_is_object(repr_as_ty(c, argv[1])) && comp_ary_is_str(c, ty_object_class(repr_as_ty(c, argv[1]))))))) {
     Buf cb; memset(&cb, 0, sizeof cb);
     int tc = ++g_tmp, tlo = ++g_tmp;
     buf_printf(&cb, "({ sp_RbVal _t%d = sp_box_str_new(%s); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tc, r, tc, tlo);

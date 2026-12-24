@@ -1,0 +1,12 @@
+ArgumentError: comparison of ToStr with String failed
+#<ToStr:X>
+ArgumentError: comparison of ToStr with String failed
+"hello"
+TypeError: class or module required
+TypeError: class or module required
+TypeError: class or module required
+true
+[[5, 2], [6, 3]]
+TypeError: 0 can't be coerced into ToInt
+ArgumentError: comparison of Integer with ToInt failed
+ArgumentError: comparison of Integer with ToInt failed

@@ -22128,6 +22128,18 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int gap = cu == CU_GAP;
+  /* is_a?, kind_of? or instance_of? given a value that is no Class or
+     Module for sure (`1.is_a?(5)`): CRuby's TypeError, raised the same way */
+  int cls_req = 0;
+  if (gap && name && (sp_streq(name, "is_a?") || sp_streq(name, "kind_of?") || sp_streq(name, "instance_of?"))) {
+    int ac; const int *av = call_args(nt, id, &ac);
+    TyKind at = ac == 1 && av ? repr_as_ty(c, av[0]) : TY_UNKNOWN;
+    cls_req = ac == 1 && av && repr_of(c, av[0]).kind != RK_BOXED &&
+              (at == TY_INT || at == TY_BIGINT || at == TY_FLOAT || ty_is_string(at) || at == TY_NIL || at == TY_BOOL ||
+               at == TY_SYMBOL || ty_is_array(at) || ty_is_hash(at) || ty_is_range(at) || at == TY_RATIONAL ||
+               at == TY_COMPLEX || at == TY_PROC || at == TY_REGEX || at == TY_TIME || ty_is_object(at));
+  }
+  if (cls_req) gap = 0;
   if (gap) {
     if (g_plan_check) cplan_served("unrouted");
     if (!unrouted_in_struct_base_copy(c, id)) warn_unrouted_call(c, id, own);
@@ -22151,7 +22163,7 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
   int tv = nullable ? ++g_tmp : 0;
   buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
-  buf_printf(b, "\"%s\", ({ ", gap ? "NotImplementedError" : "NameError");
+  buf_printf(b, "\"%s\", ({ ", cls_req ? "TypeError" : gap ? "NotImplementedError" : "NameError");
   /* the operands run in order, ahead of the raise (those that run nothing
      and raise nothing are left out) */
   if (nullable) {
@@ -22173,7 +22185,8 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
     snprintf(hd, sizeof hd, nomethod_head(name), name);
     buf_printf(b, "_t%d.nil ? (sp_raise_cls(\"NoMethodError\", \"%s nil\"), \"\") : ", tv, hd);
   }
-  if (gap) buf_printf(b, "\"spinel: %s is not supported\"; })", own);
+  if (cls_req) buf_puts(b, "\"class or module required\"; })");
+  else if (gap) buf_printf(b, "\"spinel: %s is not supported\"; })", own);
   else { buf_puts(b, "\""); emit_c_escaped(b, own); buf_puts(b, "\"; })"); }
   buf_puts(b, ")");
   if (!boxed) emit_raise_placeholder(c, id, b);

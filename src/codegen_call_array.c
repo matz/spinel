@@ -220,6 +220,17 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_int _t%d = _t%d + (_t%d - _t%d) / 2;\n", mid, lo, hi, lo);
   if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid, live);
+  else if (block_rest_name(c, block) && *block_rest_name(c, block)) {
+    /* (a rest, `|*v|`, takes the probed element as the one value: bound to nothing, its reads were nil) */
+    Buf eb = {0};
+    char an[24], ix[24]; snprintf(an, sizeof an, "_t%d", trecv); snprintf(ix, sizeof ix, "_t%d", mid);
+    if (live) buf_printf(&eb, "sp_poly_arr_get(%s, %s)", an, ix);
+    else emit_elem_boxed_text(c, recv, rt, an, ix, &eb);
+    Buf vals = {0};
+    buf_printf(&vals, "sp_yielded_args(0, %s)", eb.p ? eb.p : "sp_box_nil()");
+    emit_boxed_step_binds(c, block, vals.p, g_pre, g_indent + 1, 0);
+    free(eb.p); free(vals.p);
+  }
 
   /* A next can supply a different kind than the tail. Keep such answers
      and nullable numbers boxed for the Enumerator's Ruby comparison rules. */

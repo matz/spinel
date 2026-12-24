@@ -179,7 +179,7 @@ module URI
     end
 
     def query=(v)
-      return @query = nil if v.nil?
+      return @query = nil unless v
       raise InvalidURIError, "query conflicts with opaque" unless @opaque.nil?
       @query = URI.normalize_query(v)
     end
@@ -2024,8 +2024,9 @@ module URI
   # a time, as in `percent_decode_bytes`, rather than a one-character String
   # or a format for each byte.
   def self.normalize_query(v)
-    return nil if v.nil?
-    s = v.to_s.delete("\t\r\n")
+    return nil unless v
+    # a value with no #to_str is refused, as CRuby's writers refuse it
+    s = v.to_str.delete("\t\r\n")
     if (m = /%[^0-9A-Fa-f][^0-9A-Fa-f]/.match(s))
       raise InvalidURIError, "invalid percent escape: #{m[0]}"
     end
@@ -2055,8 +2056,8 @@ module URI
   # every byte outside "!".."~" as "%XX", copied a run at a time as
   # `normalize_query` copies.
   def self.normalize_fragment(v)
-    return nil if v.nil?
-    b = v.to_s.delete("\t\r\n").b
+    return nil unless v
+    b = v.to_str.delete("\t\r\n").b
     n = b.bytesize
     out = String.new
     run = 0

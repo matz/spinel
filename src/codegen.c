@@ -25134,7 +25134,9 @@ static int class_is_hashkey(Compiler *c, int k) {
   if (!c->classes[k].instantiated) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   int e_mi = cplan_op_hook(c, k, "eql?", 1).mi;
-  if (e_mi < 0 || (h_mi < 0 && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
+  /* (a Struct or Data class with no #hash of its own hashes by its members) */
+  ClassInfo *ci = &c->classes[k];
+  if (e_mi < 0 || (h_mi < 0 && !ci->is_struct && !ci->is_data && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
 
   Scope *h_m = h_mi >= 0 ? &c->scopes[h_mi] : NULL;
   /* (a #hash whose parameters all have defaults, and an #eql? that takes
@@ -25147,7 +25149,8 @@ static int class_is_hashkey(Compiler *c, int k) {
   /* (an eql? answering another kind of value is judged by its truth, as CRuby's rb_eql is: `[value]` is
      true, so the key is the same) */
   if (e_m->nparams < 1) return 1;
-  if (e_m->rest_idx == 0 || e_m->ret == TY_UNKNOWN) return 0;
+  if (e_m->ret == TY_UNKNOWN) return 0;
+  if (e_m->rest_idx == 0) return 1;   /* (the other key goes into the rest Array) */
   LocalVar *pp = scope_local(e_m, e_m->pnames[0]);
   TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
   if (ty_is_object(pt)) { if (ty_object_class(pt) != k) return 0; }
@@ -25303,6 +25306,12 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     /* hash is a reader: its ivar is the hash, an Integer as it is, and
        anything else -- nil, or a boxed non-Integer -- CRuby's TypeError */
     int rd = -1, ivx = cplan_hash_reader_ivar(c, k, &rd);
+    if (ivx < 0) {   /* a Struct's or Data's member-wise hash */
+      buf_printf(b, "    case %d: { ", label);
+      emit_struct_hash_body(c, &c->classes[k], b);
+      buf_puts(b, " }\n");
+      return;
+    }
     const char *rcn = c->classes[rd].c_name;
     const char *rn = comp_resolve_alias(c, k, "hash");
     char fld[600];

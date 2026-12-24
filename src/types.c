@@ -1028,6 +1028,11 @@ TyKind fold_accumulator_type(TyKind seed, TyKind value) {
   if (seed == TY_NIL || value == TY_POLY || ty_is_object(value) ||
       value == TY_RATIONAL || value == TY_COMPLEX) return TY_POLY;
   if (ty_is_numeric(value) || ty_is_object(seed)) return ty_unify(seed, value);
+  /* a value of another class (`x.to_s` over an Integer seed); an Array
+     or a Hash of another element kind is the seed's caller's to join */
+  if (!ty_is_nil_void_or_unknown(value) && value != seed &&
+      !(ty_is_array(seed) && ty_is_array(value)) && !(ty_is_hash(seed) && ty_is_hash(value)))
+    return TY_POLY;
   return seed;
 }
 

@@ -1105,9 +1105,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
-          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
-              ty_array_elem(rt) == TY_POLY)
-            it = fold_accumulator_type(it, bt);
+          it = fold_accumulator_type(it, bt);
           /* a block that may answer nil (`{ nil }`, a method answering
              nil, an arm without a value) leaves nil in the accumulator,
              which the slot of a number, a Symbol or a boolean seed cannot
@@ -1115,6 +1113,10 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
+        /* A container seed the block answers something else for
+           (`x.size + y`) accumulates boxed */
+        if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)))
+          it = fold_accumulator_type(it, infer_type(c, rbb[rbn - 1]));
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the
            seed's typed array slot, and the C compiler rejected the whole

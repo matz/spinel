@@ -17,7 +17,9 @@
 class Pathname
   include Comparable
 
+  VERSION = +"0.4.0" # not frozen, as in CRuby
   SEPARATOR = "/"
+  SEPARATOR_PAT = /\//
 
   def initialize(path)
     # File.path checks #to_path, then #to_str.

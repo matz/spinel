@@ -47,6 +47,8 @@
 require "tmpdir"
 
 class Tempfile
+  VERSION = "0.3.1"
+
   # CRuby's Dir::Tmpname retry bound, and the same one packages/tmpdir
   # uses for directories.
   MAX_TRY = 10000

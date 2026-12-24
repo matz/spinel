@@ -18,6 +18,8 @@
 # returns what CRuby's return (mkdir_p and friends answer the list they were
 # given; rm_rf answers it too).
 module FileUtils
+  VERSION = "1.8.0"
+
   module_function
 
   # CRuby accepts a String, a Pathname, or an Array of either. `to_s` covers

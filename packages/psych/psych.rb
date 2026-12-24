@@ -243,6 +243,7 @@ module Psych
       @symbolize_names = symbolize_names
       @anchors = {}
       @early_anchor = nil
+      @doc_count = 0
     end
 
     # The line breaks, as libyaml's YAML 1.1 reading has them: CR LF, CR,
@@ -436,6 +437,28 @@ module Psych
         error("found unknown directive name", "while scanning a directive", @line, 0)
       end
       error("found incompatible YAML document", nil, 0, 0) unless text.match?(/\A%YAML\s+1\.[12]\s*(#.*)?\z/)
+    end
+
+    # The next document of a stream, or [false, nil] at its end: the `...`
+    # lines after the last one are passed first. Only the first document may
+    # leave its `---` out; anything else there is libyaml's error, which
+    # carries no position.
+    def next_document
+      if @doc_count == 0
+        @doc_count = 1
+        return parse_stream
+      end
+      skip_to_content
+      while doc_marker? && byte == 46
+        @i += 3
+        skip_to_content
+      end
+      return [false, nil] if eof?
+      unless byte == 37 || doc_marker?
+        raise SyntaxError.new(@file, 1, 1, 0, "did not find expected <document start>", nil)
+      end
+      @anchors = {}
+      parse_stream
     end
 
     # Psych.load takes the first document and reads no further, so what
@@ -1434,9 +1457,17 @@ module Psych
     v.freeze
   end
 
+  # The text of what a load is given: a String, or an IO's.
+  def self.sp_source(yaml)
+    unless yaml.is_a?(String)
+      raise TypeError, "no implicit conversion of #{yaml.nil? ? 'nil' : yaml.class} into String" unless yaml.respond_to?(:read)
+      yaml = yaml.read
+    end
+    yaml.start_with?("\uFEFF") ? yaml.byteslice(3, yaml.bytesize - 3) : yaml
+  end
+
   def self.sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)
-    src = yaml.is_a?(String) ? yaml : yaml.read
-    src = src.byteslice(3, src.bytesize - 3) if src.start_with?("﻿")
+    src = sp_source(yaml)
     found, value = SpParser.new(src, filename, resolver, aliases, symbolize_names).parse_stream
     return fallback unless found
     sp_freeze(value, {}) if freeze
@@ -1516,6 +1547,37 @@ module Psych
     unsafe_load(File.read(filename), filename: filename, fallback: fallback,
                                      symbolize_names: symbolize_names, freeze: freeze, strict_integer: strict_integer)
   end
+
+  # Every document of the stream, each built as unsafe_load builds one.
+  def self.load_stream(yaml, filename: nil, fallback: [], symbolize_names: false, freeze: false, strict_integer: false)
+    resolver = SpResolver.new([], [], strict_integer, true, false, true)
+    parser = SpParser.new(sp_source(yaml), filename, resolver, true, symbolize_names)
+    docs = []
+    while (doc = parser.next_document)[0]
+      sp_freeze(doc[1], {}) if freeze
+      if block_given?
+        yield doc[1]
+      else
+        docs << doc[1]
+      end
+    end
+    return nil if block_given?
+    docs.empty? ? fallback : docs
+  end
+
+  def self.safe_load_stream(yaml, filename: nil, permitted_classes: [], aliases: false)
+    resolver = SpResolver.new(permitted_classes, [], false, true)
+    parser = SpParser.new(sp_source(yaml), filename, resolver, aliases, false)
+    docs = []
+    while (doc = parser.next_document)[0]
+      docs << doc[1]
+    end
+    return docs unless block_given?
+    docs.each { |d| yield d }
+    nil
+  end
+
+  def self.libyaml_version = [0, 2, 5]
 
   # ---- dumping ----
 
@@ -2042,6 +2104,11 @@ module Psych
       return io
     end
     text
+  end
+
+  # The objects as the documents of one stream.
+  def self.dump_stream(*objects)
+    objects.map { |o| dump(o) }.join
   end
 
   def self.safe_dump(o, io = nil, permitted_classes: [], permitted_symbols: [], aliases: false, **options)

@@ -37794,7 +37794,7 @@ static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *r
 /* See call_plan.h. */
 CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i) {
   MethodLookup hl = { .def_class = -1 };
-  int mi = c->uses_rat_conv ? call_target(c, -1, i, "__mmc to_r?", CT_METHODS | CT_SHARED, &hl) : -1;
+  int mi = c->uses_rat_conv && c->has_conv_mm ? call_target(c, -1, i, "__mmc to_r?", CT_METHODS | CT_SHARED, &hl) : -1;
   if (mi < 0 || hl.def_class < 0 || !c->scopes[mi].reachable) return (CplanClassHook){ -1, -1 };
   return (CplanClassHook){ mi, hl.def_class };
 }
@@ -37831,6 +37831,7 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
   if (tmi < 0) {
     conv_reader(c, i, mname, reader);
+    if (!c->has_conv_mm) return none;
     /* (a reader of the name answers it, not a method_missing) */
     MethodLookup attr = { .def_class = -1 };
     if (call_attr_target(c, -1, i, mname, 0, &attr)) return none;

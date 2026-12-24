@@ -13062,6 +13062,32 @@ static int desugar_missing_method_obj(Compiler *c) {
 /* The conversions a run-time conversion makes through the bridge (sp_obj_conv_sw, emit_conv_bridge) that a
    method_missing of the program may answer, as CRuby's rb_check_funcall calls it */
 static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_r", "to_c", NULL };
+/* Does the program convert a value anywhere through the bridge, or call a conversion by its name? As the reachability
+   pass reads the program for the bridge's rows (uses_kconv and the flags after it): without one no row calls a
+   method_missing, and no class needs a method for it. Asked once for the program, not for each class. */
+static int conv_mm_wanted(Compiler *c) {
+  static const char *const kernel[] = { "Integer", "Float", "Rational", "Complex", NULL };
+  static const char *const format[] = { "to_f", "to_int", "to_i", NULL };
+  for (int i = 0; kernel[i]; i++) if (an_calls_named_first(c, kernel[i]) >= 0) return 1;
+  for (int i = 0; conv_mm_names[i]; i++) if (an_calls_named_first(c, conv_mm_names[i]) >= 0) return 1;
+  if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) return 1;
+  int cap = 0, enc = 0, fmt = 0;
+  for (int i = 0; format[i] && !fmt; i++) fmt = an_prog_names_method(format[i]) || an_scopes_named_first(c, format[i]) >= 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    const char *nm = nt_str(c->nt, id, "name");
+    if (!nm) continue;
+    /* (a Float directive, and a Data's keyword key) */
+    if (fmt && (is_format_alias(nm) || is_printf_name(nm) || sp_streq(nm, "%"))) return 1;
+    if (sp_streq(nm, "define")) return 1;
+    new_call_conversions(c, id, &cap, &enc);
+    if (cap || enc) return 1;
+  }
+  /* (a Numeric of the program's own: its #to_f wherever a Float argument is taken) */
+  for (int k = 0; k < c->nclasses; k++)
+    for (int p = c->classes[k].parent; p >= 0; p = c->classes[p].parent)
+      if (c->classes[p].name && sp_streq(c->classes[p].name, "Numeric")) return 1;
+  return 0;
+}
 /* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
    (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
    respond_to_missing? of the program answers false (no conversion), and takes a NoMethodError out of it as no
@@ -13076,6 +13102,7 @@ static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str",
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0 || !conv_mm_wanted(c)) return 0;
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
     int k = mm->class_id;
@@ -13120,6 +13147,7 @@ static int desugar_conv_method_missing(Compiler *c) {
       else body = disp_rescue_no_method(c, call, none);
       int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
       synth_def_scope(c, k, hname, def, 0);
+      c->has_conv_mm = 1;
       if ((rtm || rt) && sp_streq(x, "to_r")) {
         int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
         nt_node_set_str(nt, qs, "value", x);

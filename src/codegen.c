@@ -19491,7 +19491,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
         buf_puts(b, "return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
         continue;
       }
-      if (reader.name) continue;
+      if (reader.name || !c->has_conv_mm) continue;
       /* (a method_missing of the program's that may answer it, desugar_conv_method_missing: none where it answers
          none, and no #to_str to a probe, which calls nothing) */
       CplanClassHook m = cplan_conv_bridge_hook(c, k, "to_str", TY_UNKNOWN, 1, NULL);

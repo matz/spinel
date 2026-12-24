@@ -15095,7 +15095,8 @@ const char *builtin_const_owner_at(int i) {
 }
 int builtin_owner_named(const char *n) {
   for (int i = 0; n && BUILTIN_CONST_OWNERS[i]; i++) if (sp_streq(BUILTIN_CONST_OWNERS[i], n)) return 1;
-  return 0;
+  /* (Socket's constants are the run time's table, which builtin_const_table_fn asks) */
+  return n && sp_streq(n, "Socket") && sp_feature_required("socket");
 }
 int builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt) {
   const char *const *own = BUILTIN_CONST_OWNERS;

@@ -2741,6 +2741,37 @@ int desugar_socket_constants(Compiler *c) {
     nt_node_set_ref(nt, id, "receiver", root);
     changed = 1;
   }
+  /* and `Socket.const_get(:SOCK_STREAM)` is the read `Socket::SOCK_STREAM`. A name that may be Object's (a
+     constant the program writes, RUBY_VERSION) stays the call, which looks there too */
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    const char *cname = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!cname || !sp_streq(cname, "const_get") || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode ||
+        !nt_name_is(nt, recv, SYM_SOCKET))
+      continue;
+    int ac = 0, args = nt_ref(nt, id, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+    const char *nm = ac == 1 ? vis_arg_name(nt, av[0]) : NULL;
+    if (!nm || !(nm[0] >= 'A' && nm[0] <= 'Z') || !strchr(nm, '_') || strspn(nm, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != strlen(nm) ||
+        strncmp(nm, "RUBY_", 5) == 0 || sp_streq(nm, "TOPLEVEL_BINDING"))
+      continue;
+    int written = 0;
+    for (int w = 0; w < n0 && !written; w++) {
+      const char *wn = nt_kind(nt, w) == NK_ConstantWriteNode || nt_kind(nt, w) == NK_ConstantOrWriteNode ||
+                       nt_kind(nt, w) == NK_ConstantTargetNode ? nt_str(nt, w, "name") : NULL;
+      written = wn && sp_streq(wn, nm);
+    }
+    if (written) continue;
+    char *own = sp_xstrdup(nm);
+    nt_node_set_type(nt, id, "ConstantPathNode");
+    nt_node_set_ref(nt, id, "parent", recv);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_str(nt, id, "name", own);
+    free(own);
+    changed = 1;
+  }
   return changed;
 }
 

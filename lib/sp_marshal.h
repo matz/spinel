@@ -104,6 +104,10 @@ typedef struct {
      class named has one, and the object it answers for the String */
   int      (*userdef_has)(const char *clsname);
   sp_RbVal (*userdef_load)(const char *clsname, sp_RbVal str);
+  /* set by a program that requires socket: Addrinfo's marshal_dump, and the
+     Addrinfo of what it answers */
+  sp_RbVal (*addrinfo_dump)(sp_RbVal v);
+  sp_RbVal (*addrinfo_load)(sp_RbVal data);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 

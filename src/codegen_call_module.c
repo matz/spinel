@@ -2452,6 +2452,15 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
       if (arm) {
         switch (arm->op) {
         case AIOP_TCP_UDP:
+          /* (a port that is no Integer: a service's name, digits or nil) */
+          if (repr_as_ty(c, argv[1]) != TY_INT) {
+            int th = ++g_tmp;
+            buf_printf(b, "({ const char *_t%d = ", th); emit_str_expr(c, argv[0], b);
+            buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_addrinfo_resolve_port(_t%d, ", th, th);
+            emit_boxed(c, argv[1], b);
+            buf_printf(b, ", sp_sock_const(\"%s\")); })", arm->fn);
+            return 1;
+          }
           buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
           emit_int_expr(c, argv[1], b);
           buf_printf(b, ", sp_sock_const(\"%s\"))", arm->fn);

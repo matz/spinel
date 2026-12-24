@@ -43240,6 +43240,17 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
       if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1; }
     }
+    /* `for x in a` takes an element as `a.each { |x| }` does: a nil one of an Integer or Float Array is x's */
+    NT_FOREACH_KIND(nt, NK_ForNode, id) {
+      int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
+      if (idx < 0 || coll < 0 || nt_kind(nt, idx) == NK_MultiTargetNode) continue;
+      const char *nm = nt_str(nt, idx, "name");
+      Scope *fsc = nm ? comp_scope_of(c, idx) : NULL;
+      LocalVar *lv = fsc ? scope_local(fsc, nm) : NULL;
+      if (!lv || !ty_is_int_or_float(lv->type) || lv->nullable_int) continue;
+      coll = nt_paren_single(c->nt, coll);
+      if (ty_is_num_array(infer_type(c, coll)) && nullable_int_elem_expr(c, coll)) { lv->nullable_int = 1; changed = 1; }
+    }
     /* `case v when obj`: obj's === takes the subject, nil included, as a call's parameter takes its argument */
     NT_FOREACH_KIND(nt, NK_CaseNode, id) {
       int pred = nt_ref(nt, id, "predicate");
@@ -56868,6 +56879,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("infer_param_types_settle", infer_param_types_settle(c));
     AN_PASS_V("reassert_rbs_param_seeds", reassert_rbs_param_seeds(c));   /* a seed outranks a narrowing derived from one call site */
     ch |= AN_PASS("bind_coerce_operator_params", bind_coerce_operator_params(c));   /* 3 + obj calls obj's op WITH obj */
+    ch |= AN_PASS("bind_marshal_hook_params", bind_marshal_hook_params(c));
     ch |= AN_PASS("infer_param_hash_value", infer_param_hash_value(c));
     ch |= AN_PASS("propagate_prep_params", propagate_prep_params(c));
     ch |= AN_PASS("infer_string_params", infer_string_params(c));
@@ -56883,6 +56895,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_missing_method_obj", desugar_missing_method_obj(c));       /* respond_to_missing? recv.method(:sym) -> method_missing wrapper */
     ch |= AN_PASS("desugar_class_body_bare_new", desugar_class_body_bare_new(c));      /* class body `new(x)` -> `Klass.new(x)` */
     ch |= AN_PASS("desugar_bare_class_self_calls", desugar_bare_class_self_calls(c));    /* cmethod `const_get(:K)` -> `self.const_get(:K)` */
+    ch |= AN_PASS("desugar_bare_sg_reader_calls", desugar_bare_sg_reader_calls(c));
     ch |= AN_PASS("desugar_ie_bare_object_calls", desugar_ie_bare_object_calls(c));     /* instance_eval { is_a?(K) } -> self.is_a?(K) */
     ch |= AN_PASS("desugar_class_value_eval_blocks", desugar_class_value_eval_blocks(c));   /* c.instance_eval { cm; @civ } on a Class value -> self.cm; self.instance_variable_get(:@civ) */
     ch |= AN_PASS("desugar_main_singleton_calls", desugar_main_singleton_calls(c));  /* `to_s` on main: its singleton's, the builtin's */
@@ -57485,6 +57498,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
         int ch = pre_def, ch_other = pre_def;
         ch |= AN_PASS("infer_write_types", infer_write_types(c));
         { int _w = AN_PASS_T("bind_coerce_operator_params", bind_coerce_operator_params(c)); ch |= _w; ch_other |= _w; }   /* 3 + obj calls obj's op WITH obj */
+        { int _w = AN_PASS_T("bind_marshal_hook_params", bind_marshal_hook_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("infer_param_hash_value", infer_param_hash_value(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("propagate_prep_params", propagate_prep_params(c)); ch |= _w; ch_other |= _w; }
         { int _w = AN_PASS_T("infer_string_params", infer_string_params(c)); ch |= _w; ch_other |= _w; }

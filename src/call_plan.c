@@ -2534,6 +2534,18 @@ static int exc_super_method(Compiler *c, int id, const Scope *s, const char *nam
   return -1;
 }
 
+static int super_undefined(Compiler *c, int id, int par, const char *uname);
+static int undef_ahead_of_supers(Compiler *c, int cls, const char *uname);
+/* Does scope mi's class undefine uname and have a prepended module's copy of it? */
+static int prepend_over_undef(Compiler *c, int mi, const char *uname) {
+  int k = c->scopes[mi].class_id;
+  if (k < 0 || !name_list_has(c->classes[k].undefs, c->classes[k].nundefs, uname)) return 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *t = &c->scopes[i];
+    if (t->class_id == k && t->is_prepend_copy && !t->is_cmethod && t->name && sp_streq(comp_scope_user_name(t), uname)) return 1;
+  }
+  return 0;
+}
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
 static int super_through_guard(Compiler *c, int t);
@@ -2556,6 +2568,21 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const char *uname = comp_super_name(c, par, s);
   if (!uname) {
     *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1, .from = par };
+    return -1;
+  }
+  int stopped = id >= 0 && !s->is_cmethod && super_undefined(c, id, par, uname);
+  /* (a module prepended to the class that undefines the name stands ahead of the undef: its entry runs the module's
+     method once the prepend has run, and the stand-in for the call ahead of it stops at the undef) */
+  if (stopped) {
+    MethodLookup pl = { .def_class = -1 };
+    int pm = cplan_super_chain_mi(c, id, s, par, uname, &pl);
+    if (pm >= 0 && prepend_over_undef(c, pm, uname)) stopped = 0;
+  }
+  if (id >= 0 && !s->is_cmethod && s->super_behind && s->class_id >= 0 &&
+      undef_ahead_of_supers(c, s->class_id, uname))
+    stopped = 1;
+  if (stopped) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_UNDEF, .def_class = -1, .from = par };
     return -1;
   }
   int mi = cplan_super_chain_mi(c, id, s, par, uname, ml);
@@ -3086,7 +3113,7 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
     if (root && builtin_core_class_slot(root) == CORE_OBJECT && !(sh & (SAS_FWD | SAS_UNSPELLED | SAS_KW)) && counted)
       return BSUP_JSON_TEXT;
   }
-  if (exc && cplan_exc_reopened(c, uname, cid)) return BSUP_EXC_REOPEN;
+  if (exc && cplan_exc_reopened(c, uname, cid) && !super_undefined(c, id, cplan_super_start(c, s), uname)) return BSUP_EXC_REOPEN;
   /* (a reopening's own method above takes what it declares) */
   const char *exp;
   if (cplan_super_count_fails(c, id, s, uname, bowner, &exp) >= 0) return BSUP_ARITY;
@@ -3363,6 +3390,12 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
   MethodLookup ml = { .def_class = -1 };
   int mi = cplan_super_target(c, id, s, &ml);
   if (mi >= 0) { cplan_set(p, mi, ml.from, UC_SUPER, CP_DIRECT); return; }
+  /* (a lookup an undef stopped reaches no builtin either, but for a core module the chain includes) */
+  if (ml.kind == ML_NONE && ml.why == MLW_UNDEF && !s->is_cmethod &&
+      !comp_chain_core_answers(c, s->class_id, comp_scope_user_name(s))) {
+    p->absent = CP_ABSENT_INST;   /* (recorded: no method, the NoMethodError where it runs) */
+    return;
+  }
   p->bowner = ml.bowner;
   const Scope *st = comp_super_site(c, s);
   const char *uname = comp_super_shadow(c, st) ? NULL : comp_super_name(c, ml.from, st);
@@ -4316,6 +4349,8 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
   if (!cmeth && ct_removed_at(c, id, ci, name, 0)) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
   NodeKind k = nt_kind(c->nt, id);
+  /* (a super an undef stops: the plan records that it has no method, cplan_resolve_super) */
+  if (!cmeth && nt_is_super_kind(k) && cplan_user(c, id).absent) return;
   if (cmeth && (nt_is_super_kind(k))) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !comp_super_shadow(c, comp_super_site(c, sc))) own = cplan_super_chain_mi(c, id, sc, ci, name, NULL);
@@ -12065,10 +12100,29 @@ static int ct_builtin_own(Compiler *c, int id, const char *name, unsigned flags)
   const char *own = call_node_own_name(c->nt, id), *orig = nt_str(c->nt, id, "orig_name");
   return ((own && sp_streq(own, name)) || (orig && sp_streq(orig, name))) && !ct_native_twin_call(c, id);
 }
+/* The class side's ct_removed_at: a remove_method or an undef there. Only where the call's own point proves it: one in
+   a method that may run before or after takes the entry, whose cells tell. Nor for a send by a run-time name, which asks
+   which names get an arm: the arm, a call of the name, raises. */
+static int ct_cmethod_gone_at(Compiler *c, int id, int cls, const char *name) {
+  if (id < 0 || !ct_calls(c, id, name) || cls < 0 || cls >= c->nclasses || !class_chain_has_cm_rm_undef(c, cls)) return 0;
+  int framed = elab_plan_enter(c, id);
+  const LrDef *ds[2];
+  ElabMeet m;
+  elab_call_meet(c, id, cls, name, 1, ct_meet_how(c, id), &m, ds, 2);
+  if (framed) elab_plan_leave(c);
+  return m.at == ELAB_NO && m.d && (m.d->kind == LR_REMOVE || m.d->kind == LR_UNDEF);
+}
+/* See call_plan.h. */
+int cplan_cmethod_gone(Compiler *c, int id, int cls, const char *name) {
+  char self[160];
+  if (!ct_cmethod_gone_at(c, id, cls, name) || cplan_missing(c, id, self, sizeof self, NULL) == CM_NONE) return -1;
+  return call_target(c, -1, cls, name, CT_CMETHOD, NULL);
+}
 /* Has a remove_method of `name` on cls's chain (ClassInfo.removes) run where instance call id runs, leaving no
    method of the name behind it, as the record proves at the call (elab_method_at: none, the last change a remove)?
    A builtin a class descends from may still answer the name: its caller asks that (comp_arysub_call). */
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  if ((flags & (CT_CMETHOD | CT_OWN)) == CT_CMETHOD) return ct_cmethod_gone_at(c, id, cls, name);
   if (!c->has_removes || id < 0 || cls < 0 || cls >= c->nclasses || (flags & (CT_CMETHOD | CT_TOP))) return 0;
   int any = 0;
   for (int k = cls; k >= 0 && !any; k = c->classes[k].parent)
@@ -14789,6 +14843,49 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name) {
   if (held) return 0;
   int e = call_target(c, id, cls, name, 0, &ml);
   return e < 0 || ml.kind != ML_ENTRY || c->scopes[e].entry != ENTRY_DISPATCH;
+}
+/* Has an undef of uname on cls run where the def at node def does? */
+static int undef_at_def(Compiler *c, int def, int cls, const char *uname) {
+  const LrDef *d = NULL;
+  int framed = elab_plan_enter(c, def), o = ELAB_UNKNOWN;
+  LoadPoint p = elab_point_of(c, def);
+  if (p.region >= 0) o = elab_method_at(c, cls, uname, 0, p, &d);
+  if (framed) elab_plan_leave(c);
+  return o == ELAB_NO && d && !d->body && d->kind == LR_UNDEF;
+}
+/* Is cls's undef of uname ahead of each def of the name below cls? A stand-in of cls runs for the supers of
+   those, so one defined ahead of the undef may call it while the method behind is still there */
+static int undef_ahead_of_supers(Compiler *c, int cls, const char *uname) {
+  if (!name_list_has(c->classes[cls].undefs, c->classes[cls].nundefs, uname)) return 0;
+  int found = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *t = &c->scopes[i];
+    if (t->is_cmethod || t->def_node < 0 || t->class_id < 0 || t->class_id == cls || !t->name ||
+        !sp_streq(comp_scope_user_name(t), uname))
+      continue;
+    int k = c->classes[t->class_id].parent, n = 0;
+    while (k >= 0 && k != cls && n++ < c->nclasses) k = c->classes[k].parent;
+    if (k != cls) continue;
+    if (!undef_at_def(c, t->def_node, cls, uname)) return 0;
+    found = 1;
+  }
+  return found;
+}
+/* Whether an undef on the chain from par takes uname away where super id runs: the lookup ends there, ahead of
+   a reopening of Object or Exception behind it. A super in a method counts an undef that has run where the def
+   does; where the order is not known, the method behind stays */
+static int super_undefined(Compiler *c, int id, int par, const char *uname) {
+  /* (method_missing's super past an undef raises for the name the call missed, as BasicObject's does) */
+  if (par < 0 || sp_streq(uname, METHOD_MISSING_NAME)) return 0;
+  mtab_enter(c);   /* (the plan's own read: whether an undef on the chain takes the name away) */
+  int undef = comp_is_undeffed_in_chain(c, par, uname);
+  mtab_leave(c);
+  if (!undef) return 0;
+  int u = cplan_undef_at(c, id, par, uname);
+  if (u >= 0) return u;
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || s->def_node < 0 || !cplan_undef_stops(c, id, par, uname)) return 0;
+  return undef_at_def(c, s->def_node, par, uname);
 }
 /* See call_plan.h. */
 int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
@@ -19842,7 +19939,7 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   if (!name || cls_builtin_answers(name)) return 0;
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
   for (int i = 0; i < n; i++)
-    if (!cplan_before_record_alias(c, id, pc[i].cls, name)) return 0;
+    if (!cplan_before_record_alias(c, id, pc[i].cls, name) && !ct_cmethod_gone_at(c, id, pc[i].cls, name)) return 0;
   if (cplan_object_method_named(c, name)) return 0;
   /* a class method_missing answers a class value whose class is its class or one under it: the receiver's
      class where a Class.new call makes it (cls_mm_reaches), any class value otherwise; a record

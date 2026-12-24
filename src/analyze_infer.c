@@ -10541,6 +10541,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
         int mi = module_const_class_cmethod(c, id, ci, name);
         if (mi >= 0) { *out = an_user_call(c, id, mi, UC_CMETH, c->scopes[mi].class_id); return 1; }
         mi = call_target(c, id, ci, name, CT_CMETHOD, NULL);
+        if (mi < 0) mi = cplan_cmethod_gone(c, id, ci, name);
         if (mi >= 0) { *out = an_user_call(c, id, mi, UC_CMETH, ci); return 1; }
       }
       int rmi = class_reopen_cmethod(c, id, recv, name);
@@ -16640,6 +16641,10 @@ static TyKind infer_super(Compiler *c, int id) {
   int brk = !c->an.infer_ignore_brk && call_breaks(c, id);
   if (mi < 0) {
     if (comp_super_shadow(c, st)) return TY_UNKNOWN;
+    /* (a super an undef stops raises: boxed, so its method still has a value where the caller reads one) */
+    if (ml.kind == ML_NONE && ml.why == MLW_UNDEF && !s->is_cmethod &&
+        !comp_chain_core_answers(c, s->class_id, comp_scope_user_name(s)))
+      return TY_POLY;
     TyKind bt = super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
     return brk ? TY_POLY : bt;
   }

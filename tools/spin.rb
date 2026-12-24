@@ -1939,7 +1939,7 @@ def cmd_pack(prj, targets, outdir)
         unless pack_pkgs.include?(pf[0])
           pack_pkgs.push(pf[0])
           pack_copy_headers(pf[1], outdir, pdir)
-          pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) $(CFLAGS) -I" + pdir + " -c $< -o $@\n\n"
+          pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) -I" + pdir + " $(CFLAGS) -c $< -o $@\n\n"
         end
       elsif src != ""
         stem = File.basename(src)

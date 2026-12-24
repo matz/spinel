@@ -1433,6 +1433,27 @@ expect "twinpack does not nest earlier packs" "1" "$(find build/pack/one -name q
 ( cd build/pack/one && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in twinpack/one"
 expect "twinpack packed binary runs" "20" "$( cd build/pack/one && ./one 2>&1 )"
 
+# A package's own root comes ahead of the runtime's -Ilib/regexp/shim in
+# `spin pack`'s Makefile, the order `spin build` uses, so a package header
+# named mruby.h is not shadowed by lib/regexp/shim/mruby.h.
+cd "$WORK"
+mkdir -p mhpack/src mhpack/bin
+printf '[package]\nname = "mhpack"\nversion = "0.1.0"\nsources = ["src/*.c"]\n' > mhpack/spin.toml
+printf '#define MH_OWN 1\nint mh_answer(void);\n' > mhpack/mruby.h
+cat > mhpack/src/core.c <<'MHEOF'
+#include <mruby.h>
+#ifndef MH_OWN
+#error "found runtime shim mruby.h instead of package's own"
+#endif
+int mh_answer(void) { return 42; }
+MHEOF
+printf 'module MH\n  ffi_func :mh_answer, [], :int\nend\nputs MH.mh_answer\n' > mhpack/bin/mhpack.rb
+cd mhpack
+expect "mhpack runs under spin run" "42" "$("$SPIN" run 2>&1 | tail -1)"
+"$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack mhpack"
+( cd build/pack/mhpack && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in mhpack (package -I shadowed by runtime shim)"
+expect "mhpack builds from pack with its own mruby.h" "42" "$( cd build/pack/mhpack && ./mhpack 2>&1 )"
+
 # --- `spin build` (which always passes --strict-require) does not refuse a
 # `Kernel.require` written in the RUBY_ENGINE branch spinel never takes. The
 # textual require resolver has treated `Kernel.require`/`::Kernel.require` as

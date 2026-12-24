@@ -34400,7 +34400,10 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            hands the block to the builtin (fetch, delete and Hash merges) */
         int bdflt = rt0 == TY_POLY &&
                     (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
-                     is_hash_merge_bang(name) || sp_streq(name, "merge"));
+                     is_hash_merge_bang(name) || sp_streq(name, "merge") ||
+                     /* (a String's scan, which a value of a class the receiver holds that has no scan of its
+                        own runs: emit_poly_scan_block) */
+                     (is_scan_name(name) && nt_ref(nt, id, "block") >= 0));
         /* ...and any other block an Array or a Hash yields to (each_cons,
            each_slice, ...): its dispatch default walks the container, whose
            elements the adopted method's yields do not describe */
@@ -35389,7 +35392,7 @@ int infer_block_params(Compiler *c) {
       pt = TY_INT;
     /* A boxed receiver's scan block binds each match boxed, and the call
        answers its checked receiver. */
-    else if (rt == TY_POLY && is_scan_name(name) && !an_user_defines_or_reads(c, name))
+    else if (rt == TY_POLY && is_scan_name(name) && an_poly_scan_block_builtin(c, id))
       pt = TY_POLY;
     else if (rt == TY_STRING && sp_streq(name, "scan")) {
       TyKind scan_pt = scan_block_param_type(c, id);

@@ -19805,13 +19805,25 @@ static int emit_poly_scan_rows(Compiler *c, int id, Buf *b, const NodeTable *nt,
   int ts = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_expr(c, recv, &rb);
+  /* (a call whose slot is boxed answers the receiver itself, held: a block that breaks with a value of another
+     kind, or a class of the program's own scan beside it, made the slot poly) */
+  int tb = repr_of(c, id).kind == RK_BOXED ? ++g_tmp : -1;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "const char *_t%d = sp_poly_recv_s(%s, \"scan\");", ts, rb.p ? rb.p : "sp_box_nil()");
+  if (tb >= 0) {
+    buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tb, rb.p ? rb.p : "sp_box_nil()", tb);
+    buf_printf(g_pre, "const char *_t%d = sp_poly_recv_s(_t%d, \"scan\");", ts, tb);
+  }
+  else buf_printf(g_pre, "const char *_t%d = sp_poly_recv_s(%s, \"scan\");", ts, rb.p ? rb.p : "sp_box_nil()");
   if (root) buf_printf(g_pre, " SP_GC_ROOT_STR(_t%d);", ts);
   buf_puts(g_pre, "\n");
   free(rb.p);
   char r[32]; snprintf(r, sizeof r, "_t%d", ts);
-  return str_arms_pattern(c, id, b, nt, name, argc, argv, r);
+  if (tb < 0) return str_arms_pattern(c, id, b, nt, name, argc, argv, r);
+  Buf pb = {0};
+  int ok = str_arms_pattern(c, id, &pb, nt, name, argc, argv, r);
+  if (ok) buf_printf(b, "({ (void)(%s); _t%d; })", pb.p ? pb.p : "0", tb);
+  free(pb.p);
+  return ok;
 }
 
 static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt,
@@ -19822,8 +19834,10 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
      (CRuby answers self). A native class defining scan does not step this
      aside as it does the blockless forms: the dispatch has no String arm
      for a call with a block, so a genuine String would raise there. */
+  /* (a class of the program's own scan the receiver never holds, a sibling String subclass's, steps nothing aside:
+     an_poly_scan_block_builtin, as the block's parameter and the call's value are typed) */
   if (is_scan_name(name) && argc == 1 && nt_ref(nt, id, "block") >= 0 &&
-      !user_defines_or_reads(c, "scan")) {
+      (!user_defines_or_reads(c, "scan") || an_poly_scan_block_builtin(c, id))) {
     int sblk = nt_ref(nt, id, "block");
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;

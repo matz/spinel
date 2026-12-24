@@ -66951,6 +66951,107 @@ int desugar_body_word_value(Compiler *c) {
   return changed;
 }
 
+static int is_vis_word_name(const char *nm) {
+  return nm && (sp_streq(nm, "private") || sp_streq(nm, "protected") || sp_streq(nm, "public"));
+}
+/* Does the program name a method of its own that `wanted` takes: a def, an alias, or a Symbol or
+   String that may define one (define_method, alias_method, attr, a Struct member)? A Symbol a send takes is the
+   word itself */
+static int program_names_method(const NodeTable *nt, int (*wanted)(const char *)) {
+  NT_FOREACH_KIND(nt, NK_DefNode, id)
+    if (wanted(nt_str(nt, id, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    int nn = nt_ref(nt, id, "new_name");
+    if (nn >= 0 && wanted(vis_arg_name(nt, nn))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac; i++)
+      if ((nt_kind(nt, av[i]) == NK_SymbolNode || nt_kind(nt, av[i]) == NK_StringNode) &&
+          wanted(vis_arg_name(nt, av[i]))) return 1;
+  }
+  return 0;
+}
+static int module_vis_word_walk(Compiler *c, int node) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  int changed = 0;
+  int nr = nt_num_refs(nt, node);
+  for (int i = 0; i < nr; i++) changed |= module_vis_word_walk(c, nt_ref_at(nt, node, i));
+  int na = nt_num_arrs(nt, node);
+  for (int i = 0; i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, node, i, &m);
+    for (int j = 0; j < m; j++) { changed |= module_vis_word_walk(c, ids[j]); ids = nt_arr_at(nt, node, i, &m); }
+  }
+  if (k != NK_CallNode || nt_ref(nt, node, "block") >= 0) return changed;
+  const char *wn = nt_str(nt, node, "name");
+  int rv = nt_ref(nt, node, "receiver"), an = nt_ref(nt, node, "arguments"), ac = 0;
+  if (!is_vis_word_name(wn) ||
+      (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || an < 0) return changed;
+  const int *av = nt_arr(nt, an, "arguments", &ac);
+  for (int i = 0; i < ac; i++)
+    if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return changed;
+  if (ac <= 0) return changed;
+  int *args = sp_xmalloc(sizeof(int) * (size_t)ac);
+  memcpy(args, av, sizeof(int) * (size_t)ac);
+  for (int i = 0; i < ac; i++) {
+    int sym = nt_kind(nt, args[i]) == NK_SymbolNode;
+    const char *nm = nt_str(nt, args[i], sym ? "value" : "content");
+    if (!nm) continue;
+    char *copy = sp_xstrdup(nm);
+    int str = nt_new_node(nt, "StringNode");
+    nt_node_set_str(nt, str, "content", copy);
+    int call = ast_call_args(nt, str, sym ? "to_sym" : "dup", NULL, 0);   /* (a String stays one: the word answers it) */
+    comp_grow_node_arrays(c);
+    c->nscope[str] = c->nscope[call] = c->nscope[node];
+    c->node_cbody[str] = c->node_cbody[call] = c->node_cbody[node];
+    args[i] = call;
+    free(copy);
+    changed = 1;
+  }
+  nt_node_set_arr(nt, an, "arguments", args, ac);
+  free(args);
+  return changed;
+}
+/* module H; def hide = private(:b); end; class C; extend H -> the word takes its name at run time
+   (private("b".to_sym)): which class it changes is the one self is, which only the run tells */
+int desugar_module_method_vis_words(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, id)
+    if (nt_name_is(nt, id, SYM_TO_SYM) || nt_name_is(nt, id, SYM_DUP)) return 0;
+  if (program_names_method(nt, is_vis_word_name)) return 0;
+  /* (a protected method's allowed call would reach a method_missing at run time: every word stays as it is, as
+     a public or private one beside a protected one decides what the name ends as) */
+  if (program_names_method(nt, is_method_missing_name))
+    NT_FOREACH_KIND(nt, NK_CallNode, id)
+      if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "protected") && nt_ref(nt, id, "arguments") >= 0) return 0;
+  ANameHash extended = {0};   /* the constants some `extend` call names */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_name_is(nt, id, SYM_EXTEND)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac; i++)
+      if (nt_is_const_ref_kind(nt_kind(nt, av[i])) && nt_str(nt, av[i], "name")) anh_add(&extended, nt_str(nt, av[i], "name"));
+  }
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, mod) {
+    int cp = nt_ref(nt, mod, "constant_path"), body = nt_ref(nt, mod, "body"), m = 0;
+    const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!mn || body < 0 || nt_kind(nt, body) != NK_StatementsNode || !anh_has(&extended, mn)) continue;
+    nt_arr(nt, body, "body", &m);
+    for (int i = 0; i < m; i++) {
+      int def = nt_arr(nt, body, "body", &m)[i];
+      if (nt_kind(nt, def) == NK_DefNode && nt_ref(nt, def, "receiver") < 0)
+        changed |= module_vis_word_walk(c, nt_ref(nt, def, "body"));
+    }
+  }
+  anh_free(&extended);
+  return changed;
+}
+
 /* A visibility word, a statement of a class or module body, whose argument is no literal: CRuby applies it to the
    name the argument evaluates to. A parenthesized sequence (`private (nil; :hi)`, `private (nil; attr_writer :w)`)
    is its last statement, the statements before it running first as statements of their own just ahead (the

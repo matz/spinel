@@ -1960,6 +1960,7 @@ int exc_um_only_acc(const char *name);
 int exc_own_acc(Compiler *c, const char *name);
 const char *exc_gated_acc_fn(const char *name);
 int exc_um_reentered(int id);
+int exc_um_state_reader(int id, const char *name);
 int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);

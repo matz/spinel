@@ -1941,9 +1941,15 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
     if (ks[q] != k && is_descendant(c, k, ks[q]) && exc_own_method(c, ks[q], name) >= 0) return 1;
   return 0;
 }
+/* The two readers of an exception's own state a program's class may answer
+   in its place. (A super's call into Exception's is the runtime's.) */
+int exc_state_reader(Compiler *c, int id, const char *name, int argc) {
+  return argc == 0 && (sp_streq(name, "backtrace") || sp_streq(name, "cause")) &&
+         (id < 0 || (nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id)));
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
-  if (exc_surface_name(name)) return 0;
+  if (exc_surface_name(name)) return exc_state_reader(c, id, name, argc) && exc_subclass_defines(c, name);
   /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
   if (!exc_subclass_defines(c, name))
     return id >= 0 && nt_ref(c->nt, id, "block") < 0 && !nt_int(c->nt, id, "rt_probe", 0) && exc_subclass_writes(c, name) &&
@@ -24721,7 +24727,7 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   int blockless = nt_ref(c->nt, id, "block") < 0;
   int fam = -1;
   if (obj_done) fam = -1;
-  else if (exc_um_reentered(id) && exc_um_only_acc(name)) fam = PB_D_EXC_ACC;
+  else if (exc_um_reentered(id) && (exc_um_only_acc(name) || exc_um_state_reader(id, name))) fam = PB_D_EXC_ACC;
   else if (sp_streq(name, "__to_enum#each") && (ret == TY_POLY || ret == TY_ENUMERATOR)) fam = PB_D_ENUM_EACH;
   else if (cplan_boxed_fallback_row(c, id, name, ret, NULL)) fam = PB_D_TO_S;
   else if (cpoly_name_in(name, case_conv)) fam = PB_D_CASE_CONV;

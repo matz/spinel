@@ -276,6 +276,7 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     if (!(T[i].flags & scope) || !sp_streq(T[i].name, m)) continue;
     if (argc != 0 && !(T[i].flags & EXC_ACC_ANY_ARGC)) continue;
     if (xc >= 0 && cplan_has_method(c, id, xc, m, 0)) return 0;
+    if (exc_state_reader(c, id, m, argc) && cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN) return 0;
     buf_puts(b, T[i].pre);
     emit_expr(c, recv, b);
     buf_puts(b, T[i].post);
@@ -349,6 +350,10 @@ static int exc_poly_acc_known(Compiler *c, const char *m) {
    (exc_user_method_name), -1 outside it */
 static int exc_um_skip = -1;
 int exc_um_reentered(int id) { return id >= 0 && id == exc_um_skip; }
+/* ...where the default is Exception's own backtrace or cause, which a lookup finds ahead of Object's */
+int exc_um_state_reader(int id, const char *name) {
+  return exc_um_reentered(id) && (sp_streq(name, "backtrace") || sp_streq(name, "cause"));
+}
 int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (recv < 0) return 0;
   ExcMethod mk = exc_method_kind(name);
@@ -437,7 +442,11 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
    * check stands down for any class that defines its own #backtrace. */
   if (mk == EXCM_BACKTRACE && argc == 0) {
     Repr rrr = repr_of(c, recv);
-    if (rrr.exc && !cplan_has_method(c, id, ty_object_class(rrr.as_ty), name, 0)) {
+    /* (nor for a rescued value's own class, which the boxed dispatch asks, nor for a reopened builtin exception's own,
+       which the call's plan names) */
+    if (rrr.exc && !cplan_has_method(c, id, ty_object_class(rrr.as_ty), name, 0) &&
+        !(rrr.as_ty == TY_EXCEPTION && exc_um_skip != id && exc_user_method_name(c, id, name, argc)) &&
+        !(cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN)) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", t);
       emit_expr(c, recv, b);
@@ -672,16 +681,29 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            self (`"RT:" + super`) */
         buf_puts(b, "); ");
         if (operand_may_allocate(c, recv)) buf_printf(b, "SP_GC_ROOT(_t%d); ", xt);
+        /* (nil: an absent #cause, $! outside a rescue) */
+        buf_printf(b, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nil())); ", xt, name);
         char xcls[48]; snprintf(xcls, sizeof xcls, "_t%d->cls_name", xt);
         int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
-        /* a runtime class none of them is above has no such method */
-        buf_printf(b, "if (_xi%d < 0) sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", pk, name);
+        /* a runtime class none of them is above has no such method, or the runtime's reader */
         char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
-        emit_boxed_text(c, TY_EXCEPTION, xv, b);
-        buf_puts(b, ")); ");
+        int xstate = exc_state_reader(c, id, name, argc);
+        if (!xstate) {
+          buf_printf(b, "if (_xi%d < 0) sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", pk, name);
+          emit_boxed_text(c, TY_EXCEPTION, xv, b);
+          buf_puts(b, ")); ");
+        }
         /* definers that answer different types meet as a boxed value */
         int xpoly = repr_of(c, id).kind == RK_BOXED;
         int xread = !xpoly && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+        if (xstate) {
+          char rd[64]; snprintf(rd, sizeof rd, "%s(_t%d)", mk == EXCM_BACKTRACE ? "sp_exc_backtrace" : "sp_exc_cause", xt);
+          buf_printf(b, "_xi%d < 0 ? ", pk);
+          if (!xpoly) buf_puts(b, rd);
+          else if (mk == EXCM_BACKTRACE) buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_STR_ARRAY)", rd);
+          else buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_EXCEPTION)", rd);
+          buf_puts(b, " : ");
+        }
         for (int q = 0; q < xn; q++) {
           int mi = xr[q].mi;
           if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */

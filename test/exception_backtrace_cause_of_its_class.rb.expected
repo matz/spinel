@@ -1,0 +1,18 @@
+Array
+:mine
+["here", "x"]
+Array
+:mine
+["here", "x"]
+Integer
+nil
+7
+Array
+nil
+NilClass
+nil
+#<RuntimeError: first>
+"first"
+String
+Array
+nil

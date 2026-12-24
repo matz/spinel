@@ -9418,6 +9418,14 @@ static int cvb_mask_call(const NodeTable *nt, int id) {
 static int cvb_block_kept(const NodeTable *nt, int id) {
   return nt_ref(nt, id, "block") >= 0 && !cvb_mask_call(nt, id);
 }
+/* Does keyword hash kwh hold a `**` (or anything but plain pairs, or none: a `**{}` folded away)? */
+static int cvb_kwh_spreads(const NodeTable *nt, int kwh) {
+  int en = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &en);
+  if (en == 0) return 1;
+  for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) != NK_AssocNode) return 1;
+  return 0;
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -9441,8 +9449,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* (not an arm of a run-time name's const_get, whose candidates are the program's: desugar_dynamic_const_get_arms) */
   const char *carg = nt_int(nt, id, "dyn_arm", 0) ? NULL : cvb_const_arg(nt, nm, argc, argv);
   if (rty != TY_POLY && !(cls_typed && (carg || reflect || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
-  /* not a keyword hash: its `**h` the boxed dispatch already counts as the run time's arguments */
-  if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || (nt_argv_kwh(nt, argv, argc) >= 0 && !cvb_mask_call(nt, id)) ||
+  /* not a keyword hash with a `**h`: that one the boxed dispatch already counts as the run time's arguments; plain
+     pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh)) ||
       bop_class_answers(nm, argc, 0)) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
   /* a Kernel function given fewer arguments than it takes (spawn, exec, load, select, putc with none): its

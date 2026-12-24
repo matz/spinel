@@ -55001,6 +55001,68 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   return 1;
 }
 
+/* A call on a local holding class values (`def call(k) = k.saved(3)`, k A or Other), of a name some of those
+   classes lack but answer by a class-side method_missing of their own: the classes that miss into miss[], their
+   number (up to cap). The call's other classes keep the call as it is. */
+static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, int *miss, int cap) {
+  const ClsSet *rs = cls_fact_node(c, r);
+  if (!rs || rs->all) return 0;
+  int n = 0, ncls = c->cls_fact_ncls;
+  for (int k = 0; k < ncls && k < c->nclasses; k++) {
+    if (!cls_set_has(rs, k + ncls)) continue;
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->name || ki->is_singleton_of || ki->is_native_class || ki->core_slot >= 0 || ki->is_builtin_const) continue;
+    if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
+    if (cplan_inherited_new_access(c, id, r, k, 1) == SP_VIS_PUBLIC) continue;
+    if (!mm_class_call_missing(c, id, r, k, nm)) continue;
+    if (n == cap) return 0;
+    miss[n++] = k;
+  }
+  /* (only beside a class that has a class method of the name: where none has, the class-value dispatch reaches
+     each class's hook itself) */
+  int own = 0;
+  for (int k = 0; n && !own && k < ncls && k < c->nclasses; k++) {
+    if (!cls_set_has(rs, k + ncls)) continue;
+    int m = 0;
+    for (int i = 0; i < n && !m; i++) m = miss[i] == k;
+    own = !m && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0;
+  }
+  return own ? n : 0;
+}
+/* ...rewritten: `k.equal?(Other) ? k.method_missing(:saved, 3) : k.saved(3)`, the receiver a local read */
+static int mm_class_value_split(Compiler *c, NodeTable *nt, int id, const int *miss, int nmiss, const int *parent) {
+  int r = nt_ref(nt, id, "receiver"), mark = nt->count, pred = -1;
+  if (parent[id] < 0) return 0;
+  for (int i = 0; i < nmiss; i++) {
+    int kp = mm_path_node(nt, id, c->classes[miss[i]].name);
+    if (kp < 0) return 0;
+    int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
+    int rr = nt_clone_subtree(nt, r);
+    nt_node_set_arr(nt, qa, "arguments", &kp, 1);
+    nt_node_set_str(nt, q, "name", "equal?");
+    nt_node_set_ref(nt, q, "receiver", rr);
+    nt_node_set_ref(nt, q, "arguments", qa);
+    nt_mark_builtin_call(nt, q);
+    cls_fact_same(c, rr, r);
+    if (pred < 0) { pred = q; continue; }
+    int o = fwd_new_node_like(nt, id, "OrNode");
+    nt_node_set_ref(nt, o, "left", pred);
+    nt_node_set_ref(nt, o, "right", q);
+    pred = o;
+  }
+  int mr = nt_clone_subtree(nt, r);
+  cls_fact_same(c, mr, r);
+  int mm = mm_call(c, nt, id, mr, nt_str(nt, id, "name"), mm_copy(nt, nt_ref(nt, id, "arguments")),
+                   mm_copy(nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
+  nt_node_set_int(nt, mm, "mm_split", 1);
+  int p = parent[id];
+  int ifn = mm_if_call(nt, id, pred, mm, id, NULL);
+  nt_replace_child(nt, p, id, ifn);
+  nt_node_set_int(nt, id, "mm_split", 1);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, mark, id);
+  return 1;
+}
 /* `K.m(a)` on a class or module K of the program whose class-method chain
    has no m but a method_missing of its own: `K.method_missing(:m, a)`, as
    CRuby's dispatch has it (its super, in the hook, raises the NoMethodError
@@ -55023,10 +55085,19 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   comp_name_responders_nodep(c, "method_missing", 1, &n_cm_mm);
   if (n_cm_mm == 0 && !ct_version_named(c, "method_missing")) return 0;
   int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count, *parent = NULL;
+  int vhit[64], vmiss[64][8], vnmiss[64], nvhit = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
+    /* (a local holding class values, some of which miss the name into a hook of their own: split, below) */
+    if (nm && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !is_method_missing_method(nm) &&
+        !nt_int(nt, id, "mm_split", 0) && !nt_int(nt, id, "defined_ask", 0) && !nt_int(nt, id, "dyn_arm", 0) &&
+        !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0) && !nt_str(nt, id, "send_blind") && nvhit < 64) {
+      int nmiss = mm_class_value_misses(c, id, r, nm, vmiss[nvhit], 8);
+      if (nmiss > 0) { vnmiss[nvhit] = nmiss; vhit[nvhit++] = id; }
+      continue;
+    }
     /* (a bare call in a class body, whose self is the class, comes too where an undef takes the name away on the
        class side: cplan_cmethod_undef_at, below) */
     if (!nm || (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
@@ -55064,6 +55135,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     mm_retarget_class_call(c, nt, id, args, mark);
     changed = 1;
   }
+  if (nvhit && !parent) parent = an_parent_map(nt);
+  for (int i = 0; i < nvhit; i++) changed |= mm_class_value_split(c, nt, vhit[i], vmiss[i], vnmiss[i], parent);
   free(hit);
   free(parent);
   return changed;

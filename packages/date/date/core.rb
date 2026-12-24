@@ -1093,6 +1093,14 @@ class Date
     [@jd, whole, Rational(seconds - whole)]
   end
 
+  # The C extension's Date has the time readers too, as private methods;
+  # DateTime's are public. They are 0 whatever the day fraction is.
+  private def hour = 0
+  private def min = 0
+  private def sec = 0
+  private def minute = min
+  private def second = sec
+
   def hash
     utc_parts.hash
   end

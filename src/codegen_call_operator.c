@@ -363,11 +363,29 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
   return 1;
 }
 
+/* `5 == v` / `5 != v` where v may be nil and the program gives NilClass an ==: a number asks the operand's ==
+   (num_equal), as sp_poly_eq_value does of a boxed pair. Answers 1 when it emitted. */
+static int emit_num_eq_nil_reopened(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+  if (recv < 0 || argc != 1 || !is_eq_or_ne(name) || repr_of(c, recv).kind == RK_BOXED) return 0;
+  if (!ty_is_int_or_float(rt) && rt != TY_BIGINT) return 0;
+  Repr ar = repr_of(c, argv[0]);
+  if (ar.as_ty != TY_NIL && ar.kind != RK_BOXED && !ar.may_nil && !repr_has_opt(c, argv[0])) return 0;
+  if (!prim_reopened_eq(c, TY_NIL, -1) || prim_reopened_eq(c, rt == TY_BIGINT ? TY_INT : rt, id) || cplan_user(c, id).mi >= 0)
+    return 0;
+  int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+  buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_eq_value(_t%d, _t%d, %d)%s; })", tb, boxed ? "" : "sp_poly_truthy(", ta, tb,
+             name[0] == '!', boxed ? "" : ")");
+  return 1;
+}
+
 /* The equality arms ahead of emit_call_compare_arms' own: a nil-aware
    Integer or Float ==, and the String identity arms (a nullable String's
    NULL, a call's shared String answer) */
 static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
+  if (emit_num_eq_nil_reopened(c, id, name, recv, argc, argv, rt, b)) return 1;
   if (emit_nil_aware_num_eq(c, id, name, recv, argc, argv, rt, b)) return 1;
   /* A nullable String's NULL is nil, whether held as text or a handle.
      The ordinary String arms assume a String even against nil or a box. */
@@ -1070,8 +1088,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       return 1;
     }
-    /* nil <=> nil is 0; nil <=> anything-else is nil (#2383) */
-    if (lrt == TY_NIL) {
+    /* nil <=> nil is 0; nil <=> anything-else is nil (#2383), unless the program gives NilClass its own */
+    if (lrt == TY_NIL && cplan_core_method(c, id, CORE_NILCLASS, name) < 0) {
       oint_unwrap_open(c, id, TY_INT, b);
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), (void)("); emit_boxed(c, argv[0], b);

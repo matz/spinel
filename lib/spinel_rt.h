@@ -4896,6 +4896,13 @@ static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f == b.v.f;
   return sp_poly_rb_equal(a, b);
 }
+/* Set where the program's NilClass#== is defined, as the program runs: a number compared with nil asks it from
+   there on (num_equal). The generated unit's, as sp_cmp_builtin_open is. */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_num_nil_eq;
+#else
+sp_bool sp_num_nil_eq = 0;
+#endif
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
    whatever it returns (Ruby's == may answer any object). An explicit
    != supplies its own answer, otherwise negate the truthiness of ==. */
@@ -4929,6 +4936,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
     }
     sp_RbVal r = sp_user_binop_hook("==", ua, b, &h);
     if (h) return ne ? sp_box_bool(!sp_poly_truthy(r)) : r;
+  }
+  if (SP_UNLIKELY(sp_num_nil_eq) && sp_user_binop_hook && b.tag == SP_TAG_NIL && sp_poly_tower_p(a)) {
+    sp_RbVal pn = b; pn.cls_id = SP_PRIM_CID_NIL;
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("==", pn, a, &h);
+    if (h) return sp_box_bool(sp_poly_truthy(r) != (ne != 0));
   }
   return sp_box_bool(sp_poly_eq(a, b) != (ne != 0));
 }

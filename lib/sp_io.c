@@ -676,12 +676,14 @@ static int sp_io_retire(sp_File *f) {
 }
 /* Drop a use. The last one out of a closed handle releases the FILE and
    answers fclose's result; errno is the caller's to keep. */
-static int sp_io_unuse(sp_File *f) {
-  if (SP_ATOMIC_SUB_FETCH(&f->uses, 1, __ATOMIC_ACQ_REL) != SP_IO_CLOSING) return 0;
+static int sp_io_retired(sp_File *f) {
   int r = sp_io_retire(f);
   /* only now may #reopen give the handle a new stream (sp_File_reopen) */
   SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
   return r;
+}
+static int sp_io_unuse(sp_File *f) {
+  return SP_ATOMIC_SUB_FETCH(&f->uses, 1, __ATOMIC_ACQ_REL) == SP_IO_CLOSING ? sp_io_retired(f) : 0;
 }
 
 /* A use of the handle's stream for a caller outside this file (a spawn's flush,
@@ -689,6 +691,23 @@ static int sp_io_unuse(sp_File *f) {
    sp_io_release drops it, and releases the FILE if a close came meanwhile. */
 FILE *sp_io_hold(sp_File *f) { return f ? sp_io_try_use(f) : NULL; }
 void sp_io_release(sp_File *f) { sp_io_unuse(f); }
+#ifdef SP_THREADS
+/* (declared in sp_io.h, with what the runtime without threads has for them) */
+FILE *sp_io_enter(sp_File *f) {
+  unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+  if (SP_UNLIKELY(u & (SP_IO_CLOSING | SP_IO_REOPENING)) ||
+      SP_UNLIKELY(!SP_ATOMIC_CAS(&f->uses, &u, u + 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))) return sp_io_use(f);
+  return SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+}
+void sp_io_leave(sp_File *f) {
+  /* (sp_io_unuse, with errno looked up for the release of the FILE alone) */
+  if (SP_UNLIKELY(SP_ATOMIC_SUB_FETCH(&f->uses, 1, __ATOMIC_ACQ_REL) == SP_IO_CLOSING)) {
+    int e = errno;
+    sp_io_retired(f);
+    errno = e;
+  }
+}
+#endif
 
 int sp_io_readiness_fd(sp_File *f, int *buffered) {
   FILE *fp = sp_io_use(f);
@@ -1747,19 +1766,17 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) { return sp_soc
    park (sp_io_write_parks) keeps sp_sock_write, which already writes
    straight to the descriptor. */
 static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
-  int fd = fileno(f->fp);
+  FILE *fp = sp_io_enter(f);
+  int fd = fileno(fp);
   size_t off = 0;
   /* Flush whatever stdio still holds: a previous buffered write would
      otherwise land after this direct write and reorder the bytes. A
      flush failure is the same error path as a write failure. */
-  if (fflush(f->fp) != 0) sp_file_raise_errno("write", "file");
-  while (off < n) {
+  int bad = fflush(fp) != 0;
+  while (!bad && off < n) {
     ssize_t put = write(fd, s + off, n - off);
-    if (put < 0) {
-      if (errno == EINTR) continue;
-      sp_file_raise_errno("write", "file");
-    }
-    off += (size_t)put;
+    if (put >= 0) off += (size_t)put;
+    else bad = errno != EINTR;
   }
   /* Sync the FILE* position with the descriptor: the raw write loop moved
      the descriptor past where stdio thinks it is, and a zero-length write
@@ -1770,8 +1787,10 @@ static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
      raw write did not move, and moved the descriptor back to it, so the
      next syswrite overwrote this one. A descriptor with no offset (a pipe,
      a terminal) has none to share, where the relative seek raised ESPIPE. */
-  off_t pos = lseek(fd, 0, SEEK_CUR);
-  if (pos >= 0 && fseeko(f->fp, pos, SEEK_SET) != 0) sp_file_raise_errno("write", "file");
+  off_t pos = bad ? -1 : lseek(fd, 0, SEEK_CUR);
+  if (pos >= 0 && fseeko(fp, pos, SEEK_SET) != 0) bad = 1;
+  sp_io_leave(f);
+  if (bad) sp_file_raise_errno("write", "file");
   return (sp_int)n;
 }
 
@@ -1867,7 +1886,8 @@ static int sp_io_write_parks(sp_File *f) {
    first: the formatting of the message can touch it. */
 static void sp_io_write_stopped(sp_File *f) {SP_GC_ROOT(f);
   int e = errno;
-  clearerr(f->fp);   /* whatever stopped it, the flag goes before any retry */
+  FILE *fp = sp_io_try_use(f);
+  if (fp) { clearerr(fp); sp_io_unuse(f); }   /* whatever stopped it, the flag goes before any retry */
   if (!e || e == EAGAIN || e == EWOULDBLOCK || e == EINTR) return;
   errno = e;
   sp_file_raise_errno("write", f->path && f->path[0] ? f->path : "pipe");
@@ -1876,7 +1896,8 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
   /* the raw loop is what fwrite would do on an unbuffered stream, and it can
      park between attempts. Every other handle keeps stdio. */
   if (sp_io_write_parks(f)) return sp_sock_write(f, s, n);
-  size_t put = fwrite(s, 1, n, f->fp);
+  size_t put = fwrite(s, 1, n, sp_io_enter(f));
+  sp_io_leave(f);
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
 }
@@ -1944,23 +1965,27 @@ sp_int sp_File_syswrite_poly(sp_File *f, sp_RbVal v) {
 }
 
 sp_bool sp_File_tty_p(sp_File *f) {
-  SP_IO_OPEN(f);
-  return isatty(fileno(f->fp)) ? 1 : 0;
+  int r = isatty(sp_io_fd_use(f));
+  sp_io_fd_unuse(f);
+  return r ? 1 : 0;
 }
 
 sp_int sp_File_fileno(sp_File *f) {
   SP_IO_OPEN(f);
   if (f->fno_plus1) return (sp_int)(f->fno_plus1 - 1);
-  return (sp_int)fileno(f->fp);
+  int fd = sp_io_fd_use(f);
+  sp_io_fd_unuse(f);
+  return (sp_int)fd;
 }
 
 /* IO#winsize -> [rows, cols]. Queries the terminal; an open non-tty
    (pipe/file) has no size and raises the ioctl's Errno (ENOTTY), as CRuby's
    io/console does. A closed handle is the macro's IOError, as everywhere. */
 sp_IntArray *sp_File_winsize(sp_File *f) {
-  SP_IO_OPEN(f);
   struct winsize ws;
-  if (ioctl(fileno(f->fp), TIOCGWINSZ, &ws) != 0) {
+  int r = ioctl(sp_io_fd_use(f), TIOCGWINSZ, &ws);
+  sp_io_fd_unuse(f);
+  if (r != 0) {
     int e = errno;
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
@@ -2083,7 +2108,9 @@ sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size) {
     ws.ws_ypixel = (unsigned short)v[3];
   }
 #ifdef TIOCSWINSZ
-  if (ioctl(fileno(f->fp), TIOCSWINSZ, &ws) != 0) {
+  int r = ioctl(sp_io_fd_use(f), TIOCSWINSZ, &ws);
+  sp_io_fd_unuse(f);
+  if (r != 0) {
     int e = errno;
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
@@ -6985,7 +7012,9 @@ sp_int sp_File_flush(sp_File *f) {
   /* a flush that fails raises as the write would (EPIPE: the pipe's reader
      is gone), as CRuby's IO#flush does; a handle open for reading alone
      has nothing to flush and answers EBADF on some libcs */
-  if (fflush(f->fp) != 0 && errno != EBADF) sp_io_write_stopped(f);
+  int r = fflush(sp_io_enter(f));
+  sp_io_leave(f);
+  if (r != 0 && errno != EBADF) sp_io_write_stopped(f);
   return 0;
 }
 
@@ -7079,11 +7108,6 @@ SP_NORETURN void sp_io_raise_read_error(sp_File *f, int e, int fillbuf) {SP_GC_R
   else if (f->path) msg = sp_sprintf("%s @ io_fread - %s", strerror(e), f->path);
   else msg = sp_sprintf("%s", strerror(e));
   sp_raise_cls(sp_errno_class_name(e), msg);
-}
-
-void sp_io_check_ferror(sp_File *f, int fillbuf) {
-  int e = sp_io_read_errno(f);
-  if (e) sp_io_raise_read_error(f, e, fillbuf);
 }
 
 static SP_NORETURN void sp_io_raise_write(sp_File *f, int e) {
@@ -7528,15 +7552,17 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      the stream would reach the pipe after them. So does a handle whose
      descriptor is O_NONBLOCK (cached in wnb_gen, read via sp_io_wnb_is_nb),
      where a flush of a full pipe fails with EAGAIN. */
-  fflush(f->fp);
-  if (f->fp != sp_io_closed_sentinel()) {
+  FILE *fp = sp_io_enter(f);
+  fflush(fp);
+  if (fp != sp_io_closed_sentinel()) {
     /* FreeBSD's setvbuf drops what a read had buffered without seeking
        back, so a seekable stream holding such bytes is put back at its
        logical offset */
-    off_t pos = !f->own_buf && sp_io_pending(f) > 0 ? ftello(f->fp) : -1;
-    setvbuf(f->fp, NULL, (on || f->wown || sp_io_wnb_is_nb(f) || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
-    if (pos >= 0) fseeko(f->fp, pos, SEEK_SET);
+    off_t pos = !f->own_buf && sp_io_pending(f) > 0 ? ftello(fp) : -1;
+    setvbuf(fp, NULL, (on || f->wown || sp_io_wnb_is_nb(f) || isatty(fileno(fp))) ? _IONBF : _IOFBF, 0);
+    if (pos >= 0) fseeko(fp, pos, SEEK_SET);
   }
+  sp_io_leave(f);
   sp_io_stdout_raw_note(f);
   return on;
 }
@@ -7587,7 +7613,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
-  fflush(f->fp);
+  fflush(sp_io_enter(f));
+  sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
   /* and the other's side, as CRuby's reopen takes its mode: STDIN moved
      onto a file open for writing writes to it. A socket's stream reads and
@@ -7617,8 +7644,11 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
     { int fdf = fcntl(take, F_GETFD); if (fdf >= 0) fcntl(take, F_SETFD, fdf | FD_CLOEXEC); }
     sp_io_stream_reside(f, "/dev/null", sp_io_fdopen_mode(nfl), take, take, opath);
   } else {
-    int r = dup2(fileno(ofp), fileno(f->fp)), e = errno;
+    FILE *fp = sp_io_try_use(f);
+    int r = fp ? dup2(fileno(ofp), fileno(fp)) : -1, e = errno;
+    if (fp) sp_io_unuse(f);
     sp_io_release(other);
+    if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     if (r < 0) { errno = e; sp_file_raise_errno("reopen", opath); }
   }
   sp_io_stdout_rebuffer(f, was_tty);
@@ -7640,15 +7670,17 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
      buffered write past the room would lose bytes on EAGAIN in stdio, so a
      write parks (sp_io_write_parks), and the stream is unbuffered */
   {
+    int fd = sp_io_fd_use(f);
 #ifdef SP_THREADS
     int stripe = sp_io_nb_rdlock();
 #endif
     unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
-    int fl = fcntl(fileno(f->fp), F_GETFL);
+    int fl = fcntl(fd, F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK)) SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
 #ifdef SP_THREADS
     sp_io_nb_rdunlock(stripe);
 #endif
+    sp_io_fd_unuse(f);
   }
   sp_io_stdout_raw_note(f);
   { int osync = other->is_sock || other->sync_on;
@@ -7657,7 +7689,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* a thread parked on the number waits on the old file, which the event
      set holds, not the number: readied now (sp_sched_ev_forget), it writes
      to the new one, as #reopen(path) does */
-  sp_sched_ev_forget(fileno(f->fp));
+  sp_sched_ev_forget(sp_io_fd_use(f));
+  sp_io_fd_unuse(f);
   /* the other's Strings, which it may not outlive: a standard stream
      keeps them with no scan to mark them (sp_io_mark_static_stream) */
   sp_io_static_stream_rooted(f);
@@ -7698,20 +7731,24 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
      stream fails with EBADF, whatever the descriptor's own mode. The flush
      comes first: NetBSD's ftello flushes too, and the failed write it made
      left the fflush after it nothing to fail on. */
-  if (fflush(f->fp) != 0 && f->mode && strpbrk(f->mode, "wa+"))
+  FILE *fp = sp_io_enter(f);
+  if (fflush(fp) != 0 && f->mode && strpbrk(f->mode, "wa+")) {
+    sp_io_leave(f);
     sp_file_raise_errno("rb_sys_fail_on_write", f->path ? f->path : "");
-  off_t pos = ftello(f->fp);
+  }
+  off_t pos = ftello(fp);
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
   /* BSD stdio's fflush leaves a read stream's read-ahead in place: give it
      back to the descriptor by hand */
-  if (pos >= 0 && lseek(fileno(f->fp), 0, SEEK_CUR) != pos) {
-    fpurge(f->fp);
-    lseek(fileno(f->fp), pos, SEEK_SET);
+  if (pos >= 0 && lseek(fileno(fp), 0, SEEK_CUR) != pos) {
+    fpurge(fp);
+    lseek(fileno(fp), pos, SEEK_SET);
   }
 #else
   (void)pos;
 #endif
-  int d = dup(fileno(f->fp));
+  int d = dup(fileno(fp));
+  sp_io_leave(f);
   if (d < 0) sp_file_raise_errno("dup", f->path ? f->path : "");
   { int fdf = fcntl(d, F_GETFD); if (fdf >= 0) fcntl(d, F_SETFD, fdf | FD_CLOEXEC); }
   sp_File *g = sp_io_fdopen_ex(d, sp_io_fd_mode(d), 1); SP_GC_ROOT(g);
@@ -7753,16 +7790,15 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
 }
 /* IO#close_on_exec? / #close_on_exec= via the FD_CLOEXEC descriptor flag. */
 sp_bool sp_File_close_on_exec_p(sp_File *f) {
-  SP_IO_OPEN(f);
-  int fl = fcntl(fileno(f->fp), F_GETFD);
+  int fl = fcntl(sp_io_fd_use(f), F_GETFD);
+  sp_io_fd_unuse(f);
   return fl >= 0 && (fl & FD_CLOEXEC) != 0;
 }
 void sp_File_set_close_on_exec(sp_File *f, sp_bool on) {
-  SP_IO_OPEN(f);
-  int fd = fileno(f->fp);
+  int fd = sp_io_fd_use(f);
   int fl = fcntl(fd, F_GETFD);
-  if (fl < 0) return;
-  fcntl(fd, F_SETFD, on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC));
+  if (fl >= 0) fcntl(fd, F_SETFD, on ? (fl | FD_CLOEXEC) : (fl & ~FD_CLOEXEC));
+  sp_io_fd_unuse(f);
 }
 /* IO#fcntl(cmd, arg=0): the raw descriptor command. */
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
@@ -7777,7 +7813,9 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
   int so = 0, set = cmd == F_SETFL && (arg & O_NONBLOCK), clear = cmd == F_SETFL && !(arg & O_NONBLOCK);
   if (set || clear) {
     struct stat a, b;
-    so = fstat(fileno(f->fp), &a) == 0 && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    int same = fstat(sp_io_fd_use(f), &a) == 0;
+    sp_io_fd_unuse(f);
+    so = same && fstat(fileno(stdout), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
   }
 #if defined(__linux__)
   if (so && set && __fpending(stdout)) sp_io_wait_writable(sp_io_stdout());
@@ -7789,8 +7827,9 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
      of a handle that shares it (sp_io_nb_begin to sp_io_nb_end): cleared
      between that call's set and its read(2) or write(2), the flag left it
      blocked, and the other end's reader could be that same thread */
+  int fd = sp_io_fd_use(f);
   if (cmd == F_SETFL) sp_io_nb_lock();
-  int r = fcntl(fileno(f->fp), (int)cmd, (long)arg);
+  int r = fcntl(fd, (int)cmd, (long)arg);
   int fe = errno;
   unsigned int clear_gen = 0;
   if (clear && r >= 0) {
@@ -7799,6 +7838,7 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
     SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(clear_gen, 2), __ATOMIC_RELEASE);
   }
   if (cmd == F_SETFL) sp_io_nb_unlock();
+  sp_io_fd_unuse(f);
   errno = fe;
   if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
 #if defined(__APPLE__)
@@ -7824,8 +7864,10 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off) {
   SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
   SP_IO_OPEN(f);
-  fflush(f->fp);
-  ssize_t put = pwrite(fileno(f->fp), s ? s : "", n, (off_t)off);
+  FILE *fp = sp_io_enter(f);
+  fflush(fp);
+  ssize_t put = pwrite(fileno(fp), s ? s : "", n, (off_t)off);
+  sp_io_leave(f);
   if (put < 0) sp_file_raise_errno("pwrite", f->path ? f->path : "");
   return (sp_int)put;
 }
@@ -7845,7 +7887,6 @@ sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off) {
 void sp_File_advise(sp_File *f, const char *kind, sp_int off, sp_int len) {
   SP_IO_OPEN(f);
 #ifdef POSIX_FADV_NORMAL
-  int fd = fileno(f->fp);
   int a = POSIX_FADV_NORMAL;
   if (!kind) return;
   if (!strcmp(kind, "sequential")) a = POSIX_FADV_SEQUENTIAL;
@@ -7853,7 +7894,8 @@ void sp_File_advise(sp_File *f, const char *kind, sp_int off, sp_int len) {
   else if (!strcmp(kind, "willneed")) a = POSIX_FADV_WILLNEED;
   else if (!strcmp(kind, "dontneed")) a = POSIX_FADV_DONTNEED;
   else if (!strcmp(kind, "noreuse")) a = POSIX_FADV_NOREUSE;
-  posix_fadvise(fd, (off_t)off, (off_t)len, a);
+  posix_fadvise(sp_io_fd_use(f), (off_t)off, (off_t)len, a);
+  sp_io_fd_unuse(f);
 #else
   (void)kind; (void)off; (void)len;
 #endif
@@ -7955,14 +7997,19 @@ static void sp_io_stdout_rebuffer(sp_File *f, int was_tty) {
    the old file is dropped (BSD stdio's fflush leaves it in place), and the
    end of file or the offset it saw on it is forgotten (rewind). */
 static int sp_io_stream_take_fd(sp_File *f, int fd) {
-  int n = fileno(f->fp);
-  int was_tty = f->fp == stdout && isatty(n);
+  FILE *fp = sp_io_try_use(f);
+  if (!fp) {
+    close(fd);
+    sp_raise_cls("IOError", "stream closed in another thread");
+  }
+  int n = fileno(fp);
+  int was_tty = fp == stdout && isatty(n);
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-  fpurge(f->fp);
+  fpurge(fp);
 #elif !defined(_WIN32)
-  __fpurge(f->fp);
+  __fpurge(fp);
 #endif
-  if (dup2(fd, n) < 0) return -1;
+  if (dup2(fd, n) < 0) { sp_io_fd_unuse(f); return -1; }
   /* close-on-exec as the open gave it, which dup2 does not carry over; a
      standard stream stays inherited, as CRuby's rb_cloexec_dup2 leaves it */
   if (n > 2) fcntl(n, F_SETFD, FD_CLOEXEC);
@@ -7970,7 +8017,8 @@ static int sp_io_stream_take_fd(sp_File *f, int fd) {
      file or offset of the old one (BSD stdio keeps the offset of a seekable
      stream in the FILE, and a read to the end measures against it); a
      stream on a FIFO or a terminal cannot seek, and loses nothing by it */
-  rewind(f->fp);
+  rewind(fp);
+  sp_io_unuse(f);
   sp_io_stdout_rebuffer(f, was_tty);
   /* a reader parked on the number waits on the old file, which the event
      set holds, not the number: readied now (sp_sched_ev_forget), it reads
@@ -7990,8 +8038,13 @@ static int sp_io_stream_take_fd(sp_File *f, int fd) {
    so the handle is closed from there, with the sentinel a close leaves
    (sp_io_retire) */
 static FILE *sp_io_stream_reside(sp_File *f, const char *path, const char *sm, int fd, int take, const char *what) {
-  int n = fileno(f->fp);
-  sp_sched_ev_forget(n);
+  int n = -1;
+  FILE *fp = sp_io_try_use(f);   /* (NULL for a close that has begun: the wait below raises) */
+  if (fp) {
+    n = fileno(fp);
+    sp_io_unuse(f);
+    sp_sched_ev_forget(n);
+  }
   /* freopen frees the stream when its own open fails, so no other thread
      may be using it meanwhile (a spawn's flush holds it outside the world,
      sp_io_hold): the reopen waits for the uses held to end, then holds
@@ -8095,7 +8148,10 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      opened: a reopen onto the file's own path truncates after it, as
      CRuby's does, which flushes first */
   int open_stream = (!f->closed || std_closed) && f->fp;
-  if (open_stream) fflush(f->fp);
+  if (open_stream) {
+    fflush(sp_io_enter(f));
+    sp_io_leave(f);
+  }
   /* the file is opened first, as CRuby's rb_io_reopen opens before it
      moves the descriptor: a path that cannot be opened raises and leaves
      the handle as it was (freopen closes the stream when its own open

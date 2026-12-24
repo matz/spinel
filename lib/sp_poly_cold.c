@@ -10802,11 +10802,13 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
     /* ["AF_UNIX", path], the path empty for an unnamed end */
     extern int sp_net_unix_path(int fd, int peer, char *buf, int cap);
     char path[256];
-    if (sp_net_unix_path(fileno(f->fp), peer, path, (int)sizeof path) != 0) {
-      /* a server's peeraddr: ENOTCONN, naming this end's path as CRuby does */
-      int e = errno;
+    int fd = sp_io_fd_use(f);
+    int bad = sp_net_unix_path(fd, peer, path, (int)sizeof path) != 0, e = errno;
+    /* a server's peeraddr: ENOTCONN, naming this end's path as CRuby does */
+    if (bad) sp_net_unix_path(fd, 0, path, (int)sizeof path);
+    sp_io_fd_unuse(f);
+    if (bad) {
       const char *sys = peer ? "getpeername(2)" : "getsockname(2)";
-      sp_net_unix_path(fileno(f->fp), 0, path, (int)sizeof path);
       sp_raise_cls(sp_errno_class_name(e),
                    path[0] ? sp_sprintf("%s - %s for %s", strerror(e), sys, path)
                            : sp_sprintf("%s - %s", strerror(e), sys));
@@ -10816,7 +10818,8 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
     return a;
   }
   char ip[64], host[1025];
-  int port = sp_net_sock_ip(fileno(f->fp), peer, ip, (int)sizeof ip);
+  int port = sp_net_sock_ip(sp_io_fd_use(f), peer, ip, (int)sizeof ip);
+  sp_io_fd_unuse(f);
   if (port < 0) { ip[0] = '\0'; port = 0; }
   const char *fam = strchr(ip, ':') ? "AF_INET6" : "AF_INET";
   sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", fam)));
@@ -10824,7 +10827,12 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
   const char *ips = sp_sprintf("%s", ip);
   SP_GC_ROOT_STR(ips);
   if (rl < 0) rl = f->rev_lookup;
-  if (rl && port > 0 && sp_net_sock_host(fileno(f->fp), peer, host, (int)sizeof host) == 0)
+  int named = 0;
+  if (rl && port > 0) {
+    named = sp_net_sock_host(sp_io_fd_use(f), peer, host, (int)sizeof host) == 0;
+    sp_io_fd_unuse(f);
+  }
+  if (named)
     sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", host)));
   else sp_PolyArray_push(a, sp_box_str_new(ips));
   sp_PolyArray_push(a, sp_box_str_new(ips));
@@ -13909,7 +13917,7 @@ const char *sp_File_read(sp_File *f) {
      This is the one read whose answer depends on the mode -- read(n), pread
      and readpartial are BINARY whatever the handle was opened as. */
   int e = 0;
-  const char *r = (f->own_buf || f->park == 2) ? sp_slurp_stream_parked(f) : sp_slurp_stream_err(f->fp, &e);
+  const char *r = (f->own_buf || f->park == 2) ? sp_slurp_stream_parked(f) : sp_slurp_file_err(f, 0, &e);
   if (e) { errno = e; sp_file_raise_errno("io_fread", f->path); }
   if (r && sp_File_reads_binary(f)) sp_str_mark_binary((char *)r);
   return r;

@@ -227,7 +227,6 @@ size_t sp_io_rbuf_take(sp_File *f, void *buf, size_t n);
    and returns its errno, 0 for none or a transient one. */
 int sp_io_read_errno(sp_File *f);
 SP_NORETURN void sp_io_raise_read_error(sp_File *f, int e, int fillbuf);
-void sp_io_check_ferror(sp_File *f, int fillbuf);
 /* An error flag a write or an earlier read left on the stream is cleared
    before a stdio read, so the flag after the read is that read's own. So is
    its end-of-file flag: a read that found no byte (a file read to its end
@@ -238,6 +237,20 @@ void sp_io_check_ferror(sp_File *f, int fillbuf);
 static inline void sp_io_clear_stale(FILE *fp) {
   if (ferror(fp) || feof(fp)) clearerr(fp);
 }
+/* The stream of a handle, for one stdio or descriptor call that a #close on
+   another thread could free it under: a use of the handle (sp_io_use), which
+   raises IOError once a close has begun. The caller reads the call's error,
+   drops the use, which keeps errno, and raises after it. The runtime without
+   threads takes no use: no other thread runs during the call, and the raise
+   of a signal can leave the call (SP_SIG_BLOCKING) with the use still
+   counted. */
+#ifdef SP_THREADS
+FILE *sp_io_enter(sp_File *f);
+void sp_io_leave(sp_File *f);
+#else
+static inline FILE *sp_io_enter(sp_File *f) { return f->fp; }
+static inline void sp_io_leave(sp_File *f) { (void)f; }
+#endif
 /* Readers of an IO handle's stream call these instead of stdio: each is the
    stdio call of the same name on the handle's FILE, or, for a handle with
    own_buf, the same answer from rbuf. A read of more bytes than
@@ -245,14 +258,18 @@ static inline void sp_io_clear_stale(FILE *fp) {
    into a String holds it rooted (SP_GC_ROOT_STR) across the read. */
 static inline int sp_io_getc(sp_File *f) {
   if (f->own_buf) return sp_io_rbuf_getc(f);
-  sp_io_clear_stale(f->fp);
-  int c = SP_SIG_BLOCKING(fgetc(f->fp));
-  if (c == EOF) sp_io_check_ferror(f, 1);
+  FILE *fp = sp_io_enter(f);
+  sp_io_clear_stale(fp);
+  int c = SP_SIG_BLOCKING(fgetc(fp));
+  int e = c == EOF ? sp_io_read_errno(f) : 0;
+  sp_io_leave(f);
+  if (e) sp_io_raise_read_error(f, e, 1);
   return c;
 }
 static inline void sp_io_ungetc(sp_File *f, int c) {
-  if (f->own_buf) sp_io_rbuf_ungetc(f, c);
-  else ungetc(c, f->fp);
+  if (f->own_buf) { sp_io_rbuf_ungetc(f, c); return; }
+  ungetc(c, sp_io_enter(f));
+  sp_io_leave(f);
 }
 /* sp_io_fread's read with its error in *err, for a caller that holds a use
    of the handle (sp_io_use) and releases it before the raise */
@@ -266,15 +283,20 @@ static inline size_t sp_io_fread_err(sp_File *f, void *buf, size_t n, int *err) 
 }
 static inline size_t sp_io_fread(sp_File *f, void *buf, size_t n) {
   int e;
+  if (f->own_buf) return sp_io_rbuf_read(f, buf, n);
+  (void)sp_io_enter(f);
   size_t got = sp_io_fread_err(f, buf, n, &e);
+  sp_io_leave(f);
   if (e) sp_io_raise_read_error(f, e, 0);
   return got;
 }
 static inline ssize_t sp_io_getdelim(sp_File *f, char **buf, size_t *cap, int delim) {
-  sp_io_clear_stale(f->fp);
-  ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, f->fp));
+  FILE *fp = sp_io_enter(f);
+  sp_io_clear_stale(fp);
+  ssize_t got = SP_SIG_BLOCKING(getdelim(buf, cap, delim, fp));
   /* glibc returns a partial line with the error set */
   int e = sp_io_read_errno(f);
+  sp_io_leave(f);
   if (e) {   /* the raise does not come back to free the caller's buffer */
     free(*buf); *buf = NULL; *cap = 0;
     sp_io_raise_read_error(f, e, 1);
@@ -287,23 +309,27 @@ static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
 }
 /* Up to n of the bytes the handle already holds (sp_io_pending), never a
    read: another thread may have taken some of them since they were
-   counted, so the answer can be smaller, even 0. */
+   counted, so the answer can be smaller, even 0. The caller holds a use. */
 static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
   if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
   return SP_SIG_BLOCKING(fread(buf, 1, n, f->fp));
 }
 static inline char *sp_io_fgets(sp_File *f, char *buf, int size) {
   if (f->own_buf) return sp_io_rbuf_fgets(f, buf, size);
-  sp_io_clear_stale(f->fp);
-  char *r = SP_SIG_BLOCKING(fgets(buf, size, f->fp));
-  if (!r) sp_io_check_ferror(f, 1);
+  FILE *fp = sp_io_enter(f);
+  sp_io_clear_stale(fp);
+  char *r = SP_SIG_BLOCKING(fgets(buf, size, fp));
+  int e = r ? 0 : sp_io_read_errno(f);
+  sp_io_leave(f);
+  if (e) sp_io_raise_read_error(f, e, 1);
   return r;
 }
 /* Bytes stdio has already buffered for this stream. They are readable without
    a read(2), so a drain of exactly this many cannot block -- which is what
    lets a slurp fill from a pipe without ever sitting in the kernel. For a
    handle with own_buf, the bytes rbuf holds: read without its lock, so a
-   hint another reader can make stale, never a count to copy. */
+   hint another reader can make stale, never a count to copy. For another
+   handle the caller holds a use of it. */
 static inline size_t sp_io_pending(sp_File *f) {
   if (f->own_buf) {
     size_t len = SP_ATOMIC_LOAD(&f->rlen, __ATOMIC_RELAXED), pos = SP_ATOMIC_LOAD(&f->rpos, __ATOMIC_RELAXED);

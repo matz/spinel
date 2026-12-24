@@ -4155,14 +4155,15 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   static const char *const filem_t[] = { "atime", "birthtime", "chmod", "chown",
     "ctime", "lstat", "mtime", NULL };
   static const char *const filem_b[] = { NULL };
-  static const char *const basicm[] = { "do_not_reverse_lookup", "do_not_reverse_lookup=", NULL };
+  static const char *const basicm[] = { "do_not_reverse_lookup", "do_not_reverse_lookup=",
+    "recvmsg", "recvmsg_nonblock", "sendmsg", "sendmsg_nonblock", NULL };
   static const char *const basicm_t[] = { "getpeername", "getsockname", "getsockopt", "local_address", "recv",
     "recv_nonblock", "remote_address", "setsockopt", "shutdown", NULL };
   static const char *const basicm_b[] = { NULL };
   static const char *const ipm[] = { "addr", "peeraddr", NULL };
   static const char *const ipm_t[] = { "recvfrom", NULL };
   static const char *const ipm_b[] = { NULL };
-  static const char *const udpm[] = { NULL };
+  static const char *const udpm[] = { "recvfrom_nonblock", NULL };
   static const char *const udpm_t[] = { "bind", "connect", NULL };
   static const char *const udpm_b[] = { NULL };
   static const char *const unixm[] = { "addr", "peeraddr", NULL };
@@ -4172,7 +4173,7 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   static const char *const serverm_t[] = { "accept", "accept_nonblock", "listen",
     NULL };
   static const char *const serverm_b[] = { NULL };
-  static const char *const socketm[] = { NULL };
+  static const char *const socketm[] = { "recvfrom_nonblock", NULL };
   static const char *const socketm_t[] = { "accept", "accept_nonblock",
     "connect_nonblock", "listen", "recvfrom", NULL };
   static const char *const socketm_b[] = { NULL };
@@ -19520,6 +19521,76 @@ sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
     return NULL;
   }
   return out ? out : sp_String_new_shared(bytes);
+}
+
+/* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's
+   among them) and its `exception:` value: converted in the order CRuby
+   converts them, the flags ahead of the length */
+sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_sock_recvfrom_nb_require(f);
+  sp_arity_check(a->len, 1, 3, NULL);
+  sp_int flags = a->len > 1 ? sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 1))) : 0;
+  sp_int len = sp_int_to_cint(sp_poly_arg_int_chk(sp_PolyArray_get(a, 0)));
+  sp_RbVal buffer = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
+  sp_String *out = sp_poly_nil_p(buffer) ? NULL : sp_poly_arg_str_handle(buffer);
+  return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
+}
+
+/* recvmsg(maxmesglen = nil, flags = 0, maxcontrollen = nil, scm_rights:) with
+   its positional arguments in `a`; m is the method's name. scm_rights: true
+   asks for IO objects of the descriptors passed, which only a
+   Socket::AncillaryData could carry: refused rather than ignored. */
+static sp_RbVal sp_sock_recvmsg_list(sp_File *f, sp_PolyArray *a, sp_RbVal rights, const char *m,
+                                     sp_bool nonblock, sp_bool exc, sp_bool *wait) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_sock_msg_require(f, m);
+  sp_arity_check(a->len, 0, 3, NULL);
+  sp_int len[2] = { -1, -1 };   /* nil: grown to fit */
+  for (int i = 0; i < 2; i++) {
+    sp_RbVal v = a->len > 2 * i ? sp_PolyArray_get(a, 2 * i) : sp_box_nil();
+    if (sp_poly_nil_p(v)) continue;
+    len[i] = sp_poly_arg_int_chk(v);
+    if (len[i] < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
+  }
+  sp_int flags = a->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(a, 1)) : 0;
+  if (sp_poly_truthy(rights))
+    sp_raise_cls("NotImplementedError", sp_sprintf("%s(scm_rights: true) needs Socket::AncillaryData", m));
+  return sp_sock_recvmsg(f, len[0], flags, len[1], nonblock, exc, wait);
+}
+sp_RbVal sp_sock_recvmsg_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights) {
+  sp_bool wait;
+  return sp_sock_recvmsg_list(f, a, rights, SPL("recvmsg"), 0, 1, &wait);
+}
+sp_RbVal sp_sock_recvmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights, sp_RbVal exc, sp_bool *wait) {
+  return sp_sock_recvmsg_list(f, a, rights, SPL("recvmsg_nonblock"), 1, sp_nonblock_exc(exc, 0), wait);
+}
+/* sendmsg(mesg, flags = 0, dest_sockaddr = nil, *controls), the destination
+   an Addrinfo or a packed String. Controls are refused rather than left out
+   of the message. */
+static sp_int sp_sock_sendmsg_list(sp_File *f, sp_PolyArray *a, const char *m,
+                                   sp_bool nonblock, sp_bool exc, sp_bool *wait) {
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  sp_sock_msg_require(f, m);
+  sp_arity_check(a->len, 1, -1, NULL);
+  const char *data = sp_poly_arg_str_chk(sp_PolyArray_get(a, 0));
+  SP_GC_ROOT_STR(data);
+  if (a->len > 3)
+    sp_raise_cls("NotImplementedError", sp_sprintf("%s with control data needs Socket::AncillaryData", m));
+  sp_RbVal fv = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_nil();
+  sp_int flags = sp_poly_nil_p(fv) ? 0 : sp_poly_arg_int_chk(fv);
+  sp_RbVal dv = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
+  const char *sa = NULL;
+  if (dv.tag == SP_TAG_OBJ && dv.cls_id == SP_BUILTIN_ADDRINFO) sa = sp_addrinfo_to_sockaddr((sp_Addrinfo *)dv.v.p);
+  else if (!sp_poly_nil_p(dv)) sa = sp_poly_arg_str_chk(dv);
+  return sp_sock_sendmsg(f, data, flags, sa, nonblock, exc, wait);
+}
+sp_int sp_sock_sendmsg_args(sp_File *f, sp_PolyArray *a) {
+  sp_bool wait;
+  return sp_sock_sendmsg_list(f, a, SPL("sendmsg"), 0, 1, &wait);
+}
+sp_int sp_sock_sendmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait) {
+  return sp_sock_sendmsg_list(f, a, SPL("sendmsg_nonblock"), 1, sp_nonblock_exc(exc, 0), wait);
 }
 
 sp_RbVal sp_poly_iter_walk(sp_RbVal v) {

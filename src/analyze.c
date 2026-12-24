@@ -44048,7 +44048,8 @@ static const char *const kwb_rows[][3] = {
   { "unpack1", "offset", "IntegerNode" }, { "clone", "freeze", "NilNode" },
   { "read_nonblock", "exception", "TrueNode" }, { "write_nonblock", "exception", "TrueNode" },
   { "recv_nonblock", "exception", "TrueNode" }, { "accept_nonblock", "exception", "TrueNode" },
-  { "connect_nonblock", "exception", "TrueNode" }, { NULL, NULL, NULL } };
+  { "connect_nonblock", "exception", "TrueNode" }, { "recvfrom_nonblock", "exception", "TrueNode" },
+  { "sendmsg_nonblock", "exception", "TrueNode" }, { "recvmsg", "scm_rights", "FalseNode" }, { NULL, NULL, NULL } };
 static int kwb_is(const char *a, const char *b) { return a && sp_streq(a, b); }
 static int kwb_row(const char *name) {
   for (int i = 0; name && kwb_rows[i][0]; i++) if (sp_streq(name, kwb_rows[i][0])) return i;
@@ -44425,7 +44426,8 @@ static int kwb_unknown_literal(NodeTable *nt, int row, int kh) {
   const char *m = kwb_rows[row][0];
   if (!kwb_is(m, "unpack") && !kwb_is(m, "unpack1") && !kwb_is(m, "lines") && !kwb_is(m, "clone") &&
       !kwb_is(m, "read_nonblock") && !kwb_is(m, "write_nonblock") && !kwb_is(m, "recv_nonblock") &&
-      !kwb_is(m, "accept_nonblock") && !kwb_is(m, "connect_nonblock")) return -1;
+      !kwb_is(m, "accept_nonblock") && !kwb_is(m, "connect_nonblock") &&
+      !kwb_is(m, "recvfrom_nonblock") && !kwb_is(m, "sendmsg_nonblock") && !kwb_is(m, "recvmsg")) return -1;
   int en = 0;
   const int *el = nt_arr(nt, kh, "elements", &en);
   if (en < 1) return -1;

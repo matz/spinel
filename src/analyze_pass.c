@@ -35704,6 +35704,10 @@ int infer_block_params(Compiler *c) {
               sp_streq(name, "reverse_each") ||
               sp_streq(name, "bsearch") ||
               sp_streq(name, "chunk_while") || sp_streq(name, "slice_when") ||
+              /* chunk and the slicers by a block: a round that still read the receiver as the Integer Array
+                 its first write makes left the param an Integer, and once a store past the end widened the
+                 receiver to a boxed value, the nil in the gap raised TypeError where it was bound */
+              sp_streq(name, "chunk") || sp_streq(name, "slice_before") || sp_streq(name, "slice_after") ||
               /* a Hash's own walks: a boxed receiver runs them on the
                  PolyPolyHash it is taken as (or dispatches them at run time)
                  and binds every key and value boxed. Left off, a param typed

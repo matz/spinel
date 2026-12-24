@@ -441,6 +441,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        receiver's included): its return form is the call's */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
       mi = cplan_reopen_target(c, cplan_user(c, node));
+    /* (a bare call in top-level code of a method a module main extends holds, `extend M; g(x)`) */
+    if (mi < 0 && !io_bi && r < 0 && comp_main_extend_defines(c, node, nm)) mi = comp_included_method_index(c, nm, node);
     /* a method whose return widened past the call's (a yielding method
        answering its block, typed per call site): the call's own analysis */
     if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);

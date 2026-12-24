@@ -1957,6 +1957,8 @@ int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */
 int poly_blockless_enum_name(const char *name);
+/* Is a block_given? or an iterator?, bare or on self, in the subtree at node (no nested def's or class's)? */
+int an_subtree_asks_block_given(const NodeTable *nt, int node);
 int poly_blockless_walk_enum_name(const char *name);
 
 /* True when node `id`'s value, held in an unboxed scalar slot, can be the

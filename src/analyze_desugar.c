@@ -4701,6 +4701,8 @@ static int fpi_has_block_given(const NodeTable *nt, int node) {
       if (fpi_has_block_given(nt, _ch)) return 1; }
   return 0;
 }
+/* See analyze.h. */
+int an_subtree_asks_block_given(const NodeTable *nt, int node) { return fpi_has_block_given(nt, node); }
 /* Does `ex` directly evaluate to a non-nil Proc/lambda? */
 static int fpi_is_proc_lit(const NodeTable *nt, int ex) {
   for (int d = 0; ex >= 0 && d < 8; d++) {
@@ -26727,6 +26729,13 @@ int desugar_enumerable_via_to_a(Compiler *c) {
         "((1..).step(n)) lists the whole sequence first, which never ends; write a finite range or take the "
         "elements first");
     TyKind rt = comp_ntype(c, recv);
+    int sub = 0;
+    /* an object of a Hash subclass is its Hash, but for a method or an each of the class's own (and a zip of nothing with a
+       block, whose member the Array's binds one level deeper) */
+    if (ty_is_object(rt) && !(sp_streq(nm, "zip") && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") >= 0) && comp_ary_is_hash(c, ty_object_class(rt)) && nt_kind(nt, recv) != NK_SelfNode &&
+        call_target(c, id, ty_object_class(rt), nm, 0, NULL) < 0 && call_target(c, id, ty_object_class(rt), "to_a", 0, NULL) < 0 &&
+        call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
+      sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
     /* a run grouping with a block over a Range reads the Range as the
        consumer asks (range_enum_redispatch), which an endless one needs: no
@@ -26774,7 +26783,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     /* Only where the call found no arm at all. A form that IS wired -- a
        blockless each_slice answering an Enumerator, say -- has a type, and
        rerouting it through to_a would answer an Array instead. */
-    if (comp_ntype(c, id) != TY_UNKNOWN) continue;
+    if (comp_ntype(c, id) != TY_UNKNOWN && !(sub && how == 2 && nt_ref(nt, id, "block") >= 0)) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
@@ -56391,6 +56400,8 @@ int desugar_missing_method_calls(Compiler *c) {
        level, which a bare call in a blank slate's method does not reach by Object's chain, so a class below
        BasicObject took it to its method_missing) */
     if (r < 0 && strncmp(nm, "__enum_", 7) == 0) continue;
+    /* (nor a helper such a copy calls on its self, take_while's `__take_while_enum`) */
+    if (strncmp(nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(nm) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */

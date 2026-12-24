@@ -2869,7 +2869,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
         /* (what g_pbuf.procs or the prototypes hold ahead of this: a block's function, its
            capture struct, scan and parameter tables, a Hash's default-proc helper) */
         if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
-            dn_is(w, t.n, "_sp_iter_collect")) continue;
+            dn_is(w, t.n, "_sp_iter_collect") || dn_is(w, t.n, "_sp_iter_collect_max")) continue;
         if (!dn_temp_name(w, t.n)) { ok = 0; break; }
       }
       char nm[32], ty[160];

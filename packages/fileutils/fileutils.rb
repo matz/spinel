@@ -440,7 +440,8 @@ module FileUtils
 
   def fu_chmod_tree(mode, path, force)
     begin
-      File.chmod(fu_mode(mode, path), path)
+      # a link has no mode of its own, and chmod(2) would change its target
+      File.chmod(fu_mode(mode, path), path) unless File.symlink?(path)
     rescue StandardError
       raise unless force
     end

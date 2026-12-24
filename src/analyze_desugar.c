@@ -14681,6 +14681,18 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
   return n;
 }
 
+/* May a send of the name node `source` to a class with no class method of its own take Class's methods as its
+   arms? Not for an interpolated name (`"attr_#{kind}"`), nor where the program spells a method that changes a
+   class, which the arms do not run: the send stays refused. */
+static int dsend_bare_class_sends(Compiler *c, int source) {
+  static const char *const changes[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method",
+    "alias_method", "remove_method", "undef_method", "include", "extend", "prepend", NULL };
+  NodeKind k = source >= 0 ? nt_kind(c->nt, source) : NK_NONE;
+  if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) return 0;
+  for (int i = 0; changes[i]; i++) if (anh_has(&c->dsn.lits, changes[i])) return 0;
+  return 1;
+}
+
 /* (the names one ask has gone through, each with what it found: a name reached by more than one alias is asked
    once, and one being asked, or past the list's room, is not excluded) */
 typedef struct DsendAritySeen { const char *name[24]; signed char res[24]; int n; } DsendAritySeen;
@@ -16152,7 +16164,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
            `def self.` of a module) answers its own class methods */
         class_recv = dsend_class_recv(c, id, recv);
         nown = dsend_class_names(c, class_recv, &own);
-        if (nown == 0) continue;
+        /* (a class with none still has Class's own, below: `C.send(n)` of `name`) */
+        if (nown == 0 && !dsend_bare_class_sends(c, dsend_name_source(c, argv[0]))) continue;
       }
       else if (rt != TY_CLASS && builtin_class_of_type(rt)) {
         /* a receiver known to be a builtin answers its class's own methods

@@ -8778,6 +8778,8 @@ const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init);
 /* Bignum#downto(hi)/#upto(hi) materialized: a poly array of Bignums from `lo`
    to `hi` inclusive (descending for downto, ascending for upto) (#2305). */
 sp_PolyArray *sp_bigint_range_array(sp_Bigint *lo, sp_Bigint *hi, int up);
+sp_PolyArray *sp_bigint_walk_array(sp_Bigint *from, sp_RbVal lim, int up);
+sp_int sp_bigint_walk_from(sp_Bigint *from, sp_RbVal lim, int up, sp_int *last, int *where);
 /* Array#sum with an Array initial value over an array of arrays: one-level
    concatenation into a fresh poly array ([[1],[2]].sum([]) == [1, 2]). */
 sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init);

@@ -18,6 +18,8 @@
 # A Tempfile is not a File, as CRuby's is not (it delegates to one): the
 # IO methods below are forwarded to the File it holds, and `to_io`
 # answers that File, which is how `$stdout.reopen(tempfile)` finds it.
+# Enumerable is mixed in here, where CRuby reaches it through the File, so
+# `is_a?(Enumerable)` answers true and not false.
 #
 # THE EXCLUSIVE CREATE IS THE POINT, not the unique name. The name is
 # guessable -- it carries the date, the pid and 32 bits of `rand`, the
@@ -47,6 +49,9 @@
 require "tmpdir"
 
 class Tempfile
+  # over #each: CRuby's reaches Enumerable's methods through the File
+  include Enumerable
+
   # CRuby's Dir::Tmpname retry bound, and the same one packages/tmpdir
   # uses for directories.
   MAX_TRY = 10000

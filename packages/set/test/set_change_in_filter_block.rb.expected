@@ -1,0 +1,37 @@
+Set[3, 4]
+Set["b", "c", "d"]
+Set["b", "c", "d"]
+raise in delete_if: RuntimeError: stop Set[3]
+raise in keep_if: RuntimeError: stop Set[3]
+break from reject!: :out Set[2, 3]
+break from select!: :out Set[2, 3]
+raise in map!: RuntimeError: stop Set[1, 2, 3]
+Set[1, 2, 3, 9]
+add in delete_if: RuntimeError: can't add a new item into set during iteration Set[1, 2, 3]
+merge in reject!: RuntimeError: cannot add to set during iteration Set[1, 2, 3]
+replace in map!: RuntimeError: cannot replace set during iteration Set[1, 2, 3]
+add in classify: RuntimeError: can't add a new item into set during iteration Set[1, 2, 3]
+add in divide: RuntimeError: can't add a new item into set during iteration Set[1, 2, 3]
+add in map: RuntimeError: can't add a new item into set during iteration Set[1, 2, 3]
+delete in keep_if: Set[2, 4] Set[2, 4]
+[1, 2, 4]
+clear in keep_if: Set[] Set[]
+freeze in delete_if: Set[3] Set[3]
+large: RuntimeError: stop Set[]
+550
+false
+true
+true
+[1, 3, 5]
+nil
+Set[1, 3]
+Set[1, 3, 2]
+false
+[:a, :c]
+false
+true
+Set[1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20, 3]
+false
+true
+nil
+Set[1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20, 3]

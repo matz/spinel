@@ -6636,7 +6636,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     if (!nx2) emit_iter_step_lead(c, body2, bn2 - 1, g_pre, g_indent + 2);
     int saveIndent2 = g_indent; g_indent = g_indent + 2;
     Buf vb2; memset(&vb2, 0, sizeof vb2);
-    int tail_o2 = 0;
+    int tail_o2 = 0, vo2 = 0;
     if (spair >= 0 && bn2 >= 1) {
       /* the call with the second value, when this Enumerator yields two */
       int tv3 = ++g_tmp;
@@ -6673,12 +6673,16 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     else if (nx2) {
       int tv4 = ++g_tmp;
       char tvbuf4[24]; snprintf(tvbuf4, sizeof tvbuf4, "_t%d", tv4);
+      /* (a value that can be nil, a bare `next`, is held as its oint and pushed with it, as the typed walk's) */
+      vo2 = !res_poly2 && !is_flat2 && bv_value_may_be_nil(c, block, res_r2.elem);
       emit_indent(g_pre, g_indent);
       if (res_poly2) emit_root_rbval(g_pre, tv4, NULL, "\n");
+      else if (vo2) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(res_r2.elem), tv4, oint_nil(res_r2.elem));
       else { emit_ctype(c, res_r2.elem, g_pre); buf_printf(g_pre, " _t%d = %s;\n", tv4, default_value_from_compiler(c, res_r2.elem)); }
       /* (one representation: the slot is the bytes face, as emit_ctype declares a
          String; a `next` or a tail that reads as the handle is stored as its bytes) */
-      BvDest bv = (!res_poly2 && res_r2.elem == TY_STRING) ? (BvDest){ .ty = TY_STRING } : BV_DEST_DEFAULT;
+      BvDest bv = vo2 ? (BvDest){ .ty = res_r2.elem, .oint = 1 } :
+                  (!res_poly2 && res_r2.elem == TY_STRING) ? (BvDest){ .ty = TY_STRING } : BV_DEST_DEFAULT;
       emit_block_value_into(c, block, tvbuf4, res_poly2, bv, g_indent);
       buf_puts(&vb2, tvbuf4);
     }
@@ -6691,6 +6695,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     g_indent = saveIndent2;
     emit_indent(g_pre, g_indent + 2);
     if (is_flat2) buf_printf(g_pre, "sp_PolyArray_flatten_into_n(_t%d, %s, 1);\n", tres2, vb2.p ? vb2.p : "sp_box_nil()");
+    else if (vo2) buf_printf(g_pre, "sp_%sArray_push_nilable(_t%d, %s);\n", rk2, tres2, vb2.p ? vb2.p : "");
     else { const char *sfx = nil_store_sfx(c, rk2, bn2 >= 1 ? bb2[bn2 - 1] : -1);
       const char *psfx = array_push_sfx(rk2, sfx);   /* (a String value of either face: the String Array holds the handle) */
       emit_elem_entry(g_pre, 0, array_kind_ty(rk2), rk2, "push", sfx); buf_printf(g_pre, "(_t%d, ", tres2);
@@ -7834,7 +7839,13 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tlen, ti);
   int bi = g_indent + 1;
   int nparam = 0; while (block_param_name(c, block, nparam)) nparam++;
-  if (nparam >= 2 && !block_param_is_multi(c, block, 0)) {
+  if (block_rest_name(c, block) && *block_rest_name(c, block)) {
+    /* (a rest, `|*v|` or `|a, *v|`, takes the element as one yielded value: bound to nothing, its reads
+       were nil) */
+    char vals[96]; snprintf(vals, sizeof vals, "sp_yielded_args(0, sp_poly_each_elem(_t%d, _t%d))", trecv, ti);
+    emit_boxed_step_binds(c, block, vals, g_pre, bi, 0);
+  }
+  else if (nparam >= 2 && !block_param_is_multi(c, block, 0)) {
     /* a Hash receiver renders each entry as a boxed [k, v] pair, which a
        two-parameter block autosplats -- the same binding the spliced loops do */
     int te = ++g_tmp;

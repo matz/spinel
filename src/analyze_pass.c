@@ -1484,13 +1484,15 @@ static const NodeKind ivn_write_kinds[5] = {
   NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode};
 
 static void ivn_reset(IvnSet *v) {
+  /* (the set's own copies: inherit_members frees and replaces a class's ivar names) */
+  for (int i = 0; i < v->names.n; i++) free((char *)v->names.key[i]);
   anh_free(&v->names); free(v->head); free(v->cls); free(v->next);
   memset(v, 0, sizeof *v);
 }
 
 static void ivn_note(IvnSet *v, const char *nm, int cls) {
   int k = anh_find(&v->names, nm);
-  if (k < 0) { anh_add(&v->names, nm); k = anh_find(&v->names, nm); }
+  if (k < 0) { anh_add(&v->names, sp_xstrdup(nm)); k = anh_find(&v->names, nm); }
   if (k >= v->hcap) {
     int nc = v->hcap ? v->hcap * 2 : 64;
     while (nc <= k) nc *= 2;
@@ -2187,6 +2189,8 @@ static int infer_case_pattern_locals(Compiler *c) {
           const char *lnm = nt_str(nt, el, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
           if (!lv || lv->is_param || lv->is_block_param) continue;
+          /* A numeric array holds nil in a gap, which the element may bind */
+          if (ty_is_num_array(array_scrutinee) && !lv->rbs_seeded) lv->nullable_int = 1;
           /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
              binding is poly -- not int. TY_INT here reinterpreted a boxed
              element's bits and produced garbage. An object scrutinee's elements
@@ -8548,12 +8552,16 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
             return 0;
           } }
         NodeKind rpk = nt_kind(nt, recv);
+        /* (a boxed local's replace(other) stores other's keys and values into the Hash it holds, as its merge!
+           does: the boxed walk widens that Hash where it is built) */
+        int boxed_local = 0;
         if (rpk == NK_LocalVariableReadNode) {
           const char *rpnm = nt_str(nt, recv, "name");
           Scope *rpsc = rpnm ? comp_scope_of(c, recv) : NULL;
           LocalVar *rplv = rpsc ? scope_local(rpsc, rpnm) : NULL;
           if (!rplv || rplv->is_block_param) return 0;
-          if (!rplv->is_param) {
+          if (!rplv->is_param && rplv->type == TY_POLY && ty_is_hash(ot)) boxed_local = 1;
+          else if (!rplv->is_param) {
             if (ty_is_hash(rplv->type) && rplv->type != ot && rplv->type != TY_POLY_POLY_HASH) {
               lv_set_type(rplv, TY_POLY_POLY_HASH);   /* a reset local: the sweep reports */
               wbas_touch();
@@ -8577,7 +8585,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           return 0;
         /* into a parameter, a boxed other that is a parameter too is checked
            at the binding, as a merge!'s is */
-        if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
+        if (boxed_local) ;
+        else if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
         /* into a boxed parameter, what other brings is recorded for the
            binding to widen each call's Hash with */
         else if (rpk == NK_LocalVariableReadNode) *changed |= note_replace_boxed_param(c, id, recv, argv[0], ot);
@@ -8585,7 +8594,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
            other's keys and values are the evidence a merge! of it is, and
            the fold below widens the Hash where it is built (a boxed other
            is of kinds nothing here knows) */
-        if (rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
+        if (!boxed_local && rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
         is_idx_write = 1; is_merge = 1;
         kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
         vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;
@@ -15380,8 +15389,10 @@ static void container_elem_literals_from(Compiler *c, const ContainerLiterals *o
       NodeKind ek = nt_kind(nt, el);
       /* (an element read off a local that holds an Array, `[a1, nil]`, is the literals the local is written:
          `[a1, nil][0][0] << 1.5`; a Hash local's own store through the read is no row's) */
+      /* (an element read there, `{ k: [c, 0][0] }`, is the literals of what it reads: c's rows) */
       if (ek == NK_ArrayNode || ek == NK_HashNode || out->or_writes ||
-          (ek == NK_LocalVariableReadNode && ty_is_array(infer_type(c, el))))
+          (ek == NK_LocalVariableReadNode && ty_is_array(infer_type(c, el))) ||
+          (ek == NK_CallNode && elem_read_call(nt, el)))
         container_literals(c, el, out, depth + 1);
       /* (a row a fill builds, `[Array.new(3, 0)]`, as container_block_rows takes one) */
       else if (out->calls && array_new_fill_call(c, value_node_or_self(nt, el), out))
@@ -22816,8 +22827,15 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
         /* a signature's parameter keeps its type, and still types the
            empty `{}` it is handed */
         changed |= param_seed_takes_bigint(p, at);
+        /* (a keyword a store through it widened takes any Array or Hash argument as the general one, and widens
+           the caller's where it is built, as the positional binding does: the store went into a copy, or raised
+           on the caller's typed one) */
+        if (p->push_widened && p->type == TY_POLY_ARRAY && ty_is_array(at)) at = TY_POLY_ARRAY;
+        if (p->push_widened && p->type == TY_POLY_POLY_HASH && ty_is_hash(at)) at = TY_POLY_POLY_HASH;
         if (!param_seed_holds_arg(c, p, val, at)) changed |= slot_take(c, p, at, val);
         changed |= bind_empty_hash_arg(c, p->type, val);
+        if (p->push_widened && p->type == TY_POLY_ARRAY && at == TY_POLY_ARRAY) changed |= widen_arg_array(c, val);
+        if (p->push_widened && p->type == TY_POLY_POLY_HASH && at == TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, val);
       }
     }
   }
@@ -26699,10 +26717,15 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
      class's own self.new as a typed one does, dnew_share) */
   if (crt == TY_CLASS || (crt == TY_POLY && is_new_name(name))) {
     int bound_any = 0;
-    for (int k = 0; k < c->nclasses; k++) {
+    /* (`self.class` holds its method's class or one below it: that class's method, inherited or not, and
+       those the classes below define) */
+    int root = comp_self_class_root(c, recv), nd = 0;
+    const int *ds = root >= 0 ? comp_descendants(c, root, &nd) : NULL;
+    for (int q = 0; q < (root >= 0 ? nd + 1 : c->nclasses); q++) {
+      int k = root < 0 ? q : q < nd ? ds[q] : root;
       /* (a class the call cannot reach binds nothing) */
       int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
-              : cplan_cmethod_target(c, id, k, name, CT_OWN);
+              : cplan_cmethod_target(c, id, k, name, k == root ? 0 : CT_OWN);
       if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
     }
     if (bound_any && crt == TY_CLASS) return 1;
@@ -31381,7 +31404,9 @@ static int curry_chain(Compiler *c, int node, int *applied, int *arity, TyKind *
       /* one application per argument: curry[a, b] applies two */
       int a2 = nt_ref(nt, node, "arguments");
       int ac2 = 0;
-      if (a2 >= 0) nt_arr(nt, a2, "arguments", &ac2);
+      const int *av2 = a2 >= 0 ? nt_arr(nt, a2, "arguments", &ac2) : NULL;
+      /* (a splat's count is the run time's to know) */
+      for (int q = 0; q < ac2; q++) if (nt_kind(nt, av2[q]) == NK_SplatNode) return 0;
       *applied += ac2;
       return 1;
     }
@@ -34258,7 +34283,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           else found = km;
         }
         if (several) return changed | block_params_box(c, block) | 2;
-        mi = found;
+        /* (the proc form's yields: it takes its parameters boxed) */
+        int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
+        mi = pfm >= 0 ? pfm : found;
       }
       int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
       /* Class.method { ... }: look up the class method. This is where the
@@ -35471,6 +35498,11 @@ int infer_block_params(Compiler *c) {
               sp_streq(name, "delete_if") || sp_streq(name, "keep_if") ||
               sp_streq(name, "select!") || sp_streq(name, "filter!") ||
               sp_streq(name, "reject!") ||
+              /* the block of a boxed value's to_h, which the runtime walks as a proc (__to_h_blk,
+                 sp_poly_to_h_blk): an Array's element, a Hash's key and value, boxed. Left off, a param no other
+                 site typed took the Array its body's `e << x` reads it as, and the Integer the walk handed it was
+                 read as an Array pointer */
+              sp_streq(name, "__to_h_blk") ||
               /* map! as well: a round that read the receiver as the String
                  array its block's value makes it left the param a String, and
                  a Symbol element read through it was an empty String */

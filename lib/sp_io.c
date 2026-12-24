@@ -4399,14 +4399,14 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
   SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(x); SP_GC_ROOT_RBVAL(y);
   if (argc == 0) sp_raise_cls("ArgumentError", "no address specified");
   if (x.tag == SP_TAG_OBJ && x.cls_id == SP_BUILTIN_ADDRINFO) {
-    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    if (argc != 1) sp_raise_cls("ArgumentError", "too many arguments");
     sp_Addrinfo *o = (sp_Addrinfo *)x.v.p;
     if (o->pfamily != a->pfamily) sp_raise_cls("ArgumentError", "Addrinfo type mismatch");
     if (o->socktype != a->socktype) sp_raise_cls("ArgumentError", "Addrinfo type mismatch");
     return o;
   }
   if (a->afamily == AF_UNIX) {
-    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("UNIX socket needs single path argument but %d arguments given", argc));
     if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
     const struct sp_String_s *ps = x.v.p;
     sp_Addrinfo *r = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, a->socktype);
@@ -4414,7 +4414,7 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
     r->protocol = a->protocol;
     return r;
   }
-  if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 2)", argc));
+  if (argc != 2) sp_raise_cls("ArgumentError", sp_sprintf("IP address needs host and port but %d arguments given", argc));
   if (!sp_rbval_is_string(x)) sp_raise_cls("TypeError", "no implicit conversion into String");
   const char *host = sp_rbval_string_bytes(x);
   /* the service for the receiver's socket type, the address for its
@@ -4449,12 +4449,20 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
+  /* (CRuby looks no numeric address up, and so has no canonical name for one) */
+  unsigned char abuf[sizeof(struct in6_addr)];
+  int numeric = host && (inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1);
   for (int i = 0; i < n; i++) {
     const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ip);
     sp_Addrinfo *a = sp_addrinfo_new(ip, (sp_int)rows[i].port, (sp_int)rows[i].socktype, 0);
     a->pfamily = rows[i].family;
     a->protocol = rows[i].protocol;
+    if (rows[i].canon[0] && !numeric) {
+      SP_GC_ROOT(a);
+      const char *cn = sp_str_from_bytes(rows[i].canon, strlen(rows[i].canon));
+      sp_gc_wb((void *)a); a->canonname = sp_str_retained(cn);
+    }
     sp_PolyArray_push(out, sp_box_addrinfo(a));
   }
   return out;
@@ -5692,6 +5700,142 @@ sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
   return 0;
 }
 
+/* ---- Addrinfo's sockets ---- */
+/* Addrinfo#ip_unpack: [address, port] */
+sp_PolyArray *sp_addrinfo_ip_unpack(sp_Addrinfo *a) {
+  SP_GC_ROOT(a);
+  sp_addrinfo_need_ip(a);
+  sp_PolyArray *out = sp_PolyArray_new();
+  SP_GC_ROOT(out);
+  sp_PolyArray_push(out, sp_box_str_new(a->ip));
+  sp_PolyArray_push(out, sp_box_int(a->port));
+  return out;
+}
+/* Addrinfo#ipv6_to_ipv4: the IPv4 address in a v4-mapped or v4-compatible
+   one, with port 0 and the type kept, as CRuby's; nil for any other */
+sp_RbVal sp_addrinfo_ipv6_to_ipv4(sp_Addrinfo *a) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  SP_GC_ROOT(a);
+  unsigned char b[16];
+  if (!a || a->afamily != AF_INET6 || inet_pton(AF_INET6, a->ip, b) != 1) return sp_box_nil();
+  for (int i = 0; i < 10; i++) if (b[i]) return sp_box_nil();
+  int mapped = b[10] == 0xff && b[11] == 0xff;
+  /* (:: and ::1 are no IPv4 address) */
+  if (!mapped && (b[10] || b[11] || (!b[12] && !b[13] && !b[14] && b[15] <= 1))) return sp_box_nil();
+  const char *ip = sp_sprintf("%d.%d.%d.%d", b[12], b[13], b[14], b[15]);
+  sp_Addrinfo *r = sp_addrinfo_new(ip, 0, a->socktype, 0);
+  r->protocol = a->protocol;
+  if (a->canon) { sp_gc_wb((void *)r); r->canon = a->canon; }
+  if (a->canonname) { sp_gc_wb((void *)r); r->canonname = a->canonname; }
+  return sp_box_addrinfo(r);
+}
+/* the address's packed bytes, copied out of the String: a wait below may
+   collect it */
+static int sp_addrinfo_sa(sp_Addrinfo *a, struct sockaddr_storage *ss) {
+  const char *sa = sp_addrinfo_to_sockaddr(a);
+  size_t n = (size_t)sp_str_byte_len(sa);
+  memset(ss, 0, sizeof *ss);
+  if (n > sizeof *ss) sp_raise_cls("ArgumentError", "too long sockaddr");
+  memcpy(ss, sa, n);
+  return (int)n;
+}
+/* an operation on the new socket failed: it is closed, and errno raised */
+SP_NORETURN static void sp_addrinfo_sock_failed(sp_File *f, const char *op, const struct sockaddr_storage *ss, int len) {
+  int e = errno;
+  sp_File_close(f);
+  errno = e;
+  if (ss) sp_sock_raise_errno_sa(op, (const char *)ss, len);
+  sp_sock_raise_errno(op);
+}
+/* the socket of the address's family, type and protocol, an IPv6 one for
+   IPv6 alone, as CRuby makes each of these */
+static sp_File *sp_addrinfo_socket(sp_Addrinfo *a, int reuse) {
+  sp_File *f = sp_sock_new(a->pfamily, a->socktype, a->protocol);
+  int one = 1, fd = sp_io_fd_use(f);
+#ifdef IPV6_V6ONLY
+  int rc = a->afamily == AF_INET6 ? setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) : 0;
+#else
+  int rc = 0;
+#endif
+  if (rc == 0 && reuse) rc = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  sp_io_fd_unuse(f);
+  if (rc != 0) sp_addrinfo_sock_failed(f, "setsockopt(2)", NULL, 0);
+  return f;
+}
+static void sp_addrinfo_bind_to(sp_File *f, sp_Addrinfo *a) {
+  struct sockaddr_storage ss;
+  int len = sp_addrinfo_sa(a, &ss);
+  int rc = bind(sp_io_fd_use(f), (const struct sockaddr *)&ss, (socklen_t)len);
+  sp_io_fd_unuse(f);
+  if (rc != 0) sp_addrinfo_sock_failed(f, "bind(2)", &ss, len);
+}
+sp_File *sp_addrinfo_bind(sp_Addrinfo *a) {
+  SP_GC_ROOT(a);
+  sp_File *f = sp_addrinfo_socket(a, 1);
+  SP_GC_ROOT(f);
+  sp_addrinfo_bind_to(f, a);
+  return f;
+}
+/* (backlog nil: the call gave none) */
+sp_File *sp_addrinfo_listen(sp_Addrinfo *a, sp_RbVal backlog) {
+  SP_GC_ROOT(a);
+  int n = backlog.tag == SP_TAG_NIL ? SOMAXCONN : sp_sock_int_arg(sp_addrinfo_arg_int(backlog, 0));
+  sp_File *f = sp_addrinfo_socket(a, a->pfamily != PF_UNIX);
+  SP_GC_ROOT(f);
+  sp_addrinfo_bind_to(f, a);
+  int rc = listen(sp_io_fd_use(f), n);
+  sp_io_fd_unuse(f);
+  if (rc != 0) sp_addrinfo_sock_failed(f, "listen(2)", NULL, 0);
+  return f;
+}
+/* a socket connected to `to`, bound to `from` first when there is one.
+   `opts` is nil or the keywords, of which there is timeout: alone. */
+static sp_File *sp_addrinfo_connect_from_to(sp_Addrinfo *from, sp_Addrinfo *to, sp_RbVal opts) {
+  extern sp_RbVal sp_kwargs_one_key(sp_RbVal h, const char *name);
+  extern double sp_time_interval_arg(sp_RbVal v);
+  extern int sp_net_connect_sa(int fd, const void *sa, int len);
+  extern int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s);
+  SP_GC_ROOT(from);
+  SP_GC_ROOT(to);
+  sp_RbVal t = opts.tag == SP_TAG_NIL ? opts : sp_kwargs_one_key(opts, "timeout");
+  double limit = t.tag == SP_TAG_NIL ? 0 : sp_time_interval_arg(t);
+  sp_File *f = sp_addrinfo_socket(to, 0);
+  SP_GC_ROOT(f);
+  if (from) sp_addrinfo_bind_to(f, from);
+  struct sockaddr_storage ss;
+  int len = sp_addrinfo_sa(to, &ss);
+  int fd = sp_io_fd_use(f);
+  int rc = t.tag == SP_TAG_NIL ? sp_net_connect_sa(fd, &ss, len)
+                               : sp_net_connect_sa_timeout(fd, &ss, len, limit);
+  int e = errno;
+  sp_io_fd_unuse(f);
+  errno = e;
+  if (rc == -2) {
+    sp_File_close(f);
+    sp_raise_cls("Errno::ETIMEDOUT", sp_sprintf("%s - user specified timeout for %s:%lld", strerror(ETIMEDOUT),
+                                                sp_addrinfo_ip_address(to), (long long)sp_addrinfo_ip_port(to)));
+  }
+  if (rc != 0) sp_addrinfo_sock_failed(f, "connect(2)", &ss, len);
+  return f;
+}
+sp_File *sp_addrinfo_connect(sp_Addrinfo *a, sp_RbVal opts) { return sp_addrinfo_connect_from_to(NULL, a, opts); }
+/* #connect_to(address, ...) and #connect_from: the arguments name the other
+   end as #family_addrinfo reads them, and a Hash last is the keywords */
+sp_File *sp_addrinfo_connect_args(sp_Addrinfo *a, int from, int argc, sp_RbVal x, sp_RbVal y, sp_RbVal z) {
+  SP_GC_ROOT(a);
+  SP_GC_ROOT_RBVAL(x);
+  SP_GC_ROOT_RBVAL(y);
+  SP_GC_ROOT_RBVAL(z);
+  sp_RbVal last = argc == 3 ? z : argc == 2 ? y : x;
+  sp_RbVal opts = sp_box_nil();
+  if (last.tag == SP_TAG_OBJ && (last.cls_id == SP_BUILTIN_SYM_POLY_HASH || last.cls_id == SP_BUILTIN_POLY_POLY_HASH)) {
+    opts = last;
+    argc--;
+  }
+  sp_Addrinfo *o = sp_addrinfo_family(a, argc > 0 ? x : sp_box_nil(), argc > 1 ? y : sp_box_nil(), argc);
+  return from ? sp_addrinfo_connect_from_to(o, a, opts) : sp_addrinfo_connect_from_to(a, o, opts);
+}
+
 /* ---- the non-blocking readiness family ----
    Each call tries once on a non-blocking descriptor. Would-block is not an
    error: with `exception: false` the caller gets :wait_readable /
@@ -6504,6 +6648,9 @@ void sp_File_put_byte(sp_File *f, int c) {SP_GC_ROOT(f);
      front of it: a zero there is no String header */
   char b[2] = { 0, (char)c };
   sp_File_write_len(f, b + 1, 1);
+}
+void sp_File_put_char(sp_File *f, const char *s, size_t len) {
+  sp_File_write_len(f, s, sp_str_putc_len(s, len));
 }
 void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   if (!s || !s[0]) return;

@@ -3652,6 +3652,13 @@ void cplan_respond_runtime_each(Compiler *c, int id, CplanRespondFn fn, void *ar
    for the public visibility, or with `all` every one (the include_all argument: the caller reads which of the two
    the call asks, or both where the run decides); 0 where the table answers it */
 int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, int all, CplanCells *out);
+/* ...and the class side: each (name, class) whose class object the respond_to? may ask, of a name with versions
+   (kept by presence_asks), with the arm a literal respond_to? of the name there takes for that class
+   (cplan_class_value_arm) for the public visibility, or with `all` every one; 0 where it has none */
+void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, void *arg);
+int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *name, int all, CplanPresArm *out);
+/* One class k's arm of cplan_class_value_presence_mask's list, for name qm: 0 where k has none */
+int cplan_class_value_arm(Compiler *c, int id, int k, const char *qm, int mask, CplanPresArm *arm);
 /* Whether name answers on cls's chain where presence site id runs, as a
    call of the name there finds it, from call_target with CT_REACH (side: 0
    for an instance's chain, CT_CMETHOD for the class side, with CT_OWN for
@@ -4030,6 +4037,8 @@ CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
 /* The marshal_dump or marshal_load (`name`) Marshal calls on an object of
    class i, and the class its self is an object of; mi -1 for none. */
 CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name);
+/* The _load class method Marshal calls for a `u` record of class i, -1 for none. */
+int cplan_marshal_load_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);
 int cplan_to_json_guarded(Compiler *c, const char *cn);

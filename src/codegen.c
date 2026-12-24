@@ -4309,7 +4309,7 @@ int block_may_set_match(Compiler *c, int block) {
 
 int args_perform_match(Compiler *c, const int *argv, int argc) {
   for (int i = 0; i < argc; i++)
-    if (subtree_performs_match(c, argv[i])) return 1;
+    if (subtree_performs_match(c, argv[i]) || (g_cgp.reads_match_regs && subtree_reads_match_regs(c, argv[i]))) return 1;
   return 0;
 }
 
@@ -5821,6 +5821,8 @@ void emit_poly_iter_obj_reject_as(Compiler *c, int call, int tv, const char *nam
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || ci->is_native_class || is_builtin_reopen(ci->name)) continue;
     if (!is_plain_builtin_superclass(class_builtin_superclass(c, k))) continue;
+    /* (a Struct's or Data's to_h is generated, no method of the class's: a Data, which is no Enumerable, raised) */
+    if ((ci->is_struct || ci->is_data) && sp_streq(name, "to_h")) continue;
     /* Enumerable has find_index but no index or rindex */
     int owns = is_string_index(shown) ? call_target(c, call, k, shown, 0, NULL) >= 0
                                       : comp_enum_behind(c, k) || call_target(c, call, k, name, 0, NULL) >= 0;
@@ -12238,7 +12240,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      staged as #exit_value, exactly as a proc outliving its home does. */
   g_cg.fn.proc_return_home = "-1"; g_cg.fn.proc_toplevel_return = 0;
   RenPark ren_sv = ren_park(0);   /* as a proc body: park the caller's renames */
-  g_cg.yield.block_id = blk; g_cg.yield.block_nren = 0;
+  /* (no block is spliced here: the body's own is not the one yield and block_given? name, which is the enclosing
+     method's, captured) */
+  g_cg.yield.block_id = -1; g_cg.yield.block_nren = 0;
   /* g_block_param_name is the name of the &block a body calls through
      (`blk.call(x)`, `blk[x]`), which is_block_call splices the active block
      for. A Thread.new / Fiber.new block's own first parameter is not that: it
@@ -17581,8 +17585,13 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       int vobj = comp_ty_value_obj(c, ty_object(defc));
       Buf targs = {0}, tpre = {0};
       obj_to_a_call_args(c, mi, &tpre, &targs);   /* qualified in cplan_to_a_hook */
-      snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)v.v.p%s)" : "%s((sp_%s *)v.v.p%s)",
-               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, targs.p ? targs.p : "");
+      /* (a reopened builtin's method, Range's own __enum_to_a for a subclass instance, takes self boxed:
+         infer_builtin_self) */
+      if (defc != i && class_is_builtin_class_reopen(c, defc) && infer_builtin_self(c, defc) == TY_POLY)
+        snprintf(callx, sizeof callx, "%s(v%s)", mc_method(c, &c->scopes[mi]), targs.p ? targs.p : "");
+      else
+        snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)v.v.p%s)" : "%s((sp_%s *)v.v.p%s)",
+                 mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, targs.p ? targs.p : "");
       if (tpre.len) buf_printf(b, "      %s\n", tpre.p);
       free(targs.p); free(tpre.p);
       buf_puts(b, "      return ");
@@ -19863,18 +19872,52 @@ static void marshal_user_self(Compiler *c, int mi, int def, int k, char *out, si
   if (repr_self_boxed(c, mi)) snprintf(out, n, "sp_box_obj(p, %d)", k);
   else snprintf(out, n, "((sp_%s *)p)", c->classes[def].c_name);
 }
+/* `sp_RbVal _d = ` the boxed answer of method mi on `self` (NULL: a class
+   method that takes none) given the boxed `arg` as its first argument,
+   converted to the parameter's own representation, with the defaults of
+   the rest; opened as `case k: {` when k >= 0. CRuby's ArgumentError where
+   one argument does not bind. */
+static void emit_marshal_user_call(Compiler *c, int mi, const char *self, const char *arg, Buf *b, int k) {
+  Scope *m = &c->scopes[mi];
+  Repr pr = m->nparams > 0 && m->rest_idx != 0 ? scope_param_repr(c, m, 0) : (Repr){ .kind = RK_BOXED, .as_ty = TY_POLY };
+  Buf at = {0}, pre = {0}, args = {0}, call = {0};
+  if (pr.kind == RK_BOXED) buf_puts(&at, arg);
+  else emit_unbox_repr(c, pr, arg, &at);
+  const char *a = at.p;
+  char raise[640] = {0};
+  int bound = emit_arm_args_text(c, mi, self, &a, 1, &pre, &args, NULL, raise, sizeof raise);
+  if (k >= 0) buf_printf(b, "    case %d: { ", k);
+  if (!bound) buf_printf(b, "%s sp_RbVal _d = sp_box_nil();", raise);
+  else {
+    buf_drain_to(&pre, b);
+    const char *av = args.p ? args.p + (self ? 0 : 2) : "";
+    buf_printf(&call, "%s(%s%s)", mc_method(c, m), self ? self : "", av);
+    buf_puts(b, "sp_RbVal _d = ");
+    emit_boxed_ret_call(c, m, call.p, b);
+    buf_puts(b, ";");
+  }
+  free(at.p); free(pre.p); free(args.p); free(call.p);
+}
 static void emit_marshal_user_hooks(Compiler *c, Buf *b) {
   buf_puts(b, "static int sp_mar_user_dump(sp_mar_buf *b, int cls_id, void *p) {\n  SP_GC_ROOT(p);\n  switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     if (!marshal_user_class(c, i)) continue;
     CplanClassHook h = cplan_marshal_hook(c, i, "marshal_dump");
-    if (h.mi < 0) continue;
     const char *nm = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
     char self[160];
+    if (h.mi >= 0) {
+      marshal_user_self(c, h.mi, h.def_class, i, self, sizeof self);
+      buf_printf(b, "    case %d: { sp_RbVal _d = ", i);
+      emit_zero_arg_boxed_call(c, h.mi, self, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_d); sp_mar_w_link(b, p); sp_mar_b(b, 'U'); sp_mar_sym(b, \"%s\"); sp_mar_w(b, _d); return 1; }\n", nm);
+      continue;
+    }
+    /* (else a _dump, given CRuby's limit, -1: a `u` record of the String it answers) */
+    h = cplan_marshal_hook(c, i, "_dump");
+    if (h.mi < 0) continue;
     marshal_user_self(c, h.mi, h.def_class, i, self, sizeof self);
-    buf_printf(b, "    case %d: { sp_RbVal _d = ", i);
-    emit_zero_arg_boxed_call(c, h.mi, self, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_d); sp_mar_b(b, 'U'); sp_mar_sym(b, \"%s\"); sp_mar_w(b, _d); return 1; }\n", nm);
+    emit_marshal_user_call(c, h.mi, self, "sp_box_int(-1)", b, i);
+    buf_printf(b, " SP_GC_ROOT_RBVAL(_d); sp_mar_w_userdef(b, \"%s\", _d); sp_mar_w_link(b, p); return 1; }\n", nm);
   }
   buf_puts(b, "    default: return 0;\n  }\n}\n");
   /* the class a `U` record names: one with a marshal_load; one with a
@@ -19925,6 +19968,26 @@ static void emit_marshal_user_hooks(Compiler *c, Buf *b) {
     free(pre.p); free(args.p); free(at.p);
   }
   buf_puts(b, "    default: break;\n  }\n  return obj;\n}\n");
+  /* the classes a `u` record loads through: those with a _load of their own or inherited */
+  Buf has = {0}, load = {0};
+  buf_puts(&has, "static int sp_mar_userdef_has(const char *cn) {\n");
+  buf_puts(&load, "static sp_RbVal sp_mar_userdef_load(const char *cn, sp_RbVal str) {\n  SP_GC_ROOT_RBVAL(str);\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (comp_class_anonymous(c, i) || comp_class_is_module(c, &c->classes[i])) continue;
+    int mi = cplan_marshal_load_hook(c, i);
+    if (mi < 0) continue;
+    const char *nm = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
+    buf_printf(&has, "  if (!strcmp(cn, \"%s\")) return 1;\n", nm);
+    char self[64];
+    snprintf(self, sizeof self, "((sp_Class){%d, NULL})", i);
+    buf_printf(&load, "  if (!strcmp(cn, \"%s\")) { ", nm);
+    emit_marshal_user_call(c, mi, repr_scope_abi(c, mi).takes_self_cls ? self : NULL, "str", &load, -1);
+    buf_puts(&load, " return _d; }\n");
+  }
+  buf_puts(&has, "  return 0;\n}\n");
+  buf_puts(&load, "  return sp_box_nil();\n}\n");
+  buf_drain_to(&has, b);
+  buf_drain_to(&load, b);
 }
 static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   emit_cext_marshal_check(c, b);
@@ -25171,6 +25234,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b,
       "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p);\n"
       "static sp_RbVal sp_mar_user_load(const char *cn, sp_RbVal obj, sp_RbVal data);\n"
+      "static int sp_mar_userdef_has(const char *cn);\n"
+      "static sp_RbVal sp_mar_userdef_load(const char *cn, sp_RbVal str);\n"
       "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv, int *ok);\n"
       "static const char *sp_mar_cls_name(sp_RbVal v, int *mod, const char **shown);\n"
       "static int sp_mar_cls_of_name(const char *n, sp_RbVal *out, int *mod);\n");
@@ -25490,6 +25555,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.obj_dump = sp_marshal_obj_dump;\n"
       "  sp_marshal_v.obj_load = sp_marshal_obj_load;\n"
       "  sp_marshal_v.user_load = sp_mar_user_load;\n"
+      "  sp_marshal_v.userdef_has = sp_mar_userdef_has;\n"
+      "  sp_marshal_v.userdef_load = sp_mar_userdef_load;\n"
       "  sp_marshal_v.records = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n");
     buf_puts(b, "  sp_marshal_v.cls_name = sp_mar_cls_name;\n  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");

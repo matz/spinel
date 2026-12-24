@@ -6294,7 +6294,8 @@ static void cf_node(CF *f, int v) {
     return;
   case NK_BlockArgumentNode: return;
   case NK_RangeNode:
-    cf_add_set(f, v, cf_bset(f, 1, 1, 0, CORE_RANGE)); if (f->directed) cf_el_obj(f, v); cf_store(f, v, nt_ref(nt, v, "left")); cf_store(f, v, nt_ref(nt, v, "right"));
+    /* (a Range, whose ends it holds: no Class object) */
+    cf_add_set(f, v, cf_bset(f, 1, 0, 0, CORE_RANGE)); if (f->directed) cf_el_obj(f, v); cf_store(f, v, nt_ref(nt, v, "left")); cf_store(f, v, nt_ref(nt, v, "right"));
     /* a Range calls its ends' <=> and succ with the other end */
     if (f->rvis >= 0) { cf_edge(f, nt_ref(nt, v, "left"), f->rvis); cf_edge(f, nt_ref(nt, v, "right"), f->rvis); }
     return;

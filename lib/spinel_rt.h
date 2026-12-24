@@ -1529,8 +1529,7 @@ SP_CONSTRUCTOR static void sp_gc_install_tu_hooks(void) {
 #endif
 
 /* `$+` / `$LAST_PAREN_MATCH` -- contents of the highest-indexed group
-   that participated in the match. Walks sp_re_captures[] from 9 down
-   and returns the first non-NULL entry. NULL when no group matched
+   that participated in the match (sp_re_last_paren_match). NULL when no group matched
    (codegen ternary falls back to ""). Matches CRuby's behaviour:
    for /(a)(b)?/ matching "a", $+ is "a"; for /(a)(b)/ matching "ab",
    $+ is "b". */
@@ -1929,6 +1928,35 @@ static inline sp_File *sp_poly_to_file(sp_RbVal v); /* defined below; IO.select'
 void sp_poly_puts(sp_RbVal v);
 static SP_O0_INLINE sp_bool sp_poly_nil_p(sp_RbVal v) { return v.tag == SP_TAG_NIL; }
 static SP_O0_INLINE sp_bool sp_poly_truthy(sp_RbVal v) { return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.b)); }
+static inline sp_bool sp_PolyArray_all_truthy(const sp_PolyArray *a) {
+  if (!a) return TRUE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++)
+    if (!sp_poly_truthy(d[i])) return FALSE;
+  return TRUE;
+}
+static inline sp_bool sp_PolyArray_any_truthy(const sp_PolyArray *a) {
+  if (!a) return FALSE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++)
+    if (sp_poly_truthy(d[i])) return TRUE;
+  return FALSE;
+}
+static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
+  if (!a) return FALSE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  sp_bool seen = FALSE;
+  for (sp_int i = 0; i < n; i++) {
+    if (sp_poly_truthy(d[i])) {
+      if (seen) return FALSE;
+      seen = TRUE;
+    }
+  }
+  return seen;
+}
 /* Regexp.new's option argument where its type is not known until run time: an
    Integer is option bits, and anything else truthy is IGNORECASE. CRuby makes
    that choice from the VALUE, so a caller that cannot see the type statically
@@ -2001,6 +2029,8 @@ sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise);  /* fwd: Kernel#
 sp_ofloat sp_poly_Float_ex(sp_RbVal v, int raise);
 static inline int sp_poly_is_hash_kind(int cls_id);
 const char *sp_poly_inspect(sp_RbVal v);
+/* a builtin handle interpolated: its inspect, or nil's "" */
+static inline const char *sp_poly_handle_to_s(sp_RbVal v) { return v.tag == SP_TAG_NIL ? sp_str_empty : sp_poly_inspect(v); }
 /* the no-match raise of a case/in and a rightward `=>` (lib/sp_poly_cold.c) */
 SP_NORETURN SP_COLD void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err);
 const char *sp_pm_eqq_msg(const char *pat, sp_RbVal v);
@@ -3576,7 +3606,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
   if (sp_rbval_is_string(k)) return sp_re_named_capture(sp_re_last_pat, sp_rbval_string_bytes(k) ? sp_rbval_string_bytes(k) : sp_str_empty);
   if (k.tag == SP_TAG_SYM) return sp_re_named_capture(sp_re_last_pat, sp_sym_to_s((sp_sym)k.v.i));
   sp_int i = sp_re_group_nth(sp_poly_arg_int_chk(k));
-  return i == 0 ? sp_re_match_str : (i >= 1 && i <= 9 ? sp_re_captures[i] : NULL);
+  return i == 0 ? sp_re_match_str : sp_re_capture(i);
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
@@ -5368,6 +5398,15 @@ static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
   if (a.tag == SP_TAG_INT || a.tag == SP_TAG_FLT || a.tag == SP_TAG_BIGINT || a.tag == SP_TAG_BOOL ||
       (a.tag == SP_TAG_OBJ && a.cls_id < 0 && a.cls_id != SP_BUILTIN_REGEX && !sp_rbval_is_string(a)))
     sp_raise_poly_nomethod("=~", a);
+}
+/* ...and its operand beside a String or a Symbol: `"a" =~ x` is `x =~ "a"` for one that is no Regexp. own: a class of
+   the program's defines =~, so an object and a class pass */
+static SP_UNUSED void sp_poly_match_operand_chk(sp_RbVal a, sp_RbVal b, int own) {
+  if (!sp_rbval_is_string(a) && a.tag != SP_TAG_SYM) return;
+  if (b.tag == SP_TAG_NIL || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_REGEX)) return;
+  if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) sp_raise_cls("TypeError", "type mismatch: String given");
+  if (own && ((b.tag == SP_TAG_OBJ && b.cls_id >= 0) || b.tag == SP_TAG_CLASS)) return;
+  sp_raise_poly_nomethod("=~", b);
 }
 /* ...for a method called with no argument (`x.size` on a boxed nil): the
    NoMethodError's receiver is the value and its args an empty list, as the
@@ -8448,6 +8487,12 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
   (void)put; (void)e;   /* only EAGAIN has a rest to write, and such a stdout never gives it */
 #endif
 }
+/* Kernel#putc of a String: its first character, nothing for an empty one */
+static SP_UNUSED void sp_putc_str(const char *s) {
+  if (!s) sp_raise_nil_to_int(0);
+  size_t len = sp_str_byte_len(s);
+  if (len) sp_stdout_put(s, sp_str_putc_len(s, len), 0);
+}
 static SP_O0_INLINE void sp_puts_line(const char *s) {
   sp_stdout_put(s, s ? strlen(s) : 0, 1);
 }
@@ -10460,6 +10505,8 @@ extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
    its answer, boxed, in *out (set by sp_tu_init) */
 static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
+/* the gap test of a call no arm was written for (sp_poly_cold.c) */
+sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm);
 /* is_a?/instance_of? for a poly value against a RUNTIME class value `cls` (a
    method param or other non-literal). The class's name drives the check: exact
    name match for instance_of? (and same-class is_a?), plus the builtin-ancestry
@@ -10618,6 +10665,8 @@ typedef struct {
 } sp_hash_cursor;
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
 int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
+/* The [key, value] Array of a Hash entry; the caller keeps both rooted */
+sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key
    it cannot represent is skipped rather than mistyped. Backs the splatted
@@ -11652,6 +11701,9 @@ static SP_O0_INLINE sp_File *sp_io_wait_writable_timeout(sp_File *f, sp_RbVal va
   return sp_io_wait_timeout(f, value, 1);
 }
 sp_RbVal sp_io_wait_timeout_value(sp_File *f, sp_RbVal value, sp_int kind, sp_bool explicit_wait);
+/* IO#wait with its arguments in an array, and #wait of a boxed receiver */
+sp_RbVal sp_io_wait_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_poly_wait_args(sp_RbVal v, sp_PolyArray *a);
 /* A boxed Thread's #report_on_exception; another receiver raises NoMethodError. */
 static SP_O0_INLINE sp_bool sp_poly_thread_report(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p) return sp_Thread_get_report((sp_thread *)v.v.p);
@@ -12801,12 +12853,20 @@ static SP_O0_INLINE sp_bool sp_exc_highlight_check(sp_RbVal v) {
   sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as highlight: %s", text));
   return FALSE;
 }
+/* a keyword's value out of the rendering's keyword hash, nil when absent */
+static SP_O0_INLINE sp_RbVal sp_exc_kw_opt(sp_RbVal kw, sp_RbVal key) {
+  sp_bool found = FALSE;
+  sp_RbVal v = sp_poly_hash_get_pair_val(kw, key, &found);
+  return found ? v : sp_box_nil();
+}
 /* full_message's keywords, as CRuby reads them: highlight true or false
    (nil, or not given: whether stderr is a terminal), order :top or :bottom
    (nil, or not given: :top) */
-static SP_O0_INLINE const char *sp_exc_full_message_kw(sp_Exception *e, const char *msg,
-                                          const sp_raise_site_t *site, sp_RbVal hl, sp_RbVal order) {
-  SP_GC_ROOT(e); SP_GC_ROOT_STR(msg); SP_GC_ROOT_RBVAL(hl); SP_GC_ROOT_RBVAL(order);
+static SP_O0_INLINE const char *sp_exc_full_message_kw(sp_Exception *e, const sp_raise_site_t *site, sp_RbVal kw) {
+  if (kw.tag == SP_TAG_NIL) return sp_exc_full_render(e, site, -1, 0, kw);
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(kw);
+  sp_RbVal hl = sp_exc_kw_opt(kw, sp_box_sym(sp_sym_intern("highlight"))); SP_GC_ROOT_RBVAL(hl);
+  sp_RbVal order = sp_exc_kw_opt(kw, sp_box_sym(sp_sym_intern("order"))); SP_GC_ROOT_RBVAL(order);
   int h = hl.tag == SP_TAG_NIL ? -1 : (sp_exc_highlight_check(hl) ? 1 : 0);
   int bottom = 0;
   if (order.tag != SP_TAG_NIL) {
@@ -12817,7 +12877,7 @@ static SP_O0_INLINE const char *sp_exc_full_message_kw(sp_Exception *e, const ch
       sp_raise_cls("ArgumentError", sp_sprintf("expected :top or :bottom as order: %s", text));
     }
   }
-  return sp_exc_full_render(e, msg, site, h, bottom);
+  return sp_exc_full_render(e, site, h, bottom, kw);
 }
 static sp_RbVal sp_exc_reason_acc(sp_Exception *e);
 static sp_RbVal sp_exc_tag_acc(sp_Exception *e);
@@ -12835,18 +12895,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_exc_acc_m(sp_RbVal v, const char *which) {
 /* full_message on a boxed value: an exception renders with the place the
    call stands (site) for one never raised; another value fails as the
    accessor's call does */
-static SP_O0_INLINE sp_RbVal sp_poly_exc_full_message(sp_RbVal v, const sp_raise_site_t *site) {
+static SP_O0_INLINE sp_RbVal sp_poly_exc_full_message(sp_RbVal v, const sp_raise_site_t *site, sp_RbVal kw) {
   if (!(v.tag == SP_TAG_OBJ && v.v.p &&
         (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
     return sp_poly_exc_acc_m(v, "full_message");
   sp_Exception *e = (sp_Exception *)v.v.p; SP_GC_ROOT(e);
-  return sp_box_str_new(sp_exc_full_render(e, sp_exc_message(e), site, -1, 0));
-}
-/* a keyword's value out of the rendering's keyword hash, nil when absent */
-static SP_O0_INLINE sp_RbVal sp_exc_kw_opt(sp_RbVal kw, sp_RbVal key) {
-  sp_bool found = FALSE;
-  sp_RbVal v = sp_poly_hash_get_pair_val(kw, key, &found);
-  return found ? v : sp_box_nil();
+  return sp_box_str_new(sp_exc_full_message_kw(e, site, kw));
 }
 static SP_O0_INLINE sp_RbVal sp_exc_reason_acc(sp_Exception *e) {
   sp_exc_acc_gate(e, SP_BCLS_LOCALJUMPERROR, "LocalJumpError", "reason");
@@ -13412,6 +13466,13 @@ sp_PolyArray *sp_sock_ifaddr_rows(void);
 const char *sp_addrinfo_ip_address(sp_Addrinfo *a);
 sp_int sp_addrinfo_ip_port(sp_Addrinfo *a);
 const char *sp_addrinfo_unix_path(sp_Addrinfo *a);
+sp_PolyArray *sp_addrinfo_ip_unpack(sp_Addrinfo *a);
+sp_RbVal sp_addrinfo_ipv6_to_ipv4(sp_Addrinfo *a);
+/* Addrinfo#bind, #listen, #connect, #connect_to and #connect_from (lib/sp_io.c) */
+sp_File *sp_addrinfo_bind(sp_Addrinfo *a);
+sp_File *sp_addrinfo_listen(sp_Addrinfo *a, sp_RbVal backlog);
+sp_File *sp_addrinfo_connect(sp_Addrinfo *a, sp_RbVal opts);
+sp_File *sp_addrinfo_connect_args(sp_Addrinfo *a, int from, int argc, sp_RbVal x, sp_RbVal y, sp_RbVal z);
 sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
@@ -15745,6 +15806,10 @@ sp_Class sp_exc_class(sp_Class k);
    exception class, constructed as `RuntimeError.new(msg)` is, or a class
    the program cannot construct through a class value. */
 sp_RbVal sp_class_value_new_fallback(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av);
+/* UncaughtThrowError.new(tag, value, mesg) on its arguments: CRuby's initialize takes the tag and the value and
+   hands the rest to Exception's (2+, then that one's 0..1); the tag and the value its accessors answer, and the
+   message the format mesg makes of the tag (the class name where none is given) */
+sp_Exception *sp_uncaught_throw_new(sp_int argc, const sp_RbVal *av);
 /* ...and with the call's block, which Proc.new and Enumerator.new take */
 sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk);
 /* A boxed yielder's yield (the step of argc values) and its to_proc, for a
@@ -15947,6 +16012,15 @@ static SP_O0_INLINE sp_RbVal sp_curry_call_poly_blk(sp_Curry *c, sp_int argc, co
   if (!c) return sp_box_nil();
   SP_GC_ROOT(c); SP_GC_ROOT(blk);
   for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
+  return sp_curry_settle(c, blk);
+}
+/* The same over the arguments a call with a splat gathered; blk is NULL
+   where it has no block */
+static SP_O0_INLINE sp_RbVal sp_curry_call_ary(sp_Curry *c, sp_PolyArray *args, sp_Proc *blk) {
+  if (!c) return sp_box_nil();
+  SP_GC_ROOT(blk);
+  c = sp_curry_apply_ary(c, args);
+  SP_GC_ROOT(c);
   return sp_curry_settle(c, blk);
 }
 /* The same over the call that entered: its n boxed arguments on the side

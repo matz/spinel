@@ -1175,6 +1175,7 @@ int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktyp
         if (sp_net_sa_ip(ai->ai_addr, rows[n].ip, (int)sizeof rows[n].ip, &rows[n].port) < 0)
             rows[n].port = 0;
         if (noserv) rows[n].port = port;
+        snprintf(rows[n].canon, sizeof rows[n].canon, "%s", ai->ai_canonname ? ai->ai_canonname : "");
         n++;
     }
     freeaddrinfo(res);
@@ -1368,6 +1369,9 @@ static int sp_net_connect_until(int fd, const struct sockaddr *sa, socklen_t len
     if (rc == 0) fcntl(fd, F_SETFL, flags);
 #endif
     return rc;
+}
+int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s) {
+    return sp_net_connect_until(fd, (const struct sockaddr *)sa, (socklen_t)len, sp_net_now() + timeout_s);
 }
 
 /* sp_net_connect with a deadline of timeout_s seconds (see sp_net.h). */

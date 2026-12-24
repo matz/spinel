@@ -1856,6 +1856,7 @@ int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
 int nil_answers_name(const char *n);
 int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b);
+int emit_nil_object_match(Compiler *c, int id, Buf *b);
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent);
 int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
@@ -1875,6 +1876,8 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
 InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
                                      int blk, const int *argv, int argc);
+void emit_quantifier_test(const char *name, const char *test, int tc, Buf *b);
+void emit_quantifier_answer(const char *name, int tc, Buf *b);
 void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din);
 /* The `$~` frame of the spliced method literal block `blk` was passed to, as
    its tag + 1 (0: the method has none, so the block already runs in its
@@ -3668,6 +3671,7 @@ int emit_op_io_set_winsize(Compiler *c, const BopCtx *x, Buf *b);
    "sum"), wrapped in the runtime's nil check where the array can hold nil
    (codegen_call_recv.c) */
 void emit_nil_ck_recv(Compiler *c, int recv, TyKind rt, const char *ck, int float_seed, Buf *b);
+void emit_elem_boxed_text(Compiler *c, int recv, TyKind rt, const char *arr, const char *idx, Buf *b); /* a held array's element boxed, a nil slot nil */
 /* whether an Integer or Float array receiver can hold nil, and
    whether analyze marked it so (codegen_call_recv.c) */
 int elem_nil_sentinel(Compiler *c, int recv, TyKind rt);
@@ -3906,6 +3910,8 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
    whose target is Kernel's function (emit_kernel_fn, cplan_send_kernel_fn); 0 for any other receiver */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
 int output_tail_drops_block(Compiler *c, int id);
+/* a bare rand, srand or putc, or a require: a call with a value that its statement form does not leave */
+int stmt_form_drops_value(Compiler *c, int id);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
 int kernel_loop_body(Compiler *c, int id, int blk);   /* Kernel#loop's block body; refuses a `&x` left as written */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);

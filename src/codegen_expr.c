@@ -553,8 +553,8 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
            CRuby's #to_s for these prints the object address, which the
            runtime does not reproduce for them (the IO family above has it);
            the #inspect form is the same shape and actually informative
-           (#3539). */
-        buf_puts(&conv, "sp_poly_inspect(sp_box_nullable_obj((void *)(");
+           (#3539). NULL is nil, which interpolates as the empty string. */
+        buf_puts(&conv, "sp_poly_handle_to_s(sp_box_nullable_obj((void *)(");
         EMIT_IV(); buf_printf(&conv, "), %s))", ty_nullable_builtin_id(t));
       }
       else if (ty_is_object(t)) {
@@ -3129,8 +3129,7 @@ static int emit_backref_gvar(const char *s, Buf *b) {
     {"$&", "sp_re_match_str",        SC_RAW},
     {"$`", "sp_re_pre_match()",      SC_RAW},
     {"$'", "sp_re_post_match()",     SC_RAW},
-    /* last group that participated: scan captures[] backwards */
-    {"$+", "({ int _bri = 9; while (_bri > 0 && !sp_re_captures[_bri-1]) _bri--; _bri > 0 ? sp_re_captures[_bri-1] : NULL; })", SC_RAW},
+    {"$+", "sp_re_last_paren_match()", SC_RAW},
   };
   return EMIT_SCOPED_CONST(rows, s, b);
 }
@@ -3492,10 +3491,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     unsupported(c, id, "global variable read");
   }
   if (ty_k == NK_NumberedReferenceReadNode) {
-    /* $1..$9 -> the n-th capture of the last match (NULL when absent) */
+    /* $1, $2, ... -> the n-th capture of the last match (NULL when absent) */
     long long n = nt_int(nt, id, "number", 0);
     if (n >= 1 && n <= 9) buf_printf(b, "sp_re_captures[%lld]", n);
-    else buf_puts(b, "NULL");
+    else buf_printf(b, "sp_re_capture(%lldLL)", n);
     return 1;
   }
   if (ty_k == NK_BackReferenceReadNode) {
@@ -5156,9 +5155,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
   }
   if (!res && vk == NK_NumberedReferenceReadNode) {
     int refn = (int)nt_int(nt, v, "number", 0);
-    if (refn >= 1 && refn <= 9) {
-      /* value reads use sp_re_captures[n] directly ($N = captures[N]) */
-      buf_printf(b, "(sp_re_captures[%d] ? ", refn);
+    if (refn >= 1) {
+      buf_printf(b, "(sp_re_capture(%d) ? ", refn);
       emit_defined_label(b, "global-variable"); buf_puts(b, " : NULL)");
       return 1;
     }

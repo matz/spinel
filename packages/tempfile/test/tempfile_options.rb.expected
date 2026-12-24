@@ -1,23 +1,14 @@
-rw
-NoMethodError for a String mode
-ASCII-8BIT
-ASCII-8BIT
-true
-ASCII-8BIT
+Tempfile
+Tempfile
+Tempfile
 false
-still here
-false
-true
-true
-unexpected prefix: :sym
-unexpected prefix: :sym
-unexpected suffix: :suf
-unexpected prefix: 9
-true
-true
-true
-true
-true
-true
-AB
-ASCII-8BIT
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+Tempfile
+Tempfile
+#<Encoding:BINARY (ASCII-8BIT)>
+File
+#<Encoding:BINARY (ASCII-8BIT)>
+File
+"abcd"
+"abcd"

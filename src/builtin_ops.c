@@ -644,6 +644,26 @@ static const BuiltinOp bop_rows[] = {
   { TY_ADDRINFO, "family_addrinfo", 1, 1, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), $b0, sp_box_nil(), 1)" },
   { TY_ADDRINFO, "family_addrinfo", 2, 2, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), $b0, $b1, 2)" },
   { TY_ADDRINFO, "family_addrinfo", 3, 3, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "($j2sp_addrinfo_family(($r), $b0, $b1, 3))" },
+  { TY_ADDRINFO, "ip_unpack",    0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_ip_unpack($r)" },
+  { TY_ADDRINFO, "ipv6_to_ipv4", 0, 0, BF_ANY, TY_POLY,   BOPE_TEMPLATE, "sp_addrinfo_ipv6_to_ipv4($r)" },
+  { TY_ADDRINFO, "canonname",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->canonname" },
+  { TY_ADDRINFO, "getnameinfo",  0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), sp_box_nil())" },
+  { TY_ADDRINFO, "getnameinfo",  1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), $b0)" },
+  /* a Socket of the address's; the block forms, which close it after the
+     block, are refused */
+  { TY_ADDRINFO, "bind",         0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_bind($r)" },
+  { TY_ADDRINFO, "listen",       0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_listen(($r), sp_box_nil())" },
+  { TY_ADDRINFO, "listen",       1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_listen(($r), $b0)" },
+  { TY_ADDRINFO, "connect",      0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect(($r), sp_box_nil())" },
+  { TY_ADDRINFO, "connect",      1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect(($r), $b0)" },
+  { TY_ADDRINFO, "connect_to",   0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 0, sp_box_nil(), sp_box_nil(), sp_box_nil())" },
+  { TY_ADDRINFO, "connect_to",   1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 1, $b0, sp_box_nil(), sp_box_nil())" },
+  { TY_ADDRINFO, "connect_to",   2, 2, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 2, $b0, $b1, sp_box_nil())" },
+  { TY_ADDRINFO, "connect_to",   3, 3, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 3, $b0, $b1, $b2)" },
+  { TY_ADDRINFO, "connect_from", 0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 0, sp_box_nil(), sp_box_nil(), sp_box_nil())" },
+  { TY_ADDRINFO, "connect_from", 1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 1, $b0, sp_box_nil(), sp_box_nil())" },
+  { TY_ADDRINFO, "connect_from", 2, 2, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 2, $b0, $b1, sp_box_nil())" },
+  { TY_ADDRINFO, "connect_from", 3, 3, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 3, $b0, $b1, $b2)" },
   /* the address classes CRuby's Addrinfo answers (sp_addrinfo_is, lib/sp_io.c) */
   { TY_ADDRINFO, "ipv4_loopback?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 0)" },
   { TY_ADDRINFO, "ipv4_multicast?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 1)" },
@@ -670,6 +690,7 @@ static const BuiltinOp bop_rows[] = {
   /* Time (sp_Time, a value): readers of the receiver, rendered once. Each
      ignores its arguments, as the arms they replace did; #class is typed as
      String here, as it always has been. */
+  { TY_TIME, "frozen?",    0,   0, BF_ANY, TY_BOOL,   BOPE_NONE },  /* a subclass instance's, emit_value_recv_call */
   { TY_TIME, "year",       0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_year($r)" },
   { TY_TIME, "mon",        0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_mon($r)" },
   { TY_TIME, "month",      0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_mon($r)" },
@@ -2364,7 +2385,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_PROC, "frozen?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(($r)->frozen)", 0 },
   { TY_PROC,   "source_location", 0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_PROC_SOURCE_LOCATION, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_PROC, "inspect",         0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_inspect($r)", 0 },
-  { TY_PROC, "to_s",            0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_inspect($r)", 0 },
+  { TY_PROC, "to_s",            0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_to_s($r)", 0 },
   { TY_PROC, "freeze",          0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "({ sp_Proc *_t$t = $r; _t$t->frozen = TRUE; _t$t; })", 0 },
   { TY_PROC, "dup",             0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 0)", 0 },
   { TY_PROC, "clone",           0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 1)", 0, 0, BOPF_KEYWORDS },
@@ -2839,10 +2860,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_STRING, "end_with?",       2, 127, BF_ANY,      TY_BOOL,       BOPE_STR_AFFIX_ANY, NULL, 0 },
   { TY_STRING, "end_with?",       0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), (sp_bool)0)", 0 },
   { TY_STRING, "end_with?",       1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_str_end_with($r, $s0)", 0 },
-  { TY_STRING, "=~",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), sp_raise_cls(\"TypeError\", \"type mismatch: String given\"), (sp_bool)0)", BOP_K(TY_STRING), 0, BOPF_WALKS_RECV },  /* raises; the type is the dead value's box */
+  { TY_STRING, "=~",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), $j0sp_raise_cls(\"TypeError\", \"type mismatch: String given\"), (sp_bool)0)", BOP_K(TY_STRING), 0, BOPF_WALKS_RECV },  /* raises; the type is the dead value's box */
   { TY_STRING, "=~",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), sp_raise_cls(\"NoMethodError\", ($e0) ? \"undefined method '=~' for true\" : \"undefined method '=~' for false\"), (sp_bool)0)", BOP_K(TY_BOOL), 0, BOPF_WALKS_RECV },  /* raises; the type is the dead value's box */
-  { TY_STRING, "!~",              1,   1, BF_ANY,      TY_UNKNOWN,    BOPE_TEMPLATE, "((void)($r), sp_raise_cls(\"TypeError\", \"type mismatch: String given\"), (sp_bool)0)", BOP_K(TY_STRING), 0, BOPF_WALKS_RECV },
-  { TY_STRING, "!~",              1,   1, BF_ANY,      TY_UNKNOWN,    BOPE_TEMPLATE, "((void)($r), sp_raise_cls(\"NoMethodError\", ($e0) ? \"undefined method '=~' for true\" : \"undefined method '=~' for false\"), (sp_bool)0)", BOP_K(TY_BOOL), 0, BOPF_WALKS_RECV },
+  { TY_STRING, "!~",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), $j0sp_raise_cls(\"TypeError\", \"type mismatch: String given\"), (sp_bool)0)", BOP_K(TY_STRING), 0, BOPF_WALKS_RECV },
+  { TY_STRING, "!~",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "((void)($r), sp_raise_cls(\"NoMethodError\", ($e0) ? \"undefined method '=~' for true\" : \"undefined method '=~' for false\"), (sp_bool)0)", BOP_K(TY_BOOL), 0, BOPF_WALKS_RECV },
   { TY_STRING, "casecmp",         1,   1, BF_ANY,      TY_POLY,       BOPE_STRING_CASECMP, NULL, BOP_K(TY_POLY) },
   { TY_STRING, "casecmp?",        1,   1, BF_ANY,      TY_POLY,       BOPE_STRING_CASECMP, NULL, BOP_K(TY_POLY) },
   { TY_STRING, "casecmp",         1,   1, BF_ANY,      TY_INT,        BOPE_TEMPLATE, "sp_str_casecmp($r, $e0)", BOP_K(TY_STRING) | BOP_K(TY_UNKNOWN) },
@@ -4884,9 +4905,9 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_ARRAY, "zip",             0, 0, 1, { YS_TUPLE }, IA_OTHER, IRF_GAP_SHAPE },
   { BOP_ANY_ARRAY, "zip",             2, BOP_ARGC_ANY, 1, { YS_TUPLE }, IA_OTHER, IRF_GAP_SHAPE },
   { BOP_ANY_ARRAY, "inject",          1, 1, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_FWD },
-  { BOP_ANY_ARRAY, "inject",          0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD },
+  { BOP_ANY_ARRAY, "inject",          0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD | IRF_SHAPE_BOXED },
   { BOP_ANY_ARRAY, "reduce",          1, 1, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_FWD },
-  { BOP_ANY_ARRAY, "reduce",          0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD },
+  { BOP_ANY_ARRAY, "reduce",          0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD | IRF_SHAPE_BOXED },
   { BOP_ANY_ARRAY, "each_with_object", 1, 1, 2, { YS_ELEM, YS_MEMO }, IA_MEMO, IRF_GAP_FWD, IR_EACH },
   { BOP_ANY_ARRAY, "each_index",      0, 0, 1, { YS_INDEX }, IA_RECV, IRF_SHAPE_BOXED, IR_EACH },
   { BOP_ANY_ARRAY, "fill",            0, 2, 1, { YS_INDEX }, IA_BLOCKVALS_INPLACE, IRF_SHAPE_BOXED },

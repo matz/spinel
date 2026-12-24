@@ -80,6 +80,11 @@ static inline int sp_re_exec_attempt_range_ck(const mrb_regexp_pattern *pat, con
 /* the String methods that take a String or a Regexp: nil is neither, and
    CRuby's TypeError names the String it converts to */
 SP_NORETURN void sp_re_nil_pattern_str(void);
+/* a String taken as a pattern's source (match, match?): nil is TypeError */
+static inline const char *sp_re_pattern_src(const char *s) {
+  if (SP_UNLIKELY(!s)) sp_re_nil_pattern();
+  return s;
+}
 static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                         int *captures, int captures_size, int binary, int *attempt) {
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
@@ -107,6 +112,10 @@ typedef struct { const char *source; int ncap; const mrb_regexp_pattern *pat; in
    otherwise. (The GC hook marking only the current worker's registers is
    generalized to all workers when N>1 lands.) ---- */
 extern SP_TLS const char *sp_re_captures[10];
+/* the strings of groups 10 and up, each built when it is first read
+   (sp_re_capture): most patterns have none */
+extern SP_TLS const char *sp_re_captures_hi[22];
+const char *sp_re_capture(sp_int n);   /* group n >= 1 of the last match, or NULL */
 extern SP_TLS int sp_re_caps[64];
 extern SP_TLS const char *sp_re_last_str;
 extern SP_TLS const mrb_regexp_pattern *sp_re_last_pat;

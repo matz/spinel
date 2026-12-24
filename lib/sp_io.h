@@ -183,6 +183,8 @@ sp_File *sp_io_pipe_reader(int fd);
 sp_File *sp_io_pipe_writer(int fd);
 /* IO#putc's byte: through stdio, or straight to the descriptor (own_buf). */
 void sp_File_put_byte(sp_File *f, int c);
+/* ...and its String's first character, of len bytes in all (len > 0) */
+void sp_File_put_char(sp_File *f, const char *s, size_t len);
 /* Access-mode checks retain closed-stream error precedence. */
 void sp_io_check_readable(sp_File *f);
 void sp_io_check_writable(sp_File *f);

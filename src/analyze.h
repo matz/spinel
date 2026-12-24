@@ -762,6 +762,10 @@ int elab_method_restricted(Compiler *c, int cls, const char *name);
 int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
+/* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
+   record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
+   side where a module is mixed onto a singleton */
+int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
@@ -974,6 +978,9 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* Is the alias or alias_method statement node, in a class body, surely reached where the body runs (a begin body's with a
+   rescue clause too, where nothing ahead of it may raise), so that the registration makes its method? */
+int elab_alias_runs(Compiler *c, int node);
 /* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
    (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
    hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
@@ -1770,6 +1777,8 @@ int nil_fact_why(const Compiler *c, int node);
 /* May node's value be a nil the program itself leaves: one of NFW_NIL ..
    NFW_UNSET, not a nil the fact cannot bound? */
 int nil_fact_written(const Compiler *c, int node);
+int nil_fact_string_key(const Compiler *c, int node);
+int nil_fact_printed(Compiler *c, int id);
 /* Can an element of Array node `node`'s value be nil: one whose elements
    are pointers that the program stores nil into or leaves a gap in
    (NFW_ELEM_NIL's Arrays)? */
@@ -1957,6 +1966,7 @@ int an_int_nonneg(Compiler *c, int id);
 /* is position pos of a multiple assignment's value, read from a constant Array of a proven length, within it and no nil (a position from the end is not asked)? */
 int masgn_const_elem_in_range(Compiler *c, int value, long long pos);
 int scalar_nil_only_call(Compiler *c, int id, TyKind rt);
+int nil_object_match_call(Compiler *c, int id);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
 int nullable_scalar_nil_only_call(Compiler *c, int id);
 int nullable_int_elem_array(Compiler *c, int node);
@@ -2117,6 +2127,7 @@ void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range 
 void an_face_pop(void);
 int an_face_pinned(int node);
 int view_face_top(int *node, TyKind *kind);   /* codegen_view.c */
+int view_in_typed_face(void);                 /* codegen_view.c: a typed face of a boxed value is open */
 int view_face_top_is_retype(void);            /* codegen_view.c: the top face only retypes its node */
 /* Name of a block's idx-th required parameter, or NULL. */
 const char *block_param_name(Compiler *c, int block, int idx);

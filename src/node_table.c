@@ -292,6 +292,8 @@ static const NtSymSeed *nt_sym_seeds(void) {
   return seeds;
 }
 
+static uint64_t nt_sym_next_id = 0;
+
 static struct NtSymTable *nt_sym_init(NodeTable *nt) {
   struct NtSymTable *t = sp_xcalloc(1, sizeof *t);
   t->cap = 512;
@@ -320,6 +322,7 @@ static struct NtSymTable *nt_sym_init(NodeTable *nt) {
   }
   t->n = SYM__COUNT - 1;
   nt->syms = t;
+  nt->sym_table_id = ++nt_sym_next_id;
   nt_sym_sync(nt, t);
   return t;
 }
@@ -397,6 +400,17 @@ SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len) {
       !(nt->syms->seen_wk[id >> 6] & (UINT64_C(1) << (id & 63))))
     return SP_SYM_NONE;
   return id;
+}
+
+int nt_sym_is_ptr(const NodeTable *nt, const char *s, unsigned hash) {
+  if (!nt || !nt->syms || !s) return 0;
+  const struct NtSymTable *t = nt->syms;
+  unsigned mask = (unsigned)(t->hcap - 1);
+  for (unsigned idx = hash & mask; t->slots[idx]; idx = (idx + 1) & mask) {
+    SpSymId id = t->slots[idx];
+    if (t->hash[id] == hash && t->cstr[id] == s) return 1;
+  }
+  return 0;
 }
 
 static int nt_sym_has_ptr(const NodeTable *nt, const char *s, size_t len) {

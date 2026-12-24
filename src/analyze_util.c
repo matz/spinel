@@ -8010,7 +8010,11 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
       mi = call_target(c, id, self->class_id, name, CT_CMETHOD, NULL);
       if (mi < 0) mi = comp_class_self_inst_mi(c, id, self->class_id, name);
     }
-    else mi = call_target(c, id, self->class_id, name, 0, NULL);
+    else {
+      mi = call_target(c, id, self->class_id, name, 0, NULL);
+      /* (the class's own attr reader answers ahead of a top-level def) */
+      if (mi < 0 && call_attr_target(c, id, self->class_id, name, 0, NULL)) return -1;
+    }
   }
   /* in a class or module body self is that class object too: its class
      methods first, as inside one of them */
@@ -8125,7 +8129,7 @@ int method_user_override_recv(Compiler *c, int node) {
      (bam_split_user_method) */
   if (nt_int(nt, node, "user_method_call", 0)) return 1;
   if (recv < 0) {
-    int s = c->nscope ? c->nscope[node] : -1, cm = 0;
+    int s = c->nscope && node < c->node_cap ? c->nscope[node] : -1, cm = 0;
     if (s <= 0 || s >= c->nscopes) return 0;
     k = comp_scope_own_class(c, s, &cm);
     if (cm || c->scopes[s].is_module_function) return 0;

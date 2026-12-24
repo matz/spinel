@@ -1,0 +1,3 @@
+cause: #<RuntimeError: inner>
+zero: divided by 0
+cause: #<RuntimeError: first>

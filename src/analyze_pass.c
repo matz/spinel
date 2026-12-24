@@ -34806,6 +34806,24 @@ LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
   if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
   return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
 }
+/* when_eqq_param for a boxed condition: the parameter of each class's === the condition may be an instance of takes
+   the subject's type (pred, the case's subject). 1 if one changed. */
+static int when_eqq_params_widen(Compiler *c, int wn, int cond, int pred) {
+  const ClsSet *cs = cls_fact_node(c, cond);
+  if (!cs || cs->all) return 0;
+  TyKind st = infer_type(c, pred);
+  if (ty_is_unknown_or_void(st)) return 0;
+  int changed = 0;
+  for (int k = cls_set_next(cs, -1); k >= 0 && k < c->nclasses; k = cls_set_next(cs, k)) {
+    int mi = cplan_implied_target(c, wn, cond, k, "===", 0, NULL);
+    /* (a version entry's arms are bound where the entry is) */
+    if (mi < 0 || c->scopes[mi].entry || !eqq_takes_one(c, mi)) continue;
+    if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+    LocalVar *plv = mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+    if (plv && !plv->rbs_seeded && lv_widen(plv, st)) changed = 1;
+  }
+  return changed;
+}
 
 int infer_block_params(Compiler *c) {
   nn_inference_round(c);
@@ -35214,6 +35232,8 @@ int infer_block_params(Compiler *c) {
         TyKind st = plv ? infer_type(c, pred) : TY_UNKNOWN;
         if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
           changed = 1;
+        /* ...and a boxed one, each class's === it may be: the arm hands it the subject the same */
+        if (!plv && wt == TY_POLY) changed |= when_eqq_params_widen(c, whens[k], wconds[j], pred);
       }
     }
   }

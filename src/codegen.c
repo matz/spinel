@@ -2631,6 +2631,15 @@ static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
     emit_boxed_text(c, TY_CLASS, txt, b);
     buf_puts(b, "); (const char *)NULL; })");
   }
+  /* (nor is a Rational or a Complex: the box's conversion raises it, or calls a #to_str the program gives them) */
+  else if (store_value_kind(c, node) == TY_RATIONAL || store_value_kind(c, node) == TY_COMPLEX) {
+    int hold; Buf *hb = conv_hold_begin(b, &hold);
+    Buf *ob = hb ? hb : b;
+    buf_puts(ob, strict ? "sp_poly_arg_str_chk(" : "sp_poly_arg_str(");
+    emit_boxed_text(c, store_value_kind(c, node), txt, ob);
+    buf_puts(ob, ")");
+    if (hb) conv_hold_end(hold);
+  }
   else
     emit_coerce_text(c, node, store_value_kind(c, node), TY_STRING, CO_HOLD, txt, "a String operand", b);
   free(tmp.p);

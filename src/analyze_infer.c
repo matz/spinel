@@ -8714,12 +8714,12 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if (sp_streq(name, "unpack1") && (argc == 1 || argc == 2)) { *out = an_unpack1_lit_type(nt, argv[0]); return 1; }
     if (sp_streq(name, "unpack") && nt_ref(nt, id, "block") < 0 && (argc == 1 || argc == 2))
       { *out = argc == 1 ? an_unpack_lit_type(nt, argv[0]) : TY_POLY_ARRAY; return 1; }
-    /* byteindex/byterindex over a String or Regexp needle -> byte offset or
-       nil. A poly needle too: str_arms_poly_pattern dispatches it to the same
-       String and Regexp arms, so the call answers the same oint. */
+    /* byteindex/byterindex -> byte offset or nil. A poly needle too:
+       str_arms_poly_pattern dispatches it to the String and Regexp arms, so
+       the call answers the same oint. An object's to_str is the needle, and
+       any other value raises. */
     if ((sp_streq(name, "byteindex") || sp_streq(name, "byterindex")) &&
-        (argc == 1 || argc == 2) &&
-        (comp_ntype(c, argv[0]) == TY_STRING || comp_ntype(c, argv[0]) == TY_REGEX || comp_ntype(c, argv[0]) == TY_POLY))
+        (argc == 1 || argc == 2) && comp_ntype(c, argv[0]) != TY_UNKNOWN)
       { *out = TY_INT; return 1; }
     if (sp_streq(name, "each_line") && nt_ref(nt, id, "block") < 0 &&
         string_line_args(c, argc, argv))

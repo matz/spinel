@@ -11,6 +11,7 @@ p Date._parse("Sat Aug 28 02:29:34 JST 1999")
    2001-02-03T04:05:06.5Z 2001-W05T10:20 10:20:30Z 102030].each do |s|
   puts "#{s} #{Date._iso8601(s)}"
 end
+p Date._parse("Sat, 28 Aug 1999 02:55:50 +0000")
 p Date._jisx0301("2001-02-03")
 p Date._jisx0301("H13.02.03T04:05:06Z")
 p Date._rfc3339("2001-02-03T04:05:06.007+00:00")

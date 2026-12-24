@@ -504,9 +504,10 @@ class Date
         if wday && mon
           zone = m[8]
           return {
-            wday: wday, mday: m[2].to_i, mon: mon, year: m[4].to_i,
+            wday: wday, zone: zone,
             hour: m[5].to_i, min: m[6].to_i, sec: m[7].to_i,
-            zone: zone, offset: sp_zone_to_diff(zone)
+            year: m[4].to_i, mon: mon, mday: m[2].to_i,
+            offset: sp_zone_to_diff(zone)
           }
         end
       end

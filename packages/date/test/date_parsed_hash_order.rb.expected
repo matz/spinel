@@ -25,6 +25,7 @@
 2001-W05T10:20 {}
 10:20:30Z {hour: 10, min: 20, sec: 30, zone: "Z", offset: 0}
 102030 {mday: 30, year: 2010, mon: 20}
+{wday: 6, zone: "+0000", hour: 2, min: 55, sec: 50, year: 1999, mon: 8, mday: 28, offset: 0}
 {mday: 3, year: 2001, mon: 2}
 {year: 2001, mon: 2, mday: 3, hour: 4, min: 5, sec: 6, zone: "Z", offset: 0}
 {year: 2001, mon: 2, mday: 3, hour: 4, min: 5, sec: 6, zone: "+00:00", offset: 0, sec_fraction: (7/1000)}

@@ -6226,6 +6226,18 @@ static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
   return ty_is_unknown_or_void(t0) || t0 == bt ? bt : TY_POLY;
 }
 
+/* Does a builtin class the boxed receiver recv may hold have method nm, by the method tables generated from
+   CRuby (builtin_method_answers)? Object's and Kernel's names are every value's, which the rules answer apart. */
+static int poly_recv_builtin_has(Compiler *c, int recv, const char *nm) {
+  static const char *const cls[] = { "Array", "Hash", "String", "Integer", "Float", "Symbol", "Range", "Proc",
+                                     "Regexp", "MatchData", "Time", "Enumerator", "Rational", "Complex", "Set", NULL };
+  if (recv < 0 || !nm || builtin_method_answers("Object", nm, 1)) return 0;
+  for (int k = 0; cls[k]; k++) {
+    int slot = builtin_core_class_slot(cls[k]);
+    if (slot >= 0 && builtin_method_answers(cls[k], nm, 1) && cls_fact_may_hold_builtin(c, recv, slot)) return 1;
+  }
+  return 0;
+}
 /* Poly method dispatch on a TY_POLY receiver: unify return types across
    candidate user classes and fall back to the builtin answer when applicable. */
 static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
@@ -6567,6 +6579,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
         id < c->node_cap && c->poly_builtin_ty[id] == TY_UNKNOWN)
       comp_set_poly_builtin_ty(c, id, bt);
     if (!ty_is_unknown_or_void(bt) && bt != r) { *out = TY_POLY; return 1; }
+    /* (a call with a splat the rules re-derived answer nothing for, a shape no row reads (`t.to_a(*a)` beside a
+       program class's own `to_a(*)`), where the method tables say a builtin class the receiver may hold has it:
+       the dispatch's builtin arm answers too, into the same slot, so the call is boxed. Typed from the program's
+       methods alone, the slot was the program's answer and the builtin arm had no room: an Array raised
+       NoMethodError) */
+    if (ty_is_unknown_or_void(bt) && r != TY_POLY && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) &&
+        poly_recv_builtin_has(c, recv, name)) { *out = TY_POLY; return 1; }
   }
   if (found) { *out = r; return 1; }
   /* Every user method of a container-read name is still unsettled -- one

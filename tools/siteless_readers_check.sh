@@ -47,10 +47,10 @@ cd "$ROOT" || exit 2
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # cls_names_itself: whether a class answers a class method `name` of its own, which the runtime's NoMethodError text
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
-# comp_proc_call_redefined: whether the program's own `call` answers on a Proc, a survey the passes and emitters ask
+# comp_proc_method_redefined: whether the program's own `call`, `[]` or `===` answers on a Proc, a survey the passes and emitters ask
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
 FUNCS="
-src/call_plan.c:comp_proc_call_redefined
+src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq

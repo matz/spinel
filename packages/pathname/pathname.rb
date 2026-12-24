@@ -15,8 +15,6 @@
 # URI() are.
 
 class Pathname
-  include Comparable
-
   SEPARATOR = "/"
 
   def initialize(path)
@@ -54,14 +52,15 @@ class Pathname
 
   # ---- conversion and identity ----
 
+  # A copy, so that changing the answer cannot change the path.
   def to_s
-    @path
+    @path.dup
   end
 
   # The name File and Dir want. Defining it is what lets a Pathname be handed
   # to an API expecting a path without an explicit #to_s at every call.
   def to_path
-    @path
+    @path.dup
   end
 
   def inspect
@@ -94,10 +93,13 @@ class Pathname
     @path.hash
   end
 
-  # String order over the paths. CRuby answers nil for a non-Pathname; a
-  # single Integer return is what lets Comparable and #sort work here.
+  # String order over the paths, with the separator before every other
+  # character, so a directory's entries come right after it (a, a/b, a.b).
+  # nil for anything that is not a Pathname. CRuby's Pathname is not
+  # Comparable: there is no `<`.
   def <=>(other)
-    @path <=> "#{other}"
+    return nil unless other.is_a?(Pathname)
+    @path.tr(SEPARATOR, "\0") <=> "#{other}".tr(SEPARATOR, "\0")
   end
 
   def freeze

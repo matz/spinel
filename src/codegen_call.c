@@ -3493,7 +3493,10 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
   NodeKind sk = nt_kind(nt, x);
   if (depth < 16 && (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode ||
                      sk == NK_RescueNode || sk == NK_EnsureNode || sk == NK_CaseNode || sk == NK_WhenNode ||
-                     sk == NK_WhileNode || sk == NK_UntilNode || sk == NK_ParenthesesNode || sk == NK_StatementsNode)) {
+                     sk == NK_WhileNode || sk == NK_UntilNode || sk == NK_ParenthesesNode || sk == NK_StatementsNode ||
+                     /* (a call's block in an argument or an element, `{ k: 1.times { Z = 3 } }`) */
+                     sk == NK_HashNode || sk == NK_KeywordHashNode || sk == NK_AssocNode || sk == NK_ArrayNode ||
+                     sk == NK_ArgumentsNode || sk == NK_SplatNode)) {
     for (int i = 0, nr = nt_num_refs(nt, x); i < nr; i++) {
       int ch = nt_ref_at(nt, x, i);
       NodeKind ck = ch >= 0 ? nt_kind(nt, ch) : NK_NilNode;
@@ -3523,6 +3526,9 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     int blk = nt_ref(nt, x, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
       n = class_stmts_constants(c, nt_ref(nt, blk, "body"), out, shown, max, n, depth + 1);
+    /* (and the blocks of the calls its receiver and arguments make: the runtime write flag filters one not run) */
+    if (rv >= 0 && nt_kind(nt, rv) != NK_LambdaNode) n = class_stmt_constants(c, rv, out, shown, max, n, depth + 1);
+    n = class_stmt_constants(c, nt_ref(nt, x, "arguments"), out, shown, max, n, depth + 1);
     return n;
   }
   /* Assigning the result of a call still runs its block in this

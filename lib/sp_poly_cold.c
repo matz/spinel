@@ -424,10 +424,17 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
      to its start, with the separator and chomp it was given */
   if (io) {
     if (argc > 1) sp_raise_arity(argc, 0, 1, NULL);
+    /* (an Integer is IO's limit, each_line(2)) */
+    sp_int limit = 0;
+    if (argc == 1 && separator.tag == SP_TAG_INT) {
+      limit = separator.v.i;
+      if (limit == 0) sp_raise_cls("ArgumentError", "invalid limit: 0 for each_line");
+      argc = 0; separator = sp_box_nil();
+    }
     sp_string_line_rs(&separator, &argc);
     sp_bool chomp = sp_string_line_chomp(keywords);
     const char *sep = argc && sp_poly_nil_p(separator) ? NULL : argc ? sp_str_dup(sp_poly_arg_str_chk(separator)) : SPL("\n");
-    return sp_io_line_enumerator(io, sep, chomp);
+    return sp_io_line_enumerator_lim(io, sep, limit, chomp);
   }
   sp_StringLineCap *cap = (sp_StringLineCap *)sp_gc_alloc(sizeof *cap, NULL, sp_string_line_scan);
   SP_GC_ROOT(cap);

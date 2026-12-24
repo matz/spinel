@@ -2342,6 +2342,25 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         if (boxed) buf_puts(b, ", SP_BUILTIN_ENUMERATOR)");
         free(rb.p); return 1;
       }
+      /* each_line(sep, limit, chomp:) without a block: the line Enumerator, given them */
+      if (ia->op == IO_EACH_LINE && argc > 0 && nt_ref(nt, id, "block") < 0 && !io_line_args_spread(c, argv, argc)) {
+        int boxed = repr_of(c, id).kind == RK_BOXED, rf = ++g_tmp, ls = ++g_tmp, ll = ++g_tmp, lc = ++g_tmp;
+        Buf esep, elim, echomp; memset(&esep, 0, sizeof esep); memset(&elim, 0, sizeof elim); memset(&echomp, 0, sizeof echomp);
+        gets_sep_arg_texts(c, argv, argc, 1, &esep, &elim, &echomp);
+        buf_puts(b, "({ ");
+        emit_root_ptr(b, "sp_File", rf, r, " ");
+        buf_printf(b, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d); sp_int _t%d = %s; sp_bool _t%d = %s;",
+                   ls, esep.p, ls, ll, elim.p, lc, echomp.p);
+        free(esep.p); free(elim.p); free(echomp.p);
+        for (int k = 0; k < argc; k++)
+          if (repr_as_ty(c, argv[k]) == TY_INT) {
+            buf_printf(b, " if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"invalid limit: 0 for each_line\");", ll);
+            break;
+          }
+        buf_printf(b, " %ssp_io_line_enumerator_lim(_t%d, _t%d, _t%d, _t%d)%s; })", boxed ? "sp_box_obj(" : "",
+                   rf, ls, ll, lc, boxed ? ", SP_BUILTIN_ENUMERATOR)" : "");
+        free(rb.p); return 1;
+      }
       switch (ia->op) {
       case IO_WAIT:
         if (argc <= 2 || sp_streq(name, "wait")) { emit_io_wait(c, name, argc, argv, r, b); free(rb.p); return 1; }

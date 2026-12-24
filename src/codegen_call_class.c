@@ -8800,10 +8800,10 @@ static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask
   if (first < 0 || first >= c->nclasses) return 0;
   char key[64];
   MdQuery q = { c, out, cv, fixed ? NULL : class_value_key(c, -1, cv, key, sizeof key), inherit, 0 };
-  if (!once) {
-    cplan_method_query_cells(c, id, inherit, mask, md_query_arm, &q);
-    if (!fixed) return q.n;
-  }
+  /* (the cells first, where a version's may not have run where the query does: once too, where the record's
+     answer at the point is unsure, a def in a block that may run no time) */
+  cplan_method_query_cells(c, id, inherit, mask, md_query_arm, &q);
+  if (!once && !fixed) return q.n;
   for (int ci = first; ci < (fixed ? first + 1 : c->nclasses); ci++) {
     ReflNames rn = {0};
     cplan_method_query_names(c, id, ci, md_name_note, &rn);

@@ -32354,12 +32354,44 @@ static int cdef_cond_in_body(Compiler *c, const NodeTable *nt, int d) {
   }
   return 0;
 }
+/* The presence readers of the program, read once for the defs cdef_form_groups forms: every name is asked (a method
+   list, or respond_to?, method_defined? and its kin naming a name only the run knows), or only the literal names
+   kept. A lone def of an asked name under a run-time condition is left to the load record, whose version cell the
+   readers read, instead of the dispatcher that answers for the name from the start. None in a program that lists an
+   object's private or protected methods (`o.private_methods`), which read no cell yet: the dispatcher's refusal
+   stands there (feature_limit) */
+typedef struct { int state, n; const char **names; } CdefReaders;   /* (state: -1 unread, 0 none, 1 every name, 2 names) */
+static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *base) {
+  if (rd->state < 0) {
+    rd->state = 2;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"))) { rd->state = 0; break; }
+      int pq = nm ? is_method_presence_query(nm) : 0;
+      if (rd->state == 1 || pq == 0) continue;
+      if (pq >= 2) { rd->state = 1; continue; }
+      int args = nt_ref(nt, id, "arguments"), ac = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+      if (pq != 1 || ac < 1) continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!q) { rd->state = 1; continue; }
+      rd->names = sp_xrealloc(rd->names, sizeof *rd->names * (size_t)(rd->n + 1));
+      rd->names[rd->n++] = q;
+    }
+  }
+  if (rd->state < 2) return rd->state;
+  for (int i = 0; i < rd->n; i++)
+    if (sp_streq(rd->names[i], base)) return 1;
+  return 0;
+}
 static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
   cg->g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));   /* (the groups partition the defs of v: each takes its next ng slots) */
   cg->gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int used = 0;
+  CdefReaders rd = { -1, 0, NULL };
   for (int i = 0; i < n; i++) {
     if (v[i].def < 0 || !v[i].cond) continue;
     cg->grp = sp_xrealloc(cg->grp, sizeof(CdefGroup) * (size_t)(cg->ngrp + 1));
@@ -32374,8 +32406,10 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
        NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
+    if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base)) r->left = 4;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
+  free(rd.names);
   c->cond_groups = cg;
 }
 static void cdef_free_groups(struct CondGroups *cg) {

@@ -13395,6 +13395,24 @@ sp_String *sp_string_new_kw(sp_int npos, sp_RbVal src, sp_RbVal opts) {
   return sp_String_force_encoding(copy, mode);
 }
 
+/* Regexp.new's keywords: `timeout:` alone, which CRuby checks ahead of the compile */
+void sp_re_new_kw_names(sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(opts);
+  static const char *const keys[] = { "timeout", NULL };
+  static const char *const none[] = { NULL };
+  sp_kwargs_verify(opts, keys, none, none, 1);
+}
+
+/* ...and its value after the compile: nil or a positive number. Matching takes no timeout here. */
+void sp_re_new_kw_check(sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(opts);
+  sp_bool has = 0;
+  sp_RbVal v = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("timeout")), &has);
+  SP_GC_ROOT_RBVAL(v);
+  if (has && v.tag != SP_TAG_NIL && sp_implicit_float(v) <= 0)
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid timeout: %s", sp_poly_to_s(v)));
+}
+
 sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(av[argc - 1]);
@@ -22341,18 +22359,6 @@ void sp_enum_product_kw_check(sp_RbVal kw) {
   char list[256]; int n = 0, cnt = 0; list[0] = 0;
   for (sp_int i = 0; i < ks->len; i++) sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(ks->data[i]));
   sp_raise_kw_error("unknown", cnt, list);
-}
-void sp_re_new_kw_check(sp_RbVal kw) {
-  if (kw.tag != SP_TAG_OBJ) return;
-  SP_GC_ROOT_RBVAL(kw);
-  sp_PolyArray *ks = sp_poly_keys(kw); SP_GC_ROOT(ks);
-  char list[256]; int n = 0, cnt = 0; list[0] = 0;
-  for (sp_int i = 0; i < ks->len; i++) {
-    sp_RbVal k = ks->data[i];
-    if (k.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)k.v.i), "timeout"))
-      sp_kwargs_list_add(list, &n, &cnt, sp_poly_inspect(k));
-  }
-  if (cnt) sp_raise_kw_error("unknown", cnt, list);
 }
 sp_RbVal sp_Enumerator_next(sp_Enumerator *e) {
   SP_GC_ROOT(e);

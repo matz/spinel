@@ -38549,6 +38549,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
   if (id >= 0) CR_PUSH(id, instance_self);
   while (sn > 0) {
     CrItem it = st[--sn];
+    if (an_dead_init_node(it.id)) continue;   /* (the value of a constant nothing reads: compute_reachable) */
     int r = cr_collect_node(c, nt, it.id, out, n, cap, it.self);
     if (r >= 0) { CR_PUSH(r, it.self); continue; }
     if (r == CR_SKIP) continue;

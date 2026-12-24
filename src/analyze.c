@@ -11989,7 +11989,7 @@ static int pad_unsupplied_params(Compiler *c) {
       if (L.from[i] != ARG_DEFAULT && L.from[i] != ARG_BY_NAME) continue;   /* supplied positionally */
       if (!m->pnames[i]) continue;
       if (m->pdefault[i] >= 0) continue;              /* optional: has a default */
-      if (kwh >= 0 && kwh_lookup(nt, kwh, m->pnames[i]) >= 0) continue;  /* supplied by keyword */
+      if (kwh >= 0 && callee_has_kwarg(c, m, m->pnames[i]) && kwh_lookup(nt, kwh, m->pnames[i]) >= 0) continue;  /* supplied by keyword */
       if (m->pnames[i][0] == '_' && m->pnames[i][1] == '_') continue;    /* synthesized */
       LocalVar *lv = scope_local(m, m->pnames[i]);
       if (!lv || lv->type != TY_UNKNOWN) continue;

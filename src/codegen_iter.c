@@ -560,7 +560,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     else if (L->from[i] == ARG_KWH)
       emit_arg_or_default(c, m, i, kwh, b);
     else {
-      int kv = kwh >= 0 && !kw_merged ? kwh_lookup(nt, kwh, m->pnames[i]) : -1;
+      /* (a positional parameter may share a keyword's name, `def m(mode = nil, **opts)`: the keyword is not its) */
+      int kv = kwh >= 0 && !kw_merged && callee_has_kwarg(c, m, m->pnames[i]) ? kwh_lookup(nt, kwh, m->pnames[i]) : -1;
       /* No literal key for this keyword param, but a `**hash` was splatted:
          extract it by name from the materialized hash (falls back to the
          param default when the key is absent). */

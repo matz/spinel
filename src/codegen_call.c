@@ -544,8 +544,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     /* A param past the rest binds by name, never positionally. */
     int provided = L.from[i] == ARG_NODE ? argv2[L.arg[i]] : L.from[i] == ARG_KWH ? kwh : -1;
     /* Only bind from the keyword hash when the param was not already filled
-       positionally -- otherwise a same-named key would clobber the positional. */
-    if (kwh >= 0 && provided < 0 && !(kw_merged && ds_tmp >= 0)) {
+       positionally -- otherwise a same-named key would clobber the positional --
+       and only a keyword parameter: a positional one left out takes its default. */
+    if (kwh >= 0 && provided < 0 && !(kw_merged && ds_tmp >= 0) && callee_has_kwarg(c, m, m->pnames[i])) {
       int kv = kwh_lookup(nt, kwh, m->pnames[i]);
       if (kv >= 0) provided = kv;
     }

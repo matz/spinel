@@ -348,6 +348,9 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (rt == TY_CURRY && argc == 0 && sp_streq(name, "to_proc")) { *out = TY_PROC; return 1; }
   if (rt == TY_CURRY && argc == 0 && sp_streq(name, "parameters")) { *out = TY_POLY_ARRAY; return 1; }
 
+  /* clamp(x) where x is no Range raises, from the boxed clamp */
+  if (argc == 1 && sp_streq(name, "clamp") && !ty_is_object(rt) && nt_kind(nt, argv[0]) != NK_SplatNode &&
+      cplan_clamp_arg_no_range(rt, comp_ntype(c, argv[0]))) { *out = TY_POLY; return 1; }
   /* clamp(lo, hi) with a nil (open) bound returns the receiver or the applied
      bound unchanged, boxed to preserve its class (#2588). */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 2 &&
@@ -1794,7 +1797,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         { *out = ((lo == rt || lo == TY_NIL) && (hi == rt || hi == TY_NIL)) ? rt : TY_POLY; return 1; }
       }
     }
-    if (sp_streq(name, "clamp") && argc == 1 && infer_type(c, argv[0]) == TY_RANGE &&
+    if (sp_streq(name, "clamp") && argc == 1 &&
+        (infer_type(c, argv[0]) == TY_RANGE || (nt_kind(nt, argv[0]) != NK_SplatNode &&
+                                                cplan_clamp_arg_no_range(rt, infer_type(c, argv[0])))) &&
         class_is_comparable(c, cid) && !call_answers(c, id, cid, name, 0, NULL)) {
       int und = cplan_undef_at(c, id, cid, name);
       if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) {

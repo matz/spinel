@@ -415,6 +415,21 @@ int emit_op_int_gcdlcm(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* An Integer's or a Float's clamp with one argument that is no Range for
+   sure (nil, a number, a String, an object): CRuby's TypeError naming its
+   class, once the receiver and the argument have run */
+static int emit_clamp_not_range(Compiler *c, int id, const char *r, int arg, Buf *b) {
+  TyKind t0 = repr_as_ty(c, arg);
+  if (repr_of(c, arg).kind == RK_BOXED || ty_is_untyped(t0) || ty_is_range(t0) || t0 == TY_POLY) return 0;
+  int ta = ++g_tmp;
+  buf_printf(b, "({ (void)(%s); sp_RbVal _t%d = ", r, ta); emit_boxed(c, arg, b);
+  buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected Range)\", sp_convert_src_name(_t%d))); ", ta);
+  const char *ct = c_type_name(repr_as_ty(c, id));
+  if (repr_of(c, id).kind == RK_BOXED || !ct) buf_puts(b, "sp_box_nil(); })");
+  else buf_printf(b, "(%s)0; })", ct);
+  return 1;
+}
+
 int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   const NodeTable *nt = c->nt;
@@ -436,6 +451,7 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
     }
     return 1;
   }
+  if (argc == 1 && emit_clamp_not_range(c, id, r, argv[0], b)) return 1;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
     if (t0 == TY_POLY) {
@@ -723,6 +739,7 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   int argc = 0;
   const int *argv = call_args(nt, x->id, &argc);
   const char *r = x->rtext;
+  if (argc == 1 && emit_clamp_not_range(c, x->id, r, argv[0], b)) return 1;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
     /* a boxed argument: its Range's bounds, at run time, as Integer#clamp reads one */

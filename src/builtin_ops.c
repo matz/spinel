@@ -2619,7 +2619,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_INT,   "digits",      0,   0, BF_ANY,      TY_INT_ARRAY,   BOPE_TEMPLATE, "sp_int_digits($r, 10)" },
   { TY_INT,   "digits",      1,   1, BF_ANY,      TY_INT_ARRAY,   BOPE_INT_DIGITS, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "digits",      0, 127, BF_ANY,      TY_INT_ARRAY,   BOPE_NONE },  /* face-table fallback only */
-  { TY_INT,   "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_CLAMP, NULL, BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) | BOP_K(TY_FLOAT_RANGE) | BOP_K(TY_RANGE), 0, BOPF_INFERRED },
+  { TY_INT,   "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_CLAMP, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_INT_CLAMP, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "pow",         1,   2, BF_ANY,      TY_UNKNOWN,     BOPE_INT_POW, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "coerce",      1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_COERCE, NULL, 0, 0, BOPF_INFERRED },
@@ -2706,7 +2706,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT, "to_i",        0,   0, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_TO_I, NULL, 0, 0, BOPF_INFERRED },
   { TY_FLOAT, "to_int",      0,   0, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_TO_I, NULL, 0, 0, BOPF_INFERRED },
   { TY_FLOAT, "fdiv",        1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_FDIV, NULL, 0, 0, BOPF_INFERRED },
-  { TY_FLOAT, "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, BOP_K(TY_POLY) | BOP_K(TY_RANGE) | BOP_K(TY_FLOAT_RANGE), 0, BOPF_INFERRED },
+  { TY_FLOAT, "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, 0, 0, BOPF_INFERRED },
   { TY_FLOAT, "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, BOP_K(TY_NIL) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) | BOP_K(TY_POLY), 0, BOPF_INFERRED },
   { TY_FLOAT, "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, 0, BOP_K(TY_NIL) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) | BOP_K(TY_POLY), BOPF_INFERRED },
   { TY_FLOAT, "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOPF_INFERRED },

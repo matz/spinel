@@ -30,6 +30,8 @@ class Integer
     # A negative receiver is out of the domain before any base is looked at.
     raise Math::DomainError, "out of domain" if self < 0
     base = base.to_int if base.is_a?(Float)
+    # (an object of the program's converts through its own to_int, as rb_to_int asks it)
+    base = base.to_int if !base.is_a?(Integer) && !base.nil? && base.respond_to?(:to_int)
     unless base.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{base.nil? ? "nil" : base.class} into Integer"
     end
@@ -333,6 +335,10 @@ class Integer
       else
         raise TypeError, "#{other.class} can't be coerced into Integer"
       end
+    elsif !other.is_a?(Numeric) && !other.respond_to?(:coerce)
+      # (an object of the program's with no coerce: the Integer's coerce
+      # failure, as CRuby's int_fdiv names it, not the Float's)
+      raise TypeError, "#{other.class} can't be coerced into Integer"
     else
       self.to_f / other
     end

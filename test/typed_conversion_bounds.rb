@@ -28,3 +28,28 @@ try { [5, 6].each.with_index(ToInt.new).to_a }
 try { 12.step(20, ToInt.new) { |i| print i, " " } }
 try { 12.step(ToInt.new) { } }
 try { 12.upto(ToInt.new) { } }
+
+# clamp with one argument that is no Range, Integer#fdiv and #digits given
+# an object, and byteindex given a needle that is no String
+class V
+  include Comparable
+  attr_reader :v
+  def initialize(v) = @v = v
+  def <=>(o) = v <=> o.v
+end
+try { 12.clamp(nil) }
+try { 12.clamp(3) }
+try { 12.clamp(:s) }
+try { 2.5.clamp("s") }
+try { V.new(1).clamp(nil) }
+try { 12.clamp(3..5) }
+try { 12.fdiv(ToInt.new) }
+try { 12.fdiv(4) }
+try { 12.digits(ToInt.new) }
+try { 12.digits(Object.new) }
+s = "hello"
+try { s.byteindex(nil) }
+try { s.byteindex(3) }
+try { s.byterindex(:l) }
+try { s.byteindex(ToStr.new) }
+try { s.byteindex("l") }

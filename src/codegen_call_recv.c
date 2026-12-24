@@ -8956,6 +8956,14 @@ static int str_arms_byte_search(Compiler *c, Buf *b, const char *name, int argc,
     if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
     buf_puts(b, ")");
   }
+  else if (repr_of(c, argv[0]).kind != RK_BOXED && !ty_is_untyped(repr_as_ty(c, argv[0]))) {
+    /* a needle of another kind for sure: CRuby's conversion TypeError, once
+       the operands have run (the search after it gives the call its C type) */
+    int ta = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+    if (argc == 2) { buf_puts(b, "; (void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, ")"); }
+    buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into String\", sp_convert_src_name(_t%d))); sp_str_%s(%s, \"\"); })", ta, name, r);
+  }
   else return 0;
   return 1;
 }
@@ -13079,6 +13087,18 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         if (same_cls) buf_puts(b, ".v.p)");
         return 1;
       }
+      /* one argument that is no Range for sure: CRuby's TypeError naming its class */
+      { TyKind ak = repr_as_ty(c, argv[0]);
+        if (argc == 1 && repr_of(c, argv[0]).kind != RK_BOXED && !ty_is_untyped(ak) && !ty_is_range(ak) && ak != TY_POLY) {
+          int ta = ++g_tmp;
+          buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+          buf_printf(b, "); sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected Range)\", sp_convert_src_name(_t%d))); ", ta);
+          if (repr_of(c, id).kind == RK_BOXED || ty_is_untyped(repr_as_ty(c, id)) || repr_as_ty(c, id) == TY_POLY) buf_puts(b, "sp_box_nil(); })");
+          else if (comp_ty_value_obj(c, rt)) buf_printf(b, "(sp_%s){0}; })", c->classes[cid_c].c_name);
+          else { buf_puts(b, "("); emit_ctype(c, repr_as_ty(c, id), b); buf_puts(b, ")0; })"); }
+          return 1;
+        } }
       /* Comparable#clamp(lo_obj..hi_obj) with same-class endpoints in a literal
          range: unfold to the two-argument object clamp (an sp_Range cannot carry
          the endpoints' class, so the range helper would compare raw pointers). */

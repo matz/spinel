@@ -80,6 +80,8 @@ int bop_class_callbacks(const char *recv_class, const char *builtin, const BopCa
 /* --check-bop-callbacks: the generated tables' order and shape; answers the
    number of problems */
 int builtin_ops_callbacks_check(void);
+/* --check-bop-features: every row of a method CRuby has only with a library names it; 1 on a miss */
+int builtin_ops_features_check(void);
 
 /* The runtime call behind a zero-argument IO/String row. Boxed dispatch
    owns its tag and result-slot guards; it shares the call facts with the
@@ -625,6 +627,9 @@ int bop_below_object_answers(const char *name);
    methods, a core method the callback table lists, or a row of any kind
    (no name: it may)? */
 int bop_any_answers(const char *name);
+/* ...as an instance method only: bop_any_answers less the names the callbacks table has for a class method alone
+   (Thread.list, Signal.list) */
+int bop_instance_answers(const char *name);
 /* Does the builtin answer `name` on a class (or module) itself, taking argc
    arguments and a block when has_block, where no method of the program's
    of the name runs yet: Module's own, as its builtin-op rows (TY_CLASS)

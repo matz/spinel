@@ -5055,11 +5055,12 @@ static SP_O0_INLINE sp_int sp_poly_struct_size(sp_RbVal v) { v = sp_arr_res(v);
 }
 /* A boxed value with no #empty?: a program object (its own empty? is
    dispatched before this), a builtin with no length, a Process::Tms (a
-   Struct), a Range of any kind, or a Class (a class value sent `empty?`
-   by name read its length, 0, and answered true where CRuby raises). */
+   Struct), a Range of any kind, an Enumerator or a MatchData (each has a
+   size, but no #empty?), or a Class (a class value sent `empty?` by name
+   read its length, 0, and answered true where CRuby raises). */
 static SP_INLINE SP_UNUSED int sp_poly_no_empty(sp_RbVal v) {
   return v.tag == SP_TAG_CLASS || sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v) ||
-         (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_TMS || (v.cls_id == SP_BUILTIN_IO && !sp_poly_root_defines("empty?")) || v.cls_id == SP_BUILTIN_RANGE ||
+         (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_TMS || v.cls_id == SP_BUILTIN_ENUMERATOR || v.cls_id == SP_BUILTIN_MATCHDATA || (v.cls_id == SP_BUILTIN_IO && !sp_poly_root_defines("empty?")) || v.cls_id == SP_BUILTIN_RANGE ||
                                   v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
                                   v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE));
 }
@@ -7420,6 +7421,10 @@ static SP_O0_INLINE sp_RbVal sp_poly_shr_slow(sp_RbVal a, sp_RbVal b) {
       return sp_box_proc(sp_proc_compose_v(b.v.p, a.v.p));
     if (!sp_poly_is_user_obj(b)) return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(b), a.v.p));
   }
+  /* Method#>> composes as its lambda does (an UnboundMethod has no #>>) */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_METHOD && a.v.p && !((sp_BoundMethod *)a.v.p)->unbound &&
+      !sp_poly_is_user_obj(b))
+    return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(b), sp_poly_to_proc_v(a)));
   /* a positive Bignum count is past any width: only the sign is left, of an
      Integer or a Bignum alike. Narrowed through sp_poly_to_i it kept its low
      word, so `5 >> 2**64` shifted by 0 and answered 5. */
@@ -7762,6 +7767,10 @@ static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_re
       return sp_box_proc(sp_proc_compose_v(a.v.p, b.v.p));
     if (!sp_poly_is_user_obj(b)) return sp_box_proc(sp_proc_compose_v(a.v.p, sp_poly_to_proc_v(b)));
   }
+  /* Method#<< composes as its lambda does (an UnboundMethod has no #<<) */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_METHOD && a.v.p && !((sp_BoundMethod *)a.v.p)->unbound &&
+      !sp_poly_is_user_obj(b))
+    return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(a), sp_poly_to_proc_v(b)));
   /* a user class's own #<< comes before every builtin reading of the
      operator -- the object is not an array and not an integer (#3502) */
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
@@ -10979,17 +10988,32 @@ static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   SP_GC_ROOT_RBVAL(value);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
-  if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) ||
-      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
-    sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
+  if (!sp_str_valid_encoding(name))
+    sp_raise_cls("EncodingError", sp_sprintf("invalid symbol in encoding UTF-8 :%s", sp_str_inspect(name)));
+  if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) || sp_str_byte_len(name) != strlen(name)) {
+    /* NameError#name is the name as passed, a Symbol or a String */
+    const char *msg = sp_sprintf("'%s' is not allowed as an instance variable name", name);
+    if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name);
+    else sp_exc_stage_name_str(name);
+    sp_raise_cls("NameError", msg);
+  }
   return name;
+}
+/* A String name interned ahead of the check: NameError#name answers the String (s + 1; 0 is none) */
+static SP_TLS sp_sym sp_ivar_str_name;
+static inline sp_sym sp_ivar_str_sym(const char *name) {
+  sp_sym s = sp_sym_intern(name);
+  sp_ivar_str_name = s + 1;
+  return s;
 }
 /* The same check for a name already a Symbol: one that has passed is kept, as a Symbol's name never changes */
 static inline void sp_ivar_sym_check(sp_sym s) {
   static sp_sym passed[64];   /* s + 1; 0 is empty */
   unsigned at = (unsigned)s & 63u;
   if (s >= 0 && passed[at] == s + 1) return;   /* (-1: no name) */
-  sp_ivar_name_check(sp_box_str_new(sp_sym_to_s(s)));
+  int str = sp_ivar_str_name == s + 1;
+  sp_ivar_str_name = 0;
+  sp_ivar_name_check(str ? sp_box_str_new(sp_sym_to_s(s)) : sp_box_sym(s));
   passed[at] = s + 1;
 }
 /* class_variable_get / _defined? of a computed name: CRuby's TypeError and
@@ -13505,6 +13529,8 @@ void sp_file_read_open_check(const char *path);
 void sp_file_read_offset_check(const char *path, sp_int off, int bin);
 const char *sp_file_read_at_o(const char *path, sp_oint n, sp_int off);
 sp_int sp_file_chmod(sp_int mode, const char *path);
+sp_int sp_file_lchmod(sp_int mode, const char *path);
+sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
@@ -14852,6 +14878,10 @@ sp_Enumerator *sp_enum_product_new(sp_PolyArray *factors);
    `unknown keywords: :k, "s"`, each key inspected, once the arguments are
    evaluated. An empty `**{}` passes nothing. */
 void sp_enum_product_kw_check(sp_RbVal kw);
+/* Regexp.new's keywords, once the arguments are evaluated: `timeout:` is
+   ignored, as the engine has no match timeout, and another key raises CRuby's
+   ArgumentError */
+void sp_re_new_kw_check(sp_RbVal kw);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
 sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v);

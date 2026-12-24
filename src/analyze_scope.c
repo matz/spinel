@@ -10358,14 +10358,14 @@ int infer_global_const_types(Compiler *c) {
     lv_set_type(cv, TY_POLY);
     changed = 1;
   }
-  /* $stdout / $stderr start out holding the standard stream, so a program
+  /* $stdin / $stdout / $stderr start out holding the standard stream, so a program
      that stores anything else into one (a StringIO, an object with its own
      write) gets a slot that holds either: the IO the read answers before the
      first assignment, or what was stored. Typed as only the stored class,
      the read before the assignment had no value to give, and the stream
      reads fell back to the real one. */
-  static const char *const std_streams[] = { "stdout", "stderr" };
-  for (int k = 0; k < 2; k++) {
+  static const char *const std_streams[] = { "stdin", "stdout", "stderr" };
+  for (int k = 0; k < 3; k++) {
     LocalVar *sv = comp_gvar(c, std_streams[k]);
     if (!sv || sv->type == TY_UNKNOWN || sv->type == TY_IO || sv->type == TY_POLY) continue;
     lv_set_type(sv, TY_POLY);
@@ -12614,15 +12614,49 @@ static int mixin_cond_once_top(Compiler *c, int node, int root) {
   }
   return -1;
 }
-/* Does the class or module statement `node` run once: a statement of the top level, or of a class or module body
-   that does? */
-static int mixin_cond_nested_once(Compiler *c, int node, int root) {
+/* Is there a call of `prepend` under `node`? */
+static int mixin_cond_prepends(const NodeTable *nt, int node, int depth) {
+  if (node < 0 || depth > 200) return 0;
+  const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (nm && sp_streq(nm, "prepend")) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (mixin_cond_prepends(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+/* Do two statements of class ci mix one module in? */
+static int mixin_pair_cmp(const void *a, const void *b) {
+  const int *x = a, *y = b;
+  return x[0] != y[0] ? x[0] - y[0] : x[1] - y[1];
+}
+static int mixin_cond_remixes(Compiler *c, int ci) {
+  int nmx = 0, n = 0, hit = 0;
+  const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
+  if (nmx < 2) return 0;
+  int (*v)[2] = sp_xmalloc(sizeof *v * (size_t)nmx);
+  for (int i = 0; i < nmx; i++) {
+    int mod = elab_mixin_module(c, &mx[i]);
+    if (mod >= 0) v[n][0] = mod, v[n][1] = mx[i].node, n++;
+  }
+  qsort(v, (size_t)n, sizeof *v, mixin_pair_cmp);
+  for (int i = 1; i < n && !hit; i++) hit = v[i][0] == v[i - 1][0] && v[i][1] != v[i - 1][1];
+  free(v);
+  return hit;
+}
+/* Does the class or module statement `node` of class ci run once: a statement of the top level, or of a class or
+   module body that does? */
+static int mixin_cond_nested_once(Compiler *c, int ci, int node, int root) {
   const int *par = comp_parent_map(c);
+  int branched = 0;
   for (int n = node, d = 0; n >= 0 && d < 64; n = par[n], d++) {
-    if (par[n] == root) return 1;
+    /* (a body under a top-level condition is left as it was where it prepends, as a subclass's super there would
+       raise a plain call's message, or where the class mixes a module in twice, as the guards of the two lose one) */
+    if (par[n] == root) return !branched || (!mixin_cond_prepends(c->nt, node, 0) && !mixin_cond_remixes(c, ci));
     if (par[n] < 0) return 0;
     NodeKind k = nt_kind(c->nt, par[n]);
-    if (k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode) return 0;
+    if (k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode && k != NK_IfNode && k != NK_UnlessNode &&
+        k != NK_ElseNode && k != NK_CaseNode && k != NK_WhenNode) return 0;
+    branched |= k != NK_StatementsNode && k != NK_ModuleNode && k != NK_ClassNode;
   }
   return 0;
 }
@@ -12633,7 +12667,7 @@ static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
     if (f < 0) return -1;
-    if (mixin_cond_nested_once(c, ob[k].node, prog_root_stmts(c, f))) return ob[k].node;
+    if (mixin_cond_nested_once(c, ci, ob[k].node, prog_root_stmts(c, f))) return ob[k].node;
     NodeKind wk = nt_kind(c->nt, ob[k].node);
     return c->classes[ci].is_anon_struct && comp_is_local_write(wk) &&
            mixin_cond_once_top(c, ob[k].node, prog_root_stmts(c, f)) >= 0 ? ob[k].node : -1;
@@ -17308,7 +17342,7 @@ enum { PX_BLOCK_PARAM, PX_SYMBOL, PX_BLOCK_WRITE, PX_SUPER, PX_GVAR, PX_CVAR, PX
 typedef struct PivsFacts {
   struct PivsMemo { int ok; char *set; int *cls, ncls; int *hash, nhash, typed, sweep, builtin; unsigned drops;
            int *key_node, *key_kind, nkey, ckey;
-           int walked, has_class; char *cvals; } *memo;
+           int walked, has_class; char *cvals; int *bcls, nbcls; } *memo;
   int *memo_at;             /* per node: its call's memo entry + 1, or 0 */
                            /* three slots: classes, Hash origins, callables */
   struct { int call; uint64_t done[4]; unsigned char state[8]; } *seen;
@@ -17390,7 +17424,7 @@ void pivs_facts_free(Compiler *c) {
   PivsFacts *f = c->pivs;
   if (!f) return;
   for (int i = 0; i < f->nmemo; i++) {
-    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
+    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals); free(f->memo[i].bcls);
     free(f->memo[i].key_node); free(f->memo[i].key_kind);
   }
   free(f->memo); free(f->memo_at); free(f->seen); free(f->shared); free(f->dirty_slots);
@@ -17741,6 +17775,14 @@ static int pivs_note_class_value(Compiler *c, int v) {
     if (nmatch > 1) return 0;
     if (ci >= 0 && comp_const(c, cn)) return 0;   /* a value constant of the name */
     if (ci < 0 && builtin_class_id(cn) == 0) return 0;
+    /* (a builtin class's value by its id, for the class-value switch's arms: poly_recv_builtin_class_values) */
+    struct PivsMemo *bm = ci < 0 && f->active >= 0 ? &f->memo[f->active] : NULL;
+    int bid = bm ? builtin_class_id(cn) : 0, seen = 0;
+    for (int i = 0; bm && i < bm->nbcls; i++) seen |= bm->bcls[i] == bid;
+    if (bm && !seen) {
+      bm->bcls = sp_xrealloc(bm->bcls, sizeof(int) * (size_t)(bm->nbcls + 1));
+      bm->bcls[bm->nbcls++] = bid;
+    }
   }
   return pivs_note_class(c, ci, CV_VALUE);
 }
@@ -17776,7 +17818,9 @@ static int pivs_superclass(Compiler *c, int v, int r, int depth) {
   memcpy(was, f->memo[m].cvals, n);
   memset(f->memo[m].cvals, 0, n);
   open[nopen++] = v;
+  int nb = f->memo[m].nbcls;
   int ok = pivs_value(c, r, scratch, depth + 1);
+  f->memo[m].nbcls = nb;   /* (a builtin r's superclass is not told) */
   nopen--;
   /* r held a value of an instance: not a class's superclass */
   for (size_t k = 0; ok && k < n; k++) if (scratch[k]) ok = 0;
@@ -18852,7 +18896,7 @@ static PivsFacts *pivs_ready(Compiler *c) {
       f->memo_count == nt->count && f->memo_ver == nt->version)
     return f;
   for (int i = 0; i < f->nmemo; i++) {
-    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
+    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals); free(f->memo[i].bcls);
     free(f->memo[i].key_node); free(f->memo[i].key_kind);
   }
   for (int i = 0; i < f->ndirty_slots; i++) f->memo_at[f->dirty_slots[i]] = 0;
@@ -18919,7 +18963,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     f->hash_mode = hashes; f->active = m; f->query++;
     memset(f->memo[m].set, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     memset(f->memo[m].cvals, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    f->memo[m].has_class = 0;
+    f->memo[m].has_class = 0; f->memo[m].nbcls = 0;
     free(f->memo[m].cls);
     int recv = nt_ref(c->nt, call, "receiver");
     /* Kernel#String dispatches a conversion on its argument. Keep that
@@ -19137,6 +19181,15 @@ const char *poly_recv_class_values(Compiler *c, int call) {
   PivsFacts *f = c->pivs;
   int m = f->memo_at[(size_t)call * 4] - 1;
   return m >= 0 && f->memo[m].walked ? f->memo[m].cvals : NULL;
+}
+/* See analyze.h. */
+const int *poly_recv_builtin_class_values(Compiler *c, int call, int *n) {
+  *n = 0;
+  if (!poly_recv_class_values(c, call)) return NULL;
+  PivsFacts *f = c->pivs;
+  int m = f->memo_at[(size_t)call * 4] - 1;
+  *n = f->memo[m].nbcls;
+  return f->memo[m].bcls;
 }
 /* See analyze_internal.h. */
 const int *poly_recv_classes(Compiler *c, int call, int *n) {

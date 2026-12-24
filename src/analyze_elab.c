@@ -3880,6 +3880,73 @@ int elab_class_named(Compiler *c, ElabNames *nx, int node) {
   int ci = c->lrec ? lr_class_named(c, nx, node, 0, 0) : LR_UNKNOWN_CLASS;
   return ci >= 0 ? ci : -1;
 }
+/* Do the statements of body only define classes, modules and methods?
+   Nothing in them can then raise LoadError. */
+static int lr_only_defines(const NodeTable *nt, int body) {
+  int n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (body >= 0 && !st) return 0;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    int on = k == NK_DefNode ? nt_ref(nt, st[i], "receiver") : -1;
+    if (k == NK_DefNode && (on < 0 || nt_kind(nt, on) == NK_SelfNode)) continue;
+    if (!nt_is_class_or_mod_kind(k) || (k == NK_ClassNode && nt_ref(nt, st[i], "superclass") >= 0) ||
+        !lr_only_defines(nt, nt_ref(nt, st[i], "body"))) return 0;
+  }
+  return 1;
+}
+/* Is the write w in the `rescue LoadError` of a begin that cannot raise
+   it, so that it never runs? */
+static int lr_write_never_runs(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int stmts = par[w], r = stmts >= 0 ? par[stmts] : -1;
+  if (r < 0 || nt_kind(nt, stmts) != NK_StatementsNode || nt_kind(nt, r) != NK_RescueNode) return 0;
+  int en = 0;
+  const int *ex = nt_arr(nt, r, "exceptions", &en);
+  if (en != 1 || nt_kind(nt, ex[0]) != NK_ConstantReadNode ||
+      !sp_streq(nt_str(nt, ex[0], "name"), "LoadError")) return 0;
+  while (r >= 0 && nt_kind(nt, r) == NK_RescueNode) r = par[r];
+  return r >= 0 && nt_kind(nt, r) == NK_BeginNode && lr_only_defines(nt, nt_ref(nt, r, "statements"));
+}
+/* Can an assignment in history h run? One in a `rescue LoadError` that
+   cannot raise does not. (A `||=` counts as one that runs: what it finds
+   depends on which class statements have run ahead of it.) */
+static int lr_over_write_runs(Compiler *c, const LrHist *h) {
+  for (int j = 0; j < h->n; j++) {
+    NodeKind k = nt_kind(c->nt, h->v[j].node);
+    if (!nt_is_class_or_mod_kind(k) &&
+        !(k == NK_ConstantWriteNode && lr_write_never_runs(c, h->v[j].node))) return 1;
+  }
+  return 0;
+}
+/* The class a module or class declares under the name a reference reads,
+   where its only value assignments to the name never run (`class Zed;
+   end` beside `rescue LoadError; Zed = Object`): the reference's own path,
+   or the nearest lexical header that binds the name. -1 for none. */
+int elab_declared_class_read(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *nm = c->lrec ? lr_written_name(nt, node) : NULL;
+  if (!nm) return -1;
+  int path = nt_kind(nt, node) == NK_ConstantPathNode;
+  int par = path ? nt_ref(nt, node, "parent") : -1;
+  int a = path ? -1 : elab_lexical_header(nt, comp_parent_map(c), node);
+  int owner = path ? (par >= 0 ? elab_class_ref_at(c, par, NULL) : -1) : -1;
+  while (owner >= 0 || a >= 0) {
+    if (!path) owner = elab_header_class(c, a, NULL, NULL);
+    if (owner < 0) return -1;
+    const LrHist *h = lr_hist(c->lrec, LR_KEY_CONST, lr_const_owner(owner), nm, 0);
+    const LrDef *cls = NULL;
+    int value = 0;
+    for (int j = 0; h && j < h->n; j++)
+      if (nt_is_class_or_mod_kind(nt_kind(nt, h->v[j].node))) cls = &h->v[j];
+      else value = 1;
+    if (cls && value) return lr_over_write_runs(c, h) ? -1 : lr_class_of(c, cls, NULL);
+    if (path || (h && h->n)) return -1;
+    a = elab_lexical_header(nt, comp_parent_map(c), a);
+  }
+  return -1;
+}
 /* The classes the writes a lookup collected (r->cand, answer o) make, in
    *out (the caller frees it): their count, -1 for a write that is no
    class or for a lookup that found none */

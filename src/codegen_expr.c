@@ -3436,13 +3436,13 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     const char *nm = nt_str(nt, id, "name");
     /* predefined punctuation globals: $/ is the record separator "\n"; $! / $; /
        $, read nil (spinel doesn't honor the split/print-sep defaults) */
-    /* A program that REASSIGNS $stdout / $stderr gets a real global for it
-       (gv_stdout / gv_stderr, NULL until the assignment runs). Reading the
+    /* A program that REASSIGNS $stdin / $stdout / $stderr gets a real global
+       for it (gv_stdin / gv_stdout / gv_stderr, NULL until the assignment runs). Reading the
        stream has to consult that global, or `$stderr = $stdout` writes to the
        real stderr anyway and `$stderr == $stdout` answers false (#3406).
        A program that never assigns has no such global and emits as before. */
-    if (nm && (is_standard_output_global(nm))) {
-      const char *base = sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
+    if (nm && (is_std_stream_global(nm))) {
+      const char *base = sp_streq(nm, "$stdin") ? "sp_io_stdin()" : sp_streq(nm, "$stdout") ? "sp_io_stdout()" : "sp_io_stderr()";
       HolderRef sh;
       LocalVar *sv = holder_of_node_slot(c, id, &sh) ? sh.lv : NULL;
       if (sv && sv->type == TY_IO)
@@ -3458,7 +3458,6 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       return 1;
     }
     static const BuiltinScopedConstRow gvar_rows[] = {
-      {"$stdin", "sp_io_stdin()",            SC_RAW},
       {"$-i",    "sp_argf_inplace",          SC_RAW},
       {"$\\",    NULL,                       SC_ORS},
       {"$/",     NULL,                       SC_RS},

@@ -1,0 +1,9 @@
+<a href="/a&amp;b?q=x+%3Cy%3E">x &lt;y&gt;</a>
+"a <b"
+"&lt;b&gt;x&lt;/b&gt;<p>"
+"a%20b"
+"a b+c"
+Module
+true
+"a+b"
+"&lt;"

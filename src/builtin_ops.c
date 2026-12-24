@@ -208,6 +208,59 @@ int bop_class_callbacks(const char *recv_class, const char *builtin, const BopCa
   return r->count;
 }
 
+/* --check-bop-features: a row of a method CRuby has only with a library (Socket::Option#data, IO#winsize) names that
+   library as its feature, or the name reads as answered by a builtin in every program, and a program's own method
+   of the name loses the facts a builtin could answer for (CRuby's method tables, builtin_method_lib_ok) */
+static const char *bop_kind_class(TyKind t) {
+  if (ty_is_array(t)) return "Array";
+  if (ty_is_hash(t)) return "Hash";
+  if (ty_is_string(t)) return "String";
+  switch (t) {
+    case TY_INT: return "Integer";
+    case TY_FLOAT: return "Float";
+    case TY_SYMBOL: return "Symbol";
+    case TY_NIL: return "NilClass";
+    case TY_BOOL: return "TrueClass";
+    case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE: return "Range";
+    case TY_PROC: return "Proc";
+    case TY_TIME: return "Time";
+    case TY_REGEX: return "Regexp";
+    case TY_MATCHDATA: return "MatchData";
+    case TY_COMPLEX: return "Complex";
+    case TY_RATIONAL: return "Rational";
+    case TY_ENUMERATOR: return "Enumerator";
+    case TY_EXCEPTION: return "Exception";
+    case TY_CLASS: return "Class";
+    case TY_METHOD: return "Method";
+    case TY_IO: return "IO";
+    case TY_DIR: return "Dir";
+    case TY_FIBER: return "Fiber";
+    case TY_THREAD: return "Thread";
+    case TY_MUTEX: return "Thread::Mutex";
+    case TY_QUEUE: return "Thread::Queue";
+    case TY_CONDVAR: return "Thread::ConditionVariable";
+    case TY_RANDOM: return "Random";
+    case TY_PROCESS_STATUS: return "Process::Status";
+    case TY_TMS: return "Process::Tms";
+    case TY_ADDRINFO: return "Addrinfo";
+    case TY_SOCKOPT: return "Socket::Option";
+    case TY_OPENSTRUCT: return "OpenStruct";
+    default: return NULL;
+  }
+}
+int builtin_ops_features_check(void) {
+  int bad = 0;
+  for (int i = 0; i < bop_row_count(); i++) {
+    const BuiltinOp *r = bop_row(i);
+    const char *cls = r && r->name ? bop_kind_class(r->recv) : NULL;
+    if (!cls || builtin_method_lib_ok(cls, r->name, r->feature)) continue;
+    fprintf(stderr, "check-bop-features: %s#%s: CRuby has it only with a library, and the row's feature is %s\n", cls, r->name,
+            r->feature ? r->feature : "none");
+    bad = 1;
+  }
+  return bad;
+}
+
 /* --check-bop-callbacks: the generated tables hold the shape the lookups
    assume. Rows are in strict (builtin, receiver) order; each builtin's first
    row is its "*" union and no other row is; a row's callbacks are a run of the
@@ -610,82 +663,84 @@ static const BuiltinOp bop_rows[] = {
   /* Socket::Option. Spinel carries the integer-valued options only, so the
      readers answer through the int the option holds. #class is typed here
      and emitted by the generic class arm. */
-  { TY_SOCKOPT, "int",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_sockopt_int($r)" },
-  { TY_SOCKOPT, "bool",    0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_sockopt_bool($r)" },
-  { TY_SOCKOPT, "data",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data" },
-  { TY_SOCKOPT, "to_s",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data" },
-  { TY_SOCKOPT, "linger",  0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sockopt_linger($r)" },
-  { TY_SOCKOPT, "level",   0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "$[($r)->level$]" },
-  { TY_SOCKOPT, "optname", 0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->optname" },
-  { TY_SOCKOPT, "family",  0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->family" },
-  { TY_SOCKOPT, "inspect", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_sockopt_inspect($r)" },
-  { TY_SOCKOPT, "class",   0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },
+  /* (Socket::Option is socket's: a program without it holds none, and its names answer nothing) */
+  { TY_SOCKOPT, "int",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_sockopt_int($r)", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "bool",    0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_sockopt_bool($r)", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "data",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "to_s",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "linger",  0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sockopt_linger($r)", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "level",   0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "$[($r)->level$]", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "optname", 0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->optname", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "family",  0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->family", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "inspect", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_sockopt_inspect($r)", 0, 0, 0, 0, "socket" },
+  { TY_SOCKOPT, "class",   0, 0, BF_ANY, TY_CLASS,  BOPE_NONE, NULL, 0, 0, 0, 0, "socket" },
 
   /* Addrinfo: the value is immutable, so each reader is a field read. The
      family tests use strcmp, not sp_str_eq: sp_str_eq confirms a hit by
      comparing byte lengths, and the length of a bare C literal is read
      from its s[-1] marker, out of bounds; afname is NUL-free. */
-  { TY_ADDRINFO, "ip_address",   0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_ip_address($r)" },
-  { TY_ADDRINFO, "unix_path",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_unix_path($r)" },
-  { TY_ADDRINFO, "afamily_name", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->afname" },
-  { TY_ADDRINFO, "afamily",      0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->afamily" },
-  { TY_ADDRINFO, "pfamily",      0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->pfamily" },
-  { TY_ADDRINFO, "ip_port",      0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_addrinfo_ip_port($r)" },
-  { TY_ADDRINFO, "socktype",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->socktype" },
-  { TY_ADDRINFO, "protocol",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->protocol" },
-  { TY_ADDRINFO, "ipv4?",        0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_INET\") == 0); })" },
-  { TY_ADDRINFO, "ipv6?",        0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_INET6\") == 0); })" },
-  { TY_ADDRINFO, "unix?",        0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_UNIX\") == 0); })" },
-  { TY_ADDRINFO, "ip?",          0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && (strcmp(_t$t->afname, \"AF_INET\") == 0 || strcmp(_t$t->afname, \"AF_INET6\") == 0)); })" },
+  { TY_ADDRINFO, "ip_address", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_ip_address($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "unix_path", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_unix_path($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "afamily_name", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->afname", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "afamily", 0, 0, BF_ANY, TY_INT, BOPE_TEMPLATE, "($r)->afamily", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "pfamily", 0, 0, BF_ANY, TY_INT, BOPE_TEMPLATE, "($r)->pfamily", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ip_port", 0, 0, BF_ANY, TY_INT, BOPE_TEMPLATE, "sp_addrinfo_ip_port($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "socktype", 0, 0, BF_ANY, TY_INT, BOPE_TEMPLATE, "($r)->socktype", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "protocol", 0, 0, BF_ANY, TY_INT, BOPE_TEMPLATE, "($r)->protocol", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv4?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_INET\") == 0); })", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_INET6\") == 0); })", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "unix?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && strcmp(_t$t->afname, \"AF_UNIX\") == 0); })", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ip?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "({ sp_Addrinfo *_t$t = ($r); (_t$t->afname && (strcmp(_t$t->afname, \"AF_INET\") == 0 || strcmp(_t$t->afname, \"AF_INET6\") == 0)); })", 0, 0, 0, 0, "socket" },
   /* family_addrinfo(host, port) / (path) / (addrinfo): an Addrinfo of the
      receiver's family and type; a wrong count raises in the run time, as the
      right one depends on the receiver's family (sp_addrinfo_family) */
-  { TY_ADDRINFO, "family_addrinfo", 0, 0, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), sp_box_nil(), sp_box_nil(), 0)" },
-  { TY_ADDRINFO, "family_addrinfo", 1, 1, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), $b0, sp_box_nil(), 1)" },
-  { TY_ADDRINFO, "family_addrinfo", 2, 2, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), $b0, $b1, 2)" },
-  { TY_ADDRINFO, "family_addrinfo", 3, 3, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "($j2sp_addrinfo_family(($r), $b0, $b1, 3))" },
-  { TY_ADDRINFO, "ip_unpack",    0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_ip_unpack($r)" },
-  { TY_ADDRINFO, "ipv6_to_ipv4", 0, 0, BF_ANY, TY_POLY,   BOPE_TEMPLATE, "sp_addrinfo_ipv6_to_ipv4($r)" },
-  { TY_ADDRINFO, "canonname",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->canonname" },
-  { TY_ADDRINFO, "getnameinfo",  0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), sp_box_nil())" },
-  { TY_ADDRINFO, "getnameinfo",  1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), $b0)" },
+  { TY_ADDRINFO, "family_addrinfo", 0, 0, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), sp_box_nil(), sp_box_nil(), 0)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "family_addrinfo", 1, 1, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), $b0, sp_box_nil(), 1)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "family_addrinfo", 2, 2, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "sp_addrinfo_family(($r), $b0, $b1, 2)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "family_addrinfo", 3, 3, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "($j2sp_addrinfo_family(($r), $b0, $b1, 3))", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ip_unpack", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_ip_unpack($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_to_ipv4", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_addrinfo_ipv6_to_ipv4($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "canonname", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->canonname", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "getnameinfo", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "getnameinfo", 1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), $b0)", 0, 0, 0, 0, "socket" },
   /* a Socket of the address's; the block forms, which close it after the
      block, are refused */
-  { TY_ADDRINFO, "bind",         0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_bind($r)" },
-  { TY_ADDRINFO, "listen",       0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_listen(($r), sp_box_nil())" },
-  { TY_ADDRINFO, "listen",       1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_listen(($r), $b0)" },
-  { TY_ADDRINFO, "connect",      0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect(($r), sp_box_nil())" },
-  { TY_ADDRINFO, "connect",      1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect(($r), $b0)" },
-  { TY_ADDRINFO, "connect_to",   0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 0, sp_box_nil(), sp_box_nil(), sp_box_nil())" },
-  { TY_ADDRINFO, "connect_to",   1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 1, $b0, sp_box_nil(), sp_box_nil())" },
-  { TY_ADDRINFO, "connect_to",   2, 2, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 2, $b0, $b1, sp_box_nil())" },
-  { TY_ADDRINFO, "connect_to",   3, 3, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 3, $b0, $b1, $b2)" },
-  { TY_ADDRINFO, "connect_from", 0, 0, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 0, sp_box_nil(), sp_box_nil(), sp_box_nil())" },
-  { TY_ADDRINFO, "connect_from", 1, 1, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 1, $b0, sp_box_nil(), sp_box_nil())" },
-  { TY_ADDRINFO, "connect_from", 2, 2, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 2, $b0, $b1, sp_box_nil())" },
-  { TY_ADDRINFO, "connect_from", 3, 3, BF_NONE, TY_IO,    BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 3, $b0, $b1, $b2)" },
+  { TY_ADDRINFO, "bind", 0, 0, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_bind($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "listen", 0, 0, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_listen(($r), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "listen", 1, 1, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_listen(($r), $b0)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect", 0, 0, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect(($r), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect", 1, 1, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect(($r), $b0)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_to", 0, 0, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 0, sp_box_nil(), sp_box_nil(), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_to", 1, 1, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 1, $b0, sp_box_nil(), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_to", 2, 2, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 2, $b0, $b1, sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_to", 3, 3, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 0, 3, $b0, $b1, $b2)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_from", 0, 0, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 0, sp_box_nil(), sp_box_nil(), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_from", 1, 1, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 1, $b0, sp_box_nil(), sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_from", 2, 2, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 2, $b0, $b1, sp_box_nil())", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "connect_from", 3, 3, BF_NONE, TY_IO, BOPE_TEMPLATE, "sp_addrinfo_connect_args(($r), 1, 3, $b0, $b1, $b2)", 0, 0, 0, 0, "socket" },
+
   /* the address classes CRuby's Addrinfo answers (sp_addrinfo_is, lib/sp_io.c) */
-  { TY_ADDRINFO, "ipv4_loopback?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 0)" },
-  { TY_ADDRINFO, "ipv4_multicast?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 1)" },
-  { TY_ADDRINFO, "ipv4_private?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 2)" },
-  { TY_ADDRINFO, "ipv6_loopback?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 3)" },
-  { TY_ADDRINFO, "ipv6_multicast?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 4)" },
-  { TY_ADDRINFO, "ipv6_linklocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 5)" },
-  { TY_ADDRINFO, "ipv6_sitelocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 6)" },
-  { TY_ADDRINFO, "ipv6_unique_local?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 7)" },
-  { TY_ADDRINFO, "ipv6_unspecified?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 8)" },
-  { TY_ADDRINFO, "ipv6_v4compat?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 9)" },
-  { TY_ADDRINFO, "ipv6_v4mapped?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 10)" },
-  { TY_ADDRINFO, "ipv6_mc_nodelocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 11)" },
-  { TY_ADDRINFO, "ipv6_mc_linklocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 12)" },
-  { TY_ADDRINFO, "ipv6_mc_sitelocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 13)" },
-  { TY_ADDRINFO, "ipv6_mc_orglocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 14)" },
-  { TY_ADDRINFO, "ipv6_mc_global?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 15)" },
-  { TY_ADDRINFO, "to_sockaddr",  0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
-  { TY_ADDRINFO, "inspect_sockaddr", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect_sockaddr($r)" },
-  { TY_ADDRINFO, "inspect",      0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect($r)" },
-  { TY_ADDRINFO, "to_s",         0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
-  { TY_ADDRINFO, "class",        0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },
+  { TY_ADDRINFO, "ipv4_loopback?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 0)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv4_multicast?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 1)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv4_private?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 2)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_loopback?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 3)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_multicast?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 4)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_linklocal?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 5)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_sitelocal?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 6)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_unique_local?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 7)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_unspecified?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 8)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_v4compat?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 9)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_v4mapped?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 10)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_mc_nodelocal?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 11)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_mc_linklocal?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 12)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_mc_sitelocal?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 13)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_mc_orglocal?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 14)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "ipv6_mc_global?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "sp_addrinfo_is(($r), 15)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "to_sockaddr", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "inspect_sockaddr", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect_sockaddr($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "inspect", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "to_s", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "class", 0, 0, BF_ANY, TY_CLASS, BOPE_NONE, NULL, 0, 0, 0, 0, "socket" },
 
   /* Time (sp_Time, a value): readers of the receiver, rendered once. Each
      ignores its arguments, as the arms they replace did; #class is typed as
@@ -4012,6 +4067,13 @@ int bop_below_object_answers(const char *name) {
   for (int i = -1; (r = bop_name_row_next(name, &i));)
     if (bop_row_below_object(r)) return 1;
   return 0;
+}
+
+int builtin_instance_name_known(const char *m);   /* builtin_names.c */
+/* See builtin_ops.h. */
+int bop_instance_answers(const char *name) {
+  int i = -1;
+  return !name || builtin_object_method_known(name) || builtin_instance_name_known(name) || bop_name_row_next(name, &i);
 }
 
 /* See builtin_ops.h. */

@@ -1744,6 +1744,19 @@ static Buf block_cond_buf(Compiler *c, int block, const int *bb, int bn) {
   return cb;
 }
 
+/* Does to_h read pairs that are not an Array's own elements: a Hash's, a Range's or an Enumerator's block form
+   (NT_PF_TO_H_PAIRS), or the Array a program's Enumerable was walked into? Its errors are Enumerable#to_h's. */
+static int to_h_pairs_walked(Compiler *c, int id) {
+  if (nt_pass_flag(c->nt, id, NT_PF_TO_H_PAIRS)) return 1;
+  int r = nt_paren_single(c->nt, nt_ref(c->nt, id, "receiver"));
+  while (r >= 0 && nt_kind(c->nt, r) == NK_CallNode) {
+    const char *nm = nt_str(c->nt, r, "name");
+    if (nm && strncmp(nm, "__enum_to_a", 11) == 0) return 1;
+    if (!nm || !is_map_alias(nm) || nt_ref(c->nt, r, "block") < 0) return 0;   /* (the block form's pairs) */
+    r = nt_paren_single(c->nt, nt_ref(c->nt, r, "receiver"));
+  }
+  return 0;
+}
 /* to_h on an Array of Integers, Floats or Strings: no element is a pair, so
    the call raises CRuby's TypeError, or answers {} when the Array is empty.
    A program with a def, alias or define_method of to_h in a class or module
@@ -1757,7 +1770,7 @@ static int emit_scalar_array_conversion(Compiler *c, int id, int recv, TyKind rt
     return 0;
   /* (the pairs a Hash's, a Range's or an Enumerator's block form mapped are
      refused with Enumerable#to_h's words, NT_PF_TO_H_PAIRS) */
-  buf_printf(b, "((sp_PolyPolyHash *)%s(", nt_pass_flag(c->nt, id, NT_PF_TO_H_PAIRS) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
+  buf_printf(b, "((sp_PolyPolyHash *)%s(", to_h_pairs_walked(c, id) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
   emit_boxed(c, recv, b); buf_puts(b, ").v.p)");
   return 1;
 }
@@ -2147,7 +2160,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this
        same emitter but is laxer, so it opts out. */
-    if (nt_pass_flag(nt, id, NT_PF_TO_H_PAIRS))
+    if (to_h_pairs_walked(c, id))
     /* a Hash's, a Range's or an Enumerator's block form: Enumerable#to_h's
        words, which name no index and say nil, true and false as themselves */
     buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
@@ -16671,6 +16684,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_push(c, recv, TY_STRING);
   if (boxed) view_push(c, id, TY_STRING);
   StrTransform transform = {0};
+  int boxed_watch = 0;
   int arg_mark = -1;
   if (is_substitution_bang(bang)) {
     int argc;
@@ -16685,6 +16699,14 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
       buf_printf(g_pre, "(void)sp_poly_recv_s(_t%d, \"%s\");", tvb, bang);
       if (str_bang_frozen_first(bang)) buf_printf(g_pre, " sp_poly_str_modify_chk(_t%d);", tvb);
       buf_puts(g_pre, "\n");
+      /* the loop watches the box's handle: the block's own change raises "string modified" */
+      transform.handle = ++g_tmp; transform.bytes = ++g_tmp; transform.length = ++g_tmp;
+      boxed_watch = 1;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_String *_t%d = sp_poly_recv_strbuf(_t%d, \"%s\"); SP_GC_ROOT(_t%d); "
+                        "const char *_t%d = sp_String_cstr(_t%d); SP_GC_ROOT_STR(_t%d); size_t _t%d = sp_str_byte_len(_t%d);\n",
+                 transform.handle, tvb, bang, transform.handle, transform.bytes, transform.handle, transform.bytes,
+                 transform.length, transform.bytes);
     }
     transform.own_match = sub_bang_reenters(c, id, recv, argc, argv);
     emit_indent(g_pre, g_indent);
@@ -16694,6 +16716,12 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   emit_str_transform(c, id, bang, &transform, 1, &nbb);
   view_unwind(v);
   if (arg_mark >= 0) view_unbind(arg_mark);
+  if (boxed_watch) {
+    /* (a sub! makes one pass: the change its block made is told after it) */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (SP_UNLIKELY(sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
+               transform.handle, transform.length);
+  }
   /* Read the receiver when the bang method runs. An earlier argument
      can change the same object, as in m(s.upcase!, s.downcase!).
      A hoisted transform may already need the bytes in its prelude. */
@@ -18558,28 +18586,15 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
 static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   TyKind st = repr_as_ty(c, arg);
   if (st == TY_SYMBOL) emit_expr(c, arg, b);
-  else if (st == TY_STRING) { buf_puts(b, "sp_sym_intern("); emit_expr(c, arg, b); buf_puts(b, ")"); }
+  else if (st == TY_STRING) { buf_puts(b, "sp_ivar_str_sym("); emit_expr(c, arg, b); buf_puts(b, ")"); }
   else {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-    /* (a program with a #to_str converts an object name through it) */
-    if (prog_has_conv_method(c, arg, "to_str", TY_STRING))
-      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
-    else
-      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
-                 tn, tn, tn);
+    /* (a name that is neither a Symbol nor a String is CRuby's TypeError; an object converts through #to_str) */
+    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_ivar_str_sym(sp_poly_to_name(_t%d)); })", tn, tn, tn);
   }
 }
 
-/* remove_instance_variable's name: one that is neither a Symbol nor a
-   String raises CRuby's TypeError */
-static void emit_ivar_remove_name_sym(Compiler *c, int arg, Buf *b) {
-  TyKind st = repr_as_ty(c, arg);
-  if (st == TY_SYMBOL || st == TY_STRING) { emit_ivar_name_sym(c, arg, b); return; }
-  int tn = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-  buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
-}
 
 /* NameError for a name that is no instance variable's, as CRuby raises
    before it looks anything up */
@@ -18757,7 +18772,7 @@ int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int
   snprintf(obj, sizeof obj, "_t%d", tv);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_remove_name_sym(c, arg, b); buf_puts(b, "; ");
+  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
   if (ivar_sub_switch(c, cid, obj, b)) {
@@ -19110,7 +19125,7 @@ static void emit_poly_ivar_remove_computed(Compiler *c, int id, int recv, TyKind
   snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_remove_name_sym(c, arg, b); buf_puts(b, "; ");
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   char syv[24]; snprintf(syv, sizeof syv, "_sy%d", tv);
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_ivar_remove_named(_t%d, %s); ", out, tv, syv);

@@ -4921,7 +4921,9 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !is_class_value_reflection(nt_str(c->nt, id, "name")) || an_builtin_only || face_active() ||
       comp_ntype(c, recv) != TY_POLY) return 0;
-  if (cplan_poly_cls_values(c, id).n == 0) return 0;
+  /* (or a builtin class value the receiver holds, whose arm the emission tells, cls_value_known_arms) */
+  int nbv = 0;
+  if (cplan_poly_cls_values(c, id).n == 0 && (poly_recv_builtin_class_values(c, id, &nbv), nbv == 0)) return 0;
   an_face_push(recv, TY_CLASS);
   TyKind kt = infer_call(c, id);
   an_face_pop();
@@ -8007,7 +8009,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         CMF("blockdev?", TY_BOOL), CMF("chardev?", TY_BOOL),
         CMF("write", TY_INT), CMF("binwrite", TY_INT), CMF("delete", TY_INT), CMF("unlink", TY_INT),
         CMF("rename", TY_INT), CMF("size", TY_INT), CMF("size?", TY_INT), CMF("chmod", TY_INT),
-        CMF("truncate", TY_INT), CMF("chown", TY_INT), CMF("symlink", TY_INT), CMF("link", TY_INT),
+        CMF("truncate", TY_INT), CMF("chown", TY_INT), CMF("lchown", TY_INT), CMF("lchmod", TY_INT), CMF("symlink", TY_INT), CMF("link", TY_INT),
         CMF("mkfifo", TY_INT), CMF("umask", TY_INT), CMF("utime", TY_INT), CMF("lutime", TY_INT),
         CMF("world_readable?", TY_INT), CMF("world_writable?", TY_INT),
         CMF("mtime", TY_TIME), CMF("atime", TY_TIME), CMF("ctime", TY_TIME), CMF("birthtime", TY_TIME),
@@ -15846,12 +15848,12 @@ int gvar_has_write(Compiler *c, const char *name) {
   return anh_has(&g->set, name);
 }
 
-/* Does the program store something other than an IO into $stdout / $stderr
+/* Does the program store something other than an IO into $stdin / $stdout / $stderr
    (`nm` with its `$`), so the stream's slot is boxed and reads answer what
    it holds? A program that never assigns the stream, or assigns only IOs,
    keeps the direct stream reads. */
 int std_stream_boxed(Compiler *c, const char *nm) {
-  if (!nm || !is_standard_output_global(nm)) return 0;
+  if (!nm || !is_std_stream_global(nm)) return 0;
   LocalVar *sv = comp_gvar(c, nm + 1);
   return sv && sv->type == TY_POLY && gvar_has_write(c, nm + 1);
 }
@@ -16059,10 +16061,11 @@ int std_stream_foreign_writer(Compiler *c) {
   return hit;
 }
 
-/* Does the program assign $stdout / $stderr at all, to an IO or anything
-   else? Then a bare puts writes to what was assigned. */
+/* Does the program assign $stdin / $stdout / $stderr at all, to an IO or
+   anything else? Then a bare gets reads, or a bare puts writes to, what was
+   assigned. */
 int std_stream_assigned(Compiler *c, const char *nm) {
-  if (!nm || !is_standard_output_global(nm)) return 0;
+  if (!nm || !is_std_stream_global(nm)) return 0;
   LocalVar *sv = comp_gvar(c, nm + 1);
   return sv && (sv->type == TY_POLY || sv->type == TY_IO) && gvar_has_write(c, nm + 1);
 }
@@ -17854,6 +17857,9 @@ int an_int_step_boxed(Compiler *c, int id, int infer) {
     if (t == TY_FLOAT) flt = 1;
     else if (an_rat_operand(c, sv[k], infer)) rat = 1;
     else if (t == TY_POLY) poly = 1;
+    /* (an object of the program's is compared, as CRuby's step compares
+       it, where the Integer loop took its to_int) */
+    else if (ty_is_object(t)) poly = 1;
   }
   /* Without a limit only the machine Integer pair stays Integer.
      The boxed walk converts a Rational or a wide stride to Float. */

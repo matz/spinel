@@ -575,6 +575,8 @@ static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f
   else { c.re = z.re; c.re_den = z.re_den; c.fl = (unsigned char)((c.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)) | (z.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R))); }
   return c;
 }
+/* An imaginary unit: i or j, in either case */
+static int sp_c_unit(char ch) { return ch == 'i' || ch == 'I' || ch == 'j' || ch == 'J'; }
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
   sp_Complex c = sp_complex_ii(0, 0);
   int parsed = 0;
@@ -592,7 +594,19 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
       double ad = 0;
       if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); ad = d; end = de; } }
       int af = sp_c_num_is_f(p, end);
-      if (*end == 'i') { c = sp_c_part(c, 1, a, ad, af); fin = end + 1; }
+      if (sp_c_unit(*end)) { c = sp_c_part(c, 1, a, ad, af); fin = end + 1; }
+      /* "79@4": a magnitude and an angle */
+      else if (*end == '@') {
+        const char *q = end + 1;
+        double g = sp_c_num(q, &end);
+        if (end == q) { c = sp_c_part(c, 0, a, ad, af); fin = q - 1; }
+        else {
+          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); g /= d; end = de; } }
+          if (g == 0.0 || a == 0.0) c = sp_c_part(sp_c_part(c, 0, a, ad, af), 1, 0.0, 0, 1);
+          else c = sp_complex_polar(ad ? a / ad : a, g, af || ad);
+          fin = end;
+        }
+      }
       else {
         c = sp_c_part(c, 0, a, ad, af);
         const char *q = end;
@@ -600,15 +614,15 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
         if (end != q) {
           double bd = 0;
           if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }
-          if (*end == 'i') { c = sp_c_part(c, 1, b2, bd, sp_c_num_is_f(q, end)); fin = end + 1; }
+          if (sp_c_unit(*end)) { c = sp_c_part(c, 1, b2, bd, sp_c_num_is_f(q, end)); fin = end + 1; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
-        else if ((*q == '+' || *q == '-') && q[1] == 'i') { c = sp_c_part(c, 1, (*q == '-') ? -1.0 : 1.0, 0, 0); fin = q + 2; }
+        else if ((*q == '+' || *q == '-') && sp_c_unit(q[1])) { c = sp_c_part(c, 1, (*q == '-') ? -1.0 : 1.0, 0, 0); fin = q + 2; }
         else fin = q;        /* "1+" and other incomplete forms leave the operator unconsumed */
       }
     }
-    else if (*p == 'i') { c = sp_complex_ii(0, 1); parsed = 1; fin = p + 1; }
-    else if ((*p == '+' || *p == '-') && p[1] == 'i') { c = sp_complex_ii(0, (*p == '-') ? -1 : 1); parsed = 1; fin = p + 2; }
+    else if (sp_c_unit(*p)) { c = sp_complex_ii(0, 1); parsed = 1; fin = p + 1; }
+    else if ((*p == '+' || *p == '-') && sp_c_unit(p[1])) { c = sp_complex_ii(0, (*p == '-') ? -1 : 1); parsed = 1; fin = p + 2; }
   }
   /* Kernel#Complex(str) must consume the whole string (only trailing
      whitespace allowed): an incomplete form like "1+" is invalid, not silently
@@ -4476,6 +4490,18 @@ const char *sp_file_read_at_o(const char *path, sp_oint n, sp_int off) {
 sp_int sp_file_chmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   if (chmod(path ? path : "", (mode_t)mode) != 0)
     sp_file_raise_errno("apply2files", path ? path : "");
+  return 1;
+}
+/* File.lchmod / File.lchown: the change on the link itself, not on what it
+   names. Linux keeps no mode on a link and refuses one (ENOTSUP). */
+sp_int sp_file_lchmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path);
+  sp_file_path_check(path);
+  if (fchmodat(AT_FDCWD, path, (mode_t)mode, AT_SYMLINK_NOFOLLOW) != 0) sp_file_raise_errno("apply2files", path);
+  return 1;
+}
+sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid) {SP_GC_ROOT_STR(path);
+  sp_file_path_check(path);
+  if (lchown(path, (uid_t)uid, (gid_t)gid) != 0) sp_file_raise_errno("apply2files", path);
   return 1;
 }
 sp_int sp_file_truncate(const char *path, sp_int n) {SP_GC_ROOT_STR(path);

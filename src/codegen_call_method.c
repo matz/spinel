@@ -1489,6 +1489,8 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   /* The copy's allocation can collect the source before the remaining
      descriptor fields are read, in either C argument evaluation order. */
   emit_held_method_open(c, recv, tvu, "unbind", b);
+  /* (an UnboundMethod has no #unbind, as emit_receiver_open says for #receiver) */
+  buf_printf(b, "if (_t%d->unbound) sp_raise_poly_nomethod0(\"unbind\", sp_box_obj(_t%d, SP_BUILTIN_METHOD)); ", tvu, tvu);
   /* When the target is known only at run time, keep the held Method's
      descriptor or template, as for a boxed Method. */
   if (!nh && tmu < 0) {
@@ -3875,7 +3877,15 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_printf(b, "({ sp_Proc *_t%d = ", t1);
     if (fwd) SP_EMIT_PROC_OPERAND(argv[0]); else SP_EMIT_PROC_OPERAND(recv);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Proc *_t%d = ", t1, t2);
-    if (fwd) SP_EMIT_PROC_OPERAND(recv); else SP_EMIT_PROC_OPERAND(argv[0]);
+    /* (a boxed receiver that is an UnboundMethod has no #>>: CRuby's NoMethodError, not its conversion) */
+    if (fwd && repr_of(c, recv).kind == RK_BOXED) {
+      int tu = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tu); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && "
+                    "((sp_BoundMethod *)_t%d.v.p)->unbound) sp_raise_poly_nomethod0(\">>\", _t%d); sp_poly_to_proc(_t%d); })",
+                 tu, tu, tu, tu, tu, tu, tu);
+    }
+    else if (fwd) SP_EMIT_PROC_OPERAND(recv); else SP_EMIT_PROC_OPERAND(argv[0]);
     #undef SP_EMIT_PROC_OPERAND
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_compose(_t%d, _t%d); })", t2, t1, t2);
     return 1;
@@ -4413,6 +4423,24 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       buf_puts(b, " break;");
     }
     free(owners.items);
+    /* a builtin class or module the receiver holds as a value (poly_recv_builtin_class_values), one the program does
+       not reopen, whose rows and its ancestors' (refl_core_instance_methods) hold no method of the name: CRuby's
+       NameError, the miss below. One that holds it keeps the default's NotImplementedError: its capture is a
+       forwarder only a constant's call makes */
+    int nbv = 0, bids[16];
+    const int *bv = poly_recv_builtin_class_values(c, id, &nbv);
+    if (nbv > 16) nbv = 0;
+    if (nbv) memcpy(bids, bv, sizeof(int) * (size_t)nbv);
+    for (int i = 0; i < nbv; i++) {
+      const char *bcn = builtin_class_name_of_id(bids[i]);
+      if (!bcn || comp_builtin_class_named(c, bcn) >= 0 || !core_class_ancestors(bcn)) continue;
+      ReflNames r = {0};
+      refl_core_instance_methods(c, bcn, (1 << SP_VIS_PUBLIC) | (1 << SP_VIS_PROTECTED) | (1 << SP_VIS_PRIVATE), 1, &r);
+      int has = 0;
+      for (int j = 0; j < r.n && !has; j++) has = sp_streq(r.v[j], sym);
+      refl_free(&r);
+      if (!has) { buf_printf(b, " case %d: break;", bids[i]); may_miss = 1; }
+    }
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
                   "sp_class_val_name(sp_box_class(_cl%d)))); }", name, tc);
     /* All returning arms set the captured method. Share one miss
@@ -4840,12 +4868,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, mi >= 0 || bop || priv ? "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(" : "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new(");
     if (self_rooted) buf_printf(b, "_t%d", self_tmp);
     else if (recv >= 0 && repr_as_ty(c, recv) == TY_CLASS) buf_puts(b, "NULL");
-    /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
-       has no wrapper, so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
+    /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float: one bound here
+       has no wrapper (a private builtin's, or a name Float lacks), so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
        other argument holds the raise, as C does not order a call's arguments) */
     /* (nor is a receiver with no value, one that raises first (`a.method(:m)` with `a` undefined): it runs as a
        statement too, and the self slot is never read) */
-    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || (priv && repr_as_ty(c, recv) == TY_FLOAT) ||
+    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_FLOAT ||
                            ty_is_nil_void_or_unknown(repr_as_ty(c, recv))) &&
              repr_of(c, recv).kind != RK_BOXED) {
       Buf rv; memset(&rv, 0, sizeof rv);
@@ -5774,9 +5802,11 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* the object the Method bound: a reference self carries its own class
            id in its first field, which is how any boxed object names its
            class; a true or a false is the value its kind says it is */
-        buf_printf(b, "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p)"
+        /* (an UnboundMethod has no #receiver: emit_receiver_open) */
+        buf_printf(b, "(((sp_BoundMethod *)_t%d.v.p)->unbound ? (sp_raise_poly_nomethod0(\"receiver\", _t%d), sp_box_nil()) : "
+                      "sp_bm_receiver((sp_BoundMethod *)_t%d.v.p))"
                       " : (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
-                      " ? sp_exc_receiver_acc((sp_Exception *)_t%d.v.p)", t, t, t, t, t, t);
+                      " ? sp_exc_receiver_acc((sp_Exception *)_t%d.v.p)", t, t, t, t, t, t, t, t);
         break;
       default:
         break;

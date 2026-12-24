@@ -12,8 +12,9 @@
    lifetime (SP_BUILTIN_REGEX is never traced by the GC). */
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 
-/* The scanner struct lives in spinel's GC heap. `source` is a GC-tracked
-   string; the scan function below marks it so it survives collection. The
+/* The scanner struct lives in spinel's GC heap. `str` is the
+   String the program handed over, which the program may still change: `source`
+   is where its bytes are as of the last entry. The
    last match is kept as an offset into it and a length, as CRuby's
    StringScanner keeps it, and #matched reads it out as a new String: the
    String a scan answers is the program's alone, held by no scanner. */
@@ -27,7 +28,8 @@ typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 #define SP_SS_MAXCAP 64
 typedef struct sp_StringScanner_s {
   sp_int                    cls_id;       /* object header: runtime class id, compiler-stamped */
-  const char               *source;
+  sp_String                *str;          /* the String it was opened on or handed, as its shared handle */
+  const char               *source;       /* str's bytes, read again on each entry (sc_sync) */
   const mrb_regexp_pattern *pat;          /* last matched regexp (program-lifetime, not GC-traced) */
   int64_t                   m_off, m_len; /* the last match: source[m_off, m_len] */
   int64_t                   pos;
@@ -49,6 +51,8 @@ sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str);
 sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt);
 /* the constructors' in-place twins, which a subclass's `super` in
    initialize calls */
+void sp_StringScanner_init_h(sp_StringScanner *sc, sp_int cls_id, sp_String *str);
+void sp_StringScanner_init_opt_h(sp_StringScanner *sc, sp_int cls_id, sp_String *str, sp_RbVal opt);
 void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str);
 void sp_StringScanner_init_opt(sp_StringScanner *sc, sp_int cls_id, const char *str, sp_RbVal opt);
 

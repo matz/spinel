@@ -66561,6 +66561,126 @@ static int plain_begin_holds_bare_mf(const NodeTable *nt, int body) {
   }
   return 0;
 }
+/* The kind of global an instance variable node becomes, or NULL */
+static const char *sclass_ivar_global(NodeKind k) {
+  switch (k) {
+  case NK_InstanceVariableReadNode: return "GlobalVariableReadNode";
+  case NK_InstanceVariableWriteNode: return "GlobalVariableWriteNode";
+  case NK_InstanceVariableTargetNode: return "GlobalVariableTargetNode";
+  case NK_InstanceVariableOperatorWriteNode: return "GlobalVariableOperatorWriteNode";
+  case NK_InstanceVariableOrWriteNode: return "GlobalVariableOrWriteNode";
+  case NK_InstanceVariableAndWriteNode: return "GlobalVariableAndWriteNode";
+  default: return NULL;
+  }
+}
+/* May the subtree reach its instance variables some other way, or run under another self? */
+static int sclass_ivar_reached(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (k == NK_DefinedNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && (!strncmp(nm, "instance_", 9) || sp_streq(nm, "eval") || sp_streq(nm, "binding") || sp_streq(nm, "define_method") ||
+               sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "global_variables")))
+      return 1;
+    if (nm && nt_ref(nt, n, "block") >= 0 &&
+        (sp_streq(nm, "new") || sp_streq(nm, "define") || sp_streq(nm, "define_singleton_method") ||
+         sp_streq(nm, "module_eval") || sp_streq(nm, "module_exec")))
+      return 1;
+  }
+  int ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (sclass_ivar_reached(nt, ch)) return 1;
+  return 0;
+}
+static int sclass_ivar_rename(NodeTable *nt, int n, const char *cls, const ANameHash *kept) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  int changed = 0, ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) changed |= sclass_ivar_rename(nt, ch, cls, kept);
+  const char *to = sclass_ivar_global(k), *iv = to ? nt_str(nt, n, "name") : NULL;
+  if (!iv || anh_has(kept, iv)) return changed;
+  char g[512];
+  if (snprintf(g, sizeof g, "$__sclass_%s__%s", cls, iv + 1) >= (int)sizeof g) return changed;
+  nt_node_set_type(nt, n, to);
+  nt_node_set_str(nt, n, "name", g);
+  return 1;
+}
+/* The instance variables of a body which keeps main's form: no other body may move one of the names */
+static void sclass_ivar_names(const NodeTable *nt, int n, ANameHash *out) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return;
+  const char *iv = sclass_ivar_global(k) ? nt_str(nt, n, "name") : NULL;
+  if (iv) anh_add(out, iv);
+  int ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) sclass_ivar_names(nt, ch, out);
+}
+typedef struct { int node; char *path; } SclassOwn;
+typedef struct { SclassOwn *v; int n, cap; ANameHash top; } SclassOwns;
+/* The singleton class bodies whose class is sure: a statement of the class's or module's own body, named by `self`,
+   or of the program, naming a class or module of the program by constant */
+static void sclass_own_bodies(const NodeTable *nt, int stmts, const char *path, SclassOwns *o) {
+  if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
+  int n = 0;
+  const int *st = nt_arr(nt, stmts, "body", &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int p = nt_ref(nt, st[i], "constant_path");
+      const char *nm = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
+      if (!nm) continue;
+      if (!path) anh_add(&o->top, nm);
+      size_t len = strlen(nm) + (path ? strlen(path) + 2 : 0) + 1;
+      char *in = sp_xmalloc(len);
+      snprintf(in, len, "%s%s%s", path ? path : "", path ? "__" : "", nm);
+      sclass_own_bodies(nt, nt_ref(nt, st[i], "body"), in, o);
+      free(in);
+    }
+    else if (k == NK_SingletonClassNode) {
+      int e = nt_ref(nt, st[i], "expression");
+      const char *cls = NULL;
+      if (e >= 0 && nt_kind(nt, e) == NK_SelfNode) cls = path;
+      else if (e >= 0 && !path && nt_kind(nt, e) == NK_ConstantReadNode && anh_has(&o->top, nt_str(nt, e, "name")))
+        cls = nt_str(nt, e, "name");
+      if (!cls || sclass_ivar_reached(nt, nt_ref(nt, st[i], "body"))) continue;
+      if (o->n == o->cap) o->v = sp_xrealloc(o->v, sizeof *o->v * (size_t)(o->cap = o->cap ? o->cap * 2 : 8));
+      o->v[o->n].node = st[i];
+      {
+        char *held = sp_xmalloc(strlen(cls) + 1);
+        strcpy(held, cls);
+        o->v[o->n++].path = held;
+      }
+    }
+  }
+}
+/* `@iv` in the body of `class << K` is the singleton class's own, apart from K's: it becomes a global of its own,
+   which a reopening of the body shares. Only a body surely K's moves; a name which another body uses, or one which
+   may reach it by reflection, keeps its form everywhere. */
+int desugar_sclass_body_ivars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  SclassOwns o = {0};
+  sclass_own_bodies(nt, nt_ref(nt, 0, "statements"), NULL, &o);
+  int changed = 0;
+  if (o.n) {
+    unsigned char *own = sp_xcalloc((size_t)nt->count, 1);
+    for (int i = 0; i < o.n; i++) own[o.v[i].node] = 1;
+    ANameHash kept = {0};
+    NT_FOREACH_KIND(nt, NK_SingletonClassNode, d)
+      if (!own[d]) sclass_ivar_names(nt, nt_ref(nt, d, "body"), &kept);
+    for (int i = 0; i < o.n; i++)
+      changed |= sclass_ivar_rename(nt, nt_ref(nt, o.v[i].node, "body"), o.v[i].path, &kept);
+    anh_free(&kept);
+    free(own);
+  }
+  for (int i = 0; i < o.n; i++) free(o.v[i].path);
+  free(o.v);
+  anh_free(&o.top);
+  return changed;
+}
+
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

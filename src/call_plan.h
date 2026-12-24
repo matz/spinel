@@ -962,12 +962,6 @@ void ver_cells_settle(Compiler *c);
    (CallPlan.vis_cell): an Integer, SP_VIS_PRIVATE where the live version is private. NULL
    for a call with no guard, and for a cell no emitted code reads (ver_cells_settle) */
 const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
-/* The global holding the version cell (`$__spinel_ver_N`, 0 until defined)
-   of a private top-level def whose liveness at `call` is only known at run
-   time, so visibility-refusal raises distinguish "undefined method" (0) from
-   "private method" (non-zero). NULL when surely live, surely absent, or
-   dropped. */
-const LocalVar *cplan_top_def_live_cell_var(Compiler *c, int call, const char *name);
 /* Does a module Object includes have a method `name` of its own, which answers a call on any object while a private
    top-level def of the name has not run? */
 int cplan_object_mixin_answers(Compiler *c, const char *name);
@@ -1041,6 +1035,20 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags);
    VER_MAX_ARMS + 1; an open history's else arm, which calls none, as its
    last version (the method a Method object of it captured before) */
 enum { VER_MAX_ARMS = 64 };
+/* Whether a private top-level def whose liveness at `call` is only known at
+   run time is live, so visibility-refusal raises distinguish "undefined
+   method" from "private method": its history's version cell
+   (`$__spinel_ver_N`, 0 until a version is placed), and for each version
+   that is a conditional def's dispatcher, which the cell names once its
+   statement ran whether or not an arm's branch did, its number in the cell
+   and the selector global its arms test (live only where some arm ran).
+   0 (cell NULL) when surely live, surely absent, or the cell is dropped. */
+typedef struct {
+  const LocalVar *cell;
+  int nd;
+  struct { int n; const char *selector; } disp[VER_MAX_ARMS];
+} CplanTopLive;
+int cplan_top_def_live(Compiler *c, int call, const char *name, CplanTopLive *out);
 int ver_entry_targets(const Compiler *c, int e, int *out, int *tests);
 /* Does target t of a call run method mi: t itself, or one of the methods
    the arms of t call where t is a version entry (ver_entry_targets), or
@@ -2194,8 +2202,10 @@ int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc,
 /* Is mi a method an arm of call id's boxed dispatch on name reaches: a
    candidate class's table method or, for a name with versions, the
    version or entry call_target binds on that class, which the arm calls
-   (cplan_cand_target); a reader candidate's; or the same for a class
-   value's class methods. inst 0 asks the class-method arms alone. */
+   (cplan_cand_target); that method's private face twin, which the arm
+   binds where the call enforces visibility; a reader candidate's; or the
+   same for a class value's class methods. inst 0 asks the class-method
+   arms alone. */
 int cplan_cand_arm(Compiler *c, int id, const char *name, int mi, int inst);
 PolyPlan cplan_poly_block(Compiler *c, int id);
 /* Does blank-slate class k lack `name` where call id calls it, so the call
@@ -2238,10 +2248,46 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id);
    Computed afresh. */
 PolyPlan cplan_poly_cls_values(Compiler *c, int id);
 int cplan_visibility_class(Compiler *c, int id, int ci);
-/* The instance method_missing the split can call, or -1. Lookup includes
-   the implicit Object parent unless an undef or a blank slate stops it. */
+/* The instance method_missing class k falls to (cplan_mm_owner's hook) that the split and a conditional write can
+   call (mm_chain) where it has run or its cells tell (cplan_mm_lowers), or where nothing tells (MM_UNTOLD: the
+   lookup's def, as master's split calls it), or -1 */
 int mm_user(Compiler *c, int id, int k);
+/* What answers a call that finds no method (cplan_mm_owner, of call id on class ci, its class side when cmethod,
+   main for -1), the one place that answers it: kind MM_HOOK, a method_missing of the program's the call runs, hook its
+   scope (the hook a lowering calls: the split's, mm_user, a guard's, an entry's or a version's else arm, a bare call's
+   arm); MM_BASIC, a `class BasicObject` reopen's, which every object reaches past its chain's, Object's and the top
+   level's, and which no lowering has a form to call yet (hook -1); MM_NONE, none, BasicObject's own raise. run, asked
+   only by the call plan's readers of it (MM_UNASKED otherwise): whether the hook the call's lookup reaches has run
+   where the call runs, MM_RAN (there throughout), MM_NOT_RUN (at no point; also where there is none), MM_UNKNOWN
+   (both, or only its version cells tell: a def under a run-time condition asked with no call, or where the record
+   cannot place the call; a reader that does not read the cells, a reflection list's, cannot answer for such a hook)
+   or MM_UNTOLD (both, at a call, of a hook found past ci's chain, Object's or main's: a call of it by name binds its
+   def, which reads no cell, so nothing at the call tells; not a conditional def's dispatcher, whose selector tells,
+   as the dispatcher raises where its branch did not run).
+   call: whether a call of the hook by name on the receiver (`r.method_missing(...)`, the split's) reaches it, a
+   method of ci's chain or Object's, or a top-level def, a function of main's, where the call's receiver is self,
+   written or not (the split's call is then on self, which reaches it), or, asked with no call (id -1), for some
+   call. The ask is a query: the late entries its lookup finds the chain needs are kept for the call, noted only
+   by a reader that lowers through the hook's cells (cplan_mm_request). cells: the hook is its history's entry, whose version cells answer at run time, its else arm BasicObject's
+   raise with the call's arguments where no version ran. A lowering to the hook reads them all (cplan_mm_lowers):
+   the hook where it has run or its cells tell, the call's own route where it has not; where nothing tells, the
+   bare call's arm holds and the split calls the def (mm_user) */
+typedef struct { int kind, hook, run, call, cells; } MmOwner;
+enum { MM_NONE, MM_HOOK, MM_BASIC };
+enum { MM_UNASKED, MM_RAN, MM_NOT_RUN, MM_UNKNOWN = MM_RAN | MM_NOT_RUN, MM_UNTOLD };
+MmOwner cplan_mm_owner(Compiler *c, int id, int ci, int cmethod);
+/* ...with MmOwner.run asked: where call id runs, or with no call (id -1) by the found def's own history */
+MmOwner cplan_mm_owner_run(Compiler *c, int id, int ci, int cmethod);
+/* Does a lowering of a call whose owner answered o (with MmOwner.run asked) take the hook: where it has run or may
+   have, or its cells tell */
+int cplan_mm_lowers(MmOwner o);
+/* Note the late entries the owner's query at call id found the hook's chain needs (Compiler.mm_late): asked by a
+   reader that lowers the call through the hook's cells, the owner's query making none itself */
+void cplan_mm_request(Compiler *c, int id);
 int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod);
+/* Is a def of `name` (on a class side when sg) the method_missing hook, whose answer for a call that finds no method
+   the call plan's owner gives (MmOwner): an instance-side method_missing */
+int cplan_mm_hook_def(const char *name, int sg);
 /* A String builtin may be undefined. *hook is the Ruby hook's scope or
    -1, and *undef is one for proved absence or negative for a live test. */
 int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef);
@@ -2536,8 +2582,10 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
 int cplan_top_def_vis(Compiler *c, int call, const char *name);
 /* Is main's def `name`, Object's private method, closed to call `call`: a call with an
    explicit receiver that is not self, which reaches no private method, where the record
-   has the def private at it? Such a call does not find the def: the receiver's
-   method_missing answers it, or the private-method raise does. */
+   has the def private at it, or where every version of its history is private, run or
+   not (cplan_top_def_live_hist)? Such a call does not find the def: the receiver's
+   method_missing answers it, or the private-method raise (or, with no version run, the
+   undefined-method raise) does. */
 int cplan_top_def_closed(Compiler *c, int call, const char *name);
 /* Is Kernel's function `name`, a private method of every object, closed to call `call` on an instance of class k
    (-1: of any class): a public_send, or a call with an explicit receiver that is not self, unless a word on k's
@@ -2746,6 +2794,15 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
 /* A cell test for an undef on String. A clear cell reaches the original
    builtin. -1 when the history needs different arms. */
 int cplan_string_undef_guard(Compiler *c, int id, const char *name);
+/* BasicObject#method_missing's message for `name` on an instance of class
+   cls whose private or protected def may not have run: the run's version
+   cells pick the nearest live version on cls's chain, and its visibility
+   picks a copy of node priv, prot or plain (an undef's, a public one's,
+   or none: plain). -1 where the cells do not tell it (a word's version,
+   one a body makes), which the caller answers otherwise; with plain -1,
+   only whether they tell it (0), making nothing. Asked in the
+   desugaring, before the cells settle: the tests are the hook's reads. */
+int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int prot, int plain);
 /* A cell test for a conditional String#method_missing. A clear cell
    reaches the default hook. -1 when this test does not apply. */
 int cplan_string_hook_guard(Compiler *c, int id, int hook);
@@ -3502,11 +3559,42 @@ int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap);
 int cplan_class_singleton_has_module(Compiler *c, int ci, int mod);
 int cplan_class_extends_any(Compiler *c, int ci);
 /* Whether an implied callback has a live definition in its version entry.
-   The caller supplies its own fallback when there is no definition. */
+   The caller supplies its own fallback when there is no definition, and
+   where a cell of the entry is one no reader kept (ver_cells_settle: the
+   entry reached only from code the plan does not see, a dynamic send's
+   arm), whose writes the C leaves out. Asked by codegen, after the cells
+   settle. */
 int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *out);
+/* ...the cells under which a call of version entry mi counts its arguments
+   (CRuby finds the method first): a version that is a def, but a private
+   face twin's private one (VerEntry.face), whose arm raises or calls the
+   hook ahead of any count; and els, whether the else arm the call runs
+   while none is live runs a method it finds (VerEntry.finds). 1 with them in
+   *out; 0 where the count is always taken (every answer 1) or the cells are
+   not there to read (as cplan_implied_entry_cells): the check is then
+   unguarded. */
+int cplan_count_cells(Compiler *c, int mi, CplanCells *out);
 /* A lowered conditional dispatcher's selector. It holds a positive arm
-   number once any of its definitions has run. NULL for other scopes. */
+   number once any of its definitions has run. A twin of the dispatcher
+   (a variable-like call's, a private face's) answers the dispatcher's,
+   which its arms test. NULL for other scopes. */
 const char *cplan_conditional_entry_selector(Compiler *c, int mi);
+/* ...the selector values whose arm runs a definition, in vals (cap of them): a private face twin's arms but those
+   that raise the private method's NoMethodError, ahead of any count as CRuby's lookup is (ver_disp_face_twins): how
+   many; -1 for every arm (any other dispatcher) */
+int cplan_disp_count_arms(Compiler *c, int mi, int *vals, int cap);
+/* ...and for boxed call id's receiver of class k, where it reaches a dispatcher with a private face twin that k does
+   not make public: the selector values whose arm is private, in vals (cap of them), and in *open whether another
+   arm is public: how many; -1 for any other method */
+int cplan_disp_face(Compiler *c, int id, int k, const char *name, int *vals, int cap, int *open);
+/* ...and where it reaches a version entry's private face twin that does not take the call's arguments, so that the
+   dispatch has no arm to run it: the twin, whose cells tell whether the private method is there ahead of the count, and
+   in *behind whether the lookup finds a private method behind them, in *always whether each of them is private too, so
+   that no cell need be read; -1 for none, for a count only the run tells (a splat), or where a method_missing of the
+   program's takes the call */
+int cplan_entry_face_uncalled(Compiler *c, int id, int k, const char *name, int *behind, int *always);
+/* Is method mi a private face twin, an entry's or a dispatcher's? */
+int cplan_private_face(const Compiler *c, int mi);
 int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int mask, int own, CplanCells *out);
 int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out);
 /* The same cells for an instance of cls where presence site id runs, which

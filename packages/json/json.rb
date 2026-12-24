@@ -946,8 +946,9 @@ module JSON
     @unsafe_load_default_options = options
   end
 
-  # The names json keeps for its older callers.
-  def self.restore(source, proc = nil, options = nil) = load(source, proc, options)
+  # The names json keeps for its older callers. (restore names JSON: a bare
+  # `load` may be Kernel's to the compiler, which then runs no class-body macro)
+  def self.restore(source, proc = nil, options = nil) = JSON.load(source, proc, options)
   def self.unparse(obj, opts = nil) = generate(obj, opts)
   def self.fast_unparse(obj, opts = nil) = generate(obj, opts)
   def self.pretty_unparse(obj, opts = nil) = pretty_generate(obj, opts)

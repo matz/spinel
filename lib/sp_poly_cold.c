@@ -13710,6 +13710,12 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
     return sp_box_proc(blk);
   }
+  /* a Fiber whose body is the block, called with what the first resume passes, as `Fiber.new(&b)` makes one */
+  if (cn && !strcmp(cn, "Fiber")) {
+    sp_dyn_new_arity(argc, 0);
+    if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+    return sp_box_obj(sp_Fiber_new_callable(sp_box_proc(blk)), SP_BUILTIN_FIBER);
+  }
   if (cn && !strncmp(cn, "Thread::", 8)) cn += 8;
   if (cn && !strcmp(cn, "Random")) {
     sp_dyn_new_arity(argc, 1);

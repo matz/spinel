@@ -37098,6 +37098,9 @@ int nil_object_own_call(Compiler *c, int id) {
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
   int cid = ty_object_class(rt), nil = comp_builtin_class_named(c, "NilClass");
   if (nil >= 0 && call_target(c, id, nil, nm, 0, NULL) >= 0) return 0;
+  /* (one of a reopened Object or Kernel is the object's too, also where its class descends from a builtin's) */
+  int ob = comp_builtin_class_named(c, "Object"), kn = comp_builtin_class_named(c, "Kernel");
+  if ((ob >= 0 && call_target(c, id, ob, nm, 0, NULL) >= 0) || (kn >= 0 && call_target(c, id, kn, nm, 0, NULL) >= 0)) return 0;
   if (call_target(c, id, cid, nm, 0, NULL) >= 0 || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 0;
   if (call_attr_target(c, id, cid, nm, CT_ATTR, NULL)) return 0;
   if (comp_subclass_answers(c, cid, nm) || comp_chain_builtin_answers(c, cid, nm)) return 0;

@@ -24291,6 +24291,46 @@ static int emit_main_singleton_on_value(Compiler *c, int id, int recv, const cha
   return 1;
 }
 
+/* May something else than a plain `def` in a reopening give an object the
+   method `name`: a mixin, an alias, define_method, a method_missing or
+   respond_to_missing? of the program, or a def of it in another class? */
+static int name_has_other_source(Compiler *c, int ci, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (!ext_def_in_builtins(nt, a)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *m = nt_str(nt, k, "name");
+    if (m && is_send_family(m)) {
+      int an = 0; const int *av = nt_call_args(nt, k, &an);
+      m = an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : "define_method";
+    }
+    if (m && (sp_streq(m, "include") || sp_streq(m, "extend") || sp_streq(m, "prepend") ||
+              sp_streq(m, "alias_method") || sp_streq(m, "define_method")) && !ext_def_in_builtins(nt, k)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (sp_streq(dn, METHOD_MISSING_NAME) || sp_streq(dn, RESPOND_TO_MISSING_NAME)) &&
+        !ext_def_in_builtins(nt, d)) return 1;
+  }
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id != ci && !sc->is_cmethod && sc->name && sp_streq(sc->name, name) && sc->def_node >= 0 &&
+        !ext_def_in_builtins(nt, sc->def_node)) return 1;
+  }
+  return 0;
+}
+
+/* Does call id run before each def of `name` in class ci, the only source of
+   the name, so that no version of the method is there yet? */
+int runs_before_each_def(Compiler *c, int id, int ci, const char *name) {
+  if (name_has_other_source(c, ci, name)) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id == ci && !sc->is_cmethod && sc->name && sp_streq(sc->name, name) &&
+        !cplan_runs_before_def_node(c, id, sc->def_node)) return 0;
+  }
+  return 1;
+}
+
 /* The builtin class CRuby gives a value of type t, for the gap test of an unresolved call: NULL where the type
    names no one builtin class (a program object, true or false, a boxed value, a Method of either kind) */
 static const char *gap_builtin_class(TyKind t) {
@@ -24345,6 +24385,28 @@ static void gap_block_arg(Compiler *c, int id, Buf *b) {
   const char *bcn;
   if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS))
     emit_block_arg_operand(c, id, fe, b);
+}
+/* The raise of a later Random method called with a block operand: the
+   receiver, the arguments and the operand run in CRuby's order. */
+static void emit_miss_after_block(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
+                                  const char *block, const char *dflt, Buf *b) {
+  int tr = ++g_tmp, t0 = g_tmp + 1;
+  g_tmp += argc;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, recv, tr, " ", b);
+  for (int k = 0; k < argc; k++) emit_missing_operand(c, argv[k], t0 + k, b);
+  buf_puts(b, block);
+  int boxed = sp_streq(dflt, "sp_box_nil()");
+  Buf msg = {0};
+  buf_puts(&msg, "sp_stage_recv_args_msg(\"");
+  buf_printf(&msg, nomethod_head(name), c_lit_text(name));
+  buf_printf(&msg, " an instance of Random\", _t%d, %d, (sp_RbVal[]){", tr, argc);
+  for (int k = 0; k < argc; k++) buf_printf(&msg, "%s_t%d", k ? ", " : "", t0 + k);
+  if (!argc) buf_puts(&msg, "sp_box_nil()");
+  buf_puts(&msg, "})");
+  if (boxed) buf_printf(b, "sp_raise_nomethod(%s); })", msg.p);
+  else buf_printf(b, "(sp_raise_cls(\"NoMethodError\", %s), %s); })", msg.p, dflt);
+  free(msg.p);
 }
 static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const char *nm, Buf *b) {
   TyKind ret = repr_as_ty(c, id);
@@ -24561,7 +24623,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        genuinely missing, and saying so at run time with the receiver named is
        what CRuby does. */
     int value_gap = cplan_missing_value_method(c, id, grt, name);
-    if (grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
+    /* (a Random asked for a method its reopening adds later has none here) */
+    int random_later = grt == TY_RANDOM && name && !builtin_method_known("Random", name) && !builtin_object_method_known(name) &&
+                       comp_core_class(c, CORE_RANDOM) >= 0 && runs_before_each_def(c, id, comp_core_class(c, CORE_RANDOM), name) &&
+                       /* (a splat or keywords beside a block operand are not staged ahead of it below) */
+                       (nt_call_block_arg(nt, id) < 0 || !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS));
+    if (random_later || grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
         /* (a call of a method that only raises: this one is never made) */
         grt == TY_VOID ||
         grt == TY_STRING || grt == TY_FLOAT || grt == TY_BOOL ||
@@ -24658,7 +24725,13 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
          class, emit_gap_not_implemented) */
       GapMiss gm = { recv, grt, nm, value_gap, argc, argv, dflt };
       if (g_gate_raise && !icopy && emit_gap_not_implemented(c, id, recv, grt, nm, dflt, gap_miss_fn, &gm, b)) ;
-      else if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
+      else if (g_gate_raise) {
+        Buf bo = {0};
+        if (random_later) gap_block_arg(c, id, &bo);
+        if (bo.p) emit_miss_after_block(c, id, recv, nm, argc, argv, bo.p, dflt, b);
+        else emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
+        free(bo.p);
+      }
       else buf_puts(b, dflt);
       if (icv >= 0) view_unbind(icv);
       if (icopy) buf_puts(b, "; })");

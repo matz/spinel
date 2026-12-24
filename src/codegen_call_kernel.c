@@ -589,8 +589,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
        one-element array (matching the precise inference); everything else
        routes through the runtime coercion, which yields a poly array. */
     TyKind at = repr_as_ty(c, av[0]);
-    /* a boxed one answers boxed: an Array as itself, of any kind */
-    if (at == TY_POLY && repr_as_ty(c, id) == TY_POLY) {
+    /* a boxed call answers boxed: an Array as itself, of any kind (a splice may hand a typed value
+       where the call is typed boxed, as #each's yield in an Enumerable class) */
+    if (repr_as_ty(c, id) == TY_POLY) {
       buf_puts(b, "sp_kernel_array_v("); emit_boxed(c, av[0], b); buf_puts(b, ")");
       return 1;
     }
@@ -677,6 +678,11 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         emit_expr(c, av[0], b);
         buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d%s); })", tao, mc_method(c, &c->scopes[ami]), tao, kconv_blk_arg(c, ami));
       }
+    }
+    /* (a yield typed by the program block, inlined with a block that answers nil: the call keeps its kind) */
+    else if (at == TY_NIL && ty_is_array(repr_as_ty(c, id)) && repr_as_ty(c, id) != TY_POLY_ARRAY) {
+      buf_puts(b, "({ "); emit_expr_for_effect(c, av[0], b);
+      buf_printf(b, "; sp_%sArray_new(); })", array_kind(repr_as_ty(c, id)));
     }
     else { buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
     return 1;

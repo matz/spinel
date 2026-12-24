@@ -21,3 +21,10 @@ ArgumentError: an element of controls should be 3-elements array
 NoMethodError: undefined method 'level' for an instance of Integer
 SocketError: unknown protocol level: IP
 :wait_readable
+"peek"
+[IO]
+"peek"
+[IO]
+"peek"
+[IO]
+"..."

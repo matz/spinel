@@ -26,3 +26,15 @@ t { s.sendmsg("x", 0, nil, [1, 2]) }
 t { s.sendmsg("x", 0, nil, 5) }
 t { s.sendmsg("x", 0, nil, [:IP, :TTL, ""]) }
 p x.recvmsg_nonblock(exception: false)
+# a peek passes descriptors of its own and leaves the message, with and without lengths given
+d, g = UNIXSocket.pair(:DGRAM)
+rd, wr = IO.pipe
+d.sendmsg("peek", 0, nil, Socket::AncillaryData.unix_rights(wr))
+[[nil, Socket::MSG_PEEK], [100, Socket::MSG_PEEK, 100], [nil, 0]].each do |args|
+  m = g.recvmsg(*args, scm_rights: true)
+  ios = m[3].unix_rights
+  p m[0], ios.map(&:class)
+  ios[0].write "."; ios[0].close
+end
+wr.close
+p rd.read

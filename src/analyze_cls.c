@@ -3265,7 +3265,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   if (v >= 0 && nm && (sp_streq(nm, "recvmsg") || sp_streq(nm, "recvmsg_nonblock"))) {
     int ak = comp_class_at_ruby_path(f->c, "Socket::AncillaryData");
     if (ak >= 0 && ak < f->c->nclasses) {
-      int el = cf_new_el(f);
+      int el = cf_entry(f, -(v + 2), "#cm");
       cf_add_set(f, v, cf_bv_nil_set(f, CORE_ARRAY));
       cf_add_set(f, el, f->own[ak]);
       cf_store(f, v, el);

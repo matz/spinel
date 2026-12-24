@@ -44,3 +44,11 @@ SocketError: unknown IPv6 control message: RIGHTS
 "Socket::AncillaryData"
 true
 Socket::AncillaryData
+RangeError: integer 4294967296 too big to convert to 'unsigned int'
+RangeError: integer 4294967296 too big to convert to 'unsigned int'
+4294967295
+4294967295
+4294967295
+4294967295
+RangeError: integer -2147483649 too small to convert to 'unsigned int'
+RangeError: integer -2147483649 too small to convert to 'unsigned int'

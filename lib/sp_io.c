@@ -305,17 +305,21 @@ void sp_io_pipe_or_raise(int fds[2]) {
 /* owns_fd: the descriptor is this handle's to release when fdopen fails --
    true for one open(2) or pipe(2) just made, false for IO.for_fd, whose fd
    belongs to the program (closing its stdout on a bad mode lost the output). */
-sp_File *sp_io_fdopen_ex(int fd, const char *mode, int owns_fd) {SP_GC_ROOT_STR(mode);
+static sp_File *sp_io_fdopen_try(int fd, const char *mode, int owns_fd) {SP_GC_ROOT_STR(mode);
   sp_File *f = (sp_File *)sp_gc_alloc(sizeof(sp_File), sp_File_fin, sp_File_scan);
   f->fp = fdopen(fd, mode ? mode : "r");
   if (!f->fp) {
     if (owns_fd) close(fd);
-    sp_raise_cls("IOError", "fdopen failed");
     return NULL;
   }
   f->path = NULL;
   f->mode = mode;
   f->lineno = 0;
+  return f;
+}
+sp_File *sp_io_fdopen_ex(int fd, const char *mode, int owns_fd) {
+  sp_File *f = sp_io_fdopen_try(fd, mode, owns_fd);
+  if (!f) sp_raise_cls("IOError", "fdopen failed");
   return f;
 }
 sp_File *sp_io_fdopen(int fd, const char *mode) { return sp_io_fdopen_ex(fd, mode, 1); }
@@ -5765,6 +5769,12 @@ static const char *sp_cmsg_inspect(int family, int level, int type, const char *
 /* The sp_Proc sp_sock_cmsg_hook (sp_poly_cold.c) calls. */
 void *sp_sock_cmsg_proc;
 
+/* NUM2UINT, which takes an int's negative values as well */
+static unsigned sp_sock_uint_arg(sp_int v) {
+  if ((long long)v > (long long)UINT_MAX) sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'unsigned int'", (long long)v));
+  if (v < INT_MIN) sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'unsigned int'", (long long)v));
+  return (unsigned)v;
+}
 /* Socket.__sp_cmsg([operation, argument...]) */
 sp_RbVal sp_sock_cmsg(sp_RbVal q) {
   extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
@@ -5803,7 +5813,7 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
     struct sockaddr_in sa, sd;
     struct in_pktinfo pi;
     memset(&pi, 0, sizeof pi);
-    pi.ipi_ifindex = (int)(v[1].tag == SP_TAG_INT ? v[1].v.i : sp_poly_arg_int_chk_slow(v[1]));
+    pi.ipi_ifindex = (int)sp_sock_uint_arg(v[1].tag == SP_TAG_INT ? v[1].v.i : sp_poly_arg_int_chk_slow(v[1]));
     sp_cmsg_sockaddr(v[0], AF_INET, sizeof sa, "addr", &sa);
     sd = sa;
     if (v[2].tag != SP_TAG_NIL) sp_cmsg_sockaddr(v[2], AF_INET, sizeof sd, "spec_dst", &sd);
@@ -5817,7 +5827,7 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
     struct sockaddr_in6 sa;
     struct in6_pktinfo pi;
     memset(&pi, 0, sizeof pi);
-    pi.ipi6_ifindex = (unsigned)(v[1].tag == SP_TAG_INT ? v[1].v.i : sp_poly_arg_int_chk_slow(v[1]));
+    pi.ipi6_ifindex = sp_sock_uint_arg(v[1].tag == SP_TAG_INT ? v[1].v.i : sp_poly_arg_int_chk_slow(v[1]));
     sp_cmsg_sockaddr(v[0], AF_INET6, sizeof sa, "addr", &sa);
     pi.ipi6_addr = sa.sin6_addr;
     return sp_cmsg_bytes(&pi, sizeof pi);
@@ -6807,7 +6817,7 @@ static sp_PolyArray *sp_sock_rights_ios(void *ctl, size_t ctllen, int peek) {
       sp_File *io = NULL;
       if (fstat(fd, &st) == 0)
         io = S_ISSOCK(st.st_mode) ? sp_io_fdopen_sock_try(fd, SPL("socket"), 1)
-                                  : sp_io_fdopen_ex(fd, sp_io_fd_mode(fd), 1);
+                                  : sp_io_fdopen_try(fd, sp_io_fd_mode(fd), 1);
       if (!io) { bad = 1; continue; }
       SP_GC_ROOT(io);
       sp_PolyArray_push(out, sp_box_obj(io, SP_BUILTIN_IO));
@@ -6928,7 +6938,9 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
       }
       if (grown) continue;
       sizing = 0;
-      if (!(fl & MSG_PEEK)) continue;   /* it fits: take it */
+      /* it fits: take it, or look once more for the descriptors, which the
+         tries above closed */
+      if (rights || !(fl & MSG_PEEK)) continue;
     }
     sp_PolyArray *ios = NULL;
     SP_GC_ROOT(ios);

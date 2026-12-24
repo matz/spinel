@@ -993,7 +993,7 @@ enum {
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
   LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
-  LR_RECVMSG           /* none: the runtime makes its answer's Socket::AncillaryData */
+  LR_RECVMSG           /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */
@@ -1025,7 +1025,7 @@ typedef struct {
 } LowerRow;
 const LowerRow *lower_row_at(int i);              /* the i-th row, NULL past the last */
 int sp_feature_required(const char *name);        /* spinel_parse.c */
-/* Does row `r` apply to the program? #recvmsg is a socket's only where the
+/* Does row `r` apply to the program? #recvmsg or #sendmsg is a socket's only where the
    program requires that library: any class may have a method of the name. */
 static inline int lower_row_loaded(const LowerRow *r) { return r->family != LR_RECVMSG || sp_feature_required("socket"); }
 /* SPINEL_LOWER_ROWS_CHECK: the rows a call's parse matched travel on its node

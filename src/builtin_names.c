@@ -3535,6 +3535,12 @@ static const LowerRow lower_rows[] = {
     "__sp_ancdata", "builtins/socket_ancillary_data" },
   { LR_RECVMSG, "recvmsg_nonblock", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
     "__sp_ancdata", "builtins/socket_ancillary_data" },
+  /* sock.sendmsg / .sendmsg_nonblock: a control may be any object with the methods level, type and data, which
+     that file asks for them */
+  { LR_RECVMSG, "sendmsg", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  { LR_RECVMSG, "sendmsg_nonblock", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
   /* gem "name": CRuby's Kernel#gem */

@@ -1,3 +1,4 @@
+# spinel: int64
 # Socket::AncillaryData: its constructors, readers, #inspect and errors
 require "socket"
 A = Socket::AncillaryData
@@ -32,3 +33,7 @@ t { A.unix_rights(10) }
 t { A.ip_pktinfo(Addrinfo.ip("::1"), 1) }
 t { a.cmsg_is?(:IPV6, :RIGHTS) }
 p a.instance_variables, A.name, a.is_a?(A), a.class
+[2**32, 2**32 - 1, -1, -(2**31) - 1].each do |n|
+  t { p A.ip_pktinfo(Addrinfo.ip("127.0.0.1"), n).data.unpack1("L") }
+  t { p A.ipv6_pktinfo(Addrinfo.ip("::1"), n).ipv6_pktinfo_ifindex }
+end

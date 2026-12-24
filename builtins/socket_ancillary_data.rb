@@ -1,6 +1,6 @@
 # Socket::AncillaryData, spliced by the parser for a program that names it, or
-# calls #recvmsg or #recvmsg_nonblock, which answer one per control message
-# received. The runtime reads and packs what the C structures and the constant
+# calls #recvmsg, which answers one per control message received, or #sendmsg,
+# which takes one or an object like it (and their _nonblock forms). The runtime reads and packs what the C structures and the constant
 # names decide (Socket.__sp_cmsg, by the operation its first argument names);
 # it makes an AncillaryData of a received message, and asks one passed to
 # #sendmsg for its parts, through the lambda below. The state is kept in ivars

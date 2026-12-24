@@ -7146,16 +7146,27 @@ static void emit_pattern_bind(Compiler *c, int id, int subj, const char *lnm, Ty
      subject's own oint, or the value lifted / unboxed */
   if (plv && oint_kind(plv->type) && slot_is_oint(plv) && pt != TY_UNKNOWN) {
     if (t == g_pm_sentinel_t) buf_printf(b, "_o%d", t);
-    else if (pt == TY_POLY) buf_printf(b, "%s(_t%d)", oint_unbox(plv->type), t);
+    else if (pt == TY_POLY || pt == TY_NIL) buf_printf(b, "%s(_t%d)", oint_unbox(plv->type), t);
     else if (pt == plv->type) buf_printf(b, "%s(_t%d)", oint_of(pt), t);
     else buf_printf(b, "_t%d", t);
   }
+  /* a nullable subject boxes with its nil */
+  else if (plv && plv->type == TY_POLY && t == g_pm_sentinel_t && oint_kind(pt)) buf_printf(b, "%s(_o%d)", oint_box(pt), t);
   else if (plv && plv->type == TY_POLY && !ty_is_untyped(pt)) emit_boxed_tmp_h(c, pt, 0, t, b);
   else if (plv && pt == TY_STRING && repr_of_slot(c, plv).handle) emit_pattern_bind_handle(c, subj, t, b);
   /* (an object of a class below the local's, through its cast) */
   else if (plv && slot_takes_subclass(c, plv->type, pt)) {
     char kt[24]; snprintf(kt, sizeof kt, "_t%d", t);
     emit_coerce_text(c, -1, pt, plv->type, CO_HOLD, kt, "a pattern's bound value", b);
+  }
+  /* (a nil subject's temp is boxed: a slot that keeps its own type for nil takes it unboxed) */
+  else if (plv && (pt == TY_NIL || pt == TY_POLY) && !ty_is_untyped(plv->type)) {
+    if (pm_param_kept(comp_scope_of(c, id), plv) &&
+        (pt == TY_POLY || plv->type == TY_BIGINT || !an_ty_holds_nil(plv->type)))
+      unsupported_feature(c, id, "a pattern that binds a parameter to a value of another type, where a nested block or a "
+                                 "bare super reads the parameter too; bind a local of another name");
+    char bt[24]; snprintf(bt, sizeof bt, "_t%d", t);
+    emit_unbox_nilable_repr(c, repr_of_slot(c, plv), bt, b);
   }
   else buf_printf(b, "_t%d", t);
   buf_puts(b, ";\n");

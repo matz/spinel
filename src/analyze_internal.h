@@ -277,6 +277,9 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t);
 TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name);
 void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t);
 int an_ty_holds_nil(TyKind t);
+/* Is lv a parameter that keeps its type where a pattern binds it: a block's or lambda's that a nested block reads too,
+   a `**x` left whole, or one an RBS signature pins? */
+int pm_param_kept(const Scope *ms, const LocalVar *lv);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);

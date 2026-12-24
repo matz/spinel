@@ -43767,6 +43767,39 @@ static void nn_mark_now(Compiler *c, NnMarkSig *g, const Scope *s) {
   if (i >= 0 && i < c->nscopes && i < g->nscopes) { comp_touch_scope(i); g->scope[i] = nn_scope_marks(&c->scopes[i]); }
   else comp_touch_global();
 }
+/* A pattern that binds the whole subject (`in x`, `in P => x`) stores its nil
+   as `x = subject` does: an Integer or Float slot it may reach is nullable. */
+static int mark_pattern_nil_binds(Compiler *c, NnMarkSig *g) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CaseMatchNode, id) {
+    int pred = nt_ref(nt, id, "predicate"), cn = 0, nil = -1;
+    const int *conds = nt_arr(nt, id, "conditions", &cn);
+    for (int k = 0; pred >= 0 && k < cn; k++) {
+      int pat = nt_kind(nt, conds[k]) == NK_InNode ? nt_ref(nt, conds[k], "pattern") : -1;
+      if (pat >= 0 && nt_is_cond_kind(nt_kind(nt, pat))) {   /* `in x if guard` wraps the pattern */
+        int st = nt_ref(nt, pat, "statements"), bn = 0;
+        const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
+        pat = bn > 0 ? body[0] : -1;
+      }
+      if (pat >= 0 && nt_kind(nt, pat) == NK_CapturePatternNode) pat = nt_ref(nt, pat, "target");
+      if (pat < 0 || nt_kind(nt, pat) != NK_LocalVariableTargetNode) continue;
+      const char *nm = nt_str(nt, pat, "name");
+      LocalVar *lv = nm ? scope_local(comp_scope_of(c, conds[k]), nm) : NULL;
+      if (!lv || !ty_is_int_or_float(lv->type) || lv->nullable_int) continue;
+      if (nil < 0) {
+        TyKind t = infer_type(c, pred);
+        nil = t == TY_POLY ? 2 : t == TY_NIL || nullable_int_value(c, pred);
+      }
+      /* (a parameter still unboxed beside a boxed subject is one the pattern does not widen: codegen refuses it) */
+      if (nil && !(nil == 2 && pm_param_kept(comp_scope_of(c, conds[k]), lv))) {
+        lv->nullable_int = 1; nn_mark_now(c, g, comp_scope_of(c, conds[k])); changed = 1;
+      }
+    }
+  }
+  return changed;
+}
+
 static void mark_nullable_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cm_cls = NULL, cm_cap = 0;
@@ -43922,6 +43955,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         lv->nullable_int = 1; nn_mark_now(c, &nn_sig, sc); changed = 1;
       }
     }
+    if (mark_pattern_nil_binds(c, &nn_sig)) changed = 1;
     /* A proc's Integer / Float parameter: a call with fewer arguments, or a
        nil one, binds nil, so the slot holds its nil beside the value (the
        proc function binds `(argc > k) ? ... : nil`). */

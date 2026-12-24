@@ -35100,6 +35100,10 @@ static int stored_enum_write(Compiler *c, int id, int n0) {
       nt_safe_nav(nt, v)) return -1;
   while (!wi && meths[k] && !sp_streq(m, meths[k])) k++;
   if ((!wi && !meths[k]) || program_defines_name(nt, n0, m)) return -1;
+  /* (an alias renamed to the name its definition has, `collect_concat` to flat_map, is the program's own method
+     when the program defines the name it was written with) */
+  { const char *on = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "orig_name") : NULL;
+    if (on && program_defines_name(nt, n0, on)) return -1; }
   if (sew_param_named(nt, n0, vn)) return -1;
   return w;
 }
@@ -38227,7 +38231,15 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (chained[id]) continue;
+    /* (a chained call renamed to the name its definition has, `C.new.collect_concat.each { }`, on an object whose
+       class has its own method of the name it was written with takes that name back, as the unchained call does
+       below: renamed, the class has no flat_map) */
+    if (chained[id]) {
+      const char *cq = nt_str(nt, id, "orig_name");
+      if (cq && ty_is_object(rt) && !comp_enum_answers_first(c, id, ty_object_class(rt), cq) && enum_unrename(nt, id))
+        changed = 1;
+      continue;
+    }
     /* A call of the enclosing method's own name, in a class's instance
        method, on a receiver the optimistic rounds have typed a builtin
        (`def none?(&b) = @nodes.none?(&b)`, @nodes an Array from the first

@@ -1579,7 +1579,10 @@ static const char *ct_tab_spell(struct CtTab *t, const char *pre, const char *nm
   SP_VEC_ENSURE(t->made, t->cmade, t->nmade + 1, 16);
   return t->made[t->nmade++] = p;
 }
-static int ct_tab_defined(struct CtTab *t, const char *nm) { return nm && t->nm[ct_tab_name(t, nm)].def.n > 0; }
+static int ct_tab_defined(struct CtTab *t, const char *nm) {
+  int i = nm ? ct_tab_name(t, nm) : -1;   /* (first: it may move t->nm) */
+  return i >= 0 && t->nm[i].def.n > 0;
+}
 static void ct_sum_free(CtSum *s) { free(s->nm); free(s->iv); free(s->wr); memset(s, 0, sizeof *s); }
 static void ct_tab_free(struct CtTab *t) {
   if (!t) return;
@@ -2091,7 +2094,7 @@ static int ct_macro_touches(void *host, int stmt, const char *const **names, con
   const NodeTable *nt = m->c->nt;
   struct CtMacroFacts *f = ct_macro_facts(m->c, m->h);
   CtTouchWalk w = { .c = m->c, .f = f, .t = f->tab };
-  if (!f->tab || f->tab->edits != nt->edits) {
+  if (!f->tab || f->tab->edits != nt->edits || nt->watch_over) {   /* (watch_over: a truncation, which edits does not count) */
     for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
     f->ntouch = 0;
     if (!f->tab || !ct_tab_update(&w)) ct_tab_make(&w);

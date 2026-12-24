@@ -94,10 +94,15 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
     } else if (fx_is_array(from)) {
       for (sp_int i = 0; i < sp_poly_length(from); i++) {
-        sp_RbVal pair = sp_poly_arr_get(from, i);
-        sp_int pn = fx_is_array(pair) ? sp_poly_length(pair) : -1;
+        sp_RbVal given = sp_poly_arr_get(from, i), pair = fx_try_convert_by(given, "to_ary", "Array", fx_is_array);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        SP_GC_ROOT_RBVAL(pair);
+        if (pair.tag == SP_TAG_NIL)
+          sp_raise_cls("ArgumentError", sp_sprintf("wrong element type %s at %lld (expected array)",
+                                                   given.tag == SP_TAG_NIL || given.tag == SP_TAG_BOOL ? sp_poly_inspect(given) : sp_poly_class_name(given), (long long)i));
+        sp_int pn = sp_poly_length(pair);
         if (pn < 1 || pn > 2)
-          sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)(pn < 0 ? 0 : pn)));
+          sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)pn));
         sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), pn == 2 ? sp_poly_arr_get(pair, 1) : sp_box_nil());
       }
     } else {

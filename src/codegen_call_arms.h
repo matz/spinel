@@ -47,6 +47,8 @@ void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b);
 int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 int emit_vis_refusal_guard(Compiler *c, int id, Buf *b);   /* the refusal of a call a visibility cell guards, where the cell says private (cplan_guard_closed) */
+/* Does every visibility word of the program run when its class body does? */
+int vis_words_always_run(Compiler *c);
 /* The test of a call that is open when self is an instance of a protected method's owner, and the writer of its
    two forms (codegen_call.c) */
 int protected_self_cond(Compiler *c, int id, int owner, int rcv, Buf *b);

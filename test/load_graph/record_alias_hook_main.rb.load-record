@@ -1,4 +1,4 @@
-load record: 12 points, 1 regions
+load record: 14 points, 1 regions
 r0 #0 f0 ProgramNode line 8
 r0 #1 f0 LoadNode line 8
 r0 #2 f1 ProgramNode line 3
@@ -8,9 +8,11 @@ r0 #3 f1 ClassNode Struct line 3
     r0 #6 f1 AliasMethodNode line 6
 r0 #7 f0 ConstantWriteNode Pt line 9
   r0 #8 f0 CallNode attr_accessor line 10
-r0 #9 f0 LocalVariableWriteNode pt line 12
-r0 #10 f0 CallNode x= line 13
-r0 #11 f0 CallNode p line 14
+  r0 #9 f0 CallNode method_added line 10
+  r0 #10 f0 CallNode method_added line 10
+r0 #11 f0 LocalVariableWriteNode pt line 12
+r0 #12 f0 CallNode x= line 13
+r0 #13 f0 CallNode p line 14
 block new line 9: assumed
 class Struct: body#3
 class Pt: body#7
@@ -18,8 +20,9 @@ entity Pt: owner main leaf Pt
 Struct.on_added: def#4 end=yes
 Struct.method_added: alias#6 (on_added: def#4) end=yes
 const Pt: write#7
+form #8 runs code
 Pt#x: reader#8 end=yes
 Pt#x=: writer#8 end=yes
-post: after #11
+post: after #13
 extent block new line 9: from=#7 sure=#7 count=once kept=no
 extent def on_added line 4: from=#1 sure=never count=many kept=no

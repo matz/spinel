@@ -3867,7 +3867,7 @@ static int tpo_call_foreign(const NodeTable *nt, const int *par, int id, const T
 /* Does subtree id of a top-level def read its self for what it answers: a `self`, a super, or a bare call of a name
    a class or module of the program defines (class_names) or of an Object method that reports on its receiver? (Not
    a Kernel function, `raise` or `puts`, which a def reading nothing else runs the same on any self.) */
-static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names) {
+static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names, int ie) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
@@ -3881,11 +3881,12 @@ static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *c
     const char *nm = nt_str(nt, id, "name");
     if (!nm) return 1;
     if (anh_has(class_names, nm)) return 1;
+    if (ie && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec"))) return 1;
     for (int i = 0; reports[i]; i++) if (sp_streq(reports[i], nm)) return 1;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (tpo_strict_reads_self(nt, ch, class_names)) return 1;
+    if (tpo_strict_reads_self(nt, ch, class_names, ie)) return 1;
   return 0;
 }
 /* The top-level def (no receiver, in no class or module) call id stands in, or -1 */
@@ -3897,6 +3898,29 @@ static int tpo_top_def_of(const NodeTable *nt, const int *par, int id) {
     if (k == NK_DefNode && d < 0) d = p;
   }
   return d >= 0 && nt_ref(nt, d, "receiver") < 0 ? d : -1;
+}
+/* Is node id in a reopening of a builtin whose method holds its self boxed? */
+static int tpo_in_boxed_self_reopening(const NodeTable *nt, const int *par, int id) {
+  static const char *const boxed[] = { "Array", "Hash", "Proc", "Regexp", "Rational", "Complex", "Numeric", "Object", "Kernel", NULL };
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    int cp = nt_ref(nt, p, "constant_path");
+    const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    return nm && str_in(nm, boxed);
+  }
+  return 0;
+}
+/* A def with a `&block` and only optional parameters: a call with no argument from a reopened builtin's method
+   does not reach it once it moves to Object, where it yields */
+static int tpo_optional_block_def(const NodeTable *nt, int d) {
+  int p = nt_ref(nt, d, "parameters");
+  if (p < 0 || nt_ref(nt, p, "block") < 0) return 0;
+  int nreq = 0, nopt = 0, nkw = 0;
+  nt_arr(nt, p, "requireds", &nreq);
+  nt_arr(nt, p, "optionals", &nopt);
+  nt_arr(nt, p, "keywords", &nkw);
+  return !nreq && (nopt || nkw || nt_ref(nt, p, "rest") >= 0 || nt_ref(nt, p, "keyword_rest") >= 0);
 }
 static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent) {
   const int *par = nt_parents((NodeTable *)nt);
@@ -3914,6 +3938,12 @@ static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent
       if (in_cls) anh_add(&class_names, dn);
     }
   }
+  ANameHash bare_names; memset(&bare_names, 0, sizeof bare_names);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 && tpo_in_boxed_self_reopening(nt, par, id))
+      anh_add(&bare_names, cn);
+  }
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     if (nt_ref(nt, d, "receiver") >= 0) continue;
     int in_cls = 0;
@@ -3922,12 +3952,14 @@ static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent
       in_cls = qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode || qk == NK_DefNode;
     }
     int di = in_cls ? -1 : tpo_find(ents, nent, nt_str(nt, d, "name"));
+    int ie = di >= 0 && !(tpo_optional_block_def(nt, d) && anh_has(&bare_names, nt_str(nt, d, "name")));
     if (di >= 0 && !ents[di].blocked &&
-        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names) ||
-         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names)))
+        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names, ie) ||
+         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names, ie)))
       ents[di].self_via = 1;
   }
   anh_free(&class_names);
+  anh_free(&bare_names);
   for (int round = 0, more = 1; more && round < 16; round++) {
     more = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {

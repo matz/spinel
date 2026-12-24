@@ -2169,24 +2169,22 @@ static int infer_case_pattern_locals(Compiler *c) {
       if (array_pat >= 0) {
         TyKind elem_t = ty_is_array(array_scrutinee) ? ty_array_elem(array_scrutinee) : TY_UNKNOWN;
         int np = 0; const int *posts = nt_arr(nt, array_pat, "posts", &np);
-        for (int k = 0; k < np; k++) {
-          int p = nt_kind(nt, posts[k]) == NK_CapturePatternNode ? nt_ref(nt, posts[k], "value") : posts[k];
-          if (pm_is_container_pat(nt, p)) changed |= pm_seed_locals_poly(c, ms, posts[k]);
-        }
         int apn = 0;
         const int *reqs = nt_arr(nt, array_pat, "requireds", &apn);
-        for (int k = 0; k < apn; k++) {
-          NodeKind lty2_k = nt_kind(nt, reqs[k]);
-          if (lty2_k == NK_NONE) continue;
+        /* a required or a post element binds its name, `P => name` too */
+        for (int k = 0; k < apn + np; k++) {
+          int el = k < apn ? reqs[k] : posts[k - apn];
+          if (nt_kind(nt, el) == NK_NONE) continue;
           /* Nested Arrays use the same boxed binder. Seed their leaves
              before a use such as `t << s` can guess that t is an Array. */
-          int p = nt_kind(nt, reqs[k]) == NK_CapturePatternNode ? nt_ref(nt, reqs[k], "value") : reqs[k];
+          int p = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : el;
           if (pm_is_container_pat(nt, p)) {
-            changed |= pm_seed_locals_poly(c, ms, reqs[k]);
+            changed |= pm_seed_locals_poly(c, ms, el);
             continue;
           }
-          if (lty2_k != NK_LocalVariableTargetNode) continue;
-          const char *lnm = nt_str(nt, reqs[k], "name");
+          if (nt_kind(nt, el) == NK_CapturePatternNode) el = nt_ref(nt, el, "target");
+          if (el < 0 || nt_kind(nt, el) != NK_LocalVariableTargetNode) continue;
+          const char *lnm = nt_str(nt, el, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
           if (!lv || lv->is_param || lv->is_block_param) continue;
           /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
@@ -26687,6 +26685,8 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
   if (a.n) return 1;
 
   if (nt_is_const_ref_kind(nt_kind(c->nt, recv)) || class_var_static_ci(c, recv) >= 0) return 0;
+  int omi = class_body_self_cmethod(c, id, recv, name);
+  if (omi >= 0) { *changed |= bind_call_params(c, id, omi); return 1; }
   int aref = c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
   int splat = (is_new_name(name) || aref) && bind_splat_constructor(c, id, recv, aref, changed);
   if (!splat && cplan_as_new(c, id, -1)) {

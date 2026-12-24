@@ -6927,12 +6927,21 @@ sp_oint sp_file_world_writable(const char *path) { sp_file_path_nil(path);
   if (!(path && stat(path, &st) == 0 && (st.st_mode & S_IWOTH))) return sp_oint_nil();
   return sp_oint_of((sp_int)(st.st_mode & 0777));
 }
+/* the errno of a call on two paths: both are named, but for a target that is
+   there already, which CRuby names alone */
+static void sp_file_raise_errno2(const char *op, const char *a, const char *b) {SP_GC_ROOT_STR(a); SP_GC_ROOT_STR(b);
+  int e = errno;
+  if (e == EEXIST) sp_raise_cls("Errno::EEXIST", sp_sprintf("%s @ syserr_fail2_in - %s", strerror(e), b));
+  const char *pair = sp_sprintf("(%s, %s)", a, b);
+  errno = e;
+  sp_file_raise_errno(op, pair);
+}
 sp_int sp_file_do_symlink(const char *oldp, const char *newp) {SP_GC_ROOT_STR(newp); sp_file_path_nil(oldp); sp_file_path_nil(newp);
-  if (symlink(oldp, newp) != 0) sp_file_raise_errno("symlink", newp);
+  if (symlink(oldp, newp) != 0) sp_file_raise_errno2("rb_file_s_symlink", oldp, newp);
   return 0;
 }
 sp_int sp_file_do_link(const char *oldp, const char *newp) {SP_GC_ROOT_STR(newp); sp_file_path_nil(oldp); sp_file_path_nil(newp);
-  if (link(oldp, newp) != 0) sp_file_raise_errno("link", newp);
+  if (link(oldp, newp) != 0) sp_file_raise_errno2("rb_file_s_link", oldp, newp);
   return 0;
 }
 sp_int sp_file_umask(sp_int mask, int have_arg) {
@@ -6942,7 +6951,7 @@ sp_int sp_file_umask(sp_int mask, int have_arg) {
   return (sp_int)cur;
 }
 sp_int sp_file_mkfifo(const char *path, sp_int mode) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  if (mkfifo(path, (mode_t)mode) != 0) sp_file_raise_errno("mkfifo", path);
+  if (mkfifo(path, (mode_t)mode) != 0) sp_file_raise_errno("rb_file_s_mkfifo", path);
   return 0;
 }
 /* File.utime / File.lutime. The times arrive as a whole second and a
@@ -6952,21 +6961,21 @@ sp_int sp_file_mkfifo(const char *path, sp_int mode) {SP_GC_ROOT_STR(path); sp_f
    utimensat takes the pair as it stands; the `l` form is the same call with
    AT_SYMLINK_NOFOLLOW, the way lstat is to stat. */
 static sp_int sp_file_utime_at(int64_t asec, int32_t ansec, int64_t msec, int32_t mnsec,
-                               const char *path, int flags, const char *who) {
+                               const char *path, int flags) {
   sp_file_path_nil(path);
   struct timespec ts[2];
   ts[0].tv_sec = (time_t)asec; ts[0].tv_nsec = (long)ansec;
   ts[1].tv_sec = (time_t)msec; ts[1].tv_nsec = (long)mnsec;
-  if (utimensat(AT_FDCWD, path, ts, flags) != 0) sp_file_raise_errno(who, path);
+  if (utimensat(AT_FDCWD, path, ts, flags) != 0) sp_file_raise_errno("apply2files", path);
   return 1;
 }
 sp_int sp_file_utime_ns(int64_t asec, int32_t ansec, int64_t msec, int32_t mnsec,
                         const char *path) {SP_GC_ROOT_STR(path);
-  return sp_file_utime_at(asec, ansec, msec, mnsec, path, 0, "utime");
+  return sp_file_utime_at(asec, ansec, msec, mnsec, path, 0);
 }
 sp_int sp_file_lutime_ns(int64_t asec, int32_t ansec, int64_t msec, int32_t mnsec,
                          const char *path) {SP_GC_ROOT_STR(path);
-  return sp_file_utime_at(asec, ansec, msec, mnsec, path, AT_SYMLINK_NOFOLLOW, "lutime");
+  return sp_file_utime_at(asec, ansec, msec, mnsec, path, AT_SYMLINK_NOFOLLOW);
 }
 
 /* stat, not fopen: opening a FIFO for read blocks until a writer appears, so

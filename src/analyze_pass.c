@@ -36649,7 +36649,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
       !(r == TY_POLY && (sc->ret == TY_NIL || sc->ret == TY_VOID) && scope_tail_nil_equality(c, s)) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
-       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s))))) return ch;
+       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s)) &&
+        !(c->an.nil_bignum_boxed && sc->ret == TY_BIGINT)))) return ch;
   if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&

@@ -155,22 +155,23 @@ static int exc_detailed_user_below(Compiler *c, int id, int base, int nocase) {
 
 /* Keep receiver/keyword evaluation ahead of the builtin rendering. Wherever
    a user detailed_message could answer, the arm steps aside and the call
-   keeps the existing route. */
+   keeps the existing route. None answers a super into Exception's own
+   (cplan_builtin_call). */
 static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (recv < 0 || argc != 1 || nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) return 0;
   TyKind rt = repr_as_ty(c, recv);
-  int reopened = cplan_exc_reopened(c, "detailed_message", -1);
+  int own = cplan_builtin_call(c, id), reopened = !own && cplan_exc_reopened(c, "detailed_message", -1);
   if (rt == TY_POLY) {
-    if (!g_arm.builtin_arm && user_defines_or_reads(c, "detailed_message")) return 0;
+    if (!own && !g_arm.builtin_arm && user_defines_or_reads(c, "detailed_message")) return 0;
     /* a reader's class (the keyword is an argument the reader does not
        take) or a native binding's has no case of its own in the dispatch,
        whose default arm would answer for it */
-    if (exc_detailed_user_below(c, id, -1, 1)) return 0;
+    if (!own && exc_detailed_user_below(c, id, -1, 1)) return 0;
   }
   else if (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt))) {
-    if (reopened || exc_detailed_user_below(c, id, ty_object_class(rt), 0)) return 0;
+    if (reopened || (!own && exc_detailed_user_below(c, id, ty_object_class(rt), 0))) return 0;
   }
-  else if (rt != TY_EXCEPTION || reopened || exc_detailed_user_below(c, id, -1, 0)) return 0;
+  else if (rt != TY_EXCEPTION || reopened || (!own && exc_detailed_user_below(c, id, -1, 0))) return 0;
   int tr = ++g_tmp;
   Buf rb = {0}; emit_boxed(c, recv, &rb);
   emit_indent(g_pre, g_indent);

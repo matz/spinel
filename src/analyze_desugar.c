@@ -20264,9 +20264,35 @@ static int block_conversion_call(NodeTable *nt, int expr) {
   return call;
 }
 
-int desugar_to_proc_block_arg(Compiler *c) {
+/* A `&obj` conversion whose #to_proc turns out to give no Proc: it becomes the run-time conversion, which raises
+   CRuby's TypeError naming the object's class. Its type is known only rounds after the conversion was hoisted. */
+static int to_proc_gives_no_proc(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  static const char *const calls_of[] = { "to_proc", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || !nt_int(nt, id, "implied_conv", 0) || !nt_name_is(nt, id, SYM_TO_PROC)) continue;
+    int recv = nt_ref(nt, id, "receiver"), par = nt_parents(nt)[id];
+    if (recv < 0 || par < 0 || !ty_is_object(infer_type(c, recv))) continue;
+    TyKind t = infer_type(c, id);
+    if (t == TY_PROC || t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID) continue;
+    int base = nt->count;
+    int conv = block_conversion_call(nt, recv);
+    if (conv < 0) continue;
+    nt_replace_child(nt, par, id, conv);
+    comp_stamp_nodes_from(c, base, id);
+    c->uses_blk_conv = 1;
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
+int desugar_to_proc_block_arg(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = to_proc_gives_no_proc(c);
   int n0 = nt->count;
   int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
   for (int q = 0; q < ncalls; q++) {

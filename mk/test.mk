@@ -1232,6 +1232,10 @@ defer-refusals-test: $(SPINEL)
 	  [ $$st -ne 0 ] && grep -q "$$msg.*(NotImplementedError)" "$$tmp/r.err" || \
 	    { echo "defer-refusals-test: FAIL ($$t: a refused line did not raise NotImplementedError, exit $$st)"; sed -n 1,3p "$$tmp/r.err"; ok=0; }; \
 	done; \
+	t=$$(grep -l '^\# spinel: defer-refusals: ' test/defer/*.rb | head -1); \
+	$(SPINEL) "$$t" -c --defer-refusals --plan-check --emit-rbs -o "$$tmp/p.rbs" >"$$tmp/p.out" 2>&1; \
+	grep -q '^plan-check: ucall-resolver:' "$$tmp/p.out" || \
+	  { echo "defer-refusals-test: FAIL ($$t: --emit-rbs returned ahead of the --plan-check report)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "defer-refusals-test: pass"; else exit 1; fi
 
@@ -1667,6 +1671,12 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (string_split_local_each_rescue_modifier_retry compiled)"; ok=0; \
 	else grep -q "unsupported retry (outside rescue)" "$$tmp/r.out" || \
 	  { echo "reject-test: FAIL (string_split_local_each_rescue_modifier_retry rejected without saying why)"; head -5 "$$tmp/r.out"; ok=0; }; fi; \
+	t=test/reject/ffi_struct_header_path.rb; \
+	if $(SPINEL) "$$t" -c -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1 || ! grep -q 'relative C header' "$$tmp/r.out"; then \
+	  echo "reject-test: FAIL (ffi_struct header path)"; head -5 "$$tmp/r.out"; ok=0; fi; \
+	t=test/reject/ffi_struct_header_type.rb; \
+	if $(SPINEL) "$$t" -o "$$tmp/fsh" >"$$tmp/r.out" 2>&1 || ! grep -q 'ffi_struct div_t.rem type mismatch' "$$tmp/r.out"; then \
+	  echo "reject-test: FAIL (ffi_struct field mismatch)"; head -5 "$$tmp/r.out"; ok=0; fi; \
 	t=test/reject/ffi_source_undeclared_call.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsu" >"$$tmp/r.out" 2>&1; then \
 	  echo "reject-test: FAIL (an ffi_source call to an undeclared function built)"; ok=0; \

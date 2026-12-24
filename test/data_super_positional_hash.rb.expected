@@ -1,0 +1,16 @@
+#<data A q=1, r=2>
+#<data A q=1, r=2>
+"missing keyword: :r"
+#<data B q=1, r=2>
+#<data B q=1, r=2>
+#<data C q=1, r=2>
+#<data D q=9>
+#<data E q=7>
+#<data F q="s">
+"S"
+"wrong number of arguments (given 1, expected 0)"
+"wrong number of arguments (given 2, expected 0)"
+#<data I q=4, r=5>
+#<data I q=4, r=5>
+#<data J q=6, r=7>
+#<data K q=8, r=9>

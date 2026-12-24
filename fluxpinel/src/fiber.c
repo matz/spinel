@@ -730,14 +730,26 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
   }
   if ((!strcmp(cn, "Thread::Queue") || !strcmp(cn, "Thread::SizedQueue")) && FX_IS("new")) {
     if (cn[8] == 'S') {
-      if (argc != 1 || argv[0].tag != SP_TAG_INT) return 0;
-      *out = sp_box_obj(sp_SizedQueue_new(argv[0].v.i), SP_BUILTIN_QUEUE);
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      *out = sp_box_obj(sp_SizedQueue_new(sp_poly_arg_int_chk(argv[0])), SP_BUILTIN_QUEUE);
       return 1;
+    }
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    if (argc == 1 && argv[0].tag == SP_TAG_NIL) argc = 0;
+    /* the items: an Array, or what the to_a of another object answers */
+    sp_RbVal items = argc == 1 ? argv[0] : sp_box_nil();
+    SP_GC_ROOT_RBVAL(items);
+    if (argc == 1 && !fx_is_array(items)) {
+      if (!fx_check_funcall(items, "to_a", 0, NULL, &items) &&
+          sp_poly_truthy(fx_respond_to(items, sp_box_sym(sp_sym_intern("to_a")), sp_box_bool(1))))
+        items = fx_send(items, "to_a", 0, NULL);
+      if (!fx_is_array(items))
+        sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Array", fx_class_of(argv[0])->name));
     }
     sp_queue *q = sp_Queue_new();
     SP_GC_ROOT(q);
     if (argc == 1)
-      for (sp_int i = 0; i < sp_poly_length(argv[0]); i++) sp_Queue_push(q, sp_poly_arr_get(argv[0], i));
+      for (sp_int i = 0; i < sp_poly_length(items); i++) sp_Queue_push(q, sp_poly_arr_get(items, i));
     *out = sp_box_obj(q, SP_BUILTIN_QUEUE);
     return 1;
   }
@@ -756,7 +768,9 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_obj(sp_CondVar_new(), SP_BUILTIN_CONDVAR);
     return 1;
   }
-  if (!strcmp(cn, "Enumerator") && FX_IS("new") && blk && argc <= 1) {
+  if (!strcmp(cn, "Enumerator") && FX_IS("new")) {
+    if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
     FxFiberData *d = fx_fiber_data(blk, FX_FIB_GEN);
     SP_GC_ROOT(d);
     *out = sp_box_obj(sp_Enumerator_new_gen(fx_fiber_body, d, argc ? argv[0] : sp_box_nil()), SP_BUILTIN_ENUMERATOR);
@@ -802,7 +816,11 @@ static int fx_queue_kind(FxClass *k) {
 static sp_RbVal fx_queue_inner(sp_RbVal self) {
   sp_sym slot = sp_sym_intern("queue");
   if (!fx_ivar_defined(self, slot)) {
-    if (fx_queue_kind(fx_class_of(self)) == 4) sp_raise_cls("FiberError", "uninitialized fiber");
+    /* (an initialize with no super, or an allocate) */
+    const int kind = fx_queue_kind(fx_class_of(self));
+    if (kind == 4) sp_raise_cls("FiberError", "uninitialized fiber");
+    if (kind == 7) sp_raise_cls("ArgumentError", "uninitialized enumerator");
+    if (kind == 2 || kind == 3) sp_raise_cls("TypeError", sp_sprintf("%s not initialized", sp_poly_inspect(self)));
     fx_queue_init(self, 0, NULL, NULL);
   }
   return fx_ivar_get(self, slot);
@@ -811,6 +829,7 @@ static sp_RbVal fx_queue_inner(sp_RbVal self) {
 /* The instance an OpenStruct or an Enumerator subclass's object holds, else nil */
 static sp_RbVal fx_native_held(sp_RbVal v) {
   if (!fx_is_fx_object(v) || fx_queue_kind(fx_class_of(v)) < 6 || fx_queue_kind(fx_class_of(v)) > 7) return sp_box_nil();
+  if (fx_queue_kind(fx_class_of(v)) == 7 && !fx_ivar_defined(v, sp_sym_intern("queue"))) return sp_box_nil();
   return fx_queue_inner(v);
 }
 /* a dup or clone has its own held instance, frozen where the clone is */
@@ -921,6 +940,13 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (kind == 7 && (!strcmp(name, "==") || !strcmp(name, "eql?") || !strcmp(name, "hash"))) return 0;
   if (!ne && !fx_native_hit(kind, name)) return 0;
   SP_GC_ROOT_RBVAL(self);
+  if (kind == 2 && !strncmp(name, "max", 3)) return 0;
+  /* (what a Queue that is not initialized answers) */
+  if ((kind == 2 || kind == 3) && !argc && !fx_ivar_defined(self, sp_sym_intern("queue"))) {
+    if (!strcmp(name, "closed?")) { *out = sp_box_bool(0); return 1; }
+    if (!strcmp(name, "num_waiting") || !strcmp(name, "max")) { *out = sp_box_int(0); return 1; }
+    if (!strcmp(name, "close")) { *out = self; return 1; }
+  }
   sp_RbVal in = kind == 7 && fx_enum_name(name) && fx_find_method(fx_lookup_class(self), sp_sym_intern("each"))
                   ? fx_send(self, "to_enum", 0, NULL) : fx_queue_inner(self);
   SP_GC_ROOT_RBVAL(in);

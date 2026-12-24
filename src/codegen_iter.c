@@ -3118,7 +3118,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
       /* a `next nil` into an Integer or Float slot is the slot's nil, and
          a `next` into the handle carrier adopts its value */
       g_cg.loop.next_ty = (nx_bt == TY_INT || nx_bt == TY_FLOAT || nx_bt == TY_STRING || nx_h ||
-                      ty_is_array(nx_bt) || ty_is_hash(nx_bt)) ? nx_bt : TY_UNKNOWN;
+                      nx_bt == TY_BOOL || ty_is_array(nx_bt) || ty_is_hash(nx_bt)) ? nx_bt : TY_UNKNOWN;
+      if ((nx_bt == TY_SYMBOL || nx_bt == TY_NIL) && next_value_emitted_boxed(c, bbody)) g_cg.loop.next_ty = nx_bt;
       g_cg.loop.next_handle = nx_h;
       g_cg.loop.next_oint = ywo && oint_kind(nx_bt);
       /* the carrier holds the value while an `ensure` the block leaves
@@ -5060,8 +5061,23 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
   view_bind_temp(recv, t);
   Buf ib, db, dp;
   memset(&ib, 0, sizeof ib); memset(&db, 0, sizeof db); memset(&dp, 0, sizeof dp);
+  /* (a statement whose caller reads what the walk answers, a break
+     wrapper's: the inline arm records its walk's answer there, and the
+     dispatch arm the value of the program's own each) */
+  int wres = as_value ? 0 : g_enum_walk_res;
   int ok = emit_each_split_arm(c, id, 1, as_value, &ib, indent + 2);
-  if (ok) {
+  if (ok && wres && g_enum_walk_res == 0) {
+    Buf *sv_pre = g_pre;
+    g_pre = &dp;
+    Buf dv; memset(&dv, 0, sizeof dv);
+    emit_each_split_arm(c, id, 0, 1, &dv, indent + 2);
+    g_pre = sv_pre;
+    if (dp.p) buf_puts(&db, dp.p);
+    emit_indent(&db, indent + 2);
+    buf_printf(&db, "_t%d = %s;\n", wres, dv.p ? dv.p : "sp_box_nil()");
+    free(dv.p); free(dp.p); memset(&dp, 0, sizeof dp);
+  }
+  else if (ok) {
     Buf *sv_pre = g_pre;
     if (as_value) g_pre = &dp;
     emit_each_split_arm(c, id, 0, as_value, &db, indent + 2);
@@ -7515,7 +7531,10 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
   }
   if (repr_of(c, recv).kind == RK_BOXED) {
     emit_indent(b, indent);
-    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) sp_raise_poly_nomethod(\"zip\", _t%d);\n", tr, tr, tr);
+    /* (any other receiver walks the elements its #each yields, a Hash its
+       pairs: sp_poly_enum_recv_arr raises the NoMethodError for one that
+       has none) */
+    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", tr, tr, tr, tr);
   }
   /* Operands are captured before yielding. The receiver is read again
      per row, so the block can change its later elements. */
@@ -7745,7 +7764,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         hoist_loop_recv_as(c, arg_poly ? TY_POLY : a0t, &ob, b, indent,
                            !arg_poly && !hcv_node_stable(c, body, block, zargv[0]));
         emit_indent(b, indent);
-        buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) sp_raise_poly_nomethod(\"zip\", _t%d);\n", trz, trz, trz);
+        buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", trz, trz, trz, trz);
       }
       else {
         if (arg_poly) emit_boxed(c, zargv[0], &ob); else emit_expr(c, zargv[0], &ob);
@@ -8690,12 +8709,22 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    its guard, so the desugar saw a boxed receiver and kept the `&f`) is
    taken too, and the driver's emitters raise for a nil the desugar's own
    test left (emit_fwd_proc_nil_check). */
+static int self_method_object(Compiler *c, int ex) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, ex) != NK_CallNode || nt_ref(nt, ex, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, ex, "name");
+  int recv = nt_ref(nt, ex, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, ex, &argc);
+  return nm && sp_streq(nm, "method") && !an_user_defines_method(c, "method") && argc == 1 && nt_kind(nt, argv[0]) == NK_SymbolNode &&
+         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
+}
 static int fwd_block_typed_callable(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
-  /* (only a read: the driver evaluates its callable before the receiver) */
+  /* (only a read, or self's own `method(:m)`: the driver evaluates its callable before the receiver) */
   if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
-      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode))
+      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode &&
+       !self_method_object(c, ex)))
     return 0;
   Repr xr = repr_of(c, ex);
   return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;   /* (a boxed one is converted as it is for a boxed receiver) */
@@ -9678,7 +9707,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 /* _t<t>, the match a gsub or a scan puts back into the registers when its
    block has run for the last time (sp_re_kept_match) */
 void emit_kept_match(int t, Buf *b) {
-  buf_printf(b, "sp_re_kept_match _t%d; _t%d.str = NULL; _t%d.gen = 0; SP_GC_ROOT_STR(_t%d.str);", t, t, t, t);
+  buf_printf(b, "sp_re_kept_match _t%d; _t%d.str = NULL; _t%d.gen = 0; SP_GC_ROOT_STR(_t%d.str);"
+                " _t%d.big = NULL; SP_GC_ROOT(_t%d.big);", t, t, t, t, t, t);
 }
 
 /* ...for a scan that took its matches before the first turn, so `$~` is the

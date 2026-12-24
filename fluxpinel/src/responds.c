@@ -102,7 +102,15 @@ static int fx_rs_correctable(const char *cls) {
 
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
+/* Whether Complex undefines the method, one of Numeric or Comparable. */
+static int fx_complex_lacks(const char *mn) {
+  static const char *const no_complex[] = { "%", "<", "<=", ">", ">=", "between?", "ceil", "clamp", "div", "divmod",
+    "floor", "i", "modulo", "negative?", "positive?", "remainder", "round", "step", "truncate", NULL };
+  return fx_rs_in(no_complex, mn);
+}
+
 static int fx_rs_instance(const char *cls, const char *mn) {
+  if (cls[0] == 'C' && !strcmp(cls, "Complex") && fx_complex_lacks(mn)) return 0;
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
   if (!strcmp(mn, "original_message") && fx_rs_correctable(cls)) return 1;
@@ -401,6 +409,24 @@ static int fx_row_singleton(const char *cls, const char *name) {
   for (; row; row = row->super ? fx_rs_row(row->super) : NULL)
     if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
   return fx_row_method(module ? "Module" : "Class", name);
+}
+
+/* Whether CRuby has the method above the builtin class cls: in a superclass or a module of one. */
+static int fx_builtin_above(const char *cls, const char *name) {
+  static const char *const numeric[] = { "%", "<", "<=", ">", ">=", "coerce", "div", "divmod", "fdiv", "modulo", "quo",
+                                         "remainder", NULL };
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row || fx_kernel_private(name) || !strcmp(name, "id2name")) return 1;   /* (or a class that the table does not have) */
+  for (const FxRespondRow *r = row; r; r = r->super ? fx_rs_row(r->super) : NULL) {
+    if (r != row && fx_row_method(r->name, name)) return 1;
+    for (int i = 0; r->anc[i]; i++)
+      if (strcmp(r->anc[i], cls) && fx_row_method(r->anc[i], name)) return 1;
+    if (!strcmp(r->name, "Array") || !strcmp(r->name, "Hash") || !strcmp(r->name, "Range"))
+      if (!strcmp(name, "include?") || !strcmp(name, "member?")) return 1;   /* of Enumerable */
+  }
+  if (!strcmp(cls, "Integer") || !strcmp(cls, "Float") || !strcmp(cls, "Rational") || !strcmp(cls, "Complex"))
+    for (int i = 0; numeric[i]; i++) if (!strcmp(name, numeric[i])) return 1;
+  return 0;
 }
 
 /* Whether CRuby has a builtin method of name among the entries that a

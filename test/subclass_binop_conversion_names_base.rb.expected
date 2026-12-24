@@ -1,0 +1,5 @@
+"no implicit conversion of nil into Array"
+"no implicit conversion of Integer into Array"
+"no implicit conversion of Symbol into Array"
+"no implicit conversion of nil into String"
+"no implicit conversion of Integer into String"

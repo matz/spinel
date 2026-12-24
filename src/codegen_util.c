@@ -223,10 +223,16 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
     } }
   const UCallInf *inf = &c->ucall_inf[id];
   if (inf->via == UC_NONE) return;
-  /* a boxed receiver's union: any of its candidates is one of its arms */
+  /* a boxed receiver's union: any of its candidates is one of its arms, and so is the root method its default arm
+     runs (cplan_root_default) */
   if (inf->via == UC_POLY) {
-    const char *pnm = nt_str(c->nt, id, "name");
-    if (pnm && cplan_cand_arm(c, id, pnm, mi, 1)) { o->flags |= UO_MATCH | UO_ARM; return; }
+    const char *pnm = nt_str(c->nt, id, "name"), *ahead[CPLAN_ROOT_AHEAD];
+    int nahead = 0;
+    if (pnm && (cplan_cand_arm(c, id, pnm, mi, 1) ||
+                (nt_ref(c->nt, id, "receiver") >= 0 && cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead) == mi))) {
+      o->flags |= UO_MATCH | UO_ARM;
+      return;
+    }
   }
   /* a yielding method's proc-form clone is that method, taken as a function
      with its block as a proc */
@@ -418,6 +424,13 @@ static void refuse_observe(const char *msg) {
   g_rfobs[g_nrfobs].id = g_rf_node;
   g_rfobs[g_nrfobs++].msg = sp_xstrdup(msg);
   g_rf_node = -1;
+}
+
+/* --plan-check: codegen raises the planned refusal of call `id` where it
+   runs, which is the plan served. */
+void refuse_served_in_place(Compiler *c, int id, const char *msg) {
+  refuse_at(c, id);
+  refuse_observe(msg);
 }
 
 void ucall_report(Compiler *c) {
@@ -2946,10 +2959,48 @@ char *gvar_set_flags(Compiler *c, int id) {
    declares nor has set yet, "uninitialized class variable @@x in C", its
    receiver (the class) and name staged inside the message argument, so
    the text still opens with the raise the tail emitters recognize */
-void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
+static void emit_cvar_name_error_staged(Compiler *c, int cid, const char *nm, const char *stage, Buf *b) {
   buf_printf(b, "sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), "
-                "sp_exc_stage_name(\"%s\"), \"uninitialized class variable %s in %s\"))",
-             cid, nm, nm, class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name);
+                "%s(\"%s\"), \"uninitialized class variable %s in %s\"))",
+             cid, stage, nm, nm, class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name);
+}
+
+void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
+  emit_cvar_name_error_staged(c, cid, nm, "sp_exc_stage_name", b);
+}
+
+static int cvar_written_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Does the program write a Symbol of class variable name `nm`, as the
+   variable or as `:nm`? The names are listed once, at the first question. */
+static int cvar_name_written(Compiler *c, const char *nm) {
+  if (!c->cvar_written.built) {
+    int cap = 0;
+    for (int i = 0; i < c->nclasses; i++)
+      for (int j = 0; j < c->classes[i].ncvars; j++) {
+        SP_VEC_ENSURE(c->cvar_written.names, cap, c->cvar_written.n + 1, 8);
+        c->cvar_written.names[c->cvar_written.n++] = c->classes[i].cvars[j];
+      }
+    NT_FOREACH_KIND(c->nt, NK_SymbolNode, s) {
+      const char *v = nt_str(c->nt, s, "value");
+      if (!v || v[0] != '@' || v[1] != '@') continue;
+      SP_VEC_ENSURE(c->cvar_written.names, cap, c->cvar_written.n + 1, 8);
+      c->cvar_written.names[c->cvar_written.n++] = v;
+    }
+    if (c->cvar_written.n) qsort(c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, cvar_written_cmp);
+    c->cvar_written.built = 1;
+  }
+  return c->cvar_written.n &&
+         bsearch(&nm, c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, cvar_written_cmp);
+}
+
+/* NameError#name is the Symbol of the name where there is one, else the
+   String the call was given, as CRuby's is */
+void emit_cvar_name_error_given(Compiler *c, int cid, const char *nm, int given_string, Buf *b) {
+  emit_cvar_name_error_staged(c, cid, nm,
+                              given_string && !cvar_name_written(c, nm) ? "sp_exc_stage_name_str" : "sp_exc_stage_name", b);
 }
 
 /* CRuby's RuntimeError for an access mark_overtaken_class_vars marked,
@@ -5057,6 +5108,13 @@ void emit_expr_slot(Compiler *c, int node, TyKind slot, Buf *b) {
       return;
     }
   }
+  /* (an Integer into a Bignum slot, the carrier of a block whose `next` answers one: `{ next 1 << 70 if c; 2 }`) */
+  if (node >= 0 && slot == TY_BIGINT && repr_of(c, node).kind != RK_BOXED && repr_as_ty(c, node) == TY_INT) {
+    buf_puts(b, "sp_bigint_new_int(");
+    emit_int_expr(c, node, b);
+    buf_puts(b, ")");
+    return;
+  }
   store_check(c, node, slot, "a value into a typed slot", b);
   int up = node >= 0 && repr_of(c, node).kind != RK_BOXED &&
            emit_obj_upcast_open(c, slot, repr_as_ty(c, node), b);
@@ -6910,6 +6968,14 @@ int exc_has_user_msg_override(Compiler *c) {
       if (cplan_exc_text_hook(c, i, k).mi >= 0) return 1;
     }
   }
+  return 0;
+}
+
+/* Does an exception class of the program's, or its reopening of a builtin
+   one, define #inspect (sp_user_exc_inspect)? */
+int exc_has_user_inspect(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++)
+    if ((class_is_exc_subclass(c, i) || class_is_exc_reopen(c, i)) && cplan_exc_inspect_hook(c, i).mi >= 0) return 1;
   return 0;
 }
 
@@ -9539,15 +9605,23 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
   buf_printf(b, "%s(", oint_of(t)); emit_expr(c, node, b); buf_puts(b, ")");
 }
 
-/* Is `id`, parentheses around it aside, `x & a`, `x | a` or `x ^ a` with x
+/* The statements of parentheses `id` stands for, the last of them the
+   value: the count, 0 for none. */
+static int cond_paren_body(const NodeTable *nt, int id, const int **pv) {
+  int pb = nt_ref(nt, id, "body"), pn = 0;
+  *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+  return *pv ? pn : 0;
+}
+/* Is `id`, parentheses around it aside (the statements before the last
+   one's value too, `(x = f; x & 1)`), `x & a`, `x | a` or `x ^ a` with x
    a variable whose Integer may be nil, and the operator Integer's own? The
    call, or -1. */
 static int cond_nil_bitop(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
-    int pb = nt_ref(nt, id, "body"), pn = 0;
-    const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    id = pn == 1 ? pv[0] : -1;
+    const int *pv;
+    int pn = cond_paren_body(nt, id, &pv);
+    id = pn >= 1 ? pv[pn - 1] : -1;
   }
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
   Repr r = repr_of(c, id);
@@ -9575,10 +9649,20 @@ void emit_oint_truthy(Compiler *c, int node, TyKind t, Buf *b) {
     const char *nm = nt_str(nt, bo, "name");
     int recv = nt_ref(nt, bo, "receiver"), argc;
     const int *argv = call_args(nt, bo, &argc);
+    /* (the statements the parentheses run before the call, for their effect, first) */
+    int open = 0;
+    for (int p = node; p != bo; open++) {
+      const int *pv;
+      int pn = cond_paren_body(nt, p, &pv);
+      buf_puts(b, "(");
+      for (int i = 0; i < pn - 1; i++) { buf_puts(b, "("); emit_expr_for_effect(c, pv[i], b); buf_puts(b, "), "); }
+      p = pv[pn - 1];
+    }
     buf_puts(b, "(("); emit_oint_expr(c, recv, TY_INT, b); buf_puts(b, ").nil ? ");
     if (nm[0] == '&') { buf_puts(b, "(("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); }
     else emit_cond(c, argv[0], b);
     buf_puts(b, " : (("); emit_expr_for_effect(c, bo, b); buf_puts(b, "), 1))");
+    while (open-- > 0) buf_puts(b, ")");
     return;
   }
   if (repr_has_opt(c, node)) {

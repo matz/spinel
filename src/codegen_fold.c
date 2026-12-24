@@ -6032,7 +6032,8 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
   g_cg.loop.next_ty = TY_UNKNOWN; g_cg.loop.next_handle = 0;
   if (!want_poly && bn > 0) {
     TyKind dt = dest_ty != TY_UNKNOWN ? dest_ty : repr_as_ty(c, bb[bn - 1]);
-    if (ty_is_array(dt) || ty_is_hash(dt)) g_cg.loop.next_ty = dt;
+    if (ty_is_array(dt) || ty_is_hash(dt) || dt == TY_BOOL ||
+        ((dt == TY_SYMBOL || dt == TY_NIL) && next_value_emitted_boxed(c, body))) g_cg.loop.next_ty = dt;
     /* (one representation: a `next` into a handle slot adopts its value, and
        one into a slot its caller declared as the bytes face stores the bytes) */
     else if (ty_is_string(dt)) { g_cg.loop.next_ty = dt; g_cg.loop.next_handle = dest_h; }
@@ -7621,7 +7622,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   }
   if (quant) {
     char hit[96];
-    if (iargc == 1) snprintf(hit, sizeof hit, "sp_poly_case_eq(_t%d, _t%d)", tneedle, tv);
+    if (iargc == 1) snprintf(hit, sizeof hit, "%s(_t%d, _t%d)", pattern_eqq_fn(), tneedle, tv);
     else snprintf(hit, sizeof hit, "sp_poly_truthy(_t%d)", tv);
     emit_indent(g_pre, din);
     if (q_all) buf_printf(g_pre, "if (!%s) { _t%d = FALSE; break; }\n", hit, tres);
@@ -7656,7 +7657,13 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     }
   }
   { int sv_in = g_indent; g_indent = din;
-    emit_iter_step_lead(c, body, bn - 1, g_pre, din);
+    /* a body with a `next` or a `redo` of its own runs in the step's frame,
+       its answer (a next's too) in the step's slot: run as the loop's own
+       statements, the next was a `continue` that skipped the test */
+    IterStep st;
+    int framed = !noblk && iter_step_needs_frame(c, block);
+    if (framed) emit_iter_step_open(c, block, 1, din, &st);
+    else emit_iter_step_lead(c, body, bn - 1, g_pre, din);
     if (bn > 0 || pblk >= 0) {
       int tt = ++g_tmp;
       if (pblk >= 0) {
@@ -7672,7 +7679,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
       }
       else {
         Buf tb; memset(&tb, 0, sizeof tb);
-        emit_boxed(c, bb[bn - 1], &tb);
+        if (framed) emit_iter_step_tail(c, &st, &tb);
+        else emit_boxed(c, bb[bn - 1], &tb);
         emit_indent(g_pre, din);
         buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tt, tb.p ? tb.p : "sp_box_nil()");
         free(tb.p);
@@ -8073,7 +8081,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     int bodyIndentP = g_indent + 1;
     if (tpat >= 0) {
       char cond[96];
-      snprintf(cond, sizeof cond, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tpat, trecv, ti);
+      snprintf(cond, sizeof cond, "%s(_t%d, sp_poly_each_elem(_t%d, _t%d))", pattern_eqq_fn(), tpat, trecv, ti);
       emit_indent(g_pre, bodyIndentP);
       emit_pred_cond(g_pre, PRED_BOOL, cond, tacc, is_all);
       if (!is_all) {
@@ -9775,11 +9783,11 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          both 1 and 2**200 typed its parameter sp_Bigint* and then passed it a
          raw sp_int. */
       if (pt == TY_BIGINT && !ar.big && ar.kind != RK_BOXED && ty_is_numeric(at)) {
-        if (!emit_bigint_lit(c, provided, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, provided, out); buf_puts(out, ")"); }
+        emit_bigint_operand(c, provided, out);
         return;
       }
       if (pt == TY_BIGINT && ar.kind == RK_BOXED) {
-        buf_puts(out, "sp_poly_as_bigint("); emit_expr(c, provided, out); buf_puts(out, ")");
+        buf_puts(out, "sp_poly_as_bigint_or_nil("); emit_expr(c, provided, out); buf_puts(out, ")");
         return;
       }
       /* a Float held boxed (promote's `x - 0.5`, an Integer local's
@@ -10157,7 +10165,7 @@ else if (dk == NK_NilNode) {
     case TY_STRING: buf_printf(out, "sp_poly_to_s_or_nil(%s)", dx); break;
     case TY_SYMBOL: buf_printf(out, "(sp_sym)sp_poly_to_i(%s)", dx); break;
     case TY_BOOL: buf_printf(out, "sp_poly_to_i(%s)", dx); break;
-    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint(%s)", dx); break;
+    case TY_BIGINT: buf_printf(out, "sp_poly_as_bigint_or_nil(%s)", dx); break;
     default: emit_unbox_text(c, pt, dx, out); break;
     }
     free(db.p);
@@ -10167,7 +10175,7 @@ else if (dk == NK_NilNode) {
      sp_Bigint* slot without it. */
   else if (pt == TY_BIGINT && !repr_of(c, dv).big &&
            ty_is_numeric(repr_as_ty(c, dv))) {
-    if (!emit_bigint_lit(c, dv, out)) { buf_puts(out, "sp_bigint_new_int("); emit_int_expr(c, dv, out); buf_puts(out, ")"); }
+    emit_bigint_operand(c, dv, out);
   }
   /* a number slot that holds its nil beside the value takes the default's
      oint form (a plain default is wrapped as never nil) */
@@ -14189,10 +14197,15 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
     }
   }
   if (sp && sp->type == TY_POLY && !ty_is_untyped(set)) {
-    /* a scalar splat element into a poly-widened param: box it */
-    Buf raw; memset(&raw, 0, sizeof raw);
-    emit_array_elem_at(at, tmp, off, &raw);
-    emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
+    /* a scalar splat element into a poly-widened param: box it, an Integer or Float with its nil */
+    if (oint_kind(set) && !gathered)
+      buf_printf(&eb, "%s(sp_%sArray_oget(_t%d, %d))", set == TY_INT ? "sp_box_oint" : "sp_box_ofloat",
+                 set == TY_INT ? "Int" : "Float", tmp, off);
+    else {
+      Buf raw; memset(&raw, 0, sizeof raw);
+      emit_array_elem_at(at, tmp, off, &raw);
+      emit_boxed_repr(c, repr_rendered(c, set, typed_elem_is_handle(at)), raw.p ? raw.p : "0", &eb); free(raw.p);
+    }
   }
   else if (handle) {
     Buf raw; memset(&raw, 0, sizeof raw);

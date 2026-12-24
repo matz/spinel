@@ -18280,7 +18280,7 @@ SP_NOINLINE sp_RbVal sp_poly_bitop_slow(sp_RbVal a, sp_RbVal b, int op) { a = sp
      over an array of arrays lost its result silently (#3966). An object
      operand converts through its #to_ary first, as sp_poly_add's does. */
   if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b) && op != 2)
-    b = sp_poly_ary_operand(b);
+    b = sp_poly_ary_operand_strict(b);
   if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) &&
       b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id) && op != 2) {
     SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
@@ -20672,14 +20672,26 @@ sp_PolyArray *sp_poly_as_poly_array(sp_RbVal v) { v = sp_arr_res(v);
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
   return NULL;
 }
+sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v) {
+  if (!(sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_ary_fn)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal a = sp_obj_to_ary_fn(v);
+  /* (nil from a #to_ary the class defines, which its probe answers true) */
+  if (sp_arr_res(a).tag == SP_TAG_NIL &&
+      sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = v.cls_id }).tag == SP_TAG_BOOL) {
+    const char *cn = sp_poly_class_name(v);
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
+  }
+  return sp_poly_ary_answer(v, a);
+}
 sp_RbVal sp_poly_ary_arg_ck(sp_RbVal v) { v = sp_arr_res(v);
-  v = sp_poly_ary_operand(v);
+  v = sp_poly_ary_operand_strict(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_convert_src_name(v)));
   return v;
 }
 sp_PolyArray *sp_poly_set_operand(sp_RbVal v) { v = sp_arr_res(v);
-  v = sp_poly_ary_operand(v);
+  v = sp_poly_ary_operand_strict(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))
     return sp_poly_to_poly_array(v);
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array",

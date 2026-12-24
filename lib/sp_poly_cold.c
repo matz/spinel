@@ -2659,7 +2659,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
   /* a Time is a reference: its copy is a new Time a later localtime / utc
      changes apart */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_TIME)
-    return sp_box_time(sp_time_dup((sp_Time *)v.v.p));
+    return sp_box_time(keep_frozen ? sp_time_clone((sp_Time *)v.v.p) : sp_time_dup((sp_Time *)v.v.p));
   /* a Random's copy continues from the same state, as the typed receiver's
      (sp_Random_dup); clone keeps a frozen one frozen */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_RANDOM) {

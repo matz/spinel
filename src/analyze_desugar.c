@@ -9952,6 +9952,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        one argument beside an IO's write -- but CRuby's ArgumentError for
        `@m.kill` on Process) */
     if (bn && (reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
+               /* (a value typed a Class is no instance: a class method its instances share the name of, as
+                  Complex.polar with Complex#polar, is the arm; not `new` nor `[]`, which have their own) */
+               (cls_typed && builtin_cmethod_known(bn, nm) && !is_new_name(nm) && isalpha((unsigned char)nm[0])) ||
                (cvb_builtin_takes_for(c, rs0, bn, nm, argc) &&
                 (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||
                  cvb_may_hold_builtin_object(c, rs0, bn))))) {

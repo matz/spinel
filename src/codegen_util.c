@@ -9436,15 +9436,23 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
   buf_printf(b, "%s(", oint_of(t)); emit_expr(c, node, b); buf_puts(b, ")");
 }
 
-/* Is `id`, parentheses around it aside, `x & a`, `x | a` or `x ^ a` with x
+/* The statements of parentheses `id` stands for, the last of them the
+   value: the count, 0 for none. */
+static int cond_paren_body(const NodeTable *nt, int id, const int **pv) {
+  int pb = nt_ref(nt, id, "body"), pn = 0;
+  *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+  return *pv ? pn : 0;
+}
+/* Is `id`, parentheses around it aside (the statements before the last
+   one's value too, `(x = f; x & 1)`), `x & a`, `x | a` or `x ^ a` with x
    a variable whose Integer may be nil, and the operator Integer's own? The
    call, or -1. */
 static int cond_nil_bitop(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
-    int pb = nt_ref(nt, id, "body"), pn = 0;
-    const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    id = pn == 1 ? pv[0] : -1;
+    const int *pv;
+    int pn = cond_paren_body(nt, id, &pv);
+    id = pn >= 1 ? pv[pn - 1] : -1;
   }
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
   Repr r = repr_of(c, id);
@@ -9472,10 +9480,20 @@ void emit_oint_truthy(Compiler *c, int node, TyKind t, Buf *b) {
     const char *nm = nt_str(nt, bo, "name");
     int recv = nt_ref(nt, bo, "receiver"), argc;
     const int *argv = call_args(nt, bo, &argc);
+    /* (the statements the parentheses run before the call, for their effect, first) */
+    int open = 0;
+    for (int p = node; p != bo; open++) {
+      const int *pv;
+      int pn = cond_paren_body(nt, p, &pv);
+      buf_puts(b, "(");
+      for (int i = 0; i < pn - 1; i++) { buf_puts(b, "("); emit_expr_for_effect(c, pv[i], b); buf_puts(b, "), "); }
+      p = pv[pn - 1];
+    }
     buf_puts(b, "(("); emit_oint_expr(c, recv, TY_INT, b); buf_puts(b, ").nil ? ");
     if (nm[0] == '&') { buf_puts(b, "(("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); }
     else emit_cond(c, argv[0], b);
     buf_puts(b, " : (("); emit_expr_for_effect(c, bo, b); buf_puts(b, "), 1))");
+    while (open-- > 0) buf_puts(b, ")");
     return;
   }
   if (repr_has_opt(c, node)) {

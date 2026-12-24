@@ -21916,6 +21916,13 @@ sp_bool sp_orange_eq(const sp_ObjRange *a, const sp_ObjRange *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   return a->excl == b->excl && sp_poly_eq(a->first, b->first) && sp_poly_eq(a->last, b->last);
 }
+/* Range#eql?: the ends by their eql?, not their == (an object whose class
+   defines <=> but not eql? is eql? only to itself) */
+sp_bool sp_orange_eql(const sp_ObjRange *a, const sp_ObjRange *b) {
+  if (!a || !b) return a == b;
+  SP_GC_ROOT(a); SP_GC_ROOT(b);
+  return a->excl == b->excl && sp_poly_eql(a->first, b->first) && sp_poly_eql(a->last, b->last);
+}
 sp_int sp_orange_hash(const sp_ObjRange *r) {
   SP_GC_ROOT(r);   /* an end's #hash may allocate, and r may be a temporary */
   uint64_t h = r->excl ? 0x5bd1e995u : 0x1b873593u;

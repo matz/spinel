@@ -753,6 +753,10 @@ int elab_method_restricted(Compiler *c, int cls, const char *name);
 int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
+/* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
+   record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
+   side where a module is mixed onto a singleton */
+int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap);
 /* may a call of `name` reach a replaced version: does some class's (or
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */

@@ -4994,15 +4994,14 @@ static int lr_dynamic_method_query(const NodeTable *nt, int id, const char *name
   return argc > 0 && name && is_method_defined_query(name) && lr_refl_sides(nt, id, name) == 1 &&
          !vis_arg_name(nt, args[0]);
 }
-/* ...and a respond_to? of a runtime name on a value that is no constant and no self (an instance's, as a rule):
-   its instance-side answer reads the cells of each name a literal respond_to? of it would read, so the histories
-   it may meet before their first version are late for it as for such a reader (lr_late_make). A class value's
-   answer stays the table's (lr_refl_wide). */
+/* ...and a respond_to? of a runtime name on a receiver that is not self: its answer reads the cells of each name a
+   literal respond_to? of it would read, on the instance side and on a class value's side, so the histories it may
+   meet before their first version are late for it as for such a reader (lr_late_make): on a constant, the class
+   side of the classes on its chain; on any other value, either side of any class. */
 static int lr_dynamic_respond_query(const NodeTable *nt, int id, const char *name, int argc, const int *args) {
   int recv = nt_ref(nt, id, "receiver");
   if (!name || !is_respond_to_name(name) || (argc != 1 && argc != 2) || nt_ref(nt, id, "block") >= 0 || recv < 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  return rk != NK_SelfNode && !nt_is_const_ref_kind(rk) && nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]);
+  return nt_kind(nt, recv) != NK_SelfNode && nt_kind(nt, args[0]) != NK_SplatNode && !vis_arg_name(nt, args[0]);
 }
 static void lr_refl_take(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -12952,7 +12951,7 @@ static int lr_refl_has(char *const *l, int n, const char *name) {
    (cplan_list_cells), so no reader asks the body's late bit. (The instance side: lr_late_asked.) */
 static int lr_refl_wide(const LoadRecord *r) {
   /* (a value's singleton list that reads the cells, as its arms per class do, lr_value_sg_list, is no such reader) */
-  return r->refl_any || r->refl_respond_query || r->refl_sg_any || (r->refl_cell_list & 4);
+  return r->refl_any || r->refl_sg_any || (r->refl_cell_list & 4);
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
    the table after all: where the side is not a class's own class side
@@ -13381,9 +13380,10 @@ static void lr_late_make(Compiler *c) {
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     if (!ls && (r->refl_cell_list & 1) && lr_value_sg_list(c->nt, id)) ls = 1;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
-    int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) ||
-                        (r->refl_respond_query && lr_dynamic_respond_query(c->nt, id, pq, pac, pav)));
+    int rq = !pa && r->refl_respond_query && lr_dynamic_respond_query(c->nt, id, pq, pac, pav);
+    int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) || rq);
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
+    int rconst = rq && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver")));
     for (int k = 0; k < (all ? r->nvers : nn); k++) {
       LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
@@ -13391,8 +13391,11 @@ static void lr_late_make(Compiler *c) {
         if (y->late != 1 && !(y->late == 4 && !all && k == mk && !lr_site_ahead_of_class(c, y->a, id))) continue;
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
+          /* (a respond_to? of a runtime name: on a constant, the class side of a class on its chain; on another
+             value, either side, a class value's too) */
+          if (rq && (y->a < 0 || (rconst && !(y->b && lr_list_may_list(c, id, y->a))))) continue;
           /* (nor a top-level def, a private method of Object's, which no such list names) */
-          if ((ls == 2 || ch || query) && (y->b || y->a < 0)) continue;
+          if ((ls == 2 || ch || (query && !rq)) && (y->b || y->a < 0)) continue;
           /* (nor a method of a class the list does not name: a class's own list names its own, a chain's on a
              constant those of the classes of its chain and of a module) */
           if (ls == 2 || ((ch || query) && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
@@ -13709,6 +13712,19 @@ const char *elab_version_name(Compiler *c, int i) {
   if (!r || !r->recorded) return NULL;
   lr_vers_index(r);
   return i >= 0 && i < r->nvers ? r->vers[i].name : NULL;
+}
+int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap) {
+  LoadRecord *r = c->lrec;
+  /* (a module mixed onto a singleton brings its instance side's to the class side: no list by name tells those) */
+  if (!r || !r->recorded || !name || (sg && lr_singleton_mixed(r))) return -1;
+  lr_vers_index(r);
+  const LrVers *x = lr_vers(r, name);
+  int n = 0;
+  for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink) {
+    const LrHist *y = &r->hist[h];
+    if (y->a >= 0 && (y->b != 0) == (sg != 0) && lr_first_version(y)) { if (n < cap) out[n] = y->a; n++; }
+  }
+  return n;
 }
 
 int elab_method_holder(Compiler *c, const char *name, int i, int *cls, int *sg) {

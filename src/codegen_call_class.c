@@ -359,16 +359,41 @@ static void emit_respond_guard(void *ud, const char *name) {
    as `(name == _q && no class ahead of Object has it) ? answer : `, every other class's in its case of one switch
    over the value's class (arms), `if (name == _q) _c = answer;`, so a run asks the names of its class alone */
 typedef struct { Buf *b; int tmp, ia; Buf *arms; } RespondCells;   /* ia: its include_all, 0 absent or false, 1 true, 2 the run's; arms: one Buf per class */
-/* the switch the arms make, `(_c = ({ ...switch... })) >= 0 ? _c : `, into b; nothing where no class has one */
-static int emit_respond_arm_switch(Compiler *c, const RespondCells *g, Buf *b) {
+/* the switch the arms make, `(_c = ({ ...switch... })) >= 0 ? _c : `, into b; nothing where no class has one. key:
+   the switch's (the poly key _k; for the class side's arms, the class value's, under `_t.tag == SP_TAG_CLASS`) */
+static int emit_respond_arm_switch(Compiler *c, const RespondCells *g, const char *key, Buf *b) {
   int any = 0;
   for (int k = 0; k < c->nclasses && !any; k++) any = g->arms[k].len > 0;
   if (!any) return 0;
-  buf_printf(b, "(_c%d = ({ int _w%d = -1; switch (_k%d) {", g->tmp, g->tmp, g->tmp);
+  if (key) buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && (_c%d = ({ int _w%d = -1; switch (%s) {", g->tmp, g->tmp, g->tmp, key);
+  else buf_printf(b, "((_c%d = ({ int _w%d = -1; switch (_k%d) {", g->tmp, g->tmp, g->tmp);
   for (int k = 0; k < c->nclasses; k++)
     if (g->arms[k].len) buf_printf(b, " case %d: %s break;", k, g->arms[k].p);
-  buf_printf(b, " } _w%d; })) >= 0 ? _c%d : ", g->tmp, g->tmp);
+  buf_printf(b, " } _w%d; })) >= 0) ? _c%d : ", g->tmp, g->tmp);
   return 1;
+}
+/* ...a class method of a class value's class whose versions the cells answer (cplan_respond_runtime_cside_cells):
+   its case of a switch over the class value's key, as the instance side's arms are; what a builtin's class method
+   or Class's private one answers where no version is live is the else */
+static void cside_arm_answer(Compiler *c, const CplanPresArm *a, Buf *o) {
+  if (a->ans == PRA_CELLS) emit_class_cells_answer(c, &a->cells, a->cells.els, o);
+  else buf_puts(o, a->ans == PRA_YES ? "1" : "0");
+}
+static void emit_respond_cside_cells(Compiler *c, int id, const char *name, int cls, void *ud) {
+  RespondCells *g = ud;
+  CplanPresArm pub, all;
+  if ((g->ia != 1 && !cplan_respond_runtime_cside_arm(c, id, cls, name, 0, &pub)) ||
+      (g->ia != 0 && !cplan_respond_runtime_cside_arm(c, id, cls, name, 1, &all))) return;
+  Buf *o = &g->arms[cls];
+  buf_printf(o, " %sif (!strcmp(_q%d, \"", o->len ? "else " : "", g->tmp);
+  emit_c_escaped(o, name);
+  buf_printf(o, "\")) _w%d = ", g->tmp);
+  if (g->ia == 2) buf_printf(o, "(_a%d ? ", g->tmp);
+  if (g->ia != 0) cside_arm_answer(c, &all, o);
+  if (g->ia == 2) buf_puts(o, " : ");
+  if (g->ia != 1) cside_arm_answer(c, &pub, o);
+  if (g->ia == 2) buf_puts(o, ")");
+  buf_puts(o, ";");
 }
 static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, void *ud) {
   RespondCells *g = ud;
@@ -485,7 +510,13 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     RespondCells cells = { &guarded, tv, iak == NK_TrueNode ? 1 : iak == NK_FalseNode || iak == NK_NilNode ? 0 : 2,
                            sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(Buf)) };
     cplan_respond_runtime_each(c, id, emit_respond_cells, &cells);
-    arm_switch = emit_respond_arm_switch(c, &cells, &guarded);
+    arm_switch = emit_respond_arm_switch(c, &cells, NULL, &guarded);
+    for (int k = 0; k < c->nclasses; k++) { free(cells.arms[k].p); cells.arms[k] = (Buf){0}; }
+    /* (a class value's class methods, by the class value's key) */
+    cplan_respond_runtime_cside_each(c, id, emit_respond_cside_cells, &cells);
+    char tvn[24], key[64];
+    snprintf(tvn, sizeof tvn, "_t%d", tv);
+    arm_switch |= emit_respond_arm_switch(c, &cells, class_value_key(c, -1, tvn, key, sizeof key), &guarded);
     for (int k = 0; k < c->nclasses; k++) free(cells.arms[k].p);
     free(cells.arms);
   }

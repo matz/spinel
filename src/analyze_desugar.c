@@ -65494,6 +65494,48 @@ static int cpv_named_by_program(const NodeTable *nt, const char *nm) {
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
   return 0;
 }
+/* Has element e of a literal an effect when the literal runs? (making a Proc has none) */
+static int cpv_elem_runs(Compiler *c, int e) { return !is_proc_create(c, e) && subtree_has_side_effect(c, e); }
+/* The part call v picks out of the Array or Hash literal lit by a literal index or key, or -1 */
+static int cpv_pick_from(Compiler *c, int v, int lit) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
+  int an = 0; const int *av = nt_call_args(nt, v, &an);
+  int keyed = nm && an == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch")), at = -1, pick = -1;
+  if (nt_kind(nt, lit) == NK_HashNode) {
+    if (!keyed) return -1;
+    NodeKind kk = nt_kind(nt, av[0]);
+    if (kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode) return -1;
+    for (int i = 0; i < en; i++) {
+      int ek = nt_kind(nt, ev[i]) == NK_AssocNode ? nt_ref(nt, ev[i], "key") : -1, val = nt_ref(nt, ev[i], "value");
+      NodeKind k = ek >= 0 ? nt_kind(nt, ek) : NK_NONE;
+      if ((k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode) || val < 0) return -1;
+      if (k != kk) continue;
+      const char *a = k == NK_IntegerNode ? NULL : sym_or_str_literal(nt, ek), *b = a ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (k == NK_IntegerNode ? nt_int(nt, ek, "value", 0) == nt_int(nt, av[0], "value", 0) : a && b && sp_streq(a, b)) { at = i; pick = val; }
+    }
+    if (at < 0) return -1;
+    for (int i = 0; i < en; i++) if (i != at && cpv_elem_runs(c, nt_ref(nt, ev[i], "value"))) return -1;
+  }
+  else {
+    long long ix;
+    if (!nm) return -1;
+    if ((keyed || (an == 1 && sp_streq(nm, "at"))) && nt_kind(nt, av[0]) == NK_IntegerNode) ix = nt_int(nt, av[0], "value", 0);
+    else if (sp_streq(nm, "first") && an == 0) ix = 0;
+    else if (sp_streq(nm, "last") && an == 0) ix = -1;
+    else return -1;
+    if (ix < 0) ix += en;
+    if (ix < 0 || ix >= en) return -1;
+    for (int i = 0; i < en; i++) {
+      NodeKind ek = nt_kind(nt, ev[i]);
+      if (ek == NK_SplatNode || ek == NK_KeywordHashNode) return -1;
+      if (i != ix && cpv_elem_runs(c, ev[i])) return -1;
+    }
+    pick = ev[ix];
+  }
+  return cpv_named_by_program(nt, nm) ? -1 : pick;
+}
 static int cpv_pick(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0) return -1;
@@ -65508,24 +65550,108 @@ static int cpv_pick(Compiler *c, int v) {
   }
   if (k != NK_CallNode || nt_safe_nav(nt, v) || nt_ref(nt, v, "block") >= 0) return -1;
   int rv = nt_ref(nt, v, "receiver");
-  const char *nm = nt_str(nt, v, "name");
-  if (rv < 0 || nt_kind(nt, rv) != NK_ArrayNode || !nm) return -1;
-  int en = 0; const int *ev = nt_arr(nt, rv, "elements", &en);
-  int an = 0; const int *av = nt_call_args(nt, v, &an);
-  long long ix;
-  if (sp_streq(nm, "[]") && an == 1 && nt_kind(nt, av[0]) == NK_IntegerNode) ix = nt_int(nt, av[0], "value", 0);
-  else if (sp_streq(nm, "first") && an == 0) ix = 0;
-  else if (sp_streq(nm, "last") && an == 0) ix = -1;
-  else return -1;
-  if (ix < 0) ix += en;
-  if (ix < 0 || ix >= en) return -1;
-  for (int i = 0; i < en; i++) {
-    NodeKind ek = nt_kind(nt, ev[i]);
-    if (ek == NK_SplatNode || ek == NK_KeywordHashNode) return -1;
-    if (i != ix && subtree_has_side_effect(c, ev[i])) return -1;
+  if (rv < 0 || (nt_kind(nt, rv) != NK_ArrayNode && nt_kind(nt, rv) != NK_HashNode)) return -1;
+  return cpv_pick_from(c, v, rv);
+}
+/* What node id, a child of p, does to the variable nm written at w: 0 where it writes it again; *kept cleared where
+   it reads it for more than a literal pick (`h[:k]`), which leaves an Array or a Hash as it was written */
+static int bsv_use(const NodeTable *nt, int id, int p, int w, const char *nm, int cst, int *kept) {
+  NodeKind k = nt_kind(nt, id);
+  if (id == w || !(cst ? (nt_kind_traits(k) & NTK_CONST_SLOT) != 0 : nt_is_lvar_kind(k)) || !hd_named(nt, id, nm)) return 1;
+  if (k != NK_LocalVariableReadNode && k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
+  const char *pn = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? nt_str(nt, p, "name") : NULL;
+  if (!pn || !(sp_streq(pn, "[]") || sp_streq(pn, "fetch") || sp_streq(pn, "at") || sp_streq(pn, "first") || sp_streq(pn, "last"))) *kept = 0;
+  return 1;
+}
+static int bsv_local_uses(const NodeTable *nt, int n, int w, const char *nm, int *kept) {
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (!bsv_use(nt, ch, n, w, nm, 0, kept) || !bsv_local_uses(nt, ch, w, nm, kept)) return 0;
+  return 1;
+}
+/* The value of the one write of the local or constant read x among the statements bb[0..i-1] of the class, module
+   or program body `body`, *kept as bsv_use leaves it; -1 where it has another write, or a value nothing is known of. */
+static int bsv_written(Compiler *c, int body, const int *bb, int i, int x, int *kept) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, x, "name");
+  int cst = nt_kind(nt, x) == NK_ConstantReadNode, w = -1;
+  for (int k = 0; nm && k < i && w < 0; k++)
+    if (nt_kind(nt, bb[k]) == (cst ? NK_ConstantWriteNode : NK_LocalVariableWriteNode) && hd_named(nt, bb[k], nm)) w = bb[k];
+  int val = w >= 0 ? nt_ref(nt, w, "value") : -1;
+  if (val < 0 || (nt_kind(nt, val) == NK_CallNode && !is_proc_create(c, val) && cpv_pick(c, val) < 0 &&
+                  !(nt_kind_traits(nt_kind(nt, nt_ref(nt, val, "receiver"))) & NTK_READ))) return -1;
+  *kept = 1;
+  if (!cst) return bsv_local_uses(nt, body, w, nm, kept) ? val : -1;
+  const int *par = nt_parents(nt);
+  for (int id = 0; par && id < nt->count; id++) if (!bsv_use(nt, id, par[id], w, nm, 1, kept)) return -1;
+  return par ? val : -1;
+}
+/* The node whose value the expression x, run by statement bb[i] of `body`, has: x followed through parentheses,
+   literal picks and the statements above that wrote its locals and constants. x where nothing is known of it. */
+static int body_static_value(Compiler *c, int body, const int *bb, int i, int x, int depth) {
+  const NodeTable *nt = c->nt;
+  for (; x >= 0 && depth < 16; depth++) {
+    int p = cpv_pick(c, x), kept = 0;
+    NodeKind k = nt_kind(nt, x);
+    if (p < 0 && k == NK_CallNode && !nt_safe_nav(nt, x) && nt_ref(nt, x, "receiver") >= 0 && nt_ref(nt, x, "block") < 0) {
+      int r = body_static_value(c, body, bb, i, nt_ref(nt, x, "receiver"), depth + 1);
+      if (nt_kind(nt, r) == NK_ArrayNode || nt_kind(nt, r) == NK_HashNode) p = cpv_pick_from(c, x, r);
+    }
+    else if (p < 0 && (k == NK_ConstantReadNode || (k == NK_LocalVariableReadNode && nt_int(nt, x, "depth", 0) == 0))) {
+      p = bsv_written(c, body, bb, i, x, &kept);
+      if (p >= 0 && !kept) {
+        int v = body_static_value(c, body, bb, i, p, depth + 1);
+        if (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_HashNode) return x;
+      }
+    }
+    if (p < 0) return x;
+    x = p;
   }
-  if (cpv_named_by_program(nt, nm)) return -1;
-  return ev[ix];
+  return x;
+}
+/* Does n hold an `alias`, an `undef` or an `alias_method :a, :b` of self's (1), or a word no body takes
+   (`undef_method :a`: -1)? */
+static int lce_renames(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  int ch, has = k == NK_AliasMethodNode || k == NK_UndefNode;
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0) {
+    if (hd_named(nt, n, "undef_method") || hd_named(nt, n, "remove_method")) return -1;
+    has |= hd_named(nt, n, "alias_method");
+  }
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) {
+    int f = lce_renames(nt, ch);
+    if (f < 0) return f;
+    has |= f;
+  }
+  return has;
+}
+/* `t = [1, self][1]; t.module_eval do alias c to_s end`: a statement of a class, module or program body that runs a
+   block holding an `alias` or an `undef` on a local the statements above wrote one class to is
+   `self.module_eval do ... end` (`M.class_eval`), which the passes below read as M's reopening. */
+int desugar_local_class_eval_recv(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *calls = NULL, n = an_calls_named_if(c, is_class_eval_family, nt->count, &calls), changed = 0;
+  for (int q = 0; q < n; q++) {
+    int id = calls[q], r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || lce_renames(nt, nt_ref(nt, blk, "body")) <= 0) continue;
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) || nt_kind(nt, r) == NK_SelfNode) continue;
+    const int *par = nt_parents(nt);
+    int body = par ? par[id] : -1, up = body >= 0 ? par[body] : -1, bn = 0, i = 0;
+    if (up < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    if (nt_kind(nt, up) != NK_ProgramNode && nt_kind(nt, up) != NK_ClassNode && nt_kind(nt, up) != NK_ModuleNode) continue;
+    const int *bb = nt_arr(nt, body, "body", &bn);
+    while (i < bn && bb[i] != id) i++;
+    int v = body_static_value(c, body, bb, i, r, 0);
+    if (nt_kind(nt, v) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, v))) continue;
+    if (nt_kind(nt, v) == NK_SelfNode && nt_kind(nt, up) == NK_ProgramNode) continue;
+    if (subtree_has_side_effect(c, r)) continue;
+    nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, v));
+    changed = 1;
+  }
+  free(calls);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 /* The part picked for the write's value, or else for the receiver of a
    call that is the value (`X = [Data, 1][0].define(:a)`); *holder the node

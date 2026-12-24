@@ -1600,6 +1600,10 @@ typedef struct {
     const char **names;
     int n, built;
   } cvar_unset;   /* the class variables no body statement sets (codegen_util.c, cvar_surely_set) */
+  struct {
+    const char **names;
+    int n, built;
+  } cvar_written;   /* the class variable names a Symbol is written of (codegen_util.c, emit_cvar_name_error_given) */
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   void *both_names;   /* the names defined in a builtin class or a module and in Object or Kernel too (root_name_both) */

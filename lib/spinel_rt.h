@@ -11123,9 +11123,15 @@ static SP_O0_INLINE const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klas
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || name[1] != '@' || !sp_sym_plain_name_p(name + 2, FALSE) ||
-      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
-    sp_raise_cls("NameError", (sp_exc_stage_recv(klass), sp_exc_stage_name(name),
-                               sp_sprintf("'%s' is not allowed as a class variable name", name)));
+      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name)) {
+    /* (concatenated: a name's NUL is part of the message) */
+    const char *msg = sp_str_concat(sp_str_concat(&("\xff" "'")[1], name),
+                                    &("\xff" "' is not allowed as a class variable name")[1]);
+    SP_GC_ROOT_STR(msg);
+    sp_exc_stage_recv(klass);
+    if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name); else sp_exc_stage_name_str(name);
+    sp_raise_cls("NameError", sp_exc_msg_given(msg));
+  }
   return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a

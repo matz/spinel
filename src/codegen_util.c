@@ -2952,10 +2952,48 @@ char *gvar_set_flags(Compiler *c, int id) {
    declares nor has set yet, "uninitialized class variable @@x in C", its
    receiver (the class) and name staged inside the message argument, so
    the text still opens with the raise the tail emitters recognize */
-void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
+static void emit_cvar_name_error_staged(Compiler *c, int cid, const char *nm, const char *stage, Buf *b) {
   buf_printf(b, "sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), "
-                "sp_exc_stage_name(\"%s\"), \"uninitialized class variable %s in %s\"))",
-             cid, nm, nm, class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name);
+                "%s(\"%s\"), \"uninitialized class variable %s in %s\"))",
+             cid, stage, nm, nm, class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name);
+}
+
+void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
+  emit_cvar_name_error_staged(c, cid, nm, "sp_exc_stage_name", b);
+}
+
+static int cvar_written_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Does the program write a Symbol of class variable name `nm`, as the
+   variable or as `:nm`? The names are listed once, at the first question. */
+static int cvar_name_written(Compiler *c, const char *nm) {
+  if (!c->cvar_written.built) {
+    int cap = 0;
+    for (int i = 0; i < c->nclasses; i++)
+      for (int j = 0; j < c->classes[i].ncvars; j++) {
+        SP_VEC_ENSURE(c->cvar_written.names, cap, c->cvar_written.n + 1, 8);
+        c->cvar_written.names[c->cvar_written.n++] = c->classes[i].cvars[j];
+      }
+    NT_FOREACH_KIND(c->nt, NK_SymbolNode, s) {
+      const char *v = nt_str(c->nt, s, "value");
+      if (!v || v[0] != '@' || v[1] != '@') continue;
+      SP_VEC_ENSURE(c->cvar_written.names, cap, c->cvar_written.n + 1, 8);
+      c->cvar_written.names[c->cvar_written.n++] = v;
+    }
+    if (c->cvar_written.n) qsort(c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, cvar_written_cmp);
+    c->cvar_written.built = 1;
+  }
+  return c->cvar_written.n &&
+         bsearch(&nm, c->cvar_written.names, (size_t)c->cvar_written.n, sizeof *c->cvar_written.names, cvar_written_cmp);
+}
+
+/* NameError#name is the Symbol of the name where there is one, else the
+   String the call was given, as CRuby's is */
+void emit_cvar_name_error_given(Compiler *c, int cid, const char *nm, int given_string, Buf *b) {
+  emit_cvar_name_error_staged(c, cid, nm,
+                              given_string && !cvar_name_written(c, nm) ? "sp_exc_stage_name_str" : "sp_exc_stage_name", b);
 }
 
 /* CRuby's RuntimeError for an access mark_overtaken_class_vars marked,
